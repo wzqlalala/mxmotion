@@ -839,23 +839,27 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
         addFace(n0, n2, n3, n1);
         addFace(n1, n2, n3, n0);
     }
-    QVector<QVector3D> flatNodes;
+    QVector<QVector3D> nodes;
+    nodes.reserve(nNodes);
+    for (int i = 0; i < nNodes; ++i)
+        nodes.push_back(nodeAt(i));
+
     QVector<uint32_t> tris;
-    flatNodes.reserve((int)faceCount.size() * 3);
     tris.reserve((int)faceCount.size() * 3);
     for (const auto& kv : faceCount) {
         if (kv.second.count == 1) {
-            const uint32_t base = (uint32_t)flatNodes.size();
-            flatNodes.push_back(nodeAt(kv.second.oriented[0]));
-            flatNodes.push_back(nodeAt(kv.second.oriented[1]));
-            flatNodes.push_back(nodeAt(kv.second.oriented[2]));
-            tris.push_back(base);
-            tris.push_back(base + 1);
-            tris.push_back(base + 2);
+            tris.push_back((uint32_t)kv.second.oriented[0]);
+            tris.push_back((uint32_t)kv.second.oriented[1]);
+            tris.push_back((uint32_t)kv.second.oriented[2]);
         }
     }
-    // 不透明干净青色网格示意（严格外法向 + 独立面法向，底层 CAD 表面已临时隐藏，无背面剔除穿孔与深度闪烁）
-    rend->appendFlexBody(message, flatNodes, tris, QVector4D(0.32f, 0.80f, 0.82f, 1.0f));
+    // 走 CFDMeshFace_Cap 现代 Phong 相机头灯管线（appendFlexBodyValue + 双档同色表），
+    // 规避旧 appendFlexBody(CommonFaceOrLine_Lit.frag) 中 dot(n, u_lightDir) 未对视线方向取反导致的正面变暗/侧面过曝反向光照假象
+    static const unsigned char kPreviewCyanRgb[6] = { 82, 204, 209, 82, 204, 209 };
+    rend->deleteFlexBody(message);
+    rend->appendFlexBodyValue(message, nodes, tris, kPreviewCyanRgb, 2);
+    rend->setFlexValueRange(message, 0.0, 1.0);
+    rend->updateFlexValues(message, nodes, QVector<double>(nodes.size(), 0.5));
     return true;
 }
 

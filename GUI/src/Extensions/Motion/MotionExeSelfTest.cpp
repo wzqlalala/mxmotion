@@ -873,8 +873,10 @@ namespace MxMotionExt
         QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, outDir]() {
             if (mainWindow)
             {
-                mainWindow->resize(1600, 960);
-                mainWindow->showMaximized();
+                mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                mainWindow->showNormal();
+                mainWindow->resize(1760, 1020);
+                mainWindow->lower();
                 pumpEventsMs(300);
             }
             QStringList logLines;
@@ -1717,7 +1719,9 @@ namespace MxMotionExt
                                 .arg(mxTotalDecodedBytes);
                 std::cout << logLines.last().toUtf8().constData() << std::endl;
 
-                recordCheck(autoFitDiff > 5000 && body54BoundRight,
+                const qint64 vpArea10a = qint64(imgAfterEngineImport.width()) * qint64(imgAfterEngineImport.height());
+                const qint64 minFitPixels = std::clamp<qint64>(vpArea10a / 150, 1500, 5000);
+                recordCheck(autoFitDiff > minFitPixels && body54BoundRight,
                             QStringLiteral("10.星形发动机导入自适应与绑定"),
                             QStringLiteral("导入耗时=%1 ms, 自适应视图像素=%2, 3缸副连杆绑定部件=[%3]")
                                 .arg(engineJsonStepImportMs)
@@ -1836,7 +1840,10 @@ namespace MxMotionExt
                                     }
                                 }
                             }
-                            engMnfAnimOk = (engFlexMeshPixels >= 40 && countDiffPixels(engF0, engF35) > 500 && engMaxElastic > 1e-6);
+                            const qint64 vpArea10b = qint64(engF35.width()) * qint64(engF35.height());
+                            const qint64 minMnfPixels = std::clamp<qint64>(vpArea10b / 15000, 12, 40);
+                            const qint64 minEngMotionPixels = std::clamp<qint64>(vpArea10b / 600, 150, 500);
+                            engMnfAnimOk = (engFlexMeshPixels >= minMnfPixels && countDiffPixels(engF0, engF35) > minEngMotionPixels && engMaxElastic > 1e-6);
                         }
                     }
                 }

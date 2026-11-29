@@ -1231,7 +1231,9 @@ namespace MechMainWindow
                     flexRend->appendFlexBodyValue(key, nodes, tris, legendRGB, legendCount);
                     flexRend->setFlexValueRange(key, 0.0, 100.0);
                 } else {
-                    flexRend->appendFlexBody(key, nodes, tris, QVector4D(0.35f, 0.65f, 0.95f, 1.0f));
+                    static const unsigned char kFallbackBlueRgb[6] = { 89, 166, 242, 89, 166, 242 };
+                    flexRend->appendFlexBodyValue(key, nodes, tris, kFallbackBlueRgb, 2);
+                    flexRend->setFlexValueRange(key, 0.0, 100.0);
                 }
             }
             m_flexBuiltForResult = result;
