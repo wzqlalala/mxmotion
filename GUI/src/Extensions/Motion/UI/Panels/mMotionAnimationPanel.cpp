@@ -147,20 +147,19 @@ namespace MechMainWindow
         m_chkLoop->setChecked(false);
         foldSettings->addRow(m_chkLoop);
 
-        //【刚柔耦合】变形云图色标口径：默认不勾=全程最大变形定标（颜色随变形
-        // 幅值演化，跨帧可比）；勾选=逐帧自适应（每帧归一化，小变形帧也满彩，
-        // 但单模态主导的响应色分布会恒定——只有图例数字在变）
+        //【刚柔耦合】变形云图色标口径：默认勾选“云图色标逐帧自适应”（每帧按实际 min~max 映射满色阶，
+        // 微小变形帧也清晰呈彩）；取消勾选则为全程最大变形定标（颜色深浅跨帧可比）
         m_chkFlexAdaptiveScale = new QCheckBox(QString::fromUtf8("云图色标逐帧自适应"));
         m_chkFlexAdaptiveScale->setObjectName(QStringLiteral("originalMotionFlexAdaptiveScale"));
-        m_chkFlexAdaptiveScale->setChecked(false);
+        m_chkFlexAdaptiveScale->setChecked(true);
 #ifdef MX_MOTION_OCC_COMPAT
         m_chkFlexAdaptiveScale->setToolTip(tr(
-            "勾选后按当前帧节点的最小值和最大值着色，数值见右侧色标。\n"
-            "如果只有变形幅值变化，颜色分布仍可能相近。取消勾选可用同一色标比较各帧。"));
+            "勾选（默认）：按当前帧节点的最小值和最大值着色，数值见右侧色标。\n"
+            "如果只有单阶模态幅值变化，颜色分布仍可能相近。取消勾选可用同一色标比较各帧。"));
 #else
         m_chkFlexAdaptiveScale->setToolTip(QString::fromUtf8(
-            "不勾（默认）：色标上限=全程最大弹性变形，颜色深浅随变形幅值演化，帧间可比\n"
-            "勾选：色标上限=每帧实际最大变形，任何帧都有满色阶；单模态主导时分布恒定"));
+            "勾选（默认）：色标范围=每帧实际最小~最大变形，任意帧都有满色阶彩虹分布\n"
+            "不勾：色标上限=全程最大弹性变形，颜色深浅随变形幅值演化，跨帧直观可比"));
 #endif
         foldSettings->addRow(m_chkFlexAdaptiveScale);
         // 切换口径时强制立刻重刷当前帧图例与云图（范围从全程 max 切到当前帧 min~max 或反之）

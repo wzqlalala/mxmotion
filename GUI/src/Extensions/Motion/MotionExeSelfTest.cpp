@@ -1271,15 +1271,10 @@ namespace MxMotionExt
                     auto* animPanel = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget());
                     if (animPanel)
                     {
-                        if (auto* contourCombo = animPanel->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
-                        {
-                            if (contourCombo->count() > 1)
-                                contourCombo->setCurrentIndex(1); // 切换至“变形参照: 弹性变形”
-                        }
-                        if (auto* adaptiveChk = animPanel->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
-                        {
-                            adaptiveChk->setChecked(true);
-                        }
+                        auto* contourCombo = animPanel->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour"));
+                        auto* adaptiveChk = animPanel->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale"));
+                        const bool animDefaultsOk = (contourCombo && contourCombo->currentIndex() == 1)
+                                                 && (adaptiveChk && adaptiveChk->isChecked());
                         animPanel->setCurrentTime(resData->m_frames.front().m_time);
                         pumpEventsMs(250);
                         const QImage fb0 = captureActiveOpenGLFramebuffer();
@@ -1310,7 +1305,7 @@ namespace MxMotionExt
                         mainWindow->grab().save(outDir + QStringLiteral("/05b_rigid_flex_window_deformed.png"));
 
                         glDiffPixels = countDiffPixels(fb0, fbMid);
-                        rigidFlexAnimOk = (!fb0.isNull() && !fbMid.isNull() && glDiffPixels > 500 && maxElasticMm > 0.0);
+                        rigidFlexAnimOk = (!fb0.isNull() && !fbMid.isNull() && glDiffPixels > 500 && maxElasticMm > 0.0 && animDefaultsOk);
 
                         hub->uneditAll(false);
                         pumpEventsMs(120);
@@ -2022,8 +2017,11 @@ namespace MxMotionExt
                 QPushButton* afOkBtn = nullptr;
                 QPushButton* afCancelBtn = nullptr;
                 bool afHasLegacySaveText = false;
+                bool afDefaultCb = false;
                 if (afNewW)
                 {
+                    if (auto* cbMode = afNewW->findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo")))
+                        afDefaultCb = (cbMode->currentData().toString() == QLatin1String("SharedBody"));
                     for (auto* b : afNewW->findChildren<QPushButton*>())
                     {
                         const QString t = b ? b->text().trimmed() : QString();
@@ -2058,7 +2056,7 @@ namespace MxMotionExt
                     batchCancelBtn->click();
                 pumpEventsMs(120);
 
-                recordCheck(afOkBtn != nullptr && afCancelBtn != nullptr && !afHasLegacySaveText
+                recordCheck(afOkBtn != nullptr && afCancelBtn != nullptr && !afHasLegacySaveText && afDefaultCb
                                 && flexDuringDraft == flexBeforeCancel && flexAfterCancel == flexBeforeCancel
                                 && batchButtonsUnified,
                             QStringLiteral("11.确定取消统一与草稿零残留"),
