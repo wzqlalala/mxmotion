@@ -2628,12 +2628,14 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
 
     auto* bottomRow = new QHBoxLayout;
     bottomRow->setSpacing(12);
-    m_impl->statusLabel = new QLabel(tr("提示：单击元件与模型树/参数栏双向联动；直接点击任意端口圆点即可引出连线。"), content);
+    m_impl->statusLabel = new QLabel(QString(), content);
     m_impl->statusLabel->setObjectName(QStringLiteral("schemStatusLabel"));
     m_impl->statusLabel->setProperty("mxLblNoTheme", true);
     m_impl->statusLabel->setFont(bodyFont);
     m_impl->statusLabel->setStyleSheet(infoLabelQss);
     m_impl->statusLabel->setWordWrap(true);
+    if (m_impl->view)
+        m_impl->view->setToolTip(tr("单击元件与模型树/参数栏双向联动；点击任意端口圆点即可引出连线。"));
     auto* closeBtn = new QPushButton(tr("关闭"), content);
     closeBtn->setObjectName(QStringLiteral("schemCloseButton"));
     styleActionBtn(closeBtn, false);

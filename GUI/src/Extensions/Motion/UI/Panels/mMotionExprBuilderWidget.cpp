@@ -75,8 +75,8 @@ namespace MechMainWindow
 
         // ---- 表达式编辑区 ----
         m_edit = new QPlainTextEdit();
-        m_edit->setPlaceholderText(QStringLiteral(
-            "例如: 10*sin(2*pi*t)\n支持 + - * / ^ ( ) 与函数组合，t 为时间（秒）"));
+        m_edit->setPlaceholderText(QStringLiteral("例如: 10*sin(2*pi*t)"));
+        m_edit->setToolTip(QStringLiteral("支持 + - * / ^ ( ) 与内置函数组合，自变量 t 为时间（s）"));
         m_edit->setFixedHeight(64);
         m_edit->setMinimumWidth(80);
         mainLay->addWidget(m_edit);

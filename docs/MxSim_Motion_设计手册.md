@@ -405,6 +405,7 @@ sequenceDiagram
 1. **严禁破坏 `mountPanel` 时序**：任何打开面板的入口必须先 `mountPanel(panel)` 再调用面板业务初始化函数。
 2. **严禁在属性更新信号中全量重建模型树**：参数修改信号（`isCreate == false`）只能走 `syncSingleEntityTreeItem` 原位更新文本/图标，防止丢失树选区清空参数面板。
 3. **严禁修改 `RebuildGUI` 底座公共文件**：如确需宿主层新增通用扩展点，须先抽象为与具体学科无关的通用接口（如 `IWorkbenchModule` / `IPreTreeContributor`），不得引入任何 `Motion` 专属类型。
+4. **严禁在参数面板内堆砌长段解释性文字**：所有参数面板只保留标准紧凑的 `标签: [控件]` 行与操作按钮，原理说明、算法细节、范围约定与单位说明统一写入对应控件的 `setToolTip(...)`；告警区（`参数告警`）仅在存在实际校验问题时动态显示，通过校验时自动隐藏。
 
 ### 9.3 文档与回归测试强制同步清单（Definition of Done）
 

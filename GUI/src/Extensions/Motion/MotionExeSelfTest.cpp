@@ -2018,10 +2018,20 @@ namespace MxMotionExt
                 QPushButton* afCancelBtn = nullptr;
                 bool afHasLegacySaveText = false;
                 bool afDefaultCb = false;
+                bool afComboHasTooltip = false;
+                bool afHasVerboseProse = false;
                 if (afNewW)
                 {
                     if (auto* cbMode = afNewW->findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo")))
+                    {
                         afDefaultCb = (cbMode->currentData().toString() == QLatin1String("SharedBody"));
+                        afComboHasTooltip = !cbMode->toolTip().trimmed().isEmpty();
+                    }
+                    for (auto* lbl : afNewW->findChildren<QLabel*>())
+                    {
+                        if (lbl && lbl->isVisible() && lbl->wordWrap() && lbl->text().trimmed().size() > 20)
+                            afHasVerboseProse = true;
+                    }
                     for (auto* b : afNewW->findChildren<QPushButton*>())
                     {
                         const QString t = b ? b->text().trimmed() : QString();
@@ -2057,6 +2067,7 @@ namespace MxMotionExt
                 pumpEventsMs(120);
 
                 recordCheck(afOkBtn != nullptr && afCancelBtn != nullptr && !afHasLegacySaveText && afDefaultCb
+                                && afComboHasTooltip && !afHasVerboseProse
                                 && flexDuringDraft == flexBeforeCancel && flexAfterCancel == flexBeforeCancel
                                 && batchButtonsUnified,
                             QStringLiteral("11.确定取消统一与草稿零残留"),

@@ -361,7 +361,6 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
     if (collection == "scenarios") {
         auto* analysis = b.group("nativeScenarioAnalysis", QStringLiteral("分析方式"));
         b.add(analysis, "analysisType");
-        auto* analysisInfo = message(analysis, "nativeScenarioAnalysisHelp");
         auto* time = b.group("nativeScenarioTime", QStringLiteral("时间控制"));
         b.add(time, QStringList{"endTime", "stepSize"});
         auto* frames = message(time, "nativeScenarioFrameCount");
@@ -371,7 +370,6 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
         b.add(equilibrium, QStringList{"staticMaxIterations", "staticTolerance", "staticConstraintTolerance", "staticStepDamping"});
         auto* preset = b.group("nativeScenarioPreset", QStringLiteral("求解预设"));
         b.add(preset, QStringList{"usePreset", "presetMode"});
-        auto* effective = message(preset, "nativeScenarioEffectiveSettings");
         auto* advanced = b.group("nativeScenarioAdvanced", QStringLiteral("高级参数"));
         b.add(advanced, QStringList{"solverType", "solverTolerance", "solverMaxIters", "integratorType", "integratorTol", "integratorMaxIters", "integratorAlpha", "integratorBeta"});
         auto* output = b.group("nativeScenarioOutput", QStringLiteral("输出与跟踪"));
@@ -391,17 +389,17 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             const bool dynamic = analysisType != "Static", preloaded = analysisType == "PreloadedDynamics";
             time->parentWidget()->setEnabled(dynamic); equilibrium->parentWidget()->setVisible(analysisType != "Dynamic");
             preset->parentWidget()->setEnabled(dynamic); advanced->parentWidget()->setEnabled(dynamic);
-            analysisInfo->setText(preloaded ? QStringLiteral("先在 t=0 平衡重力和外载，再从含预应变的平衡状态开始动力学；静力阶段使用零速度，PID 在平衡后初始化。")
-                : dynamic ? QStringLiteral("从装配后的初始状态开始时间积分。步长同时决定当前结果输出间隔。")
-                : QStringLiteral("载荷固定取 t=0 的值，求得静力平衡并输出一个平衡帧；采用直接矩阵求解。运动驱动在 t=0 的给定速度必须为零；静力方案不能启用 PID。"));
+            mode->setToolTip(preloaded ? QStringLiteral("先在 t=0 平衡重力和外载，再从含预应变的平衡状态开始动力学；静力阶段使用零速度，PID 在平衡后初始化。")
+                : dynamic ? QStringLiteral("从装配后的初始状态开始时间积分，步长同时决定输出间隔。")
+                : QStringLiteral("载荷固定取 t=0 的值，求得静力平衡并输出单帧；运动驱动在 t=0 给定速度须为零且不能启用 PID。"));
             bool endOk = false, stepOk = false; const double end = duration->text().toDouble(&endOk), dt = step->text().toDouble(&stepOk);
             const double steps = endOk && stepOk && dt > 0 ? end / dt : std::numeric_limits<double>::infinity();
-            if (!dynamic) frames->setText(QStringLiteral("预计输出帧数：1 帧（平衡状态）"));
+            if (!dynamic) frames->setText(QStringLiteral("预计输出帧数: 1 帧"));
             else if (endOk && stepOk && std::isfinite(steps) && end > 0 && dt > 0 && steps < 1e15) {
                 const double count = std::ceil(steps - 32 * std::numeric_limits<double>::epsilon() * std::max(1.0, steps)) + 1;
-                frames->setText(QStringLiteral("预计输出帧数：%1 帧（含初始帧与终止帧）%2").arg(count,0,'f',0)
-                    .arg(preloaded ? QStringLiteral("；初始帧为预载平衡状态") : QString{}));
-            } else frames->setText(QStringLiteral("请输入正的终止时间和步长以估计输出帧数。"));
+                frames->setText(QStringLiteral("预计输出帧数: %1 帧").arg(count,0,'f',0));
+                frames->setToolTip(preloaded ? QStringLiteral("含预载平衡初始帧与终止帧") : QStringLiteral("含初始帧与终止帧"));
+            } else frames->setText(QStringLiteral("预计输出帧数: —"));
             const bool automatic = use->isChecked(); const auto p = presetChoice->currentData().toString();
             const auto flexDefinitions = document.collection("autoFlexBodies");
             const bool flex = std::any_of(flexDefinitions.begin(), flexDefinitions.end(), [](const QJsonValue& v) { return v.toObject().value("enabled").toBool(true); });
@@ -425,8 +423,6 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             if(flex){actualSolver=independent?"SPARSE_QR":"MINRES";actualIntegrator="EULER_IMPLICIT_LINEARIZED";}
             const bool iterativeSolver=actualSolver!="SPARSE_QR"&&actualSolver!="SPARSE_LU";
             const bool iterativeIntegration=QStringList{"EULER_IMPLICIT","TRAPEZOIDAL","TRAPEZOIDAL_LINEARIZED","HHT","NEWMARK"}.contains(actualIntegrator);
-            // Avoid claiming the stored advanced values are active when the
-            // solver's model-specific preset replaces those values.
             rows.value("presetMode").enabled(automatic);
             rows.value("solverType").enabled(!automatic && !flex);
             rows.value("integratorType").enabled(!automatic && !flex);
@@ -436,25 +432,23 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             rows.value("integratorMaxIters").enabled(iterativeIntegration && !flex && (!automatic || (p != "FAST" && p != "ROBUST" && !(p=="CONTACT"&&stiff))));
             rows.value("integratorAlpha").enabled(!automatic && !flex && integration->currentData().toString() == "HHT");
             rows.value("integratorBeta").enabled(false);
-            rows.value("integratorBeta").title(QStringLiteral("β（仅保留原数据）"));
+            rows.value("integratorBeta").title(QStringLiteral("β"));
             QString text;
             if (flex) text=independent
-                ? QStringLiteral("独立接口全有限元：SPARSE_QR + 线性化隐式 Euler，保留全部节点自由度并逐步检查约束。直接求解器不使用线性迭代次数 / 容差；该积分器不使用非线性迭代参数。")
-                : QStringLiteral("共用参考体模态缩减：MINRES + 线性化隐式 Euler，线性迭代上限至少 500，线性容差生效并逐步检查约束。非线性积分迭代参数不适用。");
-            else if (!automatic) text=QStringLiteral("实际采用 %1 + %2。%3%4%5").arg(actualSolver,actualIntegrator,
-                iterativeSolver?QString{}:QStringLiteral("直接求解器不使用线性迭代次数 / 容差。"),
-                iterativeIntegration?QString{}:QStringLiteral("当前积分器不使用非线性迭代参数。"),
-                actualIntegrator=="NEWMARK"?QStringLiteral("Newmark 使用 γ=0.6、β=0.3；原 β 输入仅保留。"):
-                    QStringLiteral("α 仅用于 HHT；原 β 输入仅保留。"));
-            else if(p=="FAST")text=QStringLiteral("FAST 实际采用 %1 + 隐式 Euler，非线性 %2 次 / 相对容差 1e-4、绝对容差 1e-8。%3灰色参数被预设覆盖或不适用。")
-                .arg(actualSolver).arg(curve?30:stiff?20:4).arg(iterativeSolver?QStringLiteral("PSOR 固定 50 次，不设置收敛阈值。"):
-                    QStringLiteral("当前接触 / 单边力元 / 曲线约束使用直接矩阵求解。"));
-            else if(p=="ROBUST")text=QStringLiteral("ROBUST：SPARSE_QR + HHT，α=-0.2，非线性 50 次 / 相对容差 1e-4、绝对容差 1e-8。直接求解器不使用线性迭代次数 / 容差。");
-            else if(p=="CONTACT")text=stiff?QStringLiteral("CONTACT：当前接触 / 单边力元采用 SPARSE_QR + 隐式 Euler，非线性 20 次，积分容差有效。直接求解器不使用线性迭代次数 / 容差。")
-                :QStringLiteral("CONTACT：APGD + 投影隐式 Euler；线性容差和迭代次数有效，非线性积分迭代参数不适用。曲线在曲线上约束不支持此预设。");
-            else text=QStringLiteral("HIGH_PRECISION：SPARSE_LU + Newmark；非线性容差与迭代设置有效。直接求解器不使用线性迭代参数。Newmark 使用 γ=0.6、β=0.3；原 β 输入仅保留。");
-            if(!dynamic)text=QStringLiteral("静力阶段使用实际力与约束残差检查、Newton 迭代和直接矩阵求解；只使用上方静力参数。动力学预设和积分参数保留，但本次静力不使用。");
-            effective->setText(text);
+                ? QStringLiteral("独立接口全有限元：SPARSE_QR + 线性化隐式 Euler，保留全部节点自由度并逐步检查约束。")
+                : QStringLiteral("共用参考体模态缩减：MINRES + 线性化隐式 Euler，线性迭代上限至少 500。");
+            else if (!automatic) text=QStringLiteral("实际采用 %1 + %2。").arg(actualSolver,actualIntegrator);
+            else if(p=="FAST")text=QStringLiteral("FAST 实际采用 %1 + 隐式 Euler，非线性 %2 次 / 相对容差 1e-4、绝对容差 1e-8。")
+                .arg(actualSolver).arg(curve?30:stiff?20:4);
+            else if(p=="ROBUST")text=QStringLiteral("ROBUST：SPARSE_QR + HHT，α=-0.2，非线性 50 次 / 相对容差 1e-4、绝对容差 1e-8。");
+            else if(p=="CONTACT")text=stiff?QStringLiteral("CONTACT：当前接触 / 单边力元采用 SPARSE_QR + 隐式 Euler。")
+                :QStringLiteral("CONTACT：APGD + 投影隐式 Euler。");
+            else text=QStringLiteral("HIGH_PRECISION：SPARSE_LU + Newmark（γ=0.6、β=0.3）。");
+            if(!dynamic)text=QStringLiteral("静力阶段采用 Newton 迭代与直接矩阵求解，仅使用上方静力参数。");
+            presetChoice->setToolTip(text);
+            use->setToolTip(text);
+            solver->setToolTip(text);
+            integration->setToolTip(text);
             try { auto problem=nativeTypedRecordIssue(readRecord(original,readers),"scenarios",document);
                 if(problem.isEmpty()&&dynamic&&!flex&&automatic&&p=="CONTACT"&&curve)
                     problem=QStringLiteral("CONTACT 预设不支持曲线在曲线上约束，请选 ROBUST 或自定义直接求解器。");
@@ -469,7 +463,6 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
         auto* variable = new QComboBox; variable->setObjectName("native_variable");
         kind->addRow(QStringLiteral("测量变量"), variable); b.handled.insert("variable");
         fields.insert("variable", [variable] { return variable->currentData().toString(); });
-        auto* quantity = message(kind, "nativeSensorQuantity");
         auto* body = b.group("nativeSensorBody", QStringLiteral("目标体与测量点"));
         b.add(body, QStringList{"targetBodyId", "referencePoint"});
         auto* joint = b.group("nativeSensorJoint", QStringLiteral("目标运动副")); b.add(joint, "targetJointId");
@@ -478,10 +471,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
         auto* angle = b.group("nativeSensorAngle", QStringLiteral("相对角度与参考轴")); b.add(angle, QStringList{"bodyAId", "bodyBId", "axisBodyId", "axisDirection"});
         auto* coordinates = b.group("nativeSensorCoordinates", QStringLiteral("分量与坐标系"));
         b.add(coordinates, QStringList{"componentMode", "coordSystem", "referenceBodyId"});
-        auto* info = message(coordinates, "nativeSensorCoordinateHelp");
         auto* issue = message(outer, "nativeTypedIssue");
-        // These old display vectors are not inputs to the original angle
-        // evaluator. Preserve them without exposing inert editable controls.
         b.handled.insert("directionA"); b.handled.insert("directionB");
         const auto rows = b.rows; const auto readers = fields;
         auto lastType = std::make_shared<QString>(type->currentData().toString());
@@ -498,7 +488,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             if (selected.isEmpty() && !options.isEmpty()) selected = options.first();
             { const QSignalBlocker blocker(variable); variable->clear();
                 for (const auto& option : options) variable->addItem(variableLabel(option), option);
-                if (!selected.isEmpty() && variable->findData(selected) < 0) variable->addItem(QStringLiteral("旧值（当前类型不支持）：%1").arg(selected), selected);
+                if (!selected.isEmpty() && variable->findData(selected) < 0) variable->addItem(QStringLiteral("旧值：%1").arg(selected), selected);
                 variable->setCurrentIndex(variable->findData(selected)); }
             *lastType = currentType;
             cachedVariable->insert(currentType, selected);
@@ -511,12 +501,15 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             const bool rotational = selected == "Rotation" || selected.startsWith("Angular");
             rows.value("referencePoint").visible(bodyType && !rotational);
             rows.value("coordSystem").visible(selected != "Rotation");
-            const bool movingFrame = panel->findChild<QComboBox*>("native_coordSystem")->currentData().toString() == "BodyFixed";
+            auto* coordCmb = panel->findChild<QComboBox*>("native_coordSystem");
+            const bool movingFrame = coordCmb && coordCmb->currentData().toString() == "BodyFixed";
             rows.value("referenceBodyId").visible(movingFrame && selected != "Rotation");
-            info->setText(selected == "Rotation" ? QStringLiteral("姿态角按全局体姿态输出，单位 °；不使用测量点或参考体坐标变换。")
-                : QStringLiteral("测量点拾取 / 输入为初始全局 mm。位置是绝对位置；随体坐标仅旋转分量，不减去参考体的位置或速度。"));
+            if (coordCmb) {
+                coordCmb->setToolTip(selected == "Rotation" ? QStringLiteral("姿态角按全局体姿态输出，单位 °；不使用测量点或参考体坐标变换。")
+                    : QStringLiteral("测量点输入为初始全局 mm；随体坐标仅旋转分量，不减去参考体位置或速度。"));
+            }
             try { const auto record = readRecord(original, readers);
-                quantity->setText(QStringLiteral("输出：%1 · 单位 %2%3").arg(variableLabel(selected), nativeSensorQuantityUnit(record,document), scalar ? QStringLiteral(" · 标量") : QString{}));
+                variable->setToolTip(QStringLiteral("输出：%1 · 单位 %2%3").arg(variableLabel(selected), nativeSensorQuantityUnit(record,document), scalar ? QStringLiteral(" · 标量") : QString{}));
                 setProblem(issue, nativeTypedRecordIssue(record, "sensors", document));
             } catch (const std::exception& error) { setProblem(issue, QString::fromUtf8(error.what())); }
         };
@@ -537,7 +530,6 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
         fields.insert("targetValue", [source,valueReader,original] { return source->currentData().toString() == "Input" ? original.value("targetValue") : valueReader(); });
         auto* gains = b.group("nativePidGains", QStringLiteral("增益与输出限幅"));
         b.add(gains, QStringList{"kp", "ki", "kd", "outputLimit"});
-        auto* units = message(gains, "nativePidUnits"); auto* semantics = message(gains, "nativePidSemantics");
         auto* issue = message(outer, "nativeTypedIssue");
         const auto rows = b.rows;
         const auto readers = fields;
@@ -553,14 +545,17 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
                 QString gainUnit = feedbackUnit;
                 if (!effortDrive(drive) && sensor && gainUnit.startsWith(QStringLiteral("°"))) gainUnit.replace(0, 1, QStringLiteral("rad"));
                 rows.value("targetValue").title(QStringLiteral("固定目标值 (%1)").arg(feedbackUnit));
-                rows.value("outputLimit").title(QStringLiteral("输出限幅 (%1，0 为不限)").arg(outputUnit));
+                rows.value("outputLimit").title(QStringLiteral("输出限幅 (%1)").arg(outputUnit));
                 rows.value("kp").title(QStringLiteral("Kp (%1 / %2)").arg(outputUnit,gainUnit));
                 rows.value("ki").title(QStringLiteral("Ki (%1 / (%2·s))").arg(outputUnit,gainUnit));
                 rows.value("kd").title(QStringLiteral("Kd (%1·s / %2)").arg(outputUnit,gainUnit));
-                units->setText(QStringLiteral("目标与反馈：%1；执行器输出：%2。控制输入轨迹的数值使用同一目标单位。").arg(feedbackUnit,outputUnit));
-                semantics->setText(effortDrive(drive)
-                    ? QStringLiteral("力 / 力矩 PID：P + I − Kd × 反馈变化率；积分带抗饱和。控制器输出限幅与执行器力 / 力矩、功率、空载速度限制共同生效。")
-                    : QStringLiteral("原速度 PID 保持原有合同：输出是速度给定，不是电机的力 / 力矩上限。旋转 DriveDof 目标为 rad；角度传感器目标为 °，内部换为 rad，输出为 rad/s。"));
+                const QString pidTip = QStringLiteral("目标与反馈：%1；执行器输出：%2（输出限幅 0 表示不限幅）。\n%3")
+                    .arg(feedbackUnit, outputUnit,
+                         effortDrive(drive)
+                             ? QStringLiteral("力 / 力矩 PID：P + I − Kd × 反馈变化率；积分带抗饱和。")
+                             : QStringLiteral("速度 PID：输出为速度给定。"));
+                gains->parentWidget()->setToolTip(pidTip);
+                source->setToolTip(pidTip);
                 auto error = nativeTypedRecordIssue(record, "controllers", document);
                 if (input && record.value("targetInputId").toInt(-1) < 0) error = QStringLiteral("目标来源为控制输入时，必须选择一条有效轨迹。");
                 setProblem(issue,error);
@@ -572,10 +567,8 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
         b.add(target,QStringList{"targetJointId", "motionType", "controlMode"});
         auto* law = b.group("nativeDriveLaw", QStringLiteral("给定函数"));
         b.add(law,QStringList{"expression", "driveTableX", "driveTableY"});
-        auto* unit = message(law,"nativeDriveCommandUnits");
         auto* limits = b.group("nativeDriveLimits",QStringLiteral("执行器限制"));
         b.add(limits,QStringList{"effortLimit", "powerLimit", "noLoadSpeed"});
-        auto* limitHelp = message(limits,"nativeDriveLimitHelp");
         auto* issue = message(outer,"nativeTypedIssue");
         const auto rows = b.rows;
         const auto readers = fields;
@@ -584,15 +577,15 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
                 const auto record = readRecord(original,readers); const bool effort = effortDrive(record);
                 const auto commandUnit = nativeDriveCommandUnit(record);
                 limits->parentWidget()->setVisible(effort);
-                rows.value("effortLimit").title(QStringLiteral("额定力 / 力矩 (%1，0 为不限)").arg(commandUnit));
-                rows.value("powerLimit").title(QStringLiteral("功率限制 (W，0 为不限)"));
+                rows.value("effortLimit").title(QStringLiteral("额定力 / 力矩 (%1)").arg(commandUnit));
+                rows.value("powerLimit").title(QStringLiteral("功率限制 (W)"));
                 rows.value("noLoadSpeed").title(record.value("motionType").toString() == "Rotation"
-                    ? QStringLiteral("空载转速 (°/s，0 为不启用)") : QStringLiteral("空载速度 (mm/s，0 为不启用)"));
-                unit->setText(QStringLiteral("函数与表格纵轴单位：%1；横轴为时间 s。%2").arg(commandUnit,
-                    effort ? QStringLiteral("施加真实力 / 力矩，运动由动力学求解；不会约束为给定位移。") : QStringLiteral("给定运动由约束驱动实施。")));
+                    ? QStringLiteral("空载转速 (°/s)") : QStringLiteral("空载速度 (mm/s)"));
+                law->parentWidget()->setToolTip(QStringLiteral("函数与表格纵轴单位：%1；横轴为时间 s。%2").arg(commandUnit,
+                    effort ? QStringLiteral("施加真实力 / 力矩，运动由动力学求解。") : QStringLiteral("给定运动由约束驱动实施。")));
                 if (auto* table = panel->findChild<QTableWidget*>("native_driveTableX")) table->setHorizontalHeaderLabels({QStringLiteral("时间 (s)")});
                 if (auto* table = panel->findChild<QTableWidget*>("native_driveTableY")) table->setHorizontalHeaderLabels({QStringLiteral("给定值 (%1)").arg(commandUnit)});
-                limitHelp->setText(QStringLiteral("额定值限制力 / 力矩幅值；功率按实际速度计算。空载速度给出驱动方向上的线性力—速度包络，需设置正的额定值；制动仍受额定值与功率限制。0 表示不启用对应限制。"));
+                limits->parentWidget()->setToolTip(QStringLiteral("额定值限制力 / 力矩幅值；功率按实际速度计算；空载速度给出线性力—速度包络（0 表示不启用对应限制）。"));
                 setProblem(issue,nativeTypedRecordIssue(record,"drives",document));
             } catch (const std::exception& error) { setProblem(issue,QString::fromUtf8(error.what())); }
         };

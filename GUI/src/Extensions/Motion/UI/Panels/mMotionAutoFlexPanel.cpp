@@ -76,7 +76,9 @@ namespace MechMainWindow {
         //【附着节点·拾取控件】同边界/集合面板的 mGeneralPickUp 通用控件：
         //节点 ID 列表可见、可增删；留空时"生成mx/保存"自动按运动副收组并回显
         m_attachPickWidget = mGeneralPickUp::createPickWidget(CBBlue);
-        m_attachPickWidget->setDefultTip(QString::fromUtf8("附着节点（留空=自动按运动副收组）"));
+        m_attachPickWidget->setDefultTip(QStringLiteral("请选择"), QStringLiteral("附着节点"));
+        if (m_attachPickWidget->widget())
+            m_attachPickWidget->widget()->setToolTip(QStringLiteral("拾取有限元网格附着节点；留空时自动按关联运动副铰点与影响半径收组"));
         m_attachPickWidget->setPickFilter({ (int)MxFunctions::PickDataType::Node });
         m_attachPickWidget->setAllowedTypes(&MechCommon::pickOnlyNode);
         connect(m_attachPickWidget, &mPickWidgetController::dataChanged, this, [this] {

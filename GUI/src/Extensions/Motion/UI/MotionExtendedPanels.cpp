@@ -280,18 +280,18 @@ namespace MxMotionExt
 
             MechMainWindow::mFramelessDialog dialog(motionDialogParent(parent));
             dialog.setWindowTitle(QStringLiteral("独立接口的运动副分组"));
-            dialog.resize(500, 400);
+            dialog.resize(480, 360);
             auto* layout = new QVBoxLayout();
-            auto* info = new QLabel(QStringLiteral("为连接此柔性体的运动副指定接口组（正整数）。同组运动副共用同一刚性接口片；不同组之间通过共回转四面体网格真实传递弹性变形。留空或取消保持自动按作用点分组。"), &dialog);
-            info->setWordWrap(true);
-            layout->addWidget(info);
+            const QString groupTip = QStringLiteral("为连接此柔性体的运动副指定接口组（正整数）。同组运动副共用同一刚性接口片；不同组之间通过共回转四面体网格真实传递弹性变形。留空或取消保持自动按作用点分组。");
 
             auto* autoChk = new QCheckBox(QStringLiteral("按各运动副作用点自动建立独立接口组"), &dialog);
+            autoChk->setToolTip(groupTip);
             const auto existing = flex.value("interfaceJointGroups").toArray();
             autoChk->setChecked(existing.isEmpty());
             layout->addWidget(autoChk);
 
             auto* table = new QTableWidget(0, 2, &dialog);
+            table->setToolTip(groupTip);
             table->setHorizontalHeaderLabels({QStringLiteral("关联运动副"), QStringLiteral("接口组编号")});
             table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
             layout->addWidget(table, 1);
@@ -372,16 +372,14 @@ namespace MxMotionExt
 
             MechMainWindow::mFramelessDialog dialog(motionDialogParent(parent));
             dialog.setWindowTitle(QStringLiteral("编辑弹簧非线性刚度查表"));
-            dialog.resize(520, 420);
+            dialog.resize(500, 380);
             auto* layout = new QVBoxLayout();
-            auto* info = new QLabel(QStringLiteral("配置至少 2 组严格递增的变形量 x = L - L₀ 与作用力 F 采样点（压缩推开 > 0、拉伸拉回 < 0）。支持直接从 Excel/CSV 粘贴多行；清空全部行可恢复线性刚度。"), &dialog);
-            info->setWordWrap(true);
-            layout->addWidget(info);
 
             const int nRows = std::max(xArr.size(), yArr.size());
             const QString col0Title = torsion ? QStringLiteral("扭转变形角 x (°)") : QStringLiteral("伸缩变形量 x (mm)");
             const QString col1Title = torsion ? QStringLiteral("弹簧力矩 T (N·mm)") : QStringLiteral("弹簧力 F (N)");
             auto* table = new QTableWidget(nRows, 2, &dialog);
+            table->setToolTip(QStringLiteral("配置至少 2 组严格递增的变形量 x = L - L₀ 与作用力 F 采样点（压缩推开 > 0、拉伸拉回 < 0）。支持从 Excel/CSV 粘贴多行；清空全部行恢复线性刚度。"));
             table->setHorizontalHeaderLabels({col0Title, col1Title});
             table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1050,20 +1048,18 @@ namespace MxMotionExt
         auto* exprEdit = new MxFunctions::mCalcLineEdit(inOutExpression, MxFunctions::mCalcLineEdit::CalcMode::Standard, &dlg);
         if (!unitLabel.isEmpty())
             exprEdit->setUnit(unitLabel);
-        exprEdit->setPlaceholderText(QStringLiteral("例如 100*sin(2*pi*t) 或 STEP(t, 0, 0, 1, 50)"));
+        const QString funcTip = QStringLiteral("当下方采样表非空（≥2 行且时间严格递增）时优先按表插值；清空表格则使用表达式 f(t)（t 单位：s，参考时长 %1 s）。例如：100*sin(2*pi*t) 或 STEP(t, 0, 0, 1, 50)")
+                                    .arg(durationSec, 0, 'g', 4);
+        exprEdit->setPlaceholderText(QStringLiteral("例如 100*sin(2*pi*t)"));
+        exprEdit->setToolTip(funcTip);
         exprForm->addRow(new PanelLabel(QStringLiteral("表达式 f(t):")), exprEdit);
         layout->addLayout(exprForm);
-
-        auto* info = new QLabel(QStringLiteral("提示：当下方时间采样表非空（≥2 行且时间严格递增）时优先按采样表插值；支持直接从 Excel/CSV 粘贴多行；清空表格则使用上方表达式 f(t)（t 单位：s，参考时长 %1 s）。")
-                                    .arg(durationSec, 0, 'g', 4),
-                                &dlg);
-        info->setWordWrap(true);
-        layout->addWidget(info);
 
         const int nRows = std::max(inOutTableX.size(), inOutTableY.size());
         const QString col0Title = QStringLiteral("时间 t (s)");
         const QString col1Title = unitLabel.isEmpty() ? QStringLiteral("幅值") : QStringLiteral("幅值 (%1)").arg(unitLabel);
         auto* table = new QTableWidget(nRows, 2, &dlg);
+        table->setToolTip(funcTip);
         table->setHorizontalHeaderLabels({col0Title, col1Title});
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -1170,16 +1166,12 @@ namespace MxMotionExt
             mode->setCurrentIndex(initIdx >= 0 ? initIdx : 0);
             panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
             fold->addRow(QStringLiteral("接口方式:"), mode);
-            auto* help = new QLabel(fold);
-            help->setWordWrap(true);
-            fold->addRow(help);
             const auto updatePendingHelp = [=] {
                 const bool independent = mode->currentData().toString() == QLatin1String("Independent");
                 panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
-                help->setText(independent
+                mode->setToolTip(independent
                     ? QStringLiteral("独立接口采用共回转全有限元网格，各接口之间可真实弹性变形；点击“确定”生成网格后可配置分组。")
                     : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减；点击“确定”生成网格后可三维预览模态振型。"));
-                fold->refreshLayout();
             };
             QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
                 if (mode->currentData().toString() != QLatin1String("Independent")) {
@@ -1202,14 +1194,12 @@ namespace MxMotionExt
             auto* mode = addExtChoice(fold, collection, id, QStringLiteral("analysisType"), QStringLiteral("分析类型:"),
                                       {{"动力学", "Dynamic"}, {"静力平衡", "Static"}, {"预载后动力学", "PreloadedDynamics"}},
                                       QStringLiteral("Dynamic"));
+            mode->setToolTip(QStringLiteral("预载后动力学先建立重力/弹簧预载静平衡构型，再从该构型无缝启动瞬态积分。"));
             QList<QWidget*> fields;
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticMaxIterations"), QStringLiteral("最大迭代数:"), 100, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticTolerance"), QStringLiteral("平衡容差:"), 1e-8, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticConstraintTolerance"), QStringLiteral("约束容差:"), 1e-7, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticStepDamping"), QStringLiteral("步长系数:"), 1.0, true);
-            auto* help = new QLabel(QStringLiteral("预载后动力学先建立重力/弹簧预载静平衡构型，再从该构型无缝启动瞬态积分。"), fold);
-            help->setWordWrap(true);
-            fold->addRow(help);
             const auto updateMode = [mode, fields] {
                 for (auto* f : fields)
                     f->setEnabled(mode->currentData().toString() != QLatin1String("Dynamic"));
@@ -1239,18 +1229,17 @@ namespace MxMotionExt
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"positionAssemblyIterations", v}});
             });
-            addExtChoice(projFold, collection, id, QStringLiteral("mnfIntegratorType"), QStringLiteral("柔体积分器:"),
-                         {{"HHT 自适应积分", "HHT"}, {"线性化隐式欧拉 (闭环稳健)", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
+            auto* mnfIntCmb = addExtChoice(projFold, collection, id, QStringLiteral("mnfIntegratorType"), QStringLiteral("柔体积分器:"),
+                                           {{"HHT 自适应积分", "HHT"}, {"线性化隐式欧拉", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
+            mnfIntCmb->setToolTip(QStringLiteral("外部 MNF 柔性体积分器：HHT 自适应二阶积分或闭环稳健的线性化隐式欧拉积分。"));
             addExtChoice(projFold, collection, id, QStringLiteral("independentPositionProjection"), QStringLiteral("接口投影权重:"),
                          {{"质量加权", "MASS"}, {"质量 + 刚度加权", "MASS_STIFFNESS"}}, QStringLiteral("MASS"));
 
             auto* hydFold = addExtensionSection(container, QStringLiteral("机电液耦合初始化"));
             auto* steadyCheck = new QCheckBox(QStringLiteral("按初始静载平衡液压执行器腔压"), hydFold);
+            steadyCheck->setToolTip(QStringLiteral("启用后在 t=0 自动反算平衡重力与外载所需的液压缸/液压马达 A、B 腔初始压力，并同步关联容腔初压。"));
             steadyCheck->setChecked(scEntity.value("hydraulicSteadyInit").toBool(false));
             hydFold->addRow(steadyCheck);
-            auto* hydHelp = new QLabel(QStringLiteral("启用后在 t=0 自动反算平衡重力与外载所需的液压缸/液压马达 A、B 腔初始压力，并同步关联容腔初压。"), hydFold);
-            hydHelp->setWordWrap(true);
-            hydFold->addRow(hydHelp);
             QObject::connect(steadyCheck, &QCheckBox::toggled, hydFold, [=](bool checked) {
                 ModelData::mModelData* liveMd = nullptr;
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
@@ -1262,10 +1251,7 @@ namespace MxMotionExt
             auto* fold = addExtensionSection(container, QStringLiteral("黏性摩擦"));
             const double initVisc = initRec->extDoc.entity(collection, id).value("friction").toObject().value("viscousCoefficient").toDouble(0.0);
             auto* viscEdit = new MxFunctions::mCalcLineEdit(QString::number(initVisc, 'g', 15), MxFunctions::mCalcLineEdit::CalcMode::NonNegative, fold);
-            auto* unitLbl = new QLabel(fold);
-            unitLbl->setWordWrap(true);
             fold->addRow(QStringLiteral("黏性阻尼:"), viscEdit);
-            fold->addRow(unitLbl);
             QObject::connect(viscEdit, &QLineEdit::editingFinished, fold, [=] {
                 double viscVal = 0.0;
                 if (!evalCalcLineEdit(viscEdit, viscVal, false) || viscVal < 0.0)
@@ -1297,9 +1283,9 @@ namespace MxMotionExt
                 viscEdit->setEnabled(fEnabled);
                 const bool trans = (jType == QLatin1String("Translational"));
                 viscEdit->setUnit(trans ? QStringLiteral("N·s/mm") : QStringLiteral("N·mm·s/rad"));
-                unitLbl->setText(fEnabled
-                    ? QStringLiteral("启用关节摩擦时生效，施加与相对速度成正比的黏性阻尼（%1）。").arg(trans ? QStringLiteral("N·s/mm") : QStringLiteral("N·mm·s/rad"))
-                    : QStringLiteral("请先在上方“摩擦”栏勾选“启用摩擦”，即可设置黏性摩擦系数。"));
+                viscEdit->setToolTip(fEnabled
+                    ? QStringLiteral("施加与关节相对速度成正比的黏性摩擦阻尼（%1）").arg(trans ? QStringLiteral("N·s/mm") : QStringLiteral("N·mm·s/rad"))
+                    : QStringLiteral("请先在上方“摩擦”栏勾选“启用摩擦”后再设置黏性阻尼系数"));
                 fold->refreshLayout();
             };
             QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionJointSig, container, [=](bool, int) { syncJointVisc(); });
@@ -1308,10 +1294,14 @@ namespace MxMotionExt
         else if (collection == QLatin1String("couplings"))
         {
             auto* fold = addExtensionSection(container, QStringLiteral("三维啮合与相位"));
+            const QString meshTip = QStringLiteral("非零压力角与螺旋角会在三维斜齿轮/齿条啮合点真实产生径向分力与轴向推力反力。");
             auto* alphaEdit = addExtNumber(fold, collection, id, QStringLiteral("pressureAngleDeg"), QStringLiteral("压力角 α:"), 0.0, false, QStringLiteral("°"));
             auto* betaEdit = addExtNumber(fold, collection, id, QStringLiteral("helixAngleDeg"), QStringLiteral("螺旋角 β:"), 0.0, false, QStringLiteral("°"));
             auto* phaseEdit = addExtNumber(fold, collection, id, QStringLiteral("phaseDeg"), QStringLiteral("啮合相位:"), 0.0, false, QStringLiteral("°"));
-            auto* checkPhase = new QCheckBox(QStringLiteral("强制保持啮合相位（防跳齿漂移）"), fold);
+            alphaEdit->setToolTip(meshTip);
+            betaEdit->setToolTip(meshTip);
+            auto* checkPhase = new QCheckBox(QStringLiteral("强制保持啮合相位"), fold);
+            checkPhase->setToolTip(QStringLiteral("强制保持齿轮/齿条初始啮合相位，消除长时间积分跳齿漂移。"));
             checkPhase->setChecked(initRec->extDoc.entity(collection, id).value("checkPhase").toBool(false));
             fold->addRow(checkPhase);
             QObject::connect(checkPhase, &QCheckBox::toggled, fold, [=](bool checked) {
@@ -1319,9 +1309,6 @@ namespace MxMotionExt
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"checkPhase", checked}});
             });
-            auto* meshHelp = new QLabel(QStringLiteral("非零压力角与螺旋角会在三维斜齿轮/齿条啮合点真实产生径向分力与轴向推力反力。"), fold);
-            meshHelp->setWordWrap(true);
-            fold->addRow(meshHelp);
             const auto syncCoupling = [=] {
                 ModelData::mModelData* liveMd = nullptr;
                 auto* liveRec = currentSyncedRecord(&liveMd);
@@ -1343,18 +1330,15 @@ namespace MxMotionExt
         else if (collection == QLatin1String("springs"))
         {
             auto* fold = addExtensionSection(container, QStringLiteral("非线性刚度查表"));
-            auto* summary = new QLabel(fold);
-            summary->setWordWrap(true);
-            fold->addRow(summary);
             auto* btnRow = new QWidget(fold);
             auto* btnLayout = new QHBoxLayout(btnRow);
             btnLayout->setContentsMargins(0, 0, 0, 0);
             btnLayout->setSpacing(MxFunctions::UiMetrics::rowGap());
-            auto* editBtn = new QPushButton(QStringLiteral("编辑变形量—力查表…"), btnRow);
-            auto* clearBtn = new QPushButton(QStringLiteral("清空查表"), btnRow);
+            auto* editBtn = new QPushButton(QStringLiteral("编辑查表…"), btnRow);
+            auto* clearBtn = new QPushButton(QStringLiteral("清空"), btnRow);
             styleMotionSecondaryButton(editBtn);
             styleMotionSecondaryButton(clearBtn);
-            btnLayout->addWidget(editBtn);
+            btnLayout->addWidget(editBtn, 1);
             btnLayout->addWidget(clearBtn);
             fold->addRow(btnRow);
 
@@ -1367,7 +1351,10 @@ namespace MxMotionExt
                 const auto tx = sObj.value("tableX").toArray();
                 const bool torsion = sObj.value("springType").toString() == QLatin1String("Torsional");
                 clearBtn->setEnabled(!tx.isEmpty());
-                summary->setText(tx.isEmpty()
+                editBtn->setText(tx.isEmpty()
+                    ? QStringLiteral("编辑查表…")
+                    : QStringLiteral("编辑查表 (%1 点)…").arg(tx.size()));
+                editBtn->setToolTip(tx.isEmpty()
                     ? QStringLiteral("当前未配置查表，使用上方线性刚度或力函数表达式。")
                     : QStringLiteral("已启用非线性查表：共 %1 组（%2）采样点，优先于常数刚度生效。")
                           .arg(tx.size()).arg(torsion ? QStringLiteral("°, N·mm") : QStringLiteral("mm, N")));
@@ -1403,7 +1390,8 @@ namespace MxMotionExt
             const auto actBodyCom = initRec->extDoc.entity("bodies", cRow.value("actionBodyId").toInt(-1)).value("centerOfMass").toObject();
             const auto basBodyCom = initRec->extDoc.entity("bodies", cRow.value("baseBodyId").toInt(-1)).value("centerOfMass").toObject();
 
-            auto* enableChk = new QCheckBox(QStringLiteral("启用解析球/盒接触（高速精确 SMC 碰撞）"), fold);
+            auto* enableChk = new QCheckBox(QStringLiteral("启用解析球/盒接触"), fold);
+            enableChk->setToolTip(QStringLiteral("使用解析球体/长方体几何执行高速精确 SMC 碰撞计算"));
             enableChk->setChecked(hasAnalytic);
             fold->addRow(enableChk);
 
@@ -1552,9 +1540,6 @@ namespace MxMotionExt
             auto* effort = addExtNumber(fold, collection, id, QStringLiteral("effortLimit"), QStringLiteral("额定输出:"), 0.0);
             auto* power = addExtNumber(fold, collection, id, QStringLiteral("powerLimit"), QStringLiteral("功率限制:"), 0.0, false, QStringLiteral("W"));
             auto* speed = addExtNumber(fold, collection, id, QStringLiteral("noLoadSpeed"), QStringLiteral("空载速度:"), 0.0);
-            auto* units = new QLabel(fold);
-            units->setWordWrap(true);
-            fold->addRow(units);
             const auto updateDriveExt = [=] {
                 ModelData::mModelData* liveMd = nullptr;
                 auto* liveRec = currentSyncedRecord(&liveMd);
@@ -1569,11 +1554,14 @@ namespace MxMotionExt
                 speed->setEnabled(enabled);
                 effort->setUnit(enabled ? (isForce ? QStringLiteral("N") : QStringLiteral("N·mm")) : QString());
                 speed->setUnit(enabled ? (isForce ? QStringLiteral("mm/s") : QStringLiteral("°/s")) : QString());
-                units->setText(enabled
+                const QString tipText = enabled
                     ? QStringLiteral("额定输出单位 %1，空载速度单位 %2；0 表示不限制。")
                           .arg(isForce ? QStringLiteral("N") : QStringLiteral("N·mm"),
                                isForce ? QStringLiteral("mm/s") : QStringLiteral("°/s"))
-                    : QStringLiteral("在控制模式中选择力或力矩后，可设置额定输出、功率和空载速度包络限制。"));
+                    : QStringLiteral("在控制模式中选择力或力矩后，可设置额定输出、功率和空载速度包络限制。");
+                effort->setToolTip(tipText);
+                power->setToolTip(tipText);
+                speed->setToolTip(tipText);
                 fold->refreshLayout();
             };
             QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionDriveSig, container, [=](bool, int) { updateDriveExt(); });
@@ -1587,15 +1575,14 @@ namespace MxMotionExt
                                       QStringLiteral("SharedBody"));
             mode->setObjectName(QStringLiteral("mxAutoFlexInterfaceModeCombo"));
             auto* groupsBtn = new QPushButton(QStringLiteral("设置运动副接口分组…"), fold);
+            groupsBtn->setToolTip(QStringLiteral("为连接此柔性体的运动副手动划分独立接口组；留空自动按各副点分组。"));
             styleMotionSecondaryButton(groupsBtn);
             fold->addRow(groupsBtn);
             auto* inspectBtn = new QPushButton(QStringLiteral("检查真实模态振型…"), fold);
             inspectBtn->setObjectName(QStringLiteral("nativeInspectModes"));
+            inspectBtn->setToolTip(QStringLiteral("三维预览各阶固有频率、周期与归一化模态振型动画，支持导出 CSV。"));
             styleMotionSecondaryButton(inspectBtn);
             fold->addRow(inspectBtn);
-            auto* help = new QLabel(fold);
-            help->setWordWrap(true);
-            fold->addRow(help);
 
             QObject::connect(groupsBtn, &QPushButton::clicked, container, [=] { editAutoFlexInterfaceGroupsDialog(panel, id); });
             QObject::connect(inspectBtn, &QPushButton::clicked, container, [=] { inspectAutoFlexModesInteractive(panel, id); });
@@ -1603,9 +1590,9 @@ namespace MxMotionExt
             const auto updateFlexExt = [=] {
                 const bool independent = mode->currentData().toString() == QLatin1String("Independent");
                 groupsBtn->setVisible(independent);
-                help->setText(independent
+                mode->setToolTip(independent
                     ? QStringLiteral("独立接口采用共回转全有限元网格，各接口之间可真实弹性变形；每片至少需 3 个不共线节点。")
-                    : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减；模态检查器可三维预览各阶频率与归一化振型云图。"));
+                    : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减（6 + M 自由度高速求解）。"));
                 fold->refreshLayout();
             };
             QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
@@ -1622,9 +1609,10 @@ namespace MxMotionExt
 
         if (QStringList{"scenarios", "drives", "sensors", "controllers", "autoFlexBodies"}.contains(collection))
         {
-            auto* fold = addExtensionSection(container, QStringLiteral("配置检查"));
+            auto* fold = addExtensionSection(container, QStringLiteral("参数告警"));
             auto* status = new QLabel(fold);
             status->setWordWrap(true);
+            status->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::warning().name()));
             fold->addRow(status);
             const auto updateCheck = [=] {
                 ModelData::mModelData* liveMd = nullptr;
@@ -1632,27 +1620,15 @@ namespace MxMotionExt
                 if (!liveRec)
                     return;
                 const auto row = liveRec->extDoc.entity(collection, id);
-                QString text = MotionOcc::nativeTypedRecordIssue(row, collection, liveRec->extDoc);
-                if (collection == QLatin1String("sensors") && text.isEmpty())
-                    text = QStringLiteral("测量单位：%1").arg(MotionOcc::nativeSensorQuantityUnit(row, liveRec->extDoc));
+                QString issue = MotionOcc::nativeTypedRecordIssue(row, collection, liveRec->extDoc);
                 if (collection == QLatin1String("autoFlexBodies") && row.value("interfaceMode").toString() == QLatin1String("Independent") && row.value("dampingType").toInt() == 1)
-                    text = QStringLiteral("独立接口全有限元不能使用模态阻尼比，请选择无阻尼或瑞利阻尼。");
-                if (collection == QLatin1String("controllers") && text.isEmpty())
+                    issue = QStringLiteral("独立接口全有限元不支持模态阻尼比，请改选无阻尼或瑞利阻尼。");
+                const bool hasIssue = !issue.isEmpty();
+                fold->setVisible(hasIssue);
+                if (hasIssue && status->text() != issue)
                 {
-                    const auto drive = liveRec->extDoc.entity("drives", row.value("targetDriveId").toInt(-1));
-                    const bool angular = drive.value("motionType").toString() == QLatin1String("Rotation");
-                    const QString feedback = row.value("feedbackSource").toString() == QLatin1String("Sensor")
-                        ? MotionOcc::nativeSensorQuantityUnit(liveRec->extDoc.entity("sensors", row.value("feedbackSensorId").toInt(-1)), liveRec->extDoc)
-                        : row.value("feedbackType").toString() == QLatin1String("Velocity")
-                            ? (angular ? QStringLiteral("°/s") : QStringLiteral("mm/s"))
-                            : (angular ? QStringLiteral("°") : QStringLiteral("mm"));
-                    text = QStringLiteral("目标与反馈：%1；控制输出：%2。").arg(feedback, MotionOcc::nativeDriveCommandUnit(drive));
-                }
-                if (text.isEmpty())
-                    text = QStringLiteral("配置参数通过当前检查。");
-                if (status->text() != text)
-                {
-                    status->setText(text);
+                    status->setText(issue);
+                    status->setToolTip(issue);
                     fold->refreshLayout();
                 }
             };
@@ -1786,14 +1762,19 @@ namespace MxMotionExt
             const int nJointBindings = row.contains("jointBindings")
                 ? row.value("jointBindings").toObject().size()
                 : row.value("jointNodeBindings").toObject().size();
-            auto* infoLbl = new QLabel(QStringLiteral("MNF 文件：%1\n关联运动体：%2\n已绑定接口节点副数：%3")
-                                           .arg(mnfFile.isEmpty() ? QStringLiteral("(内嵌资产)") : mnfFile, targetBodyName)
-                                           .arg(nJointBindings),
-                                       sec);
-            infoLbl->setWordWrap(true);
-            sec->addRow(infoLbl);
+            const QString mnfTip = QStringLiteral("MNF 文件：%1\n关联运动体：%2\n已绑定接口节点副数：%3")
+                                       .arg(mnfFile.isEmpty() ? QStringLiteral("(内嵌资产)") : mnfFile, targetBodyName)
+                                       .arg(nJointBindings);
+            nameEdit->setToolTip(mnfTip);
+            auto* bodyValLbl = new QLabel(targetBodyName, sec);
+            bodyValLbl->setToolTip(mnfTip);
+            sec->addRow(new PanelLabel(QStringLiteral("目标刚体:")), bodyValLbl);
+            auto* bindCntLbl = new QLabel(QStringLiteral("%1 个").arg(nJointBindings), sec);
+            bindCntLbl->setToolTip(mnfTip);
+            sec->addRow(new PanelLabel(QStringLiteral("接口绑定:")), bindCntLbl);
 
-            auto* rebindBtn = new QPushButton(QStringLiteral("查看振型 / 重新绑定运动副接口…"), sec);
+            auto* rebindBtn = new QPushButton(QStringLiteral("查看振型 / 绑定接口…"), sec);
+            rebindBtn->setToolTip(mnfTip);
             styleMotionSecondaryButton(rebindBtn);
             sec->addRow(rebindBtn);
             bodyLayout->addWidget(sec);
@@ -1846,7 +1827,7 @@ namespace MxMotionExt
         auto commitLive = std::make_shared<std::function<void()>>();
 
         const bool isHyd = isMultiphysicsCircuitCollection(m_collection);
-        QPointer<QLabel> mpSummaryLabel;
+        QPointer<QPushButton> mpLocateBtn;
         auto refreshMpSummary = std::make_shared<std::function<void()>>();
 
         const auto addSec = [&](const QString& title) {
@@ -1858,11 +1839,8 @@ namespace MxMotionExt
         if (isHyd)
         {
             auto* locSec = addSec(QStringLiteral("回路联动"));
-            mpSummaryLabel = new QLabel(locSec);
-            mpSummaryLabel->setWordWrap(true);
-            locSec->addRow(mpSummaryLabel);
-
             auto* locateBtn = new QPushButton(QStringLiteral("在回路原理图中定位"), locSec);
+            mpLocateBtn = locateBtn;
             styleMotionSecondaryButton(locateBtn);
             locSec->addRow(locateBtn);
             const QString colCopy = m_collection;
@@ -2878,30 +2856,33 @@ namespace MxMotionExt
             syncInt();
         }
 
-        // 实时配置检查栏（替代旧保存/取消按钮，所有参数修改即时落盘）
-        auto* checkSec = addSec(QStringLiteral("配置检查"));
+        // 仅在存在配置冲突/参数告警时显示告警分组，正常状态下隐藏以保持面板整洁
+        auto* checkSec = addSec(QStringLiteral("参数告警"));
         auto* checkLbl = new QLabel(checkSec);
         checkLbl->setWordWrap(true);
+        checkLbl->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::warning().name()));
         checkSec->addRow(checkLbl);
 
         const QString colCopy = m_collection;
         const int eidCopy = m_entityId;
-        const auto refreshCheckAndSummary = [mpSummaryLabel, checkLbl, checkSec, savedRow, colCopy] {
+        const auto refreshCheckAndSummary = [mpLocateBtn, checkLbl, checkSec, savedRow, colCopy] {
             ModelData::mModelData* liveMd = nullptr;
             auto* liveRec = currentSyncedRecord(&liveMd);
             if (!liveRec)
                 return;
-            if (mpSummaryLabel)
-                mpSummaryLabel->setText(multiphysicsConnectionSummary(liveRec->extDoc, colCopy, *savedRow));
+            if (mpLocateBtn)
+                mpLocateBtn->setToolTip(multiphysicsConnectionSummary(liveRec->extDoc, colCopy, *savedRow));
             if (checkLbl)
             {
                 const QString issue = MotionOcc::nativeTypedRecordIssue(*savedRow, colCopy, liveRec->extDoc);
-                checkLbl->setText(issue.isEmpty() ? QStringLiteral("配置参数通过当前检查。") : issue);
-                checkLbl->setStyleSheet(QStringLiteral("color: %1;")
-                                            .arg(issue.isEmpty()
-                                                     ? MxFunctions::UiPalette::mutedHex()
-                                                     : MxFunctions::UiPalette::warning().name()));
-                checkSec->refreshLayout();
+                const bool hasIssue = !issue.isEmpty();
+                checkSec->setVisible(hasIssue);
+                if (hasIssue)
+                {
+                    checkLbl->setText(issue);
+                    checkLbl->setToolTip(issue);
+                    checkSec->refreshLayout();
+                }
             }
         };
 
@@ -3115,8 +3096,8 @@ namespace MxMotionExt
             || foundRes->second->frames.empty())
         {
             auto* sec = new FoldSection(QStringLiteral("多体结果与载荷工况导出"), m_bodyContainer);
-            auto* tip = new QLabel(QStringLiteral("当前尚无已完成的原生求解结果。请先在“求解”页运行动力学或静力平衡求解，再导出时间历程 CSV、Nastran BDF 载荷卡片或连杆同步特征工况 JSON。"), sec);
-            tip->setWordWrap(true);
+            auto* tip = new QLabel(QStringLiteral("尚无求解结果"), sec);
+            tip->setToolTip(QStringLiteral("请先在“求解”页运行动力学或静力平衡求解，再导出时间历程 CSV、Nastran BDF 载荷卡片或连杆同步特征工况 JSON。"));
             sec->addRow(tip);
             bodyLayout->addWidget(sec);
             return;
