@@ -88,7 +88,7 @@ namespace MechMainWindow
 
         // --- 核心动画渲染逻辑 ---
         void renderCurrentFrame();
-        void renderFlexBodies();  //【刚柔耦合】柔体变形网格每帧驱动
+        void renderFlexBodies(int frame1Idx, int frame2Idx, double fraction);  //【刚柔耦合】柔体变形网格每帧驱动
 
         // --- 曲线联动（曲线窗显示与标记） ---
         void updateCurveMarker(double time);
@@ -114,9 +114,12 @@ namespace MechMainWindow
         //【刚柔耦合】变形云图图例（复用前处理视口色带窗口：蓝(min)→红(max)，与顶点着色同渐变；
         // 色标逐帧自适应：每帧按当前帧实际最大弹性变形刷新）
         void showFlexDeformLegend(double maxElastic);
+        void updateFlexLegendValues(double minVal, double maxVal);
         void hideFlexDeformLegend();
-        //【刚柔耦合】计算柔体全程最大弹性变形（图例初值与数字格式选择用，一次遍历）
-        static double computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb);
+        //【刚柔耦合】计算柔体全程最大变形（随整体位移/弹性变形口径计算，供统一色标上限与数值格式选择）
+        static double computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
+                                        bool totalDispMode = false,
+                                        const QVector<double>& weights = QVector<double>());
 
 	private slots:
 		//切换视口	
@@ -171,7 +174,9 @@ namespace MechMainWindow
         std::map<int, double> m_flexMaxElastic;      //【刚柔耦合】bodyId→全程最大弹性变形（图例初值/数字格式选择用）
         std::map<int, QVector<double>> m_flexNodeWeights; //【刚柔耦合】bodyId→节点集总体积权（NX 口径加权拟合用）
         std::map<int, mMotionFlexBridge::FreeModeData> m_flexFreeModes; //【UG 口径】bodyId→自由基模态数据
+        double m_flexLegendShownMin = -1.0;          //【刚柔耦合】图例当前显示的本帧色标下限
         double m_flexLegendShownMax = -1.0;          //【刚柔耦合】图例当前显示的本帧色标上限（同帧不重刷）
+        bool m_flexLegendDescending = true;          //【刚柔耦合】色标刻度数组是否自上而下递减排列
         qint64 m_lastUpdateTime = 0; // 上一次渲染的时间戳 (毫秒)
 
         // ==================== 曲线联动 ====================

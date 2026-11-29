@@ -123,6 +123,8 @@
         <file alias="Icon/Motion/tyre.png">resource/Icon/Motion/tyre.png</file>
         <file alias="Icon/Motion/undercart.png">resource/Icon/Motion/undercart.png</file>
         <file alias="Icon/Motion/vertical.png">resource/Icon/Motion/vertical.png</file>
+        <file alias="Icon/fanxiang1@3x.png">resource/Icon/fanxiang1@3x.png</file>
+        <file alias="Icon/fanxiang2@3x.png">resource/Icon/fanxiang2@3x.png</file>
         <file alias="Icon/start_Motion.png">resource/Icon/start_Motion.png</file>
         <file alias="Icon/关于_Motion.png">resource/Icon/about_Motion.png</file>
     </qresource>

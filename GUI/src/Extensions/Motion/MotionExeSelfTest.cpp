@@ -8,11 +8,17 @@
 #include "MotionPanelHub.h"
 #include "MotionSolverController.h"
 #include "MotionUiHelpers.h"
+#include "MotionWorkbenchSignals.h"
 #include "NativeMnfPreview.h"
 #include "NativeMotionDocument.h"
 #include "mMotionAnimationPanel.h"
+#include "mMotionBody.h"
+#include "mMotionJointBasic.h"
 #include "mMotionJointPanel.h"
+#include "mMotionJointSymbolHelper.h"
+#include "mMotionRefMap.h"
 #include "mMotionResultData.h"
+#include "mMotionScenario.h"
 
 #include "IRibbonHost.h"
 #include "PickCommonFunction.h"
@@ -47,6 +53,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -58,6 +65,7 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QOpenGLWidget>
+#include <QPainter>
 #include <QProcess>
 #include <QPushButton>
 #include <QSlider>
@@ -68,6 +76,7 @@
 #include <QTreeView>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 namespace MxMotionExt
@@ -163,6 +172,659 @@ namespace MxMotionExt
             }
             return diff;
         }
+        QImage captureCompositeWindow(QMainWindow* mainWindow)
+        {
+            if (!mainWindow)
+                return QImage();
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+            {
+                if (auto* pre = vm->getPreRenderWidget())
+                {
+                    pre->updatePaint();
+                    if (auto* glw = qobject_cast<QOpenGLWidget*>(pre->getOsgWidget()))
+                        glw->update();
+                }
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+
+            QPixmap winPix = mainWindow->grab();
+            const qreal dpr = winPix.devicePixelRatio();
+            QImage canvas = winPix.toImage().convertToFormat(QImage::Format_RGB32);
+
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+            {
+                if (auto* pre = vm->getPreRenderWidget())
+                {
+                    if (auto* glw = qobject_cast<QOpenGLWidget*>(pre->getOsgWidget()))
+                    {
+                        if (glw->isVisible() && glw->width() > 10 && glw->height() > 10)
+                        {
+                            const QImage glImg = glw->grabFramebuffer();
+                            if (!glImg.isNull())
+                            {
+                                const QPoint tl = glw->mapTo(mainWindow, QPoint(0, 0));
+                                const QRect targetRect(
+                                    qRound(tl.x() * dpr),
+                                    qRound(tl.y() * dpr),
+                                    qRound(glw->width() * dpr),
+                                    qRound(glw->height() * dpr));
+                                QPainter painter(&canvas);
+                                painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                                painter.drawImage(targetRect, glImg);
+                            }
+                        }
+                    }
+                }
+            }
+            const int evenW = canvas.width() & ~1;
+            const int evenH = canvas.height() & ~1;
+            if (evenW != canvas.width() || evenH != canvas.height())
+                canvas = canvas.copy(0, 0, evenW, evenH);
+            return canvas;
+        }
+
+        struct Mp4PipeRecorder
+        {
+            QProcess proc;
+            QString finalPath;
+            QString tempPath;
+            int width = 0;
+            int height = 0;
+            int fps = 30;
+            int framesWritten = 0;
+
+            bool start(QMainWindow* mw, const QString& mp4Path, int targetFps = 30)
+            {
+                fps = targetFps;
+                framesWritten = 0;
+                finalPath = mp4Path;
+                static int s_recSeq = 0;
+                tempPath = QDir::temp().filePath(QStringLiteral("mxmotion_demo_rec_%1_%2.mp4")
+                                                     .arg(QCoreApplication::applicationPid())
+                                                     .arg(++s_recSeq));
+
+                const QImage first = captureCompositeWindow(mw);
+                if (first.isNull())
+                    return false;
+                width = first.width();
+                height = first.height();
+
+                QString ffmpegExe = QStringLiteral("E:/codex/UG/mxmotion/.local/base-ws-20261127/ThirdLib/thirdparty_release/FFmpeg/bin/ffmpeg.exe");
+                if (!QFileInfo::exists(ffmpegExe))
+                    ffmpegExe = QStringLiteral("ffmpeg");
+
+                QDir().mkpath(QFileInfo(finalPath).absolutePath());
+                QFile::remove(finalPath);
+                QFile::remove(tempPath);
+
+                proc.setProcessChannelMode(QProcess::MergedChannels);
+                proc.start(ffmpegExe, {
+                    QStringLiteral("-y"),
+                    QStringLiteral("-f"), QStringLiteral("rawvideo"),
+                    QStringLiteral("-pixel_format"), QStringLiteral("bgr0"),
+                    QStringLiteral("-video_size"), QStringLiteral("%1x%2").arg(width).arg(height),
+                    QStringLiteral("-framerate"), QString::number(fps),
+                    QStringLiteral("-i"), QStringLiteral("-"),
+                    QStringLiteral("-c:v"), QStringLiteral("h264_mf"),
+                    QStringLiteral("-b:v"), QStringLiteral("10M"),
+                    QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+                    QDir::toNativeSeparators(tempPath)
+                });
+                if (!proc.waitForStarted(10000))
+                    return false;
+                writeImage(first, 1);
+                return proc.state() == QProcess::Running;
+            }
+
+            void writeImage(const QImage& raw, int repeatCount = 1)
+            {
+                if (proc.state() != QProcess::Running || raw.isNull())
+                    return;
+                QImage frame = (raw.width() == width && raw.height() == height && raw.format() == QImage::Format_RGB32)
+                    ? raw
+                    : raw.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+                const qint64 bytesPerRow = static_cast<qint64>(width) * 4;
+                QByteArray packed;
+                packed.resize(static_cast<int>(bytesPerRow * height));
+                for (int y = 0; y < height; ++y)
+                    std::memcpy(packed.data() + y * bytesPerRow, frame.constScanLine(y), static_cast<std::size_t>(bytesPerRow));
+                for (int k = 0; k < repeatCount; ++k)
+                {
+                    proc.write(packed);
+                    ++framesWritten;
+                }
+                while (proc.bytesToWrite() > 16 * 1024 * 1024)
+                    proc.waitForBytesWritten(2000);
+            }
+
+            void hold(QMainWindow* mw, double seconds)
+            {
+                const int count = std::max(1, qRound(seconds * fps));
+                const QImage img = captureCompositeWindow(mw);
+                writeImage(img, count);
+            }
+
+            void captureFrame(QMainWindow* mw)
+            {
+                writeImage(captureCompositeWindow(mw), 1);
+            }
+
+            bool finish()
+            {
+                if (proc.state() != QProcess::NotRunning)
+                {
+                    proc.closeWriteChannel();
+                    proc.waitForFinished(120000);
+                }
+                if (proc.exitCode() != 0 || !QFileInfo::exists(tempPath))
+                {
+                    std::cout << "[FFMPEG-ERR] " << QString::fromUtf8(proc.readAll()).toUtf8().constData() << std::endl;
+                    return false;
+                }
+                QFile::remove(finalPath);
+                const bool moved = QFile::rename(tempPath, finalPath) || QFile::copy(tempPath, finalPath);
+                QFile::remove(tempPath);
+                return moved && QFileInfo(finalPath).size() > 1024;
+            }
+        };
+
+        void setIsoFitViewport(bool rotateFromDefaultTop = false)
+        {
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+            {
+                if (auto* pre = vm->getPreRenderWidget())
+                {
+                    if (rotateFromDefaultTop)
+                    {
+                        pre->slotSetRotate_ByButton(-75.0f, mxr::ModeGeomTransf::X_AXIS_PLUS);
+                        pre->slotSetRotate_ByButton(18.0f, mxr::ModeGeomTransf::Z_AXIS_PLUS);
+                    }
+                    pre->FitView();
+                    if (auto cam = pre->getCameraController())
+                        cam->immediateToTargetState();
+                    pre->updatePaint();
+                }
+            }
+            pumpEventsMs(100);
+        }
+
+        void runFourBarDemoRecording(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            std::function<void(bool)> setHideDisabledCallback,
+            const QString& outDir)
+        {
+            if (mainWindow)
+            {
+                mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                mainWindow->resize(1760, 1020);
+                mainWindow->showNormal();
+                mainWindow->lower();
+                pumpEventsMs(350);
+            }
+            if (setHideDisabledCallback)
+                setHideDisabledCallback(false);
+
+            auto* modalGuard = new QTimer(qApp);
+            QObject::connect(modalGuard, &QTimer::timeout, qApp, []() {
+                QWidget* activeModal = QApplication::activeModalWidget();
+                if (auto* fmb = qobject_cast<MechMainWindow::mFramelessMessageBox*>(activeModal))
+                    fmb->accept();
+                else if (auto* mb = qobject_cast<QMessageBox*>(activeModal))
+                    mb->accept();
+            });
+            modalGuard->start(100);
+
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree();
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+
+            const QString stepPath = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step");
+            const QString userJsonPath = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json");
+            const QString jsonPath = QFileInfo::exists(userJsonPath)
+                ? userJsonPath
+                : QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json");
+            const QString vid1Path = outDir + QStringLiteral("/四连杆_从零建模到刚柔耦合动画.mp4");
+            const QString vid2Path = outDir + QStringLiteral("/四连杆_导入JSON到刚柔耦合动画.mp4");
+
+            // =========================================================================
+            // 视频 1：四连杆从头到尾导入几何 -> 创建运动体/旋转副/驱动/自动柔性体 -> 刚柔耦合求解 -> 播放动画
+            // =========================================================================
+            treeView->clearCurrentModelData();
+            hub->uneditAll(true);
+            ribbonHost->switchToPage(QStringLiteral("几何"));
+            pumpEventsMs(200);
+
+            Mp4PipeRecorder rec1;
+            const bool okStart1 = rec1.start(mainWindow, vid1Path, 30);
+            std::cout << "[REC-1] start=" << okStart1 << " -> " << vid1Path.toUtf8().constData() << std::endl;
+            rec1.hold(mainWindow, 0.8);
+
+            // 1) 导入几何 fourbar-flex.step + 等轴测自适应视图
+            auto* vm1 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* md1 = vm1 ? vm1->getModelData() : nullptr;
+            if (md1 && md1->getGeoManager())
+            {
+                md1->getGeoManager()->importGeoFileSync(stepPath, QFileInfo(stepPath).fileName(), true);
+                pumpEventsMs(250);
+                setIsoFitViewport(true);
+                treeView->expandAll();
+                pumpEventsMs(150);
+            }
+            rec1.hold(mainWindow, 1.4);
+
+            // 2) 体定义：一键生成运动体 -> 依次命名为固定底座、左摇杆、上跨柔性连杆、右摇杆，并逐个打开参数面板高亮展示
+            ribbonHost->switchToPage(QStringLiteral("体定义"));
+            pumpEventsMs(120);
+            rec1.hold(mainWindow, 0.6);
+
+            hub->createBodiesOneKey(false);
+            pumpEventsMs(200);
+            treeView->expandAll();
+            rec1.hold(mainWindow, 0.9);
+
+            auto& storeRec1 = MotionModelStore::instance().ensure(md1->getModelDataID());
+            int groundId = -1, leftCrankId = -1, flexCouplerId = -1, rightRockerId = -1;
+            for (int bid : storeRec1.bodies.getAllIDs())
+            {
+                auto* b = storeRec1.bodies.getData(bid);
+                if (!b) continue;
+                const QVector3D com = b->getCenterOfMass();
+                if (com.z() < 15.0f) groundId = bid;
+                else if (com.x() < 20.0f) leftCrankId = bid;
+                else if (com.z() > 60.0f) flexCouplerId = bid;
+                else rightRockerId = bid;
+            }
+            struct BodySetup { int id; QString name; bool fixed; };
+            const std::vector<BodySetup> bodySetups{
+                {groundId, QStringLiteral("固定底座"), true},
+                {leftCrankId, QStringLiteral("左摇杆"), false},
+                {flexCouplerId, QStringLiteral("上跨柔性连杆"), false},
+                {rightRockerId, QStringLiteral("右摇杆"), false}
+            };
+            for (const auto& bs : bodySetups)
+            {
+                if (bs.id < 0) continue;
+                if (auto* b = storeRec1.bodies.getData(bs.id))
+                {
+                    storeRec1.resetMotionName(MxFunctions::Physical_MotionBody, b->getName(), bs.name);
+                    b->setIsFixed(bs.fixed);
+                    emit MotionWorkbenchSignals::instance()->createUpdateMotionBodySig(false, bs.id);
+                }
+                emit MxFunctions::mGlobalSignals::getInstance()->updateModelTree();
+                treeView->expandAll();
+                hub->openEditBody(bs.id);
+                pumpEventsMs(150);
+                rec1.hold(mainWindow, 0.85);
+            }
+
+            // 3) 运动副与约束：依次创建 4 个旋转副并显示三维副符号与反向按钮
+            ribbonHost->switchToPage(QStringLiteral("运动副与约束"));
+            pumpEventsMs(120);
+            struct JointSetup { int actionId; int baseId; QVector3D origin; };
+            const std::vector<JointSetup> jointSetups{
+                {leftCrankId,   groundId,      QVector3D(0.0f, 0.0f, 0.0f)},
+                {flexCouplerId, leftCrankId,   QVector3D(0.0f, 0.0f, 50.0f)},
+                {flexCouplerId, rightRockerId, QVector3D(100.0f, 0.0f, 100.0f)},
+                {rightRockerId, groundId,      QVector3D(100.0f, 0.0f, 0.0f)}
+            };
+            int joint1Id = -1;
+            for (size_t ji = 0; ji < jointSetups.size(); ++ji)
+            {
+                const auto& js = jointSetups[ji];
+                hub->openNewJoint(MxFunctions::JointType::Revolute);
+                pumpEventsMs(80);
+                const int jid = storeRec1.joints.getAllIDs().back();
+                if (ji == 0) joint1Id = jid;
+                if (auto* jb = dynamic_cast<MechMotionData::mMotionJointBasic*>(storeRec1.joints.getData(jid)))
+                {
+                    MechMainWindow::mMotionRefMap::set(MxFunctions::Physical_MotionJoint, jid, MxFunctions::Physical_MotionBody, MxFunctions::MapRelation_MotionActionBody, js.actionId);
+                    MechMainWindow::mMotionRefMap::set(MxFunctions::Physical_MotionJoint, jid, MxFunctions::Physical_MotionBody, MxFunctions::MapRelation_MotionBaseBody, js.baseId);
+                    jb->setOrigin(js.origin);
+                    jb->setAxis(QVector3D(0.0f, -1.0f, 0.0f));
+                    emit MotionWorkbenchSignals::instance()->createUpdateMotionJointSig(false, jid);
+                }
+                treeView->expandAll();
+                hub->openEditJoint(jid);
+                pumpEventsMs(150);
+                rec1.hold(mainWindow, 0.85);
+            }
+
+            // 4) 驱动：在旋转副_1 上创建 360 °/s 速度驱动（1 秒完整回转 360°）
+            ribbonHost->switchToPage(QStringLiteral("驱动"));
+            pumpEventsMs(120);
+            hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity);
+            pumpEventsMs(80);
+            const int driveId = storeRec1.drives.getAllIDs().back();
+            if (auto* drv = dynamic_cast<MechMotionData::mMotionJointDrive*>(storeRec1.drives.getData(driveId)))
+            {
+                MechMainWindow::mMotionRefMap::set(MxFunctions::Physical_MotionDrive, driveId, MxFunctions::Physical_MotionJoint, MxFunctions::MapRelation_None, joint1Id);
+                drv->setMotionType(MechMotionData::DriveMotionType::Rotation);
+                drv->setControlMode(MechMotionData::DriveControlMode::Velocity);
+                drv->setExpression(QStringLiteral("360"));
+                emit MotionWorkbenchSignals::instance()->createUpdateMotionDriveSig(false, driveId);
+            }
+            treeView->expandAll();
+            hub->openEditDrive(driveId);
+            pumpEventsMs(150);
+            rec1.hold(mainWindow, 1.0);
+
+            // 5) 柔性体：新建自动柔性体，目标刚体=上跨柔性连杆，单元尺寸=10mm，独立接口全有限元，点击“确定”生成无穿透体网格
+            ribbonHost->switchToPage(QStringLiteral("柔性体"));
+            pumpEventsMs(120);
+            hub->openNewAutoFlex();
+            pumpEventsMs(150);
+            if (QWidget* afW = infoWin ? infoWin->currentMainWidget() : nullptr)
+            {
+                for (auto* cmb : afW->findChildren<QComboBox*>())
+                {
+                    const int idx = cmb->findData(flexCouplerId);
+                    if (idx >= 0 && cmb->itemText(idx) == QStringLiteral("上跨柔性连杆"))
+                    {
+                        cmb->setCurrentIndex(idx);
+                        break;
+                    }
+                }
+                for (auto* dsb : afW->findChildren<QDoubleSpinBox*>())
+                {
+                    if (dsb->suffix().contains(QStringLiteral("mm")) && std::abs(dsb->value() - 5.0) < 1e-3)
+                        dsb->setValue(6.0);
+                    else if (dsb->suffix().contains(QStringLiteral("mm")) && std::abs(dsb->value() < 1e-3 ? 0.0 : dsb->value() - 10.0) < 1e-3)
+                        dsb->setValue(14.0);
+                    else if (dsb->suffix().contains(QStringLiteral("mm")) && std::abs(dsb->value()) < 1e-6)
+                        dsb->setValue(14.0);
+                }
+                if (auto* modeCmb = afW->findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo")))
+                {
+                    const int indIdx = modeCmb->findData(QStringLiteral("Independent"));
+                    if (indIdx >= 0) modeCmb->setCurrentIndex(indIdx);
+                }
+                pumpEventsMs(120);
+                rec1.hold(mainWindow, 1.0);
+
+                std::cout << "[REC-1] meshing AutoFlex..." << std::endl;
+                for (auto* btn : afW->findChildren<QPushButton*>())
+                {
+                    if (btn->text().trimmed() == QStringLiteral("确定"))
+                    {
+                        btn->click();
+                        break;
+                    }
+                }
+                pumpEventsMs(300);
+                treeView->expandAll();
+                rec1.hold(mainWindow, 1.8);
+            }
+
+            // 6) 求解：新建求解方案（1.0 s, 步长 0.0025 s, 重力 -Z 9810 mm/s²），点击求解并实时录制进度
+            ribbonHost->switchToPage(QStringLiteral("求解"));
+            pumpEventsMs(120);
+            hub->openNewScenario();
+            pumpEventsMs(120);
+            const int scen1Id = storeRec1.scenarios.getAllIDs().back();
+            if (auto* sc1 = storeRec1.scenarios.getData(scen1Id))
+            {
+                sc1->setEndTime(1.0);
+                sc1->setStepSize(0.0025);
+                sc1->setGravity(QVector3D(0.0f, 0.0f, -9810.0f));
+                emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(false, scen1Id);
+            }
+            treeView->expandAll();
+            hub->openEditScenario(scen1Id);
+            pumpEventsMs(150);
+            rec1.hold(mainWindow, 1.1);
+
+            std::cout << "[REC-1] starting 1.0s rigid-flex solve..." << std::endl;
+            QElapsedTimer solveTimer1;
+            solveTimer1.start();
+            MotionSolverController::instance()->startSolve(scen1Id, mainWindow);
+            while (MotionSolverController::instance()->isBusy() && solveTimer1.elapsed() < 180000)
+            {
+                pumpEventsMs(150);
+                rec1.captureFrame(mainWindow);
+            }
+            const double solveSec1 = solveTimer1.elapsed() / 1000.0;
+            pumpEventsMs(250);
+            auto* res1 = storeRec1.scenarios.getData(scen1Id) ? storeRec1.scenarios.getData(scen1Id)->getResult() : nullptr;
+            const bool flex1Ok = (res1 && res1->getFrameCount() >= 50 && !res1->m_flexBodies.isEmpty());
+            std::cout << "[REC-1] solve finished in " << solveSec1 << " s, frames="
+                      << (res1 ? res1->getFrameCount() : 0) << ", flex="
+                      << (res1 ? res1->m_flexBodies.size() : 0) << std::endl;
+            treeView->expandAll();
+            rec1.hold(mainWindow, 0.8);
+
+            // 7) 运动结果：打开动画与柔性云图，先演示全程统一色标 1.0s，再勾选“云图色标逐帧自适应”演示 1.0s
+            ribbonHost->switchToPage(QStringLiteral("运动结果"));
+            pumpEventsMs(120);
+            hub->openAnimation(scen1Id);
+            pumpEventsMs(200);
+            setIsoFitViewport();
+            if (auto* anim1 = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+            {
+                if (auto* contourCmb = anim1->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                    contourCmb->setCurrentIndex(1); // 变形参照: 弹性变形
+                if (auto* adaptChk = anim1->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                    adaptChk->setChecked(false);
+                anim1->setCurrentTime(0.0);
+                pumpEventsMs(100);
+                rec1.hold(mainWindow, 0.7);
+
+                // 全程统一色标回放（150 帧 = 5.0 秒）
+                const int nFramesUnified = 150;
+                for (int f = 0; f <= nFramesUnified; ++f)
+                {
+                    const double t = 1.0 * static_cast<double>(f) / static_cast<double>(nFramesUnified);
+                    anim1->setCurrentTime(t);
+                    if (auto* sl = anim1->findChild<QSlider*>())
+                    {
+                        const QSignalBlocker blk(sl);
+                        sl->setValue(qRound(sl->maximum() * (t / 1.0)));
+                    }
+                    rec1.captureFrame(mainWindow);
+                }
+                rec1.hold(mainWindow, 0.6);
+
+                // 切换至“云图色标逐帧自适应”回放（180 帧 = 6.0 秒）
+                if (auto* adaptChk = anim1->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                    adaptChk->setChecked(true);
+                anim1->setCurrentTime(0.0);
+                pumpEventsMs(100);
+                rec1.hold(mainWindow, 0.8);
+
+                const int nFramesAdapt = 180;
+                for (int f = 0; f <= nFramesAdapt; ++f)
+                {
+                    const double t = 1.0 * static_cast<double>(f) / static_cast<double>(nFramesAdapt);
+                    anim1->setCurrentTime(t);
+                    if (auto* sl = anim1->findChild<QSlider*>())
+                    {
+                        const QSignalBlocker blk(sl);
+                        sl->setValue(qRound(sl->maximum() * (t / 1.0)));
+                    }
+                    rec1.captureFrame(mainWindow);
+                }
+                rec1.hold(mainWindow, 1.0);
+            }
+            const bool okFin1 = rec1.finish();
+            std::cout << "[REC-1] finish=" << okFin1 << " frames=" << rec1.framesWritten << std::endl;
+
+            // =========================================================================
+            // 视频 2：导入四连杆 .motion.json -> 检查无穿透网格 -> 0.095s 快速求解动画 + 1.0s 刚柔耦合求解动画
+            // =========================================================================
+            hub->uneditAll(true);
+            treeView->clearCurrentModelData();
+            ribbonHost->switchToPage(QStringLiteral("主页"));
+            pumpEventsMs(250);
+
+            Mp4PipeRecorder rec2;
+            const bool okStart2 = rec2.start(mainWindow, vid2Path, 30);
+            std::cout << "[REC-2] start=" << okStart2 << " -> " << vid2Path.toUtf8().constData() << std::endl;
+            rec2.hold(mainWindow, 0.8);
+
+            // 1) 导入 JSON 运动数据 + 等轴测自适应视图
+            hub->importMotionJsonInteractive(jsonPath);
+            pumpEventsMs(400);
+            setIsoFitViewport(true);
+            treeView->expandAll();
+            pumpEventsMs(150);
+            rec2.hold(mainWindow, 1.4);
+
+            auto* vm2 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* md2 = vm2 ? vm2->getModelData() : nullptr;
+            auto& storeRec2 = MotionModelStore::instance().ensure(md2->getModelDataID());
+
+            // 2) 打开导入的自动柔性体面板展示无穿透体网格预览
+            const int af2Id = storeRec2.autoFlexes.getAllIDs().empty() ? -1 : storeRec2.autoFlexes.getAllIDs().front();
+            if (af2Id >= 0)
+            {
+                hub->openEditAutoFlex(af2Id);
+                pumpEventsMs(200);
+                rec2.hold(mainWindow, 1.5);
+            }
+
+            // 3) 阶段 A：复现用户反馈的 0.095 s / 0.0005 s 默认独立接口全有限元工况，验证秒级快速求解与动画
+            const int scen2Id = storeRec2.scenarios.getAllIDs().empty() ? -1 : storeRec2.scenarios.getAllIDs().front();
+            if (scen2Id >= 0)
+            {
+                ribbonHost->switchToPage(QStringLiteral("求解"));
+                if (auto* sc2 = storeRec2.scenarios.getData(scen2Id))
+                {
+                    sc2->setEndTime(0.095);
+                    sc2->setStepSize(0.0005);
+                    emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(false, scen2Id);
+                }
+                hub->openEditScenario(scen2Id);
+                pumpEventsMs(150);
+                rec2.hold(mainWindow, 1.0);
+
+                QElapsedTimer solveTimer2A;
+                solveTimer2A.start();
+                MotionSolverController::instance()->startSolve(scen2Id, mainWindow);
+                while (MotionSolverController::instance()->isBusy() && solveTimer2A.elapsed() < 120000)
+                {
+                    pumpEventsMs(50);
+                    rec2.captureFrame(mainWindow);
+                }
+                const double solveSec2A = solveTimer2A.elapsed() / 1000.0;
+                std::cout << "[REC-2A] 0.095s/0.5ms solve finished in " << solveSec2A << " s" << std::endl;
+                pumpEventsMs(200);
+                treeView->expandAll();
+                rec2.hold(mainWindow, 0.7);
+
+                ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                hub->openAnimation(scen2Id);
+                pumpEventsMs(180);
+                setIsoFitViewport();
+                if (auto* anim2 = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                {
+                    if (auto* contourCmb = anim2->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                        contourCmb->setCurrentIndex(1);
+                    if (auto* adaptChk = anim2->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                        adaptChk->setChecked(true);
+                    const int nF2A = 120;
+                    for (int f = 0; f <= nF2A; ++f)
+                    {
+                        const double t = 0.095 * static_cast<double>(f) / static_cast<double>(nF2A);
+                        anim2->setCurrentTime(t);
+                        if (auto* sl = anim2->findChild<QSlider*>())
+                        {
+                            const QSignalBlocker blk(sl);
+                            sl->setValue(qRound(sl->maximum() * (t / 0.095)));
+                        }
+                        rec2.captureFrame(mainWindow);
+                    }
+                    rec2.hold(mainWindow, 0.7);
+                }
+
+                // 4) 阶段 B：延长求解时间至 1.0 s（步长 0.002 s），求解并播放完整 1.0 s 逐帧自适应弹性云图动画
+                ribbonHost->switchToPage(QStringLiteral("求解"));
+                if (auto* sc2 = storeRec2.scenarios.getData(scen2Id))
+                {
+                    sc2->setEndTime(1.0);
+                    sc2->setStepSize(0.002);
+                    emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(false, scen2Id);
+                }
+                hub->openEditScenario(scen2Id);
+                pumpEventsMs(150);
+                rec2.hold(mainWindow, 1.0);
+
+                QElapsedTimer solveTimer2B;
+                solveTimer2B.start();
+                MotionSolverController::instance()->startSolve(scen2Id, mainWindow);
+                while (MotionSolverController::instance()->isBusy() && solveTimer2B.elapsed() < 120000)
+                {
+                    pumpEventsMs(60);
+                    rec2.captureFrame(mainWindow);
+                }
+                const double solveSec2B = solveTimer2B.elapsed() / 1000.0;
+                std::cout << "[REC-2B] 1.0s/2ms solve finished in " << solveSec2B << " s" << std::endl;
+                pumpEventsMs(200);
+                treeView->expandAll();
+                rec2.hold(mainWindow, 0.7);
+
+                ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                hub->openAnimation(scen2Id);
+                pumpEventsMs(180);
+                setIsoFitViewport();
+                if (auto* anim2 = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                {
+                    if (auto* contourCmb = anim2->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                        contourCmb->setCurrentIndex(1);
+                    // 先展示全程统一色标 1.0s（120 帧 = 4.0 秒）
+                    if (auto* adaptChk = anim2->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                        adaptChk->setChecked(false);
+                    const int nF2U = 120;
+                    for (int f = 0; f <= nF2U; ++f)
+                    {
+                        const double t = 1.0 * static_cast<double>(f) / static_cast<double>(nF2U);
+                        anim2->setCurrentTime(t);
+                        if (auto* sl = anim2->findChild<QSlider*>())
+                        {
+                            const QSignalBlocker blk(sl);
+                            sl->setValue(qRound(sl->maximum() * (t / 1.0)));
+                        }
+                        rec2.captureFrame(mainWindow);
+                    }
+                    rec2.hold(mainWindow, 0.6);
+
+                    // 再勾选“云图色标逐帧自适应”展示全周期动态演化的弹性变形云图分布（180 帧 = 6.0 秒）
+                    if (auto* adaptChk = anim2->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                        adaptChk->setChecked(true);
+                    const int nF2B = 180;
+                    for (int f = 0; f <= nF2B; ++f)
+                    {
+                        const double t = 1.0 * static_cast<double>(f) / static_cast<double>(nF2B);
+                        anim2->setCurrentTime(t);
+                        if (auto* sl = anim2->findChild<QSlider*>())
+                        {
+                            const QSignalBlocker blk(sl);
+                            sl->setValue(qRound(sl->maximum() * (t / 1.0)));
+                        }
+                        rec2.captureFrame(mainWindow);
+                    }
+                    rec2.hold(mainWindow, 1.0);
+                }
+            }
+
+            const bool okFin2 = rec2.finish();
+            auto* res2 = (scen2Id >= 0 && storeRec2.scenarios.getData(scen2Id)) ? storeRec2.scenarios.getData(scen2Id)->getResult() : nullptr;
+            const bool flex2Ok = (res2 && res2->getFrameCount() >= 50 && !res2->m_flexBodies.isEmpty());
+            std::cout << "[REC-2] finish=" << okFin2 << " frames=" << rec2.framesWritten
+                      << " resFrames=" << (res2 ? res2->getFrameCount() : 0)
+                      << " flex=" << (res2 ? res2->m_flexBodies.size() : 0) << std::endl;
+
+            QFile summaryFile(outDir + QStringLiteral("/record_summary.txt"));
+            if (summaryFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+            {
+                QTextStream ts(&summaryFile);
+                ts.setCodec("UTF-8");
+                ts << "vid1=" << vid1Path << " ok=" << (okStart1 && okFin1 && flex1Ok) << " frames=" << rec1.framesWritten << "\n";
+                ts << "vid2=" << vid2Path << " ok=" << (okStart2 && okFin2 && flex2Ok) << " frames=" << rec2.framesWritten << "\n";
+                summaryFile.close();
+            }
+
+            std::_Exit((okStart1 && okFin1 && flex1Ok && okStart2 && okFin2 && flex2Ok) ? 0 : 1);
+        }
     } // namespace
 
     void scheduleMotionExeSelfTestIfRequested(
@@ -171,6 +833,21 @@ namespace MxMotionExt
         std::function<void(bool)> setHideDisabledCallback)
     {
         const QStringList args = QCoreApplication::arguments();
+        const int recIdx = args.indexOf(QStringLiteral("--record-fourbar-demos"));
+        if (recIdx >= 0)
+        {
+            QString recDir = (recIdx + 1 < args.size() && !args[recIdx + 1].startsWith(QLatin1String("--")))
+                ? args[recIdx + 1]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/fourbar_demos"));
+            recDir = QDir(recDir).absolutePath();
+            QDir().mkpath(recDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, recDir]() {
+                runFourBarDemoRecording(mainWindow, ribbonHost, setHideDisabledCallback, recDir);
+            });
+            return;
+        }
+
         const int flagIdx = args.indexOf(QStringLiteral("--motion-self-test"));
         if (flagIdx < 0)
             return;

@@ -8,6 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | V1.0 | 2026-11-28 | `RebuildGUI` (`d79e8f3`) | 完成零侵入插件化重构、规划功能显隐开关、单根多体树与原位增量更新、双轨数据仓库与 `.mxcae`/`.motion.json` 无损桥接、运动体 `PartALLFeatures` 整面高亮、`Sketch2DGeometryController` 现代三维符号渲染同步、自动柔性体/MNF 刚柔耦合、机电液二维回路原理图及 20 项实机自动化回归测试。 |
 | V1.1 | 2026-11-29 | `RebuildGUI` (`d79e8f3`) | 全面修复 P0/P1 交互与多模型缺陷并落地统一界面设计规范：新增 `MotionUiHelpers.h` 统一公式求值、无边框弹窗按钮与窄停靠栏双行剪贴板/CSV 采样表工具；统一持久实体面板即时生效范式（移除冗余保存/取消）与一次性/重计算面板（`mMotionBodyBatchPanel`、`mMotionAutoFlexPanel`）`确定/取消` 范式；消除自动柔性体新建取消残留节点并接通三维节点拾取；开放关节驱动力/力矩模式与包络限制；修复多模型视口联动、异步求解按 `modelId` 隔离回写及复制/删除实体级联引用清理；扩展至 28 项实机自动化回归断言。 |
+| V1.2 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 建立 `base` 纯净基座分支并合并入 `lite-occ`；在 `MotionResources.qrc` 挂载 `/mMainWidgets` 反向图标实现零侵入图标补齐；在 `EquilibratedMotionQr` 中实现面向共回转全有限元的 2×2 块舒尔补（复用消去树 `SimplicialLDLT` + 小维约束 `ColPivHouseholderQR`）快速鞍点分解器，独立接口全有限元求解提速 30~50 倍；消除 `mMotionFlexBridge` 网格预览与 CAD/FEA 层同深度叠加的 Z-fighting 闪烁，改为按最大单元 ID 筛选最新重剖网格分量并避免连接半径二次膨胀；重构 `mMotionAnimationPanel` 帧间插值、多接口 Umeyama 质量加权刚体剥离、`[0, 100]` 归一化 GPU 云图送值与 `SetValuesNoCheck` 色标精确刻度更新；新增 `--record-fourbar-demos` 实机双流程视频录制入口。 |
 
 ---
 
@@ -331,11 +332,11 @@ sequenceDiagram
 
 ### 7.2 刚柔耦合双路径实现逻辑
 
-1. **路径 A：内置自动柔性体（`Engine/NativeMotionFlex.cpp` + `FemMesh.cpp` + `FlexModalBasis.cpp`）**
-   - 对目标部件几何生成协调四面体有限元网格（`FemMesh`）；
-   - 根据连接在该体上的运动副铰点自动搜索邻域表面节点建立多点约束接口集；
-   - 调用 `MotionEngine_modal.dll` 执行 Craig-Bampton 固定界面模态综合（提取约束模态 + 主振动模态基 $\Phi$、模态刚度 $K_m$ 与模态质量 $M_m$），或对双独立接口短连杆启用共回转 `tet4` 全有限元计算；
-   - 瞬态求解后，通过 $u_e(t) = \Phi q_f(t)$ 逐帧还原全部表面网格节点的弹性位移标量（`FlexResultScalars.cpp`）与变形后世界坐标。
+1. **路径 A：内置自动柔性体（`Engine/NativeMotionFlex.cpp` + `BaseMotionPrepare.cpp` + `NativeMotionSolver.cpp` + `mMotionFlexBridge.cpp`）**
+   - 对目标部件几何生成协调四面体有限元网格（先按 `deleteElementByGeoSolid` 清理目标实体旧面/边/体单元，通过 `STANDRAD_MESHING` + `setPreMeshSize(3, elementSize)` + `TET_MESH` 精确响应用户单元尺寸设置；多次重剖时按单元最大 ID `maxEid` 精选最新连通分量并重紧凑节点索引；后台生成的 `MeshPart` 默认置隐藏掩码，预览时同步隐藏 `GeoPart` 与 `MeshPart` 彻底消除同深度 Z-fighting 闪烁；若未改尺寸编辑 JSON 内嵌网格则无损保留原网格）；
+   - 根据连接在该体上的运动副铰点自动搜索邻域节点建立多点约束接口集（存在多个空间分离运动副作用点时按最近副点执行 Voronoi 分区归组并保证每组非共线节点完备，避免圆孔周边节点被边连通性误拆为孤立碎片组；对已自动收组的节点片不再重复膨胀影响半径，避免过度锁死跨中单元）；
+   - 调用 `MotionEngine_modal.dll` 执行 Craig-Bampton 固定界面模态综合（提取约束模态 + 主振动模态基 $\Phi$、模态刚度 $K_m$ 与模态质量 $M_m$），或对多铰点传力构件启用独立接口共回转 `tet4` 全有限元计算（全有限元动力学自动仅提取单阶检验模态并默认开启 `MASS_STIFFNESS` 刚度加权位置投影）；
+   - **高维共回转全有限元三级加速管线（`NativeMnfSystem::StateScatter` + `StateSolveCorrection` + `EquilibratedMotionQr::tryFactorizeSchur`）**：① 在 `StateScatter` 末尾对所有独立接口全有限元系统同步重算顶层运动副坐标，消除嵌套装配接口体位姿滞后一拍引发的 50 次位置投影震荡；② 在 `StateSolveCorrection` 中对 `EULER_IMPLICIT_LINEARIZED` 直接复用共回转四面体与模态装配已注入的解析稀疏 `M/R/K` 块，关闭 `O(N²)` 全自由度中心差分稠密块（`implicit_tangent_enabled = false`）；③ 针对鞍点阵，按严格正对角元自动置换划分主稀疏正定块 $H_{11}$ 与广义约束块（将未启用模态零对角槽位与拉格朗日乘子一并归入低维舒尔补块），缓存符号消去树执行毫秒级 `Eigen::SimplicialLDLT` 分解，并对低维舒尔补 $S = D_{22} - C_{21} H_{11}^{-1} B_{12}$ 执行列主元 QR（`Eigen::ColPivHouseholderQR`）处理闭环冗余约束，同时为位置投影配置独立求解器实例避免稀疏拓扑乒乓重建，整体提速逾百倍。
 2. **路径 B：外部 MNF 导出与导入（`mMotionFlexMxExport.cpp` + `NativeMnfPreview.cpp`）**
    - **导出 MNF**：`mMotionFlexMxExport` 将四面体网格、材料卡、接口主从节点 RBE2 蜘蛛网及模态缩聚工况写出为结构求解器 `.mx` 文本文件，通过 `QProcess` 启动 `bin/mxlibi/MxSim.exe`（自动注入环境变量路径并校验上级 `License/MxLicense.lic`），生成标准二进制 `*_mx.mnf`（兼容 `MEGAGRAM` 吨制质量单位）；
    - **导入 MNF**：`NativeMnfPreview::readMnfPreview` 解析二进制 `.mnf` 块（节点坐标、表面三角面片、广义质量/刚度矩阵、模态频率与振型向量、接口节点列表），在 `importedMnfBodies` 集合中记录 `targetBodyId` 与 `jointBindings`（`jointId -> interfaceNodeId`），求解时直接将该模态体装配进多体系统替换原刚体。
@@ -347,8 +348,9 @@ sequenceDiagram
 2. **刚体位姿更新**：对普通刚体插值计算 $4\times 4$ 世界齐次变换矩阵，转置映射为 `glm::mat4` 后调用 `PreRender::setModelMat(partId, glmMat)` 驱动 GPU 硬件矩阵变换；
 3. **柔性体双模态渲染分流与半透明外壳穿透显示**：
    - 被柔性体替换的原始静态刚体部件通过 `hideFlexReplacedParts` 记录原显隐掩码并隐藏，同时将其几何变换矩阵微缩至质心微点 `glm::mat4(1e-6f)`；若检测到模型其余可见部件设置了半透明（`_alpha < 255`），自动调用 `PreRender::setTransparent(true, 1.0f)` 激活几何透明渲染管线；
-   - **CMS 约束模态柔性体（`K = m_nInterfaces > 0`）**：按 `[db_1..db_K; q]` 增量列实时展开顶点位置与模态弹性变形；
-   - **外部导入 MNF 柔性体与独立接口共回转全有限元体（`K == 0`）**：求解端在 `NativeMotionFlex.cpp` 中已逐帧写入精确世界系变形节点 `m_nodePositions` 及参考系 7 元位姿 `m_interfacePose0 / m_interfacePose`，渲染端直接读取 `m_nodePositions` 驱动 `mFlexBodyRender::updateFlexValues`（严禁对 `K == 0` 走接口数组展开），在“整体运动”与“弹性变形”两种参照系下均精确绘制彩虹云图；
+   - **CMS 约束模态柔性体（`K = m_nInterfaces > 0 && m_nModes > 0`）**：对模态坐标 $q(t)$ 与接口位姿（位置线性插值 + 四元数球面插值 `slerp`）做帧间平滑插值，实时展开顶点位置与模态弹性变形；
+   - **外部导入 MNF 柔性体（`K == 0`）与独立接口共回转全有限元体（`K > 0, m_nModes == 0`）**：渲染端对相邻帧 `m_nodePositions` 插值更新三维网格顶点；在默认的“弹性变形”参照系下，外部 MNF 剥离浮动参考系刚体运动，而多接口独立全有限元体采用四面体体积（质量）加权 Umeyama SVD 刚体运动剥离（`mMotionFlexBridge::nxContourValues` 先在采样帧剥离刚体转动再做标量插值，消除大转动弦向伪应变与单端悬臂假象）；
+   - **`[0, 100]` 线性归一化 GPU 值通道与 `SetValuesNoCheck` 精确色标**：CPU 端按统一峰值 `[0, fullMax]` 或逐帧自适应区间 `[frameMin, frameMax]` 将物理变形标量线性映射至 `[0, 100]` 后送入 `mFlexBodyRender::updateFlexValues`（配合固定值域 `setFlexValueRange(key, 0.0, 100.0)`），彻底规避底层着色器对 `<1e-6` 微小物理值的截断阈值；图例窗口通过 `ZsEngine_NephogramWindow::GetFrameID()` 与 `SetValuesNoCheck` 直接写入 9 档严格线性等差刻度并动态切换科学计数法/定点格式，杜绝微米级变形下出现连续 `0.000E+00` 重复刻度；
 4. **多模型视口状态隔离（`m_activeAnimViewport`）**：`mMotionAnimationPanel` 通过 `QPointer<mViewportModel> m_activeAnimViewport` 锁定当前回放所属视口；当用户在 `多体动力学-1` 与 `多体动力学-2` 之间切换模型或退出动画时，始终对原归属视口精确恢复部件掩码、清空 `mFlexBodyRender` 并重置刚体单位矩阵，绝不污染新活动模型；
 5. **弹簧动态跟随**：根据当前帧两端运动体的世界变换矩阵实时重算弹簧两端挂点世界坐标，调用 `mMotionSpringPanel::createOrUpdateSpringSymbolByBodyTransforms` -> `syncVisibleMotionSymbolsToViewport` 实时更新视口中的三维弹簧伸缩形态。
 

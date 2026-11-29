@@ -454,6 +454,7 @@ namespace MxMotionExt
                 coords.clear();
                 tets.clear();
                 globalToLocal.clear();
+                std::vector<int> tetElemIds;
                 for (int pid : partIds) {
                     mPartData* partData = meshData->getPartData(static_cast<uint64_t>(pid));
                     if (!partData)
@@ -488,42 +489,71 @@ namespace MxMotionExt
                         if (!ok)
                             continue;
                         tets.insert(tets.end(), {local[0], local[1], local[2], local[3]});
+                        tetElemIds.push_back(eid);
                     }
                 }
                 if (tets.empty())
                     return false;
 
-                // 保留最大连通四面体分量，剔除历史重剖残留碎片
+                // 保留最新生成的连通四面体分量（按最大单元 ID 优先，同批按规模），剔除历史重剖残留碎片并紧凑节点索引
                 const int nT = static_cast<int>(tets.size() / 4);
                 std::vector<int> comp(nT, -1);
                 std::vector<std::vector<int>> nodeTets(coords.size() / 3);
                 for (int t = 0; t < nT; ++t)
                     for (int k = 0; k < 4; ++k)
                         nodeTets[tets[4 * t + k]].push_back(t);
-                int bestComp = -1, bestSize = 0, nComp = 0;
+                int bestComp = -1, bestSize = 0, bestMaxEid = -1, nComp = 0;
                 for (int t = 0; t < nT; ++t) {
                     if (comp[t] != -1) continue;
                     std::vector<int> stack{t};
                     comp[t] = nComp;
                     int size = 0;
+                    int maxEid = -1;
                     while (!stack.empty()) {
                         const int cur = stack.back();
                         stack.pop_back();
                         ++size;
+                        maxEid = std::max(maxEid, tetElemIds[cur]);
                         for (int k = 0; k < 4; ++k)
                             for (int nb : nodeTets[tets[4 * cur + k]])
                                 if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
                     }
-                    if (size > bestSize) { bestSize = size; bestComp = nComp; }
+                    if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
+                        bestMaxEid = maxEid;
+                        bestSize = size;
+                        bestComp = nComp;
+                    }
                     ++nComp;
                 }
                 if (nComp > 1) {
+                    const int oldNodes = static_cast<int>(coords.size() / 3);
+                    std::vector<int> oldToNew(oldNodes, -1);
+                    std::vector<double> newCoords;
+                    newCoords.reserve(coords.size());
                     std::vector<int> kept;
                     kept.reserve(bestSize * 4);
-                    for (int t = 0; t < nT; ++t)
-                        if (comp[t] == bestComp)
-                            kept.insert(kept.end(), tets.begin() + 4 * t, tets.begin() + 4 * t + 4);
+                    for (int t = 0; t < nT; ++t) {
+                        if (comp[t] != bestComp)
+                            continue;
+                        for (int k = 0; k < 4; ++k) {
+                            const int oldIdx = tets[4 * t + k];
+                            if (oldToNew[oldIdx] < 0) {
+                                oldToNew[oldIdx] = static_cast<int>(newCoords.size() / 3);
+                                newCoords.push_back(coords[3 * oldIdx]);
+                                newCoords.push_back(coords[3 * oldIdx + 1]);
+                                newCoords.push_back(coords[3 * oldIdx + 2]);
+                            }
+                            kept.push_back(oldToNew[oldIdx]);
+                        }
+                    }
+                    std::map<int, int> newG2L;
+                    for (const auto& kv : globalToLocal) {
+                        if (kv.second >= 0 && kv.second < oldNodes && oldToNew[kv.second] >= 0)
+                            newG2L[kv.first] = oldToNew[kv.second];
+                    }
+                    coords = std::move(newCoords);
                     tets = std::move(kept);
+                    globalToLocal = std::move(newG2L);
                 }
                 return !tets.empty();
             };
@@ -544,17 +574,44 @@ namespace MxMotionExt
             if (solidGeoIds.empty())
                 return false;
 
-            const double lc = elementSize > 0 ? elementSize : MAX_LC;
             if (log)
                 log(QStringLiteral("  [自动柔性体] 自动生成四面体网格（目标尺寸 %1 mm，几何体 %2 个）...")
                         .arg(elementSize).arg(solidGeoIds.size()));
-            entity->resetPreMeshSize(3, lc);
-            entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
             {
+                std::set<int> solidFaceIds, solidEdgeIds;
+                for (int sid : solidGeoIds) {
+                    auto itSolid = entity->m_idToGSolid.find(sid);
+                    if (itSolid == entity->m_idToGSolid.end() || !itSolid->second)
+                        continue;
+                    for (auto* face : itSolid->second->getface()) {
+                        if (!face) continue;
+                        solidFaceIds.insert(face->getGeoTag());
+                        for (auto* edge : face->getEdgesOfGeoFaces()) {
+                            if (edge) solidEdgeIds.insert(edge->getGeoTag());
+                        }
+                    }
+                }
+                meshData->deleteElementByGeoSolid(solidGeoIds, solidFaceIds, solidEdgeIds);
+
+                std::unordered_map<uint, MeshShapeType> meshShapeMap;
+                for (int sid : solidGeoIds)
+                    meshShapeMap[static_cast<uint>(sid)] = MeshShapeType::TET_MESH;
+
+                entity->resetPreMeshSize(3, MAX_LC);
+                if (elementSize > 0.0 && elementSize <= 45.0) {
+                    entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
+                    entity->setPreMeshSize(3, elementSize);
+                } else {
+                    entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
+                }
+
                 auto mesher = std::make_shared<MXMesh>();
+                mesher->saveMeshShape(3, meshShapeMap);
                 mesher->setMeshData(meshData);
                 mesher->MXMeshInterface(3, entity, solidGeoIds, {});
                 meshData->ensureMesh();
+                for (int pid : partIds)
+                    meshData->setMeshPartMask(pid, true);
             }
             return readExisting();
         }
@@ -681,7 +738,9 @@ namespace MxMotionExt
                 }
 
                 const double radius = definition.value("connectionRadius").toDouble(0.0);
-                if (radius > 0.0) {
+                // 仅当用户仅拾取少量种子节点（<=4）时按影响半径向外扩展蜘蛛节点；
+                // 若面板已按半径自动收集了完整节点片（>4），不再二次膨胀以免双倍锁定跨中网格
+                if (radius > 0.0 && selected.size() <= 4) {
                     const auto centers = selected;
                     for (int c : centers) {
                         for (int i = 0; i < nNodes; ++i) {
@@ -694,27 +753,88 @@ namespace MxMotionExt
                     }
                 }
 
-                std::map<int, std::set<int>> neighbours;
-                for (std::size_t t = 0; t + 3 < out.tetrahedra.size(); t += 4) {
-                    for (int a = 0; a < 4; ++a) {
-                        for (int b = a + 1; b < 4; ++b) {
-                            const int lhs = out.tetrahedra[t + a], rhs = out.tetrahedra[t + b];
-                            if (selected.count(lhs) && selected.count(rhs)) {
-                                neighbours[lhs].insert(rhs);
-                                neighbours[rhs].insert(lhs);
+                // 优先收集连接在本运动体上的不同运动副作用点：若存在 >=2 个空间分离副点，
+                // 按最近副点 Voronoi 分区归组（避免圆孔周边节点因局部四面体边不连通被拆出 1~2 节点的孤立碎片组）
+                std::vector<Vector3d> jointCenters;
+                for (const auto& value : doc.collection("joints")) {
+                    const auto joint = value.toObject();
+                    if (joint.value("actionBodyId").toInt(-1) != out.bodyId &&
+                        joint.value("baseBodyId").toInt(-1) != out.bodyId)
+                        continue;
+                    const auto p = parseVec3(joint.value("origin"));
+                    if (std::none_of(jointCenters.begin(), jointCenters.end(), [&](const Vector3d& c) {
+                            return std::hypot(c[0] - p[0], c[1] - p[1], c[2] - p[2]) < 1e-4;
+                        })) {
+                        jointCenters.push_back(p);
+                    }
+                }
+
+                if (jointCenters.size() >= 2) {
+                    std::vector<std::vector<int>> groups(jointCenters.size());
+                    for (int nodeIdx : selected) {
+                        std::size_t bestJ = 0;
+                        double bestD = std::numeric_limits<double>::infinity();
+                        for (std::size_t j = 0; j < jointCenters.size(); ++j) {
+                            const double d = std::hypot(out.nodes[3 * nodeIdx] - jointCenters[j][0],
+                                                        out.nodes[3 * nodeIdx + 1] - jointCenters[j][1],
+                                                        out.nodes[3 * nodeIdx + 2] - jointCenters[j][2]);
+                            if (d < bestD) { bestD = d; bestJ = j; }
+                        }
+                        groups[bestJ].push_back(nodeIdx);
+                    }
+                    // 确保每个运动副接口至少拥有足够的非共线节点（不足时从该副点最近邻补齐至 8 个）
+                    for (std::size_t j = 0; j < jointCenters.size(); ++j) {
+                        if (groups[j].size() < 6) {
+                            std::vector<std::pair<double, int>> cand;
+                            cand.reserve(static_cast<std::size_t>(nNodes));
+                            for (int i = 0; i < nNodes; ++i) {
+                                const double d = std::hypot(out.nodes[3 * i] - jointCenters[j][0],
+                                                            out.nodes[3 * i + 1] - jointCenters[j][1],
+                                                            out.nodes[3 * i + 2] - jointCenters[j][2]);
+                                bool closerOther = false;
+                                for (std::size_t o = 0; o < jointCenters.size(); ++o) {
+                                    if (o == j) continue;
+                                    const double do2 = std::hypot(out.nodes[3 * i] - jointCenters[o][0],
+                                                                  out.nodes[3 * i + 1] - jointCenters[o][1],
+                                                                  out.nodes[3 * i + 2] - jointCenters[o][2]);
+                                    if (do2 <= d + 1e-10) { closerOther = true; break; }
+                                }
+                                if (!closerOther)
+                                    cand.emplace_back(d, i);
+                            }
+                            std::sort(cand.begin(), cand.end());
+                            for (std::size_t k = 0; k < cand.size() && groups[j].size() < 8; ++k) {
+                                if (std::find(groups[j].begin(), groups[j].end(), cand[k].second) == groups[j].end())
+                                    groups[j].push_back(cand[k].second);
+                            }
+                        }
+                        std::sort(groups[j].begin(), groups[j].end());
+                        if (!groups[j].empty())
+                            out.attachGroups.push_back(std::move(groups[j]));
+                    }
+                } else {
+                    std::map<int, std::set<int>> neighbours;
+                    for (std::size_t t = 0; t + 3 < out.tetrahedra.size(); t += 4) {
+                        for (int a = 0; a < 4; ++a) {
+                            for (int b = a + 1; b < 4; ++b) {
+                                const int lhs = out.tetrahedra[t + a], rhs = out.tetrahedra[t + b];
+                                if (selected.count(lhs) && selected.count(rhs)) {
+                                    neighbours[lhs].insert(rhs);
+                                    neighbours[rhs].insert(lhs);
+                                }
                             }
                         }
                     }
-                }
-                while (!selected.empty()) {
-                    std::vector<int> group{*selected.begin()};
-                    selected.erase(group.front());
-                    for (std::size_t i = 0; i < group.size(); ++i)
-                        for (int adj : neighbours[group[i]])
-                            if (selected.erase(adj))
-                                group.push_back(adj);
-                    std::sort(group.begin(), group.end());
-                    out.attachGroups.push_back(std::move(group));
+                    while (!selected.empty()) {
+                        std::vector<int> group{*selected.begin()};
+                        selected.erase(group.front());
+                        for (std::size_t i = 0; i < group.size(); ++i)
+                            for (int adj : neighbours[group[i]])
+                                if (selected.erase(adj))
+                                    group.push_back(adj);
+                        std::sort(group.begin(), group.end());
+                        out.attachGroups.push_back(std::move(group));
+                    }
                 }
             }
 

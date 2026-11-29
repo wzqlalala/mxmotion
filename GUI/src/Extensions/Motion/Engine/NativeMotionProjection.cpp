@@ -238,13 +238,14 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
     {
         system.DescriptorPrepareInject(*system.GetSystemDescriptor());
         const auto& rows = system.GetSystemDescriptor()->GetConstraintsList();
-        const bool useBilateralQr = system.GetSolver()->GetType() == motion::MotionSolver::Type::PSOR &&
+        const bool useBilateralQr = (system.GetSolver()->GetType() == motion::MotionSolver::Type::PSOR
+                                     || system.GetSolver()->GetType() == motion::MotionSolver::Type::SPARSE_QR) &&
             system.rigidInterfaceFlex.empty() && !rows.empty() && std::none_of(rows.begin(), rows.end(), [](const auto* row) {
                 return row->IsActive() && (row->IsUnilateral() || !row->IsLinear());
             });
         // 位置级闭环是双边方程。大惯量差会使 PSOR 残差停滞，改用平衡缩放 QR
         // 矫正本步坐标。单边约束与刚柔接口继续使用原投影策略。
-        if (useBilateralQr && !m_bilateralProjectionSolver) m_bilateralProjectionSolver = makeNativeEquilibratedQr();
+        if (useBilateralQr && !m_bilateralProjectionSolver) m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
         AssemblySettings settings(system, useBilateralQr ? m_bilateralProjectionSolver : nullptr);
         for(int iteration=0;iteration<system.positionIterations;++iteration){
             system.StateGather(position,velocity,time);

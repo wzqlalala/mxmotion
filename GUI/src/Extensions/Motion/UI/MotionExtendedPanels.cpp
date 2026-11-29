@@ -1136,7 +1136,7 @@ namespace MxMotionExt
             panelLayout->removeWidget(old);
             delete old;
         }
-        if (id < 0)
+        if (id < 0 && collection != QLatin1String("autoFlexBodies"))
             return;
 
         ModelData::mModelData* initMd = nullptr;
@@ -1157,6 +1157,42 @@ namespace MxMotionExt
                 insertPos = actIdx;
         }
         panelLayout->insertWidget(insertPos, container);
+
+        if (id < 0 && collection == QLatin1String("autoFlexBodies"))
+        {
+            auto* fold = addExtensionSection(container, QStringLiteral("接口耦合与模态检查"));
+            auto* mode = new QComboBox(fold);
+            mode->setObjectName(QStringLiteral("mxAutoFlexInterfaceModeCombo"));
+            mode->addItem(QStringLiteral("共用参考体 (Craig-Bampton)"), QStringLiteral("SharedBody"));
+            mode->addItem(QStringLiteral("独立接口 (共回转全有限元)"), QStringLiteral("Independent"));
+            const QString pendingMode = panel->property("mxPendingInterfaceMode").toString();
+            const int initIdx = mode->findData(pendingMode.isEmpty() ? QStringLiteral("SharedBody") : pendingMode);
+            mode->setCurrentIndex(initIdx >= 0 ? initIdx : 0);
+            panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
+            fold->addRow(QStringLiteral("接口方式:"), mode);
+            auto* help = new QLabel(fold);
+            help->setWordWrap(true);
+            fold->addRow(help);
+            const auto updatePendingHelp = [=] {
+                const bool independent = mode->currentData().toString() == QLatin1String("Independent");
+                panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
+                help->setText(independent
+                    ? QStringLiteral("独立接口采用共回转全有限元网格，各接口之间可真实弹性变形；点击“确定”生成网格后可配置分组。")
+                    : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减；点击“确定”生成网格后可三维预览模态振型。"));
+                fold->refreshLayout();
+            };
+            QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
+                if (mode->currentData().toString() != QLatin1String("Independent")) {
+                    if (auto* modeSpin = panel->findChild<QSpinBox*>(QStringLiteral("mxAutoFlexModeCount"))) {
+                        if (modeSpin->value() < 8)
+                            modeSpin->setValue(10);
+                    }
+                }
+                updatePendingHelp();
+            });
+            updatePendingHelp();
+            return;
+        }
 
         auto* bus = MotionWorkbenchSignals::instance();
 
@@ -1549,6 +1585,7 @@ namespace MxMotionExt
             auto* mode = addExtChoice(fold, collection, id, QStringLiteral("interfaceMode"), QStringLiteral("接口方式:"),
                                       {{"共用参考体 (Craig-Bampton)", "SharedBody"}, {"独立接口 (共回转全有限元)", "Independent"}},
                                       QStringLiteral("SharedBody"));
+            mode->setObjectName(QStringLiteral("mxAutoFlexInterfaceModeCombo"));
             auto* groupsBtn = new QPushButton(QStringLiteral("设置运动副接口分组…"), fold);
             styleMotionSecondaryButton(groupsBtn);
             fold->addRow(groupsBtn);
@@ -1571,7 +1608,15 @@ namespace MxMotionExt
                     : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减；模态检查器可三维预览各阶频率与归一化振型云图。"));
                 fold->refreshLayout();
             };
-            QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, updateFlexExt);
+            QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
+                if (mode->currentData().toString() != QLatin1String("Independent")) {
+                    if (auto* modeSpin = panel->findChild<QSpinBox*>(QStringLiteral("mxAutoFlexModeCount"))) {
+                        if (modeSpin->value() < 8)
+                            modeSpin->setValue(10);
+                    }
+                }
+                updateFlexExt();
+            });
             updateFlexExt();
         }
 

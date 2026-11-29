@@ -27,8 +27,10 @@
 #ifndef MX_MOTION_OCC_COMPAT
 #include "mxr/view/CCSMPreRender.h"
 #include "mxr/view/mFlexBodyRender.h"
+#include "mxr/view/ZsEngine_NephogramWindow.h"
 #endif
 #include <QVector4D>
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include "mMotionJointBase.h"
@@ -161,42 +163,38 @@ namespace MechMainWindow
             "勾选：色标上限=每帧实际最大变形，任何帧都有满色阶；单模态主导时分布恒定"));
 #endif
         foldSettings->addRow(m_chkFlexAdaptiveScale);
-        // 切换口径时强制下一帧重刷图例（范围从全程 max 切到帧 max 或反之）
+        // 切换口径时强制立刻重刷当前帧图例与云图（范围从全程 max 切到当前帧 min~max 或反之）
         connect(m_chkFlexAdaptiveScale, &QCheckBox::toggled, this, [this]() {
+            m_flexLegendShownMin = -1.0;
             m_flexLegendShownMax = -1.0;
-#ifdef MX_MOTION_OCC_COMPAT
             renderCurrentFrame();
-#endif
         });
 
         m_cmbFlexContourRef = new QComboBox();
         m_cmbFlexContourRef->setObjectName(QStringLiteral("originalMotionFlexContour"));
-#ifdef MX_MOTION_OCC_COMPAT
-        m_cmbFlexContourRef->addItem(tr("变形参照: 整体位移"));
-        m_cmbFlexContourRef->addItem(tr("变形参照: 弹性变形"));
-        m_cmbFlexContourRef->setToolTip(tr(
-            "整体位移：节点相对初始位置的位移，包含刚体平移和转动。\n"
-            "弹性变形：去除刚体运动后，节点自身的变形。"));
-#else
-        m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 整体运动"));
+        m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 整体位移"));
         m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 弹性变形"));
+        m_cmbFlexContourRef->setCurrentIndex(1); // 默认显示真实弹性变形
         m_cmbFlexContourRef->setToolTip(QString::fromUtf8(
-            "整体运动（默认，UG 口径）：扣质量加权刚体运动后的偏差，两端偏大中间偏小的对称分布\n"
-            "弹性变形：相对接口焊接系的挠度，根部为 0、自由端最大"));
-#endif
+            "整体位移：节点相对初始位置的合成位移（含刚体平移与转动）。\n"
+            "弹性变形（默认）：扣除刚体运动后的真实弹性变形量。"));
         foldSettings->addRow(m_cmbFlexContourRef);
-        // 切换参照系：色标重定 + 图例标题随口径
+        // 切换参照系：重新统计全程峰值并即时刷新当前帧云图与图例标题
         connect(m_cmbFlexContourRef, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_flexLegendShownMin = -1.0;
             m_flexLegendShownMax = -1.0;
-#ifdef MX_MOTION_OCC_COMPAT
-            renderCurrentFrame();
-#else
-            if (getCVM && getCVM->getPreRenderWidget())
-                if (auto* ct = getCVM->getPreRenderWidget()->getColorTableRender())
-                    ct->SetHeader(0, (m_cmbFlexContourRef->currentIndex() == 0
-                        ? QString::fromUtf8("变形偏差 mm")
-                        : QString::fromUtf8("弹性变形 mm")).toStdString());
+#ifndef MX_MOTION_OCC_COMPAT
+            if (m_motionResultData && m_flexBuiltForResult == m_motionResultData) {
+                const bool totalDisp = (m_cmbFlexContourRef->currentIndex() == 0);
+                m_flexMaxElastic.clear();
+                for (const auto& fb : m_motionResultData->m_flexBodies) {
+                    const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
+                    const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
+                    m_flexMaxElastic[fb.m_bodyId] = computeMaxElastic(fb, totalDisp, w);
+                }
+            }
 #endif
+            renderCurrentFrame();
         });
 
         m_mainLayout->addWidget(foldSettings);
@@ -893,7 +891,7 @@ namespace MechMainWindow
             }
         }
 
-        renderFlexBodies();
+        renderFlexBodies(frame1_idx, frame2_idx, fraction);
 
         getCVM->getPreRenderWidget()->getPreRender()->updateModelMatrix();
         updateMarkerTraceCurrentPoints();
@@ -965,8 +963,10 @@ namespace MechMainWindow
         m_flexSavedPartMasks.clear();
     }
 
-    //【刚柔耦合】全程最大弹性变形（只依赖模态列·q 时程，接口刚体运动不影响弹性量）
-    double mMotionAnimationPanel::computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb)
+    //【刚柔耦合】全程最大变形量（按整体位移/弹性变形口径统计，供统一色标上限使用）
+    double mMotionAnimationPanel::computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
+                                                    bool totalDispMode,
+                                                    const QVector<double>& weights)
     {
         const int N = fb.m_nodeX0.size() / 3;
         const int m = fb.m_nModes;
@@ -974,13 +974,25 @@ namespace MechMainWindow
         const int cols = 6 * K + m;
         if (N <= 0)
             return 0.0;
-        if (m > 0 && fb.m_psi.size() == (qint64)3 * N * cols) {
+
+        if (K > 0 && m > 0 && fb.m_psi.size() == (qint64)3 * N * cols && fb.m_interfacePose0.size() >= 7 * K) {
             const double* psi = fb.m_psi.constData();
             const int modStart = 6 * K;
+            const double* p0 = fb.m_interfacePose0.constData();
+            const QVector3D bodyPos0(p0[0], p0[1], p0[2]);
+            const QQuaternion bodyQuat0(p0[3], p0[4], p0[5], p0[6]);
             double maxE = 0.0;
             for (const auto& frame : fb.m_frames) {
                 if (frame.m_modalQ.size() < m)
                     continue;
+                QVector3D bodyPosT = bodyPos0;
+                QQuaternion dq;
+                if (totalDispMode && frame.m_interfacePose.size() >= 7) {
+                    const double* pT = frame.m_interfacePose.constData();
+                    bodyPosT = QVector3D(pT[0], pT[1], pT[2]);
+                    const QQuaternion bodyQuatT(pT[3], pT[4], pT[5], pT[6]);
+                    dq = bodyQuatT * bodyQuat0.conjugated();
+                }
                 for (int r = 0; r < N; ++r) {
                     const double* rowX = psi + (size_t)(3 * r) * cols + modStart;
                     const double* rowY = rowX + cols;
@@ -991,18 +1003,25 @@ namespace MechMainWindow
                         ey += rowY[c] * frame.m_modalQ[c];
                         ez += rowZ[c] * frame.m_modalQ[c];
                     }
-                    maxE = std::max(maxE, std::sqrt(ex * ex + ey * ey + ez * ez));
+                    if (totalDispMode) {
+                        const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
+                        const QVector3D xt = dq.rotatedVector(x0 - bodyPos0 + QVector3D(ex, ey, ez)) + bodyPosT;
+                        maxE = std::max(maxE, static_cast<double>((xt - x0).length()));
+                    } else {
+                        maxE = std::max(maxE, std::sqrt(ex * ex + ey * ey + ez * ez));
+                    }
                 }
             }
             return maxE;
         }
+
         // 全有限元共回转（Independent 接口）或外部 MNF 直接变形节点坐标路径
         double maxE = 0.0;
-        const bool hasRefPose0 = (fb.m_interfacePose0.size() >= 7);
-        const QVector3D bodyPos0 = hasRefPose0
+        const bool isImportedMnf = (K == 0 && fb.m_interfacePose0.size() >= 7);
+        const QVector3D bodyPos0 = isImportedMnf
             ? QVector3D(fb.m_interfacePose0[0], fb.m_interfacePose0[1], fb.m_interfacePose0[2])
             : QVector3D();
-        const QQuaternion bodyQuat0 = hasRefPose0
+        const QQuaternion bodyQuat0 = isImportedMnf
             ? QQuaternion(fb.m_interfacePose0[3], fb.m_interfacePose0[4], fb.m_interfacePose0[5], fb.m_interfacePose0[6])
             : QQuaternion();
         for (const auto& frame : fb.m_frames) {
@@ -1011,7 +1030,12 @@ namespace MechMainWindow
             QVector<QVector3D> xt(N);
             for (int r = 0; r < N; ++r)
                 xt[r] = QVector3D(frame.m_nodePositions[3 * r], frame.m_nodePositions[3 * r + 1], frame.m_nodePositions[3 * r + 2]);
-            if (hasRefPose0 && frame.m_interfacePose.size() >= 7) {
+            if (totalDispMode) {
+                for (int r = 0; r < N; ++r) {
+                    const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
+                    maxE = std::max(maxE, static_cast<double>((xt[r] - x0).length()));
+                }
+            } else if (isImportedMnf && frame.m_interfacePose.size() >= 7) {
                 const QVector3D bodyPosT(frame.m_interfacePose[0], frame.m_interfacePose[1], frame.m_interfacePose[2]);
                 const QQuaternion bodyQuatT(frame.m_interfacePose[3], frame.m_interfacePose[4], frame.m_interfacePose[5], frame.m_interfacePose[6]);
                 const QQuaternion dq = bodyQuatT * bodyQuat0.conjugated();
@@ -1021,7 +1045,7 @@ namespace MechMainWindow
                     maxE = std::max(maxE, static_cast<double>((xt[r] - rigid).length()));
                 }
             } else {
-                const QVector<double> dev = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt, QVector<double>(), nullptr);
+                const QVector<double> dev = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt, weights, nullptr);
                 for (double v : dev)
                     maxE = std::max(maxE, v);
             }
@@ -1029,8 +1053,8 @@ namespace MechMainWindow
         return maxE;
     }
 
-    //【刚柔耦合】变形云图图例：复用前处理视口色带（网格质量云图同款窗口）。
-    // 默认渐变红(max)→蓝(min)，与顶点着色 ramp 一致，数值等差 8 段。
+    //【刚柔耦合】变形云图图例：复用前处理视口色带窗口，采用 SetValuesNoCheck 精确写入线性等差刻度，
+    // 彻底规避极小微米级变形（<1e-6 mm）在 setValueCountAndMinMax 单调容差下被截成一串 0.000E+00 的问题。
     void mMotionAnimationPanel::showFlexDeformLegend(double maxElastic)
     {
         if (!getCVM || !getCVM->getPreRenderWidget())
@@ -1038,16 +1062,45 @@ namespace MechMainWindow
         auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
         if (!colorTable)
             return;
-        const float maxV = (float)std::max(maxElastic, 1e-9);
-        colorTable->setValueCountAndMinMax(0, 8, 0.0f, maxV, true)->setFontColor({ 0, 0, 0 });
-        // 变形常为 μm~mm 级：大值定点 4 位，小值（<0.01mm）切科学计数 3 位，避免色标全 0
-        colorTable->SetValueStyle(maxElastic < 0.01 ? 1 : 0, maxElastic < 0.01 ? 3 : 4);
-        // 标题随云图参照系（NX 口径=偏差 / 弹性口径=挠度），无括号单位
-        colorTable->SetHeader(0, ((!m_cmbFlexContourRef || m_cmbFlexContourRef->currentIndex() == 0)
-            ? QString::fromUtf8("变形偏差 mm")
-            : QString::fromUtf8("弹性变形 mm")).toStdString());
+        const int fid = colorTable->GetFrameID();
+        colorTable->setValueCountAndMinMax(fid, 8, 0.0f, 1.0f, true)->setFontColor({ 0, 0, 0 });
+        const auto& initVals = colorTable->GetValue();
+        m_flexLegendDescending = (initVals.size() < 2 || initVals.front() >= initVals.back());
         colorTable->showOrHidleHeaderLabel(true);
         colorTable->setVisiable(true);
+        updateFlexLegendValues(0.0, maxElastic);
+    }
+
+    void mMotionAnimationPanel::updateFlexLegendValues(double minVal, double maxVal)
+    {
+        if (!getCVM || !getCVM->getPreRenderWidget())
+            return;
+        auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
+        if (!colorTable)
+            return;
+        const double safeMin = std::max(0.0, minVal);
+        const double safeMax = std::max(maxVal, safeMin);
+        const double span = safeMax - safeMin;
+        const bool useSci = (safeMax > 0.0 && (safeMax < 0.01 || (span > 0.0 && span < 0.004)));
+        colorTable->SetValueStyle(useSci ? 1 : 0, useSci ? 3 : 4);
+        const bool totalDisp = (m_cmbFlexContourRef && m_cmbFlexContourRef->currentIndex() == 0);
+        colorTable->SetHeader(0, (totalDisp
+            ? QString::fromUtf8("整体位移 mm")
+            : QString::fromUtf8("弹性变形 mm")).toStdString());
+
+        const int fid = colorTable->GetFrameID();
+        const int nTicks = std::max<int>(static_cast<int>(colorTable->GetValue().size()), 9);
+        std::vector<float> ticks(nTicks, 0.0f);
+        for (int i = 0; i < nTicks; ++i) {
+            const double ratio = (nTicks > 1)
+                ? (m_flexLegendDescending
+                    ? static_cast<double>(nTicks - 1 - i) / static_cast<double>(nTicks - 1)
+                    : static_cast<double>(i) / static_cast<double>(nTicks - 1))
+                : 1.0;
+            ticks[i] = static_cast<float>(safeMin + span * ratio);
+        }
+        colorTable->SetValuesNoCheck(fid, ticks);
+        colorTable->update();
     }
 
     void mMotionAnimationPanel::hideFlexDeformLegend()
@@ -1059,9 +1112,9 @@ namespace MechMainWindow
             colorTable->setVisiable(false);
     }
 
-    //【刚柔耦合】柔体变形网格回放：一次性建网格（结果集切换时），每帧 CPU 展开
-    // x = x0 + Psi * [db_1..db_K, q] 并刷 Positions；节点按弹性变形量着色（蓝→红云图）
-    void mMotionAnimationPanel::renderFlexBodies()
+    //【刚柔耦合】柔体变形网格回放：一次性建网格（结果集切换时），每帧插值展开变形节点与物理变形标量，
+    // 并将标量线性映射到 [0, 100] 送入 GPU 值通道，彻底避免微变形（<1e-6 mm）被渲染器阈值吞没。
+    void mMotionAnimationPanel::renderFlexBodies(int frame1Idx, int frame2Idx, double fraction)
     {
         if (!getCVM || !getCVM->getPreRenderWidget())
             return;
@@ -1074,35 +1127,66 @@ namespace MechMainWindow
             if (m_flexBuiltForResult != nullptr) {
                 flexRend->clear();
                 m_flexBuiltForResult = nullptr;
-                restoreFlexReplacedParts();   // 恢复原部件显隐 + 收掉云图图例
+                restoreFlexReplacedParts();
                 hideFlexDeformLegend();
                 m_flexMaxElastic.clear();
-            m_flexFreeModes.clear();
                 m_flexNodeWeights.clear();
                 m_flexFreeModes.clear();
+                m_flexLegendShownMin = -1.0;
                 m_flexLegendShownMax = -1.0;
                 getCVM->getPreRenderWidget()->updatePaint();
             }
             return;
         }
 
-        // 结果集切换 → 重建柔体网格（原刚体 part 由 mask 隐藏，见 hideFlexReplacedParts）
+        const bool totalDispMode = (m_cmbFlexContourRef && m_cmbFlexContourRef->currentIndex() == 0);
+
+        // 结果集切换 → 重建柔体网格与节点体积权（原刚体 part 由 mask 隐藏，见 hideFlexReplacedParts）
         if (m_flexBuiltForResult != result) {
             flexRend->clear();
-            flexRend->deleteFlexBody(QStringLiteral("__flex_preview__"));  // 清掉保存时的青色预览（静态不跟随，回放中是残影）
-            restoreFlexReplacedParts();   // 先恢复上一结果集的部件（幂等）
+            flexRend->deleteFlexBody(QStringLiteral("__flex_preview__"));
+            restoreFlexReplacedParts();
             m_flexMaxElastic.clear();
-            m_flexFreeModes.clear();
             m_flexNodeWeights.clear();
-                m_flexFreeModes.clear();
+            m_flexFreeModes.clear();
+
+            for (const auto& fb : result->m_flexBodies) {
+                const int nNodes = fb.m_nodeX0.size() / 3;
+                if (!fb.m_tetIds.isEmpty() && nNodes > 0) {
+                    QVector<double> w(nNodes, 0.0);
+                    const int nT = fb.m_tetIds.size() / 4;
+                    for (int t = 0; t < nT; ++t) {
+                        const int ia = fb.m_tetIds[4 * t], ib = fb.m_tetIds[4 * t + 1];
+                        const int ic = fb.m_tetIds[4 * t + 2], id = fb.m_tetIds[4 * t + 3];
+                        if (ia < 0 || ia >= nNodes || ib < 0 || ib >= nNodes ||
+                            ic < 0 || ic >= nNodes || id < 0 || id >= nNodes)
+                            continue;
+                        const QVector3D pa(fb.m_nodeX0[3 * ia], fb.m_nodeX0[3 * ia + 1], fb.m_nodeX0[3 * ia + 2]);
+                        const QVector3D pb(fb.m_nodeX0[3 * ib], fb.m_nodeX0[3 * ib + 1], fb.m_nodeX0[3 * ib + 2]);
+                        const QVector3D pc(fb.m_nodeX0[3 * ic], fb.m_nodeX0[3 * ic + 1], fb.m_nodeX0[3 * ic + 2]);
+                        const QVector3D pd(fb.m_nodeX0[3 * id], fb.m_nodeX0[3 * id + 1], fb.m_nodeX0[3 * id + 2]);
+                        const double vol = std::abs(QVector3D::dotProduct(pb - pa, QVector3D::crossProduct(pc - pa, pd - pa))) / 6.0;
+                        w[ia] += vol / 4.0; w[ib] += vol / 4.0; w[ic] += vol / 4.0; w[id] += vol / 4.0;
+                    }
+                    double wSum = 0.0;
+                    for (double v : w) wSum += v;
+                    if (wSum > 0.0) {
+                        for (double& v : w) v /= (wSum / nNodes);
+                        m_flexNodeWeights[fb.m_bodyId] = w;
+                    }
+                }
+            }
+
             double globalMaxE = 0.0;
             for (const auto& fb : result->m_flexBodies) {
-                const double maxE = computeMaxElastic(fb);
+                const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
+                const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
+                const double maxE = computeMaxElastic(fb, totalDispMode, w);
                 m_flexMaxElastic[fb.m_bodyId] = maxE;
                 globalMaxE = std::max(globalMaxE, maxE);
             }
+
             hideFlexReplacedParts(result);
-            // 若用户在“部件”属性面板为外壳设置了半透明（_alpha < 255），自动激活几何透明渲染通道使部件 alpha 生效
             if (auto* mdCur = getCVM->getModelData()) {
                 if (auto* meshCur = mdCur->getMeshData()) {
                     std::vector<int> semiTransPids;
@@ -1125,11 +1209,10 @@ namespace MechMainWindow
                     }
                 }
             }
-            showFlexDeformLegend(globalMaxE);   // 配好色带/格式/初值（此后 GetColorData 字节就绪）
-            m_flexLegendShownMax = -1.0;        // 强制首帧按当前口径刷新图例色标与 GPU 值域
+            showFlexDeformLegend(globalMaxE);
+            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMax = -1.0;
 
-            //【GPU 云图】图例色带字节 → 值通道网格（片元采样期归一+查表，
-            // NEAREST 离散带与图例逐像素一致；口径切换只动 uniform）
             auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
             const unsigned char* legendRGB = colorTable ? colorTable->GetColorData() : nullptr;
             const int legendCount = colorTable ? colorTable->GetColorCount() : 0;
@@ -1140,216 +1223,236 @@ namespace MechMainWindow
                 for (int i = 0; i < nNodes; ++i)
                     nodes.push_back(QVector3D(fb.m_nodeX0[3 * i], fb.m_nodeX0[3 * i + 1], fb.m_nodeX0[3 * i + 2]));
                 QVector<uint32_t> tris;
+                tris.reserve(fb.m_surfaceTris.size());
                 for (int t : fb.m_surfaceTris)
-                    tris.push_back((uint32_t)t);
+                    tris.push_back(static_cast<uint32_t>(t));
                 const QString key = QString::number(fb.m_bodyId);
                 if (legendRGB && legendCount >= 2) {
                     flexRend->appendFlexBodyValue(key, nodes, tris, legendRGB, legendCount);
-                    flexRend->setFlexValueRange(key, 0.0, std::max(globalMaxE, 1e-9));
+                    flexRend->setFlexValueRange(key, 0.0, 100.0);
                 } else {
-                    // 图例不可用应急兜底：通用着色路径（静态青色，不随帧变形）
                     flexRend->appendFlexBody(key, nodes, tris, QVector4D(0.35f, 0.65f, 0.95f, 1.0f));
-                }
-                //【NX 口径】节点集总体积权（均匀材料=质量加权；四面体体积均摊到 4 角点，
-                // 零体积/无四面体节点由拟合内均匀权兜底），归一化均值 1 防数值悬殊
-                if (!fb.m_tetIds.isEmpty()) {
-                    QVector<double> w(nNodes, 0.0);
-                    const int nT = fb.m_tetIds.size() / 4;
-                    for (int t = 0; t < nT; ++t) {
-                        const int ia = fb.m_tetIds[4 * t], ib = fb.m_tetIds[4 * t + 1];
-                        const int ic = fb.m_tetIds[4 * t + 2], id = fb.m_tetIds[4 * t + 3];
-                        if (ia < 0 || ia >= nNodes || ib < 0 || ib >= nNodes ||
-                            ic < 0 || ic >= nNodes || id < 0 || id >= nNodes)
-                            continue;
-                        const QVector3D pa(fb.m_nodeX0[3 * ia], fb.m_nodeX0[3 * ia + 1], fb.m_nodeX0[3 * ia + 2]);
-                        const QVector3D pb(fb.m_nodeX0[3 * ib], fb.m_nodeX0[3 * ib + 1], fb.m_nodeX0[3 * ib + 2]);
-                        const QVector3D pc(fb.m_nodeX0[3 * ic], fb.m_nodeX0[3 * ic + 1], fb.m_nodeX0[3 * ic + 2]);
-                        const QVector3D pd(fb.m_nodeX0[3 * id], fb.m_nodeX0[3 * id + 1], fb.m_nodeX0[3 * id + 2]);
-                        const double vol = std::abs(QVector3D::dotProduct(pb - pa, QVector3D::crossProduct(pc - pa, pd - pa))) / 6.0;
-                        w[ia] += vol / 4.0; w[ib] += vol / 4.0; w[ic] += vol / 4.0; w[id] += vol / 4.0;
-                    }
-                    double wSum = 0.0;
-                    for (double v : w) wSum += v;
-                    if (wSum > 0.0 && nNodes > 0) {
-                        for (double& v : w) v /= (wSum / nNodes);
-                        m_flexNodeWeights[fb.m_bodyId] = w;
-                    }
-                    //【UG 口径】自由基第一弯曲模态形状（渲染端计算，不影响求解）
-                    m_flexFreeModes[fb.m_bodyId] = mMotionFlexBridge::computeFreeMode(
-                        fb.m_nodeX0, fb.m_tetIds, 7.85e-9);
                 }
             }
             m_flexBuiltForResult = result;
         }
 
-        //【GPU 云图·逐帧】第一遍：展开各柔体本帧节点位置+云图值（参照系由面板下拉
-        // 决定：NX 偏差口径默认 / 弹性口径）直灌 GPU（归一/查表在片元采样期）；
-        // frameMaxE 供逐帧自适应口径的图例/值域
-        // 参照系：整体运动口径默认（index 0=NX 加权拟合偏差；1=弹性接口口径）
-        const bool nxRef = !m_cmbFlexContourRef || m_cmbFlexContourRef->currentIndex() == 0;
+        struct PendingFlexDraw {
+            QString key;
+            QVector<QVector3D> nodes;
+            QVector<double> values;
+        };
+        std::vector<PendingFlexDraw> pendingDraws;
+        pendingDraws.reserve(result->m_flexBodies.size());
+
+        double frameMinE = 1e300;
         double frameMaxE = 0.0;
+        bool hasAnyValues = false;
+
         for (const auto& fb : result->m_flexBodies) {
             if (fb.m_frames.isEmpty())
                 continue;
-            // 取当前时间最近帧（首版不插值）
-            int fi = 0;
-            double bestAbs = 1e300;
-            for (int i = 0; i < fb.m_frames.size(); ++i) {
-                const double a = std::abs(fb.m_frames[i].m_time - m_currentAnimTime);
-                if (a < bestAbs) { bestAbs = a; fi = i; }
+
+            int f1 = 0, f2 = 0;
+            double alpha = 0.0;
+            if (fb.m_frames.size() == result->m_frames.size()
+                && frame1Idx >= 0 && frame1Idx < fb.m_frames.size()
+                && frame2Idx >= 0 && frame2Idx < fb.m_frames.size()) {
+                f1 = frame1Idx;
+                f2 = frame2Idx;
+                alpha = std::clamp(fraction, 0.0, 1.0);
+            } else {
+                auto it = std::lower_bound(
+                    fb.m_frames.begin(), fb.m_frames.end(), m_currentAnimTime,
+                    [](const auto& lhs, double t) { return lhs.m_time < t; });
+                if (it == fb.m_frames.begin()) {
+                    f1 = f2 = 0;
+                    alpha = 0.0;
+                } else if (it == fb.m_frames.end()) {
+                    f1 = f2 = fb.m_frames.size() - 1;
+                    alpha = 0.0;
+                } else {
+                    f2 = static_cast<int>(std::distance(fb.m_frames.begin(), it));
+                    f1 = f2 - 1;
+                    const double dt = fb.m_frames[f2].m_time - fb.m_frames[f1].m_time;
+                    alpha = (dt > 1e-12) ? std::clamp((m_currentAnimTime - fb.m_frames[f1].m_time) / dt, 0.0, 1.0) : 0.0;
+                }
             }
-            const auto& frame = fb.m_frames[fi];
+
+            const auto& frame1 = fb.m_frames[f1];
+            const auto& frame2 = fb.m_frames[f2];
+            const bool blend = (f1 != f2 && alpha > 1e-4 && alpha < 0.9999);
+            const auto& singleFrame = (alpha >= 0.9999) ? frame2 : frame1;
 
             const int N = fb.m_nodeX0.size() / 3;
             const int K = fb.m_nInterfaces;
             const int m = fb.m_nModes;
             const int cols = 6 * K + m;
-            // K > 0 才具备 CMS 接口体增量列 [db_1..db_K; q]；K == 0（外部导入 MNF）
-            // 已由求解端精确写入世界系变形节点 frame.m_nodePositions，严禁走 K==0 下对
-            // p0_list/pT_list 的接口数组展开，否则会导致网格坍缩。
             const bool hasModalPsi = (K > 0 && m > 0 && fb.m_psi.size() == (qint64)3 * N * cols
-                                      && frame.m_interfacePose.size() >= 7 * K && fb.m_interfacePose0.size() >= 7 * K);
-            const bool hasDirectNodes = (frame.m_nodePositions.size() == 3 * N);
+                                      && frame1.m_interfacePose.size() >= 7 * K
+                                      && frame2.m_interfacePose.size() >= 7 * K
+                                      && fb.m_interfacePose0.size() >= 7 * K);
+            const bool hasDirectNodes = (frame1.m_nodePositions.size() == 3 * N
+                                         && frame2.m_nodePositions.size() == 3 * N);
             if (!hasModalPsi && !hasDirectNodes)
                 continue;
 
             QVector<QVector3D> nodes(N);
-            QVector<double> elastic(N, 0.0);
-            QVector<double> contourValues;
+            QVector<double> contourValues(N, 0.0);
 
             if (hasModalPsi) {
-                // 增量列向量 [db; q]
-                QVector<double> red(cols, 0.0);
-                for (int k = 0; k < K; ++k) {
-                    const double* pT = frame.m_interfacePose.constData() + 7 * k;
-                    const double* p0 = fb.m_interfacePose0.constData() + 7 * k;
-                    red[6 * k + 0] = pT[0] - p0[0];
-                    red[6 * k + 1] = pT[1] - p0[1];
-                    red[6 * k + 2] = pT[2] - p0[2];
-                    const double qw = pT[3], qx = pT[4], qy = pT[5], qz = pT[6];
-                    const double mw0 = p0[3], mx0 = p0[4], my0 = p0[5], mz0 = p0[6];
-                    const double n0 = std::sqrt(mx0 * mx0 + my0 * my0 + mz0 * mz0 + mw0 * mw0);
-                    const double cx = -mx0 / n0, cy = -my0 / n0, cz = -mz0 / n0, cw = mw0 / n0;
-                    const double dqx = qw * cx + qx * cw + qy * cz - qz * cy;
-                    const double dqy = qw * cy - qx * cz + qy * cw + qz * cx;
-                    const double dqz = qw * cz + qx * cy - qy * cx + qz * cw;
-                    const double dqw = qw * cw - qx * cx - qy * cy - qz * cz;
-                    double rx, ry, rz;
-                    quatToRotationVector(dqx, dqy, dqz, dqw, rx, ry, rz);
-                    red[6 * k + 3] = rx;
-                    red[6 * k + 4] = ry;
-                    red[6 * k + 5] = rz;
+                QVector<double> qInterp(m, 0.0);
+                for (int i = 0; i < m; ++i) {
+                    const double q1 = (i < frame1.m_modalQ.size()) ? frame1.m_modalQ[i] : 0.0;
+                    const double q2 = (i < frame2.m_modalQ.size()) ? frame2.m_modalQ[i] : q1;
+                    qInterp[i] = blend ? ((1.0 - alpha) * q1 + alpha * q2) : ((alpha >= 0.9999) ? q2 : q1);
                 }
-                for (int i = 0; i < m && i < frame.m_modalQ.size(); ++i)
-                    red[6 * K + i] = frame.m_modalQ[i];
 
-                const double* p0_list = fb.m_interfacePose0.constData();
-                const double* pT_list = frame.m_interfacePose.constData();
-                const double mw0_val = p0_list[3], mx0_val = p0_list[4], my0_val = p0_list[5], mz0_val = p0_list[6];
+                const double* p0 = fb.m_interfacePose0.constData();
+                const double* p1 = frame1.m_interfacePose.constData();
+                const double* p2 = frame2.m_interfacePose.constData();
+                const QVector3D bodyPos0(p0[0], p0[1], p0[2]);
+                const QQuaternion bodyQuat0(p0[3], p0[4], p0[5], p0[6]);
+                const QVector3D pos1(p1[0], p1[1], p1[2]);
+                const QVector3D pos2(p2[0], p2[1], p2[2]);
+                const QQuaternion quat1(p1[3], p1[4], p1[5], p1[6]);
+                const QQuaternion quat2(p2[3], p2[4], p2[5], p2[6]);
+                const QVector3D bodyPosT = blend
+                    ? (pos1 * static_cast<float>(1.0 - alpha) + pos2 * static_cast<float>(alpha))
+                    : ((alpha >= 0.9999) ? pos2 : pos1);
+                const QQuaternion bodyQuatT = blend
+                    ? QQuaternion::slerp(quat1, quat2, static_cast<float>(alpha))
+                    : ((alpha >= 0.9999) ? quat2 : quat1);
+                const QQuaternion dq = bodyQuatT * bodyQuat0.conjugated();
 
                 const double* psi = fb.m_psi.constData();
-                QVector3D bodyPos0(p0_list[0], p0_list[1], p0_list[2]);
-                QVector3D bodyPosT(pT_list[0], pT_list[1], pT_list[2]);
-                QQuaternion bodyQuat0 = QQuaternion(mw0_val, mx0_val, my0_val, mz0_val);
-                QQuaternion bodyQuatT = QQuaternion(pT_list[3], pT_list[4], pT_list[5], pT_list[6]);
-                QQuaternion dq = bodyQuatT * bodyQuat0.conjugated();
                 const int modStart = 6 * K;
                 for (int r = 0; r < N; ++r) {
-                    QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
-                    QVector3D rigid = dq.rotatedVector(x0 - bodyPos0) + bodyPosT;
+                    const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
+                    const QVector3D rigid = dq.rotatedVector(x0 - bodyPos0) + bodyPosT;
                     double ex = 0, ey = 0, ez = 0;
                     const double* rowX = psi + (size_t)(3 * r) * cols + modStart;
                     const double* rowY = rowX + cols;
                     const double* rowZ = rowY + cols;
                     for (int c = 0; c < m; ++c) {
-                        ex += rowX[c] * red[modStart + c];
-                        ey += rowY[c] * red[modStart + c];
-                        ez += rowZ[c] * red[modStart + c];
+                        ex += rowX[c] * qInterp[c];
+                        ey += rowY[c] * qInterp[c];
+                        ez += rowZ[c] * qInterp[c];
                     }
                     nodes[r] = rigid + dq.rotatedVector(QVector3D(ex, ey, ez));
-                    elastic[r] = std::sqrt(ex * ex + ey * ey + ez * ez);
-                }
-                contourValues = elastic;
-                if (nxRef) {
-                    auto fmIt = m_flexFreeModes.find(fb.m_bodyId);
-                    if (fmIt != m_flexFreeModes.end() && fmIt->second.modeMass > 0) {
-                        QVector<double> elasticFlat(3 * N);
-                        for (int r = 0; r < N; ++r) {
-                            double ex2 = 0, ey2 = 0, ez2 = 0;
-                            const double* rX = psi + (size_t)(3 * r) * cols + modStart;
-                            const double* rY = rX + cols;
-                            const double* rZ = rY + cols;
-                            for (int c = 0; c < m; ++c) {
-                                ex2 += rX[c] * red[modStart + c];
-                                ey2 += rY[c] * red[modStart + c];
-                                ez2 += rZ[c] * red[modStart + c];
-                            }
-                            elasticFlat[3 * r] = ex2; elasticFlat[3 * r + 1] = ey2; elasticFlat[3 * r + 2] = ez2;
-                        }
-                        contourValues = mMotionFlexBridge::freeModeContour(fmIt->second, elasticFlat);
-                    } else {
-                        auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
-                        contourValues = mMotionFlexBridge::nxContourValues(
-                            fb.m_nodeX0, nodes,
-                            wIt != m_flexNodeWeights.end() ? wIt->second : QVector<double>(),
-                            &dq);
-                    }
+                    contourValues[r] = totalDispMode
+                        ? static_cast<double>((nodes[r] - x0).length())
+                        : std::sqrt(ex * ex + ey * ey + ez * ez);
                 }
             } else {
-                // 全有限元共回转（Independent 接口）或外部 MNF 直接变形节点坐标路径
-                for (int r = 0; r < N; ++r)
-                    nodes[r] = QVector3D(frame.m_nodePositions[3 * r], frame.m_nodePositions[3 * r + 1], frame.m_nodePositions[3 * r + 2]);
+                QVector<QVector3D> xt1(N), xt2;
+                for (int r = 0; r < N; ++r) {
+                    const auto& src = blend ? frame1 : singleFrame;
+                    xt1[r] = QVector3D(src.m_nodePositions[3 * r], src.m_nodePositions[3 * r + 1], src.m_nodePositions[3 * r + 2]);
+                }
+                if (blend) {
+                    xt2.resize(N);
+                    for (int r = 0; r < N; ++r) {
+                        xt2[r] = QVector3D(frame2.m_nodePositions[3 * r], frame2.m_nodePositions[3 * r + 1], frame2.m_nodePositions[3 * r + 2]);
+                        nodes[r] = xt1[r] * static_cast<float>(1.0 - alpha) + xt2[r] * static_cast<float>(alpha);
+                    }
+                } else {
+                    nodes = xt1;
+                }
 
-                auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
-                const QVector<double>& w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
-                if (!nxRef && fb.m_interfacePose0.size() >= 7 && frame.m_interfacePose.size() >= 7) {
-                    const QVector3D bodyPos0(fb.m_interfacePose0[0], fb.m_interfacePose0[1], fb.m_interfacePose0[2]);
-                    const QVector3D bodyPosT(frame.m_interfacePose[0], frame.m_interfacePose[1], frame.m_interfacePose[2]);
-                    const QQuaternion bodyQuat0(fb.m_interfacePose0[3], fb.m_interfacePose0[4], fb.m_interfacePose0[5], fb.m_interfacePose0[6]);
-                    const QQuaternion bodyQuatT(frame.m_interfacePose[3], frame.m_interfacePose[4], frame.m_interfacePose[5], frame.m_interfacePose[6]);
-                    const QQuaternion dq = bodyQuatT * bodyQuat0.conjugated();
+                const bool isImportedMnf = (K == 0 && fb.m_interfacePose0.size() >= 7);
+                if (totalDispMode) {
                     for (int r = 0; r < N; ++r) {
                         const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
-                        const QVector3D rigid = dq.rotatedVector(x0 - bodyPos0) + bodyPosT;
-                        elastic[r] = static_cast<double>((nodes[r] - rigid).length());
+                        contourValues[r] = static_cast<double>((nodes[r] - x0).length());
                     }
-                    contourValues = elastic;
+                } else if (isImportedMnf && singleFrame.m_interfacePose.size() >= 7) {
+                    const QVector3D bodyPos0(fb.m_interfacePose0[0], fb.m_interfacePose0[1], fb.m_interfacePose0[2]);
+                    const QQuaternion bodyQuat0(fb.m_interfacePose0[3], fb.m_interfacePose0[4], fb.m_interfacePose0[5], fb.m_interfacePose0[6]);
+                    auto mnfElasticAt = [&](const auto& fr, const QVector<QVector3D>& xt) {
+                        QVector<double> vals(N, 0.0);
+                        const QVector3D posT(fr.m_interfacePose[0], fr.m_interfacePose[1], fr.m_interfacePose[2]);
+                        const QQuaternion quatT(fr.m_interfacePose[3], fr.m_interfacePose[4], fr.m_interfacePose[5], fr.m_interfacePose[6]);
+                        const QQuaternion dq = quatT * bodyQuat0.conjugated();
+                        for (int r = 0; r < N; ++r) {
+                            const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
+                            vals[r] = static_cast<double>((xt[r] - (dq.rotatedVector(x0 - bodyPos0) + posT)).length());
+                        }
+                        return vals;
+                    };
+                    if (blend && frame2.m_interfacePose.size() >= 7) {
+                        const QVector<double> c1 = mnfElasticAt(frame1, xt1);
+                        const QVector<double> c2 = mnfElasticAt(frame2, xt2);
+                        for (int r = 0; r < N; ++r)
+                            contourValues[r] = (1.0 - alpha) * c1[r] + alpha * c2[r];
+                    } else {
+                        contourValues = mnfElasticAt(singleFrame, xt1);
+                    }
                 } else {
-                    contourValues = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, nodes, w, nullptr);
+                    // 独立多接口全有限元（AutoFlex Independent）：采用质量加权 Umeyama 刚体运动剥离，
+                    // 先在各采样帧剥离刚体转动平移后再做时间插值，避免大转动引入弦向伪应变与单端悬臂假象
+                    const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
+                    const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
+                    const QVector<double> c1 = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt1, w, nullptr);
+                    if (blend) {
+                        const QVector<double> c2 = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt2, w, nullptr);
+                        for (int r = 0; r < N; ++r)
+                            contourValues[r] = (1.0 - alpha) * c1[r] + alpha * c2[r];
+                    } else {
+                        contourValues = c1;
+                    }
                 }
             }
-            for (double v : contourValues)
+
+            for (double v : contourValues) {
+                frameMinE = std::min(frameMinE, v);
                 frameMaxE = std::max(frameMaxE, v);
-            // 位置+值一次直灌（角点展开在渲染器内完成；线层同步）
-            flexRend->updateFlexValues(QString::number(fb.m_bodyId), nodes, contourValues);
+                hasAnyValues = true;
+            }
+            pendingDraws.push_back({ QString::number(fb.m_bodyId), std::move(nodes), std::move(contourValues) });
         }
 
-        // 第二遍：图例 + GPU 值域同步（只动 uniform/纹理，零数据重灌）
-        // 口径：全程定标（默认，颜色随变形幅值演化）/ 逐帧自适应（面板开关）
-        {
-            double fullMaxE = 1e-9;
-            for (const auto& kv : m_flexMaxElastic)
-                fullMaxE = std::max(fullMaxE, kv.second);
-            const bool adaptive = m_chkFlexAdaptiveScale && m_chkFlexAdaptiveScale->isChecked();
-            const double targetMax = adaptive ? frameMaxE : fullMaxE;
-            auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
-            if (colorTable) {
-                // 色标变化才重刷（图例数值纹理 + GPU 归一值域；口径切换由
-                // toggled 槽置 -1 强制刷新）
-                if (std::abs(targetMax - m_flexLegendShownMax) > 1e-15) {
-                    m_flexLegendShownMax = targetMax;
-                    colorTable->setValueCountAndMinMax(0, 8, 0.0f, (float)std::max(targetMax, 1e-9), true);
-                    const double rangeMax = std::max(targetMax, 1e-9);
-                    for (const auto& fb : result->m_flexBodies)
-                        flexRend->setFlexValueRange(QString::number(fb.m_bodyId), 0.0, rangeMax);
-                }
-                // 图例色带字节可能被用户编辑 → 刷 GPU 色表纹理（内部 diff，未变 no-op）
-                const unsigned char* legendRGB = colorTable->GetColorData();
-                const int legendCount = colorTable->GetColorCount();
-                if (legendRGB && legendCount >= 2) {
-                    for (const auto& fb : result->m_flexBodies)
-                        flexRend->updateFlexColorTable(QString::number(fb.m_bodyId), legendRGB, legendCount);
-                }
+        if (!hasAnyValues) {
+            frameMinE = 0.0;
+            frameMaxE = 0.0;
+        }
+
+        double fullMaxE = 0.0;
+        for (const auto& kv : m_flexMaxElastic)
+            fullMaxE = std::max(fullMaxE, kv.second);
+
+        const bool adaptive = m_chkFlexAdaptiveScale && m_chkFlexAdaptiveScale->isChecked();
+        const double dispMin = adaptive ? ((frameMaxE > frameMinE + 1e-18) ? frameMinE : 0.0) : 0.0;
+        const double dispMax = adaptive ? frameMaxE : fullMaxE;
+        const double span = dispMax - dispMin;
+
+        // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对 <1e-6 原始值的截断下限
+        for (const auto& draw : pendingDraws) {
+            QVector<double> gpuValues(draw.values.size(), 0.0);
+            if (span > 1e-18) {
+                const double invSpan = 100.0 / span;
+                for (int i = 0; i < draw.values.size(); ++i)
+                    gpuValues[i] = std::clamp((draw.values[i] - dispMin) * invSpan, 0.0, 100.0);
+            }
+            flexRend->updateFlexValues(draw.key, draw.nodes, gpuValues);
+            flexRend->setFlexValueRange(draw.key, 0.0, 100.0);
+        }
+
+        auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
+        if (colorTable) {
+            const double eps = std::max(1e-18, std::max(std::abs(dispMax), std::abs(m_flexLegendShownMax)) * 1e-6);
+            if (m_flexLegendShownMax < 0.0
+                || std::abs(dispMax - m_flexLegendShownMax) > eps
+                || std::abs(dispMin - m_flexLegendShownMin) > eps) {
+                m_flexLegendShownMin = dispMin;
+                m_flexLegendShownMax = dispMax;
+                updateFlexLegendValues(dispMin, dispMax);
+            }
+            const unsigned char* legendRGB = colorTable->GetColorData();
+            const int legendCount = colorTable->GetColorCount();
+            if (legendRGB && legendCount >= 2) {
+                for (const auto& draw : pendingDraws)
+                    flexRend->updateFlexColorTable(draw.key, legendRGB, legendCount);
             }
         }
     }

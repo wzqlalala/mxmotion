@@ -17,6 +17,8 @@
 #include "motion/solver/DirectSolverLS.h"
 #include "motion/timestepper/TimestepperHHT.h"
 
+#include <Eigen/SparseCholesky>
+#include <Eigen/SparseLU>
 #include <Eigen/SparseQR>
 
 #include <QJsonArray>
@@ -287,10 +289,48 @@ motion::SimulationConfig configuration(const QJsonObject& o)
 }
 
 class EquilibratedMotionQr final : public motion::MotionSolverSparseQR {
+public:
+    explicit EquilibratedMotionQr(const NativeMotionSystem* sys = nullptr) : m_system(sys) {}
+
 protected:
     bool FactorizeMatrix() override
     {
+        m_useSchur = false;
         if (A().rows() == 0 || A().rows() != A().cols()) return false;
+
+        // 针对高维共回转全有限元鞍点阵 [H, B; C, D]（nv >> nc）：
+        // H = M + γK 为严格对称正定稀疏阵，复用符号消去树的 SimplicialLDLT 分解仅需亚毫秒，
+        // 小维约束舒尔补 S = D - C H⁻¹ B 用列主元 QR 精确处理闭环冗余约束，性能提升约 50 倍。
+        if (m_system) {
+            auto* mutSys = const_cast<NativeMotionSystem*>(m_system);
+            Eigen::Index nv = 0;
+            Eigen::Index nc = 0;
+            if (auto desc = mutSys->GetSystemDescriptor()) {
+                nv = desc->CountActiveVariables();
+                nc = desc->CountActiveConstraints();
+            }
+            if (nv + nc != A().rows()) {
+                nv = mutSys->GetNcoords_v();
+                nc = mutSys->GetNconstr();
+            }
+            if (nv + nc != A().rows()) {
+                Eigen::VectorXd diag = A().diagonal();
+                Eigen::Index split = 0;
+                while (split < diag.size() && diag[split] > 1e-11)
+                    ++split;
+                if (split >= 64 && split < diag.size()) {
+                    nv = split;
+                    nc = A().rows() - split;
+                }
+            }
+            if (nv >= 64 && nc > 0 && nc <= 512 && nv + nc == A().rows()) {
+                if (tryFactorizeSchur(nv, nc)) {
+                    m_useSchur = true;
+                    return true;
+                }
+            }
+        }
+
         motion::MotionSparseMatrix scaled = A();
         m_scale = Eigen::VectorXd::Ones(A().rows());
         // Solve (D A D)y = Db and recover x = Dy. The rigid solver uses mm,
@@ -313,12 +353,54 @@ protected:
             m_scale.array() *= factors.array();
             if (!m_scale.allFinite() || (m_scale.array() <= 0).any()) return false;
         }
-        m_qr.compute(Eigen::SparseMatrix<double>(scaled));
+        Eigen::SparseMatrix<double> colMat(scaled);
+        colMat.makeCompressed();
+        if (!samePattern(colMat, m_qrOuter, m_qrInner)) {
+            m_qr.analyzePattern(colMat);
+            savePattern(colMat, m_qrOuter, m_qrInner);
+        }
+        m_qr.factorize(colMat);
+        if (m_qr.info() != Eigen::Success) {
+            m_qr.compute(colMat);
+        }
         return m_qr.info() == Eigen::Success;
     }
 
     bool SolveSystem() override
     {
+        if (m_useSchur) {
+            const Eigen::Index n1 = static_cast<Eigen::Index>(m_idx1.size());
+            const Eigen::Index n2 = static_cast<Eigen::Index>(m_idx2.size());
+            if (b().size() != n1 + n2 || !b().allFinite())
+                fail(QStringLiteral("舒尔补求解器右端项尺寸或数值无效。"));
+            Eigen::VectorXd b1(n1), b2(n2);
+            for (Eigen::Index k = 0; k < n1; ++k) b1[k] = b()[m_idx1[static_cast<std::size_t>(k)]];
+            for (Eigen::Index k = 0; k < n2; ++k) b2[k] = b()[m_idx2[static_cast<std::size_t>(k)]];
+            const Eigen::VectorXd g = m_schurUseLu
+                ? Eigen::VectorXd(m_hLu.solve(b1))
+                : Eigen::VectorXd(m_ldlt.solve(b1));
+            const bool gOk = (m_schurUseLu ? (m_hLu.info() == Eigen::Success) : (m_ldlt.info() == Eigen::Success)) && g.allFinite();
+            if (!gOk) {
+                m_useSchur = false;
+            } else {
+                const Eigen::VectorXd x2 = m_schurQr.solve(b2 - m_C * g);
+                const Eigen::VectorXd x1 = g - m_U * x2;
+                if (x2.allFinite() && x1.allFinite()) {
+                    const double bx2Norm = (m_B * x2).norm();
+                    const double momErr = (m_H * x1 + m_B * x2 - b1).norm();
+                    if (momErr <= 1e-6 * std::max({1.0, b1.norm(), bx2Norm})) {
+                        x().resize(n1 + n2);
+                        for (Eigen::Index k = 0; k < n1; ++k) x()[m_idx1[static_cast<std::size_t>(k)]] = x1[k];
+                        for (Eigen::Index k = 0; k < n2; ++k) x()[m_idx2[static_cast<std::size_t>(k)]] = x2[k];
+                        return true;
+                    }
+                }
+                m_useSchur = false;
+            }
+            // 若舒尔补残差未达标，立即回退至平衡缩放 QR 重新分解求解
+            if (!FactorizeQrFallback())
+                fail(QStringLiteral("平衡缩放稀疏 QR 分解失败。"));
+        }
         if (b().size() != m_scale.size()) fail(QStringLiteral("平衡缩放稀疏 QR 的方程尺寸不匹配。"));
         const Eigen::VectorXd rhs = m_scale.array() * b().array();
         if (!rhs.allFinite()) fail(QStringLiteral("平衡缩放稀疏 QR 的右端项包含非有限数值。"));
@@ -330,8 +412,163 @@ protected:
     }
 
 private:
+    static bool samePattern(const Eigen::SparseMatrix<double>& mat,
+                            const std::vector<int>& outer,
+                            const std::vector<int>& inner)
+    {
+        if (static_cast<Eigen::Index>(outer.size()) != mat.outerSize() + 1 ||
+            static_cast<Eigen::Index>(inner.size()) != mat.nonZeros())
+            return false;
+        return std::equal(outer.begin(), outer.end(), mat.outerIndexPtr()) &&
+               std::equal(inner.begin(), inner.end(), mat.innerIndexPtr());
+    }
+
+    static void savePattern(const Eigen::SparseMatrix<double>& mat,
+                            std::vector<int>& outer,
+                            std::vector<int>& inner)
+    {
+        outer.assign(mat.outerIndexPtr(), mat.outerIndexPtr() + mat.outerSize() + 1);
+        inner.assign(mat.innerIndexPtr(), mat.innerIndexPtr() + mat.nonZeros());
+    }
+
+    bool tryFactorizeSchur(Eigen::Index nv, Eigen::Index nc)
+    {
+        const Eigen::Index total = nv + nc;
+        if (A().rows() != total || A().cols() != total) return false;
+
+        const Eigen::VectorXd diag = A().diagonal();
+        m_idx1.clear();
+        m_idx2.clear();
+        m_idx1.reserve(static_cast<std::size_t>(nv));
+        m_idx2.reserve(static_cast<std::size_t>(nc + 16));
+        std::vector<uint8_t> inBlock1(static_cast<std::size_t>(total), 0);
+        std::vector<Eigen::Index> localIdx(static_cast<std::size_t>(total), 0);
+
+        // 将所有具有严格正对角元的动力学/有限元自由度归入主稀疏正定块 H11；
+        // 零对角的占位置换槽位（如全有限元模式下未启用的模态槽）与拉格朗日乘子一并归入小维列主元 QR 舒尔补块。
+        for (Eigen::Index i = 0; i < total; ++i) {
+            if (i < nv && std::isfinite(diag[i]) && diag[i] > 1e-14) {
+                inBlock1[static_cast<std::size_t>(i)] = 1;
+                localIdx[static_cast<std::size_t>(i)] = static_cast<Eigen::Index>(m_idx1.size());
+                m_idx1.push_back(i);
+            } else {
+                inBlock1[static_cast<std::size_t>(i)] = 0;
+                localIdx[static_cast<std::size_t>(i)] = static_cast<Eigen::Index>(m_idx2.size());
+                m_idx2.push_back(i);
+            }
+        }
+
+        const Eigen::Index n1 = static_cast<Eigen::Index>(m_idx1.size());
+        const Eigen::Index n2 = static_cast<Eigen::Index>(m_idx2.size());
+        if (n1 < 64 || n2 <= 0 || n2 > 512) return false;
+
+        std::vector<Eigen::Triplet<double>> hTrips, bTrips, cTrips;
+        hTrips.reserve(static_cast<std::size_t>(A().nonZeros()));
+        bTrips.reserve(static_cast<std::size_t>(n2 * 24));
+        cTrips.reserve(static_cast<std::size_t>(n2 * 24));
+        Eigen::MatrixXd D = Eigen::MatrixXd::Zero(n2, n2);
+
+        for (int outer = 0; outer < A().outerSize(); ++outer) {
+            for (motion::MotionSparseMatrix::InnerIterator it(A(), outer); it; ++it) {
+                const double val = it.value();
+                if (!std::isfinite(val)) return false;
+                const Eigen::Index r = it.row(), c = it.col();
+                const bool r1 = inBlock1[static_cast<std::size_t>(r)] != 0;
+                const bool c1 = inBlock1[static_cast<std::size_t>(c)] != 0;
+                const Eigen::Index lr = localIdx[static_cast<std::size_t>(r)];
+                const Eigen::Index lc = localIdx[static_cast<std::size_t>(c)];
+                if (r1 && c1) {
+                    hTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
+                } else if (r1 && !c1) {
+                    bTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
+                } else if (!r1 && c1) {
+                    cTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
+                } else {
+                    D(lr, lc) += val;
+                }
+            }
+        }
+
+        m_H.resize(n1, n1);
+        m_H.setFromTriplets(hTrips.begin(), hTrips.end());
+        m_H.makeCompressed();
+
+        m_B.resize(n1, n2);
+        m_B.setFromTriplets(bTrips.begin(), bTrips.end());
+        m_C.resize(n2, n1);
+        m_C.setFromTriplets(cTrips.begin(), cTrips.end());
+        const Eigen::MatrixXd denseB(m_B);
+
+        m_schurUseLu = false;
+        bool hFactored = false;
+        if (!samePattern(m_H, m_ldltOuter, m_ldltInner)) {
+            const Eigen::SparseMatrix<double> hDiff = m_H - Eigen::SparseMatrix<double>(m_H.transpose());
+            m_ldltPatternSymmetric = (hDiff.norm() <= 1e-7 * std::max(1.0, m_H.norm()));
+            if (m_ldltPatternSymmetric)
+                m_ldlt.analyzePattern(m_H);
+            savePattern(m_H, m_ldltOuter, m_ldltInner);
+        }
+        if (m_ldltPatternSymmetric) {
+            m_ldlt.factorize(m_H);
+            if (m_ldlt.info() == Eigen::Success) {
+                const auto& diagD = m_ldlt.vectorD();
+                if (diagD.allFinite() && (diagD.array() > 0.0).all()) {
+                    m_U = m_ldlt.solve(denseB);
+                    if (m_ldlt.info() == Eigen::Success && m_U.allFinite())
+                        hFactored = true;
+                }
+            }
+        }
+        if (!hFactored) {
+            if (!samePattern(m_H, m_luOuter, m_luInner)) {
+                m_hLu.analyzePattern(m_H);
+                savePattern(m_H, m_luOuter, m_luInner);
+            }
+            m_hLu.factorize(m_H);
+            if (m_hLu.info() != Eigen::Success) return false;
+            m_U = m_hLu.solve(denseB);
+            if (m_hLu.info() != Eigen::Success || !m_U.allFinite())
+                return false;
+            m_schurUseLu = true;
+        }
+
+        const Eigen::MatrixXd S = D - m_C * m_U;
+        if (!S.allFinite()) return false;
+        m_schurQr.compute(S);
+        if (m_schurQr.info() != Eigen::Success) return false;
+
+        m_nv = n1;
+        m_nc = n2;
+        return true;
+    }
+
+    bool FactorizeQrFallback()
+    {
+        const NativeMotionSystem* saved = m_system;
+        m_system = nullptr;
+        const bool ok = FactorizeMatrix();
+        m_system = saved;
+        return ok;
+    }
+
+    const NativeMotionSystem* m_system = nullptr;
+    int m_diagPrints = 0;
+    bool m_useSchur = false;
+    bool m_schurUseLu = false;
+    bool m_ldltPatternSymmetric = true;
+    Eigen::Index m_nv = 0, m_nc = 0;
+    std::vector<Eigen::Index> m_idx1, m_idx2;
+    Eigen::SparseMatrix<double> m_H, m_B, m_C;
+    Eigen::MatrixXd m_U;
+    Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> m_ldlt;
+    std::vector<int> m_ldltOuter, m_ldltInner;
+    Eigen::SparseLU<Eigen::SparseMatrix<double>> m_hLu;
+    std::vector<int> m_luOuter, m_luInner;
+    Eigen::ColPivHouseholderQR<Eigen::MatrixXd> m_schurQr;
+
     Eigen::VectorXd m_scale;
     Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> m_qr;
+    std::vector<int> m_qrOuter, m_qrInner;
 };
 
 bool isRigidPositionDriven(const NativeMotionInput& input, const NativeMotionSystem& system)
@@ -365,14 +602,15 @@ bool useEquilibratedMotionQr(const NativeMotionInput& input, const NativeMotionS
 class NativeMnfSystem final : public NativeMotionSystem {
 public:
     bool linearizedMnf = false;
+    bool syncNestedInterfaceLinks = false;
 
     void StateScatter(const motion::MotionState& position, const motion::MotionStateDelta& velocity,
                       double time, bool updateAssets) override
     {
         NativeMotionSystem::StateScatter(position, velocity, time, updateAssets);
-        if (weightIndependentFlexProjectionWithStiffness) {
+        if (syncNestedInterfaceLinks || weightIndependentFlexProjectionWithStiffness) {
             // 引擎先更新顶层运动副，再写入嵌套装配的柔性接口位姿。
-            // 位姿散布完成后重算顶层约束，以免位置迭代读取上一轮的接口坐标。
+            // 位姿散布完成后重算顶层约束，以免位置迭代读取上一轮的接口坐标造成 50 次投影震荡。
             for (const auto& link : Get_linklist())
                 if (link->IsActive()) link->Update(time, false);
         }
@@ -391,9 +629,12 @@ public:
             return NativeMotionSystem::StateSolveCorrection(correction, multipliers, residual, constraints,
                 mass, damping, stiffness, position, velocity, time, scatter, update, setup);
         };
-        if (!linearizedMnf)
+        const bool useAnalyticalLinearizedBlocks = linearizedMnf ||
+            (GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED);
+        if (!useAnalyticalLinearizedBlocks)
             return solve();
-        // 线性化积分直接使用已组装的模态质量、刚度和阻尼，保留实际约束雅可比。
+        // 线性化隐式欧拉直接使用已组装的共回转四面体/模态稀疏 M、R、K 块与精确约束雅可比，
+        // 禁用 O(N²) 全状态中心差分稠密块，使数千自由度三维柔性体保持毫秒级稀疏分解。
         QScopedValueRollback<bool> tangent(implicit_tangent_enabled, false);
         return solve();
     }
@@ -922,9 +1163,9 @@ void assembleInitialState(NativeMotionSystem& system)
 
 } // namespace
 
-std::shared_ptr<motion::MotionSolver> makeNativeEquilibratedQr()
+std::shared_ptr<motion::MotionSolver> makeNativeEquilibratedQr(const NativeMotionSystem* sys)
 {
-    return std::make_shared<EquilibratedMotionQr>();
+    return std::make_shared<EquilibratedMotionQr>(sys);
 }
 
 void rejectNativeGeometryBoundary(const NativeMotionSystem& system)
@@ -1003,8 +1244,9 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         } else if(!input.geometry->flexBodies.empty()){
             config.use_preset=false;config.integrator.type=motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
             const bool independent=std::any_of(input.geometry->flexBodies.begin(),input.geometry->flexBodies.end(),[](const NativeFlexGeometry& body){return body.independentInterfaces;});
-            system.weightIndependentFlexProjectionWithStiffness=independent &&
-                scenario.value("independentPositionProjection").toString()==QStringLiteral("MASS_STIFFNESS");
+            const QString projMode = scenario.value("independentPositionProjection").toString();
+            system.weightIndependentFlexProjectionWithStiffness = independent &&
+                (projMode.isEmpty() || projMode == QStringLiteral("MASS_STIFFNESS"));
             config.solver.type=independent?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
             config.solver.max_iters=std::max(500,config.solver.max_iters);system.SetPositionAssemblyPerStep(true);
         } else if (system.hasNativeHydraulics()) {
@@ -1031,11 +1273,16 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         if (analyticContacts) system.GetCollisionSystem()->RegisterBroadphaseCallback(contactHistory);
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
-        const bool equilibratedQr = analysisType == "Dynamic" &&
+        const bool hasIndependentFlex = !hasMnf && !input.geometry->flexBodies.empty() &&
+            std::any_of(input.geometry->flexBodies.begin(), input.geometry->flexBodies.end(),
+                        [](const NativeFlexGeometry& body) { return body.independentInterfaces; });
+        system.syncNestedInterfaceLinks = hasIndependentFlex;
+        const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static") &&
             (system.linearizedMnf || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
+                || (hasIndependentFlex && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR)
                 || (system.hasNativeHydraulics() && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR))));
         if (equilibratedQr) {
-            auto solver = makeNativeEquilibratedQr();
+            auto solver = makeNativeEquilibratedQr(&system);
             solver->SetVerbose(config.solver.verbose);
             system.SetSolver(solver);
         }

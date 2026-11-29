@@ -1,6 +1,8 @@
 #include "mMotionFlexBridge.h"
 #include "MotionModelStore.h"
 #include "MotionWorkbenchSignals.h"
+#include <QJsonArray>
+#include <QJsonObject>
 
 //【刚柔耦合】AutoFlex 柔性体桥接实现（数据收集 + 引擎构建）
 #include "mModelData.h"
@@ -117,6 +119,7 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
     }
     auto elems = meshData->getAllElements();
     int nTet = 0;
+    std::vector<int> tetElemIds;
     for (const auto& e : elems) {
         const int eid = e.result_id;
         if (partData->getMeshTypeByElement(eid) != MxFunctions::MeshType::MeshTet)
@@ -144,6 +147,7 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
             continue;
         tets.push_back(local[0]); tets.push_back(local[1]);
         tets.push_back(local[2]); tets.push_back(local[3]);
+        tetElemIds.push_back(eid);
         ++nTet;
     }
     if (tets.empty()) {
@@ -152,9 +156,8 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
         return false;
     }
 
-    //【旧网格碎片自愈】elementidmap 跨多次剖分累积不清旧单元：重剖后新旧 tet 混收，
-    // 旧碎片（不同节点号）与新网格不连通 → CB 缩减 K_IIc 结构性奇异（悬浮刚体模式，
-    // 实测秩差 90）。按共享节点的单元连通性取最大分量——即当前网格，旧碎片剔除
+    //【旧网格碎片自愈】elementidmap 跨多次剖分累积不清旧单元：重剖后新旧 tet 混收。
+    // 按最大单元号（最新剖分连通分量）筛选，并将节点数组同步重编号压缩，杜绝孤立自由节点。
     {
         const int nT = (int)tets.size() / 4;
         std::vector<int> comp(nT, -1);
@@ -162,41 +165,102 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
         for (int t = 0; t < nT; ++t)
             for (int k = 0; k < 4; ++k)
                 nodeTets[tets[4 * t + k]].push_back(t);
-        int bestComp = -1, bestSize = 0, nComp = 0;
+        int bestComp = -1, bestMaxEid = -1, bestSize = 0, nComp = 0;
         for (int t = 0; t < nT; ++t) {
             if (comp[t] != -1)
                 continue;
             std::vector<int> stack{ t };
             comp[t] = nComp;
             int size = 0;
+            int maxEid = -1;
             while (!stack.empty()) {
                 const int cur = stack.back();
                 stack.pop_back();
                 ++size;
+                maxEid = std::max(maxEid, tetElemIds[cur]);
                 for (int k = 0; k < 4; ++k)
                     for (int nb : nodeTets[tets[4 * cur + k]])
                         if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
             }
-            if (size > bestSize) { bestSize = size; bestComp = nComp; }
+            if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
+                bestMaxEid = maxEid;
+                bestSize = size;
+                bestComp = nComp;
+            }
             ++nComp;
         }
         if (nComp > 1) {
+            const int oldNodes = (int)coords.size() / 3;
+            std::vector<int> oldToNew(oldNodes, -1);
+            std::vector<double> newCoords;
+            newCoords.reserve(coords.size());
             std::vector<int> kept;
             kept.reserve(bestSize * 4);
-            for (int t = 0; t < nT; ++t)
-                if (comp[t] == bestComp)
-                    kept.insert(kept.end(), tets.begin() + 4 * t, tets.begin() + 4 * t + 4);
-            log(QString("  [柔性体] 检测到 %1 个不连通网格片段（历史剖分残留）：保留当前网格 %2 单元，剔除 %3 个残留单元")
+            for (int t = 0; t < nT; ++t) {
+                if (comp[t] != bestComp)
+                    continue;
+                for (int k = 0; k < 4; ++k) {
+                    const int oldIdx = tets[4 * t + k];
+                    if (oldToNew[oldIdx] < 0) {
+                        oldToNew[oldIdx] = (int)(newCoords.size() / 3);
+                        newCoords.push_back(coords[3 * oldIdx]);
+                        newCoords.push_back(coords[3 * oldIdx + 1]);
+                        newCoords.push_back(coords[3 * oldIdx + 2]);
+                    }
+                    kept.push_back(oldToNew[oldIdx]);
+                }
+            }
+            std::map<int, int> newG2L;
+            for (const auto& kv : globalToLocal) {
+                if (kv.second >= 0 && kv.second < oldNodes && oldToNew[kv.second] >= 0)
+                    newG2L[kv.first] = oldToNew[kv.second];
+            }
+            log(QString("  [柔性体] 检测到 %1 个不连通网格片段（历史剖分残留）：保留最新网格 %2 单元，剔除 %3 个残留单元")
                     .arg(nComp).arg(bestSize).arg(nT - bestSize));
+            coords = std::move(newCoords);
             tets = std::move(kept);
+            globalToLocal = std::move(newG2L);
         }
     }
     return true;
 
 }
 
+namespace {
+    std::map<std::pair<int, int>, double> s_lastMeshedElemSize;
+    int s_previewModelId = -1;
+    std::map<int, std::pair<bool, bool>> s_previewSavedPartMasks;
+
+    void restorePreviewGeoParts()
+    {
+        if (s_previewSavedPartMasks.empty())
+            return;
+        MechPreData::mViewportModel* targetVm = nullptr;
+        if (s_previewModelId >= 0)
+            targetVm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(s_previewModelId);
+        if (!targetVm)
+            targetVm = getCVM;
+        if (targetVm && targetVm->getModelData() && targetVm->getModelData()->getMeshData()) {
+            auto* meshData = targetVm->getModelData()->getMeshData();
+            std::set<int> showGeoPids;
+            for (const auto& kv : s_previewSavedPartMasks) {
+                meshData->setGeoPartMask(kv.first, kv.second.first);
+                meshData->setMeshPartMask(kv.first, kv.second.second);
+                if (!kv.second.first)
+                    showGeoPids.insert(kv.first);
+            }
+            if (!showGeoPids.empty())
+                targetVm->updateAllGeoModelOperate(mxr::ShowOnePart, showGeoPids);
+            targetVm->updateAllMeshModelOperate(mxr::ShowOnePart);
+        }
+        s_previewSavedPartMasks.clear();
+        s_previewModelId = -1;
+    }
+}
+
 bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
-                     double elementSize, const std::function<void(const QString&)>& log)
+                     double elementSize, const std::function<void(const QString&)>& log,
+                     bool forceRemesh)
 {
     if (!modelData)
         return false;
@@ -204,12 +268,27 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
     if (!meshData || !meshData->getMeshEntity())
         return false;
 
-    // 已有体网格？
-    {
+    const int modelId = modelData->getModelDataID();
+    bool sizeChanged = false;
+    if (elementSize > 0.0) {
+        for (int pid : partIds) {
+            auto it = s_lastMeshedElemSize.find({ modelId, pid });
+            if (it != s_lastMeshedElemSize.end() && std::abs(it->second - elementSize) > 1e-6)
+                sizeChanged = true;
+        }
+    }
+
+    // 已有体网格且未要求按新尺寸重剖时直接复用
+    if (!forceRemesh && !sizeChanged) {
         std::vector<double> coords; std::vector<int> tets; std::map<int, int> g2l;
         std::function<void(const QString&)> noop = [](const QString&) {};
-        if (collectPartTetraMesh(modelData, partIds, coords, tets, g2l, noop))
+        if (collectPartTetraMesh(modelData, partIds, coords, tets, g2l, noop)) {
+            if (elementSize > 0.0) {
+                for (int pid : partIds)
+                    s_lastMeshedElemSize[{ modelId, pid }] = elementSize;
+            }
             return true;
+        }
     }
 
     // 自动剖分：收集部件的 3D 几何 ID（多体形态无网格模块入口，AutoFlex 自行网格化）
@@ -226,15 +305,46 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
     }
 
     MeshEntity* entity = meshData->getMeshEntity();
-    const double lc = elementSize > 0 ? elementSize : MAX_LC;
     log(QString("  [柔性体] 自动生成体网格（目标尺寸 %1，体 %2 个）...").arg(elementSize).arg(solidGeoIds.size()));
-    entity->resetPreMeshSize(3, lc);
-    entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
     {
+        std::set<int> solidFaceIds, solidEdgeIds;
+        for (int sid : solidGeoIds) {
+            auto itSolid = entity->m_idToGSolid.find(sid);
+            if (itSolid == entity->m_idToGSolid.end() || !itSolid->second)
+                continue;
+            for (auto* face : itSolid->second->getface()) {
+                if (!face) continue;
+                solidFaceIds.insert(face->getGeoTag());
+                for (auto* edge : face->getEdgesOfGeoFaces()) {
+                    if (edge) solidEdgeIds.insert(edge->getGeoTag());
+                }
+            }
+        }
+        meshData->deleteElementByGeoSolid(solidGeoIds, solidFaceIds, solidEdgeIds);
+
+        std::unordered_map<uint, MeshShapeType> meshShapeMap;
+        for (int sid : solidGeoIds)
+            meshShapeMap[static_cast<uint>(sid)] = MeshShapeType::TET_MESH;
+
+        entity->resetPreMeshSize(3, MAX_LC);
+        if (elementSize > 0.0 && elementSize <= 45.0) {
+            entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
+            entity->setPreMeshSize(3, elementSize);
+        } else {
+            entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
+        }
+
         auto mesh = std::make_shared<MXMesh>();
+        mesh->saveMeshShape(3, meshShapeMap);
         mesh->setMeshData(meshData);
         mesh->MXMeshInterface(3, entity, solidGeoIds, {});
         meshData->ensureMesh();
+        // 多体工作台默认以 CAD 实体显示部件，后台生成的有限元体网格通道默认置隐藏（mask=true），
+        // 避免有限元网格面片与 CAD 面片或 __flex_preview__ 预览同深度叠加引起穿透闪烁
+        for (int pid : partIds)
+            meshData->setMeshPartMask(pid, true);
+        if (getCVM)
+            getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
     }
     // 复验
     std::vector<double> coords; std::vector<int> tets; std::map<int, int> g2l;
@@ -244,6 +354,10 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
     }
     log(QString("  [柔性体] 体网格生成完成：节点 %1 / 四面体 %2")
             .arg(coords.size() / 3).arg(tets.size() / 4));
+    if (elementSize > 0.0) {
+        for (int pid : partIds)
+            s_lastMeshedElemSize[{ modelId, pid }] = elementSize;
+    }
     return true;
 }
 
@@ -626,9 +740,69 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
     std::vector<int> tets;
     std::map<int, int> g2l;
     std::function<void(const QString&)> noop = [](const QString&) {};
-    if (!collectPartTetraMesh(modelData, partIds, coords, tets, g2l, noop)) {
-        rend->deleteFlexBody(message);  // 无网格：清旧预览
+    bool hasMesh = collectPartTetraMesh(modelData, partIds, coords, tets, g2l, noop);
+    if (!hasMesh && modelData) {
+        // 兜底：若为 JSON 导入的内嵌体网格（保存在 extDoc.autoFlexBodies[*].mesh 中），直接提取用于预览
+        const auto& rec = MxMotionExt::mxMotionRecord(modelData);
+        for (const auto& val : rec.extDoc.collection(QStringLiteral("autoFlexBodies"))) {
+                const QJsonObject obj = val.toObject();
+                if (obj.value(QStringLiteral("targetBodyId")).toInt(-1) != bodyId)
+                    continue;
+                const QJsonObject meshObj = obj.value(QStringLiteral("mesh")).toObject();
+                const QJsonArray nodesArr = meshObj.value(QStringLiteral("nodes")).toArray();
+                const QJsonArray tetsArr = meshObj.value(QStringLiteral("tetrahedra")).toArray();
+                if (!nodesArr.isEmpty() && !tetsArr.isEmpty()) {
+                    coords.reserve(nodesArr.size() * 3);
+                    for (const auto& nv : nodesArr) {
+                        const QJsonArray na = nv.toArray();
+                        if (na.size() >= 3) {
+                            coords.push_back(na[0].toDouble());
+                            coords.push_back(na[1].toDouble());
+                            coords.push_back(na[2].toDouble());
+                        }
+                    }
+                    tets.reserve(tetsArr.size() * 4);
+                    for (const auto& tv : tetsArr) {
+                        const QJsonArray ta = tv.toArray();
+                        if (ta.size() == 4) {
+                            for (int k = 0; k < 4; ++k)
+                                tets.push_back(ta[k].toInt(-1));
+                        }
+                    }
+                    hasMesh = (!coords.empty() && !tets.empty());
+                    if (hasMesh)
+                        break;
+                }
+        }
+    }
+    if (!hasMesh) {
+        rend->deleteFlexBody(message);  // 无网格：清旧预览并恢复 CAD 部件显示
+        restorePreviewGeoParts();
         return false;
+    }
+
+    // 预览新刚体网格前先恢复上一次预览隐藏的部件，再同时隐藏当前刚体的 CAD 外壳与底层 FEA 网格层，
+    // 消除预览网格与原 CAD / FEA 三角面同深度叠加引起的 Z-fighting（穿透闪烁）
+    restorePreviewGeoParts();
+    if (auto* meshData = modelData->getMeshData()) {
+        s_previewModelId = modelData->getModelDataID();
+        std::set<int> hidePids;
+        bool hidMesh = false;
+        for (int pid : partIds) {
+            s_previewSavedPartMasks[pid] = { meshData->getGeoPartMask(pid), meshData->getMeshPartMask(pid) };
+            if (!meshData->getGeoPartMask(pid)) {
+                meshData->setGeoPartMask(pid, true);
+                hidePids.insert(pid);
+            }
+            if (!meshData->getMeshPartMask(pid)) {
+                meshData->setMeshPartMask(pid, true);
+                hidMesh = true;
+            }
+        }
+        if (!hidePids.empty())
+            getCVM->updateAllGeoModelOperate(mxr::HideOnePart, hidePids);
+        if (hidMesh)
+            getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
     }
 
     // 表面三角
@@ -656,17 +830,18 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
             tris.push_back((uint32_t)kv.first[1]);
             tris.push_back((uint32_t)kv.first[2]);
         }
-    // 半透明青色示意（区别于回放柔体的蓝色）
-    rend->appendFlexBody(message, nodes, tris, QVector4D(0.3f, 0.85f, 0.8f, 0.55f));
+    // 不透明干净青色网格示意（底层 CAD 表面已临时隐藏，无深度穿插闪烁）
+    rend->appendFlexBody(message, nodes, tris, QVector4D(0.32f, 0.80f, 0.82f, 1.0f));
     return true;
 }
 
 void clearFlexBodyPreview()
 {
-    if (!getCVM || !getCVM->getPreRenderWidget())
-        return;
-    if (auto* rend = getCVM->getPreRenderWidget()->getPreRender()->getFlexBodyRender())
-        rend->deleteFlexBody(QStringLiteral("__flex_preview__"));
+    if (getCVM && getCVM->getPreRenderWidget()) {
+        if (auto* rend = getCVM->getPreRenderWidget()->getPreRender()->getFlexBodyRender())
+            rend->deleteFlexBody(QStringLiteral("__flex_preview__"));
+    }
+    restorePreviewGeoParts();
 }
 
 QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<QVector3D>& xt,

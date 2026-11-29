@@ -201,7 +201,8 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         QStringList attachmentDiagnostics;
         p.node_coords=source.nodes;p.tet_node_ids=source.tetrahedra;
         p.young_modulus=source.youngModulus;p.poisson_ratio=source.poissonRatio;p.density=source.density;
-        p.n_modes=source.definition.value("modeCount").toInt(6);
+        const int requestedModes=source.definition.value("modeCount").toInt(6);
+        p.n_modes=(source.independentInterfaces&&!inspectionOnly)?1:requestedModes;
         p.full_fem_dynamics=source.independentInterfaces;
         p.inspection_only=inspectionOnly;
         p.damping_type=source.definition.value("dampingType").toInt(2);

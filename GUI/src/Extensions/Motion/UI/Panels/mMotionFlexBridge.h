@@ -74,7 +74,8 @@ void exportFlexResult(const FlexInput& in, const FlexOutput& out, const FlexCapt
 // "自动柔性体"语义 = 自动网格化）。elementSize 为 AutoFlex 面板的目标单元尺寸（0=引擎默认）。
 // 返回 false = 无几何或剖分失败（log 说明原因）。
 bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
-                     double elementSize, const std::function<void(const QString&)>& log);
+                     double elementSize, const std::function<void(const QString&)>& log,
+                     bool forceRemesh = false);
 
 // 面板预览：在当前视口把目标刚体的体网格表面画出来（半透明示意色），
 // 让用户在建 AutoFlex 时看到网格（无网格则提示返回 false）

@@ -1468,7 +1468,7 @@ namespace MechIOFile
 
         // 模态分析参数
         autoFlex->setModeCount(obj.value("modeCount").toInt(10));
-        autoFlex->setFreqCutoff(obj.value("freqCutoff").toDouble(100.0));
+        autoFlex->setFreqCutoff(obj.value("freqCutoff").toDouble(0.0));
         autoFlex->setSolverType(static_cast<FlexSolverType>(obj.value("solverType").toInt(0)));
         autoFlex->setFreqLower(obj.value("freqLower").toDouble(0.0));
         autoFlex->setFreqUpper(obj.value("freqUpper").toDouble(1e6));

@@ -98,7 +98,7 @@ private:
     std::shared_ptr<motion::MotionSolver> m_bilateralProjectionSolver;
 };
 
-std::shared_ptr<motion::MotionSolver> makeNativeEquilibratedQr();
+std::shared_ptr<motion::MotionSolver> makeNativeEquilibratedQr(const NativeMotionSystem* sys = nullptr);
 void validateNativeAcceptedConstraints(const NativeMotionSystem& system);
 void rejectNativeGeometryBoundary(const NativeMotionSystem& system);
 
