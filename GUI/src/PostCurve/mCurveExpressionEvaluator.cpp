@@ -48,12 +48,14 @@ namespace PostCurve
 			return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
 		}
 
-		//预替换实参形态：曲线引用（pNwMcK.[XxYy]）| 虚拟向量名（__vxN）| 数值字面量
-		//（polyfit 阶数/kaiser beta 等）。注意全部写成非捕获组——嵌进外层调用模式
-		//时不得改变分组编号（captured(1)=函数名，captured(2..4)=实参）
+		//预替换实参形态：曲线引用（pNwMcK.[XxYy]）| 虚拟向量名（__vxN）| 裸
+		//x/X（R56：绑定为完整 X 向量）| 数值字面量（polyfit 阶数/kaiser beta
+		//等）。注意全部写成非捕获组——嵌进外层调用模式时不得改变分组编号
+		//（captured(1)=函数名，captured(2..4)=实参）
 		QString vecArgPattern()
 		{
 			return QStringLiteral("(?:\\b[pP]\\d+[wW]\\d+[cC]\\d+\\.[XxYy]\\b|__vx\\d+"
+				"|\\b[xX]\\b"
 				"|-?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)");
 		}
 
@@ -97,11 +99,14 @@ namespace PostCurve
 		//对 expr 应用一轮整向量函数替换：聚合现算成括号常量代回，向量变换生成
 		//"虚拟向量"（__vxN，随引用同样逐点插值）后以名字代回。可嵌套（如
 		//mean(delta(p1w1c1.y))）：外层模式随后续轮次再命中。实参按目录
-		//paramKinds 解析（"v"=曲线引用/虚拟向量，"s"=数值字面量）；形参不匹配
-		//或实参形态不符（如 mean(x*2)）则跳过本轮（引擎报"整向量函数"错误）。
-		//出错（引用缺数据/函数报错）写 errMsg 并返回空串
+		//paramKinds 解析（"v"=曲线引用/虚拟向量/裸 x，"s"=数值字面量）；
+		//形参不匹配或实参形态不符（如 mean(x*2)）则跳过本轮（引擎报"整向量
+		//函数"错误）。xVec=裸 x/X 实参绑定的完整 X 向量（R56，见文件头注释；
+		//调用方已保证非空——xSamples 兜底）。出错（引用缺数据/函数报错）写
+		//errMsg 并返回空串
 		QString applyVecSubstitution(const QString& expr,
 			const QHash<QString, const CurveRefData*>& refMap,
+			const QVector<double>& xVec,
 			QList<CurveRefData>& virtuals, bool& changed, QString& errMsg)
 		{
 			const QRegularExpression& re = vecCallPattern();
@@ -174,6 +179,28 @@ namespace PostCurve
 						}
 						continue;
 					}
+					//裸 x/X（R56）：绑定为完整 X 向量——取值序列与横坐标同为
+					//xVec（其本身即横坐标轴，输出虚拟向量随真实横坐标重采样
+					//逐点精确，与 .x 引用的索引轴口径不同）；须升序（插值/
+					//滤波假设），乱序明确报错不静默
+					if (arg.length() == 1
+						&& (arg.at(0) == QLatin1Char('x') || arg.at(0) == QLatin1Char('X')))
+					{
+						bool ascOk = !xVec.isEmpty();
+						for (int i = 1; ascOk && i < xVec.size(); ++i)
+							ascOk = xVec.at(i) >= xVec.at(i - 1);
+						if (!ascOk)
+						{
+							errMsg = xVec.isEmpty()
+								? QStringLiteral("整向量函数的 x 实参无 X 向量数据")
+								: QStringLiteral("整向量函数的 x 实参须为升序序列（X 向量存在乱序）");
+							ok = false;
+							continue;
+						}
+						va.ys.push_back(&xVec);
+						va.xs.push_back(&xVec);
+						continue;
+					}
 					const CurveRefData* d = refMap.value(arg.toLower());
 					if (!d)
 					{
@@ -225,7 +252,10 @@ namespace PostCurve
 					}
 					CurveRefData v;
 					v.ref = QStringLiteral("__vx%1").arg(virtuals.size());
-					v.x = va.xs.isEmpty() ? QVector<double>() : *va.xs[0];
+					//输出横坐标：缺省承首个向量实参的横坐标；新域输出（频谱 bin/
+					//分箱等，目录 indexAxisOutput）无实数横坐标，留空=按采样索引对位
+					v.x = (info->indexAxisOutput || va.xs.isEmpty())
+						? QVector<double>() : *va.xs[0];
 					v.y = vec;
 					virtuals.push_back(v);
 					replacement = v.ref;
@@ -266,6 +296,185 @@ namespace PostCurve
 			}
 			return out;
 		}
+
+		//求值前置产物（逐点求值与整向量求值共用）
+		struct PreparedExpr
+		{
+			QStringList refNames;                   //原表达式中的曲线引用（小写、去重保序）
+			QHash<QString, const CurveRefData*> refMap;
+			QString expr;                           //预替换后的表达式（整向量函数已换成虚拟向量名 __vxN）
+			QList<CurveRefData> virtuals;           //虚拟向量（__vxN 的下标即表序）
+		};
+
+		//求值前置：未实现函数预检、引用收集与数据校验（缺项/空数据直接报错，
+		//不再猜测替代）、聚合/向量变换预替换（可嵌套，迭代至不动点：mean(p1w1c1.y)
+		//现算成常量、delta(p1w1c1.y) 生成虚拟向量，剩余表达式为逐点标量形态）。
+		//xVec=裸 x/X 实参绑定的完整 X 向量（R56，见文件头注释；调用方保证非空）
+		bool prepare(const QString& expression, const QList<CurveRefData>& refs,
+			const QVector<double>& xVec, PreparedExpr& p, QString& errMsg)
+		{
+			//未实现函数预检（函数页红色标注项），命中即报错
+			const QStringList notImpl = unimplementedFuncs(expression);
+			if (!notImpl.isEmpty())
+			{
+				errMsg = QStringLiteral("函数尚未实现（函数页红色标注项）：%1")
+					.arg(notImpl.join(QStringLiteral(", ")));
+				return false;
+			}
+
+			//引用收集与数据校验；缺项直接报错（不再猜测替代）
+			p.refNames = mCurveExpressionEvaluator::extractRefs(expression);
+			for (const CurveRefData& r : refs)
+				p.refMap.insert(r.ref.toLower(), &r);
+			QStringList missing;
+			for (const QString& ref : p.refNames)
+				if (!p.refMap.contains(ref))
+					missing.push_back(ref);
+			if (!missing.isEmpty())
+			{
+				errMsg = QStringLiteral("引用向量无数据：%1").arg(missing.join(QStringLiteral(", ")));
+				return false;
+			}
+			for (const QString& ref : p.refNames)
+			{
+				const CurveRefData* d = p.refMap.value(ref);
+				if (d->x.isEmpty() || d->x.size() != d->y.size())
+				{
+					errMsg = QStringLiteral("引用向量 “%1” 无有效数据").arg(ref);
+					return false;
+				}
+			}
+
+			p.expr = expression;
+			for (int pass = 0; pass < 10; ++pass)
+			{
+				bool changed = false;
+				p.expr = applyVecSubstitution(p.expr, p.refMap, xVec, p.virtuals, changed, errMsg);
+				if (p.expr.isEmpty())
+				{
+					if (errMsg.isEmpty())
+						errMsg = QStringLiteral("整向量函数求值失败");
+					return false;
+				}
+				if (!changed)
+					break;
+			}
+			return true;
+		}
+
+		//虚拟向量在采样点 s（横坐标 xv）的取值：无横坐标（纯数值参数型函数如窗
+		//函数、新域输出）或长度与横坐标不一致（拼接/求根/交点等变长结果）→ 按
+		//采样索引取值，越界取末值；否则随引用同样线性插值
+		double virtualSample(const CurveRefData& v, int s, double xv)
+		{
+			const QVector<double>& vx = v.x;
+			const QVector<double>& vy = v.y;
+			return (vx.isEmpty() || vy.size() != vx.size())
+				? (s < vy.size() ? vy.at(s) : (vy.isEmpty() ? 0.0 : vy.last()))
+				: interpolate(vx, vy, xv);
+		}
+
+		//结果逐值清洗（R40）：±inf→NaN（数学域 NaN 保留），非有限点数带出
+		void cleanNonFinite(QVector<double>& values, int* nonFiniteCount)
+		{
+			int nonFinite = 0;
+			constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+			for (double& v : values)
+			{
+				if (!std::isfinite(v))
+				{
+					v = kNaN;
+					++nonFinite;
+				}
+			}
+			if (nonFiniteCount)
+				*nonFiniteCount = nonFinite;
+		}
+
+		//逐点求值：xSamples 各采样点处引用按自身横坐标插值、虚拟向量取值
+		//（virtualSample），引擎单点求值；compile 失败/异常经 errMsg 带出
+		//（返回 false，outY 清空）
+		bool evalPointwise(const PreparedExpr& p, const QVector<double>& xSamples,
+			QVector<double>& outY, QString& errMsg, int* nonFiniteCount)
+		{
+			//引用名转合法变量名后重组表达式（虚拟向量名无 '.'，不受影响）
+			QString mangled = p.expr;
+			for (const QString& ref : p.refNames)
+				mangled.replace(ref, mangleRef(ref), Qt::CaseInsensitive);
+
+			QVector<double> refVals(p.refNames.size(), 0.0);
+			QVector<double> virtualVals(p.virtuals.size(), 0.0);
+			double xv = 0.0;
+			try
+			{
+				mCurveMathExpression engine;
+				engine.setVariable(QStringLiteral("x"), &xv);
+				for (int i = 0; i < p.refNames.size(); ++i)
+					engine.setVariable(mangleRef(p.refNames.at(i)), &refVals[i]);
+				for (int i = 0; i < p.virtuals.size(); ++i)
+					engine.setVariable(p.virtuals.at(i).ref, &virtualVals[i]);
+				//pi/e 常量由引擎预置；deg2rad/rad2deg 等已在函数目录
+				if (!engine.compile(mangled, errMsg))
+				{
+					outY.clear();
+					return false;
+				}
+
+				outY.resize(xSamples.size());
+				for (int s = 0; s < xSamples.size(); ++s)
+				{
+					xv = xSamples.at(s);
+					for (int i = 0; i < p.refNames.size(); ++i)
+					{
+						const CurveRefData* d = p.refMap.value(p.refNames.at(i));
+						refVals[i] = interpolate(d->x, d->y, xv);
+					}
+					for (int i = 0; i < p.virtuals.size(); ++i)
+						virtualVals[i] = virtualSample(p.virtuals.at(i), s, xv);
+					outY[s] = engine.eval();
+				}
+				cleanNonFinite(outY, nonFiniteCount);
+				return true;
+			}
+			catch (...)
+			{
+				errMsg = QStringLiteral("表达式求值发生未知异常");
+				outY.clear();
+				return false;
+			}
+		}
+
+		//剥去整体包裹的配对括号："(freq(a))" 的预替换形态 "( __vx0 )" → "__vx0"；
+		//首括号的配对括号不在末位（如 "(a)+(b)"）原样返回
+		QString stripOuterParens(QString s)
+		{
+			s = s.trimmed();
+			while (s.size() >= 2 && s.at(0) == QLatin1Char('(')
+				&& s.at(s.size() - 1) == QLatin1Char(')'))
+			{
+				int depth = 0;
+				bool wraps = false;
+				for (int i = 0; i < s.size(); ++i)
+				{
+					const QChar c = s.at(i);
+					if (c == QLatin1Char('('))
+						++depth;
+					else if (c == QLatin1Char(')'))
+					{
+						--depth;
+						if (depth == 0)
+						{
+							wraps = (i == s.size() - 1);
+							break;
+						}
+					}
+				}
+				if (!wraps)
+					break;
+				s = s.mid(1, s.size() - 2).trimmed();
+			}
+			return s;
+		}
 	}
 
 	const QList<mCurveExpressionEvaluator::MathFuncInfo>& mCurveExpressionEvaluator::functionTable()
@@ -281,6 +490,7 @@ namespace PostCurve
 				info.name = f.name;
 				info.signature = f.signature;
 				info.params = f.params;
+				info.paramKinds = f.paramKinds;
 				info.description = f.description;
 				info.category = f.category;
 				info.implemented = f.implemented;
@@ -321,7 +531,8 @@ namespace PostCurve
 
 	bool mCurveExpressionEvaluator::evaluate(const QString& expression,
 		const QList<CurveRefData>& refs, const QVector<double>& xSamples,
-		QVector<double>& outY, QString& errMsg, int* nonFiniteCount)
+		QVector<double>& outY, QString& errMsg, int* nonFiniteCount,
+		const QVector<double>& xVec)
 	{
 		outY.clear();
 		errMsg.clear();
@@ -333,124 +544,74 @@ namespace PostCurve
 			return false;
 		}
 
-		//未实现函数预检（函数页红色标注项），命中即报错
-		const QStringList notImpl = unimplementedFuncs(expression);
-		if (!notImpl.isEmpty())
+		//裸 x 实参绑定完整 X 向量（R56）：xVec 空（调用方未传）退化为
+		//xSamples（最终装配路径本就是全量，行为兼容既有调用方）
+		PreparedExpr p;
+		if (!prepare(expression, refs, xVec.isEmpty() ? xSamples : xVec, p, errMsg))
+			return false;
+		return evalPointwise(p, xSamples, outY, errMsg, nonFiniteCount);
+	}
+
+	bool mCurveExpressionEvaluator::evaluateVector(const QString& expression,
+		const QList<CurveRefData>& refs, QVector<double>& out, QString& errMsg)
+	{
+		out.clear();
+		errMsg.clear();
+		PreparedExpr p;
+		if (!prepare(expression, refs, QVector<double>(), p, errMsg))
+			return false;
+
+		//整体即单个整向量函数（可嵌套链，外层括号不计）：直接取其自然长度的
+		//结果向量
+		const QString body = stripOuterParens(p.expr);
+		static const QRegularExpression singleVirtual(QStringLiteral("^__vx(\\d+)$"));
+		if (!body.isEmpty())
 		{
-			errMsg = QStringLiteral("函数尚未实现（函数页红色标注项）：%1")
-				.arg(notImpl.join(QStringLiteral(", ")));
+			const QRegularExpressionMatch m = singleVirtual.match(body);
+			if (m.hasMatch())
+			{
+				out = p.virtuals.at(m.captured(1).toInt()).y;
+				cleanNonFinite(out, nullptr);
+				return true;
+			}
+		}
+
+		//仅由新域虚拟向量（频谱 bin/窗系数等，无实数横坐标）与标量复合：按其中
+		//最长者取自然长度逐点求值（fold(freq(p1w1c1.y))/2 得单边频率轴）。
+		//含曲线引用或裸 x（须按真实横坐标取值）则不适用；只看最终表达式里
+		//留存的虚拟向量（被外层函数消费的中间向量不计，如上例的 freq 中间量）
+		static const QRegularExpression bareX(QStringLiteral("\\b[xX]\\b"));
+		static const QRegularExpression virtualRef(QStringLiteral("\\b__vx(\\d+)\\b"));
+		int natural = 0;
+		bool anyVirtual = false;
+		bool indexOnly = true;
+		auto vit = virtualRef.globalMatch(body);
+		while (vit.hasNext())
+		{
+			const int idx = vit.next().captured(1).toInt();
+			if (idx < 0 || idx >= p.virtuals.size())
+				continue;
+			anyVirtual = true;
+			indexOnly = indexOnly && p.virtuals.at(idx).x.isEmpty();
+			natural = qMax(natural, p.virtuals.at(idx).y.size());
+		}
+		if (anyVirtual && indexOnly && natural > 0 && !bareX.match(body).hasMatch()
+			&& mCurveExpressionEvaluator::extractRefs(body).isEmpty())
+		{
+			QVector<double> index(natural);
+			for (int i = 0; i < natural; ++i)
+				index[i] = double(i);
+			return evalPointwise(p, index, out, errMsg, nullptr);
+		}
+
+		//其余形态：在首个引用的横坐标上逐点求值（与 evaluate 的采样兜底同口径）
+		if (p.refNames.isEmpty())
+		{
+			errMsg = QStringLiteral("X 向量表达式须含曲线向量引用（如 p1w1c1.x）"
+				"或整向量函数（如 freq(p1w1c1.y)）：%1").arg(expression.trimmed());
 			return false;
 		}
-
-		//引用收集与数据校验；缺项直接报错（不再猜测替代）
-		const QStringList refNames = extractRefs(expression);
-		QHash<QString, const CurveRefData*> refMap;
-		for (const CurveRefData& r : refs)
-			refMap.insert(r.ref.toLower(), &r);
-		QStringList missing;
-		for (const QString& ref : refNames)
-			if (!refMap.contains(ref))
-				missing.push_back(ref);
-		if (!missing.isEmpty())
-		{
-			errMsg = QStringLiteral("引用向量无数据：%1").arg(missing.join(QStringLiteral(", ")));
-			return false;
-		}
-		for (const QString& ref : refNames)
-		{
-			const CurveRefData* d = refMap.value(ref);
-			if (d->x.isEmpty() || d->x.size() != d->y.size())
-			{
-				errMsg = QStringLiteral("引用向量 “%1” 无有效数据").arg(ref);
-				return false;
-			}
-		}
-
-		//聚合/向量变换预替换（可嵌套，迭代至不动点）：mean(p1w1c1.y) 现算成
-		//常量、delta(p1w1c1.y) 生成虚拟向量；剩余表达式仍为逐点标量形态
-		QString expr = expression;
-		QList<CurveRefData> virtuals;
-		for (int pass = 0; pass < 10; ++pass)
-		{
-			bool changed = false;
-			expr = applyVecSubstitution(expr, refMap, virtuals, changed, errMsg);
-			if (expr.isEmpty())
-			{
-				outY.clear();
-				return false;
-			}
-			if (!changed)
-				break;
-		}
-
-		//引用名转合法变量名后重组表达式（虚拟向量名无 '.'，不受影响）
-		QString mangled = expr;
-		for (const QString& ref : refNames)
-			mangled.replace(ref, mangleRef(ref), Qt::CaseInsensitive);
-
-		QVector<double> refVals(refNames.size(), 0.0);
-		QVector<double> virtualVals(virtuals.size(), 0.0);
-		double xv = 0.0;
-		try
-		{
-			mCurveMathExpression engine;
-			engine.setVariable(QStringLiteral("x"), &xv);
-			for (int i = 0; i < refNames.size(); ++i)
-				engine.setVariable(mangleRef(refNames.at(i)), &refVals[i]);
-			for (int i = 0; i < virtuals.size(); ++i)
-				engine.setVariable(virtuals.at(i).ref, &virtualVals[i]);
-			//pi/e 常量由引擎预置；deg2rad/rad2deg 等已在函数目录
-			if (!engine.compile(mangled, errMsg))
-			{
-				outY.clear();
-				return false;
-			}
-
-			outY.resize(xSamples.size());
-			for (int s = 0; s < xSamples.size(); ++s)
-			{
-				xv = xSamples.at(s);
-				for (int i = 0; i < refNames.size(); ++i)
-				{
-					const CurveRefData* d = refMap.value(refNames.at(i));
-					refVals[i] = interpolate(d->x, d->y, xv);
-				}
-				for (int i = 0; i < virtuals.size(); ++i)
-				{
-					const QVector<double>& vx = virtuals.at(i).x;
-					const QVector<double>& vy = virtuals.at(i).y;
-					//虚拟向量采样：无横坐标（纯数值参数型函数如窗函数）或长度与
-					//横坐标不一致（拼接/求根/交点等变长结果）→ 按采样索引取值，
-					//越界取末值；否则随引用同样线性插值
-					virtualVals[i] = (vx.isEmpty() || vy.size() != vx.size())
-						? (s < vy.size() ? vy.at(s) : (vy.isEmpty() ? 0.0 : vy.last()))
-						: interpolate(vx, vy, xv);
-				}
-				outY[s] = engine.eval();
-			}
-
-			//结果逐值清洗（R40）：±inf→NaN（数学域 NaN 保留），非有限点数
-			//带出——2D 侧对齐"NaN=断口"既有约定，3D 弹窗统计提示消费该计数
-			int nonFinite = 0;
-			constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-			for (double& v : outY)
-			{
-				if (!std::isfinite(v))
-				{
-					v = kNaN;
-					++nonFinite;
-				}
-			}
-			if (nonFiniteCount)
-				*nonFiniteCount = nonFinite;
-			return true;
-		}
-		catch (...)
-		{
-			errMsg = QStringLiteral("表达式求值发生未知异常");
-			outY.clear();
-			return false;
-		}
+		return evalPointwise(p, p.refMap.value(p.refNames.first())->x, out, errMsg, nullptr);
 	}
 
 	bool mCurveExpressionEvaluator::evaluateGrid(const QString& expression,
@@ -642,7 +803,7 @@ namespace PostCurve
 	}
 
 	bool mCurveExpressionEvaluator::validate(const QString& expression,
-		const QList<CurveRefData>& refs, QString& errMsg)
+		const QList<CurveRefData>& refs, QString& errMsg, const QVector<double>& xVec)
 	{
 		double x0 = 0.0;
 		for (const CurveRefData& r : refs)
@@ -652,6 +813,6 @@ namespace PostCurve
 				break;
 			}
 		QVector<double> out;
-		return evaluate(expression, refs, QVector<double>{ x0 }, out, errMsg);
+		return evaluate(expression, refs, QVector<double>{ x0 }, out, errMsg, nullptr, xVec);
 	}
 }

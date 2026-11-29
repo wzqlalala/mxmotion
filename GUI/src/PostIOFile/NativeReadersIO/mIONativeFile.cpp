@@ -1,573 +1,474 @@
+// 商软原生结果导入线程实现（新链形态，2026-11 native 重启）。编排镜像
+// mMxdbThread 601/602 链：worker 线程读入→桥翻译→corpus 会话→三登记；
+// 语义正本 = X1 前的 NativeReadersDataBuilder/mIONativeFile（GUI 0413b2a72^），
+// 登记口径由 PostSourceBridge 商软桥承载（NativeBridge.h 头注的移植对照表）。
 #include "mIONativeFile.h"
 
-#include "NativeReadersDataBuilder.h"
-#include "mPostDataBase.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 
+#include <PostBridge/NativeBridge.h>
+#include <PostBridge/NativeValueSource.h>
+#include <PostBridge/PostCorpus.h>
+#include <PostBridge/PostSetStore.h>
+
+#include <MxPostStruct/core.hpp>
+
 #include <QDebug>
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
-
-#include <native_readers/d3plot_stream.hpp>
+#include <QStringList>
 
 #include <filesystem>
-#include <stdexcept>
 
 namespace MIOFile
 {
-    namespace
-    {
-        std::filesystem::path toFileSystemPath(const QString& value)
-        {
-            return std::filesystem::path(value.toStdWString());
-        }
+namespace
+{
 
-        // d3plot 族续文件判定：d3plot + 2~3 位纯数字后缀（d3plot01..d3plotNN，
-        // 与库内 d3plot_reader 的族扫描规则一致）；主文件“d3plot”本身不含在内
-        bool isD3plotFamilyMember(const QString& fileName)
-        {
-            const QString name = fileName.trimmed();
-            if (name.size() < 7 || name.size() > 9)
-                return false;
-            if (name.left(6).compare(QStringLiteral("d3plot"), Qt::CaseInsensitive) != 0)
-                return false;
-            const QString digits = name.mid(6);
-            for (const QChar& character : digits)
-            {
-                if (!character.isDigit())
-                    return false;
-            }
-            return true;
-        }
-
-        QString translateNativeError(MIOFile::IOFileErrorType type, bool isChinese)
-        {
-            switch (type)
-            {
-            case DatabaseNull:
-                return isChinese ? QStringLiteral("数据库不存在！") : QStringLiteral("The database does not exist!");
-            case NativeFileNotExist:
-                return isChinese ? QStringLiteral("结果文件不存在！") : QStringLiteral("The result file does not exist!");
-            case NativeParseFailed:
-                return isChinese ? QStringLiteral("结果文件解析失败！") : QStringLiteral("Failed to parse the result file!");
-            case NativeUnsupportedLayout:
-                return isChinese ? QStringLiteral("文件格式布局不受支持或无有效结果数据！") : QStringLiteral("The file layout is not supported or contains no valid results!");
-            default:
-                return isChinese ? QStringLiteral("未知错误！") : QStringLiteral("Unknown error!");
-            }
-        }
-    }
-
-    mIONativeFile::mIONativeFile(const QString& resultFile,
-                                 const QString& modelFile,
-                                 QPointer<PostData::mPostDataBase> modeldb,
-                                 QObject* parent)
-        : QThread(parent), _resultFile(resultFile), _modelFile(modelFile), _modeldb(modeldb)
-    {
-    }
-
-    mIONativeFile::~mIONativeFile()
-    {
-        if (isRunning())
-            wait();
-    }
-
-    QString mIONativeFile::findCompanionBdf(const QString& op2File)
-    {
-        const QFileInfo op2Info(op2File);
-        if (op2Info.fileName().isEmpty())
-            return QString();
-
-        const QDir directory = op2Info.absoluteDir();
-        const QString baseName = op2Info.completeBaseName();
-
-        QStringList candidates;
-        candidates << baseName + QStringLiteral(".bdf")
-                   << baseName + QStringLiteral("_MODEL.bdf");
-
-        if (baseName.endsWith(QStringLiteral("_MODEL"), Qt::CaseInsensitive))
-        {
-            const QString suffix = QStringLiteral("_MODEL");
-            const QString stripped = baseName.left(baseName.size() - suffix.size());
-            candidates << stripped + QStringLiteral(".bdf");
-        }
-
-        for (const QString& candidate : candidates)
-        {
-            const QString path = directory.filePath(candidate);
-            if (QFile::exists(path))
-                return QDir::cleanPath(path);
-        }
-        return QString();
-    }
-
-    bool mIONativeFile::tryGetNativeSelection(const QStringList& fileNames,
-                                              QString* nativeFile,
-                                              QString* bdfFile)
-    {
-        QString selectedNativeFile;
-        QString selectedBdfFile;
-        for (const QString& fileName : fileNames)
-        {
-            if (fileName.trimmed().isEmpty())
-                continue;
-
-            const QFileInfo fileInfo(fileName.trimmed());
-            const QString suffix = fileInfo.suffix();
-            if (suffix.compare(QStringLiteral("op2"), Qt::CaseInsensitive) == 0 ||
-                suffix.compare(QStringLiteral("rst"), Qt::CaseInsensitive) == 0 ||
-                suffix.compare(QStringLiteral("rth"), Qt::CaseInsensitive) == 0 ||
-                suffix.compare(QStringLiteral("odb"), Qt::CaseInsensitive) == 0 ||
-                suffix.compare(QStringLiteral("h3d"), Qt::CaseInsensitive) == 0)
-            {
-                if (!selectedNativeFile.isEmpty())
-                    return false;
-                selectedNativeFile = QDir::cleanPath(fileInfo.absoluteFilePath());
-            }
-            else if (fileInfo.fileName().compare(QStringLiteral("d3plot"), Qt::CaseInsensitive) == 0)
-            {
-                // d3plot 主文件（d3plot01..NN 族续文件由库在同目录自动扫描）
-                if (!selectedNativeFile.isEmpty())
-                    return false;
-                selectedNativeFile = QDir::cleanPath(fileInfo.absoluteFilePath());
-            }
-            else if (isD3plotFamilyMember(fileInfo.fileName()))
-            {
-                // 用户在对话框多选了族续文件（d3plot01..NN）：忽略即可，
-                // 库读取主文件时会按同目录扫描收编，避免整组选择被拒后落入 mxdb 分支
-            }
-            else if (suffix.compare(QStringLiteral("bdf"), Qt::CaseInsensitive) == 0)
-            {
-                if (!selectedBdfFile.isEmpty())
-                    return false;
-                selectedBdfFile = QDir::cleanPath(fileInfo.absoluteFilePath());
-            }
-            else
-            {
-                return false;
-            }
-        }
-
-        if (selectedNativeFile.isEmpty())
-            return false;
-        if (nativeFile != nullptr)
-            *nativeFile = selectedNativeFile;
-        if (bdfFile != nullptr)
-            *bdfFile = selectedBdfFile;
-        return true;
-    }
-
-    QString mIONativeFile::getPostDataName() const
-    {
-        return _modeldb ? _modeldb->getName() : QString();
-    }
-
-    const native_readers::Dataset* mIONativeFile::activeDataset() const
-    {
-        if (!_datasetReady)
-            return nullptr;
-        if (_d3plotSession != nullptr)
-            return &_d3plotSession->model();
-        return &_dataset;
-    }
-
-    QList<mIONativeFile::SourceMetadataEntry> mIONativeFile::sourceMetadata() const
-    {
-        QList<SourceMetadataEntry> entries;
-        const native_readers::Dataset* dataset = activeDataset();
-        if (dataset == nullptr)
-            return entries;
-        entries.reserve(static_cast<int>(dataset->source_metadata.size()));
-        for (const auto& record : dataset->source_metadata)
-        {
-            SourceMetadataEntry entry;
-            entry.format = QString::fromStdString(record.format);
-            entry.category = QString::fromStdString(record.category);
-            entry.name = QString::fromStdString(record.name);
-            entry.id = record.id;
-            entry.decoded = record.decoded;
-            for (const auto& text : record.texts)
-                entry.texts.append(QString::fromStdString(text));
-            for (const auto& integer : record.integers)
-                entry.integers.append(integer);
-            for (const auto& real : record.reals)
-                entry.reals.append(real);
-            entries.append(entry);
-        }
-        return entries;
-    }
-
-    bool mIONativeFile::sourceMetadataTruncated() const
-    {
-        const native_readers::Dataset* dataset = activeDataset();
-        return dataset != nullptr && dataset->source_metadata_truncated;
-    }
-
-    quint64 mIONativeFile::sourceMetadataRetainedBytes() const
-    {
-        const native_readers::Dataset* dataset = activeDataset();
-        return dataset != nullptr ? dataset->retained_metadata_bytes : 0;
-    }
-
-    bool mIONativeFile::exportSourceMetadata(const QString& targetJsonPath, QString* error) const
-    {
-        const native_readers::Dataset* dataset = activeDataset();
-        if (dataset == nullptr)
-        {
-            if (error != nullptr)
-                *error = QStringLiteral("result data is not ready");
-            return false;
-        }
-        try
-        {
-            native_readers::write_source_metadata(*dataset, toFileSystemPath(targetJsonPath));
-            return true;
-        }
-        catch (const std::exception& failure)
-        {
-            if (error != nullptr && error->isEmpty())
-                *error = QString::fromUtf8(failure.what());
-            return false;
-        }
-    }
-
-    bool mIONativeFile::readVarDatas(int frameIndex,
-                                     const QString& variableName,
-                                     const QString& componentName,
-                                     const QString& complexMode,
-                                     const QString& layerName) const
-    {
-        if (!_datasetReady)
-        {
-            qWarning() << "mIONativeFile::readVarDatas: dataset is not ready";
-            return false;
-        }
-        Q_UNUSED(complexMode);
-
-        NativeReadersDataBuilder builder;
-
-        // d3plot 流式路径：当帧按需解码（会话 visit 已结束，read_frame 可安全随机
-        // 访问；帧值不缓存，与全量路径"常驻内存摊平"相比多一次解码 IO）
-        if (_d3plotSession)
-        {
-            const auto& directory = _d3plotSession->frames();
-            const int datasetFrameIndex = frameIndex - 1;
-            if (datasetFrameIndex < 0 ||
-                datasetFrameIndex >= static_cast<int>(directory.size()))
-            {
-                qWarning() << "mIONativeFile::readVarDatas: frame" << frameIndex
-                           << "is out of range";
-                return false;
-            }
-            try
-            {
-                native_readers::Frame frame =
-                    _d3plotSession->read_frame(static_cast<std::size_t>(datasetFrameIndex));
-                return builder.readVarDatasFrame(_d3plotSession->model(), frame, _modeldb,
-                                                 frameIndex, variableName, componentName,
-                                                 layerName);
-            }
-            catch (const std::exception& error)
-            {
-                qWarning() << "mIONativeFile::readVarDatas: stream frame decode failed:"
-                           << error.what();
-                return false;
-            }
-        }
-
-        return builder.readVarDatas(_dataset, _modeldb, frameIndex, variableName,
-                                    componentName, layerName);
-    }
-
-    void mIONativeFile::run()
-    {
-        MxFunctions::mGlobalSignals* globalSignals = MxFunctions::mGlobalSignals::getInstance();
-        const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-        globalSignals->modelDataThreadStatusChangedSig(true);
-        globalSignals->setProgressBarValue(5);
-        globalSignals->outputMessageSig(0,
-            isChinese ? tr("正在读取结果文件%1...").arg(_resultFile)
-                      : tr("Reading result file %1...").arg(_resultFile),
-            true);
-
-        //统一失败收尾：输出错误文案并复位界面置灰状态
-        const auto emitNativeError = [this, globalSignals, isChinese](MIOFile::IOFileErrorType type, const QString& detail = QString())
-        {
-            const QString reason = translateNativeError(type, isChinese);
-            QString adjustedDetail = detail;
-            // OP2 伴随模型类错误的 GUI 行动指引：库的报错文案面向 CLI（supply --model），
-            // 翻译成 GUI 语境的可操作提示，避免用户按 CLI 参数自行排障
-            if (type == NativeParseFailed && !adjustedDetail.isEmpty() &&
-                QFileInfo(_resultFile).suffix().compare(QStringLiteral("op2"), Qt::CaseInsensitive) == 0 &&
-                adjustedDetail.contains(QStringLiteral("BDF"), Qt::CaseInsensitive))
-            {
-                adjustedDetail += isChinese
-                    ? QStringLiteral("；提示：OP2 依赖伴随网格模型，请在同目录放置同名 .bdf/.nas（需拍平、不含 INCLUDE），或在导入时将 OP2 与 .bdf 一起多选")
-                    : QStringLiteral("; hint: OP2 needs a companion mesh - place a same-named flattened .bdf/.nas next to it (no INCLUDE), or multi-select the OP2 together with its .bdf when importing");
-            }
-            QString message;
-            if (adjustedDetail.isEmpty())
-            {
-                message = isChinese ? tr("读取结果文件%1失败：%2").arg(_resultFile, reason)
-                                    : tr("Failed to read result file %1: %2").arg(_resultFile, reason);
-            }
-            else
-            {
-                message = isChinese ? tr("读取结果文件%1失败：%2（%3）").arg(_resultFile, reason, adjustedDetail)
-                                    : tr("Failed to read result file %1: %2 (%3)").arg(_resultFile, reason, adjustedDetail);
-            }
-            globalSignals->outputMessageSig(2, message, true);
-            globalSignals->modelDataThreadStatusChangedSig(false);
-            emit readNativeErrorSig(type);
-            emit finishedNativeFileSig(QString());
-        };
-
-        if (_modeldb == nullptr)
-        {
-            emitNativeError(DatabaseNull);
-            return;
-        }
-
-        if (!QFile::exists(_resultFile))
-        {
-            emitNativeError(NativeFileNotExist);
-            return;
-        }
-
-        try
-        {
-            native_readers::ReadOptions options;
-            if (!_modelFile.isEmpty())
-                options.model_path = toFileSystemPath(_modelFile);
-            // 库默认文件尺寸上限（0.3.0 起为 16GiB，此前 4GiB）对长时程
-            // d3plot/RST/ODB 仍偏小（超限抛 ReadError，界面只能报笼统的
-            // "解析失败"），放宽到 1TiB；保留有限上限以维持对损坏文件的基本
-            // 防护（库内各 reader 的记录级结构校验不受影响）
-            options.max_file_bytes = 1ull << 40;
-
-            // d3plot 主文件优先走 0.3.10 流式会话：会话仅常驻归一化模型 + 全状态
-            // 目录 + 单帧解码窗口，长时程多状态文件的全部帧值不再驻留内存；流式
-            // 仅支持未压缩已证布局，构造失败（ReadError）回退下方全量路径，行为
-            // 不倒退。MIO_NATIVE_FORCE_FULL_D3PLOT=1 可强制全量（排障对照用）
-            const bool isD3plotMainFile =
-                QFileInfo(_resultFile).fileName().compare(QStringLiteral("d3plot"),
-                                                          Qt::CaseInsensitive) == 0 &&
-                qEnvironmentVariableIsEmpty("MIO_NATIVE_FORCE_FULL_D3PLOT");
-            if (isD3plotMainFile)
-            {
-                native_readers::D3plotStreamOptions streamOptions;
-                streamOptions.read = options;
-                // 会话构造/逐帧解码的诊断与全量路径 diagnostics 同格式同通道
-                streamOptions.read.diagnostic_sink =
-                    [globalSignals](const native_readers::Diagnostic& diagnostic) {
-                        globalSignals->outputMessageSig(
-                            1,
-                            QString::fromUtf8(
-                                native_readers::format_diagnostic(diagnostic).c_str()),
-                            false);
-                    };
-                // 取消源唯一：导入期间后处理模型被删（与全量路径中段复查同语义）
-                streamOptions.should_cancel = [this] { return _modeldb.isNull(); };
-                try
-                {
-                    _d3plotSession = std::make_unique<native_readers::D3plotReaderSession>(
-                        toFileSystemPath(_resultFile), streamOptions);
-                }
-                catch (const native_readers::D3plotCancelled&)
-                {
-                    emitNativeError(DatabaseNull);
-                    return;
-                }
-                catch (const std::exception& error)
-                {
-                    qWarning() << "mIONativeFile::run: d3plot stream unavailable, "
-                                  "falling back to full read:"
-                               << error.what();
-                    _d3plotSession.reset();
-                }
-            }
-
-            const bool streamed = _d3plotSession != nullptr;
-            if (!streamed)
-                _dataset = native_readers::read_result(toFileSystemPath(_resultFile), options);
-            const native_readers::Dataset& dataset =
-                streamed ? _d3plotSession->model() : _dataset;
-            _datasetReady = true;
-            globalSignals->setProgressBarValue(50);
-
-            // 0.3.3 起库以统一诊断接口上报读取告警/错误（format_diagnostic 输出
-            // "[severity][code] ...: message"）；warnings 为兼容保留、内容与
-            // diagnostics 重复，仅在无结构化诊断时兜底输出，避免同一条目刷屏。
-            // 流式会话的诊断已在构造/解码期经 diagnostic_sink 实时输出，此处
-            // 再遍历 model().diagnostics 会整段重复，跳过
-            if (streamed)
-            {
-                if (dataset.diagnostics.empty())
-                {
-                    for (const auto& warning : dataset.warnings)
-                    {
-                        globalSignals->outputMessageSig(1,
-                            QString::fromUtf8(warning.c_str()), false);
-                    }
-                }
-            }
-            else if (!dataset.diagnostics.empty())
-            {
-                for (const auto& diagnostic : dataset.diagnostics)
-                {
-                    globalSignals->outputMessageSig(1,
-                        QString::fromUtf8(native_readers::format_diagnostic(diagnostic).c_str()),
-                        false);
-                }
-            }
-            else
-            {
-                for (const auto& warning : dataset.warnings)
-                {
-                    globalSignals->outputMessageSig(1,
-                        QString::fromUtf8(warning.c_str()), false);
-                }
-            }
-
-            // 0.3.4 来源元信息超保留预算截断提醒：静默截断会让"来源信息"查看
-            // 缺记录且无解释，与诊断同通道透出（保留条数/字节可对上右侧面板）
-            if (dataset.source_metadata_truncated)
-            {
-                globalSignals->outputMessageSig(1,
-                    isChinese
-                        ? tr("来源元信息超出保留预算已截断（保留 %1 条 / %2 字节）")
-                              .arg(dataset.source_metadata.size())
-                              .arg(dataset.retained_metadata_bytes)
-                        : tr("Source metadata exceeded the retention budget and was "
-                             "truncated (kept %1 records / %2 bytes)")
-                              .arg(dataset.source_metadata.size())
-                              .arg(dataset.retained_metadata_bytes),
-                    false);
-            }
-
-            //读取线程运行期间模型被删（如mtime重建删旧模型撞上未完成的导入）：
-            //dataset 不再落库，按失败收尾（失败分支会移除reader并通知恢复协调器跳过）
-            if (_modeldb == nullptr)
-            {
-                emitNativeError(DatabaseNull);
-                return;
-            }
-
-            _modeldb->setFile(_resultFile);
-            _modeldb->setDataFlag(false);
-
-            NativeReadersDataBuilder builder;
-            QString buildError;
-            QStringList buildNotes;
-            bool buildOk = false;
-            if (streamed)
-            {
-                buildOk = builder.buildAllFromStream(dataset, _d3plotSession->frames(),
-                                                     _d3plotSession->fields(), _modeldb,
-                                                     &buildError, &buildNotes);
-                if (buildOk)
-                {
-                    // 首帧首分量（云图初显）：read_frame(0) 取值发布，选择口径与
-                    // 全量路径 buildResultFrames 尾部一致（Mag > vonMises > 首分量）
-                    QString firstName;
-                    QString firstComponent;
-                    if (NativeReadersDataBuilder::selectFirstDisplayableVariable(
-                            _d3plotSession->fields(), &firstName, &firstComponent))
-                    {
-                        try
-                        {
-                            native_readers::Frame firstFrame = _d3plotSession->read_frame(0);
-                            if (!builder.readVarDatasFrame(dataset, firstFrame, _modeldb, 1,
-                                                           firstName, firstComponent))
-                            {
-                                buildOk = false;
-                                buildError = QStringLiteral(
-                                    "first result publish failed (variable '%1', "
-                                    "component '%2')").arg(firstName, firstComponent);
-                            }
-                        }
-                        catch (const native_readers::D3plotCancelled&)
-                        {
-                            emitNativeError(DatabaseNull);
-                            return;
-                        }
-                        catch (const std::exception& error)
-                        {
-                            buildOk = false;
-                            buildError = QString::fromUtf8(error.what());
-                        }
-                    }
-                }
-                if (buildOk)
-                {
-                    // 逐帧轻校验全部保存状态（对齐旧全量路径：坏帧在导入期暴露，
-                    // 而非用户翻到该帧才报错）；帧值即弃，进度按帧线性推进。
-                    // buildOk 成立意味着目录非空（空目录已在注册阶段失败）
-                    const std::size_t frameCount = _d3plotSession->frames().size();
-                    std::size_t visited = 0;
-                    native_readers::D3plotStreamCallbacks callbacks;
-                    callbacks.on_frame = [&](std::size_t, const native_readers::Frame&) {
-                        ++visited;
-                        globalSignals->setProgressBarValue(
-                            50 + static_cast<int>(40 * visited / frameCount));
-                        return true;
-                    };
-                    try
-                    {
-                        const auto visitResult = _d3plotSession->visit(callbacks);
-                        if (visitResult.status != native_readers::D3plotStreamStatus::complete)
-                        {
-                            emitNativeError(DatabaseNull);
-                            return;
-                        }
-                    }
-                    catch (const native_readers::D3plotCancelled&)
-                    {
-                        emitNativeError(DatabaseNull);
-                        return;
-                    }
-                    catch (const std::exception& error)
-                    {
-                        emitNativeError(NativeParseFailed, QString::fromUtf8(error.what()));
-                        return;
-                    }
-                }
-            }
-            else
-            {
-                buildOk = builder.buildAll(dataset, _modeldb, &buildError, &buildNotes);
-            }
-            if (!buildOk)
-            {
-                emitNativeError(NativeUnsupportedLayout, buildError);
-                return;
-            }
-            // 部分降级（如跳过不支持类型的单元）：与库 warnings 同通道提醒，
-            // 用户可见"模型看起来缺单元"的原因
-            for (const QString& note : buildNotes)
-            {
-                globalSignals->outputMessageSig(1,
-                    isChinese ? tr("部分数据不支持已跳过：%1").arg(note)
-                              : tr("Some unsupported data was skipped: %1").arg(note),
-                    false);
-            }
-            globalSignals->setProgressBarValue(90);
-
-            const QString postName = _modeldb->getName();
-            if (isChinese)
-                globalSignals->outputMessageSig(0, tr("成功读取结果文件%1！").arg(_resultFile));
-            else
-                globalSignals->outputMessageSig(0, tr("The result file %1 was successfully read!").arg(_resultFile));
-            emit readFileSuccessSig(postName);
-            globalSignals->modelDataThreadStatusChangedSig(false);
-            emit finishedNativeFileSig(postName);
-        }
-        catch (const std::exception& error)
-        {
-            qWarning() << "mIONativeFile::run: parse failed:" << error.what();
-            emitNativeError(NativeParseFailed, QString::fromUtf8(error.what()));
-        }
-    }
+bool isChineseUi()
+{
+    return MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
 }
+
+void outputNote(int type, const QString& message)
+{
+    // 输出窗口通道，不弹窗（type 1=提示，type 2=红色错误行——调用侧的失败提醒
+    // 走同一个信号，2026-11-24 核实：type 2 只着色，不弹框）
+    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(type, message, false);
+}
+
+QString op2CompanionModel(const QString& resultFile)
+{
+    // OP2 的集合、坐标系与配套模型里的材料/截面只在配套 BDF/NAS 里。读取器只在 OP2
+    // 自身没有网格时才自动找配套文件，自带网格的 OP2 要由调用方关联：先同名
+    // .bdf/.nas（Windows 下不分大小写），否则同目录唯一的 .bdf/.nas；找不到或有
+    // 两个以上返回空（不猜）。
+    const QFileInfo info(resultFile);
+    if (info.suffix().compare(QStringLiteral("op2"), Qt::CaseInsensitive) != 0)
+        return QString();
+    const QDir dir = info.absolutePath();
+    const QString stem = info.completeBaseName();
+    const QStringList sameName = dir.entryList(QStringList() << stem + ".bdf" << stem + ".nas", QDir::Files);
+    if (!sameName.isEmpty())
+        return dir.filePath(sameName.front());
+    const QStringList unique = dir.entryList(QStringList() << "*.bdf" << "*.nas", QDir::Files);
+    return unique.size() == 1 ? dir.filePath(unique.front()) : QString();
+}
+
+QString droppedPartsMessage(const postbridge::NativeTranslateReport& report)
+{
+    QStringList items;
+    for (const auto& part : report.droppedParts)
+    {
+        QString item = QString::fromStdString(part.name);
+        if (!part.typeNames.empty())
+            item += QStringLiteral("（%1，%2 个）")
+                        .arg(QString::fromStdString(part.typeNames))
+                        .arg(static_cast<qulonglong>(part.elements));
+        else
+            item += QStringLiteral("（%1 个）").arg(static_cast<qulonglong>(part.elements));
+        items.append(item);
+    }
+    return isChineseUi()
+               ? QStringLiteral("以下部件未显示：其全部单元为暂不支持的类型——%1。其余内容已导入。")
+                     .arg(items.join(QStringLiteral("、")))
+               : QStringLiteral("Not displayed: parts whose elements are all of unsupported types - %1. "
+                                "Everything else was imported.")
+                     .arg(items.join(QStringLiteral("; ")));
+}
+
+// PSB FrameVariableMetadata → GUI MxFrameVarInfo（字段一一对应；mIMxdbFileNewChain
+// toFrameVarInfo 同款，两处共同口径 = MxFrameVarInfo 的字段语义）
+MxFrameVarInfo toFrameVarInfo(const postbridge::FrameVariableMetadata& v)
+{
+    MxFrameVarInfo info;
+    info.resultType = v.resultType;
+    info.varName = QString::fromStdString(v.name);
+    info.varType = v.varType;
+    info.varCount = static_cast<int>(v.varCount);
+    info.nCompo = v.nCompo;
+    info.isMag = v.isMag;
+    info.varByte = v.varByte; // native 恒 0：值不按文件偏移直读，经 NativeValueSource 摊平
+    for (const auto& c : v.compoNames)
+        info.compoNames.append(QString::fromStdString(c));
+    for (std::size_t i = 0; i < v.compoNames.size() && i < v.compoComplex.size(); ++i)
+        info.compoComplex.insert(QString::fromStdString(v.compoNames[i]), v.compoComplex[i] != 0);
+    for (int lc : v.layerCounts)
+        info.varLayer.append(lc);
+    for (const auto& ll : v.layerNames1)
+    {
+        QStringList names;
+        for (const auto& n : ll)
+            names.append(QString::fromStdString(n));
+        info.varLayerNames1.append(names);
+    }
+    for (const auto& ln : v.layerNames)
+        info.varLayerNames.append(QString::fromStdString(ln));
+    return info;
+}
+
+} // namespace
+
+mIONativeFile::mIONativeFile(const QString& resultFile, const QString& modelFile,
+                             QObject* parent)
+    : QThread(parent), _resultFile(resultFile), _modelFile(modelFile)
+{
+    QFileInfo file(_resultFile);
+    _modelName = file.baseName();
+}
+
+mIONativeFile::~mIONativeFile() = default;
+
+bool mIONativeFile::isReadSuccess() const
+{
+    return _ok;
+}
+
+QString mIONativeFile::getPathName() const
+{
+    return _resultFile;
+}
+
+QString mIONativeFile::getModelName() const
+{
+    return _modelName;
+}
+
+void mIONativeFile::run()
+{
+    MxFunctions::mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
+    bool ok = false;
+    try
+    {
+        ok = importNative();
+    }
+    catch (const std::exception& e)
+    {
+        qWarning() << "mIONativeFile: import exception:" << e.what();
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi()
+                ? QStringLiteral("原生结果导入异常（%1）！").arg(QString::fromUtf8(e.what()))
+                : QStringLiteral("Native result import exception (%1)!").arg(QString::fromUtf8(e.what())),
+            true);
+    }
+    catch (...)
+    {
+        qWarning() << "mIONativeFile: unknown import exception";
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi()
+                ? QStringLiteral("原生结果导入发生未知异常！")
+                : QStringLiteral("Unknown exception during native result import!"),
+            true);
+    }
+    _ok = ok;
+    if (!ok)
+    {
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi()
+                ? QStringLiteral("原生结果文件%1读取失败！").arg(_resultFile)
+                : QStringLiteral("Failed to read native result file %1!").arg(_resultFile),
+            true);
+    }
+    MxFunctions::mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(false);
+}
+
+bool mIONativeFile::importNative()
+{
+    MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(5);
+
+    // ---- 读入（全量 Dataset 常驻内存；诊断实时转输出窗口，0.3.3 统一诊断口径）----
+    native_readers::ReadOptions options;
+    if (!_modelFile.isEmpty())
+        options.model_path = std::filesystem::path(_modelFile.toStdWString());
+    // 附加源元数据的字节上限 64 → 128 MiB（条数上限不动）：大 ODB 的集合成员数组本身
+    // 就要 70 MB 上下，64 MiB 时集合被截断；实测峰值内存只多约 30 MB。读取器 0.3.13
+    // 本地修订后预算满时先让辅助记录让位，材料/属性/集合/坐标系不再被挤掉。
+    options.max_metadata_bytes = 128ull * 1024 * 1024;
+    // 没有显式指定配套模型时，OP2 自动关联同目录的配套 BDF/NAS（集合、坐标系来源）
+    const QString companionModel =
+        _modelFile.isEmpty() ? op2CompanionModel(_resultFile) : QString();
+    options.diagnostic_sink = [](const native_readers::Diagnostic& diagnostic) {
+        outputNote(1, QString::fromUtf8(
+                          native_readers::format_diagnostic(diagnostic).c_str()));
+    };
+    native_readers::Dataset dataset;
+    QString companionDropped;
+    if (!companionModel.isEmpty())
+        options.model_path = std::filesystem::path(companionModel.toStdWString());
+    try
+    {
+        dataset = native_readers::read_result(
+            std::filesystem::path(_resultFile.toStdWString()), options);
+    }
+    catch (const std::exception& e)
+    {
+        if (companionModel.isEmpty())
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+                isChineseUi()
+                    ? QStringLiteral("原生结果解析失败（%1）。").arg(QString::fromUtf8(e.what()))
+                    : QStringLiteral("Native result parse failed (%1).").arg(QString::fromUtf8(e.what())),
+                true);
+            return false;
+        }
+        // 自动关联的配套模型与 OP2 对不上（读取器拒绝合并）：按不带配套模型重读，
+        // 结果照常导入，说明集合/坐标系可能不全
+        companionDropped = QString::fromUtf8(e.what());
+        options.model_path.clear();
+        try
+        {
+            dataset = native_readers::read_result(
+                std::filesystem::path(_resultFile.toStdWString()), options);
+        }
+        catch (const std::exception& e2)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+                isChineseUi()
+                    ? QStringLiteral("原生结果解析失败（%1）。").arg(QString::fromUtf8(e2.what()))
+                    : QStringLiteral("Native result parse failed (%1).").arg(QString::fromUtf8(e2.what())),
+                true);
+            return false;
+        }
+    }
+    if (!companionDropped.isEmpty())
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("配套模型 %1 与结果文件不一致（%2），已按不带配套模型导入：集合、坐标系可能不全。")
+                  .arg(QFileInfo(companionModel).fileName(), companionDropped)
+            : QStringLiteral("Companion model %1 does not match the result file (%2); imported without it, "
+                             "sets and coordinate systems may be missing.")
+                  .arg(QFileInfo(companionModel).fileName(), companionDropped));
+    // 导入后诊断消费（diagnostics 优先；warnings 兜底防双份刷屏——0.3.3 适配口径）
+    if (!dataset.diagnostics.empty())
+    {
+        for (const auto& diagnostic : dataset.diagnostics)
+            outputNote(1, QString::fromUtf8(native_readers::format_diagnostic(diagnostic).c_str()));
+    }
+    else
+    {
+        for (const auto& warning : dataset.warnings)
+            outputNote(1, QString::fromUtf8(warning.c_str()));
+    }
+    MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(50);
+
+    if (dataset.source_metadata_truncated)
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("源模型元数据达到保留上限，材料/属性/集合/坐标系可能不全。")
+            : QStringLiteral("Source model metadata hit the retention limit; materials, sections, "
+                             "sets and coordinate systems may be incomplete."));
+
+    if (dataset.frames.empty())
+    {
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi() ? QStringLiteral("原生结果不含任何结果帧。")
+                          : QStringLiteral("Native result contains no result frames."),
+            true);
+        return false;
+    }
+
+    // ---- 商软桥（PostSourceBridge）：几何 + 帧元数据 + 值源（worker 纯数据变换）----
+    postbridge::NativeTranslateReport report;
+    std::shared_ptr<const postbridge::MxPostModel> model;
+    try
+    {
+        model = std::make_shared<const postbridge::MxPostModel>(
+            postbridge::translateNativeModel(
+                dataset, MxPostStruct::MeshRef{MxPostStruct::MeshId(1), 1}, &report));
+    }
+    catch (const std::exception& e)
+    {
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi()
+                ? QStringLiteral("原生结果几何翻译失败（%1）。").arg(QString::fromUtf8(e.what()))
+                : QStringLiteral("Native result geometry translation failed (%1).").arg(QString::fromUtf8(e.what())),
+            true);
+        return false;
+    }
+    const auto frames = postbridge::translateNativeFrames(dataset, &report);
+
+    // 整部件只有不支持单元（如 RBE2/RBE3）：模型里没有它，给红色错误行（不弹窗）
+    if (!report.droppedParts.empty())
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, droppedPartsMessage(report), true);
+    if (!report.metadataError.empty())
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi()
+                ? QStringLiteral("模型元数据视图构建失败（%1）：材料/属性/坐标系未显示，其余内容已导入。")
+                      .arg(QString::fromUtf8(report.metadataError.c_str()))
+                : QStringLiteral("Model metadata view failed (%1): materials, sections and coordinate "
+                                 "systems are not shown; everything else was imported.")
+                      .arg(QString::fromUtf8(report.metadataError.c_str())),
+            true);
+    if (report.names.multiSectionParts > 0)
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("有 %1 个部件挂多个截面，模型树按覆盖单元最多的截面显示。")
+                  .arg(static_cast<qulonglong>(report.names.multiSectionParts))
+            : QStringLiteral("%1 part(s) reference more than one section; the tree shows the one "
+                             "covering the most elements.")
+                  .arg(static_cast<qulonglong>(report.names.multiSectionParts)));
+    if (report.coordinates.stored > 0 || report.coordinates.skippedUnverified > 0 ||
+        report.coordinates.skippedDegenerate > 0)
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("已导入 %1 个求解器坐标系；另有 %2 个方向未确证、%3 个轴退化或左手系，未导入。")
+                  .arg(static_cast<qulonglong>(report.coordinates.stored))
+                  .arg(static_cast<qulonglong>(report.coordinates.skippedUnverified))
+                  .arg(static_cast<qulonglong>(report.coordinates.skippedDegenerate))
+            : QStringLiteral("Imported %1 solver coordinate system(s); %2 unverified and %3 degenerate "
+                             "or left-handed ones were not imported.")
+                  .arg(static_cast<qulonglong>(report.coordinates.stored))
+                  .arg(static_cast<qulonglong>(report.coordinates.skippedUnverified))
+                  .arg(static_cast<qulonglong>(report.coordinates.skippedDegenerate)));
+
+    // 降级透出（老链"跳过计数不静默"口径）：不可用单元/不可显位场
+    const std::size_t skippedElements = report.skippedUnsupportedType +
+                                        report.skippedNodeCountMismatch +
+                                        report.skippedUnknownNodeId;
+    if (skippedElements > 0)
+    {
+        const QString typeNames = QString::fromStdString(report.unsupportedTypeNames);
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("已跳过 %1/%2 个不可用单元（不支持类型 %3、节点数不符 %4、未知节点 %5）：%6")
+                  .arg(skippedElements)
+                  .arg(static_cast<qulonglong>(dataset.elements.size()))
+                  .arg(report.skippedUnsupportedType)
+                  .arg(report.skippedNodeCountMismatch)
+                  .arg(report.skippedUnknownNodeId)
+                  .arg(typeNames)
+            : QStringLiteral("Skipped %1 of %2 unusable elements (unsupported type %3, node-count mismatch %4, unknown node %5): %6")
+                  .arg(skippedElements)
+                  .arg(static_cast<qulonglong>(dataset.elements.size()))
+                  .arg(report.skippedUnsupportedType)
+                  .arg(report.skippedNodeCountMismatch)
+                  .arg(report.skippedUnknownNodeId)
+                  .arg(typeNames));
+    }
+    if (report.skippedLocationFields > 0)
+    {
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("已跳过 %1 个无可显示位的场（如 %2）——整体/部件位场不支持云图显示。")
+                  .arg(report.skippedLocationFields)
+                  .arg(QString::fromStdString(report.skippedLocationExample))
+            : QStringLiteral("Skipped %1 non-mesh result field(s) with no display location, e.g. %2.")
+                  .arg(report.skippedLocationFields)
+                  .arg(QString::fromStdString(report.skippedLocationExample)));
+    }
+    MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(70);
+
+    // ---- 集合：源集合 → 会话集合存储（成员只留网格里存在的号；OP2 成员域先看
+    //      HyperMesh $HMSET 声明、没有声明才按成员推断，两可不猜）----
+    auto setStore = std::make_shared<postbridge::PostSetStore>();
+    if (report.metadata)
+    {
+        try
+        {
+            const postbridge::NativeSetReport sets =
+                postbridge::collectNativeSets(dataset, *report.metadata, *model, *setStore);
+            if (sets.nodeSets + sets.elementSets > 0)
+                outputNote(1, isChineseUi()
+                    ? QStringLiteral("已导入 %1 个节点集、%2 个单元集。")
+                          .arg(static_cast<qulonglong>(sets.nodeSets))
+                          .arg(static_cast<qulonglong>(sets.elementSets))
+                    : QStringLiteral("Imported %1 node set(s) and %2 element set(s).")
+                          .arg(static_cast<qulonglong>(sets.nodeSets))
+                          .arg(static_cast<qulonglong>(sets.elementSets)));
+            QStringList skipped;
+            if (sets.skippedUnknownDomain > 0)
+                skipped.append(isChineseUi()
+                    ? QStringLiteral("%1 个分不出节点集还是单元集").arg(static_cast<qulonglong>(sets.skippedUnknownDomain))
+                    : QStringLiteral("%1 of undecided node/element domain").arg(static_cast<qulonglong>(sets.skippedUnknownDomain)));
+            if (sets.skippedNoMembers > 0)
+                skipped.append(isChineseUi()
+                    ? QStringLiteral("%1 个在网格里没有成员").arg(static_cast<qulonglong>(sets.skippedNoMembers))
+                    : QStringLiteral("%1 without members in the mesh").arg(static_cast<qulonglong>(sets.skippedNoMembers)));
+            if (sets.skippedSurface > 0)
+                skipped.append(isChineseUi()
+                    ? QStringLiteral("%1 个表面集合（暂不支持）").arg(static_cast<qulonglong>(sets.skippedSurface))
+                    : QStringLiteral("%1 surface set(s) (not supported yet)").arg(static_cast<qulonglong>(sets.skippedSurface)));
+            if (sets.skippedDuplicate > 0)
+                skipped.append(isChineseUi()
+                    ? QStringLiteral("%1 个同名").arg(static_cast<qulonglong>(sets.skippedDuplicate))
+                    : QStringLiteral("%1 duplicate names").arg(static_cast<qulonglong>(sets.skippedDuplicate)));
+            if (!skipped.isEmpty())
+                outputNote(1, isChineseUi()
+                    ? QStringLiteral("有集合未导入：%1。").arg(skipped.join(QStringLiteral("，")))
+                    : QStringLiteral("Some sets were not imported: %1.").arg(skipped.join(QStringLiteral("; "))));
+            if (sets.droppedMembers > 0)
+                outputNote(1, isChineseUi()
+                    ? QStringLiteral("集合里有 %1 个成员号不在网格中，已过滤。")
+                          .arg(static_cast<qulonglong>(sets.droppedMembers))
+                    : QStringLiteral("%1 set member id(s) are not in the mesh and were dropped.")
+                          .arg(static_cast<qulonglong>(sets.droppedMembers)));
+        }
+        catch (const std::exception& e)
+        {
+            setStore = std::make_shared<postbridge::PostSetStore>();
+            outputNote(1, isChineseUi()
+                ? QStringLiteral("源集合读取失败（%1），本次不带集合。").arg(QString::fromUtf8(e.what()))
+                : QStringLiteral("Reading source sets failed (%1); imported without sets.")
+                      .arg(QString::fromUtf8(e.what())));
+        }
+    }
+
+    // ---- 值源（构造期值列压缩：64ecad4a9 移植，float 回验无损场常驻内存减半）----
+    auto datasetHandle = std::make_shared<native_readers::Dataset>(std::move(dataset));
+    std::shared_ptr<postbridge::NativeValueSource> source;
+    try
+    {
+        source = std::make_shared<postbridge::NativeValueSource>(model, datasetHandle);
+    }
+    catch (const std::exception& e)
+    {
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            isChineseUi()
+                ? QStringLiteral("原生结果值源构建失败（%1）。").arg(QString::fromUtf8(e.what()))
+                : QStringLiteral("Native result value source construction failed (%1).").arg(QString::fromUtf8(e.what())),
+            true);
+        return false;
+    }
+    if (source->compressedFieldCount() > 0)
+    {
+        outputNote(1, isChineseUi()
+            ? QStringLiteral("已压缩 %1 个场的值列（约 %2 MB 常驻内存节约）。")
+                  .arg(source->compressedFieldCount())
+                  .arg(source->compressedValueCount() * 4 / 1024 / 1024)
+            : QStringLiteral("Compressed value columns of %1 field(s) (~%2 MB resident memory saved).")
+                  .arg(source->compressedFieldCount())
+                  .arg(source->compressedValueCount() * 4 / 1024 / 1024));
+    }
+    MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(80);
+
+    // ---- corpus 会话（注入值源构造）+ 逐帧登记 + 三登记（镜像 mxdb 链收尾）----
+    auto corpus = std::make_shared<postbridge::PostCorpus>(
+        model, static_cast<int>(frames.size()), source);
+    if (corpus->modelFor(1) == nullptr)
+    {
+        // 构造自洽性失败（模型缺位/帧数非法）——fail-soft 同 mxdb：无登记
+        qWarning() << "mIONativeFile: corpus construction failed for" << _resultFile;
+        return false;
+    }
+    for (std::size_t i = 0; i < frames.size(); ++i)
+        corpus->setFrameEntry(static_cast<int>(i + 1), nullptr, frames[i]);
+
+    QVector<MxFrameEntryInfo> frameTable;
+    frameTable.reserve(static_cast<int>(frames.size()));
+    for (std::size_t i = 0; i < frames.size(); ++i)
+    {
+        MxFrameEntryInfo entry;
+        entry.file = _resultFile; // native 单文件全帧（d3plot 族续文件库内自扫描）
+        entry.caseName = QString::fromStdString(frames[i].caseName);
+        entry.frameTime = frames[i].timeOrFreqValue;
+        entry.frameNum = static_cast<int>(i + 1);
+        for (const auto& v : frames[i].variables)
+            entry.vars.append(toFrameVarInfo(v));
+        frameTable.append(std::move(entry));
+    }
+    MIOFile::storePostBridgeSession(_resultFile, _modelName, std::move(corpus));
+    MIOFile::storePostFrameTable(_resultFile, _modelName, std::move(frameTable));
+    // 集合登记：源集合（H3D/RST/OP2 的节点集与单元集、ODB 集合分块聚合），没有
+    // 集合的源是空储——集合面板经 findPostSetStore 拿空储 fail-soft（与 mxdb 链一致）
+    MIOFile::storePostSetStore(_resultFile, _modelName, std::move(setStore));
+
+    MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(95);
+    return true;
+}
+
+} // namespace MIOFile

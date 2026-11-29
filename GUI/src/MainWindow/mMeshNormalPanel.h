@@ -61,10 +61,6 @@ namespace MechMainWindow
         //初始化默认参数
         void initSize() override;
 
-    protected:
-        //面板切出（隐藏）时清除法向渲染（箭头/棱锥符号、正反面颜色）
-        void hideEvent(QHideEvent* event) override;
-
     private:
         // 计算模型包围盒尺寸，用于符号大小缩放
         float computeModelScale() const;

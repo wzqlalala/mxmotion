@@ -17,6 +17,8 @@
 #include <QObject>
 #include <QWidget>
 
+#include "mCheckComboBox.h"
+
 #include <functional>
 
 class QMenu;
@@ -153,9 +155,9 @@ namespace MechMainWindow
 		*/
 		struct TreeFilterBar
 		{
-			QComboBox* nameCombo = nullptr;
-			QComboBox* statusCombo = nullptr;
-			QComboBox* sortTypeCombo = nullptr;
+			MxFunctions::mCheckComboBox* nameCombo = nullptr;
+			MxFunctions::mCheckComboBox* statusCombo = nullptr;
+			MxFunctions::mCheckComboBox* sortTypeCombo = nullptr;
 			QLineEdit* findEdit = nullptr;
 			QLabel* filterLabel = nullptr;
 			QLabel* sortLabel = nullptr;

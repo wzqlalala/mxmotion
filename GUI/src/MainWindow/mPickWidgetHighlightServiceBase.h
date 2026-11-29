@@ -1,10 +1,6 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 
-#ifdef MX_MOTION_OCC_COMPAT
-#include "picking/OccPickController.h"
-#else
-
 #include "mmainwindow_global.h"
 
 #include <QObject>
@@ -60,11 +56,6 @@ namespace MechMainWindow
         // 清空所有高亮（含共享选中态，切出面板通用）
         virtual void clearAllHighlight();
 
-        // 高亮抑制开关（云图模式）：开启后防抖刷新不再从共享选中容器重画高亮，
-        // 拾取数据本身不受影响，由调用方负责清空已有高亮显示
-        void setHighlightSuppressed(bool suppress) { _highlightSuppressed = suppress; }
-        bool isHighlightSuppressed() const { return _highlightSuppressed; }
-
     protected:
         // 确保渲染窗口指针有效
         void ensureRenderWidget();
@@ -100,7 +91,5 @@ public:
         QString _colorKey = "CBDefault";   // 颜色标识，基类统一存储
         QTimer* _updateTimer = nullptr;    // 高亮刷新防抖定时器
         bool _isTempHighlight = true;   //是否需要临时高亮
-        bool _highlightSuppressed = false; // 高亮抑制（云图模式）：抑制从共享选中容器重画高亮
     };
 }
-#endif // MX_MOTION_OCC_COMPAT

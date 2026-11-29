@@ -6,7 +6,6 @@
 #include "mViewportModel.h"
 #include "mCalcLineEdit.h"
 #include "mGlobalSignals.h"
-#include "mDataStatusManager.h"
 
 #include "mPythonAgent.h"
 #include "mPyScriptWriter.h"
@@ -63,11 +62,10 @@
 #include "mDataStatusManager.h"
 #include "mInfoWindow.h"
 #include "mOtherFunction.h"
-#include"mCFDMeshData.h"
 using namespace MechPreData;
 using namespace MeshPanelData;
 using namespace MxFunctions;
-using namespace MechElementData;
+using namespace ElementData;
 
 Q_DECLARE_METATYPE(std::set<int>)
 Q_DECLARE_METATYPE(MeshParam)          // 头文件
@@ -122,8 +120,8 @@ namespace MechMainWindow
                     mGlobalSignals::getInstance()->outputMessageSig(0, tr("模型无几何部件，可能未导入"), true);
                     return;
                 }
-                MechModelData::mModelData* modelData = getCVM->getModelData();
-                mMeshData* meshdata = modelData->getMeshData();          
+                ModelData::mModelData* modelData = getCVM->getModelData();
+                mMeshData* meshdata = modelData->getMeshData();
                 meshdata->ensureMesh();//网格剖分后里存底层数据的接口
 
                 // 若当前网格面板设为二阶，对本次生成的 part 统一升阶
@@ -264,8 +262,6 @@ namespace MechMainWindow
                         element;//修改参数
                     }
                 }
-
-
 
             }, Qt::QueuedConnection
         );
@@ -569,7 +565,7 @@ namespace MechMainWindow
                         db->DeletePartUpSectionData(citem->text(0));
 
                     }*/
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
 
         MeshEntity* entity = meshdata->getMeshEntity();
@@ -690,7 +686,7 @@ namespace MechMainWindow
         if (!_meshPanelData || _meshPanelData->_list.isEmpty())
             return;
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData) return;
 
         mMeshData* meshdata = modelData->getMeshData();

@@ -56,16 +56,6 @@ namespace MechMainWindow
 		*/
 		IRibbonHost* getRibbonHost() const;
 
-        /*
-        * 命令行导入求解
-        */
-        void cmdExecute(QStringList cmdList);
-
-        /*
-        * 跳过关闭确认（脚本/无界面自动关闭场景设置，避免closeEvent弹窗阻塞）
-        */
-        void setSkipCloseConfirm(bool skip) { _skipCloseConfirm = skip; }
-
 		/**
 		 * @brief 若命令行请求批量剖分，则执行批量任务并返回退出码；
 		 *        未请求批量模式时返回 -1，由调用方继续正常 GUI 启动流程。
@@ -137,19 +127,8 @@ static constexpr int ChartViewportIdBase = 1000000;
 		      */
 		      void slot_modelDataThreadStatusChanged(bool isOpen);
 
-    private:
-        /*
-        * 根据几何编辑历史映射更新几何集合和 MixSet 中的几何 ID
-        * @param editHistoryTag: 旧ID -> 新IDs 的映射
-        */
-        void updateMixSetGeoIdsByEditHistory(const MGeoData::mEditHistoryTag& editHistoryTag);
+	private:
 
-        /*
-        * 根据指定类型的 ID 映射更新所有几何集合和 MixSet
-        * @param mapping: 旧ID -> 新IDs 的映射
-        * @param shapeType: 几何类型 (0=vertex, 1=edge, 2=face, 3=solid)
-        */
-        void updateMixSetGeoIds(const QHash<int, QVector<int>>& mapping, int shapeType);
 	private:
 		Ui::mMechMainWindow* _ui;
 		static mMechMainWindow* _instance;   //全局唯一实例（getInstance）

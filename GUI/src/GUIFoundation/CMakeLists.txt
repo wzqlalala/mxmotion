@@ -46,7 +46,7 @@ target_compile_definitions(GUIFoundation PRIVATE "GUIFOUNDATION_LIB")
 
 list(APPEND _depend_library ${CurrentModel}Common ${CurrentModel}PreData)
 list(APPEND _runtimes_libraries
-	Qt5::Core Qt5::Gui Qt5::Widgets MxFunctions PlotView Qwt MxRenderLib MXGeoManager MechModelData MechCaseData MechMapRelation LayoutSystem MeshData
+	Qt5::Core Qt5::Gui Qt5::Widgets MxFunctions PlotView Qwt MxRenderLib MXGeoManager ModelData  LayoutSystem MeshData
 )
 
 #-----------------------------------------------------------------------------

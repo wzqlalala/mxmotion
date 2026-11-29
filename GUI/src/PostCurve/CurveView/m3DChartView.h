@@ -36,6 +36,12 @@
 //     映射（仿 R33 _lineSeries，shared_ptr 防悬挂）+ 样式增量分流纳入
 //     kDrawStyle（plot3dType==2 专享；引擎 setter 自带 update，宿主不再手动
 //     刷画布）。缺省 0=引擎默认 StyleSurface 与旧渲染逐位一致零回归。
+//     曲面外观三件（R57）：同分支下发 setColor/setOpacity/setContour+
+//     setContourComponent（模型 color/bandOpacity/contour/contourVar——
+//     缺省 不透明/云图关=旧渲染逐位一致零回归；云图开=曲面体按所选分量
+//     采样色带渐变+值域经 contourValueRange 云图优先分支[已并入曲面]；
+//     不透明度<100 体/线独立混合绘制不写深度）；增量分流同扩四键（曲面
+//     映射单归属分流，共用键 kColor/kContour/kContourVar 不双触发）。
 //   - 画布注释（R42 二期建、同日用户拍板修订为三维数据空间锚点）：每个可见
 //     注释一个 m3DChartAnnotationItem（视图子控件叠画布之上），锚点=posX/
 //     posY/posZ 三维数据坐标，按相机投影（proj*view）落到画布像素、随视角
@@ -83,6 +89,7 @@
 // =============================================================================
 
 #include "PostCurveGlobal.h"
+#include "../CurveCore/mSectionQueryCore.h"   //mSectionEntry（R53 截面状态值类型，数据面不含 GUI 类型）
 
 //QT
 #include <QWidget>
@@ -96,6 +103,8 @@
 class Qt3DPlotWidget;
 class Line3DSeries;   //Plot3D 引擎三维曲线序列（全局命名空间，仅 shared_ptr 成员用）
 class Surface3DSeries;   //Plot3D 引擎曲面序列（R38 色带类显示模式消费，同上）
+class WaterfallSeries;   //Plot3D 引擎瀑布序列（R57 瀑布外观三件消费，同上）
+class Bar3DSeries;   //Plot3D 引擎柱状序列（R57 柱状颜色消费，同上）
 class DatumPlane3D;   //Plot3D 引擎基准平面图元（R41 基准面渲染消费，同上）
 
 namespace PostCurve
@@ -120,13 +129,18 @@ namespace PostCurve
         //图表不存在/非三维图/无可见曲线数据时返回 false
         static bool queryAxis3DDisplayRange(int chartId, double outMin[3], double outMax[3]);
 
-        //--- 三维锚点投影/反投影 seam（R42 二期修订；annotest 可测） ---
-        //数据坐标 ↔ 归一化盒坐标（BOX_SIZE=10 约定：数据→(v-min)/range*20-10
-        //∈[-10,+10]³，引擎 Line3DSeries 同源；range 与 queryAxis3DDisplayRange
-        //同源=渲染归一化同一 true 源）。精度约定：换算在双精度域进行，渲染端
+        //--- 三维锚点投影/反投影 seam（R42 二期修订；R51 可变盒乘子；annotest 可测） ---
+        //数据坐标 ↔ 归一化盒坐标（BOX_SIZE=10 约定 + R51 盒长乘子：数据→
+        //(v-min)/range*20*len-10*len ∈[-10len,+10len]³，引擎 Line3DSeries/
+        //Axis3D boxExtent 同源；range 与 queryAxis3DDisplayRange 同源=渲染
+        //归一化同一 true 源；len=该轴盒半长乘子（本视图 _boxLen 缓存：
+        //manualAxisLen 勾选=模型 axisLen[i]、否则 1.0=±10 立方盒逐位等效，
+        //缺省参 1.0=旧立方盒口径不变）。精度约定：换算在双精度域进行，渲染端
         //归一化为 float——'g',6 位有效数字下两端一致（差异远小于末位）
-        static double dataToNormalizedBox(double data, double axisMin, double axisMax);
-        static double normalizedBoxToData(double world, double axisMin, double axisMax);
+        static double dataToNormalizedBox(double data, double axisMin, double axisMax,
+            double len = 1.0);
+        static double normalizedBoxToData(double world, double axisMin, double axisMax,
+            double len = 1.0);
         //三维数据锚点 → 画布像素（dataToNormalizedBox 三轴入盒 → proj*view 四
         //分量除 w 得 NDC → 视口像素；本实例 _plot 相机矩阵/尺寸现读）。画布未
         //建/锚点在相机身后（w≤0）返回 false（注释项收场隐藏）
@@ -160,15 +174,52 @@ namespace PostCurve
         //（WA_TransparentForMouseEvents，相机交互零影响）
         void setSeekMarker(int curveId, int pointIndex);
 
+        //--- 截面切割线（R53，三维数据查询页切割面；视图态） ---
+        //画布切割折线覆盖层（SectionCutOverlay，SeekMarkerOverlay 同款
+        //纪律：视图子控件非画布子控件/懒创建/鼠标穿透），绘制全部勾选截面在
+        //所属网格曲线上的切割折线（阶次=解析列行序连线；R55 路径类=方程参数
+        //路径/点列表折线逐样本连线；均非有限点断开分段；主题蓝
+        //curveHighlightBlue 单一色源 2px）。截面列表=工厂按 chartId 分桶下发
+        //（setSections；sections 为空=清除）；visible="显示截面"全局开关（工厂
+        //广播/新物化承接，默认 true）。折点数据坐标**文档现读**（不缓存数据副
+        //本，逐帧经 mSectionQueryCore::assembleEntrySlice 单一实现解析——数据
+        //改写/曲线删除后下一帧自然跟随/消线），repositionSections 五路汇聚重
+        //投影（setSections/setSectionsVisible/resizeEvent/画布每帧 Paint 后既有
+        //重摆通道/rebuild 尾）——旋转/缩放随动；无有效线段覆盖层收场隐藏不崩
+        //不闪。视图态：不进命令栈、不写文档、不序列化、不触发 rebuild
+        void setSections(const QVector<mSectionEntry>& sections);
+        void setSectionsVisible(bool on);
+
+        //--- 截面拾取模式（R55，数据查询页点列表截取画布拾取；视图态） ---
+        //工厂全局开关广播（sig_sectionPickModeChanged/新物化承接；与三维注释
+        //模式互斥在工厂收口）：开启=画布左键被本视图截获（不进引擎相机控制
+        //器），单击（≤4px）拾取最近网格点（pickGridPoint：可用网格类曲线全部
+        //网格顶点，吸附半径与注释打点同 30px）→ sig_sectionPointPicked 回传
+        //图表 id 与点原始数据坐标（页面回填点列表表格）；拖拽不拾取；关闭=
+        //恢复引擎相机交互。模式与注释模式同为画布左键语义，一次只允许一种
+        void setSectionPickMode(bool on);
+        bool isSectionPickMode() const { return _sectionPickMode; }
+
     signals:
         //预留对齐 mCurveChartView：卡片内关闭入口（当前三维图无画布内关闭钮，
         //卡片关闭走节点删除/视图树删除路径）
         void sig_requestClose();
 
+        //截面拾取命中（R55）：拾取模式内画布单击最近网格顶点成功时发出——
+        //chartId=本视图图表节点 id（页面按绑定图表过滤），xyz=命中网格点
+        //原始数据坐标；工厂中继给数据查询页回填点列表表格（视图→工厂→页面
+        //同 sig_curvePicked 中继先例，依赖方向 CurveView 不依赖 CurvePages）
+        void sig_sectionPointPicked(int chartId, double px, double py, double pz);
+
     private:
         //全量重建：删旧 Qt3DPlotWidget 重建（scene 全新），按文档重放数据与轴；
         //不可见时跳过并置 _rebuildPending（B03 生命周期口径，见 cpp 注释）
         void rebuild();
+        //色带图例观感下发（R59，对齐后处理云图图例口径）：字体（思源黑体
+        //Regular 17px 全行去 Bold）/几何（色带 17x199/9 档/刻度净距 25/无刻度
+        //线）/格式（Scientific 4）逐项幂等 setter，单一实现供 rebuild 与未来
+        //增量路径共用；rebuild 每次换代画布 colormap 为新对象，须逐次下发
+        void applyColormapLegendStyle();
         //0ms 合并重建（一次宏多信号只重建一次）
         void scheduleRebuild();
         //信号相关性：节点属于本图表（或即本图表）且属性键影响三维渲染。
@@ -185,8 +236,9 @@ namespace PostCurve
         //kName——Curve 改名自然不触发重建）
         bool legendPropRelevant(int nodeId, const QString& prop) const;
         //曲线样式键分流（R33 两键；R36 扩至外观与着色全键集；R38 增 kDrawStyle
-        //色带类专享）：本图表 Curve 子节点 × {kColor, kLineWidth, 线型/符号四件/
-        //填充两件/云图两件, kDrawStyle}。与 legendPropRelevant/rebuildRelevant
+        //色带类专享；R57 增 kBandOpacity 色带类不透明度[曲面/瀑布]）：本图表
+        //Curve 子节点 × {kColor, kLineWidth, 线型/符号四件/填充两件/云图两件,
+        //kDrawStyle, kBandOpacity}。与 legendPropRelevant/rebuildRelevant
         //三者互斥（后者键表不含这些键，防双触发）；命中走 applyStyleIncremental，
         //永不落入整场景重建
         bool styleRefreshRelevant(int nodeId, const QString& prop) const;
@@ -209,10 +261,14 @@ namespace PostCurve
         //本分支（仍走 rebuild 既有路径）
         bool datumPropRelevant(int nodeId, const QString& prop) const;
         //保视角增量样式刷新（样式键分流命中且可见时调用）：按模型现值下发对应
-        //序列 setter（曲线类键→Line3DSeries + update()；kDrawStyle→
-        //Surface3DSeries，引擎 setter 自带 update）；kColor 另刷图例覆盖层
-        //（条目图标=series.color 现读，须同步）。映射无该 id（隐藏曲线/非对应
-        //类型序列）安全短路；不可见期由调用方改走 scheduleRebuild 挂起
+        //序列 setter（曲线类键→Line3DSeries；曲面键 kDrawStyle/kColor/
+        //kBandOpacity/kContour/kContourVar→Surface3DSeries；瀑布键 kColor/
+        //kBandOpacity/kContour/kContourVar→WaterfallSeries；柱状键 kColor→
+        //Bar3DSeries——R57 扩容，四映射单归属分流；引擎 setter 均成员写，宿主
+        //收口 _plot->update()）；kColor/云图键另刷图例覆盖层（条目图标=
+        //series.color 现读/色带值域随云图跟随，须同步）。映射无该 id（隐藏
+        //曲线/非对应类型序列）安全短路；不可见期由调用方改走 scheduleRebuild
+        //挂起
         void applyStyleIncremental(int nodeId, const QString& prop);
         //图表级网格样式/背景配色保视角增量刷新（R44）：kChart3DGridStyle/
         //kChart3DBackdropColor/kChart3DBackdropGridColor 命中且可见时调用——
@@ -249,7 +305,8 @@ namespace PostCurve
         //轴显示范围缓存刷新（rebuildAnnotationItems 内调用；数据↔盒坐标换算的
         //true 源，与 rebuild setCoordinateLimits 同一取值口径=渲染归一化同一
         //true 源；queryAxis3DDisplayRange 返回 false（无可见曲线）时同样缓存其
-        //退化兜底值——rebuild 消费该值下发引擎，缓存必须镜像）
+        //退化兜底值——rebuild 消费该值下发引擎，缓存必须镜像）。R51 起同时刷
+        //盒长乘子缓存 _boxLen（同真源=图表 axis3d 手动长度模型值）
         void refreshDisplayRangeCache();
         //--- 三维注释模式内私有件（R46） ---
         //宿主侧内容拾取（注释打点/吸附高亮共用）：可见曲线逐采样点+**段中点/
@@ -284,6 +341,23 @@ namespace PostCurve
         //任一坐标非 finite → 失效）→ projectDataToPixel → 覆盖层重摆显形；
         //任一步失败覆盖层收场隐藏（安全清除不崩溃）
         void repositionSeekMarker();
+        //截面切割线重投影（R53 建；R55 起路径类同通道）：setSections/
+        //setSectionsVisible/resizeEvent/画布 Paint 后重摆通道/rebuild 尾五路
+        //汇聚：开关关/无截面收场隐藏；逐勾选截面×逐可用网格曲线
+        //（collectRenderCurves 可见性过滤与渲染同口径）经
+        //mSectionQueryCore::assembleEntrySlice 单一实现解析切片（阶次=解析列
+        //行序/方程=参数路径取样/点列表=折线补采样；失败=该截面在该曲线上消
+        //线）→ 切片点序逐点 projectDataToPixel→主题蓝 2px 分段连线（非有限
+        //点/投影失败断开）；无有效线段=覆盖层收场隐藏（懒创建首次有内容才建）
+        void repositionSections();
+        //--- 截面拾取模式内私有件（R55） ---
+        //最近网格顶点拾取（截面拾取模式画布单击）：可用网格类曲线
+        //（mSectionQueryCore::isUsableGrid 单一判据）全部网格顶点投影（
+        //pickDataPoint 同式：变换→有限性→proj*view→像素距离），取点击位最近
+        //候选（吸附半径同注释打点 kAnno3DSnapPx 30px，仅顶点不含段中/单元中
+        //心——点列表口径=追加最近**网格点**）。命中回传顶点原始数据坐标；
+        //画布未建/无可用网格/半径内无候选返回 false
+        bool pickGridPoint(const QPoint& canvasPos, double outData[3]) const;
         //--- 基准面鼠标拖动（R48，常态交互非注释模式专属） ---
         //宿主解析拾取（引擎 DatumPlane3D 非拾取图元零改动）：画布像素处命中
         //可见基准面（图表级总开关×单基准 kVisible 双开才参与）返回 true 并回
@@ -319,11 +393,20 @@ namespace PostCurve
         //消费，不入映射=其样式提交自然短路）
         QHash<int, std::shared_ptr<Line3DSeries>> _lineSeries;
         //曲面序列映射（R38，仿 R33 _lineSeries 同款口径）：曲线id → rebuild
-        //建的 Surface3DSeries（kDrawStyle 保视角增量消费用）。rebuild 开头随
+        //建的 Surface3DSeries（kDrawStyle 保视角增量消费用；R57 扩四键
+        //kColor/kBandOpacity/kContour/kContourVar）。rebuild 开头随
         //_lineSeries 一并 clear（画布销毁重建映射随场景整体换代，shared_ptr
-        //防悬挂）；仅 plot3dType==2 分支记录（瀑布/柱状序列无样式 API 不入
-        //映射=其 kDrawStyle 提交自然短路）
+        //防悬挂）；仅 plot3dType==2 分支记录
         QHash<int, std::shared_ptr<Surface3DSeries>> _surfaceSeries;
+        //瀑布序列映射（R57）：曲线id → rebuild 建的 WaterfallSeries（kColor/
+        //kBandOpacity/kContour/kContourVar 保视角增量消费用，R38 口径扩容——
+        //瀑布外观三件接活）。rebuild 开头随 _lineSeries/_surfaceSeries 一并
+        //clear（同款口径）；仅 plot3dType==0 分支记录（柱状仅颜色键不入本映射）
+        QHash<int, std::shared_ptr<WaterfallSeries>> _waterfallSeries;
+        //柱状序列映射（R57）：曲线id → rebuild 建的 Bar3DSeries（仅 kColor
+        //增量消费——柱状行集只有颜色一行，20261113 勘正口径）。rebuild 开头
+        //随其余映射一并 clear（同款口径）；仅 plot3dType==3 分支记录
+        QHash<int, std::shared_ptr<Bar3DSeries>> _barSeries;
         //基准平面图元映射（R41）：基准节点 id → rebuild 建的 DatumPlane3D（键=
         //基准节点 id，非曲线 id）。rebuild 开头随 _lineSeries/_surfaceSeries 一并
         //clear（画布销毁重建，映射随场景整体换代；shared_ptr 防悬挂——引擎按
@@ -341,6 +424,11 @@ namespace PostCurve
         double _dispRangeMin[3] = { 0.0, 0.0, 0.0 };
         double _dispRangeMax[3] = { 1.0, 1.0, 1.0 };
         bool _dispRangeValid = false;
+        //盒半长乘子缓存（R51，refreshDisplayRangeCache 同步维护）：有效值=
+        //manualAxisLen 勾选 ? axisLen[i]（≤0/非有限兜底 1.0）: 1.0——数据↔盒
+        //双向换算与拾取/拖拽反投影/基准面投影/窗口注释创建全链消费（引擎
+        //boxExtent 同一乘子约定），缺省 (1,1,1)=±10 立方盒逐位等效零回归
+        double _boxLen[3] = { 1.0, 1.0, 1.0 };
         //--- 三维注释模式状态（R46） ---
         bool _annotation3DMode = false;    //模式开关（工厂广播/新物化承接）
         bool _annoPressing = false;        //模式内画布左键按下捕获中（消费事件不进引擎）
@@ -358,6 +446,16 @@ namespace PostCurve
         int _seekCurveId = -1;             //标记所在曲线节点 id（-1=无标记）
         int _seekPointIndex = -1;          //标记点下标（-1=无标记）
         QWidget* _seekOverlay = nullptr;   //橙点+坐标文本覆盖层（本 cpp 匿名类 SeekMarkerOverlay）
+        //--- 截面切割线状态（R53） ---
+        //覆盖层为视图子控件（非画布子控件，rebuild 整画布换代不受影响——
+        //R32 图例/R42 注释/R47 寻点先例），懒创建（首次有有效线段才建）
+        QVector<mSectionEntry> _sections;      //当前分桶截面列表（工厂下发，视图态）
+        bool _sectionsVisible = true;          //显示截面全局开关（工厂广播/新物化承接）
+        QWidget* _sectionsOverlay = nullptr;   //切割折线覆盖层（本 cpp 匿名类 SectionCutOverlay）
+        //--- 截面拾取模式状态（R55，视图态不进文档） ---
+        bool _sectionPickMode = false;     //模式开关（工厂广播/新物化承接）
+        bool _secPickPressing = false;     //模式内画布左键按下捕获中（消费事件不进引擎）
+        QPoint _secPickPressPos;           //按下点（画布坐标；松开 ≤4px 判单击拾取）
         //--- 基准面拖动状态（R48，视图交互态不进文档） ---
         bool _datumDragging = false;       //左键捕获拖拽中（事件被本视图消费不进引擎）
         int _dragDatumId = -1;             //捕获中的基准节点 id（-1=未捕获）

@@ -1,4 +1,6 @@
 #include "mPostLine.h"
+#include "mPostGuiData.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
 
 #include <QFormLayout>
 #include <algorithm>
@@ -17,7 +19,6 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -48,9 +49,8 @@ namespace PostWindow
 
         /********************样式********************/
         FoldSection* styleFold = new FoldSection("样式", this);
-        _btnColor = new QToolButton();
-        _btnColor->setFixedSize(24,24);
-        _btnColor->setStyleSheet("QToolButton { background-color: rgb(72, 116, 203);}");
+        _btnColor = new mColorButton(QColor(72, 116, 203), this);
+        _btnColor->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 
         _sliderTransparency = new QSlider(Qt::Horizontal);
         _sliderTransparency->setRange(0, 100);
@@ -92,7 +92,7 @@ namespace PostWindow
 	       mgr->setActive(mxr::InteractionToolType::CFDAnnotation);
 	       const auto& tool = mgr->active<mxr::InteractionCFDAnnotationTool>();
 	       
-	       QColor color = _btnColor->property("currentColor").value<QColor>();
+	       QColor color = _btnColor->getColor();
 	       tool->setLineAnnotation(
 	           { (float)color.red() / 255.0f, (float)color.green() / 255.0f, (float)color.blue() / 255.0f },
 	           _spinWidth->value()
@@ -127,13 +127,11 @@ namespace PostWindow
     {
         //获取颜色
         QColor color;
-        color = QColorDialog::getColor(Qt::black, this, QString("选择颜色"));
+        color = QColorDialog::getColor(_btnColor->getColor(), this, QString("选择颜色"));
 
         if (!color.isValid()) return;
 
-        _btnColor->setStyleSheet(QString("background-color: rgb(%1, %2, %3);")
-            .arg(color.red()).arg(color.green()).arg(color.blue()));
-        _btnColor->setProperty("currentColor", color);
+        _btnColor->setColor(color);
 
 
         auto* postWidget = getCVM->getPostWidget();
@@ -184,7 +182,7 @@ namespace PostWindow
         auto* postWidget = getCVM->getPostWidget();
         if (postWidget)
         {
-            QColor color = _btnColor->property("currentColor").value<QColor>();
+            QColor color = _btnColor->getColor();
             const auto& mgr = postWidget->interaction()->getToolManager();
             mgr->setActive(mxr::InteractionToolType::CFDAnnotation);
             const auto& tool = mgr->active<mxr::InteractionCFDAnnotationTool>();

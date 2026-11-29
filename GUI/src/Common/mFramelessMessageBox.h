@@ -17,7 +17,9 @@
 * ~137 处调用点保持通用形态；转换设置输入框为 add-chart-type-extract-convert
 * 新增第三形态，仅 getConvertCount 使用）：
 *   - 通用形态（默认，prototypeStyle=false）：图标+文字一行、按钮盒右下，
-*     边距/间距取 UI 档位公式；标题栏随窗口头默认档（三键）；
+*     边距/间距取 UI 档位公式；标题栏随窗口头默认档只留关闭键、整窗锁定
+*     自然尺寸（2026-11-26 用户裁定三形态一致：提示/警告无最大化、不可
+*     拖缘拉伸，见构造与 execute）；
 *   - 原型形态（prototypeStyle=true）：三段式——白标题栏 34 只留✕（logo
 *     14×16、标题 13px/600）/ 正文灰带 85（图标 25+文字两行）/ 白按钮带 35
 *    （按钮 44×26、距 11、右距 9），外框 400×156（原型供图系 1.5× 放大稿，
@@ -29,10 +31,17 @@
 *     右下（取消左/继续右，继续=主键），无图标无灰带，外框 482×174
 *    （2026-11-06 新原型原生 1:1 设计稿实测，非放大稿折算）。
 *
-* 两形态共用（缺陷修复性质，与形态无关）：
-*   - 模态期间置顶：PostCurve 弹窗族（打开曲线/模板曲线/图层管理等）统一
-*     WindowStaysOnTopHint 常驻置顶，应用模态只禁输入不改层级——提示框不
-*     置顶会被盖住点不了（假死）；
+* 两形态共用（2026-11-24 用户裁定的模态/层级口径）：
+*   - 应用模态：显式 ApplicationModal，exec 模态循环 + 全应用禁输入；
+*   - 仅高于本应用：不再全局 WindowStaysOnTopHint（全局置顶会压住其它软件
+*     的窗口——软件 a/提示框 b/其它软件 c 时 b 浮在 c 之上，错）。层级由
+*     原生窗口归属保证（归父窗所有，永远在父窗之上、可被其它软件盖住）；
+*     本应用自己的置顶窗族（PostCurve 打开曲线/模板曲线/图层管理等）在
+*     提示框存活期由 TopmostSuspension 临时摘置顶、关闭后恢复（2026-11-05
+*     实报的"置顶窗盖住模态框点不了"假死由此接管）；
+*   - PostCurve 曲线弹窗族已于 2026-11-25 自身取消置顶（改靠主窗口所有者关系
+*     只盖在本软件之上，见 mDlgHost.h），不再属于上述置顶窗族；
+*   - 弹窗中心对宿主窗中心弹出；孤儿 parent 改挂激活窗（主窗）名下再居中。
 *   - 固定尺寸窗的原生首帧 +16/+39 收拢在 mFramelessWindowHelper（全局）。
 */
 
@@ -79,8 +88,11 @@ namespace MechMainWindow
 		/*
 		* Qt4 兼容重载：字符串按钮文本（旧代码 QMessageBox::warning(p,t,text,"确定")
 		* 或完整 8 参形态 warning(p,t,text,b0,b1,b2,defaultNum,escapeNum)）。
-		* 返回点击序号（0=button0Text，1=button1Text，2=button2Text），
-		* Esc 返回 escapeButtonNumber。
+		* 返回点击序号（0=button0Text，1=button1Text，2=button2Text）；
+		* Esc/标题栏 ✕/系统关闭（未点任何按钮）一律返回 escapeButtonNumber。
+		* 注意：escapeButtonNumber 必须传取消/安全项的序号，严禁传确认项——
+		* 否则点 ✕（或按 Esc）即等于点了确认（2026-11-24 清空/删除模型误确认
+		* 即调用点传 0="确定" 所致，已随批修正）。
 		*/
 		static int information(QWidget* parent, const QString& title, const QString& text,
 			const QString& button0Text, const QString& button1Text = QString(),
@@ -133,7 +145,9 @@ namespace MechMainWindow
 			QMessageBox::StandardButtons buttons, QMessageBox::StandardButton defaultButton);
 
 		/*
-		* 弹出并取结果：相对父窗居中，模态 exec；原型形态另定固定尺寸
+		* 弹出并取结果：相对父窗居中，模态 exec；三形态均定固定尺寸
+		*（原型/转换按原型外框档，通用按自然 sizeHint），配合 Helper
+		* 的固定窗判定边缘无缩放热区
 		*/
 		QMessageBox::StandardButton execute(int stringButtonCount);
 

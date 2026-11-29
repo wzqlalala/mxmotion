@@ -18,16 +18,6 @@ namespace MechCommon
 	};
 
 	/*
-	* 变量转换类型
-	*/
-	enum class QVariantType
-	{
-		QVariant_Int,
-
-		QVariant_Double,
-	};
-
-	/*
 	* 读取文件错误类型
 	*/
 	enum IOFileErrorType

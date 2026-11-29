@@ -7,7 +7,6 @@
 #include <functional>
 #include <limits>
 #include <utility>
-#include "mOtherFunction.h"
 
 namespace
 {

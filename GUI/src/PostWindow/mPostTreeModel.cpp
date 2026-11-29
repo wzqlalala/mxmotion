@@ -1,4 +1,5 @@
 #include "mPostTreeModel.h"
+#include "mPostInfoHub.h"          // A2：勾选路由（setCoordinateVisible）
 //模型本体无头纯净：不包含视口/数据管理器头——重命名的管理器同步经 renameValidator
 //钩子由视图层（mPostBrowserWindow.cpp 的 postItemRenameSync）注入，批次B2
 #include "mGlobalSignals.h"
@@ -348,6 +349,17 @@ namespace PostWindow
         return removeRows(0, cout, parentIdx);
     }
 
+    bool mPostTreeModel::removeTreeItemUnchecked(mPostTreeItem* item)
+    {
+        //仅限分支重建内部使用（"坐标系"分支重建先移除文件坐标系节点再按模型目录
+        //重建）：执行期间让 removeRows 的保护节点守卫放行，之后立即恢复——全局坐标系
+        //节点的守卫保持原样（removeRows 内仍单独判定）
+        _bypassRemoveGuard = true;
+        const bool removed = removeTreeItem(item);
+        _bypassRemoveGuard = false;
+        return removed;
+    }
+
     //////////////////////////////////////////////////////////////////////////
     // 分组
     //////////////////////////////////////////////////////////////////////////
@@ -485,6 +497,15 @@ namespace PostWindow
         case MechPreData::Roles::ModelRole:  return it->key._modelID;
         case MechPreData::Roles::PhyidRole:  return it->key._phyID;
         case MechPreData::Roles::CaseidRole: return it->key._caseID;
+        case Qt::CheckStateRole:
+            // A2：仅坐标系子节点消费勾选态（轴符号显隐）；其余类型维持原样（空）
+            // 文件坐标系节点（结果文件带来）与全局节点一样不带勾选框：Qt 只要该角色
+            // 有效就画复选框，这里返回无效值；用户系节点照旧
+            if ((BrowserTreeType)it->key._treeType == PostCoordinateChildItem
+                && it->key._phyID != PostGlobalCoordinatePhyID
+                && !isFileCoordinatePhyId(it->key._phyID))
+                return it->_checkState;
+            return {};
         default: return {};
         }
     }
@@ -492,6 +513,16 @@ namespace PostWindow
     Qt::ItemFlags mPostTreeModel::flags(const QModelIndex& idx) const
     {
         if (!idx.isValid()) return Qt::NoItemFlags;
+        // A2：坐标系用户节点可勾选（轴符号显隐）；全局坐标系节点只读
+        mPostTreeItem* it = itemFromIndex(idx);
+        if ((BrowserTreeType)it->key._treeType == PostCoordinateChildItem
+            && it->key._phyID != PostGlobalCoordinatePhyID
+            && !isFileCoordinatePhyId(it->key._phyID))
+            return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable | Qt::ItemIsUserCheckable;
+        //文件坐标系节点只读：不可编辑（也就不可内联改名）、无勾选框，可选
+        if ((BrowserTreeType)it->key._treeType == PostCoordinateChildItem
+            && isFileCoordinatePhyId(it->key._phyID))
+            return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
         return Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsEditable;
     }
 
@@ -499,6 +530,21 @@ namespace PostWindow
     {
         if (!idx.isValid()) return false;
         mPostTreeItem* it = itemFromIndex(idx);
+
+        // A2：坐标系用户节点勾选 → 面板记录 visible + 轴符号显隐（单一数据源在
+        // 面板会话记录）；全局坐标系/其余类型不受理（维持既有不可交互口径）
+        if (role == Qt::CheckStateRole) {
+            if ((BrowserTreeType)it->key._treeType != PostCoordinateChildItem
+                || it->key._phyID == PostGlobalCoordinatePhyID
+                || isFileCoordinatePhyId(it->key._phyID))
+                return false;
+            const int state = value.toInt();
+            it->_checkState = state;
+            mPostInfoHub::getInstance()->setCoordinateVisible(it->key._phyID, state == 2 /*Qt::Checked*/);
+            const QModelIndex topLeft = idx.sibling(idx.row(), 0);
+            emit dataChanged(topLeft, topLeft, { Qt::CheckStateRole });
+            return true;
+        }
 
         if (role == Qt::EditRole) {
             QString newName = value.toString();
@@ -531,8 +577,12 @@ namespace PostWindow
             case PostSetEdgeChildItem:
             case PostSetPartChildItem:
             //用户坐标系节点：管理器查重/resetName 同步经 renameValidator 完成
-            //（全局坐标系 phyID=-1 在 validator 内拒改，保持"不可重命名"守卫语义）
+            //（全局坐标系 phyID=-1 与文件坐标系节点在 validator 内拒改，保持
+            //"不可重命名"守卫语义；文件系节点在模型本体再拦一道——flags 已不可编辑，
+            //这里是防御）
             case PostCoordinateChildItem:
+                if (isFileCoordinatePhyId(it->key._phyID))
+                    return false;
                 //数据管理器的查重与同步经视图注入的 renameValidator 完成（未注入时
                 //合法重命名一律拒绝——模型本体不触碰视口/数据管理器单例，保持无头可测）
                 if (!renameValidator || !renameValidator(it, newName))
@@ -677,12 +727,15 @@ namespace PostWindow
 
         //全局坐标系节点不可删除（removeTreeItem/removeIndexs/removeTreeChildrenItem
         //均收口到本函数，此处单点守卫即覆盖全部删除路径）：整批含保护节点时整批
-        //拒绝、不做部分删除；删模型根（PostTreeRootItem 整树拆除）不经此分支，不受影响
+        //拒绝、不做部分删除；删模型根（PostTreeRootItem 整树拆除）不经此分支，不受影响。
+        //文件坐标系节点（结果文件带来，只读）同样拒删；分支重建经
+        //removeTreeItemUnchecked 在守卫放行的瞬间移除（_bypassRemoveGuard）
         for (int i = 0; i < count; ++i)
         {
             const mPostTreeItem* victim = p->children[row + i];
             if (victim->key._treeType == PostCoordinateChildItem
-                && victim->key._phyID == PostGlobalCoordinatePhyID)
+                && (victim->key._phyID == PostGlobalCoordinatePhyID
+                    || (!_bypassRemoveGuard && isFileCoordinatePhyId(victim->key._phyID))))
                 return false;
         }
 

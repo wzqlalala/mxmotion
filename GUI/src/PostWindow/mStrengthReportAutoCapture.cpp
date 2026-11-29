@@ -14,12 +14,16 @@
 #include "mViewportModelManager.h"        //getCVM（只读调用——Collector::currentPostDb 同源链）
 #include "mViewportModel.h"               //getGUIDataByViewName（guidata 公共字段写面）
 #include "mxr/view/REBUILD_PostRend.h"    //getPostRenderWidget/getViewportName/getPostRender
+#include "mxr/view/CCSMRendWidget.h"      //【前处理视口截图支持】getPreRenderWidget 完整类型
+#include "PreViewportWidget.h"           //【前处理视口截图支持】getPreViewportWidget 完整类型
 #include "mGlobalSignals.h"               //outputMessageSig（进度/失败分类消息）
+#include "mPostCorpusUiHelpers.h"    // qRegisteredResultVarName（G1 登记态读侧）
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 完整类型（valid/parts）
 #include "mMechGlobalSignals.h"           //MechCommon::mMechGlobalSignals::changedFrame（仅帧维
                                           //应用切帧链——与用户手动操作完全同链，试点同源）
-#include "mPostDataBase.h"                //getAllCaseNames/getAllVariableNames/getVariableCompos
                                           //+getResultVarNameByFrameID（缓存旁证只读）
-#include "mPostDataManager.h"             //Physical_Post 管理器→getPostDatabase（只读）
+#include "mPostDataManager.h"             //Physical_Post 管理器头（db 取数链已随 X1 库族退役；现无直接调用，防传递依赖缺口暂留）
 #include "mPostGUIData.h"                 //guidata 公共字段（_cloudCase/_cloudFrame/…——13 §4.4）
 #include "mPostInfoHub.h"                 //cloudResultPanel()（mPostInfoHub.h:137 公开）
 #include "mPost3DResult.h"                //mPost3DResultPanel 完整类型（reloadCloudFromGUIData
@@ -28,9 +32,10 @@
 #include "mPhysicalFieldEnum.h"
 
 #include <cmath>
+using namespace PostData;
+
 
 using namespace MechPreData;
-using namespace PostData;
 using namespace MxFunctions;
 
 namespace StrengthReport
@@ -45,35 +50,23 @@ namespace StrengthReport
 		//上屏防抖（D3-4 初值 200ms，S6 真机实测回填——二期试点同源定值）
 		const int kDebounceMs = 200;
 
-		//Collector::currentPostDb 同源链的文件内副本（批次 B AutoPreview 同惯例——
-		//Collector 匿名命名空间符号不可跨 TU 复用）
-		QPointer<mPostDataBase> currentPostDbLocal()
-		{
-			REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-			if (postRend == nullptr)
-				return nullptr;
-			const QString postname = postRend->getPostDataName();
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()
-				->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			return postDB;
-		}
 
 		QString reasonText(const QString& code, const QString& slotKey)
 		{
 			if (code == QStringLiteral("ViewportClosed"))
-				return QStringLiteral("槽「%1」无激活后处理视口/视口已关闭，该槽留空（缺项策略），后续槽继续").arg(slotKey);
+				return QStringLiteral("槽「%1」无激活后处理视口/视口已关闭，该槽留空，导出时显示“-”并在汇总中提醒，后续槽继续").arg(slotKey);
 			if (code == QStringLiteral("RenderUnreachable"))
-				return QStringLiteral("槽「%1」3D 渲染不可用，该槽留空（缺项策略）").arg(slotKey);
+				return QStringLiteral("槽「%1」3D 渲染不可用，该槽留空，导出时显示“-”并在汇总中提醒").arg(slotKey);
 			if (code == QStringLiteral("Playing"))
 				return QStringLiteral("槽「%1」动画播放中，该槽留空（请先停止动画再导出）").arg(slotKey);
 			if (code == QStringLiteral("MappingMismatch"))
-				return QStringLiteral("槽「%1」对应设置与当前工况/变量/分量不一致，请检查[对应设置…]；该槽留空（按缺项策略）").arg(slotKey);
+				return QStringLiteral("槽「%1」对应设置与当前工况/变量/分量不一致，请检查[对应设置…]；该槽留空，导出时显示“-”并在汇总中提醒").arg(slotKey);
 			if (code == QStringLiteral("Timeout"))
-				return QStringLiteral("槽「%1」画面就绪等待超时（等待 5 秒），该槽留空（缺项策略）").arg(slotKey);
+				return QStringLiteral("槽「%1」画面就绪等待超时（等待 5 秒），该槽留空，导出时显示“-”并在汇总中提醒").arg(slotKey);
 			if (code == QStringLiteral("Aborted"))
 				return QStringLiteral("槽「%1」批量截图被中止（视口/对话框关闭），该槽留空").arg(slotKey);
 			if (code == QStringLiteral("GrabFailed"))
-				return QStringLiteral("槽「%1」截图保存失败，该槽留空（缺项策略）").arg(slotKey);
+				return QStringLiteral("槽「%1」截图保存失败，该槽留空，导出时显示“-”并在汇总中提醒").arg(slotKey);
 			if (code == QStringLiteral("ImageUnreadable"))
 				return QStringLiteral("槽「%1」截图文件不可读（疑为空图或写盘异常），该槽留空（请重新截图或核对显示）").arg(slotKey);
 			return code;
@@ -88,13 +81,38 @@ namespace StrengthReport
 	QMap<QString, CaptureMapping> mStrengthReportAutoCapture::mappingsFromConfig(
 		const mStrengthReportProjectConfig* cfg, const QStringList& slotKeys)
 	{
-		QMap<QString, CaptureMapping> out;
+		QMap<QString, CaptureMapping> bySlot;
+		QMap<QString, QMap<QString, CaptureMapping>> byCaseSlot;
+		mappingsFromConfig(cfg, slotKeys, bySlot, byCaseSlot);
+		return bySlot;
+	}
+
+	void mStrengthReportAutoCapture::mappingsFromConfig(
+		const mStrengthReportProjectConfig* cfg, const QStringList& slotKeys,
+		QMap<QString, CaptureMapping>& bySlot,
+		QMap<QString, QMap<QString, CaptureMapping>>& byCaseSlot)
+	{
+		//【工况感知 03 §3.1-34】拆两表解析：bySlot=通配表（无"|case|"段键，存量
+		//键原语义 O6）；byCaseSlot=具体工况表（键=槽键|case|<工况名>）。旧单表形态
+		//=只取通配表的退化视图（调用方兼容锚）
+		bySlot.clear();
+		byCaseSlot.clear();
 		if (cfg == nullptr)
-			return out;
-		for (const QString& key : slotKeys)
+			return;
+		const QString caseSep = QStringLiteral("|case|");
+		for (const QString& rawKey : slotKeys)
 		{
+			//工况感知扩维键展开：宿主槽键+归属工况（无分隔段=通配）
+			QString key = rawKey;
+			QString ownerCase;
+			const int sep = rawKey.indexOf(caseSep);
+			if (sep >= 0)
+			{
+				key = rawKey.left(sep);
+				ownerCase = rawKey.mid(sep + caseSep.size());
+			}
 			CaptureMapping m;
-			const QJsonObject quad = cfg->slotMappings.value(key);
+			const QJsonObject quad = cfg->slotMappings.value(rawKey);
 			if (!quad.isEmpty())
 			{
 				//四元组解析（批次 B Config load 同款校验：frame>0 才有效；case/var/compo
@@ -109,16 +127,75 @@ namespace StrengthReport
 			else
 			{
 				//R3-9：旧 slotFrameMap int 形态=四元组仅帧维特例（O3-2 兼容读取——
-				//slotFrameMap/slotMappings 各自独立装载互不迁移，消费面按此优先序）
+				//slotFrameMap/slotMappings 各自独立装载互不迁移，消费面按此优先序；
+				//仅通配键回退旧形态，具体工况键无旧形态）
 				const int legacyFrame = cfg->slotFrameMap.value(key, -1);
 				if (legacyFrame <= 0)
 					continue;   //两处皆无=该槽未映射（调用方=跳过槽保持现状，非失败）
 				m.frameId = legacyFrame;
 				m.frameOnly = true;
 			}
-			out.insert(key, m);
+			if (ownerCase.isEmpty())
+				bySlot.insert(key, m);
+			else
+				byCaseSlot[key].insert(ownerCase, m);
 		}
-		return out;
+	}
+
+	QList<CaptureTarget> mStrengthReportAutoCapture::expandTargets(
+		const QMap<QString, CaptureMapping>& bySlot,
+		const QMap<QString, QMap<QString, CaptureMapping>>& byCaseSlot,
+		const QStringList& autoCaseNames)
+	{
+		//【工况感知/FR-14】执行清单展开（纯函数）：具体工况记录优先（覆盖通配）；
+		//通配记录展开=其余自动工况各一条 sharedPath=true（同 path 只抓一次，O6）；
+		//autoCaseNames 空=旧签名兼容形态（每通配槽单目标，caseName 空）。
+		//发射序契约同构：通配在前（槽字典序）、具体按清单序在后
+		QList<CaptureTarget> targets;
+		for (auto it = bySlot.constBegin(); it != bySlot.constEnd(); ++it)
+		{
+			const QString slotKey = it.key();
+			QStringList remaining;
+			for (const QString& cn : autoCaseNames)
+			{
+				if (!byCaseSlot.value(slotKey).contains(cn))
+					remaining.append(cn);
+			}
+			if (remaining.isEmpty() && !autoCaseNames.isEmpty())
+				continue;   //全部自动工况被具体记录覆盖=该槽不产通配目标
+			if (autoCaseNames.isEmpty())
+			{
+				CaptureTarget t;
+				t.caseName = QString();
+				t.slotKey = slotKey;
+				t.mapping = it.value();
+				t.sharedPath = true;
+				targets.append(t);
+				continue;
+			}
+			for (const QString& cn : remaining)
+			{
+				CaptureTarget t;
+				t.caseName = cn;
+				t.slotKey = slotKey;
+				t.mapping = it.value();
+				t.sharedPath = true;
+				targets.append(t);
+			}
+		}
+		for (auto it = byCaseSlot.constBegin(); it != byCaseSlot.constEnd(); ++it)
+		{
+			for (auto cit = it.value().constBegin(); cit != it.value().constEnd(); ++cit)
+			{
+				CaptureTarget t;
+				t.caseName = cit.key();
+				t.slotKey = it.key();
+				t.mapping = cit.value();
+				t.sharedPath = false;   //具体记录=该工况专用（独立落盘，FR-14 互不覆盖）
+				targets.append(t);
+			}
+		}
+		return targets;
 	}
 
 	QString mStrengthReportAutoCapture::classifySlotFailure(bool viewportOk, bool renderOk,
@@ -193,43 +270,54 @@ namespace StrengthReport
 	}
 
 	QList<CaptureSlotResult> mStrengthReportAutoCapture::runBatch(
-		const QMap<QString, CaptureMapping>& mappings, const QStringList& slotKeys,
-		bool watermarkOff, QWidget* hideDuringGrab,
+		const QList<CaptureTarget>& targets, bool watermarkOff, QWidget* hideDuringGrab,
 		const std::function<void(int, int, const QString&)>& progress)
 	{
+		//【工况感知 03 §3.1-35】逐 Target 走既有 captureOne 四步链；sharedPath=同槽
+		//通配记录只抓一次（O6：通配=各自动工况共享同 path，首抓结果广播到其余工况）
 		QList<CaptureSlotResult> results;
 		_batchAborted = false;
 		_batchActive = true;
-		const int total = slotKeys.size();
+		const int total = targets.size();
+		QMap<QString, CaptureSlotResult> slotDone;   //通配共享槽首抓结果（槽键→广播源）
 		for (int i = 0; i < total; ++i)
 		{
-			const QString& key = slotKeys.at(i);
+			const CaptureTarget& t = targets.at(i);
 			if (progress != nullptr)
-				progress(i + 1, total, key);
-			CaptureSlotResult r;
-			r.slotKey = key;
-			if (!mappings.contains(key))
+				progress(i + 1, total, t.slotKey);
+			_batchHint = t.fileNameHint;   //【工况感知/FR-13】图号命名 Hint 透传落盘链
+			if (t.sharedPath && slotDone.contains(t.slotKey))
 			{
-				r.skipped = true;   //未映射=跳过（保持槽现状，非失败——12 §2.5 映射驱动口径）
-				r.reason = QStringLiteral("槽「%1」未设置对应，跳过（保持现状）").arg(key);
-				results.append(r);
+				//通配广播：同 path 已抓（含失败留空语义）——其余工况复用同一结果
+				CaptureSlotResult rb = slotDone.value(t.slotKey);
+				rb.caseName = t.caseName;
+				results.append(rb);
 				continue;
 			}
+			CaptureSlotResult r;
+			r.caseName = t.caseName;
+			r.slotKey = t.slotKey;
 			if (_batchAborted)
 			{
 				//上一槽中止后剩余槽全部留空（中止通道语义——不再逐槽尝试）
 				r.reasonCode = QStringLiteral("Aborted");
-				r.reason = reasonText(r.reasonCode, key);
+				r.reason = reasonText(r.reasonCode, t.slotKey);
 				results.append(r);
+				if (t.sharedPath)
+					slotDone.insert(t.slotKey, r);
 				continue;
 			}
-			r = captureOne(mappings.value(key), key, watermarkOff, hideDuringGrab);
+			r = captureOne(t.mapping, t.slotKey, watermarkOff, hideDuringGrab, t.preSource);
+			r.caseName = t.caseName;
 			if (r.ok)
 			{
 				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0,
-					QStringLiteral("[强度报告]槽「%1」自动截图已保存：%2%3")
-						.arg(key, r.path, r.suspect ? QStringLiteral("（⚠ 可疑·近单色，请核对缩略图）")
-							: QString()), true);
+					QStringLiteral("[强度报告]%1槽「%2」自动截图已保存：%3%4")
+						.arg(t.caseName.isEmpty() ? QString()
+								: QStringLiteral("工况「%1」").arg(t.caseName),
+							t.slotKey, r.path,
+							r.suspect ? QStringLiteral("（⚠ 可疑·近单色，请核对缩略图）")
+								: QString()), true);
 			}
 			else
 			{
@@ -237,6 +325,8 @@ namespace StrengthReport
 				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
 					QStringLiteral("[强度报告]%1").arg(r.reason), true);
 			}
+			if (t.sharedPath)
+				slotDone.insert(t.slotKey, r);   //通配首抓=广播源（成功/失败语义一致传播）
 			results.append(r);
 		}
 		_batchActive = false;
@@ -244,14 +334,93 @@ namespace StrengthReport
 		return results;
 	}
 
+	QList<CaptureSlotResult> mStrengthReportAutoCapture::runBatch(
+		const QMap<QString, CaptureMapping>& mappings, const QStringList& slotKeys,
+		bool watermarkOff, QWidget* hideDuringGrab,
+		const std::function<void(int, int, const QString&)>& progress)
+	{
+		//旧签名兼容（03 §3.1-35"保留旧签名内部调 expandTargets"）：仅通配表、
+		//空工况清单=每映射槽单目标（caseName 空）——行为与工况化前逐槽链等价
+		QMap<QString, QMap<QString, CaptureMapping>> emptyByCaseSlot;
+		const QList<CaptureTarget> targets = expandTargets(mappings, emptyByCaseSlot,
+			QStringList());
+		return runBatch(targets, watermarkOff, hideDuringGrab, progress);
+	}
+
 	CaptureSlotResult mStrengthReportAutoCapture::captureOne(
 		const CaptureMapping& mapping, const QString& slotKey, bool watermarkOff,
-		QWidget* hideDuringGrab)
+		QWidget* hideDuringGrab, bool preSource)
 	{
 		CaptureSlotResult r;
 		r.slotKey = slotKey;
 		QElapsedTimer budget;
 		budget.start();
+
+		//【前处理视口截图支持 2026-11-19】前处理来源槽早分支：映射对 pre 槽不适用
+		//（无工况/帧/变量/分量对齐语义）——跳过回放与就绪等待，直接激活前处理视口
+		//抓取（激活链=与用户运行时切视口同链 VMManager::activatePreViewport，
+		//mViewTreeFunction 静态同名包装既有先例）。失败原因码沿用既有分类
+		//【前处理跨模型激活修复 2026-11-19】激活改 activatePreViewportGlobal（跨模型；
+		//既有 activatePreViewport 只扫当前模型，后处理上下文恒空操作=实测断点）；
+		//激活前快照项目标识经 projectIdHint 下传（激活后 currentProjectId 取当前模型
+		//后处理 rend 必为空→误落 default）；saveViewportScreenshot 内部已按其入口
+		//视口恢复，此处再按本函数入口视口兜底恢复一次（两段恢复幂等）
+		if (preSource)
+		{
+			const QString snapProjectId = mStrengthReportCollector::currentProjectId();
+			const int entryViewportId = VMManager->currentViewportID();
+			VMManager->activatePreViewportGlobal();
+			QWidget* preWin = getCVM->getPreViewportWidget();
+			mxr::CCSMRendWidget* preRend = getCVM->getPreRenderWidget();
+			if (preWin == nullptr && preRend == nullptr)
+			{
+				r.reasonCode = QStringLiteral("ViewportClosed");
+				r.reason = reasonText(r.reasonCode, slotKey);
+				return r;
+			}
+			QWidget* syncHost = (preWin != nullptr) ? preWin : preRend;
+			//上屏同步+防抖（与 post 链步③同序：update+processEvents→grab→200ms）
+			syncHost->update();
+			QApplication::processEvents();
+			syncHost->grab();
+			QEventLoop preDebounce;
+			QTimer::singleShot(kDebounceMs, &preDebounce, &QEventLoop::quit);
+			preDebounce.exec();
+			//【A-G7 修复（tdr-export-audit 低危）】中止链覆盖 pre 防抖窗口：abortBatch
+			//仅 quit 注册过的 _batchLoop，pre 分支本地防抖 loop 不在册——用户[取消]/
+			//关闭/视口切换落在 200ms 窗口内时，此前无复查即落盘回写成功（与 post 链
+			//"中止=无落图/剩余槽 Aborted"语义不一致）。防抖后复查，命中走 Aborted
+			//（结果经 runBatch 收口按中止通道呈现，取消留用不清空原状）
+			if (_batchAborted)
+			{
+				r.reasonCode = QStringLiteral("Aborted");
+				r.reason = reasonText(r.reasonCode, slotKey);
+				return r;
+			}
+			QString preErr;
+			QString preWarn;
+			const bool grabOk = mStrengthReportCollector::saveViewportScreenshot(slotKey,
+				hideDuringGrab, watermarkOff, r.path, preErr, &preWarn, _batchHint,
+				QStringLiteral("pre"), snapProjectId);
+			if (entryViewportId > 0 && entryViewportId != VMManager->currentViewportID())
+				VMManager->activateViewportByID(entryViewportId);   //用户上下文还原（幂等兜底）
+			if (!grabOk)
+			{
+				r.reasonCode = QStringLiteral("GrabFailed");
+				r.reason = preErr.isEmpty() ? reasonText(r.reasonCode, slotKey) : preErr;
+				return r;
+			}
+			const QImage preGrabbed(r.path);
+			if (preGrabbed.isNull())
+			{
+				r.reasonCode = QStringLiteral("ImageUnreadable");
+				r.reason = reasonText(r.reasonCode, slotKey);
+				return r;
+			}
+			r.ok = true;
+			r.suspect = isSuspectMonochrome(preGrabbed);
+			return r;
+		}
 
 		//——入口闸（与试点 grabWithAlign 同序：可达性→播放态→映射有效性）——
 		REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
@@ -259,13 +428,18 @@ namespace StrengthReport
 			? rend->getPostRender() : nullptr;
 		const bool playing = postRender != nullptr
 			&& postRender->playbackState() == mxr::PlaybackState::Playing;
-		QPointer<mPostDataBase> postDB = currentPostDbLocal();
 		const bool fullApply = !mapping.frameOnly;   //全量应用（工况+帧+变量+分量）
 		bool mappingValid = true;
 		if (fullApply)
 		{
-			//工况有效性（绝不猜源——映射工况不在候选表=失配 E3-8，13 §5 R3-8）
-			const QStringList cases = postDB != nullptr ? postDB->getAllCaseNames() : QStringList();
+			//工况有效性（绝不猜源——映射工况不在候选表=失配 E3-8，13 §5 R3-8；
+			//X1 件2：工况表换 q 分组键，名源=当前视口名）
+			QStringList cases;
+			const auto q = MIOFile::findPostCorpusQuery(
+				(rend != nullptr) ? rend->getPostDataName() : QString());
+			if (q && q->valid())
+				for (const auto& g : PostWindow::qCaseGroups(*q))
+					cases << g.first;
 			mappingValid = !mapping.caseName.isEmpty() && cases.contains(mapping.caseName);
 		}
 		QString failCode = classifySlotFailure(rend != nullptr, postRender != nullptr, playing,
@@ -304,14 +478,34 @@ namespace StrengthReport
 			//无公开预检入口→由等待后缓存旁证失配分类兜底，不误报超时）
 			mPostGUIData* gui = getCVM->getGUIDataByViewName(viewName);
 			const QString postname = rend->getPostDataName();
-			preGuardOk = gui != nullptr && !postname.isEmpty() && postDB != nullptr;
+			preGuardOk = gui != nullptr && !postname.isEmpty();   // X1 件2：db 在场项退役
 			if (preGuardOk)
 			{
 				//调用序=变形面板生产链 mPostDeformation.cpp:710-721 同构（13 §4.4）：
 				//候选列表就绪→四元组写 guidata 公共字段→public 回放入口全量重绘
-				gui->_cloudCases = postDB->getAllCaseNames();
-				gui->_cloudVarNames = postDB->getAllVariableNames();
-				gui->_cloudCompos = postDB->getVariableCompos(mapping.var);
+				// X1 件2：四元组源换 q/帧表（工况=分组键；变量/分量=帧表该变量并集）
+				{
+					QStringList casesNow, varsNow, composNow;
+					const auto q = MIOFile::findPostCorpusQuery(postname);
+					if (q && q->valid())
+						for (const auto& g : PostWindow::qCaseGroups(*q))
+							casesNow << g.first;
+					QVector<MIOFile::MxFrameEntryInfo> table;
+					if (MIOFile::findPostFrameTable(postname, table))
+						for (const auto& e : table)
+							for (const auto& v : e.vars)
+							{
+								if (!varsNow.contains(v.varName))
+									varsNow << v.varName;
+								if (v.varName == mapping.var)
+									for (const QString& c : v.compoNames)
+										if (!composNow.contains(c))
+											composNow << c;
+							}
+					gui->_cloudCases = casesNow;
+					gui->_cloudVarNames = varsNow;
+					gui->_cloudCompos = composNow;
+				}
 				if (!mapping.caseName.isEmpty())
 					gui->_cloudCase = mapping.caseName;
 				gui->_cloudFrame = targetFrame;
@@ -390,8 +584,13 @@ namespace StrengthReport
 					aborted = true;
 					break;
 				}
-				const QString actual = postDB != nullptr
-					? postDB->getResultVarNameByFrameID(targetFrame) : QString();
+				// G1 登记态读侧换源：q 就绪读 corpus 登记拼名（readCloudData 尾部
+				// 与 db 双写同函数，轮询两侧同步），q 空回落 db（helper 内部判）
+				// X1 件2：登记态读侧单侧化（db 侧退役，q 注册拼名直读）
+				const auto qNow = MIOFile::findPostCorpusQuery(QString());
+				const QString actual = (qNow && qNow->valid())
+					? PostWindow::qRegisteredResultVarName(qNow.get(), targetFrame)
+					: QString();
 				if (actual == expected)
 					break;   //两判据齐备（received 已为重绘证明）
 				if (aborted || budget.elapsed() >= kSlotBudgetMs)
@@ -436,7 +635,7 @@ namespace StrengthReport
 		QString err;
 		QString warn;
 		if (!mStrengthReportCollector::saveViewportScreenshot(slotKey, hideDuringGrab,
-			watermarkOff, outPath, err, &warn))
+			watermarkOff, outPath, err, &warn, _batchHint))
 		{
 			r.reasonCode = QStringLiteral("GrabFailed");
 			r.reason = err.isEmpty() ? reasonText(r.reasonCode, slotKey) : err;

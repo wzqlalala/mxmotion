@@ -23,15 +23,15 @@ namespace MechMainWindow
         */
         const int bodyFont = UiMetrics::bodyFontSize();
         QString qss = QStringLiteral(R"(
-QPushButton { font-size:%6px; font-family:'%11'; height:%7px; background-color:%8; border:1px solid %2; border-radius:3px; }
-QPushButton:hover { background-color:%1; border-radius:4px; border:1px solid %2; }
-QPushButton:pressed, QPushButton:checked { background-color:%3; border-radius:4px; border:1px solid %4; }
-QPushButton:disabled { color:%5; background-color:%1; border-radius:4px; }
-QToolButton { font-size:%6px; font-family:'%11'; width:%7px; height:%7px; background-color:%8; border-radius:3px; border:1px solid %2; }
-QToolButton:hover { background-color:%1; border-radius:4px; border:1px solid %2; }
-QToolButton:pressed, QToolButton:checked { background-color:%3; border-radius:4px; border:1px solid %4; }
-QToolButton:disabled { color:%5; background-color:%1; border-radius:4px; }
-QLineEdit { font-family:'%11'; font-size:%6px; height:%7px; color:%9; border:1px solid %2; border-radius:4px; background-color:%8; }
+QPushButton { font-size:%6px; font-family:'%11'; height:%7px; background-color:%8; border:1px solid %2; border-radius:%12px; }
+QPushButton:hover { background-color:%1; border-radius:%12px; border:1px solid %2; }
+QPushButton:pressed, QPushButton:checked { background-color:%3; border-radius:%12px; border:1px solid %4; }
+QPushButton:disabled { color:%5; background-color:%1; border-radius:%12px; }
+QToolButton { font-size:%6px; font-family:'%11'; width:%7px; height:%7px; background-color:%8; border-radius:%12px; border:1px solid %2; }
+QToolButton:hover { background-color:%1; border-radius:%12px; border:1px solid %2; }
+QToolButton:pressed, QToolButton:checked { background-color:%3; border-radius:%12px; border:1px solid %4; }
+QToolButton:disabled { color:%5; background-color:%1; border-radius:%12px; }
+QLineEdit { font-family:'%11'; font-size:%6px; height:%7px; color:%9; border:1px solid %2; border-radius:%12px; background-color:%8; }
 QLineEdit:hover { color:%9; border:1px solid %10; }
 QLineEdit:focus { color:%9; border:1px solid %4; }
 QLineEdit:disabled { background-color:%1; color:%5; }
@@ -45,11 +45,12 @@ QCheckBox { font-family:'%11'; font-size:%6px; color:%9; }
                  UiPalette::primaryHex(),   // %4 按压边框/输入焦点边框
                  UiPalette::disabledHex())  // %5 禁用文字
             .arg(bodyFont)                  // %6 正文字号
-            .arg(UiMetrics::controlHeight())// %7 带 1px 边框控件的内容区高（H−2）
+            .arg(UiMetrics::controlHeight() - 2)// %7 带 1px 边框控件的内容区高（H−2）
             .arg(UiPalette::surfaceHex(),   // %8 常态底
                  UiPalette::textHex(),      // %9 正文文字
                  UiPalette::focusHex())     // %10 输入悬停边框
-            .arg(UiMetrics::uiFontFamily());// %11 平台 UI 字体族
+            .arg(UiMetrics::uiFontFamily())// %11 平台 UI 字体族
+            .arg(UiMetrics::zoneRadius()); // %12 控件圆角
         if (host->styleSheet() != qss)
             host->setStyleSheet(qss);
     }

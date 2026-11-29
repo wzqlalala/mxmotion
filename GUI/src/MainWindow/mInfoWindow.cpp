@@ -1,6 +1,6 @@
 #include "mInfoWindow.h"
-#include "mMenuWidget.h"
 #include "mGlobalSignals.h"
+#include "mWorkbenchExtensionProvider.h"
 #include "UiPalette.h"
 #include "mTitleBar.h"
 #include "mDockLayoutManager.h"
@@ -8,32 +8,6 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mMechGlobalSignals.h"
-#include <QMessageBox>
-//多体动力学面板
-#include "mMotionControlInputPanel.h"
-#include "mMotionElectroImportPanel.h"
-#include "mMotionElectroExportPanel.h"
-#include "mMotionHydraulicPanel.h"
-#include "mMotionRLPanel.h"
-#include "mMotionSensorPanel.h"
-#include "mMotionControllerPanel.h"
-#include "mMotionAutoFlexPanel.h"
-#include "mMotionMechanismPanel.h"
-#include "mMotionTransmissionPanel.h"
-#include "mMotionMechElecHydPanel.h"
-#include "mMotionBodyPanel.h"
-#include "mMotionBodyBatchPanel.h"
-#include "mMotionJointPanel.h"
-#include "mMotionCouplingPanel.h"
-#include "mMotionDrivePanel.h"
-#include "mMotionScenarioPanel.h"
-#include "mMotionAnimationPanel.h"
-#include "mMotionLoadExportPanel.h"
-#include "mMotionMarkerPanel.h"
-#include "mMotionVectorForcePanel.h"
-#include "mMotionContactPanel.h"
-#include "mMotionSpringPanel.h"
-#include "mMotionCurvePanel.h"
 
 //曲线模块属性页注册表（editCurveNode 使用）
 #include "CurvePages/mCurvePropPageManager.h"
@@ -49,69 +23,24 @@ using namespace PostCurve;
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QScrollArea>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QCheckBox>
+#include <QRadioButton>
+#include <QSpinBox>
+#include <QDoubleSpinBox>
+#include <QAbstractSpinBox>
 #include <QPropertyAnimation>
 #include <QTimer>
 #include <QPointer>
 
-#include "mCasePanel.h"
-#include "mCaseSettingPanel.h"
-#include "mCaseNonLinearStaticPanel.h"
-#include "mCaseNonLinearDynamicPanel.h"
-#include "mCaseNonLinearArcPanel.h"
-#include "mCaseLinearStaticPanel.h"
-#include "mCaseLinearBucklingPanel.h"
-#include "mCaseSteadyHeatPanel.h"
-#include "mCaseStructuralCouplingHeatPanel.h"
-#include "mCaseTransientHeatPanel.h"
-#include "mCaseTransientPanel.h"
-#include "mCaseResponseSpectrumPanel.h"
-#include "mCaseGenericPanel.h"
-#include "mCaseRandomVibrationPanel.h"
-#include "mCaseFrequencyPanel.h"
-#include "mCaseASCouplingPanel.h"
-#include "mCaseModalPanel.h"
-#include "mSetPanel.h"
-#include "mCoordinatePanel.h"
-#include "mNodeCoordinatePanel.h"
-#include "mStructuralOptimizationPanel.h"
-#include "mNonStructuralQualityPanel.h"
-#include "mOptimizationGoalPanel.h"
-#include "mOptimizationDesignPanel.h"
-#include "mOptimizationConstraintPanel.h"
-#include "mRunnerOptimizationPanel.h"
-#include "mRunnerOptimizationGoalPanel.h"
-#include "mRunnerOptimizationDesignPanel.h"
-#include "mRunnerOptimizationConstraintPanel.h"
-#include "mfunctionpanel.h"
-#include "mSectionShapePanel.h"
-#include "mMaterialPanel.h"
-#include "mPropertyPanel.h"
-#include "mElementPanel.h"
-#include "mPropertyCheckPanel.h"
-#include "mSetManagerPanel.h"
-#include "mGlobalDimPanel.h"
-#include "mContactPairPanel.h"
-#include "mContactPanel.h"
-#include "mPeriodicBoundaryPanel.h"
-#include "mASCouplingSearchPanel.h"
-#include "mNsmManagerUnderCasePanel.h"
-#include "mModelFixManaUnderCasePanel.h"
-#include "mDiscreteFieldPanel.h"
-#include "mAnalysisFieldPanel.h"
 
-#include "mGenericParamPanel.h"
-#include "mGenericAssignPanel.h"
-#include "mGenericMatrixPanel.h"
-#include "mGenericPartPanel.h"
-#include "mSolveControlPanel.h"
-#include "mSolveTaskPanel.h"
-#include "mGlobalOutputControlPanel.h"
+#include "mGlobalDimPanel.h"
 
 
 #include "mGeoFeaturePanel.h"
 #include "mGeoTransformPanel.h"
 #include "mGeoBoolOperationPanel.h"
-#include "mWorkingConditionPanel.h"
 #include "mGeoInfoPanel.h"
 #include "mGeoEditPanel.h"
 #include "mGeoRepairPanel.h"
@@ -126,13 +55,6 @@ using namespace PostCurve;
 #include "mModelData.h"
 #include "mCaseManager.h"
 #include "mCaseBase.h"
-#include "mWorkingConditions.h"
-
-#include "mMaterialProps.h"
-#include "mConnectorPannel.h"
-#include "mMotionLoadImportPanel.h"
-#include "mDeputyPannel.h"
-#include "mConnectorSearchPannel.h"
 #include "mWorkingDirPanel.h"
 
 
@@ -157,6 +79,7 @@ using namespace PostCurve;
 #include "mMatrixPanel.h"
 #include "mZoomPanel.h"
 #include "mChangeOrderPanel.h"
+#include"mDeleteMeshPanel.h"
 #include "mSharedNodePanel.h"
 
 #include "mFreeEdgePanel.h"
@@ -173,82 +96,45 @@ using namespace PostCurve;
 #include "mRenumberPanel.h"
 #include "mMeshNormalPanel.h"
 #include "mCreatePointPanel.h"
-#include "mFreqSamplPointPanel.h"
-#include "mLaminatePanel.h"
-#include "mModalContriPanel.h"
-#include "mNodeContriPanel.h"
-#include "mPanelContriPanel.h"
-#include "mTPContriPanel.h"
-#include "mERPPanel.h"
-#include "mPeakFilterPanel.h"
-#include "mCasePeakFilterPanel.h"
-
-#include "mEleSetCtrlPanel.h"
 
 #include <mPBeam.h>
 #include "mSectionShapeManager.h"
 #include "mGeoSketchSignalManager.h"
-#include "mBrowserWindow.h"
-#include "mTreeView.h"
-#include "mManagerPanelTpl.h"
-#include "mReferencePanelTpl.h"
-#include "mPanelTraitsImpl.h"
 
-using MechSectionShapeData::mSectionShapeManager;   // 放在 include 下面
+using SectionShapeData::mSectionShapeManager;   // 放在 include 下面
 
 #include "mMeshPanelManager.h"
 #include "mxr/view/CCSMRendWidget.h"
 #include "mDataElement.h"
 #include "mElementBase.h"
-using namespace MechSectionShapeData;
-using namespace MechElementData;
-
-namespace
-{
-	//管理器/引用面板成员以 shared_ptr<void> 存储（避免mInfoWindow.h包含模板定义），
-	//此处在cpp内完成具体类型的懒加载创建与类型恢复
-	template<typename PanelT>
-	std::shared_ptr<PanelT> ensureTypedPanel(std::shared_ptr<void>& panel)
-	{
-		if (!panel)
-			panel = std::make_shared<PanelT>();
-		return std::static_pointer_cast<PanelT>(panel);
-	}
-}
-
+using namespace MxBeam;
+using namespace SectionShapeData;
+using namespace ElementData;
 namespace MechMainWindow
 {
 	mInfoWindow* mInfoWindow::_instance = nullptr;
-    mInfoWindow* mInfoWindow::getInstance()
-    {
+	mInfoWindow* mInfoWindow::getInstance()
+	{
 
-        if (_instance == nullptr)
-        {
-            _instance = new mInfoWindow;
-            //_instance->setTitleBarWidget(new TitleBarWidget(_instance, "参数"));
-            _instance->setObjectName("InfoDock");
-            //_instance->setMinimumWidth(150);
-
-            // 平台经 mpcomm 下发的求解请求 -> 触发多体动力学求解
-            QObject::connect(
-                MechCommon::mMechGlobalSignals::getInstance(),
-                &MechCommon::mMechGlobalSignals::mpcommStartSolveRequested,
-                _instance,
-                []()
-                {
-                    // 标记为平台触发的求解：求解面板据此不弹模态进度框，
-                    // 避免后台求解弹窗与主界面状态冲突导致崩溃。
-                    qApp->setProperty("mpcomm_solve_requested", true);
-                    mInfoWindow::getInstance()->solveMotionScenario(0);
-                });
-        }
-        return _instance;
-    }
+		if (_instance == nullptr)
+		{
+			_instance = new mInfoWindow;
+			//_instance->setTitleBarWidget(new TitleBarWidget(_instance, "参数"));
+			_instance->setObjectName("InfoDock");
+			//_instance->setMinimumWidth(150);
+		}
+		return _instance;
+	}
 
     mGeoInfoPanel* mInfoWindow::getGeoInfoPanel()
     {
-        //外部调用方（几何修复/实体化面板）直接解引用，懒加载创建保证非空
         return ensurePanel(_geoInfoPanel).get();
+    }
+
+    mGeoEditPanel* mInfoWindow::getGeoEditPanel()
+    {
+        //只读访问不懒建：面板未创建时返回空，调用方自行判空
+        return _geoEditPanel ? _geoEditPanel.get() : nullptr;
     }
 
 	//宿主底色 surface：objectName 规则只命中自身。不能用 QWidget 类型选择器
@@ -268,14 +154,8 @@ namespace MechMainWindow
 		deleteBtn = btn1;
 	}
 
-	void mInfoWindow::setMenuWidget(mMenuWidget* menuWidget)
+	mInfoWindow::mInfoWindow(QWidget* parent) :QWidget(parent)
 	{
-		//懒加载：面板可能尚未创建，先缓存，创建时再注入
-		_menuWidget = menuWidget;
-	}
-
-    mInfoWindow::mInfoWindow(QWidget* parent) :QWidget(parent)
-    {
         //注册参数面板宿主（PostWindow::mPostInfoHub经MechCommon::panelHostRef()取用）
         MechCommon::panelHostRef() = this;
 		//设置允许的位置
@@ -303,25 +183,16 @@ namespace MechMainWindow
 		this->setLayout(_mainLayout);
 		//this->setMainWidget(new QWidget);
 
-        //切换界面语言
-        connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)), this, SLOT(slot_changeLanguage(int)));
-        _actions = new QList<QAction*>;
-        connect(mGlobalSignals::getInstance(), &mGlobalSignals::assignElemnetTypeBymeshEdit, this, [=](QHash<MeshType, vector<int>> eleTypeToeleId) {
-            _eleTypeToeleId = eleTypeToeleId;
-            });
-
-        //连接写文件进程 写文件之前保存当前面板未保存的拾取数据
-        connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::requestPrepareWriteFile,this, &mInfoWindow::commitActivePickWidget, Qt::BlockingQueuedConnection);
-
-        //跨模型切换前统一收尾参数栏面板：信号发出时管理器尚未切换当前模型指针，
-        //unEdit 链路（数据复核/拾取提交/折叠框卸载）全部按旧模型执行，语义正确。
-        //DirectConnection 与拾取控件处理保持一致，保证在指针切换前同步完成
-        connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::viewportModelAboutToChange,
-            this, &mInfoWindow::slot_viewportModelAboutToChange, Qt::DirectConnection);
+		//切换界面语言
+		connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)), this, SLOT(slot_changeLanguage(int)));
+		_actions = new QList<QAction*>;
+		connect(mGlobalSignals::getInstance(), &mGlobalSignals::assignElemnetTypeBymeshEdit, this, [=](QHash<MeshType, vector<int>> eleTypeToeleId) {
+			_eleTypeToeleId = eleTypeToeleId;
+			});
 
         //曲线页菜单动作（发送方为PostCurve模块的mCurveMenuContributor，经全局信号总线解耦）
 
-    }
+	}
 
 	void mInfoWindow::hideAll()
 	{
@@ -336,6 +207,7 @@ namespace MechMainWindow
 
 	void mInfoWindow::setMainWidget(QWidget* w)
 	{
+		// 清空原有内容
 		QLayoutItem* item;
 		while ((item = _mainLayout->takeAt(0)) != nullptr)
 		{
@@ -384,922 +256,6 @@ namespace MechMainWindow
         //}
 	}
 
-    void mInfoWindow::createOptimization()
-    {
-        ensurePanel(_mStructuralOptimization)->newStructuralOptimization();
-    }
-
-    void mInfoWindow::editOptimization()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mStructuralOptimization).get());
-        ensurePanel(_mStructuralOptimization)->editStructuralOptimization();
-    }
-
-    void mInfoWindow::editOptimizationGoal(const QString& type)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_optimizationGoalPanel).get());
-        ensurePanel(_optimizationGoalPanel)->editOptimizationGoalPanel(type);
-    }
-
-    void mInfoWindow::createOptimizationDesign(const QString& type)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_optimizationDesignPanel).get());
-        ensurePanel(_optimizationDesignPanel)->createOptimizationDesign(type);
-    }
-
-    void mInfoWindow::editOptimizationDesign(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_optimizationDesignPanel).get());
-        ensurePanel(_optimizationDesignPanel)->editOptimizationDesignPanel(id);
-    }
-
-    void mInfoWindow::createOptimizationConstraint(const QString& type)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_optimizationGoalPanel).get());
-        ensurePanel(_optimizationConstraintPanel)->createOptimizationConstraint(type);
-    }
-
-    void mInfoWindow::editOptimizationConstraint(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_optimizationConstraintPanel).get());
-        ensurePanel(_optimizationConstraintPanel)->editOptimizationConstraintPanel(id);
-    }
-
-    void mInfoWindow::unEditOptimization()
-    {
-        if (_optimizationGoalPanel && _optimizationGoalPanel->isEditing())
-        	_optimizationGoalPanel->uneditOptimizationGoalPanel();
-        if (_optimizationDesignPanel && _optimizationDesignPanel->isEditing())
-        	_optimizationDesignPanel->uneditOptimizationDesignPanel();
-        if (_optimizationConstraintPanel && _optimizationConstraintPanel->isEditing())
-        	_optimizationConstraintPanel->uneditOptimizationConstraintPanel();
-    }
-
-    void mInfoWindow::createRunnerOptimization()
-    {
-        ensurePanel(_mRunnerOptimization)->newRunnerOptimization();
-    }
-
-    void mInfoWindow::editRunnerOptimization()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mRunnerOptimization).get());
-        ensurePanel(_mRunnerOptimization)->editRunnerOptimization();
-    }
-
-    void mInfoWindow::editRunnerOptimizationGoal(const QString& type)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_runnerOptimizationGoalPanel).get());
-        ensurePanel(_runnerOptimizationGoalPanel)->editRunnerOptimizationGoalPanel(type);
-    }
-
-    void mInfoWindow::createRunnerOptimizationDesign(const QString& type)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_runnerOptimizationDesignPanel).get());
-        ensurePanel(_runnerOptimizationDesignPanel)->createRunnerOptimizationDesign(type);
-    }
-
-    void mInfoWindow::editRunnerOptimizationDesign(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_runnerOptimizationDesignPanel).get());
-        ensurePanel(_runnerOptimizationDesignPanel)->editRunnerOptimizationDesignPanel(id);
-    }
-
-    void mInfoWindow::createRunnerOptimizationConstraint(const QString& type)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_runnerOptimizationConstraintPanel).get());
-        ensurePanel(_runnerOptimizationConstraintPanel)->createRunnerOptimizationConstraint(type);
-    }
-
-    void mInfoWindow::editRunnerOptimizationConstraint(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_runnerOptimizationConstraintPanel).get());
-        ensurePanel(_runnerOptimizationConstraintPanel)->editRunnerOptimizationConstraintPanel(id);
-    }
-
-    void mInfoWindow::unEditRunnerOptimization()
-    {
-        if (_runnerOptimizationGoalPanel && _runnerOptimizationGoalPanel->isEditing())
-        	_runnerOptimizationGoalPanel->uneditRunnerOptimizationGoalPanel();
-        if (_runnerOptimizationDesignPanel && _runnerOptimizationDesignPanel->isEditing())
-        	_runnerOptimizationDesignPanel->uneditRunnerOptimizationDesignPanel();
-        if (_runnerOptimizationConstraintPanel && _runnerOptimizationConstraintPanel->isEditing())
-        	_runnerOptimizationConstraintPanel->uneditRunnerOptimizationConstraintPanel();
-    }
-
-    void mInfoWindow::createGenericParam()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGenericParamPanel).get());
-        ensurePanel(_mGenericParamPanel)->createGenericParam();
-    }
-
-    void mInfoWindow::editGenericParam(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGenericParamPanel).get());
-        ensurePanel(_mGenericParamPanel)->editGenericParamPanel(id);
-    }
-
-    void mInfoWindow::createGenericAssign()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mGenericAssignPanel)->createGenericAssign();
-    }
-
-    void mInfoWindow::editGenericAssign()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGenericAssignPanel).get());
-        ensurePanel(_mGenericAssignPanel)->editGenericAssignPanel();
-    }
-
-    void mInfoWindow::createASCouplingSearch()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mASCouplingSearchPanel).get());
-        ensurePanel(_mASCouplingSearchPanel)->createASCouplingSearch();
-    }
-
-    void mInfoWindow::editASCouplingSearchPanel()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mASCouplingSearchPanel).get());
-        ensurePanel(_mASCouplingSearchPanel)->editASCouplingSearchPanel();
-    }
-
-    void mInfoWindow::createGenericMatrix()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mGenericMatrixPanel)->createGenericMatrix();
-    }
-
-    void mInfoWindow::editGenericMatrix()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGenericMatrixPanel).get());
-        ensurePanel(_mGenericMatrixPanel)->editGenericMatrixPanel();
-    }
-
-    void mInfoWindow::createSolveControl()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mSolveControlPanel).get());
-        ensurePanel(_mSolveControlPanel)->createSolveControl();
-    }
-
-    void mInfoWindow::editSolveControl()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mSolveControlPanel).get());
-        ensurePanel(_mSolveControlPanel)->editSolveControlPanel();
-    }
-
-    void mInfoWindow::showSolveTaskPanel()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mSolveTaskPanel).get());
-        ensurePanel(_mSolveTaskPanel)->refreshPanel();
-    }
-
-    void mInfoWindow::createGlobalOutputControl()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGlobalOutputControlPanel).get());
-        ensurePanel(_mGlobalOutputControlPanel)->createGlobalOutputControlPanel();
-        ensurePanel(_mGlobalOutputControlPanel)->editGlobalOutputControlPanel();
-   }
-
-    void mInfoWindow::editGlobalOutputControl()
-   {
-       mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGlobalOutputControlPanel).get());
-        ensurePanel(_mGlobalOutputControlPanel)->editGlobalOutputControlPanel();
-   }
-
- void mInfoWindow::createModalContri(int id)
-	{
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mModalContriPanel)->createModalContri(id);
-	}
-
-    void mInfoWindow::editModalContri(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mModalContriPanel).get());
-        ensurePanel(_mModalContriPanel)->editModalContri(id);
-    }
-
-    void mInfoWindow::createNodeContri(int id)
-	{
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mNodeContriPanel)->createNodeContri(id);
-	}
-
-    void mInfoWindow::editNodeContri(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mNodeContriPanel).get());
-        ensurePanel(_mNodeContriPanel)->editNodeContri(id);
-    }
-
-    void mInfoWindow::createPanelContri(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mPanelContriPanel)->createPanelContri(id);
-    }
-
-    void mInfoWindow::editPanelContri(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mPanelContriPanel).get());
-        ensurePanel(_mPanelContriPanel)->editPanelContri(id);
-    }
-
-    void mInfoWindow::createTPContri(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mTPContriPanel)->createTPContri(id);
-    }
-
-    void mInfoWindow::editTPContri(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mTPContriPanel).get());
-        ensurePanel(_mTPContriPanel)->editTPContri(id);
-    }
-
-    void mInfoWindow::createERP(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mERPPanel)->createERP(id);
-    }
-
-    void mInfoWindow::editERP(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mERPPanel).get());
-        ensurePanel(_mERPPanel)->editERP(id);
-    }
-
-    void mInfoWindow::createPeakFilter()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mPeakFilterPanel)->createPeakFilter();
-    }
-
-    void mInfoWindow::editPeakFilter(int id)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mPeakFilterPanel).get());
-        ensurePanel(_mPeakFilterPanel)->editPeakFilter(id);
-    }
-
-    void mInfoWindow::createCasePeakFilter(int caseId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mCasePeakFilterPanel).get());
-        ensurePanel(_mCasePeakFilterPanel)->createCasePeakFilter(caseId);
-    }
-
-    void mInfoWindow::editCasePeakFilter(int caseId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mCasePeakFilterPanel).get());
-        ensurePanel(_mCasePeakFilterPanel)->editCasePeakFilter(caseId);
-    }
-
-    void mInfoWindow::createGenericPart()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        ensurePanel(_mGenericPartPanel)->createGenericPart();
-    }
-
-    void mInfoWindow::editGenericPart()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mGenericPartPanel).get());
-        ensurePanel(_mGenericPartPanel)->editGenericPartPanel();
-    }
-
-	void mInfoWindow::createCase(MxFunctions::CaseType type, int caseId)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		std::shared_ptr<mCaseSettingPanel> caseSettingPanel = nullptr;
-		switch (type)
-		{
-		case ImplicitLinearStatic:
-			caseSettingPanel = std::make_shared<mCaseLinearStaticPanel>(); break;
-		case ImplicitNonLinearStatic:
-			caseSettingPanel = std::make_shared<mCaseNonLinearStaticPanel>(); break;
-		case ImplicitModal:
-			caseSettingPanel = std::make_shared<mCaseModalPanel>(); break;
-        case ImplicitResponseSpectrum:
-            caseSettingPanel = std::make_shared<mCaseResponseSpectrumPanel>(); break;
-        case ImplicitRandomVibration:
-            caseSettingPanel = std::make_shared<mCaseRandomVibrationPanel>(); break;
-		case ImplicitFrequency:
-			caseSettingPanel = std::make_shared<mCaseFrequencyPanel>(); break;
-        case ImplicitTransient:
-			caseSettingPanel = std::make_shared<mCaseTransientPanel>(); break;
-		case ImplicitNonLinearDynamic:
-			caseSettingPanel = std::make_shared<mCaseNonLinearDynamicPanel>(); break;
-        case ASCoupling:
-            caseSettingPanel = std::make_shared<mCaseASCouplingPanel>(); break;
-        case ImplicitGeneric:
-            caseSettingPanel = std::make_shared<mCaseGenericPanel>(); break;
-		case ImplicitLinearBuckling:
-			caseSettingPanel = std::make_shared<mCaseLinearBucklingPanel>(); break;
-		case ImplicitPostBuckling:
-			caseSettingPanel = std::make_shared<mCaseNonLinearArcPanel>(); break;
-		case ImplicitSteadyHeat:
-			caseSettingPanel = std::make_shared<mCaseSteadyHeatPanel>(); break;
-		case ImplicitTransientHeat:
-			caseSettingPanel = std::make_shared<mCaseTransientHeatPanel>(); break;
-        case ImplicitStructuralCouplingHeat:
-            caseSettingPanel = std::make_shared<mCaseStructuralCouplingHeatPanel>(); break;
-		default:
-			break;
-		}
-
-		if (caseSettingPanel == nullptr)
-		{
-			caseSettingPanel = std::make_shared<mCaseSettingPanel>();
-		}
-		ensurePanel(_casePanel)->setCaseData("xx分析", type);
-		_caseSettingPanels.append(caseSettingPanel);
-		//新建数据
-		if (caseId == 0)
-		{
-			caseSettingPanel->newCasePanel();
-		}
-		else
-		{
-			caseSettingPanel->newCasePanel(caseId);
-		}
-
-		this->setMainWidget(caseSettingPanel.get());
-		caseSettingPanel->updateMapRelationData();//从其他模块更新数据
-	}
-
-	void mInfoWindow::editCase(int caseId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		for (auto caseSettingPanel : _caseSettingPanels)
-		{
-			if (caseId == caseSettingPanel->getCaseID())
-			{
-				this->setMainWidget(caseSettingPanel.get());
-				caseSettingPanel->updateMapRelationData();//从其他模块更新数据
-				return;
-			}
-		}
-		
-		//面板不存在
-		MechCaseData::mCaseBase* caseBase = getCVM->getModelData()->getManager<MechCaseData::mCaseManager>(Physical_Case).getCaseData(caseId);
-		if (caseBase == nullptr)
-			return;
-		auto caseType = caseBase->getCaseType();
-		createCase(caseType, caseId);
-	}
-
-	void mInfoWindow::deleteCase(int caseId)
-	{
-		unEditInfoWindow();
-		for (int i = 0;i < _caseSettingPanels.size(); ++i)
-		{
-			if (!_caseSettingPanels[i])
-			{
-				continue;
-			}
-			if (caseId == _caseSettingPanels[i]->getCaseID())
-			{
-				//面板为共享指针缓存，移除前先退出其编辑态，避免残留 isEditing 标志
-				_caseSettingPanels[i]->uneditCasePanel();
-				_caseSettingPanels.removeAt(i);
-				return;
-			}
-		}
-	}
-
-	void mInfoWindow::createLoad(MxFunctions::LoadBoundaryType type)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->createLoad(type);
-	}
-
-	void mInfoWindow::createBoundary(MxFunctions::LoadBoundaryType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->createBoundary(type);
-	}
-
-	void mInfoWindow::createPredefinedField(MxFunctions::PredefinedFieldType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->createPredefinedField(type);
-	}
-
-	void mInfoWindow::createRotateAnalyse(MxFunctions::RotateAnalysyType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->createRotateAnalyse(type);
-	}
-
-	void mInfoWindow::editLoad(int loadId, int caseId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->editLoad(loadId,caseId);
-	}
-
-	void mInfoWindow::editBoundary(int boundaryId, int caseId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->editBoundary(boundaryId,caseId);
-	}
-
-	void mInfoWindow::editPredefinedField(int fieldId, int caseId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->editPredefinedField(fieldId, caseId);
-	}
-
-	void mInfoWindow::editRotateAnalyse(int rotateId, int caseId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_workingConditionPanel).get());
-		ensurePanel(_workingConditionPanel)->editRotateAnalyse(rotateId, caseId);
-	}
-
-	void mInfoWindow::unEditLoad()
-	{
-		if (_workingConditionPanel && _workingConditionPanel->isEditing())
-			_workingConditionPanel->unEditLoad();
-	}
-
-	void mInfoWindow::unEditBoundary()
-	{
-		if (_workingConditionPanel && _workingConditionPanel->isEditing())
-			_workingConditionPanel->unEditBoundary();
-	}
-
-    void mInfoWindow::createDiscreteField()
-    {
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mDiscreteFieldPanel).get());
-        ensurePanel(_mDiscreteFieldPanel)->newDiscreteFieldPanel();
-    }
-
-    void mInfoWindow::createDiscreteField(MxFunctions::DiscreteSpace spaceType)
-    {
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mDiscreteFieldPanel).get());
-        ensurePanel(_mDiscreteFieldPanel)->newDiscreteFieldPanel(spaceType);
-    }
-
-    void mInfoWindow::editDiscreteField(int discreteFieldId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mDiscreteFieldPanel).get());
-        ensurePanel(_mDiscreteFieldPanel)->editDiscreteFieldPanel(discreteFieldId);
-    }
-
-    void mInfoWindow::createAnalysisField()
-    {
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mAnalysisFieldPanel).get());
-        ensurePanel(_mAnalysisFieldPanel)->newAnalysisFieldPanel();
-    }
-
-    void mInfoWindow::editAnalysisField(int analysisFieldId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mAnalysisFieldPanel).get());
-        ensurePanel(_mAnalysisFieldPanel)->editAnalysisFieldPanel(analysisFieldId);
-    }
-
-    void mInfoWindow::uneditAnalysisField()
-    {
-        if (_mAnalysisFieldPanel && _mAnalysisFieldPanel->isEditing())
-            _mAnalysisFieldPanel->uneditAnalysisFieldPanel();
-    }
-
-    void mInfoWindow::notifyFieldDataAboutToBeDestroyed(int fieldID)
-    {
-        if (_mAnalysisFieldPanel)
-            _mAnalysisFieldPanel->onFieldDataAboutToBeDestroyed(fieldID);
-    }
-
-    void mInfoWindow::notifyContactDataAboutToBeDestroyed(int contactID)
-    {
-        if (_contactPanel)
-            _contactPanel->onContactDataAboutToBeDestroyed(contactID);
-    }
-
-    void mInfoWindow::notifyPeriodicBoundaryDataAboutToBeDestroyed(int pbID)
-    {
-        if (_mPeriodicBoundaryPanel)
-            _mPeriodicBoundaryPanel->onPeriodicBoundaryDataAboutToBeDestroyed(pbID);
-    }
-
-    //力元（含衬套）数据即将被删除：树删除前先置空面板编辑指针，防 dynamic_cast
-    //读到已释放对象抛 __non_rtti_object（"no RTTI data"）未捕获崩溃
-    void mInfoWindow::notifyVectorForceDataAboutToBeDestroyed(int feID)
-    {
-        if (_motionVectorForcePanel)
-            _motionVectorForcePanel->onForceElementDataAboutToBeDestroyed(feID);
-    }
-
-    void mInfoWindow::notifyMotionBodyDataAboutToBeDestroyed(int id)
-    {
-        if (_motionBodyPanel)
-            _motionBodyPanel->onMotionBodyDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionJointDataAboutToBeDestroyed(int id)
-    {
-        if (_motionJointPanel)
-            _motionJointPanel->onMotionJointDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionCouplingDataAboutToBeDestroyed(int id)
-    {
-        if (_motionCouplingPanel)
-            _motionCouplingPanel->onMotionCouplingDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionDriveDataAboutToBeDestroyed(int id)
-    {
-        if (_motionDrivePanel)
-            _motionDrivePanel->onMotionDriveDataAboutToBeDestroyed(id);
-    }
-
-    //方案删除连带释放其结果对象：动画面板持结果指针，同步置空（面板对空结果有守卫）
-    void mInfoWindow::notifyMotionScenarioDataAboutToBeDestroyed(int id)
-    {
-        if (_motionScenarioPanel)
-            _motionScenarioPanel->onMotionScenarioDataAboutToBeDestroyed(id);
-        if (_motionAnimationPanel)
-            _motionAnimationPanel->onScenarioDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionMarkerDataAboutToBeDestroyed(int id)
-    {
-        if (_motionMarkerPanel)
-            _motionMarkerPanel->onMotionMarkerDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionSpringDataAboutToBeDestroyed(int id)
-    {
-        if (_motionSpringPanel)
-            _motionSpringPanel->onMotionSpringDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionContactDataAboutToBeDestroyed(int id)
-    {
-        if (_motionContactPanel)
-            _motionContactPanel->onMotionContactDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionSensorDataAboutToBeDestroyed(int id)
-    {
-        if (_motionSensorPanel)
-            _motionSensorPanel->onMotionSensorDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionControllerDataAboutToBeDestroyed(int id)
-    {
-        if (_motionControllerPanel)
-            _motionControllerPanel->onMotionControllerDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionAutoFlexDataAboutToBeDestroyed(int id)
-    {
-        if (_motionAutoFlexPanel)
-            _motionAutoFlexPanel->onMotionAutoFlexDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionControlInputDataAboutToBeDestroyed(int id)
-    {
-        if (_motionControlInputPanel)
-            _motionControlInputPanel->onMotionControlInputDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionElectroImportDataAboutToBeDestroyed(int id)
-    {
-        if (_motionElectroImportPanel)
-            _motionElectroImportPanel->onMotionElectroImportDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionElectroExportDataAboutToBeDestroyed(int id)
-    {
-        if (_motionElectroExportPanel)
-            _motionElectroExportPanel->onMotionElectroExportDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionHydraulicDataAboutToBeDestroyed(int id)
-    {
-        if (_motionHydraulicPanel)
-            _motionHydraulicPanel->onMotionHydraulicDataAboutToBeDestroyed(id);
-    }
-
-    void mInfoWindow::notifyMotionRLDataAboutToBeDestroyed(int id)
-    {
-        if (_motionRLPanel)
-            _motionRLPanel->onMotionRLDataAboutToBeDestroyed(id);
-    }
-
-	void mInfoWindow::unEditPredefinedField()
-	{
-		if (_workingConditionPanel && _workingConditionPanel->isEditing())
-			_workingConditionPanel->unEditPredefinedField();
-	}
-
-	void mInfoWindow::unEditMotionLoadImport()
-	{
-		//面板懒加载未创建时无编辑态可收尾
-		if (_motionLoadImportPanel && _motionLoadImportPanel->isEditing())
-			_motionLoadImportPanel->deactivatePickAndCommit();
-	}
-
-    void mInfoWindow::createNonStructuralQuality()
-    {
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mNonStructuralQualityPanel).get());
-        ensurePanel(_mNonStructuralQualityPanel)->newNonStructuralQualityPanel();
-    }
-
-    void mInfoWindow::editNonStructuralQuality(int nonStructuralQualityId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mNonStructuralQualityPanel).get());
-        ensurePanel(_mNonStructuralQualityPanel)->editPropertyPanel(nonStructuralQualityId);
-    }
-
-    void mInfoWindow::uneditNonStructuralQuality()
-    {
-        if (_mNonStructuralQualityPanel && _mNonStructuralQualityPanel->isEditing())
-        	_mNonStructuralQualityPanel->uneditNonStructuralQualityPanel();
-    }
-
-    void mInfoWindow::editNsmManagerUnderCasePanel(int caseId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mNsmManagerUnderCasePanel).get());
-        ensurePanel(_mNsmManagerUnderCasePanel)->editNsmManagerUnderCasePanel(caseId);
-    }
-
-    void mInfoWindow::editModelFixManagerUnderCasePanel(int caseId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_mModelFixManaUnderCasePanel).get());
-        ensurePanel(_mModelFixManaUnderCasePanel)->editModelFixManagerUnderCasePanel(caseId);
-    }
-
-	void mInfoWindow::createProperty(PropertyType type)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_propertyPanel).get());
-		ensurePanel(_propertyPanel)->newPropertyPanel(type);
-	}
-	void mInfoWindow::editProperty(int propertyId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_propertyPanel).get());
-		ensurePanel(_propertyPanel)->editPropertyPanel(propertyId);
-	}
-
-	void mInfoWindow::uneditProperty()
-	{
-		if (_propertyPanel && _propertyPanel->isEditing())
-			_propertyPanel->uneditPropertyPanel();
-	}
-	void mInfoWindow::checkProperty(int type)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_propertyCheckPanel).get());
-		ensurePanel(_propertyCheckPanel)->checkPropertyPanel(type);
-	}
-	void mInfoWindow::uneditCheckProperty()
-	{
-		if (_propertyCheckPanel && _propertyCheckPanel->isEditing())
-			_propertyCheckPanel->uneditPropertyCheckPanel();
-	}
-
-	void mInfoWindow::showSetManager()
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_setManagerPanel).get());
-		ensurePanel(_setManagerPanel)->showSetManager();
-	}
-
-	void mInfoWindow::showLoadManager()
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		auto panel = ensureTypedPanel<mManagerPanelTpl<mLoadPanelTraits>>(_loadManagerPanel);
-		//懒加载创建后补注入启动时缓存的菜单栏（内嵌矩阵按工况类型校验需要）
-		if (_menuWidget)
-			panel->setMenuWidget(_menuWidget);
-		this->setMainWidget(panel.get());
-		panel->showManager();
-	}
-	void mInfoWindow::showLoadReference(int caseID)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensureTypedPanel<mReferencePanelTpl<mLoadPanelTraits, true>>(_loadReferencePanel).get());
-		ensureTypedPanel<mReferencePanelTpl<mLoadPanelTraits, true>>(_loadReferencePanel)->showReference(caseID);
-	}
-	void mInfoWindow::showBoundaryManager()
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		auto panel = ensureTypedPanel<mManagerPanelTpl<mBoundaryPanelTraits>>(_boundaryManagerPanel);
-		if (_menuWidget)
-			panel->setMenuWidget(_menuWidget);
-		this->setMainWidget(panel.get());
-		panel->showManager();
-	}
-	void mInfoWindow::showBoundaryReference(int caseID)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensureTypedPanel<mReferencePanelTpl<mBoundaryPanelTraits, true>>(_boundaryReferencePanel).get());
-		ensureTypedPanel<mReferencePanelTpl<mBoundaryPanelTraits, true>>(_boundaryReferencePanel)->showReference(caseID);
-	}
-	void mInfoWindow::showPredefinedFieldManager()
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		auto panel = ensureTypedPanel<mManagerPanelTpl<mPredefinedFieldPanelTraits>>(_predefinedFieldManagerPanel);
-		if (_menuWidget)
-			panel->setMenuWidget(_menuWidget);
-		this->setMainWidget(panel.get());
-		panel->showManager();
-	}
-	void mInfoWindow::showPredefinedFieldReference(int caseID)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensureTypedPanel<mReferencePanelTpl<mPredefinedFieldPanelTraits, false>>(_predefinedFieldReferencePanel).get());
-		ensureTypedPanel<mReferencePanelTpl<mPredefinedFieldPanelTraits, false>>(_predefinedFieldReferencePanel)->showReference(caseID);
-	}
-	void mInfoWindow::showContactManager()
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		auto panel = ensureTypedPanel<mManagerPanelTpl<mContactPanelTraits>>(_contactManagerPanel);
-		//懒加载创建后补注入启动时缓存的菜单栏（矩阵按工况类型校验需要）
-		if (_menuWidget)
-			panel->setMenuWidget(_menuWidget);
-		this->setMainWidget(panel.get());
-		panel->showManager();
-	}
-	void mInfoWindow::showContactReference(int caseID)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensureTypedPanel<mReferencePanelTpl<mContactPanelTraits, false>>(_contactReferencePanel).get());
-		ensureTypedPanel<mReferencePanelTpl<mContactPanelTraits, false>>(_contactReferencePanel)->showReference(caseID);
-	}
-	void mInfoWindow::showModelFixManager()
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		auto panel = ensureTypedPanel<mManagerPanelTpl<mModelFixPanelTraits>>(_modelFixManagerPanel);
-		if (_menuWidget)
-			panel->setMenuWidget(_menuWidget);
-		this->setMainWidget(panel.get());
-		panel->showManager();
-	}
-	void mInfoWindow::showModelFixReference(int caseID)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensureTypedPanel<mReferencePanelTpl<mModelFixPanelTraits, false>>(_modelFixReferencePanel).get());
-		ensureTypedPanel<mReferencePanelTpl<mModelFixPanelTraits, false>>(_modelFixReferencePanel)->showReference(caseID);
-	}
-
-	void mInfoWindow::editElement(QString type)
-	{
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_elementPanel).get());
-		ensurePanel(_elementPanel)->editElementPanel(type);
-	}
-	void mInfoWindow::unEditElement()
-	{
-		if (_elementPanel && _elementPanel->isEditing())
-			_elementPanel->uneditElementPanel();
-	}
-	//集合
-	void mInfoWindow::createSet()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_setPanel).get());
-		ensurePanel(_setPanel)->newSetPanel();
-	}
-
-    void mInfoWindow::createSet(QString setName)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_setPanel).get());
-        ensurePanel(_setPanel)->newSetPanel(setName);
-    }
-
-	void mInfoWindow::editSet(int setId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_setPanel).get());
-		ensurePanel(_setPanel)->editSetPanel(setId);
-	}
-
-	void mInfoWindow::uneditSet()
-	{
-		if (_setPanel && _setPanel->isEditing())
-			_setPanel->uneditSetPanel();
-	}
-
-	//坐标
-	void mInfoWindow::createCoordinate(MxFunctions::CoordinateType type, QVector3D origin)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_coordinatePanel).get());
-		ensurePanel(_coordinatePanel)->newCoordinatePanel(type, origin);
-	}
-
-	void mInfoWindow::editCoordinate(int coorId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_coordinatePanel).get());
-		ensurePanel(_coordinatePanel)->editCoordinatePanel(coorId);
-	}
-
-	void mInfoWindow::uneditCoordinate()
-	{
-		if (_coordinatePanel && _coordinatePanel->isEditing())
-			_coordinatePanel->uneditCoordinatePanel();
-	}
-
-	void mInfoWindow::createNodeCoordinate()
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_nodeCoordinatePanel).get());
-		ensurePanel(_nodeCoordinatePanel)->newNodeCoordinatePanel();
-	}
-
-	void mInfoWindow::uneditNodeCoordinate()
-	{
-		if (_nodeCoordinatePanel && _nodeCoordinatePanel->isEditing())
-			_nodeCoordinatePanel->uneditNodeCoordinatePanel();
-	}
-
-    void mInfoWindow::createMyPanel()
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-       
-        this->setMainWidget(ensurePanel(_myPanel).get());
-        ensurePanel(_myPanel)->newMyPanel();
-      
-    }
-
 	void mInfoWindow::editCurveNode(int nodeId)
 	{
 		//关闭销毁阶段不再联动参数栏（激活 dock / 换主部件都是 widget 操作，
@@ -1311,187 +267,45 @@ namespace MechMainWindow
 			return;
 		mInfoWindow::getInstance()->unEditInfoWindow();
 		mDockLayoutManager::getInstance()->activateDock("Info");
+		//窄参数栏通用适配（mPostInfoHub::mountToHost / mPostMenuContributor::
+		//mount3DToolPage 同款"只降不升"矩阵，另含数值框）：曲线节点绑定参数页
+		//（坐标轴/曲线/注释等）经本链路换页、不经那两条挂载遍历，最小宽不降会
+		//在窄面板下整行溢出裁切（R50 数值页同款口径延伸——数值框 spin/double
+		//spin 的 minimumSizeHint 最大，是最窄面板下的主要溢出源）
+		const auto effectiveMin = [](QWidget* w) { return qMax(w->minimumWidth(), w->minimumSizeHint().width()); };
+		for (QComboBox* combo : page->findChildren<QComboBox*>())
+			combo->setMinimumWidth(qMin(50, effectiveMin(combo)));
+		for (QPushButton* btn : page->findChildren<QPushButton*>())
+		{
+			//mxBtnNoMinCap 标记钮豁免（R50）：自管最小宽的行钮（注释页七 token
+			//钮/数值页导航钮等，自带 minimumWidth(1) 随面板压缩）——min(52,·)
+			//下限会把七钮行回钉成 7×52+缝=400 直接溢出
+			if (btn->property("mxBtnNoMinCap").toBool())
+				continue;
+			btn->setMinimumWidth(qMin(qMin(52, effectiveMin(btn)), btn->maximumWidth()));
+		}
+		for (QSpinBox* spin : page->findChildren<QSpinBox*>())
+			spin->setMinimumWidth(qMin(50, effectiveMin(spin)));
+		for (QDoubleSpinBox* dspin : page->findChildren<QDoubleSpinBox*>())
+			dspin->setMinimumWidth(qMin(50, effectiveMin(dspin)));
+		for (QLineEdit* edit : page->findChildren<QLineEdit*>())
+		{
+			QWidget* pw = edit->parentWidget();
+			if (qobject_cast<QAbstractSpinBox*>(pw) != nullptr || qobject_cast<QComboBox*>(pw) != nullptr)
+				continue;   //微调框/下拉内部输入框由父控件自管几何
+			edit->setMinimumWidth(qMin(40, effectiveMin(edit)));
+		}
+		for (QCheckBox* check : page->findChildren<QCheckBox*>())
+		{
+			check->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+			check->setMinimumWidth(check->minimumSizeHint().width());
+		}
+		for (QRadioButton* radio : page->findChildren<QRadioButton*>())
+		{
+			radio->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+			radio->setMinimumWidth(radio->minimumSizeHint().width());
+		}
 		this->setMainWidget(page);
-	}
-
-
-	//函数(曲线)
-	void mInfoWindow::createFunction(int type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_FunctionPanel).get());
-		ensurePanel(_FunctionPanel)->newFunctionPanel(type);
-	}
-
-	void mInfoWindow::editFunction(int setId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_FunctionPanel).get());
-		ensurePanel(_FunctionPanel)->editFunctionPanel(setId);
-	}
-
-	void mInfoWindow::editSectionShape(int sectionShapeId)
-	{
-		getCVM->getModelData()->getManager<mSectionShapeManager>(Physical_PropertyShape).setCurrentID(sectionShapeId);
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_SectionShapePanel).get());
-		/*if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-
-
-
-		if (_SectionShapePanel == nullptr)
-		{
-			_SectionShapePanel = std::make_shared<mSectionShapePanel>();
-		}
-
-		
-		_SectionShapePanel->newSectionShapePanel(getCVM->getModelData()->getManager<mSectionShapeManager>(Physical_PropertyShape).getSectionShapeData(sectionShapeId)->getSectionShapeType());*/
-		
-
-		ensurePanel(_SectionShapePanel)->editSectionShapePanel(sectionShapeId);
-		
-	}
-
-	void mInfoWindow::uneditFunction()
-	{
-		//_FunctionPanel->uneditFunctionPanel();
-	}
-	//创建截面形状
-	void mInfoWindow::createSectionShape(int type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_SectionShapePanel).get());
-		ensurePanel(_SectionShapePanel)->newSectionShapePanel(type);
-		
-	
-		
-
-	
-		
-
-		//// 1. 默认 H 参数（类型 + 4 个值）
-		//QList<double> para;
-		//para << MxFunctions::Sec_H << 200 << 10 << 180 << 12;
-		//QString name = QString("H-Section-%1").arg(QDateTime::currentMSecsSinceEpoch());
-
-		/* 2. 写新数据层（替代老 mPBeam） */
-		//_SectionShapePanel->getSectionShapeManager()->addSection(name, para);
-
-		/* 3. 发信号（告诉全世界：新的 H 型来了） */
-		//emit MechCommon::mMechGlobalSignals::getInstance()->createUpdateSectionShapeSig(true, /*create*/ /*MxFunctions::Sec_H*/0);
-
-
-		// 3. 让面板一次性刷新（老函数里会 setRowCount 4 / 14）
-		/*_SectionShapePanel->rebuildPanel(para, name);*/
-
-		
-
-		
-	}
-	void mInfoWindow::createCopyPanel(std::vector<int> copyId)
-	{
-		ensurePanel(_SectionShapePanel)->createCopyPanel(copyId);
-	}
-    void mInfoWindow::unEditInfoWindow(bool clearPicked)
-    {
-        // 树选中链路内（slot_itemSelectionChanged 已做过完整清理）由 show*Manager/
-        // show*Reference 等触发的重复调用：短路一次，避免 clear/渲染器删除/表格复位双份执行
-        if (_uneditSuppressed)
-        {
-            _uneditSuppressed = false;
-            return;
-        }
-        this->setMainWidget(nullptr);
-        uneditCoordinate();
-        uneditNodeCoordinate();
-        uneditSet();
-        uneditMaterial();
-        uneditProperty();
-        uneditCheckProperty();
-        unEditElement();
-        unEditLoad();
-        unEditBoundary();
-        unEditConnector();
-        unSearchConnector();
-        uneditGeometry();
-        unEditContact();
-        unEditContactPairPanel();
-        unEditPeriodicBoundary();
-        unEditMeshPanel();
-        //后处理面板复位执行体已迁PostWindow::mPostInfoHub，经总线解耦（直连同步）
-        emit MechCommon::mMechGlobalSignals::getInstance()->requestUneditPostPanelsSig();
-        uneditGeoInfo();
-        unEditOptimization();
-        unEditRunnerOptimization();
-        unEditPredefinedField();
-        unEditDeputy();
-        uneditEleSetCtrl();
-        uneditAnalysisField();
-        unEditMotion();
-        unEditMotionLoadImport();
-        if (_mDiscreteFieldPanel && _mDiscreteFieldPanel->isEditing())
-            _mDiscreteFieldPanel->uneditDiscreteFieldPanel();
-        if (_workingConditionPanel && _workingConditionPanel->isEditing())
-            _workingConditionPanel->unEditRotateAnalyse();
-        if (getCVM && clearPicked)
-        {
-            getCVM->clearPick();
-            if (getCVM->getPreRenderWidget())
-            {
-                getCVM->getPreRenderWidget()->getHighlightController()->clearTempHighlight();
-                getCVM->getPreRenderWidget()->getHighlightController()->clearTempMeshHighlight();
-                //getCVM->getPreRenderWidget()->getFontRender()->clearCommonFont();//不能删除全部字体显示，这是一个通用接口，应该在退出面板时清空自己的键
-
-                //删除临时高亮（后续做成接触、绑定等做成符号后就可删除）
-                {
-                    getCVM->getPreRenderWidget()->getHighlightController()->deleteExtraPreMeshHighLightRender(getCVM->getPreRenderWidget()->getHighlightController()->getExtraPreMeshHighLightRenderName());
-                    getCVM->getPreRenderWidget()->getHighlightController()->deleteExtraPreMeshFaceHighLightRender(getCVM->getPreRenderWidget()->getHighlightController()->getExtraPreMeshFaceHighLightRenderName());
-                    getCVM->getPreRenderWidget()->getHighlightController()->deleteExtraPreGeoHighLightRender(getCVM->getPreRenderWidget()->getHighlightController()->getExtraPreGeoHighLightRenderName());
-                }
-            }
-        }
-        mTableDataWindow::getInstance()->clearAndReset(0, 0);
-        mTableDataWindow::getInstance()->resetInitialTable();
-    }
-	void mInfoWindow::commitActivePickWidget()
-	{
-		mPickWidgetController::commitActivePickWidget();
-		//写文件前把正在编辑的分析场面板控件值（默认场值等 LineEdit 内容）写回数据对象，
-		//否则编辑中未切出面板就保存时，LineEdit 里的修改不会进入 .mx 文件
-		if (_mAnalysisFieldPanel && _mAnalysisFieldPanel->isEditing())
-			_mAnalysisFieldPanel->commitEditingData();
-	}
-
-	void mInfoWindow::slot_viewportModelAboutToChange(int newViewportID)
-	{
-		if (!getCVM)
-		{
-			return;
-		}
-
-		//同模型视口切换：面板编辑态保持（拾取会话不中断，与拾取控件/模型树处理一致）
-		if (newViewportID != -1)
-		{
-			int newModelID = -1;
-			if (VMManager->getViewportPrivateByID(newViewportID, &newModelID)
-				&& newModelID == getCVM->getModelData()->getModelDataID())
-			{
-				return;
-			}
-		}
-
-		//跨模型切换/新建模型/删除当前模型：此时当前模型指针仍指向旧模型，
-		//按退出面板语义统一收尾（数据复核、拾取提交、折叠框卸载均落在旧模型上），
-		//避免共享面板带着旧模型编辑态进入新模型后与后续面板叠加显示
-		unEditInfoWindow(true);
-	}
-
-	void mInfoWindow::searchConnector()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_connectorSearchPannel).get());
-		ensurePanel(_connectorSearchPannel)->editSearchConnector();
 	}
 
 	//显示外部创建的面板(如三点确定草图平面面板)
@@ -1504,200 +318,32 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		setMainWidget(panel);
 	}
-	void mInfoWindow::unSearchConnector()
-	{
-		if (_connectorSearchPannel && _connectorSearchPannel->isEditing())
-			_connectorSearchPannel->unEditSearchConnector();
-	}
 
-	void mInfoWindow::createConnector(MxFunctions::ConnectorType type)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_connectorPannel).get());
-		ensurePanel(_connectorPannel)->createConnector(type);
-	}
-
-	void mInfoWindow::openMotionLoadImport(const QString& path)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		//入口先统一退出其它面板编辑态（对齐 showSetManager 等入口约定）
-		unEditInfoWindow();
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionLoadImportPanel).get());
-		ensurePanel(_motionLoadImportPanel)->openWithFile(path);
-	}
-
-	void mInfoWindow::editConnector(int connId)
+	void mInfoWindow::activatePanelDock()
 	{
 		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_connectorPannel).get());
-		ensurePanel(_connectorPannel)->editConnector(connId);
 	}
 
-	void mInfoWindow::unEditConnector()
+	void mInfoWindow::unEditInfoWindow(bool clearPicked)
 	{
-		if (_connectorPannel && _connectorPannel->isEditing())
-			_connectorPannel->unEditConnector();
+		this->setMainWidget(nullptr);
+		uneditGeometry();
+		unEditMeshPanel();
+        //后处理面板复位执行体已迁PostWindow::mPostInfoHub，经总线解耦（直连同步）
+        emit MechCommon::mMechGlobalSignals::getInstance()->requestUneditPostPanelsSig();
+	    uneditGeoInfo();
+	    MechCommon::notifyPanelUneditCallbacks(clearPicked);
+	    if (getCVM && clearPicked)
+		{
+			getCVM->clearPick();
+			if (getCVM->getPreRenderWidget())
+			{
+				getCVM->getPreRenderWidget()->getHighlightController()->clearTempHighlight();
+				getCVM->getPreRenderWidget()->getHighlightController()->clearTempMeshHighlight();
+				//getCVM->getPreRenderWidget()->getFontRender()->clearCommonFont();//不能删除全部字体显示，这是一个通用接口，应该在退出面板时清空自己的键
+			}
+		}
 	}
-
-	void mInfoWindow::rendConnFreeNodes()
-	{
-		ensurePanel(_connectorPannel)->rendFreeNodes();
-	}
-
-	void mInfoWindow::disRendConnFreeNodes()
-	{
-		ensurePanel(_connectorPannel)->disRendFreeNodes();
-	}
-
-	void mInfoWindow::createDeputy(MxFunctions::DeputyType type)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_deputyPannel).get());
-		ensurePanel(_deputyPannel)->createDeputy(type);
-	}
-
-	void mInfoWindow::editDeputy(int deputyId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_deputyPannel).get());
-		ensurePanel(_deputyPannel)->editDeputy(deputyId);
-	}
-
-	void mInfoWindow::unEditDeputy()
-	{
-		if (_deputyPannel && _deputyPannel->isEditing())
-			_deputyPannel->unEditDeputy();
-	}
-
-	void mInfoWindow::createContact(MxFunctions::ContactType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_contactPanel).get());
-		ensurePanel(_contactPanel)->newContactPanel(type);
-	}
-
-    void mInfoWindow::createElementSetCtrl(int caseId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_elementSetCtrlPanel).get());
-        int modelFixId = ensurePanel(_elementSetCtrlPanel)->newEleSetCtrlPanel();
-        if (caseId > 0 && modelFixId > 0)
-        {
-            auto& relationMgr = getCVM->getModelData()->getMapRelationManager();
-            QList<int> modelFixIds = relationMgr.getMapRelation<QList<int>>({ Physical_Case, caseId }, Physical_ModelFix);
-            relationMgr.appendTableMapRelation(
-                { Physical_Case, caseId },
-                { Physical_ModelFix, modelFixId },
-                modelFixIds.size()
-            );
-            emit MechCommon::mMechGlobalSignals::getInstance()->updateModelFixTreeView(caseId, modelFixId, 0);
-        }
-    }
-
-    void mInfoWindow::editModelFix(int modelFixId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_elementSetCtrlPanel).get());
-        ensurePanel(_elementSetCtrlPanel)->editEleSetCtrlPanel(modelFixId);
-    }
-
-    void mInfoWindow::uneditEleSetCtrl()
-    {
-        if (_elementSetCtrlPanel && _elementSetCtrlPanel->isEditing())
-        	_elementSetCtrlPanel->uneditEleSetCtrlPanel();
-    }
-
-	void mInfoWindow::editContact(int contactId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_contactPanel).get());
-		ensurePanel(_contactPanel)->editContactPanel(contactId);
-	}
-
-	void mInfoWindow::unEditContact()
-	{
-		if (_contactPanel && _contactPanel->isEditing())
-			_contactPanel->uneditContactPanel();
-	}
-
-	void mInfoWindow::createPeriodicBoundary(MxFunctions::PeriodicBoundaryType type)
-	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_mPeriodicBoundaryPanel).get());
-		ensurePanel(_mPeriodicBoundaryPanel)->newPeriodicBoundaryPanel(type);
-	}
-
-	void mInfoWindow::editPeriodicBoundary(int pbId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_mPeriodicBoundaryPanel).get());
-		ensurePanel(_mPeriodicBoundaryPanel)->editPeriodicBoundaryPanel(pbId);
-	}
-
-	void mInfoWindow::unEditPeriodicBoundary()
-	{
-		if (_mPeriodicBoundaryPanel && _mPeriodicBoundaryPanel->isEditing())
-			_mPeriodicBoundaryPanel->uneditPeriodicBoundaryPanel();
-	}
-
-	void mInfoWindow::editContactPairPanel()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_contactPairPanel).get());
-		ensurePanel(_contactPairPanel)->editContactPairPanel();
-	}
-
-	void mInfoWindow::unEditContactPairPanel()
-	{
-		if (_contactPairPanel && _contactPairPanel->isEditing())
-			_contactPairPanel->uneditContactPairPanel();
-	}
-
-	//材料
-	void mInfoWindow::createMaterial(MxFunctions::MaterialType matType)
-	{
-        MxFunctions::MaterialType type = matType;
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_materialPanel).get());
-		ensurePanel(_materialPanel)->createMaterial(type);
-	}
-
-	void mInfoWindow::editMaterial(int matId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_materialPanel).get());
-		ensurePanel(_materialPanel)->editMaterial(matId);
-	}
-
-    void mInfoWindow::updateMaterial(int matId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_materialPanel).get());
-        //_materialPanel->slotUpdateMaterialMenu(matId);
-    }
-
-	void mInfoWindow::uneditMaterial()
-	{
-		if (_materialPanel && _materialPanel->isEditing())
-			_materialPanel->unEditMaterial();
-	}
-
-	void mInfoWindow::storeMaterialProps()
-	{
-		if (_materialPanel)
-			_materialPanel->updatePropsAndFindDiff();
-	}
-
 	//几何-信息
 	void mInfoWindow::createGeoInfo(const BrowserTreeType type, const std::vector<int> ids)
 	{
@@ -1718,8 +364,7 @@ namespace MechMainWindow
 		{
 			return;
 		}
-		if (_geoInfoPanel)
-			_geoInfoPanel->updateInfo(ids);
+		ensurePanel(_geoInfoPanel)->updateInfo(ids);
 	}
 
     void mInfoWindow::uneditGeoInfo()
@@ -1734,8 +379,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoFeaturePanel).get());
 		ensurePanel(_geoFeaturePanel)->showFeatureFold(type);
-        //进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoFeaturePanel)->connectGeoSignals();
+		//进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoFeaturePanel)->connectGeoSignals();
 	}
 
 	void mInfoWindow::uneditGeometry()
@@ -1766,6 +411,29 @@ namespace MechMainWindow
 			_geoEditPanel->geoPickWidget->_featPick = None;
         if (_geoDirectModelingPanel)
         	_geoDirectModelingPanel->geoPickWidget->_featPick = None;
+
+        //退出编辑时统一断开各几何功能面板的全部全局信号
+        //（拾取、单位制、视口切换、后台任务等；进入面板由 createGeoXXX 调 connectGeoSignals 连接）
+        if (_geoDirectModelingPanel)
+            _geoDirectModelingPanel->disconnectGeoSignals();
+        if (_geoEditPanel)
+            _geoEditPanel->disconnectGeoSignals();
+        if (_geoFeaturePanel)
+            _geoFeaturePanel->disconnectGeoSignals();
+        if (_geoExtractPanel)
+            _geoExtractPanel->disconnectGeoSignals();
+        if (_geoRemovalPanel)
+            _geoRemovalPanel->disconnectGeoSignals();
+        if (_geoTransformPanel)
+            _geoTransformPanel->disconnectGeoSignals();
+        if (_geoBoolPanel)
+            _geoBoolPanel->disconnectGeoSignals();
+        if (_geoRepairPanel)
+            _geoRepairPanel->disconnectGeoSignals();
+        if (_geoSharedTopologyPanel)
+            _geoSharedTopologyPanel->disconnectGeoSignals();
+        if (_geoSolidifyPanel)
+            _geoSolidifyPanel->disconnectGeoSignals();
 	}
 
 	void mInfoWindow::unEditMeshPanel()
@@ -1777,48 +445,14 @@ namespace MechMainWindow
         	_mMeshEditPanel->clearCheck();
 	}
 
-	void mInfoWindow::creatFREQ()
-	{
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_FREQPanel).get());
-        ensurePanel(_FREQPanel)->createFREQ();
-	}
-
-    void mInfoWindow::editFREQ(int freqId)
-    {
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_FREQPanel).get());
-        ensurePanel(_FREQPanel)->editFREQ(freqId);
-    }
-
-	void mInfoWindow::creatLaminate(LaminateType type)
-	{
-        if (getCVM->getPreRenderWidget() == nullptr)
-            return;
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_LaminatePanel).get());
-        ensurePanel(_LaminatePanel)->newLaminatePanel(type);
-	}
-
-    void mInfoWindow::editLaminate(int laminateId)
-    {
-        mDockLayoutManager::getInstance()->activateDock("Info");
-        this->setMainWidget(ensurePanel(_LaminatePanel).get());
-        ensurePanel(_LaminatePanel)->editLaminatePanel(laminateId);
-    }
-
 	//几何-变换
 	void mInfoWindow::createGeoTransform(const GeoOperationType type)
 	{
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoTransformPanel).get());
 		ensurePanel(_geoTransformPanel)->showFold(type);
-        //进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoTransformPanel)->connectGeoSignals();
+		//进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoTransformPanel)->connectGeoSignals();
 	}
 
 	//几何-布尔
@@ -1827,8 +461,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoBoolPanel).get());
 		ensurePanel(_geoBoolPanel)->showFold(type);
-        //进入面板后连接拾取等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoBoolPanel)->connectGeoSignals();
+		//进入面板后连接拾取等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoBoolPanel)->connectGeoSignals();
 	}
 
 	//几何-编辑
@@ -1837,8 +471,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoEditPanel).get());
 		ensurePanel(_geoEditPanel)->showFold(type);
-        //进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoEditPanel)->connectGeoSignals();
+		//进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoEditPanel)->connectGeoSignals();
 	}
 
     //几何-修复
@@ -1857,8 +491,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoSolidifyPanel).get());
 		ensurePanel(_geoSolidifyPanel)->showFold(type);
-        //进入面板后连接拾取、后台任务等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoSolidifyPanel)->connectGeoSignals();
+		//进入面板后连接拾取、后台任务等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoSolidifyPanel)->connectGeoSignals();
 	}
 
 	//几何-共享拓扑
@@ -1867,8 +501,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoSharedTopologyPanel).get());
 		ensurePanel(_geoSharedTopologyPanel)->showFold(type);
-        //进入面板后连接拾取、视口切换等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoSharedTopologyPanel)->connectGeoSignals();
+		//进入面板后连接拾取、视口切换等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoSharedTopologyPanel)->connectGeoSignals();
 	}
 
 	//几何-去除
@@ -1877,8 +511,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoRemovalPanel).get());
 		ensurePanel(_geoRemovalPanel)->showFold(type);
-        //进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoRemovalPanel)->connectGeoSignals();
+		//进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoRemovalPanel)->connectGeoSignals();
 	}
 
 	//几何-直接建模
@@ -1887,8 +521,8 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoDirectModelingPanel).get());
 		ensurePanel(_geoDirectModelingPanel)->showFold(type);
-        //进入面板后连接拾取、单位制、控制器等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoDirectModelingPanel)->connectGeoSignals();
+		//进入面板后连接拾取、单位制、控制器等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoDirectModelingPanel)->connectGeoSignals();
 	}
 
 	//【直模退出机制】ESC 清拾取等外部入口的转发：面板未创建时为空操作；
@@ -1905,39 +539,10 @@ namespace MechMainWindow
 		mDockLayoutManager::getInstance()->activateDock("Info");
 		this->setMainWidget(ensurePanel(_geoExtractPanel).get());
 		ensurePanel(_geoExtractPanel)->showFold(type);
-        //进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
-        ensurePanel(_geoExtractPanel)->connectGeoSignals();
+		//进入面板后连接拾取、单位制等全局信号（uneditGeometry 统一断开）
+		ensurePanel(_geoExtractPanel)->connectGeoSignals();
 	}
 
-
-	void mInfoWindow::addMaterialProp(const MxFunctions::MaterialClass& propname)
-	{
-		//_materialPanel->addMaterialProp1(propname);
-	}
-
-	void mInfoWindow::clearMaterialProp(const MxFunctions::MaterialClass& propname)
-	{
-		if (_materialPanel)
-			_materialPanel->clearPropData(propname);
-	}
-
-	void mInfoWindow::remMaterialProp(const MxFunctions::MaterialClass& propname)
-	{
-		if (_materialPanel)
-			_materialPanel->removeMaterialProp(propname);
-	}
-
-	void mInfoWindow::storeMaterialProp()
-	{
-		if (_materialPanel)
-			_materialPanel->slot_finishEdit();
-		//_materialPanel->updatePropsAndFindDiff();
-	}
-
-	void mInfoWindow::addMaterialFromLib(const QString& name, const QHash<MxFunctions::MaterialClass, QHash<QString, QPair<QVector<Unit>, QVariant>>>& props)
-	{
-		ensurePanel(_materialPanel)->addMaterialFromLib(name, props);
-	}
 
 	void mInfoWindow::slot_changeLanguage(int language)
 	{
@@ -2002,8 +607,8 @@ namespace MechMainWindow
 		default:
 			break;
 		}
-		this->setMainWidget(ensurePanel(_meshPanel).get());
-		ensurePanel(_meshPanel)->editMeshPanel(meshId);
+		this->setMainWidget(_meshPanel.get());
+		_meshPanel->editMeshPanel(meshId);
 	}
     void mInfoWindow::editOptMeshPanel(int meshId) {
         mDockLayoutManager::getInstance()->activateDock("Info");
@@ -2067,6 +672,9 @@ namespace MechMainWindow
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             _meshPanel = ensurePanel(_mChangeOrderPanel);
             break;
+        case DeleteMesh:
+            _meshPanel = ensurePanel(_mDeleteMeshPanel);
+            break;
         case SharedNode:
             _meshPanel = ensurePanel(_mSharedNodePanel);
             break;
@@ -2096,8 +704,8 @@ namespace MechMainWindow
         default:
             break;
         }
-        this->setMainWidget(ensurePanel(_meshPanel).get());
-        ensurePanel(_meshPanel)->editMeshPanel(meshId);
+        this->setMainWidget(_meshPanel.get());
+        _meshPanel->editMeshPanel(meshId);
     }
 	void mInfoWindow::createMeshPanelMultiSelect(const std::vector<int> ids)
 	{
@@ -2119,20 +727,20 @@ namespace MechMainWindow
 		if (meshType == MxFunctions::SolidMesh)
 		{
 			_meshPanel = make_shared<mSolidMeshPanel>();
-			this->setMainWidget(ensurePanel(_meshPanel).get());
-			ensurePanel(_meshPanel)->getMeshInfoById(ids);
+			this->setMainWidget(_meshPanel.get());
+			_meshPanel->getMeshInfoById(ids);
 		}
 		else if (meshType == MxFunctions::FaceMesh)
 		{
 			_meshPanel = make_shared<mFaceMeshPanel>();
-			this->setMainWidget(ensurePanel(_meshPanel).get());
-			ensurePanel(_meshPanel)->getMeshInfoById(ids);
+			this->setMainWidget(_meshPanel.get());
+			_meshPanel->getMeshInfoById(ids);
 		}
 		else if (meshType == MxFunctions::LineMesh)
 		{
 			_meshPanel = make_shared<mLineMeshPanel>();
-			this->setMainWidget(ensurePanel(_meshPanel).get());
-			ensurePanel(_meshPanel)->getMeshInfoById(ids);
+			this->setMainWidget(_meshPanel.get());
+			_meshPanel->getMeshInfoById(ids);
 		}
 		else if (meshType == MxFunctions::LocalSize)
 		{
@@ -2143,14 +751,14 @@ namespace MechMainWindow
 		else if (meshType == MxFunctions::AutoAdapt)
 		{
 			_meshPanel = make_shared<mAutoAdaptPanel>();
-			this->setMainWidget(ensurePanel(_meshPanel).get());
-			ensurePanel(_meshPanel)->getMeshInfoById(ids);
+			this->setMainWidget(_meshPanel.get());
+			_meshPanel->getMeshInfoById(ids);
 		}
 		else if (meshType == MxFunctions::CustomEncryption)
 		{
 			_meshPanel = make_shared<mCustomEncryptionPanel>();
-			this->setMainWidget(ensurePanel(_meshPanel).get());
-			ensurePanel(_meshPanel)->getMeshInfoById(ids);
+			this->setMainWidget(_meshPanel.get());
+			_meshPanel->getMeshInfoById(ids);
 		}
 
 	}
@@ -2204,14 +812,14 @@ namespace MechMainWindow
 			_meshPanel = std::make_shared<mMeshPanel>();
 		}
 		
-		this->setMainWidget(ensurePanel(_meshPanel).get());
-		ensurePanel(_meshPanel)->newMeshPanel(type);
+		this->setMainWidget(_meshPanel.get());
+		_meshPanel->newMeshPanel(type);
 		switch (type) {
 		case SolidMesh:
-			ensurePanel(_meshPanel)->getMeshPanelBase()->setMeshShape("四面体");
+			_meshPanel->getMeshPanelBase()->setMeshShape("四面体");
 			break;
 		case FaceMesh:
-			ensurePanel(_meshPanel)->getMeshPanelBase()->setMeshShape("三角形");
+			_meshPanel->getMeshPanelBase()->setMeshShape("三角形");
 			break;
 		default:
 			break;
@@ -2290,6 +898,9 @@ namespace MechMainWindow
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             _meshPanel = ensurePanel(_mChangeOrderPanel);
             break;
+        case DeleteMesh:
+            _meshPanel = ensurePanel(_mDeleteMeshPanel);
+            break;
         case SharedNode:
             _meshPanel = ensurePanel(_mSharedNodePanel);
             break;
@@ -2324,8 +935,8 @@ namespace MechMainWindow
             _meshPanel = std::make_shared<mMeshPanel>();
         }
 
-        this->setMainWidget(ensurePanel(_meshPanel).get());
-        ensurePanel(_meshPanel)->newMeshOptPanel(type);
+        this->setMainWidget(_meshPanel.get());
+        _meshPanel->newMeshOptPanel(type);
 
         // 创建网格面板显示后，延迟切换到网格节点拾取模式
         if (type == CreateMesh)
@@ -2338,6 +949,9 @@ namespace MechMainWindow
     }
 	void mInfoWindow::createMeshByPartId(vector<int> partIds)
 	{
+		// 部件子节点右键"生成网格"可在未打开过任何网格面板时触发，
+		// 此时 _meshPanel 尚未构造，剖分线程与信号连接都在面板构造函数里建立，
+		// 必须先懒加载兜底（与 createMeshAuto 一致），否则空指针解引用崩溃
 		ensurePanel(_meshPanel)->slot_createMeshByPartId(partIds);
 	}
 
@@ -2376,7 +990,7 @@ namespace MechMainWindow
 		int binary = int(rend->getPickFilter());
 		_pickFilter = BinaryToDecima[binary];
 		MechCommon::mMechGlobalSignals::getInstance()->activePickSig(0);
-		ensurePanel(_meshPanel)->slot_createMeshBySetting();
+		_meshPanel->slot_createMeshBySetting();
 	}
 	void mInfoWindow::createMesh(int id)
 	{
@@ -2391,7 +1005,7 @@ namespace MechMainWindow
 		int binary = int(rend->getPickFilter());
 		_pickFilter = BinaryToDecima[binary];
 		MechCommon::mMechGlobalSignals::getInstance()->activePickSig(0);
-		ensurePanel(_meshPanel)->slot_createMesh(id);
+		_meshPanel->slot_createMesh(id);
 	}
 	void mInfoWindow::createMesh1()
 	{
@@ -2406,7 +1020,7 @@ namespace MechMainWindow
 		int binary = int(rend->getPickFilter());
 		_pickFilter = BinaryToDecima[binary];
 		MechCommon::mMechGlobalSignals::getInstance()->activePickSig(0);
-		ensurePanel(_meshPanel)->slot_createMesh1();
+		_meshPanel->slot_createMesh1();
 	}
 	void mInfoWindow::createMeshAutoAdapt()
 	{
@@ -2421,7 +1035,7 @@ namespace MechMainWindow
 		int binary = int(rend->getPickFilter());
 		_pickFilter = BinaryToDecima[binary];
 		MechCommon::mMechGlobalSignals::getInstance()->activePickSig(0);
-		ensurePanel(_meshPanel)->slot_createMeshAutoAdapt();
+		_meshPanel->slot_createMeshAutoAdapt();
 	}
 	void mInfoWindow::createMeshCustomEncryption()
 	{
@@ -2436,7 +1050,7 @@ namespace MechMainWindow
 		int binary = int(rend->getPickFilter());
 		_pickFilter = BinaryToDecima[binary];
 		MechCommon::mMechGlobalSignals::getInstance()->activePickSig(0);
-		ensurePanel(_meshPanel)->slot_createMeshCustomEncryption();
+		_meshPanel->slot_createMeshCustomEncryption();
 	}
     void mInfoWindow::createMeshLocalSize(int id)
 {
@@ -2451,38 +1065,38 @@ namespace MechMainWindow
     int binary = int(rend->getPickFilter());
     _pickFilter = BinaryToDecima[binary];
     MechCommon::mMechGlobalSignals::getInstance()->activePickSig(0);
-    ensurePanel(_meshPanel)->slot_createMeshLocalSize(id);
+    _meshPanel->slot_createMeshLocalSize(id);
 }
 void mInfoWindow::createMeshEdgeSuppress(int id, bool isSuppress)
 {
 	// 边抑制/取消抑制功能待实现
-	ensurePanel(_meshPanel)->slot_createMeshEdgeSuppress(id, isSuppress);  
+	_meshPanel->slot_createMeshEdgeSuppress(id, isSuppress);  
 }
 void mInfoWindow::copyMeshChild()
 	{
 		if (_meshPanel)
 			_meshPanel->slot_updateListWidget();
 	}
+
 	void mInfoWindow::boxShow()
 	{
-		ensurePanel(_meshPanel)->slot_boxShow();
+		_meshPanel->slot_boxShow();
 	}
 	void mInfoWindow::boxDelete()
 	{
-		ensurePanel(_meshPanel)->slot_boxDelete();
+		_meshPanel->slot_boxDelete();
 	}
 	void mInfoWindow::boxHide()
 	{
-		ensurePanel(_meshPanel)->slot_boxHide();
+		_meshPanel->slot_boxHide();
 	}
 	void mInfoWindow::boxPreview()
 	{
-		ensurePanel(_meshPanel)->slot_boxPreview();
+		_meshPanel->slot_boxPreview();
 	}
     void mInfoWindow::localSizePreview()
     {
-        ensurePanel(_meshPanel)->slot_localSizePreview();
-        ensurePanel(_meshPanel)->slot_deleteMeshAuto();
+        _meshPanel->slot_localSizePreview();
     }
 	void mInfoWindow::createWorkingDir()
 	{
@@ -2491,491 +1105,12 @@ void mInfoWindow::copyMeshChild()
 		//此处重复调用只做激活/设为主部件，不再追加连接
 		this->setMainWidget(ensurePanel(_WorkingDirPanel).get());
 	}
+    void mInfoWindow::updateAllPanelUnits()
+    {
+    }
 	mInfoWindow::~mInfoWindow()
 	{
 
-	}
-
-	void mInfoWindow::updateAllPanelUnits()
-	{
-		//材料
-		if (_materialPanel)
-			_materialPanel->updatePanelUnit();
-	}
-
-	/********************* 多体动力学：入口实现（面板经ensurePanel懒加载，迁移自RebuildMotion） **********************/
-	void mInfoWindow::createMotionBody()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionBodyPanel).get());
-		ensurePanel(_motionBodyPanel)->newMotionBodyPanel();
-	}
-
-	//批量定义运动体：进面板选部件子集（列表/视口拾取），确定逐部件 1:1 建体
-	void mInfoWindow::createMotionBodyBatch()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionBodyBatchPanel).get());
-		ensurePanel(_motionBodyBatchPanel)->newBatchPanel();
-	}
-
-	//一键生成运动体：当前模型全部部件直接建体，不进面板
-	//（运动体名=部件名，重名自动 -x 后缀；已归属部件跳过）
-	void mInfoWindow::createMotionBodyOneKey()
-	{
-		if (!getCVM || !getCVM->getModelData() || !getCVM->getModelData()->getMeshData())
-			return;
-		auto* meshData = getCVM->getModelData()->getMeshData();
-		std::vector<int> partIds;
-		for (const QString& name : meshData->getAllPartNames())
-		{
-			const int partId = meshData->getPartIdByPartName(name);
-			if (partId != -1)
-				partIds.push_back(partId);
-		}
-		if (partIds.empty())
-		{
-			MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-				QString::fromUtf8("当前模型没有部件，无法生成运动体"));
-			return;
-		}
-		QStringList skipped;
-		const int created = mMotionBodyBatchPanel::batchCreateMotionBodies(partIds, &skipped);
-		QString msg = QString::fromUtf8("一键生成 %1 个运动体（部件同名，重名自动加 -x 后缀）").arg(created);
-		if (!skipped.isEmpty())
-			msg += QString::fromUtf8("；跳过已归属部件：%1").arg(skipped.join(", "));
-		MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(msg);
-	}
-
-	void mInfoWindow::editMotionBody(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionBodyPanel).get());
-		ensurePanel(_motionBodyPanel)->editMotionBodyPanel(id);
-	}
-
-	void mInfoWindow::unEditMotion()
-	{
-		//与材料等面板一致的守卫：仅对处于编辑会话中的面板执行退出清理，
-		//避免对从未进入编辑的面板做无谓的拾取失活/渲染清理
-		if (_motionBodyPanel && _motionBodyPanel->isEditing()) _motionBodyPanel->uneditMotionBodyPanel();
-		if (_motionBodyBatchPanel && _motionBodyBatchPanel->isEditing()) _motionBodyBatchPanel->uneditBatchPanel();
-		if (_motionJointPanel && _motionJointPanel->isEditing()) _motionJointPanel->uneditMotionJointPanel();
-		if (_motionCouplingPanel && _motionCouplingPanel->isEditing()) _motionCouplingPanel->uneditMotionCouplingPanel();
-		if (_motionDrivePanel && _motionDrivePanel->isEditing()) _motionDrivePanel->uneditMotionDrivePanel();
-		if (_motionScenarioPanel && _motionScenarioPanel->isEditing()) _motionScenarioPanel->uneditMotionScenarioPanel();
-		if (_motionMarkerPanel && _motionMarkerPanel->isEditing()) _motionMarkerPanel->uneditMotionMarkerPanel();
-		if (_motionVectorForcePanel && _motionVectorForcePanel->isEditing()) _motionVectorForcePanel->uneditMotionVectorForcePanel();
-		if (_motionContactPanel && _motionContactPanel->isEditing()) _motionContactPanel->uneditMotionContactPanel();
-		if (_motionSpringPanel && _motionSpringPanel->isEditing()) _motionSpringPanel->uneditMotionSpringPanel();
-		if (_motionAnimationPanel && _motionAnimationPanel->isEditing()) _motionAnimationPanel->uneditAnimationPanel();
-		if (_motionLoadExportPanel && _motionLoadExportPanel->isEditing()) _motionLoadExportPanel->uneditLoadExportPanel();
-		if (_motionCurvePanel && _motionCurvePanel->isEditing()) _motionCurvePanel->uneditMotionCurvePanel();
-		if (_motionControlInputPanel && _motionControlInputPanel->isEditing()) _motionControlInputPanel->uneditControlInputPanel();
-		if (_motionElectroImportPanel && _motionElectroImportPanel->isEditing()) _motionElectroImportPanel->uneditElectroImportPanel();
-		if (_motionElectroExportPanel && _motionElectroExportPanel->isEditing()) _motionElectroExportPanel->uneditElectroExportPanel();
-		if (_motionHydraulicPanel && _motionHydraulicPanel->isEditing()) _motionHydraulicPanel->uneditHydraulicPanel();
-		if (_motionRLPanel && _motionRLPanel->isEditing()) _motionRLPanel->uneditRLPanel();
-		if (_motionSensorPanel && _motionSensorPanel->isEditing()) _motionSensorPanel->uneditMotionSensorPanel();
-		if (_motionControllerPanel && _motionControllerPanel->isEditing()) _motionControllerPanel->uneditMotionControllerPanel();
-		if (_motionAutoFlexPanel && _motionAutoFlexPanel->isEditing()) _motionAutoFlexPanel->uneditMotionAutoFlexPanel();
-	}
-
-	void mInfoWindow::createMotionJoint(MxFunctions::JointType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionJointPanel).get());
-		ensurePanel(_motionJointPanel)->newMotionJointPanel(type);
-	}
-
-	void mInfoWindow::editMotionJoint(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionJointPanel).get());
-		ensurePanel(_motionJointPanel)->editMotionJointPanel(id);
-	}
-
-	void mInfoWindow::createMotionCoupling(MxFunctions::CouplingType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionCouplingPanel).get());
-		ensurePanel(_motionCouplingPanel)->newMotionCouplingPanel(type);
-	}
-
-	void mInfoWindow::editMotionCoupling(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionCouplingPanel).get());
-		ensurePanel(_motionCouplingPanel)->editMotionCouplingPanel(id);
-	}
-
-	void mInfoWindow::createMotionDrive(MxFunctions::DriveTargetType type, MechMotionData::DriveControlMode mode)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionDrivePanel).get());
-		ensurePanel(_motionDrivePanel)->newMotionDrivePanel(type, mode);
-	}
-
-	void mInfoWindow::editMotionDrive(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionDrivePanel).get());
-		ensurePanel(_motionDrivePanel)->editMotionDrivePanel(id);
-	}
-
-	void mInfoWindow::createMotionMarker()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionMarkerPanel).get());
-		ensurePanel(_motionMarkerPanel)->newMotionMarkerPanel();
-	}
-
-	void mInfoWindow::editMotionMarker(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionMarkerPanel).get());
-		ensurePanel(_motionMarkerPanel)->editMotionMarkerPanel(id);
-	}
-
-	void mInfoWindow::createMotionVectorForce(MechMotionData::VectorLoadType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionVectorForcePanel).get());
-		ensurePanel(_motionVectorForcePanel)->newMotionVectorForcePanel(type);
-	}
-
-	void mInfoWindow::editMotionVectorForce(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionVectorForcePanel).get());
-		ensurePanel(_motionVectorForcePanel)->editMotionVectorForcePanel(id);
-	}
-
-	void mInfoWindow::createMotionContact(int type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionContactPanel).get());
-		ensurePanel(_motionContactPanel)->newMotionContactPanel(static_cast<MechMotionData::MotionContactType>(type));
-	}
-
-	void mInfoWindow::editMotionContact(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionContactPanel).get());
-		ensurePanel(_motionContactPanel)->editMotionContactPanel(id);
-	}
-
-	void mInfoWindow::createMotionSpring(int type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionSpringPanel).get());
-		ensurePanel(_motionSpringPanel)->newMotionSpringPanel(static_cast<MechMotionData::SpringType>(type));
-	}
-
-	void mInfoWindow::editMotionSpring(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionSpringPanel).get());
-		ensurePanel(_motionSpringPanel)->editMotionSpringPanel(id);
-	}
-
-	void mInfoWindow::createMotionControlInput()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionControlInputPanel).get());
-		ensurePanel(_motionControlInputPanel)->newControlInputPanel();
-	}
-
-	void mInfoWindow::editMotionControlInput(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionControlInputPanel).get());
-		ensurePanel(_motionControlInputPanel)->editControlInputPanel(id);
-	}
-
-	void mInfoWindow::createMotionElectroImport()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroImportPanel).get());
-		ensurePanel(_motionElectroImportPanel)->newElectroImportPanel();
-	}
-
-	void mInfoWindow::editMotionElectroImport(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroImportPanel).get());
-		ensurePanel(_motionElectroImportPanel)->editElectroImportPanel(id);
-	}
-
-	void mInfoWindow::createMotionElectroExport()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroExportPanel).get());
-		ensurePanel(_motionElectroExportPanel)->newElectroExportPanel();
-	}
-
-	void mInfoWindow::editMotionElectroExport(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroExportPanel).get());
-		ensurePanel(_motionElectroExportPanel)->editElectroExportPanel(id);
-	}
-
-	void mInfoWindow::createMotionHydraulic()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionHydraulicPanel).get());
-		ensurePanel(_motionHydraulicPanel)->newHydraulicPanel();
-	}
-
-	void mInfoWindow::editMotionHydraulic(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionHydraulicPanel).get());
-		ensurePanel(_motionHydraulicPanel)->editHydraulicPanel(id);
-	}
-
-	void mInfoWindow::createMotionRL()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionRLPanel).get());
-		ensurePanel(_motionRLPanel)->newRLPanel();
-	}
-
-	void mInfoWindow::editMotionRL(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionRLPanel).get());
-		ensurePanel(_motionRLPanel)->editRLPanel(id);
-	}
-
-	void mInfoWindow::createMotionSensor(MechMotionData::SensorType type)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionSensorPanel).get());
-		ensurePanel(_motionSensorPanel)->newMotionSensorPanel(type);
-	}
-
-	void mInfoWindow::createMotionController()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionControllerPanel).get());
-		ensurePanel(_motionControllerPanel)->newMotionControllerPanel();
-	}
-
-	void mInfoWindow::editMotionSensor(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionSensorPanel).get());
-		ensurePanel(_motionSensorPanel)->editMotionSensorPanel(id);
-	}
-
-	void mInfoWindow::editMotionController(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionControllerPanel).get());
-		ensurePanel(_motionControllerPanel)->editMotionControllerPanel(id);
-	}
-
-	void mInfoWindow::createMotionAutoFlex()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionAutoFlexPanel).get());
-		ensurePanel(_motionAutoFlexPanel)->newMotionAutoFlexPanel();
-	}
-
-	void mInfoWindow::editMotionAutoFlex(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionAutoFlexPanel).get());
-		ensurePanel(_motionAutoFlexPanel)->editMotionAutoFlexPanel(id);
-	}
-
-	void mInfoWindow::createMotionScenario()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionScenarioPanel).get());
-		ensurePanel(_motionScenarioPanel)->newMotionScenarioPanel();
-	}
-
-	void mInfoWindow::editMotionScenario(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionScenarioPanel).get());
-		ensurePanel(_motionScenarioPanel)->editMotionScenarioPanel(id);
-	}
-
-	void mInfoWindow::solveMotionScenario(int id)
-	{
-		ensurePanel(_motionScenarioPanel)->onStartSolve(id);
-	}
-
-	void mInfoWindow::editMotionAnimation(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionAnimationPanel).get());
-		ensurePanel(_motionAnimationPanel)->editAnimationPanel(id);
-	}
-
-	void mInfoWindow::editMotionLoadExport(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionLoadExportPanel).get());
-		ensurePanel(_motionLoadExportPanel)->editLoadExportPanel(id);
-	}
-
-	void mInfoWindow::createMotionCurveSelector(int scenarioId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		ensurePanel(_motionCurvePanel)->newMotionCurvePanel();
-		ensurePanel(_motionCurvePanel)->editMotionCurvePanel(scenarioId);
-		this->setMainWidget(ensurePanel(_motionCurvePanel).get());
-	}
-
-	void mInfoWindow::editMotionCurveSelector(int scenarioId)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		//先确保面板已创建再进入编辑：首次点击"曲线"节点时面板尚未懒加载，
-		//若先调 edit 会被空指针守卫跳过，导致 m_scenarioId 失效、添加曲线静默无效
-		this->setMainWidget(ensurePanel(_motionCurvePanel).get());
-		ensurePanel(_motionCurvePanel)->editMotionCurvePanel(scenarioId);
-	}
-
-	//控制输入/机电耦合/液压/强化学习/系统建模工具（Ribbon调用，无Motion前缀历史命名）
-	void mInfoWindow::createControlInput()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionControlInputPanel).get());
-		ensurePanel(_motionControlInputPanel)->newControlInputPanel();
-	}
-	void mInfoWindow::editControlInput(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionControlInputPanel).get());
-		ensurePanel(_motionControlInputPanel)->editControlInputPanel(id);
-	}
-	void mInfoWindow::uneditControlInput()
-	{
-		if (_motionControlInputPanel) _motionControlInputPanel->uneditControlInputPanel();
-	}
-
-	void mInfoWindow::createElectroImport()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroImportPanel).get());
-		ensurePanel(_motionElectroImportPanel)->newElectroImportPanel();
-	}
-	void mInfoWindow::editElectroImport(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroImportPanel).get());
-		ensurePanel(_motionElectroImportPanel)->editElectroImportPanel(id);
-	}
-	void mInfoWindow::uneditElectroImport()
-	{
-		if (_motionElectroImportPanel) _motionElectroImportPanel->uneditElectroImportPanel();
-	}
-
-	void mInfoWindow::createElectroExport()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroExportPanel).get());
-		ensurePanel(_motionElectroExportPanel)->newElectroExportPanel();
-	}
-	void mInfoWindow::editElectroExport(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionElectroExportPanel).get());
-		ensurePanel(_motionElectroExportPanel)->editElectroExportPanel(id);
-	}
-	void mInfoWindow::uneditElectroExport()
-	{
-		if (_motionElectroExportPanel) _motionElectroExportPanel->uneditElectroExportPanel();
-	}
-
-	void mInfoWindow::createHydraulic()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionHydraulicPanel).get());
-		ensurePanel(_motionHydraulicPanel)->newHydraulicPanel();
-	}
-	void mInfoWindow::editHydraulic(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionHydraulicPanel).get());
-		ensurePanel(_motionHydraulicPanel)->editHydraulicPanel(id);
-	}
-	void mInfoWindow::uneditHydraulic()
-	{
-		if (_motionHydraulicPanel) _motionHydraulicPanel->uneditHydraulicPanel();
-	}
-
-	void mInfoWindow::createRLPanel()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionRLPanel).get());
-		ensurePanel(_motionRLPanel)->newRLPanel();
-	}
-	void mInfoWindow::editRLPanel(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionRLPanel).get());
-		ensurePanel(_motionRLPanel)->editRLPanel(id);
-	}
-	void mInfoWindow::uneditRLPanel()
-	{
-		if (_motionRLPanel) _motionRLPanel->uneditRLPanel();
-	}
-
-	void mInfoWindow::createMechanism()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionMechanismPanel).get());
-		ensurePanel(_motionMechanismPanel)->newMechanismPanel();
-	}
-	void mInfoWindow::editMechanism(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionMechanismPanel).get());
-		ensurePanel(_motionMechanismPanel)->editMechanismPanel(id);
-	}
-	void mInfoWindow::uneditMechanism()
-	{
-		if (_motionMechanismPanel) _motionMechanismPanel->uneditMechanismPanel();
-	}
-
-	void mInfoWindow::createTransmission()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionTransmissionPanel).get());
-		ensurePanel(_motionTransmissionPanel)->newTransmissionPanel();
-	}
-	void mInfoWindow::editTransmission(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionTransmissionPanel).get());
-		ensurePanel(_motionTransmissionPanel)->editTransmissionPanel(id);
-	}
-	void mInfoWindow::uneditTransmission()
-	{
-		if (_motionTransmissionPanel) _motionTransmissionPanel->uneditTransmissionPanel();
-	}
-
-	void mInfoWindow::createMechElecHyd()
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionMechElecHydPanel).get());
-		ensurePanel(_motionMechElecHydPanel)->newMechElecHydPanel();
-	}
-	void mInfoWindow::editMechElecHyd(int id)
-	{
-		mDockLayoutManager::getInstance()->activateDock("Info");
-		this->setMainWidget(ensurePanel(_motionMechElecHydPanel).get());
-		ensurePanel(_motionMechElecHydPanel)->editMechElecHydPanel(id);
-	}
-	void mInfoWindow::uneditMechElecHyd()
-	{
-		if (_motionMechElecHydPanel) _motionMechElecHydPanel->uneditMechElecHydPanel();
 	}
 
 	/* ---------- FoldTable ---------- */

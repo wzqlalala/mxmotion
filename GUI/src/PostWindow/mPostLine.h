@@ -12,9 +12,10 @@
 
 #include "mPanelBase.h"
 #include "mCalcLineEdit.h"
+#include "mColorButton.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
+
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -22,7 +23,6 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
-using namespace PostData;
 
 namespace PostWindow
 {
@@ -60,7 +60,7 @@ namespace PostWindow
 		QPointer<mxr::REBUILD_PostRend>			_curPostRend{};					//当前激活窗口
 
 		QVBoxLayout*							_mainLayout;
-        QToolButton*                            _btnColor;
+        mColorButton*                           _btnColor;
         QSlider*                                _sliderTransparency;
         QSpinBox*                               _spinTransparency;
         QSpinBox*                               _spinWidth;

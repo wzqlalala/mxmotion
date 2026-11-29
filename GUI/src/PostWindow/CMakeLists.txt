@@ -36,6 +36,10 @@ qt5_add_resources(_resource ${_qrc})
 file(GLOB _ui "*.ui")
 file(GLOB _header "*.h")
 file(GLOB _source "*.cpp")
+#合流 2026-11-19：团队"统一取值 provider"（mPostValueProvider.cpp）整件建立在
+# mPostDataBase/native/vtk 读取器上（X1 已随库族退役断供），include 已删头不可编译——
+# 从构建摘除留盘（W3/W4 恢复点知情项，见 merge2-report 损耗清单）
+list(REMOVE_ITEM _source "${CMAKE_CURRENT_SOURCE_DIR}/mPostValueProvider.cpp")
 #派生工况公共数据层子目录（2026-11-12 批次A0；GLOB 不递归须单列）
 file(GLOB _derived_header "DerivedCase/*.h")
 file(GLOB _derived_source "DerivedCase/*.cpp")
@@ -62,7 +66,7 @@ target_compile_definitions(PostWindow PRIVATE "MPOSTWINDOW_LIB")
 
 list(APPEND _depend_library ${CurrentModel}Common ${CurrentModel}PreData ${CurrentModel}IOFile PostCommon PostIOFile PostCurve GUIFoundation CommonWidgets)
 list(APPEND _runtimes_libraries
-	Qt5::Core Qt5::Gui Qt5::Widgets Qt5::WebEngineWidgets MxFunctions MechModelData CommonData MeshData PostData MxRenderLib PlotView Qwt ffmpeg  # ModelData->MechModelData：本工作区 Basic 仓 target 带 Mech 前缀
+	Qt5::Core Qt5::Gui Qt5::Widgets Qt5::WebEngineWidgets MxFunctions ModelData CommonData MeshData PostData MxRenderLib PlotView Qwt ffmpeg
 )
 
 #-----------------------------------------------------------------------------
@@ -77,6 +81,9 @@ target_link_libraries(PostWindow PRIVATE
 	PchReader::PchReader     # PostCurve公共头（mOpenCurveDlg.h等）引用PchReader头
 	InteractionCore          # 标注族面板（mPostArrow/Line/Log/Text）用 mxr::Interaction 注释工具
 	MXGeoManager             # mPostMeasureTool 用 MGeoManager::GeoManager 测量（体积/面积）
+	PostBridge               # 派生工况镜像登记（批0 F1）：引擎/面板写点旁镜像进 PostCorpus，
+	                         # 需要 PostBridge/PostCorpus.h 完整定义（BasicData 安装树接口集；
+	                         # PostIOFile 对它的 PRIVATE 链接不向本模块传播 include 路径）
 
 	LayoutSystem             # v1.3 实时动画停靠页签（mPost3DResult）直用 ads API（QtAds::QtAds 别名，GUIFoundation 同款）
 	APIServer                # mPostAutoTestAPIRegistrar 向调度器注册测试数据抽取 API（目标生成期前向解析，无环）

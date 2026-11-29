@@ -6,15 +6,12 @@
 
 //QT
 #include <QWidget>
-#include <QGridLayout>
+#include <QVBoxLayout>
 #include <QLabel>
-#include <QPointer>
 
 #include "mPanelBase.h"
-#include "mCalcLineEdit.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mAnimationRecordWidget.h"
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -24,6 +21,10 @@ using namespace MechMainWindow;
 
 namespace PostWindow
 {
+	//2026-11-24 面板精简（用户裁定）：分辨率/背景颜色/"范围"组随离线录制引擎
+	//（RecordAnimation 的 setAnimationSize/背景色/setAnimationRect 入参）一并退役
+	//——导出改道主视口截帧+ffmpeg 共用链（mPostExportWordPanel::exportAnimationFrames）
+	//后这些参数不再有映射对象。保留帧范围/帧速率/格式/保存位置
 	class MPOSTWINDOW_EXPORT mPostCustomVideoPanel : public mPanelBase
 	{
 		Q_OBJECT
@@ -36,83 +37,38 @@ namespace PostWindow
 		//设置结束帧
 		void setEndFrame(int val);
 
-		//导出视频
+		//导出视频（动画页"导出视频"入口：帧域取动画面板起止帧，其余取面板当前值）
 		void slot_aniExportVideo();
 
-		//更新面板数据
+		//更新面板数据（打开入口调用：视口绑定兜底+帧域初始化+保存位置回填）
 		void updateVideoPanel();
 
 		//更新视频文件名
 		QString getNextVideoFilename(const QString& dirPath, const QString& prefix = "视频-", const QString& ext = "avi");
 
-		//重新绘制录制窗口
-		void rePainterRecordWindow();
+	private:
+		//渲染器解析：先按 _curViewName（动画面板广播）查，查不到回落当前激活视口并
+		//收养其名（mPostDeformation 同款惯例）——结果页直接打开面板时无人广播，
+		//旧实现静默早退即"点击导出无效果"的根因
+		REBUILD_PostRend* resolvePostRend();
 
-		//录制进行中查询（实时动画 v1.1 录制互斥权威簿记）：引擎链
-		//RecordAnimation 发起成功处置位，signal_EndAnimation 回执复位
-		bool isRecording() const { return _isStart; }
-
-	private slots:
-		//设置视口名称
+		//设置视口名称（动画面板广播）
 		void setCurViewName(QString viewname);
-
-		//设置分辨率
-		void slot_setResolution(int f);
-
-		//设置背景颜色
-		void slot_setBackGroundColor();
-
-		//完成信号
-		void slot_EndAnimation();
 
 		//设置路径
 		void slot_setScreenshotPath();
 
-		//自定义视频
+		//自定义视频（面板"导出"按钮：截帧+ffmpeg 共用链）
 		void slot_customVideo();
 
-		//设置选择截屏范围
-		void slot_chooseRange(const QString&);
-
-		//绘制录制窗口
-		void getRecordWindow();
-
-		//获取录制窗口起始坐标以及宽和高
-		void getRecordWindowInfo(QPoint& startPos, int& width, int& height);
-
-		//获取截屏框位置显示
-		void slot_setPos(QPoint startPos, QPoint endPos);
-
-		//输入坐标设置截屏框位置
-		void slot_setRecordCoord();
-		
-	signals:
-
-	protected:
-		void hideEvent(QHideEvent* event) override;
-
 	private:
-		QPointer<mxr::REBUILD_PostRend>			_curPostRend{};					//当前激活窗口
-		QColor									_color{ 255,255,255 };
-		bool									_isStart{ false };				//判断是否为视频功能
-		QString									_filePath;						//视频文件保存路径
-		mAnimationRecordWidget*					_recordWidget{};
-		QPoint									_posF;
-		QPoint									_posS;
-		bool									_recordFlag{ false };			//标记截图框是否显示
+		QString									_filePath;						//视频文件保存路径（导出成功后刷新下一文件名）
 
 		QVBoxLayout*							_mainLayout;
-		QSpinBox*								_spinResolution;
 		QSpinBox*								_spinFrameStart;
 		QSpinBox*								_spinFrameEnd;
 		QSpinBox*								_spinFrameRate;
 		QComboBox*								_comboVideoType;
-		QPushButton*							_btnBackground;
-		QComboBox*								_comboRange;
-		QSpinBox*								_spinLeftx;
-		QSpinBox*								_spinLefty;
-		QSpinBox*								_spinRightx;
-		QSpinBox*								_spinRighty;
 		QLineEdit*								_lineEditFlieName;
 		QLineEdit*								_lineEditFilePath;
 	};

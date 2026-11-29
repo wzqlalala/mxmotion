@@ -1,5 +1,6 @@
-#include "mDisplayMenuFunction.h"
+﻿#include "mDisplayMenuFunction.h"
 #include "mGlobalSignals.h"
+#include "mCommonFunctions.h"   // unify-addobject-arch：色表值域段经 ColorLegend 台账下发
 #include "mMechGlobalSignals.h"
 #include "mTitleBar.h"
 #include "mCustomTooltip.h"
@@ -19,6 +20,8 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "PickCommonFunction.h"
+#include "mPostBridgeAttach.h"
+#include "mIMxdbFileNewChain.h"   // postRegistryNameOf 过渡折名（X1 1c；1d 末随 db 消亡）   // X0：单元显隐写族分派（V2 编辑口/旧链回落 db）
 //Render
 #include "mxr/view/CCSMRendWidget.h"
 #include "mxr/data/SelectDataStruct.h"
@@ -55,30 +58,30 @@
 #include "mSectionShapeManager.h"
 #include "mSectionShapeBase.h"
 #include "mConnectorBase.h"
+#include "mConnectorSpring.h"
 #include "mConnectorManager.h"
-#include "mElementBase.h"
-#include "mDataElement.h"
  
 //Geo
 #include "mGeoManager.h"
 //#include "mGeometricFeatureAttribute.h" //【OCC摘除·S10/P0-1】死 include（零调用）
 
 //Post
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
-#include "mPostParseMesh.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
+using namespace PostData;
+
 
 #define ep 1e-3
 using namespace mxr;
 using namespace MechPreData;
-using namespace PostData;
-using namespace MechConnectorData;
-using namespace MechElementData;
+using namespace ConnectorData;
 namespace MechMainWindow
 {
+	// X1 1c 过渡：按名折回 db 单点（原 15 处 getCVM->...getPostDatabase(name)
+	// 领取收敛至此，manager 首命中口径）。db 直读回落是 1d 残链清扫面，届时
+	// 本 helper 随 db 侧消亡
+
 	mDisplayMenuFunction* mDisplayMenuFunction::_instance = nullptr;
 	mDisplayMenuFunction* mDisplayMenuFunction::getInstance()
 	{
@@ -245,10 +248,6 @@ namespace MechMainWindow
 		{
 			rend->slotSetTranslate_ByButton(rend->width() * value / 200.0, 0, ModeGeomTransf::LEFT_RIGHT_MOVE);
 		}
-		//slotSetTranslate_ByButton内部不发signal_CameraSync，视口联动需由界面补发（同slot_valueZoom）
-		VMManager->setCameraSyncTimer(500, 30, [rend]() {
-			emit rend->signal_CameraSync();
-			});
 		rend->updatePaint();
 	}
 
@@ -336,29 +335,8 @@ namespace MechMainWindow
 
 			QString postname = postRend->getPostDataName();
 
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			std::set<int>  parts = modelData->getAllPartIDs();
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-			if (show)
-			{
-				currentViewportPrivate->_entityBeam.clear();
-				currentViewportPrivate->_entityBeam.insert(parts.begin(), parts.end());
-				postRender->updateOneModelOperate({ ShowBeamVolume, parts });
-			}
-			else
-			{
-				currentViewportPrivate->_entityShell.clear();
-				postRender->updateOneModelOperate({ ClearBeamVolume, {} });
-			}
-
-			postRend->updatePaint();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -382,29 +360,8 @@ namespace MechMainWindow
 
 			QString postname = postRend->getPostDataName();
 
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			std::set<int>  parts = modelData->getAllPartIDs();
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-			if (show)
-			{
-				currentViewportPrivate->_entityRod.clear();
-				currentViewportPrivate->_entityRod.insert(parts.begin(), parts.end());
-				postRender->updateOneModelOperate({ ShowBarVolume, parts });
-			}
-			else
-			{
-				currentViewportPrivate->_entityRod.clear();
-				postRender->updateOneModelOperate({ ClearBarVolume, {} });
-			}
-
-			postRend->updatePaint();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -423,14 +380,14 @@ namespace MechMainWindow
 				return;
 			}
 			auto& mapRelation = getCVM->getModelData()->getMapRelationManager();
-			auto propertyIds = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getAllProperyID();
+			auto propertyIds = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getAllProperyID();
 			if (show)
 			{
 				viewportPrivate->_entityShell.clear();
 
 				for (auto propertyId : propertyIds)
 				{
-					auto propertyData = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getPropertyData(propertyId);
+					auto propertyData = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getPropertyData(propertyId);
 					if (propertyData == nullptr)
 					{
 						continue;
@@ -458,7 +415,7 @@ namespace MechMainWindow
 				for (auto partId : viewportPrivate->_entityShell)
 				{
 					int propId = mapRelation.getMapRelation<int>({ Physical_Part, partId }, Physical_Property);
-					auto propertyData = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getPropertyData(propId);
+					auto propertyData = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getPropertyData(propId);
 					if (propertyData == nullptr)
 					{
 						continue;
@@ -484,29 +441,8 @@ namespace MechMainWindow
 
 			QString postname = postRend->getPostDataName();
 
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			std::set<int>  parts = modelData->getAllPartIDs();
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-			if (show)
-			{
-				currentViewportPrivate->_entityShell.clear();
-				currentViewportPrivate->_entityShell.insert(parts.begin(), parts.end());
-				postRender->updateOneModelOperate({ ShowShellVolume, parts });
-			}
-			else
-			{
-				currentViewportPrivate->_entityShell.clear();
-				postRender->updateOneModelOperate({ ClearShellVolume, {} });
-			}
-
-			postRend->updatePaint();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -526,17 +462,15 @@ namespace MechMainWindow
 		{
 			return;
 		}
-        mDataElement* elementData = getCVM->getModelData()->getElementData();
-        mMeshData* meshData = getCVM->getModelData()->getMeshData();
 		auto& mapRelation = getCVM->getModelData()->getMapRelationManager();
-		auto propertyNames = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getAllPropertyNamesByTypes(type);
+		auto propertyNames = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getAllPropertyNamesByTypes(type);
 		if (show)
 		{
 			viewportPrivate->_entityRodBeam.clear();
 
 			for (auto propertyName : propertyNames)
 			{
-				auto propertyData = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getPropertyData(propertyName);
+				auto propertyData = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getPropertyData(propertyName);
 				if (propertyData == nullptr)
 				{
 					continue;
@@ -547,7 +481,7 @@ namespace MechMainWindow
 				{
 					continue;
 				}
-				auto sectionShape = getCVM->getModelData()->getManager<MechSectionShapeData::mSectionShapeManager>(Physical_PropertyShape).getSectionShapeData(propShapeId);
+				auto sectionShape = getCVM->getModelData()->getManager<SectionShapeData::mSectionShapeManager>(Physical_PropertyShape).getSectionShapeData(propShapeId);
 				if (!sectionShape)
 				{
 					continue;
@@ -555,7 +489,7 @@ namespace MechMainWindow
 
 				auto partList = mapRelation.getMapRelation<QList<int>>({ Physical_Property, id }, Physical_Part);
 				propertyData->getAngle().toDouble();
-				sectionShape->getSectionShapeType();
+				static_cast<mxr::BeamSectionType>(sectionShape->getSectionShapeType());
 				sectionShape->getParaNoType();
 				std::vector<float> params;
 				const auto& up_vectors = this->getDefaultUpVector(partList.toVector().toStdVector());
@@ -563,43 +497,12 @@ namespace MechMainWindow
 				{
 					params.push_back(param);
 				}
+				int i = 0;
 				for (auto part_id : partList)
 				{
 					viewportPrivate->_entityRodBeam.insert(part_id);
-                    QString partName = meshData->getPartNameByPartId(part_id);
-                    auto meshIds = meshData->getAllShow1DMeshElementID({ partName });
-                    QVector<QVector3D> norms;
-                    for (auto meshId : meshIds)
-                    {
-                        mElementBase* elementBase = elementData->getElementDataByMeshID(meshId.result_id);
-                        mBeamElement* element = dynamic_cast<mBeamElement*>(elementBase);
-                        if (element == nullptr)
-                        {
-                            norms.push_back(QVector3D(0, 0, 0));
-                        }
-                        else
-                        {
-                            if (!element->_node.isEmpty())
-                            {
-                                std::vector<QVector3D> eleCoor = meshData->getCoorsOfEle(meshId);
-                                QVector3D nodeCoor = meshData->getVectorById(element->_node.toInt());
-                                norms.push_back(QVector3D(nodeCoor.x() - eleCoor[0].x(), nodeCoor.y() - eleCoor[0].y(), nodeCoor.z() - eleCoor[0].z()));
-                            }
-                            else if (!element->_beamValue.isEmpty())
-                            {
-                                QStringList list = element->_beamValue.split(",");
-                                QVector3D coor;
-                                if (list.size() >= 3)
-                                {
-                                    coor.setX(list[0].toDouble());
-                                    coor.setY(list[1].toDouble());
-                                    coor.setZ(list[2].toDouble());
-                                }
-                                norms.push_back(coor);
-                            }
-                        }
-                    }
-					getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateBeam(QString("rod_%1").arg(part_id), part_id, static_cast<mxr::BeamSectionType>(sectionShape->getSectionShapeType()), params, mxr::pickRefsOf(meshIds), norms);
+					getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateBeam(QString("rod_%1").arg(part_id), part_id, static_cast<mxr::BeamSectionType>(sectionShape->getSectionShapeType()), params, up_vectors[i], propertyData->getAngle().toDouble());
+					++i;
 				}
 			}
 		}
@@ -608,7 +511,7 @@ namespace MechMainWindow
 			for (auto partId : viewportPrivate->_entityRodBeam)
 			{
 				int propId = mapRelation.getMapRelation<int>({ Physical_Part, partId }, Physical_Property);
-				auto propertyData = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getPropertyData(propId);
+				auto propertyData = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getPropertyData(propId);
 				if (propertyData == nullptr)
 				{
 					continue;
@@ -626,90 +529,104 @@ namespace MechMainWindow
 		getCVM->getPreRenderWidget()->updatePaint();
 	}
 
-	void mDisplayMenuFunction::slot_setAllSpringVisble(bool show, MxFunctions::PropertyType type)
+	void mDisplayMenuFunction::slot_setAllSpringVisble(bool show, MxFunctions::ConnectorType type)
 	{
-		//if (!getCVM)
-		//{
-		//	return;
-		//}
-		//QString name = "spring";
-		//if (type == ViscousDampProperty)
-		//{
-		//	name = "damp";
-		//}
-		//auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (!getCVM)
+		{
+			return;
+		}
+		QString name = "spring";
+		if (type == Connector_Damping)
+		{
+			name = "damp";
+		}
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
 
-		//auto meshData = getCVM->getModelData()->getMeshData();
-		//auto geoDatabase = getCVM->getModelData()->getGeoData();
-		//auto geoManager = getCVM->getModelData()->getGeoManager();
-		//if (viewportPrivate == nullptr)
-		//{
-		//	return;
-		//}
-		//if (show)
-		//{
-		//	if (type == ViscousDampProperty)
-		//	{
-		//		viewportPrivate->_entitySpring.clear();
-		//	}
-		//	else
-		//	{
-		//		viewportPrivate->_entityDamping.clear();
-		//	}
+		auto meshData = getCVM->getModelData()->getMeshData();
+		auto geoDatabase = getCVM->getModelData()->getGeoData();
+		auto geoManager = getCVM->getModelData()->getGeoManager();
+		auto getVertex= [=](std::pair< MxFunctions::PickDataType, int> nodes) {
+			QVector3D vertex;
+			if (nodes.first == PickDataType::Node)
+			{
+				vertex = meshData->getVectorById(nodes.second);
+			}
+			else if (nodes.first == PickDataType::GeoPoint)
+			{
+				auto points = getGEOServer.geoCalculate().CalculateVertexAttr(std::vector<int>{nodes.second});
+				if (points.size() >= 1)
+				{
+					vertex = points.at(0).m_coor;
+				}
+			}
+			return vertex;
+			};
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
+		if (show)
+		{
+			if (type == Connector_Spring)
+			{
+				viewportPrivate->_entitySpring.clear();
+			}
+			else
+			{
+				viewportPrivate->_entityDamping.clear();
+			}
+			auto connectNames = getCVM->getModelData()->getManager<mConnectorManager>(Physical_Connector).getAllConnectorNamesByTypes(Connector_Spring);
+			for (auto connectName : connectNames)
+			{
+				auto connectData = getCVM->getModelData()->getManager<mConnectorManager>(Physical_Connector).getConnectorData(connectName);
+				if (connectData == nullptr)
+				{
+					continue;
+				}
+				if (connectData->getConnectorType() != type)
+				{
+					continue;
+				}
+				int id = connectData->getConnectorId();
+				auto springData = std::dynamic_pointer_cast<mConnectorSpring>(connectData);
+				QVector3D mainVertex = getVertex(springData->mainnodes_id);
+				QVector3D secondVertex = getVertex(springData->subnodes_id);
+				//secondVertex = QVector3D(10, 0, 0);
+				if (type == Connector_Spring)
+				{
+					viewportPrivate->_entitySpring.insert(id);
+				}
+				else
+				{
+					viewportPrivate->_entityDamping.insert(id);
+				}
+				getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateSolid(QString("%1_%2").arg(name).arg(id), QVector3D(1.0, 0, 0), mainVertex, secondVertex, SubstanceType::Spring);
+				
+			}
+		}
+		else
+		{
+			if (type == Connector_Spring)
+			{
+				for (auto id : viewportPrivate->_entitySpring)
+				{
+					getCVM->getPreRenderWidget()->GetBeamSystem()->deleteBeam(QString("spring_%1").arg(id));
+				}
+				viewportPrivate->_entitySpring.clear();
+			}
+			else
+			{
+				for (auto id : viewportPrivate->_entityDamping)
+				{
+					getCVM->getPreRenderWidget()->GetBeamSystem()->deleteBeam(QString("damping_%1").arg(id));
+				}
+				viewportPrivate->_entityDamping.clear();
+			}
 
-  //          auto propertyNames = getCVM->getModelData()->getAllNames(Physical_Property);
-  //          for (auto propertyName : propertyNames)
-  //          {
-  //              auto propertyData = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getPropertyData(propertyName);
-  //              if (propertyData == nullptr)
-  //              {
-  //                  continue;
-  //              }
 
-  //              int id = propertyData->getPropertyId();
-  //              auto partList = getCVM->getModelData()->getMapRelationManager().getMapRelation<QList<int>>({ Physical_Property, id }, Physical_Part);
-  //              if (propertyData->getPropertyType() == Elas1Property || propertyData->getPropertyType() == Spring1Property ||
-  //                  propertyData->getPropertyType() == Spring2Property || propertyData->getPropertyType() == SpringAProperty ||
-  //                  propertyData->getPropertyType() == CbushProperty)
-  //              {
-  //                  for (auto part_id : partList)
-  //                  {
-  //                      viewportPrivate->_entitySpring.insert(part_id);
-  //                      //getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateBeam(QString("%1_%2").arg(name).arg(part_id), part_id);
-  //                  }
-  //              }
-  //              else if (propertyData->getPropertyType() == ViscousDampProperty)
-  //              {
-  //                  for (auto part_id : partList)
-  //                  {
-  //                      viewportPrivate->_entityDamping.insert(part_id);
-  //                      //getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateBeam(QString("%1_%2").arg(name).arg(part_id), part_id);
-  //                  }
-  //              }
+		}
 
-  //          }
-		//}
-		//else
-		//{
-		//	if (type == ViscousDampProperty)
-		//	{
-  //              for (auto id : viewportPrivate->_entityDamping)
-  //              {
-  //                  getCVM->getPreRenderWidget()->GetBeamSystem()->deleteBeam(QString("damp_%1").arg(id));
-  //              }
-  //              viewportPrivate->_entityDamping.clear();
-		//	}
-		//	else
-		//	{
-  //              for (auto id : viewportPrivate->_entitySpring)
-  //              {
-  //                  getCVM->getPreRenderWidget()->GetBeamSystem()->deleteBeam(QString("spring_%1").arg(id));
-  //              }
-  //              viewportPrivate->_entitySpring.clear();
-		//	}
-		//}
-
-		//getCVM->getPreRenderWidget()->updatePaint();
+		getCVM->getPreRenderWidget()->updatePaint();
 	}
 
 	void mDisplayMenuFunction::slot_setEntityVisble(bool show, std::vector<int> partIds)
@@ -727,14 +644,14 @@ namespace MechMainWindow
 				return;
 			}
 			auto& mapRelation = getCVM->getModelData()->getMapRelationManager();
-            mDataElement* elementData = getCVM->getModelData()->getElementData();
-            mMeshData* meshData = getCVM->getModelData()->getMeshData();
+			int i = 0;
+			const auto& up_vectors = this->getDefaultUpVector(partIds);
 			if (show)
 			{
 				for (auto partId : partIds)
 				{
 					int propId = mapRelation.getMapRelation<int>({ Physical_Part, partId }, Physical_Property);
-					auto propertyData = getCVM->getModelData()->getManager<MechPropertyData::mPropertyManager>(Physical_Property).getPropertyData(propId);
+					auto propertyData = getCVM->getModelData()->getManager<PropertyData::mPropertyManager>(Physical_Property).getPropertyData(propId);
 					if (propertyData == nullptr)
 					{
 						continue;
@@ -752,7 +669,7 @@ namespace MechMainWindow
 						{
 							continue;
 						}
-						auto sectionShape = getCVM->getModelData()->getManager<MechSectionShapeData::mSectionShapeManager>(Physical_PropertyShape).getSectionShapeData(propShapeId);
+						auto sectionShape = getCVM->getModelData()->getManager<SectionShapeData::mSectionShapeManager>(Physical_PropertyShape).getSectionShapeData(propShapeId);
 						if (!sectionShape)
 						{
 							continue;
@@ -763,41 +680,9 @@ namespace MechMainWindow
 							params.push_back(param);
 						}
 						viewportPrivate->_entityRodBeam.insert(partId);
-                        QString partName = meshData->getPartNameByPartId(partId);
-                        auto meshIds = meshData->getAllShow1DMeshElementID({ partName });
-                        QVector<QVector3D> norms;
-                        for (auto meshId : meshIds)
-                        {
-                            mElementBase* elementBase = elementData->getElementDataByMeshID(meshId.result_id);
-                            mBeamElement* element = dynamic_cast<mBeamElement*>(elementBase);
-                            if (element == nullptr)
-                            {
-                                norms.push_back(QVector3D(0, 0, 0));
-                            }
-                            else
-                            {
-                                if (!element->_node.isEmpty())
-                                {
-                                    std::vector<QVector3D> eleCoor = meshData->getCoorsOfEle(meshId);
-                                    QVector3D nodeCoor = meshData->getVectorById(element->_node.toInt());
-                                    norms.push_back(QVector3D(nodeCoor.x() - eleCoor[0].x(), nodeCoor.y() - eleCoor[0].y(), nodeCoor.z() - eleCoor[0].z()));
-                                }
-                                else if (!element->_beamValue.isEmpty())
-                                {
-                                    QStringList list = element->_beamValue.split(",");
-                                    QVector3D coor;
-                                    if (list.size() >= 3)
-                                    {
-                                        coor.setX(list[0].toDouble());
-                                        coor.setY(list[1].toDouble());
-                                        coor.setZ(list[2].toDouble());
-                                    }
-                                    norms.push_back(coor);
-                                }
-                            }
-                        }
-                        getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateBeam(QString("rod_%1").arg(partId), partId, static_cast<mxr::BeamSectionType>(sectionShape->getSectionShapeType()), params, mxr::pickRefsOf(meshIds), norms);
+						getCVM->getPreRenderWidget()->GetBeamSystem()->createOrUpdateBeam(QString("rod_%1").arg(partId), partId, static_cast<mxr::BeamSectionType>(sectionShape->getSectionShapeType()), params, up_vectors[i], propertyData->getAngle().toDouble());
 					}
+					++i;
 				}
 			}
 			else
@@ -827,60 +712,8 @@ namespace MechMainWindow
 
 			QString postname = postRend->getPostDataName();
 
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			std::set<int>  parts;
-			parts.insert(partIds.begin(), partIds.end());
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-			if (show)
-			{
-				currentViewportPrivate->_entityShell.insert(parts.begin(), parts.end());
-				currentViewportPrivate->_entityBeam.insert(parts.begin(), parts.end());
-				currentViewportPrivate->_entityRod.insert(parts.begin(), parts.end());
-				postRender->updateOneModelOperate({ ShowShellVolume, parts });
-				postRender->updateOneModelOperate({ ShowBeamVolume, parts });
-				postRender->updateOneModelOperate({ ShowBarVolume, parts });
-			}
-			else
-			{
-				currentViewportPrivate->_entityShell.erase(parts.begin(), parts.end());
-				currentViewportPrivate->_entityBeam.erase(parts.begin(), parts.end());
-				currentViewportPrivate->_entityRod.erase(parts.begin(), parts.end());
-
-				if (currentViewportPrivate->_entityShell.size() == 0)
-				{
-					postRender->updateOneModelOperate({ ClearShellVolume ,{ }});
-				}
-				else
-				{
-					postRender->updateOneModelOperate({ ShowShellVolume, currentViewportPrivate->_entityShell });
-				}
-
-				if (currentViewportPrivate->_entityBeam.size() == 0)
-				{
-					postRender->updateOneModelOperate({ ClearBeamVolume ,{ } });
-				}
-				else
-				{
-					postRender->updateOneModelOperate({ ShowBeamVolume, currentViewportPrivate->_entityBeam });
-				}
-
-
-				if (currentViewportPrivate->_entityRod.size() == 0)
-				{
-					postRender->updateOneModelOperate({ ClearBarVolume ,{ } });
-				}
-				else
-				{
-					postRender->updateOneModelOperate({ ShowBarVolume, currentViewportPrivate->_entityRod });
-				}
-			}
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -951,66 +784,8 @@ namespace MechMainWindow
 
 			QString postname = postRend->getPostDataName();
 
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			const QHash<int, QVector3D> dis = postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
-			QVector3D deformationScale = guidata->_deformFactor;
-
-			auto currentViewportPrivate = VMManager->getCurrentViewportPrivate();
-
-			std::vector<MeshSelectInfoData> res;
-			std::set<int> ids;
-			int pickNum = 0;
-			auto pickType = getCVM->getPostPickDataType(pickNum);
-			if (pickType == PickDataType::Node)
-			{
-				res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshNode);
-				for (auto r : res)
-				{
-					ids.insert(r.data_id.element_id);
-				}
-
-				currentViewportPrivate->_nodeIdVertexs.clear();
-				for (int id : ids)
-				{
-					int cid = modelData->_nodedata.nodeidmap.value(id);
-					auto nodecoordinate = modelData->getVector(cid);
-					QVector3D vertex = nodecoordinate + deformationScale * dis.value(cid);
-
-					currentViewportPrivate->_nodeIdVertexs[id] = vertex;
-				}
-			}
-			else if (pickType == PickDataType::Element)
-			{
-				res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshElement);
-				for (auto r : res)
-				{
-					ids.insert(r.data_id.element_id);
-				}
-
-				currentViewportPrivate->_eleIdVertexs.clear();
-				for (int id : ids)
-				{
-					int element = id;
-					int partid = modelData->getPartIDByEleID(element);
-					QList<int> nodeid = modelData->getElementNodeId(partid, element);
-
-					QVector3D vertex;
-					for (int id : nodeid)
-					{
-						vertex += modelData->getCoordinates(id) + deformationScale * dis.value(id);
-					}
-					vertex = vertex / float(nodeid.size());
-					currentViewportPrivate->_eleIdVertexs[id] = vertex;
-				}
-			}
-			updateNodeEleLabel();
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1070,47 +845,8 @@ namespace MechMainWindow
 
 			QString postname = postRend->getPostDataName();
 
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			const QHash<int, QVector3D> dis = postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
-			QVector3D deformationScale = guidata->_deformFactor;
-
-			auto currentViewportPrivate = VMManager->getCurrentViewportPrivate();
-
-			std::vector<MeshSelectInfoData> res;
-			std::set<int> ids;
-			int pickNum = 0;
-			auto pickType = getCVM->getPostPickDataType(pickNum);
-			if (pickType == PickDataType::Node)
-			{
-				res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshNode);
-				for (int i = 0; i < pickNum; i++)
-				{
-					int nodeId = res.at(i).data_id.element_id;
-					currentViewportPrivate->_nodeIdVertexs.remove(nodeId);
-				}
-			}
-			else if (pickType == PickDataType::Element)
-			{
-				res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshElement);
-				for (auto r : res)
-				{
-					ids.insert(r.data_id.element_id);
-				}
-
-				for (int i = 0; i < pickNum; i++)
-				{
-					int nodeId = res.at(i).data_id.element_id;
-					currentViewportPrivate->_eleIdVertexs.remove(nodeId);
-				}
-			}
-			updateNodeEleLabel();
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1187,59 +923,8 @@ namespace MechMainWindow
 			if (guidata == nullptr) return;
 
 			QString postname = postRend->getPostDataName();
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			int pickNum = 0;
-			std::vector<MeshSelectInfoData> res;
-			PickDataType pickType = getCVM->getPostPickDataType(pickNum);
-			if (pickNum == 0) return;
-
-			if (pickType == PickDataType::Element )
-			{
-				std::vector<MeshSelectInfoData> res = postRend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshElement);
-				QHash<int, QList<int>> partEles{};
-				for (auto r : res)
-				{
-					if (partEles.constFind(r.part_id) != partEles.cend())
-					{
-						partEles[r.part_id].append(r.data_id.element_id);
-					}
-					else
-					{
-						QList<int> eleids{};
-						eleids.append(r.data_id.element_id);
-						partEles.insert(r.part_id, eleids);
-					}
-				}
-
-				auto it = partEles.begin();
-				while (it != partEles.end())
-				{
-					postDB->setEleVisual(postRend->getViewportName(), it.key(), it.value(), false);
-					++it;
-				}
-
-				QString filePath = postDB->getFile();
-				mPostParseMesh* parse = new mPostParseMesh(this);
-				parse->ParseMesh(modelData);
-
-				auto* rebuildProxy = postRender->frameProxy(postRender->currentFrame());   // S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())（F8：换帧/重装载后重取）
-				if (rebuildProxy != nullptr)
-					rebuildProxy->getModelRenderDataProxy()->RebuildModelData();
-				postRender->updateAllModelOperate(ImportOperate);
-				postRender->updateAllModelOperate(UpdateMinMax);
-				postRend->update();
-				updateMaxAndMinData();
-
-				delete parse;
-				parse = nullptr;
-			}
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1285,62 +970,8 @@ namespace MechMainWindow
 			if (guidata == nullptr) return;
 
 			QString postname = postRend->getPostDataName();
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			postDB->setAllEleShow(postRend->getViewportName());
-			modelData->setEleReserveShow(postRend->getViewportName());
-
-			int pickNum = 0;
-			std::vector<MeshSelectInfoData> res;
-			PickDataType pickType = getCVM->getPostPickDataType(pickNum);
-			if (pickNum == 0) return;
-
-			if (pickType == PickDataType::Element)
-			{
-				std::vector<MeshSelectInfoData> res = postRend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshElement);
-				QHash<int, QList<int>> partEles{};
-				for (auto r : res)
-				{
-					if (partEles.constFind(r.part_id) != partEles.cend())
-					{
-						partEles[r.part_id].append(r.data_id.element_id);
-					}
-					else
-					{
-						QList<int> eleids{};
-						eleids.append(r.data_id.element_id);
-						partEles.insert(r.part_id, eleids);
-					}
-				}
-
-				auto it = partEles.begin();
-				while (it != partEles.end())
-				{
-					postDB->setEleVisual(postRend->getViewportName(), it.key(), it.value(), true);
-					++it;
-				}
-
-				QString filePath = postDB->getFile();
-				mPostParseMesh* parse = new mPostParseMesh(this);
-				parse->ParseMesh(modelData);
-
-				auto* rebuildProxy = postRender->frameProxy(postRender->currentFrame());   // S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())（F8：换帧/重装载后重取）
-				if (rebuildProxy != nullptr)
-					rebuildProxy->getModelRenderDataProxy()->RebuildModelData();
-				postRender->updateAllModelOperate(ImportOperate);
-				postRender->updateAllModelOperate(UpdateMinMax);
-				postRend->updatePaint();
-				updateMaxAndMinData();
-
-				delete parse;
-				parse = nullptr;
-			}
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1371,30 +1002,8 @@ namespace MechMainWindow
 			if (guidata == nullptr) return;
 
 			QString postname = postRend->getPostDataName();
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-			modelData->setEleReserveShow(postRend->getViewportName());
-
-			QString filePath = postDB->getFile();
-			mPostParseMesh* parse = new mPostParseMesh(this);
-			parse->ParseMesh(modelData);
-
-			auto* rebuildProxy = postRender->frameProxy(postRender->currentFrame());   // S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())（F8：换帧/重装载后重取）
-			if (rebuildProxy != nullptr)
-				rebuildProxy->getModelRenderDataProxy()->RebuildModelData();
-			postRender->updateAllModelOperate(ImportOperate);
-			postRender->updateAllModelOperate(UpdateMinMax);
-			postRender->updateHighLightRender();
-			postRend->update();
-			updateMaxAndMinData();
-			delete parse;
-			parse = nullptr;
-
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1425,30 +1034,8 @@ namespace MechMainWindow
 			if (guidata == nullptr) return;
 
 			QString postname = postRend->getPostDataName();
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-			if (postDB == nullptr)
-				return;
-
-			mPostModelData* modelData = postDB->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr) return;
-
-			postDB->setAllEleShow(postRend->getViewportName());
-
-			QString filePath = postDB->getFile();
-			mPostParseMesh* parse = new mPostParseMesh(this);
-			parse->ParseMesh(modelData);
-
-			auto* rebuildProxy = postRender->frameProxy(postRender->currentFrame());   // S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())（F8：换帧/重装载后重取）
-			if (rebuildProxy != nullptr)
-				rebuildProxy->getModelRenderDataProxy()->RebuildModelData();
-			postRender->updateAllModelOperate(ImportOperate);
-			postRender->updateAllModelOperate(UpdateMinMax);
-			postRend->update();
-			updateMaxAndMinData();
-			delete parse;
-			parse = nullptr;
-
-			getCVM->clearPick();
+			// X1 件2：部件集源（db getAllPartIDs）随库族退役，本槽坍缩早退（X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1472,19 +1059,8 @@ namespace MechMainWindow
 		{
 			REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 			QString postName = postRend->getPostDataName();
-			QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-			if (modeldb == nullptr)
-				return;
-
-			mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-			if (guidata == nullptr) return;
-
-			auto freeNodes = modeldb->getFreeNodes(guidata->_cloudFrame);
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-			currentViewportPrivate->_showFreeNode.clear();
-			currentViewportPrivate->_showFreeNode.insert(freeNodes.begin(), freeNodes.end());
-			updateFreeNodeShow(currentViewportPrivate);
+			// X1 件2：db 自由节点表随库族退役，删除链坍缩早退（known-diff，X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1506,16 +1082,8 @@ namespace MechMainWindow
 		{
 			REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 			QString postName = postRend->getPostDataName();
-			QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-			if (modeldb == nullptr)
-				return;
-
-			mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-			if (guidata == nullptr) return;
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-			currentViewportPrivate->_showFreeNode.clear();
-			updateFreeNodeShow(currentViewportPrivate);
+			// X1 件2：db 自由节点表随库族退役，删除链坍缩早退（known-diff，X2 手测清单）。
+			return;
 		}
 
 	}
@@ -1564,39 +1132,8 @@ namespace MechMainWindow
 		{
 			REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 			QString postName = postRend->getPostDataName();
-			QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-			if (modeldb == nullptr)
-				return;
-			mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-			if (guidata == nullptr) return;
-			auto freeNodes = modeldb->getFreeNodes(guidata->_cloudFrame);
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-
-			int pickNum = 0;
-			auto pickType = getCVM->getCurrentPickDataType(pickNum);
-			if (pickNum == 0) return;
-
-			if (pickType == PickDataType::Node)
-			{
-				std::vector<MeshSelectInfoData> res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshNode);
-				std::vector<int> nodeIds;
-				for (int i = 0; i < pickNum; i++)
-				{
-					int nodeId = res.at(i).data_id.element_id;
-					if (std::find(freeNodes.begin(), freeNodes.end(), nodeId) != freeNodes.end())
-					{
-						nodeIds.push_back(nodeId);
-					}
-				}
-
-				for (auto id : nodeIds)
-				{
-					currentViewportPrivate->_showFreeNode.insert(id);
-				}
-			}
-			updateFreeNodeShow(currentViewportPrivate);
-			getCVM->clearPick();
+			// X1 件2：db 自由节点表随库族退役，删除链坍缩早退（known-diff，X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1636,44 +1173,8 @@ namespace MechMainWindow
 		{
 			REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 			QString postName = postRend->getPostDataName();
-			QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-			if (modeldb == nullptr)
-				return;
-			mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-			if (guidata == nullptr) return;
-			auto freeNodes = modeldb->getFreeNodes(guidata->_cloudFrame);
-
-			mPostModelData* modeldata = modeldb->getModelData(guidata->_cloudFrame);
-			if (modeldata == nullptr) return;
-
-			int pickNum = 0;
-			auto pickType = getCVM->getPostPickDataType(pickNum);
-			if (pickNum == 0)	return;
-
-			auto currentViewportPrivate = dynamic_cast<MechPreData::mPostViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-
-			std::vector<int> pickIDs;
-			if (pickType == PickDataType::Node)
-			{
-				std::vector<MeshSelectInfoData> res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshNode);
-				std::vector<int> nodeIds;
-				for (int i = 0; i < pickNum; i++)
-				{
-					int nodeId = res.at(i).data_id.element_id;
-					int cID = modeldata->_nodedata.nodeidmap.value(nodeId);
-					if (std::find(freeNodes.begin(), freeNodes.end(), cID) != freeNodes.end())
-					{
-						nodeIds.push_back(cID);
-					}
-				}
-
-				for (auto id : nodeIds)
-				{
-					currentViewportPrivate->_showFreeNode.erase(id);
-				}
-			}
-			updateFreeNodeShow(currentViewportPrivate);
-			getCVM->clearPick();
+			// X1 件2：db 自由节点表随库族退役，删除链坍缩早退（known-diff，X2 手测清单）。
+			return;
 		}
 	}
 
@@ -1850,17 +1351,12 @@ namespace MechMainWindow
 		{
 			REBUILD_PostRend* postRend =  dynamic_cast<mxr::REBUILD_PostRend*>(viewportPrivate->getRendWidget());
 			QString postName = postRend->getPostDataName();
-			QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
 			
 			mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
 			if (guidata == nullptr) return;
 
-			mPostModelData* modeldata = postDB->getModelData(guidata->_cloudFrame);
+			// X1 件2：db 坐标口随库族退役，顶点表恒空（自由节点显示恒空 known-diff）。
 			QVector<QVector3D> vertexs;
-			for (auto id : viewportPrivate->_showFreeNode)
-			{
-				vertexs.append(modeldata->getCoordinates(id));
-			}
 			viewportPrivate->getRendWidget()->getCommonShapeRender()->appendPoint("freeNode", vertexs, QVector3D(108 / 255.0, 181 / 255.0, 1.0));
 			viewportPrivate->getRendWidget()->updatePaint();
 		}
@@ -1897,7 +1393,7 @@ namespace MechMainWindow
 				if (meshIds.size() > 0)
 				{
 					RenderPickResultData resultData;
-					resultData.result_id = meshIds.at(0);
+					resultData.result_id = meshIds.at(i);
 					resultData.part_id = partId;
 					std::vector<QVector3D> nodeVertexs = meshData->getCoorsOfEle(resultData);
 					if (nodeVertexs.size() >= 2)
@@ -1905,7 +1401,7 @@ namespace MechMainWindow
 						if (areVectorsParallel(nodeVertexs.at(1) - nodeVertexs.at(0), vecs[i]))
 						{
 							vecs[i] = QVector3D(0, 1, 0);
-                            continue;
+							break;
 
 						}
 					}
@@ -1920,7 +1416,7 @@ namespace MechMainWindow
 					if (areVectorsParallel(vec.m_dir, vecs.at(i)))
 					{
 						vecs[i] = QVector3D(0, 1, 0);
-                        continue;
+						break;
 					}
 				}
 			}
@@ -1970,11 +1466,34 @@ namespace MechMainWindow
 				mGlobalSignals::getInstance()->outputMessageSig(QString("最大值不能小于最小值！"));
 				return;
 			}
-			postRender->getColorTableWindow()->setValueMinMax(postRender->currentFrame(), maxval, minval);
+			{   // 现状首笔窗写（原行含 S5 备注则随段注保留）
+			    // 色表值域收编（C4 双效点·窗写段，与本函数伴生 setMinMaxData 成对）
+			    mxr::ColorLegendParams _lg;
+			    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
+			    _lg.targetFrame = -1;
+			    _lg.valueMin = minval;
+			    _lg.valueMax = maxval;
+			    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
+			}
 			query_proxy->setCurrentMaxData(maxval);
 			query_proxy->setCurrentMinData(minval);
-			postRender->getColorTableWindow()->setValueMinMax(postRender->currentFrame(), maxval, minval);
-			//setMinMaxData 已随渲染仓色表接口统一(41bcb91a)退役，值域经 getColorTableWindow()->setValueMinMax 设置
+			{   // 现状首笔窗写（原行含 S5 备注则随段注保留）
+			    // 色表值域收编（C4 双效点·窗写段，与本函数伴生 setMinMaxData 成对）
+			    mxr::ColorLegendParams _lg;
+			    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
+			    _lg.targetFrame = -1;
+			    _lg.valueMin = minval;
+			    _lg.valueMax = maxval;
+			    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
+			}
+			{
+			    // 色表值域收编（C4 双效点·实例写段）：旧 setMinMaxData 原体（含窗写+刷新链）
+			    mxr::ColorLegendParams _lg;
+			    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRange;
+			    _lg.valueMin = minval;
+			    _lg.valueMax = maxval;
+			    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
+			}
 			postRend->update();
 			guidata->_cloudMaxValue = maxval;
 			guidata->_cloudMinValue = minval;

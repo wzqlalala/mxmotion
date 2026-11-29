@@ -4,6 +4,7 @@
 #include <memory>
 #include "mCurveTreeSelectDelegate.h"   //对象树选中条代理（与曲线树同款浅蓝圆角条）
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 #include "mEditCurveDlg.h"              //编辑模式应用前压撤回快照（snapshotCurve）
 #include "CurveCore/CurveDocument.h"
 #include "CurveCore/mCurveDocController.h"
@@ -56,6 +57,11 @@ namespace PostCurve
     {
         //"全部"分类项文案（函数分类下拉首项）
         const QString kAllCategories = QStringLiteral("全部");
+
+        //值预览表错误提示格标记（格数据位）：该格行高按折行内容贴合（fitPreviewHintRow）
+        const int kPreviewHintRole = Qt::UserRole;
+        //折行提示行上下各补的留白（内容行高贴边只有 1~2px；补后接近单行行的观感）
+        const int kPreviewHintPad = 4;
 
         //列表按 UserRole 数据选行（未命中清选；返回是否命中）
         bool selectListRowByData(QListWidget* list, const QVariant& value)
@@ -397,6 +403,19 @@ namespace PostCurve
                     return !f.implemented;
             return false;
         }
+
+        //函数参数是否为自变量向量（derivative/psd/saefilter 等签名里的 indep/time/
+        //x 一类）：参数表默认值与 fx 选择器双击默认取曲线横坐标引用 .x，其余向量
+        //参数取纵坐标引用 .y
+        bool isIndependentParam(const QString& name)
+        {
+            return name == QLatin1String("x") || name == QLatin1String("xq")
+                || name == QLatin1String("xref") || name == QLatin1String("x_in")
+                || name == QLatin1String("xvect") || name == QLatin1String("x_vector")
+                || name == QLatin1String("time")
+                || name.startsWith(QLatin1String("indep"))
+                || name.endsWith(QLatin1String("_time"));
+        }
     }
 
     // =============================================================================
@@ -404,7 +423,9 @@ namespace PostCurve
     // =============================================================================
 
     mDefineCurveDlg::mDefineCurveDlg(QWidget* parent)
-        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //不置顶：盖在软件窗口之上靠挂主窗口为父的所有者关系（取父见 getInstance）；
+        //WindowStaysOnTopHint 是全桌面置顶，会压到其他程序上
+        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         buildUi();
         rebuildFuncTree();
@@ -583,14 +604,13 @@ namespace PostCurve
 
     mDefineCurveDlg* mDefineCurveDlg::getInstance(QWidget* parent)
     {
-        //父窗口须为顶层主窗口：QMdiSubWindow 也带 Window 标志，直接作父会把
-        //对话框卷进 MDI 管理——传入为空时取当前活动顶层窗口（Ribbon 点击时即
-        //主窗口，同 mEditCurveDlg 策略）
-        QWidget* host = parent;
-        while (host && host->parentWidget())
-            host = host->parentWidget();
         if (!_instance)
-            _instance = new mDefineCurveDlg(host);
+        {
+            //父窗口在此一次取定（单例只创建一次）：Ribbon"定义曲线"回调不传父直接
+            //取单例，而本弹窗不置顶，点击曲线页面后仍盖在主窗口上全靠被主窗口
+            //拥有，无父即被盖住（取父规则见 dlgHostWindow）
+            _instance = new mDefineCurveDlg(dlgHostWindow(parent));
+        }
         return _instance;
     }
 
@@ -1313,6 +1333,13 @@ namespace PostCurve
         _previewTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
         _previewTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
         _previewTable->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        //错误提示整段显示：文案超出"值"列宽时自动折行，行高随折行内容贴合
+        //（fitPreviewHintRow）。列宽变化（弹窗缩放、隐藏期改尺寸后再显示）后行高须
+        //重算，挂表头 geometriesChanged——它发出时列宽已更新；sectionResized 发出时
+        //columnWidth 还是旧值，在那里立即重算会错一拍
+        _previewTable->setWordWrap(true);
+        connect(_previewTable->horizontalHeader(), &QHeaderView::geometriesChanged,
+            this, &mDefineCurveDlg::fitPreviewHintRow);
         rightCol->addWidget(_previewTable, 1);
 
         QHBoxLayout* columns = new QHBoxLayout();
@@ -1696,8 +1723,8 @@ namespace PostCurve
 
     QString mDefineCurveDlg::sideMathText(const DefineCurveEntry& e, int vector) const
     {
-        //该侧数学内容：X=单引用（xText），Y=表达式（XY），yp/ym=各自表达式槽；
-        //柱状图目标恒 Y 侧表达式
+        //该侧数学内容：X=曲线向量引用或函数表达式（xText），Y=表达式（XY），yp/ym=
+        //各自表达式槽；柱状图目标恒 Y 侧表达式
         switch (vector)
         {
         case 0:  return e.xText;
@@ -3447,9 +3474,10 @@ namespace PostCurve
         }
         _currentFuncName = info->name;
 
-        //参数默认值 = 首条曲线的 .y 向量引用（对齐本弹窗"双击默认取 .y 作函数
-        //向量参数"约定；工程尚无曲线时留空，由用户经 fx 选择器填入）
-        QString defaultVectorRef;
+        //参数默认值 = 首条曲线的向量引用（对齐本弹窗"双击默认取 .y 作函数
+        //向量参数"约定；自变量向量参数取 .x，如 derivative(p1w1c1.x, p1w1c1.y)；
+        //工程尚无曲线时留空，由用户经 fx 选择器填入）
+        QString defaultCurveRef;
         {
             CurveDocument* doc = mCurveDocController::getInstance()->document();
             bool found = false;
@@ -3461,8 +3489,7 @@ namespace PostCurve
                     {
                         if (doc->nodeType(curveId) != CurveNodeType::Curve)
                             continue;
-                        defaultVectorRef = curveRefPrefixById(curveId)
-                            + QStringLiteral(".y");
+                        defaultCurveRef = curveRefPrefixById(curveId);
                         found = true;
                         break;
                     }
@@ -3509,7 +3536,13 @@ namespace PostCurve
             cellLay->setContentsMargins(0, 0, 0, 0);
             cellLay->setSpacing(4);
             QLineEdit* edit = new QLineEdit(cell);
-            edit->setText(defaultVectorRef);   //默认值=首条曲线 .y 向量引用（可编辑）
+            //默认值=首条曲线向量引用（可编辑）：自变量向量参数取 .x、其余取 .y；
+            //侧别记在输入框上，fx 选择器双击曲线级节点按同一侧别补后缀
+            const bool indep = i < info->paramKinds.size()
+                && info->paramKinds.at(i) == QLatin1String("v")
+                && isIndependentParam(info->params.at(i));
+            edit->setText(defaultCurveRef + (indep ? QStringLiteral(".x") : QStringLiteral(".y")));
+            edit->setProperty("refSideIsX", indep);
             QToolButton* fx = new QToolButton(cell);
             fx->setIcon(QIcon(QStringLiteral(":/mMainWidgets/Icon/Curve/操作/选取.svg")));
             fx->setIconSize(QSize(16, 16));
@@ -3584,21 +3617,18 @@ namespace PostCurve
 
     void mDefineCurveDlg::refreshInsertButtons()
     {
-        //X 向量仅支持曲线向量引用：函数页在 X 侧禁用插入（函数只能插入 Y 侧
-        //表达式），避免产生"log10(...) 作 X 引用"的无效向量（预览红字报错项）；
-        //未实现函数（红色标注项）同样禁用插入——求值器尚未支持，插入即报错
+        //未实现函数（红色标注项）禁用插入——求值器尚未支持，插入即报错。
+        //函数页在 X 侧同样可插入：X 行接受函数表达式（频谱惯用法 X=freq(p1w1c1.y)
+        //配 Y=fftmag(p1w1c1.y)），"直接插入"整体替换 X 行、"用于表达式"落
+        //Y 表达式框
         const bool funcTab = _builderTabs->currentIndex() == 0;
-        const bool xSide = _vectorGroup->checkedId() == 0;
         const bool notImpl = funcTab && funcUnimplemented(_currentFuncName);
-        const bool blocked = (funcTab && xSide) || notImpl;
-        const bool enabled = !blocked && !currentInsertText().isEmpty();
+        const bool enabled = !notImpl && !currentInsertText().isEmpty();
         _directInsertBtn->setEnabled(enabled);
         _useExprBtn->setEnabled(enabled);
-        QString tip;
-        if (notImpl)
-            tip = QStringLiteral("未实现函数（红色标注项）暂不可插入：求值器尚未支持该函数");
-        else if (funcTab && xSide)
-            tip = QStringLiteral("X 向量仅支持曲线向量引用：函数请切换到 Y 侧后插入");
+        const QString tip = notImpl
+            ? QStringLiteral("未实现函数（红色标注项）暂不可插入：求值器尚未支持该函数")
+            : QString();
         _directInsertBtn->setToolTip(tip);
         _useExprBtn->setToolTip(tip);
     }
@@ -3618,11 +3648,8 @@ namespace PostCurve
             return;
         if (e.activeVector == 0)
         {
-            //X 向量仅接受曲线向量引用：函数调用串不允许替换 X（按钮已禁用，
-            //此处兜底拦截）
-            if (_builderTabs->currentIndex() == 0)
-                return;
-            //X 向量：直接替换引用（参考截图"对应选择的向量X将插入对应的内容"）
+            //X 向量：直接替换（参考截图"对应选择的向量X将插入对应的内容"）——
+            //曲线页=引用 pNwMcK.x，函数页=函数调用串整体作 X 表达式
             e.xText = text;
             _xEdit->setText(text);
         }
@@ -3916,7 +3943,9 @@ namespace PostCurve
             QTableWidgetItem* cell = new QTableWidgetItem(errMsg);
             cell->setFlags(Qt::ItemIsEnabled);
             cell->setForeground(QColor(200, 60, 60));
+            cell->setData(kPreviewHintRole, true);
             _previewTable->setItem(0, 0, cell);
+            fitPreviewHintRow();
             return;
         }
         const int rows = qMin(8, yData.size());
@@ -3928,6 +3957,24 @@ namespace PostCurve
             cell->setFlags(Qt::ItemIsEnabled);
             _previewTable->setItem(r, 0, cell);
         }
+    }
+
+    //预览表错误提示行行高贴合折行内容：行高停在默认值时只放得下首行——首行行尾被
+    //省略成"…"，其后各行被行高裁掉。折行时上下各补 kPreviewHintPad 留白；单行文案
+    //保持默认行高（与数值行同观感）；非提示格（数值行/0 行）不动。refreshPreview 置
+    //提示格后与列宽变化（geometriesChanged）时各调一次
+    void mDefineCurveDlg::fitPreviewHintRow()
+    {
+        const QTableWidgetItem* cell = _previewTable->item(0, 0);
+        if (!cell || !cell->data(kPreviewHintRole).toBool())
+            return;
+        _previewTable->resizeRowToContents(0);
+        const int contentH = _previewTable->rowHeight(0);
+        const int defaultH = _previewTable->verticalHeader()->defaultSectionSize();
+        //内容行高超过默认行高=折行了
+        const int h = contentH > defaultH ? contentH + 2 * kPreviewHintPad : defaultH;
+        if (h != contentH)
+            _previewTable->verticalHeader()->resizeSection(0, h);
     }
 
     // =============================================================================
@@ -3954,8 +4001,12 @@ namespace PostCurve
                 if (base.isEmpty())
                     return;
                 //曲线级节点（树无 x/y 子级）：函数向量参数默认取曲线纵坐标 .y
-                applyPickedRef(cellEdit, item->data(0, Qt::UserRole + 1).toInt() == 1
-                    ? base + QStringLiteral(".y") : base);
+                //（自变量向量参数取横坐标 .x，见 fillFuncParams）；x/y 叶子直接
+                //取完整引用
+                const bool curveLevel = item->data(0, Qt::UserRole + 1).toInt() == 1;
+                applyPickedRef(cellEdit, !curveLevel ? base
+                    : base + (cellEdit->property("refSideIsX").toBool()
+                        ? QStringLiteral(".x") : QStringLiteral(".y")));
                 popup->close();
             });
 
@@ -4959,25 +5010,68 @@ namespace PostCurve
             return false;
         }
         const CurveSeriesData& s = node->series;
-        if (isX)
-        {
-            //x 向量：取值=曲线 X 数据，自变量=采样索引
-            out->x.resize(s.xData.size());
-            for (int i = 0; i < s.xData.size(); ++i)
-                out->x[i] = double(i);
-            out->y = s.xData;
-        }
-        else
-        {
-            out->x = s.xData;
-            out->y = s.yData;
-        }
+        //x/y 引用的自变量同为曲线横坐标（口径唯一样在 CurveRefData::fromCurve）：
+        //derivative(p.x, p.y) 一类 (indep, dep) 函数的输出落在真实横坐标上
+        *out = CurveRefData::fromCurve(norm, s.xData, s.yData, isX);
         if (out->x.isEmpty() || out->x.size() != out->y.size())
         {
             errMsg = QStringLiteral("引用向量 “%1” 无有效数据").arg(norm);
             return false;
         }
-        out->ref = norm;
+        return true;
+    }
+
+    //X 行数学内容装配（X 侧来源为数学时）：单引用直接取其数据序列（.x=曲线
+    //横坐标，.y=曲线 Y 数据）；函数表达式（如 freq(p1w1c1.y)、fold(freq(p1w1c1.x))/2）
+    //经求值器整向量求值——频谱类函数得自然长度的频率轴，与 Y 侧谱向量按位配对
+    bool mDefineCurveDlg::buildMathXData(const DefineCurveEntry& e, QVector<double>& out,
+        QString& errMsg) const
+    {
+        out.clear();
+        errMsg.clear();
+        const QString text = e.xText.trimmed();
+        if (text.isEmpty())
+        {
+            errMsg = QStringLiteral("请先指定 X 向量（向量行填曲线向量引用如 p1w1c1.x，或函数表达式如 freq(p1w1c1.y)）");
+            return false;
+        }
+        int curveId = -1;
+        bool isX = false;
+        QString norm;
+        if (resolveRef(text, &curveId, &isX, &norm))
+        {
+            out = isX ? mCurveDocController::getInstance()->document()->node(curveId)->series.xData
+                      : mCurveDocController::getInstance()->document()->node(curveId)->series.yData;
+            if (out.isEmpty())
+            {
+                errMsg = QStringLiteral("X 向量无数据");
+                return false;
+            }
+            return true;
+        }
+        //函数表达式：按表达式内全部曲线引用装配数据后整向量求值
+        const QStringList refs = mCurveExpressionEvaluator::extractRefs(text);
+        QList<CurveRefData> refData;
+        for (const QString& ref : refs)
+        {
+            CurveRefData d;
+            if (!buildRefData(ref, &d, errMsg))
+                return false;
+            refData.push_back(d);
+        }
+        if (refs.isEmpty())
+        {
+            //既非曲线向量引用、又不含任何引用（手输无效内容）：沿用原报错口径
+            errMsg = QStringLiteral("X 向量引用无效：%1").arg(text);
+            return false;
+        }
+        if (!mCurveExpressionEvaluator::evaluateVector(text, refData, out, errMsg))
+            return false;
+        if (out.isEmpty())
+        {
+            errMsg = QStringLiteral("X 向量无数据");
+            return false;
+        }
         return true;
     }
 
@@ -5245,21 +5339,13 @@ namespace PostCurve
             errMsg = QStringLiteral("幅值/相位表达式为空");
             return false;
         }
-        //X 采样：X 行向量引用优先，其次取幅值表达式首个引用曲线的 x
+        //X 采样：X 向量内容优先（单引用或函数表达式），未填时取幅值表达式内的
+        //首个引用曲线 x
         QVector<double> xs;
         if (!e.xText.trimmed().isEmpty())
         {
-            int curveId = -1;
-            bool isX = false;
-            QString norm;
-            if (!resolveRef(e.xText, &curveId, &isX, &norm))
-            {
-                errMsg = QStringLiteral("X 向量引用无效：%1").arg(e.xText.trimmed());
+            if (!buildMathXData(e, xs, errMsg))
                 return false;
-            }
-            const CurveSeriesData& s = mCurveDocController::getInstance()
-                ->document()->node(curveId)->series;
-            xs = isX ? s.xData : s.yData;
         }
         else
         {
@@ -5290,7 +5376,8 @@ namespace PostCurve
                     return false;
                 refData.push_back(d);
             }
-            return mCurveExpressionEvaluator::evaluate(expr, refData, xs, y, errMsg);
+            return mCurveExpressionEvaluator::evaluate(expr, refData, xs, y, errMsg,
+                nullptr, xs);
         };
         if (!evalSide(magExpr, yMag) || !evalSide(phaExpr, yPha))
             return false;
@@ -5312,21 +5399,12 @@ namespace PostCurve
         }
         const QStringList refs = mCurveExpressionEvaluator::extractRefs(expr);
 
-        //X 采样：X 向量引用优先，其次取首个引用曲线的 x，都没有则报错
+        //X 采样：X 向量内容优先（单引用或函数表达式），其次取首个引用曲线的 x
         QVector<double> xs;
-        CurveDocument* doc = mCurveDocController::getInstance()->document();
         if (!e.xText.trimmed().isEmpty())
         {
-            int curveId = -1;
-            bool isX = false;
-            QString norm;
-            if (!resolveRef(e.xText, &curveId, &isX, &norm))
-            {
-                errMsg = QStringLiteral("X 向量引用无效：%1").arg(e.xText.trimmed());
+            if (!buildMathXData(e, xs, errMsg))
                 return false;
-            }
-            const CurveSeriesData& s = doc->node(curveId)->series;
-            xs = isX ? s.xData : s.yData;
         }
         else if (!refs.isEmpty())
         {
@@ -5345,6 +5423,7 @@ namespace PostCurve
             errMsg = QStringLiteral("X 向量无数据");
             return false;
         }
+        const QVector<double> xsFull = xs;   //完整 X 向量：整向量函数裸 x 实参绑定用（R56）
         //预览模式：全量 X 上均匀抽取 maxSamples 个采样点
         if (maxSamples > 1 && xs.size() > maxSamples)
         {
@@ -5376,7 +5455,8 @@ namespace PostCurve
             errMsg = QStringLiteral("未勾选\"计算求解\"时，表达式必须为单个曲线向量引用（如 p1w1c1.y）");
             return false;
         }
-        if (!mCurveExpressionEvaluator::evaluate(expr, refData, xs, yData, errMsg))
+        if (!mCurveExpressionEvaluator::evaluate(expr, refData, xs, yData, errMsg,
+                nullptr, xsFull))
             return false;
         xData = xs;
         return true;
@@ -5488,9 +5568,12 @@ namespace PostCurve
 
     //数学表达式按采样求值（现状口径）：solve 不勾=单引用直接复制其数据；
     //采样 xs 为空时取表达式首个引用曲线的 x 兜底，xs 以入/出参回填实际采样
-    //（X 侧给不出数据时供配对兜底，保持 X/ys 行位天然对齐）
+    //（X 侧给不出数据时供配对兜底，保持 X/ys 行位天然对齐）；
+    //xVec=整向量函数裸 x 实参绑定的完整 X 向量（R56：预览抽稀只作用采样
+    //不作用它——整向量实参须全量与曲线引用等长；空=取 xs 兜底）
     bool mDefineCurveDlg::evalMathSide(const DefineCurveEntry& e, const QString& expr,
-        QVector<double>& xs, QVector<double>& out, QString& errMsg) const
+        QVector<double>& xs, QVector<double>& out, QString& errMsg,
+        const QVector<double>& xVec) const
     {
         out.clear();
         const QString trimmed = expr.trimmed();
@@ -5532,7 +5615,8 @@ namespace PostCurve
             errMsg = QStringLiteral("X 向量无数据");
             return false;
         }
-        return mCurveExpressionEvaluator::evaluate(trimmed, refData, xs, out, errMsg);
+        return mCurveExpressionEvaluator::evaluate(trimmed, refData, xs, out, errMsg,
+            nullptr, xVec.isEmpty() ? xs : xVec);
     }
 
     //单侧按该侧来源装配取值序列（0=X 1=Y/yp 2=Ym）：文件=该侧文件+通道
@@ -5696,31 +5780,9 @@ namespace PostCurve
         //数学侧
         if (vector == 0)
         {
-            //X 侧数学=单引用：取引用向量数据（.x=曲线 X 数据，.y=曲线 Y 数据，
-            //与 buildMathData 采样口径一致）
-            const QString ref = e.xText.trimmed();
-            if (ref.isEmpty())
-            {
-                errMsg = QStringLiteral("请先指定 X 向量引用（向量行 fx 选择曲线向量）");
-                return false;
-            }
-            int curveId = -1;
-            bool isX = false;
-            QString norm;
-            if (!resolveRef(ref, &curveId, &isX, &norm))
-            {
-                errMsg = QStringLiteral("X 向量引用无效：%1").arg(ref);
-                return false;
-            }
-            const CurveSeriesData& s = mCurveDocController::getInstance()
-                ->document()->node(curveId)->series;
-            out = isX ? s.xData : s.yData;
-            if (out.isEmpty())
-            {
-                errMsg = QStringLiteral("X 向量无数据");
-                return false;
-            }
-            return true;
+            //X 侧数学=曲线向量引用（.x=曲线 X 数据，.y=曲线 Y 数据）或函数
+            //表达式（整向量求值），与 buildMathData 采样口径同源
+            return buildMathXData(e, out, errMsg);
         }
         //Y/yp/ym 侧数学：表达式求值，采样优先 X 侧数值/文件装配数据（X 侧
         //数学或缺数据时 evalMathSide 现状采样兜底）
@@ -5735,7 +5797,9 @@ namespace PostCurve
             if (assembleSideData(e, 0, xsTmp, xErr))
                 samp = xsTmp;
         }
-        return evalMathSide(e, sideMathText(e, vector), samp, out, errMsg);
+        //整向量函数裸 x 实参绑定完整 X 侧装配数据（R56；未装配出时留空，
+        //evalMathSide 取实际采样兜底）
+        return evalMathSide(e, sideMathText(e, vector), samp, out, errMsg, samp);
     }
 
     //混合来源 XY 装配：X/Y 各侧按自身来源装配，按行位配对、行数取较少者截断。
@@ -5749,6 +5813,7 @@ namespace PostCurve
         QVector<double> xs;
         QString xErr;
         const bool xOk = assembleSideData(e, 0, xs, xErr);
+        const QVector<double> xsFull = xs;   //完整 X 向量：整向量函数裸 x 实参绑定用（R56）
         if (xOk && maxSamples > 1 && xs.size() > maxSamples)
         {
             //预览模式：全量 X 上均匀抽取 maxSamples 个采样点（buildMathData 同款）
@@ -5762,7 +5827,7 @@ namespace PostCurve
         if (sideSource(e, 1) == 1)
         {
             //Y 侧数学：xs 入/出=实际采样（X 缺数据时现状兜底采样回填，X/ys 对齐）
-            if (!evalMathSide(e, e.expression, xs, ys, errMsg))
+            if (!evalMathSide(e, e.expression, xs, ys, errMsg, xsFull))
                 return false;
         }
         else if (!assembleSideData(e, 1, ys, errMsg))
@@ -5801,10 +5866,11 @@ namespace PostCurve
         QVector<double> xs;
         QString xErr;
         const bool xOk = assembleSideData(e, 0, xs, xErr);
+        const QVector<double> xsFull = xs;   //完整 X 向量：整向量函数裸 x 实参绑定用（R56）
         QVector<double> ymV, ypV;
         if (sideSource(e, 2) == 1)
         {
-            if (!evalMathSide(e, e.ymText, xs, ymV, errMsg))
+            if (!evalMathSide(e, e.ymText, xs, ymV, errMsg, xsFull))
                 return false;
         }
         else if (!assembleSideData(e, 2, ymV, errMsg))
@@ -5812,7 +5878,7 @@ namespace PostCurve
         if (sideSource(e, 1) == 1)
         {
             QVector<double> samp = xs;   //与幅值侧同一采样
-            if (!evalMathSide(e, e.ypText, samp, ypV, errMsg))
+            if (!evalMathSide(e, e.ypText, samp, ypV, errMsg, xsFull))
                 return false;
         }
         else if (!assembleSideData(e, 1, ypV, errMsg))

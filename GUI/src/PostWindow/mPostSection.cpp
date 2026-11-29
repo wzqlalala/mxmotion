@@ -1,3 +1,9 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mBasicGUIEnum.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+#include "mPostGuiData.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
+#include "mIMxdbFileNewChain.h"      // findPostCorpusQuery（X1 件2）
+#include "PostBridge/PostCorpusQuery.h"  // q 完整类型
 #include "mPostSection.h"
 
 #include <QFormLayout>
@@ -20,7 +26,6 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -247,23 +252,8 @@ namespace PostWindow
 
     void mPostSectionPanel::newSectionPanel(int caseid)
     {
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-        if (postDB == nullptr) return;
-        _db = postDB;
-		//创建切面节点
-		MechCommon::mMechGlobalSignals::getInstance()->createSectionSig();
-
-        // 新建切面图前，先把渲染器切换到当前激活的后处理视口，
-        // 避免 clearPanel() 误删旧模型渲染器上的切面。
-        _rWidget = getCVM->getPostRenderWidget();
-
-        // 新建切面图时，清空旧数据，确保面板为空
-        clearPanel();
-
-        QPointer<PostData::mPostGuiData> guiData = new PostData::mPostGuiData();
-        getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).addSectionData(_curViewName, guiData);
-
-        slot_positionChanged();
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
 	}
 
     void mPostSectionPanel::clearPanel()
@@ -393,8 +383,7 @@ namespace PostWindow
         if (_rWidget != nullptr)
         {
             QString postName = _rWidget->getPostDataName();
-            if (!postName.isEmpty())
-                _db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
+            Q_UNUSED(postName);   // X1 件2：db 重定位随库族退役删
         }
     }
 
@@ -495,7 +484,16 @@ namespace PostWindow
                 {
                 case POS_TYPE::NODE:
                 {
-                    const auto& v = _db->getModelData(1)->getVectorById(clip._countNodeIds[nId]);
+                    QVector3D v;   // X1 件2：节点坐标源换 q（db getVectorById 退役）
+                    {
+                        const auto q = MIOFile::findPostCorpusQuery(QString());
+                        if (q && q->valid())
+                        {
+                            MxPostStruct::Vec3 pv;
+                            if (q->node(clip._countNodeIds[nId]).position(1, pv))
+                                v = QVector3D(float(pv.x), float(pv.y), float(pv.z));
+                        }
+                    }
                     if (clip._panelType >= (int)PLANE_TYPE::NORMAL)
                         center = v;
                     else
@@ -663,7 +661,16 @@ namespace PostWindow
                     {
                     case POS_TYPE::NODE:
                     {
-                        const auto& v = _db->getModelData(1)->getVectorById(clip._countNodeIds[nId]);
+                        QVector3D v;   // X1 件2：节点坐标源换 q（db getVectorById 退役）
+                    {
+                        const auto q = MIOFile::findPostCorpusQuery(QString());
+                        if (q && q->valid())
+                        {
+                            MxPostStruct::Vec3 pv;
+                            if (q->node(clip._countNodeIds[nId]).position(1, pv))
+                                v = QVector3D(float(pv.x), float(pv.y), float(pv.z));
+                        }
+                    }
                         if (clip._panelType >= (int)PLANE_TYPE::NORMAL)
                         {
                             center = v;
@@ -982,12 +989,18 @@ namespace PostWindow
         // 基于点：取第一个拾取节点在法向上的投影
         if (clip._positionType == (int)POS_TYPE::NODE && !clip._countNodeIds.empty())
         {
-            QPointer<PostData::mPostModelData> modeldata;
-            if (_db != nullptr)
-                modeldata = _db->getModelData(1);
-            if (modeldata != nullptr)
+            // X1 件2：基于点坐标源换 q（db getModelData/getVectorById 退役）
             {
-                QVector3D v = modeldata->getVectorById(clip._countNodeIds[0]);
+                QVector3D v;
+                {
+                    const auto q = MIOFile::findPostCorpusQuery(QString());
+                    if (q && q->valid())
+                    {
+                        MxPostStruct::Vec3 pv;
+                        if (q->node(clip._countNodeIds[0]).position(1, pv))
+                            v = QVector3D(float(pv.x), float(pv.y), float(pv.z));
+                    }
+                }
                 if (clip._panelType >= (int)PLANE_TYPE::NORMAL)
                 {
                     QVector3D n = clip._normal;
@@ -1433,7 +1446,17 @@ namespace PostWindow
         MechPreData::ClearPostWidgetMeshPick(_rWidget);
         _rWidget->getSelectionContainer()->getMeshSelectData()->UpdateSelectDataByType(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::MeshNode, { nodes[0] });
         MechPreData::UpdatePostWidgetHighlight(_rWidget);
-        return _db->getModelData(_rWidget->getPostRender()->currentFrame())->getVectorById(nodeID);   // S5：getCurrentAnimationFrame→currentFrame
+        // X1 件2：节点坐标源换 q（帧=currentFrame）
+        {
+            const auto q = MIOFile::findPostCorpusQuery(QString());
+            if (q && q->valid())
+            {
+                MxPostStruct::Vec3 pv;
+                if (q->node(nodeID).position(_rWidget->getPostRender()->currentFrame(), pv))
+                    return QVector3D(float(pv.x), float(pv.y), float(pv.z));
+            }
+            return QVector3D();
+        }
     }
 
     PostClipingPanel mPostSectionPanel::CreateClipingPlane()
@@ -1531,12 +1554,10 @@ namespace PostWindow
         // frameProxy(currentFrame()) 判定（F8：现取，不缓存）
         if (postRender->frameProxy(postRender->currentFrame()) == nullptr)
             return;
-        QHash<int, QVector3D> dispdata = _db->getDisplacementDataByFrameID(guidata->_cloudFrame);
-
+        // P4-b T5：原此处整帧位移取数（getDisplacementDataByFrameID）的结果
+        // 无人消费——本函数只用未变形坐标定位切面，属死取数，随本拨直访
+        // 清零删除（行为面不变，少一次无用的位移装载）
         float maxx, minx, maxy, miny, maxz, minz;
-        mPostModelData* modeldata = _db->getModelData(guidata->_cloudFrame);
-        if (modeldata == nullptr)
-            return;
         mxr::AABB aabb = postRender->getCurrentModelData();   // S5：下钻链消亡，getCurrentModelData 同源承载（绑定实例模型 AABB）
         maxx = aabb.maxEdge[0];
         maxy = aabb.maxEdge[1];
@@ -1570,7 +1591,16 @@ namespace PostWindow
                 {
                         case POS_TYPE::NODE:
                         {
-                            const auto& v = modeldata->getVectorById(clip._countNodeIds[nId]);
+                            QVector3D v;   // X1 件2：节点坐标源换 q
+                    {
+                        const auto q = MIOFile::findPostCorpusQuery(QString());
+                        if (q && q->valid())
+                        {
+                            MxPostStruct::Vec3 pv;
+                            if (q->node(clip._countNodeIds[nId]).position(1, pv))
+                                v = QVector3D(float(pv.x), float(pv.y), float(pv.z));
+                        }
+                    }
                             if (clip._panelType >= (int)PLANE_TYPE::NORMAL)
                             {
                                 // 任意平面：平面方程 n·(p - p0)=0，center 必须取拾取点完整坐标，否则平面不过该点
@@ -1629,11 +1659,9 @@ namespace PostWindow
         // frameProxy(currentFrame()) 判定（F8：现取，不缓存）
         if (postRender->frameProxy(postRender->currentFrame()) == nullptr)
             return;
-        QHash<int, QVector3D> dispdata = _db->getDisplacementDataByFrameID(guidata->_cloudFrame);
+        // P4-b T5：同 UpdateAllClipingPlane——整帧位移取数结果无人消费（死取数），
+        // 随本拨直访清零删除（行为面不变，少一次无用的位移装载）
         float maxx, minx, maxy, miny, maxz, minz;
-        mPostModelData* modeldata = _db->getModelData(guidata->_cloudFrame);
-        if (modeldata == nullptr)
-            return;
         mxr::AABB aabb = postRender->getCurrentModelData();   // S5：下钻链消亡，getCurrentModelData 同源承载（绑定实例模型 AABB）
         maxx = aabb.maxEdge[0];
         maxy = aabb.maxEdge[1];
@@ -1671,7 +1699,16 @@ namespace PostWindow
             {
             case POS_TYPE::NODE:
             {
-                const auto& v = modeldata->getVectorById(clip._countNodeIds[nId]);
+                QVector3D v;   // X1 件2：节点坐标源换 q
+                    {
+                        const auto q = MIOFile::findPostCorpusQuery(QString());
+                        if (q && q->valid())
+                        {
+                            MxPostStruct::Vec3 pv;
+                            if (q->node(clip._countNodeIds[nId]).position(1, pv))
+                                v = QVector3D(float(pv.x), float(pv.y), float(pv.z));
+                        }
+                    }
                 if (clip._panelType >= (int)PLANE_TYPE::NORMAL)
                 {
                     // 任意平面：平面方程 n·(p - p0)=0，center 必须取拾取点完整坐标，否则平面不过该点

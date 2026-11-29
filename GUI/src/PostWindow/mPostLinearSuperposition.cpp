@@ -1,3 +1,10 @@
+﻿#include "mPostBridgeAttach.h"   // X1 1d-D: attachPostModelDispatch(V2 dispatch)
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mBasicGUIEnum.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+// corpus 独立桥（X1 件2 后重接）：q 会话名键领取（findPostCorpusQuery）+ 完整类型
+#include "mIMxdbFileNewChain.h"
+#include "PostBridge/PostCorpusQuery.h"
+
 #include "mPostLinearSuperposition.h"
 
 #include <QStyledItemDelegate>
@@ -12,7 +19,7 @@
 #include <QStyle>
 #include <QRegularExpression>
 #include <QCollator>
-#include <QMap>
+#include <QDebug>
 #include <QBrush>
 #include <QFont>
 #include <functional>
@@ -33,14 +40,11 @@
 #include "mPostGUIData.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
-// 须在 mIMxdbFile1.h 之后：mIONativeFile.h 的裸 include "mIOEnum.h" 靠 include 栈
 // （mIMxdbFile1.h 所在的 PostIOFile 目录）命中 MIOFile 版枚举，先于本行会被 Common 版遮蔽
-#include "NativeReadersIO/mIONativeFile.h"
-#include "VtkIO/mIOVtkFile.h"
 #include "mMxdbThread.h"
 #include "mPostInfoHub.h"
+#include "mPostStepSequence.h"
 #include "mPost3DResult.h"
 #include "mAppConfiguration.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -273,7 +277,10 @@ namespace PostWindow
 		_tableLinear->verticalHeader()->setDefaultSectionSize(UiMetrics::controlHeight());
 		_tableLinear->setColumnCount(4);
 		const int frameCol = 5 * UiMetrics::bodyFontSize() + 2 * UiMetrics::menuItemInset() + 12 + UiMetrics::choiceGap();
-		const int scaleCol = 3 * UiMetrics::bodyFontSize() + 24 + 3 * UiMetrics::choiceGap();
+		//缩放列的原型列宽公式已含左右留白，表格项自身的左右内边距会把单元格再挤窄
+		//（状态标签"待配置"被行尾铅笔挡掉末字），按内边距补回
+		const int scaleCol = 3 * UiMetrics::bodyFontSize() + 24 + 3 * UiMetrics::choiceGap()
+			+ 2 * UiMetrics::menuItemInset();
 		QHeaderView* header = _tableLinear->horizontalHeader();
 		header->setFixedHeight(UiMetrics::baseH());
 		header->setHighlightSections(false);
@@ -313,34 +320,31 @@ namespace PostWindow
 			connect(_btnSelectAll, &QPushButton::clicked, this, [this]()
 				{
 					//可见可选行全选/取消（原型 lowerAll：全部已选→取消，否则全选；
-					//当前定义行与未配置派生行不可选，跳过）
+					//当前/待配置/不可引用/失效的派生行不可选，跳过）
 					const QString query = _editSearch->text().trimmed();
-					auto visible = [&query](const QString& hay)
-						{ return query.isEmpty() || hay.contains(query, Qt::CaseInsensitive); };
-					const QList<PostWindow::DerivedCaseDefinition> defs = currentDefs();
-					auto derivedSelectable = [&defs, this](const DerivedRow& dr)
+					auto visibleNative = [&query](const NativeRow& r)
+						{ return query.isEmpty() || (r.caseName + ' ' + r.frameText).contains(query, Qt::CaseInsensitive); };
+					auto visibleDerived = [&query](const DerivedRow& dr)
+						{ return query.isEmpty() || (dr.name + ' ' + dr.frameText).contains(query, Qt::CaseInsensitive); };
+					//勾上会成环或超两层的行也不参与全选
+					auto derivedSelectable = [this](const DerivedRow& dr)
 						{
-							const PostWindow::DerivedCaseDefinition* def = defById(defs, dr.defId);
-							return dr.defId != _editingId && def != nullptr && def->configured;
-						};
-					auto derivedName = [&defs](const DerivedRow& dr)
-						{
-							const PostWindow::DerivedCaseDefinition* def = defById(defs, dr.defId);
-							return def != nullptr ? def->name : QString();
+							return dr.state == DerivedRow::SourceItem::State::Normal && !dr.missing
+								&& derivedRowDeniedReason(dr.defId).isEmpty();
 						};
 					bool all = true, any = false;
 					for (const NativeRow& r : _rows)
-						if (visible(r.caseName + ' ' + r.frameText)) { any = true; if (!r.enabled) all = false; }
+						if (visibleNative(r)) { any = true; if (!r.enabled) all = false; }
 					for (const DerivedRow& dr : _derivedRows)
 					{
-						if (derivedSelectable(dr) && visible(derivedName(dr))) { any = true; if (!dr.enabled) all = false; }
+						if (derivedSelectable(dr) && visibleDerived(dr)) { any = true; if (!dr.enabled) all = false; }
 					}
 					if (!any) return;
 					for (NativeRow& r : _rows)
-						if (visible(r.caseName + ' ' + r.frameText)) r.enabled = !all;
+						if (visibleNative(r)) r.enabled = !all;
 					for (DerivedRow& dr : _derivedRows)
 					{
-						if (derivedSelectable(dr) && visible(derivedName(dr))) dr.enabled = !all;
+						if (derivedSelectable(dr) && visibleDerived(dr)) dr.enabled = !all;
 					}
 					commitDefinition();
 					renderTable();
@@ -483,20 +487,17 @@ namespace PostWindow
 		for (int i = 0; i < _rows.size(); ++i)
 			if (visible(_rows.at(i).caseName + ' ' + _rows.at(i).frameText))
 				visibleNative.append(i);
-		const QList<PostWindow::DerivedCaseDefinition> defs = currentDefs();
 		QList<int> visibleDerived;
 		for (int i = 0; i < _derivedRows.size(); ++i)
 		{
-			const PostWindow::DerivedCaseDefinition* def = defById(defs, _derivedRows.at(i).defId);
-			if (visible(def != nullptr ? def->name : QString()))
+			const DerivedRow& dr = _derivedRows.at(i);
+			if (visible(dr.name + ' ' + dr.frameText))
 				visibleDerived.append(i);
 		}
 
 		_tableLinear->setUpdatesEnabled(false);
 		_tableLinear->setRowCount(0);      //行移除时旧跨列自动清除
 		_tableLinear->clearContents();
-
-		const QString linearLabel = _langEn ? QString("Superposition") : QString::fromUtf8("线性叠加");
 
 		auto appendEmptyRow = [this](const QString& text)
 			{
@@ -558,10 +559,12 @@ namespace PostWindow
 				_tableLinear->setCellWidget(visual, 3, edit);
 			};
 
-		auto appendGroupHeader = [this, &linearLabel](int visual)
+		//派生组头：这一组装的是所有类型的派生工况（原型 sources() 的 derived 组，文案同步序列/包络面板）
+		auto appendGroupHeader = [this](int visual)
 			{
 				const QStringList captions
-					= { QString(), linearLabel, (_langEn ? QString("Frame") : QString::fromUtf8("帧")),
+					= { QString(), (_langEn ? QString("Derived Case") : QString::fromUtf8("派生工况")),
+						(_langEn ? QString("Frame") : QString::fromUtf8("帧")),
 						(_langEn ? QString("Scale") : QString::fromUtf8("缩放系数")) };
 				for (int c = 0; c < 4; ++c)
 				{
@@ -573,66 +576,63 @@ namespace PostWindow
 				}
 			};
 
-		auto appendDerivedRow = [this, &defs, &linearLabel](int visual, int idx)
+		auto appendDerivedRow = [this](int visual, int idx)
 			{
 				const DerivedRow& dr = _derivedRows.at(idx);
-				const PostWindow::DerivedCaseDefinition* def = defById(defs, dr.defId);
-				const bool isCurrent = (dr.defId == _editingId);
-				const bool hasDef = (def != nullptr);
-				const QString defName = hasDef ? def->name : QString();
-				//未配置定义不可作为来源（原型 disabledReason："该派生工况待配置，请先配置有效来源。"）
-				const bool unconfigured = !hasDef || !def->configured;
+				typedef DerivedRow::SourceItem SourceItem;
+				const bool isCurrent = dr.state == SourceItem::State::Current;
+				const bool unconfigured = dr.state == SourceItem::State::Unconfigured;
+				const bool notReferenceable = dr.state == SourceItem::State::NotReferenceable;
 
 				QCheckBox* box = centeredCheckBox(_tableLinear);
+				box->setChecked(dr.enabled);
+				//行级禁用预判（对齐步序列/包络面板）：当前/待配置/不可引用恒禁；环/超两层
+				//在勾选前即可见——已勾选行不强制禁用（原因挂 tooltip，取消勾选后转禁用），
+				//提交侧 store 校验仍兜底
+				QString denied;
 				if (isCurrent)
-				{
-					box->setEnabled(false);
-					box->setToolTip(_langEn
-						? QString("The current case cannot reference itself.")
-						: QString::fromUtf8("当前工况不能作为自身来源。"));
-				}
+					denied = _langEn
+					? QString("The current case cannot reference itself.")
+					: QString::fromUtf8("当前工况不能作为自身来源。");
 				else if (unconfigured)
-				{
+					denied = _langEn
+					? QString("This derived case is not configured yet; configure it first.")
+					: QString::fromUtf8("该派生工况待配置，请先配置有效来源。");
+				else if (notReferenceable)
+					denied = _langEn
+					? QString("Scalar operation cases cannot be referenced.")
+					: QString::fromUtf8("标量运算不允许被引用。");
+				else if (!dr.missing)
+					denied = derivedRowDeniedReason(dr.defId);
+				if (!denied.isEmpty())
+					box->setToolTip(denied);
+				if (isCurrent || unconfigured || notReferenceable || (!denied.isEmpty() && !dr.enabled))
 					box->setEnabled(false);
-					box->setToolTip(_langEn
-						? QString("This derived case is not configured yet; configure it first.")
-						: QString::fromUtf8("该派生工况待配置，请先配置有效来源。"));
-				}
-				else
+				if (box->isEnabled())
 				{
-					//行级禁用预判（批次C）：环/超两层在勾选前即可见（步序列/包络同款）；
-					//已勾选行不强制禁用（原因挂 tooltip，取消勾选后转禁用），提交侧
-					//store 校验仍兜底
-					const QString denied = derivedRowDeniedReason(dr.defId);
-					if (!denied.isEmpty())
+					connect(box, &QCheckBox::toggled, this, [this, idx](bool on)
 					{
-						box->setToolTip(denied);
-						if (!dr.enabled)
-							box->setEnabled(false);
-					}
-					if (box->isEnabled())
-					{
-						connect(box, &QCheckBox::toggled, this, [this, idx](bool on)
-						{
-							if (_rendering || idx >= _derivedRows.size()) return;
-							_derivedRows[idx].enabled = on;
-							commitDefinition();
-							updateActionsState();
-						});
-					}
+						if (_rendering || idx >= _derivedRows.size()) return;
+						_derivedRows[idx].enabled = on;
+						commitDefinition();
+						updateActionsState();
+					});
 				}
 				_tableLinear->setCellWidget(visual, 0, box->parentWidget());
 
-				QTableWidgetItem* nameItem = new QTableWidgetItem(defName);
+				//失效行：定义里存着这条引用，但对方已没有对应的那一步
+				QString nameText = dr.name;
+				if (dr.missing)
+					nameText += _langEn ? QString(" (source unavailable)") : QString::fromUtf8("（来源不可用）");
+				QTableWidgetItem* nameItem = new QTableWidgetItem(nameText);
 				nameItem->setFlags(Qt::ItemIsEnabled);
-				nameItem->setToolTip(defName);
+				nameItem->setToolTip(nameText);
 				nameItem->setData(Qt::UserRole, dr.defId);
 				_tableLinear->setItem(visual, 1, nameItem);
 
-				QTableWidgetItem* frameItem = new QTableWidgetItem(
-					isCurrent ? QString::fromUtf8("—")
-							  : QStringLiteral("0：%1").arg(linearLabel));
+				QTableWidgetItem* frameItem = new QTableWidgetItem(dr.frameText);
 				frameItem->setFlags(Qt::ItemIsEnabled);
+				frameItem->setToolTip(dr.frameText);
 				_tableLinear->setItem(visual, 2, frameItem);
 
 				QWidget* cell = new QWidget(_tableLinear);
@@ -646,30 +646,46 @@ namespace PostWindow
 							.arg(UiPalette::mutedHex()).arg(UiMetrics::bodyFontSize()));
 						return label;
 					};
-				auto editButton = [this, cell, &defName]()
+				auto editButton = [this, cell, &dr]()
 					{
 						QPushButton* editBtn = new QPushButton(cell);
 						editBtn->setFixedSize(24, 24);
 						editBtn->setIcon(pencilIcon());
 						editBtn->setStyleSheet("QPushButton{background:transparent;border:0;}");
-						editBtn->setToolTip((_langEn ? QString("Edit ") : QString::fromUtf8("编辑")) + defName);
+						editBtn->setToolTip((_langEn ? QString("Edit ") : QString::fromUtf8("编辑")) + dr.name);
 						return editBtn;
+					};
+				//跳转编辑该派生定义：先提交当前草稿，由 hub 按类型挂对应面板
+				auto wireEditButton = [this, &dr](QPushButton* editBtn)
+					{
+						editBtn->setCursor(Qt::PointingHandCursor);
+						const int target = dr.defId;
+						connect(editBtn, &QPushButton::clicked, this, [this, target]()
+							{
+								commitDefinition();
+								mPostInfoHub::getInstance()->editDerivedCase(target);
+							});
 					};
 				if (isCurrent)
 				{
 					QPushButton* editBtn = editButton();
+					wireEditButton(editBtn);
 					editBtn->setEnabled(false);
-					editBtn->setCursor(Qt::PointingHandCursor);
 					editBtn->setToolTip(_langEn ? QString("Currently editing") : QString::fromUtf8("当前正在编辑"));
 					cellLayout->addWidget(statusLabel(_langEn ? QString("Current") : QString::fromUtf8("当前")));
 					cellLayout->addStretch();
 					cellLayout->addWidget(editBtn);
 				}
-				else if (unconfigured)
+				else if (unconfigured || notReferenceable || dr.missing)
 				{
 					QPushButton* editBtn = editButton();
-					editBtn->setCursor(Qt::PointingHandCursor);
-					cellLayout->addWidget(statusLabel(_langEn ? QString("Not configured") : QString::fromUtf8("待配置")));
+					wireEditButton(editBtn);
+					const QString status = unconfigured
+						? (_langEn ? QString("Not configured") : QString::fromUtf8("待配置"))
+						: notReferenceable
+							? (_langEn ? QString("Disabled") : QString::fromUtf8("禁用"))
+							: (_langEn ? QString("Stale") : QString::fromUtf8("已失效"));
+					cellLayout->addWidget(statusLabel(status));
 					cellLayout->addStretch();
 					cellLayout->addWidget(editBtn);
 				}
@@ -688,25 +704,9 @@ namespace PostWindow
 							commitDefinition();
 							updateActionsState();
 						});
-					QPushButton* editBtn = editButton();
-					editBtn->setCursor(Qt::PointingHandCursor);
-					//切换编辑目标定义（原型 editDefinition：先保存当前草稿再载入目标）
-					connect(editBtn, &QPushButton::clicked, this, [this, idx]()
-					{
-						if (idx >= _derivedRows.size()) return;
-						commitDefinition();
-						const int target = _derivedRows.at(idx).defId;
-						const QList<PostWindow::DerivedCaseDefinition> defs2 = currentDefs();
-						const PostWindow::DerivedCaseDefinition* targetDef = defById(defs2, target);
-						if (targetDef == nullptr) return;
-						_editingId = target;
-						_editName->setText(targetDef->name);
-						for (DerivedRow& d : _derivedRows)
-							if (d.defId == target) { d.enabled = false; d.scale = QStringLiteral("1"); }
-						applyEditingDefToRows();
-						renderTable();
-					});
 					cellLayout->addWidget(edit, 1);
+					QPushButton* editBtn = editButton();
+					wireEditButton(editBtn);
 					cellLayout->addWidget(editBtn);
 				}
 				_tableLinear->setCellWidget(visual, 3, cell);
@@ -764,21 +764,18 @@ namespace PostWindow
 			}
 			if (vis) { ++selectable; if (!r.enabled) all = false; }
 		}
-		const QList<PostWindow::DerivedCaseDefinition> defs = currentDefs();
 		for (const DerivedRow& dr : _derivedRows)
 		{
-			//当前定义行与未配置派生行不可选，不计入（复选恒禁用）
-			const PostWindow::DerivedCaseDefinition* def = defById(defs, dr.defId);
-			if (dr.defId == _editingId || def == nullptr || !def->configured)
+			//当前/待配置/不可引用/失效行不可选，不计入（复选恒禁用或不该再勾）
+			if (dr.state != DerivedRow::SourceItem::State::Normal || dr.missing)
 				continue;
-			const QString name = def->name;
-			const bool vis = visible(name);
+			const bool vis = visible(dr.name + ' ' + dr.frameText);
 			if (dr.enabled)
 			{
 				++selected;
 				if (!vis) ++hiddenSelected;
 			}
-			if (vis) { ++selectable; if (!dr.enabled) all = false; }
+			if (vis && derivedRowDeniedReason(dr.defId).isEmpty()) { ++selectable; if (!dr.enabled) all = false; }
 		}
 
 		_btnSelectAll->setEnabled(selectable > 0);
@@ -809,6 +806,8 @@ namespace PostWindow
 	{
 		mPostDerivedCaseStore& store = mPostDerivedCaseStore::instance();
 		const QList<PostWindow::DerivedCaseDefinition> defs = currentDefs();
+		//引用目标可以是任何类型的定义：查目标、建引用图都用全类型定义集
+		const QList<PostWindow::DerivedCaseDefinition> allDefs = store.definitions(_storeKey);
 		const PostWindow::DerivedCaseDefinition* editing = defById(defs, _editingId);
 		if (editing == nullptr) return false;
 
@@ -837,20 +836,39 @@ namespace PostWindow
 					return false;
 				}
 			}
+		//启用行里的派生引用必须仍然可选：失效/待配置/不可引用的行还勾着就拒绝提交，
+		//由用户取消勾选（步序列/包络面板同款）
 		for (const DerivedRow& dr : _derivedRows)
-			if (dr.enabled && dr.defId != _editingId)
+		{
+			if (!dr.enabled || dr.defId == _editingId) continue;
+			if (dr.missing)
 			{
-				double v = 0.0;
-				if (!finiteScaleValue(dr.scale, v))
-				{
-					setFeedback(_langEn ? QString("Scale factors of selected cases must be finite numbers.")
-										: QString::fromUtf8("所选工况的缩放系数须为有限数值。"), true);
-					return false;
-				}
+				setFeedback(_langEn ? QString("A selected source case is unavailable. Re-select sources.")
+									: QString::fromUtf8("所选来源工况不可用，请重新选择。"), true);
+				return false;
 			}
+			if (dr.state == DerivedRow::SourceItem::State::Unconfigured)
+			{
+				setFeedback(_langEn ? QString("This derived case is not configured yet; configure it first.")
+									: QString::fromUtf8("该派生工况待配置，请先配置有效来源。"), true);
+				return false;
+			}
+			if (dr.state == DerivedRow::SourceItem::State::NotReferenceable)
+			{
+				setFeedback(_langEn ? QString("Scalar operation cases cannot be referenced.")
+									: QString::fromUtf8("标量运算不允许被引用。"), true);
+				return false;
+			}
+			double v = 0.0;
+			if (!finiteScaleValue(dr.scale, v))
+			{
+				setFeedback(_langEn ? QString("Scale factors of selected cases must be finite numbers.")
+									: QString::fromUtf8("所选工况的缩放系数须为有限数值。"), true);
+				return false;
+			}
+		}
 
 		//快照提交（规范化为 store 定义）：启用的原生来源 + 派生引用
-		//（未配置定义不可被引用，UI 已禁选，此处双保险）
 		PostWindow::DerivedCaseDefinition def = *editing;
 		def.name = name;
 		def.rows.clear();
@@ -865,15 +883,15 @@ namespace PostWindow
 			row.frameId = r.frameId;
 			def.rows.append(row);
 		}
+		//派生引用行：行号带上被引用定义 id 与子行 id，引擎据此定位到对方的那一帧
 		for (const DerivedRow& dr : _derivedRows)
 		{
-			if (!dr.enabled || dr.defId == _editingId) continue;
-			const PostWindow::DerivedCaseDefinition* target = defById(defs, dr.defId);
-			if (target == nullptr || !target->configured) continue;
+			if (!dr.enabled || dr.defId == _editingId || dr.missing) continue;
+			if (dr.state != DerivedRow::SourceItem::State::Normal) continue;
 			PostWindow::DerivedSourceRow row;
-			row.id = QStringLiteral("derived:%1|0").arg(dr.defId);
-			row.name = target->name;
-			row.frame = QStringLiteral("0：%1").arg(_langEn ? QString("Superposition") : QString::fromUtf8("线性叠加"));
+			row.id = dr.rowId;
+			row.name = dr.name;
+			row.frame = dr.frameText;
 			row.scale = dr.scale.trimmed();
 			row.isDerived = true;
 			row.derivedId = dr.defId;
@@ -887,7 +905,7 @@ namespace PostWindow
 		for (const PostWindow::DerivedSourceRow& row : def.rows)
 			if (row.isDerived && row.derivedId > 0)
 				draftRefs << row.derivedId;
-		switch (store.checkReferences(defs, _editingId, draftRefs))
+		switch (store.checkReferences(allDefs, _editingId, draftRefs))
 		{
 		case mPostDerivedCaseStore::ReferenceError::MissingTarget:
 			setFeedback(_langEn ? QString("A referenced derived case is unavailable; reselect it.")
@@ -901,6 +919,10 @@ namespace PostWindow
 			setFeedback(_langEn ? QString("Derived cases can reference at most two levels.")
 								: QString::fromUtf8("最多支持两层派生工况引用。"), true);
 			return false;
+		case mPostDerivedCaseStore::ReferenceError::ScalarNotReferenceable:
+			setFeedback(_langEn ? QString("Scalar operation cases cannot be referenced.")
+								: QString::fromUtf8("标量运算不允许被引用。"), true);
+			return false;
 		default:
 			break;
 		}
@@ -912,26 +934,61 @@ namespace PostWindow
 
 	void mPostLinearSuperpositionPanel::applyEditingDefToRows()
 	{
+		//先全部清成未勾，再按定义回填——否则上一个编辑定义的勾选会留到这一个里
 		for (NativeRow& r : _rows)
 		{
 			r.enabled = false;
 			r.scale = QStringLiteral("1");
 		}
+		for (DerivedRow& dr : _derivedRows)
+		{
+			dr.enabled = false;
+			dr.scale = QStringLiteral("1");
+		}
 		const QList<PostWindow::DerivedCaseDefinition> defs = currentDefs();
 		const PostWindow::DerivedCaseDefinition* def = defById(defs, _editingId);
 		if (def == nullptr) return;
-		//已保存启用行回填勾选/系数（原生按帧号；派生引用行按定义 id——
-		//派生勾选恢复为存量行为缺口，批次C 收口时统一补齐）
+		//已保存启用行回填勾选/系数：原生按帧号，派生引用按行号
 		QHash<int, QString> scaleByFrame;
 		for (const PostWindow::DerivedSourceRow& row : def->rows)
-			if (!row.isDerived)
-				scaleByFrame.insert(row.frameId, row.scale);
+		{
+			if (row.isDerived)
+				continue;
+			scaleByFrame.insert(row.frameId, row.scale);
+		}
 		for (NativeRow& r : _rows)
 			if (scaleByFrame.contains(r.frameId))
 			{
 				r.enabled = true;
 				r.scale = scaleByFrame.value(r.frameId);
 			}
+		for (const PostWindow::DerivedSourceRow& row : def->rows)
+		{
+			if (!row.isDerived) continue;
+			DerivedRow* match = nullptr;
+			for (DerivedRow& dr : _derivedRows)
+				if (dr.rowId == row.id)
+				{
+					match = &dr;
+					break;
+				}
+			if (match != nullptr)
+			{
+				match->enabled = true;
+				match->scale = row.scale;
+				continue;
+			}
+			//定义里有、当前来源表里没有的派生引用：保留为失效行（仍勾选，提交时被校验拦截）
+			DerivedRow stale;
+			stale.defId = row.derivedId;
+			stale.rowId = row.id;
+			stale.name = row.name;
+			stale.frameText = row.frame;
+			stale.scale = row.scale;
+			stale.enabled = true;
+			stale.missing = true;
+			_derivedRows.append(stale);
+		}
 	}
 
 	void mPostLinearSuperpositionPanel::updateCurrentRowName()
@@ -952,18 +1009,31 @@ namespace PostWindow
 
 	void mPostLinearSuperpositionPanel::syncDerivedRows()
 	{
-		const QList<PostWindow::DerivedCaseDefinition> defs = currentDefs();
-		//按定义集对齐派生行（defId 匹配保留既有勾选/系数；新定义行默认未选）
-		QHash<int, DerivedRow> previousById;
+		//行集取全类型定义的共用枚举；失效行不带过来（applyEditingDefToRows 会按定义补回）
+		QHash<QString, DerivedRow> previousByRowId;
 		for (const DerivedRow& dr : _derivedRows)
-			previousById.insert(dr.defId, dr);
+			if (!dr.missing)
+				previousByRowId.insert(dr.rowId, dr);
 		_derivedRows.clear();
-		for (const PostWindow::DerivedCaseDefinition& def : defs)
+		const QList<DerivedCaseDefinition> allDefs = _storeKey < 0
+			? QList<DerivedCaseDefinition>() : mPostDerivedCaseStore::instance().definitions(_storeKey);
+		const QList<mPostDerivedCaseStore::DerivedSourceItem> items =
+			mPostDerivedCaseStore::derivedSourceItems(allDefs, _editingId, _langEn);
+		for (const mPostDerivedCaseStore::DerivedSourceItem& item : items)
 		{
-			if (previousById.contains(def.id))
-				_derivedRows.append(previousById.value(def.id));
-			else
-				_derivedRows.append({ def.id, QStringLiteral("1"), false });
+			DerivedRow row;
+			row.defId = item.defId;
+			row.rowId = item.rowId;
+			row.name = item.name;
+			row.frameText = item.frame;
+			row.state = item.state;
+			//行号相同保留既有勾选/系数；新行默认未选
+			if (previousByRowId.contains(item.rowId))
+			{
+				row.enabled = previousByRowId.value(item.rowId).enabled;
+				row.scale = previousByRowId.value(item.rowId).scale;
+			}
+			_derivedRows.append(row);
 		}
 		//当前编辑行恒不启用（防自引用）
 		for (DerivedRow& dr : _derivedRows)
@@ -975,56 +1045,6 @@ namespace PostWindow
 		if (_storeKey < 0)
 			return {};
 		return mPostDerivedCaseStore::instance().definitions(_storeKey, DerivedCaseKind::Superposition);
-	}
-
-	bool mPostLinearSuperpositionPanel::collectSelectedFrameScales(QHash<int, double>& frameScales)
-	{
-		/*
-		* 批次C 收敛：勾选来源经 commitDefinition 已落 store（本函数唯一调用点在
-		* slot_generateLinear 顶部 commit 之后），直接展开当前编辑定义——
-		* mPostDerivedCaseStore::expandDefinition 单一实现（与步序列/包络同源，
-		* 私有递归已删）；线性叠加语义=同帧比例相加（frameId 归并）。
-		*/
-		QList<mPostDerivedCaseStore::ExpandedSource> expanded;
-		mPostDerivedCaseStore::ReferenceError error = mPostDerivedCaseStore::ReferenceError::None;
-		if (!mPostDerivedCaseStore::expandDefinition(
-				mPostDerivedCaseStore::instance().definitions(_storeKey), _editingId,
-				&expanded, &error))
-		{
-			switch (error)
-			{
-			case mPostDerivedCaseStore::ReferenceError::MissingTarget:
-				setFeedback(_langEn ? QString("A referenced derived case is unavailable; reselect it.")
-									: QString::fromUtf8("所选派生工况不可用，请重新选择。"), true);
-				break;
-			case mPostDerivedCaseStore::ReferenceError::Cycle:
-				setFeedback(_langEn ? QString("Self-reference or circular reference is not allowed.")
-									: QString::fromUtf8("不能引用自身或形成循环引用。"), true);
-				break;
-			case mPostDerivedCaseStore::ReferenceError::DepthExceeded:
-				setFeedback(_langEn ? QString("Derived cases can reference at most two levels.")
-									: QString::fromUtf8("最多支持两层派生工况引用。"), true);
-				break;
-			default:
-				setFeedback(_langEn ? QString("Scale factors of selected cases must be finite numbers.")
-									: QString::fromUtf8("所选工况的缩放系数须为有限数值。"), true);
-				break;
-			}
-			return false;
-		}
-		for (const mPostDerivedCaseStore::ExpandedSource& src : expanded)
-		{
-			//线性叠加来源行直存帧号（面板建行时经 getCaseFrameNamesAndIDs 解析）；
-			//失效帧防御（结果文件重导后帧号漂移）走"来源不可用"
-			if (src.frameId <= 0)
-			{
-				setFeedback(_langEn ? QString("A selected source case is unavailable. Re-select sources.")
-									: QString::fromUtf8("所选来源工况不可用，请重新选择。"), true);
-				return false;
-			}
-			frameScales[src.frameId] += src.scale;
-		}
-		return true;
 	}
 
 	QString mPostLinearSuperpositionPanel::derivedRowDeniedReason(int candidateDefId) const
@@ -1053,6 +1073,9 @@ namespace PostWindow
 		case mPostDerivedCaseStore::ReferenceError::DepthExceeded:
 			return _langEn ? QString("Derived cases can reference at most two levels.")
 						   : QString::fromUtf8("最多支持两层派生工况引用。");
+		case mPostDerivedCaseStore::ReferenceError::ScalarNotReferenceable:
+			return _langEn ? QString("Scalar operation cases cannot be referenced.")
+						   : QString::fromUtf8("标量运算不允许被引用。");
 		default:
 			return QString();
 		}
@@ -1060,9 +1083,26 @@ namespace PostWindow
 
 	void mPostLinearSuperpositionPanel::newLinearPanel(int caseid)
 	{
-		QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-		if (postDB == nullptr) return;
-		_storeKey = getCVM->getModelData()->getModelDataID();	//store 桶键随入口更新
+		Q_UNUSED(caseid);	//旧 db 时代的工况库 id，corpus 独立桥后上下文按激活视口名键解析
+
+		//上下文解析（步序列/包络面板同径）：激活视口→postName→q 会话判活
+		_postName.clear();
+		REBUILD_PostRend* activeRend = getCVM->getPostRenderWidget();
+		if (activeRend && activeRend->getPostRender())
+		{
+			const QString postName = activeRend->getPostDataName();
+			if (!postName.isEmpty())
+			{
+				const auto q = MIOFile::findPostCorpusQuery(postName);
+				if (q && q->valid())
+				{
+					_postName = postName;
+					_storeKey = getCVM->getModelData()->getModelDataID();	//store 桶键随入口更新
+				}
+			}
+		}
+		if (_postName.isEmpty())
+			return;
 
 		//历史链先行（口径同旧版）：emit → 树端 slot_updateLinearSuperpositionTree →
 		//editLinear → setCurViewName 绑定源云图视口（_curViewName 就位后行集才取得到
@@ -1096,7 +1136,45 @@ namespace PostWindow
 		setFeedback(QString());
 
 		//行集重建（_curViewName 已就位；新定义无启用行=全不勾）并渲染
-		setTableData(postDB);
+		rebuildRows();
+	}
+
+	void mPostLinearSuperpositionPanel::rebuildRows()
+	{
+		// corpus 独立桥：行集按 q 会话重建（qCaseGroups 工况×帧，帧号直存行内
+		// 供生成链按帧读数——旧 getCaseFrameNamesAndIDs 的 q 对等）
+		_rowsPostKey = _postName;
+		_rows.clear();
+		if (!_postName.isEmpty())
+		{
+			const auto q = MIOFile::findPostCorpusQuery(_postName);
+			if (q && q->valid())
+			{
+				const std::vector<std::pair<QString, std::vector<int>>> groups = qCaseGroups(*q);
+				QStringList caseNames;
+				for (const auto& g : groups)
+					caseNames << g.first;
+				for (const QString& caseName : naturalSorted(caseNames))
+				{
+					for (const auto& g : groups)
+					{
+						if (g.first != caseName)
+							continue;
+						for (int f : g.second)
+						{
+							NativeRow row;
+							row.frameId = f;
+							row.caseName = caseName;
+							row.frameText = qFrameDisplayName(*q, f);	//完整显示串（含 Time 尾巴，旧链同款）
+							_rows.append(row);
+						}
+					}
+				}
+			}
+		}
+		syncDerivedRows();
+		applyEditingDefToRows();
+		renderTable();
 	}
 
 	void mPostLinearSuperpositionPanel::setCurViewName(const QString& viewName)
@@ -1107,15 +1185,19 @@ namespace PostWindow
 		REBUILD_PostRend* rend = getCVM->getPostRenderByViewName(viewName);
 		if (rend != nullptr)
 		{
+			// corpus 独立桥：视口→postName→q 会话判活；跨结果库（postName 漂移）
+			//时行集随库重建（rebuildRows 内含渲染）
 			const QString postName = rend->getPostDataName();
-			if (!postName.isEmpty())
-				_db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-		}
-		if (_db != nullptr)
-		{
-			_storeKey = getCVM->getModelData()->getModelDataID();
-			if (_db->getFile() != _rowsPostKey)
-				setTableData(_db);        //跨结果库：行集随库重建（内部含渲染）
+			const auto q = MIOFile::findPostCorpusQuery(postName);
+			if (!postName.isEmpty() && q && q->valid())
+			{
+				_storeKey = getCVM->getModelData()->getModelDataID();
+				if (_postName != postName)
+				{
+					_postName = postName;
+					rebuildRows();
+				}
+			}
 		}
 
 		//定义集恢复/兜底（两路径共用）：空则建首个定义；编辑定义失效则回到最新定义
@@ -1154,13 +1236,14 @@ namespace PostWindow
 		if (rend != nullptr && rend->getPostRender() != nullptr)
 		{
 			const QString postName = rend->getPostDataName();
-			if (!postName.isEmpty())
+			const auto q = MIOFile::findPostCorpusQuery(postName);
+			if (!postName.isEmpty() && q && q->valid())
 			{
-				QPointer<mPostDataBase> db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-				if (db != nullptr)
+				_storeKey = getCVM->getModelData()->getModelDataID();
+				if (_postName != postName)
 				{
-					_storeKey = getCVM->getModelData()->getModelDataID();
-					setTableData(db);
+					_postName = postName;
+					rebuildRows();
 				}
 			}
 		}
@@ -1193,36 +1276,6 @@ namespace PostWindow
 		return view;
 	}
 
-	void mPostLinearSuperpositionPanel::setTableData(QPointer<mPostDataBase> postDB)
-	{
-		if (postDB == nullptr) return;
-		_db = postDB;
-		_rowsPostKey = postDB->getFile();
-
-		//原生来源：当前结果库 工况×帧 笛卡尔积（对齐同族步序列/包络面板与原型 sources()
-		//原生段；帧ID 经 getCaseFrameNamesAndIDs 取出供生成链按帧读数，映射缺失的异常行跳过）
-		_rows.clear();
-		const QStringList caseNames = naturalSorted(postDB->getAllCaseNames());
-		for (const QString& caseName : caseNames)
-		{
-			QHash<QString, QPair<int, int>> frameIds;   //帧label → (帧序号, 帧ID)
-			postDB->getCaseFrameNamesAndIDs(caseName, frameIds);
-			const QStringList frameNames = naturalSorted(postDB->getCaseFrameNames(caseName));
-			for (const QString& frameName : frameNames)
-			{
-				const int frameId = frameIds.value(frameName, qMakePair(-1, -1)).second;
-				if (frameId < 0) continue;
-				NativeRow row;
-				row.frameId = frameId;
-				row.caseName = caseName;
-				row.frameText = frameName;
-				_rows.append(row);
-			}
-		}
-		syncDerivedRows();
-		applyEditingDefToRows();
-		renderTable();
-	}
 
 	void mPostLinearSuperpositionPanel::setShowMode()
 	{
@@ -1248,24 +1301,121 @@ namespace PostWindow
 		postRend->updatePaint();
 	}
 
+	void mPostLinearSuperpositionPanel::slot_debugDerivedReferenceE2E()
+	{
+		mPostStepSequencePanel::debugDerivedReferenceE2E(this, nullptr);
+		//定义集变了：派生行集按它重建，当前编辑定义的勾选照旧回填
+		syncDerivedRows();
+		applyEditingDefToRows();
+		renderTable();
+		debugDerivedRestoreSelfCheck();
+	}
+
+	void mPostLinearSuperpositionPanel::slot_debugAllVariableE2E()
+	{
+		mPostStepSequencePanel::debugAllVariableE2E(this);
+		//定义集变了：派生行集按它重建，当前编辑定义的勾选照旧回填
+		syncDerivedRows();
+		applyEditingDefToRows();
+		renderTable();
+	}
+
+	void mPostLinearSuperpositionPanel::debugDerivedRestoreSelfCheck()
+	{
+		if (_storeKey < 0)
+			return;
+		const auto countEnabled = [this](QString* firstScale, QString* secondScale)
+		{
+			int count = 0;
+			for (const DerivedRow& dr : _derivedRows)
+			{
+				if (!dr.enabled)
+					continue;
+				if (count == 0 && firstScale != nullptr)
+					*firstScale = dr.scale;
+				if (count == 1 && secondScale != nullptr)
+					*secondScale = dr.scale;
+				++count;
+			}
+			return count;
+		};
+
+		//自检期间换掉编辑中的定义，结束后换回来，截图仍是正常状态
+		const int keepEditing = _editingId;
+		const QString keepName = _editName->text();
+		mPostDerivedCaseStore& store = mPostDerivedCaseStore::instance();
+		DerivedCaseDefinition first;
+		first.kind = DerivedCaseKind::Superposition;
+		first.name = QStringLiteral("E2E-restore-1");
+		DerivedCaseDefinition second = first;
+		second.name = QStringLiteral("E2E-restore-2");
+		const int idFirst = store.appendDefinition(_storeKey, first);
+		const int idSecond = store.appendDefinition(_storeKey, second);
+		bool committed = false, saved = false, scaleOk = false;
+		int leaked = -1, restored = -1;
+		if (idFirst > 0 && idSecond > 0)
+		{
+			//在第一条上勾两个可选的派生引用，系数分别设 2 和 -1，然后提交
+			_editingId = idFirst;
+			_editName->setText(first.name);
+			syncDerivedRows();
+			applyEditingDefToRows();
+			QStringList refRowIds;
+			for (DerivedRow& dr : _derivedRows)
+			{
+				if (dr.state != DerivedRow::SourceItem::State::Normal || dr.missing)
+					continue;
+				dr.enabled = true;
+				dr.scale = (refRowIds.size() == 0) ? QStringLiteral("2") : QStringLiteral("-1");
+				refRowIds << dr.rowId;
+				if (refRowIds.size() == 2)
+					break;
+			}
+			committed = refRowIds.size() == 2 && commitDefinition();
+			DerivedCaseDefinition stored;
+			saved = committed && store.definition(_storeKey, idFirst, &stored) && stored.rows.size() == 2
+				&& stored.rows.at(0).isDerived && stored.rows.at(0).id == refRowIds.at(0)
+				&& stored.rows.at(0).scale == QStringLiteral("2")
+				&& stored.rows.at(1).id == refRowIds.at(1) && stored.rows.at(1).scale == QStringLiteral("-1");
+
+			//切到第二条：不能带着第一条的勾选
+			_editingId = idSecond;
+			_editName->setText(second.name);
+			syncDerivedRows();
+			applyEditingDefToRows();
+			leaked = countEnabled(nullptr, nullptr);
+
+			//切回第一条：两条引用连同系数原样恢复
+			_editingId = idFirst;
+			_editName->setText(first.name);
+			syncDerivedRows();
+			applyEditingDefToRows();
+			QString scale1, scale2;
+			restored = countEnabled(&scale1, &scale2);
+			scaleOk = scale1 == QStringLiteral("2") && scale2 == QStringLiteral("-1");
+		}
+		const bool pass = committed && saved && leaked == 0 && restored == 2 && scaleOk;
+		qDebug().noquote() << (pass ? QStringLiteral("E2E PASS") : QStringLiteral("E2E FAIL"))
+			<< QStringLiteral("linear panel restores derived references after switching definitions")
+			<< QStringLiteral("committed=%1 saved=%2 leaked=%3 restored=%4 scaleOk=%5")
+				.arg(QString::number(committed), QString::number(saved), QString::number(leaked),
+					QString::number(restored), QString::number(scaleOk));
+
+		if (idSecond > 0)
+			store.removeDefinition(_storeKey, idSecond);
+		if (idFirst > 0)
+			store.removeDefinition(_storeKey, idFirst);
+		_editingId = keepEditing;
+		_editName->setText(keepName);
+		syncDerivedRows();
+		applyEditingDefToRows();
+		renderTable();
+	}
+
 	void mPostLinearSuperpositionPanel::slot_generateLinear()
 	{
 		//提交当前编辑（名称/缩放校验失败即中止，反馈行已提示）
 		if (!commitDefinition()) return;
-
-		//收集勾选来源：原生直取 + 派生引用展开（同帧比例相加）
-		QHash<int, double> frameScaleHash;
-		if (!collectSelectedFrameScales(frameScaleHash)) return;
-		if (frameScaleHash.isEmpty())
-		{
-			setFeedback(_langEn ? QString("Select at least one case first.") : QString::fromUtf8("请先勾选参与叠加的工况。"), true);
-			return;
-		}
-		QList<int> frames = frameScaleHash.keys();
-		std::sort(frames.begin(), frames.end());
-		QMap<int, double> frameRatios;
-		for (auto it = frameScaleHash.constBegin(); it != frameScaleHash.constEnd(); ++it)
-			frameRatios.insert(it.key(), qBound(-10000.0, it.value(), 10000.0));
 
 		REBUILD_PostRend* rebuildPostRend = getCVM->getPostRenderByViewName(_curViewName);
 		if (rebuildPostRend == nullptr) return;
@@ -1274,273 +1424,65 @@ namespace PostWindow
 		if (postRender == nullptr) return;
 
 		QString postName = rebuildPostRend->getPostDataName();
-		QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-		if (modeldb == nullptr)	return;
 
-		//获取GUI数据
-		mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
-		if (guidata == nullptr) return;
+		//当前编辑定义（名称=物化工况名；kind 防御）
+		PostWindow::DerivedCaseDefinition def;
+		if (!mPostDerivedCaseStore::instance().definition(_storeKey, _editingId, &def)
+			|| def.kind != DerivedCaseKind::Superposition)
+			return;
+		if (def.rows.isEmpty())
+		{
+			setFeedback(_langEn ? QString("Select at least one case first.") : QString::fromUtf8("请先勾选参与叠加的工况。"), true);
+			return;
+		}
 
-		//读取变量
+		//读取变量：源云图视口 guidata（线性视口不持云图变量态）
 		QString cloudView = getCloudViewName(_curViewName);
 		mPostGUIData* cloudData = getCVM->getGUIDataByViewName(cloudView);
-		QString varstr = cloudData->_cloudVarName;
-		QString compostr = cloudData->_cloudCompo;
-		QString layerstr = cloudData->_cloudLayerName;
-		QString complexstr = cloudData->_cloudComplex;
-		QString postPathName = modeldb->getFile();
+		if (cloudData == nullptr
+			|| cloudData->_cloudVarName.trimmed().isEmpty()
+			|| cloudData->_cloudVarName == QStringLiteral("SolidColor"))
+		{
+			setFeedback(_langEn ? QString("Select a result variable in the cloud map first.")
+				: QString::fromUtf8("请先在云图中选择结果变量。"), true);
+			return;
+		}
+
+		mPostDerivedCaseEngine::GenerateContext ctx;
+		ctx.postPathName = postName;	//读数失败文案缀注用（读数按 postName 名键直查）
+		ctx.postName = postName;
+		ctx.var = cloudData->_cloudVarName;
+		ctx.compo = cloudData->_cloudCompo;
+		ctx.layer = cloudData->_cloudLayerName;
+		ctx.complexMode = cloudData->_cloudComplex;
+		ctx.progressParent = this;
+		//内存预检：全变量物化按"变量分量数×键数"常驻，预估超阈值时弹确认
+		ctx.memoryConfirm = [this](qint64 estimatedBytes, int targetCount)
+		{
+			return mPostDerivedCaseEngine::confirmDerivedMemory(this, estimatedBytes, targetCount);
+		};
 
 		/*
-		* 批次C 读数收敛：四分支读数迁 mPostDerivedCaseEngine::readSourceFrame 统一
-		* 读数器（与步序列/包络同一实现）。行为变化：任一分支失败即中止生成并落
-		* 输出窗（旧实现仅 native/vtk 失败中止、旧格式失败仅报告继续——坏数据会
-		* 静默混入叠加结果，收敛后不再可能）。
+		* corpus 独立桥（族6 重接路径）：叠加结果不再写回源云图首帧（V2 渲染链
+		* 读不到该写回值——族6 已知缺口），改为物化派生工况帧（步序列/包络同款，
+		* 可见/可播放/可被其它定义引用）。2026-11-25 起全变量物化：来源帧全部
+		* 可读的变量×分量各一块，生成后可在派生工况上切变量。
 		*/
-		mPostDerivedCaseEngine::GenerateContext readCtx;
-		readCtx.postDB = modeldb;
-		readCtx.postPathName = postPathName;
-		readCtx.postName = postName;
-		readCtx.var = varstr;
-		readCtx.compo = compostr;
-		readCtx.layer = layerstr;
-		readCtx.complexMode = complexstr;
-		for (int frame : frames)
+		QString errMsg;
+		mPostDerivedCaseEngine::GenerateReport report;
+		if (!mPostDerivedCaseEngine::generateLinearSuperposition(def,
+			mPostDerivedCaseStore::instance().definitions(_storeKey), ctx, &errMsg, &report))
 		{
-			if (!mPostDerivedCaseEngine::readSourceFrame(readCtx, frame))
-				return;
-		}
-
-		//获取变量并存储
-		QHash<int, double> allResults;
-		for (int i = 0; i < frames.size(); i++)
-		{
-			int frame = frames[i];
-			double ratio = frameRatios.value(frame, 1.0);
-			QHash<int, double> frameResult = modeldb->getResultDataByFrameID(frame);
-			for (auto it = frameResult.constBegin(); it != frameResult.constEnd(); ++it)
-			{
-				allResults[it.key()] += it.value() * ratio;
-			}
-		}
-
-		modeldb->setLinearSuperpositionData(allResults, frames[0]);
-
-		int fi = frames[0];
-		// S5 门面直接替换（B1b(M1) 口径延续）：线性叠加结果已于上方写回 mPostDataBase，
-		// 门面装载工厂从库现造代理即含叠加值；旧手造代理三连调随移除集消亡——
-		// attachModel（幂等换绑）+requestFrames（渐进装载）+seekFrame（未就绪保持上一帧）
-		if (!postRender->attachModel(modeldb.data(), rebuildPostRend->getViewportName()))
+			setFeedback(errMsg, true);
 			return;
-		postRender->requestFrames(fi, fi);
-		if (!postRender->seekFrame(fi))
-			return;
-		mxr::PostFrameDataProxy* frameData = postRender->frameProxy(postRender->currentFrame());   // F8：绑定点代理现取（换帧/重装载后重取）
-		if (frameData == nullptr) return;
-
-		QPointer<PostData::mPostModelData> modelData = modeldb->getModelData(fi);
-		if (modelData == nullptr)
-			return;
-
-		mxr::IPostRendQueryDataProxy* query_proxy = dynamic_cast<mxr::IPostRendQueryDataProxy*>(frameData->getRendQueryDataProxy());
-		if (query_proxy != nullptr)
-		{
-			for (auto it : modeldb->getAllRigidWallDatas())
-			{
-				QString name = it->getRigidWallName();
-				QVector3D endPos = modelData->_frameInfo.getRigidWallEndPos(name);
-				it->updatePos(endPos);
-				query_proxy->appendRigidWallData(it);
-			}
-		}
-		// S5 门面直接替换：绑定已由上方 seekFrame 内部消化，旧 setRendCurrentFrameData 注入步删除。
-		// B1b(R18-2①) 口径延续：追加刚体墙数据错过实例构建期 ImportOperate，改走 GUI 可达替代
-		// 入口 ReplaceOnePartOperate 逐墙重建 partRender（幂等覆盖；渲染库修复落地后改回单发
-		// UpdateAllRigidWallOperate(ImportOperate)）
-		{
-			std::set<QString> appendedWallNames;
-			for (auto it : modeldb->getAllRigidWallDatas())
-				appendedWallNames.insert(it->getRigidWallName());
-			if (!appendedWallNames.empty())
-			PostCommon::updateRigidWallOperate(postRender.get(), (int)mxr::ReplaceOnePartOperate,
-			appendedWallNames);   // S5 G5（D9 载体）
 		}
 
-
-		//数据读取完成,渲染窗口可接入变量数据
-		mxr::IPostModelRenderDataProxy* model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(frameData->getModelRenderDataProxy());
-		if (model_proxy != nullptr) { model_proxy->updateValue(); }
-
-		postRender->updateAllModelOperate(UpdateVariableValue);
-		postRender->updateAllModelOperate(UpdateMinMax);
-		rebuildPostRend->update();
-
-		QList<PostVariableInfo> varInfos = modelData->_frameInfo._frameVars;
-		for (auto it : varInfos)
-		{
-			if (it._varName == varstr)
-			{
-				if (it._varType == 0)
-				{
-					postRender->updateAllModelOperate(ShowNodeColor);
-				}
-				else if (it._varType == 1)
-				{
-					postRender->updateAllModelOperate(ShowElementColor);
-				}
-				break;
-			}
-		}
-
-		postRender->getColorTableWindow()->setVisiable(true);
-
-		//线性叠加视图继承源云图视口的图例最大最小值显隐状态
-		REBUILD_PostRend* cloudRend = getCVM->getPostRenderByViewName(cloudView);
-		if (cloudRend != nullptr && cloudRend != rebuildPostRend && cloudRend->getPostRender() != nullptr)
-		{
-			auto* srcCT = cloudRend->getPostRender()->getColorTableWindow();
-			auto* dstCT = postRender->getColorTableWindow();
-			dstCT->showOrHidleMaxMinFoot({ 1,  srcCT->isMaxFootVisible() });
-			dstCT->showOrHidleMaxMinFoot({ -1, srcCT->isMinFootVisible() });
-		}
-		std::set<int> hideParts = getCVM->getModelPartVisualData(rebuildPostRend->getViewportName());
-		auto id_all = query_proxy->getAllPartID();
-
-		if (auto* stateEditor = query_proxy->partStateEditor())
-		{
-			stateEditor->setVisibleParts(id_all);
-			stateEditor->setInvisibleParts(hideParts);
-		}
-		getCVM->updateAllPostView();
-		for (auto id : hideParts)
-		{
-			modelData->setMeshPartVisual(rebuildPostRend->getViewportName(), id, false);
-		}
-
-		float minval = FLT_MAX;
-		float maxval = -FLT_MAX;
-
-		int index = cloudData->_rangeIndex;
-		if (index == 0)
-		{
-			maxval = query_proxy->getOriginalMaxData();
-			minval = query_proxy->getOriginalMinData();
-			query_proxy->setCurrentMaxData(maxval);
-			query_proxy->setCurrentMinData(minval);
-			{   // 现状首笔窗写（原行含 S5 备注则随段注保留）
-			    // 色表值域收编（C4 双效点·窗写段，与本函数伴生 setMinMaxData 成对）
-			    mxr::ColorLegendParams _lg;
-			    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
-			    _lg.targetFrame = -1;
-			    _lg.valueMin = minval;
-			    _lg.valueMax = maxval;
-			    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-			}
-			//this->slot_setMostValue(false);
-			mxr::IPostRendQueryDataProxy* query_proxy1 = dynamic_cast<mxr::IPostRendQueryDataProxy*>(frameData->getRendQueryDataProxy());   // S5：F8 现取（同帧同步链，frameData 即当前绑定）
-			if (query_proxy1 == nullptr)
-				return;
-			mxr::IPostModelRenderDataProxy* model_query_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(frameData->getModelRenderDataProxy());
-			if (model_query_proxy != nullptr)
-			{
-				mxr::PostNodeOrElement nodeOrElement = query_proxy1->getNodeOrElement();
-				std::pair<int, float> maxid = model_query_proxy->getOneTotalMaxID();
-				std::pair<int, float> minid = model_query_proxy->getOneTotalMinID();
-				if (nodeOrElement == mxr::PostNodeOrElement::PostElement)
-				{
-					postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", query_proxy1->getCurrentMaxData());
-					postRender->getColorTableWindow()->setMaxFootLabel(1, "at Elem# %d", maxid.first);
-					postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", query_proxy1->getCurrentMinData());
-					postRender->getColorTableWindow()->setMinFootLabel(3, "at Elem# %d", minid.first);
-				}
-				else
-				{
-					postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", query_proxy1->getCurrentMaxData());
-					postRender->getColorTableWindow()->setMaxFootLabel(1, "at Node# %d", maxid.first);
-					postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", query_proxy1->getCurrentMinData());
-					postRender->getColorTableWindow()->setMinFootLabel(3, "at Node# %d", minid.first);
-				}
-			}
-		}
-		else if (index == 1)
-		{
-			auto cur_min_max = model_proxy->getPartMinMax();
-			minval = cur_min_max.first;
-			maxval = cur_min_max.second;
-			query_proxy->setCurrentMinData(minval);
-			query_proxy->setCurrentMaxData(maxval);
-			{
-			    // 色表值域收编（C4 双效点·默认值域段+窗写段一口两掩码，顺序按现状）
-			    mxr::ColorLegendParams _lg;
-			    _lg.updateMask = mxr::ColorLegendParams::Mask_DefaultRange
-			        | mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
-			    _lg.targetFrame = -1;
-			    _lg.valueMin = minval;
-			    _lg.valueMax = maxval;
-			    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-			}
-			{   // 现状首笔窗写（原行含 S5 备注则随段注保留）
-			    // 色表值域收编（C4 双效点·窗写段，与本函数伴生 setMinMaxData 成对）
-			    mxr::ColorLegendParams _lg;
-			    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
-			    _lg.targetFrame = -1;
-			    _lg.valueMin = minval;
-			    _lg.valueMax = maxval;
-			    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-			}
-			//this->slot_setMostValue(false);
-			mxr::IPostRendQueryDataProxy* query_proxy1 = dynamic_cast<mxr::IPostRendQueryDataProxy*>(frameData->getRendQueryDataProxy());   // S5：F8 现取（同帧同步链，frameData 即当前绑定）
-			if (query_proxy1 == nullptr)
-				return;
-			mxr::IPostModelRenderDataProxy* model_query_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(frameData->getModelRenderDataProxy());
-			if (model_query_proxy != nullptr)
-			{
-				mxr::PostNodeOrElement nodeOrElement = query_proxy1->getNodeOrElement();
-				std::pair<int, float> maxid = model_query_proxy->getOneTotalMaxID();
-				std::pair<int, float> minid = model_query_proxy->getOneTotalMinID();
-				if (nodeOrElement == mxr::PostNodeOrElement::PostElement)
-				{
-					postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", query_proxy1->getCurrentMaxData());
-					postRender->getColorTableWindow()->setMaxFootLabel(1, "at Elem# %d", maxid.first);
-					postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", query_proxy1->getCurrentMinData());
-					postRender->getColorTableWindow()->setMinFootLabel(3, "at Elem# %d", minid.first);
-				}
-				else
-				{
-					postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", query_proxy1->getCurrentMaxData());
-					postRender->getColorTableWindow()->setMaxFootLabel(1, "at Node# %d", maxid.first);
-					postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", query_proxy1->getCurrentMinData());
-					postRender->getColorTableWindow()->setMinFootLabel(3, "at Node# %d", minid.first);
-				}
-			}
-		}
-
-		{
-		    // 色表值域收编（C4 双效点·实例写段）：旧 setMinMaxData 原体（含窗写+刷新链）
-		    mxr::ColorLegendParams _lg;
-		    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRange;
-		    _lg.valueMin = minval;
-		    _lg.valueMax = maxval;
-		    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-		}
-		postRender->updateAllModelOperate(ColorAllPartOperate);
-
-		float maxvalue = query_proxy->getOriginalMaxData();
-		float minvalue = query_proxy->getOriginalMinData();
-
-		postRender->getColorTableWindow()->SetTitle(0, "MxSim");
-		if (cloudData->_cloudLayerName.isEmpty())
-		{
-			postRender->getColorTableWindow()->SetTitle(1, "%s-%s", cloudData->_cloudVarName.toStdString().c_str(), cloudData->_cloudCompo.toStdString().c_str());
-		}
-		else
-		{
-			postRender->getColorTableWindow()->SetTitle(1, "%s-%s:%s", cloudData->_cloudVarName.toStdString().c_str(), cloudData->_cloudCompo.toStdString().c_str(), cloudData->_cloudLayerName.toStdString().c_str());
-		}
-
-		//设置显示模式
-        setShowMode();
-
-		rebuildPostRend->FitView();
-		rebuildPostRend->updatePaint();
+		//生成成功：源云图视口工况下拉切到派生工况（单帧云图，标准链接管显示）。
+		//变量身份预置=源变量/分量原样（两级存储，同步序列，见其注释）
+		cloudData->_cloudVarName = ctx.var;
+		cloudData->_cloudCompo = ctx.compo;
+		mPostInfoHub::getInstance()->cloudResultPanel()->selectCaseByName(cloudView, def.name);
+		setFeedback(mPostDerivedCaseEngine::generatedFeedback(def.name, report, _langEn,
+			QString::fromUtf8("叠加"), QStringLiteral("superposed")));
 	}
 }

@@ -14,6 +14,7 @@
 #include "mCurveLayerManager.h"
 #include "CurveCore/mCurveDocController.h"
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 
 //QT
 #include <QApplication>
@@ -41,7 +42,9 @@ namespace PostCurve
 	mTemplateCurveDlg* mTemplateCurveDlg::_instance = nullptr;
 
 	mTemplateCurveDlg::mTemplateCurveDlg(QWidget* parent)
-		: QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+		//不置顶：盖在软件窗口之上靠挂主窗口为父的所有者关系（取父见 showInstance）；
+		//WindowStaysOnTopHint 是全桌面置顶，会压到其他程序上
+		: QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
 	{
 		buildUi();
 		resize(1000, 620);   //需求图：宽体三段式（列表+参数区 / 选项带 / 按钮）
@@ -59,12 +62,10 @@ namespace PostCurve
 	void mTemplateCurveDlg::showInstance(QWidget* parent)
 	{
 		//父窗口沿链走到顶层主窗口（QMdiSubWindow 亦带 Window 标志，直接作父
-		//会被 MDI 收编，对齐 mApplyStyleDlg 同款处理）
-		QWidget* host = parent;
-		while (host && host->parentWidget())
-			host = host->parentWidget();
-		if (!host)
-			host = parent;
+		//会被 MDI 收编，对齐 mApplyStyleDlg 同款处理）；Ribbon"模板曲线"入口
+		//不传父，靠 dlgHostWindow 兜底取到主窗口——本弹窗不置顶，取不到父时
+		//点击曲线页面即被主窗口盖住
+		QWidget* host = dlgHostWindow(parent);
 
 		if (!_instance)
 			_instance = new mTemplateCurveDlg(host);

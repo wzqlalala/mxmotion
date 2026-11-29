@@ -20,9 +20,11 @@
 #include "mCalcLineEdit.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
 
 #include "DerivedCase/mPostDerivedCaseTypes.h"
+#include "DerivedCase/mPostDerivedCaseStore.h"
+using namespace PostData;
+
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -30,7 +32,6 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
-using namespace PostData;
 
 namespace PostWindow
 {
@@ -39,9 +40,9 @@ namespace PostWindow
 	* （#derivedLoadParameters，与包络/步序列共用 mountPostDerivedCase 骨架）：
 	*  - 折叠组「线性叠加定义」：派生工况名（自动命名"线性叠加-N"，空名/重名校验）；
 	*  - 折叠组「工况」：搜索框 + 来源工况管理表（复选|原生工况|帧|缩放系数，
-	*    原生行=工况×帧；「派生工况」分组行可引用会话内其它定义，当前定义行
+	*    原生行=工况×帧；「派生工况」分组行可引用会话内其它类型的定义，当前定义行
 	*    禁用并标"当前"）+ 全选/取消 + 已选计数 + 批量缩放连体控件 + 反馈行；
-	*  - 生成：叠加勾选来源的云图（派生引用按两层深度展开，环引用拒绝）。
+	*  - 生成：叠加勾选来源的云图（派生引用读对方已生成的帧，环引用/超两层拒绝）。
 	*  派生工况定义集存 mPostDerivedCaseStore（按后处理模型实例分桶的进程级
 	*  存储，树"派生工况"分支/会话存取共用，批次A0 收敛——名称域/引用校验
 	*  为 store 单一实现）；生成参数即定义内容（原 guidata 勾选记忆死字段
@@ -60,11 +61,14 @@ namespace PostWindow
 		//通过视口名截取云图视口
 		QString getCloudViewName(QString view);
 
-		//设置当前视图（树链/视口联动重入：绑定源云图并恢复定义与勾选状态）
-		void setCurViewName(const QString& viewName);
+	//设置当前视图（树链/视口联动重入：绑定源云图并恢复定义与勾选状态）
+	void setCurViewName(const QString& viewName);
 
-	//重建来源工况行集（按当前云图变量取帧）
-	void setTableData(QPointer<mPostDataBase> postDB);
+	/*
+	* 重建来源工况行集（corpus 独立桥：q 会话 工况×帧 笛卡尔积，帧号直存行内
+	* 供生成链按帧读数——旧 setTableData(postDB) 的 q 对等；_postName 空则清空行集）
+	*/
+	void rebuildRows();
 
 	/*
 	* 按定义 id 装载进入编辑（树"派生工况"分支单击回编入口，2026-11-12
@@ -80,6 +84,12 @@ namespace PostWindow
 		//生成线性叠加
 		void slot_generateLinear();
 
+	//ui-shot 走查钩子：跑跨类型引用的端到端检查后刷新来源表（检查本体见步序列面板）
+	void slot_debugDerivedReferenceE2E();
+
+	//ui-shot 走查钩子：跑全变量物化的端到端检查后刷新来源表（检查本体见步序列面板）
+	void slot_debugAllVariableE2E();
+
 		//语言切换全量刷新
 		void slot_changeLanguage(int language);
 
@@ -94,13 +104,19 @@ namespace PostWindow
 			QString scale = QStringLiteral("1");    //缩放系数文本（有限数值校验）
 			bool enabled = false;                   //参与叠加
 		};
-		//派生引用行（会话内其它定义作为来源；defId=store 定义 id）
-		struct DerivedRow
-		{
-			int defId = -1;
-			QString scale = QStringLiteral("1");
-			bool enabled = false;
-		};
+	//派生引用行（其它派生工况作为来源；行集由 store::derivedSourceItems 生成）
+	struct DerivedRow
+	{
+		typedef mPostDerivedCaseStore::DerivedSourceItem SourceItem;
+		int defId = -1;                       //被引用定义 id
+		QString rowId;                        //行号（与定义行的 id 同一约定，草稿按它对齐）
+		QString name;                         //定义名
+		QString frameText;                    //帧文本（"第 N 步"/"0：包络"/"—"）
+		SourceItem::State state = SourceItem::State::Normal;
+		QString scale = QStringLiteral("1");  //缩放系数文本（有限数值校验）
+		bool enabled = false;                 //参与叠加
+		bool missing = false;                 //定义里保存了这条引用，当前来源表里已没有对应行
+	};
 
 		//——UI 构建/刷新——
 		void setupUI();
@@ -113,17 +129,11 @@ namespace PostWindow
 		void updateCurrentRowName();                 //当前定义行名称单元格就地刷新（免整表重渲）
 
 		//——数据辅助——
-		//当前模型实例的线性叠加定义集（store 桶 kind=Superposition 视图）
+		//当前模型实例的线性叠加定义集（store 桶 kind=Superposition 视图）：给兜底建定义、
+		//选编辑目标、取编辑中的定义用。来源表的派生行走 store::derivedSourceItems（全类型）
 		QList<DerivedCaseDefinition> currentDefs() const;
-		/*
-		* 勾选来源 → 帧号×合并比例。批次C 收敛：展开走 mPostDerivedCaseStore::
-		* expandDefinition 单一实现（与步序列/包络同源；私有递归已删），线性叠加
-		* 语义=同帧比例相加（frameId 归并）；环/超两层/引用失效/系数非法返回
-		* false 并经反馈行提示。
-		*/
-		bool collectSelectedFrameScales(QHash<int, double>& frameScales);
-		//同步 _derivedRows 与定义集（按 defId 对齐保留既有勾选；当前编辑行恒不启用防自引用）
-		void syncDerivedRows();
+	//按 store::derivedSourceItems 重建派生行集（rowId 相同保留既有勾选/系数；当前编辑行恒不启用防自引用）
+	void syncDerivedRows();
 
 		/*
 		* 派生引用行级禁用预判（批次C，对齐步序列/包络面板）：以"当前勾选的派生
@@ -132,14 +142,16 @@ namespace PostWindow
 		*/
 		QString derivedRowDeniedReason(int candidateDefId) const;
 
+	//ui-shot 走查钩子的面板自检：派生引用的勾选在切换编辑定义后原样恢复，不串到别的定义
+	void debugDerivedRestoreSelfCheck();
+
 	private:
 		QPointer<mxr::REBUILD_PostRend>			_curPostRend{};					//当前激活窗口
-		QPointer<mPostDataBase>				_db = nullptr;					//当前结果库
-
 		//——数据——
 		QList<NativeRow>					_rows;							//原生来源行集
 		QList<DerivedRow>					_derivedRows;					//派生引用行集（与定义集平行）
 		QString								_rowsPostKey;					//行集所属结果库（漂移防护）
+		QString								_postName;						//当前结果数据名（corpus 独立桥：q 会话名键；空=无有效上下文）
 		int									_editingId = -1;				//当前编辑定义（store 定义 id）
 		int									_storeKey = -1;					//store 桶键（modelDataID；定义集随模型实例隔离，批次A0）
 		bool								_rendering = false;				//重渲中（屏蔽控件信号回环）

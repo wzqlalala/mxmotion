@@ -163,7 +163,7 @@ namespace MechMainWindow
     void mDeleteMeshPanel::deletemesh()
     {
         // 获取模型数据与网格数据
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData)
         {
             return;

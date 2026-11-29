@@ -46,6 +46,12 @@ namespace StrengthReport
 			QStringList errors;          //校验失败条目（ValidationFailed 时 N 条，条目级定位）
 			QString templateName;        //manifest.template_id（validate 输出）
 			QJsonDocument rulesDocument; //rules/rules.json 内容（Loaded 时有效；槽位清单驱动）
+			QString detailTail;          //【FR-D2 docx-report-5fixes】归因摘要——"检查程序
+			                             //运行异常"与【BUG-01】"捆绑检查环境不完整"（冒烟
+			                             //自检缺件）两态非空（=子进程 stderr 尾部≤3 行，
+			                             //换行分隔；"检查程序未返回原因"/既有各通道=空，
+			                             //零漂移锚）；容器路径不入 Result（复用 Dlg 侧
+			                             //_probeContainerPath 探测发起快照，04 评审 O-6 订正）
 		};
 
 		explicit mStrengthReportContainerProbe(QObject* parent = nullptr);
@@ -70,6 +76,13 @@ namespace StrengthReport
 		//zip 结构层快检：EOCD 定位+中央目录条目名枚举（只读文件头/目录区，零解压零子进程）
 		bool structuralCheck(const QString& path, QStringList& entryNames, QString& err);
 		void runValidateStep();
+		//【BUG-01 docx-report-5fixes】捆绑 python import 冒烟自检：启动校验子进程前先
+		//<python> -c "import pyexpat" 探一次捆绑环境自完整性（部署树缺件=BUG-01 根因时
+		//给专属归因文案，避免"环境坏被当容器坏"）；仅对捆绑 python（appDir/python 与
+		//appDir/../tools/python 两级候选）执行，系统 python3（Linux 兜底）不属软件部署责任
+		void runPythonSmokeStep(const QString& pythonExe, const QString& toolsDir);
+		//内容层校验子进程启动（原 runValidateStep 启动段原样平移，冒烟通过后进入）
+		void launchValidateStep(const QString& pythonExe, const QString& toolsDir);
 		void runRulesStep();
 		void emitResult(const Result& result);
 		void startWatchdog();   //CB-11：校验段子进程看门狗（与引擎 Runner 同 120s 口径）

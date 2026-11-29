@@ -1,5 +1,6 @@
 ﻿#include "mPostLog.h"
 
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include <QFormLayout>
 #include <QColorDialog>
 #include <QFileDialog>
@@ -19,7 +20,6 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -33,10 +33,11 @@
 #include "mModelData.h"
 #include "PostViewportWidget.h"
 #include "mOtherFunction.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 using namespace MIOFile;
 
@@ -56,9 +57,8 @@ namespace PostWindow
 
         _btnFile = new QPushButton("浏览");
 
-        _btnColor = new QToolButton();
-        _btnColor->setFixedSize(24, 24);
-        _btnColor->setStyleSheet("QToolButton { background-color: rgb(0, 0, 0);}");
+        _btnColor = new mColorButton(QColor(0, 0, 0), this);
+        _btnColor->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 
         _sliderTransparency = new QSlider(Qt::Horizontal);
         _sliderTransparency->setRange(0, 100);
@@ -100,22 +100,15 @@ namespace PostWindow
 
         const auto& data = getCVM->getGUIDataByPostRender(getCVM->getPostRenderWidget());
         QString postname = getCVM->getPostRenderWidget()->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
 
-        const auto& fileName = postDB->getName();
+        // X1 件2：db 库名/网格数源随库族退役——文件名取面板名键；网格数 q 无对等
+        // 口（known-diff：标注"网格数量"字段断供，X2 手测清单）。
+        const QString fileName = postname;
         int meshCount = 0;
-        const auto& frames = postDB->getAllFrameData();
-        for (auto itr = frames.begin(); itr != frames.end(); itr++)
-        {
-            if(postDB->getModelData(itr.key()))
-            {
-                meshCount = postDB->getModelData(itr.key())->getAllMeshIDs().size();
-            }
-        }
 
         QSize size = postWidget->size();
         int fontSize = 32;
-        QColor color = _btnColor->property("currentColor").value<QColor>();
+        QColor color = _btnColor->getColor();
         QVector3D normalizedColor{
             (float)color.red() / 255.0f,
             (float)color.green() / 255.0f,
@@ -202,13 +195,11 @@ namespace PostWindow
     {
         //获取颜色
         QColor color;
-        color = QColorDialog::getColor(Qt::black, this, QString("选择颜色"));
+        color = QColorDialog::getColor(_btnColor->getColor(), this, QString("选择颜色"));
 
         if (!color.isValid()) return;
 
-        _btnColor->setStyleSheet(QString("background-color: rgb(%1, %2, %3);")
-            .arg(color.red()).arg(color.green()).arg(color.blue()));
-        _btnColor->setProperty("currentColor", color);
+        _btnColor->setColor(color);
 
         auto* postWidget = getCVM->getPostWidget();
         if (postWidget == nullptr) return;

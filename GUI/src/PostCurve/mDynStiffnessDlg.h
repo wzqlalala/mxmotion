@@ -40,7 +40,7 @@ namespace PostCurve
         Q_OBJECT
     public:
         static mDynStiffnessDlg* getInstance(QWidget* parent = nullptr);
-        //唤起已存在实例（含首开居中/置顶/激活，模式同 mOpenCurveDlg::showInstance）
+        //唤起已存在实例（含首开居中/提到最前/激活，模式同 mOpenCurveDlg::showInstance）
         static void showInstance(QWidget* parent = nullptr);
 
     protected:

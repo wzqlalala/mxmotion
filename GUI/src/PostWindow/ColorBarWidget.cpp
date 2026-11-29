@@ -1,11 +1,11 @@
 ﻿#include "ColorBarWidget.h"
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include <QPainter>
 #include <QMouseEvent>
 #include <QColorDialog>
 #include <QColor>
 #include <QVector3D>
 
-#include "mPostOneFrameRendData.h"
 #include "mGlobalSignals.h"
 #include "mCommonFunctions.h"   // unify-addobject-arch：色表 Colors/Values 段经 ColorLegend 台账下发
 #include "mxr/view/REBUILD_PostRend.h"
@@ -13,15 +13,14 @@
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
 #include "mAppConfiguration.h"
 
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
-#include "mOtherFunction.h"
-
+#include "mOtherFunction.h"
 using namespace PostData;
+
+
 
 namespace PostWindow
 {
@@ -40,38 +39,8 @@ namespace PostWindow
 		if (postRender == nullptr) return;
 
 		QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> postModelDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postModelDB == nullptr)
-            return;
-
-		auto* dataProxy = postRender->frameProxy(postRender->currentFrame());   // S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())（F8：换帧/重装载后重取）
-		if (dataProxy == nullptr)
-			return;
-
-        //获取颜色条阶数
-		colorBarNum_ = postRender->getColorTableWindow()->GetColorCount();
-
-        //获取颜色条对应颜色
-        colors_.clear();
-        unsigned char* colorTable = postRender->getColorTableWindow()->GetColorData();
-        for (int i = colorBarNum_ * 3 - 1 ;i > 0; i = i - 3)
-        {
-            //填充自定义颜色条颜色数据
-            QColor color;
-            color.setRed(colorTable[i-2]);
-            color.setGreen(colorTable[i-1]);
-            color.setBlue(colorTable[i]);
-            colors_.push_back(color);
-        }
-
-        //获取颜色条对应数值表
-        values_.clear();
-        std::vector<float> valueTable = postRender->getColorTableWindow()->GetValue();
-        for (int i = 0 ; i < valueTable.size(); i++)
-        {
-            QString value = MxFunctions::mNumberToString(valueTable.at(i), 'e', 3);
-            values_.push_back(value);
-        }
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void ColorBarWidget::getDefaultColorAndValue(QVector<QColor> colors, QVector<QString> values)

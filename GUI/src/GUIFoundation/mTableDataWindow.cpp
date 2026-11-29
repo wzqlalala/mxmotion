@@ -1,4 +1,4 @@
-#include "mTableDataWindow.h"
+﻿#include "mTableDataWindow.h"
 #include "mFramelessMessageBox.h"
 #include "mGlobalSignals.h"
 #include "mUiMenu.h"
@@ -1065,7 +1065,7 @@ namespace MechMainWindow
         _mainLayout = new QVBoxLayout(this);
         _tableWidget = new mTableWidget();
         _tableWidget->setItemDelegate(new NumericItemDelegate(_tableWidget, _tableWidget));
-        //_tableWidget->setHorizontalHeaders({ "x", "y1", "y2"});//測試表頭
+        _tableWidget->setHorizontalHeaders({ "x", "y1", "y2"});//測試表頭
         //_tableWidget->setVerticalHeaders({ "1", "2" });
         
         _scrollArea->setWidget(_tableWidget);
@@ -1162,10 +1162,6 @@ namespace MechMainWindow
 
         _mainLayout->addWidget(_scrollArea);
         //_mainLayout->addStretch();
-
-        // 启动时默认不显示行（mTableWidget 构造时会补一行空行，这里清掉）
-        _tableWidget->setRowCount(0);
-        emit _tableWidget->tableResized(0, _tableWidget->columnCount());
 
 		//切换界面语言
 		connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)), this, SLOT(slot_changeLanguage(int)));

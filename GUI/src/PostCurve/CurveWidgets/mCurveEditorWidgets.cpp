@@ -33,6 +33,7 @@
 #include <QSizeGrip>
 #include <QRegularExpression>
 #include <QLocale>
+#include <cmath>
 
 namespace PostCurve
 {
@@ -313,6 +314,21 @@ namespace PostCurve
 		p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 2, 2);
 	}
 
+	void attachColorPick(MxFunctions::mColorButton* btn, const std::function<void(const QColor&)>& onPicked)
+	{
+		if (!btn)
+			return;
+		QObject::connect(btn, &QToolButton::clicked, btn, [btn, onPicked]() {
+			const QColor c = QColorDialog::getColor(btn->getColor(), btn, QObject::tr("选择颜色"));
+			if (c.isValid() && c != btn->getColor())
+			{
+				btn->setColor(c);
+				if (onPicked)
+					onPicked(c);
+			}
+		});
+	}
+
 	//--- mCurveFontButton ---
 
 	mCurveFontButton::mCurveFontButton(QWidget* parent)
@@ -353,8 +369,11 @@ namespace PostCurve
 		//与绘图选项一致：字体值等于"默认基准字体"（含族名为空的兜底）时显示
 		//"默认"，按钮按环境默认字体渲染（防上一节点已选字体的显示残留）；
 		//显式选择过的字体才显示族名。基准见构造参数：模型自带显式默认值的
-		//（图例 Microsoft YaHei 9pt）其默认值同样按"默认"回显，模型值不变
-		const bool unset = font.family().isEmpty() || font == _unsetFont;
+		//（图例出厂默认 legendDefaultFont）其默认值同样按"默认"回显，模型值不变。
+		//默认构造 QFont（从未显式选择：改版前不经绘图选项的建图路径写入的一级
+		//字体、刻度字体"未选"哨兵）同样按"默认"回显
+		const bool unset = font.family().isEmpty() || font == _unsetFont
+			|| font == QFont();
 		setText(unset ? QStringLiteral(" 默认") : font.family());
 		setFont(unset ? QFont() : font);
 	}
@@ -440,6 +459,16 @@ namespace PostCurve
 		p.drawLine(b, c);
 	}
 
+	bool mCurveCheckBox::hitButton(const QPoint& pos) const
+	{
+		//整域命中：本控件无文字且被属性行拉满右列宽，默认命中区（SE_CheckBoxClickRect
+		//=指示器方块）只占左上角十几个像素，行内其余区域点击落空且无任何视觉反馈
+		//（20261124 图例"自动定位"点击无反应排查）。指示器仍由 QSS 绘制在原位，
+		//命中区放大到整个控件——右列任意位置点击都翻转勾选；松手在控件外不触发
+		//（保持按下-拖出-松手取消的惯例）
+		return rect().contains(pos);
+	}
+
 	//--- 数字框工厂 ---
 
 	QSpinBox* createCurveSpinBox(int min, int max, QWidget* parent)
@@ -510,30 +539,37 @@ namespace PostCurve
 		return qIsNaN(v) ? 0.0 : v;
 	}
 
-	QString mCurveSciDoubleSpin::textFromValue(double value) const
+	//dB 参考值工程记法文本（口径详情见头文件声明）：常规量级按显示精度定点
+	//回显（外观与舍入行为同原生数字框）；仅当非零值定点后整体丢成 "0.0000"
+	//（如 2e-11 定点 4 位）时转科学计数法——按工程记法（2026-11-23 用户裁定
+	//字面口径"20e-12"）：指数取 3 的倍数、尾数落 [1,1000)、尾数无效零裁剪
+	//（"20.0"->"20"）、指数两位补零（"e-06"，同 QLocale 'e' 既定口径）。
+	//10^exp3 缩放后 'f' 定点再裁零：2e-11 -> "20" + "e-12"
+	QString curveSciRefText(double value, int displayDecimals)
 	{
-		//常规量级按显示精度定点回显（外观与舍入行为同原生数字框）；仅当非零值
-		//定点后整体丢成 "0.0000"（如 2e-11 定点 4 位）时转科学计数法，尾数无效
-		//零裁剪（"2.0000e-11" -> "2e-11"）
 		const QLocale c = QLocale::c();
-		const QString fixed = c.toString(value, 'f', _displayDecimals);
+		const QString fixed = c.toString(value, 'f', displayDecimals);
 		if (value == 0.0 || c.toDouble(fixed) != 0.0)
 			return fixed;
-		QString sci = c.toString(value, 'e', qBound(0, _displayDecimals, 12));
-		const int ePos = sci.indexOf(QLatin1Char('e'));
-		if (ePos > 0)
+		const int e10 = static_cast<int>(std::floor(std::log10(std::fabs(value))));
+		const int exp3 = e10 - ((e10 % 3 + 3) % 3);   //向下取 3 的倍数（负指数安全）
+		const double scaled = value / std::pow(10.0, exp3);
+		QString mant = c.toString(scaled, 'f', qBound(0, displayDecimals, 12));
+		if (mant.contains(QLatin1Char('.')))
 		{
-			QString mant = sci.left(ePos);
-			if (mant.contains(QLatin1Char('.')))
-			{
-				while (mant.endsWith(QLatin1Char('0')))
-					mant.chop(1);
-				if (mant.endsWith(QLatin1Char('.')))
-					mant.chop(1);
-			}
-			sci = mant + sci.mid(ePos);
+			while (mant.endsWith(QLatin1Char('0')))
+				mant.chop(1);
+			if (mant.endsWith(QLatin1Char('.')))
+				mant.chop(1);
 		}
-		return sci;
+		return mant + QStringLiteral("e%1%2")
+			.arg(exp3 < 0 ? QLatin1Char('-') : QLatin1Char('+'))
+			.arg(std::abs(exp3), 2, 10, QLatin1Char('0'));
+	}
+
+	QString mCurveSciDoubleSpin::textFromValue(double value) const
+	{
+		return curveSciRefText(value, _displayDecimals);
 	}
 
 	double mCurveSciDoubleSpin::parsedValue(const QString& text) const
@@ -868,16 +904,19 @@ namespace PostCurve
 			"QComboBox:disabled { background-color:#F5F7FA; color:#A8ABB2; border-color:#E4E7ED; }"
 			"QComboBox:disabled QLineEdit { background-color:#F5F7FA; color:#A8ABB2; }");
 		_panel = new QFrame(this, Qt::Popup | Qt::FramelessWindowHint);
+		//2026-11-24 拍板：条目定高 24px；列表两侧不留边（外边距/内边距均 1px 内，
+		//悬停高亮贴弹层边），面板自身 1px 灰边即唯一内框
 		_panel->setStyleSheet(
 			"QFrame { background: white; border: 1px solid #c0c0c0; }"
-			"QListWidget { border: 1px solid #E4E7ED; background: white; }"
-			"QListWidget::item { padding: 2px 6px; }"
+			"QListWidget { border: none; background: white; }"
+			"QListWidget::item { min-height: 24px; max-height: 24px; padding: 0px 1px; }"
 			"QListWidget::item:hover { background: #d0e6ff; }");
 		QVBoxLayout* lay = new QVBoxLayout(_panel);
-		lay->setContentsMargins(4, 4, 4, 4);
+		lay->setContentsMargins(1, 4, 1, 4);
 		lay->setSpacing(4);
 
-		//顶部操作行：全选/全取消/互换（参考软件下拉面板形态，图标按钮）
+		//顶部操作行：全选/全取消/互换（参考软件下拉面板形态，图标按钮，
+		//2026-11-24 拍板按钮 24x24）
 		QWidget* btnRow = new QWidget(_panel);
 		QHBoxLayout* btnLay = new QHBoxLayout(btnRow);
 		btnLay->setContentsMargins(0, 0, 0, 0);
@@ -893,7 +932,7 @@ namespace PostCurve
 			btn->setIcon(templateOpIcon(op.kind));
 			btn->setIconSize(QSize(16, 16));
 			btn->setAutoRaise(true);
-			btn->setFixedSize(22, 20);
+			btn->setFixedSize(24, 24);
 			btn->setToolTip(QString::fromUtf8(op.tip));
 			connect(btn, &QToolButton::clicked, this, op.fn);
 			btnLay->addWidget(btn);
@@ -954,12 +993,13 @@ namespace PostCurve
 	{
 		if (!_panel || _list->count() == 0)
 			return;
-		//面板落位本控件正下方：宽取两者较大值，高度=操作行(约24) + 条目收敛（超长出滚动条）
+		//面板落位本控件正下方：宽取两者较大值，高度=操作行(24)+上下边距+弹层边框
+		//=38 的骨架，条目区一次至多示 6 行（2026-11-24 拍板，其余滚动条滚动查看）
 		const QPoint g = mapToGlobal(QPoint(0, height()));
 		const int rowH = _list->sizeHintForRow(0);
-		int h = 244;
+		int h = 6 * 24 + 38;
 		if (rowH > 0)
-			h = qMin(_list->count(), 10) * rowH + 50;
+			h = qMin(_list->count(), 6) * rowH + 38;
 		_panel->setGeometry(g.x(), g.y(), qMax(width(), _list->sizeHintForColumn(0) + 56), h);
 		_panel->show();
 		_panel->raise();

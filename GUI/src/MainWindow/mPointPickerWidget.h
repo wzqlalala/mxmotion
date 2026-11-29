@@ -31,12 +31,6 @@ namespace MechMainWindow
         explicit mPointPickerWidget(const QString& groupTitle = QString(),
             const QString& labelText = QStringLiteral("模型拾取"),
             QWidget* parent = nullptr);
-
-        //兼容重载：旧签名 (labelText, parent)。dev_base 新签名把第二参改为 labelText 后
-        //wzq 侧存量调用（坐标/离散场/多体各面板）全部失配，逐点迁移面太大，
-        //此处按旧语义映射：groupTitle=旧 labelText，行内标签用默认"模型拾取"
-        mPointPickerWidget(const QString& labelText, QWidget* parent)
-            : mPointPickerWidget(labelText, QStringLiteral("模型拾取"), parent) {}
         ~mPointPickerWidget() override;
 
         /// @brief 获取当前坐标（读取输入框值）
@@ -102,13 +96,11 @@ namespace MechMainWindow
 
     private:
         void initUI(const QString& groupTitle, const QString& labelText);
+        void applyThemeStyles();
         QVector3D computeCoordinateFromController() const;
         void updatePreviewRender();
         void clearPreviewRender();
         void applyPickCoordinate();
-
-        // 档位/主题跟随：行高/标签列宽按 UiMetrics 重发，随 UiPalette/档位自适配
-        void applyThemeStyles();
 
         /// 坐标计算器
         CoordinateCalculator _coordinateCalculator;

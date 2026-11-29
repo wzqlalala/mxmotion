@@ -22,10 +22,13 @@
 #include <QMenu>
 #include <QFileDialog>
 #include <QDir>
+#include <QFile>
 #include <QHBoxLayout>
 #include <QCoreApplication>
+#include <QTextStream>
 #include <QUuid>
 
+#include <cstring>
 #include <memory>
 
 #include "mAppConfiguration.h"
@@ -80,6 +83,9 @@ namespace MechMainWindow
 		//【OCC摘除·S9】MXGeoDataExchange 退役，改中性 Tasking（与 src 侧一致）
 		connect(MTasking::TaskManager::instance(), &MTasking::TaskManager::endedTaskSig,
             this, &mGeoSolidifyPanel::slot_reverseTaskEnded);
+
+		//单位制信号（拼接容差等长度输入随单位系统同步，与特征面板同款）
+		connectUnitSystemResponse();
 	}
 
 	void mGeoSolidifyPanel::disconnectGeoSignals()
@@ -96,6 +102,7 @@ namespace MechMainWindow
 		}
 		disconnect(MTasking::TaskManager::instance(), &MTasking::TaskManager::endedTaskSig,
             this, &mGeoSolidifyPanel::slot_reverseTaskEnded);
+		disconnectUnitSystemResponse();
 	}
 
     mGeoSolidifyPanel::~mGeoSolidifyPanel()
@@ -188,6 +195,10 @@ namespace MechMainWindow
 		m_FoldSections.append(stitchFold);
 		m_foldWidgets.append(stitchFold);
 		_mainLayout->addWidget(stitchFold);
+
+        //【单位同步】注册进基类 m_LengthLabels：单位系统切换时标签与输入值
+        // 随基类 slot_unitSystemResponse 同步（与特征面板倒角/圆角同款）。
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(stitchToleranceUnit, stitchTolerance));
 	}
 
 	//初始化间距界面
@@ -201,6 +212,8 @@ namespace MechMainWindow
         minGapSize = new MxFunctions::mCalcLineEdit(
             MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndNonNegative, this);
         minGapSize->setExpression("0");
+        maxGapUnit = new QLabel("mm", this);
+        minGapUnit = new QLabel("mm", this);
         QPushButton* autoGapSearchBtn = new QPushButton("搜寻", this);
 
 
@@ -216,17 +229,23 @@ namespace MechMainWindow
 
 		FoldSection* gapFold = new FoldSection("几何间距修复", this);
 
-        gapFold->addRow(new PanelLabel("最大间距"), maxGapSize);
-        gapFold->addRow(new PanelLabel("最小间距"), minGapSize);
+        gapFold->addRow(new PanelLabel("最大间距"), maxGapSize, maxGapUnit);
+        gapFold->addRow(new PanelLabel("最小间距"), minGapSize, minGapUnit);
 
 		QFrame* horizontalLine = createHorizontalLine(gapFold);
 
-		gapFold->addRow(horizontalLine);
-		gapFold->addRow(autoGapSearchBtn, gapCancelBtn, gapOkBtn, "Left");
+        gapFold->addRow(horizontalLine);
+        gapFold->addRow(autoGapSearchBtn, gapCancelBtn, gapOkBtn, "Left");
 
-		m_FoldSections.append(gapFold);
-		m_foldWidgets.append(gapFold);
-		_mainLayout->addWidget(gapFold);
+        m_FoldSections.append(gapFold);
+        m_foldWidgets.append(gapFold);
+        _mainLayout->addWidget(gapFold);
+
+        //【单位同步】注册进基类 m_LengthLabels：单位系统切换时标签与输入值
+        // 随基类 slot_unitSystemResponse 同步（与拼接/倒角同款；提交侧
+        // slot_gapAction 与 autoGapSearchAction 均已 getDefaultValue 换算）。
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(maxGapUnit, maxGapSize));
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(minGapUnit, minGapSize));
 	}
 
 	//初始化缺失面界面
@@ -429,10 +448,117 @@ namespace MechMainWindow
         return !indices.empty() && indices.size() % 3 == 0;
 	}
 
+	//【源文件模式复活】读取 STL 文件（二进制/ASCII 自适应）为零基索引
+	// 三角形：逐三角形顶点原样输出（不去重、不滤退化），坐标合并与
+	// 输入预修复由引擎侧统一处理。文件原始三角形绕开 mMeshData 提取
+	// 链路（体网格内部面/导入剔除碎片等缺陷不带入）。
+	static bool readStlFileTriangles(const QString& path,
+		std::vector<double>& xyz, std::vector<std::uint32_t>& indices)
+	{
+		QFile file(path);
+		if (!file.open(QIODevice::ReadOnly))
+		{
+			return false;
+		}
+		const QByteArray raw = file.readAll();
+		if (raw.size() < 84)
+		{
+			return false;
+		}
+		// 二进制判据：80 字节头 + 4 字节三角数 + 50*n 恰等于文件大小。
+		const quint32 declared =
+			static_cast<quint32>(static_cast<unsigned char>(raw[80]))
+			| (static_cast<quint32>(static_cast<unsigned char>(raw[81])) << 8)
+			| (static_cast<quint32>(static_cast<unsigned char>(raw[82])) << 16)
+			| (static_cast<quint32>(static_cast<unsigned char>(raw[83])) << 24);
+		const bool binary =
+			raw.size() == 84 + static_cast<qint64>(declared) * 50;
+
+		std::vector<double> outXyz;
+		std::vector<std::uint32_t> outIndices;
+		auto addTriangle = [&](double ax, double ay, double az,
+			double bx, double by, double bz,
+			double cx, double cy, double cz)
+		{
+			const std::uint32_t base =
+				static_cast<std::uint32_t>(outXyz.size() / 3);
+			outXyz.push_back(ax); outXyz.push_back(ay); outXyz.push_back(az);
+			outXyz.push_back(bx); outXyz.push_back(by); outXyz.push_back(bz);
+			outXyz.push_back(cx); outXyz.push_back(cy); outXyz.push_back(cz);
+			outIndices.push_back(base);
+			outIndices.push_back(base + 1);
+			outIndices.push_back(base + 2);
+		};
+		if (binary)
+		{
+			outXyz.reserve(static_cast<size_t>(declared) * 9);
+			outIndices.reserve(static_cast<size_t>(declared) * 3);
+			const char* base = raw.constData() + 84;
+			auto readFloat = [&base](qint64 recordOffset, int byteOffset)->double
+			{
+				const char* record = base + recordOffset;
+				const quint32 bits =
+					static_cast<quint32>(static_cast<unsigned char>(record[byteOffset]))
+					| (static_cast<quint32>(static_cast<unsigned char>(record[byteOffset + 1])) << 8)
+					| (static_cast<quint32>(static_cast<unsigned char>(record[byteOffset + 2])) << 16)
+					| (static_cast<quint32>(static_cast<unsigned char>(record[byteOffset + 3])) << 24);
+				float value = 0.0f;
+				std::memcpy(&value, &bits, sizeof(value));
+				return static_cast<double>(value);
+			};
+			for (quint32 triangle = 0; triangle < declared; ++triangle)
+			{
+				const qint64 recordOffset =
+					static_cast<qint64>(triangle) * 50;    // 12 法向 + 36 顶点 + 2 属性
+				addTriangle(
+					readFloat(recordOffset, 12), readFloat(recordOffset, 16), readFloat(recordOffset, 20),
+					readFloat(recordOffset, 24), readFloat(recordOffset, 28), readFloat(recordOffset, 32),
+					readFloat(recordOffset, 36), readFloat(recordOffset, 40), readFloat(recordOffset, 44));
+			}
+		}
+		else
+		{
+			// ASCII：收集全部 "vertex x y z" 行，每 3 个顶点一个三角形。
+			std::vector<double> vertices;
+			QTextStream stream(raw);
+			while (!stream.atEnd())
+			{
+				const QString line = stream.readLine().trimmed();
+				if (!line.startsWith(QStringLiteral("vertex"), Qt::CaseInsensitive))
+				{
+					continue;
+				}
+				const QStringList parts = line.split(
+					QStringLiteral(" "), QString::SkipEmptyParts);
+				if (parts.size() < 4)
+				{
+					continue;
+				}
+				vertices.push_back(parts[1].toDouble());
+				vertices.push_back(parts[2].toDouble());
+				vertices.push_back(parts[3].toDouble());
+			}
+			for (size_t vertex = 0; vertex + 2 < vertices.size() / 3; vertex += 3)
+			{
+				const size_t base = vertex * 3;
+				addTriangle(
+					vertices[base], vertices[base + 1], vertices[base + 2],
+					vertices[base + 3], vertices[base + 4], vertices[base + 5],
+					vertices[base + 6], vertices[base + 7], vertices[base + 8]);
+			}
+		}
+		if (outIndices.empty() || outIndices.size() % 3 != 0)
+		{
+			return false;
+		}
+		xyz.swap(outXyz);
+		indices.swap(outIndices);
+		return true;
+	}
+
 	//逆向建模转换操作
 	void mGeoSolidifyPanel::slot_reverseModelAction()
 	{
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【直模引擎化·S11·GUI 接线】逆向建模走引擎 geoEdit().reverseModeling：
         // 取（拾取或首个）部件原生体网格重建 BRep；STEP 产出走既有导出菜单。
         try
@@ -442,11 +568,31 @@ namespace MechMainWindow
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(QString("无法执行逆向建模，请选择前处理模型！"));
                 return;
             }
+            bool fileMode = false;
+            std::vector<double> fileXyz;
+            std::vector<std::uint32_t> fileIndices;
+            QString fileBaseName;
             if (reverseSourceFileRadio != nullptr && reverseSourceFileRadio->isChecked())
             {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
-                    tr("源文件模式请先导入 STL 模型后改用源网格模式执行！"));
-                return;
+                //【源文件模式复活】STL 文件原始三角形直送引擎网格输入：
+                // 旧版 mGeoCommandSolidOfStlToStep 即直读文件（readStlFileTriangles
+                // 注释），10-24 架构接入时该路线被退役成提示语。
+                const QString stlPath = reverseStlFileEdit->text().trimmed();
+                const QFileInfo stlInfo(stlPath);
+                if (stlPath.isEmpty() || !stlInfo.exists() || !stlInfo.isFile())
+                {
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
+                        tr("请先选择有效的STL文件。"), true);
+                    return;
+                }
+                if (!readStlFileTriangles(stlPath, fileXyz, fileIndices))
+                {
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
+                        tr("STL 文件读取失败（文件损坏或不是有效的 STL）。"), true);
+                    return;
+                }
+                fileMode = true;
+                fileBaseName = stlInfo.completeBaseName();
             }
             int sourcePartId = -1;
             std::set<int> picked = GetTableIdsUseSet();
@@ -461,7 +607,25 @@ namespace MechMainWindow
             EventDispatcher::mGeoReverseModelingRequest req;
             req.tolerance = 0.0;
             req.name = "ReverseModel";
-            if (sourcePartId > 0)
+            if (fileMode)
+            {
+                req.name = fileBaseName;
+                req.meshXyz.resize((int)fileXyz.size());
+                for (size_t i = 0; i < fileXyz.size(); ++i)
+                {
+                    req.meshXyz[(int)i] = fileXyz[i];
+                }
+                req.meshTriangles.resize((int)fileIndices.size());
+                for (size_t i = 0; i < fileIndices.size(); ++i)
+                {
+                    req.meshTriangles[(int)i] = fileIndices[i];
+                }
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    QString("开始逆向建模（STL 文件 %1，%2 个三角形）...")
+                        .arg(fileBaseName)
+                        .arg(req.meshTriangles.size() / 3), true);
+            }
+            else if (sourcePartId > 0)
             {
                 req.partId = sourcePartId;
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
@@ -503,6 +667,10 @@ namespace MechMainWindow
                         QString("开始逆向建模（部件 %1）...").arg(req.partId), true);
                 }
             }
+            //【部件 ID 撞号防护】引擎 GN 部件 id 与导入网格部件 id 两套计数
+            // 器同从 1 起：不推峰会撞号，创建成功但树/渲染按 id 找到网格部件
+            // 的旧条目，表现为"部件不显示、要点两次"。调用引擎前推峰。
+            getCVM->getModelData()->getGeoManager()->reservePartIdsPastMeshParts();
             EventDispatcher::mGeoOperationResult res = getGEOServer.geoEdit().reverseModeling(req);
             int partId = 0;
             for (const auto& obj : res.generatedObjects)
@@ -517,6 +685,11 @@ namespace MechMainWindow
             {
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("逆向建模完成！"));
                 getCVM->getModelData()->getGeoManager()->registerCreatedPart(partId);
+                //【一次点击可见】注册链默认只走几何侧刷新；导入网格模型的
+                // 视口首建几何渲染数据需要几何+网格双通道显式刷新（同
+                // mCreatePointPanel 创建后的刷新模式），否则部件要等下一次
+                // 任意操作才显示（表现为"点两次才生成"）。
+                getCVM->updateAllModelOperate(AppendOnePart);
             }
             else
             {
@@ -528,180 +701,12 @@ namespace MechMainWindow
         {
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("逆向建模操作出错！"));
         }
-#else
-        if (getCVM->isPostModel())
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(QString("无法执行逆向建模，请选择前处理模型！"));
-            return;
-        }
-
-        if (mGeoReverseCmd != nullptr || reverseTaskId != -1)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("已有逆向建模任务正在执行，请稍候。"), true);
-            return;
-        }
-
-        const bool genStep = reverseGenStepChk->isChecked();
-        const bool createPart = reverseCreatePartChk->isChecked();
-        if (!genStep && !createPart)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("请至少勾选一种输出方式：生成STEP文件或创建几何部件。"), true);
-            return;
-        }
-
-        //MGeoCommand::mGeoCommandSolidOfStlToStep* cmd = MGeoCommand::mGeoCommandFactory::createSolidOfStlToStep(); //【OCC摘除·S10/P0-1 终局2】退役类型/using（操作在恒0门控或死代码内）
-        if (cmd == nullptr)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("创建逆向建模命令失败！"));
-            return;
-        }
-        cmd->setGeoDataBase(getCVM->getModelData()->getGeoData());
-
-        QString modelName;
-        QString stepPath;
-        if (reverseSourceFileRadio->isChecked())
-        {
-            //STL文件模式
-            const QString stlPath = reverseStlFileEdit->text().trimmed();
-            const QFileInfo stlInfo(stlPath);
-            if (stlPath.isEmpty() || !stlInfo.exists() || !stlInfo.isFile())
-            {
-                delete cmd;
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("请先选择有效的STL文件。"), true);
-                return;
-            }
-            modelName = stlInfo.completeBaseName();
-            stepPath = genStep ? reverseStepPathEdit->text().trimmed() : QString();
-            if (stepPath.isEmpty())
-            {
-                //仅创建部件：STEP写到私有临时目录
-                const QString tempRoot = QDir::temp().absoluteFilePath("MxSimStlToStep");
-                QDir().mkpath(tempRoot);
-                stepPath = tempRoot + "/" + modelName + "-"
-                    + QUuid::createUuid().toString(QUuid::Id128).left(12) + ".stp";
-            }
-            if (QDir::fromNativeSeparators(stlInfo.absoluteFilePath()).compare(
-                QDir::fromNativeSeparators(QFileInfo(stepPath).absoluteFilePath()), Qt::CaseInsensitive) == 0)
-            {
-                delete cmd;
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("STEP输出路径不能与输入STL文件相同。"), true);
-                return;
-            }
-            cmd->setStlFilePath(stlPath);
-        }
-        else
-        {
-            //当前模型网格模式：提取全部网格部件的三角形单元
-            std::vector<double> meshXyz;
-            std::vector<std::uint32_t> meshIndices;
-            if (!extractCurrentMeshTriangles(meshXyz, meshIndices))
-            {
-                delete cmd;
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("当前模型网格中没有可用的三角形单元，无法逆向建模。"), true);
-                return;
-            }
-            modelName = QString("MeshReverseModel");
-            stepPath = genStep ? reverseStepPathEdit->text().trimmed() : QString();
-            if (stepPath.isEmpty())
-            {
-                const QString tempRoot = QDir::temp().absoluteFilePath("MxSimStlToStep");
-                QDir().mkpath(tempRoot);
-                stepPath = tempRoot + "/" + modelName + "-"
-                    + QUuid::createUuid().toString(QUuid::Id128).left(12) + ".stp";
-            }
-            cmd->setIndexedMeshData(std::move(meshXyz), std::move(meshIndices), 1.0,
-                QString("application-current-mesh"));
-        }
-
-        //输出目录必须已存在
-        const QString outputDir = QFileInfo(stepPath).absolutePath();
-        if (!QDir(outputDir).exists())
-        {
-            delete cmd;
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("STEP输出目录不存在：%1").arg(outputDir), true);
-            return;
-        }
-
-        cmd->setModelName(modelName);
-        cmd->setStepOutputPath(stepPath);
-        cmd->setCreatePart(createPart);
-
-        mGeoReverseCmd = cmd;
-        reverseConvertBtn->setEnabled(false);
-        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(QString("开始逆向建模：%1").arg(modelName), true);
-
-        //转换耗时较长，放到后台任务线程执行（转换内部进程级串行）
-        auto taskm = MTasking::TaskManager::instance(); //【OCC摘除·S9】中性 Tasking
-        reverseTaskId = taskm->newTask([cmd](MGeoDataExchange::TaskProgress* pg) {
-            if (pg != nullptr)
-            {
-                //阶段名去重：TaskProgress每设一次标题都会输出一条进度日志
-                auto lastStage = std::make_shared<QString>();
-                cmd->setProgressReporter([pg, lastStage](int percent, const QString& stage) {
-                    pg->setValue(percent);
-                    if (*lastStage != stage)
-                    {
-                        *lastStage = stage;
-                        pg->setStepTitle(stage);
-                    }
-                    });
-            }
-            cmd->handleCommand();
-            });
-        taskm->setTaskTitle(reverseTaskId, QString("逆向建模: %1").arg(modelName));
-        taskm->runTaskJob(reverseTaskId);
-	#endif
 }
 
 	//逆向建模后台任务结束处理
 	void mGeoSolidifyPanel::slot_reverseTaskEnded(int taskId)
 	{
-#if !MXGUI_HAS_SOLIDIFY_V2
         return;
-#else
-        if (taskId != reverseTaskId || mGeoReverseCmd == nullptr)
-        {
-            return;
-        }
-
-        //MGeoCommand::mGeoCommandSolidOfStlToStep* cmd = mGeoReverseCmd; //【OCC摘除·S10/P0-1 终局2】退役类型/using（操作在恒0门控或死代码内）
-        mGeoReverseCmd = nullptr;
-        reverseTaskId = -1;
-        reverseConvertBtn->setEnabled(true);
-
-        if (!cmd->getWarnings().isEmpty())
-        {
-            /*MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
-                QString("逆向建模警告：%1").arg(cmd->getWarnings().join(QString("; "))), true);*/
-        }
-
-        if (cmd->isConvertSucceeded())
-        {
-            if (cmd->getGeoDataSet() != nullptr)
-            {
-                const int modelDataID = getCVM->getModelData()->getModelDataID();
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("逆向建模完成！"));
-                MxFunctions::mGlobalSignals::getInstance()->createGeoModelSignal(cmd->getGeoDataSet()->getPartID(), modelDataID);
-            }
-            else
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0,
-                    QString("逆向建模完成，STEP已输出至：%1").arg(cmd->getStepOutputPath()));
-            }
-        }
-        else
-        {
-            QString errorMsg = cmd->getErrorMessage();
-            if (errorMsg.isEmpty())
-            {
-                errorMsg = QString("未知原因");
-            }
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("逆向建模失败：%1").arg(errorMsg));
-        }
-
-        //部件已注册进GeoDataBase，命令对象本身可安全释放
-        delete cmd;
-	#endif
 }
 
 	void mGeoSolidifyPanel::slot_highlightGeoData()
@@ -797,7 +802,10 @@ namespace MechMainWindow
                 {
                     symbolFont->_lineColor = { 255, 0, 0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同步重建会被拾取管线在本次点击内的符号高亮重编译覆盖
+                //（选中态橙色覆盖烘焙色，表现为下一拍才变绿）；排到事件尾取消选中+重建，
+                //使绿色重建成为最后一拍，当次点击即变绿
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -831,35 +839,7 @@ namespace MechMainWindow
 
     void mGeoSolidifyPanel::clearRepairSymbols()
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         return;
-#else
-        if (!getCVM || !getCVM->getPreRenderWidget())
-        {
-            return;
-        }
-
-        auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
-        if (!symbolController)
-        {
-            return;
-        }
-
-        vector<QString> showSymbol;
-        for (auto overlapGroup : missingFacesGroups)
-        {
-            showSymbol.push_back(overlapGroup.GroupName);
-        }
-
-        if (!showSymbol.empty())
-        {
-            symbolController->deleteSymbol(showSymbol);
-            symbolController->UpdateAllSymbol();
-            getCVM->getPreRenderWidget()->updatePaint();
-        }
-
-        missingFacesGroups.clear();
-    #endif
 }
 
     void mGeoSolidifyPanel::hideEvent(QHideEvent* event)
@@ -872,7 +852,6 @@ namespace MechMainWindow
 
 	void mGeoSolidifyPanel::slot_stitchAction()
 	{
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【直模引擎化·S11·GUI 接线】几何拼接走引擎 geoEdit().stitchFaces
         try
         {
@@ -915,48 +894,10 @@ namespace MechMainWindow
         {
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何拼接操作出错！"));
         }
-#else
-        try
-        {
-            std::set<int> geoIds = GetTableIdsUseSet();
-            if (geoIds.empty())
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("请选择几何对象!"), true);
-                return;
-            }
-            QList<int> FaceList;
-            for (int t : geoIds)
-            {
-                FaceList.append(t);
-            }
-            mGeoCommandSolidOfSurfacesBoundary* surfacesBoundary = mGeoCommandFactory::createSolidOfSurfacesBoundary();
-            surfacesBoundary->setGeoDataBase(getCVM->getModelData()->getGeoData());
-            surfacesBoundary->setFaces(FaceList);
-            surfacesBoundary->setStitchTolerence(stitchTolerance->text().toDouble());
-            bool isCreate = surfacesBoundary->handleCommand();
-            int modelDataID = getCVM->getModelData()->getModelDataID();
-            if (isCreate)
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何创建成功！"));
-                MxFunctions::mGlobalSignals::getInstance()->createGeoModelSignal(surfacesBoundary->getGeoDataSet()->getPartID(), modelDataID);
-                geoPickWidget->clearHighlight();
-                clearTableItems(pickObjTable);
-            }
-            else
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建失败！"));
-            }
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何拼接操作出错！"));
-        }
-	#endif
 }
 
     void mGeoSolidifyPanel::slot_gapAction()
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【直模引擎化·S11·GUI 接线】间距修复走引擎 geoEdit().gapRepair
         try
         {
@@ -1001,40 +942,20 @@ namespace MechMainWindow
             }
             else
             {
+                //MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+                //    tr("几何间距修复失败：") + QString::fromStdString(res.message));
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
-                    tr("几何间距修复失败：") + QString::fromStdString(res.message));
+                    tr("几何间距修复失败"));
             }
         }
         catch (...)
         {
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何间距修复操作出错！"));
         }
-#else
-        try
-        {
-            std::set<int> geoIds = GetTableIdsUseSet();
-            if (geoIds.empty())
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("请选择几何对象!"), true);
-                return;
-            }
-
-            // TODO: 实现间距修复操作的具体逻辑
-            // 这里先输出一个成功消息作为占位
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何间距修复操作已执行!"));
-            geoPickWidget->clearHighlight();
-            clearTableItems(pickObjTable);
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何间距修复操作出错！"));
-        }
-    #endif
 }
 
     void mGeoSolidifyPanel::slot_missingFacesActionAll()
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【直模引擎化·S11/V3.0 功能对齐】缺失面全部修复：
         // 仅修复红色（未排除）组；成功后清符号刷新。
         try
@@ -1046,6 +967,9 @@ namespace MechMainWindow
             }
             auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
             int fixedCount = 0;
+            //【缺失面全部修复·一步撤消】整批修复合并为一条撤消记录（宏内仅首个
+            // 修复的前态入栈），单组修复不再各自入栈；异常路径同样收口防宏悬挂。
+            getGEOServer.history().beginMacro(QStringLiteral("MissingFaceFix"));
             for (int index = 0; index < m_engineMissingFaceGroups.size(); ++index)
             {
                 const auto& group = m_engineMissingFaceGroups.at(index);
@@ -1070,6 +994,7 @@ namespace MechMainWindow
                     ++fixedCount;
                 }
             }
+            getGEOServer.history().endMacro();
             if (fixedCount > 0)
             {
                 // 清全部组符号并刷新
@@ -1093,65 +1018,15 @@ namespace MechMainWindow
         }
         catch (...)
         {
+            //【缺失面全部修复·一步撤消】异常路径收口宏（幂等），防止宏悬挂
+            // 吞掉后续操作的撤消记录。
+            getGEOServer.history().endMacro();
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建出错！"));
         }
-#else
-        try
-        {
-            if (nullptr == mGeoMissingFaces)
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("未找到重复线数据!"));
-                return;
-            }
-            auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
-            vector<int> groupIDs;
-            for (auto overlapGroup : missingFacesGroups)
-            {
-                const auto& un = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(overlapGroup.GroupName);
-                QVector3D lineColor = un->_lineColor;
-                if (lineColor == QVector3D(255, 0, 0))
-                {
-                    groupIDs.push_back(overlapGroup.ID);
-                }
-            }
-            if (groupIDs.size() == 0)
-            {
-                return;
-            }
-            mGeoMissingFaces->setPinType(PinType(ByArea));
-            int modelDataID = getCVM->getModelData()->getModelDataID();
-            if (mGeoMissingFaces->FixAll(groupIDs))
-            {
-                geoPickWidget->clearHighlight();
-                vector<QString> showSymbol;
-                for (auto overlapGroup : missingFacesGroups)
-                {
-                    showSymbol.push_back(overlapGroup.GroupName);
-                }
-                symbolController->deleteSymbol(showSymbol);
-                //symbolController->setAllSymbolShowState(false);
-                symbolController->UpdateAllSymbol();
-                getCVM->getPreRenderWidget()->updatePaint();
-
-                MxFunctions::mGlobalSignals::getInstance()->editGeoModelSignal(modelDataID);
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功!"));
-            }
-            else
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何编辑失败！"));
-            }
-            autoMissingFaceSearchAction();
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建出错！"));
-        }
-    #endif
 }
 
     void mGeoSolidifyPanel::slot_missingFacesActionSingle(int groupID)
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【直模引擎化·S11/V3.0 功能对齐】单组缺失面修复：引擎修复成功后清该组符号。
         try
         {
@@ -1191,76 +1066,15 @@ namespace MechMainWindow
         {
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建出错！"));
         }
-#else
-        try
-        {
-            if (nullptr == mGeoMissingFaces)
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("未找到缺失面数据!"));
-                return;
-            }
-            auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
-            QString symbolStr = QString("MissingFaceGroup_%1").arg(groupID);
-            const auto& un = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolStr);
-            QVector3D lineColor = un->_lineColor;
-            if (lineColor != QVector3D(255, 0, 0))
-            {
-                return;
-            }
-            std::set<int> partIds;
-            mGeoMissingFaces->setPinType(PinType(ByArea));
-            int modelDataID = getCVM->getModelData()->getModelDataID();
-            if (mGeoMissingFaces->FixSingleGroup(groupID))
-            {
-                geoPickWidget->clearHighlight();
-                vector<QString> showSymbol;
-                for (auto overlapGroup : missingFacesGroups)
-                {
-                    showSymbol.push_back(overlapGroup.GroupName);
-                }
-                symbolController->deleteSymbol(showSymbol);
-                //symbolController->setAllSymbolShowState(false);
-                symbolController->UpdateAllSymbol();
-                getCVM->getPreRenderWidget()->updatePaint();
-
-                MxFunctions::mGlobalSignals::getInstance()->editGeoModelSignal(modelDataID);
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功!"));
-            }
-            else
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何编辑失败！"));
-            }
-            autoMissingFaceSearchAction();
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建出错！"));
-        }
-    #endif
 }
 
     bool mGeoSolidifyPanel::autoStitchSearchAction()
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         return false;
-#else
-        try
-        {
-            // TODO: 实现自动拼接搜索逻辑
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("自动拼接搜索已完成!"));
-            return true;
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("自动拼接搜索出错！"));
-            return false;
-        }
-    #endif
 }
 
     bool mGeoSolidifyPanel::autoGapSearchAction()
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【间距修复·V3.0 对齐】搜寻：按已填写的 [最小间距, 最大间距] 区间探测
         // 可修复间隙（只读），不修改输入框内容。
         try
@@ -1306,7 +1120,8 @@ namespace MechMainWindow
             if (!res.succeeded() || res.value.pairCount == 0)
             {
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                    1, tr("未探测到 [%1, %2] 区间内可修复的间隙!")
+                    1, tr("未探测到 [%1, %2] 区间内可修复的间隙!\n"
+                          "（缝隙两侧须为共曲面的不同面，平行平面间隙不适用）")
                         .arg(minGapValue, 0, 'g', 6)
                         .arg(maxGapValue, 0, 'g', 6), true);
                 return false;
@@ -1334,24 +1149,10 @@ namespace MechMainWindow
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("自动间距搜索出错！"));
             return false;
         }
-#else
-        try
-        {
-            // TODO: 实现自动间距搜索逻辑
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("自动间距搜索已完成!"));
-            return true;
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("自动间距搜索出错！"));
-            return false;
-        }
-#endif
     }
 
     bool mGeoSolidifyPanel::autoMissingFaceSearchAction()
     {
-#if !MXGUI_HAS_SOLIDIFY_V2
         //【直模引擎化·S11·GUI 接线/V3.0 功能对齐】缺失面搜索：
         // 引擎 missingFaceSearch（FreeBounds 闭合环+离散点）→ 红色边界符号渲染。
         try
@@ -1424,73 +1225,5 @@ namespace MechMainWindow
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("缺失面搜索出错！"));
             return false;
         }
-#else
-        try
-        {
-
-            auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
-            vector<QString> showSymbol;
-            for (auto overlapGroup : missingFacesGroups)
-            {
-                showSymbol.push_back(overlapGroup.GroupName);
-            }
-            symbolController->deleteSymbol(showSymbol);
-            missingFacesGroups.clear();
-            if (nullptr == mGeoMissingFaces)
-            {
-                mGeoMissingFaces = mGeoCommandFactory::createSurfaceEditOfPinHole();
-            }
-            mGeoMissingFaces->setGeoDataBase(getCVM->getModelData()->getGeoData());
-            std::set<int> geoUpdateEdgeIDs;
-            missingFacesGroups = mGeoMissingFaces->DetectPinHoles(geoUpdateEdgeIDs);
-            if (missingFacesGroups.size() == 0)
-            {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("未找到符合条件的几何!"));
-                return false;
-            }
-
-            geoPickWidget->clearHighlight();
-            //高亮显示干涉结果
-            for (auto overlapGroup : missingFacesGroups)
-            {
-                auto meshData = MGeoManager::mGeoSketchAlgorithm::buildShapeMesh(overlapGroup.MissingWire);
-                QVector<QVector3D> points;
-                for (int vIndex : meshData.pointId)
-                {
-                    points.push_back(QVector3D(meshData.xyz[vIndex]));
-                }
-                std::vector<unsigned int> _lineIndex;
-                _lineIndex.reserve(meshData.pointId.size());
-
-                for (int val : meshData.pointId)
-                {
-                    _lineIndex.push_back(static_cast<unsigned int>(val));
-                }
-                //*******************************通用符号+文字***********************//
-                const auto& un = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(overlapGroup.GroupName);
-                un->_vexter = points;
-                un->_lineIndex = _lineIndex;
-                un->_lineColor = { 255,0,0 };
-                un->_size = 1.0f;
-                un->_lineIsFixedPixel = false;
-                un->_lineDepthState = false;
-                un->_showState = true;
-                //un->_highlightState = true;
-                symbolController->createSymbol(un);
-
-
-            }
-            symbolController->UpdateAllSymbol();
-            getCVM->getPreRenderWidget()->updatePaint();
-
-        }
-        catch (...)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, tr("未找到符合条件的几何！"));
-            return false;
-        }
-
-        return true;
-    #endif
 }
 }

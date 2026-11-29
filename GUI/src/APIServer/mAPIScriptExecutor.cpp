@@ -282,7 +282,12 @@ namespace APIServer
         if (!loadScript(script, error))
             return false;
         if (!report.isEmpty())
+        {
+            // 显式 --report 即启用报告落盘：m_reportEnabled 缺省 false（不写盘），
+            // 此前只设路径不置启用，--report 传入后报告仍不产出（真机走查实证）
             setReportPath(report);
+            setReportEnabled(true);
+        }
         return true;
     }
 

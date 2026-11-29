@@ -5,7 +5,9 @@
 // 曲线模块 - 属性页通用编辑控件
 //
 // 属性页中颜色/线型/勾选/数值等编辑形态在此集中提供：
-//   - mCurveColorButton   ：实心色块按钮（按钮体即当前颜色），点击弹 QColorDialog
+//   - mCurveColorButton   ：通栏色条取色钮（setBarMode(true) 形态专用；实心
+//                           色块统一用库控件 mColorButton + attachColorPick）
+//   - attachColorPick     ：库色块取色统一接线（clicked→QColorDialog→setColor→回调）
 //   - mCurveFontButton    ：字体设置按钮（绘图选项同款），点击弹 QFontDialog 选择字体
 //   - mCurveTextButton    ：文本按钮（回显当前文本，超宽省略号截断），点击弹"编辑字符"
 //                           多行文本弹窗（白底标题栏+编辑区+取消/保存，参考软件同款）
@@ -22,6 +24,7 @@
 // =============================================================================
 
 #include "../PostCurveGlobal.h"
+#include "mColorButton.h"
 
 //QT
 #include <QPushButton>
@@ -33,6 +36,7 @@
 #include <QFrame>
 #include <QValidator>
 #include <QDoubleSpinBox>
+#include <functional>
 
 class QSpinBox;
 class QDoubleSpinBox;
@@ -41,13 +45,17 @@ class QResizeEvent;
 
 namespace PostCurve
 {
-	//颜色选择按钮：按钮体为当前颜色的实心色块（填满控件列，与输入框等宽等高），
+	//颜色选择按钮：按钮体为当前颜色的实心色条（填满控件列），
 	//点击弹出 QColorDialog。注意区分两条赋值路径：
 	//   setColor()      程序赋值（模型->控件回填），不发信号，避免回环；
 	//   用户点击选色   发 colorChanged，页面 commit 到命令栈
 	//
-	//两种形态（B02，默认=实心色块 24x24，2D 各页行为零变化）：
-	//   默认       setFixedSize(24,24) 小方块（构造即定，无需任何调用）；
+	//【2026-11-26 起仅 bar 通栏形态使用】实心色块统一改库控件 mColorButton
+	//+ attachColorPick（颜色拾取统一，见 PostWindow-log 当月卷）；本类保留
+	//setBarMode(true) 形态服务 4 处通栏位点（三维注释页文字/背景色、三维样式
+	//页/属性页 band 色）。
+	//
+	//两种形态（B02）：
 	//   bar 模式   setBarMode(true)——通栏色条（宽度随表单拉伸、高度=按钮默认
 	//              行高，同行输入框；整块填充+描边由 paintEvent 按 rect() 自
 	//              适应，点击弹同款取色对话框），供需要"通栏色条"形态的页面
@@ -75,6 +83,14 @@ namespace PostCurve
 		QColor _color;       //当前颜色
 		bool _barMode = false;   //通栏色条形态（false=默认 24x24 实心色块）
 	};
+
+	//库色块取色统一接线（2026-11-26 颜色拾取统一）：给库控件 mColorButton 补
+	//取色交互——clicked → QColorDialog 模态取色（标题"选择颜色"）→ 仅有效且
+	//与当前不同时 setColor 并回调 onPicked；页面把原 mCurveColorButton::
+	//colorChanged 的 commit 接法原样写进 onPicked 即可。生命周期以 btn 为
+	//上下文（页面析构随子控件销毁，无悬挂）
+	POSTCURVE_EXPORT void attachColorPick(MxFunctions::mColorButton* btn,
+		const std::function<void(const QColor&)>& onPicked);
 
 	//字体设置按钮（绘图选项同款形态与交互）：文字左对齐显示当前字体族名，
 	//字体值等于"默认基准字体"时回显"默认"（基准默认为默认构造 QFont；模型自带
@@ -137,6 +153,9 @@ namespace PostCurve
 
 	//勾选框：指示器方块由 FoldSection 的 QSS 绘制（选中=蓝底），
 	//白色对勾由 paintEvent 叠加——QSS 无法绘制对勾字形，也不依赖资源图标颜色。
+	//hitButton 整域可点：本控件无文字且在属性行被拉满右列宽，QCheckBox 默认
+	//命中区=SE_CheckBoxClickRect（仅指示器方块十几个像素），行内其余区域点击
+	//落空——20261124 图例"自动定位"点击无反应排查（用户点行中段无反应）
 	class POSTCURVE_EXPORT mCurveCheckBox : public QCheckBox
 	{
 		Q_OBJECT
@@ -145,6 +164,7 @@ namespace PostCurve
 
 	protected:
 		void paintEvent(QPaintEvent* event) override;   //选中且可用时叠加白色对勾
+		bool hitButton(const QPoint& pos) const override;    //整域命中（见类注释）
 	};
 
 	//线型下拉：与绘图选项曲线页同款线型图标（项 :/mMainWidgets/Icon/NVH/ 下的
@@ -251,6 +271,13 @@ namespace PostCurve
 	//科学计数法数字框工厂（形态同上），入参语义见 mCurveSciDoubleSpin
 	POSTCURVE_EXPORT mCurveSciDoubleSpin* createCurveSciDoubleSpin(int displayDecimals,
 		double min, double max, double singleStep = 1.0, QWidget* parent = nullptr);
+
+	//dB 参考值工程记法文本（2026-11-23 用户裁定字面口径"20e-12"）：极小值
+	//不再规范化最简形态 "2e-11"，改指数取 3 的倍数、尾数落 [1,1000)——
+	//2e-11 显 "20e-12"（同值异形）；mCurveSciDoubleSpin 回显与 NVHContextScale
+	//轴后缀 Ref 文本共用本函数（"口径一致"落成同一实现）。常规量级仍定点
+	//呈现；displayDecimals 同工厂口径：NVH 对话框 1、曲线属性页 4、轴后缀 6
+	POSTCURVE_EXPORT QString curveSciRefText(double value, int displayDecimals);
 
 	//曲线标签模板变量表（显示名与模板片段一一对应，供各标签模板下拉共用）：
 	//X/Y 侧来源信息占位符 + 计算值（Max Y / At X）；渲染求值待实现，

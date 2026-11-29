@@ -4176,7 +4176,7 @@ namespace MechMainWindow
 
 //        // 两个信号分别触发几何缓存/拓扑 ID 重建和模型视图刷新；提交成功后 Panel
 //        // 才清除全部高亮，避免失败时丢失用户现场。
-//        MechModelData::mModelData* modelData = currentModelData();
+//        ModelData::mModelData* modelData = currentModelData();
 //        if (modelData)
 //        {
 //            int modelDataID = modelData->getModelDataID();
@@ -4197,7 +4197,7 @@ namespace MechMainWindow
         return getCVM;
     }
 
-    MechModelData::mModelData* DirectModelingController::currentModelData() const
+    ModelData::mModelData* DirectModelingController::currentModelData() const
     {
         return getCVM->getModelData();
     }

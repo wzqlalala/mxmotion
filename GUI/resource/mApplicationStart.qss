@@ -6,27 +6,27 @@ QToolButton
 	width:@{size.controlIn};
 	height:@{size.controlIn};
 	background-color: @{color.surface};
-	border-radius:3px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 }
 QToolButton:hover
 {
 	background-color:@{color.panel};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 }
 QToolButton:pressed,
 QToolButton:checked
 {
 	background-color:@{color.selected};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.primary};
 }
 QToolButton:disabled
 {
 	color:@{color.disabled};
 	background-color:@{color.panel};
-	border-radius:4px;
+	border-radius:@{size.radius};
 }
 QTableWidget
 {
@@ -70,10 +70,8 @@ QDoubleSpinBox
 /* QMenu 不再声明任何全局规则：命令菜单已全自绘（mUiMenu/mUiStyle，规则 1.0），
    容器底色/边框/行内容实时取 UiPalette；全局 QSS 一旦命中 QMenu，
    QStyleSheetStyle 会接管行/指示器绘制，自绘全部失效 */
-QTextEdit, QPlainTextEdit
+QTextEdit
 {
-	font-family: '@{font.family}';
-	font-size: @{font.body};
 	background-color:@{color.panel};
 	border:  1px solid @{color.border};
 }
@@ -86,31 +84,29 @@ font-family: '@{font.family}';
 	background-color:@{color.surface};
 	 
 	border:1px solid @{color.border};
-	border-radius:3px;
+	border-radius:@{size.radius};
 }
 QPushButton:hover
 {
 	background-color:@{color.panel};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 }
 QPushButton:pressed,
 QPushButton:checked
 {
 	background-color:@{color.selected};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.primary};
 }
 QPushButton:disabled
 {
 	color:@{color.disabled};
 	background-color:@{color.panel};
-	border-radius:4px;
+	border-radius:@{size.radius};
 }
 QListWidget
 {
-	font-family: '@{font.family}';
-	font-size: @{font.body};
 	background-color:@{color.panel};
 	border: 1px solid @{color.border};
 }
@@ -119,7 +115,7 @@ QListWidget::item:hover
 {
 	height:26px;
 	flex-direction: row;
-	border-radius:3px;
+	border-radius:@{size.radius};
 	background-color: @{color.panel};
 }
 QListWidget::item:selected,
@@ -128,7 +124,7 @@ QListWidget::item:checked
 {
 	height:26px;
 	flex-direction: row;
-	border-radius:3px;
+	border-radius:@{size.radius};
 	background-color: @{color.selected};
 	color:@{color.text};
 	border: none;
@@ -141,13 +137,13 @@ QListWidget::item
 	margin-left: 8px;
 	margin-right: 8px;
 	margin-bottom:5px;
-	border-radius: 3px;
+	border-radius:@{size.radius};
 }
 
 QDoubleSpinBox
 {
 	height:@{size.controlIn};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 	background-color:@{color.surface};
 }
@@ -176,7 +172,7 @@ QDoubleSpinBox::up-button,QDoubleSpinBox::down-button
 {
 	background:none;
 	border:none;
-	border-radius:3px;
+	border-radius:@{size.radius};
 	width:10px;
 	height:10px;
 	padding:0px;
@@ -219,7 +215,7 @@ QSpinBox
 font-family: '@{font.family}';
 font-size: @{font.body};
 	height:@{size.controlIn};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	border:1px solid @{color.border};
 	background-color:@{color.surface};
 }
@@ -234,7 +230,7 @@ QSpinBox::up-button,QSpinBox::down-button
 {
 	background:none;
 	border:none;
-	border-radius:3px;
+	border-radius:@{size.radius};
 	width:10px;
 	height:10px;
 	padding: 0px;
@@ -289,7 +285,7 @@ QSpinBox:disabled
 /*警告弹窗*/
 QMessageBox
 {
-	border-radius:4px;
+	border-radius:@{size.radius};
 	background-color:@{color.surface};
 }
 
@@ -298,7 +294,7 @@ QMessageBox QPushButton
 	min-width:76px;
 	min-height:@{size.controlIn};
 	border:1px solid @{color.border};
-	border-radius:3px;
+	border-radius:@{size.radius};
 	background-color:@{color.surface};
 	
 }
@@ -306,7 +302,7 @@ QMessageBox QPushButton:hover
 {
 	background-color: @{color.primary};
 	color:@{color.text};
-	border-radius:3px;
+	border-radius:@{size.radius};
 }
 QMessageBox QLabel#qt_msgbox_label
 {
@@ -389,8 +385,8 @@ QComboBox::drop-down
 	subcontrol-origin:padding;
 	subcontrol-position:top right;
 	width:30px;
-	border-top-right-radius:3px;
-	border-bottom-right-radius:3px;
+	border-top-right-radius:@{size.radius};
+	border-bottom-right-radius:@{size.radius};
 }
 QComboBox::down-arrow
 {
@@ -419,7 +415,7 @@ QComboBox
 font-family: '@{font.family}';
 font-size: @{font.body};
 	height:@{size.controlIn};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	background-color:@{color.surface};
 	border:1px solid @{color.border};
 }
@@ -427,7 +423,7 @@ QComboBox QAbstractItemView
 {
 	background-color:@{color.surface};
 	color:@{color.text};
-	border-radius:4px 4px 4px 4px;
+	border-radius:@{size.radius} @{size.radius} @{size.radius} @{size.radius};
 	font-size: @{font.body};
 		border:1px solid @{color.border};
 }
@@ -461,7 +457,7 @@ QLineEdit
 	/* 原生文本内建左衬约 2px，再补 G−1 与下拉框 inset(G+1) 视觉对齐 */
 	padding-left:@{size.inset};
 	border:1px solid @{color.border};
-	border-radius:4px;
+	border-radius:@{size.radius};
 	background-color: @{color.surface};
 }
 QLineEdit:hover
@@ -647,23 +643,11 @@ QWidget#mGroupWidget QCheckBox::indicator
 }
 
 
-QTreeWidget, QTreeView
-{
-	font-family: '@{font.family}';
-	font-size: @{font.body};
-}
-
 QTreeWidget
 {
 	background-color:@{color.header};
 	border:1px solid @{color.border};
 	
-}
-
-QStatusBar, QToolTip
-{
-	font-family: '@{font.family}';
-	font-size: @{font.body};
 }
 QTreeWidget::item {
 background: transparent;

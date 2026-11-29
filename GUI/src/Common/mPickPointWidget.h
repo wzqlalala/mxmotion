@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "mCommon_global.h"
 #pragma execution_character_set("utf-8")
 //QT
@@ -6,7 +6,6 @@
 #include <QObject>
 #include <QToolButton>
 #include <QVector3D>
-#include <QLabel>
 #include "mOtherFunction.h"
 
 namespace MechCommon
@@ -81,14 +80,11 @@ namespace MechCommon
             connect(m_clearbtn, &QToolButton::clicked, this, [this]() {
                 if (m_object && m_member)
                 {
-                    m_object->*m_member = m_clearDefaultValue;
-                    m_lineEdit->setText(QString("%1, %2, %3")
-                        .arg(m_clearDefaultValue.x())
-                        .arg(m_clearDefaultValue.y())
-                        .arg(m_clearDefaultValue.z()));
+                    m_object->*m_member = QVector3D(0, 0, 0);
+                    m_lineEdit->setText(QStringLiteral("未选择"));
                     if (m_object && m_member)
                     {
-                        updateDataAndNotify(m_clearDefaultValue);
+                        updateDataAndNotify(QVector3D(0, 0, 0));
                     }
                 }
                 });
@@ -161,19 +157,10 @@ namespace MechCommon
         /**
         * @brief 设置值改变时的回调函数
         */
-       void setValueChangedCallback(ValueChangedCallback callback)
-       {
-           m_valueChangedCallback = callback;
-       }
-
-       /**
-        * @brief 设置清除按钮点击时的默认值
-        * @param defaultValue 清除按钮点击后重置的值，默认(0,0,0)
-        */
-       void setClearDefaultValue(const QVector3D& defaultValue)
-       {
-           m_clearDefaultValue = defaultValue;
-       }
+        void setValueChangedCallback(ValueChangedCallback callback)
+        {
+            m_valueChangedCallback = callback;
+        }
 
         /**
         * @brief 强制根据底层数据刷新 UI 显示
@@ -224,7 +211,6 @@ namespace MechCommon
         PropertyType ObjectType::* m_member; ///< 绑定的目标对象成员指针
         PickFuncCallback m_pickFunc; ///< 获取拾取数据的回调函数
         ValueChangedCallback m_valueChangedCallback{ nullptr };
-        QVector3D m_clearDefaultValue{ 0, 0, 0 }; ///< 清除按钮默认值
 
         QLabel* m_colorLabel{ nullptr };    ///< 颜色提示色块
         QLineEdit* m_lineEdit{ nullptr }; ///< 坐标显示文本框

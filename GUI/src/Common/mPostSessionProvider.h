@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QByteArray>
 #include <QList>
+#include <QHash>
 #include <QPair>
 #include <functional>
 
@@ -52,10 +53,14 @@ namespace MechCommon
 		* 排队一个后处理模型的结果文件异步重导入（会话恢复用）。
 		* 前条件：模型与视口已由编排方同步重建完成；仅排队不启动——导入收尾链
 		* 按当前模型落库，编排方同步重建期间当前模型会漂移，过早启动会使
-		* 收尾链读到错误模型。编排方全部重建完成后调用 kickPostRestoreQueue
+		* 收尾链读到错误模型。编排方全部重建完成后调用 kickPostRestoreQueue。
+		* guiChunks：该模型各后处理视口的GUI状态白名单快照（视口名→chunk，
+		* 可空=旧版会话文件无此数据）。实现方须在结果应用的默认级联全部落定后
+		* 才把它回填进视口 guidata 并按保存态重驱动——提前回填会被默认级联
+		* （强制首工况首帧）覆盖
 		*/
 		virtual void queuePostResultImport(int modelID, const QStringList& resultFiles,
-			const QByteArray& postItemsChunk) = 0;
+			const QByteArray& postItemsChunk, const QHash<QString, QByteArray>& guiChunks) = 0;
 
 		/*
 		* 启动队列（编排方在同步重建全部完成后调用一次）。导入完成后由实现方

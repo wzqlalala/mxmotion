@@ -110,7 +110,7 @@ namespace MechIOFile
 		QString fsuffix = finfo.suffix();
 		if (fsuffix == QString("mx"))	//需进行判断
 		{
-			mGlobalSignals::getInstance()->outputMessageSig("开始读文件...");
+			mGlobalSignals::getInstance()->outputMessageSig(0, mLanguageVarible::FindLanguageValue("开始读文件..."));
 			if (_isMeshFile)
 			{
 				_mxFile->setIsMeshFile();
@@ -126,7 +126,7 @@ namespace MechIOFile
 		//发送信号
 		if (isread)
 		{
-			MxFunctions::mGlobalSignals::getInstance()->outputStatusBarSig("成功导入文件");
+			emit MxFunctions::mGlobalSignals::getInstance()->outputStatusBarSig("成功导入文件");
 			emit readFileSuccessSig(_fileName);
 		}
 		else

@@ -1,4 +1,4 @@
-#include "mGeoInfoPanel.h"
+﻿#include "mGeoInfoPanel.h"
 #include "mMechGlobalSignals.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
@@ -31,7 +31,7 @@
 #include "mOtherFunction.h"
 
 using namespace mxr;
-using namespace MechPropertyData;
+using namespace PropertyData;
 using namespace MechCommon;
 using namespace MechPreData
 ;
@@ -170,10 +170,10 @@ namespace MechMainWindow
 		m_foldWidgets.append(parentNodeFold_1);
 		_mainLayout->addWidget(parentNodeFold_1);
 
-		FoldSection* parentNodeFold_2 = new FoldSection("统计", this);
-		parentNodeFold_2->addRow(new PanelLabel("部件数量"), prtCountBtn);
-		parentNodeFold_2->addRow(new PanelLabel("单元数量"), elementCountBtn);
-		parentNodeFold_2->addRow(new PanelLabel("节点数量"), nodeCountBtn);
+		FoldSection* parentNodeFold_2 = new FoldSection("统计", this, QColor(0, 0, 0));
+		parentNodeFold_2->addRow(new QLabel("部件数量"), prtCountBtn);
+		parentNodeFold_2->addRow(new QLabel("单元数量"), elementCountBtn);
+		parentNodeFold_2->addRow(new QLabel("节点数量"), nodeCountBtn);
 
 		m_foldWidgets.append(parentNodeFold_2);
 		_mainLayout->addWidget(parentNodeFold_2);
@@ -326,7 +326,7 @@ namespace MechMainWindow
         //获取当前单位进行转换
         QVector<int> unitIndex = getCVM->getModelData()->getUnitSystemManager()->getCurUnitsIndex();
         QString unit = UnitSystems[unitIndex[0]][0];
-        double ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(Unit::Length, { 3,0,0,0 }, unitIndex);
+        double ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(Unit::Length, { 2,0,0,0 }, unitIndex);
         unitLenX->setText(unit);
         unitLenY->setText(unit);
         unitLenZ->setText(unit);
@@ -412,7 +412,7 @@ namespace MechMainWindow
         //获取当前单位进行转换
         QVector<int> unitIndex = getCVM->getModelData()->getUnitSystemManager()->getCurUnitsIndex();
         QString unit = UnitSystems[unitIndex[0]][0];
-        double ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(Unit::Length, { 3,0,0,0 }, unitIndex);
+        double ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(Unit::Length, { 2,0,0,0 }, unitIndex);
         unitChdX->setText(unit);
         unitChdY->setText(unit);
         unitChdZ->setText(unit);
@@ -765,7 +765,7 @@ int mGeoInfoPanel::getPartsVisible(const std::vector<int> partIds)
 			QList<QString> matsName;
 			for (auto mId : matIds)
 			{
-				QString matName = getCVM->getModelData()->getManager<MechMaterialData::mMaterialManager>(Physical_Material).getMatNameByID(mId);
+				QString matName = getCVM->getModelData()->getManager<MaterialData::mMaterialManager>(Physical_Material).getMatNameByID(mId);
 				matsName.append(matName);
 			}
 			
@@ -859,7 +859,8 @@ int mGeoInfoPanel::getPartsVisible(const std::vector<int> partIds)
 			if (!sId.empty())
 			{
 				reducePreWidgetSelectPartID(getCVM->getPreRenderWidget(), selPartIds);
-				getCVM->updatePartShowColor(PartColorType::partColor, selPartIds);
+                getCVM->updatePartShowColor(PartColorType::partColor, selPartIds);
+
 			}
 
 			QString styleSheet =
@@ -886,7 +887,7 @@ int mGeoInfoPanel::getPartsVisible(const std::vector<int> partIds)
             mPartData* part = getCVM->getModelData()->getMeshData()->getPartData(id);
             if (part)
             {
-                int a =  255 * (1.00 - scale);
+                int a = 255 * (1.00 - scale);
                 part->setPartAlpha(a);
                 sId.insert(id);
             }
@@ -894,7 +895,7 @@ int mGeoInfoPanel::getPartsVisible(const std::vector<int> partIds)
 
 		if (!sId.empty())
 		{
-			reducePreWidgetSelectPartID(getCVM->getPreRenderWidget(), partIds);
+            reducePreWidgetSelectPartID(getCVM->getPreRenderWidget(), partIds);
             getCVM->updatePartShowColor(getCVM->getPartType(), partIds);
 		}
 	}

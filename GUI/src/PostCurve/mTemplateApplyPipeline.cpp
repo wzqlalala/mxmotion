@@ -203,7 +203,8 @@ namespace PostCurve
 
 		//--- 数学曲线重放求值：引用按模板位置表解析到新建曲线（跳过曲线引用失败
 		//整体跳过），表达式保持模板形态原样求值。镜像 mDefineCurveDlg::buildMathData
-		//的取值语义（x 向量=自变量取采样索引；X 采样=xText 优先，其次首个引用） ---
+		//的取值语义（曲线 .x/.y 引用的自变量均为曲线横坐标；X 采样=xText 优先——
+		//单引用取其值序列、函数表达式整向量求值，其次首个引用） ---
 		class MathReplayContext
 		{
 		public:
@@ -229,25 +230,37 @@ namespace PostCurve
 					return false;
 				}
 				const CurveSeriesData& s = node->series;
-				if (side == QLatin1Char('x'))
-				{
-					out->x.resize(s.xData.size());          //自变量=采样索引
-					for (int i = 0; i < s.xData.size(); ++i)
-						out->x[i] = double(i);
-					out->y = s.xData;
-				}
-				else
-				{
-					out->x = s.xData;
-					out->y = s.yData;
-				}
+				//x/y 引用的自变量同为曲线横坐标（口径唯一样在
+				//CurveRefData::fromCurve，与定义曲线弹窗 buildRefData 同源）
+				*out = CurveRefData::fromCurve(token.toLower(), s.xData, s.yData,
+					side == QLatin1Char('x'));
 				if (out->x.isEmpty() || out->x.size() != out->y.size())
 				{
 					*err = QStringLiteral("引用向量无有效数据：%1").arg(token);
 					return false;
 				}
-				out->ref = token.toLower();
 				return true;
+			}
+
+			//X 侧函数表达式（freq(p1w1c1.y)、fold(freq(p1w1c1.x))/2 等）：按表达式
+			//内全部引用装配后整向量求值（与弹窗 buildMathXData 同口径）
+			bool buildXVector(const QString& expr, QVector<double>* xs, QString* err) const
+			{
+				const QStringList refs = mCurveExpressionEvaluator::extractRefs(expr);
+				QList<CurveRefData> refData;
+				for (const QString& ref : refs)
+				{
+					CurveRefData d;
+					if (!buildRefData(ref, &d, err))
+						return false;
+					refData.push_back(d);
+				}
+				if (refs.isEmpty())
+				{
+					*err = QStringLiteral("X 向量引用无效：%1").arg(expr.trimmed());
+					return false;
+				}
+				return mCurveExpressionEvaluator::evaluateVector(expr, refData, *xs, *err);
 			}
 
 			bool evaluate(const CurveSeriesData& s, QVector<double>* xs, QVector<double>* ys,
@@ -261,20 +274,21 @@ namespace PostCurve
 				}
 				const QStringList refs = mCurveExpressionEvaluator::extractRefs(expr);
 
-				//X 采样：xText（落模约定存 x 侧 expression 字段）优先，其次首个引用
+				//X 采样：xText（落模约定存 x 侧 expression 字段）优先，其次首个引用。
+				//xText=曲线向量引用取其值序列；函数表达式整向量求值得 X 向量
 				if (!s.xRef.expression.trimmed().isEmpty())
 				{
 					int p = 0, w = 0, c = 0;
 					QChar side;
-					if (!parseRefToken(s.xRef.expression, &p, &w, &c, &side))
+					if (parseRefToken(s.xRef.expression, &p, &w, &c, &side))
 					{
-						*err = QStringLiteral("X 向量引用无效：%1").arg(s.xRef.expression.trimmed());
-						return false;
+						CurveRefData d;
+						if (!buildRefData(s.xRef.expression, &d, err))
+							return false;
+						*xs = (side == QLatin1Char('x')) ? d.y : d.x;   //x 向量引用取其值序列
 					}
-					CurveRefData d;
-					if (!buildRefData(s.xRef.expression, &d, err))
+					else if (!buildXVector(s.xRef.expression, xs, err))
 						return false;
-					*xs = (side == QLatin1Char('x')) ? d.y : d.x;   //x 向量引用取其值序列
 				}
 				else if (!refs.isEmpty())
 				{

@@ -33,7 +33,11 @@ RULES_FORMAT_VERSION = "1.0"
 HIGHLIGHT_CONTRACT_VALUES = ("all-must-declared",)
 
 # missing_policy 字符串枚举（C3-06 定型，对象形态废止）
-MISSING_POLICY_ENUM = ("dash_and_warn", "keep_highlight", "block_export")
+# 【改版模板适配批 2026-11-19】新增 keep_blank=导出留空（锚点替换为空串、
+# 不打警告、不写"-"）——求解器软件名称等"客户自行输入"槽的契约口径；
+# 校验放行 + 引擎 _resolve_slot_value 消费（tdr_engine）+ GUI 缺项显示空。
+MISSING_POLICY_ENUM = ("dash_and_warn", "keep_highlight", "block_export",
+                       "keep_blank")
 
 # ole 处置态首期放行枚举（C8/H-12：policy≠preserve=RuleError）
 OLE_POLICY_ENUM = ("preserve",)
@@ -43,6 +47,20 @@ IMAGE_SIZE_POLICY_ENUM = ("fit_section_width", "fit_cell")
 
 # 表格行列伸缩语义（E2/E3）
 TABLE_GROW_ENUM = ("copy_row_template",)
+# 【B4 已落实·选项 a】不新增枚举：引擎从不消费 slot.grow（grep 零命中），行组
+# 增长复制源本就是末组（引擎 process_table_slot 组复制源=group_spans[-1]），
+# 新增枚举反被下方 table 槽 grow 枚举校验（error 级）拒载、破坏"旧引擎读新
+# 容器=忽略无害、无需 FORMAT_VERSION 升版"兼容论证（03 §2.6-O4 修订版）。
+# 槽级可选附加字段（向后兼容：per-kind 校验不强制、额外键宽容既定）——
+#   image 槽：figure_no/sub_index（GUI 图号命名/D-18 展示消费）；
+#   table 槽：table_meta（digest _table_facts 直出结构快照）、case_scope（true=
+#   工况表格槽，行数语义=矩阵逻辑行数，限定单行组模板（digest lint 保证）；
+#   case_scope 槽不写 grow——B4 选项 a）；
+#   text 槽：case_scope（true=工况级文本槽，【工况级 manual 槽补丁 2026-11-18】
+#   digest 按循环章内章节归属打标——非按键族；绑定须为实例键 case.*，章内
+#   manual_fields.* 已被 digest 实例化为 case.texts.<叶> 每工况通道，引擎
+#   resolve case.* 前缀下钻 cases[i].texts 消费，校验见 _check_slot_schema
+#   text 分支 case_scope 绑定形态 lint）。
 TABLE_SHRINK_ENUM = ("delete_extra_rows",)
 TABLE_HEADER_POLICY_ENUM = ("keep_clear_highlight",)
 
@@ -61,14 +79,19 @@ CUSTOM_KEY_PREFIX = "custom."
 
 class RuleError(object):
     """FR-13 条目级定位三元组：entry（规则条目路径）/anchor（锚点字面）/
-    reason（原因）。warn 级用 is_warn 标记（不计入失败）。"""
+    reason（原因）。warn 级用 is_warn 标记（不计入失败）。
+    【向导校验文案人话化 2026-11-19】新增 human（用户可读句：序数由聚合方
+    统一编、本句自带锚点原文+原因+可操作指引，不暴露 slots[N].bind/键名等
+    实现细节）；human 为空=该类错误无现成人话，用户可见侧回退技术串
+    （__str__，原样保留=排障信息不丢+既有判据串零回归）。"""
 
-    def __init__(self, entry, anchor, reason, is_warn=False):
-        # type: (str, str, str, bool) -> None
+    def __init__(self, entry, anchor, reason, is_warn=False, human=""):
+        # type: (str, str, str, bool, str) -> None
         self.entry = entry
         self.anchor = anchor
         self.reason = reason
         self.is_warn = is_warn
+        self.human = human
 
     def __str__(self):
         # type: () -> str
@@ -77,6 +100,11 @@ class RuleError(object):
         if self.entry == "highlight_coverage":
             return u"[%s] %s" % (self.entry, self.reason)
         return u"[%s] 锚点=%r：%s" % (self.entry, self.anchor, self.reason)
+
+    def human_text(self):
+        # type: () -> str
+        """用户可见句：优先 human 人话句；无则回退技术串（排障不丢信息）"""
+        return self.human if self.human else self.__str__()
 
     def to_dict(self):
         # type: () -> Dict[str, Any]
@@ -114,14 +142,16 @@ def load_rules(text):
     errors = _check_schema(rules)
     hard = [e for e in errors if not e.is_warn]
     if hard:
-        raise ValueError(u"规则校验失败 %d 条：%s"
-                         % (len(hard), "；".join(str(e) for e in hard[:5])))
+        # 【向导六步文案人话度清查 2026-11-19】回填拒绝头人话化+优先取 human 句
+        # （无 human 的 schema 条目回退技术串；GUI 向导第④步展示本段文本）
+        raise ValueError(u"规则声明检查未通过 %d 处：%s"
+                         % (len(hard), "；".join((e.human or str(e)) for e in hard[:5])))
     return rules
 
 
-def _err(entry, anchor, reason, is_warn=False):
-    # type: (str, str, str, bool) -> RuleError
-    return RuleError(entry, anchor, reason, is_warn)
+def _err(entry, anchor, reason, is_warn=False, human=""):
+    # type: (str, str, str, bool, str) -> RuleError
+    return RuleError(entry, anchor, reason, is_warn, human)
 
 
 def _check_schema(rules):
@@ -210,6 +240,21 @@ def _check_slot_schema(slot, entry):
         if not bind:
             errors.append(_err(entry + ".bind", str(anchor.get("match", "")),
                                u"text 槽必须声明 bind"))
+        # 【工况级 manual 槽补丁 2026-11-18】case_scope text 槽绑定形态 lint：
+        # 工况级=每工况独立值，绑定须为实例键（case.*；digest 产形=case.texts.*）。
+        # case_scope=false/缺省不触发——存量容器（无标注 text 槽）零回归。
+        if slot.get("case_scope") and not str(bind or "").startswith(CASE_KEY_PREFIX):
+            errors.append(_err(entry + ".case_scope", str(anchor.get("match", "")),
+                               u"text 槽 case_scope=true 须绑定实例键 case.*"
+                               u"（工况级 manual 槽 digest 产形=case.texts.<叶>）"))
+        # 【改版模板适配批 2026-11-19】text 槽 missing_policy 枚举校验补齐
+        # （与 image 槽同口径；keep_blank=导出留空新枚举。存量容器值均在枚举内
+        # =零回归；digest 草稿自检同受益）
+        mp = slot.get("missing_policy")
+        if mp is not None and mp not in MISSING_POLICY_ENUM:
+            errors.append(_err(entry + ".missing_policy", str(mp),
+                               u"missing_policy 必须为字符串枚举 %s"
+                               % (MISSING_POLICY_ENUM,)))
     elif kind == "table":
         if not anchor.get("match") or anchor.get("element") != "table":
             errors.append(_err(entry + ".anchor", str(anchor.get("match", "")),
@@ -240,6 +285,26 @@ def _check_slot_schema(slot, entry):
             if not isinstance(slot.get("row_templates"), list):
                 errors.append(_err(entry + ".row_templates", str(anchor.get("match", "")),
                                    u"行组槽必须声明 row_templates"))
+        # 【工况表格槽 case_scope 补丁 2026-11-18】B3 选项 a 硬校验：case_scope
+        # 表格槽限定单行组模板——行组声明下 row_templates 须=表头+组内单行
+        # （长度≤2，组内行数>1=多行组=拒载）；无行组（data_rows 单行形）不限制。
+        # case_scope=false/缺省不触发——存量容器零回归。
+        # 【表8 工况化 2026-11-19·有意契约变更（基线重录声明见实施记录 §16）】
+        # 放行口径：多行组模板（row_templates 长度>2）+ case_scope + 列绑定含
+        # case.* 实例键（值列逐工况实例化、行组结构行全局不实例化）=合法表8 形；
+        # 多行组但无 case.* 绑定（旧全局行组形）维持拒载（防误标注）。
+        if slot.get("case_scope"):
+            rts = slot.get("row_templates")
+            if rts is not None and len(rts) > 2:
+                cols = slot.get("columns") or []
+                has_case_bind = any(
+                    str(c.get("bind", "")).startswith(CASE_KEY_PREFIX)
+                    for c in cols if isinstance(c, dict))
+                if not has_case_bind:
+                    errors.append(_err(entry + ".case_scope", str(anchor.get("match", "")),
+                                       u"case_scope 表格槽限定单行组模板（B3 选项 a）："
+                                       u"row_templates 组内行数须=1（表头+单行）；"
+                                       u"多行组须为表8 工况化形（值列绑定 case.* 实例键）"))
     elif kind == "caption":
         # V-04/C3-01 R-c：锚点=match_contains+seq_field_present+禁用 pStyle 过滤
         if not anchor.get("match_contains"):
@@ -605,7 +670,10 @@ def _check_branch_text_ref(entry, ref, defined, dd):
 def _check_bind(entry, bind, defined, dd, phrase):
     # type: (str, str, set, Dict[str, Any], str) -> List[RuleError]
     """单 bind 键路径核对：根作用域前缀+字典定义（custom.* 豁免；case.* 为
-    实例作用域——校验其叶子路径在数据字典有 case.* 模板或按前缀放行）。"""
+    实例作用域——校验其叶子路径在数据字典有 case.* 模板或按前缀放行）。
+    【向导校验文案人话化 2026-11-19】未登记键类错误带 human 人话句（序数由
+    聚合方 hard_fail_lines 统一编；原文用用户看得懂的锚点字面；键名/条目路径
+    等实现细节只在技术串 __str__ 侧保留——tdr_validate 打印详情行进日志）"""
     b = str(bind)
     if b == "keep_literal":
         return []
@@ -615,14 +683,45 @@ def _check_bind(entry, bind, defined, dd, phrase):
         # 实例作用域：字典须有同前缀模板键（case.*）或精确键
         ok = b in defined or _dict_has_case_path(dd, b)
         if not ok:
-            return [_err(entry, b, u"实例键 %r 未在数据字典定义（case.* 模板）" % b)]
+            return [_err(entry, b, u"实例键 %r 未在数据字典定义（case.* 模板）" % b,
+                         human=_unregistered_key_human(phrase, b, True))]
         return []
     if b.startswith(GLOBAL_SHARED_PREFIXES) or b.startswith(ROOT_KEY_PREFIXES):
         if b not in defined:
-            return [_err(entry, b, u"键 %r 未在数据字典定义" % b)]
+            return [_err(entry, b, u"键 %r 未在数据字典定义" % b,
+                         human=_unregistered_key_human(phrase, b, False))]
         return []
     return [_err(entry, b, u"键路径 %r 不符合五作用域语法（根/case.{i}/materials 等"
                            u"全局共享/image.*/custom.*）" % b)]
+
+
+def _unregistered_key_human(phrase, bind, in_loop):
+    # type: (str, str, bool) -> str
+    """未登记键的用户可读句：序数由聚合方编；带锚点原文（用户看得懂的
+    字面）+原因+可操作指引；phrase 为空（如分支文案 {键} 引用）回退串带
+    内部键名兜底定位。in_loop=实例作用域（循环章内）措辞区分。"""
+    if phrase:
+        where = u"循环章里的这段文本" if in_loop else u"模板里的这段文本"
+        return (u"%s（原文「%s」）的系统内部名称尚未登记，暂时无法导出"
+                u"——请在模板伴生对照表补登记，或联系开发" % (where, phrase))
+    return (u"一处文本槽的系统内部名称（内部名 %s）尚未登记，暂时无法导出"
+            u"——请在模板伴生对照表补登记，或联系开发" % bind)
+
+
+def hard_fail_header(count):
+    # type: (int) -> str
+    """人话汇总头（用户可见首行）：N 处不可导出+明确结论。
+    替换旧"规则校验失败 N 条"黑话头（GUI 探针/向导按"[validate] 校验失败："
+    前缀透传，无该串 contains 判据=换文案安全）。"""
+    return u"规则检查未通过 %d 处（模板暂不能导出）" % count
+
+
+def hard_fail_lines(errors):
+    # type: (List[RuleError]) -> List[str]
+    """人话逐条（用户可见 bullet）：序数+锚点原文+原因与指引；无现成
+    人话的条目回退技术串（排障信息不丢）。"""
+    return [u"第 %d 处：%s" % (i + 1, e.human_text())
+            for i, e in enumerate(errors)]
 
 
 def _dict_has_case_path(dd, bind):
@@ -639,24 +738,33 @@ def _dict_has_case_path(dd, bind):
     return False
 
 
-def check_highlight_coverage(rules, index):
-    # type: (Dict[str, Any], Dict[str, Any]) -> List[RuleError]
-    """高亮全覆盖契约（02 §2.1.3-4/FR-11）：扫描范围=body 主文档流（C3-08）。
-    每个 highlight 跨度必须：被某槽声明解析命中 / keep_literals 原样保留 /
-    引擎托管（in_field_result=SEQ 缓存值[S5-4]、循环题注域后子跨度[R3-01]）。
-    未声明=错误；条目=hl 编号+短语。"""
-    errors = []
-    anchors = index.get("anchors", [])
+def _dead_chapter_nos(rules, index):
+    # type: (Dict[str, Any], Dict[str, Any]) -> set
+    """【FR-04/R1-F6】废弃章章号集合：loop_chapters[].dead_chapters 标题 →
+    index.blocks 中该标题章的 chapter 号。无 dead 声明=空集。"""
+    dead_heads = set()
+    for lp in rules.get("loop_chapters", []) or []:
+        dead_heads.update(str(x) for x in (lp.get("dead_chapters") or []))
+    if not dead_heads:
+        return set()
+    nos = set()
+    for b in index.get("blocks", []):
+        if b.get("is_heading") and str(b.get("heading") or "") in dead_heads:
+            nos.add(b.get("chapter"))
+    return nos
+
+
+def _coverage_declared_sets(rules, index):
+    # type: (Dict[str, Any], Dict[str, Any]) -> Tuple[set, set, set]
+    """高亮覆盖判据三集合（check_highlight_coverage 同源，供 digest 消化期
+    废弃章跨度披露复用）：(声明短语集, keep_literals 字面集, 表格槽覆盖块集)。"""
     declared_texts = set()
     for slot in rules.get("slots", []):
         phrase = _anchor_phrase(slot)
         if phrase:
             declared_texts.add(phrase)
-        # 表格槽覆盖其所在表块内全部跨度；图片槽覆盖 caption_cell/锚点跨度
     table_blocks = set()
     for slot in rules.get("slots", []):
-        # 表格槽/图片槽表格坐标锚点：解析=题注字面块→其后首个表格块
-        # （云图 A~D 的 caption_cell 子题注跨度随目标表块覆盖）
         if slot.get("kind") in ("table", "image"):
             a = slot.get("anchor") or {}
             phrase = a.get("match") or a.get("table_match") or ""
@@ -665,6 +773,47 @@ def check_highlight_coverage(rules, index):
     keep_texts = set()
     for kp in rules.get("keep_literals", []):
         keep_texts.add(str((kp.get("anchor") or {}).get("match", "")))
+    return declared_texts, keep_texts, table_blocks
+
+
+def dead_chapter_highlight_spans(rules, index):
+    # type: (Dict[str, Any], Dict[str, Any]) -> List[Dict[str, Any]]
+    """【FR-04/R1-F6】废弃章内"未声明"高亮跨度清单（digest 消化期 WARNING 数据源，
+    与 check_highlight_coverage 的 dead 章豁免口径同源）：实拷贝工况章的伴生
+    高亮跨度不再阻断校验，但须在消化报告可见（模板作者可据此删除复制章）。"""
+    dead_nos = _dead_chapter_nos(rules, index)
+    if not dead_nos:
+        return []
+    declared_texts, keep_texts, table_blocks = _coverage_declared_sets(rules, index)
+    out = []
+    for a in index.get("anchors", []):
+        if not a.get("is_highlight_span") or a.get("in_field_result"):
+            continue
+        if a.get("managed") == "engine_caption":
+            continue
+        if a.get("chapter") not in dead_nos:
+            continue
+        text = a.get("text", "")
+        blk = a.get("block")
+        if text in declared_texts or text in keep_texts or blk in table_blocks:
+            continue
+        out.append(a)
+    return out
+
+
+def check_highlight_coverage(rules, index):
+    # type: (Dict[str, Any], Dict[str, Any]) -> List[RuleError]
+    """高亮全覆盖契约（02 §2.1.3-4/FR-11）：扫描范围=body 主文档流（C3-08）。
+    每个 highlight 跨度必须：被某槽声明解析命中 / keep_literals 原样保留 /
+    引擎托管（in_field_result=SEQ 缓存值[S5-4]、循环题注域后子跨度[R3-01]）。
+    【FR-04/R1-F6】废弃章（loop_chapters.dead_chapters 命中章号）内跨度豁免：
+    实拷贝工况章整章废弃（FR-04 三形态全覆盖），其伴生未声明跨度不再阻断
+    校验——digest 期经 dead_chapter_highlight_spans 出 WARNING（消化可见）。
+    未声明=错误；条目=hl 编号+短语。"""
+    errors = []
+    anchors = index.get("anchors", [])
+    dead_nos = _dead_chapter_nos(rules, index)
+    declared_texts, keep_texts, table_blocks = _coverage_declared_sets(rules, index)
     span_no = 0
     for a in anchors:
         if not a.get("is_highlight_span"):
@@ -677,6 +826,8 @@ def check_highlight_coverage(rules, index):
             continue   # S5-4：SEQ 缓存值，引擎托管
         if a.get("managed") == "engine_caption":
             continue   # R3-01：循环题注域后子跨度，实例化语义隐式承接
+        if a.get("chapter") in dead_nos:
+            continue   # FR-04/R1-F6：废弃章（dead_chapters 命中章号）内跨度豁免
         if text in declared_texts or text in keep_texts or blk in table_blocks:
             continue
         errors.append(_err("highlight_coverage", hid,

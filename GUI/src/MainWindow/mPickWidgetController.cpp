@@ -9,7 +9,6 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mMechGlobalSignals.h"
-#include "mGeoManager.h"
 
 using namespace MechPreData;
 using namespace MechCommon;
@@ -34,15 +33,6 @@ namespace MechMainWindow
     {
         if (s_activeController == this)
             s_activeController = nullptr;
-    }
-
-    mSetPickWidgetConntroller::mSetPickWidgetConntroller(std::shared_ptr<mPickWidgetHighlightServiceBase> highlightService, mPickWidgetViewBase* view, QWidget* parent)
-        : mPickWidgetController(highlightService,view,parent)
-    {
-    }
-
-    mSetPickWidgetConntroller::~mSetPickWidgetConntroller()
-    {
     }
 
     // ------------------------------
@@ -267,14 +257,9 @@ namespace MechMainWindow
         _elementFilter = std::move(filter);
     }
 
-    void mPickWidgetController::setEdgeLoadPickFilter(bool enable)
-    {
-        _edgeLoadFilter = enable;
-    }
-
     void mPickWidgetController::setAllPickTypesDisabled(bool disabled)
     {
-        emit MxFunctions::mGlobalSignals::getInstance()->setPickTypesEnabledSig(
+        emit mGlobalSignals::getInstance()->setPickTypesEnabledSig(
             QVector<bool>(10, !disabled));
     }
 
@@ -440,27 +425,6 @@ namespace MechMainWindow
         }
     }
 
-    void mSetPickWidgetConntroller::commit()
-    {
-        if (!_model) return;
-
-        const auto& allData = getAllData();
-        if (!_dirty)
-        {
-            return;
-        }
-
-        if (allData.isEmpty())
-        {
-            if (_persistenceStrategy)
-                _persistenceStrategy->save({});
-            _dirty = false;
-            return;
-        }
-
-        refreshUI();
-    }
-
     std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>> mPickWidgetController::resolveSet(const QString& setName) const
     {
         return _setResolver ? _setResolver(setName)
@@ -537,29 +501,6 @@ namespace MechMainWindow
     {
         if (!_isVisible) return;
 
-        // 云图模式：抑制拾取高亮显示。每次数据/状态变化后：
-        // 1) 将共享选中容器与本控件模型重新同步（与正常模式 refreshHighlight 的同步语义一致，
-        //    防抖刷新已被抑制，不会触发高亮重画）；
-        // 2) 清空共享高亮渲染层（视口拾取流程可能刚渲染过）。
-        // 拾取数据全程保留，拾取交互照常
-        if (_cloudChartMode)
-        {
-            _highlightForm = HighlightForm::None;
-            if (_highlightService && _model)
-            {
-                const auto& allData = getAllData();
-                auto merged = resolveSelectedSets(allData.selectedSetNames);
-                mergeInto(merged, allData.pickedData);
-
-                _highlightService->setColorKey(uniqueColorKey());
-                _highlightService->clearAllHighlight();              // 清容器+本控件高亮层（抑制态不重画）
-                if (!merged.empty())
-                    _highlightService->highlightPicked(merged, true); // 按模型回写容器（抑制态不重画）
-            }
-            ClearPreWidgetPickHighlightKeepData(getCVM ? getCVM->getPreRenderWidget() : nullptr);
-            return;
-        }
-
         const HighlightForm target = active ? HighlightForm::ActiveNormal
             : HighlightForm::InactiveTemp;
         if (target == _highlightForm) return;
@@ -570,36 +511,6 @@ namespace MechMainWindow
             renderPickedDataAsTempHighlight();
 
         _highlightForm = target;
-    }
-
-    void mPickWidgetController::setCloudChartMode(bool enable)
-    {
-        if (_cloudChartMode == enable) return;
-        _cloudChartMode = enable;
-
-        if (enable)
-        {
-            // 进入云图状态：抑制高亮防抖刷新（避免从共享容器重画高亮），
-            // 清空本控件独立高亮层与共享高亮层，拾取数据完整保留
-            if (_highlightService)
-            {
-                _highlightService->setHighlightSuppressed(true);
-                _highlightService->setColorKey(uniqueColorKey());
-                _highlightService->clearOwnTempHighlight();
-            }
-            _highlightForm = HighlightForm::None;
-            ClearPreWidgetPickHighlightKeepData(getCVM ? getCVM->getPreRenderWidget() : nullptr);
-        }
-        else
-        {
-            // 退出云图状态：恢复高亮防抖刷新，按当前激活态重画高亮
-            if (_highlightService)
-            {
-                _highlightService->setHighlightSuppressed(false);
-            }
-            _highlightForm = HighlightForm::None;
-            applyHighlight(_isActive);
-        }
     }
 
     // ------------------------------
@@ -682,73 +593,27 @@ namespace MechMainWindow
             }
         }
 
-	if (_elementFilter.size() > 0)
-	{
-		std::vector<RenderPickResultData> filtered;
-		for (const auto& pair : data)
-		{
-			if (pair.first != PickDataType::Element)
-				continue;
+        if (_elementFilter.size() > 0)
+        {
+            std::vector<RenderPickResultData> filtered;
+            for (const auto& pair : data)
+            {
+                if (pair.first != PickDataType::Element)
+                    continue;
 
-			auto* meshData = getCVM->getModelData()->getMeshData();
-			for (const auto& d : pair.second)
-			{
-				if (_elementFilter.contains(meshData->getDim(d)))
-				{
-					filtered.push_back(d);
-				}
-			}
+                auto* meshData = getCVM->getModelData()->getMeshData();
+                for (const auto& d : pair.second)
+                {
+                    if (_elementFilter.contains(meshData->getDim(d)))
+                    {
+                        filtered.push_back(d);
+                    }
+                }
 
-			data[PickDataType::Element] = filtered;
-		}
-	}
-
-	if (_edgeLoadFilter)
-	{
-		for (auto& pair : data)
-		{
-			if (pair.second.empty()) continue;
-
-			if (pair.first == PickDataType::GeoEdge)
-			{
-				//几何线仅保留位于几何面上的线（单独线不可施加边载荷）
-				std::vector<int> edgeIds;
-				edgeIds.reserve(pair.second.size());
-				for (const auto& d : pair.second) edgeIds.push_back(d.result_id);
-
-				std::vector<int> freeEdgeIds;
-				std::vector<int> faceEdgeIds;
-				auto* geoManager = getCVM->getModelData()->getGeoManager();
-				if (geoManager)
-					geoManager->ClassifyEdgeTypes(edgeIds, &freeEdgeIds, &faceEdgeIds);
-
-				QSet<int> faceEdgeSet;
-				for (int id : faceEdgeIds) faceEdgeSet.insert(id);
-				std::vector<RenderPickResultData> filtered;
-				filtered.reserve(pair.second.size());
-				for (const auto& d : pair.second)
-				{
-					if (faceEdgeSet.contains(d.result_id))
-						filtered.push_back(d);
-				}
-				pair.second = std::move(filtered);
-			}
-			else if (pair.first == PickDataType::ElementEdge)
-			{
-				//单元线仅保留属于二维单元的边
-				auto* meshData = getCVM->getModelData()->getMeshData();
-				std::vector<RenderPickResultData> filtered;
-				filtered.reserve(pair.second.size());
-				for (const auto& d : pair.second)
-				{
-					if (!meshData->getDimElementsByEdgeNodes({ d }, 2).empty())
-						filtered.push_back(d);
-				}
-				pair.second = std::move(filtered);
-			}
-		}
-	}
-	return data;
+                data[PickDataType::Element] = filtered;
+            }
+        }
+        return data;
     }
 
     void mPickWidgetController::onViewportPickFinished()

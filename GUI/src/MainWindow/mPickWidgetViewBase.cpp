@@ -1,20 +1,38 @@
 #include "mPickWidgetViewBase.h"
 
-#include "UiMetrics.h"
-
 #include <QApplication>
 #include <QEvent>
 #include <QHelpEvent>
 #include <QSize>
+#include <QPointer>
+
+#include "UiMetrics.h"
+#include "UiPalette.h"
+#include "ThemeManager.h"
+
+namespace
+{
+    //存活视图登记（applyThemeToAll 的遍历对象）：QPointer 防悬挂，析构主动摘除。
+    //登记表方式覆盖摘挂面板内的实例——mInfoWindow::setMainWidget 对非当前面板
+    //setParent(nullptr) 摘挂缓存，切主题时它们不在任何容器子树内，树扫描会漏
+    QList<QPointer<MechMainWindow::mPickWidgetViewBase>>& livePickViews()
+    {
+        static QList<QPointer<MechMainWindow::mPickWidgetViewBase>> s_live;
+        return s_live;
+    }
+    bool s_pickViewApplierRegistered = false;
+}
 
 namespace MechMainWindow
 {
-    const QString mPickWidgetViewBase::lineEditBlackStyle =
-        "QLineEdit {background: transparent; border: none; font-size: 12px; color: black; }";
-    const QString mPickWidgetViewBase::lineEditBlueStyle =
-        "QLineEdit { background: transparent; border: none; font-size: 12px; color: #228DF6; }";
-    const QString mPickWidgetViewBase::lineEditRedStyle =
-        "QLineEdit { background: transparent; border: none; font-size: 12px; color: red; }";
+    QString mPickWidgetViewBase::lineEditStateStyle(const QString& textColorHex)
+    {
+        return QStringLiteral(
+            "QLineEdit { background: transparent; border: none; font-family:'%1'; font-size:%2px; color:%3; }")
+            .arg(MxFunctions::UiMetrics::uiFontFamily(),
+                 QString::number(MxFunctions::UiMetrics::bodyFontSize()),
+                 textColorHex);
+    }
 
     mPickWidgetViewBase::mPickWidgetViewBase(
         mPickMode pickMode,
@@ -29,10 +47,18 @@ namespace MechMainWindow
         _roundTooltip->hide();
 
         qApp->installEventFilter(this);
+        livePickViews().append(this);
+        if (!s_pickViewApplierRegistered)
+        {
+            s_pickViewApplierRegistered = true;
+            ThemeManager::addDockThemeExtraApplier([]() { mPickWidgetViewBase::applyThemeToAll(); });
+        }
     }
 
     mPickWidgetViewBase::~mPickWidgetViewBase()
     {
+        livePickViews().removeAll(this);
+
         if (_roundTooltip)
         {
             _roundTooltip->hideTooltip();
@@ -165,39 +191,10 @@ namespace MechMainWindow
 
         _frame = new QFrame(this);
         _frame->setContentsMargins(0, 0, 0, 0);
-        _frame->setStyleSheet(R"(
-            QFrame {
-                background-color: #FFFFFF;
-                border: 1px solid #000000;
-                border-radius: 5px;
-            }
-            QFrame:hover {
-                background-color: #D0E7FD;
-            }
-        )");
         horizontalLayout->addWidget(_frame);
 
-        this->setFixedHeight(30);
         this->setMouseTracking(true);
         this->setAttribute(Qt::WA_StyledBackground);
-        this->setStyleSheet(R"(
-            QWidget {
-                background-color: white;
-                border: 1px solid black;
-                border-radius: 5px;
-            }
-            QWidget * {
-                background: transparent;
-                border: none;
-            }
-            QToolTip {
-                background-color: #FFFFFF;
-                color: #333333;
-                border: 1px solid #DDDDDD;
-                border-radius: 8px;
-                padding: 6px 10px;
-            }
-        )");
 
         QHBoxLayout* layout = new QHBoxLayout(_frame);
         layout->setContentsMargins(5, 2, 5, 2);
@@ -213,7 +210,6 @@ namespace MechMainWindow
         _lineEdit = new QLineEdit(this);
         _lineEdit->setFont(uiFont);
         _lineEdit->setReadOnly(true);
-        _lineEdit->setStyleSheet(lineEditBlueStyle);
         _lineEdit->setFrame(false);
         layout->addWidget(_lineEdit, 1);
 
@@ -229,8 +225,58 @@ namespace MechMainWindow
             });
         layout->addWidget(_clearBtn);
 
+        //高度/样式令牌化下发（字体、外框、三态文字均在此设置）
+        applyUiTokens();
+
         // 修复：初始化走统一刷新入口，确保清空按钮按数据状态显隐
         refreshDataWidgets();
+    }
+
+    void mPickWidgetViewBase::applyUiTokens()
+    {
+        setFixedHeight(MxFunctions::UiMetrics::baseH());
+
+        setStyleSheet(QStringLiteral(
+            "QWidget { background-color: %1; border: 1px solid #000000; border-radius: %2px; }"
+            "QWidget * { background: transparent; border: none; }"
+            "QToolTip { background-color: %1; color: %3; border: 1px solid %4; border-radius: %2px; padding: 6px 10px; }")
+            .arg(MxFunctions::UiPalette::surfaceHex(),
+                 QString::number(MxFunctions::UiMetrics::zoneRadius()),
+                 MxFunctions::UiPalette::textHex(),
+                 MxFunctions::UiPalette::borderHex()));
+
+        if (_frame)
+        {
+            _frame->setStyleSheet(QStringLiteral(
+                "QFrame { background-color: %1; border: 1px solid #000000; border-radius: %2px; }"
+                "QFrame:hover { background-color: %3; }")
+                .arg(MxFunctions::UiPalette::surfaceHex(),
+                     QString::number(MxFunctions::UiMetrics::zoneRadius()),
+                     MxFunctions::UiPalette::hoverHex()));
+        }
+
+        if (_lineEdit)
+        {
+            QFont f(MxFunctions::UiMetrics::uiFontFamily());
+            f.setPixelSize(MxFunctions::UiMetrics::bodyFontSize());
+            _lineEdit->setFont(f);
+            //按当前数据状态重发三态样式（令牌取值，含正文字号）
+            updateLineEditText();
+        }
+
+        //行内图标钮随档位缩放（controlIconSize，标准 20）：
+        //行高收到 H 后原 24px 图标会被上下内边距裁切
+        const int iconEdge = MxFunctions::UiMetrics::controlIconSize();
+        for (QToolButton* btn : findChildren<QToolButton*>())
+            btn->setIconSize(QSize(iconEdge, iconEdge));
+    }
+
+    void mPickWidgetViewBase::applyThemeToAll()
+    {
+        const auto live = livePickViews();
+        for (const QPointer<mPickWidgetViewBase>& w : live)
+            if (w)
+                w->applyUiTokens();
     }
 
     QToolButton* mPickWidgetViewBase::createIconButton(const QString& iconPath, const QString& tipStr)
@@ -262,16 +308,16 @@ namespace MechMainWindow
         listWidget->setDragDropMode(QAbstractItemView::DragDrop);
         listWidget->setSelectionMode(QAbstractItemView::NoSelection);
         listWidget->setAttribute(Qt::WA_ShowWithoutActivating);
-        listWidget->setStyleSheet(R"(
+        listWidget->setStyleSheet(QString(R"(
             QListWidget {
                 background-color: #FFFFFF;
                 border: 1px solid #cccccc;
-                border-radius: 6px;
+                border-radius:%1px;
                 padding: 4px;
             }
-            QListWidget::item { margin: 2px; border-radius: 3px; }
+            QListWidget::item { margin: 2px; border-radius:%1px; }
             QListWidget::item:selected { background-color: #cce4ff; }
-        )");
+        )").arg(MxFunctions::UiMetrics::zoneRadius()));
     }
 
     void mPickWidgetViewBase::showPopupBelowWidget(QWidget* anchorWidget, QWidget* popup, const QSize& fixedSize)
@@ -433,26 +479,26 @@ namespace MechMainWindow
         QString customText = getCustomDisplayText();
         if (!customText.isEmpty())
         {
-            _lineEdit->setStyleSheet(lineEditBlackStyle);
+            _lineEdit->setStyleSheet(lineEditStateStyle(MxFunctions::UiPalette::textHex()));
             _lineEdit->setText(customText);
             return;
         }
 
         if (totalCount == 0)
         {
-            _lineEdit->setStyleSheet(lineEditBlueStyle);
+            _lineEdit->setStyleSheet(lineEditStateStyle(MxFunctions::UiPalette::selectedTextHex()));
             _lineEdit->setText(_defaultTip.isEmpty() ? "选择对象" : _defaultTip);
         }
         else if (_pickMode == PickOne && _pickItems.size() == 1)
         {
             PickDisplayItem data = *_pickItems.begin();
             const QString pickType = PickDataTypeToString(data.type);
-            _lineEdit->setStyleSheet(lineEditBlackStyle);
+            _lineEdit->setStyleSheet(lineEditStateStyle(MxFunctions::UiPalette::textHex()));
             _lineEdit->setText(QString("已选择%1：%2").arg(pickType).arg(data.data.result_id));
         }
         else
         {
-            _lineEdit->setStyleSheet(lineEditBlackStyle);
+            _lineEdit->setStyleSheet(lineEditStateStyle(MxFunctions::UiPalette::textHex()));
             _lineEdit->setText(QString("已选择%1个").arg(totalCount));
         }
     }
@@ -470,15 +516,15 @@ namespace MechMainWindow
 
         if (flag)
         {
-            _frame->setStyleSheet(R"(
-                QFrame { background-color: #D0E7FD; border: 1px solid #000000; border-radius: 5px; }
-            )");
+            _frame->setStyleSheet(QString(R"(
+                QFrame { background-color: #D0E7FD; border: 1px solid #000000; border-radius:%1px; }
+            )").arg(MxFunctions::UiMetrics::zoneRadius()));
         }
         else
         {
-            _frame->setStyleSheet(R"(
-                QFrame { background-color: #FFFFFF; border: 1px solid #000000; border-radius: 5px; }
-            )");
+            _frame->setStyleSheet(QString(R"(
+                QFrame { background-color: #FFFFFF; border: 1px solid #000000; border-radius:%1px; }
+            )").arg(MxFunctions::UiMetrics::zoneRadius()));
         }
     }
 

@@ -2,6 +2,7 @@
 #include "../CurveCore/CurveDocument.h"
 #include "../CurveCore/mCurveDocController.h"
 #include "../CurveCore/mPointSeekCore.h"
+#include "../CurveView/mCurveChartView.h"   //transformValue 公开静态（R58 读数轴刻度换算单一变换源，禁止自写公式；mCurveEditorPages 先例）
 #include "../CurveView/mCurveViewportFactory.h"
 #include "../CurveWidgets/mCurveFoldSection.h"
 
@@ -9,6 +10,7 @@
 #include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
+#include <QGridLayout>
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -18,7 +20,6 @@
 #include <QSignalBlocker>
 #include <QTableWidget>
 #include <QTextStream>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace PostCurve
@@ -86,18 +87,68 @@ namespace PostCurve
 			return true;
 		}
 
-		//导航小工具钮（R47 翻活：构造期禁用占位，选中曲线后按列可用性启停；
-		//窄面板压缩显式 minimumWidth(1)+紧凑内边距，置灰观感与占位期一致——
-		//样式表 :disabled 规则沿用既有置灰口径，启用态交还全局 QToolButton QSS）
-		QToolButton* navToolButton(const QString& text, QWidget* parent)
+		//本图表逐轴刻度类型（R58 读数轴格式同步：HG 文档 §5"Sync Coordinate
+		//Data with Axis Format"对齐，20261119 用户拍板）：页面侧直接读文档
+		//节点（页面本就持有文档访问；m3DChartView 匿名助手 axis3dScaleTypes
+		//同语义落法——该助手为视图 cpp 匿名函数，不为其复用改公开接口）。
+		//0 Linear/1 log10/2 dB20/3 dB10，qBound 0..3 防脏数据；图表无效/非
+		//三维图保持全 0=线性恒等。st[0]=X/st[1]=Y/st[2]=Z
+		void axis3dScaleTypes(int chartId, int st[3])
 		{
-			QToolButton* btn = new QToolButton(parent);
-			btn->setText(text);
+			st[0] = st[1] = st[2] = 0;
+			CurveDocument* doc = mCurveDocController::getInstance()->document();
+			CurveNode* chart = doc ? doc->node(chartId) : nullptr;
+			if (!chart || chart->type != CurveNodeType::Chart
+				|| chart->chart.chartType != 5)
+				return;
+			for (int i = 0; i < 3; ++i)
+				st[i] = qBound(0, chart->chart.axis3d.axes[i].scaleType, 3);
+		}
+
+		//数值按所在轴刻度类型换算后格式化（R58 读数轴格式同步，20261119
+		//用户拍板）：单一变换源 mCurveChartView::transformValue（dbRef=1.0
+		//纯 dB——三维页无参考值行，与渲染预变换同源，禁止自写公式）；换算
+		//后非有限（原始值 ≤0 经 log/dB 变换为 NaN）→ 空串（导出 CSV 非有限
+		//空串先例同口径）；Linear（mode==0）恒等逐位不变；'f',4 与既有表格
+		//口径一致
+		QString axisScaledText(double value, int scaleType)
+		{
+			const double v = mCurveChartView::transformValue(value, scaleType, 1.0);
+			return qIsFinite(v) ? QString::number(v, 'f', 4) : QString();
+		}
+
+		//导航钮工厂（R47 翻活：构造期禁用占位，选中曲线后按列可用性启停。
+		//R50 对齐设计稿网格，控件类型必须为 **QPushButton**：全局与参数栏两级
+		//QSS 对 QToolButton 下发固定 width 令牌（QSS 的 width 同时钉死最小/最
+		//大宽+绘制框），且应用级规则在场时控件级 min/max-width 也无法覆盖
+		//[实证：qApp 级 width 规则在场，控件级解锁/ID 选择器/C++ setMaximumWidth
+		//均无效，按钮回缩 24px 方块]；而两级 QPushButton 规则只钉高度不钉宽，
+		//坐标数据表四钮同款自由拉伸。控件级样式表**只放字形/置灰/内边距**，
+		//不得再声明任何几何[min-width/max-width 会破坏 QGridLayout 跨两列分配
+		//——实证行 E/F 对比]。启用态字形色=设计稿实测钢蓝 #42617D（两稿同源
+		//采样一致，浅色主题口径与下方置灰覆盖同源），置灰态走 :disabled 覆盖
+		//[既有口径]；高度/边框/圆角/悬停仍交还两级 QSS 令牌[26 外高与稿 29 同
+		//量级]。**水平 Ignored 策略**：应用级 QPushButton width:80 的派生
+		//minimumSizeHint（真实环境字体度量下 ~52px/钮，20261118 用户窄面板
+		//截图实测：面板 303px 时网格 6×52+缝=342 溢出裁切、下拉/数据表连带
+		//被裁）会钳住 QGridLayout 列宽收缩——Ignored 让布局无视
+		//sizeHint/minimumSizeHint，按钮严格取列宽随面板宽伸缩[窄面板实证
+		//G3 变体]；窄面板兜底 setMinimumWidth(1) 保留。**打 mxBtnNoMinCap 标
+		//记**：挂载序列 mPostMenuContributor::mount3DToolPage 与编辑链路
+		//mInfoWindow::editCurveNode 对页内全部 QPushButton 做 width:80px 下限
+		//适配（setMinimumWidth(min(52,·))，显式最小宽连 Ignored 策略都压不
+		//过——20261118 用户窄面板截图实证：按钮恒 52px、面板 303/347 均溢出
+		//裁切），带标记钮在两条适配遍历中豁免；注释页七 token 钮同标记同豁免）
+		QPushButton* navButton(const QString& text, QWidget* parent)
+		{
+			QPushButton* btn = new QPushButton(text, parent);
 			btn->setEnabled(false);
 			btn->setStyleSheet(QStringLiteral(
-				"QToolButton { padding-left: 1px; padding-right: 1px; }"
-				"QToolButton:disabled { background-color:#F5F7FA; color:#A8ABB2; border-color:#E4E7ED; }"));
+				"QPushButton { padding-left: 1px; padding-right: 1px; color: #42617D; }"
+				"QPushButton:disabled { background-color:#F5F7FA; color:#A8ABB2; border-color:#E4E7ED; }"));
 			btn->setMinimumWidth(1);
+			btn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+			btn->setProperty("mxBtnNoMinCap", true);
 			return btn;
 		}
 
@@ -109,37 +160,6 @@ namespace PostCurve
 			lay->setSpacing(MxFunctions::UiMetrics::rowGap());
 			for (QPushButton* btn : btns)
 				lay->addWidget(btn, 1);
-			return host;
-		}
-
-		//导航按钮网格行：每格一个控件+拉伸权重（极值列占 2 格宽、X轴/Y轴列各
-		//占 2 格宽，对齐设计稿 6 单位列网格——首行 6 个等宽步进钮，∩/U 行首钮
-		//宽格=其余钮 2 倍；列归属见头注释：∩/U 宽钮=极值列全局跳点，◄∩/►∩ 与
-		//◄U/►U 四对=X轴/Y轴列局部峰谷导航）
-		QWidget* gridRow(const QVector<QPair<QWidget*, int>>& cells, QWidget* parent)
-		{
-			QWidget* host = new QWidget(parent);
-			QHBoxLayout* lay = new QHBoxLayout(host);
-			lay->setContentsMargins(0, 0, 0, 0);
-			lay->setSpacing(MxFunctions::UiMetrics::rowGap());
-			for (const auto& cell : cells)
-				lay->addWidget(cell.first, cell.second);
-			return host;
-		}
-
-		//三列小节头（极值/X轴/Y轴，居中）
-		QWidget* headerRow(const QVector<QString>& headers, QWidget* parent)
-		{
-			QWidget* host = new QWidget(parent);
-			QHBoxLayout* lay = new QHBoxLayout(host);
-			lay->setContentsMargins(0, 0, 0, 0);
-			lay->setSpacing(MxFunctions::UiMetrics::rowGap());
-			for (const QString& h : headers)
-			{
-				QLabel* label = new QLabel(h, host);
-				label->setAlignment(Qt::AlignCenter);
-				lay->addWidget(label, 2);
-			}
 			return host;
 		}
 	}
@@ -197,57 +217,94 @@ namespace PostCurve
 			applyHighlight(-1);
 		});
 
-		//列头（极值/X轴/Y轴）
-		_seekFold->addRow(headerRow({ QStringLiteral("极值"), QStringLiteral("X轴"), QStringLiteral("Y轴") }, this));
-		//首行：每列一对前后步进钮（6 格等宽）——语义=各列步进序步进（极值=
-		//极值点集切换——局部峰∪谷间跳转，T47-2 20261117 用户对齐修正/X=曲线
-		//类型按序号·其余类型升序稳定序，T47-3/Y 同），止于端点不环绕
-		QVector<QPair<QWidget*, int>> arrowCells;
+		//导航网格宿主（R50 对齐设计稿）：QGridLayout **六等列**——设计稿口径
+		//"按钮分六列、极值列 ∩/U 首钮横跨两列"，跨两列=两列宽+列距，三行列缘
+		//严格对齐（此前的行式 HBox+stretch 权重只能近似两格：∩ 单字形 sizeHint
+		//小于 ◄∩ 双字形，加权分配后宽钮≈其余钮宽，不构成两列）。列距/行距=
+		//行距令牌（设计稿实测≈4 同量级）；列宽均分靠六钮唯一占列+等 stretch
+		QWidget* navGrid = new QWidget(this);
+		QGridLayout* navLay = new QGridLayout(navGrid);
+		navLay->setContentsMargins(0, 0, 0, 0);
+		navLay->setHorizontalSpacing(MxFunctions::UiMetrics::rowGap());
+		navLay->setVerticalSpacing(MxFunctions::UiMetrics::rowGap());
+		for (int col = 0; col < 6; ++col)
+			navLay->setColumnStretch(col, 1);
+		_seekFold->addRow(navGrid);
+		//列头（极值/X轴/Y轴，每标签跨两列居中=各组列心）
+		const QVector<QString> headers = {
+			QStringLiteral("极值"), QStringLiteral("X轴"), QStringLiteral("Y轴") };
+		for (int c = 0; c < headers.size(); ++c)
+		{
+			QLabel* label = new QLabel(headers.at(c), navGrid);
+			label->setAlignment(Qt::AlignCenter);
+			navLay->addWidget(label, 0, c * 2, 1, 2);
+		}
+		//首行：每列一对前后步进钮（6 格等宽）——语义=极值列 ◄► 全局最大/
+		//最小切换（R58 交付后拍板⑤ 20261119：►/◄=两极互跳，未寻点按方向
+		//入口——T47-2 极值点集切换口径随 extremumPointSet 退役删除）/X=曲线
+		//类型按序号·网格类本行内沿 X 逐点/Y=网格类本列内沿 Y 逐点——R58
+		//20261119 拍板网格感知新语义，T47-1 坐标升序稳定排序步进序退役），
+		//止于端点不环绕（拍板⑥勘误 T58-6：T58-5 曾按误拍板两列互换，本笔
+		//撤销恢复"每列管各坐标"原口径，留痕）
 		const QVector<QString> arrows = {
 			QStringLiteral("\u25C4"), QStringLiteral("\u25BA"),
 			QStringLiteral("\u25C4"), QStringLiteral("\u25BA"),
 			QStringLiteral("\u25C4"), QStringLiteral("\u25BA") };
-		for (const QString& a : arrows)
+		for (int k = 0; k < arrows.size(); ++k)
 		{
-			QToolButton* btn = navToolButton(a, this);
+			QPushButton* btn = navButton(arrows.at(k), this);
 			_stepBtns.append(btn);
-			arrowCells.append({ btn, 1 });
+			navLay->addWidget(btn, 1, k);
 		}
-		_seekFold->addRow(gridRow(arrowCells, this));
 		//步进钮语义分派：格序 [极值◄ 极值► X◄ X► Y◄ Y►] → 列 0/0/1/1/2/2，
-		//方向 -1/+1（mPointSeekCore::stepSeek 单一实现；步进序类型感知——
-		//选中曲线 series.plot3dType 传入，曲线类型 X 列按序号，T47-3）
+		//方向 -1/+1。极值列首行 ◄►=全局最大/最小切换（mPointSeekCore::
+		//globalExtremumToggle 单一实现；R58 交付后拍板⑤ 20261119：►=当前在
+		//全局最大→全局最小否则→全局最大/◄ 镜像，未寻点/无效下标=方向入口
+		//落全局最大/最小——T47-2 极值点集切换随 extremumPointSet 退役删除）；
+		//X/Y 列=行/列内步进（mPointSeekCore::stepSeek 单一实现；R58 网格感知
+		//——传节点 series.plot3dRows/Cols 网格形状，网格类 X 列=行内 ±1/
+		//Y 列=列内 ±cols 步进[拍板⑥勘误 T58-6 恢复原口径——T58-5 曾按误拍板
+		//两列互换已撤销]，曲线类型 X 列按序号/非网格退化按数据索引序
+		//兜底，20261119 拍板；柱状与曲面/瀑布同口径网格入档，rows=cols=0 条带
+		//退化由核心单行序列兜底，页面无脑传值不特判）
 		for (int k = 0; k < _stepBtns.size(); ++k)
 		{
 			const int column = k / 2;          //0 极值 1 X轴 2 Y轴
 			const int dir = (k % 2 == 0) ? -1 : 1;
-			connect(_stepBtns.at(k), &QToolButton::clicked, this, [this, column, dir]()
+			connect(_stepBtns.at(k), &QPushButton::clicked, this, [this, column, dir]()
 			{
 				CurveDocument* doc = mCurveDocController::getInstance()->document();
 				const CurveNode* c = (_curveId > 0) ? doc->node(_curveId) : nullptr;
 				if (!c || _curveId <= 0)
 					return;
-				const int target = mPointSeekCore::stepSeek(c->series.plot3dType,
-					column, c->series.xData, c->series.yData, c->series.zData,
-					_currentPoint, dir);
+				const int target = (column == 0)
+					? mPointSeekCore::globalExtremumToggle(c->series.xData,
+						c->series.yData, c->series.zData, _currentPoint, dir)
+					: mPointSeekCore::stepSeek(c->series.plot3dType,
+						c->series.plot3dRows, c->series.plot3dCols, column,
+						c->series.xData, c->series.yData, c->series.zData,
+						_currentPoint, dir);
 				if (target >= 0)
 					seekTo(target);
 			});
 		}
-		//∩ 行：[∩(2 格)=极值全局最高点][X◄∩][X►∩][Y◄∩][Y►∩]=X/Y 局部峰导航
-		//（沿下标序当前点前/后最近一个局部峰；无峰原地不动不环绕）
-		QVector<QPair<QWidget*, int>> peakCells;
-		_peakBtn = navToolButton(QStringLiteral("\u2229"), this);
-		peakCells.append({ _peakBtn, 2 });
-		for (const QString& t : { QStringLiteral("\u25C4\u2229"), QStringLiteral("\u25BA\u2229"),
-			QStringLiteral("\u25C4\u2229"), QStringLiteral("\u25BA\u2229") })
+		//∩ 行：[∩(跨两列)=极值全局最高点][X◄∩][X►∩][Y◄∩][Y►∩]=X/Y 局部峰导航
+		//（R58 20261119 拍板新口径【推翻 T47-3 坐标自身峰谷】：高度 Z 按方向
+		//行/列内峰谷——X 列=本行内沿 X 方向/Y 列=本列内沿 Y 方向[拍板⑥勘误
+		//T58-6 恢复无条件映射，T58-5 曾按误拍板互换已撤销]；本行/列该
+		//方向无峰返回 -1 原地不动不环绕；曲线类型=单行序列整条曲线）
+		_peakBtn = navButton(QStringLiteral("\u2229"), this);
+		navLay->addWidget(_peakBtn, 2, 0, 1, 2);
+		const QVector<QString> peakTexts = {
+			QStringLiteral("\u25C4\u2229"), QStringLiteral("\u25BA\u2229"),
+			QStringLiteral("\u25C4\u2229"), QStringLiteral("\u25BA\u2229") };
+		for (int k = 0; k < peakTexts.size(); ++k)
 		{
-			QToolButton* btn = navToolButton(t, this);
+			QPushButton* btn = navButton(peakTexts.at(k), this);
 			_peakStepBtns.append(btn);
-			peakCells.append({ btn, 1 });
+			navLay->addWidget(btn, 2, 2 + k);
 		}
-		_seekFold->addRow(gridRow(peakCells, this));
-		connect(_peakBtn, &QToolButton::clicked, this, [this]()
+		connect(_peakBtn, &QPushButton::clicked, this, [this]()
 		{
 			CurveDocument* doc = mCurveDocController::getInstance()->document();
 			const CurveNode* c = (_curveId > 0) ? doc->node(_curveId) : nullptr;
@@ -262,33 +319,42 @@ namespace PostCurve
 		{
 			const int column = (k < 2) ? mPointSeekCore::ColX : mPointSeekCore::ColY;
 			const int dir = (k % 2 == 0) ? -1 : 1;
-			connect(_peakStepBtns.at(k), &QToolButton::clicked, this, [this, column, dir]()
+			connect(_peakStepBtns.at(k), &QPushButton::clicked, this, [this, column, dir]()
 			{
 				CurveDocument* doc = mCurveDocController::getInstance()->document();
 				const CurveNode* c = (_curveId > 0) ? doc->node(_curveId) : nullptr;
 				if (!c)
 					return;
-				const int target = mPointSeekCore::nearestExtremum(column,
+				//列→方向映射（Direction 数值与 Column 的 ColX/ColY 对齐，仍显式
+				//换算表意——拍板⑥勘误 T58-6 恢复无条件映射：T58-5 曾按误拍板
+				//互换[网格类 X 列→DirY/Y 列→DirX]并加网格形状感知，本笔撤销
+				//恢复 fb909336f 接线）；峰谷判定恒作用高度 Z（nearestValue
+				//Extremum 单一实现）
+				const int direction = (column == mPointSeekCore::ColX)
+					? mPointSeekCore::DirX : mPointSeekCore::DirY;
+				const int target = mPointSeekCore::nearestValueExtremum(
+					c->series.plot3dRows, c->series.plot3dCols, direction,
 					c->series.xData, c->series.yData, c->series.zData,
 					_currentPoint, true, dir);
 				if (target >= 0)
 					seekTo(target);
 			});
 		}
-		//U 行：[U(2 格)=极值全局最低点][X◄U][X►U][Y◄U][Y►U]=X/Y 局部谷导航
-		//（口径同 ∩ 行镜像）
-		QVector<QPair<QWidget*, int>> uCells;
-		_valleyBtn = navToolButton(QStringLiteral("U"), this);
-		uCells.append({ _valleyBtn, 2 });
-		for (const QString& t : { QStringLiteral("\u25C4U"), QStringLiteral("\u25BAU"),
-			QStringLiteral("\u25C4U"), QStringLiteral("\u25BAU") })
+		//U 行：[U(跨两列)=极值全局最低点][X◄U][X►U][Y◄U][Y►U]=X/Y 局部谷导航
+		//（口径同 ∩ 行镜像——R58 高度 Z 按方向行/列内谷值；拍板⑥勘误 T58-6
+		//同 ∩ 行恢复无条件映射）
+		_valleyBtn = navButton(QStringLiteral("U"), this);
+		navLay->addWidget(_valleyBtn, 3, 0, 1, 2);
+		const QVector<QString> valleyTexts = {
+			QStringLiteral("\u25C4U"), QStringLiteral("\u25BAU"),
+			QStringLiteral("\u25C4U"), QStringLiteral("\u25BAU") };
+		for (int k = 0; k < valleyTexts.size(); ++k)
 		{
-			QToolButton* btn = navToolButton(t, this);
+			QPushButton* btn = navButton(valleyTexts.at(k), this);
 			_valleyStepBtns.append(btn);
-			uCells.append({ btn, 1 });
+			navLay->addWidget(btn, 3, 2 + k);
 		}
-		_seekFold->addRow(gridRow(uCells, this));
-		connect(_valleyBtn, &QToolButton::clicked, this, [this]()
+		connect(_valleyBtn, &QPushButton::clicked, this, [this]()
 		{
 			CurveDocument* doc = mCurveDocController::getInstance()->document();
 			const CurveNode* c = (_curveId > 0) ? doc->node(_curveId) : nullptr;
@@ -303,13 +369,18 @@ namespace PostCurve
 		{
 			const int column = (k < 2) ? mPointSeekCore::ColX : mPointSeekCore::ColY;
 			const int dir = (k % 2 == 0) ? -1 : 1;
-			connect(_valleyStepBtns.at(k), &QToolButton::clicked, this, [this, column, dir]()
+			connect(_valleyStepBtns.at(k), &QPushButton::clicked, this, [this, column, dir]()
 			{
 				CurveDocument* doc = mCurveDocController::getInstance()->document();
 				const CurveNode* c = (_curveId > 0) ? doc->node(_curveId) : nullptr;
 				if (!c)
 					return;
-				const int target = mPointSeekCore::nearestExtremum(column,
+				//列→方向映射（同 ∩ 行拍板⑥勘误恢复口径：无条件 X 列→DirX/
+				//Y 列→DirY，T58-5 形状感知 lambda 已删除）
+				const int direction = (column == mPointSeekCore::ColX)
+					? mPointSeekCore::DirX : mPointSeekCore::DirY;
+				const int target = mPointSeekCore::nearestValueExtremum(
+					c->series.plot3dRows, c->series.plot3dCols, direction,
 					c->series.xData, c->series.yData, c->series.zData,
 					_currentPoint, false, dir);
 				if (target >= 0)
@@ -329,7 +400,11 @@ namespace PostCurve
 		//导出 CSV：保存框（默认名=曲线名.csv，非法字符清洗；取消=空路径直接
 		//返回零副作用）→ mPointSeekCore::exportTableCsv 装配（表头三列无序号/
 		//'f',4/非有限空串单一实现）→ writeTableCsv 落盘（UTF-8 BOM+CRLF），
-		//写失败警告框不崩溃
+		//写失败警告框不崩溃。R58 读数轴格式同步（20261119 用户拍板）：CSV
+		//**随表格口径**——落法=页面侧先按所在轴刻度类型换算副本再入参（核心
+		//exportTableCsv 签名不含刻度类型，保持纯数学不含轴概念——装配函数
+		//头注释同口径注明）；原始值 ≤0 经 log/dB 变换为 NaN → 核心非有限空串
+		//口径自动产出空串；Linear 轴恒等逐位不变
 		connect(_exportBtn, &QPushButton::clicked, this, [this]()
 		{
 			CurveDocument* doc = mCurveDocController::getInstance()->document();
@@ -342,9 +417,19 @@ namespace PostCurve
 				QStringLiteral("CSV (*.csv)"));
 			if (filePath.isEmpty())
 				return;   //取消无副作用
+			int st[3] = { 0, 0, 0 };
+			axis3dScaleTypes(_chartId, st);
+			QVector<double> xs = c->series.xData;
+			QVector<double> ys = c->series.yData;
+			QVector<double> zs = c->series.zData;
+			for (int i = 0; i < xs.size(); ++i)
+				xs[i] = mCurveChartView::transformValue(xs.at(i), st[0], 1.0);
+			for (int i = 0; i < ys.size(); ++i)
+				ys[i] = mCurveChartView::transformValue(ys.at(i), st[1], 1.0);
+			for (int i = 0; i < zs.size(); ++i)
+				zs[i] = mCurveChartView::transformValue(zs.at(i), st[2], 1.0);
 			QString err;
-			if (!writeTableCsv(filePath, mPointSeekCore::exportTableCsv(
-				c->series.xData, c->series.yData, c->series.zData), &err))
+			if (!writeTableCsv(filePath, mPointSeekCore::exportTableCsv(xs, ys, zs), &err))
 				QMessageBox::warning(this, QStringLiteral("导出表格"), err);
 		});
 		_table = new QTableWidget(0, 4, this);
@@ -491,26 +576,35 @@ namespace PostCurve
 		_table->setRowCount(0);
 		if (!c)
 			return;
+		//R58 读数轴格式同步（HG 文档 §5"Sync Coordinate Data with Axis
+		//Format"对齐，20261119 用户拍板）：三列数值先按**所在轴**刻度类型
+		//换算再 'f',4 格式化——横坐标=st[0]/纵坐标=st[1]/高度=st[2]；换算
+		//单一变换源 mCurveChartView::transformValue（axisScaledText 助手），
+		//换算非有限（原始值 ≤0 经 log/dB 变换为 NaN）→ 单元格空串；序号列
+		//不换算；Linear（mode==0）恒等逐位不变
+		int st[3] = { 0, 0, 0 };
+		axis3dScaleTypes(_chartId, st);
 		const int n = qMin(c->series.xData.size(),
 			qMin(c->series.yData.size(), c->series.zData.size()));
 		_table->setRowCount(n);
 		for (int i = 0; i < n; ++i)
 		{
-			//四列 'f',4 定长（横坐标=xData/纵坐标=yData/高度=zData）；序号列
-			//1 基整数。条目只读（可选不可编辑，配合 NoEditTriggers）
+			//四列定长 'f',4（横坐标=xData/纵坐标=yData/高度=zData，逐轴刻度
+			//换算见上）；序号列 1 基整数。条目只读（可选不可编辑，配合
+			//NoEditTriggers）
 			auto* idxItem = new QTableWidgetItem(QString::number(i + 1));
 			idxItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 			_table->setItem(i, 0, idxItem);
 			auto* xItem = new QTableWidgetItem(
-				QString::number(c->series.xData.at(i), 'f', 4));
+				axisScaledText(c->series.xData.at(i), st[0]));
 			xItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 			_table->setItem(i, 1, xItem);
 			auto* yItem = new QTableWidgetItem(
-				QString::number(c->series.yData.at(i), 'f', 4));
+				axisScaledText(c->series.yData.at(i), st[1]));
 			yItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 			_table->setItem(i, 2, yItem);
 			auto* zItem = new QTableWidgetItem(
-				QString::number(c->series.zData.at(i), 'f', 4));
+				axisScaledText(c->series.zData.at(i), st[2]));
 			zItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
 			_table->setItem(i, 3, zItem);
 		}
@@ -523,10 +617,12 @@ namespace PostCurve
 	void mPointSeek3DPage::refreshButtons()
 	{
 		//三列启停（mPointSeekCore::columnEnabled 单一口径；20261117 用户拍板：
-		//曲线类型 Y 列固定禁用替代恒值推断口径）——选中曲线 plot3dType==1
-		//（三维曲线）→ Y 轴列固定整列灰（首行 ◄►+∩/U 组一并）；其余类型
-		//（瀑布/曲面/柱状）与其余列（极值/X轴）按恒值兜底判定（恒值列整列灰
-		//含该列 ∩/U 组）；未选中/无数据全灰（构造期占位观感一致）
+		//曲线类型 Y 列固定禁用替代恒值推断口径；拍板⑥勘误 T58-6：T58-5 曾按
+		//误拍板把网格类门控坐标互换，本笔撤销恢复原口径[ColX 按 x 变化/ColY
+		//按 y 变化]，核心侧路由已复位、页面调用侧零改动）——选中曲线
+		//plot3dType==1（三维曲线）→ Y 轴列固定整列灰（首行 ◄►+∩/U 组一并）；
+		//其余类型（瀑布/曲面/柱状）与其余列（极值/X轴）按恒值兜底判定（恒值
+		//列整列灰含该列 ∩/U 组）；未选中/无数据全灰（构造期占位观感一致）
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
 		const CurveNode* c = (_curveId > 0) ? doc->node(_curveId) : nullptr;
 		bool colOk[3] = { false, false, false };

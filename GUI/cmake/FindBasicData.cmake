@@ -28,6 +28,16 @@ foreach(entry ${ALL})
     endif()
 endforeach()
 
+# PostBridge 在 BasicData 仓内是 STATIC 库（无 dllexport，不产 DLL）——目录名 glob
+# 会为它生成指向不存在 PostBridge.dll 的残缺 SHARED 目标，排除之；其静态库经
+# cmake/FindPostBridge.cmake 的 STATIC IMPORTED 目标引入（MxdbReaderCore 先例）。
+list(REMOVE_ITEM filtered_subdirs "PostBridge")
+
+# 外发 Basic_release SDK 仅含 install 目录（无 src 源码目录）时，回退至标准动态库集
+if(NOT filtered_subdirs)
+	set(filtered_subdirs CommonData MeshData MeshGeoData MeshPanelData MXGeoData MXGeoManager PostData Tasking)
+endif()
+
 if(WIN32)
 
 foreach(_library ${filtered_subdirs})

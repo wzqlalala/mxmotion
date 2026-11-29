@@ -123,7 +123,7 @@ namespace MechMainWindow
 		int getMeshID();
 
 	/*	template<typename T>
-		T* toType(MechCaseData::mCaseBase* base)
+		T* toType(CaseData::mCaseBase* base)
 		{
 			return dynamic_cast<T*>(base);
 		};*/

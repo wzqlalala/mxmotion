@@ -149,7 +149,7 @@ std::pair<bool, std::string> Client::authenticate() {
 		throw std::runtime_error("无法写入token文件: " + stdFilePath);
 	}
 	std::ostringstream oss;
-	oss << token << " " << user_pool_ <<  " " << user_ip_ << " " << user_name_ << " " <<  "R" << " " << "MxSim.Mechanical.GUI";
+	oss << token << " " << user_pool_ <<  " " << user_ip_ << " " << user_name_ << " " <<  "R" << " " << "MxSim.Dyna.GUI";
 	std::string authData = oss.str();
 
 	auto connect_time = std::chrono::system_clock::now();
@@ -289,7 +289,7 @@ std::unique_ptr<Client> initializeClient() {
 
 bool Client::requestResources(int requested_resources) {
 	std::ostringstream oss;
-	oss << token << " " << "1" << " " << user_ip_ << " " << user_name_ << " " << "REQUEST" << " " << "MxSim.Mechanical.GUI";
+	oss << token << " " << "1" << " " << user_ip_ << " " << user_name_ << " " << "REQUEST" << " " << "MxSim.Dyna.GUI";
 	std::string authData = oss.str();
 
 	// 发送资源请求
@@ -402,7 +402,7 @@ void Client::cleanupAndExit() {
 
 bool Client::releaseResources(int released_resources) {
 	std::ostringstream oss;
-	oss << token << " " << "1" << " " << user_ip_ << " " << user_name_ << " " << "RELEASE" << " " << "MxSim.Mechanical.GUI"; // 发送负数表示释放资源
+	oss << token << " " << "1" << " " << user_ip_ << " " << user_name_ << " " << "RELEASE" << " " << "MxSim.Dyna.GUI"; // 发送负数表示释放资源
 	std::string authData = oss.str();
 
 	// 发送释放资源请求

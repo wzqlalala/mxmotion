@@ -10,6 +10,8 @@
 #include "mGeoCheckTypes.h"
 
 #include <QPushButton>
+#include <QRadioButton>
+#include <QHideEvent>
 #include <vector>
 
 
@@ -59,6 +61,19 @@ namespace MechMainWindow
 		* 退出面板时断开全部全局信号（mInfoWindow::uneditGeometry 调用）
 		*/
 		void disconnectGeoSignals() override;
+
+        /*
+        * 移除干涉检查结果渲染（体=红三角网格/面=红交线符号）；无结果时为空操作。
+        * 触发路径：面板"取消"按钮、切换参数面板（含 hideEvent 兜底）、Esc 清拾取
+        */
+        void clearInterferenceDisplay();
+
+    protected:
+        /*
+        * 参数面板被切走（setMainWidget 隐藏旧面板）时清理临时渲染，
+        * 同 mGeoRepairPanel::hideEvent 清修复符号的既有模式
+        */
+        void hideEvent(QHideEvent* event) override;
 
 	private:
 		/*
@@ -259,6 +274,11 @@ namespace MechMainWindow
 		QCheckBox* keepVertexChkBox;
 		QCheckBox* extendChkBox;
 
+		//取消裁剪面：单拾取列表的外部/内部模式单选
+		QRadioButton* externalTrimRadio;
+		QRadioButton* internalTrimRadio;
+		QWidget* trimRadioRow;
+
 		//修补缝隙
 		MxFunctions::mCalcLineEdit* maxRepairFaceDis;
 		MxFunctions::mCalcLineEdit* minRepairFaceDis;
@@ -309,7 +329,7 @@ namespace MechMainWindow
         QLabel* smallFaceMaxAreaUnit;
         MxFunctions::mCalcLineEdit* smallFaceMaxWidth;
         QLabel* smallFaceMaxWidthUnit;
-        //MxFunctions::mCalcLineEdit* smallFaceMinRatio;
+        MxFunctions::mCalcLineEdit* smallFaceMinRatio;
 
         //微小实体界面控件
         MxFunctions::mCalcLineEdit* tinySolidMaxVolume;

@@ -15,6 +15,7 @@
 #include <QContextMenuEvent>
 #include <QMouseEvent>
 #include <QCoreApplication>
+#include <QSignalBlocker>
 
 namespace PostCurve
 {
@@ -71,6 +72,33 @@ namespace PostCurve
 			return;
 		_filterText = text;
 		invalidateFilter();
+	}
+
+	bool mCurveTreeFilterProxy::isTypeInteractive(int type) const
+	{
+		//交互允许集的唯一事实源在控制器（树与图上点选共用同一隔离判定）
+		return mCurveDocController::getInstance()->isTypeInteractive(type);
+	}
+
+	Qt::ItemFlags mCurveTreeFilterProxy::flags(const QModelIndex& idx) const
+	{
+		Qt::ItemFlags f = QSortFilterProxyModel::flags(idx);
+		//数据隔离：非允许类型（含骨架节点）剥掉可选/可编辑，
+		//点击选中/键盘导航选中/F2/双击重命名在模型层一律失效
+		if (idx.isValid() && !isTypeInteractive(idx.data(CurveDocument::NodeTypeRole).toInt()))
+			f &= ~(Qt::ItemIsSelectable | Qt::ItemIsEditable);
+		return f;
+	}
+
+	QVariant mCurveTreeFilterProxy::data(const QModelIndex& idx, int role) const
+	{
+		//不可交互节点文字置灰（禁用色），向用户明示"仅可见"
+		if (role == Qt::ForegroundRole && idx.isValid()
+			&& !isTypeInteractive(idx.data(CurveDocument::NodeTypeRole).toInt()))
+		{
+			return QPalette().color(QPalette::Disabled, QPalette::Text);
+		}
+		return QSortFilterProxyModel::data(idx, role);
 	}
 
 	bool mCurveTreeFilterProxy::rowAcceptedByType(const QModelIndex& idx) const
@@ -250,21 +278,41 @@ namespace PostCurve
 		return _proxyModel;
 	}
 
-	void mCurveTreeView::clearSelectionIfFilteredOut()
+	void mCurveTreeView::applyTypeFilter(const QSet<int>& types)
 	{
-		//以中枢当前节点为准（同时覆盖树点选与图上点选两条来源）；
-		//筛选只影响可见性，可见行（含骨架）全部可选中，仅当中选节点已被
-		//筛掉（不在代理可见行内）时清选中
-		const int nodeId = mCurveDocController::getInstance()->currentNodeId();
-		if (nodeId < 0)
-			return;
-		CurveDocument* doc = mCurveDocController::getInstance()->document();
-		if (_proxyModel->mapFromSource(doc->indexFromNodeId(nodeId)).isValid())
-			return;
-		//空选中不触发 onSelectionChanged（该槽对空 selected 早退），
-		//中枢须显式写空：参数栏/图上高亮/树回选随 sig_currentNodeChanged 同步复位
+		//以中枢当前节点为准（同时覆盖树点选与图上点选两条来源）：其类型仍在
+		//新允许集内 -> 保持它的选中；否则清选中并写空中枢
+		mCurveDocController* controller = mCurveDocController::getInstance();
+		CurveDocument* doc = controller->document();
+		const int currentId = controller->currentNodeId();
+		const bool keep = currentId > 0 && (types.isEmpty()
+			|| types.contains(static_cast<int>(doc->nodeType(currentId))));
+
+		//交互允许集先于显示过滤同步，且切换期间的树选中信号屏蔽：过滤引发的
+		//行增删会让视图自作主张改选中（单选保底——把相邻行/当前行挪为选中），
+		//期间的写入不落中枢，选中去向只由上面的原选中节点决定
+		controller->setInteractiveTypes(types);
+		{
+			QSignalBlocker guard(selectionModel());
+			if (types.isEmpty())
+				_proxyModel->clearFilter();
+			else
+				_proxyModel->setAllowedTypes(types);
+		}
+
+		//信号已恢复：重设选中即回写中枢（同值短路，不发信号）
 		clearSelection();
-		mCurveDocController::getInstance()->setCurrentNodeId(-1);
+		if (!keep)
+		{
+			//空选中不触发 onSelectionChanged（该槽对空 selected 早退），
+			//中枢须显式写空：参数栏/图上高亮/树回选随 sig_currentNodeChanged 同步复位
+			controller->setCurrentNodeId(-1);
+			return;
+		}
+		//原选中已被名称搜索隐藏（不在代理可见行内）时无行可选，中枢保持
+		const QModelIndex idx = _proxyModel->mapFromSource(doc->indexFromNodeId(currentId));
+		if (idx.isValid())
+			selectionModel()->setCurrentIndex(idx, QItemSelectionModel::ClearAndSelect);
 	}
 
 	void mCurveTreeView::onSelectionChanged(const QItemSelection& selected, const QItemSelection& deselected)
@@ -277,6 +325,10 @@ namespace PostCurve
 		if (selected.indexes().isEmpty())
 			return;
 		const QModelIndex idx = selected.indexes().first();
+		//数据隔离兜底：类型筛选下非允许类型（骨架等）不写选择中枢
+		//（正常路径已被代理 flags 拦下，此处防程序化选中漏网）
+		if (!_proxyModel->isTypeInteractive(idx.data(CurveDocument::NodeTypeRole).toInt()))
+			return;
 		int nodeId = idx.data(CurveDocument::NodeIdRole).toInt();
 		mCurveDocController::getInstance()->setCurrentNodeId(nodeId);
 	}
@@ -330,6 +382,10 @@ void mCurveTreeView::onCurrentNodeChanged(int nodeId)
 			QTreeView::mouseDoubleClickEvent(event);
 			return;
 		}
+		//数据隔离：类型筛选下不可交互节点（骨架等）仅显示——不选中、不激活
+		//视口、不进编辑（select 已被代理 flags 拦下，此处拦住其后的视口激活）
+		if (!_proxyModel->isTypeInteractive(idx.data(CurveDocument::NodeTypeRole).toInt()))
+			return;
 		selectionModel()->select(idx, QItemSelectionModel::ClearAndSelect);
 		const int nodeId = idx.data(CurveDocument::NodeIdRole).toInt();
 		if (mCurveDocController::getInstance()->document()->nodeType(nodeId) == CurveNodeType::Chart)

@@ -17,9 +17,9 @@ namespace StrengthReport
 
 	/*
 	* 数据采集器（03 §4.5 mStrengthReportCollector）：
-	* 只读复用既有通道——模型统计（mPostDataBase 取数样板=mPostExportWord.cpp:1351-1413
-	* getResultInfo：getCVM→getManager<mPostDataManager>(Physical_Post)→getPostDatabase），
-	* 工况列表（getAllCaseNames）、材料名清单（二期 FR-201/202，09 §0.1 三级链）、
+	* 只读复用既有通道——模型统计（X1 件2 起=corpus q 行表；历史 db 取数样板
+	* mPostExportWord.cpp getResultInfo 已随库族退役坍缩早退）、工况列表（q 工况
+	* 分组键）、材料名清单（二期 FR-201/202，09 §0.1 三级链）、
 	* 视口屏拷截图（activatePostViewport+grabWindow；二期批次 C 水印档参数化——09 §0.2）。
 	* 全部静态只读，不修改任何既有收集器（FR-51 冻结纪律）。
 	* ★二期批次 B（FR-241 录入版，Q2-3=A）：cases[].results 四键从"恒 null"转"页签②
@@ -40,8 +40,16 @@ namespace StrengthReport
 		//★不含 element_type——单元类型按 U-06/T-04-b 唯一来源=manual_fields（V-01/C3-05）
 		static QJsonObject collectModelStats(const QString& softwareName, QString& err);
 
-		//工况列表（mPostDataBase::getAllCaseNames，mPostDataBase.h:257）；无 postDB=空表
+		//工况列表（X1 件2 起=corpus q 工况分组键，q 空/无登记=空表）
 		static QStringList collectCaseNames();
+
+		//【docx-report-5fixes FR-E1】派生工况名表：与 collectCaseNames 同构同源
+		//（findPostCorpusQuery(QString()) 空名=登记表首条口径——T2 结论）→
+		//PostCorpusQuery::derivedCaseNames()（帧号升序、去重首现、仅已物化派生帧的
+		//工况出现——生命周期语义天然满足 FR-E1③"未生成不出现"）转 QStringList；
+		//q 空句柄/无效=空表（fail-soft，A-08 同口径）。消费面=buildDataset
+		//mergedCaseNames 派生段与 Dlg.rebuildCaseList（两处同构，改一处必改另一处）
+		static QStringList collectDerivedCaseNames();
 
 		//载荷列集（T-09 实测列集：position/end_load/pressure/temperature）。
 		//首期工况载荷收集通道（PartInfo 类比样板）未核实，按 03 §4.5"通道缺失键=null"
@@ -99,7 +107,20 @@ namespace StrengthReport
 		//不阻断）。FastCapture FBO 备选通道本批不实现（08 §2.4 备选留接口注释：切换=
 		//Collector 内图像来源函数替换，槽位管理/落盘/绑定链零变化——FR-232 同构）
 		static bool saveViewportScreenshot(const QString& slotKey, QWidget* hideDuringGrab,
-			bool watermarkOff, QString& outPath, QString& err, QString* warn = nullptr);
+			bool watermarkOff, QString& outPath, QString& err, QString* warn = nullptr,
+			const QString& fileNameHint = QString(),   //★工况感知：Hint 空=现命名（兼容锚）
+			const QString& viewportSource = QStringLiteral("post"),
+			const QString& projectIdHint = QString());
+			//Hint 非空→落 Report/strength-report-images/<项目标识>/<净化(Hint)>.png
+			//（项目根目录、同名覆盖——03 §2.5 图号命名规则；旧 pic_N 计数分支仅 Hint
+			//空时走，LogoFlipGuard/防遮挡/校验全链零改动）
+			//【前处理视口截图支持 2026-11-19】viewportSource："post"=后处理视口（既有
+			//链缺省零变化）；"pre"=前处理视口——activatePreViewport 激活、裁剪基准=
+			//CCSMRendWidget（mBaseRend 同族）、无帧维依赖，落盘/水印/防遮挡链全复用
+			//【前处理跨模型激活修复 2026-11-19】pre 分支改走 activatePreViewportGlobal
+			//（激活前快照落盘项目标识+抓后恢复原激活视口）；projectIdHint=调用方已在
+			//激活前自行切换模型（AutoCapture/试点链预热）时传入的快照——空=按入口
+			//现场取 currentProjectId()（激活前，post 链语义不变）
 
 		//C-5 兜底复位（主对话框关闭/导出完成时调用一次）：渲染门面在位→强制 logo 可见
 		//+请求重绘，防异常残留把产品水印长期丢失（E2.5；正常路径由 LogoFlipGuard 析构收口）

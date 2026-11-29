@@ -58,12 +58,12 @@ namespace MechMainWindow
         _filterLabel = _filter;
         // 标签/下拉/输入框样式由构造末尾的 refreshToolBarTheme 统一下发，不在此自设
 
-		_nameComboBox = new QComboBox(this);
+		_nameComboBox = new mCheckComboBox(this);
 		_nameComboBox->addItems({ "名称", "状态" });
 		_findLineEdit = new QLineEdit(this);
 		_findLineEdit->setPlaceholderText("搜索概要");
 
-		_statusComboBox = new QComboBox(this);
+		_statusComboBox = new mCheckComboBox(this);
 		_statusComboBox->addItems({ "全部", "正确", "警告", "错误"});
 
 		_stackedWidget = new QStackedWidget(this);
@@ -73,7 +73,7 @@ namespace MechMainWindow
 		QLabel* _sortLabel = new QLabel("排序：", this);
         _sortLabel->setFixedWidth(40);
         this->_sortLabel = _sortLabel;
-		_sortTypeComboBox = new QComboBox(this);
+		_sortTypeComboBox = new mCheckComboBox(this);
 		_sortTypeComboBox->addItems({ "拼音/字母", "后缀序号" });
 
 		_sortTool = new QToolBar(this);
@@ -133,7 +133,7 @@ namespace MechMainWindow
         // 首次按当前档位/主题下发工具条样式（此后由 ThemeManager::applyAll 统一重发）
         refreshToolBarTheme();
 
-		connect(_nameComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		connect(_nameComboBox, QOverload<int>::of(&mCheckComboBox::currentIndexChanged), this,
 			[this](int index) {
 				_findLineEdit->clear();
 				_statusComboBox->blockSignals(true);
@@ -153,7 +153,7 @@ namespace MechMainWindow
 				_treeView->nameFilterTree(_findLineEdit->text());
 			});
 
-		connect(_statusComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		connect(_statusComboBox, QOverload<int>::of(&mCheckComboBox::currentIndexChanged), this,
 			[this](int index) {
 				if (index == 0)
                     _treeView->nameFilterTree("");

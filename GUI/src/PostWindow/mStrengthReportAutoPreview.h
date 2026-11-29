@@ -36,7 +36,7 @@ namespace StrengthReport
 		//缺省 AutoValue 一律按"无值=null 走缺项策略"语义）
 		QJsonValue value = QJsonValue(QJsonValue::Null);
 		QString source;          //"录入"|"自动·计算文件"|"自动·登录名"|"自动·单元计数"|
-		                         //"自动·结果扫描"|"自动·自动计算"|"规则层默认句"|"规则层未配置"|""
+		                         //"自动·结果扫描"|"自动计算"|"规则层默认句"|"规则层未配置"|""
 		QString confidence;      //"high"|"warn"（⚠ 需注意）|"fail"（失败回退，汇总红字）|"info"（中性）
 		QString warn;            //失败/需注意原因（E3 聚合告警原文）
 	};
@@ -84,7 +84,7 @@ namespace StrengthReport
 			AutoValue stressPeak;         //"自动·结果扫描"
 			AutoValue dispMax;
 			AutoValue buckling;
-			AutoValue reserve;            //该工况关联峰值口径的剩余系数（自动·自动计算）
+			AutoValue reserve;            //该工况关联峰值口径的剩余系数（自动计算）
 			//PA-03：峰值帧副产品按链拆分（原单一 peakFrameId/Name 被应力/位移两条
 			//mergeFramePeak 链共写，终值=任务序上最后自我改进的合并——多帧样例常态
 			//下"峰值帧"失真）。FR-333 五槽建议源=应力口径（stressPeakFrameId，结构
@@ -114,7 +114,7 @@ namespace StrengthReport
 		//automation 节解析（T3-4③ 逐键错型守卫；无节→present=false，E3-11 全回退缺项）
 		static AutomationConfig parseAutomation(const QJsonObject& automation);
 
-		//同源注册名复合格式（T3-3①/B-4：mPostDataBase.cpp:1939-1955 拼接语义镜像——
+		//同源注册名复合格式（T3-3①/B-4：拼接语义承自已退役的 mPostDataBase.cpp:1939-1955——
 		//"变量名 分量名"；compoName 含 varName 时（大小写不敏感）不拼接=单分量裸名特例）
 		static QString compositeResultName(const QString& var, const QString& compo);
 

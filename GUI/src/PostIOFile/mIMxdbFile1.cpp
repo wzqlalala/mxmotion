@@ -1,4 +1,8 @@
 ﻿#include "mIMxdbFile1.h"
+#include "mPostBridgeAttach.h"   // registerPostBridgeValueSelection（V2 值选择登记）
+#include "PostBridge/PostCorpusQuery.h" // X1 1d-B：q 薄壳（read* 族节点域换算/单元行表）
+#include <map>
+#include <memory>
 
 #include <QFile>
 #include <QFileInfo>
@@ -19,7 +23,6 @@
 #include "MxdbReaderCore/ProductLineMxdbReaders.h"
 #include "MxdbReaderCore/NewSingleMxdbReader.h"
 #include "MxdbReaderCore/NewFormatMxdbReader.h"
-#include "MxdbReader/MxdbDataBuilder.h"
 #include "MxdbReaderCore/MxdbModelData.h"
 
 #include "mElementFunction.h"
@@ -28,19 +31,8 @@
 #include "mGlobalSignals.h"
 #include "mElementFunction.h"
 #include "mAppConfiguration.h"
-#include "mPostParseMesh.h"
-#include "mPostRigidWallData.h"
 #include "LowCPlusDefine.h"
 
-#include "mDataPost1.h"
-#include "mOneFrameData1.h"
-#include "mPostMeshPartData1.h"
-#include "mPostMeshData1.h"
-#include "mPostMeshFaceData1.h"
-#include "mPostMeshLineData1.h"
-#include "mPostMeshNodeData1.h"
-#include "mPostOneFrameRendData.h"
-#include "mPostAnimationRendData.h"
 
 #define optimazation false
 
@@ -65,19 +57,14 @@ namespace MIOFile
 
     mIMxdbFile1::mIMxdbFile1()
     {
-        _oneFrameRender = new mPostOneFrameRendData;
-        _oneFrameRender = nullptr;
         _productLine = 0;  // 初始化为0，确保createMxdbReaderForFile中重新检测
         //setAutoDelete(true);
     }
 
-    mIMxdbFile1::mIMxdbFile1(const QString& initfile, const QStringList& filenames, QPointer<mPostDataBase> modeldb, QObject* parent) :QThread(parent)
+    mIMxdbFile1::mIMxdbFile1(const QString& initfile, const QStringList& filenames, QObject* parent) :QThread(parent)
     {
-        _oneFrameRender = new mPostOneFrameRendData;
         _initFileName = initfile;
         _frameFiles = filenames;
-        _modeldb = modeldb;
-        _oneFrameRender = nullptr;
 
         QFileInfo finfo(initfile);
         if (finfo.exists())
@@ -93,16 +80,6 @@ namespace MIOFile
     QString mIMxdbFile1::getPostDataName()
     {
         return _postDataName;
-    }
-
-    void mIMxdbFile1::setOneFrameRenderData(mPostOneFrameRendData* oneframe)
-    {
-        _oneFrameRender = oneframe;
-    }
-
-    mPostOneFrameRendData* mIMxdbFile1::getOneFrameRenderData()
-    {
-        return _oneFrameRender;
     }
 
     void mIMxdbFile1::setOutputFile(bool flag)
@@ -435,32 +412,32 @@ namespace MIOFile
         return reader;
     }
 
-    MxdbReader::MxdbVariable mIMxdbFile1::convertToMxdbVariable(const PostData::PostVariableInfo& info) const
+    MxdbReader::MxdbVariable mIMxdbFile1::convertToMxdbVariable(const MxFrameVarInfo& info) const
     {
         MxdbReader::MxdbVariable var;
         var.resultType = 0;
-        var.name = info._varName.toStdString();
-        var.varType = info._varType;
-        var.componentCount = info._nCompo;
-        var.isMag = info._isMag;
-        var.varByte = info._varByte;
+        var.name = info.varName.toStdString();
+        var.varType = info.varType;
+        var.componentCount = info.nCompo;
+        var.isMag = info.isMag;
+        var.varByte = info.varByte;
 
-        const int shapeCount = info._varCount;
+        const int shapeCount = info.varCount;
         var.shapes.resize(shapeCount);
         for (int s = 0; s < shapeCount; ++s) {
-            const int layerCount = info._varLayer.at(s);
+            const int layerCount = info.varLayer.at(s);
             var.shapes[s].layers.resize(layerCount);
             for (int l = 0; l < layerCount; ++l) {
-                if (l < info._varLayerNames1.at(s).size())
-                    var.shapes[s].layers[l].name = info._varLayerNames1.at(s).at(l).toStdString();
+                if (l < info.varLayerNames1.at(s).size())
+                    var.shapes[s].layers[l].name = info.varLayerNames1.at(s).at(l).toStdString();
             }
         }
 
-        const int compoCount = info._compoNames.size();
+        const int compoCount = info.compoNames.size();
         var.components.resize(compoCount);
         for (int c = 0; c < compoCount; ++c) {
-            var.components[c].name = info._compoNames.at(c).toStdString();
-            var.components[c].isComplex = info._compoComplex.value(info._compoNames.at(c), false);
+            var.components[c].name = info.compoNames.at(c).toStdString();
+            var.components[c].isComplex = info.compoComplex.value(info.compoNames.at(c), false);
         }
 
         return var;
@@ -484,7 +461,7 @@ namespace MIOFile
 
     bool mIMxdbFile1::readVariableValuesHelper(
         const QString& frameFile,
-        const PostData::PostVariableInfo& varInfo,
+        const MxFrameVarInfo& varInfo,
         const std::vector<int>& entityIds,
         std::vector<MxdbReader::MxdbVariableValue>& outValues)
     {
@@ -496,7 +473,7 @@ namespace MIOFile
 
         // 导入时解析的元信息已含值区偏移（_varByte），按偏移直接读值，
         // 避免每次按需读取都 readResultFrame 全帧重解析（与 readElementNodeFaceValuesHelper 同一模式）
-        if (varInfo._varByte > 0) {
+        if (varInfo.varByte > 0) {
             MxdbReader::MxdbVariable var = convertToMxdbVariable(varInfo);
             try {
                 outValues = reader->readVariableValues(var, entityIds);
@@ -504,8 +481,8 @@ namespace MIOFile
                 // 损坏文件可抛 bad_alloc 等（垃圾 entityCount 触发超大分配）；判损坏报错而非让按需读取崩溃
                 qWarning() << "mIMxdbFile1::readVariableValuesHelper: readVariableValues exception:" << e.what();
                 reportCorruptFileReadMessage(
-                    QString("变量%1数值段读取异常（%2），文件可能已损坏！").arg(varInfo._varName).arg(e.what()),
-                    QString("Variable %1 value block read exception (%2); the file may be corrupted!").arg(varInfo._varName).arg(e.what()));
+                    QString("变量%1数值段读取异常（%2），文件可能已损坏！").arg(varInfo.varName).arg(e.what()),
+                    QString("Variable %1 value block read exception (%2); the file may be corrupted!").arg(varInfo.varName).arg(e.what()));
                 return false;
             }
             if (!outValues.empty())
@@ -523,14 +500,16 @@ namespace MIOFile
         }
         const MxdbReader::MxdbVariable* matchedVar = nullptr;
         for (const auto& v : frame.variables) {
-            if (QString::fromStdString(v.name) == varInfo._varName) {
+            // 定长名字段比对规范化：经典格式名字域空格右填充（reader 只截 \0 不去
+            // 空格），帧表登记名已 trim——双侧 trimmed 再比，否则空间填充语料失配
+            if (QString::fromStdString(v.name).trimmed() == varInfo.varName.trimmed()) {
                 matchedVar = &v;
                 break;
             }
         }
 
         if (!matchedVar) {
-            qWarning() << "[readVariableValuesHelper] variable not found in frame:" << varInfo._varName;
+            qWarning() << "[readVariableValuesHelper] variable not found in frame:" << varInfo.varName;
             return false;
         }
 
@@ -540,35 +519,75 @@ namespace MIOFile
             // 损坏文件可抛 bad_alloc 等（垃圾 entityCount 触发超大分配）；判损坏报错而非让按需读取崩溃
             qWarning() << "mIMxdbFile1::readVariableValuesHelper: readVariableValues fallback exception:" << e.what();
             reportCorruptFileReadMessage(
-                QString("变量%1数值段读取异常（%2），文件可能已损坏！").arg(varInfo._varName).arg(e.what()),
-                QString("Variable %1 value block read exception (%2); the file may be corrupted!").arg(varInfo._varName).arg(e.what()));
+                QString("变量%1数值段读取异常（%2），文件可能已损坏！").arg(varInfo.varName).arg(e.what()),
+                QString("Variable %1 value block read exception (%2); the file may be corrupted!").arg(varInfo.varName).arg(e.what()));
             return false;
         }
         return true;
     }
 
-    int mIMxdbFile1::elementTypeToComVarCount(MxFunctions::ElementType eleType) const
+    namespace
     {
-        QString str = mElementFunction::getElementMainType(eleType);
-        if (str == QString("梁") || str == QString("杆") || str == QString("壳"))
-            return 6;
-        if (str == QString("平面"))
-            return 2;
-        if (str == QString("实体") || str == QString("实体壳") || str == QString("膜") || str == QString("三维实体"))
-            return 3;
-        if (str == QString("剪切板"))
-            return 5;
-        return 0;
+        // X1 1d-B：V2CellType → 每节点分量数（单元-节点面值区步进）。等价旧链
+        // elementTypeToComVarCount（按主类型：梁/杆/壳=6、三维实体=3）。V2CellType
+        // 与旧 ElementType 的对应经 MxProjector meshCellProfile 同源（PSB 映射表）。
+        // 已知微差（离散族 0D 不承载角点值区，无消费面）：Vertex 记 0（旧链
+        // DP3D 记 3）、Line 记 6（旧链 Gap 记 0）。
+        int v2CellTypeToComVarCount(postbridge::V2CellType type)
+        {
+            using T = postbridge::V2CellType;
+            switch (type)
+            {
+            case T::Line:                    // 梁/杆（Line2/Line3）
+                return 6;
+            case T::Triangle:                // 壳 Tri3 / Rigid 三角（杆族同 6）
+            case T::Quad:                    // 壳 Quad4 / CY_ 占位
+            case T::QuadraticTriangle:
+            case T::QuadraticQuad:
+                return 6;
+            case T::Tetra:
+            case T::QuadraticTetra:
+            case T::Pyramid:
+            case T::QuadraticPyramid:
+            case T::Wedge:
+            case T::QuadraticWedge:
+            case T::Hexahedron:
+            case T::QuadraticHexahedron:     // 三维实体族
+                return 3;
+            default:                         // Vertex（0D 离散）/Invalid
+                return 0;
+            }
+        }
+
+        // rid → (每节点分量数, 节点连续 id 列表)——自 q 部件单元行表装配（等价
+        // 旧 db getEleTypeByEleId/getNodeIdsByEleId 消费面；节点数=行实际宽度）
+        std::map<int, std::pair<int, std::vector<int>>> buildElementInfoTable(
+            const std::shared_ptr<postbridge::PostCorpusQuery>& query, int frame)
+        {
+            std::map<int, std::pair<int, std::vector<int>>> table;
+            if (!query || !query->valid())
+                return table;
+            for (int partId : query->parts(frame))
+            {
+                for (const auto& row : query->part(frame, partId).elements())
+                {
+                    table.emplace(row.rid,
+                        std::make_pair(v2CellTypeToComVarCount(row.type), row.nodes));
+                }
+            }
+            return table;
+        }
     }
 
     bool mIMxdbFile1::readElementNodeFaceValuesHelper(
         const QString& frameFile,
-        const PostData::PostVariableInfo& varInfo,
-        PostData::mPostModelData* modelData,
+        const MxFrameVarInfo& varInfo,
+        const std::shared_ptr<postbridge::PostCorpusQuery>& corpusQuery,
+        int frame,
         const std::vector<int>& elementIds,
         std::vector<MxdbReader::MxdbElementNodeFaceValue>& outValues)
     {
-        if (modelData == nullptr)
+        if (!corpusQuery || !corpusQuery->valid())
             return false;
 
         MxdbReaderBase* reader = ensureFrameReader(frameFile);
@@ -576,35 +595,41 @@ namespace MIOFile
             return false;
         }
 
+        // 单元信息表按帧一次装配，供值区 reader 逐单元取“每节点分量数+节点表”
+        //（mxdb 值区不存节点号——同旧实现注）
+        const auto elemInfo = buildElementInfoTable(corpusQuery, frame);
+
         MxdbReader::MxdbVariable var = convertToMxdbVariable(varInfo);
-        auto elementInfoProvider = [modelData, this](int elementId) {
+        auto elementInfoProvider = [&elemInfo](int elementId) {
             MxdbReader::MxdbElementNodeFaceInfo info;
-            MxFunctions::ElementType eleType = modelData->getEleTypeByEleId(elementId);
-            info.comVarCount = elementTypeToComVarCount(eleType);
-            QVector<int> nodeIds = modelData->getNodeIdsByEleId(elementId);
-            info.nodeCount = nodeIds.size();
-            info.nodeIds.reserve(static_cast<size_t>(nodeIds.size()));
-            for (int id : nodeIds)
-                info.nodeIds.push_back(id);
+            auto it = elemInfo.find(elementId);
+            if (it != elemInfo.end())
+            {
+                info.comVarCount = it->second.first;
+                info.nodeCount = static_cast<int>(it->second.second.size());
+                info.nodeIds = it->second.second;
+            }
             return info;
             };
         try {
             outValues = reader->readElementNodeFaceValues(var, elementInfoProvider, elementIds);
         } catch (const std::exception& e) {
-            // 损坏文件可抛 bad_alloc 等（垃圾数量字段触发超大分配）；判损坏报错而非让按需读取崩溃
             qWarning() << "mIMxdbFile1::readElementNodeFaceValuesHelper: readElementNodeFaceValues exception:" << e.what();
             reportCorruptFileReadMessage(
-                QString("变量%1单元节点面数值段读取异常（%2），文件可能已损坏！").arg(varInfo._varName).arg(e.what()),
-                QString("Variable %1 element-node-face value block read exception (%2); the file may be corrupted!").arg(varInfo._varName).arg(e.what()));
+                QString("变量%1单元节点面数值段读取异常（%2），文件可能已损坏！").arg(varInfo.varName).arg(e.what()),
+                QString("Variable %1 element-node-face value block read exception (%2); the file may be corrupted!").arg(varInfo.varName).arg(e.what()));
             return false;
         }
         return true;
     }
 
-
     void mIMxdbFile1::slot_importAllMxDbFile()
     {
         mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
+
+        // D 阶段（2026-11-11）旧链退役：导入恒走新链（桥翻译+搬运层），
+        // 开关（MXPOST_SOURCE）与影子对账会话随旧链下课，历史产物见战役档案。
+        MxNewChainSession newChainSession;
 
         QFileInfo inifinfo(_initFileName);
         QString inifname = inifinfo.completeBaseName();
@@ -614,7 +639,18 @@ namespace MIOFile
         bool openinit = this->openFileStatus(_initFileName);
         if (openinit)
         {
-            bool flag = this->readInitModelDatas(_modeldb);
+            // 产品线交给新链会话（探测在 openFileStatus 内完成并落在 _productLine）。
+            // 显式文件的值区单精度且分量布局与隐式不同，值层（PostCorpus 惰性
+            // 取值）必须用显式读器重开帧文件才能取到正确的值
+            {
+                MxdbReader::MxdbProductLine line = MxdbReader::MxdbProductLine::Implicit;
+                if (_productLine == 1)
+                    line = MxdbReader::MxdbProductLine::Explicit;
+                else if (_productLine == 2)
+                    line = MxdbReader::MxdbProductLine::Motor;
+                newChainSession.setProductLine(line);
+            }
+            bool flag = this->readInitModelDatas(&newChainSession);
             if (flag == false)
             {
                 if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 0)
@@ -741,7 +777,6 @@ namespace MIOFile
         for (int fi = 0; fi < nframe; ++fi)
         {
             QString framefile = fileNames.at(fi);
-            QPointer<mPostModelData> modelData = new mPostModelData();
 
             std::ifstream fs;
             std::unique_ptr<MxdbReaderBase> reader = createMxdbReader(fs, _version);
@@ -751,6 +786,7 @@ namespace MIOFile
                 emit readMxdbErrorSig(FileNotOpen);
                 continue;
             }
+
 
             MxdbResultFrame frame;
             try {
@@ -770,8 +806,10 @@ namespace MIOFile
                 emit readMxdbErrorSig(UnknownError);
                 continue;
             }
-            MxdbDataBuilder builder;
-            bool ok = builder.buildResultFrame(frame, _modeldb, fi + 1);
+            // 新链（D 阶段起唯一链路）：帧元数据翻译+V2 语料积累（X1 1d-C 起
+            // session-only，不投影 db；失败=通用失败文案+跳帧）
+            bool ok = newChainSession.projectResult(frame, framefile, fi + 1);
+
             if (!ok)
             {
                 // S6 帧装载回归诊断（2026-11-09）：失败仅发 sig+continue，帧静默丢失，
@@ -790,22 +828,8 @@ namespace MIOFile
                 continue;
             }
 
-            modelData = _modeldb->getModelData(fi + 1);
-            PostFrameInfo frameInfo = modelData->_frameInfo;
-            frameInfo._frameFile = framefile;
-            // 与旧版 mIMxdbFile1 保持一致：帧名从结果文件名后缀提取（如 xxx_1.mxdb -> "1"）。
-            {
-                QStringList lis = framefile.split("/");
-                QString fname = lis[lis.size() - 1];
-                fname.remove(".mxdb");
-                int nIndex = fname.lastIndexOf('_');
-                if (nIndex >= 0)
-                    frameInfo._frameName = fname.mid(nIndex + 1);
-                else
-                    frameInfo._frameName = MxFunctions::mNumberToString(fi + 1);
-            }
-            modelData->_frameInfo = frameInfo;
-            _modeldb->appendModelData(fi + 1, modelData);
+            // X1 1d-C：db 帧登记段（getModelData/帧名帧文件覆写/appendModelData）
+            // 随 session-only 化删除——帧元数据由帧表登记处按名供给。
 
             if (frame.sameFrame == 0)
             {
@@ -833,948 +857,76 @@ namespace MIOFile
         }
 
         mGlobalSignals::getInstance()->setProgressBarValue(90);
-        _modeldb->freeInitframe();
+        // X1 1d-C：db freeInitframe/ParseMesh 网格面解析段随 session-only 化删除
+        //（产物只服务旧桥渲染的 db 网格面缓存；V2 面拓扑由渲染侧自算）。
 
-        mPostParseMesh* parseMesh = new mPostParseMesh(this);
-        mGlobalSignals::getInstance()->setProgressBarValue(92);
-
-        //存储部件面的信息
-        QHash<int, QPointer<mPostModelData>> models = _modeldb->getAllFrameData();
-        auto it = models.begin();
-        while (it != models.end())
+        // T1a（P4-b 稳定组）会话登记恒化：桥会话（postbridge::PostCorpus，导入
+        // 语料的终态数据源）改为恒构建、恒登记，不再看 MXR_POST_BRIDGE 开关。
+        // 原因：后续面板批都经 findPostCorpusQuery(QString()) 领查询句柄 q，若只在
+        // v2 开关下登记，缺省环境（无 MXR_POST_BRIDGE）的登记表是空的，面板批
+        // 恒领到空 q，缺省环境下面板无法工作。构造本身廉价（把导入期已积累的
+        // 逐帧翻译件登记成会话），old 渲染也不消费它。本处只管入册；分派面的
+        // 现状（T3b 后）：值选择登记（registerPostBridgeValueSelection）已由
+        // T3b 摘掉 env 门同样恒化——只要会话在册就登记，缺省环境 q.value()
+        // 才非空（因果与分层见 mPostBridgeAttach.h/.cpp 注释）；仍按
+        // MXR_POST_BRIDGE 开关走的只剩两处——渲染装载分派（attachPostModelDispatch）
+        // 与派生工况镜像接线（postBridgeCorpusOf——引擎物化派生工况时镜像登记
+        // 进 corpus 的取会话口，活跃组迁移前再议是否恒化）。会话非空的前提是
+        // 新链导入已产出初始模型（makeBridgeSessionOpaque 内部判 model0）；
+        // 构建失败=无登记（fail-soft 不变）。
+        std::shared_ptr<void> bridgeSession = newChainSession.makeBridgeSessionOpaque();
+        if (bridgeSession)
+            MIOFile::storePostBridgeSession(_initFileName, _postDataName, std::move(bridgeSession)); // X1 1d-C：名键自推（file=初始帧路径，name=completeBaseName 口径同旧调用侧建库规则）
+        // X1 1d-B：帧表随会话一并登记（懒读器元数据源——read* 族按名领取
+        // 帧文件/变量信息，db 退役后的替身）
         {
-            int flag = _flag.value(it.key());
-
-            if (flag != -1)
-            {
-                it++;
-                continue;
-            }
-            parseMesh->ParseMesh(*it);
-            it++;
+            QVector<MxFrameEntryInfo> frameTable;
+            newChainSession.exportFrameTable(frameTable);
+            MIOFile::storePostFrameTable(_initFileName, _postDataName, std::move(frameTable));
         }
-        mGlobalSignals::getInstance()->setProgressBarValue(93);
-
-        delete parseMesh;
-        parseMesh = nullptr;
+        // X1 1d-C：集合四桶随导入完成侧直投（旧投影层 buildSets 的 GUI 侧
+        // 对应物，集合数据流不再经过 db；partSets 恒空=与旧 db 侧逐位等价）
+        MIOFile::storePostSetStore(_initFileName, _postDataName, newChainSession.makeSetStore());
 
         mGlobalSignals::getInstance()->setProgressBarValue(95);
+
         emit finishedImportAllMxDbFileSig();
 
         mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(false);
     }
 
-    bool mIMxdbFile1::readElemData(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, const QString& global, QVector<double> local, std::set<int> eleids, bool isexport)
+
+    bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, const QString& global, QVector<double> local, bool isexport, bool useCornerData, bool trackCoord, const QList<int>& trackNodeIds, bool planish)
     {
-        if (eleids.size() == 0)
+        Q_UNUSED(local);
+        Q_UNUSED(isexport);
+        // X1 1d-B：本重载的读值只写 db（旧桥渲染消费），v2 无消费——按收口批
+        // 既定口径收缩为登记-only：查帧表验变量在场，登记 V2 值层的查询条件
+        //（值装载由 MxValueSource 按登记直读文件），不再写任何 db 容器。
+        // P3：global（坐标系名）随登记透传——"Global"/空=不旋转；用户系名由
+        // 登记层按活跃定义携带内联几何（值层旋转/柱球逐节点基）。
+        // useCornerData（2026-11-21 云图"使用角点数据"）：登记携带角点态，值层
+        // 装载换双层口（GUI 门控保证仅 Stress(N)/Strain(N) 置位）
+        // trackCoord（2026-11-21 云图"使用跟踪坐标"）：登记携带跟踪态+拟合
+        // 锚点集，值层逐帧 Kabsch 刚体拟合覆写随动系（GUI 门控保证仅自定义
+        // 直角系置位）
+        // planish（2026-11-25 云图"简单磨平"）：登记携带磨平态，值层把单元域值
+        // 平均到节点并按节点域报
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
-            return false;
-        //获取局部坐标系
-        //坐标系
-        QVector<double> coordinate = {
-            1,0,0,
-            0,1,0,
-            0,0,1
-        };
-        if (global == QString("Global"))
-        {
-            coordinate = {
-                1,0,0,
-                0,1,0,
-                0,0,1
-            };
-
-        }
-        else if (global == "")
-        {
-            coordinate = {
-                1,0,0,
-                0,1,0,
-                0,0,1
-            };
-
-        }
-        else
-        {
-            coordinate = outputDatabase->getAllcoordinate(global);
-        }
-
-        QVector<double> userCoord = local;
-
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-
-        auto modelData = modelDatas.value(f);
-
-        if (modelData == nullptr)
-            return false;
-
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-
-        Compones* compones = new Compones();
-        compones->isD = true;
-        compones->frameID = f;
-        QHash<int, double> tempvalues{};
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
-                //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return false;
-
-                //获取分量数
-                const int ncompo = varinfo._nCompo;
-
-                //获取当前分量的索引
-                const int compoi = varinfo._compoNames.indexOf(compo);
-
-                compones->flag = varinfo._varType;
-
-                //收集目标 entity ids
-                std::vector<int> targetIds;
-                targetIds.reserve(eleids.size());
-                for (int id : eleids)
-                {
-                    targetIds.push_back(id);
-                }
-
-                std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, targetIds, values))
-                {
-                    delete compones;
-                    return false;
-                }
-
-                //获取当前变量中的变量分量个数
-                const int nresult = varinfo._varCount;
-                for (const auto& val : values)
-                {
-                    int id = val.entityId;
-                    int cid = modelData->_nodedata.nodeidmap.value(id);
-
-                    int offset = 0;
-                    for (int k = 0; k < nresult; ++k)
-                    {
-                        //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
-
-                        //计算分量值个数及所需值的索引
-                        int nval, valindex;
-                        if (nlayer == 0)
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = 1;
-                                valindex = 0;
-                            }
-                            else
-                            {
-                                nval = ncompo;
-                                valindex = compoi;
-                            }
-                        }
-                        else
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = nlayer;
-                                valindex = layerindex + compoi;
-                            }
-                            else
-                            {
-                                nval = ncompo * nlayer;
-                                valindex = ncompo * layerindex + compoi;
-                            }
-                        }
-
-                        if (offset + nval > static_cast<int>(val.realValues.size()))
-                        {
-                            offset += nval;
-                            continue;
-                        }
-
-                        //值（实部）
-                        double* realVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                        {
-                            realVals[i] = val.realValues[offset + i];
-                        }
-                        QVector<double> dis;
-                        for (int i = 0; i < nval; i++)
-                        {
-                            dis.push_back(realVals[i]);
-                        }
-                        if (var == QString("Displacement"))
-                        {
-                            QVector<double> res = multiplyMatrixVector(coordinate, dis);
-                            delete[]realVals;
-                            realVals = new double[res.size()];
-                            std::copy(res.constBegin(), res.constEnd(), realVals);
-                        }
-
-                        //场变量局部柱坐标系转化
-                        if (userCoord.size() > 0 && (compo == "X" || compo == "Y" || compo == "Z" ||
-                            compo == "XX" || compo == "YY" || compo == "ZZ" || compo == "XY" ||
-                            compo == "YZ" || compo == "XZ"))
-                        {
-                            QVector3D oldVec;
-                            oldVec.setX(dis[0]);
-                            oldVec.setY(dis[1]);
-                            oldVec.setZ(dis[2]);
-
-                            if (userCoord.size() % 3 != 0) return false;
-                            QVector<QVector3D> vector3Ds;
-                            int numVectors = userCoord.size() / 3;
-                            for (int i = 0; i < numVectors; ++i)
-                            {
-                                int index = i * 3;
-                                double x = userCoord[index];
-                                double y = userCoord[index + 1];
-                                double z = userCoord[index + 2];
-                                vector3Ds.append(QVector3D(x, y, z));
-                            }
-
-                            QVector3D newVec = transVector(oldVec, vector3Ds[0], vector3Ds[1], vector3Ds[2]);
-
-                            if (var == QString("Displacement"))
-                            {
-                                dis[0] = newVec[0];
-                                dis[1] = newVec[1];
-                                dis[2] = newVec[2];
-
-                                delete[]realVals;
-                                realVals = new double[dis.size()];
-                                std::copy(dis.constBegin(), dis.constEnd(), realVals);
-                            }
-                            else if (var == QString("Stress(N)"))
-                            {
-                                dis[0] = newVec[0];
-                                dis[1] = newVec[1];
-                                dis[2] = newVec[2];
-
-                                dis[3] = sqrt(dis[1] * dis[1] + dis[2] * dis[2]);
-                                dis[4] = sqrt(dis[0] * dis[0] + dis[2] * dis[2]);
-                                dis[5] = sqrt(dis[0] * dis[0] + dis[1] * dis[1]);
-
-                                delete[]realVals;
-                                realVals = new double[dis.size()];
-                                std::copy(dis.constBegin(), dis.constEnd(), realVals);
-                            }
-                        }
-
-                        //值（虚部）
-                        double* imagVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                        {
-                            imagVals[i] = val.imagValues[offset + i];
-                        }
-
-                        double tempval;
-                        if (complex == QString("实部") || complex == QString("Real"))
-                        {
-                            tempval = realVals[valindex];
-                        }
-                        else if (complex == QString("虚部") || complex == QString("Img"))
-                        {
-                            tempval = imagVals[valindex];
-                        }
-                        else if (complex == QString("幅值") || complex == QString("Amplitude"))
-                        {
-                            double v0 = realVals[valindex];
-                            double v1 = imagVals[valindex];
-                            tempval = sqrt(v0 * v0 + v1 * v1);
-                        }
-                        else if (complex == QString("相位") || complex == QString("Phase"))
-                        {
-                            // 实部
-                            double v0 = realVals[valindex];
-                            // 虚部
-                            double v1 = imagVals[valindex];
-                            tempval = atan(v1 / v0) * 180 / 3.1415926 + 180;
-                            //cout <<"id = "<< id <<"\t"<< "real:v0 = " << v0 << "\t" << "imag:v1 = " << v1 << "\t" << "tempval = " << tempval << "\t" << "\n";
-                        }
-                        else
-                        {
-                            // 这里计算mag合量值
-                            if (valindex == -1 && nval == 3 && compo == "Mag")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2] +
-                                    imagVals[0] * imagVals[0] + imagVals[1] * imagVals[1] + imagVals[2] * imagVals[2]);
-                            }
-                            else if (valindex == -1 && nval == 3 && compo == "Mag cos(wt+phase)")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2]);
-                            }
-                            else
-                                tempval = realVals[valindex];
-                        }
-                        tempvalues.insert(cid, tempval);
-
-                        delete[]realVals;
-                        delete[]imagVals;
-                        offset += nval;
-                    }
-                }
-
-                //存储指定单元的节点数据
-                std::map<int, std::map<int, double>> elesdata{};
-                for (auto eleid : eleids)
-                {
-                    QVector<int> cell_node_ids = modelData->getNodeIdsByEleId(eleid);
-                    std::map<int, double> values{};
-                    for (auto nodeid : cell_node_ids)
-                    {
-                        int rid = modelData->_nodedata.ids[nodeid];
-                        double val = tempvalues.value(nodeid);
-                        values.insert({ rid, val });
-                    }
-                    elesdata.insert({ eleid, values });
-                }
-                outputDatabase->setElemsData(elesdata);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    void mIMxdbFile1::slot_importOneFrameData(PostData::mPostAnimationRendData* animationData, int f, int threadNum, const QString& postname, const QString& var, const QString& compo, const QString& layer, const QString& complex, bool hasstreamLine, QString streamLineVectorName, bool hasvectorArrowVector, QString vectorArrowVectorName)
-    {
-        _animationData = animationData;
-        _threadNum = threadNum;
-        _frame = f;
-        _pname = postname, _var = var, _compo = compo, _layer = layer, _complex = complex; _hasstreamLine = hasstreamLine; _streamLineVectorName = streamLineVectorName;  _hasvectorArrowVector = hasvectorArrowVector; _vectorArrowVectorName = vectorArrowVectorName;
-    }
-
-    bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, bool isexport)
-    {
-        auto db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (db == nullptr)
-            return false;
-        QHash<int, QPointer<mPostModelData>> modelDatabase = db->getAllFrameData();
-        if (f < 1 || f > modelDatabase.size())
-            return false;
-        QPointer<mPostModelData> modelData = modelDatabase.value(f);
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-        const int nvar = frameinfo._frameVars.size();
-        Compones* compones = new Compones();
-        compones->isD = true;
-        for (int i = 0; i < nvar; ++i)
-        {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
-            {
-                //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return false;
-
-                //获取分量数
-                const int ncompo = varinfo._nCompo;
-
-                //获取当前分量的索引
-                const int compoi = varinfo._compoNames.indexOf(compo);
-
-                //存储值
-                double maxval = -DBL_MAX, minval = DBL_MAX;
-                //存储ID值
-                //int maxID = 0, minID = 0;
-                //QHash<int, double> compovalues;
-                compones->frameID = f;
-                compones->flag = varinfo._varType;
-
-                std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
-                {
-                    delete compones;
-                    return false;
-                }
-
-                //获取当前变量中的变量分量个数
-                const int nresult = varinfo._nCompo;
-                for (const auto& val : values)
-                {
-                    int id = val.entityId;
-
-                    int offset = 0;
-                    for (int k = 0; k < nresult; ++k)
-                    {
-                        //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
-                        //计算分量值个数及所需值的索引
-                        int nval, valindex;
-                        if (nlayer == 0)
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = 1;
-                                valindex = 0;
-                            }
-                            else
-                            {
-                                nval = ncompo;
-                                valindex = compoi;
-                            }
-                        }
-                        else
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = nlayer;
-                                valindex = layerindex + compoi;
-                            }
-                            else
-                            {
-                                nval = ncompo * nlayer;
-                                valindex = ncompo * layerindex + compoi;
-                            }
-                        }
-
-                        if (offset + nval > static_cast<int>(val.realValues.size()))
-                        {
-                            offset += nval;
-                            continue;
-                        }
-
-                        //值（实部）
-                        double* realVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                            realVals[i] = val.realValues[offset + i];
-                        vector<double> stress;
-                        for (int i = 0; i < nval; i++)
-                            stress.push_back(realVals[i]);
-
-                        //值（虚部）
-                        double* imagVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                            imagVals[i] = val.imagValues[offset + i];
-
-                        double tempval;
-                        if (complex == QString("实部"))
-                            tempval = realVals[valindex];
-                        else if (complex == QString("虚部"))
-                            tempval = imagVals[valindex];
-                        else if (complex == QString("幅值"))
-                        {
-                            double v0 = realVals[valindex];
-                            double v1 = imagVals[valindex];
-                            tempval = sqrt(v0 * v0 + v1 * v1);
-                        }
-                        else if (complex == QString("相位"))
-                        {
-                            double v0 = realVals[valindex];
-                            double v1 = imagVals[valindex];
-                            tempval = atan(v1 / v0) * 180 / 3.1415926 + 180;
-                        }
-                        else
-                        {
-                            if (valindex == -1 && nval == 3 && compo == "Mag")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2] +
-                                    imagVals[0] * imagVals[0] + imagVals[1] * imagVals[1] + imagVals[2] * imagVals[2]);
-                            }
-                            else if (valindex == -1 && nval == 3 && compo == "Mag cos(wt+phase)")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2]);
-                            }
-                            else
-                            {
-                                tempval = realVals[valindex];
-                            }
-                        }
-                        compones->value1.insert(id, tempval);
-                        delete[]realVals;
-                        delete[]imagVals;
-                        offset += nval;
-                    }
-                }
-                if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 0)
-                {
-                    //输出信息
-                    mOutputMessage tepmsg(NormalMessage, QString("第%1帧文件数据读取成功！").arg(f));
-                    mGlobalSignals::getInstance()->outputMessageSig(0, QString("第%1帧文件数据读取成功！").arg(f), true);
-                }
-                else if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 1)
-                {
-                    //输出信息
-                    mOutputMessage tepmsg(NormalMessage, QString("The frame %1 file data is read successfully！").arg(f));
-                    mGlobalSignals::getInstance()->outputMessageSig(0, QString("The frame %1 file data is read successfully！").arg(f), true);
-                }
-
-                db->setComponeValues(*compones);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool mIMxdbFile1::readCloudDataResult(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, bool isexport)
-    {
-        auto db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (db == nullptr)
-            return false;
-        QHash<int, QPointer<mPostModelData>> modelDatabase = db->getAllFrameData();
-
-        if (f < 1 || f > modelDatabase.size())
-            return false;
-
-        PostFrameInfo frameinfo = modelDatabase.value(f)->_frameInfo;
-        Compones* compones = new Compones();
-        compones->isD = true;
-        compones->frameID = f;
-        const int nvar = frameinfo._frameVars.size();
-        for (int i = 0; i < nvar; ++i)
-        {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
-            {
-                //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return false;
-
-                //获取分量数
-                const int ncompo = varinfo._nCompo;
-
-                //获取当前分量的索引
-                const int compoi = varinfo._compoNames.indexOf(compo);
-
-                //存储值
-                double maxval = -DBL_MAX, minval = DBL_MAX;
-                //存储ID值
-                int maxID = 0, minID = 0;
-
-                compones->flag = varinfo._varType;
-
-                std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
-                {
-                    delete compones;
-                    return false;
-                }
-
-                //获取当前变量中的变量个数
-                const int nresult = varinfo._nCompo;
-                for (const auto& val : values)
-                {
-                    int id = val.entityId;
-
-                    int offset = 0;
-                    for (int k = 0; k < nresult; ++k)
-                    {
-                        //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
-                        //计算分量值个数及所需值的索引
-                        int nval, valindex;
-                        if (nlayer == 0)
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = 1;
-                                valindex = 0;
-                            }
-                            else
-                            {
-                                nval = ncompo;
-                                valindex = compoi;
-                            }
-                        }
-                        else
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = nlayer;
-                                valindex = layerindex + compoi;
-                            }
-                            else
-                            {
-                                nval = ncompo * nlayer;
-                                valindex = ncompo * layerindex + compoi;
-                            }
-                        }
-
-                        if (offset + nval > static_cast<int>(val.realValues.size()))
-                        {
-                            offset += nval;
-                            continue;
-                        }
-
-                        //值（实部）
-                        double* realVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                            realVals[i] = val.realValues[offset + i];
-                        vector<double> stress;
-                        for (int i = 0; i < nval; i++)
-                            stress.push_back(realVals[i]);
-
-                        //值（虚部）
-                        double* imagVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                            imagVals[i] = val.imagValues[offset + i];
-
-                        double tempval;
-                        if (complex == QString("实部"))
-                            tempval = realVals[valindex];
-                        else if (complex == QString("虚部"))
-                            tempval = imagVals[valindex];
-                        else if (complex == QString("幅值"))
-                        {
-                            double v0 = realVals[valindex];
-                            double v1 = imagVals[valindex];
-                            tempval = sqrt(v0 * v0 + v1 * v1);
-                        }
-                        else if (complex == QString("相位"))
-                        {
-                            double v0 = realVals[valindex];
-                            double v1 = imagVals[valindex];
-                            tempval = atan(v1 / v0) * 180 / 3.1415926 + 180;
-                        }
-                        else
-                        {
-                            if (valindex == -1 && nval == 3 && compo == "Mag")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2] +
-                                    imagVals[0] * imagVals[0] + imagVals[1] * imagVals[1] + imagVals[2] * imagVals[2]);
-                            }
-                            else if (valindex == -1 && nval == 3 && compo == "Mag cos(wt+phase)")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2]);
-                            }
-                            else
-                            {
-                                tempval = realVals[valindex];
-                            }
-                        }
-                        compones->value1.insert(id, tempval);
-                        delete[]realVals;
-                        delete[]imagVals;
-                        offset += nval;
-                    }
-                }
-                db->setComponeValues(*compones);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, const QString& global, QVector<double> local, bool isexport)
-    {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
-            return false;
-        //获取局部坐标系
-        //坐标系
-        QVector<double> coordinate = {
-            1,0,0,
-            0,1,0,
-            0,0,1
-        };
-        if (global == QString("Global"))
-        {
-            coordinate = {
-                1,0,0,
-                0,1,0,
-                0,0,1
-            };
-
-        }
-        else if (global == "")
-        {
-            coordinate = {
-                1,0,0,
-                0,1,0,
-                0,0,1
-            };
-
-        }
-        else
-        {
-            coordinate = outputDatabase->getAllcoordinate(global);
-        }
-
-        QVector<double> userCoord = local;
-
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-
-        auto modelData = modelDatas.value(f);
-
-        if (modelData == nullptr)
-            return false;
-
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-
-        Compones* compones = new Compones();
-        compones->isD = true;
-        compones->frameID = f;
-
-        const int nvar = frameinfo._frameVars.size();
-        for (int i = 0; i < nvar; ++i)
-        {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
-            {
-                //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return false;
-
-                //获取分量数
-                const int ncompo = varinfo._nCompo;
-
-                //获取当前分量的索引
-                const int compoi = varinfo._compoNames.indexOf(compo);
-
-                //存储值
-                double maxval = -DBL_MAX, minval = DBL_MAX;
-                //存储ID值
-                int maxID = 0, minID = 0;
-
-                compones->flag = varinfo._varType;
-
-                std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
-                {
-                    delete compones;
-                    return false;
-                }
-
-                //获取当前变量中的变量分量个数
-                const int nresult = varinfo._varCount;
-                for (const auto& val : values)
-                {
-                    int id = val.entityId;
-                    int cid = -1;
-                    if (varinfo._varType == 0)
-                        cid = modelData->_nodedata.nodeidmap.value(id);
-
-                    int offset = 0;
-                    for (int k = 0; k < nresult; ++k)
-                    {
-                        //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
-                        //计算分量值个数及所需值的索引
-                        int nval, valindex;
-                        if (nlayer == 0)
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = 1;
-                                valindex = 0;
-                            }
-                            else
-                            {
-                                nval = ncompo;
-                                valindex = compoi;
-                            }
-                        }
-                        else
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = nlayer;
-                                valindex = layerindex + compoi;
-                            }
-                            else
-                            {
-                                nval = ncompo * nlayer;
-                                valindex = ncompo * layerindex + compoi;
-                            }
-                        }
-
-                        if (offset + nval > static_cast<int>(val.realValues.size()))
-                        {
-                            offset += nval;
-                            continue;
-                        }
-
-                        //值（实部）
-                        double* realVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                            realVals[i] = val.realValues[offset + i];
-                        QVector<double> dis;
-                        for (int i = 0; i < nval; i++)
-                            dis.push_back(realVals[i]);
-                        if (var == QString("Displacement"))
-                        {
-                            QVector<double> res = multiplyMatrixVector(coordinate, dis);
-                            delete[]realVals;
-                            realVals = new double[res.size()];
-                            std::copy(res.constBegin(), res.constEnd(), realVals);
-                        }
-
-                        //场变量局部柱坐标系转化
-                        if (userCoord.size() > 0 && (compo == "X" || compo == "Y" || compo == "Z" ||
-                            compo == "XX" || compo == "YY" || compo == "ZZ" || compo == "XY" ||
-                            compo == "YZ" || compo == "XZ"))
-                        {
-                            QVector3D oldVec;
-                            oldVec.setX(dis[0]);
-                            oldVec.setY(dis[1]);
-                            oldVec.setZ(dis[2]);
-
-                            if (userCoord.size() % 3 != 0) return false;
-                            QVector<QVector3D> vector3Ds;
-                            int numVectors = userCoord.size() / 3;
-                            for (int i = 0; i < numVectors; ++i)
-                            {
-                                int index = i * 3;
-                                double x = userCoord[index];
-                                double y = userCoord[index + 1];
-                                double z = userCoord[index + 2];
-                                vector3Ds.append(QVector3D(x, y, z));
-                            }
-
-                            QVector3D newVec = transVector(oldVec, vector3Ds[0], vector3Ds[1], vector3Ds[2]);
-
-                            if (var == QString("Displacement"))
-                            {
-                                dis[0] = newVec[0];
-                                dis[1] = newVec[1];
-                                dis[2] = newVec[2];
-
-                                delete[]realVals;
-                                realVals = new double[dis.size()];
-                                std::copy(dis.constBegin(), dis.constEnd(), realVals);
-                            }
-                            else if (var == QString("Stress(N)"))
-                            {
-                                dis[0] = newVec[0];
-                                dis[1] = newVec[1];
-                                dis[2] = newVec[2];
-
-                                dis[3] = sqrt(dis[1] * dis[1] + dis[2] * dis[2]);
-                                dis[4] = sqrt(dis[0] * dis[0] + dis[2] * dis[2]);
-                                dis[5] = sqrt(dis[0] * dis[0] + dis[1] * dis[1]);
-
-                                delete[]realVals;
-                                realVals = new double[dis.size()];
-                                std::copy(dis.constBegin(), dis.constEnd(), realVals);
-                            }
-                        }
-
-                        //值（虚部）
-                        double* imagVals = new double[nval];
-                        for (int i = 0; i < nval; i++)
-                            imagVals[i] = val.imagValues[offset + i];
-
-                        double tempval;
-                        // 防止valindex为-1时数组越界（当compo="Mag"且complex="实部"时）
-                        if (valindex < 0 || valindex >= nval)
-                        {
-                            // 计算mag合量值
-                            if (nval == 3 && compo == "Mag")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2] +
-                                    imagVals[0] * imagVals[0] + imagVals[1] * imagVals[1] + imagVals[2] * imagVals[2]);
-                            }
-                            else if (nval == 3 && compo == "Mag cos(wt+phase)")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2]);
-                            }
-                            else
-                            {
-                                tempval = 0.0;
-                            }
-                        }
-                        else if (complex == QString("实部") || complex == QString("Real"))
-                        {
-                            tempval = realVals[valindex];
-                        }
-                        else if (complex == QString("虚部") || complex == QString("Img"))
-                        {
-                            tempval = imagVals[valindex];
-                        }
-                        else if (complex == QString("幅值") || complex == QString("Amplitude"))
-                        {
-                            double v0 = realVals[valindex];
-                            double v1 = imagVals[valindex];
-                            tempval = sqrt(v0 * v0 + v1 * v1);
-                        }
-                        else if (complex == QString("相位") || complex == QString("Phase"))
-                        {
-                            // 实部
-                            double v0 = realVals[valindex];
-                            // 虚部
-                            double v1 = imagVals[valindex];
-                            tempval = atan(v1 / v0) * 180 / 3.1415926 + 180;
-                            //cout <<"id = "<< id <<"\t"<< "real:v0 = " << v0 << "\t" << "imag:v1 = " << v1 << "\t" << "tempval = " << tempval << "\t" << "\n";
-                        }
-                        else
-                        {
-                            // 这里计算mag合量值
-                            if (valindex == -1 && nval == 3 && compo == "Mag")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2] +
-                                    imagVals[0] * imagVals[0] + imagVals[1] * imagVals[1] + imagVals[2] * imagVals[2]);
-                            }
-                            else if (valindex == -1 && nval == 3 && compo == "Mag cos(wt+phase)")
-                            {
-                                tempval = sqrt(realVals[0] * realVals[0] + realVals[1] * realVals[1] + realVals[2] * realVals[2]);
-                            }
-                            else
-                                tempval = realVals[valindex];
-                        }
-
-                        //防止输出无关的节点的值
-                        if (varinfo._varType == 0)
-                        {
-                            if (modelData->_nodedata.nodeidmap.constFind(id) != modelData->_nodedata.nodeidmap.cend())
-                            {
-                                compones->value1.insert(cid, tempval);
-                                if (tempval > maxval)
-                                {
-                                    maxval = tempval;
-                                    maxID = id;
-                                }
-                                if (tempval < minval)
-                                {
-                                    minval = tempval;
-                                    minID = id;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            compones->value1.insert(id, tempval);
-                            if (tempval > maxval)
-                            {
-                                maxval = tempval;
-                                maxID = id;
-                            }
-                            if (tempval < minval)
-                            {
-                                minval = tempval;
-                                minID = id;
-                            }
-                        }
-
-                        delete[]realVals;
-                        delete[]imagVals;
-                        offset += nval;
-                    }
-                }
-
-                QList<QPair<int, double>> temp{};
-                temp.append(QPair<int, double>(maxID, maxval));
-                temp.append(QPair<int, double>(minID, minval));
-                compones->varName = var;
-                compones->compoName = compo;
-                //outputDatabase->setResultMaxMin(f, temp);
-                outputDatabase->setComponeValues(*compones);
-                delete compones;
+                registerPostBridgeValueSelection(pname, f, var, compo, layer, complex,
+                    varinfo.varType, global, useCornerData, trackCoord, trackNodeIds, planish);
+                // c5 失效触发（G1 修复轮 1 起挂本活重载——显示/回看/动画/派生
+                // 引擎源帧读主链）：换变量重登记后失效渲染侧 V2 帧代理值缓存，
+                // 实现注见 mPostBridgeAttach.cpp
+                invalidatePostRenderValueCaches(pname, f);
                 return true;
             }
         }
@@ -1783,9 +935,12 @@ namespace MIOFile
 
     bool mIMxdbFile1::readResultData(const QString& pname, int f, const QString& var, const QStringList& compos, const QString& layer, const QString& complex, const QString& global, QVector<double> local, std::set<int>& ids, QHash<QString, QHash<int, double>>& allVals, int& flag)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——帧文件+变量信息自导入
+        // 会话来；节点域换算走 q（nodeidmap 等价）
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const auto corpusQuery = findPostCorpusQuery(pname);
         //获取局部坐标系
         //坐标系
         QVector<double> coordinate = {
@@ -1813,47 +968,37 @@ namespace MIOFile
         }
         else
         {
-            coordinate = outputDatabase->getAllcoordinate(global);
+            coordinate.clear(); // 旧 db getAllcoordinate 恒返空实现，按空复刻
         }
 
         QVector<double> userCoord = local;
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
 
-        auto modelData = modelDatas.value(f);
-
-        if (modelData == nullptr)
-            return false;
-
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
                 //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
+                bool isopen = openFileStatus(entry.file);
                 if (!isopen)
                     return false;
 
                 //获取分量数
-                const int ncompo = varinfo._nCompo;
+                const int ncompo = varinfo.nCompo;
 
                 //存储ID值
                 int maxID = 0, minID = 0;
 
-                flag = varinfo._varType;
+                flag = varinfo.varType;
 
                 std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
+                if (!readVariableValuesHelper(entry.file, varinfo, {}, values))
                     return false;
 
                 //获取当前变量中的变量分量个数
-                const int nresult = varinfo._varCount;
+                const int nresult = varinfo.varCount;
                 for (const auto& val : values)
                 {
                     int id = val.entityId;
@@ -1865,8 +1010,8 @@ namespace MIOFile
                     for (int k = 0; k < nresult; ++k)
                     {
                         //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
+                        const int nlayer = varinfo.varLayer.at(k);
+                        const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layer);
 
                         //计算分量值个数
                         int nval;
@@ -1973,7 +1118,7 @@ namespace MIOFile
                                 }
                             }
                             //获取当前分量的索引
-                            const int compoi = varinfo._compoNames.indexOf(compo);
+                            const int compoi = varinfo.compoNames.indexOf(compo);
 
                             //计算分量的索引
                             int valindex;
@@ -2035,9 +1180,9 @@ namespace MIOFile
 
                             QHash<int, double> curVals = allVals.value(compo);
                             //防止输出无关的节点的值
-                            if (varinfo._varType == 0)
+                            if (varinfo.varType == 0)
                             {
-                                if (modelData->_nodedata.nodeidmap.constFind(id) != modelData->_nodedata.nodeidmap.cend())
+                                if (corpusQuery->node(id).continuousId() >= 0)
                                 {
                                     curVals.insert(id, tempval);
                                 }
@@ -2064,9 +1209,12 @@ namespace MIOFile
 
     bool mIMxdbFile1::readResultData(const QString& pname, int f, const QString& var, const QStringList& compos, const QString& layer, const QString& complex, const QString& global, QVector<double> local, QHash<QString, QHash<int, double>>& allVals, int& flag)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——帧文件+变量信息自导入
+        // 会话来；节点域换算走 q（nodeidmap 等价）
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const auto corpusQuery = findPostCorpusQuery(pname);
         //获取局部坐标系
         //坐标系
         QVector<double> coordinate = {
@@ -2094,48 +1242,38 @@ namespace MIOFile
         }
         else
         {
-            coordinate = outputDatabase->getAllcoordinate(global);
+            coordinate.clear(); // 旧 db getAllcoordinate 恒返空实现，按空复刻
         }
 
         QVector<double> userCoord = local;
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
 
-        auto modelData = modelDatas.value(f);
-
-        if (modelData == nullptr)
-            return false;
-
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
                 //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
+                bool isopen = openFileStatus(entry.file);
                 if (!isopen)
                     return false;
 
                 //获取分量数
-                const int ncompo = varinfo._nCompo;
+                const int ncompo = varinfo.nCompo;
 
                 //存储ID值
                 int maxID = 0, minID = 0;
 
-                flag = varinfo._varType;
+                flag = varinfo.varType;
                 QHash<int, double> curVals{};
 
                 std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
+                if (!readVariableValuesHelper(entry.file, varinfo, {}, values))
                     return false;
 
                 //获取当前变量中的变量分量个数
-                const int nresult = varinfo._varCount;
+                const int nresult = varinfo.varCount;
                 for (const auto& val : values)
                 {
                     int id = val.entityId;
@@ -2144,8 +1282,8 @@ namespace MIOFile
                     for (int k = 0; k < nresult; ++k)
                     {
                         //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
+                        const int nlayer = varinfo.varLayer.at(k);
+                        const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layer);
 
                         //计算分量值个数
                         int nval;
@@ -2252,7 +1390,7 @@ namespace MIOFile
                                 }
                             }
                             //获取当前分量的索引
-                            const int compoi = varinfo._compoNames.indexOf(compo);
+                            const int compoi = varinfo.compoNames.indexOf(compo);
 
                             //计算分量的索引
                             int valindex;
@@ -2312,9 +1450,9 @@ namespace MIOFile
                                     tempval = val[valindex];
                             }
                             //防止输出无关的节点的值
-                            if (varinfo._varType == 0)
+                            if (varinfo.varType == 0)
                             {
-                                if (modelData->_nodedata.nodeidmap.constFind(id) != modelData->_nodedata.nodeidmap.cend())
+                                if (corpusQuery->node(id).continuousId() >= 0)
                                 {
                                     curVals.insert(id, tempval);
                                 }
@@ -2341,9 +1479,12 @@ namespace MIOFile
 
     bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, const QString& global, QVector<double> local, Compones& componeData, bool isexport)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——帧文件+变量信息自导入
+        // 会话来；节点域换算走 q（nodeidmap 等价）
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const auto corpusQuery = findPostCorpusQuery(pname);
         //获取局部坐标系
         //坐标系
         QVector<double> coordinate = {
@@ -2371,62 +1512,52 @@ namespace MIOFile
         }
         else
         {
-            coordinate = outputDatabase->getAllcoordinate(global);
+            coordinate.clear(); // 旧 db getAllcoordinate 恒返空实现，按空复刻
         }
 
         QVector<double> userCoord = local;
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-
-        auto modelData = modelDatas.value(f);
-
-        if (modelData == nullptr)
-            return false;
-
-        PostFrameInfo frameinfo = modelData->_frameInfo;
 
         componeData.isD = true;
         componeData.frameID = f;
 
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
                 //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
+                bool isopen = openFileStatus(entry.file);
                 if (!isopen)
                     return false;
 
                 // 使用 MxdbReader 读取变量
                 std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
+                if (!readVariableValuesHelper(entry.file, varinfo, {}, values))
                     return false;
 
                 //获取分量数
-                const int ncompo = varinfo._nCompo;
+                const int ncompo = varinfo.nCompo;
 
                 //获取当前分量的索引
-                const int compoi = varinfo._compoNames.indexOf(compo);
+                const int compoi = varinfo.compoNames.indexOf(compo);
 
                 //存储值
                 double maxval = -DBL_MAX, minval = DBL_MAX;
                 //存储ID值
                 int maxID = 0, minID = 0;
 
-                componeData.flag = varinfo._varType;
+                componeData.flag = varinfo.varType;
 
                 //获取当前变量中的变量分量个数
-                const int nresult = varinfo._varCount;
+                const int nresult = varinfo.varCount;
                 for (int k = 0; k < nresult; ++k)
                 {
                     //获取层数及层索引
-                    const int nlayer = varinfo._varLayer.at(k);
+                    const int nlayer = varinfo.varLayer.at(k);
 
-                    const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
+                    const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layer);
 
                     //计算分量值个数及所需值的索引
                     int nval, valindex;
@@ -2461,7 +1592,7 @@ namespace MIOFile
                     int offset = 0;
                     for (int kk = 0; kk < k; ++kk)
                     {
-                        const int prevLayer = varinfo._varLayer.at(kk);
+                        const int prevLayer = varinfo.varLayer.at(kk);
                         const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                         offset += prevNval;
                     }
@@ -2470,8 +1601,8 @@ namespace MIOFile
                     {
                         int id = val.entityId;
                         int cid = -1;
-                        if (varinfo._varType == 0)
-                            cid = modelData->_nodedata.nodeidmap.value(id);
+                        if (varinfo.varType == 0)
+                            cid = qMax(corpusQuery->node(id).continuousId(), 0); // 旧 .value(id) 缺号默认 0，同构复刻
 
                         if (offset + nval > static_cast<int>(val.realValues.size()))
                             continue;
@@ -2559,7 +1690,7 @@ namespace MIOFile
                             else
                                 tempval = value[valindex];
                         }
-                        if (varinfo._varType == 0)
+                        if (varinfo.varType == 0)
                         {
                             componeData.value1.insert(cid, tempval);
                         }
@@ -2586,9 +1717,6 @@ namespace MIOFile
                 temp.append(QPair<int, double>(minID, minval));*/
                 componeData.varName = var;
                 componeData.compoName = compo;
-                /*outputDatabase->setFrameMaxMin(f, temp);
-                outputDatabase->setComponeValues(*compones);
-                outputDatabase->setTempData(*compones);*/
                 //QHash<int,QVector3D> dis = outputDatabase->getDisplacementDataByFrameID(1);
                 return true;
             }
@@ -2599,128 +1727,52 @@ namespace MIOFile
     // 已迁移到 MxdbReader::readElementNodeFaceValues
     bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QString& compo, bool isexport)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        Q_UNUSED(isexport);
+        // X1 1d-B：原四参重载=单元面值链写 db flag==2 表（旧桥消费）；
+        // mSelectInfoWindow 已换 q elementNodeAt，db 写段随旧桥退役——同口径
+        // 收缩为登记-only（本重载无层/复部）。
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
-
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-        PostFrameInfo frameinfo = modelDatas.value(f)->_frameInfo;
-
-        Compones* compones = new Compones();
-        compones->isD = true;
-        compones->frameID = f;
-
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return false;
-
-                const int compoi = varinfo._compoNames.indexOf(compo);
-
-                double maxval = -DBL_MAX, minval = DBL_MAX;
-                int maxID = 0, minID = 0;
-                QHash<int, QHash<int, double>> compovalues;
-
-                auto modelData = modelDatas.value(f);
-                if (modelData == nullptr)
-                    return false;
-
-                compones->flag = 2;
-                compones->isNodeFace = true;
-
-                std::vector<MxdbReader::MxdbElementNodeFaceValue> values;
-                if (!readElementNodeFaceValuesHelper(frameinfo._frameFile, varinfo, modelData, {}, values))
-                {
-                    delete compones;
-                    return false;
-                }
-
-                for (const auto& val : values)
-                {
-                    int eleId = val.elementId;
-                    const int nodeCount = static_cast<int>(val.nodeIds.size());
-                    if (nodeCount == 0 || val.realValuesPerNode.empty())
-                        continue;
-                    const int comVarCount = static_cast<int>(val.realValuesPerNode[0].size());
-                    if (comVarCount == 0)
-                        continue;
-
-                    QHash<int, double> values;
-                    if (compoi + 1 > comVarCount)
-                    {
-                        for (int k = 0; k < nodeCount; ++k)
-                        {
-                            int nodeId = val.nodeIds[k];
-                            double tempVal = 0.0;
-                            values[nodeId] = tempVal;
-                            if (tempVal > maxval) { maxval = tempVal; maxID = nodeId; }
-                            if (tempVal < minval) { minval = tempVal; minID = nodeId; }
-                        }
-                    }
-                    else
-                    {
-                        for (int k = 0; k < nodeCount; ++k)
-                        {
-                            int nodeId = val.nodeIds[k];
-                            double tempVal = val.realValuesPerNode[k][compoi];
-                            values[nodeId] = tempVal;
-                            if (tempVal > maxval) { maxval = tempVal; maxID = nodeId; }
-                            if (tempVal < minval) { minval = tempVal; minID = nodeId; }
-                        }
-                    }
-                    compovalues[eleId] = values;
-                }
-
-                QList<QPair<int, double>> temp{};
-                temp.append(QPair<int, double>(maxID, maxval));
-                temp.append(QPair<int, double>(minID, minval));
-                compones->dRValue = compovalues;
-                outputDatabase->setComponeValues(*compones);
-                compovalues.clear();
+                registerPostBridgeValueSelection(pname, f, var, compo,
+                    QString(), QString(), varinfo.varType);
+                invalidatePostRenderValueCaches(pname, f);
                 return true;
             }
         }
         return false;
     }
 
-
-    // 已迁移到 MxdbReader::readElementNodeFaceValues
     bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QStringList& compo, std::set<int>& ids, QHash<QString, QHash<int, double>>& allVals, int& flag)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——帧文件+变量信息自导入
+        // 会话来；节点域换算走 q（nodeidmap 等价）
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const auto corpusQuery = findPostCorpusQuery(pname);
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-        PostFrameInfo frameinfo = modelDatas.value(f)->_frameInfo;
 
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
-                bool isopen = openFileStatus(frameinfo._frameFile);
+                bool isopen = openFileStatus(entry.file);
                 if (!isopen)
-                    return false;
-
-                auto modelData = modelDatas.value(f);
-                if (modelData == nullptr)
                     return false;
 
                 flag = 2;
 
                 std::vector<MxdbReader::MxdbElementNodeFaceValue> values;
-                if (!readElementNodeFaceValuesHelper(frameinfo._frameFile, varinfo, modelData, {}, values))
+                if (!readElementNodeFaceValuesHelper(entry.file, varinfo, corpusQuery, f, {}, values))
                     return false;
 
                 for (const auto& val : values)
@@ -2734,12 +1786,12 @@ namespace MIOFile
 
                     for (const auto& comName : compo)
                     {
-                        const int compoi = varinfo._compoNames.indexOf(comName);
+                        const int compoi = varinfo.compoNames.indexOf(comName);
                         QHash<int, double> values = allVals[comName];
                         for (int k = 0; k < nodeCount; ++k)
                         {
                             int internalId = val.nodeIds[k];
-                            int realId = modelData->_nodedata.ids[internalId];
+                            const int realId = corpusQuery->realIdOf(internalId);
                             if (ids.count(realId) <= 0)
                                 continue;
                             double tempVal = (compoi + 1 > comVarCount) ? 0.0 : val.realValuesPerNode[k][compoi];
@@ -2758,33 +1810,28 @@ namespace MIOFile
     // 已迁移到 MxdbReader::readElementNodeFaceValues
     bool mIMxdbFile1::readCloudData(const QString& pname, int f, const QString& var, const QStringList& compo, QHash<QString, QHash<int, double>>& allVals, int& flag)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——帧文件+变量信息自导入
+        // 会话来；节点域换算走 q（nodeidmap 等价）
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const auto corpusQuery = findPostCorpusQuery(pname);
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-        PostFrameInfo frameinfo = modelDatas.value(f)->_frameInfo;
 
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName == var)
             {
-                bool isopen = openFileStatus(frameinfo._frameFile);
+                bool isopen = openFileStatus(entry.file);
                 if (!isopen)
-                    return false;
-
-                auto modelData = modelDatas.value(f);
-                if (modelData == nullptr)
                     return false;
 
                 flag = 2;
 
                 std::vector<MxdbReader::MxdbElementNodeFaceValue> values;
-                if (!readElementNodeFaceValuesHelper(frameinfo._frameFile, varinfo, modelData, {}, values))
+                if (!readElementNodeFaceValuesHelper(entry.file, varinfo, corpusQuery, f, {}, values))
                     return false;
 
                 for (const auto& val : values)
@@ -2798,12 +1845,12 @@ namespace MIOFile
 
                     for (const auto& comName : compo)
                     {
-                        const int compoi = varinfo._compoNames.indexOf(comName);
+                        const int compoi = varinfo.compoNames.indexOf(comName);
                         QHash<int, double> values = allVals[comName];
                         for (int k = 0; k < nodeCount; ++k)
                         {
                             int internalId = val.nodeIds[k];
-                            int realId = modelData->_nodedata.ids[internalId];
+                            const int realId = corpusQuery->realIdOf(internalId);
                             double tempVal = (compoi + 1 > comVarCount) ? 0.0 : val.realValuesPerNode[k][compoi];
                             values[realId] = tempVal;
                         }
@@ -2818,32 +1865,28 @@ namespace MIOFile
 
     bool mIMxdbFile1::readElementNodeCompValues(const QString& pname, int f, const QString& var, QHash<int, QHash<int, QVector<double>>>& eleNodeCompVals, const std::vector<int>& elementIds)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——帧文件+变量信息自导入
+        // 会话来；节点域换算走 q（nodeidmap 等价）
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const auto corpusQuery = findPostCorpusQuery(pname);
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return false;
-        auto modelData = modelDatas.value(f);
-        if (modelData == nullptr)
-            return false;
-        PostFrameInfo frameinfo = modelData->_frameInfo;
 
-        const int nvar = frameinfo._frameVars.size();
+        const int nvar = entry.vars.size();
         for (int i = 0; i < nvar; ++i)
         {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName != var)
+            const MxFrameVarInfo& varinfo = entry.vars.at(i);
+            if (varinfo.varName != var)
                 continue;
 
-            bool isopen = openFileStatus(frameinfo._frameFile);
+            bool isopen = openFileStatus(entry.file);
             if (!isopen)
                 return false;
 
             std::vector<MxdbReader::MxdbElementNodeFaceValue> values;
             //elementIds非空时reader仅解码所选单元，其余单元seekg跳过（免全模型解码拷贝）
-            if (!readElementNodeFaceValuesHelper(frameinfo._frameFile, varinfo, modelData, elementIds, values))
+            if (!readElementNodeFaceValuesHelper(entry.file, varinfo, corpusQuery, f, elementIds, values))
                 return false;
 
             for (const auto& val : values)
@@ -2856,7 +1899,7 @@ namespace MIOFile
                 for (int k = 0; k < nodeCount; ++k)
                 {
                     //连续id转真实节点id（与多分量出参重载同口径）
-                    const int realId = modelData->_nodedata.ids[val.nodeIds[k]];
+                    const int realId = corpusQuery->realIdOf(val.nodeIds[k]);
                     nodeVals.insert(realId, QVector<double>::fromStdVector(val.realValuesPerNode[k]));
                 }
                 eleNodeCompVals.insert(val.elementId, nodeVals);
@@ -2867,146 +1910,13 @@ namespace MIOFile
     }
 
 
-    void mIMxdbFile1::readDisplacementData(const QString& pname, int f, const QString& var)
-    {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
-            return;
-
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return;
-        QPointer<mPostModelData> modelData = modelDatas.value(f);
-        if (modelData == nullptr)
-            return;
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-        const int nvar = frameinfo._frameVars.size();
-
-        for (int i = 0; i < nvar; ++i)
-        {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == var)
-            {
-                //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return;
-
-                // 使用 MxdbReader 读取位移变量
-                std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
-                    return;
-
-                QHash<int, QVector3D> dispvals;
-                dispvals.reserve(values.size());
-                for (const auto& v : values)
-                {
-                    int cid = modelData->_nodedata.nodeidmap.value(v.entityId);
-                    if (v.realValues.size() >= 3)
-                        dispvals.insert(cid, QVector3D(v.realValues[0], v.realValues[1], v.realValues[2]));
-                }
-
-                if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 0)
-                {
-                    //输出信息
-                    mOutputMessage tepmsg(NormalMessage, QString("第%1帧文件位移数据读取成功！").arg(f));
-                    mGlobalSignals::getInstance()->outputMessageSig(0, QString("第%1帧文件位移数据读取成功！").arg(f), true);
-                }
-                else if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 1)
-                {
-                    //输出信息
-                    mOutputMessage tepmsg(NormalMessage, QString("The file displacement data of frame %1 was read successfully！").arg(f));
-                    mGlobalSignals::getInstance()->outputMessageSig(0, QString("The file displacement data of frame %1 was read successfully！").arg(f), true);
-                }
-
-
-                outputDatabase->setVectorDataByFrameID(f, dispvals);
-                dispvals.clear();
-                return;
-            }
-        }
-    }
-
-    void mIMxdbFile1::readDisplacementDataResult(const QString& pname, int f, const QString& complexstr)
-    {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
-            return;
-
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        if (f < 1 || f > modelDatas.size())
-            return;
-        auto modelData = modelDatas.value(f);
-        if (modelData == nullptr)
-            return;
-        PostFrameInfo frameinfo = modelData->_frameInfo;
-        const int nvar = frameinfo._frameVars.size();
-        for (int i = 0; i < nvar; ++i)
-        {
-            PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-            if (varinfo._varName == QString("Displacement"))
-            {
-                //打开文件
-                bool isopen = openFileStatus(frameinfo._frameFile);
-                if (!isopen)
-                    return;
-
-                // 使用 MxdbReader 读取位移变量
-                std::vector<MxdbReader::MxdbVariableValue> values;
-                if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
-                    return;
-
-                QHash<int, QVector3D> dispvals;
-                dispvals.reserve(values.size());
-                for (const auto& v : values)
-                {
-                    if (v.realValues.size() < 3 || v.imagValues.size() < 3)
-                        continue;
-                    const double* val = v.realValues.data();
-                    const double* val1 = v.imagValues.data();
-                    QVector3D valvec(val[0], val[1], val[2]);
-                    if (complexstr == QString("实部"))
-                    {
-                        valvec = QVector3D(val[0], val[1], val[2]);
-                    }
-                    else if (complexstr == QString("虚部"))
-                    {
-                        valvec = QVector3D(val1[0], val1[1], val1[2]);
-                    }
-                    else if (complexstr == QString("幅值"))
-                    {
-                        double magx = sqrt(val[0] * val[0] + val1[0] * val1[0]);
-                        double magy = sqrt(val[1] * val[1] + val1[1] * val1[1]);
-                        double magz = sqrt(val[2] * val[2] + val1[2] * val1[2]);
-                        valvec = QVector3D(magx, magy, magz);
-                    }
-                    else if (complexstr == QString("相位"))
-                    {
-                        double magx = atan(val[0] / val1[0]);
-                        double magy = atan(val[1] / val1[1]);
-                        double magz = atan(val[2] / val1[2]);
-                        valvec = QVector3D(magx, magy, magz);
-                    }
-
-                    dispvals.insert(v.entityId, valvec);
-                }
-                modelData->DisplacementValuesR = dispvals;
-
-                outputDatabase->setDisplacementDataByFrameID(f, dispvals);
-                dispvals.clear();
-
-
-
-                return;
-            }
-        }
-    }
-
     void mIMxdbFile1::readCurveData1(const QString& pname, const QString& var, const QStringList& compos, const QString& layer, const QString& complex,
         const QVector<int>& ids, QStringList& cnames, QVector<double>& xvalues, QHash<QString, QVector<double>>& yvalues, QString caseName)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——曲线族逐帧取
+        // 文件/工况/时间/变量表
+        QVector<MxFrameEntryInfo> frameTable;
+        if (!findPostFrameTable(pname, frameTable))
             return;
 
         if (ids.isEmpty())
@@ -3014,25 +1924,22 @@ namespace MIOFile
 
         QHash<int, QVector<QString>> idCurNames{};
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        //QList<FrameInfo> frameInfo = dp->getFrameInfos();
-        const int nframe = modelDatas.size();
+        const int nframe = frameTable.size();
         for (int i = 0; i < nframe; ++i)
         {
-            auto modelData = modelDatas.value(i + 1);
-            if (modelData == nullptr)
-                continue;
-            PostFrameInfo finfo = modelData->_frameInfo;
-            if (caseName.compare("All") == 0 || finfo._frameCase.compare(caseName) == 0)
+            const MxFrameEntryInfo& finfo = frameTable.at(i);
+            if (finfo.file.isEmpty())
+                continue; // 失败/跳帧槽位（与 db 缺帧 1:1；旧链此处空指针解引用 UB，新链安全跳过）
+            if (caseName.compare("All") == 0 || finfo.caseName.compare(caseName) == 0)
             {
-                const int nvar = finfo._frameVars.size();
+                const int nvar = finfo.vars.size();
                 for (int ii = 0; ii < nvar; ++ii)
                 {
-                    PostVariableInfo varinfo = finfo._frameVars.at(ii);
-                    if (varinfo._varName == var)
+                    const MxFrameVarInfo& varinfo = finfo.vars.at(ii);
+                    if (varinfo.varName == var)
                     {
                         //打开文件
-                        bool isopen = openFileStatus(finfo._frameFile);
+                        bool isopen = openFileStatus(finfo.file);
                         if (!isopen)
                             return;
 
@@ -3042,22 +1949,22 @@ namespace MIOFile
                             targetIds.push_back(id);
 
                         std::vector<MxdbReader::MxdbVariableValue> values;
-                        if (!readVariableValuesHelper(finfo._frameFile, varinfo, targetIds, values))
+                        if (!readVariableValuesHelper(finfo.file, varinfo, targetIds, values))
                             return;
 
                         //获取分量数
-                        const int ncompo = varinfo._nCompo;
+                        const int ncompo = varinfo.nCompo;
 
                         //生成X数据
-                        xvalues.append(finfo._frameTime);
+                        xvalues.append(finfo.frameTime);
 
                         //获取当前变量中的变量个数
-                        const int nresult = varinfo._varCount;
+                        const int nresult = varinfo.varCount;
                         for (int k = 0; k < nresult; ++k)
                         {
                             //获取层数及层索引
-                            const int nlayer = varinfo._varLayer.at(k);
-                            const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
+                            const int nlayer = varinfo.varLayer.at(k);
+                            const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layer);
                             //计算分量值个数
                             int nval;
                             if (nlayer == 0)
@@ -3079,7 +1986,7 @@ namespace MIOFile
                             int offset = 0;
                             for (int kk = 0; kk < k; ++kk)
                             {
-                                const int prevLayer = varinfo._varLayer.at(kk);
+                                const int prevLayer = varinfo.varLayer.at(kk);
                                 const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                                 offset += prevNval;
                             }
@@ -3107,7 +2014,7 @@ namespace MIOFile
 
 
                                     //获取当前分量的索引
-                                    const int compoi = varinfo._compoNames.indexOf(compo);
+                                    const int compoi = varinfo.compoNames.indexOf(compo);
                                     //计算分量的索引
                                     int valindex;
                                     if (nlayer == 0)
@@ -3218,8 +2125,10 @@ namespace MIOFile
     void mIMxdbFile1::readCurveData2(const QString& pname, const QString& var, const QStringList& compos, const QString& layer, const QString& complex, const QVector<int>& ids,
         const set<int>& frameIds, QStringList& cnames, QHash<QString, QHash<int, double>>& yvalues, QString caseName)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——曲线族逐帧取
+        // 文件/工况/时间/变量表
+        QVector<MxFrameEntryInfo> frameTable;
+        if (!findPostFrameTable(pname, frameTable))
             return;
 
         if (ids.isEmpty())
@@ -3227,23 +2136,24 @@ namespace MIOFile
 
         QHash<int, QVector<QString>> idCurNames{};
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        const int nframe = modelDatas.size();
+        const int nframe = frameTable.size();
         for (int i = 0; i < nframe; ++i)
         {
-            PostFrameInfo finfo = modelDatas.value(i + 1)->_frameInfo;
-            if (caseName.compare("All") == 0 || finfo._frameCase.compare(caseName) == 0)
+            const MxFrameEntryInfo& finfo = frameTable.at(i);
+            if (finfo.file.isEmpty())
+                continue; // 失败/跳帧槽位（与 db 缺帧 1:1；旧链此处空指针解引用 UB，新链安全跳过）
+            if (caseName.compare("All") == 0 || finfo.caseName.compare(caseName) == 0)
             {
-                if (frameIds.find(finfo._frameNum) != frameIds.end())
+                if (frameIds.find(finfo.frameNum) != frameIds.end())
                 {
-                    const int nvar = finfo._frameVars.size();
+                    const int nvar = finfo.vars.size();
                     for (int ii = 0; ii < nvar; ++ii)
                     {
-                        PostVariableInfo varinfo = finfo._frameVars.at(ii);
-                        if (varinfo._varName == var)
+                        const MxFrameVarInfo& varinfo = finfo.vars.at(ii);
+                        if (varinfo.varName == var)
                         {
                             //打开文件
-                            bool isopen = openFileStatus(finfo._frameFile);
+                            bool isopen = openFileStatus(finfo.file);
                             if (!isopen)
                                 return;
 
@@ -3253,19 +2163,19 @@ namespace MIOFile
                                 targetIds.push_back(id);
 
                             std::vector<MxdbReader::MxdbVariableValue> values;
-                            if (!readVariableValuesHelper(finfo._frameFile, varinfo, targetIds, values))
+                            if (!readVariableValuesHelper(finfo.file, varinfo, targetIds, values))
                                 return;
 
                             //获取分量数
-                            const int ncompo = varinfo._nCompo;
+                            const int ncompo = varinfo.nCompo;
 
                             //获取当前变量中的变量个数
-                            const int nresult = varinfo._varCount;
+                            const int nresult = varinfo.varCount;
                             for (int k = 0; k < nresult; ++k)
                             {
                                 //获取层数及层索引
-                                const int nlayer = varinfo._varLayer.at(k);
-                                const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
+                                const int nlayer = varinfo.varLayer.at(k);
+                                const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layer);
                                 //计算分量值个数
                                 int nval;
                                 if (nlayer == 0)
@@ -3287,7 +2197,7 @@ namespace MIOFile
                                 int offset = 0;
                                 for (int kk = 0; kk < k; ++kk)
                                 {
-                                    const int prevLayer = varinfo._varLayer.at(kk);
+                                    const int prevLayer = varinfo.varLayer.at(kk);
                                     const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                                     offset += prevNval;
                                 }
@@ -3307,7 +2217,7 @@ namespace MIOFile
                                         for (QString compo : compos)
                                         {
                                             //曲线名称
-                                            QString cname = QString("ID-%1_%2_%3_%4-f%5").arg(var).arg(compo).arg(layer).arg(complex).arg(finfo._frameNum);
+                                            QString cname = QString("ID-%1_%2_%3_%4-f%5").arg(var).arg(compo).arg(layer).arg(complex).arg(finfo.frameNum);
                                             QVector<QString> vec = idCurNames.value(id);
                                             if (!vec.contains(cname))
                                             {
@@ -3316,7 +2226,7 @@ namespace MIOFile
                                             }
 
                                             //获取当前分量的索引
-                                            const int compoi = varinfo._compoNames.indexOf(compo);
+                                            const int compoi = varinfo.compoNames.indexOf(compo);
                                             //计算分量的索引
                                             int valindex;
                                             if (nlayer == 0)
@@ -3378,7 +2288,7 @@ namespace MIOFile
                                         if (compos.size() == 0)
                                         {
                                             //曲线名称
-                                            QString cname = QString("ID-%1_%2_%3-f%4").arg(id).arg(var).arg(complex).arg(finfo._frameNum);
+                                            QString cname = QString("ID-%1_%2_%3-f%4").arg(id).arg(var).arg(complex).arg(finfo.frameNum);
                                             QVector<QString> vec = idCurNames.value(id);
                                             if (!vec.contains(cname))
                                             {
@@ -3413,31 +2323,34 @@ namespace MIOFile
         const QString& vary, const QStringList& composy, const QString& layery, const QString& complexy,
         const QVector<int>& ids, QStringList& cnames, QVector<double>& xvalues, QHash<QString, QVector<double>>& yvalues, QString caseName)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——曲线族逐帧取
+        // 文件/工况/时间/变量表
+        QVector<MxFrameEntryInfo> frameTable;
+        if (!findPostFrameTable(pname, frameTable))
             return;
 
         if (ids.isEmpty())
             return;
 
         QHash<int, QVector<QString>> idCurNames{};
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        const int nframe = modelDatas.size();
+        const int nframe = frameTable.size();
         for (int i = 0; i < nframe; ++i)
         {
-            PostFrameInfo finfo = modelDatas.value(i + 1)->_frameInfo;
-            if (caseName.compare("All") == 0 || finfo._frameCase.compare(caseName) == 0)
+            const MxFrameEntryInfo& finfo = frameTable.at(i);
+            if (finfo.file.isEmpty())
+                continue; // 失败/跳帧槽位（与 db 缺帧 1:1；旧链此处空指针解引用 UB，新链安全跳过）
+            if (caseName.compare("All") == 0 || finfo.caseName.compare(caseName) == 0)
             {
-                const int nvar = finfo._frameVars.size();
+                const int nvar = finfo.vars.size();
                 for (int ii = 0; ii < nvar; ++ii)
                 {
-                    PostVariableInfo varinfo = finfo._frameVars.at(ii);
+                    const MxFrameVarInfo& varinfo = finfo.vars.at(ii);
 
                     //X值
-                    if (varinfo._varName == varx)
+                    if (varinfo.varName == varx)
                     {
                         //打开文件
-                        bool isopen = openFileStatus(finfo._frameFile);
+                        bool isopen = openFileStatus(finfo.file);
                         if (!isopen)
                             return;
 
@@ -3447,19 +2360,19 @@ namespace MIOFile
                             targetIds.push_back(id);
 
                         std::vector<MxdbReader::MxdbVariableValue> xvaluesData;
-                        if (!readVariableValuesHelper(finfo._frameFile, varinfo, targetIds, xvaluesData))
+                        if (!readVariableValuesHelper(finfo.file, varinfo, targetIds, xvaluesData))
                             return;
 
                         //获取分量数
-                        const int ncompo = varinfo._nCompo;
+                        const int ncompo = varinfo.nCompo;
 
                         //获取当前变量中的变量个数
-                        const int nresult = varinfo._varCount;
+                        const int nresult = varinfo.varCount;
                         for (int k = 0; k < nresult; ++k)
                         {
                             //获取层数及层索引
-                            const int nlayer = varinfo._varLayer.at(k);
-                            const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layerx);
+                            const int nlayer = varinfo.varLayer.at(k);
+                            const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layerx);
                             //计算分量值个数及所需值的索引
                             int nval;
                             if (nlayer == 0)
@@ -3481,7 +2394,7 @@ namespace MIOFile
                             int offset = 0;
                             for (int kk = 0; kk < k; ++kk)
                             {
-                                const int prevLayer = varinfo._varLayer.at(kk);
+                                const int prevLayer = varinfo.varLayer.at(kk);
                                 const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                                 offset += prevNval;
                             }
@@ -3499,7 +2412,7 @@ namespace MIOFile
                                     const double* val1 = v.imagValues.data() + offset;
 
                                     //获取当前分量的索引
-                                    const int compoi = varinfo._compoNames.indexOf(compox);
+                                    const int compoi = varinfo.compoNames.indexOf(compox);
                                     //计算分量的索引
                                     int valindex;
                                     if (nlayer == 0)
@@ -3558,10 +2471,10 @@ namespace MIOFile
                     }
 
                     //Y值
-                    if (varinfo._varName == vary)
+                    if (varinfo.varName == vary)
                     {
                         //打开文件
-                        bool isopen = openFileStatus(finfo._frameFile);
+                        bool isopen = openFileStatus(finfo.file);
                         if (!isopen)
                             return;
 
@@ -3571,19 +2484,19 @@ namespace MIOFile
                             targetIds.push_back(id);
 
                         std::vector<MxdbReader::MxdbVariableValue> yvaluesData;
-                        if (!readVariableValuesHelper(finfo._frameFile, varinfo, targetIds, yvaluesData))
+                        if (!readVariableValuesHelper(finfo.file, varinfo, targetIds, yvaluesData))
                             return;
 
                         //获取分量数
-                        const int ncompo = varinfo._nCompo;
+                        const int ncompo = varinfo.nCompo;
 
                         //获取当前变量中的变量个数
-                        const int nresult = varinfo._varCount;
+                        const int nresult = varinfo.varCount;
                         for (int k = 0; k < nresult; ++k)
                         {
                             //获取层数及层索引
-                            const int nlayer = varinfo._varLayer.at(k);
-                            const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layery);
+                            const int nlayer = varinfo.varLayer.at(k);
+                            const int layerindex = varinfo.varLayerNames1.at(k).indexOf(layery);
                             //计算分量值个数及所需值的索引
                             int nval;
                             if (nlayer == 0)
@@ -3605,7 +2518,7 @@ namespace MIOFile
                             int offset = 0;
                             for (int kk = 0; kk < k; ++kk)
                             {
-                                const int prevLayer = varinfo._varLayer.at(kk);
+                                const int prevLayer = varinfo.varLayer.at(kk);
                                 const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                                 offset += prevNval;
                             }
@@ -3635,7 +2548,7 @@ namespace MIOFile
                                         }
 
                                         //获取当前分量的索引
-                                        const int compoi = varinfo._compoNames.indexOf(compo);
+                                        const int compoi = varinfo.compoNames.indexOf(compo);
                                         //计算分量的索引
                                         int valindex;
                                         if (nlayer == 0)
@@ -3712,281 +2625,27 @@ namespace MIOFile
     }
     bool mIMxdbFile1::readFlattenStress(const QString& pname, int f, const QString& var, const QString& compo, const QString& layer, const QString& complex, const QString& global, QVector<double> local, bool isexport)
     {
-        //if (QString(var) == "Stress(E)" || QString(var) == "Strain(E)" || QString(var) == "PSD Stress(E)" || QString(var) == "PSD Strain(E)"
-        //    || QString(var) == "RMS Stress(E)" || QString(var) == "1 Segalman RMS Stress(E)" || QString(var) == "2 Segalman RMS Stress(E)" || QString(var) == "3 Segalman RMS Stress(E)"
-        //    || QString(var) == "1 Segalman RMS Element Stress(E, Simple Average)(68.269%)")
-        {
-            auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-            if (outputDatabase == nullptr)
-                return false;
-            //获取局部坐标系
-            //坐标系
-            QVector<double> coordinate = {
-                1,0,0,
-                0,1,0,
-                0,0,1
-            };
-            if (global == QString("Global"))
-            {
-                coordinate = {
-                    1,0,0,
-                    0,1,0,
-                    0,0,1
-                };
-
-            }
-            else if (global == "")
-            {
-                coordinate = {
-                    1,0,0,
-                    0,1,0,
-                    0,0,1
-                };
-
-            }
-            else
-            {
-                coordinate = outputDatabase->getAllcoordinate(global);
-            }
-
-            QVector<double> userCoord = local;
-
-            QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-            if (f < 1 || f > modelDatas.size())
-                return false;
-
-            auto modelData = modelDatas.value(f);
-
-            if (modelData == nullptr)
-                return false;
-
-            PostFrameInfo frameinfo = modelData->_frameInfo;
-
-            Compones* compones = new Compones();
-            compones->isD = true;
-            compones->frameID = f;
-            QHash<int, double> nodeValues{};
-            const int nvar = frameinfo._frameVars.size();
-            for (int i = 0; i < nvar; ++i)
-            {
-                PostVariableInfo varinfo = frameinfo._frameVars.at(i);
-                if (varinfo._varName == var)
-                {
-                    //打开文件
-                    bool isopen = openFileStatus(frameinfo._frameFile);
-                    if (!isopen)
-                        return false;
-
-                    // 使用 MxdbReader 读取变量
-                    std::vector<MxdbReader::MxdbVariableValue> values;
-                    if (!readVariableValuesHelper(frameinfo._frameFile, varinfo, {}, values))
-                        return false;
-
-                    //获取分量数
-                    const int ncompo = varinfo._nCompo;
-
-                    //获取当前分量的索引
-                    const int compoi = varinfo._compoNames.indexOf(compo);
-
-                    //存储值
-                    double maxval = -DBL_MAX, minval = DBL_MAX;
-                    //存储ID值
-                    int maxID = 0, minID = 0;
-
-                    //compones->flag = varinfo._varType;
-                    compones->flag = 0;
-
-                    //获取当前变量中的变量分量个数
-                    const int nresult = varinfo._varCount;
-                    for (int k = 0; k < nresult; ++k)
-                    {
-                        //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
-                        const int layerindex = varinfo._varLayerNames1.at(k).indexOf(layer);
-
-                        //计算分量值个数及所需值的索引
-                        int nval, valindex;
-                        if (nlayer == 0)
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = 1;
-                                valindex = 0;
-                            }
-                            else
-                            {
-                                nval = ncompo;
-                                valindex = compoi;
-                            }
-                        }
-                        else
-                        {
-                            if (ncompo == 0)
-                            {
-                                nval = nlayer;
-                                valindex = layerindex + compoi;
-                            }
-                            else
-                            {
-                                nval = ncompo * nlayer;
-                                valindex = ncompo * layerindex + compoi;
-                            }
-                        }
-
-                        // 计算当前 shape 在 value 数组中的偏移
-                        int offset = 0;
-                        for (int kk = 0; kk < k; ++kk)
-                        {
-                            const int prevLayer = varinfo._varLayer.at(kk);
-                            const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
-                            offset += prevNval;
-                        }
-
-                        for (const auto& val : values)
-                        {
-                            int id = val.entityId;
-                            if (offset + nval > static_cast<int>(val.realValues.size()))
-                                continue;
-
-                            const double* value = val.realValues.data() + offset;
-                            const double* value1 = val.imagValues.data() + offset;
-                            QVector<double> dis;
-                            for (int i = 0; i < nval; i++)
-                                dis.push_back(value[i]);
-
-                            //场变量局部柱坐标系转化
-                            if (userCoord.size() > 0 && (compo == "X" || compo == "Y" || compo == "Z" ||
-                                compo == "XX" || compo == "YY" || compo == "ZZ" || compo == "XY" ||
-                                compo == "YZ" || compo == "XZ"))
-                            {
-                                QVector3D oldVec;
-                                oldVec.setX(dis[0]);
-                                oldVec.setY(dis[1]);
-                                oldVec.setZ(dis[2]);
-
-                                if (userCoord.size() % 3 != 0) return false;
-                                QVector<QVector3D> vector3Ds;
-                                int numVectors = userCoord.size() / 3;
-                                for (int i = 0; i < numVectors; ++i)
-                                {
-                                    int index = i * 3;
-                                    double x = userCoord[index];
-                                    double y = userCoord[index + 1];
-                                    double z = userCoord[index + 2];
-                                    vector3Ds.append(QVector3D(x, y, z));
-                                }
-
-                                QVector3D newVec = transVector(oldVec, vector3Ds[0], vector3Ds[1], vector3Ds[2]);
-                                dis[0] = newVec[0];
-                                dis[1] = newVec[1];
-                                dis[2] = newVec[2];
-                            }
-
-                            double tempval;
-                            if (complex == QString("实部") || complex == QString("Real"))
-                            {
-                                tempval = value[valindex];
-                            }
-                            else if (complex == QString("虚部") || complex == QString("Img"))
-                            {
-                                tempval = value1[valindex];
-                            }
-                            else if (complex == QString("幅值") || complex == QString("Amplitude"))
-                            {
-                                double v0 = value[valindex];
-                                double v1 = value1[valindex];
-                                tempval = sqrt(v0 * v0 + v1 * v1);
-                            }
-                            else if (complex == QString("相位") || complex == QString("Phase"))
-                            {
-                                double v0 = value[valindex];
-                                double v1 = value1[valindex];
-                                tempval = atan(v1 / v0) * 180 / 3.1415926 + 180;
-                            }
-                            else
-                            {
-                                // 这里计算mag合量值
-                                if (valindex == -1 && nval == 3 && compo == "Mag")
-                                {
-                                    tempval = sqrt(value[0] * value[0] + value[1] * value[1] + value[2] * value[2] +
-                                        value1[0] * value1[0] + value1[1] * value1[1] + value1[2] * value1[2]);
-                                }
-                                else if (valindex == -1 && nval == 3 && compo == "Mag cos(wt+phase)")
-                                {
-                                    tempval = sqrt(value[0] * value[0] + value[1] * value[1] + value[2] * value[2]);
-                                }
-                                else
-                                    tempval = value[valindex];
-                            }
-
-                            if (varinfo._varType == 0)
-                            {
-                                //节点实体变量（如求解器已磨平的 Element Stress(E, Simple Average)）：
-                                //实体即节点，rid→cid 直接落值——按单元散布会把节点值错配到
-                                //同号单元的节点上，空间分布错乱成噪点
-                                const int nodeCid = modelData->_nodedata.nodeidmap.value(id, -1);
-                                if (nodeCid >= 0)
-                                    nodeValues.insert(nodeCid, tempval);
-                            }
-                            else
-                            {
-                            //使用part->_parteledata.cell_node_ids获取节点索引（cid），与nodeEleCountmap的key类型保持一致
-                            std::list<QPointer<mPostPartData>> parts = modelData->getAllPartData();
-                            for (auto part : parts)
-                            {
-                                if (part == nullptr)
-                                    continue;
-
-                                //查找当前单元在部件中的索引
-                                for (int ele_cid = 0; ele_cid < part->_parteledata.cell_rid.size(); ++ele_cid)
-                                {
-                                    int ele_rid = part->_parteledata.cell_rid[ele_cid];
-                                    if (ele_rid != id)
-                                        continue;
-
-                                    int type = part->_parteledata.cell_info[ele_cid].type;
-                                    int pos = part->_parteledata.cell_node_offsets[ele_cid];
-                                    int nodeCount = MxFunctions::mElementFunction::elementNodeCount((ElementType)type);
-                                    if (nodeCount > 0)
-                                    {
-                                        for (int j = 0; j < nodeCount; ++j)
-                                        {
-                                            int nodeId = part->_parteledata.cell_node_ids[pos];
-                                            if (nodeValues.constFind(nodeId) == nodeValues.cend())
-                                            {
-                                                nodeValues.insert(nodeId, tempval);
-                                            }
-                                            else
-                                            {
-                                                nodeValues[nodeId] += tempval;
-                                            }
-                                            ++pos;
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
-                            }
-                        }
-                    }
-
-                    //节点实体变量的值已是每节点一份（多为求解器已磨平结果），不做单元数平均；
-                    //单元变量才需要"累加值/节点单元数"的简单磨平
-                    if (varinfo._varType != 0)
-                    {
-                        for (auto id : modelData->_nodedata.nodeEleCountmap.keys())
-                        {
-                            double val = nodeValues.value(id, 0.0);
-                            nodeValues[id] = val / modelData->_nodedata.nodeEleCountmap.value(id);
-                        }
-                    }
-                    compones->value1 = nodeValues;
-
-                    outputDatabase->setComponeValues(*compones);
-                    return true;
-                }
-            }
+        Q_UNUSED(compo);
+        Q_UNUSED(layer);
+        Q_UNUSED(complex);
+        Q_UNUSED(global);
+        Q_UNUSED(local);
+        Q_UNUSED(isexport);
+        // X1 1d-B：磨平值链（读值→按单元散布/节点单元数平均→写 db）只服务
+        // 旧桥渲染，v2 无磨平口（V2 值层按登记直读不磨平——known-diff，写回族
+        // 修复批处置）。收缩为查帧表验变量在场即返回：不登记新选择、不失效缓存。
+        // 2026-11-23 云图读链摘除本函数（旧桥退役后"磨平显示不经 V2 值层"前提
+        // 失效——存根不登记致磨平开启期间切变量/分量/层时值层滞留旧选择），登记
+        // 改由 readCloudData 登记-only 链承载（mPost3DResult slot_showCloud /
+        // preloadFrameValues）；本函数保留待写回族修复批接回。
+        MxFrameEntryInfo entry;
+        if (!findPostFrameEntry(pname, f, entry))
             return false;
+        const int nvar = entry.vars.size();
+        for (int i = 0; i < nvar; ++i)
+        {
+            if (entry.vars.at(i).varName == var)
+                return true;
         }
         return false;
     }
@@ -4032,8 +2691,10 @@ namespace MIOFile
 
     void mIMxdbFile1::readTimeVarCurve(const QString& pname, const QString& var, QList<CurveKey> timeCurves, const QVector<int>& ids, QStringList& cnames, QVector<double>& xvalues, QHash<QString, QVector<double>>& yvalues)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——曲线族逐帧取
+        // 文件/工况/时间/变量表
+        QVector<MxFrameEntryInfo> frameTable;
+        if (!findPostFrameTable(pname, frameTable))
             return;
 
         if (ids.isEmpty())
@@ -4041,23 +2702,20 @@ namespace MIOFile
 
         QHash<int, QVector<QString>> idCurNames{};
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-
-        const int nframe = modelDatas.size();
+        const int nframe = frameTable.size();
         for (int i = 0; i < nframe; ++i)
         {
-            auto modelData = modelDatas.value(i + 1);
-            if (modelData == nullptr)
-                continue;
-            PostFrameInfo finfo = modelData->_frameInfo;
-            const int nvar = finfo._frameVars.size();
+            const MxFrameEntryInfo& finfo = frameTable.at(i);
+            if (finfo.file.isEmpty())
+                continue; // 失败/跳帧槽位（与 db 缺帧 1:1；旧链此处空指针解引用 UB，新链安全跳过）
+            const int nvar = finfo.vars.size();
             for (int ii = 0; ii < nvar; ++ii)
             {
-                PostVariableInfo varinfo = finfo._frameVars.at(ii);
-                if (varinfo._varName == var)
+                const MxFrameVarInfo& varinfo = finfo.vars.at(ii);
+                if (varinfo.varName == var)
                 {
                     //打开文件
-                    bool isopen = openFileStatus(finfo._frameFile);
+                    bool isopen = openFileStatus(finfo.file);
                     if (!isopen)
                         return;
 
@@ -4067,13 +2725,13 @@ namespace MIOFile
                         targetIds.push_back(id);
 
                     std::vector<MxdbReader::MxdbVariableValue> values;
-                    if (!readVariableValuesHelper(finfo._frameFile, varinfo, targetIds, values))
+                    if (!readVariableValuesHelper(finfo.file, varinfo, targetIds, values))
                         return;
 
                     // 如果按目标 ID 过滤后为空，尝试读取全部，看看有效 entity 集合与 ids 的交集
                     if (values.empty() && !ids.isEmpty()) {
                         std::vector<MxdbReader::MxdbVariableValue> allValues;
-                        if (readVariableValuesHelper(finfo._frameFile, varinfo, {}, allValues)) {
+                        if (readVariableValuesHelper(finfo.file, varinfo, {}, allValues)) {
                             QSet<int> validIds;
                             for (const auto& v : allValues) validIds.insert(v.entityId);
                             QSet<int> pickIds;
@@ -4081,7 +2739,7 @@ namespace MIOFile
                             QSet<int> inter = validIds & pickIds;
 
                             if (inter.isEmpty()) {
-                                QString objType = (varinfo._varType == 0) ? QString("节点") : QString("单元");
+                                QString objType = (varinfo.varType == 0) ? QString("节点") : QString("单元");
                                 mGlobalSignals::getInstance()->outputMessageSig(
                                     2,
                                     QString("当前拾取的%1不在变量[%2]的有效范围内，请重新拾取。")
@@ -4092,17 +2750,17 @@ namespace MIOFile
                     }
 
                     //获取分量数
-                    const int ncompo = varinfo._nCompo;
+                    const int ncompo = varinfo.nCompo;
 
                     //生成X数据
-                    xvalues.append(finfo._frameTime);
+                    xvalues.append(finfo.frameTime);
 
                     //获取当前变量中的变量个数
-                    const int nresult = varinfo._varCount;
+                    const int nresult = varinfo.varCount;
                     for (int k = 0; k < nresult; ++k)
                     {
                         //获取层数及层索引
-                        const int nlayer = varinfo._varLayer.at(k);
+                        const int nlayer = varinfo.varLayer.at(k);
                         //计算分量值个数
                         int nval;
                         if (nlayer == 0)
@@ -4124,7 +2782,7 @@ namespace MIOFile
                         int offset = 0;
                         for (int kk = 0; kk < k; ++kk)
                         {
-                            const int prevLayer = varinfo._varLayer.at(kk);
+                            const int prevLayer = varinfo.varLayer.at(kk);
                             const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                             offset += prevNval;
                         }
@@ -4143,7 +2801,7 @@ namespace MIOFile
 
                                 for (CurveKey timeCurve : timeCurves)
                                 {
-                                    const int layerindex = varinfo._varLayerNames1.at(k).indexOf(timeCurve.layer);
+                                    const int layerindex = varinfo.varLayerNames1.at(k).indexOf(timeCurve.layer);
                                     if (nlayer > 0 && layerindex < 0)
                                         continue;
 
@@ -4157,7 +2815,7 @@ namespace MIOFile
                                     }
 
                                     //获取当前分量的索引
-                                    const int compoi = varinfo._compoNames.indexOf(timeCurve.component);
+                                    const int compoi = varinfo.compoNames.indexOf(timeCurve.component);
                                     bool isMag = (timeCurve.component == "Mag" || timeCurve.component == "Mag cos(wt+phase)");
                                     if (ncompo > 0 && compoi < 0 && !(isMag && nval == 3))
                                         continue;
@@ -4258,8 +2916,10 @@ namespace MIOFile
     }
     void mIMxdbFile1::readIDVarCurve(const QString& pname, const QString& var, QList<CurveKey> idCurves, const QVector<int>& ids, const set<int>& frameIds, QStringList& cnames, QHash<QString, QHash<int, double>>& yvalues, QString caseName)
     {
-        auto outputDatabase = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pname);
-        if (outputDatabase == nullptr)
+        // X1 1d-B：元数据源换帧表登记处（db 退役）——曲线族逐帧取
+        // 文件/工况/时间/变量表
+        QVector<MxFrameEntryInfo> frameTable;
+        if (!findPostFrameTable(pname, frameTable))
             return;
 
         if (ids.isEmpty())
@@ -4267,23 +2927,24 @@ namespace MIOFile
 
         QHash<int, QVector<QString>> idCurNames{};
 
-        QHash<int, QPointer<mPostModelData>> modelDatas = outputDatabase->getAllFrameData();
-        const int nframe = modelDatas.size();
+        const int nframe = frameTable.size();
         for (int i = 0; i < nframe; ++i)
         {
-            PostFrameInfo finfo = modelDatas.value(i + 1)->_frameInfo;
-            if (finfo._frameCase.compare(caseName) == 0)
+            const MxFrameEntryInfo& finfo = frameTable.at(i);
+            if (finfo.file.isEmpty())
+                continue; // 失败/跳帧槽位（与 db 缺帧 1:1；旧链此处空指针解引用 UB，新链安全跳过）
+            if (finfo.caseName.compare(caseName) == 0)
             {
-                if (frameIds.find(finfo._frameNum) != frameIds.end())
+                if (frameIds.find(finfo.frameNum) != frameIds.end())
                 {
-                    const int nvar = finfo._frameVars.size();
+                    const int nvar = finfo.vars.size();
                     for (int ii = 0; ii < nvar; ++ii)
                     {
-                        PostVariableInfo varinfo = finfo._frameVars.at(ii);
-                        if (varinfo._varName == var)
+                        const MxFrameVarInfo& varinfo = finfo.vars.at(ii);
+                        if (varinfo.varName == var)
                         {
                             //打开文件
-                            bool isopen = openFileStatus(finfo._frameFile);
+                            bool isopen = openFileStatus(finfo.file);
                             if (!isopen)
                                 return;
 
@@ -4293,18 +2954,18 @@ namespace MIOFile
                                 targetIds.push_back(id);
 
                             std::vector<MxdbReader::MxdbVariableValue> values;
-                            if (!readVariableValuesHelper(finfo._frameFile, varinfo, targetIds, values))
+                            if (!readVariableValuesHelper(finfo.file, varinfo, targetIds, values))
                                 return;
 
                             //获取分量数
-                            const int ncompo = varinfo._nCompo;
+                            const int ncompo = varinfo.nCompo;
 
                             //获取当前变量中的变量个数
-                            const int nresult = varinfo._varCount;
+                            const int nresult = varinfo.varCount;
                             for (int k = 0; k < nresult; ++k)
                             {
                                 //获取层数及层索引
-                                const int nlayer = varinfo._varLayer.at(k);
+                                const int nlayer = varinfo.varLayer.at(k);
                                 //计算分量值个数及所需值的索引
                                 int nval;
                                 if (nlayer == 0)
@@ -4326,7 +2987,7 @@ namespace MIOFile
                                 int offset = 0;
                                 for (int kk = 0; kk < k; ++kk)
                                 {
-                                    const int prevLayer = varinfo._varLayer.at(kk);
+                                    const int prevLayer = varinfo.varLayer.at(kk);
                                     const int prevNval = (prevLayer == 0) ? (ncompo == 0 ? 1 : ncompo) : (ncompo == 0 ? prevLayer : ncompo * prevLayer);
                                     offset += prevNval;
                                 }
@@ -4345,10 +3006,10 @@ namespace MIOFile
 
                                         for (CurveKey idCurve : idCurves)
                                         {
-                                            const int layerindex = varinfo._varLayerNames1.at(k).indexOf(idCurve.layer);
+                                            const int layerindex = varinfo.varLayerNames1.at(k).indexOf(idCurve.layer);
 
                                             //曲线名称
-                                            QString cname = QString("ID-%1_%2-f%3").arg(var).arg(idCurve.toString()).arg(finfo._frameNum);
+                                            QString cname = QString("ID-%1_%2-f%3").arg(var).arg(idCurve.toString()).arg(finfo.frameNum);
                                             QVector<QString> vec = idCurNames.value(id);
                                             if (!vec.contains(cname))
                                             {
@@ -4357,7 +3018,7 @@ namespace MIOFile
                                             }
 
                                             //获取当前分量的索引
-                                            const int compoi = varinfo._compoNames.indexOf(idCurve.component);
+                                            const int compoi = varinfo.compoNames.indexOf(idCurve.component);
                                             //计算分量的索引
                                             int valindex;
                                             if (nlayer == 0)
@@ -4419,7 +3080,7 @@ namespace MIOFile
                                             if (idCurve.component.isEmpty())
                                             {
                                                 //曲线名称
-                                                QString cname = QString("ID-%1_%2-f%3").arg(id).arg(var).arg(idCurve.toString()).arg(finfo._frameNum);
+                                                QString cname = QString("ID-%1_%2-f%3").arg(id).arg(var).arg(idCurve.toString()).arg(finfo.frameNum);
                                                 QVector<QString> vec = idCurNames.value(id);
                                                 if (!vec.contains(cname))
                                                 {
@@ -4500,7 +3161,7 @@ namespace MIOFile
         }
 
         // 旧版 201/202 不依赖坐标精度区分产品线，直接使用 NewSingleMxdbReader；
-        // 新版 601/602 记录式格式与产品线无关，同样跳过探测（避免误导性 productLine 日志）
+        // 新版 601/602 记录式格式与产品线无关，同样跳过探测
         if (fileVersion != 0xA1B1C201 && fileVersion != 0xA1B1C202
             && fileVersion != 0xA1B1C601 && fileVersion != 0xA1B1C602)
         {
@@ -4508,34 +3169,13 @@ namespace MIOFile
             // 显式 v05/v06 与隐式/电机使用不同坐标精度，必须选对 Reader。
             if (_productLine == 0)
             {
-                // 缓存命中时直接复用探测结果，不试算也不重复输出日志
+                // 缓存命中时直接复用探测结果，不重复试算
                 if (!lookupProductLineCache(fname, _productLine))
                 {
                     _productLine = detectProductLine(fname);
                     storeProductLineCache(fname, _productLine);
-                    mGlobalSignals::getInstance()->outputMessageSig(
-                        0,
-                        QString("[detectProductLine] %1 productLine=%2")
-                        .arg(fname)
-                        .arg(_productLine));
                 }
             }
-            else
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(
-                    0,
-                    QString("[detectProductLine] skipped, productLine already %1: %2")
-                    .arg(_productLine)
-                    .arg(fname));
-            }
-        }
-        else
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(
-                0,
-                QString("[detectProductLine] %1 legacy version 0x%2, use NewSingleMxdbReader")
-                .arg(fname)
-                .arg(fileVersion, 8, 16, QChar('0')));
         }
 
         std::ifstream fs;
@@ -4577,13 +3217,14 @@ namespace MIOFile
         return true;
     }
 
-    bool mIMxdbFile1::readInitModelDatas(QPointer<mPostDataBase> modeldb)
+    bool mIMxdbFile1::readInitModelDatas(MxNewChainSession* newChain)
     {
         std::ifstream fs;
         std::unique_ptr<MxdbReaderBase> reader = createMxdbReader(fs, _version);
 
         if (!reader->open(_initFileName.toStdWString()))
             return false;
+
 
         MxdbInitialFrame frame;
         try {
@@ -4593,8 +3234,9 @@ namespace MIOFile
             qWarning() << "mIMxdbFile1::readInitModelDatas: readInitialFrame exception:" << e.what();
             return false;
         }
-        MxdbDataBuilder builder;
-        return builder.buildInitialFrame(frame, modeldb);
+        // 新链（D 阶段起唯一链路）：桥翻译+V2 数据面积累（X1 1d-C 起
+        // session-only；失败走调用处"读取失败，导入中止"通用语义）
+        return newChain->projectInitial(frame);
     }
 
 

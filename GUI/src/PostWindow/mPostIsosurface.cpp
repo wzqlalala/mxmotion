@@ -1,9 +1,16 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mBasicGUIEnum.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
 #include "mPostIsosurface.h"
 
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QDoubleValidator>
 #include <QTimer>
+#include <QFileDialog>
+#include <QApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <algorithm>
 #include <cmath>
 
@@ -16,6 +23,7 @@
 //MxFunctions
 #include "mGlobalSignals.h"
 #include "mOtherFunction.h"
+#include "mAppConfiguration.h"
 //共享 UI 库控件（V1.3 等值面面板收敛，差异表 2026-11-14）
 #include "mPrimaryButton.h"
 #include "mChoiceGroup.h"
@@ -27,10 +35,12 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
 #include "mxr/data/IPostRenderDataProxy.h"
+
+//PostIOFile
+#include "mSTLWriter.h"   // writeBinarySTL（等值面导出STL，云图-过滤导出同款写出器）
 
 //窗口
 #include "mModelData.h"
@@ -180,6 +190,16 @@ namespace PostWindow
 	_choiceComparison->setCurrentIndex(1);
 	_styleFold->addRow(new PanelLabel("生成形式"), _choiceComparison);
 
+	//导出STL（等值面样式组末行）：普通文字按钮。标签列留空占位，按钮落在字段列
+	//并占满列宽——左右缘与上方"生成形式"分段控件同在对齐线上。Ignored/Fixed 尺寸
+	//策略同操作条按钮（全局 QSS 的 width:80 与文字宽不成为硬下限）。随样式字段行
+	//按生成态显隐：未生成时无等值面几何可导出
+	_btnExportSTL = new QPushButton(QString::fromUtf8("导出STL"));
+	_btnExportSTL->setObjectName("isoExportStlBtn");
+	_btnExportSTL->setToolTip(QString::fromUtf8("导出当前等值面的STL文件"));
+	_btnExportSTL->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	_styleFold->addRow(new PanelLabel(QString()), _btnExportSTL);
+
 	//窄参数栏自适应：生成形式单选/范围行的字段最小宽度超出可用列宽时字段自动换行
 	//到标签下方，宽栏仍为两列——否则这些行把面板最小宽度顶高，与云图面板同宽对比
 	//时表现为整面板不压缩、右侧裁切
@@ -202,6 +222,7 @@ namespace PostWindow
 	connect(_adjustRow, &MxFunctions::mStepAdjustRow::incClicked, this, &mPostIsosurfacePanel::slot_increaseThreshold);
 	connect(_choiceComparison, &MxFunctions::mChoiceGroup::currentIndexChanged,
 		this, &mPostIsosurfacePanel::slot_comparisonChanged);
+	connect(_btnExportSTL, &QPushButton::clicked, this, &mPostIsosurfacePanel::slot_exportSTL);
 //实时重生成去抖（40ms 尾沿）：滑条拖动/阈值输入逐刻度全量重提取（会话扇出
 //静态帧+各动画帧）大模型上卡顿；sliderReleased/按钮类入口立即生成收尾
 _regenTimer = new QTimer(this);
@@ -220,13 +241,8 @@ _regenTimer = new QTimer(this);
 
 	void mPostIsosurfacePanel::newIsosurfacePanel(int caseid)
 	{
-		QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-		if (postDB == nullptr) return;
-
-		//绑定链（createIsosurfaceSig→slot_updateIsosurfaceTree→editIsosurface→setCurViewName）；
-		//不登记等值面数据——派生去节点化后管理器不再登记 IsosurfaceInfo 条目，
-		//addIsosurfaceData 对无条目视口是静默空操作（生成态/阈值改存面板 _uiStates）
-		MechCommon::mMechGlobalSignals::getInstance()->createIsosurfaceSig();
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
 	QString mPostIsosurfacePanel::getCloudViewName(QString view)
@@ -568,9 +584,11 @@ _regenTimer = new QTimer(this);
 	{
 		//原型 isosurfaceGeneratedFields：组头"等值面样式"恒在，仅字段行按生成态
 		//显隐；行级 takeRow/insertRow 由 FoldSection::setRowVisible 承担（含高度帽
-		//同步——QFormLayout 行 hide 仍摊行距，不能直接 setVisible）
+		//同步——QFormLayout 行 hide 仍摊行距，不能直接 setVisible）。导出STL 行
+		//（空标签 + 按钮字段）一并按生成态显隐
 		for (QWidget* editor : { static_cast<QWidget*>(_rangeRow), static_cast<QWidget*>(_editThreshold),
-			static_cast<QWidget*>(_adjustRow), static_cast<QWidget*>(_choiceComparison) })
+			static_cast<QWidget*>(_adjustRow), static_cast<QWidget*>(_choiceComparison),
+			static_cast<QWidget*>(_btnExportSTL) })
 		{
 			if (editor != nullptr)
 				_styleFold->setRowVisible(editor, show);
@@ -835,6 +853,121 @@ _regenTimer = new QTimer(this);
 		//大于/小于改变的是区域壳的保留侧，属生成参数而非纯界面态）
 		if (_hasGenerated)
 			generateIsosurface();
+	}
+
+	void mPostIsosurfacePanel::slot_exportSTL()
+	{
+		const int lang = MAppConfiguration::mAppConfiguration::getInstance()->_language;
+
+		//上下文校验（同 generateIsosurface 寻址口径：绑定视口）
+		REBUILD_PostRend* postRend = boundPostRend();
+		if (postRend == nullptr) return;
+		auto postRender = postRend->getPostRender();
+		if (postRender == nullptr) return;
+
+		//必须已生成等值面（按钮随样式字段行生成态显示，此处防御式再验）
+		if (!_hasGenerated)
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
+				? QString("请先生成等值面，再导出STL！")
+				: QString("Please generate the isosurface before exporting STL!"), true);
+			return;
+		}
+
+		//默认目录与默认文件名（同云图-过滤导出STL口径）：数据库名_当前云图变量名，
+		//去除文件名非法字符；变量不可得时回落 isosurface_model
+		QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+		if (defaultDir.isEmpty() || !QFileInfo(defaultDir).exists())
+			defaultDir = QDir(qApp->applicationDirPath() + "/../WorkingDir").absolutePath();
+
+		QString defaultName;
+		MechPreData::mPostGUIData* cloudGui = getCVM->getGUIDataByViewName(getCloudViewName(_curViewName));
+		if (cloudGui != nullptr && !cloudGui->_cloudVarName.isEmpty())
+		{
+			defaultName = QString("%1_%2").arg(postRend->getPostDataName()).arg(cloudGui->_cloudVarName);
+			defaultName.replace(QRegularExpression("[\\/:*?\"<>|()]"), "_");
+		}
+		if (defaultName.isEmpty())
+			defaultName = QStringLiteral("isosurface_model");
+		const QString defaultPath = QDir(defaultDir).filePath(defaultName + ".stl");
+
+		QString fileName = QFileDialog::getSaveFileName(
+			nullptr,
+			QObject::tr("导出STL"),
+			defaultPath,
+			QStringLiteral("STL(*.stl)")
+		);
+		if (fileName.isEmpty())
+			return;
+		if (!fileName.endsWith(".stl", Qt::CaseInsensitive))
+			fileName += ".stl";
+		MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(fileName).absolutePath();
+
+		//几何提取与显示同源：绑定视口当前帧的渲染端等值面算法（"等于"=calcSingleContour
+		//等值面，大于/小于=calcStitchedContour 区域壳；变形基准已进等值快照，导出坐标
+		//与界面显示构型一致），输出为三角形顶点流（连续三元组=一个三角）
+		mxr::PostFrameDataProxy* frameProxy = postRender->frameProxy(postRender->currentFrame());
+		mxr::IPostModelRenderDataProxy* modelProxy = frameProxy ? frameProxy->getModelRenderDataProxy() : nullptr;
+		if (modelProxy == nullptr)
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
+				? QString("等值面数据不可用，导出失败！")
+				: QString("Isosurface data unavailable, export failed!"), true);
+			return;
+		}
+
+		const float value = static_cast<float>(thresholdActual());
+		const int comparison = _choiceComparison->currentIndex();   //0小于/1等于/2大于
+		std::vector<glm::vec3> faceVertices;
+		bool calcOk = false;
+		if (comparison == 1)
+		{
+			std::vector<glm::vec3> lineVertices;   //等值线不导出，仅算法出参占位
+			calcOk = modelProxy->calcSingleContour(value, faceVertices, lineVertices);
+		}
+		else
+		{
+			std::vector<float> faceValues;
+			calcOk = modelProxy->calcStitchedContour(value, comparison == 2, faceVertices, faceValues);
+		}
+
+		if (!calcOk || faceVertices.size() < 3)
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
+				? QString("当前阈值下未生成任何等值面面片，请调整阈值！")
+				: QString("No isosurface facets generated at the current threshold. Please adjust it!"), true);
+			return;
+		}
+
+		//三角流→STL 点表（每三角三顶点直写；STL 按三角承载，无需焊接去重）
+		MIOFile::PostSTLSurface surface;
+		surface.points.reserve(faceVertices.size());
+		surface.triangles.reserve(faceVertices.size() / 3);
+		for (std::size_t i = 0; i + 2 < faceVertices.size(); i += 3)
+		{
+			const std::size_t base = surface.points.size();
+			for (int k = 0; k < 3; ++k)
+				surface.points.push_back({ faceVertices[i + k].x, faceVertices[i + k].y, faceVertices[i + k].z });
+			surface.triangles.push_back({ base, base + 1, base + 2 });
+		}
+
+		//提取引擎随显示生成已预热（缓存键含帧/值/变形基准），同步写出+等待光标即可
+		QApplication::setOverrideCursor(Qt::WaitCursor);
+		const bool wrote = MIOFile::writeBinarySTL(fileName, surface);
+		QApplication::restoreOverrideCursor();
+
+		if (wrote)
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(0, lang == 0
+				? QString("文件 %1 导出成功！（三角形数 %2）").arg(fileName).arg((qulonglong)surface.triangles.size())
+				: QString("File %1 exported successfully! (triangles: %2)").arg(fileName).arg((qulonglong)surface.triangles.size()), true);
+		}
+		else
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
+				? QString("STL文件写入失败：%1").arg(fileName)
+				: QString("Failed to write STL file: %1").arg(fileName), true);
+		}
 	}
 
 	void mPostIsosurfacePanel::showEvent(QShowEvent* event)

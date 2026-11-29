@@ -1,5 +1,4 @@
 #include "mOMxCaeFile.h"
-#include "mAutoSaveManager.h"
 
 //QT
 #include <QFileInfo>
@@ -25,7 +24,7 @@
 #include "mPartDataStruct.h"
 #include "mParseMeshData.h"
 #include "mModelInOutSteam.h"
-#include "mUnitIoCodec.h"
+#include "mWorkbenchExtensionProvider.h"
 
 using namespace MxFunctions;
 using namespace MechPreData;
@@ -75,7 +74,7 @@ namespace MechIOFile
         QMutexLocker locker(&mutex);
 
         //仅保存当前模型数据
-        MechModelData::mModelData* modelData = nullptr;
+        ModelData::mModelData* modelData = nullptr;
         if (getCVM != nullptr && getCVM->getModelData() != nullptr)
         {
             modelData = getCVM->getModelData();
@@ -107,6 +106,7 @@ namespace MechIOFile
 #endif
 
         chunkStream << *modelData;
+        MechCommon::writeModelExtensionStream(chunkStream, modelData->getModelDataID());
         dataStream << chunk;
 
         //压缩数据（自动保存时压缩级别为0，即不压缩的zlib存储模式，格式与读取端兼容）

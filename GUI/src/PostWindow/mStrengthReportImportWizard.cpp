@@ -5,6 +5,7 @@
 #include "mStrengthReportEngineRunner.h"
 
 #include <QCheckBox>
+#include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -45,7 +46,7 @@ namespace StrengthReport
 		QString policyDisplay(const QString& policy)
 		{
 			if (policy == QStringLiteral("keep_highlight"))
-				return QStringLiteral("保留模板原文");
+				return QStringLiteral("保留模板高亮原文");
 			if (policy == QStringLiteral("block_export"))
 				return QStringLiteral("阻断导出");
 			return QStringLiteral("留\"-\"并告警");
@@ -426,7 +427,7 @@ namespace StrengthReport
 		lay->setSpacing(6);
 
 		lay->addWidget(new QLabel(QStringLiteral(
-			"第 1 步：选择源 docx 模板（模板内黄色高亮文字=待填写占位，可在 Word 中查看）"), this));
+			"第 1 步：选择源 docx 模板（模板内黄色高亮文字=待填写内容，可在 Word 中查看）"), this));
 		auto* row = new QHBoxLayout();
 		_sourcePathEdit = new QLineEdit(page);
 		_sourcePathEdit->setPlaceholderText(QStringLiteral("源 Word 模板路径（.docx）"));
@@ -441,7 +442,7 @@ namespace StrengthReport
 		lay->addWidget(_sourceStatus);
 
 		lay->addWidget(new QLabel(QStringLiteral(
-			"说明：选定即执行前置检查（扩展名/占用/格式三步，与命令行提炼同口径）；"
+			"说明：选定即执行前置检查（扩展名/占用/格式三步，与命令行提炼工具一致）；"
 			"源文件全程只读，提炼不写回。"), page));
 		lay->addStretch(1);
 
@@ -500,8 +501,8 @@ namespace StrengthReport
 		_digestSummary->setReadOnly(true);
 		lay->addWidget(_digestSummary, 1);
 		lay->addWidget(new QLabel(QStringLiteral(
-			"说明：消化=资产提取+切块+规则层候选草稿生成（与命令行提炼工具 tdr_digest "
-			"同一代码路径，产物等价）；失败零产出，可返回上一步换文件。"), page));
+			"说明：消化=提取模板资产、切分内容块、生成规则层待填草稿（与命令行提炼"
+			"工具 tdr_digest 相同处理，产物一致）；失败零产出，可返回上一步换文件。"), page));
 		return page;
 	}
 
@@ -520,26 +521,38 @@ namespace StrengthReport
 		lay->addWidget(_d18Area);
 
 		_rulesTable = new QTableWidget(page);
-		_rulesTable->setColumnCount(6);
+		//【工况感知 03 §3.1-37/FR-11】增"图号"列（index 3）：figure_no+sub_index 直显
+		//（空="—"+"黄点" tooltip 提示重新消化）；键名/策略/备注列右移一位
+		_rulesTable->setColumnCount(7);
 		_rulesTable->setHorizontalHeaderLabels(QStringList{
 			QStringLiteral("确认"), QStringLiteral("类型"), QStringLiteral("匹配文字"),
-			QStringLiteral("建议键名"), QStringLiteral("缺项策略"), QStringLiteral("备注") });   //WO-6/P-10：缩短防首尾裁字（96~100 < 需118/136/154）；"（可编辑）"语义移列头 tooltip
+			QStringLiteral("图号"), QStringLiteral("建议键名"), QStringLiteral("缺项策略"),
+			QStringLiteral("备注") });   //WO-6/P-10：缩短防首尾裁字（96~100 < 需118/136/154）；"（可编辑）"语义移列头 tooltip
 		_rulesTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
-		_rulesTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
+		_rulesTable->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Stretch);
 		_rulesTable->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::SelectedClicked);
 		//FR-06：缩短掉的"（可编辑）"语义移列头 tooltip（信息不丢；悬停展示，零布局影响）
-		_rulesTable->horizontalHeaderItem(3)->setToolTip(QStringLiteral(
-			"建议键名（可编辑）：双击或选中后可直接修改该列单元格"));
+		//【R1-F12/B-19】交互=点开候选或直接键入（该列现为可编辑下拉，"双击"已不成立）
+		_rulesTable->horizontalHeaderItem(4)->setToolTip(QStringLiteral(
+			"建议键名（可编辑）：下拉选择或直接键入（可选清单外自定义键）"));
 		_rulesTable->setSelectionBehavior(QAbstractItemView::SelectRows);
 		lay->addWidget(_rulesTable, 2);
 
 		lay->addWidget(new QLabel(QStringLiteral(
 			"循环章/表格槽行组声明（只读预览；高级编辑可用命令行规则层文本工具 "
-			"tdr_rules get/put 取出/回填）；图片/表格槽锚点以坐标简写呈现"
-			"（表格[字面] 行列、空段 块号）："), page));
+			"tdr_rules get/put 取出/回填）；图片/表格槽的定位方式以简写呈现"
+			"（表格：匹配文字+行列、空段：块号）："), page));
 		_loopPreview = new QPlainTextEdit(page);
 		_loopPreview->setReadOnly(true);
 		lay->addWidget(_loopPreview, 1);
+		//【工况感知 03 §3.1-38/FR-04】废弃章勾选可调区：探测命中的工况N 章/既有废弃章
+		//勾选可调（取消勾=保留该章、勾选=并入 dead_chapters），写回 _rulesDoc 经
+		//applyRulesEdits 同款落盘链（rules_edit.json；编辑落盘即标脏=步④强制重跑）
+		_loopAdjustArea = new QWidget(page);
+		_loopAdjustLay = new QVBoxLayout(_loopAdjustArea);
+		_loopAdjustLay->setContentsMargins(0, 0, 0, 0);
+		_loopAdjustArea->setVisible(false);
+		lay->addWidget(_loopAdjustArea);
 
 		_rulesStatus = new QLabel(page);
 		_rulesStatus->setTextFormat(Qt::RichText);
@@ -616,7 +629,7 @@ namespace StrengthReport
 		lay->addWidget(new QLabel(QStringLiteral(
 			"说明：中间产物全程在临时目录，此步才写入最终路径（中途取消不会留下半成品）；"
 			"完成向导后写入主对话框加载栏并自动重新检查。"
-			"\n试导出产物为临时文件，完成向导时即删除；定版前请在 Word 核对后自行复制留存核对件。"
+			"\n试导出产物为临时文件，完成向导时即删除；定版前请在 Word 中核对，并自行复制留存一份核对用副本。"
 			"\n老容器升级请使用命令行半自动迁移工具（tdr_digest upgrade_container："
 			"重消化+新旧差异报告）。"), page));
 		lay->addStretch(1);
@@ -904,6 +917,7 @@ namespace StrengthReport
 		for (const QJsonValue& v : warns)
 			_digestWarns.append(v.toString());
 		_literalReport = rep.value(QStringLiteral("literal_report")).toArray();
+		_loopEvidence = rep.value(QStringLiteral("loop_detect_evidence")).toArray();   //【工况感知/38】
 		const QJsonObject stats = rep.value(QStringLiteral("stats")).toObject();
 		const QJsonObject hlAcc = stats.value(QStringLiteral("highlight_accounting")).toObject();
 
@@ -916,13 +930,13 @@ namespace StrengthReport
 		lines.append(QStringLiteral("高亮统计：%1（%2）")
 			.arg(hlAcc.value(QStringLiteral("accounted")).toInt())
 			.arg(hlAcc.value(QStringLiteral("formula")).toString()));
-		lines.append(QStringLiteral("高亮跨度：%1 / 唯一短语：%2 / 候选待确认：%3")
+		lines.append(QStringLiteral("高亮片段：%1 / 唯一短语：%2 / 候选待确认：%3")
 			.arg(stats.value(QStringLiteral("highlight_spans")).toInt())
 			.arg(stats.value(QStringLiteral("unique_phrases")).toInt())
 			.arg(stats.value(QStringLiteral("candidates_for_confirm")).toInt()));
 		lines.append(QStringLiteral("---- 特性告警清单（%1 条）----").arg(_digestWarns.size()));
 		for (const QString& w : _digestWarns)
-			lines.append(QStringLiteral("  [warn] %1").arg(w));
+			lines.append(QStringLiteral("  [告警] %1").arg(w));
 		//非高亮需处置字面报告（按 item 分组计数）
 		QMap<QString, int> litGroups;
 		for (const QJsonValue& v : _literalReport)
@@ -1010,6 +1024,27 @@ namespace StrengthReport
 			const QString keyDesc = bindingKeyDescription(bind);
 			const QString bindTip = QStringLiteral("键名说明：%1")
 				.arg(keyDesc.isEmpty() ? bind : keyDesc);
+			//【工况感知/FR-11】图号列（figure_no+sub_index 直显；空="—"+黄点 tooltip
+			//提示重新消化模板获得图号——FR-13③ 降级语义在 D-18 即可见）
+			const QString figure = slot.value(QStringLiteral("figure_no")).toString()
+				+ slot.value(QStringLiteral("sub_index")).toString();
+			QTableWidgetItem* figItem = new QTableWidgetItem(figure.isEmpty()
+				? QStringLiteral("—") : figure);
+			figItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+			if (figure.isEmpty() && kind == QStringLiteral("image"))
+			{
+				figItem->setText(QStringLiteral("● —"));
+				figItem->setForeground(QColor(0xB8, 0x86, 0x0B));
+				figItem->setToolTip(QStringLiteral("无图号（旧容器或模板中未找到题注）——"
+					"截图文件名将改用槽位名称，重新消化模板可获得图号"));
+			}
+			else
+			{
+				figItem->setToolTip(figure.isEmpty()
+					? QStringLiteral("非图片槽无图号")
+					: QStringLiteral("图号/子图序（截图按图号命名）"));
+			}
+			_rulesTable->setItem(i, 3, figItem);
 			if (isText)
 			{
 				auto* bindCombo = new QComboBox(_rulesTable);
@@ -1024,7 +1059,7 @@ namespace StrengthReport
 						bindCombo->setToolTip(QStringLiteral("键名说明：%1")
 							.arg(desc.isEmpty() ? text : desc));
 					});
-				_rulesTable->setCellWidget(i, 3, bindCombo);
+				_rulesTable->setCellWidget(i, 4, bindCombo);
 			}
 			else
 			{
@@ -1033,16 +1068,16 @@ namespace StrengthReport
 				//T2（最小形态）：建议键名格挂字典 tooltip——作者在编辑点即见键语义；
 				//未知键 tooltip 显示键名原文（不静默失实）
 				bindItem->setToolTip(bindTip);
-				_rulesTable->setItem(i, 3, bindItem);
+				_rulesTable->setItem(i, 4, bindItem);
 			}
 			_initialBinds.append(bind);
-			//列 4 缺项策略（仅 text 槽可改；默认=草稿值或"留-"）
+			//列 5 缺项策略（仅 text 槽可改；默认=草稿值或"留-"）
 			QString policy = slot.value(QStringLiteral("missing_policy")).toString();
 			if (isText)
 			{
 				auto* combo = new QComboBox(_rulesTable);
 				combo->addItem(QStringLiteral("留\"-\"并告警"));
-				combo->addItem(QStringLiteral("保留模板原文"));
+				combo->addItem(QStringLiteral("保留模板高亮原文"));
 				combo->addItem(QStringLiteral("阻断导出"));
 				int cur = 0;
 				if (policy == QStringLiteral("keep_highlight"))
@@ -1050,11 +1085,11 @@ namespace StrengthReport
 				else if (policy == QStringLiteral("block_export"))
 					cur = 2;
 				combo->setCurrentIndex(cur);
-				_rulesTable->setCellWidget(i, 4, combo);
+				_rulesTable->setCellWidget(i, 5, combo);
 			}
 			else
 			{
-				_rulesTable->setItem(i, 4, new QTableWidgetItem(
+				_rulesTable->setItem(i, 5, new QTableWidgetItem(
 					policy.isEmpty() ? QStringLiteral("—") : policyDisplay(policy)));
 			}
 			_initialPolicies.append(policy);
@@ -1065,7 +1100,7 @@ namespace StrengthReport
 				+ (note.isEmpty() ? QString() : QStringLiteral("；") + note);
 			QTableWidgetItem* noteItem = new QTableWidgetItem(note);
 			noteItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-			_rulesTable->setItem(i, 5, noteItem);
+			_rulesTable->setItem(i, 6, noteItem);
 		}
 
 		rebuildD18Area();
@@ -1107,7 +1142,7 @@ namespace StrengthReport
 		if (totalItems > shown)
 			html += QStringLiteral("<span style='color:#B8860B;'>· …等 %1 项（此处仅列前 %2 项，"
 				"完整清单见步②消化报告的文字报告分组）</span><br/>").arg(totalItems).arg(shown);
-		html += QStringLiteral("<span style='color:#B8860B;'>· 表8 行组绑定值落组首行"
+		html += QStringLiteral("<span style='color:#B8860B;'>· 表8 行组的取值写在组首行"
 			"——定版前请人工确认</span>");
 		_d18Area->setText(html);
 	}
@@ -1142,7 +1177,7 @@ namespace StrengthReport
 					.arg(rw.value(QStringLiteral("match")).toString(),
 						rw.value(QStringLiteral("rewrite_to")).toString()));
 			}
-			lines.append(QStringLiteral("  实例键：%1  实例绑定：%2")
+			lines.append(QStringLiteral("  实例数据键：%1  各实例对应键：%2")
 				.arg(loop.value(QStringLiteral("instance_key")).toString(),
 					loop.value(QStringLiteral("instance_binding")).toString()));
 		}
@@ -1157,16 +1192,22 @@ namespace StrengthReport
 			QStringList tpl;
 			for (const QJsonValue& t : rowTpl)
 				tpl.append(QString::number(t.toInt()));
-			const QString rowLine = QStringLiteral("[表格槽 %1] 行模板=[%2]  grow=%3  shrink=%4")
+			//行数增减策略为枚举值（copy_row_template/delete_extra_rows），直出英文
+			//协议值=黑话，按既有先例翻人话（未知值兜底显示原文不静默失实）
+			const QString growLine = slot.value(QStringLiteral("grow")).toString();
+			const QString shrinkLine = slot.value(QStringLiteral("shrink")).toString();
+			const QString rowLine = QStringLiteral("[表格槽 %1] 行模板=[%2]  行数不够时=%3  行多余时=%4")
 				.arg(anchor.value(QStringLiteral("match")).toString())
 				.arg(tpl.join(QStringLiteral(",")),
-					slot.value(QStringLiteral("grow")).toString(),
-					slot.value(QStringLiteral("shrink")).toString());
+					growLine == QStringLiteral("copy_row_template")
+						? QStringLiteral("按行模板补行") : growLine,
+					shrinkLine == QStringLiteral("delete_extra_rows")
+						? QStringLiteral("删除多余行") : shrinkLine);
 			lines.append(rowLine);
 			const QJsonObject group = slot.value(QStringLiteral("row_group")).toObject();
 			if (!group.isEmpty())
 			{
-				lines.append(QStringLiteral("  行组：merge_col=%1 restart_row=%2")
+				lines.append(QStringLiteral("  行组：合并列=第%1列 组首行=第%2行")
 					.arg(group.value(QStringLiteral("merge_col")).toInt())
 					.arg(group.value(QStringLiteral("restart_row")).toInt()));
 			}
@@ -1178,11 +1219,116 @@ namespace StrengthReport
 				colBinds.append(QStringLiteral("c%1=%2").arg(col.value(QStringLiteral("col")).toInt())
 					.arg(col.value(QStringLiteral("bind")).toString()));
 			}
-			lines.append(QStringLiteral("  列绑定：%1").arg(colBinds.join(QStringLiteral("  "))));
+			lines.append(QStringLiteral("  各列键名：%1").arg(colBinds.join(QStringLiteral("  "))));
+		}
+		//【工况感知/FR-04/38】探测依据行（digest 报告 loop_detect_evidence——逐章
+		//标题/剥章号形态/是否命中工况N 模式/体文本长度/是否入 dead；B1 白名单断言
+		//依赖的报告新字段在此可视化）
+		for (const QJsonValue& v : _loopEvidence)
+		{
+			const QJsonObject e = v.toObject();
+			lines.append(QStringLiteral("  判断依据：章%1 %2 已去章号=%3 标题为\"工况N\"式=%4 正文字数=%5 已按废弃章处理=%6")
+				.arg(e.value(QStringLiteral("chapter")).toInt())
+				.arg(e.value(QStringLiteral("heading")).toString(),
+					e.value(QStringLiteral("stripped")).toString(),
+					e.value(QStringLiteral("matched")).toBool() ? QStringLiteral("是") : QStringLiteral("否"))
+				.arg(e.value(QStringLiteral("body_len")).toInt())
+				.arg(e.value(QStringLiteral("dead")).toBool() ? QStringLiteral("是") : QStringLiteral("否")));
 		}
 		if (lines.isEmpty())
 			lines.append(QStringLiteral("（本模板无循环章/表格行组声明）"));
 		_loopPreview->setPlainText(lines.join(QLatin1Char('\n')));
+		//——废弃章勾选可调区（终点候选=探测命中章∪既有废弃章；勾选=入 dead_chapters）——
+		if (_loopAdjustLay != nullptr)
+		{
+			for (QCheckBox* cb : _deadChecks)
+				cb->deleteLater();
+			_deadChecks.clear();
+			QList<QPair<QString, bool>> items;   //(章标题, 当前是否 dead)
+			QSet<QString> seen;
+			for (const QJsonValue& v : loops)
+			{
+				const QJsonArray dead = v.toObject().value(QStringLiteral("dead_chapters")).toArray();
+				for (const QJsonValue& d : dead)
+				{
+					const QString n = d.toString();
+					if (!n.isEmpty() && !seen.contains(n))
+					{
+						seen.insert(n);
+						items.append(qMakePair(n, true));
+					}
+				}
+			}
+			for (const QJsonValue& v : _loopEvidence)
+			{
+				const QJsonObject e = v.toObject();
+				const QString h = e.value(QStringLiteral("heading")).toString();
+				if (!h.isEmpty() && !seen.contains(h))
+				{
+					seen.insert(h);
+					items.append(qMakePair(h, false));
+				}
+			}
+			if (items.isEmpty() || loops.isEmpty())
+			{
+				_loopAdjustArea->setVisible(false);
+			}
+			else
+			{
+				for (const auto& it : items)
+				{
+					QCheckBox* cb = new QCheckBox(
+						QStringLiteral("废弃章（导出时整章移除）：%1").arg(it.first),
+						_loopAdjustArea);
+					cb->setChecked(it.second);
+					_loopAdjustLay->addWidget(cb);
+					_deadChecks.append(cb);
+					QObject::connect(cb, &QCheckBox::toggled, this,
+						[this]() { applyDeadChapterEdits(); });
+				}
+				_loopAdjustArea->setVisible(true);
+			}
+		}
+	}
+
+	void mStrengthReportImportWizard::applyDeadChapterEdits()
+	{
+		//【工况感知/38】废弃章勾选写回：勾选集→loop_chapters[0].dead_chapters；
+		//落盘链与 applyRulesEdits 同款（写 rules_edit.json+标脏=步④强制重跑）。
+		//重入防御：rebuildLoopPreview 重建勾选框期间先 deleteLater 后新建，新框
+		//setChecked 先于 toggled 连接建立，无递归
+		if (!_rulesDoc.isObject() || _deadChecks.isEmpty())
+			return;
+		QJsonObject root = _rulesDoc.object();
+		QJsonArray loops = root.value(QStringLiteral("loop_chapters")).toArray();
+		if (loops.isEmpty())
+			return;
+		QStringList dead;
+		for (QCheckBox* cb : _deadChecks)
+		{
+			if (cb != nullptr && cb->isChecked())
+			{
+				const QString t = cb->text();
+				dead.append(t.mid(t.indexOf(QStringLiteral("：")) + 1));
+			}
+		}
+		QJsonObject loop = loops.at(0).toObject();
+		QJsonArray deadArr;
+		for (const QString& d : dead)
+			deadArr.append(d);
+		loop.insert(QStringLiteral("dead_chapters"), deadArr);
+		loops.replace(0, loop);
+		root.insert(QStringLiteral("loop_chapters"), loops);
+		_rulesDoc = QJsonDocument(root);
+		QFile file(_rulesEditPath);
+		if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+		{
+			file.write(_rulesDoc.toJson(QJsonDocument::Indented));
+			file.close();
+		}
+		_validated = false;   //WZ-02 同口径：编辑落盘即标脏（步④重跑 put+validate）
+		_trialOk = false;
+		rebuildLoopPreview();
 	}
 
 	bool mStrengthReportImportWizard::applyRulesEdits(QString& err)
@@ -1210,19 +1356,21 @@ namespace StrengthReport
 			QJsonObject slot = slotsArr.at(i).toObject();
 			if (slot.value(QStringLiteral("kind")).toString() != QStringLiteral("text"))
 				continue;
-			//列 3 建议键名：text 槽格=可编辑下拉（取 currentText），兼容回退 item text
+			//列 4 建议键名：text 槽格=可编辑下拉（取 currentText），兼容回退 item text
+			//【工况感知】列索引随图号列插入右移一位（3→4/4→5）
 			const QString bind = [this, i]()
 			{
-				if (auto* bindCombo = qobject_cast<QComboBox*>(_rulesTable->cellWidget(i, 3)))
+				if (auto* bindCombo = qobject_cast<QComboBox*>(_rulesTable->cellWidget(i, 4)))
 					return bindCombo->currentText().trimmed();
-				QTableWidgetItem* bindItem = _rulesTable->item(i, 3);
+				QTableWidgetItem* bindItem = _rulesTable->item(i, 4);
 				return bindItem != nullptr ? bindItem->text().trimmed() : QString();
 			}();
 			if (bind.isEmpty() || !bindRe.match(bind).hasMatch())
 			{
 				//WZ-05：示例改为正则可接受的形态（custom.* 不匹配全限定正则，不再举例）
-				problems.append(QStringLiteral("第 %1 行键名非法：\"%2\"（非空，全限定形态 "
-					"如 conclusion.verdict / custom.备注名；同字符集：字母/数字/下划线，点分层）")
+				problems.append(QStringLiteral("第 %1 行键名非法：\"%2\"（不能为空，"
+					"形如 conclusion.verdict / custom.备注名：只允许字母/数字/下划线，"
+					"可用点分层级）")
 					.arg(i + 1).arg(bind));
 				continue;
 			}
@@ -1230,7 +1378,7 @@ namespace StrengthReport
 				editsChanged = true;
 			slot.insert(QStringLiteral("bind"), bind);
 			//缺项策略：仅在用户改动时写键（草稿未显式声明的槽保持缺省语义，最小 diff）
-			QComboBox* combo = qobject_cast<QComboBox*>(_rulesTable->cellWidget(i, 4));
+			QComboBox* combo = qobject_cast<QComboBox*>(_rulesTable->cellWidget(i, 5));
 			if (combo != nullptr)
 			{
 				const QString cur = policyValue(combo->currentIndex());
@@ -1244,7 +1392,7 @@ namespace StrengthReport
 		}
 		if (!problems.isEmpty())
 		{
-			err = QStringLiteral("键名初步检查未过（%1 条，修正后再试；最终检查在下一步「回填并检查」）：\n%2")
+			err = QStringLiteral("键名初步检查未通过（%1 条，修正后再试；最终检查在下一步「回填并检查」）：\n%2")
 				.arg(problems.size()).arg(problems.join(QStringLiteral("\n")));
 			return false;
 		}
@@ -1300,7 +1448,7 @@ namespace StrengthReport
 		lines.append(QStringLiteral("  样例数据集：%1").arg(
 			QDir(_tmpRoot).absoluteFilePath(QStringLiteral("trial_sample.docx"))));
 		lines.append(QStringLiteral("请在 Word 中打开核对样式与 F9 刷新目录后再定版；"
-			"导出告警（缺项留空）属缺项策略预期行为。"));
+			"导出告警（缺项留空）属预期行为：留空处导出时显示“-”并在汇总中提醒。"));
 		_trialReport->setPlainText(lines.join(QLatin1Char('\n')));
 		setStepStatus(_trialStatus, true, QStringLiteral("试导出完成（两种数据均通过）"));
 	}
@@ -1395,6 +1543,7 @@ namespace StrengthReport
 			_templateId.clear();
 			_digestWarns.clear();
 			_literalReport = QJsonArray();
+			_loopEvidence = QJsonArray();
 		}
 		if (fromStep <= 2)
 			_rulesLoaded = false;
@@ -1435,10 +1584,10 @@ namespace StrengthReport
 			if (toolsDir.isEmpty() || pythonExe.isEmpty())
 			{
 				const QString why = toolsDir.isEmpty() ? toolsErr
-					: QStringLiteral("未找到可用的 python 解释器（已探测：%1）").arg(searched.join("; "));
+					: QStringLiteral("未找到可用的 python 解释器（已尝试：%1）").arg(searched.join("; "));
 				abortChain(why);
-				setStepStatus(_digestStatus, false, QStringLiteral("工具定位失败：%1").arg(why));
-				_digestSummary->setPlainText(QStringLiteral("工具定位失败（未开始消化）：\n%1").arg(why));
+				setStepStatus(_digestStatus, false, QStringLiteral("找不到工具程序：%1").arg(why));
+				_digestSummary->setPlainText(QStringLiteral("找不到工具程序（未开始消化）：\n%1").arg(why));
 				updateNavButtons();
 				return;
 			}
@@ -1455,7 +1604,7 @@ namespace StrengthReport
 			const QString pythonExe = mStrengthReportEngineRunner::resolvePythonExe();
 			if (toolsDir.isEmpty() || pythonExe.isEmpty())
 			{
-				setStepStatus(_rulesStatus, false, QStringLiteral("工具定位失败：%1")
+				setStepStatus(_rulesStatus, false, QStringLiteral("找不到工具程序：%1")
 					.arg(toolsDir.isEmpty() ? toolsErr : QStringLiteral("未找到可用的 python 解释器")));
 				updateNavButtons();
 				return;
@@ -1476,7 +1625,7 @@ namespace StrengthReport
 			const QString emptyDataset = toolsDir + QStringLiteral("/tdr_empty_dataset.json");
 			if (toolsDir.isEmpty() || pythonExe.isEmpty() || !QFile::exists(emptyDataset))
 			{
-				setStepStatus(_validateStatus, false, QStringLiteral("工具定位失败：%1")
+				setStepStatus(_validateStatus, false, QStringLiteral("找不到工具程序：%1")
 					.arg(toolsDir.isEmpty() ? toolsErr : QStringLiteral("空数据集缺失（%1）").arg(emptyDataset)));
 				updateNavButtons();
 				return;
@@ -1511,7 +1660,7 @@ namespace StrengthReport
 					why = QStringLiteral("未找到可用的 python 解释器");
 				else
 					why = engineErr;
-				setStepStatus(_trialStatus, false, QStringLiteral("工具定位失败：%1").arg(why));
+				setStepStatus(_trialStatus, false, QStringLiteral("找不到工具程序：%1").arg(why));
 				updateNavButtons();
 				return;
 			}

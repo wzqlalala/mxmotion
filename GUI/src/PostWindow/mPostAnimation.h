@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 //解决中文乱码
 #pragma execution_character_set("utf-8")
 
@@ -14,7 +14,6 @@
 #include "mCalcLineEdit.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostAnimationRendData.h"
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -24,7 +23,11 @@ using namespace MechMainWindow;
 
 namespace PostData
 {
-	class mPostDataBase;
+}
+
+namespace postbridge
+{
+	class PostCorpusQuery;   // P4-b 中稳组 T3 换源：q 薄壳查询接口（前置声明，实参经 .cpp 完整类型使用）
 }
 
 namespace MechPreData
@@ -164,7 +167,6 @@ namespace PostWindow
 		QString									_lastViewname{};				//上一次激活视口
 		QList<int>								_frameIndexes{};				// 帧索引
 		mxr::PostMode							_animationType{};				// 生成的动画类型
-		PostData::mPostAnimationRendData*			_animationRendData{};			// 后处理动画数据
 		int									_currentFrameId{};				// 当前帧
 		int									_startFrameId{};				// 起始帧
 		int										_endFrameId{};					// 结束帧
@@ -176,13 +178,10 @@ namespace PostWindow
 		bool									_isHideFailedElement{ true };	// 是否隐藏失效单元
 
 		//生成阶段按帧处理失效单元隐藏（供 autoGenerateAnimation/customGenerateAnimation 复用）
-		void applyHideFailedElementForFrame(PostData::mPostDataBase* postDB,
-			mxr::REBUILD_PostRend* postRend,
-			mxr::PostFrameDataProxy* frameDataProxy, int frame,
-			const std::set<int>& lastLoseEles);
+
 
 		//切换动画节点时从guidata恢复面板运行时状态（帧设置、动画类型、帧索引）
-		void restoreAnimationState(MechPreData::mPostGUIData* guidata, PostData::mPostDataBase* postDB);
+		void restoreAnimationState(MechPreData::mPostGUIData* guidata);
 		//【FR-07】旧 GUI 直驱定时器成员已随旧 tick 链删除（unify-anim-playback：创建/
 		//连接/stop 兜底全链清理，见上方删除注释）
 		int										_frameCountLinear{};			// 线性动画帧的总数

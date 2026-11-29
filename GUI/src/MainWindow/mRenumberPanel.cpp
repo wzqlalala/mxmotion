@@ -455,7 +455,7 @@ namespace MechMainWindow
         QHash<int, QVector3D>& _eleLabel = VMManager->getCurrentViewportPrivate()->_eleIdVertexs;
         if (_eleLabel.empty())
             return;
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         for (auto it = oldToNewNode.begin(); it != oldToNewNode.end(); ++it)
         {
             for (auto ID = it.value().begin(); ID != it.value().end(); ++ID)

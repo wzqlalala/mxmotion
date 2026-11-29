@@ -1,0 +1,28 @@
+#pragma once
+#pragma execution_character_set("utf-8")
+
+#include "MotionModelStore.h"
+#include "RigidMotion.h"
+
+#include <QString>
+#include <functional>
+#include <vector>
+
+class QDialog;
+class QWidget;
+
+namespace MxMotionExt
+{
+    // 打开真实模态振型检查器（支持自动柔性体固定接口模态 / 自由体模态及外部 MNF 模态三维云图回放与 CSV 导出）
+    MX_EXT_MOTION_EXPORT QDialog* openMotionModeInspector(QWidget* parent,
+                                     const MotionOcc::NativeMotionDocument& document,
+                                     const std::vector<MotionOcc::RigidFlexResult>& results,
+                                     const QString& importedTitle = {},
+                                     std::function<void()> onBindMnf = {});
+
+    // 对指定自动柔性体实时计算真实特征值/振型并打开模态检查器
+    MX_EXT_MOTION_EXPORT void inspectAutoFlexModesInteractive(QWidget* parent, int flexId = -1);
+
+    // 交互式导入外部 .mnf 模态中性文件并绑定运动体与转动副接口节点
+    MX_EXT_MOTION_EXPORT void importAndBindMnfInteractive(QWidget* parent, const QString& requestedPath = {}, int existingBindingId = -1);
+}

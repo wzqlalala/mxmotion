@@ -69,16 +69,6 @@ namespace MechCommon
     }
 
     /**
-     * @brief 拾取：几何面、单元、单元面
-     */
-    static  QSet<MxFunctions::PickDataType> pickGeoFaceAndElement()
-    {
-        return { MxFunctions::PickDataType::GeoFace,
-                 MxFunctions::PickDataType::Element,
-                 MxFunctions::PickDataType::ElementFace };
-    }
-
-    /**
      * @brief 拾取：几何线、几何面、单元边、单元面（用于方向拾取）
      */
     static  QSet<MxFunctions::PickDataType> pickGeoEdgeFaceAndElementEdgeSurface()
@@ -131,13 +121,5 @@ namespace MechCommon
     static  QSet<MxFunctions::PickDataType> pickGeoEdgeFaceAndElement()
     {
         return { MxFunctions::PickDataType::GeoEdge, MxFunctions::PickDataType::GeoFace, MxFunctions::PickDataType::Element };
-    }
-
-    /**
-    * @brief 拾取：几何线、几何面、单元边(部件、几何实体 暂时不需要)
-    */
-    static  QSet<MxFunctions::PickDataType> pickGeoEdgeFaceSolidAndElement()
-    {
-        return { MxFunctions::PickDataType::GeoEdge, MxFunctions::PickDataType::GeoFace,MxFunctions::PickDataType::ElementEdge/*,MxFunctions::PickDataType::GeoSolid,MxFunctions::PickDataType::Part*/};
     }
 }

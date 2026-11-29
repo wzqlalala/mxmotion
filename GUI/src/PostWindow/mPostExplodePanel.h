@@ -20,7 +20,6 @@ using namespace MechMainWindow;
 
 namespace PostData
 {
-    class mPostDataBase;
 };
 
 class QCheckBox;
@@ -98,7 +97,7 @@ namespace PostWindow
         /** 删除按钮：移除勾选条目（常驻条目不删） */
         void slot_deleteViews();
 
-        /** 行复选变化：回写条目勾选态并刷新行选中底色 */
+        /** 行复选变化：回写条目勾选态并刷新行选中底色与管理区状态行（已选计数/全选文案/删除可用性） */
         void slot_checkToggled();
 
         /** 操作列"激活/已激活"点击：切换激活爆炸图并应用到视口 */
@@ -293,9 +292,6 @@ namespace PostWindow
         QPushButton*        _btnReset{};        //复位（40）
         QPushButton*        _btnMinus{};        //−（26×26 图标钮）
         MxFunctions::mPrimaryButton* _btnPlus{};//＋（26×26 图标主蓝钮）
-
-        QPointer<PostData::mPostDataBase> _postDB;	//当前后处理数据库
-
         //--------- 语言标签登记表 ---------
         struct LabelText
         {

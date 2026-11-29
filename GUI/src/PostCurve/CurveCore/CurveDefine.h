@@ -174,6 +174,18 @@ inline QStringList chartTypeDisplayNames()
 	};
 }
 
+//图表节点树图标资源路径（按 chartType 分派，openspec
+//add-panel-contribution-analysis D8「工程树 Polar 节点专属图标」）：极坐标图
+//（chartType=3）用专属极坐标切图，其余类型（XY 0/柱状 1/复数 2/蛛网 4/三维 5）
+//维持通用图表切图逐字节不变。单源映射：消费点=CurveDocument typeIconResource
+//Chart 分支（测试直断字面路径，同 chartTypeDisplayNames 的 inline 纯函数先例）
+inline QString chartNodeIconResource(int chartType)
+{
+	return chartType == 3
+		? QStringLiteral(":/mMainWidgets/Icon/Curve/结构树/工程-极坐标.svg")
+		: QStringLiteral(":/mMainWidgets/Icon/Curve/结构树/图表.svg");
+}
+
 	//曲线单侧（X/Y）数据属性（x/y 壳子节点编辑，数据存父曲线节点）
 	//变换链：缩放系数 -> 偏移量（applyTo，已接渲染管线）-> 相位角 -> 最大/最小值
 	//裁剪（待接线），位于计权与轴刻度模式预变换之前，作用于原始数据副本
@@ -288,9 +300,14 @@ inline QStringList chartTypeDisplayNames()
 		//plot3dType=渲染序列类型（对齐弹窗"绘图类型"单选序）：
 		//0 瀑布图(WaterfallSeries) 1 三维曲线(Line3DSeries) 2 曲面(Surface3DSeries)
 		//3 柱状图(Bar3DSeries)；仅三维图下有意义，XY/柱状/复数曲线恒为默认值。
-		//plot3dRows/Cols=曲面/瀑布的规则网格行列数（rows*cols==xData.size()；
-		//线/柱状=0，渲染退化为 (N,1) 点序）——网格形状必须持久化，否则会话
-		//恢复后曲面只剩扁平点列无法还原栅格
+		//plot3dRows/Cols=网格类（0 瀑布/2 曲面/3 柱状）网格装配创建时的规则
+		//网格行列数（rows*cols==xData.size()；控制器 set3DSeriesData 校验
+		//入档）——定义曲线弹窗网格态/数学网格模式与瀑布页 FFT 实传（柱状
+		//含内，20261119 勘正口径）；**创建三维图矩阵装配仅曲面/瀑布实传**
+		//（mCreate3DPlotDlg 柱状矩阵分支 rows/cols 缺位=R58 前既有装配缺口，
+		//该路径柱状按单行序列兜底）；条带模式/曲线类型=0，渲染退化为 (N,1)
+		//点序——网格形状必须持久化，否则会话恢复后曲面只剩扁平点列无法还原
+		//栅格
 		QVector<double> zData;
 		int plot3dType = 1;
 		int plot3dRows = 0;
@@ -317,12 +334,19 @@ inline QStringList chartTypeDisplayNames()
 		bool contour = false;       //云图（按所选变量值映射色带渐变上色+画布显示色带）
 		int contourVar = 0;         //云图变量：0=x / 1=y / 2=z（渐变取值维度）
 
-		//三维色带类"显示模式"（R38，仅 plot3dType==2 曲面被 m3DChartView 消费：
-		//rebuild 建 Surface3DSeries 后 setData 下发 setDrawStyle+样式增量分流）。
-		//语义=引擎 DrawStyle 同值（Plot3DTypes.h）：0 着色曲面/1 等高线/
-		//2 着色曲面+等高线；瀑布/柱状引擎无样式 API（属性页置灰占位不提交），
-		//缺省 0=引擎默认 StyleSurface，旧快照（V4 及更早）缺省零行为变化
-		int drawStyle = 0;
+	//三维色带类"显示模式"（R38，仅 plot3dType==2 曲面被 m3DChartView 消费：
+	//rebuild 建 Surface3DSeries 后 setData 下发 setDrawStyle+样式增量分流）。
+	//语义=引擎 DrawStyle 同值（Plot3DTypes.h）：0 着色曲面/1 等高线/
+	//2 着色曲面+等高线；瀑布/柱状引擎无样式 API（属性页置灰占位不提交），
+	//缺省 0=引擎默认 StyleSurface，旧快照（V4 及更早）缺省零行为变化
+	int drawStyle = 0;
+
+	//色带类不透明度（R57，plot3dType==2 曲面与 ==0 瀑布被引擎序列消费：0..100，
+	//绘制 alpha=值/100，半透明混合绘制；缺省 100=完全不透明与旧渲染逐位一致，
+	//旧快照（V16 及更早）缺省零行为变化。不复用 areaFillOpacity——那是曲线线
+	//下填充 0..100 口径；单色/云图渐变两种着色共用本透明度；柱状行集仅颜色
+	//一行（20261113 勘正口径）不消费本字段）
+	int bandOpacity = 100;
 
 		//曲线类别（曲线统计按此过滤目标曲线；普通曲线之外的类别由对应
 		//生成功能写入，见 CurveCategory——导入/定义曲线保持 Normal 不打标）
@@ -368,6 +392,32 @@ inline QStringList chartTypeDisplayNames()
 		return CurveSourceKind::File;
 	}
 
+	//--- 二维图表出厂默认观感（20261123 样式改版，对齐用户参考图） ---
+	//默认字体一律"应用默认字体族 + 像素字号 + 常规字重"：族名不写死，取应用全局
+	//字体（main 经 UiMetrics::uiFontFamily 设为非衬线 UI 字体族：微软雅黑→黑体→
+	//微软正黑→等线→思源黑体探测链；本头文件被无头单测直接编译、不链 MxFunctions，
+	//故不在此处显式取族名）。改版前按原型口径取 28/20/16px 加粗、文字与边框纯黑：
+	//字体/颜色是建图时写入节点的文档属性，已保存的旧会话/模板中未定制的图表保留
+	//当时写入值、不做迁移（迁移须升快照/模板版本号，旧构建将打不开新档），新建
+	//图表一律走本组默认。
+	//绘图选项/创建流程各"默认"字体的唯一来源：mDrawingOptions 建图写入与参数栏/
+	//属性编辑器各字体按钮的"默认"回显基准共用——未显式选择字体时显示"默认"并
+	//使用这里的预写值，用户选择后用所选值
+	inline QFont chartDefaultFont(int pixelSize)
+	{
+		QFont f; f.setPixelSize(pixelSize); return f;
+	}
+	inline QFont headerDefaultFont()     { return chartDefaultFont(20); }   //页眉
+	inline QFont footerDefaultFont()     { return chartDefaultFont(12); }   //页脚
+	inline QFont axisTitleDefaultFont()  { return chartDefaultFont(11); }   //X/Y 轴标题
+	inline QFont tickLabelDefaultFont()  { return chartDefaultFont(10); }   //刻度数字
+	inline QFont legendDefaultFont()     { return chartDefaultFont(10); }   //图例
+	//默认墨色：页眉/页脚/轴标题/刻度数字/图例文字与边框、画布闭合边框、轴刻度线
+	//共用同一深灰（参考图为单一墨色的细线/小字号，不以纯黑压重）
+	inline QColor chartInkColor() { return QColor(0x59, 0x59, 0x59); }
+	//默认网格色（主/次网格同色 1px 实线）
+	inline QColor chartDefaultGridColor() { return QColor(228, 228, 228); }
+
 	//坐标轴数据（XAxis/YAxis/YAxis2 节点共用，设计图05~07）
 	//刻度模式采用"数据预变换+线性轴"策略（复刻 NVHCurveWgt 原型语义）：
 	//模型存原始数据，渲染层按 scaleMode 变换后交给 PlotView 线性轴，
@@ -376,15 +426,15 @@ inline QStringList chartTypeDisplayNames()
 	{
 		QString title;             //轴标题
 		bool titleVisible = true;  //名称（轴标题）可见性（属性编辑器"名称可见性"，渲染清空标题实现）
-		QColor titleColor = QColor(0, 0, 0); //名称颜色（属性编辑器"颜色"，渲染映射 AxisSettings.titleColor）
+		QColor titleColor = chartInkColor(); //名称颜色（属性编辑器"颜色"，渲染映射 AxisSettings.titleColor；默认=出厂墨色）
 		bool visible = true;       //轴显隐
 		int scaleMode = 0;         //刻度模式：0 Linear / 1 Logarithmic(log10) / 2 dB20 / 3 dB10
 		int weightMode = 0;        //计权：0无/1A/2B/3C/4U（U=unweighted 与无等效；全刻度模式生效，渲染层现算，见 mCurveWeighting.h）
 		bool autoScale = true;     //自动范围（false 时使用 min/max；自动时精确贴合数据边界：左/下=数据最小值，右/上=数据最大值）
 		double min = 0.0;          //手动范围下限
 		double max = 10.0;         //手动范围上限
-	    QFont titleFont;           //轴标题字体（pch 创建时来自绘图选项 xFont/yFont）
-	    QFont labelFont;           //刻度数字字体（原型为 9pt 常规体）
+	    QFont titleFont = axisTitleDefaultFont();   //轴标题字体（默认=出厂默认；pch 创建时由绘图选项 xFont/yFont 写入）
+	    QFont labelFont;           //刻度数字字体（默认构造=未显式选择，渲染按出厂默认 tickLabelDefaultFont；用户选过后用所选值）
 	    QString unit;              //单位（显示用，渲染接线下一期：追加到轴标题）
 	    double offset = 0.0;       //缩放补偿（数据整体平移，渲染接线下一期）
 	    double majorStep = 10.0;   //固定步长（固定步长法的主刻度间距，绝对倍数对齐；<=0=引擎自动）
@@ -400,46 +450,39 @@ inline QStringList chartTypeDisplayNames()
 	    QVector<double> tickValues;  //列表标注法主刻度值列表（tickGenMode 2=列表标注法，2d-chart-split-align；界内成员落主刻度，空表回落自动）
     };
 
-	//绘图选项/创建流程各"默认"字体的唯一来源（像素字号/加粗为原型约定）。
-	//mDrawingOptions 建图写入与参数栏/属性编辑器各字体按钮的"默认"回显基准
-	//共用：未显式选择字体时显示"默认"并使用这里的预写值，用户选择后用所选值
-	inline QFont headerDefaultFont()
+	//刻度数字字体的有效值（渲染消费侧统一入口）：模型默认构造（=未显式选择）
+	//取出厂默认 tickLabelDefaultFont，用户选过用所选值。判据须用默认字体值整体
+	//比较——family() 对未设族名的字体返回解析出的应用默认族名（非空），不能
+	//用作"未选"判据
+	inline QFont effectiveTickLabelFont(const CurveAxisData& a)
 	{
-		QFont f; f.setPixelSize(28); f.setBold(true); return f;   //页眉
-	}
-	inline QFont footerDefaultFont()
-	{
-		QFont f; f.setPixelSize(20); f.setBold(true); return f;   //页脚
-	}
-	inline QFont axisTitleDefaultFont()
-	{
-		QFont f; f.setPixelSize(16); f.setBold(true); return f;   //X/Y 轴标题
-	}
-	//图例默认字体（渲染层加粗，对齐原型）。模型默认值与图例属性页字体按钮的
-	//"默认"回显基准共用此值（按钮见 mCurveFontButton）
-	inline QFont legendDefaultFont()
-	{
-		return QFont(QStringLiteral("Microsoft YaHei"), 9);
+		static const QFont kUnsetFont;
+		return a.labelFont == kUnsetFont ? tickLabelDefaultFont() : a.labelFont;
 	}
 
 	//图例数据（Legend 节点；属性编辑器弹窗双击图例空白/右键"编辑"激活）
 	struct CurveLegendData
 	{
 		bool visible = true;
-		bool autoPosition = true;     //自动定位（true=四角自动避让曲线，优先图内右上角；勾选时编辑器隐藏图例位置行）
+		bool autoPosition = false;    //自动定位（20261125 拍板：默认不勾选，未拖拽过=图内-右上角生效；
+		                              //true=四角自动避让曲线，优先图内右上角；勾选时编辑器隐藏图例位置行）
 		int position = 2;             //图例位置：0图内-左上 1图内-左下 2图内-右上 3图内-右下 4图内-用户自定义
 		                              //            5图外-顶部 6图外-底部 7图外-左侧 8图外-右侧（引擎外置图例经 Qwt insertLegend 托管）
 		double posX = 80.0;           //用户自定义位置X（画布百分比0-100，position=4时生效）
 		double posY = 10.0;           //用户自定义位置Y（同上）
 		int borderStyle = 1;          //边框样式：0无 1实线 2虚线 3划线(长虚线) 4点划线
 		double borderWidth = 1.0;     //边框线宽（px，参数栏/属性编辑器"边框线宽"行）
-		QColor borderColor = QColor(0, 0, 0);        //边框颜色
-		QFont font = legendDefaultFont(); //图例字体（渲染层加粗，对齐原型）
+		QColor borderColor = chartInkColor();        //边框颜色（默认=出厂墨色）
+		QFont font = legendDefaultFont(); //图例字体（默认=出厂默认，渲染按模型字体原样不加粗）
 		int textColorMode = 0;        //曲线文本色：0跟随曲线颜色 1自定义（选自定义时编辑器显示文本颜色行）
-		QColor textColor = QColor(0, 0, 0);          //文本颜色（textColorMode=1时生效）
-		QColor bgColor = QColor(255, 255, 255, 200); //背景填充色（默认白底半透明）
-		int leaderPos = 0;            //引线位置（线样图标相对文字）：0左侧 1下方
-	};
+	QColor textColor = chartInkColor();          //文本颜色（textColorMode=1时生效；默认=出厂墨色）
+	//背景填充色（20261125 拍板）：无效=“默认”，图例背景取所属图表节点背景色
+	//（effectiveLegendBgColor）；有效=“用户自定义”色（含 alpha）。出厂=默认；旧档/
+	//旧模板里存的旧出厂白半透明 QColor(255,255,255,200) 是有效色，读入即“用户
+	//自定义”（旧档不迁移，同 autoPosition 先例）
+	QColor bgColor;
+	int leaderPos = 0;            //引线位置（线样图标相对文字）：0左侧 1下方
+};
 
 	//页眉/页脚数据（Header/Footer 节点）
 	//页眉文本约定：pch 创建时取首条曲线名（复刻原型 firstLabel 行为）
@@ -449,17 +492,18 @@ inline QStringList chartTypeDisplayNames()
 		bool visible = false;
 		QString text;
 		int align = 0;             //对齐：0居中 1左 2右（原型 headerAlign/footerAlign）
-		QFont font;                //字体（原型 headerFont/footerFont，一级标题）
+		QFont font = headerDefaultFont(); //字体（一级标题；默认=出厂页眉默认。页眉/页脚共用本结构：页脚字号另定，图表节点建立时按类型改写为 footerDefaultFont，见 CurveDocument::createNode）
 		//二级/三级标题字体（编辑字符弹窗按行分级）：族名为空=未显式选择，
-		//属性页按钮回显"默认"，渲染按一级字号依级缩小 4（二级 -4/三级 -8）
+		//属性页按钮回显"默认"，渲染按一级字号依级等比缩小（见 mCurveChartView
+		//的 scaledLevelFont）
 		QFont font2;
 		QFont font3;
 		//强调行（需求02表头层级：NVH 产出图表第 2 行标题加粗+字号放大）：
 		//0 起的行号，-1=无强调行走通用分级（第 2 行起依级缩小）。页脚暂不用，
 		//序列化对称占位（快照 V3 追加字段）
 		int emphLine = -1;
-		QColor color = QColor(0, 0, 0);   //文字颜色（kHeaderColor/kFooterColor，已接线渲染：
-		                                  //引擎条带逐行颜色，选中态高亮优先、未选中=模型色/无效兜底黑）
+		QColor color = chartInkColor();   //文字颜色（kHeaderColor/kFooterColor，已接线渲染：
+		                                  //引擎条带逐行颜色，选中态高亮优先、未选中=模型色/无效兜底出厂墨色）
 	};
 
 	//基准线数据（Baseline 节点）
@@ -527,9 +571,14 @@ inline QStringList chartTypeDisplayNames()
 		bool borderShow = true;              //显示边框（R42 二期：3D 画布注释项边框显隐开关；
 		                                     //2D 注释渲染暂不消费零影响；会话快照 V6 起持久化，
 		                                     //V5 及更早快照读入缺省 true）
-		bool autoPos = false;                //自动定位（按策略移动注释文本框）
-		int autoAnchor = 0;                  //自动定位策略：0不重叠 1左上 2右上 3左中 4居中 5右中 6左下 7正下 8右下
-		double autoOffset = 3.0;             //自动定位偏移（注释文本框到点的距离，px）
+		//定位（20261125 拍板改版）：autoPos=false=勾选"自由定位"（出厂默认），框位
+		//就是 posX/posY，鼠标拖到哪就是哪；true=取消勾选，属性页显示"定位策略"。
+		//策略是一次性命令——选择时由视图算出框位（mCurveChartView::
+		//queryAnnotationStrategyTarget）、属性页写回 posX/posY，不参与渲染。旧档里
+		//true 的注释改版前靠绘制期自动定位，现按存档的 posX/posY 显示
+		bool autoPos = false;                //自动定位（true=自由定位未勾选，定位策略可见）
+		int autoAnchor = 0;                  //定位策略：0不重叠（避开本图表其他注释）1左上 2右上 3左中 4居中 5右中 6左下 7正下 8右下
+		double autoOffset = 3.0;             //定位偏移（px；曲线类=注释框到附着点的距离，视图类=到画布边的距离；"不重叠"不用）
 		int attachMode = 0;                  //注释类别：0曲线类（曲线上创建，带引出线）1视图类（曲线外创建）
 		QString attachCurve;                 //附着曲线名（曲线类：吸附/取色/文本求值的目标曲线）
 		int attachIndex = 0;                 //附着点顺序（1基，0=未指定；曲线类直接附着到该点）
@@ -588,6 +637,41 @@ inline QStringList chartTypeDisplayNames()
 		//下发引擎，引擎零改动）；dB 参考值恒 1.0 纯 dB——三维页无参考值行
 		//（用户拍板），不设 dbRef 字段。序列化=会话快照 V9/模板 V3 起逐轴追写
 		int scaleType = 0;
+		//刻度方式（R49）：0 每轴刻度数（tickCount 均分=现状行为）/ 1 刻度增量
+		//（tickIncrement 步进）。渲染=引擎 Axis3D::setTickIncrements 逐轴下发
+		//（计数档宿主下发 0=引擎回退计数模式）；两键各自入模互不清零（休眠值
+		//语义，同 autoFit 下 min/max 先例）。序列化=会话快照 V15/模板 V6 起
+		int tickMode = 0;
+		//刻度增量数值（R49）：>0 生效（刻度值=min+k×增量，末端不足一档止于
+		//最后有效刻度）；出厂 2.0（用户拍板）。仅 tickMode==1 消费；序列化读侧
+		//钳制（≤0 或非有限回退缺省 2.0）。序列化=会话快照 V15/模板 V6 起
+		double tickIncrement = 2.0;
+		//刻度格式（R49）：0 自动格式('g'，精度=有效数字位数无尾零，对齐二维
+		//曲线语义[用户拍板]——默认观感由"0.0/2.0"变"0/2"，已确认)/ 1 小数
+		//('f'定点)/ 2 科学计数('e')。渲染=引擎 Axis3D::setTickLabelFormats 逐轴
+		//下发（格式化=引擎做，刻度数字=变换空间值，R43 口径不变）。序列化=
+		//会话快照 V15/模板 V6 起
+		int labelFormat = 0;
+		//格式精度位数（R49）：0..15（引擎 qBound 同口径），出厂 3=截图口径；
+		//自动档语义=有效数字位数，小数/科学计数档=小数位数。序列化=会话快照
+		//V15/模板 V6 起
+		int precision = 3;
+		//轴线脊线色（R51）：只染本轴三根脊线（引擎 Axis3D::setAxisSpineColors，
+		//刻度数字/轴标题恒黑=用户拍板"仅轴线"）；出厂 74,130,217=引擎缺省蓝
+		//同值（0.29/0.51/0.85 的 8bit 帧缓冲等效），缺省零回归。序列化读侧
+		//无效色回退本缺省。序列化=会话快照 V16/模板 V7 起
+		QColor axisColor = QColor(74, 130, 217);
+		//每刻度网格数（R51）：相邻两主刻度间细分段数=次网格线数+1（2=1 条
+		//中线/1=无次线/3=2 条），语义与二维「每主刻度网格数」同款；计数/增量
+		//两刻度模式自动同源（引擎按实际主刻度位置对插）。1..20（引擎 qBound
+		//同口径），出厂 2=默认出现次线（观感变化=需求拍板已确认）。序列化=
+		//会话快照 V16/模板 V7 起
+		int minorCount = 2;
+		//刻度数字字号（R51）：只管本轴刻度数字（引擎 Axis3D::
+		//setTickLabelFontSizes 逐轴消费），轴标题字号不随（保持 11pt 加粗）。
+		//6..72（引擎 qBound 同口径），出厂 12=截图口径（用户拍板；引擎缺省
+		//12 同值）。序列化=会话快照 V16/模板 V7 起
+		int fontSize = 12;
 	};
 
 	//三维图轴组（挂在 CurveChartData.axis3d，仅 chartType=5 有效；序列化=会话
@@ -621,6 +705,15 @@ inline QStringList chartTypeDisplayNames()
 		//像素同值）。不复用二维 chart.gridColor（200,200,200 默认语义冲突）。
 		//序列化=会话 V10/模板 V4 起
 		QColor backdropGridColor = QColor(191, 191, 191);
+		//手动轴长度总开关（R51，图表级）：false=自动=±10 立方盒（现状零回归，
+		//axisLen 三值为休眠值留模不删，同 autoFit 下 min/max 先例）；true=三轴
+		//按 axisLen 乘子比例渲染（引擎 Qt3DPlotWidget::setBoxLengths 场景级
+		//广播，全部渲染件与宿主投影/反投影数学同步）。序列化=会话 V16/模板 V7 起
+		bool manualAxisLen = false;
+		//X/Y/Z 轴长度乘子（R51，图表级）：>0 生效（2=X 向盒长加倍），≤0/非
+		//有限=渲染消费侧/序列化读侧兜底 1.0；仅 manualAxisLen 勾选才下发引擎
+		//（休眠值不出场）。出厂 1.0=立方盒逐位等效。序列化=会话 V16/模板 V7 起
+		double axisLen[3] = { 1.0, 1.0, 1.0 };
 	};
 
 	//视口数据（Chart 节点，设计图02-02 图表属性；背景/网格渲染下一期）
@@ -629,7 +722,7 @@ inline QStringList chartTypeDisplayNames()
 		bool visible = true;                     //视口显隐（树勾选联动 MDI 视口窗口）
 		int chartType = 0;                       //图表类型：0 XY曲线图 1柱状图 2复数图（已接渲染，切换=全量重绘；复数图按"对象-MAG|分量"命名约定配对）；3极坐标图 4蛛网图（引擎暂无绘制能力，下拉置灰占位）；5三维图（Plot3D 渲染，仅经弹窗创建，属性页下拉置灰）
 		QColor backgroundColor = QColor(255, 255, 255);    //图表背景颜色
-		QColor gridColor = QColor(200, 200, 200);          //网格线颜色
+		QColor gridColor = chartDefaultGridColor();      //网格线颜色
 		//复数图显示状态（设计图01 幅值-相位与实部-虚部灵活切换，右键菜单入口）：
 		//显示格式为图表级状态，节点仍存创建时的原始两路数据（complexYData 与
 		//complexFormat），切换在渲染层现算换算（幅相↔实虚互转），来回切换无损
@@ -643,7 +736,28 @@ inline QStringList chartTypeDisplayNames()
 		bool annotationsVisible = true;          //注释图表级总开关（R42 二期：三维图画布注释项全显隐，
 		                                         //三维注释管理页"显示注释"行消费；2D 图表无消费、
 		                                         //零影响；会话快照 V6 起持久化，V5 及更早快照读入缺省 true）
+		//三维图色板名（R62 20261120，图表级持久属性）：Plot3D 引擎
+		//Colormap::samplePreset 预设名（11 种，见 colormapPresetNames；未知名
+		//引擎回落 Jet）。**空串=未初始化**——首条三维曲线入档时（控制器
+		//set3DSeriesData 单一接缝，命令栈/宏内）写入统一初值 Jet 并**冻结**
+		//（20261120 二次拍板 T62-2：初始色板统一 Jet，与导入顺序/曲线类型
+		//无关——第一拍板"按类型推导"[线/瀑布=Jet、曲面=Cool、柱状=Rainbow]
+		//同日退役，用户实测先导入曲面初始即 Cool 品红-青渐变不合直觉，导入
+		//顺序不应决定配色）：此后增删/隐藏/改类型/撤销重做不再改写字段（只有
+		//样式页用户改选经 kColormapName 命令才变），rebuild 一律读字段；空字段
+		//仅剩旧档载入（restoreCurveDocument 归一）与防御兜底两条归一路。序列化=
+		//会话快照 V18 起写侧恒写，V17 及更早快照读入保持空（交由载入归一）；
+		//模板路径字段序冻结不含（模板应用后空字段走 rebuild 兜底定值 Jet）
+		QString colormapName;
 	};
+
+	//图例背景色的有效值（渲染消费侧统一入口，二维 applyLegend 与三维图例覆盖层
+	//共用）：bgColor 有效=用户自定义色原样（含 alpha）；无效=“默认”，取所属图表
+	//节点的背景色——图表背景色变更时“默认”态图例随之变化
+	inline QColor effectiveLegendBgColor(const CurveLegendData& lg, const CurveChartData& chart)
+	{
+		return lg.bgColor.isValid() ? lg.bgColor : chart.backgroundColor;
+	}
 
 	//选中/hover 高亮主题蓝（设计图03.1：单击选中变蓝加粗、hover仅变蓝）。
     //属视图层临时状态，不进模型与命令栈；色值沿用模块默认曲线色（主题蓝）
@@ -716,6 +830,7 @@ inline QStringList chartTypeDisplayNames()
 		inline const char* const kContour = "contour";                 //云图开关（按所选变量值渐变上色+显示色带）
 		inline const char* const kContourVar = "contourVar";           //云图变量 0=x/1=y/2=z
 		inline const char* const kDrawStyle = "drawStyle";             //色带类显示模式（R38，0着色曲面/1等高线/2着色曲面+等高线；仅曲面消费）
+		inline const char* const kBandOpacity = "bandOpacity";         //色带类不透明度 0..100（R57；曲面/瀑布消费，绘制 alpha=值/100；不复用 kAreaFillOpacity——那是曲线线下填充口径）
 		//基准线
 		inline const char* const kLabel = "label";
 		inline const char* const kOrientation = "orientation";
@@ -752,6 +867,13 @@ inline QStringList chartTypeDisplayNames()
 		inline const char* const kAxis3DGridVisible = "axis3dGridVisible"; //显示网格（渲染 setGridVisible 本轴）
 		inline const char* const kAxis3DAutoFit = "axis3dAutoFit";       //自动适配（范围=全部曲线数据并集）
 		inline const char* const kAxis3DScaleType = "axis3dScaleType";   //刻度类型（R43，0 Linear/1 log10/2 dB20/3 dB10，值表同二维 kScaleMode；渲染=宿主侧数据预变换，ref 恒 1.0 纯 dB）
+		inline const char* const kAxis3DTickMode = "axis3dTickMode";         //刻度方式（R49，0 每轴刻度数/1 刻度增量；随「应用到=全部轴」扇出）
+		inline const char* const kAxis3DTickIncrement = "axis3dTickIncrement"; //刻度增量数值（R49，>0 生效，出厂 2.0；仅 tickMode==1 消费）
+		inline const char* const kAxis3DLabelFormat = "axis3dLabelFormat";   //刻度格式（R49，0 自动格式'g'/1 小数'f'/2 科学计数'e'，语义对齐二维曲线[用户拍板]）
+		inline const char* const kAxis3DPrecision = "axis3dPrecision";       //格式精度位数（R49，0..15，出厂 3；自动档=有效数字位数，小数/科学计数档=小数位数）
+		inline const char* const kAxis3DAxisColor = "axis3dAxisColor";       //轴线脊线色（R51，仅本轴脊线，数字/标题恒黑[用户拍板"仅轴线"]；出厂=引擎蓝 74,130,217 同值零回归；随「应用到」扇出）
+		inline const char* const kAxis3DMinorCount = "axis3dMinorCount";     //每刻度网格数（R51，细分段数 1..20：2=主刻度间 1 条中线/1=无次线，语义=二维「每主刻度网格数」同款；出厂 2=默认出现次线[拍板观感变化]；随「应用到」扇出）
+		inline const char* const kAxis3DFontSize = "axis3dFontSize";         //刻度数字字号（R51，6..72，仅本轴数字，轴标题不随；出厂 12=截图口径[用户拍板]；随「应用到」扇出）
 		//三维图图表级网格样式/背景面配色（R44，仅 Chart 节点放行，存
 		//CurveChartData.axis3d 三字段；**图表级**——任意轴壳页编辑全图生效，
 		//不随「应用到」扇出；三行提交目标=所属图表节点。命名带 chart3d 前缀
@@ -760,6 +882,13 @@ inline QStringList chartTypeDisplayNames()
 		inline const char* const kChart3DGridStyle = "chart3dGridStyle";             //网格样式（0 三维框/1 线框；线框=宿主侧三轴旗标关断复用引擎既有语义，引擎零新 API）
 		inline const char* const kChart3DBackdropColor = "chart3dBackdropColor";     //背景面底填充色（默认 240,240,240=引擎硬编码 0.94 灰等效）
 		inline const char* const kChart3DBackdropGridColor = "chart3dBackdropGridColor"; //背景面网格线颜色（默认 191,191,191=引擎硬编码 0.75 灰等效）
+		//三维图图表级坐标轴长度四键（R51，仅 Chart 节点放行，存 CurveChart3DData
+		//四字段；**图表级**——任意轴壳页编辑全图生效，经 commitToChart 不进
+		//「应用到」扇出集，R44 kChart3D* 同位口径；命名对齐 kChart3D* 先例）
+		inline const char* const kChart3DManualAxisLen = "chart3dManualAxisLen";     //手动轴长度总开关（false=自动=±10 立方盒现状零回归；true=三轴按长度值比例渲染，axisLen 为休眠值留模不出场）
+		inline const char* const kChart3DAxisLenX = "chart3dAxisLenX";               //X 轴长度乘子（>0 生效，≤0/非有限消费侧兜底 1.0；出厂 1.0）
+		inline const char* const kChart3DAxisLenY = "chart3dAxisLenY";               //Y 轴长度乘子（同上）
+		inline const char* const kChart3DAxisLenZ = "chart3dAxisLenZ";               //Z 轴长度乘子（同上）
 		//曲线 X/Y 数据（设计图03.2，CurveXData/CurveYData 壳节点重定向到父曲线的 xRef/yRef，
 		//键不分侧——由节点类型决定写入 xRef 还是 yRef）
 		inline const char* const kScale = "scale";
@@ -849,6 +978,38 @@ inline QStringList chartTypeDisplayNames()
 		inline const char* const kReverseClip = "reverseClip";       //反向裁剪（本期占位字段入模保留，零消费）
 		inline const char* const kDatum3DVisible = "datum3DVisible"; //图表级"显示基准"总开关（仅 Chart 节点放行，默认 true，
 		                                                             //存 CurveChartData.datum3DVisible；单基准显隐走 kVisible）
+		inline const char* const kColormapName = "colormapName";     //三维图色板名（R62，图表级持久属性：存
+		                                                             //CurveChartData.colormapName；仅 Chart 节点放行，
+		                                                             //kDatum3DVisible 同款口径；初值=首曲线入档时
+		                                                             //命令栈内写入统一 Jet 并冻结[20261120 二次
+		                                                             //拍板 T62-2，与类型无关]，用户改选=样式页
+		                                                             //下拉经本键提交可撤销）
+	}
+
+	//三维图色板预设名表（R62）：Plot3D 引擎 Colormap::samplePreset 支持的 11 种
+	//预设，顺序=引擎文档口径（未知名引擎回落 Jet）。样式页下拉条目与离屏断言
+	//共用单一来源，禁止两处分叉
+	inline QStringList colormapPresetNames()
+	{
+		return { QStringLiteral("Jet"), QStringLiteral("Rainbow"),
+			QStringLiteral("Temperature"), QStringLiteral("Magenta"),
+			QStringLiteral("Huescale"), QStringLiteral("Grayscale"),
+			QStringLiteral("Hot"), QStringLiteral("Cool"),
+			QStringLiteral("Viridis"), QStringLiteral("Plasma"),
+			QStringLiteral("Spectral") };
+	}
+
+	//三维图初始色板单一常量来源（R62 20261120 **二次拍板 T62-2**：初始色板
+	//统一 Jet——云图后处理惯例彩虹配色，导入顺序/曲线类型不应决定配色；
+	//第一拍板"按类型推导"（T62-1 旧实现 derivedColormapName：0/1→Jet、
+	//2→Cool、3→Rainbow、未知→Jet）同日退役删除）。**唯一消费口径**：
+	//①首曲线入档初始化（控制器 set3DSeriesData 接缝写初值）；②rebuild
+	//空字段防御兜底；③旧档载入归一（restoreCurveDocument）；④样式页空字段
+	//回显。字段语义（空=未初始化）、样式页 11 项下拉与命令栈/撤销/序列化
+	//V18 机制全部不变
+	inline QString default3DColormapName()
+	{
+		return QStringLiteral("Jet");
 	}
 
 	//节点"显示/隐藏"切换的属性键（树右键菜单等入口共用；Chart/Header/Footer 用独立键，

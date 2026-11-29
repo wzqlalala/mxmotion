@@ -15,7 +15,9 @@
 *   - 主题/档位变化由本类自检（showEvent + 宿主 changeEvent 时比对缓存值），
 *     不需要 ThemeManager 外部主动调用 refreshTheme/refreshMetrics；
 *   - 布局/行为对齐 Windows 原生标题栏：左图标+标题、右最小化/最大化/关闭，
-*     中部拖动移动、双击切最大化、拖到屏幕顶部 Aero Snap、图标单击系统菜单。
+*     中部拖动移动、双击切最大化、拖到屏幕顶部 Aero Snap；
+*   - 图标不可点（2026-11-19 用户裁定禁用系统菜单弹窗）：单击/双击均无响应，
+*     也不参与拖动（isInCaptionArea 排除图标区）。
 */
 
 #include "mCommon_global.h"
@@ -88,6 +90,14 @@ namespace MechMainWindow
 		void setCloseOnly(bool on);
 
 		/*
+		* 最小化按钮显隐（默认隐藏）：主窗口标题栏构造后传 true 保留最小化键；
+		* 其余使用本标题栏的窗口/弹窗（mFramelessDialog 族、ADS 浮动容器等）
+		* 保持默认 false，不显示最小化键（2026-11-19 用户裁定按需显示）。
+		* closeOnly 优先级更高：只留关闭键时本开关无效
+		*/
+		void setMinimizeButtonVisible(bool on);
+
+		/*
 		* 弹窗族关闭键档（默认关）：关闭键改画 close3x 图标钮 24×24（盒 32）、
 		* hover 淡灰圆角 2、无红底白图标——对齐已验收白卡弹窗（通道映射/
 		* 图层管理）的 ✕ 形态与"图标右缘距窗右 20"落位（2026-11-09 用户
@@ -147,7 +157,6 @@ namespace MechMainWindow
 	private:
 		void initUi();
 		void initConnections();
-		void showSystemMenu(const QPoint& globalPos);
 		// 自检主题/档位是否变化，变了就刷新（自给自足，不靠外部喂）
 		void refreshIfStale();
 		void applyColors();
@@ -182,6 +191,10 @@ namespace MechMainWindow
 
 		// 只留关闭键（提示窗等固定小窗）：隐藏 min/max，禁双击最大化/顶边吸附
 		bool m_closeOnly = false;
+
+		// 最小化按钮显隐（默认隐藏）：仅主窗口标题栏 setMinimizeButtonVisible(true)
+		// 保留；closeOnly 为 true 时无效（只留关闭键优先级更高）
+		bool m_minimizeButton = false;
 
 		// 弹窗族关闭键档（提示框族启用），见 setDialogFlatClose
 		bool m_dialogFlatClose = false;

@@ -1,4 +1,5 @@
-﻿#include "mPostAdvancedQuery.h"
+﻿#include "mPostCorpusUiHelpers.h"   // q 元数据共享件（db 折回已随库族退役删）
+#include "mPostAdvancedQuery.h"
 
 #include <QFormLayout>
 #include <algorithm>
@@ -15,15 +16,13 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
-#include "mPostResultDataStruct.h"
-#include "mPostModelData.h"
+#include "mPostEnumType.h"   // X1 件3：Compones 供型（原 mPostResultDataStruct.h 随 db 族死面退役）
+// X1 步骤3 前置：Compones 定义迁往 mPostEnumType.h（死面头退役前先迁存续型，
+// 本文件 readQueryCompones 出参值定义需要完整类型）
+#include "mPostEnumType.h"
 #include "mMxdbThread.h"
 #include "mIMxdbFile1.h"
-// 须在 mIMxdbFile1.h 之后：mIONativeFile.h 的裸 include "mIOEnum.h" 靠 include 栈
 // （mIMxdbFile1.h 所在的 PostIOFile 目录）命中 MIOFile 版枚举，先于本行会被 Common 版遮蔽
-#include "NativeReadersIO/mIONativeFile.h"
-#include "VtkIO/mIOVtkFile.h"
 #include "mPostInfoHub.h"
 #include "mPost3DResult.h"
 #include "mAppConfiguration.h"
@@ -32,17 +31,23 @@
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/view/REBUILD_PostModelRender.h"
 #include "mxr/view/REBUILD_PostOneFrameRender.h"
-#include "mPostValueProvider.h"
+// P4-b 稳定组 T4（2026-11-15）：高级查询面板的后处理数据读点从旧数据结构
+//（mPostModelData 直访）换源到查询接口 q（postbridge::PostCorpusQuery）。
+// q 经 findPostCorpusQuery 领取，全程只读；每处换源点旁挂一行影子探针
+// PANEL_PROBE 比对新旧值（MXPANEL_SHADOW 开关，收口批统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键/postName 两级发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（值/节点/部件/帧四族）
 
 //窗口
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mModelData.h"
 #include "mOtherFunction.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 using namespace MIOFile;
 
@@ -61,6 +66,7 @@ namespace
 							.arg(frame).arg(varstr).arg(compostr).arg(postPathName),
 			true);
 	}
+
 }
 
 namespace PostWindow
@@ -145,45 +151,8 @@ namespace PostWindow
 
 		QString postname = rebuildPostRend->getPostDataName();
 
-		QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-		if (modeldb == nullptr)
-			return;
-
-		QPointer<mPostModelData> modelData = modeldb->getModelData(guidata->_cloudFrame);
-		if (modelData == nullptr)
-			return;
-
-		QStringList list{};
-		QString varName = guidata->_cloudVarName;
-
-		QList<PostData::PostVariableInfo> varInfos = modelData->_frameInfo._frameVars;
-		for (auto it : varInfos)
-		{
-			if (it._varName == varName)
-			{
-				if (it._varType == 0 || it._varType == 2)
-				{
-					_isEle = false;
-					list << "部件" << "节点";
-				}
-				else if (it._varType == 1)
-				{
-					_isEle = true;
-					list << "部件" << "单元";
-				}
-				break;
-			}
-		}
-
-		if (_curVar != varName)
-		{
-			_curVar = varName;
-			_comboType->blockSignals(true);
-			_comboType->clear();
-			_comboType->addItems(list);
-			_comboType->blockSignals(false);
-			slot_applyTypeChange(_comboType->currentText());
-		}
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
 	void mPostAdvancedQueryPanel::mergeHash(QHash<int, double>& hash, QHash<int, double>& hash1, QHash<int, double>& hash2)
@@ -339,218 +308,8 @@ namespace PostWindow
 		//设置表头
 		setTabelHeader();
 
-		QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-		if (modeldb == nullptr)
-			return;
-
-		QString postPathName = modeldb->getFile();
-
-		//获取帧
-		int fi = guidata->_cloudFrame;
-		//获取变量
-		QString varstr = guidata->_cloudVarName;
-		//获取分量
-		QString compostr = guidata->_cloudCompo;
-		//获取层
-		QString layerstr = guidata->_cloudLayerName;
-
-		//获取复数
-		QString complex = guidata->_cloudComplex;
-
-		clearFilterAndShowAllPart();
-
-		if (_comboApply->currentText() == "所有")
-		{
-			if (_comboRange->currentText() == "当前帧")
-			{
-
-				Compones compone;
-				if (!readQueryCompones(modeldb, postname, postPathName, fi, varstr, compostr, layerstr, complex, compone))
-					return;
-
-				QPointer<mPostModelData> modeData = modeldb->getModelData(fi);
-
-				if (_comboType->currentText() == "部件" || _comboType->currentText() == "Part")
-				{
-					auto model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
-					if (model_proxy == nullptr)
-						return;
-					QHash<int, std::set<int>> hash{};  //value 部件ID  value 最大值或最小值单元  最大值或最小值节点
-					filterPart(hash, modeData, model_proxy, fi);
-
-					generatePartTable(hash, modeData, model_proxy, guidata);
-				}
-				else
-				{
-					QHash<int, double> results{};
-
-					filterNodeOrElement(results, compone);
-
-					generateNodeOrElementTable(results, modeData, guidata, compone.frameID);
-
-				}
-			}
-			else if (_comboRange->currentText() == "当前工况")
-			{
-				if (_comboType->currentText() == "部件")
-				{
-
-					QList<int> frames = modeldb->getFrameIds();
-					auto model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
-					if (model_proxy == nullptr)
-						return;
-
-					//获取当前帧的数据
-					QPointer<mPostModelData> modeData = modeldb->getModelData(fi);
-					QHash<int, std::set<int>> hash{};  //value 部件ID  value 最大值或最小值单元  最大值或最小值节点
-					filterPart(hash, modeData, model_proxy, fi);
-
-					generatePartTable(hash, modeData, model_proxy, guidata);
-
-					for (auto f : frames)
-					{
-						if (f != fi)
-						{
-							MechCommon::mMechGlobalSignals::getInstance()->changedFrame(f);
-
-							modeData = modeldb->getModelData(f);
-							auto modelPproxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
-							if (modelPproxy == nullptr)
-								continue;
-							guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
-							QHash<int, std::set<int>> hash{};  //value 部件ID  value 最大值或最小值单元  最大值或最小值节点
-							filterPart(hash, modeData, modelPproxy, f);
-
-							generatePartTable(hash, modeData, modelPproxy, guidata);
-						}
-					}
-					//恢复云图
-					MechCommon::mMechGlobalSignals::getInstance()->changedFrame(fi);
-				}
-				else
-				{
-					QHash<int, Compones> hashs{};
-					QList<int> fNo = modeldb->getFrameIds();
-					for (auto f : fNo)
-					{
-
-						Compones compone;
-						if (!readQueryCompones(modeldb, postname, postPathName, f, varstr, compostr, layerstr, complex, compone))
-							return;
-						hashs.insert(f, compone);
-					}
-
-					auto hashIt = hashs.begin();
-					while (hashIt != hashs.end())
-					{
-						QHash<int, double> results{};
-
-						filterNodeOrElement(results, hashIt.value());
-
-						QPointer<mPostModelData> modeData = modeldb->getModelData(hashIt.key());
-
-						generateNodeOrElementTable(results, modeData, guidata, hashIt.value().frameID);
-						++hashIt;
-					}
-				}
-			}
-		}
-		else
-		{
-			if (_comboRange->currentText() == "当前帧")
-			{
-
-				Compones compone;
-				if (!readQueryCompones(modeldb, postname, postPathName, fi, varstr, compostr, layerstr, complex, compone))
-					return;
-
-				QPointer<mPostModelData> modeData = modeldb->getModelData(fi);
-
-				if (_comboType->currentText() == "部件")
-				{
-					auto model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
-					if (model_proxy == nullptr)
-						return;
-					QHash<int, std::set<int>> hash{};  //value 部件ID  value 最大值或最小值单元  最大值或最小值节点
-					filterPart(hash, modeData, model_proxy, fi, false);
-
-					generatePartTable(hash, modeData, model_proxy, guidata);
-
-				}
-				else
-				{
-					QHash<int, double> results{};
-
-					filterNodeOrElement(results, compone);
-
-					generateNodeOrElementTable(results, modeData, guidata, compone.frameID);
-
-				}
-
-			}
-			else if (_comboRange->currentText() == "当前工况")
-			{
-				if (_comboType->currentText() == "部件")
-				{
-
-					QList<int> frames = modeldb->getFrameIds();
-					auto model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
-					if (model_proxy == nullptr)
-						return;
-
-					//获取当前帧的数据
-					QPointer<mPostModelData> modeData = modeldb->getModelData(fi);
-					QHash<int, std::set<int>> hash{};  //value 部件ID  value 最大值或最小值单元  最大值或最小值节点
-					filterPart(hash, modeData, model_proxy, fi);
-
-					generatePartTable(hash, modeData, model_proxy, guidata);
-
-					for (auto f : frames)
-					{
-						if (f != fi)
-						{
-							MechCommon::mMechGlobalSignals::getInstance()->changedFrame(f);
-							modeData = modeldb->getModelData(f);
-							auto modelPproxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
-							if (modelPproxy == nullptr)
-								continue;
-							guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
-							QHash<int, std::set<int>> hash{};  //value 部件ID  value 最大值或最小值单元  最大值或最小值节点
-							filterPart(hash, modeData, modelPproxy, f);
-
-							generatePartTable(hash, modeData, modelPproxy, guidata);
-						}
-					}
-					//恢复云图
-					MechCommon::mMechGlobalSignals::getInstance()->changedFrame(fi);
-				}
-				else
-				{
-					QHash<int, Compones> hashs{};
-					QList<int> fNo = modeldb->getFrameIds();
-					for (auto f : fNo)
-					{
-						Compones compone;
-						if (!readQueryCompones(modeldb, postname, postPathName, f, varstr, compostr, layerstr, complex, compone))
-							return;
-						hashs.insert(f, compone);
-					}
-
-					auto hashIt = hashs.begin();
-					while (hashIt != hashs.end())
-					{
-						QHash<int, double> results{};
-
-						filterNodeOrElement(results, hashIt.value());
-
-						QPointer<mPostModelData> modeData = modeldb->getModelData(hashIt.key());
-
-						generateNodeOrElementTable(results, modeData, guidata, hashIt.value().frameID);
-						++hashIt;
-					}
-				}
-			}
-		}
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
 	void mPostAdvancedQueryPanel::slot_sortColumn(int col)
@@ -667,92 +426,12 @@ namespace PostWindow
 
 		QString postName = rebuildPostRend->getPostDataName();
 		//显示
-		QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-		if (modeldb == nullptr)
-			return;
-
-		if (_comboRange->currentText() == QString("当前工况"))
-		{
-			QHash<int, QPointer<mPostModelData>> modelDatas = modeldb->getAllFrameData();
-			for (auto it : modelDatas)
-			{
-				if (it == nullptr)
-					continue;
-				it->setAllMeshPartVisual(rebuildPostRend->getViewportName(), true);
-			}
-		}
-		else
-		{
-			QPointer<mPostModelData> modelData = modeldb->getModelData(guidata->_cloudFrame);
-			if (modelData == nullptr)
-				return;
-			modelData->setAllMeshPartVisual(rebuildPostRend->getViewportName(), true);
-		}
-		//设置零件显隐状态
-		getCVM->setPostAllPartVisual(rebuildPostRend->getViewportName(), true);
-		getCVM->updateAllPostView();
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
-	void mPostAdvancedQueryPanel::filterPart(QHash<int, std::set<int>>& hash, QPointer<mPostModelData> modelData, mxr::IPostModelRenderDataProxy* model_proxy, int f, bool flag)
-	{
-		int warnVal = 100;
-		if (_checkThreshold->isCheckable())
-		{
-			if (_checkThreshold->isChecked())
-			{
-				warnVal = _spinThreshold->value();
-			}
-		}
-		double val = _lineEditValue->text().toDouble();
-		if (_comboValType->currentText() == ">=")
-		{
-			val = val * (warnVal / 100.0);
-			for (auto part : modelData->_partdata)
-			{
-				if (part == nullptr)
-					continue;
-				if (!flag && part->getPartVisual() == false)
-					continue;
+	// X1 件2：四件族（db 参数型）调用面已随前批坍缩亡，整删（git 取回）。
 
-				double maxVal = model_proxy->getPartMinMax(part->getPartID()).second;
-				if (qFuzzyCompare(val, maxVal))
-				{
-					hash.insert(part->getPartID(), model_proxy->getPartMaxID(part->getPartID()));
-				}
-				else if (maxVal > val)
-				{
-					hash.insert(part->getPartID(), model_proxy->getPartMaxID(part->getPartID()));
-				}
-			}
-			filterPartModel(hash.keys(), f);
-		}
-		else if (_comboValType->currentText() == "<=")
-		{
-			val = val + val * (1 - warnVal / 100.0);
-			for (auto part : modelData->_partdata)
-			{
-				if (part == nullptr)
-					continue;
-				if (!flag && part->getPartVisual() == false)
-					continue;
-				double maxVal = model_proxy->getPartMinMax(part->getPartID()).second;
-				if (qFuzzyCompare(val, maxVal))
-				{
-					hash.insert(part->getPartID(), model_proxy->getPartMinID(part->getPartID()));
-				}
-				else if (maxVal < val)
-				{
-					hash.insert(part->getPartID(), model_proxy->getPartMinID(part->getPartID()));
-				}
-			}
-
-			filterPartModel(hash.keys(), f);
-		}
-		else
-		{
-
-		}
-	}
 
 	void mPostAdvancedQueryPanel::filterPartModel(QList<int> ids, int f)
 	{
@@ -764,68 +443,12 @@ namespace PostWindow
 
 		QString postName = postRend->getPostDataName();
 
-		QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-		if (modeldb == nullptr)
-			return;
-
-		QPointer<mPostModelData> modeData = modeldb->getModelData(f);
-		if (modeData == nullptr)
-			return;
-		std::set<int> hidePartIds{};
-		std::set<int> showPartIds{};
-		QVector<int> partIds = modeData->getAllPartsIDs();
-		for (auto id : partIds)
-		{
-			if (!ids.contains(id))
-			{
-				hidePartIds.insert(id);
-			}
-			else
-			{
-				showPartIds.insert(id);
-			}
-		}
-		QString viewName = postRend->getViewportName();
-		//设置零件显示
-		getCVM->setPostSomePartVisual(viewName, showPartIds, true);
-
-		//设置零件隐藏
-		getCVM->setPostSomePartVisual(viewName, hidePartIds, false);
-
-		postRend->updatePaint();
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
-	bool mPostAdvancedQueryPanel::readQueryCompones(QPointer<PostData::mPostDataBase> modeldb,
-		const QString& postname, const QString& postPathName, int frame, const QString& varstr,
-		const QString& compostr, const QString& layerstr, const QString& complex,
-		PostData::Compones& compone)
-	{
-		Q_UNUSED(postname)
-		//统一取值 provider（阶段2 试点）：四格式分支收敛为出参式单口（不污染云图态）——
-		//native/VTK=发布后回取快照（原口径），mxdb 两系走 reader 池+出参重载；
-		//发布协议（isNodeFace=false, isD=true, flag=结果类型, value1=值）与
-		// filterNodeOrElement 的 else 分支消费口兼容性不变
-		IPostValueProvider* provider = valueProviderFor(modeldb);
-		if (provider == nullptr)
-		{
-			reportQueryReadFailure(frame, varstr, compostr, postPathName);
-			return false;
-		}
-		ValueRequest req;
-		req.frame = frame;
-		req.var = varstr;
-		req.compo = compostr;
-		req.layer = layerstr;
-		req.complexMode = complex;
-		const bool ok = provider->fetch(req, compone);
-		delete provider;
-		if (!ok)
-		{
-			reportQueryReadFailure(frame, varstr, compostr, postPathName);
-			return false;
-		}
-		return true;
-	}
+	// X1 件2：四件族（db 参数型）调用面已随前批坍缩亡，整删（git 取回）。
+
 
 	void mPostAdvancedQueryPanel::filterNodeOrElement(QHash<int, double>& results, Compones& compone)	{
 		int warnVal = 100;
@@ -1287,440 +910,11 @@ namespace PostWindow
 		}
 	}
 
-	void mPostAdvancedQueryPanel::generatePartTable(QHash<int, std::set<int>>& hash, QPointer<mPostModelData> modelData, mxr::IPostModelRenderDataProxy* model_proxy, mPostGUIData* guidata)
-	{
-		_tableWidget->blockSignals(true);
-		int flag = 0;
-		if (_comboValType->currentText() == ">=")
-		{
-			flag = 0;
-		}
-		else
-		{
-			flag = 1;
-		}
-		double val = _lineEditValue->text().toDouble();
-		double mVal;
+	// X1 件2：四件族（db 参数型）调用面已随前批坍缩亡，整删（git 取回）。
 
-		auto hashIt = hash.begin();
-		while (hashIt != hash.end())
-		{
-			if (flag == 0)
-			{
-				mVal = model_proxy->getPartMinMax(hashIt.key()).second;
-			}
-			else
-			{
-				mVal = model_proxy->getPartMinMax(hashIt.key()).first;
-			}
 
-			for (auto id : hashIt.value())
-			{
-				QStringList itemList{};
-				itemList << guidata->_cloudCase;
+	// X1 件2：四件族（db 参数型）调用面已随前批坍缩亡，整删（git 取回）。
 
-				itemList << MxFunctions::mNumberToString(guidata->_cloudFrame);
-
-				itemList << MxFunctions::mNumberToString(hashIt.key());
-
-				QString partName = modelData->getPartNameByPartId(hashIt.key());
-				itemList << partName;
-
-				itemList << MxFunctions::mNumberToString(id);
-
-				QColor color(Qt::black);
-				if (flag == 0)
-				{
-					if (val > mVal)
-					{
-						color = QColor(Qt::red);
-					}
-
-				}
-				else
-				{
-					if (val < mVal)
-					{
-						color = QColor(Qt::red);
-					}
-				}
-				itemList << MxFunctions::mNumberToString(mVal, 'e');
-
-				addRow(_tableWidget, itemList, color);
-			}
-			++hashIt;
-		}
-		_tableWidget->blockSignals(false);
-	}
-
-	void mPostAdvancedQueryPanel::generateNodeOrElementTable(QHash<int, double>& results, QPointer<mPostModelData> modelData, mPostGUIData* guidata, int f, bool flag)
-	{
-		_tableWidget->blockSignals(true);
-
-		int flags = -1;
-		if (_comboValType->currentText() == ">=")
-		{
-			flags = 0;
-		}
-		else if (_comboValType->currentText() == "<=")
-		{
-			flags = 1;
-		}
-		double val = _lineEditValue->text().toDouble();
-		QHash<int, std::set<int>> nodeIdPartIdmap{};
-
-		//去重
-		if (_comboType->currentText() == "节点")
-		{
-			//统计结点所在部件情况（去重）
-			auto it = results.begin();
-			while (it != results.end())
-			{
-				std::set<int> temp{};
-				for (auto part : modelData->_partdata)
-				{
-					if (part == nullptr)
-						continue;
-					int count = part->getNodeIdSet()->count(it.key());
-					if (count > 0)
-					{
-						temp.insert(part->getPartID());
-					}
-
-				}
-				nodeIdPartIdmap.insert(it.key(), temp);
-				++it;
-			}
-
-			//判断是否去除隐藏的节点
-			if (flag)
-			{
-				//不去除隐藏的节点
-				auto nodeIt = nodeIdPartIdmap.begin();
-				while (nodeIt != nodeIdPartIdmap.end())
-				{
-					QStringList itemList{};
-					itemList << guidata->_cloudCase;
-
-					itemList << MxFunctions::mNumberToString(f);
-					int id = modelData->_nodedata.ids[nodeIt.key()];
-					itemList << MxFunctions::mNumberToString(id);
-
-					QString str = "";
-					int k = 1;
-					for (auto id : nodeIt.value())
-					{
-						int val = id;
-						if (k == nodeIt.value().size())
-						{
-							str += MxFunctions::mNumberToString(val);
-						}
-						else
-						{
-							str += MxFunctions::mNumberToString(val) + " ";
-						}
-						++k;
-					}
-					itemList << str;
-
-					QColor color(Qt::black);
-					if (flags == 0)
-					{
-						if (val > results.value(nodeIt.key()))
-						{
-							color = QColor(Qt::red);
-						}
-
-					}
-					else if (flags == 1)
-					{
-						if (val < results.value(nodeIt.key()))
-						{
-							color = QColor(Qt::red);
-						}
-					}
-
-					itemList << MxFunctions::mNumberToString(results.value(nodeIt.key()), 'e');
-
-					addRow(_tableWidget, itemList, color);
-					++nodeIt;
-				}
-			}
-			else
-			{
-				//去除隐藏的节点
-				std::set<int> ids = modelData->getAllNodeIDs();
-				auto nodeIt = ids.begin();
-				while (nodeIt != ids.end())
-				{
-					QStringList itemList{};
-					itemList << guidata->_cloudCase;
-
-					itemList << MxFunctions::mNumberToString(f);
-					int id = modelData->_nodedata.ids[*nodeIt];
-					itemList << MxFunctions::mNumberToString(id);
-
-					QString str = "";
-					int k = 1;
-					for (auto id : nodeIdPartIdmap.value(*nodeIt))
-					{
-						int val = id;
-						if (k == nodeIdPartIdmap.value(*nodeIt).size())
-						{
-							str += MxFunctions::mNumberToString(val);
-						}
-						else
-						{
-							str += MxFunctions::mNumberToString(val) + " ";
-						}
-						++k;
-					}
-					itemList << str;
-
-					QColor color(Qt::black);
-					if (flags == 0)
-					{
-						if (val > results.value(*nodeIt))
-						{
-							color = QColor(Qt::red);
-						}
-
-					}
-					else if (flags == 1)
-					{
-						if (val < results.value(*nodeIt))
-						{
-							color = QColor(Qt::red);
-						}
-					}
-					itemList << MxFunctions::mNumberToString(results.value(*nodeIt), 'e');
-
-					addRow(_tableWidget, itemList, color);
-					++nodeIt;
-				}
-			}
-		}
-		else
-		{
-			if (_comboType->currentText() == "节点")
-			{
-				//统计结点所在部件情况
-				auto it = results.begin();
-				while (it != results.end())
-				{
-					std::set<int> temp{};
-					for (auto part : modelData->_partdata)
-					{
-						if (part == nullptr)
-							continue;
-						int count = part->getNodeIdSet()->count(it.key());
-						if (count > 0)
-						{
-							temp.insert(part->getPartID());
-						}
-					}
-					nodeIdPartIdmap.insert(it.key(), temp);
-					++it;
-				}
-			}
-			else
-			{
-				//统计结点所在部件情况
-				auto it = results.begin();
-				while (it != results.end())
-				{
-					std::set<int> temp{};
-					for (auto part : modelData->_partdata)
-					{
-						if (part == nullptr)
-							continue;
-						if (part->_parteledata.cell_rid_to_cid.find(it.key()) != part->_parteledata.cell_rid_to_cid.cend())
-						{
-							temp.insert(part->getPartID());
-							break;
-						}
-					}
-					nodeIdPartIdmap.insert(it.key(), temp);
-					++it;
-				}
-			}
-			int row = nodeIdPartIdmap.size();
-
-			if (_comboType->currentText() == "节点")
-			{
-				//判断是否去除隐藏的节点
-				if (flag)
-				{
-					//不去隐藏的节点
-					auto nodeIt = nodeIdPartIdmap.begin();
-					while (nodeIt != nodeIdPartIdmap.end())
-					{
-						for (auto id : nodeIt.value())
-						{
-							QStringList itemList{};
-							itemList << guidata->_cloudCase;
-
-							itemList << MxFunctions::mNumberToString(f);
-
-							int rid = modelData->_nodedata.ids[nodeIt.key()];
-							itemList << MxFunctions::mNumberToString(rid);
-
-							itemList << MxFunctions::mNumberToString(id);
-
-							QColor color(Qt::black);
-							if (flags == 0)
-							{
-								if (val > results.value(nodeIt.key()))
-								{
-									color = QColor(Qt::red);
-								}
-							}
-							else if (flags == 1)
-							{
-								if (val < results.value(nodeIt.key()))
-								{
-									color = QColor(Qt::red);
-								}
-							}
-							itemList << MxFunctions::mNumberToString(results.value(nodeIt.key()), 'e');
-
-							addRow(_tableWidget, itemList, color);
-						}
-						++nodeIt;
-					}
-				}
-				else
-				{
-					//去隐藏的节点
-					std::set<int> ids = modelData->getAllNodeIDs();
-					auto nodeIt = ids.begin();
-					while (nodeIt != ids.end())
-					{
-						for (auto id : nodeIdPartIdmap.value(*nodeIt))
-						{
-							QStringList itemList{};
-							itemList << guidata->_cloudCase;
-
-							itemList << MxFunctions::mNumberToString(f);
-							int rid = modelData->_nodedata.ids[*nodeIt];
-							itemList << MxFunctions::mNumberToString(rid);
-
-							itemList << MxFunctions::mNumberToString(id);
-
-							QColor color(Qt::black);
-							if (flags == 0)
-							{
-								if (val > results.value(*nodeIt))
-								{
-									color = QColor(Qt::red);
-								}
-
-							}
-							else if (flags == 1)
-							{
-								if (val < results.value(*nodeIt))
-								{
-									color = QColor(Qt::red);
-								}
-							}
-							itemList << MxFunctions::mNumberToString(results.value(*nodeIt), 'e');
-
-							addRow(_tableWidget, itemList, color);
-						}
-						++nodeIt;
-					}
-				}
-			}
-			else
-			{
-				//判断是否去除隐藏的单元
-				if (flag)
-				{
-					//不去隐藏的单元
-					auto eleIt = nodeIdPartIdmap.begin();
-					while (eleIt != nodeIdPartIdmap.end())
-					{
-						QStringList itemList{};
-						itemList << guidata->_cloudCase;
-
-						itemList << MxFunctions::mNumberToString(f);
-
-						itemList << MxFunctions::mNumberToString(eleIt.key());
-
-						int typeInt = modelData->getEleType(*eleIt.value().begin(), eleIt.key());
-						itemList << MxFunctions::mNumberToString(typeInt);
-
-						itemList << MxFunctions::mNumberToString(*eleIt.value().begin());
-
-						QColor color(Qt::black);
-						if (flags == 0)
-						{
-							if (val > results.value(eleIt.key()))
-							{
-								color = QColor(Qt::red);
-							}
-
-						}
-						else if (flags == 1)
-						{
-							if (val < results.value(eleIt.key()))
-							{
-								color = QColor(Qt::red);
-							}
-						}
-
-						itemList << MxFunctions::mNumberToString(results.value(eleIt.key()), 'e');
-
-						addRow(_tableWidget, itemList, color);
-						++eleIt;
-					}
-				}
-				else
-				{
-					//去隐藏的单元
-					QList<int> ids = modelData->getAllMeshIDs();
-					auto eleIt = ids.begin();
-					while (eleIt != ids.end())
-					{
-						QStringList itemList{};
-						itemList << guidata->_cloudCase;
-
-						itemList << MxFunctions::mNumberToString(f);
-
-						itemList << MxFunctions::mNumberToString(*eleIt);
-
-						int typeInt = modelData->getEleType(*(nodeIdPartIdmap.value(*eleIt).begin()), *eleIt);
-						itemList << MxFunctions::mNumberToString(typeInt);
-
-						itemList << MxFunctions::mNumberToString(*(nodeIdPartIdmap.value(*eleIt).begin()));
-
-						QColor color(Qt::black);
-						if (flags == 0)
-						{
-							if (val > results.value(*eleIt))
-							{
-								color = QColor(Qt::red);
-							}
-						}
-						else if (flags == 1)
-						{
-							if (val < results.value(*eleIt))
-							{
-								color = QColor(Qt::red);
-							}
-						}
-
-						itemList << MxFunctions::mNumberToString(results.value(*eleIt), 'e');
-
-						addRow(_tableWidget, itemList, color);
-						++eleIt;
-					}
-				}
-			}
-		}
-		_tableWidget->blockSignals(false);
-
-	}
 
 	void mPostAdvancedQueryPanel::filterModel(double value, int type)
 	{

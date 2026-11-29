@@ -17,16 +17,12 @@
 #include <QFont>
 #include <QSplitter>
 #include <QTextStream>
-#include <QProcess>
-#include <QDir>
 
 #include "mMechGlobalSignals.h"
 #include "mDataStatusManager.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mOtherFunction.h"
-
-#include "mPythonAgent.h"
 
 using namespace MechPreData;
 using namespace MechCommon;
@@ -82,14 +78,12 @@ namespace MechMainWindow
         _textEdit->setFont(font);
         // 统一 Tab Stop 为 8 个空格，与命令行保持一致
         _textEdit->setTabStopDistance(QFontMetrics(font).horizontalAdvance(' ') * 8);
-
         _commandEdit = new QLineEdit(this);
-        _commandEdit->setFixedHeight(28);
+        _commandEdit->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
         _commandEdit->setStyleSheet(QStringLiteral("font-family:'%1'")
             .arg(MxFunctions::UiMetrics::uiFontFamily()));
         _commandEdit->setPlaceholderText("请输入Python命令");
         _commandEdit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-
         _tableWidget = new QWidget(this);
         _tableWidget->setStyleSheet("alternate-background-color:#ECF5FF;");
         _tableWidget->setMinimumWidth(144);
@@ -131,10 +125,9 @@ namespace MechMainWindow
         leftWidget->setMinimumWidth(144);
         QVBoxLayout* leftLayout = new QVBoxLayout(leftWidget);
         leftLayout->setContentsMargins(5, 5, 5, 5);
-
         leftLayout->addWidget(_commandEdit);
-
         leftLayout->addWidget(_textEdit, 1);
+
 
         CollapsibleSplitter* splitter = new CollapsibleSplitter(this);
         splitter->setSizes({ 800, 400 });
@@ -142,6 +135,7 @@ namespace MechMainWindow
         splitter->addWidget(leftWidget);
         splitter->addWidget(_tableWidget);
         splitter->setCollapsible(0, false);  // 禁止左侧折叠到 0
+       
 
         QHBoxLayout* mainLayout = new QHBoxLayout(this);
         mainLayout->setContentsMargins(5, 5, 5, 5);
@@ -163,9 +157,11 @@ namespace MechMainWindow
 
     void mOutputInfoWindow::slot_updateOutPutInfoTable(const QHash<QString, QSet<int>>& deleteInfoData, const QList<outputInfoData>& infoData)
     {
-        //删除段永不受显示过滤影响：过期行必须离开表格与计数。此前整个槽被
-        //"动态信息"复选框前置拦截，未勾选时旧告警行（如求解完成后应消失的
-        //"多体方案未求解"）删除被跳过而永久残留；显示过滤只作用于下方新增段
+        if (!_dynamicInfo->isChecked())
+        {
+            return;
+        }
+
         for (int row = _table->rowCount() - 1; row >= 0; --row)
         {
             QTableWidgetItem* item1 = _table->item(row, 1);
@@ -190,13 +186,6 @@ namespace MechMainWindow
             {
                 item->setText(MxFunctions::mNumberToString(i + 1));
             }
-        }
-
-        //新增段受显示过滤（与 slot_tableInfoDataShow 整表重建口径一致）
-        if (!_dynamicInfo->isChecked())
-        {
-            mGlobalSignals::getInstance()->outPutInfoShowSig();
-            return;
         }
 
         set<QString> type;

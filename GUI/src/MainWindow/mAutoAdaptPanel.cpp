@@ -273,7 +273,7 @@ namespace MechMainWindow
                 return;
             QString partName = _geoComboBox->currentText();
 
-            MechModelData::mModelData* modelData = getCVM->getModelData();
+            ModelData::mModelData* modelData = getCVM->getModelData();
             if (!modelData)
             {
                 _geoComboBox->setCurrentIndex(0);
@@ -637,8 +637,6 @@ namespace MechMainWindow
             _listAssignPart->addItem(item);   // 按 cache 顺序追加
         }
         _meshPanelData->_list = tempList;
-        maxSizeButton->click();
-        minSizeButton->click();
 
 
     }
@@ -676,7 +674,7 @@ namespace MechMainWindow
 
     void mAutoAdaptPanel::setMaxSize()
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData) return;
 
         mMeshData* meshdata = modelData->getMeshData();
@@ -712,7 +710,7 @@ namespace MechMainWindow
 
     void mAutoAdaptPanel::setMinSize()
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData) return;
 
         mMeshData* meshdata = modelData->getMeshData();
@@ -761,7 +759,7 @@ namespace MechMainWindow
         _geoComboBox->addItem(oldTip.isEmpty() ? QStringLiteral("请选择剖分部件") : oldTip);
         _geoComboBox->setItemData(0, 0, Qt::UserRole - 1); // 禁止选中
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData)
         {
             _geoComboBox->setCurrentIndex(0);

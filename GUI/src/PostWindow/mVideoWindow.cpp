@@ -1,5 +1,6 @@
 
-#include "mVideoWindow.h"
+#include "mVideoWindow.h"
+#include "mIMxdbFileNewChain.h"   // findPostFrameTable（X1 件2）
 #include "mPostDockProvider.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
@@ -43,13 +44,13 @@ extern "C" {
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mPhysicalFieldEnum.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
-#include "mxr/view/REBUILD_PostRend.h"
+#include "mxr/view/REBUILD_PostRend.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 
 
@@ -1027,22 +1028,24 @@ namespace PostWindow
         QString postname = rend->getPostDataName();
         if (postname.isEmpty())
             return false;
-        QPointer<mPostDataBase> postDB =
-            cvm->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postDB == nullptr || frame <= 0)
-            return false;
+        // X1 件2：动画时间范围源换帧表（db getFrameTime 族退役）
+        QVector<MIOFile::MxFrameEntryInfo> aniFt;
+        const bool aniOk = MIOFile::findPostFrameTable(postname, aniFt);
 
         //动画时间范围缓存（换结果文件即失效重查）——全程映射模式用
         if (m_aniPostName != postname || !m_aniRangeValid)
         {
             m_aniPostName = postname;
             m_aniRangeValid = false;
-            QList<int> ids = postDB->getFrameIds();
+            QList<int> ids;   // X1 件2：帧号表源换帧表
+            for (int fi = 0; fi < aniFt.size(); ++fi)
+                if (!aniFt[fi].file.isEmpty())
+                    ids.append(fi + 1);
             if (!ids.isEmpty())
             {
                 auto minmax = std::minmax_element(ids.begin(), ids.end());
-                double t0 = postDB->getFrameTime(*minmax.first);
-                double t1 = postDB->getFrameTime(*minmax.second);
+                double t0 = (*minmax.first >= 1 && *minmax.first <= aniFt.size()) ? aniFt[*minmax.first - 1].frameTime : 0.0;
+                double t1 = (*minmax.second >= 1 && *minmax.second <= aniFt.size()) ? aniFt[*minmax.second - 1].frameTime : 0.0;
                 if (t0 >= 0 && t1 > t0)
                 {
                     m_aniStartTime = t0;
@@ -1052,7 +1055,7 @@ namespace PostWindow
             }
         }
 
-        double t = postDB->getFrameTime(frame);
+        double t = aniFt[frame - 1].frameTime;
         if (t < 0)
             return false;
         simTime = t;

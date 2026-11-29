@@ -24,7 +24,13 @@
 //     20261117 勘正：原勾选集口径下"显示"恒空集无作用——被隐藏曲线必未勾选
 //     进不了勾选集，改选中集后选中之即可再显示）；[图例显示][图例隐藏]=查
 //     本图表 Legend 节点提交 kVisible（R32 覆盖层消费，单命令自带撤销；查
-//     不到静默返回）
+//     不到静默返回）；[色板]=**R62 三维图色板名下拉（图表级持久属性）**——
+//     11 项=colormapPresetNames()（引擎 Colormap::samplePreset 预设名单一来
+//     源，英文名原样）；回显当前生效值（字段非空=字段值，空=按首条可见曲线
+//     类型推导与 rebuild 兜底同口径）；改选=经控制器 setNodeProperty
+//     (kColormapName) 单命令提交可撤销（同值短路），渲染=m3DChartView
+//     rebuildRelevant 白名单键整图重建消费（R62 属性化：初始化冻结后色带
+//     不再随首曲线增删自动切换）
 //   ▾外观与着色（作用于列表选中集全部曲线——回显锚=当前行（须在选中集内）
 //     否则选中集首行；空选中整组禁用；行集与
 //     提交口径=mCurve3DPropPage R36 翻活后现状）：颜色(kColor)/线宽(kLineWidth
@@ -38,12 +44,17 @@
 //     两套行集按图形类型视图二分（20261117 用户勘正三期：切类型外观组随变
 //     ——R38 口径自 mCurve3DPropPage 镜像）：曲线（==1）九行如上；色带类=
 //     曲面/瀑布（2/0）四行[显示模式(kDrawStyle 三选项下标 0 着色曲面/1 等
-//     高线/2 着色曲面+等高线——仅曲面视图生效，瀑布置灰固定"着色曲面"；颜色
-//     =bar 形态置灰静态色照截图取色备案：瀑布=蓝 85,116,189/曲面=橙
-//     221,147,96/柱状=紫 145,112,188；不透明度=置灰静态滑条：瀑布 65/曲面
-//     50；云图=三控件容器全置灰)]、柱状（3）仅颜色一行（20261113 勘正口径）；
-//     可见性切换=FoldSection setRowVisible 行摘除/插回，曲线视图九行启停
-//     口径不变（==1 可用），占位纪律同 mCurve3DPropPage R38。
+//     高线/2 着色曲面+等高线——仅曲面视图生效，瀑布无等高线概念置灰固定
+//     "着色曲面"；颜色=bar 形态，R57 起曲面/瀑布/柱状三视图接活提交 kColor
+//     +模型回显；不透明度=R57 起曲面/瀑布视图接活提交 kBandOpacity 0..100；
+//     云图=R57 起曲面/瀑布视图接活勾选框/下拉提交 kContour/kContourVar，
+//     柱状行集无此两行；空选中兜底静态备案：蓝 85,116,189·滑位 65/橙
+//     221,147,96·50/紫 145,112,188])、柱状（3）仅颜色一行（20261113 勘正
+//     口径）；可见性切换=FoldSection setRowVisible 行摘除/插回，曲线视图
+//     九行启停口径不变（==1 可用），占位纪律同 mCurve3DPropPage R38。
+//     R57 渲染消费=m3DChartView 曲面/瀑布/柱状三映射单归属增量分流（云图
+//     开=体按所选分量采样色带渐变+色带值域云图优先跟随；不透明度<100 独立
+//     混合绘制；柱状=实心单色模式恒开）。
 //
 // 上下文维护：构造函数全局监听控制器 sig_nodePropertyChanged/nodeAdded/
 // nodeRemoved（mAnnotation3DPropPage 先例）——本图表节点及其后代变化即重载
@@ -68,9 +79,14 @@
 class QSpinBox;
 class QSlider;
 
+namespace MxFunctions
+{
+	class mColorButton;   //库取色色块（QToolButton，实心色块统一用），成员指针前向声明
+}
+
 namespace PostCurve
 {
-	class mCurveColorButton;       //实心色块按钮（CurveWidgets）
+	class mCurveColorButton;       //通栏色条取色钮（CurveWidgets，bar 形态=band 色）
 	class mCurveLineWidthCombo;    //线宽图标下拉（1..4px 档）
 	class mCurvePenStyleCombo;     //线型图标下拉
 	class mCurveSymbolStyleCombo;  //符号图标下拉
@@ -117,6 +133,10 @@ namespace PostCurve
 		void commitSelectedVisible(bool on);
 		//图例显隐（查本图表 Legend 节点提交 kVisible；查不到静默返回）
 		void commitLegendVisible(bool on);
+		//色板行回显（R62）：字段非空=字段值定位下拉项；空=按首条可见曲线类型
+		//推导（与 rebuild 兜底同口径）定位；全程阻塞信号（回显永不触发提交）。
+		//绑定的非三维图（防御）置灰
+		void refreshColormap();
 
 		int _chartId = -1;           //绑定的图表节点 id（-1=未绑定/图表已删）
 		bool _syncing = false;       //回填标志：refreshAll 期间屏蔽提交（防回环）
@@ -133,14 +153,15 @@ namespace PostCurve
 		QPushButton* _hideBtn = nullptr;             //隐藏（选中集批量 kVisible=false，宏）
 		QPushButton* _legendShowBtn = nullptr;       //图例显示（Legend kVisible）
 		QPushButton* _legendHideBtn = nullptr;       //图例隐藏
+		QComboBox* _colormapCombo = nullptr;         //色板（R62，kColormapName 图表级；11 项引擎预设名）
 
 		mCurveFoldSection* _appearFold = nullptr;    //外观与着色分组（九行，键=mCurve3DPropPage R36 口径）
-		mCurveColorButton* _colorBtn = nullptr;      //颜色（kColor）
+		MxFunctions::mColorButton* _colorBtn = nullptr;      //颜色（kColor）
 		mCurveLineWidthCombo* _lineWidthCombo = nullptr; //线宽（kLineWidth）
 		mCurvePenStyleCombo* _lineStyleCombo = nullptr;  //线型（kLineStyle）
 		QWidget* _symbolRow = nullptr;               //符号行容器[样式下拉+色块]
 		mCurveSymbolStyleCombo* _symbolStyleCombo = nullptr; //符号·样式（kSymbolStyle）
-		mCurveColorButton* _symbolColorBtn = nullptr;    //符号·色块（kSymbolColor）
+		MxFunctions::mColorButton* _symbolColorBtn = nullptr;    //符号·色块（kSymbolColor）
 		QSpinBox* _symbolGapSpin = nullptr;          //符号间隔（kSymbolDensity）
 		QSpinBox* _symbolSizeSpin = nullptr;         //符号大小（kSymbolSize）
 		QCheckBox* _areaFillCheck = nullptr;         //线下区域填充（kAreaFill，mCurveCheckBox 实体）
@@ -151,12 +172,13 @@ namespace PostCurve
 		QPushButton* _contourEditBtn = nullptr;      //编辑图例...（恒置灰占位）
 
 		//色带类四行（R38 第二套行集，与曲线九行按视图类型互斥可见；曲面/瀑布
-		//四行、柱状仅颜色行）
+		//四行、柱状仅颜色行。R57 起曲面视图三行接活=模型回显+提交，占位类型
+		//保持置灰静态备案）
 		QComboBox* _drawStyleCombo = nullptr;        //显示模式（kDrawStyle，仅曲面视图生效）
-		mCurveColorButton* _bandColorBtn = nullptr;  //颜色（bar 形态置灰静态色，按类型备案取色）
-		QSlider* _bandOpacitySlider = nullptr;       //不透明度（置灰静态滑条，按类型备案滑位）
-		QCheckBox* _bandContourCheck = nullptr;      //云图·勾选框（置灰占位）
-		QComboBox* _bandContourCombo = nullptr;      //云图·变量下拉（置灰占位）
+		mCurveColorButton* _bandColorBtn = nullptr;  //颜色（kColor；曲面·瀑布·柱状视图接活，空选中静态备案色）
+		QSlider* _bandOpacitySlider = nullptr;       //不透明度（kBandOpacity；曲面·瀑布视图接活；柱状仅颜色行）
+		QCheckBox* _bandContourCheck = nullptr;      //云图·勾选框（kContour；曲面·瀑布视图接活；柱状仅颜色行）
+		QComboBox* _bandContourCombo = nullptr;      //云图·变量下拉（kContourVar；曲面视图接活）
 		QPushButton* _bandContourEditBtn = nullptr;  //编辑图例...（恒置灰占位）
 		QWidget* _bandContourRow = nullptr;          //云图行容器
 	};

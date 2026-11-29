@@ -186,11 +186,16 @@ class Block(object):
         return "".join(x for _, x in self.frags)
 
 
-def split_blocks(body):
-    # type: (str) -> Tuple[List[Block], List[str]]
+def split_blocks(body, style_outline=None):
+    # type: (str, Optional[Dict[str, int]]) -> Tuple[List[Block], List[str]]
     """body 顶层片段线性扫描 → 块列表。配对栈规则（03 §4.2-①）：
     处于未闭合域对/书签对内部的片段并入当前块；并块吞并章标题段或表格时
-    记 warn（B1：不静默）。返回 (blocks, warns)。"""
+    记 warn（B1：不静默）。返回 (blocks, warns)。
+    style_outline：styles.xml 直读的 styleId→outlineLvl 映射（【3a 章标题
+    样式自适应 2026-11-19】章级=outlineLvl 0、子节=outlineLvl 1；兼容集合制
+    ——htsy 旧样式硬编码 "1"/"af7" 继续命中不删除，outline 面只增加识别：
+    htsy 样式 "1"/"af7" 自身即 outlineLvl 0/1，两面同判=输出零漂移；
+    af9（outlineLvl 2）两面均不命中=零漂移）。None/缺项=仅旧样式口径。"""
     warns = []
     frags = tdroox.top_level_children(body)
     blocks = []   # type: List[Block]
@@ -209,8 +214,8 @@ def split_blocks(body):
         merged = (fld_depth > 0 or bm_depth > 0) and cur is not None
         if merged:
             if tag == "w:tbl":
-                warns.append(u"配对栈并块吞并表格片段 #%d（B1 并块优先级，"
-                             u"块 %s 整表语义降级为域组）" % (fi, cur.id))
+                warns.append(u"片段 #%d 所在表格被并入域组（域/书签配对优先，"
+                             u"块 %s 不再按独立表格处理）" % (fi, cur.id))
             cur.frags.append((tag, frag))
             cur.kind = "fieldgroup"
         else:
@@ -220,7 +225,7 @@ def split_blocks(body):
         fld_depth += fb - fe
         bm_depth += bs - be
         if fld_depth < 0 or bm_depth < 0:
-            warns.append(u"片段 #%d 出现未配对的域/书签闭合标签（线性扫描深度<0）" % fi)
+            warns.append(u"片段 #%d 出现未配对的域/书签闭合标签（模板域标签不配对，已按容错处理）" % fi)
             fld_depth = max(fld_depth, 0)
             bm_depth = max(bm_depth, 0)
     # 块元信息：kind/style/heading/text
@@ -238,10 +243,14 @@ def split_blocks(body):
         blk.style = sm.group(1) if sm else ""
         blk.text = tdroox.fragment_text(xml)
         if blk.kind in ("para", "fieldgroup"):
-            if blk.style == "1":
+            # 【3a 章标题样式自适应 2026-11-19】兼容集合制：旧硬编码样式
+            # （htsy 章="1"/子节="af7"）继续命中+outlineLvl 兜底（章=0/子节=1，
+            # 改版模板章="2"/子节="3" 形态）；两面对同一样式同判=htsy 零漂移
+            _ol = (style_outline or {}).get(blk.style)
+            if blk.style == "1" or _ol == 0:
                 blk.is_heading = True
                 blk.heading_text = blk.text.strip()
-            elif blk.style == "af7":
+            elif blk.style == "af7" or _ol == 1:
                 blk.is_subsection = True
                 blk.heading_text = blk.text.strip()
     # 章序号：章级标题段所在块起新章；首章标题前=0
@@ -321,16 +330,45 @@ _SUGGEST_TEXT = {
                               "note": u"U-06：人工补录/规则默认值，不得标缺"},
     u"（节点数）": {"bind": "model_stats.node_count"},
     u"（单元数）": {"bind": "model_stats.element_count"},
-    u"（载荷类型）": {"bind": "case.load_type",
+    # 【工况级 manual 槽补丁 2026-11-18】per_case=true=锚点语义为"每工况独立值"
+    # （知识载体=本建议表，非逻辑硬编码槽名单；消化期仅当该锚点**位于循环章范围
+    # 内**时生效：槽打 case_scope=true + manual_fields.* 绑定改写为 case.texts.<叶>
+    # 每工况通道——键形契约与引擎消费侧一致：Ctx.resolve case.* 前缀逐段下钻
+    # cases[case_i-1]，Collector routeCaseText case.texts.→texts 子树，tdrrules
+    # 数据字典 case.texts.* 模板键放行）。model_stats.*/单元类型等模型级不变量
+    # 锚点虽也在章内但不带 per_case（值为工况不变量=全局单值，槽声明零漂移，
+    # GUI 显示归基础区）；非循环章内的 per_case 锚点不触发（保持全局单值口径）。
+    u"（载荷类型）": {"bind": "case.load_type", "per_case": True,
                      "note": u"循环模板块内实例键（case.{i} 改写）"},
-    u"（约束形式描述）": {"bind": "manual_fields.constraint_desc"},
+    u"（约束形式描述）": {"bind": "manual_fields.constraint_desc",
+                          "per_case": True},
     u"（加载形式描述）": {"bind": "manual_fields.load_case_desc",
+                          "per_case": True,
                           "note": u"T-12②：字面为（加载形式描述）"},
-    u"（计算方法）": {"bind": "manual_fields.calc_method"},
+    u"（计算方法）": {"bind": "manual_fields.calc_method",
+                      "per_case": True},
     u"（剩余系数数值=材料极限/最大应力）": {"bind": "case.results.reserve_factor",
                                                 "note": u"C7/D-4 首期标缺"},
     u"（）": {"bind": "case.results.displacement_max",
               "note": u"T-05：空括号占位专项建议键名 displacement_max"},
+    # 【改版适配批 D-01~D-03 收内置 2026-11-25】改版模板三锚点原仅存于伴生
+    # .suggest.jsonc——GUI 提炼不传 --suggest 仅靠同名自动发现，伴生缺失时
+    # 容器无声明导致双软件名槽置灰（问题②闭环方案 B：收编进内置表，消除
+    # 伴生随行依赖）。合并语义不变：_load_suggest_table 先 dict(_SUGGEST_TEXT)
+    # 再并伴生（伴生优先），伴生同值覆盖零冲突（存量伴生文件保持不动仍生效）。
+    # 双软件名槽显隐契约：容器 rules 层有 manual_fields.prepost_/solver_
+    # software_name 声明→两槽可输入，无声明→置灰。
+    u"（前后处理软件名称）": {"bind": "manual_fields.prepost_software_name",
+                               "missing_policy": "keep_blank",
+                               "note": u"改版适配批 D-01，2026-11-25 收内置：默认 MxSim"
+                                       u"（GUI 预填可修改）；未提供=keep_blank 导出留空"},
+    u"（求解器软件名称）": {"bind": "manual_fields.solver_software_name",
+                             "missing_policy": "keep_blank",
+                             "note": u"改版适配批 D-02，2026-11-25 收内置：空白客户自行输入"
+                                     u"（未填=keep_blank 导出留空，不写占位符不打警告）"},
+    u"（位移最大值）": {"bind": "case.results.displacement_max",
+                        "note": u"改版适配批 D-03，2026-11-25 收内置：归一化后为"
+                                u"“位移最大值”，与空括号“（）”归一化不相等，需显式条目"},
     u"XXX": {"bind": "manual_fields.project_subject",
              "note": u"D-24②：未录入=保留原文+告警（missing_policy=keep_highlight）"},
 }
@@ -364,7 +402,7 @@ def _lint_anchor_text(text):
             or u"待定" in text or u"TODO" in up):
         return u"疑似占位泛词（XXX/NNN/待定/TODO 类）"
     if len(n) < 2:
-        return u"归一化后长度<2，锚点过于含糊"
+        return u"匹配文字过短（少于 2 字），过于含糊，易误匹配"
     return None
 
 
@@ -388,7 +426,7 @@ def _load_suggest_table(src_docx_path, suggest_path, warns):
     if not os.path.isfile(companion):
         # 自动发现路径仅存在才装载（无告警噪音）；显式传参不存在必须告警
         if suggest_path is not None:
-            warns.append(u"--suggest 指定的建议表文件不存在，改用内置表：%s"
+            warns.append(u"伴生建议表文件不存在，改用内置建议表：%s"
                          % companion)
         return table, {"source": "builtin", "companion": None, "sha1": None}
     try:
@@ -405,12 +443,27 @@ def _load_suggest_table(src_docx_path, suggest_path, warns):
         for key, entry in data["suggest"].items():
             if (not isinstance(key, str) or not isinstance(entry, dict)
                     or not isinstance(entry.get("bind"), str) or not entry["bind"]):
-                warns.append(u"建议表伴生条目非法（缺 bind 或非对象），已跳过：%r"
+                warns.append(u"伴生建议表条目格式有误（缺键名或不是对象），已跳过：%r"
                              % (key,))
                 continue
             table[key] = {"bind": entry["bind"]}
             if entry.get("note"):
                 table[key]["note"] = entry["note"]
+            # 【工况级 manual 槽补丁】per_case 标志伴生可覆盖（工况级语义知识
+            # 随建议表外置；仅 bool 真值透传，其余字段不进槽声明=槽面零漂移）
+            if entry.get("per_case"):
+                table[key]["per_case"] = True
+            # 【改版模板适配批 2026-11-19】missing_policy 伴生透传（新缺项策略
+            # keep_blank 等枚举值随建议表外置；非法值告警剥离不阻断——槽面
+            # 契约由 tdrrules.MISSING_POLICY_ENUM 校验兜底）
+            _mp = entry.get("missing_policy")
+            if _mp:
+                if _mp in tdrrules.MISSING_POLICY_ENUM:
+                    table[key]["missing_policy"] = _mp
+                else:
+                    warns.append(u"伴生建议表条目 %r 的缺项策略 %r 非法"
+                                 u"（允许值 %s），已忽略" % (key, _mp,
+                                 u"/".join(tdrrules.MISSING_POLICY_ENUM)))
             n_merged += 1
         meta = {"source": "companion", "companion": os.path.basename(companion),
                 "sha1": sha1_bytes(raw.encode("utf-8")),
@@ -420,7 +473,7 @@ def _load_suggest_table(src_docx_path, suggest_path, warns):
         sys.stdout.flush()
         return table, meta
     except Exception as e:
-        warns.append(u"建议表伴生文件解析失败，改用内置表（%s）：%s"
+        warns.append(u"伴生建议表文件解析失败，改用内置建议表（%s）：%s"
                      % (os.path.basename(companion), e))
         return dict(_SUGGEST_TEXT), {"source": "builtin", "companion": None,
                                      "sha1": None}
@@ -441,10 +494,10 @@ def _suggest_lookup(table, text, warns):
     if not hits:
         return None
     if len(hits) == 1:
-        warns.append(u"建议表归一化命中（T0a 非字面精确）：锚点 %r → 建议条目 %r"
-                     u"（bind=%s，需人工确认）" % (text, hits[0], table[hits[0]]["bind"]))
+        warns.append(u"建议表按近似匹配命中（非逐字一致）：匹配文字 %r → 建议条目 %r"
+                     u"（键名=%s，需人工确认）" % (text, hits[0], table[hits[0]]["bind"]))
         return table[hits[0]]
-    warns.append(u"锚点 %r 归一化命中 %d 条建议（%s），取第一条 %r（bind=%s，"
+    warns.append(u"匹配文字 %r 按近似匹配命中 %d 条建议（%s），取第一条 %r（键名=%s，"
                  u"需人工确认）" % (text, len(hits), u"/".join(hits[:4]),
                                     hits[0], table[hits[0]]["bind"]))
     return table[hits[0]]
@@ -457,14 +510,26 @@ def _table_facts(blk):
     grid = re.findall(r'<w:gridCol w:w="(\d+)"/>', xml)
     rows_out = []
     v_merge = {}
+    # 【表格横向合并补丁 2026-11-19】逐行物理格 gridSpan 收集（键 "r{行}c{网格列}"
+    # →跨列数，命名风格与 v_merge 同源；c 键=网格起始列=行内前格跨列累计，非物理格
+    # 序——有横向合并的行二者不同）。GUI 表头行按此跨列展开命名，幻影序号列消失。
+    col_span = {}
     header_hl = False
     ole = False
+    # 【表8 工况化 2026-11-19】OLE 格逐格定位（"r{行}c{列}"列表）——GUI 编辑器
+    # 占位提示（编辑禁用）与"OLE 逐工况保留"声明的数据源（htsy 表8=表头 r0c3）
+    ole_cells = []
     for ri, (ra, rb) in enumerate(tdroox.child_spans(xml, "w:tr")):
         row = xml[ra:rb]
         cells = []
+        gcol = 0
         for ci, (ca, cb) in enumerate(tdroox.child_spans(row, "w:tc")):
             cell = row[ca:cb]
             vm = re.search(r'<w:vMerge(?:\s+w:val="(\w+)")?\s*/>', cell)
+            gs = re.search(r'<w:gridSpan w:val="(\d+)"/>', cell)
+            if gs and int(gs.group(1)) > 1:
+                col_span["r%dc%d" % (ri, gcol)] = int(gs.group(1))
+            gcol += int(gs.group(1)) if gs else 1
             hl_cells = len(re.findall(r'w:highlight[^>]*w:val="yellow"', cell))
             if vm:
                 v_merge["r%dc%d" % (ri, ci)] = vm.group(1) or "continue"
@@ -472,6 +537,7 @@ def _table_facts(blk):
                 header_hl = True
             if "<w:object" in cell:
                 ole = True
+                ole_cells.append("r%dc%d" % (ri, ci))
             cells.append(tdroox.fragment_text(cell))
         rows_out.append(cells)
     grid_span = {}
@@ -481,6 +547,16 @@ def _table_facts(blk):
             gs = re.search(r'<w:gridSpan w:val="(\d+)"/>', m.group(0)[ca:cb])
             if gs and gs.group(1) != "1":
                 grid_span[str(ci)] = int(gs.group(1))
+    # 【工况表格原样复刻补丁 2026-11-19】表头行底纹色（首个非 auto 的 w:shd
+    # w:fill；无底纹=None→GUI 用默认浅灰观感）+ 网格列宽（w:gridCol 原值，
+    # GUI 按比例设列宽近似 Word 观感）——低成本直出，均入 table_meta。
+    header_fill = None
+    m0 = re.search(r"<w:tr[ >].*?</w:tr>", xml, re.S)
+    if m0:
+        for f in re.findall(r'<w:shd [^>]*w:fill="([0-9A-Fa-f]{6})"', m0.group(0)):
+            if f.upper() != "AUTO":
+                header_fill = f
+                break
     return {
         "block": blk.id,
         "order": -1,   # 由调用方回填（blocks 序）
@@ -489,22 +565,44 @@ def _table_facts(blk):
         "text": "".join("".join(r) for r in rows_out),
         "header_text": rows_out[0] if rows_out else [],
         "all_text": rows_out,
+        "header_fill": header_fill,
+        "col_widths": [int(w) for w in grid],
         "grid_span": grid_span,
+        "col_span": col_span,
         "header_cells_hl": header_hl,
         "v_merge": v_merge,
         "has_ole": ole,
+        "ole_cells": ole_cells,
     }
 
 
+def _match_case_chapter_heading(heading_text):
+    # type: (str) -> Optional[str]
+    """【B2 已落实】工况N 章标题匹配：剥除章号（与 literal 提取同源
+    ^[\\d.\\s]+，:552-554）后匹配 ^工况\\s*[0-9一二三四五六七八九十]+\\s*(校核.*)?$。
+    覆盖"工况一校核"/"6 工况三校核"（htsy 实际形态）/"工况 2"三形态；
+    命中返回剥章号后形态（探测证据用），未命中返回 None。"""
+    t = re.sub(r"^[\d.\s]+", "", str(heading_text or "")).strip()
+    if re.match(u"^工况\\s*[0-9一二三四五六七八九十]+\\s*(校核.*)?$", t):
+        return t
+    return None
+
+
 def _suggest_loop_chapter(blocks, tables):
-    # type: (List[Block], List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], List[str]]
+    # type: (List[Block], List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], List[str], List[Dict[str, Any]]]
     """循环章候选草稿启发式（advisory，人工确认 D-18）：
     - template_range：含"工况一"字面的章标题 → 到下一章标题前；
     - exclude_subsections：体为"（同上）/同上"的死子节；
-    - dead_chapters：正文整体≈"同上"的废弃章；
+    - dead_chapters：正文整体≈"同上"的废弃章 +【FR-04 根因补口】自 to_head 起
+      连续命中"工况N 模式"（_match_case_chapter_heading）的章**无条件废弃**
+      （不看体文本——空体/"同上"/实拷贝三形态全覆盖；to_before_heading 维持
+      =首个命中章标题不顺移：引擎 dead 移除仅作用于 prefix/suffix（引擎
+      :1263-1264），死章落入 template_range 会被逐工况克隆）；
     - literal_rewrite：从模板块提取重复工况名字面（章标题去编号/校核）。
-    返回 (loop 声明或 None, warns)。"""
+    返回 (loop 声明或 None, warns, loop_detect_evidence)——证据仅入消化报告
+    不入 rules（防引擎侧未知键消费歧义）。"""
     warns = []
+    evidence = []   # type: List[Dict[str, Any]]
     tpl_head = None
     dead = []
     for blk in blocks:
@@ -512,7 +610,7 @@ def _suggest_loop_chapter(blocks, tables):
             tpl_head = blk
             break
     if tpl_head is None:
-        return None, warns
+        return None, warns, evidence
     # 范围终点：tpl_head 之后第一个章标题块
     to_head = None
     for blk in blocks:
@@ -520,7 +618,7 @@ def _suggest_loop_chapter(blocks, tables):
             to_head = blk
             break
     if to_head is None:
-        return None, warns
+        return None, warns, evidence
     excludes = []
     range_blocks = [b for b in blocks
                     if tpl_head.chapter <= b.chapter < to_head.chapter]
@@ -540,15 +638,46 @@ def _suggest_loop_chapter(blocks, tables):
             i = j
         else:
             i += 1
-    # dead 章判断：tpl 范围终点章（=to_before 标题所在章，即首个候选）起的
-    # 章体≈"同上"（htsy 实测 dead=第 7 章=to_before_heading 所指章本身）
-    for ch_no in range(to_head.chapter, max(b.chapter for b in blocks) + 1):
+    # 【FR-04 根因补口·B2】自 to_head 起连续扫描章标题：命中"工况N 模式"的章
+    # 无条件并入 dead（体文本长度仅作证据记录）；至第一个非命中章止。
+    max_ch = max(b.chapter for b in blocks)
+    pattern_dead = set()   # type: set
+    for ch_no in range(to_head.chapter, max_ch + 1):
+        ch_blocks = [b for b in blocks if b.chapter == ch_no]
+        if not ch_blocks:
+            continue
+        head_blk = ch_blocks[0]
+        joined = "".join(b.text.strip() for b in ch_blocks[1:] if not b.is_heading)
+        stripped = _match_case_chapter_heading(head_blk.heading_text)
+        if stripped is not None:
+            pattern_dead.add(head_blk.heading_text)
+            dead.append(head_blk.heading_text)
+            evidence.append({"chapter": ch_no, "heading": head_blk.heading_text,
+                             "stripped": stripped, "matched": True,
+                             "body_len": len(joined), "dead": True})
+            continue
+        # 非命中章：维持原判定（体≈"同上"才废弃，不扩大废弃面），扫描止点
+        non_pattern_dead = bool(joined) and \
+            joined.replace(u"同上", u"").strip() == u""
+        if non_pattern_dead and head_blk.heading_text not in pattern_dead:
+            dead.append(head_blk.heading_text)
+        evidence.append({"chapter": ch_no, "heading": head_blk.heading_text,
+                         "stripped": None, "matched": False,
+                         "body_len": len(joined),
+                         "dead": non_pattern_dead})
+        break
+    # 非工况N 章 dead 判断：自扫描止点之后的章维持原判定（htsy 实测
+    # dead=第 7 章=to_before_heading 所指章本身——该章命中工况N 模式，
+    # 由上分支无条件废弃，与原判定结果一致）
+    stop_ch = evidence[-1]["chapter"] if evidence else to_head.chapter
+    for ch_no in range(stop_ch + 1, max_ch + 1):
         ch_blocks = [b for b in blocks if b.chapter == ch_no]
         if not ch_blocks:
             continue
         joined = "".join(b.text.strip() for b in ch_blocks[1:] if not b.is_heading)
         if joined and joined.replace(u"同上", u"").strip() == u"":
-            dead.append(ch_blocks[0].heading_text)
+            if ch_blocks[0].heading_text not in pattern_dead:
+                dead.append(ch_blocks[0].heading_text)
     # literal 字面：章标题去编号/空格/"校核" 后的工况名
     literal = re.sub(r"^[\d.\s]+", "", tpl_head.heading_text)
     literal = literal.replace(u"校核", u"").strip()
@@ -573,23 +702,73 @@ def _suggest_loop_chapter(blocks, tables):
         "static_enum_policy": "keep_and_warn",
     }
     if literal != u"工况一":
-        warns.append(u"循环章字面启发式提取=%r（预期 工况一，请人工确认）" % literal)
-    return loop, warns
+        warns.append(u"循环章工况名自动识别=%r（预期 工况一，请人工确认）" % literal)
+    return loop, warns, evidence
 
 
-def _suggest_image_slots(blocks, tables, loop_literal):
-    # type: (List[Block], List[Dict[str, Any]], str) -> List[Dict[str, Any]]
+def _nearest_caption_after(blocks, idx):
+    # type: (List[Block], int) -> Optional[str]
+    """【S6 已落实】同章向后最近"图N"题注段号（htsy 块序实证：题注跟随锚点
+    ——mesh 占位段→图6、形态 3 表→图8）；越章标题即止，取不到=None。"""
+    if idx is None or idx < 0 or idx >= len(blocks):
+        return None
+    ch0 = blocks[idx].chapter
+    for j in range(idx + 1, len(blocks)):
+        b = blocks[j]
+        if b.is_heading and b.chapter > ch0:
+            return None
+        # 【3c 泛化 2026-11-19】fieldgroup 题注块补入扫描面（改版模板 SEQ 题注
+        # 为域组并块形态；htsy 题注均为纯段=扫描序零变化）
+        if b.kind in ("para", "fieldgroup"):
+            txt = b.text.strip()
+            m = re.match(r"^(图\d+)", txt)
+            if m:
+                return m.group(1)
+            # 【补丁 2026-11-18】SEQ 域形态题注识别（用户实测 htsy 模板 6 题注全
+            # 未命中：编号在 SEQ 域内，纯文本 `^图\d+` 扫描不命中→figure_no 全空
+            # 降级）。低成本增强：段文本以"图"开头（编号在域缓存结果 w:t 或带
+            # 空格"图 6"），或段落含 SEQ instrText（SEQ 域名自带图号"SEQ 图6"）时，
+            # 从文本/域 XML 回收图号；取不到数字不误报（返回继续向后扫）。
+            if txt.startswith(u"图") or u"SEQ" in b.xml():
+                px = b.xml()
+                m2 = (re.search(u"图\\s*(\\d+)", txt)
+                      or re.search(r"SEQ\s*图\s*(\d+)", px))
+                if m2:
+                    return u"图%s" % m2.group(1)
+    return None
+
+
+def _figure_attach(slot, figure_no, sub_index=""):
+    # type: (Dict[str, Any], str, str) -> Dict[str, Any]
+    """【FR-11】图片槽 figure_no/sub_index 附着（向后兼容附加字段，
+    O4 免升版论证；GUI 图号命名/D-18 展示消费）。"""
+    slot["figure_no"] = figure_no
+    if sub_index:
+        slot["sub_index"] = sub_index
+    return slot
+
+
+def _suggest_image_slots(blocks, tables):
+    # type: (List[Block], List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[str]]
     """图片槽候选草稿（三形态，T-08/D-10）：
     形态1=占位段落文本（（网格划分图））；形态2=空段落坐标（题注"图N"前
     的纯空段——排除已含图/既存候选）；形态3=表格坐标（含 A）~D）子题注的
-    结果图注表）。返回槽声明列表。"""
+    结果图注表）。返回 (槽声明列表, warns)。
+    【FR-11/S6】figure_no 附着=同章向后最近题注段（_nearest_caption_after）；
+    形态 2 直取触发题注号；【Q1 语义修订：动态子图 2026-11-19】形态 3 四格
+    与形态 2 多空段游程均合并为单一动态子图槽（subs=dynamic，一个图号一个
+    锚点，子图数运行时动态）；
+    取不到=figure_no="" + WARNING（不阻断，FR-13③ 降级现命名）。
+    【R1-F12/B-27】移除死参数 loop_literal（全程未消费）。"""
     slots = []   # type: List[Dict[str, Any]]
-    keys = ["mesh", "boundary", "buckle", "disp", "stress_c", "stress_d"]
+    img_warns = []   # type: List[str]
     # 形态 1
-    for blk in blocks:
+    mesh_blk_idx = None   # type: Optional[int]
+    for i, blk in enumerate(blocks):
         if blk.kind != "para":
             continue
         if u"（网格划分图）" in blk.text:
+            mesh_blk_idx = i
             slots.append({
                 "kind": "image", "bind": "image.mesh.path",
                 "anchor": {"match": u"（网格划分图）"},
@@ -597,70 +776,301 @@ def _suggest_image_slots(blocks, tables, loop_literal):
                 "missing_policy": "dash_and_warn",
             })
             break
+    if mesh_blk_idx is not None:
+        fig = _nearest_caption_after(blocks, mesh_blk_idx) or u""
+        _figure_attach(slots[-1], fig)
+        if not fig:
+            img_warns.append(u"图片槽 image.mesh 未找到同章题注，图号留空"
+                             u"（截图将改用槽位名称命名，需人工确认）")
     # 形态 3：含 A）/B）/C）/D）子题注的表
     sub_caps = [u"A）", u"B）", u"C）", u"D）"]
     for t in tables:
         joined = t.get("text", "")
         if all(c in joined for c in sub_caps) and t["has_ole"] is False:
-            img_keys = ["buckle", "disp", "stress_c", "stress_d"]
-            cells = ["r0c0", "r0c1", "r2c0", "r2c1"]
-            cap_cells = ["r1c0", "r1c1", "r3c0", "r3c1"]
-            # 锚点字面=表内实际子题注字面（"失稳模态"——表块文本直接命中；
-            # 逐格坐标天然区分 C/D 同字面，T-08/D-10）
-            for k, cell, cap_cell in zip(img_keys, cells, cap_cells):
-                slots.append({
-                    "kind": "image", "bind": "image.%s.path" % k,
-                    "anchor": {"element": "table", "table_match": u"失稳模态",
-                               "cell": cell},
-                    "caption_cell": cap_cell,
-                    "size": {"policy": "fit_cell"},
-                    "missing_policy": "dash_and_warn",
-                })
+            # 【Q1 语义修订：动态子图 2026-11-19】一个图号=报告一个图片位置
+            # （模板一个锚点）；子图列表运行时动态生成——用户抓取/导入几张
+            # 生成几张，按 a/b/c… 顺序编号。原同图号四格（a/b/c/d）锚点合并
+            # 为单一槽：锚=表首格 r0c0（引擎在该格段内按序连续插入 N 张子图），
+            # 槽标记 subs=dynamic；原四格冗余锚点在 _merged 标记合并说明（向导
+            # 步③可见）。figure_no 附着逻辑不变。
+            t_idx = next((i for i, b in enumerate(blocks) if b.id == t["block"]),
+                         None)
+            fig = _nearest_caption_after(blocks, t_idx) or u""
+            if not fig:
+                img_warns.append(u"图片槽表 %s 未找到同章题注，图号留空"
+                                 u"（截图将改用槽位名称命名，需人工确认）"
+                                 % t["block"])
+            slots.append(_figure_attach({
+                "kind": "image", "bind": "image.figs.path",
+                "anchor": {"element": "table", "table_match": u"失稳模态",
+                           "cell": "r0c0"},
+                "size": {"policy": "fit_cell"},
+                "missing_policy": "dash_and_warn",
+                "subs": "dynamic",
+                "_merged": [u"原形态3 四格锚点（r0c0/r0c1/r2c0/r2c1，bind "
+                            u"image.buckle/disp/stress_c/stress_d.path，"
+                            u"sub_index a/b/c/d）已合并为本单一动态子图槽"
+                            u"（一个图号一个锚点，子图数运行时动态）"],
+                "_note": u"失稳模态结果图注表动态子图槽（Q1 语义修订：模板一个"
+                         u"锚点，用户截几张生成几张，a/b/c… 顺排）",
+            }, fig))
             break
-    # 形态 2：题注段（文本以 图N 开头且无 SEQ 域缺失）之前的纯空段
+    # 形态 2：题注段（文本以 图N 开头且无 SEQ 域缺失）之前的纯空段。
+    # 【Q1 语义修订：动态子图 2026-11-19】同一触发题注前连续多空段游程合并
+    # 为单一动态子图槽（subs=dynamic，锚=游程首空段；原其余空段为冗余锚点，
+    # 在 _merged 标记合并说明供向导步③可见；子图数运行时动态）。单空段
+    # （htsy 形态）产出与现状逐字节一致（仅增 figure_no，零漂移锚）。
+    # 触发面维持图7（htsy 实证映射），其余题注不产形态 2 候选（防未知模板
+    # 零漂移破坏；D-18 人工添加兜底）。
     for i, blk in enumerate(blocks):
         if blk.kind != "para" or not blk.text.strip():
             continue
         if not re.match(r"^图\d+ ", blk.text.strip()):
             continue
-        prev = blocks[i - 1] if i > 0 else None
-        if prev is None or prev.kind != "para" or prev.text.strip():
+        if u"图7" not in blk.text.strip():
             continue
-        prev_xml = prev.xml()
-        if ("<w:drawing" in prev_xml or "<w:pict" in prev_xml
-                or "<w:object" in prev_xml or "w:highlight" in prev_xml):
-            continue   # 已含图/占位非空段
-        if u"图7" in blk.text.strip():
-            slots.append({
+        # 回收题注前连续空段游程（不含图/VML/高亮）
+        run = []   # type: List[int]
+        j = i - 1
+        while j >= 0 and blocks[j].kind == "para" and not blocks[j].text.strip():
+            px = blocks[j].xml()
+            if ("<w:drawing" in px or "<w:pict" in px
+                    or "<w:object" in px or "w:highlight" in px):
+                break   # 已含图/占位非空段
+            run.append(j)
+            j -= 1
+        run.reverse()   # 文档序
+        if not run:
+            continue
+        m = re.match(r"^(图\d+)", blk.text.strip())
+        fig = m.group(1) if m else u""
+        if len(run) == 1:
+            slots.append(_figure_attach({
                 "kind": "image", "bind": "image.boundary.path",
-                "anchor": {"element": "block_paragraph", "block": prev.id},
+                "anchor": {"element": "block_paragraph", "block": blocks[run[0]].id},
                 "size": {"policy": "fit_section_width"},
                 "missing_policy": "dash_and_warn",
                 "_note": u"空段落坐标锚点（图7 模型边界及加载），digest 候选坐标人工确认",
-            })
+            }, fig))
             break
-    return slots
+        # 【Q1 语义修订：动态子图】多空段游程合并为单一动态子图槽（锚=游程
+        # 首空段；其余空段=冗余锚点，_merged 标记说明）
+        slots.append(_figure_attach({
+            "kind": "image", "bind": "image.boundary.path",
+            "anchor": {"element": "block_paragraph", "block": blocks[run[0]].id},
+            "size": {"policy": "fit_section_width"},
+            "missing_policy": "dash_and_warn",
+            "subs": "dynamic",
+            "_merged": [u"原 %d 个空段锚点（%s…%s）已合并为本单一动态子图槽"
+                        u"（首空段 %s 为锚；子图数运行时动态，a/b/c… 顺排）"
+                        % (len(run), blocks[run[0]].id, blocks[run[-1]].id,
+                           blocks[run[0]].id)],
+            "_note": u"空段落坐标锚点（图7 模型边界及加载，动态子图），"
+                     u"digest 候选坐标人工确认",
+        }, fig))
+        break
+    # 【3c 图片槽触发面泛化 2026-11-19（改版模板图3/图4 案例，评估 D-05）】
+    # 新形态：题注标黄即插图锚——段文本头部（前 8 字符内）含图号（图\s*\d+，
+    # 头部位置=题注形态判别，排除"如图N所示"正文句引用）且（段首为图号或段内
+    # 含 SEQ 域）且段内存在高亮文本跨度（w:val="none" 不计=3d 判别后口径）
+    # 且目录/超链接域块排除 → 产图槽候选（锚=题注段 block_paragraph，图入段尾，
+    # figure_no 直取题注号）。图号已被既有形态（1/2/3）认领的不重复产槽
+    # （htsy 图8 已被形态3 动态子图槽认领=零漂移护栏；htsy 图1/2/6/7 题注
+    # 不标黄天然不触发；htsy 正文句"如图N所示"无 SEQ 且头部无图号双重排除）。
+    # 注：改版模板图1/图2（空段+SEQ 题注，未标黄）与 htsy 图1/图2 形态同构，
+    # 任何本形态泛化均无法区分——维持 literal 提示（空段落图片位）+D-18 人工
+    # 添加，不做会改变 htsy 输出的触发面扩张。
+    _claimed_figs = set()
+    for _s in slots:
+        _fn = str(_s.get("figure_no") or "")
+        if _fn:
+            _claimed_figs.add(_fn)
+    for blk in blocks:
+        if blk.kind not in ("para", "fieldgroup") or not blk.text.strip():
+            continue
+        cap = blk.text.strip()
+        _m = re.search(u"图\\s*(\\d+)", cap[:8])
+        if _m is None:
+            continue   # 头部无图号（正文句引用排除）
+        _px = blk.xml()
+        if "PAGEREF" in _px or "HYPERLINK" in _px:
+            continue   # 目录/超链接域块防误触
+        if not (cap.startswith(u"图") or "SEQ" in _px):
+            continue
+        if not scan_block_spans(blk)["spans"]:
+            continue   # 题注未标黄（3d 判别口径）
+        fig = u"图%s" % _m.group(1)
+        if fig in _claimed_figs:
+            continue   # 既有形态已认领该图号（htsy 图8/改版图5 零漂移护栏）
+        _claimed_figs.add(fig)
+        slots.append(_figure_attach({
+            "kind": "image", "bind": "image.fig%s.path" % _m.group(1),
+            "anchor": {"element": "block_paragraph", "block": blk.id},
+            "size": {"policy": "fit_section_width"},
+            "missing_policy": "dash_and_warn",
+            "_note": u"题注标黄插图锚（改版模板图x 形态泛化候选，图入题注段尾，"
+                     u"人工确认）",
+        }, fig))
+    return slots, img_warns
 
 
-def _build_draft_rules(blocks, tables, sections, fields, book_marks,
-                       ole_objects, anchor_records, literal_records, warns,
-                       suggest_resolved=None):
-    # type: (List[Block], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[str], Optional[Dict[str, Dict[str, Any]]]) -> Tuple[Dict[str, Any], Dict[int, str]]
+_CASE_TABLE_BIND_HINTS = [
+    # 表头文字→建议 bind（子串命中；顺序即优先级，未命中=keep_literal）
+    (u"工况", "case.name"),
+    (u"位置", "case.loads.position"),
+    (u"轴力", "case.loads.end_load"),
+    (u"端面载荷", "case.loads.end_load"),
+    (u"外压", "case.loads.pressure"),
+    (u"温度", "case.loads.temperature"),
+    (u"应力峰值", "case.results.stress_peak"),
+    (u"最大应力", "case.results.stress_peak"),
+    (u"位移", "case.results.displacement_max"),
+    (u"失稳", "case.results.buckling_mode"),
+    (u"屈曲", "case.results.buckling_mode"),
+    (u"剩余系数", "case.results.reserve_factor"),
+]
+_GLOBAL_TABLE_HINTS = (u"材料", u"剩余系数", u"许用应力")   # B1 排除集②：全局键语义词
+
+
+def _stress_table_keyword_columns(header_text):
+    # type: (List[str]) -> List[Dict[str, Any]]
+    """【表格槽触发面泛化 2026-11-19】应力及强度剩余系数形表头的值列关键字
+    驱动绑定（表8 工况化编辑器列结构重建同款规则抽出共用，禁止按物理位置
+    猜语义）：材料→materials.name（全局清单）；应力峰值/σMax→
+    case.results.stress_peak；剩余系数→case.results.reserve_factor；
+    其余（含空表头/OLE 公式占位表头）→keep_literal（行标签，模板原文）。"""
+    cols = []
+    for ci, ht in enumerate(header_text):
+        bind = "keep_literal"
+        hl = str(ht).lower()
+        if u"材料" in ht:
+            bind = "materials.name"
+        elif (u"应力峰值" in ht) or (u"σmax" in hl):
+            bind = "case.results.stress_peak"
+        elif u"剩余系数" in ht:
+            bind = "case.results.reserve_factor"
+        cols.append({"col": ci, "bind": bind})
+    return cols
+
+
+def _suggest_case_table_slots(tables, loop_range_ids, declared_table_blocks,
+                              warns):
+    # type: (List[Dict[str, Any]], set, set, List[str]) -> List[Dict[str, Any]]
+    """【B1 已落实·修正版】工况表格槽候选（FR-08，advisory 供 D-18 确认）：
+    仅"循环范围内 + 未被既有启发式（表7/表8）/图片槽（形态 3）声明 + 非排除集"
+    的表块产候选。排除集三重（评审 B1②/B3③）：
+    ①declared_table_blocks——已被既有启发式/图片槽命中的表块（htsy 表7 blk_054、
+      表8 blk_063、形态 3 表 blk_059 天然排除，防重复声明=零漂移硬前提）；
+    ②表头/表文本命中 materials. 全局键语义词的表块（_GLOBAL_TABLE_HINTS，表8 族）；
+    ③行组表存在组内行数>1（v_merge 含 continue）——【B3 已落实·选项 a】
+      case_scope 槽限定单行组模板（need=组数=矩阵行数，矛盾消解），多行组表
+      降级 lint 提示不产声明。
+    候选=kind=table + case_scope:true + table_meta（_table_facts 直出）+ columns
+    （表头→建议 bind，未识别=keep_literal）+ **不写 grow**（B4 选项 a：引擎
+    零消费 grow，旧校验枚举兼容）。其余未声明表块仅出 lint 提示（不生成声明）。
+    htsy 预期：产候选=∅。
+    【R1-F12/B-27】移除死参数 blocks（全程未消费）。"""
+    out = []   # type: List[Dict[str, Any]]
+    for t in tables:
+        tbl_id = t["block"]
+        if tbl_id not in loop_range_ids:
+            continue   # 范围外表块：不提示不产候选（D-18 人工添加兜底）
+        if tbl_id in declared_table_blocks:
+            continue   # 排除集①：既有声明（零漂移硬前提，不出提示）
+        joined_text = t.get("text", "")
+        header_join = "".join(t["header_text"])
+        if any(h in header_join or h in joined_text for h in _GLOBAL_TABLE_HINTS):
+            warns.append(u"工况表格槽提示：表块 %s 表头含材料族关键词（materials 族，"
+                         u"表8 形），不按逐工况候选处理（需人工确认）" % tbl_id)
+            continue   # 排除集②
+        if any(v == "continue" for v in (t.get("v_merge") or {}).values()):
+            warns.append(u"工况表格槽提示：表块 %s 为多行组模板（组内行数>1），"
+                         u"逐工况候选仅支持单行组模板，此表不产候选"
+                         u"（需人工确认）" % tbl_id)
+            continue   # 排除集③（B3 选项 a lint 硬校验）
+        columns = []
+        for ci, htxt in enumerate(t["header_text"]):
+            bind = "keep_literal"
+            for kw, b in _CASE_TABLE_BIND_HINTS:
+                if kw in htxt:
+                    bind = b
+                    break
+            columns.append({"col": ci, "bind": bind})
+        anchor_match = next((h for h in t["header_text"] if h.strip()),
+                            u"") or (joined_text[:12] or u"工况表")
+        slot = {
+            "kind": "table",
+            "anchor": {"match": anchor_match, "element": "table",
+                       "expect": "%drows:%dcols(grid)" % (t["rows"], t["cols"])},
+            "header_row": 0,
+            "header_policy": "keep_clear_highlight",
+            "data_rows": [1],
+            "case_scope": True,
+            "table_meta": {
+                "rows": t["rows"], "cols": t["cols"], "header_row": 0,
+                # 【FR-08 GUI 同构渲染】表头文字快照（_table_facts 直出；GUI 表格区
+                # 表头只读行数据源——模板标题表头不可改）
+                "header_texts": [str(h) for h in (t.get("header_text") or [])],
+                # 【工况表格原样复刻补丁 2026-11-19】全单元格原文二维数组（逐行逐
+                # 物理格，含表头行=cell_texts[0]；GUI 数据行预填模板原文+导出链
+                # 空格=自动取值零回归）+ 表头底纹色/网格列宽（GUI 观感近似模板；
+                # header_fill=None=模板无底纹→GUI 默认浅灰）
+                "cell_texts": [[str(c) for c in row]
+                               for row in (t.get("all_text") or [])],
+                "header_fill": t.get("header_fill"),
+                "col_widths": t.get("col_widths") or [],
+                "v_merge": t.get("v_merge") or {},
+                "grid_span": t.get("grid_span") or {},
+                # 【表格横向合并补丁 2026-11-19】逐行 gridSpan（GUI 表头跨列展开）
+                "col_span": t.get("col_span") or {},
+            },
+            "columns": columns,
+            "_note": u"工况表格槽候选（FR-08/B3 选项 a：单行组模板，行数语义="
+                     u"矩阵逻辑行数；矩阵格=物理格序两侧同源；不写 grow=B4 选项 a）",
+        }
+        restart_rows = sorted(set(int(k[1:].split("c")[0])
+                                  for k, v in (t.get("v_merge") or {}).items()
+                                  if v == "restart"))
+        if restart_rows:
+            # 单行组模板（排除集③已滤 continue）：行组声明走既有机制
+            slot.pop("data_rows")
+            slot["row_templates"] = [0, restart_rows[0]]
+            slot["row_group"] = {"merge_col": sorted(set(
+                int(k.split("c")[1]) for k in (t.get("v_merge") or {}).keys()))[0],
+                "restart_row": restart_rows[0]}
+        out.append(slot)
+        warns.append(u"工况表格槽候选：表块 %s（匹配文字=%r）已产逐工况候选，"
+                     u"待人工确认" % (tbl_id, anchor_match))
+    return out
+
+
+def _build_draft_rules(blocks, tables, ole_objects,
+                       anchor_records, literal_records, warns,
+                       suggest_resolved=None, loop_pre=None,
+                       loop_evidence_pre=None):
+    # type: (List[Block], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], List[str], Optional[Dict[str, Dict[str, Any]]], Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]]) -> Tuple[Dict[str, Any], Dict[int, str]]
     """规则层候选草稿（六层结构）+ 跨度处置归类表 {span_idx: category}。
     归类：slot（槽声明命中）/keep（keep_literals）/engine_seq_cache（S5-4）/
     engine_caption（R3-01 循环题注域后子跨度）。
     suggest_resolved：digest 预解析的 字面→建议条目 表（T0a，含伴生覆盖与
-    归一化命中结果；None=内置 _SUGGEST_TEXT 兼容）。"""
+    归一化命中结果；None=内置 _SUGGEST_TEXT 兼容）。
+    loop_pre/loop_evidence_pre：digest() 主流程已探测的循环声明与证据（⑦ 防御
+    检测阶段）——传入则免于本函数内重扫一遍（【R1-F12/B-28】双调收敛；
+    None=内部自算，兼容旧调用形态）。【R1-F12/B-27】移除死参数 sections/
+    fields/book_marks（全程未消费）。"""
     categories = {}   # type: Dict[int, str]
     slots = []        # type: List[Dict[str, Any]]
     declared_texts = []   # type: List[str]
     if suggest_resolved is None:
         suggest_resolved = _SUGGEST_TEXT
-    loop, loop_warns = _suggest_loop_chapter(blocks, tables)
+    if loop_pre is not None:
+        # 【R1-F12/B-28】复用 digest() ⑦ 阶段探测结果（启发式确定性，两调等价）
+        loop = loop_pre
+        loop_warns = []
+        loop_evidence = loop_evidence_pre if loop_evidence_pre is not None else []
+    else:
+        loop, loop_warns, loop_evidence = _suggest_loop_chapter(blocks, tables)
     warns.extend(loop_warns)
-    loop_literal = u""
-    if loop:
-        loop_literal = loop["literal_rewrite"][0]["match"]
     range_block_ids = set()
     if loop:
         # 解析模板范围块（供图8/表8 题注域后子跨度归类 engine_caption）
@@ -693,8 +1103,28 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
                     "bind": sug["bind"]}
             if text == u"XXX":
                 slot["missing_policy"] = "keep_highlight"
+            # 【改版模板适配批 2026-11-19】建议条目 missing_policy 透传
+            # （伴生 keep_blank 等；XXX 的 keep_highlight 特判保持在前）
+            if sug.get("missing_policy"):
+                slot["missing_policy"] = sug["missing_policy"]
             if sug.get("note"):
-                slot["_note"] = sug["note"]
+                slot["_note"] = sug.get("note")
+            # 【工况级 manual 槽补丁 2026-11-18】章节归属判定：循环章范围内的
+            # per_case 槽=工况级（case_scope=true），manual_fields.* 绑定实例化为
+            # 每工况通道 case.texts.<叶>（键形契约=引擎 case.* 前缀逐段下钻
+            # cases[case_i-1] 的既有改写机制，消费/供数/校验三侧均已就绪——
+            # Ctx.resolve、Collector routeCaseText、tdrrules case.texts.* 模板键；
+            # 见 _SUGGEST_TEXT 顶部补丁注释）。按键族判断工况级的口径废除——
+            # 本章内 case.load_type 同样按章节归属打标（键族仅作 GUI 旧容器
+            # 无标注时的回退口径）；模型级不变量（model_stats.*/单元类型）
+            # 不带 per_case=槽声明零漂移，全局单值、GUI 归基础区；循环章外的
+            # per_case 锚点不触发（非循环章 manual_fields 保持全局单值口径）。
+            # 锚点多处时按首命中记录的章节归属（与 occurrence 1 起锚定同源）。
+            if rec["block"] in range_block_ids and sug.get("per_case"):
+                slot["case_scope"] = True
+                _pb = str(sug["bind"])
+                if _pb.startswith("manual_fields."):
+                    slot["bind"] = "case.texts." + _pb[len("manual_fields."):]
             slots.append(slot)
             declared_texts.append(text)
         categories[rec["_i"]] = "slot"
@@ -727,10 +1157,12 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
             if n >= 2:
                 slot["anchor"]["occurrence"] = "all"
     # 2) 表格槽（表7 计算载荷 / 表8 应力及强度剩余系数；C3-03 行组声明）
+    declared_table_blocks = set()   # type: set
     for t in tables:
         header_join = "".join(t["header_text"])
         if u"端面载荷" in header_join:
-            slots.append({
+            declared_table_blocks.add(t["block"])
+            slot7 = {
                 "kind": "table",
                 "anchor": {"match": u"计算载荷", "element": "table",
                            "expect": "%drows:%dcols(grid)" % (t["rows"], t["cols"])},
@@ -748,18 +1180,84 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
                 "grow": "copy_row_template",
                 "shrink": "delete_extra_rows",
                 "_note": u"表7 计算载荷（T-09 实测列集；端面载荷 gridSpan=2 跨列映射）",
-            })
+            }
+            # 【工况表格槽 case_scope 补丁 2026-11-18】表7 位于循环章且各列绑定
+            # case.*（每工况一行载荷）=工况级表格：补 case_scope=true+table_meta
+            # （B3 选项 a 单行组限定——无 vMerge continue 方标注；htsy 实测
+            # blk_054 rows=2/无 vMerge=符合）。标注后 GUI 工况表格区出逐工况
+            # 矩阵编辑面（cases[].tables[计算载荷].rows），引擎矩阵叠加既有链。
+            if (t["block"] in range_block_ids
+                    and not any(v == "continue"
+                                for v in (t.get("v_merge") or {}).values())):
+                slot7["case_scope"] = True
+                slot7["table_meta"] = {
+                    "rows": t["rows"], "cols": t["cols"], "header_row": 0,
+                    "header_texts": [str(h) for h in (t.get("header_text") or [])],
+                    # 【工况表格原样复刻补丁 2026-11-19】全单元格原文二维数组
+                    # （含表头行；GUI 数据行预填模板原文）+ 表头底纹/列宽观感事实
+                    "cell_texts": [[str(c) for c in row]
+                                   for row in (t.get("all_text") or [])],
+                    "header_fill": t.get("header_fill"),
+                    "col_widths": t.get("col_widths") or [],
+                    "v_merge": t.get("v_merge") or {},
+                    "grid_span": t.get("grid_span") or {},
+                    # 【表格横向合并补丁 2026-11-19】逐行 gridSpan（GUI 表头跨列展开）
+                    "col_span": t.get("col_span") or {},
+                }
+                slot7["_note"] += (u"；case_scope=true（循环章内单行组+case.* 列绑定，"
+                                   u"B3 选项 a，逐工况矩阵语义）")
+            elif t["block"] in range_block_ids:
+                # 多行组版表7（若模板改形）：不标注+B3 lint 提示（不阻断消化）
+                warns.append(u"工况表格槽提示：表块 %s（计算载荷形）为多行组模板"
+                             u"（组内行数>1），未按逐工况标注，导出时按各列键名自动取值" % t["block"])
+            slots.append(slot7)
             for rec in anchor_records:
                 if rec["block"] == t["block"]:
                     categories[rec["_i"]] = "slot"
         elif t["has_ole"] and t.get("v_merge"):
             # 表8：行组模板（C3-03/H-02：r1 restart/r2 continue 材料格竖合并）
+            declared_table_blocks.add(t["block"])
             restart_rows = sorted(set(int(k[1:].split("c")[0])
                                       for k, v in t["v_merge"].items() if v == "restart"))
             merge_col = sorted(set(int(k.split("c")[1])
                                    for k, v in t["v_merge"].items()))
             row_templates = [0, restart_rows[0] if restart_rows else 1, restart_rows[0] + 1 if restart_rows else 2]
-            slots.append({
+            # 【表8 工况化 2026-11-19·用户确认语义】表8=每个工况章一份的"应力及
+            # 强度剩余系数表"（B1 铁证：已在循环章内）。行=评估点/材料分组（全局
+            # 不变，vMerge 行组结构零实例化——组数仍由 materials.name 列表驱动）；
+            # 值列=该工况应力峰值（自动采集）+剩余系数（=材料极限÷该工况应力峰值，
+            # Collector 逐工况发射，录入>自动，GUI 矩阵格可覆盖）；材料列/材料极限
+            # =全局。值列键形=既有 case.{i} 实例改写同形（引擎 Ctx.resolve 下钻
+            # cases[case_i-1].results）：
+            #   col2 → case.results.stress_peak   （每工况标量，缺项="-"+⚠ C7）
+            #   col3 → case.results.reserve_factor（每工况标量，除零/缺边=Collector
+            #          computeReserveFactor null+告警→引擎标缺，绝不编造）
+            # OLE 格（表头 r0c3）=逐工况原样保留声明（T-22：引擎行组分支自 restart_row
+            # 起写值、表头行零触及；循环章克隆天然逐工况复制 OLE）。
+            # 【表8 编辑器列结构重建 2026-11-19·用户实测】值列绑定=表头文字关键字
+            # 驱动（通用规则、不写死 htsy；禁止按物理位置猜语义）：
+            #   表头含"材料"→materials.name（全局材料清单，行组分发）
+            #   表头含"应力峰值"或"σMax"→case.results.stress_peak（每工况标量，
+            #       缺项="-"+⚠ C7）
+            #   表头含"剩余系数"→case.results.reserve_factor（=材料极限÷该工况
+            #       应力峰值，除零/缺边=Collector null+告警→引擎标缺，绝不编造）
+            #   其余（含空表头/OLE 公式占位表头）→keep_literal（行标签，模板原文）
+            # 全部列未命中关键字（异常模板无有效表头文字）→回退既有 4 列位置契约
+            # （htsy 实测列集，GUI/引擎两侧同形零漂移）。
+            # 【表格槽触发面泛化 2026-11-19】关键字驱动逻辑抽出共用
+            # （_stress_table_keyword_columns，无 vMerge 泛化分支同源）
+            _t8_columns = _stress_table_keyword_columns(t["header_text"])
+            if not any(c["bind"] != "keep_literal" for c in _t8_columns):
+                _t8_columns = [
+                    {"col": 0, "bind": "keep_literal"},
+                    {"col": 1, "bind": "materials.name"},
+                    {"col": 2, "bind": "case.results.stress_peak"},
+                    {"col": 3, "bind": "case.results.reserve_factor"},
+                ]
+            # OLE 格（htsy=表头 r0c3 剩余系数格）=逐工况原样保留声明（T-22：引擎
+            # 行组分支自 restart_row 起写值、表头行零触及；循环章克隆天然逐工况
+            # 复制 OLE）。
+            slot8 = {
                 "kind": "table",
                 "anchor": {"match": u"应力及强度剩余系数", "element": "table",
                            "expect": "%drows:%dcols" % (t["rows"], t["cols"])},
@@ -768,22 +1266,93 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
                 "row_templates": row_templates,
                 "row_group": {"merge_col": merge_col[0] if merge_col else 1,
                               "restart_row": restart_rows[0] if restart_rows else 1},
-                "columns": [
-                    {"col": 0, "bind": "keep_literal"},
-                    {"col": 1, "bind": "materials.name"},
-                    {"col": 2, "bind": "materials.max_stress"},
-                    {"col": 3, "bind": "materials.reserve_factor"},
-                ],
+                "columns": _t8_columns,
                 "grow": "copy_row_template",
                 "shrink": "delete_extra_rows",
                 "_note": u"表8 行组模板+vMerge 语义（C3-03）：成组复制/成组删除；"
-                         u"materials.* 全局共享键（H-07 白名单）；c3 表头内联 OLE 不触及（T-22）",
-            })
+                         u"材料列=全局（materials.name，行组结构不变）；值列=工况级"
+                         u"（case.results.stress_peak/reserve_factor 逐工况通道）；"
+                         u"c3 表头内联 OLE 逐工况原样保留（T-22）",
+            }
+            if t["block"] in range_block_ids:
+                # 【表8 工况化 2026-11-19】解除 B3 对表8 的排除（有意契约变更，
+                # 基线重录声明见实施记录 §16）：行组结构行（表头/材料行组）不实例化、
+                # 值列单元格按 case.{i} 实例化绑定；多行组+OLE 进入工况化实现口径。
+                slot8["case_scope"] = True
+                slot8["table_meta"] = {
+                    "rows": t["rows"], "cols": t["cols"], "header_row": 0,
+                    "header_texts": [str(h) for h in (t.get("header_text") or [])],
+                    "cell_texts": [[str(c) for c in row]
+                                   for row in (t.get("all_text") or [])],
+                    "header_fill": t.get("header_fill"),
+                    "col_widths": t.get("col_widths") or [],
+                    "v_merge": t.get("v_merge") or {},
+                    "grid_span": t.get("grid_span") or {},
+                    "col_span": t.get("col_span") or {},
+                    # 【表8 工况化】OLE 格定位（GUI 编辑器占位提示=编辑禁用面）
+                    "ole_cells": t.get("ole_cells") or [],
+                }
+                slot8["_note"] += (u"；case_scope=true（循环章内，行组结构全局+值列"
+                                   u"逐工况实例化，B3 表8 解除口径）")
+            else:
+                warns.append(u"工况表格槽提示：表块 %s（应力及强度剩余系数形）在"
+                             u"循环章范围外，不按逐工况标注（全表共用一份取值）" % t["block"])
+            slots.append(slot8)
+            for rec in anchor_records:
+                if rec["block"] == t["block"]:
+                    categories[rec["_i"]] = "slot"
+        elif t["has_ole"] or u"剩余系数" in header_join:
+            # 【3b 表格槽触发面泛化 2026-11-19（改版模板表5 案例，评估 D-06）】
+            # 应力及强度剩余系数形表格不再要求 vMerge：has_ole 或"剩余系数"形
+            # 表头即产槽候选。htsy 表8（has_ole+vMerge）仍走上一行组分支=既有
+            # 契约零漂移；无 vMerge 表=单行组模板（data_rows=全部数据行，引擎
+            # 以首数据行为复制源、其余样本行随区域替换弃用）。保持 B3 case_scope
+            # 单行组限定不变——泛化的是"产槽"，case_scope 标注仍按既有口径
+            # （循环章范围内才标注）。列绑定=表头关键字驱动（与表8 分支共用
+            # _stress_table_keyword_columns，禁止按物理位置猜语义）。
+            declared_table_blocks.add(t["block"])
+            _t5_columns = _stress_table_keyword_columns(t["header_text"])
+            slot5 = {
+                "kind": "table",
+                "anchor": {"match": u"应力及强度剩余系数", "element": "table",
+                           "expect": "%drows:%dcols" % (t["rows"], t["cols"])},
+                "header_row": 0,
+                "header_policy": "keep_clear_highlight",
+                "data_rows": list(range(1, t["rows"])) or [1],
+                "columns": _t5_columns,
+                "grow": "copy_row_template",
+                "shrink": "delete_extra_rows",
+                "_note": u"应力及强度剩余系数形表（无 vMerge 泛化，D-06）：单行组"
+                         u"模板（data_rows=数据行区，复制源=首数据行）；值列绑定="
+                         u"表头关键字驱动（材料/应力峰值/剩余系数），其余 keep_literal",
+            }
+            if t["block"] in range_block_ids:
+                slot5["case_scope"] = True
+                slot5["table_meta"] = {
+                    "rows": t["rows"], "cols": t["cols"], "header_row": 0,
+                    "header_texts": [str(h) for h in (t.get("header_text") or [])],
+                    "cell_texts": [[str(c) for c in row]
+                                   for row in (t.get("all_text") or [])],
+                    "header_fill": t.get("header_fill"),
+                    "col_widths": t.get("col_widths") or [],
+                    "v_merge": t.get("v_merge") or {},
+                    "grid_span": t.get("grid_span") or {},
+                    "col_span": t.get("col_span") or {},
+                    "ole_cells": t.get("ole_cells") or [],
+                }
+                slot5["_note"] += (u"；case_scope=true（循环章内单行组+关键字列绑定，"
+                                   u"逐工况矩阵语义，B3 单行组限定不变）")
+            else:
+                warns.append(u"工况表格槽提示：表块 %s（应力及强度剩余系数形，"
+                             u"无合并单元格行组）在循环章范围外，不按逐工况标注"
+                             u"（全表共用一份取值）" % t["block"])
+            slots.append(slot5)
             for rec in anchor_records:
                 if rec["block"] == t["block"]:
                     categories[rec["_i"]] = "slot"
     # 3) 图片槽（三形态）
-    img_slots = _suggest_image_slots(blocks, tables, loop_literal)
+    img_slots, img_warns = _suggest_image_slots(blocks, tables)
+    warns.extend(img_warns)
     slots.extend(img_slots)
     img_table_blocks = set()
     for s in img_slots:
@@ -799,6 +1368,11 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
     for rec in anchor_records:
         if rec["block"] in img_table_blocks and rec["_i"] not in categories:
             categories[rec["_i"]] = "slot"   # 子题注格跨度=图片槽 caption_cell 承接
+    # 3') 工况表格槽候选（FR-08；B1 修正版/B3 选项 a：仅"循环范围内+未被既有
+    # 启发式/图片槽声明+非排除集"表块产候选，htsy 全部表块落排除集=产候选 ∅）
+    slots.extend(_suggest_case_table_slots(
+        tables, range_block_ids,
+        declared_table_blocks | img_table_blocks, warns))
     # 4) 条件措辞槽（C3-07 执行序=句内槽先于整句槽；CC-01：按扫描结果生成——
     # 仅当锚点前缀在块文本中唯一命中时才产出候选，任意不含该句式的模板不再
     # 生成"引擎必拒载"的死槽（提炼产物可独立运行，FR-12/E5）；命中多块=登记
@@ -821,8 +1395,8 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
                      u"裸键引用=校验期条目级错误）；句内 XXX 槽先于本槽执行（C3-07）",
         })
     elif len(cond_pool) > 1:
-        warns.append(u"结论句前缀 %r 命中 %d 个块（须唯一），未生成条件措辞槽候选"
-                     u"（CC-01：按扫描结果生成，需人工确认）" % (cond_prefix, len(cond_pool)))
+        warns.append(u"结论句前缀 %r 命中 %d 处（须唯一），未生成条件措辞槽候选"
+                     u"（需人工确认）" % (cond_prefix, len(cond_pool)))
     # 5) OLE 处置声明（C8 首期仅 preserve）
     for o in ole_objects:
         slots.append({
@@ -853,6 +1427,11 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
         "manual_fields.load_type": "string",
         "manual_fields.calc_method": "string",
         "manual_fields.project_subject": "string",
+        # 【向导校验字典补键 2026-11-19】改版模板伴生新键显式登记（与 GUI
+        # mStrengthReportConfig 绑定键人话字典同源收敛；下方按槽产出登记为
+        # 兜底，此处显式列出=键清单一眼可核，杜绝伴生表改键漏登记再犯）
+        "manual_fields.prepost_software_name": "string",
+        "manual_fields.solver_software_name": "string",
         "meta.title": "string",
         "meta.author": "string",
         "meta.company": "string",
@@ -877,12 +1456,28 @@ def _build_draft_rules(blocks, tables, sections, fields, book_marks,
         "materials.reserve_factor": "number",
         "image.mesh.path": "string",
         "image.boundary.path": "string",
-        "image.buckle.path": "string",
-        "image.disp.path": "string",
-        "image.stress_c.path": "string",
-        "image.stress_d.path": "string",
+        # 【Q1 语义修订：动态子图】形态3 四格槽合并为单一动态子图槽 figs
+        "image.figs.path": "string",
         "conclusion.verdict": "number",
     }
+    # 【S3 已落实】工况数据字典模板键（tdrrules _dict_has_case_path :628-639
+    # 前缀覆盖——bind 须用 case.texts.<叶>/case.tables.<锚点> 形态，杜绝
+    # "case.desc" 类未登记键自产死槽）；【Q1】形态 2 多锚产出的
+    # image.<key>_a.path 等派生键按产出槽补登记。
+    data_dictionary["case.texts.*"] = "object"
+    data_dictionary["case.tables.*"] = "object"
+    for s in slots:
+        b = str(s.get("bind", ""))
+        if b.startswith("image.") and b not in data_dictionary:
+            data_dictionary[b] = "string"
+    # 【改版模板适配批 2026-11-19】建议表新键按槽产出登记（manual_fields./
+    # model_stats. 字面键——htsy 既有槽键均已登记=数据字典零 diff；伴生新键
+    # prepost/solver_software_name 容器校验放行的数据源）
+    for s in slots:
+        b = str(s.get("bind", ""))
+        if (b.startswith("manual_fields.") or b.startswith("model_stats.")) \
+                and b not in data_dictionary:
+            data_dictionary[b] = "string"
     rules = {
         "meta": {
             "format_version": tdrrules.RULES_FORMAT_VERSION,
@@ -964,7 +1559,18 @@ def digest(src_docx_path, out_dir, suggest_path=None):
     body = body_m.group(1)
 
     # ② 切块 + 章节二级索引
-    blocks, merge_warns = split_blocks(body)
+    # 【3a 章标题样式自适应 2026-11-19】styles.xml styleId→outlineLvl 直读
+    # （章级=0/子节=1 兜底面；样式直声明口径——basedOn 继承不展开，htsy/
+    # 改版模板实测 outlineLvl 均为样式直声明）
+    style_outline = {}   # type: Dict[str, int]
+    _styles_xml = pkg.get("word/styles.xml")
+    if _styles_xml:
+        for _sm in re.finditer(r'<w:style [^>]*w:styleId="([^"]+)"[^>]*>(.*?)</w:style>',
+                               _styles_xml.decode("utf-8"), re.S):
+            _ol = re.search(r'<w:outlineLvl w:val="(\d+)"', _sm.group(2))
+            if _ol:
+                style_outline[_sm.group(1)] = int(_ol.group(1))
+    blocks, merge_warns = split_blocks(body, style_outline)
     warns.extend(merge_warns)
 
     # 块序/表格事实
@@ -1083,11 +1689,19 @@ def digest(src_docx_path, out_dir, suggest_path=None):
         reason = _lint_anchor_text(t)
         if reason and t not in lint_seen:
             lint_seen.add(t)
-            warns.append(u"锚点字面质量提示（T0b lint，不阻断）：%r %s"
-                         u"——建议模板作者修正措辞后重新消化" % (t, reason))
+            if t in suggest_table:
+                # 【R1-F10/B-17】字面精确命中内置/伴生建议表条目（"（）"/"XXX"为
+                # 刻意提供的占位建议约定）——lint 降级：不再逐次消化向 warns 刷
+                # 常驻重复 WARNING（查表命中=设计约定非措辞疏漏），仅控制台提示
+                sys.stdout.write(u"[digest] 锚点字面质量提示（T0b lint 降级，建议表已含"
+                                 u"该占位约定条目）：%r %s\n" % (t, reason))
+                sys.stdout.flush()
+            else:
+                warns.append(u"匹配文字质量提示（不阻断）：%r %s"
+                             u"——建议模板作者修正措辞后重新消化" % (t, reason))
 
     # ⑦ 防御检测：B6 跨章 REF / C-11 循环块 w:pict / S5-1 特性清单
-    loop, _lw = _suggest_loop_chapter(blocks, tables)
+    loop, _lw, loop_evidence = _suggest_loop_chapter(blocks, tables)
     range_block_ids = set()
     if loop:
         fids = [b.id for b in blocks if b.heading_text == loop["template_range"]["from_heading"]]
@@ -1114,7 +1728,7 @@ def digest(src_docx_path, out_dir, suggest_path=None):
     for bid in sorted(range_block_ids):
         b = next((x for x in blocks if x.id == bid), None)
         if b is not None and "<w:pict" in b.xml():
-            warns.append(u"循环模板块 %s 含 w:pict（C-11：图片参与实例化，需人工确认）" % bid)
+            warns.append(u"循环章模板块 %s 含图片（图片会随各章实例化，需人工确认）" % bid)
     feature_warns = _feature_scan(doc, blocks)
     warns.extend(feature_warns)
 
@@ -1126,20 +1740,22 @@ def digest(src_docx_path, out_dir, suggest_path=None):
             x = pkg[n].decode("utf-8")
             hln = len(re.findall(r'w:highlight[^>]*w:val="yellow"', x))
             if hln:
-                hf_warns.append(u"%s 含 %d 处高亮（超出 body 主文档流扫描范围——"
-                                u"占位放在页眉页脚不会被槽机制消费，需人工处置）" % (n, hln))
+                hf_warns.append(u"%s 含 %d 处高亮（在正文扫描范围之外——"
+                                u"页眉页脚里的占位不会被自动填写，需人工处理）" % (n, hln))
             txt = tdroox.fragment_text(x)
             for lit in (u"共  35  页", u"XXX", u"0-0JW"):
                 if lit in txt:
-                    hf_warns.append(u"%s 含残留字面 %r（C3-04/U-07：首期引擎不改写页眉页脚，"
-                                    u"登记+模板修订建议提交提供方）" % (n, lit))
+                    hf_warns.append(u"%s 含残留文字 %r（本版不改写页眉页脚，"
+                                    u"已登记并建议模板提供方修订）" % (n, lit))
     warns.extend(hf_warns)
 
-    # ⑧ 规则层候选草稿
-    draft, categories = _build_draft_rules(blocks, tables, sections, fld_entries,
-                                           book_marks, ole_objects, anchor_records,
+    # ⑧ 规则层候选草稿（【R1-F12/B-28】loop/loop_evidence 由上方 ⑦ 探测结果
+    # 透传——_build_draft_rules 内不再重扫一遍）
+    draft, categories = _build_draft_rules(blocks, tables, ole_objects,
+                                           anchor_records,
                                            literal_records, warns,
-                                           suggest_resolved)
+                                           suggest_resolved,
+                                           loop, loop_evidence)
     template_id = re.sub(r"[^0-9A-Za-z\-_]+", "-", os.path.splitext(
         os.path.basename(src_docx_path))[0]).strip("-").lower() or "template"
     draft["meta"]["template_id"] = template_id
@@ -1147,9 +1763,10 @@ def digest(src_docx_path, out_dir, suggest_path=None):
 
     # 建议键名命中率/类型判别口径（FR-11 分母=唯一短语，C3-01；T0a：
     # 分子按字面精确命中口径统计——归一化命中不进 suggest_hits，仅新增
-    # suggest 字段，保证无伴生时统计与改前一致）
-    suggest_hits = sum(1 for t in phrase_count
-                       if t in suggest_table or t in (u"图", u"表"))
+    # suggest 字段，保证无伴生时统计与改前一致）。
+    # 【R1-F10/B-18】删除"图/表"硬编码白名单（T0a 归一化查找落地前的临时口径
+    # 残留：表内并无"图"/"表"条目，且 lint 将其判为劣锚——统计与 lint 口径矛盾）
+    suggest_hits = sum(1 for t in phrase_count if t in suggest_table)
 
     # index.json（锚点/表格/节/域/书签/字面）
     anchors_out = []
@@ -1194,7 +1811,20 @@ def digest(src_docx_path, out_dir, suggest_path=None):
     # 规则草稿三层校验自检（digest 自检：草稿必须可过校验，否则报 warn）
     errors = tdrrules.validate_rules(draft, index)
     for e in errors:
-        warns.append(u"规则草稿校验：%s" % str(e))
+        warns.append(u"规则草稿自检发现问题：%s" % str(e))
+
+    # 【FR-04/R1-F6】废弃章内未声明高亮跨度披露（消化期可见）：实拷贝工况章的
+    # 伴生高亮跨度经 tdrrules.check_highlight_coverage 的 dead 章豁免不再阻断
+    # 校验（防 FR-04 主场景导出不可达），但须在此 WARNING 提示模板作者删除
+    # 复制出的多余工况章（口径同源：dead_chapter_highlight_spans）
+    dead_spans = tdrrules.dead_chapter_highlight_spans(draft, index)
+    if dead_spans:
+        ids = u"、".join(str(a.get("id", "?")) for a in dead_spans[:6])
+        warns.append(
+            u"废弃章内含 %d 处未声明高亮跨度（%s%s）：这些章已判废弃（工况N 模式/"
+            u"空体章），整章不参与导出，高亮覆盖校验对其豁免（不阻断导出）；"
+            u"建议删除模板中复制出的多余工况章"
+            % (len(dead_spans), ids, u"…" if len(dead_spans) > 6 else u""))
 
     # manifest（30 部件去向对账表，T-01/C-01/D-21）
     parts_table = []
@@ -1246,6 +1876,12 @@ def digest(src_docx_path, out_dir, suggest_path=None):
         "_wrapper_note": u"document.xml 壳（根标签命名空间+文尾）——引擎按块序重组 body 后"
                          u"经 M5 重建 document.xml（命名空间补齐基底）",
         "input_limits": dict(INPUT_LIMITS),
+        # 【O4/B4】工况感知专项 schema 扩展标注（figure_no/sub_index/table_meta/
+        # case_scope 附加字段+数据字典模板键；不参与校验，仅溯源——附加字段
+        # 免升版论证见 03 §2.6-O4，不新增 grow 枚举）
+        "schema_ext": "case_aware_v1",
+        "_schema_ext_note": u"工况感知专项附加字段标注（case_aware_v1）：旧引擎/旧 "
+                            u"GUI 读新容器=忽略无害，无需 FORMAT_VERSION 升版",
         "suggest_table": dict(suggest_meta),
         "_suggest_table_note": u"T0a 溯源：digest 所用建议键名表来源与伴生文件哈希"
                                u"（source=builtin/companion；伴生逐条覆盖内置），"
@@ -1311,10 +1947,10 @@ def digest(src_docx_path, out_dir, suggest_path=None):
                 "para_marks": hl_para_marks,
                 "break_excluded_runs": hl_break_runs,
                 "accounted": accounted,
-                "formula": u"128 = 91 含文本 run（含 2 纯空白）+ 16 域字符 run 高亮"
-                           u" + 1 空 w:t run + 20 段落标记（审计口径 89+19+20 在"
-                           u"『空文本含纯空白』归并下与本文账目等价——H-01；"
-                           u"CA-04②：跨度内 br/tab 高亮文本 run 单列不入账上式）",
+                "formula": u"128 = 91 含文字（其中 2 处纯空白）+ 16 域字符 + "
+                           u"1 空文本 + 20 段落标记（括号内 89+19+20 为把纯空白"
+                           u"视作空文本的另一算法，两种算法结果等价；"
+                           u"含换行/制表符的高亮文字单独统计，不计入本式）",
             },
             "highlight_spans": len(anchor_records),
             "unique_phrases": unique_phrases,
@@ -1336,6 +1972,17 @@ def digest(src_docx_path, out_dir, suggest_path=None):
             for a in anchors_out if a["is_highlight_span"]
         ],
         "literal_report": literal_records,
+        # 【O1/B1】循环范围探测依据（仅入报告不入 rules——防引擎侧未知键消费歧义；
+        # D-18 展示数据源；B1 白名单断言允许的报告侧新增字段）
+        "loop_detect_evidence": loop_evidence,
+        # 【S6/FR-11】图片槽 figure_no 逐槽命中表（htsy 实跑门核对数据源：
+        # 预期 mesh=图6/boundary=图7/形态 3 四格=图8 a~d）
+        "figure_report": [
+            {"bind": s.get("bind"),
+             "figure_no": str(s.get("figure_no") or ""),
+             "sub_index": str(s.get("sub_index") or "")}
+            for s in draft["slots"] if s.get("kind") == "image"
+        ],
         "fields_dead_pageref": dead_pageref,
         "ref_cross_chapter": ref_errors,
         "suggest_table": dict(suggest_meta),
@@ -1382,9 +2029,9 @@ def _detect_literals(blocks, warns):
             body_texts.append(nb.text.strip())
         joined = "".join(body_texts)
         if joined and joined.replace(u"（同上）", "").replace(u"同上", "").strip() == "":
-            report.append({"item": u"死子节候选", "block": b.id,
+            report.append({"item": u"疑似废弃小节候选", "block": b.id,
                            "text": b.heading_text + u" / " + joined,
-                           "suggest": u"L3 exclude_subsections 剔除（U-05）"})
+                           "suggest": u"该小节在导出时会被整节剔除（循环章小节剔除设置，请确认）"})
     # ② 空段落图片位（题注"图N"前的纯空段；排除含图/VML/高亮）
     for i, b in enumerate(blocks):
         if b.kind != "para" or not re.match(r"^图\d+ ", b.text.strip()):
@@ -1398,35 +2045,35 @@ def _detect_literals(blocks, warns):
             continue
         report.append({"item": u"空段落图片位", "block": prev.id,
                        "text": u"（题注 %r 前）" % b.text.strip()[:20],
-                       "suggest": u"图片槽形态 2（block_paragraph 坐标锚点，人工确认）"})
+                       "suggest": u"图片槽（定位到题注前的空段落，请人工确认）"})
     # ③ 措辞候选（结论句/小结句）
     for b in blocks:
         t = b.text.strip()
         if t.startswith(u"通过有限元计算分析"):
             report.append({"item": u"措辞候选（结论句）", "block": b.id, "text": t[:40],
-                           "suggest": u"conditional_text 槽（match_prefix）"})
+                           "suggest": u"条件措辞槽（按段落开头文字定位）"})
         if t.startswith(u"综合上所述"):
             report.append({"item": u"措辞候选（小结句）", "block": b.id, "text": t[:40],
-                           "suggest": u"可选第二条件措辞槽（D-24⑤：未声明=原样保留+提示）"})
+                           "suggest": u"可选的第二条件措辞槽（未声明时原样保留并提示）"})
     # ④ 第 5 章静态枚举（keep_and_warn）
     for b in blocks:
         if b.chapter and re.match(r"^\d+）", b.text.strip()):
             report.append({"item": u"静态工况枚举", "block": b.id, "text": b.text.strip()[:20],
-                           "suggest": u"keep_and_warn（U-05 暂定口径：N≠3 时陈旧属已知残留）"})
+                           "suggest": u"枚举外旧值原样保留并告警（N≠3 时旧文案属已知残留）"})
     # ⑤ 空浮动 VML 文本框登记
     for b in blocks:
         for pm in re.finditer(r"<w:pict\b.*?</w:pict>", b.xml(), re.S):
             seg = pm.group(0)
             txt = tdroox.fragment_text(seg).strip()
             if not txt:
-                report.append({"item": u"空浮动 VML 文本框", "block": b.id,
+                report.append({"item": u"空浮动文本框", "block": b.id,
                                "text": u"（空文本框，untouched 自然保留）",
-                               "suggest": u"登记防误清理（D-24④）"})
+                               "suggest": u"该文本框已登记，防止被误清理"})
     # ⑥ 封面残留字面（0-0JW；页眉页脚残留由 hf 扫描 warn 承担）
     for b in blocks:
         if u"0-0JW" in b.text:
-            report.append({"item": u"封面残留字面 0-0JW", "block": b.id, "text": b.text.strip()[:30],
-                           "suggest": u"登记+digest warn（C3-04/H-03：首期不改写，模板修订建议）"})
+            report.append({"item": u"封面残留文字 0-0JW", "block": b.id, "text": b.text.strip()[:30],
+                           "suggest": u"已登记并告警（本版不改写，建议修订模板去除该残留）"})
     literal_records.extend(report)   # 报告项并入 index 输出便于检索
     return literal_records
 
@@ -1441,20 +2088,20 @@ def _feature_scan(doc, blocks):
             continue
         inner = len(re.findall(r"<w:tbl>", blk.xml())) - 1
         if inner:
-            warns.append(u"块 %s 含嵌套表格（S5-1 特性清单）" % blk.id)
+            warns.append(u"块 %s 含嵌套表格（表中有表，需人工确认）" % blk.id)
     if re.search(r"<m:oMath[ >]", doc):
-        warns.append(u"检测到 OMML 公式（S5-1）")
+        warns.append(u"检测到公式对象（OMML）")
     if re.search(r"<w:sdt[ >]", doc):
-        warns.append(u"检测到 w:sdt 内容控件包裹（S5-1）")
+        warns.append(u"检测到内容控件包裹（w:sdt）")
     if re.search(r"<w:fldSimple", doc):
-        warns.append(u"检测到 w:fldSimple 简单域（R3-05：不在域硬边界规则内，防御 warn）")
+        warns.append(u"检测到简单域（w:fldSimple，不在域处理规则内，仅提示）")
     for sm in re.finditer(r"<w:cols[^>]*w:num=\"(\d+)\"", doc):
         if int(sm.group(1)) > 1:
-            warns.append(u"检测到多分栏（S5-1）")
+            warns.append(u"检测到多分栏排版")
     if re.search(r'<w:textDirection w:val="(tbRl|btLr)"', doc):
-        warns.append(u"检测到竖排文本（S5-1）")
+        warns.append(u"检测到竖排文本")
     if re.search(r"<w:footnoteReference", doc):
-        warns.append(u"检测到脚注占位引用（S5-1）")
+        warns.append(u"检测到脚注占位引用")
     # 高亮 run 内 w:br/w:tab（CA-04：此类 run 不参与跨度归并与跨界拼接——
     # 跨度永不跨越拼接边界；文本段处置需人工确认）
     for blk in blocks:
@@ -1464,8 +2111,8 @@ def _feature_scan(doc, blocks):
                 hit_break = True
                 break
         if hit_break:
-            warns.append(u"块 %s 高亮 run 内含 w:br/w:tab（S5-1：拼接边界，"
-                         u"该 run 文本不参与跨度归并与字面跨界拼接，需人工确认）" % blk.id)
+            warns.append(u"块 %s 高亮文字内含换行/制表符（拼接边界："
+                         u"该段文字不参与跨行拼接匹配，需人工确认）" % blk.id)
     return warns
 
 
@@ -1534,6 +2181,17 @@ def _render_report_text(report):
     for r in report["literal_report"]:
         if "item" in r:
             lines.append(u"[%s] %s：%s => %s" % (r["item"], r["block"], r["text"], r["suggest"]))
+    if report.get("loop_detect_evidence"):
+        lines.append(u"---- 循环范围探测依据（loop_detect_evidence，仅报告不入 rules）----")
+        for e in report["loop_detect_evidence"]:
+            lines.append(u"章 %s %r 剥章号=%r 命中工况N模式=%s 体文本长度=%d 入dead=%s"
+                         % (e.get("chapter"), e.get("heading"), e.get("stripped"),
+                            e.get("matched"), e.get("body_len", 0), e.get("dead")))
+    if report.get("figure_report"):
+        lines.append(u"---- 图号归类（figure_no 逐槽命中表，S6 实跑门核对数据源）----")
+        for f in report["figure_report"]:
+            lines.append(u"%s => figure_no=%r sub_index=%r"
+                         % (f.get("bind"), f.get("figure_no"), f.get("sub_index")))
     if report["fields_dead_pageref"]:
         lines.append(u"---- PAGEREF 死条目（已知残留，刷新自愈 H-10）----")
         for d in report["fields_dead_pageref"]:

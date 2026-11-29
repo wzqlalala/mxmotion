@@ -16,7 +16,14 @@ set(Mesh_BIN_DIR "${Mesh_Dir}/bin")
 set(Mesh_LIB_DIR "${Mesh_Dir}/lib")
 
 	
-list(APPEND MeshDespLibs MeshEngine MeshGUIData MeMeshProcess MeshLib MeSurfaceWrap)
+# 本列表只含 RebuildMesh install 树实际产出的库（MeshEngine / MeshGUIData）。
+# 不再列入的库名及原因：
+# - MeshLib：RebuildMesh 早已删除该库（install/lib 无 MeshLib.lib）。
+# - MeSurfaceWrap：MeGrid dev 已将该模块重组为 MeSurfaceProcess / MeReMesh / MeMeshModel 等，不再产出同名库。
+# - MeMeshProcess：属 MeGrid，其库位于 Basic/MeGrid/install/lib/（MeGrid 已拆为独立模块，
+#   FetchContent 时代随 RebuildMesh install 一并装出的行为不复存在）。GUI 经根 CMakeLists 的
+#   MeGrid::MePolyGen 接口叠加 + 各处直接链接 MeGrid::MeMeshProcess 获得。
+list(APPEND MeshDespLibs MeshEngine MeshGUIData)
 
 
 if(WIN32)

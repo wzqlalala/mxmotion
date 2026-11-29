@@ -16,7 +16,7 @@
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
-namespace MechMainWindow { }
+namespace MxFunctions { class mColorButton; }
 using namespace MechMainWindow;
 
 class QComboBox;
@@ -28,6 +28,8 @@ class QLineEdit;
 class QCheckBox;
 class QTableWidget;
 class QHideEvent;
+class QShowEvent;
+class QGraphicsOpacityEffect;
 
 namespace MxFunctions
 {
@@ -48,8 +50,8 @@ namespace MechPreData
 
 namespace PostWindow
 {
-    class FbdColorPicker;
     class mPostObjectEditController;
+    class mPostPickWidgetController;   //云图拾取条控制器（点拾取换装，向量图对象选择同款）
 
     /*
     * 点草稿（原型 createPointControl 状态：文本+未应用标记）。
@@ -68,7 +70,7 @@ namespace PostWindow
     struct SectionCutDraft
     {
         QString name = QStringLiteral("Section_1");
-        int scope = 0;                          //0 全部/1 部件/2 局部
+        int scope = 0;                          //0 全部/1 部件/2 局部（面板暂时限定为全部：1/2 暂不产出）
         QStringList scopeParts;                 //部件拾取（视觉态）
         QStringList scopeElements;              //单元拾取（视觉态）
         int definition = 0;                     //0 法向轴/1 三点平面
@@ -90,7 +92,8 @@ namespace PostWindow
         bool fill = true;
         int colorMode = 0;                      //0 结果着色/1 统一颜色
         QColor color{ 0x16, 0x77, 0xC8 };
-        bool crop = true;
+        bool crop = false;                      //裁剪单元：false=平面平滑裁剪（默认，被切单元剖开显示）；
+                                                //true=整单元剔除（被切单元含内层以封闭实体整块显示）
         bool ghost = false;
         bool showPlane = false;
         bool showNormal = false;
@@ -139,8 +142,14 @@ namespace PostWindow
         /** 保留侧三态折算（reversed 翻转 0↔2）：0 负向侧/1 两侧/2 正向侧 */
         int MPOSTWINDOW_EXPORT effectiveKeepSide(int side, bool reversed);
 
-        /** 单平面是否参与模型裁剪（"裁剪单元"折算）：裁剪关或保留两侧=不裁（零方程占位） */
+        /** 单平面是否参与平滑模型裁剪（"裁剪单元"折算）：裁剪单元勾选=整单元剔除
+        *  模式（effectiveElementClip，引擎按单元整体剔除、被切单元封闭实体显示，
+        *  不下发平滑裁剪方程）；未勾选且非两侧=平滑裁剪；两侧=零方程占位 */
         bool MPOSTWINDOW_EXPORT effectiveClipModel(bool crop, int side);
+
+        /** 单平面是否整单元剔除（"裁剪单元"折算）：勾选且非两侧=引擎 elementClip
+        *  （完全落在剔除侧的单元整块隐藏）；未勾选或两侧=关闭 */
+        bool MPOSTWINDOW_EXPORT effectiveElementClip(bool crop, int side);
 
         /** 截面带两平面落点（first=偏移−带宽/2、second=偏移+带宽/2；两平面法向对夹出板带） */
         QPair<QVector3D, QVector3D> MPOSTWINDOW_EXPORT bandVertices(const SectionCutDraft& d,
@@ -176,10 +185,11 @@ namespace PostWindow
     *   选中激活；编辑对象/删除勾选/激活状态三者独立，多截面可同时激活分别停用；
     *   切换回填各自保存参数（空态"暂无截面/无匹配截面"）；
     * - 编辑器（三折叠组）：
-    *   剖切定义：截面名称+截面颜色(26 色块)、剖切范围（全部/部件/局部 + 连体拾取钮）；
+    *   剖切定义：截面名称+截面颜色(26 色块)、剖切范围（全部/部件/局部 + 连体拾取钮；
+    *   暂时限定为全部——按范围剖切引擎接入后恢复三项，恢复点=applyLanguageTexts 下拉填充）；
     *   剖切几何定义：细线框"基准剖切平面"（定义方式 法向轴/三点平面；法向轴分支 =
     *   平面法向下拉(X轴/Y轴/Z轴/起点-终点/选择对象/向量)+反向钮+条件行、基点点控件；
-    *   三点分支 = 点1..3 点控件）、剖切面偏移(mm)、移动步长(−/步长/＋ 连体 1:2:1)、
+    *   三点分支 = 点1..3 点控件）、剖切面偏移、移动步长(−/步长/＋ 连体 1:2:1)、
     *   几何构型（固定平面/随变形移动）、保留侧（负向侧/两侧/正向侧）；
     * - 参数操作区（#sectionCutEditCancel/#sectionCutSubmit，位于截面样式上方）：
     *   统一编辑契约（mPostObjectEditController）——即时保存复选 + 取消编辑/保存修改
@@ -190,8 +200,8 @@ namespace PostWindow
     *
     * 数据：记录（编辑缓冲+已保存配置）按结果模型独立保存（原型 records 语义，
     * 面板内存不持久化）；dirty=编辑缓冲签名 vs 已保存签名；取消恢复已保存配置。
-    * 引擎未接入（原型即纯配置页无提交点）：剖切渲染与真实拾取为遗留项，
-    * 拾取入口仅武装态视觉，Esc 退出（原型 keydown Escape endPick）。
+    * 剖切渲染经 applySectionCuts 提交；点拾取回填=原始坐标+当前帧位移（已应用语义，
+    * Esc 退出，原型 keydown Escape endPick）；拾取节点号域=真实号（q.node 直取）。
     */
     class MPOSTWINDOW_EXPORT mPostSectionCutPanel : public mPanelBase
     {
@@ -204,8 +214,11 @@ namespace PostWindow
         void updateSectionCutPanel();
 
     protected:
-        /** 面板隐藏=退出拾取武装态（宿主 setMainWidget 切换面板时触发） */
+        /** 面板隐藏=退出拾取武装态并恢复视口常态拾取（宿主 setMainWidget 切换
+         *  面板时触发；钳制的 PickNothing 在此还原，避免残留影响其它拾取入口） */
         void hideEvent(QHideEvent* event) override;
+        /** 面板可见=钳制视口拾取过滤器（未武装时点击模型不产生拾取） */
+        void showEvent(QShowEvent* event) override;
 
     private:
         /** 截面记录（原型 records 项：编辑缓冲 editor.draft 与已保存配置 applied 分开，
@@ -228,10 +241,14 @@ namespace PostWindow
             int nextId = 1;
         };
 
-        /** 点控件组（原型 createPointControl：拾取钮+应用钮行、坐标输入、错误行） */
+        /** 点控件组（原型 createPointControl：拾取钮+应用钮行、坐标输入、错误行）。
+        *  2026-11-25 拾取钮换装云图拾取条 mPostGeneralPickUp（向量图对象选择同款接入，
+        *  统一各板块拾取控件）：armed 进出口经 pickActiveChanged→armPointPick/
+        *  disarmPointPick 承接，拾取点回填功能与操作逻辑不变 */
         struct PointField
         {
-            QPushButton* pick = nullptr;    //拾取点（蓝条入口钮，可 check）
+            mPostPickWidgetController* pickCtrl = nullptr; //云图拾取条（点击条体武装/再点解除）
+            QGraphicsOpacityEffect* pickOpacity = nullptr; //置灰效果（空态/分支禁用时半透明，QSS 白底皮肤不受调色板禁用影响）
             QPushButton* apply = nullptr;   //应用（40px）
             QLineEdit* edit = nullptr;      //坐标 X, Y, Z
             QLabel* error = nullptr;        //单点错误行（空文案收起）
@@ -308,10 +325,24 @@ namespace PostWindow
         /** 平面法向模式切换（原型 L13 render：条件行显隐） */
         void syncDirectionExtras();
 
-        /** 点控件刷新（启用态/应用钮/错误行/armed 文案），按 _activePoint/分支有效性 */
+        /** 点控件刷新（启用态/应用钮/错误行），按分支有效性；armed 视觉/文案由
+         *  云图拾取条控制器激活链自管，此处不再程序化同步 */
         void refreshAllPointFields();
         SectionCutPointDraft& pointDraftAt(int index);
         const SectionCutPointDraft& pointDraftAt(int index) const;
+        /** 点行定位（0 基点 / 1..3 点1..3） */
+        PointField& pointFieldAt(int index);
+
+        /** 云图拾取条空态/armed 文案（原蓝条钮文案口径） */
+        QString pointPickTip(bool armed) const;
+
+        /** 点拾取条武装收口（pickActiveChanged(true)）：上下文校验+退出范围拾取+
+         *  节点拾取过滤器+接 FinishPick 回传（原 toggled(true) 链逻辑原样迁移） */
+        void armPointPick(int index);
+
+        /** 点拾取条失活收口（pickActiveChanged(false)）：恢复过滤器/清高亮/断回传，
+         *  清条内已拾数据与 armed 文案（原 endPick 链逻辑原样迁移） */
+        void disarmPointPick(int index);
 
         /** 剖切范围拾取钮文案/可用性（原型 refreshPick） */
         void refreshScopePick();
@@ -319,14 +350,25 @@ namespace PostWindow
         /** 截面样式联动（原型 refreshStyle：带宽行显隐、填充方式/色块/半透明启停） */
         void refreshStyle();
 
-        /** 结束拾取武装态（范围拾取 + 点拾取，原型 endPick） */
+        /** 结束拾取武装态（范围拾取 + 点拾取条失活，原型 endPick） */
         void endPick();
 
         /** 拾取武装（点拾取/范围拾取共用）：保存视口原过滤器并下发新过滤器；
         *  连接建立由各武装入口自理（回传通道随拾取类型不同），返回 false=无可用视口 */
         bool armPick(mxr::PickFilter filter);
-        /** 解除武装：恢复过滤器+清拾取高亮+断开回传连接（未武装时安全空操作） */
-        void disarmPick();
+        /** 解除武装：恢复过滤器+断开回传连接（未武装时安全空操作）。
+        *  clearPickMark=false 时恢复过滤器但保留视口拾取标记（点拾取完成后标记
+        *  留在所拾节点上作高亮可见；范围拾取退出等其余路径默认清除，行为不变） */
+        void disarmPick(bool clearPickMark = true);
+
+        /** 未武装时钳制视口拾取过滤器为 PickNothing：后处理视口常态=节点拾取
+        *  模式（_pickFilter=5 默认+视口激活工具栏同步），失活也能点击拾取节点——
+        *  面板可见且无任何拾取武装时不允许拾取（面板隐藏时由 hideEvent 还原常态） */
+        void clampViewportPick();
+
+        /** 保存修改后清除拾取反馈：拾取条已拾数据回空态、视口所拾节点高亮清除
+        *  （保存后高亮不再需要，用户需求 2026-11-25） */
+        void clearPointPickFeedback();
 
         /** 点拾取回传（基点/点1..3）：节点坐标含当前帧位移，回填并置已应用 */
         void handlePointPicked(int index);
@@ -337,12 +379,6 @@ namespace PostWindow
         /** 查看已选（弹窗列表：部件/单元 id）/ 清空已选（清集+清高亮） */
         void showScopePickList();
         void clearScopePick();
-
-        /** 色块按钮换色（内联样式刷新底色） */
-        void applySwatchColor(QPushButton* swatch, const QColor& color);
-
-        /** 弹窗贴锚点控件下方显示（越界收回屏内；标签面板同款） */
-        void popupUnder(FbdColorPicker* popup, QWidget* anchor);
 
         /** 语言文案全量刷新 */
         void applyLanguageTexts();
@@ -405,7 +441,7 @@ namespace PostWindow
         //--------- 剖切定义 ---------
         FoldSection*                _definitionFold = nullptr;
         QLineEdit*                  _nameEdit = nullptr;
-        QPushButton*                _colorSwatch = nullptr;     //截面颜色 26×26
+        mColorButton*               _colorSwatch = nullptr;     //截面颜色（随 UiMetrics 标准档）
         QComboBox*                  _scopeCombo = nullptr;      //全部/部件/局部
         QWidget*                    _scopePickHost = nullptr;   //连体拾取钮框（叠放钮宿主）
         QPushButton*                _scopePick = nullptr;       //连体拾取钮（拾取部件/单元）
@@ -431,7 +467,7 @@ namespace PostWindow
         PointField                  _basePoint;
         PointField                  _threePoints[3];
         QLabel*                     _definitionError = nullptr; //几何校验错误行
-        QLineEdit*                  _offsetEdit = nullptr;      //剖切面偏移（mm 后缀）
+        QLineEdit*                  _offsetEdit = nullptr;      //剖切面偏移
         QLineEdit*                  _stepEdit = nullptr;        //移动步长（连体中段）
         QPushButton*                _stepDec = nullptr;
         QPushButton*                _stepInc = nullptr;
@@ -468,8 +504,5 @@ namespace PostWindow
         mxr::PickFilter             _savedPickFilter{};         //武装前的视口过滤器
         class QMetaObject::Connection _pickConn;                //回传信号连接（同刻至多一个）
         QStringList                 _scopeCarriedIds;           //范围拾取携带集（退出武装后容器被清，重武装时并回草稿）
-
-        //--------- 颜色拾取弹窗 ---------
-        FbdColorPicker*             _colorPicker = nullptr;
     };
 }

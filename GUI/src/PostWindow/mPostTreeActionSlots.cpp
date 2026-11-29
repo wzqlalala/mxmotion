@@ -1,3 +1,6 @@
+﻿#include "mPostCorpusUiHelpers.h"
+#include "mIMxdbFileNewChain.h"      // findPostCorpusQuery（X1 件2）
+#include "PostBridge/PostCorpusQuery.h"  // q 完整类型（valid()）   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostBrowserWindow.h"
 #include "DerivedCase/mPostDerivedCaseStore.h"
 #include "mCenterWindowProvider.h"
@@ -19,22 +22,25 @@
 #include "mGlobalSignals.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
 #include "mPostGUIData.h"
 #include "mPost3DResult.h"
-#include "mPostModelData.h"
-#include "mPostParseMesh.h"
 #include "mModelStruct.h"
 #include "mViewTreeFunction.h"
 #include "mPhysicalFieldEnum.h"
+//派生工况镜像登记（批0 F1 修复波）：删定义时 db 与 PostCorpus 两侧同步墓碑；
+// postBridgeCorpusOf 按 v2 三条件取会话，PostCorpus.h 提供 removeDerivedCase
+// 完整定义（经 BasicData 安装树可见）
+#include "mPostBridgeAttach.h"
+#include "mIMxdbFileNewChain.h"   // postRegistryNameOf 过渡折名（X1 1c；1d 末随 db 消亡）
+#include "PostBridge/PostCorpus.h"
 
 //与 mTreeView.cpp 的搬迁代码环境保持一致
 using namespace MxFunctions;
-using namespace MechModelData;
+using namespace ModelData;
 using namespace MechCommon;
 using namespace MechPreData;
-using namespace MechCaseData;
+using namespace CaseData;
 using namespace PostData;
 
 //Qt
@@ -357,21 +363,8 @@ namespace PostWindow
         }
 
         int caseId = contextCaseId();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseId);
-        if (postDB == nullptr) return;
-        QPointer<PostData::mPostModelData> postModelData = postDB->getModelData(1);
-        if (postModelData == nullptr) return;
-
-        if (postModelData->_partitionElements.isEmpty())
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(2, "当前模型不存在分区数据！", true);
-            return;
-        }
-
-        updatePartitionElementColor(postModelData->_partitionElements);
-        _partitionOverrideActive = true;
-
-        mGlobalSignals::getInstance()->outputMessageSig("分区显示已应用，再次点击取消！");
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostTreeView::slot_createPostSet()
@@ -902,7 +895,8 @@ namespace PostWindow
         //登记缓存条目并挂树节点：getItemId 先取（peek）再由 addItem 消耗（同一配方，
         //见 updateResultTree 右键创建路径），节点 phyID 用消耗后的 id 与真实云图同序；
         //viewName 留空＝缓存标记（无独立视口）：getViewNameByID 按此区分缓存/云图，
-        //会话采集 collectCloudItems 按 viewName 非空过滤，缓存节点不进 .mxses
+        //会话采集 collectCloudItems 以此标记把缓存节点一并存入 .mxses（快照本体随
+        //视口 guidata），回放端 replayCloudItems 按标记只登记条目与树节点、不建视口
         int modelID = getCVM->getModelData()->getModelDataID();
         int resultID = getCVM->getModelData()->getManager<PostData::mPostDataManager>(Physical_Post).getItemId(PostData::CloudItem);
         PostData::CloudInfo info;
@@ -1007,57 +1001,7 @@ namespace PostWindow
             }
         }
 
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post)
-            .getPostDatabase(postRend->getPostDataName());
-        MechPreData::mPostGUIData* gui = getCVM->getGUIDataByViewName(target);
-        if (gui == nullptr || postDB == nullptr) return;
-
-        //③ 回放快照（与保存端 saveCloudPresetSnapshot 字段一一对应）：候选列表自源
-        //云图同步（目标视口可能从未绑定过面板，缺失则回填后面板下拉为空）
-        gui->_cloudCases = srcGui->_cloudCases;
-        gui->_cloudVarNames = srcGui->_cloudVarNames;
-        gui->_cloudCompos = srcGui->_cloudCompos;
-        gui->_cloudLayerNames = srcGui->_cloudLayerNames;
-        gui->_cloudHaveComplex = srcGui->_cloudHaveComplex;
-        gui->_cloudHaveLayer = srcGui->_cloudHaveLayer;
-        gui->_cloudFrames = postDB->getCaseFrameNames(snapshot._cloudCase);
-        gui->_cloudShortFrames = postDB->getCaseFrameShortNames(snapshot._cloudCase);
-        gui->_cloudCase = snapshot._cloudCase;
-        gui->_cloudVarName = snapshot._cloudVarName;
-        gui->_cloudCompo = snapshot._cloudCompo;
-        gui->_cloudLayerName = snapshot._cloudLayerName;
-        gui->_cloudComplex = snapshot._cloudComplex;
-        gui->_smoothMethod = snapshot._smoothMethod;
-        gui->_smoothAcrossParts = snapshot._smoothAcrossParts;
-        gui->_smoothVariationEnabled = snapshot._smoothVariationEnabled;
-        gui->_smoothVariationLimit = snapshot._smoothVariationLimit;
-        gui->_rangeIndex = (snapshot._rangeMode == QString("显示部件")) ? 1 : 0;
-        gui->_cloudMaxValue = snapshot._cloudMaxValue;
-        gui->_cloudMinValue = snapshot._cloudMinValue;
-        gui->_cloudDiscrete = snapshot._cloudDiscrete;
-        gui->_cloudDiscreteNum = snapshot._cloudDiscreteNum;
-        gui->_cloudIsEquivariance = snapshot._cloudIsEquivariance;
-        int frameIndex = gui->_cloudFrames.indexOf(snapshot._cloudFrame);
-        if (frameIndex >= 0) gui->_cloudFrameIndex = frameIndex;
-        //帧名→帧号（换算同 slot_showCloud：取":"前的帧名按工况查帧号）
-        QString fName = snapshot._cloudFrame.contains(":") ? snapshot._cloudFrame.split(":").at(0) : snapshot._cloudFrame;
-        int fi = postDB->getFrameNumByCaseAndFrameName(snapshot._cloudCase, fName);
-        if (fi > 0) gui->_cloudFrame = fi;
-        //——对象及坐标系——
-        gui->_cloudCoordinate = snapshot._cloudCoordinate;
-        gui->_currentCoordinateName = snapshot._currentCoordinateName;
-        gui->_renderCoordSystem = snapshot._renderCoordSystem;
-        //——图例与显隐标注——
-        gui->_legendRange = snapshot._legendRange;
-        gui->_cloudShowMax = snapshot._cloudShowMax;
-        gui->_cloudShowMin = snapshot._cloudShowMin;
-        gui->_cloudShowMaxLine = snapshot._cloudShowMaxLine;
-        gui->_cloudShowMinLine = snapshot._cloudShowMinLine;
-        //回放重绘即完成一次渲染，清除按钮按已应用态显示（setCurViewName 内消费）
-        gui->_cloudRenderApplied = true;
-
-        //④ 激活绑定并重绘（等价"回填+应用渲染"一次完成；已渲染视口不 FitView，保持机位）
-        mPostInfoHub::getInstance()->edit3DResult(target);
+        // X1 件2：db 库领取随库族退役，本块坍缩早退（X2 手测）。
     }
 
     void mPostTreeView::syncCloudPresetName(const QString& oldName, const QString& newName)
@@ -1170,17 +1114,31 @@ namespace PostWindow
         }
         if (hadDef && !removedDef.name.isEmpty())
         {
-            //结果库清理：定义所属模型的全部结果库逐个清（生成物化进当时的 postDB；
-            //多结果文件模型按名清扫，未命中的库零动作）
+            //结果库清理：定义所属模型的全部结果库逐个清（生成物化进当时的结果库；
+            //多结果文件模型按名清扫，未命中的库零动作）。db 库名表
+            //（manager.getAllDatabaseName）随库族退役（X2 收口补漏），改枚举本模型
+            //后处理视口渲染器绑定的结果库名去重代之——物化目标库必然被视口绑定
+            //着；若有未被任何视口绑定的库，它也无消费面，漏扫无害
             if (mViewportModel* vpModel = mViewportModelManager::getInstance()->getViewportModel(modelKey))
             {
-                mPostDataManager* postMgr = &vpModel->getModelData()
-                    ->getManager<mPostDataManager>(Physical_Post);
-                const QStringList dbNames = (postMgr != nullptr) ? postMgr->getAllDatabaseName() : QStringList();
+                QStringList dbNames;
+                const QList<QWidget*> subs = vpModel->getSubWindows();
+                for (QWidget* w : subs)
+                {
+                    auto* priv = vpModel->getViewportPrivate(w);
+                    auto* rend = priv != nullptr
+                        ? dynamic_cast<mxr::REBUILD_PostRend*>(priv->getRendWidget()) : nullptr;
+                    const QString dbName = rend != nullptr ? rend->getPostDataName() : QString();
+                    if (!dbName.isEmpty() && !dbNames.contains(dbName))
+                        dbNames.append(dbName);
+                }
                 for (const QString& dbName : dbNames)
                 {
-                    if (QPointer<mPostDataBase> db = postMgr->getPostDatabase(dbName))
-                        db->removeDerivedCase(removedDef.name);
+                    //corpus 镜像墓碑（批0 F1；X1 件2：db 删库侧随库族退役，corpus 侧
+                    //保留——v2 视口的工况下拉/帧滑条不枚举死帧；corpus 没登记该工况
+                    //时零动作，不报错。名键=dbName（与旧 db 同名源）
+                    if (auto corpus = MIOFile::postBridgeCorpusOf(dbName))
+                        corpus->removeDerivedCase(removedDef.name.toStdString());
                 }
             }
 
@@ -1194,10 +1152,12 @@ namespace PostWindow
                     ? getCVM->getGUIDataByViewName(activeCloud) : nullptr;
                 if (rend != nullptr && guidata != nullptr && guidata->_cloudCase == removedDef.name)
                 {
-                    QPointer<mPostDataBase> db = getCVM->getModelData()
-                        ->getManager<mPostDataManager>(Physical_Post)
-                        .getPostDatabase(rend->getPostDataName());
-                    const QStringList analysisNames = (db != nullptr) ? db->getAllCaseNames() : QStringList();
+                    // X1 件2：工况名表换 q 分组键（q 空按空表=不回退，保持当前工况）
+                    QStringList analysisNames;
+                    const auto q = MIOFile::findPostCorpusQuery(rend->getPostDataName());
+                    if (q && q->valid())
+                        for (const auto& g : PostWindow::qCaseGroups(*q))
+                            analysisNames << g.first;
                     if (!analysisNames.isEmpty())
                         mPostInfoHub::getInstance()->cloudResultPanel()
                             ->selectCaseByName(activeCloud, analysisNames.first());

@@ -1,3 +1,4 @@
+﻿#include "mPostCorpusUiHelpers.h"   // q 元数据共享件（db 折回已随库族退役删）
 #include "mPostQueryPanel.h"
 
 #include <QAction>
@@ -31,24 +32,23 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mPhysicalFieldEnum.h"
-#include "mPostDataBase.h"
+// X1 步骤3 前置：Compones 定义迁往 mPostEnumType.h（死面头退役前先迁存续型，
+// 本文件 readVarCompones/flattenCompones 需要完整类型）
+#include "mPostEnumType.h"
 #include "mPostDataManager.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 #include "mMechGlobalSignals.h"
 #include "mPostGeneralPickUp.h"
-#include "mPostModelData.h"
-#include "mPostResultDataStruct.h"
+#include "mPostEnumType.h"   // X1 件3：Compones 供型（原 mPostResultDataStruct.h 随 db 族死面退役）
 #include "mPostGUIData.h"
 #include "mPostInfoHub.h"
-#include "mPostValueProvider.h"
 #include "mPost3DResult.h"
 #include "PickCommonFunction.h"
 #include "mElementFunction.h"
 #include "mIMxdbFile1.h"
-#include "NativeReadersIO/mIONativeFile.h"
-#include "VtkIO/mIOVtkFile.h"
 #include "mMxdbThread.h"
+#include "PostBridge/PostCorpusQuery.h"   // q 薄壳查询接口（runQuery 模型面：坐标/部件/单元行/帧元数据）
 #include "mxr/data/SelectDataStruct.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/view/REBUILD_PostRend.h"
@@ -95,16 +95,6 @@ namespace
 		QueryElement = 1,
 		QueryPart = 2
 	};
-
-	//类型 → 拾取过滤器（同集合面板口径；拾取条激活收口用）
-	mxr::PickFilter queryPickFilter(int objectType)
-	{
-		static const mxr::PickFilter kFilters[3] =
-		{
-			mxr::PickFilter::PickMeshNode, mxr::PickFilter::PickMeshElement, mxr::PickFilter::PickMeshPart
-		};
-		return kFilters[qBound(0, objectType, 2)];
-	}
 
 	//查询字段目录（原型 fields 常量；key 为引擎推送与表格列的数据主键）
 	struct FieldDef
@@ -602,7 +592,20 @@ namespace PostWindow
 
 	/******************************************************************/
 
-	mPostQueryPanel::mPostQueryPanel(QWidget* parent) : mPanelBase(parent)
+namespace
+{
+	//类型 → 拾取过滤器（同集合面板口径；拾取条激活收口用——置于 lambda 定义点之前）
+	mxr::PickFilter queryPickFilter(int objectType)
+	{
+		static const mxr::PickFilter kFilters[3] =
+		{
+			mxr::PickFilter::PickMeshNode, mxr::PickFilter::PickMeshElement, mxr::PickFilter::PickMeshPart
+		};
+		return kFilters[qBound(0, objectType, 2)];
+	}
+}
+
+mPostQueryPanel::mPostQueryPanel(QWidget* parent) : mPanelBase(parent)
 	{
 		_langEn = (MAppConfiguration::mAppConfiguration::getInstance()->_language == 1);
 		setObjectName("queryParameters");
@@ -616,7 +619,7 @@ namespace PostWindow
 		connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)),
 			this, SLOT(slot_changeLanguage(int)));
 
-		//Escape 逐级退出：查询值弹窗 → 结果停靠窗 → 拾取武装态（原型 keydown 顺序）
+	//Escape 逐级退出：查询值弹窗 → 结果停靠窗 → 拾取武装态（原型 keydown 顺序）
 		bindShortcut(QKeySequence(Qt::Key_Escape), [this]()
 			{
 				if (_valuesPopup && _valuesPopup->isVisible())
@@ -627,11 +630,11 @@ namespace PostWindow
 					deactivatePick();
 			});
 
-		//云图重绘（切帧/切变量）联动重查（拾取条激活/失活收口在 setupUI 内接线）
-		if (auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel())
-			connect(cloudPanel.get(), &mPost3DResultPanel::cloudRedrawnSig,
-				this, &mPostQueryPanel::slot_cloudRedrawn, Qt::UniqueConnection);
-	}
+	//云图重绘（切帧/切变量）联动重查
+	if (auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel())
+		connect(cloudPanel.get(), &mPost3DResultPanel::cloudRedrawnSig,
+			this, &mPostQueryPanel::slot_cloudRedrawn, Qt::UniqueConnection);
+}
 
 	mPostQueryPanel::~mPostQueryPanel()
 	{
@@ -688,15 +691,17 @@ namespace PostWindow
 			_comboObjectType, _pickController->widget());
 
 		//激活/失活收口（云图/向量图/阵列/爆炸同款；勿用 activePickSig——只同步前处理
-		//工具栏）：激活=校验后处理上下文+结果库（查询数据源，无效立即失活回退）+按类型
-		//设视口拾取过滤器；失活=清过滤器与拾取高亮+恢复工具栏全部拾取类型
+		//工具栏）：激活=校验后处理上下文+按类型设视口拾取过滤器；失活=清过滤器与拾取
+		//高亮+恢复工具栏全部拾取类型。（X1 件2：历史版激活处尚校验结果库 _postDB，
+		//db 退役后拾取/高亮不依赖 db，守卫收敛为视口上下文；实时查询 runQuery 已随
+		// V2 重接恢复 q 主路）
 		connect(_pickController, &mPostPickWidgetController::pickActiveChanged, this,
 			[this](bool active) {
 				REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 				const int type = qBound(0, objectType(), 2);
 				if (active)
 				{
-					if (postRend == nullptr || postRend->getPostRender() == nullptr || !_postDB)
+					if (postRend == nullptr || postRend->getPostRender() == nullptr)
 					{
 						_pickController->setPickActive(false);
 						return;
@@ -710,17 +715,26 @@ namespace PostWindow
 					emit MxFunctions::mGlobalSignals::getInstance()->setPickTypesEnabledSig(QVector<bool>());
 				}
 			});
-		//拾取数据变化（视口拾取/详情弹窗删项/清空）→ 增量吸收并实时查询
+		//拾取数据变化（视口拾取/详情弹窗删项/清空）→ 增量吸收进面板记录并实时查询
 		connect(_pickController, &mPostPickWidgetController::dataChanged,
 			this, &mPostQueryPanel::absorbPickedData);
 
-		//坐标系 + 新建坐标系"＋"占位钮（同云图面板口径；分析坐标系默认选中）
+		//坐标系 + 新建坐标系"＋"钮（A3：撤"分析坐标系"档——用户拍板；候选=全局+用户系，
+		//hub 单一源同云图；"＋"启用接模型页同款全局链）
 		_comboCoordSystem = new QComboBox(this);
 		_comboCoordSystem->setFixedHeight(kControl);
+		mPostInfoHub::fillCoordSystemCombo(_comboCoordSystem);
 		_btnCoordAdd = new QToolButton(this);
 		_btnCoordAdd->setText(QString::fromUtf8("＋"));
+		_btnCoordAdd->setToolTip(QString::fromUtf8("快速新建坐标系"));
 		_btnCoordAdd->setFixedSize(QSize(kControl, kControl));
-		_btnCoordAdd->setEnabled(false);
+		connect(_btnCoordAdd, &QToolButton::clicked, this, []() {
+			emit MechCommon::mMechGlobalSignals::getInstance()->clickPostCoordinateCreateSig(0);   //0=直角
+			});
+		//坐标系记录增删改名/类型切换 → 候选联动刷新（保持当前选中）
+		connect(MechCommon::mMechGlobalSignals::getInstance(),
+			&MechCommon::mMechGlobalSignals::createUpdateCoordinateSig,
+			this, [this](bool, int) { mPostInfoHub::fillCoordSystemCombo(_comboCoordSystem); });
 		QWidget* coordRow = new QWidget(this);
 		QHBoxLayout* coordLayout = new QHBoxLayout(coordRow);
 		coordLayout->setContentsMargins(0, 0, 0, 0);
@@ -797,14 +811,6 @@ namespace PostWindow
 		if (_valuesPopup && _valuesPopup->isVisible())
 			rebuildFieldOptions();
 		refreshFieldSummary();
-	}
-
-	void mPostQueryPanel::deactivatePick()
-	{
-		//退出拾取武装态：失活拾取栈控件即可，视口过滤器/高亮清空/工具栏恢复由
-		//pickActiveChanged(false) 链统一收口（mPostVectorPlot::endPick 同款）
-		if (_pickController != nullptr && _pickController->isPickActive())
-			_pickController->setPickActive(false);
 	}
 
 	void mPostQueryPanel::refreshPickButton()
@@ -1089,7 +1095,7 @@ namespace PostWindow
 	void mPostQueryPanel::slot_resultEntryClicked(int objectType)
 	{
 		closeValuesPopup();
-		deactivatePick();
+		deactivatePick();	//开结果停靠窗前退出拾取武装态（原型互斥模式）
 		ensureResultsDock();
 		if (_resultsDock)
 		{
@@ -1298,10 +1304,10 @@ namespace PostWindow
 
 	/******** 查询引擎接入（拾取 → 取数 → setResults） ********/
 
-	namespace
-	{
-		//类型 → 拾取过滤器 / 拾取数据类型（同集合面板口径；queryPickFilter 已前移顶部）
-		mxr::SelectionInfoType querySelType(int objectType)
+namespace
+{
+	//类型 → 拾取数据类型（同集合面板口径；queryPickFilter 已前移至文件前部）
+	mxr::SelectionInfoType querySelType(int objectType)
 		{
 			static const mxr::SelectionInfoType kTypes[3] =
 			{
@@ -1317,18 +1323,70 @@ namespace PostWindow
 			return QString("(%1, %2, %3)").arg(fmtValue(p.x()), fmtValue(p.y()), fmtValue(p.z()));
 		}
 
-		//读取失败统一报输出窗口（口径同高级查询 reportQueryReadFailure）
-		void reportContourReadFailure(int frame, const QString& varstr, const QString& compostr,
-			const QString& postPathName)
+	//读取失败统一报输出窗口（口径同高级查询 reportQueryReadFailure）
+	void reportContourReadFailure(int frame, const QString& varstr, const QString& compostr,
+		const QString& postPathName)
+	{
+		const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
+		MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+			isChinese ? QStringLiteral("查询读取结果分量失败：帧%1，变量%2，分量%3（%4），详见调试日志")
+							.arg(frame).arg(varstr).arg(compostr).arg(postPathName)
+					  : QStringLiteral("Query failed to read result component: frame %1, variable %2, component %3 (%4); see the debug log for details")
+							.arg(frame).arg(varstr).arg(compostr).arg(postPathName),
+			true);
+	}
+
+	//V2CellType→ElementType 代表型映射：V2 桥类型是旧单元类型的拓扑窗口等价物
+	//（同窗多型号不可分），按族取代表型，显示文案走 getElementString（选择信息表
+	//同款）。Invalid（桥映射无档案）=NoneElement
+	MxFunctions::ElementType elementTypeOf(postbridge::V2CellType type)
+	{
+		using MxFunctions::ElementType;
+		switch (type)
 		{
-			const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-			MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
-				isChinese ? QStringLiteral("查询读取结果分量失败：帧%1，变量%2，分量%3（%4），详见调试日志")
-								.arg(frame).arg(varstr).arg(compostr).arg(postPathName)
-						  : QStringLiteral("Query failed to read result component: frame %1, variable %2, component %3 (%4); see the debug log for details")
-								.arg(frame).arg(varstr).arg(compostr).arg(postPathName),
-				true);
+		case postbridge::V2CellType::Vertex: return ElementType::Mass1;
+		case postbridge::V2CellType::Line: return ElementType::D3B2;
+		case postbridge::V2CellType::Triangle: return ElementType::CTRIA3;
+		case postbridge::V2CellType::QuadraticTriangle: return ElementType::TRIA6;
+		case postbridge::V2CellType::Quad: return ElementType::CQUAD4;
+		case postbridge::V2CellType::QuadraticQuad: return ElementType::MBQ8;
+		case postbridge::V2CellType::Tetra: return ElementType::D3T4;
+		case postbridge::V2CellType::QuadraticTetra: return ElementType::D3T10;
+		case postbridge::V2CellType::Pyramid: return ElementType::D3P5;
+		case postbridge::V2CellType::QuadraticPyramid: return ElementType::D3P13;
+		case postbridge::V2CellType::Wedge: return ElementType::D3P6;
+		case postbridge::V2CellType::QuadraticWedge: return ElementType::D3P15;
+		case postbridge::V2CellType::Hexahedron: return ElementType::D3H8;
+		case postbridge::V2CellType::QuadraticHexahedron: return ElementType::D3H20;
+		default: return ElementType::NoneElement;
 		}
+	}
+
+	//V2CellType 维数（旧 getDimOfCellType 的同款分派；单元法向仅 2D 族有意义）
+	int cellDimOf(postbridge::V2CellType type)
+	{
+		switch (type)
+		{
+		case postbridge::V2CellType::Triangle:
+		case postbridge::V2CellType::Quad:
+		case postbridge::V2CellType::QuadraticTriangle:
+		case postbridge::V2CellType::QuadraticQuad:
+			return 2;
+		case postbridge::V2CellType::Tetra:
+		case postbridge::V2CellType::QuadraticTetra:
+		case postbridge::V2CellType::Pyramid:
+		case postbridge::V2CellType::QuadraticPyramid:
+		case postbridge::V2CellType::Wedge:
+		case postbridge::V2CellType::QuadraticWedge:
+		case postbridge::V2CellType::Hexahedron:
+		case postbridge::V2CellType::QuadraticHexahedron:
+			return 3;
+		case postbridge::V2CellType::Line:
+			return 1;
+		default:
+			return 0;
+		}
+	}
 	}
 
 	bool mPostQueryPanel::hasPickedObjects(int objectType) const
@@ -1341,13 +1399,22 @@ namespace PostWindow
 		}
 	}
 
+	void mPostQueryPanel::deactivatePick()
+	{
+		//退出拾取武装态：失活拾取栈控件即可，视口过滤器/高亮清空/工具栏恢复由
+		//pickActiveChanged(false) 链统一收口（mPostVectorPlot::endPick 同款）
+		if (_pickController != nullptr && _pickController->isPickActive())
+			_pickController->setPickActive(false);
+	}
+
 	void mPostQueryPanel::absorbPickedData()
 	{
 		//拾取栈数据变化（视口拾取/详情弹窗删项/清空）→ 增量吸收进面板记录（拾取序
 		//去重；原 slot_pickDataArrived 的容器直读改为读栈数据模型，收割/重入高亮由
 		//控制器自管）；任一类型有新对象即实时查询（原"仅当前类型"口径随多类型桶
-		//数据源放宽为按到达类型触发）
-		if (_pickController == nullptr || !_postDB)
+		//数据源放宽为按到达类型触发）。（X1 件2：历史版守卫 _postDB 随 db 退役删除，
+		//吸收只写面板记录；V2 重接后实时查询走 runQuery q 主路）
+		if (_pickController == nullptr)
 			return;
 		const auto& picked = _pickController->getAllData().pickedData;
 
@@ -1429,18 +1496,15 @@ namespace PostWindow
 		//切帧/切变量后云图值族过期：面板在场且有数据的页签按新上下文重查
 		//（重绘源即当前激活视口，viewName 仅作来源提示不另判）
 		Q_UNUSED(viewName);
-		if (!isVisible() || !_postDB)
+		if (!isVisible())
 			return;
 		//后缀上下文刷新：云图值（变量名）/向量值（分量名）随当前云图重绘同步，
 		//摘要 tooltip 与停靠窗表头一并换新（否则表头留旧变量名）
 		refreshFieldSummary();
 		refreshDockColumns();
-		if (hasPickedObjects(QueryNode))
-			runQuery(QueryNode);
-		if (hasPickedObjects(QueryElement))
-			runQuery(QueryElement);
-		if (hasPickedObjects(QueryPart))
-			runQuery(QueryPart);
+		for (int t = QueryNode; t <= QueryPart; ++t)
+			if (hasPickedObjects(t))
+				runQuery(t);
 	}
 
 	void mPostQueryPanel::slot_seedPickForShot(int objectType, int id)
@@ -1469,51 +1533,49 @@ namespace PostWindow
 	{
 		if (varstr.isEmpty())
 			return false;
-		const QString postPathName = _postDB->getFile();
-		//统一取值 provider（阶段2）：四格式分支收敛为出参式单口（键域补丁/失败报告逐点保持）
-		IPostValueProvider* provider = valueProviderFor(_postDB);
-		if (provider == nullptr)
+		// X1 件2：db 退役——失败提示语境由库文件路径改为数据名（mxdb 新链路按数据名
+		// 读取，云图面板/高级查询同口径；readCloudData 内部经帧表自会话取帧文件）
+		REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
+		QString postName;
+		if (postRend)
+			postName = postRend->getPostDataName();
+		const QString postPathName = postName;
+
+		// X1 件2：旧 db getDataFlag 分派亡（V2 会话恒新链）——单链 readCloudData；
+		// 连续 id→真实 id 的换算已由 readCloudData 帧表版内部完成（q nodeidmap 等价）
+	MIOFile::mIMxdbFile1* mxdbReader = new MIOFile::mIMxdbFile1;
+	const bool ok = mxdbReader->readCloudData(postName, frame, varstr, compostr,
+		layerstr, complexStr, QString("Global"), QVector<double>{}, compone);
+	delete mxdbReader;
+	if (!ok)
+	{
+		reportContourReadFailure(frame, varstr, compostr, postPathName);
+		return false;
+	}
+	//节点位（flag==0）出参键=连续节点id（readCloudData 以 node().continuousId 入键）
+	//——经 q realIdOf 换算真实id（旧链 db 帧模型 ids 表换算的 q 等价，换算失败键
+	//保留原值），isNodeFace 按变量位形置位。消费方（flattenCompones→runQuery 拾取
+	//对象查询）统一按真实id口径取值
+	if (compone.flag == 0)
+	{
+		compone.isNodeFace = true;
+		const auto q = MIOFile::findPostCorpusQuery(postName);
+		if (q && q->valid())
 		{
-			reportContourReadFailure(frame, varstr, compostr, postPathName);
-			return false;
-		}
-		ValueRequest req;
-		req.frame = frame;
-		req.var = varstr;
-		req.compo = compostr;
-		req.layer = layerstr;
-		req.complexMode = complexStr;
-		const bool ok = provider->fetch(req, compone);
-		delete provider;
-		if (!ok)
-		{
-			reportContourReadFailure(frame, varstr, compostr, postPathName);
-			return false;
-		}
-		if (_postDB->getDataFlag())
-		{
-			//mxdb 老链路该重载只填 value1/value2 且不置 isNodeFace：节点位变量
-			//（flag==0）的键是连续节点id（云图面板 STL 导出同款坑）——统一换算成
-			//真实id 并按变量位形置 isNodeFace，对齐 native 分支布局供消费方单口径
-			if (QPointer<mPostModelData> md = _postDB->getModelData(frame))
+			QHash<int, double> real;
+			for (auto it = compone.value1.cbegin(); it != compone.value1.cend(); ++it)
 			{
-				if (compone.flag == 0)
-				{
-					QHash<int, double> real;
-					for (auto it = compone.value1.cbegin(); it != compone.value1.cend(); ++it)
-					{
-						const int k = it.key();
-						real.insert(k >= 0 && k < md->_nodedata.nodeamount
-							? md->_nodedata.ids[k] : k, it.value());
-					}
-					compone.value1 = real;
-					compone.isNodeFace = true;
-				}
-				else
-					compone.isNodeFace = false;
+				const int rid = q->realIdOf(it.key());
+				real.insert(rid >= 0 ? rid : it.key(), it.value());
 			}
+			compone.value1 = real;
 		}
-		return true;
+	}
+	else
+	{
+		compone.isNodeFace = false;
+	}
+	return true;
 	}
 
 	QHash<int, double> mPostQueryPanel::flattenCompones(const PostData::Compones& compone)
@@ -1559,43 +1621,43 @@ namespace PostWindow
 
 	void mPostQueryPanel::runQuery(int objectType)
 	{
-		if (objectType < QueryNode || objectType > QueryPart || !_postDB)
+		// V2 重接（X1 件2 残桩后）：模型面（节点坐标/部件名/单元连接/工况帧名/分量
+		// 表）换 q（findPostCorpusQuery——native/mxdb 新链导入统一登记桥会话）；值面
+		// 仍走 readVarCompones（readCloudData 帧表版，节点位键已在彼处归一真实id）；
+		// 部件极值走渲染代理（IPostModelRenderDataProxy，同高级查询）。材料/属性列
+		// q 无源（FrameMetadata 无材料面，known-gap）按"-"占位。q 无会话=无数据源，
+		// 整查静默空转（云图链同款 fail-soft）。
+		if (objectType < QueryNode || objectType > QueryPart)
 			return;
 		REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 		auto postRender = postRend ? postRend->getPostRender() : nullptr;
 		mPostGUIData* guidata = postRender ? getCVM->getGUIDataByPostRender(postRend) : nullptr;
 		if (!postRender || !guidata)
 			return;
-
-		const int fi = guidata->_cloudFrame;
-		QPointer<mPostModelData> modelData = _postDB->getModelData(fi);
-		if (!modelData)
+		const QString postName = postRend->getPostDataName();
+		const auto q = MIOFile::findPostCorpusQuery(postName);
+		if (!q || !q->valid())
 			return;
 
+		const int fi = guidata->_cloudFrame;
 		const QStringList keys = selectedFieldsFor(objectType);
 		const auto has = [&keys](const char* key) { return keys.contains(QLatin1String(key)); };
 
-		//上下文：工况/帧名（guidata 优先，库按帧号兜底）；坐标系两列
+		//上下文：工况名（guidata 优先，q 帧元数据兜底）；帧名=帧显示名前缀
+		//（q3FrameNameByFrameNum 同口径），缺元数据回退帧号；坐标系两列
 		QString caseName = guidata->_cloudCase;
 		if (caseName.isEmpty())
-			caseName = _postDB->getCaseNameByFrameNum(fi);
-		QString frameName = _postDB->getFrameNameByFrameNum(fi);
+		{
+			if (const postbridge::FrameMetadata* md = q->frames().metadata(fi))
+				caseName = QString::fromStdString(md->caseName);
+		}
+		QString frameName = qFrameDisplayName(*q, fi).section(':', 0, 0);
 		if (frameName.isEmpty())
 			frameName = QString::number(fi);
 		const QString globalCs = _langEn ? QString("Global CS") : QString::fromUtf8("全局坐标系");
 		const QString analysisCs = _comboCoordSystem->currentText().isEmpty()
 			? (_langEn ? QString("Analysis CS") : QString::fromUtf8("分析坐标系"))
 			: _comboCoordSystem->currentText();
-
-		//材料/截面属性 → 部件反查
-		QHash<int, QString> matOfPart;
-		for (auto it = _postDB->getMaterialParts().cbegin(); it != _postDB->getMaterialParts().cend(); ++it)
-			for (int partId : it.value())
-				matOfPart.insert(partId, it.key());
-		QHash<int, QString> secOfPart;
-		for (auto it = _postDB->getSectionParts().cbegin(); it != _postDB->getSectionParts().cend(); ++it)
-			for (int partId : it.value())
-				secOfPart.insert(partId, it.key());
 
 		//云图分量（节点/单元行；部件行极值走渲染代理）
 		QHash<int, double> flatValues;
@@ -1612,13 +1674,16 @@ namespace PostWindow
 		}
 
 		//向量值族（节点/单元行）：当前云图变量的全部分量逐个读取摊平，单元格输出
-		//"(v1, v2, …)"；标量/伪变量无分量列表→"-"。向量未另指定变量，与云图值同源
-		//（用户口径 2026-11-12：分量值显示在表格里，列名不带后缀）
+		//"(v1, v2, …)"；分量表取 q 元数据（qCompoNamesOf，V2 对等旧 getVariableCompos）。
+		//向量未另指定变量，与云图值同源（用户口径 2026-11-12：分量值显示在表格里，
+		//列名不带后缀）。任一分量空（读取失败）即视为无向量数据，整列回"-"
 		QVector<QHash<int, double>> vectorComps;
 		bool vectorNodal = true;
 		if (objectType != QueryPart && has("vectorValue") && !guidata->_cloudVarName.isEmpty())
 		{
-			const QStringList compos = _postDB->getVariableCompos(guidata->_cloudVarName);
+			QStringList compos;
+			if (const postbridge::FrameVariableMetadata* ve = qFirstVariableEntry(*q, guidata->_cloudVarName))
+				compos = qCompoNamesOf(*ve);
 			for (const QString& cn : compos)
 			{
 				PostData::Compones vc;
@@ -1633,7 +1698,6 @@ namespace PostWindow
 					vectorComps << QHash<int, double>();
 				}
 			}
-			//任一分量空（读取失败）即视为无向量数据，整列回"-"
 			for (const auto& vc : vectorComps)
 				if (vc.isEmpty())
 				{
@@ -1642,58 +1706,81 @@ namespace PostWindow
 				}
 		}
 
-		//部件极值列（云图最大/最小值+对象编号）：渲染代理反映当前显示数据（同高级查询）
+		//部件极值列（云图最大/最小值+对象编号）：渲染代理反映当前显示数据（同高级
+		//查询；getPartMinMax 返回 <min,max>，MaxID/MinID 返回真实号集）
 		mxr::IPostModelRenderDataProxy* proxy = nullptr;
 		if (objectType == QueryPart && (has("contourMax") || has("contourMin")))
-			proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(
-				postRender->frameProxy(postRender->currentFrame())->getModelRenderDataProxy());
+		{
+			auto* frameProxy = postRender->frameProxy(postRender->currentFrame());
+			proxy = frameProxy
+				? dynamic_cast<mxr::IPostModelRenderDataProxy*>(frameProxy->getModelRenderDataProxy())
+				: nullptr;
+		}
 
-		//部件归属辅助：节点→所属部件集；单元→所属部件（拾取消息优先，回退按部件单元表扫描）
+		//q 取数辅助：节点坐标（position=基准坐标，帧参数保持 fi 与旧链同参形态）；
+		//部件名；单元行（真实单元号定位，行内节点为连续号→换真实号）；部件归属
+		auto nodeCoord = [&q, fi](int realId, QVector3D& out)
+		{
+			MxPostStruct::Vec3 p;
+			if (!q->node(realId).position(fi, p))
+				return false;
+			out = QVector3D(p.x, p.y, p.z);
+			return true;
+		};
+		auto partNameOf = [&q, fi](int partId)
+		{ return QString::fromStdString(q->partName(fi, partId)); };
 		QHash<int, QSet<int>> partEleCache;
-		auto partIdsOfNode = [&modelData](int nodeId)
+		auto partIdsOfNode = [&q, fi](int nodeId)
 		{
 			QList<int> partIds;
-			for (auto part : modelData->_partdata)
-			{
-				if (part && part->getNodeIdSet() && part->getNodeIdSet()->count(nodeId) > 0)
-					partIds << part->getPartID();
-			}
+			for (int partId : q->parts(fi))
+				for (int nid : q->part(fi, partId).nodeIds())	//部件节点集（真实号）
+					if (nid == nodeId) { partIds << partId; break; }
 			return partIds;
 		};
-		auto partOfElement = [&modelData, &partEleCache](int eleId, int hintPartId) -> int
+		auto partOfElement = [&q, fi, &partEleCache](int eleId, int hintPartId) -> int
 		{
-			if (hintPartId >= 0 && modelData->getPartData(hintPartId))
-				return hintPartId;
-			for (auto part : modelData->_partdata)
+			//拾取消息部件号优先（在册即信），回退按部件单元表扫描
+			if (hintPartId >= 0)
+				for (int partId : q->parts(fi))
+					if (partId == hintPartId)
+						return hintPartId;
+			for (int partId : q->parts(fi))
 			{
-				if (!part)
-					continue;
-				const int partId = part->getPartID();
 				if (!partEleCache.contains(partId))
-					partEleCache.insert(partId, QSet<int>::fromList(modelData->getElementIdsByPartId(partId)));
+				{
+					QSet<int> ids;
+					for (int eid : q->part(fi, partId).elementIds())
+						ids.insert(eid);
+					partEleCache.insert(partId, ids);
+				}
 				if (partEleCache.value(partId).contains(eleId))
 					return partId;
 			}
 			return -1;
 		};
+		auto elementNodeIds = [&q, fi](int partId, int eleId, postbridge::V2CellType& typeOut)
+		{
+			//单元行节点（真实号）：行存连续号，逐个经 realIdOf 折回（失败保留原值）
+			QList<int> nodeIds;
+			if (partId < 0)
+				return nodeIds;
+			for (const auto& row : q->part(fi, partId).elements())
+			{
+				if (row.rid != eleId)
+					continue;
+				typeOut = row.type;
+				for (int cid : row.nodes)
+				{
+					const int rid = q->realIdOf(cid);
+					nodeIds << (rid >= 0 ? rid : cid);
+				}
+				break;
+			}
+			return nodeIds;
+		};
 		auto joinNames = [](const QStringList& names)
 		{ return names.isEmpty() ? QString::fromUtf8("-") : names.join(QString::fromUtf8("、")); };
-		auto modelInfoOf = [&matOfPart, &secOfPart, &joinNames](const QList<int>& partIds,
-			bool wantMaterial, bool wantPartName, QPointer<mPostModelData> model)
-		{
-			QStringList mats, secs, partNames;
-			for (int partId : partIds)
-			{
-				if (const QString& m = matOfPart.value(partId); !m.isEmpty()) mats << m;
-				if (const QString& s = secOfPart.value(partId); !s.isEmpty()) secs << s;
-				if (wantPartName)
-					if (QPointer<mPostPartData> part = model->getPartData(partId))
-						partNames << part->getPartName();
-			}
-			struct Info { QString mat, sec, part; };
-			return Info{ wantMaterial ? joinNames(mats) : QString(), wantMaterial ? joinNames(secs) : QString(),
-				wantPartName ? joinNames(partNames) : QString() };
-		};
 
 		//向量值单元格：逐分量按取值器求值，全部分量命中才输出 "(v1, v2, …)"，缺任一"-"
 		auto vectorCellText = [&vectorComps](const std::function<bool(const QHash<int, double>&, double&)>& pick)
@@ -1721,14 +1808,25 @@ namespace PostWindow
 				if (has("referenceSystem")) rec.insert("referenceSystem", globalCs);
 				if (has("analysisSystem")) rec.insert("analysisSystem", analysisCs);
 				if (has("nodeCoordinates"))
-					rec.insert("nodeCoordinates", fmtCoord(modelData->getVectorById(nodeId)));
-				if (has("materialName") || has("propertyName") || has("componentName"))
 				{
-					const auto info = modelInfoOf(partIdsOfNode(nodeId), true, true, modelData);
-					if (has("materialName")) rec.insert("materialName", info.mat);
-					if (has("propertyName")) rec.insert("propertyName", info.sec);
-					if (has("componentName")) rec.insert("componentName", info.part);
+					QVector3D p;
+					rec.insert("nodeCoordinates",
+						nodeCoord(nodeId, p) ? fmtCoord(p) : QStringLiteral("-"));
 				}
+				if (has("componentName"))
+				{
+					QStringList names;
+					for (int partId : partIdsOfNode(nodeId))
+					{
+						const QString n = partNameOf(partId);
+						if (!n.isEmpty())
+							names << n;
+					}
+					rec.insert("componentName", joinNames(names));
+				}
+				//材料/属性：q 无材料元数据源（FrameMetadata 无材料面，known-gap）
+				if (has("materialName")) rec.insert("materialName", QStringLiteral("-"));
+				if (has("propertyName")) rec.insert("propertyName", QStringLiteral("-"));
 				if (has("loadCase")) rec.insert("loadCase", caseName);
 				if (has("simulationStep")) rec.insert("simulationStep", frameName);
 				if (has("contourValue"))
@@ -1754,16 +1852,13 @@ namespace PostWindow
 			{
 				const int eleId = pick.first;
 				const int partId = partOfElement(eleId, pick.second);
+				postbridge::V2CellType cellType = postbridge::V2CellType::Invalid;
+				const QList<int> nodeIds = elementNodeIds(partId, eleId, cellType);
 				QHash<QString, QString> rec;
 				if (has("elementId")) rec.insert("elementId", QString::number(eleId));
-				//单元几何族（需部件归属）
-				std::vector<int> nodeIds;
-				int dimFlag = -1;
-				if (partId >= 0)
-					nodeIds = modelData->getNodeIdsByEleIdWithoutBuild(partId, eleId, dimFlag);
 				if (has("elementType"))
-					rec.insert("elementType", partId >= 0
-						? MxFunctions::mElementFunction::getElementString(modelData->getEleTypeByEleId(eleId))
+					rec.insert("elementType", cellType != postbridge::V2CellType::Invalid
+						? MxFunctions::mElementFunction::getElementString(elementTypeOf(cellType))
 						: QStringLiteral("-"));
 				if (has("connectivity"))
 				{
@@ -1774,16 +1869,20 @@ namespace PostWindow
 				if (has("centroid") || has("normal") || (has("contourValue") && contourNodal))
 				{
 					QVector<QVector3D> pts;
-					pts.reserve(int(nodeIds.size()));
+					pts.reserve(nodeIds.size());
 					for (int nid : nodeIds)
-						pts << modelData->getVectorById(nid);
+					{
+						QVector3D p;
+						if (nodeCoord(nid, p))
+							pts << p;
+					}
 					if (has("centroid") && !pts.isEmpty())
 					{
 						QVector3D c;
 						for (const auto& p : pts) c += p;
 						rec.insert("centroid", fmtCoord(c / float(pts.size())));
 					}
-					if (has("normal") && pts.size() >= 3 && dimFlag == 2)
+					if (has("normal") && pts.size() >= 3 && cellDimOf(cellType) == 2)
 						rec.insert("normal", fmtCoord(QVector3D::normal(pts[0], pts[1], pts[2])));
 					if (has("contourValue") && contourNodal && !flatValues.isEmpty())
 					{
@@ -1797,15 +1896,11 @@ namespace PostWindow
 						rec.insert("contourValue", n > 0 ? fmtValue(sum / n) : QStringLiteral("-"));
 					}
 				}
-				if (has("materialName") || has("propertyName") || has("componentName"))
-				{
-					QList<int> partIds;
-					if (partId >= 0) partIds << partId;
-					const auto info = modelInfoOf(partIds, true, true, modelData);
-					if (has("materialName")) rec.insert("materialName", info.mat);
-					if (has("propertyName")) rec.insert("propertyName", info.sec);
-					if (has("componentName")) rec.insert("componentName", info.part);
-				}
+				if (has("componentName"))
+					rec.insert("componentName", partId >= 0 ? partNameOf(partId) : QStringLiteral("-"));
+				//材料/属性：q 无材料元数据源（known-gap，同节点行）
+				if (has("materialName")) rec.insert("materialName", QStringLiteral("-"));
+				if (has("propertyName")) rec.insert("propertyName", QStringLiteral("-"));
 				if (has("loadCase")) rec.insert("loadCase", caseName);
 				if (has("simulationStep")) rec.insert("simulationStep", frameName);
 				if (has("contourValue") && !rec.contains("contourValue"))
@@ -1843,13 +1938,10 @@ namespace PostWindow
 			{
 				QHash<QString, QString> rec;
 				if (has("componentId")) rec.insert("componentId", QString::number(partId));
-				if (has("componentName")) rec.insert("componentName", modelData->getPartNameByPartId(partId));
-				if (has("materialName") || has("propertyName"))
-				{
-					const auto info = modelInfoOf(QList<int>{ partId }, true, false, modelData);
-					if (has("materialName")) rec.insert("materialName", info.mat);
-					if (has("propertyName")) rec.insert("propertyName", info.sec);
-				}
+				if (has("componentName")) rec.insert("componentName", partNameOf(partId));
+				//材料/属性：q 无材料元数据源（known-gap，同节点行）
+				if (has("materialName")) rec.insert("materialName", QStringLiteral("-"));
+				if (has("propertyName")) rec.insert("propertyName", QStringLiteral("-"));
 				if (has("loadCase")) rec.insert("loadCase", caseName);
 				if (has("simulationStep")) rec.insert("simulationStep", frameName);
 				if (proxy)
@@ -1873,6 +1965,7 @@ namespace PostWindow
 					if (has("contourMin")) rec.insert("contourMin", QStringLiteral("-"));
 					if (has("contourMinId")) rec.insert("contourMinId", QStringLiteral("-"));
 				}
+				//向量极值族：V2 无向量极值口（旧链同未接），维持原型占位"-"
 				if (has("vectorMax")) rec.insert("vectorMax", QStringLiteral("-"));
 				if (has("vectorMaxId")) rec.insert("vectorMaxId", QStringLiteral("-"));
 				if (has("vectorMin")) rec.insert("vectorMin", QStringLiteral("-"));
@@ -1887,15 +1980,7 @@ namespace PostWindow
 
 	void mPostQueryPanel::updateQueryPanel()
 	{
-		REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-		_postDB = nullptr;
-		if (postRend && postRend->getPostRender())
-		{
-			const QString postName = postRend->getPostDataName();
-			if (!postName.isEmpty())
-				_postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-			//拾取数据到达由拾取栈控制器自管（原 ReadyToReadContainer 直连随替换撤除）
-		}
+		//拾取数据到达由拾取栈控制器自管（原 ReadyToReadContainer 直连随替换撤除）
 		//云图重绘信号（构造期云图面板可能未就绪，此处兜底重连）
 		if (auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel())
 			connect(cloudPanel.get(), &mPost3DResultPanel::cloudRedrawnSig,
@@ -1979,19 +2064,11 @@ namespace PostWindow
 		_comboObjectType->setCurrentIndex(keepType < 0 ? QueryNode : keepType);
 		_comboObjectType->blockSignals(false);
 
-		//坐标系（分析坐标系默认；同云图面板静态候选）
-		_comboCoordSystem->blockSignals(true);
-		const QString keepCoord = _comboCoordSystem->currentText();
-		_comboCoordSystem->clear();
-		_comboCoordSystem->addItem(_langEn ? QString("Analysis CS") : QString::fromUtf8("分析坐标系"));
-		_comboCoordSystem->addItem(_langEn ? QString("Global CS") : QString::fromUtf8("全局坐标系"));
-		_comboCoordSystem->setCurrentIndex(0);
-		if (!keepCoord.isEmpty() && _comboCoordSystem->findText(keepCoord) >= 0)
-			_comboCoordSystem->setCurrentText(keepCoord);
-		_comboCoordSystem->blockSignals(false);
+		//坐标系（A3：全局+用户系，hub 单一源；数据驱动名不翻译，选中保持）
+		mPostInfoHub::fillCoordSystemCombo(_comboCoordSystem);
 
-		_btnCoordAdd->setToolTip(_langEn ? QString("New coordinate system (not integrated)")
-			: QString::fromUtf8("新建坐标系（待接入）"));
+		_btnCoordAdd->setToolTip(_langEn ? QString("New coordinate system")
+			: QString::fromUtf8("快速新建坐标系"));
 
 		if (_valuesPopupTitle)
 			_valuesPopupTitle->setText(_langEn ? QString("Query Values") : QString::fromUtf8("查询值"));

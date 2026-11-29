@@ -2,7 +2,13 @@
 # 引入 MxNativeReaders 基础模块（静态库：OP2/ANSYS RST·RTH/d3plot/H3D/ODB 原生读取）
 # MODULE 模式查找：仅定位安装目录并创建 IMPORTED 目标，不要求库文件在
 # configure 期已存在（generate 阶段可能先于依赖模块的 compile/install 执行，
-# 目录骨架由 CI/CD 工具预创建，真实产物由 compile 阶段的 install 填充）
+# 目录骨架由 CI/CD 工具预创建，真实产物由 compile 阶段的 install 填充）。
+#
+# 2026-11 native 导入重启（0.3.13）：读取链以商软桥形态恢复——PostSourceBridge
+#（Basic/PostSourceBridge，经 BasicData install 树的 PostBridge 静态库消费）
+# 是库的直接消费方（NativeBridge/NativeValueSource），GUI 的 NativeReadersIO
+# 导入编排消费桥公共头。本目标经 FindPostBridge 的 INTERFACE_LINK_LIBRARIES
+# 传递到 PostIOFile 链接面（静态库符号由最终消费方解析）。
 #-----------------------------------------------------------------------------
 
 # 防止重复引入
@@ -17,7 +23,7 @@ get_filename_component(MxNativeReaders_Dir "${CMAKE_SOURCE_DIR}/../../../Basic/M
 set(MxNativeReaders_INC_DIR "${MxNativeReaders_Dir}/include")
 set(MxNativeReaders_LIB_DIR "${MxNativeReaders_Dir}/lib")
 
-# 库自身 PUBLIC 链接 zlib（H3D 解压块），静态库符号须由消费方最终解析：
+# 库自身 PUBLIC 链接 zlib（H3D/ODB 解压块），静态库符号须由消费方最终解析：
 # 显式请求 CONFIG 模式以使用 conan 生成的 ZLIBConfig.cmake（版本与库的
 # conanfile zlib/1.3.2 及全局 conan_packages.toml 保持一致）
 find_package(ZLIB REQUIRED CONFIG)
@@ -25,9 +31,9 @@ find_package(ZLIB REQUIRED CONFIG)
 #-----------------------------------------------------------------------------
 # zlib 一致性校验（防跨 conan 图静默漂移）
 # MxNativeReaders 经 install 树消费、不在本工程 conan 图内，其 zlib 传递依赖
-# 只能在消费侧人工镜像（conanfile.py 的 requires + zlib/*:shared）。库的 install
-# 树随附 zlib_manifest.txt（share/mx_native_readers/，记录其构建时实际链接的
-# zlib 版本/形态），存在则以之为准；无清单的旧 install 树回退下方硬编码期望值。
+# 只能在消费侧人工镜像（conanfile.py 的 requires）。库的 install 树随附
+# zlib_manifest.txt（share/mx_native_readers/，记录其构建时实际链接的 zlib
+# 版本/形态），存在则以之为准；无清单的旧 install 树回退下方硬编码期望值。
 # 升级 zlib 的固定顺序：两侧 conanfile 同步改版本 → 先重编安装 MxNativeReaders
 # → 再 conan install 本工程；任何一侧漏改，这里 configure 期直接报错拦下。
 #-----------------------------------------------------------------------------

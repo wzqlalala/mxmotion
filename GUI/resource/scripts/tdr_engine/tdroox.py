@@ -391,7 +391,11 @@ class RunInfo(object):
     """单个 w:r 的轻量视图（字节区间 + 文本 + 高亮/域标记）。
     text：w:t 文本拼接（未反转义，OOXML 文本内实体保持原样——匹配按原样
     字面进行，中文占位不含实体）；has_text：存在非空 w:t；
-    highlight：rPr 含 w:highlight；fld/instr：域字符/指令标记；
+    highlight：rPr 含 w:highlight 且 val≠none（【3d 幻影高亮修复
+    2026-11-19】w:val="none"=显式未高亮，此前按元素存在性误判为高亮——
+    改版模板表格 46 处 val=none 曾成幻影锚点并打破高亮会计学恒等式；
+    与 para_mark_highlight 的 yellow 正判口径对齐）；
+    fld/instr：域字符/指令标记；
     has_break：run 内容含 w:br 或 w:tab（拼接边界，S5-1）；
     breaks：各 br/tab 在 text 拼接坐标内的落点（CA-04：跨 br/tab 的字面
     命中被拒绝——文本可参与拼接匹配，但命中不得跨越拼接边界）。"""
@@ -433,7 +437,11 @@ def iter_runs(frag):
                 breaks.append(acc)
         out.append(RunInfo(
             m.start(), m.end(), text, bool(text.strip()) or bool(text),
-            ("w:highlight" in r),
+            # 【3d 幻影高亮修复 2026-11-19】w:val="none"=显式未高亮（改版模板
+            # 表格 46 处该形态曾被当高亮→幻影锚点/会计学 94≠115）；其余 val
+            # （yellow 等）维持存在性判别=htsy 全 yellow 语义零漂移
+            ("w:highlight" in r
+             and not re.search(r'<w:highlight[^>]*w:val="none"', r)),
             fld_m.group(1) if fld_m else None,
             "".join(instrs) if instrs else None,
             ("<w:br" in r or "<w:tab" in r),

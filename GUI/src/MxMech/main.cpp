@@ -26,10 +26,6 @@ static void shutdownTrace(const QString& tag) {
 #include "TaskbarRelaunch.h"
 //UI截图工具模式（--ui-shot，界面对照自动化，见 Auto_Postpage skill §1.2）
 #include "mUiShotController.h"
-#include "mMpcommBridge.h"
-#include "mMechGlobalSignals.h"
-//UI截图工具模式（--ui-shot，界面对照自动化，见 Auto_Postpage skill §1.2）
-#include "mUiShotController.h"
 //QT
 #include <QApplication>
 #include <QStyleFactory>
@@ -404,28 +400,6 @@ int main(int argc, char* argv[]) {
 	// 进程级 AUMID：必须先于一切窗口创建（决定任务栏固定项的应用身份）
 	TaskbarRelaunch::SetProcessAppUserModelId();
 	QApplication app(argc, argv);
-
-    // mpcomm 平台通信接入（GUI 软件角色；独立启动时 start() 为 no-op）
-    MxMech::MpcommBridge mpcommBridge;
-    mpcomm::simple::SoftwareAdapter mpcommAdapter("MxMech");
-    mpcommAdapter.on_command(&MxMech::handleMpcommCommand, &mpcommBridge);
-    const bool mpcommStarted = mpcommAdapter.start(argc, argv);
-    if (!mpcommStarted && mpcommAdapter.platform_mode()) {
-        std::cerr << "[mpcomm] start failed in platform mode: " << mpcommAdapter.error() << std::endl;
-        return 2;
-    }
-    mpcommBridge.setAdapter(&mpcommAdapter);
-
-    // 软件退出（用户主动关闭/任意路径退出）时通知平台关闭节点会话；
-    // 与平台 CLOSE 命令的 onClose 路径互补，覆盖用户直接关窗口的场景。
-    QObject::connect(&app, &QCoreApplication::aboutToQuit, &mpcommBridge,
-        [&mpcommBridge]() {
-            mpcommBridge.onClose();
-        });
-
-    // 平台模式下仅允许单模型：禁用"新建"（在 slot_New 里据此拦截）
-    MechCommon::mMechGlobalSignals::getInstance()->_isPlatformMode =
-        mpcommAdapter.platform_mode();
 
 
     // 安装自定义翻译器（translator 必须堆分配：installTranslator 不接管所有权，

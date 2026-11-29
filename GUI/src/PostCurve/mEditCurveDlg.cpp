@@ -6,6 +6,7 @@
 #include "CurveWidgets/mCurveFoldSection.h"
 #include "CurveWidgets/mCurveEditorWidgets.h"
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 #include "mTreeDelegate.h"   //选取器层级树虚线导引线（与曲线树同源）
 #include "mCurveTreeSelectDelegate.h"   //选取器树选中条代理（与曲线树同款浅蓝圆角条）
 
@@ -84,13 +85,22 @@ namespace PostCurve
     mEditCurveDlg* mEditCurveDlg::getInstance()
     {
         if (!_instance)
-            _instance = new mEditCurveDlg(QApplication::activeWindow());
+        {
+            //父窗口在此一次取定（单例只创建一次）：本窗不置顶，点击曲线页面后仍盖
+            //在主窗口上全靠被主窗口拥有。沿激活窗口（Ribbon 点击时即主窗口）父链
+            //走到顶层——首次取实例可能发生在别的弹窗里（snapshotCurve 等调用点），
+            //直接以激活弹窗为父会把本窗的所有权挂给它
+            _instance = new mEditCurveDlg(dlgHostWindow(QApplication::activeWindow()));
+        }
         return _instance;
     }
 
     mEditCurveDlg::mEditCurveDlg(QWidget* parent)
-        //编辑曲线与曲线页面并行操作：置顶避免点击页面后被原生视口覆盖
-        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //编辑曲线与曲线页面并行操作，须盖在软件窗口之上但不得压到其他程序上：靠
+        //"父窗口=主窗口"的所有者关系（被拥有的窗口恒在拥有者之上），不用
+        //WindowStaysOnTopHint——那是全桌面置顶，切到别的程序仍浮在最前。父窗口
+        //取法见 getInstance
+        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         buildUi();
         resize(kEditDlgDefaultSize);

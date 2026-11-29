@@ -1,17 +1,27 @@
 #include "mDrawingOptions.h"
+#include "CurveWidgets/mCurveEditorWidgets.h"   //attachColorPick（库色块取色统一接线）
 
 #include "CurveCore/CurveDefine.h"
 #include "mDlgGeometry.h"
+#include "ThemeManager.h"   //自样式弹窗豁免标记（kSelfStyledProp）
+
+#include <QSizeGrip>
+#include <QToolButton>
 
 namespace PostCurve
 {
     mDrawingOptions::mDrawingOptions(QWidget* parent)
-        : MechMainWindow::mFramelessDialog(parent)
+        //白卡弹窗族窗体（对齐 mApplyStyleDlg/mLayerManageDlg）：Qt::Window+无边框，
+        //标题带自绘（20261125 拍板：去标题带下横线、四周留白 20/20/20/10），
+        //拖动/缩放见本类 mouse*/resizeEvent
+        : QDialog(parent, Qt::Window | Qt::FramelessWindowHint)
     {
+        //自样式弹窗：豁免 ThemeManager 整窗重发，保留自带设计稿 QSS。缺此标记时
+        //Show 懒补发/切档整窗补发的 applyDialogTheme 会整表替换本弹窗样式表，
+        //左列表回落全局 QListWidget 规则现出四边框（只留右边框丢失）、保存钮褪成通用白钮
+        setProperty(MechMainWindow::ThemeManager::kSelfStyledProp, true);
         InitUI();
         InitConnct();
-        //基类构造已重设窗口标志（自绘标题栏无"？"帮助钮），置顶需求在此恢复
-        setWindowFlag(Qt::WindowStaysOnTopHint, true);
     }
 
     mDrawingOptions::~mDrawingOptions()
@@ -51,9 +61,17 @@ namespace PostCurve
         resize(640, 400);
         DlgGeom::bind(this, "DrawingOptions");   //记住大小/位置：恢复上次值，隐藏时自动保存
 
-        //白色背景（同"从文件创建曲线"弹窗：内容区在 QStackedWidget 里，
-        //需显式刷白盖过全局 qss 的 QStackedWidget#F0F3F6 底色）
+        //白色背景 + 白卡家族细边框（无边框窗没有系统描边，1px #D9DCE0 保证弹窗
+        //轮廓可辨识；须用 objectName 选择器——本类在 PostCurve 命名空间内，QSS
+        //裸类名按 metaObject className 匹配不上，规则整体失效。内容区在
+        //QStackedWidget 里，需显式刷白盖过全局 qss 的 QStackedWidget#F0F3F6 底色）
+        setObjectName("drawingOptionsDlg");
+        setAttribute(Qt::WA_StyledBackground, true);
         setStyleSheet(R"(
+        QWidget#drawingOptionsDlg{
+            background-color:#FFFFFF;
+            border:1px solid #D9DCE0;
+        }
         QDialog{
             background-color:#FFFFFF;
         }
@@ -64,6 +82,9 @@ namespace PostCurve
             background-color:#FFFFFF;
             border:none;
             border-right:1px solid #dbe5ee;
+        }
+        QComboBox{
+            background-color:#FFFFFF;
         }
         QPushButton#btnSave{
             background-color:#1385F6;
@@ -79,6 +100,39 @@ namespace PostCurve
             background-color:#0F6ACB;
         }
     )");
+
+        //白卡家族标题带（对齐 mLayerManageDlg/mTemplateCurveDlg，20261125 拍板）：
+        //M 徽标 14×16 + 13px/600 标题 + 右侧 close3x 关闭钮，四周留白 20/20/20/10，
+        //无下分隔线（替换原 mFramelessDialog 窗口头档的"图标下方横线"）
+        //"mWindowTitleBar" 为 ui-spec §2 约定名：ThemeManager 整树补发按此名跳过
+        //标题带及其直接子件（logo/标题/✗ 的 QSS 不被运行时抹除；本框另挂
+        //kSelfStyledProp 整窗豁免，双保险）
+        _titleBar = new QWidget(this);
+        _titleBar->setObjectName("mWindowTitleBar");
+        _titleBar->setFixedHeight(52);
+        _titleBar->setStyleSheet("background:#FFFFFF;");
+        QHBoxLayout* titleLayout = new QHBoxLayout(_titleBar);
+        titleLayout->setContentsMargins(20, 20, 20, 10);
+        titleLayout->setSpacing(3);
+        QLabel* logoLabel = new QLabel(_titleBar);
+        logoLabel->setPixmap(QPixmap(":/mMainWidgets/Icon/logo.png")
+            .scaled(14, 16, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        QLabel* titleLabel = new QLabel(QStringLiteral("绘图选项"), _titleBar);
+        titleLabel->setStyleSheet(
+            "QLabel{color:#333333; font-size:13px; font-weight:600; background:transparent;}");
+        QToolButton* closeBtn = new QToolButton(_titleBar);
+        closeBtn->setIcon(QIcon(QStringLiteral(":/mMainWidgets/Icon/close3x.png")));
+        closeBtn->setIconSize(QSize(24, 24));
+        closeBtn->setToolTip(QStringLiteral("关闭"));
+        closeBtn->setStyleSheet(R"(
+            QToolButton{ background:transparent; border:none; }
+            QToolButton:hover{ background:#EFF1F2; border-radius:2px; }
+        )");
+        //✕ 语义同"取消"：不保存直接收窗（reject 会隐藏并置拒绝结果）
+        connect(closeBtn, &QToolButton::clicked, this, &QDialog::reject);
+        titleLayout->addWidget(logoLabel);
+        titleLayout->addWidget(titleLabel, 1);
+        titleLayout->addWidget(closeBtn);
 
         QListWidget* listWidget = new QListWidget(this);
         listWidget->addItems({ "页眉", "页脚", "横轴", "纵轴", "曲线选项" });
@@ -190,7 +244,9 @@ namespace PostCurve
         QFormLayout* curveForm = new QFormLayout();
         curveForm->setVerticalSpacing(10);
         colorSchemeCombo = new QComboBox(curvePage); colorSchemeCombo->addItems({ "默认", "全部统一颜色" });
-        lineColorBtn = new ColorPickButton(QColor(230, 170, 170), curvePage);
+        lineColorBtn = new MxFunctions::mColorButton(QColor(230, 170, 170), curvePage);
+        lineColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
+        attachColorPick(lineColorBtn, {});
         lineStyleSchemeCombo = new QComboBox(curvePage); lineStyleSchemeCombo->addItems({ "默认", "全部统一线型" });
         lineStyleCombo = new QComboBox(curvePage);
         lineStyleCombo->addItem(QIcon(":/mMainWidgets/Icon/NVH/实线.svg"), "");
@@ -222,7 +278,9 @@ namespace PostCurve
         symbolCombo->addItem(QIcon(":/mMainWidgets/Icon/NVH/交叉.svg"), "");
         symbolCombo->addItem(QIcon(":/mMainWidgets/Icon/NVH/圆点.svg"), "");
 
-        symbolColorBtn = new ColorPickButton(QColor(230, 170, 170), curvePage);
+        symbolColorBtn = new MxFunctions::mColorButton(QColor(230, 170, 170), curvePage);
+        symbolColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
+        attachColorPick(symbolColorBtn, {});
         lineColorLabel = new QLabel("线条颜色");
         lineStyleLabel = new QLabel("线型");
         lineWidthLabel = new QLabel("线宽");
@@ -268,12 +326,26 @@ namespace PostCurve
         btnLayout->addWidget(saveBtn);
         btnLayout->setSpacing(10);
 
-        // 总布局装进内容容器再交给基类（基类 this 的布局已被标题栏占用）
+        // 总布局装进内容容器，与标题带一起交给窗外层布局
         QWidget* content = new QWidget(this);
         QVBoxLayout* topLayout = new QVBoxLayout(content);
+        //左/上 12 贴近旧默认留白；右/下 16 给 QSizeGrip 缩放手柄留位（不盖保存钮）
+        topLayout->setContentsMargins(12, 12, 16, 16);
         topLayout->addLayout(mainLayout);
         topLayout->addLayout(btnLayout);
-        setContentWidget(content);
+
+        //窗外层：1px 内衬留给窗口描边（QWidget#drawingOptionsDlg border），
+        //标题带在上、内容容器在下（家族形态，对齐 mApplyStyleDlg/mLayerManageDlg）
+        QVBoxLayout* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(1, 1, 1, 1);
+        outer->setSpacing(0);
+        outer->addWidget(_titleBar);
+        outer->addWidget(content, 1);
+
+        //右下角缩放手柄：不占布局行——单独成行会把按钮行抬高，改为覆盖子件贴角，
+        //resizeEvent 跟随（对齐 mApplyStyleDlg）
+        _grip = new QSizeGrip(this);
+        _grip->setFixedSize(_grip->sizeHint());
 
         listWidget->setCurrentRow(0);
 
@@ -295,6 +367,13 @@ namespace PostCurve
                     view->setUniformItemSizes(true);
                     view->setGridSize(QSize(24, 24));
                 }
+                //选择框不参与焦点链：聚焦中的选择框会把弹层"选中项"的灰底绘制成
+                //本体当前项底色（实测选中后底 #F0F3F6 而文字仍深色、失焦即恢复
+                //白底，故灰色=选中+聚焦共同触发），NoFocus 后该路径永不触发，
+                //本体恒为白底；弹层各行底色保持全局 qss 原状。本弹窗全鼠标操作，
+                //无 :focus 形态诉求（标题设置多选下拉为自定义控件，保持原状不参与）
+                if (!qobject_cast<MechMainWindow::mMultiSelectComboBox*>(combo))
+                    combo->setFocusPolicy(Qt::NoFocus);
             }
             });
 
@@ -497,7 +576,7 @@ namespace PostCurve
 
         if (colorSchemeCombo->currentText() == "默认") drawoption.selectLineColor = false;
         else drawoption.selectLineColor = true;
-        drawoption.lineColor = lineColorBtn->color().name();
+        drawoption.lineColor = lineColorBtn->getColor().name();
 
         if (lineStyleSchemeCombo->currentText() == "默认") drawoption.selectLineStyleScheme = false;
         else drawoption.selectLineStyleScheme = true;
@@ -511,6 +590,55 @@ namespace PostCurve
         else drawoption.selectSymbol = true;
 
         drawoption.symbol = symbolCombo->currentIndex();
-        drawoption.symbolColor = symbolColorBtn->color().name();
+        drawoption.symbolColor = symbolColorBtn->getColor().name();
+    }
+
+    /*************************** 拖动/缩放（对齐 mApplyStyleDlg） ***************************/
+
+    void mDrawingOptions::mousePressEvent(QMouseEvent* event)
+    {
+        //仅记录按下点：拖动延迟到 mouseMoveEvent 中移动超过系统拖动阈值后才
+        //真正开始（双击微动不再挪动弹窗，见 mouseDoubleClickEvent）
+        if (event->button() == Qt::LeftButton && _titleBar->underMouse())
+            _pressPos = event->globalPos();
+        QDialog::mousePressEvent(event);
+    }
+
+    void mDrawingOptions::mouseMoveEvent(QMouseEvent* event)
+    {
+        //只有用户拖动才改变位置：左键按住且自按下点（双击则自双击点）移动超过
+        //系统拖动阈值才进入拖动并固定偏移，此后跟随手部移动
+        if ((event->buttons() & Qt::LeftButton) && !_dragging
+            && _titleBar->underMouse()
+            && (event->globalPos() - _pressPos).manhattanLength()
+                >= QApplication::startDragDistance())
+        {
+            _dragging = true;
+            _dragOffset = event->globalPos() - frameGeometry().topLeft();
+        }
+        if (_dragging && (event->buttons() & Qt::LeftButton))
+            move(event->globalPos() - _dragOffset);
+        QDialog::mouseMoveEvent(event);
+    }
+
+    void mDrawingOptions::mouseReleaseEvent(QMouseEvent* event)
+    {
+        _dragging = false;   //松手结束拖动（双击的第二击不延续上一次拖动态）
+        QDialog::mouseReleaseEvent(event);
+    }
+
+    void mDrawingOptions::mouseDoubleClickEvent(QMouseEvent* event)
+    {
+        //双击不进入拖动链路：默认实现会转发 mousePressEvent 重新置位拖动状态，
+        //配合手部微动会挪动弹窗；此处仅刷新阈值起算点，绘图选项双击无其他语义
+        if (event->button() == Qt::LeftButton)
+            _pressPos = event->globalPos();
+    }
+
+    void mDrawingOptions::resizeEvent(QResizeEvent* event)
+    {
+        if (_grip)
+            _grip->move(width() - _grip->width(), height() - _grip->height());
+        QDialog::resizeEvent(event);
     }
 }

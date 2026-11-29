@@ -20,6 +20,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QSignalBlocker>
+#include <QUndoStack>
 #include <algorithm>
 
 namespace PostCurve
@@ -389,15 +390,17 @@ namespace PostCurve
 
 		//高级：背景颜色/网格线颜色
 		mCurveFoldSection* advFold = new mCurveFoldSection(QStringLiteral("高级"), this);
-		_bgColorBtn = new mCurveColorButton(Qt::white, this);
+		_bgColorBtn = new MxFunctions::mColorButton(Qt::white, this);
+		_bgColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		advFold->addRow(QStringLiteral("背景颜色"), _bgColorBtn);
-		_gridColorBtn = new mCurveColorButton(QColor(200, 200, 200), this);
+		_gridColorBtn = new MxFunctions::mColorButton(QColor(200, 200, 200), this);
+		_gridColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		advFold->addRow(QStringLiteral("网格线颜色"), _gridColorBtn);
-		connect(_bgColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_bgColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kBackgroundColor, c);
 		});
-		connect(_gridColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_gridColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kGridColor, c);
 		});
@@ -452,7 +455,8 @@ namespace PostCurve
 
 		//曲线标签：显示标签/标签内容/显示标签前缀·标签前缀/显示标签后缀·标签后缀
 		//标签内容/前缀/后缀为模板下拉——点箭头勾选来源变量按"~"拼接，
-		//编辑区可直接输入；取消"显示标签"下方设置项置灰；标签渲染待实现）
+		//编辑区可直接输入；20261125 拍板改版为级联显隐（未勾"显示标签"整组
+		//只剩复选框，勾前缀/后缀才现出对应行）；标签渲染待实现）
 		_labelFold = new mCurveFoldSection(QStringLiteral("曲线标签"), this);
 		_labelVisibleCheck = createRowCheck(QStringLiteral("显示标签"), this);
 		_labelFold->addRow(_labelVisibleCheck);
@@ -502,7 +506,8 @@ namespace PostCurve
 		mCurveFoldSection* lineFold = new mCurveFoldSection(QStringLiteral("线条属性"), this);
 		_lineStyleCombo = new mCurvePenStyleCombo(this);
 		lineFold->addRow(QStringLiteral("线型"), _lineStyleCombo);
-		_colorBtn = new mCurveColorButton(Qt::blue, this);
+		_colorBtn = new MxFunctions::mColorButton(Qt::blue, this);
+		_colorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		lineFold->addRow(QStringLiteral("线条颜色"), _colorBtn);
 		_lineWidthCombo = new mCurveLineWidthCombo(this);
 		lineFold->addRow(QStringLiteral("线宽"), _lineWidthCombo);
@@ -513,7 +518,7 @@ namespace PostCurve
 		{
 			commit(CurveProp::kLineStyle, idx);
 		});
-		connect(_colorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_colorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kColor, c);
 		});
@@ -534,7 +539,8 @@ namespace PostCurve
 		_symbolFold = new mCurveFoldSection(QStringLiteral("符号属性"), this);
 		_symbolStyleCombo = new mCurveSymbolStyleCombo(this);
 		_symbolFold->addRow(QStringLiteral("符号样式"), _symbolStyleCombo);
-		_symbolColorBtn = new mCurveColorButton(QColor(204, 0, 0), this);
+		_symbolColorBtn = new MxFunctions::mColorButton(QColor(204, 0, 0), this);
+		_symbolColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_symbolFold->addRow(QStringLiteral("符号颜色"), _symbolColorBtn);
 		_densitySpin = createCurveSpinBox(1, 50, this);
 		_densitySpin->setValue(1);
@@ -548,7 +554,7 @@ namespace PostCurve
 			commit(CurveProp::kSymbolStyle, idx);
 			updateSymbolRows();
 		});
-		connect(_symbolColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_symbolColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kSymbolColor, c);
 		});
@@ -584,15 +590,16 @@ namespace PostCurve
 
 	void mCurveSeriesPropPage::updateLabelStates()
 	{
-		//截图交互：取消"显示标签"则下方标签设置项全部置灰（不隐藏，标签随曲线渲染隐藏）；
-		//前缀/后缀开关各自控制其模板下拉的可用态。带行标签的三行走 setRowEnabled，
-		//行标签一并置灰（只禁编辑器时行标签保持黑字，整行看起来仍可用）
+		//20261125 拍板改版（与属性编辑器曲线页同步）：置灰改级联显隐——
+		//未勾"显示标签"整组只剩复选框；勾选后现出标签内容/显示标签前缀/
+		//显示标签后缀，再勾前缀/后缀才现出对应模板下拉行。开关值仍入模型，
+		//隐藏不清值，重新勾选按原值恢复（标签随曲线渲染隐藏）
 		const bool labelOn = _labelVisibleCheck->isChecked();
-		_labelFold->setRowEnabled(_labelContentCombo, labelOn);
-		_labelPrefixCheck->setEnabled(labelOn);
-		_labelSuffixCheck->setEnabled(labelOn);
-		_labelFold->setRowEnabled(_labelPrefixEdit, labelOn && _labelPrefixCheck->isChecked());
-		_labelFold->setRowEnabled(_labelSuffixEdit, labelOn && _labelSuffixCheck->isChecked());
+		_labelFold->setRowVisible(_labelContentCombo, labelOn);
+		_labelFold->setRowVisible(_labelPrefixCheck, labelOn);
+		_labelFold->setRowVisible(_labelSuffixCheck, labelOn);
+		_labelFold->setRowVisible(_labelPrefixEdit, labelOn && _labelPrefixCheck->isChecked());
+		_labelFold->setRowVisible(_labelSuffixEdit, labelOn && _labelSuffixCheck->isChecked());
 	}
 
 	void mCurveSeriesPropPage::loadFromModel()
@@ -1762,13 +1769,14 @@ namespace PostCurve
 		mCurveFoldSection* dispFold = new mCurveFoldSection(QStringLiteral("显示"), this);
 		_titleFontBtn = new mCurveFontButton(axisTitleDefaultFont(), this);
 		dispFold->addRow(QStringLiteral("标签字体设置"), _titleFontBtn);
-		_colorBtn = new mCurveColorButton(Qt::black, this);
+		_colorBtn = new MxFunctions::mColorButton(Qt::black, this);
+		_colorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		dispFold->addRow(QStringLiteral("颜色"), _colorBtn);
 		connect(_titleFontBtn, &mCurveFontButton::fontChanged, this, [this](const QFont& f)
 		{
 			commit(CurveProp::kTitleFont, f);
 		});
-		connect(_colorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_colorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kTitleColor, c);
 		});
@@ -2527,6 +2535,15 @@ namespace PostCurve
 			QStringLiteral("图外-顶部"), QStringLiteral("图外-底部"),
 			QStringLiteral("图外-左侧"), QStringLiteral("图外-右侧") });
 		_baseFold->addRow(QStringLiteral("图例位置"), _positionCombo);
+		//X/Y 坐标：画布百分比，仅"图内-用户自定义"显示（设计图08提示语义）；与弹窗
+		//页 mLegendEditorPropPage 同键共写（kPosX/kPosY，图例侧语义=画布百分比），
+		//两处入口回显一致。条件行走 setRowVisible（整行摘除不占位，内容区高度同步内置）
+		_xSpin = createCurveDoubleSpin(1, 0.0, 100.0, 1.0, this);
+		_xSpin->setToolTip(QStringLiteral("图例左上角在画布内的水平位置（百分比）"));
+		_baseFold->addRow(QStringLiteral("X坐标"), _xSpin);
+		_ySpin = createCurveDoubleSpin(1, 0.0, 100.0, 1.0, this);
+		_ySpin->setToolTip(QStringLiteral("图例左上角在画布内的垂直位置（百分比）"));
+		_baseFold->addRow(QStringLiteral("Y坐标"), _ySpin);
 		connect(_visibleCheck, &QCheckBox::toggled, this, [this](bool on)
 		{
 			commit(CurveProp::kVisible, on);
@@ -2540,15 +2557,27 @@ namespace PostCurve
 			this, [this](int idx)
 		{
 			commit(CurveProp::kPosition, idx);
+			updateRowStates();
+		});
+		connect(_xSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double v)
+		{
+			commit(CurveProp::kPosX, v);
+		});
+		connect(_ySpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double v)
+		{
+			commit(CurveProp::kPosY, v);
 		});
 
-		//显示：边框线宽/边框颜色/字体设置/引线位置/背景填充色/曲线文本色/文本颜色
-		//（截图08；引擎 mPlotLegendItem setter 已扩展，随 rebuild 生效；边框样式
+		//显示：边框线宽/边框颜色/字体设置/引线位置/背景填充色/选择背景色/曲线文本色/
+		//文本颜色（截图08；引擎 mPlotLegendItem setter 已扩展，随 rebuild 生效；边框样式
 		//改为线宽——线型由样式链路保留，行内图标即线宽样本，与编辑器弹窗页同款）
 		_dispFold = new mCurveFoldSection(QStringLiteral("显示"), this);
 		_borderWidthCombo = new mCurveBorderWidthCombo(this);
 		_dispFold->addRow(QStringLiteral("边框线宽"), _borderWidthCombo);
-		_borderColorBtn = new mCurveColorButton(Qt::black, this);
+		_borderColorBtn = new MxFunctions::mColorButton(Qt::black, this);
+		_borderColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_dispFold->addRow(QStringLiteral("边框颜色"), _borderColorBtn);
 		//模型图例字体默认值显式（legendDefaultFont，渲染对齐原型）——按钮以其
 		//为"默认"回显基准，模型值本身不变
@@ -2557,19 +2586,26 @@ namespace PostCurve
 		_leaderPosCombo = new QComboBox(this);
 		_leaderPosCombo->addItems({ QStringLiteral("左侧"), QStringLiteral("下方") });
 		_dispFold->addRow(QStringLiteral("引线位置"), _leaderPosCombo);
-		_bgColorBtn = new mCurveColorButton(QColor(255, 255, 255, 200), this);
-		_dispFold->addRow(QStringLiteral("背景填充色"), _bgColorBtn);
+		//背景填充色两态（20261125 拍板，同注释页"背景颜色"口径）：默认=无效色
+		//（图例背景取图表背景色）；用户自定义=取色行颜色，选后才显示"选择背景色"
+		_bgColorModeCombo = new QComboBox(this);
+		_bgColorModeCombo->addItems({ QStringLiteral("默认"), QStringLiteral("用户自定义") });
+		_dispFold->addRow(QStringLiteral("背景填充色"), _bgColorModeCombo);
+		_bgColorBtn = new MxFunctions::mColorButton(Qt::white, this);
+		_bgColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
+		_dispFold->addRow(QStringLiteral("选择背景色"), _bgColorBtn);
 		_textColorModeCombo = new QComboBox(this);
 		_textColorModeCombo->addItems({ QStringLiteral("跟随曲线颜色"), QStringLiteral("自定义") });
 		_dispFold->addRow(QStringLiteral("曲线文本色"), _textColorModeCombo);
-		_textColorBtn = new mCurveColorButton(Qt::black, this);
+		_textColorBtn = new MxFunctions::mColorButton(Qt::black, this);
+		_textColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_dispFold->addRow(QStringLiteral("文本颜色"), _textColorBtn);
 		connect(_borderWidthCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 			this, [this](int idx)
 		{
 			commit(CurveProp::kLegendBorderWidth, idx);   //0=无边框 1..4=线宽px
 		});
-		connect(_borderColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_borderColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kBorderColor, c);
 		});
@@ -2582,17 +2618,24 @@ namespace PostCurve
 		{
 			commit(CurveProp::kLeaderPos, idx);
 		});
-		connect(_bgColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		connect(_bgColorModeCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this, [this](int idx)
+			{
+				//默认=无效色（渲染取图表背景色），自定义=当前取色行颜色
+				commit(CurveProp::kBgColor, idx == 1 ? _bgColorBtn->getColor() : QColor());
+				updateRowStates();
+			});
+		attachColorPick(_bgColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kBgColor, c);
 		});
 		connect(_textColorModeCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 			this, [this](int idx)
-		{
-			commit(CurveProp::kTextColorMode, idx);
-			updateRowStates();
-		});
-		connect(_textColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+			{
+				commit(CurveProp::kTextColorMode, idx);
+				updateRowStates();
+			});
+		attachColorPick(_textColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kTextColor, c);
 		});
@@ -2606,9 +2649,15 @@ namespace PostCurve
 
 	void mLegendPropPage::updateRowStates()
 	{
-		//条件行：勾选自动定位隐藏图例位置行（避让接管）；
+		//条件行：勾选自动定位隐藏图例位置行（避让接管）；位置选"图内-用户自定义"
+		//显示X/Y坐标行（画布百分比）；背景填充色选"用户自定义"时显示选择背景色行；
 		//曲线文本色选"自定义"时显示文本颜色行（setRowVisible 整行收起不占位）
+		const bool customPos = !_autoPosCheck->isChecked()
+			&& _positionCombo->currentIndex() == 4;
 		_baseFold->setRowVisible(_positionCombo, !_autoPosCheck->isChecked());
+		_baseFold->setRowVisible(_xSpin, customPos);
+		_baseFold->setRowVisible(_ySpin, customPos);
+		_dispFold->setRowVisible(_bgColorBtn, _bgColorModeCombo->currentIndex() == 1);
 		_dispFold->setRowVisible(_textColorBtn, _textColorModeCombo->currentIndex() == 1);
 	}
 
@@ -2621,13 +2670,18 @@ namespace PostCurve
 		_autoPosCheck->setChecked(doc->nodeProperty(_nodeId, CurveProp::kAutoPosition).toBool());
 		_positionCombo->setCurrentIndex(qBound(0,
 			doc->nodeProperty(_nodeId, CurveProp::kPosition).toInt(), 8));
+		_xSpin->setValue(doc->nodeProperty(_nodeId, CurveProp::kPosX).toDouble());
+		_ySpin->setValue(doc->nodeProperty(_nodeId, CurveProp::kPosY).toDouble());
 		_borderWidthCombo->setBorderWidthIndex(qBound(0,
 			int(doc->nodeProperty(_nodeId, CurveProp::kLegendBorderWidth).toDouble() + 0.5), 4));
 		_borderColorBtn->setColor(doc->nodeProperty(_nodeId, CurveProp::kBorderColor).value<QColor>());
 		_fontBtn->setFontValue(doc->nodeProperty(_nodeId, CurveProp::kLegendFont).value<QFont>());
 		_leaderPosCombo->setCurrentIndex(qBound(0,
 			doc->nodeProperty(_nodeId, CurveProp::kLeaderPos).toInt(), 1));
-		_bgColorBtn->setColor(doc->nodeProperty(_nodeId, CurveProp::kBgColor).value<QColor>());
+		//背景填充色：无效色=默认（取色行回落白色），有效色=用户自定义
+		const QColor bgColor = doc->nodeProperty(_nodeId, CurveProp::kBgColor).value<QColor>();
+		_bgColorBtn->setColor(bgColor.isValid() ? bgColor : QColor(Qt::white));
+		_bgColorModeCombo->setCurrentIndex(bgColor.isValid() ? 1 : 0);
 		_textColorModeCombo->setCurrentIndex(qBound(0,
 			doc->nodeProperty(_nodeId, CurveProp::kTextColorMode).toInt(), 1));
 		_textColorBtn->setColor(doc->nodeProperty(_nodeId, CurveProp::kTextColor).value<QColor>());
@@ -2678,7 +2732,8 @@ namespace PostCurve
 		dispFold->addRow(QStringLiteral("三级字体设置"), _font3Btn);
 		_alignCombo = createAlignCombo(this);
 		dispFold->addRow(QStringLiteral("对齐方式"), _alignCombo);
-		_colorBtn = new mCurveColorButton(Qt::black, this);
+		_colorBtn = new MxFunctions::mColorButton(Qt::black, this);
+		_colorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		dispFold->addRow(QStringLiteral("颜色"), _colorBtn);
 		connect(_alignCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 			this, [this](int idx)
@@ -2697,7 +2752,7 @@ namespace PostCurve
 		{
 			commit(CurveProp::kHeaderFont3, f);
 		});
-		connect(_colorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_colorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kHeaderColor, c);
 		});
@@ -2766,7 +2821,8 @@ namespace PostCurve
 		dispFold->addRow(QStringLiteral("三级字体设置"), _font3Btn);
 		_alignCombo = createAlignCombo(this);
 		dispFold->addRow(QStringLiteral("对齐方式"), _alignCombo);
-		_colorBtn = new mCurveColorButton(Qt::black, this);
+		_colorBtn = new MxFunctions::mColorButton(Qt::black, this);
+		_colorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		dispFold->addRow(QStringLiteral("颜色"), _colorBtn);
 		connect(_alignCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 			this, [this](int idx)
@@ -2785,7 +2841,7 @@ namespace PostCurve
 		{
 			commit(CurveProp::kFooterFont3, f);
 		});
-		connect(_colorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_colorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kFooterColor, c);
 		});
@@ -2891,7 +2947,8 @@ namespace PostCurve
 		dispFold->addRow(QStringLiteral("标签位置"), _labelPosCombo);
 		_lineStyleCombo = new mCurvePenStyleCombo(this);
 		dispFold->addRow(QStringLiteral("线型"), _lineStyleCombo);
-		_colorBtn = new mCurveColorButton(Qt::blue, this);
+		_colorBtn = new MxFunctions::mColorButton(Qt::blue, this);
+		_colorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		dispFold->addRow(QStringLiteral("线条颜色"), _colorBtn);
 		_lineWidthCombo = new mCurveLineWidthCombo(this);
 		dispFold->addRow(QStringLiteral("线宽"), _lineWidthCombo);
@@ -2906,7 +2963,7 @@ namespace PostCurve
 			//页面index 0..3 -> Qt::PenStyle 1..4（1实线 2虚线 3点线 4点划线，基准线侧）
 			commit(CurveProp::kLineStyle, idx + 1);
 		});
-		connect(_colorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_colorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kColor, c);
 		});
@@ -2980,18 +3037,54 @@ namespace PostCurve
 			const QStringList parts = text.simplified().split(' ');
 			if (parts.size() != 2)
 				return false;
-			bool okX = false, okY = false;
-			x = parts[0].toDouble(&okX);
-			y = parts[1].toDouble(&okY);
-			return okX && okY;
-		}
+		bool okX = false, okY = false;
+		x = parts[0].toDouble(&okX);
+		y = parts[1].toDouble(&okY);
+		return okX && okY;
 	}
 
-	mAnnotationPropPage::mAnnotationPropPage(QWidget* parent)
-		: mCurvePropPageBase(parent)
+	//注释"定位策略"一次性命令：策略状态（自由定位取消勾选/策略/偏移）与定位结果
+	//（视图按策略算出的框位）并入一个撤销宏——一次 Ctrl+Z 同时还原策略选择与注释
+	//位置。先算清有无变更，状态与框位都没变就直接返回：QUndoStack 的空宏同样入栈，
+	//会留下一条撤销无效果的空命令（无重叠时重跑"不重叠"、下拉改选时 currentIndexChanged
+	//与 activated 先后各请求一次都会走到这里）。图表未物化时算不出框位，宏里只有状态变更
+	void runAnnotationPositionStrategy(int nodeId, int strategy, double offset)
 	{
-		buildUi();
+		mCurveDocController* controller = mCurveDocController::getInstance();
+		CurveDocument* doc = controller->document();
+		if (!doc->node(nodeId))
+			return;
+		const bool stateChanges = !doc->nodeProperty(nodeId, CurveProp::kAutoPos).toBool()
+			|| doc->nodeProperty(nodeId, CurveProp::kAutoAnchor).toInt() != strategy
+			|| doc->nodeProperty(nodeId, CurveProp::kAutoOffset).toDouble() != offset;
+		double posX = 0.0, posY = 0.0;
+		bool posChanges = mCurveChartView::queryAnnotationStrategyTarget(nodeId, strategy, offset,
+			&posX, &posY);
+		if (posChanges)
+			posChanges = posX != doc->nodeProperty(nodeId, CurveProp::kPosX).toDouble()
+				|| posY != doc->nodeProperty(nodeId, CurveProp::kPosY).toDouble();
+		if (!stateChanges && !posChanges)
+			return;
+
+		QUndoStack* stack = controller->undoStack();
+		stack->beginMacro(QStringLiteral("注释定位策略"));
+		controller->setNodeProperty(nodeId, CurveProp::kAutoPos, true);
+		controller->setNodeProperty(nodeId, CurveProp::kAutoAnchor, strategy);
+		controller->setNodeProperty(nodeId, CurveProp::kAutoOffset, offset);
+		if (posChanges)
+		{
+			controller->setNodeProperty(nodeId, CurveProp::kPosX, posX);
+			controller->setNodeProperty(nodeId, CurveProp::kPosY, posY);
+		}
+		stack->endMacro();
 	}
+}
+
+mAnnotationPropPage::mAnnotationPropPage(QWidget* parent)
+	: mCurvePropPageBase(parent)
+{
+	buildUi();
+}
 
 	void mAnnotationPropPage::buildUi()
 	{
@@ -3121,7 +3214,8 @@ namespace PostCurve
 		_minimizeRadiusSpin = createCurveSpinBox(0, 100, this);
 		_minimizeRadiusSpin->setValue(6);
 		_optFold->addRow(QStringLiteral("最小化半径"), _minimizeRadiusSpin);
-		_minimizeColorBtn = new mCurveColorButton(QColor(0, 200, 0), this);
+		_minimizeColorBtn = new MxFunctions::mColorButton(QColor(0, 200, 0), this);
+		_minimizeColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_optFold->addRow(QStringLiteral("最小化颜色"), _minimizeColorBtn);
 		connect(_minimizeCheck, &QCheckBox::toggled, this, [this](bool on)
 		{
@@ -3133,12 +3227,12 @@ namespace PostCurve
 		{
 			commit(CurveProp::kMinimizeRadius, v);
 		});
-		connect(_minimizeColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_minimizeColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kMinimizeColor, c);
 		});
 
-		//显示：字体设置(占位)/对齐方式/边框线宽/曲线颜色/自动定位[策略/偏移]/
+		//显示：字体设置(占位)/对齐方式/边框线宽/曲线颜色/自由定位[定位策略/定位偏移]/
 		//背景颜色[选择背景颜色]/文本颜色[选择文本颜色]（截图10）
 		_dispFold = new mCurveFoldSection(QStringLiteral("显示"), this);
 		_fontBtn = new mCurveFontButton(this);
@@ -3158,28 +3252,34 @@ namespace PostCurve
 		_borderColorCombo = new QComboBox(this);
 		_borderColorCombo->addItems({ QStringLiteral("跟随曲线颜色"), QStringLiteral("自定义") });
 		_dispFold->addRow(QStringLiteral("边框颜色"), _borderColorCombo);
-		_borderColorBtn = new mCurveColorButton(Qt::black, this);
+		_borderColorBtn = new MxFunctions::mColorButton(Qt::black, this);
+		_borderColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_dispFold->addRow(QStringLiteral("选择边框颜色"), _borderColorBtn);
-		_autoPosCheck = createRowCheck(QStringLiteral("自动定位"), this);
-		_dispFold->addRow(_autoPosCheck);
-		//自动定位策略（容差+锚点合一）：首项"不重叠"，其余为锚位
-		_autoAnchorCombo = new QComboBox(this);
-		_autoAnchorCombo->addItems({ QStringLiteral("不重叠"), QStringLiteral("左上"), QStringLiteral("右上"),
+		//自由定位（默认勾选）：注释位置鼠标拖到哪就是哪；取消勾选显示"定位策略"，
+		//并按当前策略执行一次（之后仍可拖）
+		_freePosCheck = createRowCheck(QStringLiteral("自由定位"), this);
+		_freePosCheck->setChecked(true);
+		_dispFold->addRow(_freePosCheck);
+		//定位策略：首项"不重叠"（避开本图表其他注释），其余为锚位
+		_posStrategyCombo = new QComboBox(this);
+		_posStrategyCombo->addItems({ QStringLiteral("不重叠"), QStringLiteral("左上"), QStringLiteral("右上"),
 			QStringLiteral("左中"), QStringLiteral("居中"), QStringLiteral("右中"),
 			QStringLiteral("左下"), QStringLiteral("正下"), QStringLiteral("右下") });
-		_dispFold->addRow(QStringLiteral("自动定位策略"), _autoAnchorCombo);
-		_autoOffsetSpin = createCurveDoubleSpin(1, 0.0, 100.0, 0.5, this);
-		_autoOffsetSpin->setValue(3.0);
-		_dispFold->addRow(QStringLiteral("自动定位偏移"), _autoOffsetSpin);
+		_dispFold->addRow(QStringLiteral("定位策略"), _posStrategyCombo);
+		_posOffsetSpin = createCurveDoubleSpin(1, 0.0, 100.0, 0.5, this);
+		_posOffsetSpin->setValue(3.0);
+		_dispFold->addRow(QStringLiteral("定位偏移"), _posOffsetSpin);
 		_bgColorCombo = new QComboBox(this);
 		_bgColorCombo->addItems({ QStringLiteral("默认"), QStringLiteral("自定义") });
 		_dispFold->addRow(QStringLiteral("背景颜色"), _bgColorCombo);
-		_bgColorBtn = new mCurveColorButton(Qt::white, this);
+		_bgColorBtn = new MxFunctions::mColorButton(Qt::white, this);
+		_bgColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_dispFold->addRow(QStringLiteral("选择背景颜色"), _bgColorBtn);
 		_textColorCombo = new QComboBox(this);
 		_textColorCombo->addItems({ QStringLiteral("默认"), QStringLiteral("自定义") });
 		_dispFold->addRow(QStringLiteral("文本颜色"), _textColorCombo);
-		_textColorBtn = new mCurveColorButton(QColor(51, 51, 51), this);
+		_textColorBtn = new MxFunctions::mColorButton(QColor(51, 51, 51), this);
+		_textColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_dispFold->addRow(QStringLiteral("选择文本颜色"), _textColorBtn);
 		connect(_alignCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
 			this, [this](int idx)
@@ -3198,34 +3298,44 @@ namespace PostCurve
 			commit(CurveProp::kBorderMode, idx);
 			updateConditionalRows();
 		});
-		connect(_borderColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_borderColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kBorderColor, c);
 		});
-		connect(_autoPosCheck, &QCheckBox::toggled, this, [this](bool on)
+		connect(_freePosCheck, &QCheckBox::toggled, this, [this](bool on)
 		{
-			commit(CurveProp::kAutoPos, on);
+			if (on)
+				commit(CurveProp::kAutoPos, false);   //恢复自由定位：只记勾选态，框位不动
+			else
+				requestPositionStrategy();   //取消勾选：按当前定位策略执行一次
 			updateConditionalRows();
 		});
-		connect(_autoAnchorCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-			this, [this](int idx)
+		connect(_posStrategyCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this, [this](int)
 		{
-			commit(CurveProp::kAutoAnchor, idx);
 			updateConditionalRows();
+			requestPositionStrategy();
 		});
-		connect(_autoOffsetSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
-			this, [this](double v)
+		//重选当前同一项 currentIndexChanged 不发，经 activated 再执行一次
+		//（如拖动其他注释后对这条注释重跑"不重叠"）
+		connect(_posStrategyCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::activated),
+			this, [this](int)
 		{
-			commit(CurveProp::kAutoOffset, v);
+			requestPositionStrategy();
+		});
+		connect(_posOffsetSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double)
+		{
+			requestPositionStrategy();
 		});
 		connect(_bgColorCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
-			this, [this](int idx)
+		this, [this](int idx)
 		{
 			//默认=无效色（渲染回退半透明白），自定义=当前取色行颜色
-			commit(CurveProp::kBgColor, idx == 1 ? _bgColorBtn->color() : QColor());
+			commit(CurveProp::kBgColor, idx == 1 ? _bgColorBtn->getColor() : QColor());
 			updateConditionalRows();
 		});
-		connect(_bgColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_bgColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kBgColor, c);
 		});
@@ -3233,10 +3343,10 @@ namespace PostCurve
 			this, [this](int idx)
 		{
 			//默认=无效色（渲染随边框色），自定义=当前取色行颜色
-			commit(CurveProp::kColor, idx == 1 ? _textColorBtn->color() : QColor());
+			commit(CurveProp::kColor, idx == 1 ? _textColorBtn->getColor() : QColor());
 			updateConditionalRows();
 		});
-		connect(_textColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_textColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kColor, c);
 		});
@@ -3249,6 +3359,24 @@ namespace PostCurve
 		layout->addWidget(_optFold);
 		layout->addWidget(_dispFold);
 		layout->addStretch(1);
+	}
+
+	//排 0ms 执行：策略下拉的 activated 与 currentIndexChanged 对同一次改选先后各
+	//请求一次，第二次执行时状态与框位都已写入，判无变更直接返回，不产生命令。
+	//请求时即定格节点与控件值——执行时节点已切换/页面已销毁也不会把命令落到
+	//别的注释上
+	void mAnnotationPropPage::requestPositionStrategy()
+	{
+		//回填中不执行；仍是自由定位时也不执行——策略行已收起，定位只属于"取消勾选"态
+		if (_loading || _freePosCheck->isChecked())
+			return;
+		const int nodeId = _nodeId;
+		const int strategy = _posStrategyCombo->currentIndex();
+		const double offset = _posOffsetSpin->value();
+		QTimer::singleShot(0, this, [nodeId, strategy, offset]()
+		{
+			runAnnotationPositionStrategy(nodeId, strategy, offset);
+		});
 	}
 
 	void mAnnotationPropPage::updateConditionalRows()
@@ -3266,18 +3394,18 @@ namespace PostCurve
 		_optFold->setRowVisible(_minimizeColorBtn, _minimizeCheck->isChecked());
 
 		//显示：边框颜色选"自定义"显示选择边框颜色行（跟随曲线颜色=边框取曲线
-		//色）；视图类整行隐藏下拉、直显取色（同弹窗编辑页）；自动定位仅曲线类
-		//生效（视图类整组隐藏：勾选框/策略/偏移），勾选后显示策略行，策略非
-		//"不重叠"再加显偏移；背景/文本颜色选"自定义"显示取色行
+		//色）；视图类整行隐藏下拉、直显取色（同弹窗编辑页）；自由定位取消勾选显示
+		//"定位策略"行（两类注释同款：不重叠=避开本图表其他注释；八向锚位曲线类绕
+		//附着点、视图类按画布边角），策略非"不重叠"再加显定位偏移；背景/文本颜色选
+		//"自定义"显示取色行
 		const bool onView = !onCurve;
 		_dispFold->setRowVisible(_borderColorCombo, !onView);
 		_dispFold->setRowVisible(_borderColorBtn, onView ||
 			_borderColorCombo->currentIndex() == 1);
-		const bool autoPos = onCurve && _autoPosCheck->isChecked();
-		_dispFold->setRowVisible(_autoPosCheck, onCurve);
-		_dispFold->setRowVisible(_autoAnchorCombo, autoPos);
-		_dispFold->setRowVisible(_autoOffsetSpin, autoPos &&
-			_autoAnchorCombo->currentIndex() != 0);
+		const bool freePos = _freePosCheck->isChecked();
+		_dispFold->setRowVisible(_posStrategyCombo, !freePos);
+		_dispFold->setRowVisible(_posOffsetSpin, !freePos &&
+			_posStrategyCombo->currentIndex() != 0);
 		_dispFold->setRowVisible(_bgColorBtn, _bgColorCombo->currentIndex() == 1);
 		_dispFold->setRowVisible(_textColorBtn, _textColorCombo->currentIndex() == 1);
 	}
@@ -3321,8 +3449,9 @@ namespace PostCurve
 		const QColor textColor = doc->nodeProperty(_nodeId, CurveProp::kColor).value<QColor>();
 		_textColorBtn->setColor(textColor.isValid() ? textColor : QColor(51, 51, 51));
 		_textColorCombo->setCurrentIndex(textColor.isValid() ? 1 : 0);
-		_autoPosCheck->setChecked(doc->nodeProperty(_nodeId, CurveProp::kAutoPos).toBool());
-		_autoOffsetSpin->setValue(doc->nodeProperty(_nodeId, CurveProp::kAutoOffset).toDouble());
+		//自由定位=kAutoPos 取反（勾选=自由定位）；回填信号经 _loading 屏蔽，不触发定位
+		_freePosCheck->setChecked(!doc->nodeProperty(_nodeId, CurveProp::kAutoPos).toBool());
+		_posOffsetSpin->setValue(doc->nodeProperty(_nodeId, CurveProp::kAutoOffset).toDouble());
 
 		//附着曲线回显：本图表的曲线名列表，选中模型记录的附着曲线；附着于按模型回填
 		_attachCurveCombo->clear();
@@ -3353,7 +3482,7 @@ namespace PostCurve
 			static_cast<int>(doc->nodeProperty(_nodeId, CurveProp::kMinimizeRadius).toDouble()));
 		const QColor minColor = doc->nodeProperty(_nodeId, CurveProp::kMinimizeColor).value<QColor>();
 		_minimizeColorBtn->setColor(minColor.isValid() ? minColor : QColor(0, 200, 0));
-		_autoAnchorCombo->setCurrentIndex(qBound(0,
+		_posStrategyCombo->setCurrentIndex(qBound(0,
 			doc->nodeProperty(_nodeId, CurveProp::kAutoAnchor).toInt(), 8));
 
 		updateConditionalRows();

@@ -34,10 +34,12 @@
 // =============================================================================
 
 #include "../PostCurveGlobal.h"
+#include "../CurveCore/mSectionQueryCore.h"   //mSectionEntry（R53 截面状态分桶值类型，数据面不含 GUI 类型）
 
 //QT
 #include <QObject>
 #include <QHash>
+#include <QMap>
 #include <QPoint>
 #include <QString>
 #include <QList>
@@ -237,6 +239,49 @@ void setAnnotationMode(bool on);
 	int pointSeekCurveId() const { return _pointSeekCurveId; }
 	int pointSeekPointIndex() const { return _pointSeekPointIndex; }
 
+	//--- 截面状态（R53，三维数据查询页切割面；按 chartId 分桶的视图态） ---
+	//数据查询页为状态唯一编辑者，变更统一经 setSections(chartId,sections) 下
+	//发：QMap<chartId, QVector<mSectionEntry>> 持久分桶（R47 寻点状态同构，
+	//LRU 回收再物化/晚物化经 materializeChart 回放不丢；条目={截取值,容差,
+	//勾选激活态}，CurveCore/mSectionQueryCore.h 数据面）→ 已物化三维视图
+	//qobject_cast 安全短路转发画布切割线。截面状态**视图态**：不进命令栈、
+	//不写文档、不序列化、不触发 rebuild；图表节点删除 AboutToBeRemoved 联动
+	//清桶（曲线删除不清桶——截面按值定义，画布逐帧重解析自然消线）
+	void setSections(int chartId, const QVector<mSectionEntry>& sections);
+	QVector<mSectionEntry> sections(int chartId) const
+	{
+		return _sectionBuckets.value(chartId);
+	}
+	//"显示截面"全局开关（默认勾选；数据查询页单开关，全局单值广播给全部已
+	//物化三维视图——三维注释模式同款全局态；新物化视图 materializeChart 承接）
+	void setSectionsVisible(bool on);
+	bool sectionsVisible() const { return _sectionsVisible; }
+
+	//--- 截面拾取模式（R55，数据查询页点列表截取画布拾取；全局开关） ---
+	//数据查询页"画布拾取"检出钮为本模式唯一开启者：开启广播给全部已物化
+	//三维图视图（sig_sectionPickModeChanged，各 m3DChartView 截获画布左键拾
+	//取最近网格点）；拾取命中经视图 sig_sectionPointPicked → 本工厂中继
+	//sig_sectionPointPicked(chartId,px,py,pz) 给页面（按绑定图表过滤回填点
+	//列表表格）。与三维注释模式互斥（同为画布左键打点语义，一次只允许一种，
+	//开启一个自动关闭另一个；双向在两 set*Mode 接口收口）。模式为**视图态**
+	//全局单值（不进命令栈、不写文档、不序列化；新物化三维视图承接）
+	void setSectionPickMode(bool on);
+	bool sectionPickMode() const { return _sectionPickMode; }
+
+	//--- 瀑布曲线跟踪（R54，三维瀑布图工具页 Apply"有则更新无则新建"判据；
+	//按 chartId 分桶的视图态） ---
+	//瀑布工具页为本页生成瀑布曲线 id 的唯一编辑者：Apply 新建成功后
+	//setWaterfallCurve(chartId,curveId) 登记跟踪，下次 Apply 据此走原位更新
+	//（set3DSeriesData 直写+页面操作组快照栈）或新建（命令栈 add3DCurve）
+	//路径。跟踪为**视图态**：QMap<chartId,curveId> 分桶不进命令栈、不写文档、
+	//不序列化——会话恢复后桶清空（工厂重建），Apply 自动回落新建路径（需求
+	//留痕口径）；曲线/图表/页删除 AboutToBeRemoved 联动清桶
+	void setWaterfallCurve(int chartId, int curveId);
+	int waterfallCurve(int chartId) const
+	{
+		return _waterfallCurveBuckets.value(chartId, -1);
+	}
+
 	//--- 基准线模式（Ribbon"基准线"下拉按钮的全局开关，设计图14） ---
 	//模式是全局的：一次切换广播给全部已打开图表视图（sig_baselineModeChanged）；
 	//on=true 时 orientation 指定方向（0 横向 1 纵向，同 CurveBaselineData），
@@ -382,6 +427,20 @@ signals:
 		//on=false 时 orientation 保持最后一次值（便于 Ribbon 菜单回显）
 		void sig_baselineModeChanged(bool on, int orientation);
 
+		//截面状态变化（R53，setSections 转发）：监听方按 chartId 取分桶现值；
+		//画布切割线由本工厂直接转发视图（本信号供页面外的潜在联动方备用）
+		void sig_sectionsChanged(int chartId);
+		//"显示截面"全局开关变化（R53，setSectionsVisible 转发 -> 各三维图视图）
+		void sig_sectionsVisibleChanged(bool on);
+
+		//截面拾取模式开关变化（R55，setSectionPickMode 转发 -> 各三维图视图；
+		//页面检出钮状态回显同听本信号——注释模式互斥踢出时自动回弹）
+		void sig_sectionPickModeChanged(bool on);
+		//截面拾取命中中继（R55，各三维图视图 sig_sectionPointPicked 汇聚）：
+		//chartId=拾取所在图表节点 id，px/py/pz=命中网格点原始数据坐标；页面
+		//按绑定图表过滤消费
+		void sig_sectionPointPicked(int chartId, double px, double py, double pz);
+
 		//--- 定义曲线模式（浮动窗口/Ribbon 按钮连这些信号同步） ---
 		//模式开启（携带目标图表节点id）：浮动窗口重绑目标、复位并弹出，Ribbon
 		//按钮压下；模式结束（再次点击按钮/关闭浮动窗口/其他功能开启/开启失败/
@@ -487,6 +546,10 @@ signals:
 		int _pointSeekChartId = -1;                     //寻点标记所在图表节点id（R47，-1=无标记）
 		int _pointSeekCurveId = -1;                     //寻点标记所在曲线节点id（R47）
 		int _pointSeekPointIndex = -1;                  //寻点标记点下标（R47）
+		QMap<int, QVector<mSectionEntry>> _sectionBuckets;   //截面状态分桶（R53，chartId→截面条目表，视图态不序列化）
+		bool _sectionsVisible = true;                   //显示截面全局开关（R53，默认勾选）
+		bool _sectionPickMode = false;                  //截面拾取模式（R55，全局，与三维注释模式互斥）
+		QMap<int, int> _waterfallCurveBuckets;          //瀑布曲线跟踪分桶（R54，chartId→本页生成瀑布曲线 id，视图态不序列化）
 		bool _baselineMode = false;                     //基准线模式（全局，见 setBaselineMode）
 		int _baselineOrientation = 1;                   //基准线方向：0 横向 1 纵向
 		bool _defineMode = false;                       //定义曲线模式（全局，见 setDefineCurveMode）

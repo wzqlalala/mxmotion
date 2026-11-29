@@ -1,9 +1,8 @@
-#pragma once
+﻿#pragma once
 #include "miofile_global.h"
 #pragma execution_character_set("utf-8")
 #include "mIOEnum.h"
 #include "mIMxdbFile1.h"
-#include "mDataPost1.h"
 #include <QObject>
 #include <QThread>
 #include <QHash>
@@ -29,7 +28,6 @@ namespace MIOFile
 		void killFileThread();
 
 		/** 读mxdb后处理文件 */
-		void readMxdbFile(const QString& initfile, const QStringList& framefiles, QPointer<mPostDataBase> modeldb);
 
 		/** 获取类线程 */
 		QHash<mIMxdbFile1*, QThread*> getMxdbThreads();
@@ -40,32 +38,14 @@ namespace MIOFile
 		/** 通过mIMxdbFile1获取QThread */
 		QThread* getThread1(mIMxdbFile1* mxdb);
 
-		/** 添加后处理数据 */
-		void appendDataPost(PostData::mDataPost1* datapost);
 
-		/** 获取后处理数据 */
-		PostData::mDataPost1* getDataPostFromName(const QString& name);
 
-		/** 获取所有后处理名称 */
-		QStringList getPostDataNames();
 
-		/** 删除后处理数据 */
-		void deleteDataPost(const QString& name);
 
-		/** 删除全部后处理数据 */
-		void deleteDataPost();
 
-		/** 判断数据库是否为空 */
-		bool isDatabaseEmpty();
 
-		/** 获取是否有数据同名的 */
-		bool isExist(const QString& postname);
 
-		/** 按照名称来将数据结构的后处理数据删除 */
-		PostData::mDataPost1* getmDataPostByName(const QString& postname);
 
-		/** 将后处理数据库加入到 */
-		void addmDataPost(PostData::mDataPost1* postdata);
 
 		/** 初始化 */
 		void inital();
@@ -74,11 +54,7 @@ namespace MIOFile
 		/** 将数据库存入视口 */
 		void saveToDataPosttoRend();
 
-		/** 将后处理数据转移一下 */
-		void StorageMoveToTemporary(const QString &name);
 
-		/** 暂时存储 */
-		void TemporaryMoveToStorage(const QString &name);
 
 	private:
 		/** 构造函数 */
@@ -115,7 +91,5 @@ namespace MIOFile
 		static mIOFileManager*				_instance;					//单例指针
 		static std::mutex					_mutex_mIOFileManager;		// 静态成员变量，用于保证线程安全
 		QHash<mIMxdbFile1*, QThread*>		_mxdbThreads{};				//读文件线程
-		QList<PostData::mDataPost1*>					_dataPosts{};				//存储数据库
-		QList<PostData::mDataPost1*>					_tempList{};				//临时的数据库
 	};
 }

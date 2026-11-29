@@ -338,7 +338,18 @@ namespace PostCurve
 			const mCurveMathFunctions::FuncInfo* info = mCurveMathFunctions::find(name);
 			if (!info)
 			{
-				errMsg = QStringLiteral("未知函数：“%1”").arg(name);
+				//函数名大小写敏感：仅大小写不符时提示目录内的正确写法（FFTmag -> fftmag）
+				QString cased;
+				for (const mCurveMathFunctions::FuncInfo& f : mCurveMathFunctions::catalog())
+					if (f.name.compare(name, Qt::CaseInsensitive) == 0)
+					{
+						cased = f.name;
+						break;
+					}
+				errMsg = cased.isEmpty()
+					? QStringLiteral("未知函数：“%1”").arg(name)
+					: QStringLiteral("未知函数：“%1”（函数名区分大小写，是否想输入 “%2”）")
+						.arg(name, cased);
 				return nullptr;
 			}
 			if (!info->implemented)

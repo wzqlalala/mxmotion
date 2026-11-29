@@ -11,12 +11,13 @@
 //     series.lineWidth 钳 1..4——R33 起跟随模型，维持"与 3D 曲线渲染同值"
 //     语义；渲染端 setLineWidth 消费模型值同源）+ 曲线名（节点本名，3D 无曲
 //     线标签系统不用 legendText），
-//     文本字体 = lg.font 加粗（对齐 2D applyLegend 的 setBold(true) 口径）；
+//     文本字体 = lg.font 原样（对齐 2D applyLegend：按模型字体下发、不加粗）；
 //   - 文本色两态：textColorMode==0 每条目跟随该曲线颜色 / 1 统一 lg.textColor；
 //   - 边框四样式映射（0无 NoPen / 1实线 / 2虚线 / 3划线 CustomDashLine 长
 //     虚线 / 4点划线；borderWidth>0 且 borderStyle==0 按 1 实线兜底，对齐
 //     2D qMax(1, borderStyle) 口径），线宽 = lg.borderWidth（px）；
-//   - 背景 = lg.bgColor（默认白半透明 QColor(255,255,255,200)，alpha 必须保留）；
+//   - 背景 = lg.bgColor 含 alpha（用户自定义色原样）；无效=“默认”，取本图表
+//     节点背景色（effectiveLegendBgColor，与 2D applyLegend 同口径）；
 //   - 引线位置 leaderPos：0 图标在文字左侧（默认）/ 1 图标在文字下方
 //     （2D setIconBelowText 同语义，图标行单独占一行）。
 // 布局常量（margin=15/padding=10/itemGap=6/iconWidth=35/textOffset=8/
@@ -85,7 +86,7 @@ namespace PostCurve
                 QString text;          //曲线名（节点本名）
             };
             QList<Entry> entries;
-            QFont font;                //lg.font + setBold(true)
+            QFont font;                //lg.font 原样（不加粗）
             QColor bgColor;            //含 alpha
             QPen borderPen;            //边框四样式映射（borderWidth=0 → NoPen）
             bool iconBelowText = false;

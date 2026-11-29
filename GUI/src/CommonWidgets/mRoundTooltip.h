@@ -11,6 +11,7 @@
 #include <QMouseEvent>
 
 #include "CommonWidgets_global.h"
+#include "UiMetrics.h"
 
 namespace MechMainWindow
 {
@@ -49,7 +50,7 @@ namespace MechMainWindow
 
         QLabel* _label = nullptr;
         QTimer* _hideTimer = nullptr;
-        int _borderRadius = 8;
+        int _borderRadius = MxFunctions::UiMetrics::zoneRadius();
         int _paddingH = 10;
         int _paddingV = 6;
     };

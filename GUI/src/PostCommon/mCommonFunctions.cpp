@@ -759,21 +759,6 @@ namespace PostCommon
 		return str;
 	}
 
-	double mCommonFunctions::getThreePointAngle(const QVector3D p1, const QVector3D p2, const QVector3D p3)
-	{
-		//获取向量1
-		QVector3D vec1 = p1 - p3;
-		QVector3D vec2 = p2 - p3;
-        if (fabs(vec1.lengthSquared()) <= EPSILON_FLOAT * EPSILON_FLOAT || fabs(vec2.lengthSquared()) <= EPSILON_FLOAT * EPSILON_FLOAT)
-            return 0.f;
-
-		QVector3D center(0, 0, 0);
-		double cos = std::abs(QVector3D::dotProduct(vec1, vec2)) / ((vec1.distanceToPoint(center))*(vec2.distanceToPoint(center)));
-		double angle = acos(cos);
-		//弧度转角度
-		return angle * 180.0 / 3.1415926535;
-	}
-
 	QVector3D mCommonFunctions::getCenterPointCoord(const QVector3D p1, const QVector3D p2)
 	{
 		return (p1 + p2) / 2.0;
@@ -1948,8 +1933,9 @@ int cuttingPlaneIdByIndex(mxr::REBUILD_PostRender* facade, int externalIndex)
 	return -1;
 }
 
-// 单实例型 ensure-or-update 一步式（unify-addobject-arch）：台账无该型→addObject 建账，
-// 有→updateObject 改参（新六族单实例型共用；多条目型 MeasureAnnotation 按 id 逐条寻址，C3）
+// 单实例场景对象 ensure-or-update 一步式：台账中无该类型对象时 addObject 建账，
+// 已有则 updateObject 改参（适用于全会话只需一个对象、重复调用即改参的五个类型；
+// MeasureAnnotation 每条标注一个独立对象，按 id 逐条寻址，不走本助手）
 void ensureUpdateSceneObject(mxr::REBUILD_PostRender* facade,
 	const mxr::ISceneObjectParams& params)
 {

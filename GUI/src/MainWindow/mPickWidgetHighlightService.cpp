@@ -23,7 +23,20 @@ namespace MechMainWindow
     {
         ensureRenderWidget();
         if (!_widget) return;
-        _color = color;
+        auto highlightController = _widget->getHighlightController();
+        if (!highlightController) return;
+
+        auto meshRender = highlightController->getExtraPreMeshHighLightRender(_colorKey.toStdString(), true, -2.0f);
+        if (meshRender)
+            meshRender->setHighLightColor(color.red(), color.green(), color.blue());
+
+        auto meshFaceRender = highlightController->getExtraPreMeshFaceHighLightRender(_colorKey.toStdString(), true, -2.0f);
+        if (meshFaceRender)
+            meshFaceRender->setColor(color.red(), color.green(), color.blue());
+
+        auto geoRender = highlightController->getExtraPreGeoHighLightRender(_colorKey.toStdString(), true, -2.0f);
+        if (geoRender)
+            geoRender->setHighLightColor(color.red(), color.green(), color.blue());
     }
 
     void mPickWidgetHighlightService::highlightSet(
@@ -37,14 +50,10 @@ namespace MechMainWindow
         if (!highlightController) return;
 
         // 第二参数传false：仅获取已有渲染器，不重置颜色，避免覆盖 setColor 设置的控件色
-        auto meshHighLightRender = highlightController->getExtraPreMeshHighLightRender(_colorKey.toStdString());
-        meshHighLightRender->setHighLightCover(true, -3.0f);
-        meshHighLightRender->setHighLightColor(_color.red(), _color.green(), _color.blue());
+        auto meshHighLightRender = highlightController->getExtraPreMeshHighLightRender(_colorKey.toStdString(), true, -2.0f);
+        auto geoHighLightRender = highlightController->getExtraPreGeoHighLightRender(_colorKey.toStdString(), true, -2.0f);
 
-
-        auto geoHighLightRender = highlightController->getExtraPreGeoHighLightRender(_colorKey.toStdString());
-        geoHighLightRender->setHighLightCover(true, -3.0f);
-        geoHighLightRender->setHighLightColor(_color.red(), _color.green(), _color.blue());        // 几何数据：全类型合并到一个数据对象，避免分次更新导致类型覆盖
+        // 几何数据：全类型合并到一个数据对象，避免分次更新导致类型覆盖
         std::unique_ptr<mGeoSelectData> mergedGeoData;
         bool hasGeoData = false;
 
@@ -151,11 +160,11 @@ namespace MechMainWindow
         auto highlightController = _widget->getHighlightController();
         if (!highlightController) return;
 
-        auto meshRender = highlightController->getExtraPreMeshHighLightRender(_colorKey.toStdString());
+        auto meshRender = highlightController->getExtraPreMeshHighLightRender(_colorKey.toStdString(), true, -2.0f);
         if (meshRender)
             clearMeshHighlight(meshRender);
 
-        auto geoRender = highlightController->getExtraPreGeoHighLightRender(_colorKey.toStdString());
+        auto geoRender = highlightController->getExtraPreGeoHighLightRender(_colorKey.toStdString(), true, -2.0f);
         if (geoRender)
             clearGeoHighlight(geoRender);
 

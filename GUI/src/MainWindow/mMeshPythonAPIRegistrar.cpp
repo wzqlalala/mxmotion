@@ -2,6 +2,7 @@
 #include"mAPISchedulingServer.h"
 
 //#include"MeshMessage.h"
+#include "mViewportManager.h"
 #include"mViewportModelManager.h"
 #include "mGeoManager.h"
 #include"mViewportModel.h"
@@ -17,8 +18,8 @@
 //using namespace MDatabase;
 //using namespace MMeshView;
 using namespace MeshPanelData;
-using namespace MechElementData;
-using namespace MechModelData;
+using namespace ElementData;
+using namespace ModelData;
 using namespace MechMainWindow;
 
 namespace MechMainWindow
@@ -100,7 +101,7 @@ namespace MechMainWindow
         MeshShapeType current_type;
         getMeshShape(shape, dim, current_type);
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         MeshEntity* mesh_entity = meshdata->getMeshEntity();
 

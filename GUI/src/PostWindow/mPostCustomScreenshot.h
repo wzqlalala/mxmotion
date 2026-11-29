@@ -12,6 +12,7 @@
 
 #include "mPanelBase.h"
 #include "mCalcLineEdit.h"
+#include "mColorButton.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mAnimationRecordWidget.h"
@@ -101,7 +102,7 @@ namespace PostWindow
 
 		QVBoxLayout*							_mainLayout;
 		QSpinBox*								_spinResolution;
-		QPushButton*							_btnBackground;
+		mColorButton*							_btnBackground;
 		QComboBox*								_comboRange;
 		QSpinBox*								_spinLeftx;
 		QSpinBox*								_spinLefty;

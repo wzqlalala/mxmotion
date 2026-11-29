@@ -10,7 +10,7 @@
 // （页眉与 QwtPlot 之间——页眉在引擎顶部，条带放引擎之外会跑到页眉上方）；
 // 右侧条带由 mCurveChartView 放在为其外扩的视图布局边距内，纵向与画布对齐；
 // 两种摆法的横向都与画布严格对齐（刻度逐像素对位，几何/对位见视图与 paintEvent）。
-// 条带自绘背景（图表背景色，与引擎 setMarginBackground 同源），不透宿主底色。
+// 条带自绘背景（边距区恒白——20261124 起背景色只进绘图区，与引擎 setMarginBackground 同源），不透宿主底色。
 //
 // 范围取模型：手动范围按刻度模式变换（与主轴同为"数据预变换+线性轴"策略）；
 // 自动范围镜像同侧引擎轴的当前范围（首枚副轴 fit 后的值，含用户缩放）。
@@ -18,7 +18,7 @@
 // mCurveScaleDraw 定义在本文件，与 mCurveChartView 引擎侧安装共用）。
 //
 // 交互转发宿主视图：右键=轴区菜单（复制/粘贴/添加坐标轴/编辑）、双击=轴属性
-// 编辑器、悬停=轴区高亮；选中态（标题主题蓝+加粗）由视图经 setSelected 下发。
+// 编辑器、悬停=轴区高亮；选中态（标题仅主题蓝、不加粗）由视图经 setSelected 下发。
 // =============================================================================
 
 #include "../PostCurveGlobal.h"
@@ -131,7 +131,7 @@ namespace PostCurve
 		//条带厚度（像素）：顶部条=高度，右侧条=宽度（刻度 extent+标题+边距）
 		int thickness() const { return _thickness; }
 
-		//选中态：标题主题蓝+加粗（视图状态不进模型，同主轴标题激活策略）
+		//选中态：标题仅主题蓝、不加粗（20261125 拍板；视图状态不进模型，同主轴标题激活策略）
 		void setSelected(bool selected);
 
 	signals:
@@ -156,12 +156,12 @@ namespace PostCurve
 	bool _top;                        //true 顶部横轴 / false 右侧纵轴
 	int _axisNodeId = -1;             //对应轴节点id
 	int _thickness = 0;               //条带厚度（px；顶部=高度/右侧=宽度）
-	bool _selected = false;           //选中（标题主题蓝+加粗）
+	bool _selected = false;           //选中（标题仅主题蓝、不加粗）
 	QString _title;                   //轴标题（名称不可见时为空）
 	QFont _titleFont;                 //标题字体
 	QFont _labelFont;                 //刻度数字字体
 	QColor _titleColor;               //标题颜色
-	QColor _bgColor{Qt::white};       //条带背景（图表背景色，与引擎边距区同色）
+	QColor _bgColor{Qt::white};       //条带背景（边距区恒白，与引擎边距区同色）
 	QwtPlot* _qwt = nullptr;          //引擎图：自动范围镜像 + 顶部条带画布横向对位
 	mCurveScaleDraw _scaleDraw;       //刻度绘制器（'g'4 数字格式）
 	};

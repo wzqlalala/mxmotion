@@ -18,9 +18,11 @@
 #include "mPanelBase.h"
 #include "PosPickWidget1.h"
 #include "mCalcLineEdit.h"
+#include "mPostEnumType.h"   // X1 件3 前置：PostClipingPanel 已迁入本头（原 mPostDataBase.h 随 db 族死面退役）
 #include "mxr/view/REBUILD_PostRend.h"
-#include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
+#include "mxr/view/REBUILD_PostRender.h"
+using namespace PostData;
+
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -28,7 +30,6 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
-using namespace PostData;
 
 namespace PostWindow
 {
@@ -97,7 +98,7 @@ namespace PostWindow
         void UpdateAllClipingPlane();               // 更新切片数据
         void UpdateClipingPlane(int row, PostClipingPanel panel);  // 更新单个切片
     private:
-        QPointer<mPostDataBase> _db = nullptr;      // 后处理渲染数据，窗口创建时newSectionPanel 从全局获取
+	// X1 件2：db 成员随库族退役删。
         QPointer<mxr::REBUILD_PostRend> _rWidget;   // 渲染窗口, 窗口创建时newSectionPanel 从全局获取；渲染器随视口被 delete 时自动置空，防止悬空
         QVBoxLayout*    _mainLayout;
         QTableWidget*   _tableSection;                              // 切面列表

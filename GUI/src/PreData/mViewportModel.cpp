@@ -47,20 +47,20 @@ static void shutdownTrace(const QString& tag) {
 #include <QDebug>
 
 #include "mMechGlobalSignals.h"
+#include "mGlobalSignals.h"
 #include "mDataStatusManager.h"
 #include "PickCommonFunction.h"
 #include "PreViewportWidget.h"
 #include "PostViewportWidget.h"
 #include "mViewportModelManager.h"
 
-using namespace MechModelData;
+using namespace ModelData;
 using namespace mxr;
 using namespace MechCommon;
-using namespace MechMapRelation;
-using namespace MechMaterialData;
-using namespace MechPropertyData;
 namespace MechPreData
 {
+	Q_DECLARE_METATYPE(modelOperateData)
+
 	std::map<QString, ModelOperateEnum> mapModelOpreate = {
 		{"ImportPart", ImportPart},
 		{"AddOrDeleteTempNode", AddOrDeleteTempNode},
@@ -83,10 +83,11 @@ namespace MechPreData
 	{
         _colorType = PartColorType::partColor;
 		_dataStatusManager = new mDataStatusManager;
+		qRegisterMetaType<modelOperateData>("modelOperateData");   // 跨线程 emit updateModelOperate 必须注册，否则 queued 投递静默失败
 		initModelData();
 	}
 
-	//mViewportModel::mViewportModel(std::shared_ptr<MechModelData::mModelData> modelData)
+	//mViewportModel::mViewportModel(std::shared_ptr<ModelData::mModelData> modelData)
 	//{
 	//	_modelData = modelData;
 	//}
@@ -120,7 +121,7 @@ namespace MechPreData
 		//}
 	}
 
-	MechModelData::mModelData* mViewportModel::getModelData()
+	ModelData::mModelData* mViewportModel::getModelData()
 	{
 		return _modelData;
 	}
@@ -197,7 +198,12 @@ namespace MechPreData
 			auto viewportPrivate = new mPreViewportPrivate(name);
             auto viewport_pre = new PreViewportWidget();
             viewportPrivate->setWidget(viewport_pre);
-			auto rendWidget = static_cast<mxr::CCSMRendWidget*>(viewport_pre->renderWidget());
+            auto rendWidget = static_cast<mxr::CCSMRendWidget*>(viewport_pre->renderWidget());
+            //【进度条接入】导入渲染收尾推进度条 100：引擎侧进度只推到 0~90
+            //（mGeoManager::forwardEngineProgressToStatusBar），90~100 由本信号补齐，
+            // 保证进度条走满时导入画面已完成渲染；逐视口连接，多视口各自发射幂等。
+            connect(rendWidget, &mxr::CCSMRendWidget::importGeoModelRenderFinished,
+                this, [] { MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(100); });
             //【渲染断线修复】第 4 参注入中性部件管理器：渲染代理经 getGeoPartMgr() 读取，
             // 缺失时 CCSMVisualDataProxy::updateGeoModel 会静默早退（视口无显示）
             rendWidget->initModelData({_modelData->getMeshData(),_modelData->getGeoData(),_modelData->getGeoManager(),_modelData->getGeoManager()->getGeoPartMgr()});
@@ -1058,8 +1064,16 @@ namespace MechPreData
             QElapsedTimer timer;
             timer.start();
             view->getPreRender()->updateGeoOperate({ type,ids });
-            timer.restart();
+            const qint64 operateMs = timer.restart();
             view->updatePaint();
+            //【导入耗时打点】渲染操作段（ImportPart 必输出；其余 >=0.5s 才输出，
+            // 避免小操作刷屏）
+            if (type == ImportPart || operateMs >= 500) {
+                qDebug().noquote() << QString("[导入耗时·GUI] 渲染操作(%1) %2 s + 重绘 %3 s")
+                    .arg(static_cast<int>(type))
+                    .arg(operateMs / 1000.0, 0, 'f', 2)
+                    .arg(timer.elapsed() / 1000.0, 0, 'f', 2);
+            }
             if (updateView)
             {
                 view->SetRotateCenterToModelCenter();
@@ -1147,7 +1161,7 @@ namespace MechPreData
 
     void mViewportModel::setPartType(MxFunctions::PartColorType type)
     {
-        if (_colorType == type) return;
+ /*       if (_colorType == type) return;
 
         _colorType = type;
 
@@ -1188,7 +1202,7 @@ namespace MechPreData
 
         if (colorPartID.empty()) return;
         updateAllModelOperate(ColorOnePart, colorPartID);
-        updateRender();
+        updateRender();*/
 	}
 
     void mViewportModel::updatePartShowColor(MxFunctions::PartColorType type, vector<int> partIDs)
@@ -1228,38 +1242,38 @@ namespace MechPreData
 
     void mViewportModel::updatePartShowColorByMat(int matID)
     {
-        if (_colorType != PartColorType::MatColor) return;
+        //if (_colorType != PartColorType::MatColor) return;
 
-        shared_ptr<MechMaterialData::mMaterialBase> mat = _modelData->getManager<MechMaterialData::mMaterialManager>(Physical_Material).getMaterialData(matID);
-        if (!mat) return;
+        //shared_ptr<MechMaterialData::mMaterialBase> mat = _modelData->getManager<MechMaterialData::mMaterialManager>(Physical_Material).getMaterialData(matID);
+        //if (!mat) return;
 
-        set<int> colorPartID;
-        mMapRelationManager& mapRelationManager = _modelData->getMapRelationManager();
+        //set<int> colorPartID;
+        //mMapRelationManager& mapRelationManager = _modelData->getMapRelationManager();
 
-        unordered_map<MxFunctions::PhysicalFieldType, std::set<int>> matMap = mapRelationManager.getPhysicalFieldMap(Physical_Material, matID);
-        for (auto proID : matMap[Physical_Property])
-        {
-            auto proBase = _modelData->getManager<mPropertyManager>(Physical_Property).getPropertyData(proID);
-            if (!proBase || proBase->getPropertyType() == PlyLaminateProperty) continue;
+        //unordered_map<MxFunctions::PhysicalFieldType, std::set<int>> matMap = mapRelationManager.getPhysicalFieldMap(Physical_Material, matID);
+        //for (auto proID : matMap[Physical_Property])
+        //{
+        //    auto proBase = _modelData->getManager<mPropertyManager>(Physical_Property).getPropertyData(proID);
+        //    if (!proBase || proBase->getPropertyType() == PlyLaminateProperty) continue;
 
-            unordered_map<MxFunctions::PhysicalFieldType, std::set<int>> proMap = mapRelationManager.getPhysicalFieldMap(Physical_Property, proID);
-            for (auto partID : proMap[Physical_Part])
-            {
-                mPartData* part = _modelData->getMeshData()->getPartData(partID);
-                if (!part) continue;
-                part->setPartColor(mat->getMatColor());
-                colorPartID.insert(partID);
-            }
-        }
+        //    unordered_map<MxFunctions::PhysicalFieldType, std::set<int>> proMap = mapRelationManager.getPhysicalFieldMap(Physical_Property, proID);
+        //    for (auto partID : proMap[Physical_Part])
+        //    {
+        //        mPartData* part = _modelData->getMeshData()->getPartData(partID);
+        //        if (!part) continue;
+        //        part->setPartColor(mat->getMatColor());
+        //        colorPartID.insert(partID);
+        //    }
+        //}
 
-        if (colorPartID.empty()) return;
-        updateAllModelOperate(ColorOnePart, colorPartID);
-        updateRender();
+        //if (colorPartID.empty()) return;
+        //updateAllModelOperate(ColorOnePart, colorPartID);
+        //updateRender();
     }
 
     void mViewportModel::initModelData()
 	{
-		_modelData = new MechModelData::mModelData();
+		_modelData = new ModelData::mModelData();
 		QObject::connect(_modelData->getMeshData(), &mMeshData::updateModelOperate, this, [=](modelOperateData data) {
 			if (data._partType == 1)
 			{
@@ -1334,7 +1348,7 @@ namespace MechPreData
 			delete subWindow;
 	}
 
-    void mViewportModel::setAxisIntersectPlaneFunc(mxr::SelectService* select_service, mxr::mBaseRend* base_rend, MechModelData::mModelData* model_data)
+    void mViewportModel::setAxisIntersectPlaneFunc(mxr::SelectService* select_service, mxr::mBaseRend* base_rend, ModelData::mModelData* model_data)
     {
         select_service->setgetAxisIntersectPlaneFunc([=](float screen_x, float screen_y)->mxr::InteractionPickResult
             {
@@ -1349,7 +1363,7 @@ namespace MechPreData
                 {
                     int coord_id = coord_ids[i];
                     if (coord_id == -1) continue;
-                    MechCoordinateData::mCoordinateBase* coord = model_data->getManager<MechCoordinateData::mCoordinateManager>(Physical_Coordinate).getCoordinateData(coord_id);
+                    CoordinateData::mCoordinateBase* coord = model_data->getManager<CoordinateData::mCoordinateManager>(Physical_Coordinate).getCoordinateData(coord_id);
                     bool flag;
                     QString info;
                     QVector3D qorigin;

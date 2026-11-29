@@ -8,8 +8,12 @@
 #include "mDirectModelingController.h"
 //PostWindow模块装配（组合根）：后处理菜单页经IRibbonHost注册到宿主菜单栏
 #include "IRibbonHost.h"
+#include "mWorkbenchExtensionProvider.h"
 #include "mPostMenuContributor.h"
 #include "mPostAutoTestAPIRegistrar.h"
+#include "mPostBatchAPIRegistrar.h"
+//强度报告 E2E 完成条件探针（strengthLoadIdle/strengthExportIdle）消费对话框单例查询面
+#include "mStrengthReportDlg.h"
 #include "ThemeManager.h"
 //MBasicFunction
 #include "mGlobalSignals.h"
@@ -109,6 +113,9 @@ namespace MxMech
 {
     mAppInitializer::mAppInitializer(int argc, char* argv[], int ramainDay) :_remainDay(ramainDay)
     {
+        // 先行发现工作台扩展模块（幂等），允许扩展按需提供自定义启动页图
+        MechCommon::loadWorkbenchExtensions();
+
         //打开启动页
         _startPage = new mStartPage;
 
@@ -127,6 +134,14 @@ namespace MxMech
         //深思许可重构(e5423969)后main.cpp只走本构造，缺失此调用会导致
         //结果/云图等Post页签查无页面对象，点击页签下方Ribbon不切换
         PostWindow::mPostMenuContributor::getInstance()->registerMenus(_mainWindow->getRibbonHost());
+
+        // 通用工作台扩展模块动态发现与装配（无扩展库时为空操作）
+        MechCommon::loadWorkbenchExtensions();
+        for (auto* mod : MechCommon::workbenchModules())
+        {
+            if (mod)
+                mod->onMainWindowCreated(_mainWindow, _mainWindow->getRibbonHost());
+        }
 
         // 后注册页也必须走同一套 Ribbon 输入框/按钮主题几何规则。
         if (auto* host = dynamic_cast<QWidget*>(_mainWindow->getRibbonHost()))
@@ -213,6 +228,18 @@ namespace MxMech
             0, mLanguageVarible::FindLanguageValue(
                 py ? "Python初始化成功" : "Python初始化失败"));
 
+        // 后处理命令 API 注册（交互命令行与脚本执行器两态通用）：finishStartup 两种
+        // 启动形态都会走到；脚本模式 initScriptExecutor 内的 ensureRegistered 幂等去重。
+        // 此前只挂在 initScriptExecutor 里——普通 GUI 启动不注册，信息窗命令行调
+        // openResultFiles 等 API 时静默"无反应"（executeAPIJsonRet 返回 API 未注册
+        // 信封但交互态无回显，2026-11-26 用户真机反馈）
+        if (py && (!PostWindow::mPostAutoTestAPIRegistrar::getInstance()->ensureRegistered()
+            || !PostWindow::mPostBatchAPIRegistrar::getInstance()->ensureRegistered()))
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                2, QStringLiteral("后处理命令 API 注册失败（信息窗 Python 命令将不可用）"), true);
+        }
+
         const QStringList arguments = buildStartupArguments();
         if (APIServer::mAPIScriptExecutor::commandLineRequestsScript(arguments))
         {
@@ -222,6 +249,12 @@ namespace MxMech
         else if (!_fileNames.isEmpty())
         {
             // Base 没有 Mech 的命令行批量求解入口，保留原有行为：只解析参数。
+        }
+
+        for (auto* mod : MechCommon::workbenchModules())
+        {
+            if (mod)
+                mod->onStartupFinished(_fileNames, py);
         }
     }
 
@@ -297,6 +330,15 @@ namespace MxMech
             outputScriptError(QStringLiteral("CAE 脚本启动失败：后处理测试 API 注册失败"));
             return;
         }
+
+        // 后处理批量命令 API（Python 批量功能：模态云图动画/多工况云图/批量曲线/
+        // 多窗口视图）。handler 同步收口（内部 processEvents 泵保持 UI 响应），
+        // Python 侧 executeAPIJsonRet/callAPI 同步等结果，无需异步完成条件
+        if (!PostWindow::mPostBatchAPIRegistrar::getInstance()->ensureRegistered())
+        {
+            outputScriptError(QStringLiteral("CAE 脚本启动失败：后处理批量 API 注册失败"));
+            return;
+        }
         _scriptExecutor->registerCompletionCondition(
             QStringLiteral("postImportIdle"),
             [](const APIServer::APIParams&) {
@@ -317,6 +359,76 @@ namespace MxMech
             outputScriptError(
                 QStringLiteral("CAE 结果打开 API 策略配置失败：%1").arg(error));
             return;
+        }
+
+        // 强度报告 E2E API（tdr-export-audit E 线脚本化）：装载/一键导出的异步完成语义。
+        // 装载=容器校验子进程终态（Loaded/失败态均终态）；导出=引擎子进程成败收口
+        //（slot_onExportFinished 终态记录经 automationExportSettled 轮询）。
+        // 批量截图段+引擎全链可能耗时较长，导出超时放宽到 10 分钟。
+        _scriptExecutor->registerCompletionCondition(
+            QStringLiteral("strengthLoadIdle"),
+            [](const APIServer::APIParams&) {
+                // LoadState 数值（mStrengthReportDlg 私有枚举，此处按 int 口径比对）：
+                // 0=NotLoaded 1=Loaded 2=IntegrityFailed 3=VersionMismatch 4=ValidationFailed
+                auto* dlg = StrengthReport::mStrengthReportDlg::activeInstance();
+                if (dlg == nullptr)
+                    return APIServer::ScriptConditionResult::failed(
+                        QStringLiteral("强度报告对话框未打开"));
+                if (dlg->automationProbeRunning())
+                    return APIServer::ScriptConditionResult::pending(
+                        QStringLiteral("规则模板校验进行中"));
+                const int state = dlg->automationLoadState();
+                if (state == 1)
+                    return APIServer::ScriptConditionResult::completed(
+                        QStringLiteral("规则模板装载完成"));
+                if (state == 0)
+                    return APIServer::ScriptConditionResult::failed(
+                        QStringLiteral("规则模板装载未生效（容器路径为空或校验未发起）"));
+                const QString errText = dlg->automationValidationErrors()
+                    .join(QStringLiteral("; "));
+                return APIServer::ScriptConditionResult::failed(
+                    QStringLiteral("规则模板校验未通过（LoadState=%1）%2")
+                        .arg(state)
+                        .arg(errText.isEmpty() ? QString() :
+                            QStringLiteral("：%1").arg(errText.left(300))));
+            });
+        _scriptExecutor->registerCompletionCondition(
+            QStringLiteral("strengthExportIdle"),
+            [](const APIServer::APIParams&) {
+                auto* dlg = StrengthReport::mStrengthReportDlg::activeInstance();
+                if (dlg == nullptr)
+                    return APIServer::ScriptConditionResult::failed(
+                        QStringLiteral("强度报告对话框未打开"));
+                if (!dlg->automationExportSettled())
+                    return APIServer::ScriptConditionResult::pending(
+                        QStringLiteral("一键导出进行中（装配/批量截图/引擎子进程）"));
+                if (dlg->automationExportOk())
+                    return APIServer::ScriptConditionResult::completed(
+                        dlg->automationExportSummary());
+                return APIServer::ScriptConditionResult::failed(
+                    QStringLiteral("一键导出失败：%1").arg(dlg->automationExportSummary()));
+            });
+        {
+            APIServer::ScriptExecutionPolicy strengthLoadPolicy = defaultPolicy;
+            strengthLoadPolicy.completionCondition = QStringLiteral("strengthLoadIdle");
+            strengthLoadPolicy.timeoutMs = 180000;
+            if (!_scriptExecutor->registerExecutionPolicy(
+                QStringLiteral("API_Strength_OpenAndLoad"), strengthLoadPolicy, &error))
+            {
+                outputScriptError(
+                    QStringLiteral("CAE 强度装载 API 策略配置失败：%1").arg(error));
+                return;
+            }
+            APIServer::ScriptExecutionPolicy strengthExportPolicy = defaultPolicy;
+            strengthExportPolicy.completionCondition = QStringLiteral("strengthExportIdle");
+            strengthExportPolicy.timeoutMs = 600000;
+            if (!_scriptExecutor->registerExecutionPolicy(
+                QStringLiteral("API_Strength_Export"), strengthExportPolicy, &error))
+            {
+                outputScriptError(
+                    QStringLiteral("CAE 强度导出 API 策略配置失败：%1").arg(error));
+                return;
+            }
         }
 
         // 输出一行一个 JSON 事件，便于 cmd 或日志采集程序读取。

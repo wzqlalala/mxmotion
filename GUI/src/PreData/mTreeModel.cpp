@@ -10,21 +10,17 @@
 #include "mDataStatusManager.h"
 #include "mContainerOperation.h"
 #include "mMechGlobalSignals.h"
-#include "mLoadBoundaryBase.h"
+#include "mWorkbenchExtensionProvider.h"
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace MechCaseData;
 namespace MechPreData
 {
     static QCollator* collator = nullptr;
 
-    mTreeModel::mTreeModel(int modelDataID, bool partGroupUnderMotionRoot, QObject* parent)
-        : QAbstractItemModel(parent), _partGroupUnderMotionRoot(partGroupUnderMotionRoot)
+    mTreeModel::mTreeModel(int modelDataID, QObject* parent) : QAbstractItemModel(parent)
     {
         m_root = new mTreeItem;
-        //建树（AddModelTree）读取 _partGroupUnderMotionRoot 决定"部件"分组挂载位置，
-        //标志随构造传入保证首建即正确
         AddModelTree(modelDataID);
     }
 
@@ -180,13 +176,12 @@ namespace MechPreData
 
     void mTreeModel::revaluateMyStatus(mTreeItem* parentItem)
     {
-        //状态冒泡的终点：隐形根、模型根、多体动力学顶层根、后处理模型根不再向上传递
+        //状态冒泡的终点：隐形根、模型根、后处理模型根不再向上传递
         //（m_root 经私有构造创建，_childStatuCount 为空且无父节点，向上访问会越界；
-        //  多体根与模型根同为顶层节点，parent 即隐形根，须一并终止；
         //  视图树本地类型按防御性处理，正常不会出现在本模型中）
         int stopType = parentItem->key._treeType;
         if (parentItem == m_root
-            || stopType == ModelRootItem || stopType == Motion_RootItem || stopType == PostTreeRootItem
+            || stopType == ModelRootItem || stopType == PostTreeRootItem
             || ViewTreeTypes::isLocalTreeType(stopType))
         {
             return;
@@ -255,19 +250,13 @@ namespace MechPreData
         return key;
     }
 
-    //模型节点下固定分组唯一来源：AddModelTree 与 clearModelTree 共用，杜绝两份列表不同步。
-    //多体形态下"部件"分组改挂多体动力学顶层根（partGroupUnderMotionRoot=true），
-    //此处跳过部件——ModelParentItem 键按 (modelID, treeType) 全树唯一，不能建两份
-    static QVector<mTreeItem*> createModelGroupItems(int modelDataID, bool partGroupUnderMotionRoot = false)
+    //模型节点下固定分组唯一来源：AddModelTree 与 clearModelTree 共用，杜绝两份列表不同步
+    static QVector<mTreeItem*> createModelGroupItems(int modelDataID)
     {
         QVector<mTreeItem*> childrens;
         childrens.reserve(10);
-        mTreeItem* children = nullptr;
-        if (!partGroupUnderMotionRoot)
-        {
-            children = new mTreeItem(modelDataID, ModelParentItem, "部件");
-            childrens.push_back(children);
-        }
+        mTreeItem* children = new mTreeItem(modelDataID, ModelParentItem, "部件");
+        childrens.push_back(children);
         //装配分组隐藏（后续再开发）：分组不创建，装配树填充/右键菜单随 getParentItem 落空整体失效
         if (AssemblyTreeEnabled)
         {
@@ -291,41 +280,13 @@ namespace MechPreData
         childrens.push_back(children);
         children = new mTreeItem(modelDataID, GlobalParamParentItem, "全局参数设置");
         childrens.push_back(children);
-        //【产品集成】Mech 求解任务分组并入工厂表（原 dev_Mech 手工列表独有）
-        children = new mTreeItem(modelDataID, SolveTaskParentItem, "求解任务");
-        childrens.push_back(children);
-        return childrens;
-    }
 
-    //多体动力学顶层根下固定分组唯一来源：addMotionRootTree 专用（常驻展示，不随对象增删增删）。
-    //求解方案不设固定父分组：方案对象节点（Motion_ScenarioParentItem）直接浮动挂多体根下，
-    //每方案自带固定的 动画/结果导出/运动曲线 三个子节点（沿用原有行为）；
-    //机电导入/机电导出/液压协同/强化学习仍为动态分组（增量更新槽懒建，不进本工厂）。
-    //partGroupUnderMotionRoot=true 时首位挂"部件"分组——复用 ModelParentItem（模型根工厂
-    //已跳过），部件的全部单击/右键/面板联动走原有 ModelParentItem 链路，无需特判
-    static QVector<mTreeItem*> createMotionGroupItems(int modelDataID, bool partGroupUnderMotionRoot)
-    {
-        QVector<mTreeItem*> childrens;
-        childrens.reserve(13);
-        if (partGroupUnderMotionRoot)
+        // 扩展工作台定制模型根下分组节点（无注册贡献者时为空操作）
+        for (auto* contributor : MechCommon::preTreeContributors())
         {
-            childrens.push_back(new mTreeItem(modelDataID, ModelParentItem, "部件"));
+            if (contributor)
+                contributor->customizeModelGroupItems(modelDataID, childrens);
         }
-        //原型固定组
-        childrens.push_back(new mTreeItem(modelDataID, Motion_MovingBodyParentItem, "运动体"));
-        //柔性体沿用自动柔性体分组枚举（Motion_AutoFlexParentItem），仅显示名调整为"柔性体"
-        childrens.push_back(new mTreeItem(modelDataID, Motion_AutoFlexParentItem, "柔性体"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_ConnectorParentItem, "运动副"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_CouplingParentItem, "耦合副"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_DriveParentItem, "驱动"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_SpringParentItem, "弹簧"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_LiYuanParentItem, "力元"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_SensorParentItem, "传感器"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_ControllerParentItem, "控制器"));
-        //产品额外对象分组（原浮动分组，固化为常驻）
-        childrens.push_back(new mTreeItem(modelDataID, Motion_MarkerParentItem, "标记点"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_ContactParentItem, "接触"));
-        childrens.push_back(new mTreeItem(modelDataID, Motion_ControlInputParentItem, "控制输入"));
         return childrens;
     }
 
@@ -372,50 +333,8 @@ namespace MechPreData
             }
         }
 
-        appendChildren(parentItem, createModelGroupItems(modelDataID, _partGroupUnderMotionRoot));
-
-        addMotionRootTree(modelDataID);
+        appendChildren(parentItem, createModelGroupItems(modelDataID));
         setCurrentModelID(modelDataID);
-    }
-
-    //多体动力学顶层根显示名："多体动力学-N"。N 与模型根同号（取模型数据名"模型-N"的
-    //后缀）：多模型并排时按号分辨所属模型，且删除中间模型不重号（与模型根命名口径一致）；
-    //模型被用户改名取不到后缀时退用模型ID，仍保持唯一可分辨。节点寻址不依赖该名字。
-    static QString motionRootDisplayName(int modelDataID)
-    {
-        QString suffix;
-        if (auto* vm = VMManager->getViewportModel(modelDataID))
-        {
-            static const QRegularExpression re(QString::fromUtf8("^模型-(\\d+)$"));
-            const auto m = re.match(vm->getModelData()->getModelDataName());
-            suffix = m.hasMatch() ? m.captured(1) : QString::number(modelDataID);
-        }
-        return suffix.isEmpty() ? QString::fromUtf8("多体动力学")
-            : QString::fromUtf8("多体动力学-%1").arg(suffix);
-    }
-
-    //多体动力学顶层根：与模型根平级直挂隐形根（m_root），按 modelID 区分多模型并排；
-    //节点寻址按 (modelID, treeType) 哈希与挂载层级无关，原有 getParentItem(Motion_RootItem)
-    //等查找在提层后继续有效。已存在（如 clearModelTree 复用）则仅重建固定分组。
-    void mTreeModel::addMotionRootTree(int modelDataID)
-    {
-        mItemKey key;
-        key._modelID = modelDataID;
-        key._treeType = Motion_RootItem;
-
-        mTreeItem* motionRootItem = treeItemFromKey(key);
-        if (motionRootItem)
-        {
-            removeTreeChildrenItem(motionRootItem);
-        }
-        else
-        {
-            QVector<mTreeItem*> childrens;
-            motionRootItem = new mTreeItem(modelDataID, Motion_RootItem, motionRootDisplayName(modelDataID));
-            childrens.push_back(motionRootItem);
-            appendChildren(m_root, std::move(childrens));
-        }
-        appendChildren(motionRootItem, createMotionGroupItems(modelDataID, _partGroupUnderMotionRoot));
     }
 
     //AddPostModelTree 及后处理分组 API 已随树模型独立迁出
@@ -425,8 +344,6 @@ namespace MechPreData
 
     void mTreeModel::clearModelTree(mTreeItem* item, int modelDataID)
     {
-        //模型根换绑前的旧模型ID：多体顶层根仍以旧ID为键，需同样换绑
-        const int oldModelID = item->key._modelID;
         removeTreeChildrenItem(item);
 
         //节点换绑新模型ID：仅改 key._modelID 会让键值与哈希值不一致
@@ -437,25 +354,7 @@ namespace MechPreData
         item->key._modelID = modelDataID;
         indexItemRecursive(item);
 
-        appendChildren(item, createModelGroupItems(modelDataID, _partGroupUnderMotionRoot));
-
-        //多体顶层根与模型根同步换绑新模型ID并重建固定分组
-        //（直接 addMotionRootTree 会因新ID查不到旧根而并排出第二棵多体根）
-        mItemKey motionKey;
-        motionKey._modelID = oldModelID;
-        motionKey._treeType = Motion_RootItem;
-        if (mTreeItem* motionRootItem = treeItemFromKey(motionKey))
-        {
-            removeTreeChildrenItem(motionRootItem);
-            deindexItemRecursive(motionRootItem);
-            motionRootItem->key._modelID = modelDataID;
-            indexItemRecursive(motionRootItem);
-            appendChildren(motionRootItem, createMotionGroupItems(modelDataID, _partGroupUnderMotionRoot));
-        }
-        else
-        {
-            addMotionRootTree(modelDataID);
-        }
+        appendChildren(item, createModelGroupItems(modelDataID));
         setCurrentModelID(modelDataID);
     }
 
@@ -588,6 +487,22 @@ namespace MechPreData
             if (ViewTreeTypes::isLocalTreeType(it->key._treeType))
             {
                 return false;
+            }
+
+            // 扩展工作台自定义节点重命名路由（无需修改 MxFunctions::BrowserTreeType 枚举）
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor && contributor->isCustomTreeType(it->key._treeType))
+                {
+                    if (!contributor->handleRename(this, it, it->key._modelID, it->key._treeType,
+                        it->key._phyID, it->_text, newName))
+                    {
+                        return false;
+                    }
+                    it->_text = newName;
+                    emit dataChanged(idx, idx, { Qt::DisplayRole });
+                    return true;
+                }
             }
 
             MxFunctions::PhysicalFieldType renameType = mContainerOperation::mapPhyTypeForTreeType((BrowserTreeType)it->key._treeType);
@@ -785,56 +700,56 @@ namespace MechPreData
 
     bool mTreeModel::LoadBoundaryRename(mTreeItem* item, const QString& newName)
     {
-        //判断是否重名
-        if (getCVM->getModelData()->isExistName(Physical_LoadBoundary, newName) && !_isSelectRenames)
-        {
-            if (newName == item->_text)
-            {
-                return true;
-            }
-            mGlobalSignals::getInstance()->outputMessageSig("该名称已存在！");
-            return false;
-        }
+        ////判断是否重名
+        //if (getCVM->getModelData()->isExistName(Physical_LoadBoundary, newName) && !_isSelectRenames)
+        //{
+        //    if (newName == item->_text)
+        //    {
+        //        return true;
+        //    }
+        //    mGlobalSignals::getInstance()->outputMessageSig("该名称已存在！");
+        //    return false;
+        //}
 
-        QString oldName = item->_text;
-        int loadboundaryid = item->key._phyID;
+        //QString oldName = item->_text;
+        //int loadboundaryid = item->key._phyID;
 
-        //获取当前载荷边界实体，判断其是载荷还是边界
-        std::shared_ptr<mLoadBoundaryBase> loadboundary = getCVM->getModelData()->getManager<MechCaseData::mLoadBoundaryManager>(Physical_LoadBoundary).getLoadBoundaryData(loadboundaryid);
-        //根据载荷id获取与其映射的工况id
-        std::unordered_map<int, double> caseMap =
-            getCVM->getModelData()->getMapRelationManager().getMapRelation<std::unordered_map<int, double>>({ Physical_LoadBoundary, loadboundaryid }, Physical_Case);
+        ////获取当前载荷边界实体，判断其是载荷还是边界
+        //std::shared_ptr<mLoadBoundaryBase> loadboundary = getCVM->getModelData()->getManager<MechCaseData::mLoadBoundaryManager>(Physical_LoadBoundary).getLoadBoundaryData(loadboundaryid);
+        ////根据载荷id获取与其映射的工况id
+        //std::unordered_map<int, double> caseMap =
+        //    getCVM->getModelData()->getMapRelationManager().getMapRelation<std::unordered_map<int, double>>({ Physical_LoadBoundary, loadboundaryid }, Physical_Case);
 
 
-        BrowserTreeType treeType;
-        if (loadboundary->isLoadOrBoundary() == 0) //载荷
-        {
-            treeType = CaseLoadChildItem;
-        }
-        else if (loadboundary->isLoadOrBoundary() == 1) //边界
-        {
-            treeType = CaseBCChildItem;
-        }
-        else
-        {
-            return false;
-        }
+        //BrowserTreeType treeType;
+        //if (loadboundary->isLoadOrBoundary() == 0) //载荷
+        //{
+        //    treeType = CaseLoadChildItem;
+        //}
+        //else if (loadboundary->isLoadOrBoundary() == 1) //边界
+        //{
+        //    treeType = CaseBCChildItem;
+        //}
+        //else
+        //{
+        //    return false;
+        //}
 
-        //管理器节点
-        caseMap[0] = 1;
+        ////管理器节点
+        //caseMap[0] = 1;
 
-        mTreeItem* treeItem;
-        QModelIndex idx;
-        for (auto caseIds : caseMap)
-        {
-            treeItem = getChildrenItem(treeType, loadboundaryid, caseIds.first);
-            if (treeItem == nullptr) continue;
-            treeItem->_text = newName;
-            idx = indexFromItem(treeItem);
-            emit dataChanged(idx, idx, { Qt::DisplayRole });
-        }
+        //mTreeItem* treeItem;
+        //QModelIndex idx;
+        //for (auto caseIds : caseMap)
+        //{
+        //    treeItem = getChildrenItem(treeType, loadboundaryid, caseIds.first);
+        //    if (treeItem == nullptr) continue;
+        //    treeItem->_text = newName;
+        //    idx = indexFromItem(treeItem);
+        //    emit dataChanged(idx, idx, { Qt::DisplayRole });
+        //}
 
-        getCVM->getDataStatusManager()->resetName(Physical_LoadBoundary, oldName, newName, item->key._phyID);
+        //getCVM->getDataStatusManager()->resetName(Physical_LoadBoundary, oldName, newName, item->key._phyID);
         return true;
     }
 
@@ -888,7 +803,6 @@ namespace MechPreData
         if (modelID != _currentModelID)
         {
             _currentModelID = modelID;
-            mMechGlobalSignals::getInstance()->updateTableChangedModel(true);
         }
     }
 
@@ -1017,43 +931,9 @@ namespace MechPreData
             return ":/mMainWidgets/Icon/BrowserTree/moxing3x.png";
         case MxFunctions::AssemblyPartRefItem:
             return ":/mMainWidgets/Icon/BrowserTree/jihe3x.png";
-        case MxFunctions::MaterialParentItem:
-        case MxFunctions::MaterialChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/cailiao.png";
-        case MxFunctions::CaseLoadChildItem:
-        case MxFunctions::CaseLoadParentItem:
-        case MxFunctions::CaseRotateChildItem:
-        case MxFunctions::CaseRotateParentItem:
-        	return ":/mMainWidgets/Icon/BrowserTree/zaihe.png";
-        case MxFunctions::CaseBCChildItem:
-        case MxFunctions::CaseBCParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/bianjie.png";
-        case MxFunctions::CaseSettingChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/fenxishezhi.png";
-        case MxFunctions::PropertyParentItem:
-        case MxFunctions::PropertyChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/jiemianshuxing.png";
-        case MxFunctions::SectionShapeParentItem:
-        case MxFunctions::SectionShapeChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/jiemianxinzhuang.png";
         case MxFunctions::CoordinateParentItem:
         case MxFunctions::CoordinateChildItem:
             return ":/mMainWidgets/Icon/BrowserTree/zuobiaoxi.png";
-        case MxFunctions::InteractionParentItem:
-        case MxFunctions::CaseInteractionParentItem:
-        case MxFunctions::CaseInteractionChildItem:
-        case MxFunctions::PeriodicBoundaryParentItem:
-        case MxFunctions::PeriodicBoundaryChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/xianghuzuoyongxiao.png";
-        case MxFunctions::ConnectorParentItem:
-        case MxFunctions::ConnectorChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/lianjie.png";
-        case MxFunctions::ContactParentItem:
-        case MxFunctions::ContactChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/jiechu.png";
-        case MxFunctions::DeputyParentItem:
-        case MxFunctions::DeputyChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/lianjiefu.png";
         case MxFunctions::PartTreeItem:
             return ":/mMainWidgets/Icon/mesh.png";
         case MxFunctions::SetParentItem:
@@ -1071,151 +951,6 @@ namespace MechPreData
             return ":/mMainWidgets/Icon/BrowserTree/wangge.png";
         case MxFunctions::MeshOptChildItem:
             return ":/mMainWidgets/Icon/BrowserTree/wangge.png";
-        case MxFunctions::OptimizationParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhua.png";
-        case MxFunctions::OptimizationDesignParentItem:
-        case MxFunctions::OptimizationDesignChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhuasheji.png";
-        case MxFunctions::OptimizationGoalParentItem:
-        case MxFunctions::OptimizationGoalChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhuamubioa.png";
-        case MxFunctions::OptimizationConstraintsParentItem:
-        case MxFunctions::OptimizationConstraintsChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhuayueshu.png";
-        case MxFunctions::RunnerOptimizationParentItem:
-            return ":/mMainWidgets/Icon/TopologyOptimization/runner.png";
-        case MxFunctions::RunnerOptimizationDesignParentItem:
-        case MxFunctions::RunnerOptimizationDesignChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhuasheji.png";
-        case MxFunctions::RunnerOptimizationGoalParentItem:
-        case MxFunctions::RunnerOptimizationGoalChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhuamubioa.png";
-        case MxFunctions::RunnerOptimizationConstraintsParentItem:
-        case MxFunctions::RunnerOptimizationConstraintsChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/youhuayueshu.png";
-        case MxFunctions::LoadManagerParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/zaiheguanliqi.png";
-        case MxFunctions::BoundaryManagerParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/bianjieguanliqi.png";
-        case MxFunctions::PredefinedFieldManagerParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/yudingyichang.png";
-        case MxFunctions::CasePredefinedFieldParentItem:
-        case MxFunctions::CasePredefinedFieldChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/yudingyichang.png";
-        case MxFunctions::FrequencySamplingPointParentItem:
-        case MxFunctions::FrequencySamplingPointChildItem:
-            return ":/mMainWidgets/Icon/homepage/caiyangpinlvdian.png";
-        case MxFunctions::GlobalParamParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/globalParam.png";
-        case MxFunctions::SolveTaskParentItem:
-            return ":/mMainWidgets/Icon/homepage/tijiaojisuan.png";
-        case MxFunctions::GenericParamParentItem:
-        case MxFunctions::GenericParamChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/genericParam.png";
-        case MxFunctions::GenericAssignParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/genericAssign.png";
-        case MxFunctions::GenericMatrixParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/genericMatrix.png";
-        case MxFunctions::Motion_RootItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion.png";
-        case MxFunctions::Motion_MovingBodyParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_movingBodyParentItem.png";
-        case MxFunctions::Motion_ConnectorParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_connectorParentItem.png";
-        case MxFunctions::Motion_CouplingParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_couplingParentItem.png";
-        case MxFunctions::Motion_DriveParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_driveParentItem.png";
-        case MxFunctions::Motion_SpringParentItem:
-            return ":/mMainWidgets/Icon/Motion/force_spring.png";
-        case MxFunctions::Motion_MarkerParentItem:
-            return ":/mMainWidgets/Icon/caotu/dian.png";
-        case MxFunctions::Motion_SensorParentItem:
-            return ":/mMainWidgets/Icon/Motion/sensor.png";
-        case MxFunctions::Motion_ControllerParentItem:
-        case MxFunctions::Motion_ControllerChildItem:
-            return ":/mMainWidgets/Icon/Motion/controlCalculation.png";
-        case MxFunctions::Motion_AutoFlexParentItem:
-        case MxFunctions::Motion_AutoFlexChildItem:
-            return ":/mMainWidgets/Icon/Motion/mnf.png";
-        case MxFunctions::Motion_ContactParentItem:
-            return ":/mMainWidgets/Icon/Motion/contact.png";
-        case MxFunctions::Motion_LiYuanParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_liYuanParentItem.png";
-        case MxFunctions::Motion_ScenarioParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_solveParentItem.png";
-        case MxFunctions::Motion_PostParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_postParentItem.png";
-        case MxFunctions::Motion_AnimationChildItem:
-            return ":/mMainWidgets/Icon/post/animation.png";
-        case MxFunctions::Motion_LoadExportChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_solveParentItem.png";
-        case MxFunctions::Motion_CurveChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_curveChildItem.png";
-        case MxFunctions::Motion_ChartChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_chartChildItem.png";
-        case MxFunctions::Motion_ControlInputParentItem:
-        case MxFunctions::Motion_ControlInputChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion_driveParentItem.png";
-        case MxFunctions::Motion_ElectroImportParentItem:
-        case MxFunctions::Motion_ElectroImportChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion.png";
-        case MxFunctions::Motion_ElectroExportParentItem:
-        case MxFunctions::Motion_ElectroExportChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion.png";
-        case MxFunctions::Motion_HydraulicParentItem:
-        case MxFunctions::Motion_HydraulicChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion.png";
-        case MxFunctions::Motion_RLParentItem:
-        case MxFunctions::Motion_RLChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motion.png";
-        case MxFunctions::SglLayerPlateParentItem:
-        case MxFunctions::SglLayerPlateChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/dancengban.png";
-        case MxFunctions::LamPlateParentItem:
-        case MxFunctions::LamPlateChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/cengheban.png";
-        case MxFunctions::ContriParentItem:
-        case MxFunctions::CaseDiagOptParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/gongxianliang.png";
-        case MxFunctions::ModalContriChildItem:
-        case MxFunctions::CaseModalContriChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/motaigongxianliang.png";
-        case MxFunctions::NodeContriChildItem:
-        case MxFunctions::CaseNodeContriChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/jiediangongxianliang.png";
-        case MxFunctions::TPContriChildItem:
-        case MxFunctions::CaseTPContriChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/chuandilujinggongxianliang.png";
-        case MxFunctions::PanelContriChildItem:
-        case MxFunctions::CasePanelContriChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/mianbangongxianliang.png";
-        case MxFunctions::ERPParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/dengxiaofushegonglv.png";
-        case MxFunctions::PeakFilterParentItem:
-        case MxFunctions::PeakFilterChildItem:
-        case MxFunctions::CasePeakFilterChildItem:
-            return ":/mMainWidgets/Icon/BrowserTree/peakfilter.png";
-        case MxFunctions::CaseNSMManagerItem:
-        case MxFunctions::NonStructuralQualityParentItem:
-        case MxFunctions::NonStructuralQualityChildItem:
-            return ":/mMainWidgets/Icon/Case/nsm@3x.png";
-        case MxFunctions::FieldParentItem:
-        case MxFunctions::FieldChildItem:
-            return ":/mMainWidgets/Icon/DiscreteField/discreteField@3x.png";
-        case MxFunctions::ASCouplingSearchParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/ascouplingSearch.png";
-        case MxFunctions::GenericPartParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/genericPart.png";
-        case MxFunctions::CaseModelFixManagerItem:
-        case MxFunctions::CaseModelFixChildItem:
-        case MxFunctions::ModelFixParentItem:
-        case MxFunctions::ModelFixChildItem:
-            return ":/mMainWidgets/Icon/load/单元生死_大@3x.png";
-        case MxFunctions::SolveControlParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/qiujiekongzhi.png";
-        case MxFunctions::GlobalOutputControlParentItem:
-            return ":/mMainWidgets/Icon/BrowserTree/qiujiekongzhi.png";
         default:
             break;
         }

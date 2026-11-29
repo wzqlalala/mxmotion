@@ -16,7 +16,7 @@ class TimerWidget : public QWidget
 public:
     explicit TimerWidget(QWidget* parent = nullptr);
     ~TimerWidget();
-
+    //��ʼ��
     void initForm();
     void setTimer(int day);
 private slots:
@@ -24,8 +24,8 @@ private slots:
     void timeEnd();
 private:
     Ui::TimerWidget* ui;
-    double m_time;
-    QTimer* m_timer;
+    double m_time;//ʱ��
+    QTimer* m_timer;//��ʱ�������ڸ���ʱ������ʱ��
 };
 
 #endif // TIMERWIDGET_H

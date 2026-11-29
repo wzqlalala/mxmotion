@@ -33,9 +33,10 @@ target_compile_definitions(${CurrentModel}PreData PRIVATE "PREDATA_LIB")
 
 list(APPEND _depend_library  ${CurrentModel}Common OpenThreads)
 list(APPEND _runtimes_libraries
-	Qt5::Core Qt5::Gui Qt5::Widgets MxFunctions PlotView MXGeoManager Qwt #【产品集成】2D 视口(mViewport2DModel)经 mPlotView 拉 qwt 头
-	MxPython Qt5::Network Qt5::WebSockets MechModelData MeshData MechMaterialData MechPropertyData MechCaseData MechConnectorData
-	MxRenderLib  MXGeoData MechSectionShapeData MechMapRelation CommonData InteractionCore PostData MechCoordinateData MechStructOptionData
+	Qt5::Core Qt5::Gui Qt5::Widgets MxFunctions PlotView
+	MxPython Qt5::Network Qt5::WebSockets ModelData MeshData MaterialData PropertyData CaseData ConnectorData
+	MxRenderLib  MXGeoData SectionShapeData MapRelation CommonData InteractionCore PostData MXGeoManager
+    CoordinateData
     GeoNeutralData EventDispatcher GeoServer GeoAdapter GeoEngineData
 )
 

@@ -118,11 +118,11 @@ namespace MechMainWindow
             "ads--CDockWidgetTab[activeTab=\"true\"] QLabel { color:%4; background:transparent; font-weight:400; }"
             "ads--CDockWidgetTab:hover { background:%7; }"
             "#tabCloseButton { width:%8px; height:%8px; background:transparent; border:none; padding:0; margin:0 0 0 4px; qproperty-iconSize:%9px %9px; }"
-            "#tabCloseButton:hover { background:%7; border:none; border-radius:4px; }"
+            "#tabCloseButton:hover { background:%7; border:none; border-radius:%14px; }"
             "#tabCloseButton:pressed { background:%10; }"
             "ads--CDockAreaTitleBar QLabel { background:transparent; color:%4; font-family:'%13'; font-size:%3px; font-weight:400; }"
             "ads--CDockAreaTitleBar ads--CTitleBarButton { width:%8px; height:%8px; background:transparent; border:none; padding:0; margin:0 0 0 4px; qproperty-iconSize:%9px %9px; }"
-            "ads--CDockAreaTitleBar ads--CTitleBarButton:hover { background:%7; border-radius:4px; }"
+            "ads--CDockAreaTitleBar ads--CTitleBarButton:hover { background:%7; border-radius:%14px; }"
             "ads--CDockAreaTitleBar ads--CTitleBarButton:pressed { background:%10; }"
             "ads--CAutoHideDockContainer ads--CDockAreaTitleBar { background:%1; color:%4; border-bottom:1px solid %2; }"
             "ads--CAutoHideDockContainer ads--CDockAreaWidget[focused=\"true\"] ads--CDockAreaTitleBar { background:%1; }"
@@ -140,7 +140,8 @@ namespace MechMainWindow
             .arg(UiPalette::selected().name())               // %10 按下
             .arg(UiPalette::label().name())                  // %11 非激活页签文字
             .arg(UiPalette::surface().name())                // %12 激活页签与主体底色一致
-            .arg(UiMetrics::uiFontFamily());                 // %13 平台 UI 字体族
+            .arg(UiMetrics::uiFontFamily())                 // %13 平台 UI 字体族
+            .arg(UiMetrics::zoneRadius());                  // %14 控件圆角
 
         // dock 区域间分割条（模型树|参数栏等所有 ADS 分界线）与 auto-hide 侧栏边线。
         // default.css 里这些位置写死 #F0F3F6/palette(dark)/#E5ECF0，只适配浅色底，

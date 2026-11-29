@@ -12,8 +12,10 @@
 #include <QStringList>
 #include <QVector>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
+class QVBoxLayout;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
@@ -97,6 +99,7 @@ namespace StrengthReport
 			void presentRulesDraft();              //rules_edit.json → 确认表+D-18 区+只读预览
 			void rebuildD18Area();                 //C-6(a)：digest 报告字面报告驱动的顶部确认区
 			void rebuildLoopPreview();             //C-6(c)：循环章/表格槽行组声明只读预览
+			void applyDeadChapterEdits();          //【工况感知/38】废弃章勾选写回 dead_chapters
 			bool applyRulesEdits(QString& err);    //确认表编辑写回 rules_edit.json（轻校验）
 			//——步④/⑤结果呈现——
 			void presentValidateOutcome(bool ok);
@@ -164,6 +167,10 @@ namespace StrengthReport
 			QString _templateId;                    //digest 报告 template_id（定版默认文件名）
 			QStringList _digestWarns;               //步② warn 清单（步③ D-18 区复用）
 			QJsonArray _literalReport;              //digest 报告 literal_report（步③ D-18 区复用）
+			QJsonArray _loopEvidence;               //【工况感知/38】digest 报告 loop_detect_evidence
+			QWidget* _loopAdjustArea = nullptr;     //【工况感知/38】废弃章勾选可调区（D-18 终点/废弃章可调）
+			QVBoxLayout* _loopAdjustLay = nullptr;  //可调区布局（rebuildLoopPreview 重建勾选框）
+			QList<QCheckBox*> _deadChecks;          //废弃章勾选框（勾=入 dead_chapters，写回 rules_edit.json）
 			QVector<CmdSpec> _chain;                //当前子进程链
 			int _chainIndex = -1;
 			ChainPurpose _purpose = PurposeNone;

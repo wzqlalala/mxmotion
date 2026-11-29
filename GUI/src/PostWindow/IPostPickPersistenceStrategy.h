@@ -4,7 +4,7 @@
 // =============================================================================
 // 复制自 src/MainWindow/IPickPersistenceStrategy.h（前处理拾取控件栈，dev_base@8d278d784）
 // 移植改动：命名空间→PostWindow；删除 MapRelationPersistenceStrategy（前处理
-// MechMapRelation/MixSet 业务概念，后处理无此数据链路）；接口与 DataClass 系列写入器
+// MapRelation/MixSet 业务概念，后处理无此数据链路）；接口与 DataClass 系列写入器
 // 保持一致。
 // 同步守则：前处理侧对应文件的结构/逻辑调整须对照同步到本文件（删除项除外），不得单侧漂移。
 // =============================================================================

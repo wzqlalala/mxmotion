@@ -1,18 +1,17 @@
-#ifndef MX_MOTION_OCC_COMPAT
 #include <mGeoManager.h>
 #include <mMeshData.h>
-#else
-#include "picking/LegacyPickContext.h"
-#endif
 #include "mDirectionSelectorWidget.h"
+#include <QPainter>
+#include <QPointer>
+#include "UiMetrics.h"
+#include "UiPalette.h"
+#include "ThemeManager.h"
 //#include "mGeometricFeatureAttribute.h" //【OCC迁移·链A续清配套】CalculateGeometricAttr 显式自含 //【OCC摘除·S10/P0-1】调用已切 engine().geoCalculate() 同语法视图
-#ifndef MX_MOTION_OCC_COMPAT
 #include "mGeoManager.h" //【GUI适配】geoManager->getGeoModelBase() 需完整类型（本头已零 OCC）
-#endif
 #include "mGeneralPickUp.h"
 
 #include <QDebug>
-#include <QListView>
+#include <QFontMetrics>
 #include <QGridLayout>
 #include <QVBoxLayout>
 #include <QStackedWidget>
@@ -20,82 +19,13 @@
 #include <QFormLayout>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
-#include <QPainter>
-#include <QPointer>
 #include "mGetSetTypeTemplate.h"
 #include "mGroupBox.h"    //外层分组框(MxFunctions::mGroupBox 骑线标题)
-
-//尺寸/颜色令牌与主题重发（素材库规则：禁止硬编码颜色/尺寸）
-#include "UiMetrics.h"
-#include "UiPalette.h"
-#include "ThemeManager.h"
-
-//尺寸/颜色令牌与主题重发（素材库规则：禁止硬编码颜色/尺寸）
-#include "UiMetrics.h"
-#include "UiPalette.h"
-#include "ThemeManager.h"
 
 using namespace MechCommon;
 using namespace MxFunctions;
 namespace MechMainWindow
 {
-    //通用方向细线框（原型 load-general-direction-group）：
-    //1px 直角边框 + 骑线题注（业务标题），无填充底色；
-    //颜色/字号/间距绘制时取 UiPalette/UiMetrics，随主题与档位自适配
-    class mDirectionFrame : public QWidget
-    {
-    public:
-        mDirectionFrame(const QString& title, QWidget* parent)
-            : QWidget(parent), _title(title)
-        {
-        }
-
-        //档位/档题注带变化时重发内容边距并重绘（由宿主 applyThemeStyles 调用）
-        void applyMetrics()
-        {
-            //题注带高 = 正文字号 + 按钮列间距（题注文字上下留白同源）
-            const int band = UiMetrics::bodyFontSize() + UiMetrics::menuGap();
-            if (layout())
-                layout()->setContentsMargins(UiMetrics::baseG(), band, UiMetrics::baseG(), UiMetrics::rowGap());
-            update();
-        }
-
-    protected:
-        void paintEvent(QPaintEvent*) override
-        {
-            QPainter p(this);
-            const int band = UiMetrics::bodyFontSize() + UiMetrics::menuGap();
-            const int capX = UiMetrics::fieldInset();
-            const int capGap = UiMetrics::choiceGap();
-            QFont f(UiMetrics::uiFontFamily());
-            f.setPixelSize(UiMetrics::bodyFontSize());
-            p.setFont(f);
-            const int textW = QFontMetrics(f).horizontalAdvance(_title);
-
-            //1px 直角边框；上边线在题注两侧断开（骑线效果）
-            p.setPen(QPen(UiPalette::border(), 1));
-            const qreal l = 0.5;
-            const qreal r = width() - 0.5;
-            const qreal b = height() - 0.5;
-            const qreal gapL = capX - capGap;
-            const qreal gapR = capX + textW + capGap;
-            p.drawLine(QPointF(l, b), QPointF(l, l));                              //左
-            p.drawLine(QPointF(r, l), QPointF(r, b));                              //右
-            p.drawLine(QPointF(l, b), QPointF(r, b));                              //下
-            if (gapL > l)
-                p.drawLine(QPointF(l, l), QPointF(gapL, l));                       //上左段
-            if (gapR < r)
-                p.drawLine(QPointF(gapR, l), QPointF(r, l));                       //上右段
-
-            //骑线题注（次文字色）
-            p.setPen(UiPalette::label());
-            p.drawText(QRect(capX, 0, textW + capGap, band), Qt::AlignLeft | Qt::AlignVCenter, _title);
-        }
-
-    private:
-        QString _title;
-    };
-
     /// @brief 深度判断拾取数据是否真正为空（遍历所有分组，只要有一组有数据则非空）
     static bool isPickDataValid(const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& pickData)
     {
@@ -156,13 +86,70 @@ namespace MechMainWindow
             .arg(componentToString(vec.z()));
     }
 
+    //方向控件内容区底色/文字色：与折叠区内容底 surface 同源，切主题经 applyThemeStyles 重发
+    static QString directionSelectorSurfaceQss()
+    {
+        return QStringLiteral(
+            "#directionSelectorContainer {"
+            "  background-color: %1;"
+            "  color: %2;"
+            "  border: none;"
+            "}").arg(UiPalette::surfaceHex(), UiPalette::textHex());
+    }
+
+    static QString directionSelectorLabelQss()
+    {
+        return QStringLiteral(
+            "#directionSelectorLabel {"
+            "  background-color: %1;"
+            "  color: %2;"
+            "  border: none;"
+            "}").arg(UiPalette::surfaceHex(), UiPalette::textHex());
+    }
+
+    //“应用”两字按钮宽：文字宽 + 左右单侧内距，取 baseWmin 下限，随档位/字体缩放
+    static int directionApplyButtonWidth()
+    {
+        QFont f(UiMetrics::uiFontFamily());
+        f.setPixelSize(UiMetrics::bodyFontSize());
+        const int textWidth = QFontMetrics(f).horizontalAdvance(QStringLiteral("应用"));
+        return qMax(UiMetrics::baseWmin(),
+            textWidth + 2 * UiMetrics::pushbuttonInner());
+    }
+
+    //方向分组框内容与普通表单行同一起点：mGroupBox 自带 1px contentsMargins，
+    //可见细线画在 widget 内 2px 处；取 menuItemInset（G+1）后，
+    //内容到细线的可见间距为 G，参数栏外缘 4 + 1 + 7 = 12px
+    static void applyDirectionGroupContentInsets(MxFunctions::mGroupBox* groupBox)
+    {
+        if (!groupBox || !groupBox->layout())
+            return;
+        QMargins margins = groupBox->layout()->contentsMargins();
+        margins.setLeft(UiMetrics::menuItemInset());
+        margins.setRight(UiMetrics::menuItemInset());
+        groupBox->layout()->setContentsMargins(margins);
+    }
+
+    //动态页标签所在行布局随档位重发列距（网格行距/盒列距分别下发）
+    static void refreshLabelColumnMetrics(QLabel* label)
+    {
+        if (!label || !label->parentWidget())
+            return;
+        QLayout* layout = label->parentWidget()->layout();
+        if (QGridLayout* grid = qobject_cast<QGridLayout*>(layout))
+        {
+            grid->setHorizontalSpacing(UiMetrics::columnGap());
+            grid->setVerticalSpacing(UiMetrics::rowGap());
+        }
+        else if (QHBoxLayout* box = qobject_cast<QHBoxLayout*>(layout))
+        {
+            box->setSpacing(UiMetrics::columnGap());
+        }
+    }
+
     // 默认坐标计算：根据点/线/面/体/节点/单元等计算一个平均坐标
     static QVector3D defaultCoordinateCalculator(const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData> >& picks)
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        auto* context = MotionOcc::LegacyPickContext::current();
-        return context ? context->averageCoordinate(picks) : QVector3D();
-#else
         if (picks.empty())
             return QVector3D();
 
@@ -334,17 +321,11 @@ namespace MechMainWindow
         if (count == 0)
             return QVector3D();
         return sum / count;
-
-#endif
     }
 
     // 默认方向计算：将单个对象的类型转换为方向（仅用于选择对象模式）
     static QVector3D defaultDirectionCalculator(const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData> >& picks)
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        auto* context = MotionOcc::LegacyPickContext::current();
-        return context ? context->direction(picks) : QVector3D();
-#else
         if (picks.empty())
             return QVector3D();
 
@@ -408,8 +389,6 @@ namespace MechMainWindow
 
         // 兜底：返回 +X
         return QVector3D(0, 0, 0);
-
-#endif
     }
 
     mDirectionSelectorWidget::mDirectionSelectorWidget(
@@ -420,10 +399,12 @@ namespace MechMainWindow
         const QString& unitText,
         bool hasDefaultDirect,
         QWidget* parent,
-        mColorBlock objectPickColorBlock)
+        mColorBlock objectPickColorBlock,
+        const QString& defineLabel,
+        bool useGroupBox)
         : QWidget(parent)
     {
-        initUI(labelText, showMagnitude, magnitudeLabel, hasUnit, unitText, hasDefaultDirect, objectPickColorBlock);
+        initUI(labelText, showMagnitude, magnitudeLabel, hasUnit, unitText, hasDefaultDirect, objectPickColorBlock, defineLabel, useGroupBox);
 
         //档位/主题跟随：切档/切主题后按 UiMetrics/UiPalette 重发行高列宽与自绘细线框
         applyThemeStyles();
@@ -431,7 +412,7 @@ namespace MechMainWindow
         ThemeManager::addDockThemeExtraApplier([guard]() { if (guard) guard->applyThemeStyles(); });
     }
 
-    mDirectionSelectorWidget::~mDirectionSelectorWidget() { clearPreviewRender(); }
+    mDirectionSelectorWidget::~mDirectionSelectorWidget() = default;
 
     void mDirectionSelectorWidget::initUI(
         const QString& labelText,
@@ -440,43 +421,58 @@ namespace MechMainWindow
         bool hasUnit,
         const QString& unitText,
         bool hasDefaultDirect,
-        mColorBlock objectPickColorBlock)
+        mColorBlock objectPickColorBlock,
+        const QString& defineLabel,
+        bool useGroupBox)
     {
+        _useGroupBox = useGroupBox;
+        _defineLabelText = defineLabel;
         // 使用单一垂直布局，所有行都作为独立子控件/子布局加入。
         QVBoxLayout* rootLayout = new QVBoxLayout(this);
         rootLayout->setContentsMargins(0, 0, 0, 0);
         // 方向容器与大小行之间通过 layout spacing 留出间距；
         // 当大小行隐藏时，该间距会自动消失，避免下部留白。
+        // 分组/平铺模式统一取表单行距 rowGap。
         rootLayout->setSpacing(UiMetrics::rowGap());
         rootLayout->setAlignment(Qt::AlignTop);
         _rootLayout = rootLayout;
 
         /*
-        * 外边框容器：MxFunctions::mGroupBox（骑线标题=构造参数 labelText，与
-        * mPointPickerWidget 外框同款）；内容挂其内容区网格(两行：首行+动态页)，
-        * 边距由分组框按题注带自管理
+        * 外边框容器：useGroupBox=true 时用 MxFunctions::mGroupBox（骑线标题=构造
+        * 参数 labelText，与 mPointPickerWidget 外框同款），内容挂其内容区网格
+        * (两行：首行+动态页)，边距由分组框按题注带自管理；
+        * useGroupBox=false 时为平铺模式（不带框），首行与动态页直接挂根布局，
+        * 适用于宿主面板已带折叠框标题的场景（如周期性边界"平移方向/旋转轴"）
         */
-        _groupBox = new MxFunctions::mGroupBox(labelText, QPixmap(), QPixmap(), this);
-        _groupBox->setCheckable(false);
-        QGridLayout* containerGrid = _groupBox->grid();
-        containerGrid->setHorizontalSpacing(UiMetrics::columnGap());
-        containerGrid->setVerticalSpacing(UiMetrics::rowGap());
-        containerGrid->setAlignment(Qt::AlignTop);
-        rootLayout->addWidget(_groupBox);
+        QGridLayout* containerGrid = nullptr;
+        if (_useGroupBox)
+        {
+            _groupBox = new MxFunctions::mGroupBox(labelText, QPixmap(), QPixmap(), this);
+            _groupBox->setCheckable(false);
+            applyDirectionGroupContentInsets(_groupBox);
+            containerGrid = _groupBox->grid();
+            containerGrid->setHorizontalSpacing(UiMetrics::columnGap());
+            containerGrid->setVerticalSpacing(UiMetrics::rowGap());
+            containerGrid->setAlignment(Qt::AlignTop);
+            rootLayout->addWidget(_groupBox);
+        }
 
-        // 第一行：「定义方式」标签 + 定义方式下拉 + 反向按钮
+        // 第一行：首行标签（默认「定义方式」，构造参数 defineLabel 可指定）+ 定义方式下拉 + 反向按钮
         //（原型：细线框题注=业务标题，框内统一定义方式；6 项固定选项按素材库用下拉框）
         {
             QHBoxLayout* topLayout = new QHBoxLayout();
             topLayout->setContentsMargins(0, 0, 0, 0);
             topLayout->setSpacing(UiMetrics::columnGap());
+            _topLayout = topLayout;
 
-            _label = new PanelLabel(QStringLiteral("定义方式"), this);
+            _label = new PanelLabel(_defineLabelText, this);
             _label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+            _label->setObjectName(QStringLiteral("directionSelectorLabel"));
+            _label->setStyleSheet(directionSelectorLabelQss());
 
-            _modeCombo = new QComboBox(this);
-            _modeCombo->setView(new QListView);
+            _modeCombo = new MxFunctions::mCheckComboBox(this);
             _modeCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            _modeCombo->setMinimumHeight(UiMetrics::baseH());
             if (hasDefaultDirect)
             {
                 _modeCombo->addItem(QStringLiteral("默认方向"), DefaultDirection);
@@ -491,24 +487,45 @@ namespace MechMainWindow
             _reverseBtn = new QToolButton(this);
             _reverseBtn->setIcon(QIcon(":/mMainWidgets/Icon/fanxiang1@3x.png"));
             _reverseBtn->setToolTip(QStringLiteral("反向"));
+            _reverseBtn->setFixedSize(UiMetrics::baseH(), UiMetrics::baseH());
 
             topLayout->addWidget(_label);
             topLayout->addWidget(_modeCombo);
             topLayout->addWidget(_reverseBtn);
-            containerGrid->addLayout(topLayout, 0, 0, 1, 2);
+            if (_useGroupBox)
+                containerGrid->addLayout(topLayout, 0, 0, 1, 2);
+            else
+                rootLayout->addLayout(topLayout);
         }
 
         // 内容区域：QStackedWidget 按需延迟创建页面，避免默认方向下创建不必要的子控件。
         _stackedWidget = new QStackedWidget(this);
-        _stackedWidget->setStyleSheet(QStringLiteral("QStackedWidget { background: transparent; }"));
         _stackedWidget->setContentsMargins(0, 0, 0, 0);
         _stackedWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         _stackedWidget->setVisible(false);
         _stackedWidget->setFixedHeight(0);
-        containerGrid->addWidget(_stackedWidget, 1, 0, 1, 2, Qt::AlignTop);
+        if (_useGroupBox)
+            containerGrid->addWidget(_stackedWidget, 1, 0, 1, 2, Qt::AlignTop);
+        else
+            rootLayout->addWidget(_stackedWidget, 0, Qt::AlignTop);
+
+        _stackedWidget->setObjectName(QStringLiteral("directionSelectorContainer"));
+        _stackedWidget->setStyleSheet(directionSelectorSurfaceQss());
 
         // 大小行：与 direction 容器平级，便于外部独立控制间距/边距
         _magnitudeInput.initWidget(magnitudeLabel, false, mCalcLineEdit::CalcMode::Standard);
+        // 分组模式下大小行与框内行同用 fieldInset + columnGap；
+        // 平铺模式仍走普通 addRow，外层表单已有边距，保持原样不再叠加
+        if (_useGroupBox && _magnitudeInput.layout)
+        {
+            _magnitudeInput.layout->setContentsMargins(
+                UiMetrics::fieldInset(), 0, UiMetrics::fieldInset(), 0);
+            _magnitudeInput.layout->setSpacing(UiMetrics::columnGap());
+        }
+        else if(_magnitudeInput.layout)
+        {
+            _magnitudeInput.layout->setSpacing(UiMetrics::columnGap());
+        }
         if (_magnitudeInput.lineeditvalue)
         {
             _magnitudeInput.lineeditvalue->setFixedHeight(UiMetrics::baseH());
@@ -543,13 +560,13 @@ namespace MechMainWindow
         }
 
         // 默认计算回调
-        setCoordinateCalculator({});
-        setDirectionCalculator({});
+        _coordinateCalculator = &defaultCoordinateCalculator;
+        _calculator = &defaultDirectionCalculator;
 
         _pickAllowedTypes.clear();
         _objectPickColorBlock = objectPickColorBlock;
 
-        connect(_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+        connect(_modeCombo, QOverload<int>::of(&MxFunctions::mCheckComboBox::currentIndexChanged),
                 this, &mDirectionSelectorWidget::onModeChanged);
         connect(_reverseBtn, &QToolButton::clicked,
                 this, &mDirectionSelectorWidget::onReverseClicked);
@@ -565,6 +582,24 @@ namespace MechMainWindow
         QFont f(UiMetrics::uiFontFamily());
         f.setPixelSize(UiMetrics::bodyFontSize());
         setFont(f);
+
+        //内容区底色随主题重发：所有 directionSelectorContainer 命中同一 surface 令牌
+        const QString surfaceQss = directionSelectorSurfaceQss();
+        const QList<QWidget*> containerWidgets =
+            findChildren<QWidget*>(QStringLiteral("directionSelectorContainer"));
+        for (QWidget* widget : containerWidgets)
+            widget->setStyleSheet(surfaceQss);
+        if (_label)
+            _label->setStyleSheet(directionSelectorLabelQss());
+
+        //外层细线框颜色随主题重发（mGroupBox 底数不随主题，须在此显式下发）
+        if (_groupBox)
+        {
+            _groupBox->setFrameColor(UiPalette::border());
+            _groupBox->setFillColor(UiPalette::surface());
+            _groupBox->setTitleColor(UiPalette::text());
+            applyDirectionGroupContentInsets(_groupBox);
+        }
 
         //行高统一控件外高 H；反向按钮方形（原型 std-control 方形图标钮）
         if (_modeCombo)
@@ -585,25 +620,48 @@ namespace MechMainWindow
         if (_objectLabel) _objectLabel->setFixedWidth(UiMetrics::labelWidth());
         if (_directLabel) _directLabel->setFixedWidth(UiMetrics::labelWidth());
 
+        //动态页标签列与控件列的间距随档位重发
+        if (_topLayout)
+            _topLayout->setSpacing(UiMetrics::columnGap());
+        refreshLabelColumnMetrics(_startLabel);
+        refreshLabelColumnMetrics(_endLabel);
+        refreshLabelColumnMetrics(_objectLabel);
+        refreshLabelColumnMetrics(_directLabel);
+        if (_customPage)
+            if (QVBoxLayout* pageLayout = qobject_cast<QVBoxLayout*>(_customPage->layout()))
+                pageLayout->setSpacing(UiMetrics::rowGap());
+
         //动态页内控件行高（页面延迟创建，按存在性重发）
         if (_startPickController) _startPickController->widget()->setFixedHeight(UiMetrics::baseH());
         if (_endPickController) _endPickController->widget()->setFixedHeight(UiMetrics::baseH());
         if (_objectPickController) _objectPickController->widget()->setFixedHeight(UiMetrics::baseH());
-        if (_startApplyBtn) _startApplyBtn->setFixedHeight(UiMetrics::baseH());
-        if (_endApplyBtn) _endApplyBtn->setFixedHeight(UiMetrics::baseH());
+        if (_startApplyBtn) _startApplyBtn->setFixedSize(directionApplyButtonWidth(), UiMetrics::baseH());
+        if (_endApplyBtn) _endApplyBtn->setFixedSize(directionApplyButtonWidth(), UiMetrics::baseH());
         if (_startDirEdit) _startDirEdit->setFixedHeight(UiMetrics::baseH());
         if (_endDirEdit) _endDirEdit->setFixedHeight(UiMetrics::baseH());
         if (_directEdit) _directEdit->setFixedHeight(UiMetrics::baseH());
 
-        //外层分组框由 mGroupBox 随主题/档位自管理，无需在此重发度量
+        //大小行：外边距/标签列距均按标准令牌重发
+        if (_useGroupBox && _magnitudeInput.layout)
+        {
+            _magnitudeInput.layout->setContentsMargins(
+                UiMetrics::fieldInset(), 0, UiMetrics::fieldInset(), 0);
+            _magnitudeInput.layout->setSpacing(UiMetrics::columnGap());
+        }
 
-        //动态页高度随子控件新度量重算
+        //外层分组框度量由 mGroupBox 按档位自管理；颜色已在上方随主题重发
+
+        //方向容器→大小行间距随档位重发（rowGap）
+        if (_rootLayout)
+            _rootLayout->setSpacing(UiMetrics::rowGap());
+
+        //动态页高度随子控件新度量重算；对象/向量页底部留 stackGap
         if (_customPage)
             _customPage->setFixedHeight(_customPage->sizeHint().height());
         if (_objectPage)
-            _objectPage->setFixedHeight(_objectPage->sizeHint().height());
+            _objectPage->setFixedHeight(_objectPage->sizeHint().height() + UiMetrics::stackGap());
         if (_directPage)
-            _directPage->setFixedHeight(_directPage->sizeHint().height());
+            _directPage->setFixedHeight(_directPage->sizeHint().height() + UiMetrics::stackGap());
 
         refreshContainerLayout();
     }
@@ -613,6 +671,8 @@ namespace MechMainWindow
         if (_customPage) return;
 
         _customPage = new QWidget(_stackedWidget);
+        _customPage->setObjectName(QStringLiteral("directionSelectorContainer"));
+        _customPage->setStyleSheet(directionSelectorSurfaceQss());
         QVBoxLayout* customPageLayout = new QVBoxLayout(_customPage);
         customPageLayout->setContentsMargins(0, 0, 0, 0);
         customPageLayout->setSpacing(UiMetrics::rowGap());
@@ -628,8 +688,11 @@ namespace MechMainWindow
                 groupLayout->setVerticalSpacing(UiMetrics::rowGap());
                 groupLayout->setAlignment(Qt::AlignTop);
 
-                *label = new PanelLabel(labelText, group);
+                *label = new QLabel(labelText, group);
+                (*label)->setFixedWidth(UiMetrics::labelWidth());
                 (*label)->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+                (*label)->setObjectName(QStringLiteral("directionSelectorContainer"));
+                (*label)->setStyleSheet(directionSelectorSurfaceQss());
 
                 *controller = mGeneralPickUp::createDirectionPickWidgetPickMore(CBNone, group);
                 (*controller)->setDefultTip(QStringLiteral("请选择"), labelText);
@@ -638,7 +701,7 @@ namespace MechMainWindow
 
                 *applyBtn = new QToolButton(group);
                 (*applyBtn)->setText(QStringLiteral("应用"));
-                (*applyBtn)->setFixedHeight(UiMetrics::baseH());
+                (*applyBtn)->setFixedSize(directionApplyButtonWidth(), UiMetrics::baseH());
 
                 // 第 0 行：标签 | 拾取控件 | 应用按钮
                 groupLayout->addWidget(*label, 0, 0, Qt::AlignVCenter);
@@ -661,10 +724,16 @@ namespace MechMainWindow
         customPageLayout->addWidget(startGroup);
         _startPickController->setAllowedTypes(&pickAllGeoAndMeshItem);
 
+        startGroup->setObjectName(QStringLiteral("directionSelectorContainer"));
+        startGroup->setStyleSheet(directionSelectorSurfaceQss());
+
         QWidget* endGroup = buildCoordinateGroup(QStringLiteral("终点"), &_endPickController, &_endApplyBtn, &_endDirEdit, &_endLabel);
         customPageLayout->addWidget(endGroup);
         _endPickController->setAllowedTypes(&pickAllGeoAndMeshItem);
 
+
+        endGroup->setObjectName(QStringLiteral("directionSelectorContainer"));
+        endGroup->setStyleSheet(directionSelectorSurfaceQss());
         _customPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         _customPage->adjustSize();
         _customPage->setFixedHeight(_customPage->sizeHint().height());
@@ -678,8 +747,6 @@ namespace MechMainWindow
         _cachedEndCoord = QVector3D(1, 0, 0);
         _cachedStartCoordValid = false;
         _cachedEndCoordValid = false;
-        //出厂默认态标记：起点(0,0,0)/终点(1,0,0)尚未被编辑过
-        _customUntouched = true;
 
         _customPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         _customPage->adjustSize();
@@ -689,7 +756,6 @@ namespace MechMainWindow
         // ========== 修改：输入框编辑完成信号，增加渲染更新 ==========
         connect(_startDirEdit, &QLineEdit::editingFinished, this, [this]()
             {
-            _customUntouched = false;
             onCustomInputChanged();
             if (_activePickController == _startPickController)
                 updatePreviewRender(_startPickController);
@@ -697,7 +763,6 @@ namespace MechMainWindow
             });
         connect(_endDirEdit, &QLineEdit::editingFinished, this, [this]()
             {
-            _customUntouched = false;
             onCustomInputChanged();
             if (_activePickController == _endPickController)
                 updatePreviewRender(_endPickController);
@@ -767,10 +832,15 @@ namespace MechMainWindow
         if (_objectPage) return;
 
         _objectPage = new QWidget(_stackedWidget);
+        _objectPage->setObjectName(QStringLiteral("directionSelectorContainer"));
+        _objectPage->setStyleSheet(directionSelectorSurfaceQss());
         QHBoxLayout* objectLayout = new QHBoxLayout(_objectPage);
-        objectLayout->setContentsMargins(0, 0, 0, 0);
+        objectLayout->setContentsMargins(0, 0, 0, UiMetrics::stackGap());
         objectLayout->setSpacing(UiMetrics::columnGap());
-        _objectLabel = new PanelLabel(QStringLiteral("选择方向"), _objectPage);
+        _objectLabel = new QLabel(QStringLiteral("选择方向"), _objectPage);
+        _objectLabel->setObjectName(QStringLiteral("directionSelectorContainer"));
+        _objectLabel->setStyleSheet(directionSelectorSurfaceQss());
+        _objectLabel->setFixedWidth(UiMetrics::labelWidth());
         _objectPickController = mGeneralPickUp::createDirectionPickWidgetPickOne(_objectPickColorBlock, _objectPage);
         _objectPickController->setDefultTip(QStringLiteral("请选择"), QStringLiteral("选择对象"));
         _objectPickController->widget()->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -780,7 +850,7 @@ namespace MechMainWindow
         objectLayout->addWidget(_objectPickController->widget(), 1);
         _objectPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         _objectPage->adjustSize();
-        _objectPage->setFixedHeight(_objectPage->sizeHint().height());
+        _objectPage->setFixedHeight(_objectPage->sizeHint().height() + UiMetrics::stackGap());
         _stackedWidget->addWidget(_objectPage);
 
         connect(_objectPickController, &mPickWidgetController::dataChanged,
@@ -794,10 +864,15 @@ namespace MechMainWindow
         if (_directPage) return;
 
         _directPage = new QWidget(_stackedWidget);
+        _directPage->setObjectName(QStringLiteral("directionSelectorContainer"));
+        _directPage->setStyleSheet(directionSelectorSurfaceQss());
         QHBoxLayout* directLayout = new QHBoxLayout(_directPage);
-        directLayout->setContentsMargins(0, 0, 0, 0);
+        directLayout->setContentsMargins(0, 0, 0, UiMetrics::stackGap());
         directLayout->setSpacing(UiMetrics::columnGap());
-        _directLabel = new PanelLabel(QStringLiteral("方向向量"), _directPage);
+        _directLabel = new QLabel(QStringLiteral("方向向量"), _directPage);
+        _directLabel->setObjectName(QStringLiteral("directionSelectorContainer"));
+        _directLabel->setStyleSheet(directionSelectorSurfaceQss());
+        _directLabel->setFixedWidth(UiMetrics::labelWidth());
         _directEdit = new QLineEdit(_directPage);
         _directEdit->setPlaceholderText(QStringLiteral("x, y, z"));
         _directEdit->setValidator(createVectorValidator(_directEdit));
@@ -807,7 +882,7 @@ namespace MechMainWindow
         directLayout->addWidget(_directEdit, 1);
         _directPage->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         _directPage->adjustSize();
-        _directPage->setFixedHeight(_directPage->sizeHint().height());
+        _directPage->setFixedHeight(_directPage->sizeHint().height() + UiMetrics::stackGap());
         _stackedWidget->addWidget(_directPage);
 
         setInputLineEditText(_directEdit, QVector3D(1, 0, 0));
@@ -885,11 +960,16 @@ namespace MechMainWindow
 
     void mDirectionSelectorWidget::setDirectionMode(DirectionMode mode)
     {
-        int idx = _modeCombo->findData(mode);
-        if (idx >= 0)
-            _modeCombo->setCurrentIndex(idx);
-        else
-            _modeCombo->setCurrentIndex(0); // 回退到默认方向，避免越界
+        int idx = 0;
+        for (int i = 0; i < _modeCombo->count(); ++i)
+        {
+            if (_modeCombo->itemData(i).toInt() == static_cast<int>(mode))
+            {
+                idx = i;
+                break;
+            }
+        }
+        _modeCombo->setCurrentIndex(idx); // 未命中回退首项，避免越界
     }
 
     void mDirectionSelectorWidget::setGroupTitle(const QString& title)
@@ -897,6 +977,14 @@ namespace MechMainWindow
         if (_groupBox)
         {
             _groupBox->setTitle(title);
+        }
+    }
+
+    void mDirectionSelectorWidget::setDefineLabel(const QString& label)
+    {
+        if (_label)
+        {
+            _label->setText(label);
         }
     }
 
@@ -1017,7 +1105,6 @@ namespace MechMainWindow
             }
             std::swap(_cachedStartCoord, _cachedEndCoord);
             std::swap(_cachedStartCoordValid, _cachedEndCoordValid);
-            _customUntouched = false;
             onCustomInputChanged();
 
             // 同步更新预览渲染点位置
@@ -1037,27 +1124,13 @@ namespace MechMainWindow
     void mDirectionSelectorWidget::setDirectionCalculator(DirectionCalculator calculator)
     {
         // 外部传入空函数时保留默认计算器，避免后续选择对象/自定义坐标模式无法计算方向。
-#ifdef MX_MOTION_OCC_COMPAT
-        _calculator = calculator ? std::move(calculator) : DirectionCalculator([this](const auto& picks) {
-            auto* context = _objectPickController ? _objectPickController->context() : MotionOcc::LegacyPickContext::forObject(this);
-            return context ? context->direction(picks) : QVector3D();
-        });
-#else
         _calculator = calculator ? std::move(calculator) : &defaultDirectionCalculator;
-#endif
     }
 
     void mDirectionSelectorWidget::setCoordinateCalculator(CoordinateCalculator calculator)
     {
         // 外部传入空函数时保留默认计算器，避免后续自定义坐标模式点击"应用"无法计算坐标。
-#ifdef MX_MOTION_OCC_COMPAT
-        _coordinateCalculator = calculator ? std::move(calculator) : CoordinateCalculator([this](const auto& picks) {
-            auto* context = _startPickController ? _startPickController->context() : MotionOcc::LegacyPickContext::forObject(this);
-            return context ? context->averageCoordinate(picks) : QVector3D();
-        });
-#else
         _coordinateCalculator = calculator ? std::move(calculator) : &defaultCoordinateCalculator;
-#endif
     }
 
     void mDirectionSelectorWidget::updateDirectionFromAxis()
@@ -1138,7 +1211,7 @@ namespace MechMainWindow
         {
             // 无有效拾取数据：不修改坐标/方向，仅做清理，避免输入框被默认值覆盖
             qDebug() << "[DirectionSelector] apply ignored: no valid pick data";
-            controller->displayData(PickWidgetData(), true);
+            controller->displayData(PickWidgetData());
             controller->clearAllHighlight();
             if (_activePickController == controller)
             {
@@ -1149,10 +1222,9 @@ namespace MechMainWindow
 
         qDebug() << "[DirectionSelector] apply coordinate:" << coord;
         setInputLineEditText(edit, coord);
-        _customUntouched = false;
 
         // 清空拾取框数据与高亮，并标记缓存坐标已失效
-        controller->displayData(PickWidgetData(), true);
+        controller->displayData(PickWidgetData());
         controller->clearAllHighlight();
         if (controller == _startPickController)
             _cachedStartCoordValid = false;
@@ -1331,7 +1403,6 @@ namespace MechMainWindow
     void mDirectionSelectorWidget::setCustomCoordinatePoints(const QVector3D& start, const QVector3D& end)
     {
         ensureCustomPage();
-        _customUntouched = false;
         setInputLineEditText(_startDirEdit, start);
         setInputLineEditText(_endDirEdit, end);
         QVector3D dir = end - start;
@@ -1498,19 +1569,6 @@ namespace MechMainWindow
 
     void mDirectionSelectorWidget::updatePreviewRender(mPickWidgetController* controller)
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        if (!controller || _currentMode != CustomCoordinate) return;
-        auto* context = MotionOcc::LegacyPickContext::forObject(this);
-        if (!context) return;
-        const bool start = controller == _startPickController;
-        if (!start && controller != _endPickController) return;
-        auto* edit = start ? _startDirEdit : _endDirEdit;
-        if (!edit) return;
-        const auto& data = controller->getAllData().pickedData;
-        const QVector3D point = isPickDataValid(data) ? computeCoordinateFromController(controller) : parseLineEditToVector(edit);
-        context->setPreviewPoints(QStringLiteral("direction:%1:%2").arg(quintptr(this)).arg(start ? "start" : "end"),
-                                  {point}, UiPalette::primary());
-#else
         if (!controller || _currentMode != CustomCoordinate)
             return;
 
@@ -1557,27 +1615,18 @@ namespace MechMainWindow
             renderPos = parseLineEditToVector(edit);
         }
 
-        // 颜色：主强调色（UiPalette 语义色，随主题）
+        //预览点颜色取主题主色，归一化到渲染接口的 0~1 区间
         const QColor previewColor = UiPalette::primary();
-        QVector3D color(previewColor.redF(), previewColor.greenF(), previewColor.blueF());
+        const QVector3D color(
+            previewColor.redF(), previewColor.greenF(), previewColor.blueF());
 
         // 先移除旧点避免叠加，再添加新点
         render->deletePoint(renderKey);
         render->appendPoint(renderKey, { renderPos }, color);
-
-#endif
     }
 
     void mDirectionSelectorWidget::clearPickPreview(mPickWidgetController* controller)
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        auto* context = MotionOcc::LegacyPickContext::forObject(this);
-        if (!context) return;
-        if (controller == _startPickController)
-            context->clearPreviewPoints(QStringLiteral("direction:%1:start").arg(quintptr(this)));
-        else if (controller == _endPickController)
-            context->clearPreviewPoints(QStringLiteral("direction:%1:end").arg(quintptr(this)));
-#else
         if (!controller)
             return;
 
@@ -1597,19 +1646,10 @@ namespace MechMainWindow
             return;
 
         render->deletePoint(renderKey);
-
-#endif
     }
 
     void mDirectionSelectorWidget::clearPreviewRender()
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        if (auto* context = MotionOcc::LegacyPickContext::forObject(this)) {
-            context->clearPreviewPoints(QStringLiteral("direction:%1:start").arg(quintptr(this)));
-            context->clearPreviewPoints(QStringLiteral("direction:%1:end").arg(quintptr(this)));
-        }
-        _activePickController = nullptr;
-#else
         auto cvm = getCVM;
         if (!cvm || !cvm->getPreRenderWidget())
             return;
@@ -1621,8 +1661,6 @@ namespace MechMainWindow
         render->deletePoint("dir_selector_end_preview");
 
         _activePickController = nullptr;
-
-#endif
     }
 
     void mDirectionSelectorWidget::resetToDefault()
@@ -1637,7 +1675,6 @@ namespace MechMainWindow
         _cachedStartCoordValid = false;
         _cachedEndCoordValid = false;
         _currentDir = QVector3D(1, 0, 0);
-        _customUntouched = true;
 
         // 2. 重置各页面输入内容（仅处理已创建的页面，不触发新建）
         // 自定义坐标页

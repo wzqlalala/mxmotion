@@ -65,7 +65,7 @@ namespace MechIOFile
         return _parts;
     }
     bool mIMeshIOFile::praseParts() {
-        MechModelData::mModelData* modeldata = getCVM->getModelData();
+        ModelData::mModelData* modeldata = getCVM->getModelData();
         if (modeldata == nullptr)
         {
             return false;

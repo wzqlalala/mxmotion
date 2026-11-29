@@ -17,6 +17,11 @@
 //   "v" = 曲线向量引用（pNwMcK.[xy] 或虚拟向量），传入 VecArgs::ys/xs；
 //   "s" = 数值字面量（如 polyfit 的阶数、kaiser 的 beta），传入 scalars。
 //
+// 向量变换输出的横坐标：缺省承首个向量实参的横坐标（同长同轴变换，如
+//   derivative/smooth）；indexAxisOutput=true 的函数输出在新域（freq/fft 族/
+//   psd/frf 族等谱 bin、pdf/bins 分箱、resamp* 等转角网格），逐点采样时按索引
+//   对位——谱向量配 freq(...) 频率轴即逐点配对。
+//
 // implemented=false 为目录占位项（UI 红色、求值报"尚未实现"），仅收录元数据——
 // 集中在三类：字符串函数（数值引擎无字符串类型）、文件 IO/Tcl/系统（需文档与
 // 系统上下文）、参考专用算法（srs/OLC/Vold-Kalman 等，语义待与参考软件核对）。
@@ -58,8 +63,11 @@ namespace PostCurve
 			                                      //无限追加（(argc-必填数)%3==0）
 			QString description;       //功能说明
 			QString category;          //分类（《函数类型.xlsx》10 类 + 本引擎补充）
-			bool implemented = false;  //是否当前可求值（false=红色占位）
-			Kind kind = Kind::Scalar;
+		bool implemented = false;  //是否当前可求值（false=红色占位）
+		Kind kind = Kind::Scalar;
+		bool indexAxisOutput = false;   //向量变换输出落在新域（频谱 bin/分箱/相关
+		                                //滞后等）：无实数横坐标，求值器恒按采样索引
+		                                //对位，不随首个向量实参的横坐标插值
 
 			//实现（按 kind 取用；implemented=true 时非空）
 			double (*fn1)(double) = nullptr;

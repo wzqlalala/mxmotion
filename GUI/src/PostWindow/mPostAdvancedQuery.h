@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 //解决中文乱码
 #pragma execution_character_set("utf-8")
 
@@ -16,7 +16,10 @@
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mTableDataWindow.h"
-#include "mPostResultDataStruct.h"
+#include "mPostEnumType.h"   // X1 件3：Compones 供型（原 mPostResultDataStruct.h 随 db 族死面退役）
+// X1 步骤3 前置：Compones 定义迁往 mPostEnumType.h（本头 filterNodeOrElement/
+// readQueryCompones 声明用其引用参数，须自足）
+#include "mPostEnumType.h"
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -26,9 +29,7 @@ using namespace MechMainWindow;
 
 namespace PostData
 {
-	class mPostDataBase;
 	class mPostDataManager;
-	class mPostModelData;
 }
 
 namespace MechPreData
@@ -74,25 +75,17 @@ namespace PostWindow
 		void clearFilterAndShowAllPart();
 
 		//筛选部件
-		void filterPart(QHash<int, std::set<int>>& hash, QPointer<PostData::mPostModelData> modelData, mxr::IPostModelRenderDataProxy* model_proxy, int f, bool flag = true);
+	void filterPartModel(QList<int> ids, int f);
 
-		//过滤部件
-		void filterPartModel(QList<int> ids, int f);
 
 		//筛选节点/单元
 		void filterNodeOrElement(QHash<int, double>& results, PostData::Compones& compone);
 
-		//统一读数入口：native 懒加载（发布后经 postDB 取 Compones）/ mxdb 新旧三分支，
-		//失败落输出窗口并返回 false（四块查询组合共用，替代各自散落的读数代码）
-		bool readQueryCompones(QPointer<PostData::mPostDataBase> modeldb, const QString& postname,
-			const QString& postPathName, int frame, const QString& varstr, const QString& compostr,
-			const QString& layerstr, const QString& complex, PostData::Compones& compone);
+		// X1 件2：readQueryCompones 随 db 参数族退役删。
 
-		//生成部件表格
-		void generatePartTable(QHash<int, std::set<int>>& hash, QPointer<PostData::mPostModelData> modelData, mxr::IPostModelRenderDataProxy* model_proxy, MechPreData::mPostGUIData* guidata);
 
-		//生成节点/单元表格
-		void generateNodeOrElementTable(QHash<int, double>& results, QPointer<PostData::mPostModelData> modelData, MechPreData::mPostGUIData* guidata, int f, bool flag = true);
+		// X1 件2：generatePartTable 随 db 参数族退役删。
+
 
 		//过滤模型
 		void filterModel(double value, int type);

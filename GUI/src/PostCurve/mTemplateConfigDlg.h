@@ -19,7 +19,7 @@
 // （如"没有提取到动刚度位移参数"/"没有提取到NTF声压参数"）。
 //
 // 窗口规格同 mOpenCurveDlg：无边框白卡片（52px 标题栏 + ✕）、蓝色主按钮、
-// DlgGeom 会话几何记忆、置顶（避免被曲线页面遮挡）。
+// DlgGeom 会话几何记忆、挂主窗口为父（避免被曲线页面遮挡；不做全桌面置顶）。
 // =============================================================================
 
 #include <QDialog>
@@ -41,7 +41,7 @@ namespace PostCurve
         Q_OBJECT
     public:
         static mTemplateConfigDlg* getInstance(QWidget* parent = nullptr);
-        //唤起已存在实例（含首开居中/置顶/激活，模式同 mOpenCurveDlg::showInstance）
+        //唤起已存在实例（含首开居中/提到最前/激活，模式同 mOpenCurveDlg::showInstance）
         static void showInstance(QWidget* parent = nullptr);
 
     protected:

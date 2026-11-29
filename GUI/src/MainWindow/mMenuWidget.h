@@ -26,25 +26,21 @@
 #include <QListWidget>
 #include <QComboBox>
 #include <QAction>
-#include <QTimer>
 #include <QActionGroup>
 #include <QStringList>
 #include <QFrame>
 #include <QFontMetrics>
 
 #include <memory>
+#include <functional>
 
 #include "mIOEnum.h"
 #include "mPhysicalFieldEnum.h"
-#include "mMechGlobalSignals.h"
 #include "mCalcLineEdit.h"
 #include "mModelStruct.h"
 
 //最近打开
 #include "mRecentDataBase.h"
-
-//自动保存（mAutoSaveManager.h 顶部的 MX_AUTOSAVE_ENABLED 为功能总开关）
-#include "mAutoSaveManager.h"
 
 #include <QProxyStyle>
 #include <QStyleOptionTab>
@@ -77,16 +73,15 @@ using MyTabBar = MechMainWindow::MyTabBar;
 namespace MechMainWindow
 {
 	class mFramelessDialog;
-	//菜单栏工作模式：跟随当前激活视口类型切换页签集合（页widget常驻QStackedWidget，仅控制TabBar页签显隐）
-	enum class MenuWorkMode
-	{
-		Pre,   //前处理：常驻页签 + 前处理动态页（草图/截面属性/截面形状）
-		Post,  //后处理：主页/模型/结果/显示/选择（"云图"等候选页按需临时插入）
-		Curve  //曲线：主页/曲线
-	};
+    //菜单栏工作模式：跟随当前激活视口类型切换页签集合（页widget常驻QStackedWidget，仅控制TabBar页签显隐）
+    enum class MenuWorkMode
+    {
+        Pre,   //前处理：常驻页签 + 前处理动态页（草图/截面属性/截面形状）
+        Post,  //后处理：主页/模型/结果/显示/选择（"云图"等候选页按需临时插入）
+        Curve  //曲线：主页/曲线
+    };
 
 	class mGroupWidget;
-
 	class MenuActionWidget : public QWidget
 	{
 		Q_OBJECT
@@ -112,6 +107,8 @@ namespace MechMainWindow
 		}
 
 		int type() const { return _type; }
+
+
 
 	signals:
 		void clicked(int type);
@@ -154,6 +151,7 @@ namespace MechMainWindow
 	private:
 		QMenu* menu;
 	};
+
 
 	class AutoScaledPNG : public QWidget
 	{
@@ -312,20 +310,9 @@ namespace MechMainWindow
 	class mTransFileInfoDialog;
 	class mCenterMainWindow;
 	class mMaterialWindow;
-	class mCustomMaterialWindow;
 	class mMaterialProps;
-    class mCaseImplicitModalWindow;
-    class mCaseImplicitStiffnessWindow;
-    class mCaseImplicitVTFWindow;
-    class mCaseImplicitSuperElementWindow;
-    class mCaseImplicitNTFWindow;
-    class mCaseImplicitFrequencyResponseWindow;
-    class mCaseImplicitTransientWindow;
-    class mCaseImplicitRandomVibrationWindow;
-    class mCaseTimeSeriesHeatWizard;
-    class mFrpCompMaterialWindow;
 
-	class MMAINWINDOW_EXPORT mMenuWidget : public QMenuBar, public IRibbonHost
+    class MMAINWINDOW_EXPORT mMenuWidget : public QMenuBar, public IRibbonHost
 	{
 		Q_OBJECT
 	public:
@@ -371,21 +358,6 @@ namespace MechMainWindow
 		void setCenterMainWindow(mCenterMainWindow* window);
 
 		/*
-		* 材料库
-		*/
-		void setMaterialWindow(mMaterialWindow* window);
-
-        /*
-        * 命令行导入求解
-        */
-        void cmdExecute(QStringList cmdList);
-
-         /*
-		* 点击主窗口标题栏时隐藏某些控件
-		*/
-		void hideTransformList();
-
-		/*
 		* 增加菜单
 		*/
 		void addMenu(const QString& menuNAme);
@@ -400,43 +372,51 @@ namespace MechMainWindow
 		*/
 		void addSpacerItem(QString menuName);
 
-		/*
-		* 设置QToolButton图标/悬浮提示，尺寸由按钮形态与主题档位管理
-		*/
-		void setQToolButton(QToolButton* btn, QString name, QString image, QString describe, Qt::ToolButtonStyle style= Qt::ToolButtonTextUnderIcon) override;
-
-		/*
-		* IRibbonHost：创建Ribbon页并注册页名（同名页已存在时直接复用）
-		*/
-		RibbonPage* createRibbonPage(const QString& name) override;
-
-		/*
-		* IRibbonHost：切换当前显示页（常驻页切固定页签，非常驻页占最右动态页签位）
-		*/
-		void switchToPage(const QString& name) override;
-
-		/*
-		* IRibbonHost：为控件安装悬浮提示
-		*/
-		void installTooltip(QWidget* target, const QString& name, const QString& image,
-			const QString& describe, int msec = 200) override;
+        /*
+        * 设置QToolButton图标/悬浮提示，尺寸由按钮形态与主题档位管理
+        */
+        void setQToolButton(QToolButton* btn, QString name, QString image, QString describe, Qt::ToolButtonStyle style = Qt::ToolButtonTextUnderIcon) override;
 
         /*
-        * 判断指定工况-载荷/边界类型在菜单栏是否有对应按钮
+        * IRibbonHost：创建Ribbon页并注册页名（同名页已存在时直接复用）
         */
-        bool hasCaseLoadBoundaryBtn(MxFunctions::CaseType caseType, MxFunctions::LoadBoundaryType lbType) const;
+        RibbonPage* createRibbonPage(const QString& name) override;
 
         /*
-        * 判断指定工况-预定义场类型在菜单栏是否有对应按钮
+        * IRibbonHost：切换当前显示页（常驻页切固定页签，非常驻页占最右动态页签位）
         */
-        bool hasCasePredefinedFieldBtn(MxFunctions::CaseType caseType, MxFunctions::PredefinedFieldType pfType) const;
+        void switchToPage(const QString& name) override;
 
-		/*
-		* 关闭主窗口时的退出确认流程（由mMechMainWindow::closeEvent调用）
-		* 0 继续退出
-		* 1 中止退出（用户取消或保存流程未完成）
-		*/
-		int isThreadCloseOrFileSave();
+        /*
+        * IRibbonHost：为控件安装悬浮提示
+        */
+        void installTooltip(QWidget* target, const QString& name, const QString& image,
+            const QString& describe, int msec = 200) override;
+
+        /*
+        * IRibbonHost：只读查询（视口上下文恢复的落页签判据与 E2E 断言经此读页签）
+        */
+        QString currentTabText() const override;
+        QStringList tabTexts() const override;
+
+        /*
+        * IRibbonHost：扩展工作台接入接口实现
+        */
+        void setPreResidentTabNames(const QStringList& names,
+            const QString& defaultLandingTab = QString()) override;
+        QMenu* fileMenu() const override { return m_fileMenu_; }
+        QMenu* fileImportMenu() const override { return m_importMenu_; }
+        QMenu* fileExportMenu() const override { return m_exportMenu_; }
+        mGroupWidget* homeGroup(int index) const override;
+        void setAboutBranding(const QString& actionText, const QString& dialogTitle,
+            const QString& summaryText, const QString& detailText) override;
+
+        /*
+        * 关闭主窗口时的退出确认流程（由mMechMainWindow::closeEvent调用）
+        * 0 继续退出
+        * 1 中止退出（用户取消或保存流程未完成）
+        */
+        int isThreadCloseOrFileSave();
 
 		/*
 		* 即将丢弃当前数据的保存询问（退出、打开会话文件前共用）：
@@ -459,125 +439,9 @@ namespace MechMainWindow
 		*/
 		void switchMenuBarWindow(const QString& name);
 
-		/*
-		* 打开材料库
-		*/
-		void slot_openMaterial();
-
-		/*
-		* 打开自定义材料库
-		*/
-		void slot_openCustomMaterial();
-
-        /*
-        * 打开纤维增强复合材料
-        */
-        void slot_FrpCompMaterial();
-
-		/*
-		* 新建材料
-		*/
-		void slot_createMaterial();
-
-		//创建工况
-		void slot_createCase(MxFunctions::CaseType type);
-
-		//创建NVH模态分析
-		void slot_createNVHModelAnalysis();
-
-        //创建NVH动刚度分析
-        void slot_createNVHStiffnessAnalysis();
-
-        //创建VTF的分析
-        void slot_createNVHVTFAnalysis();
-
-        //创建超单元的分析
-        void slot_createNVHSuperElementAnalysis();
-
-        //创建NTF的分析
-        void slot_createNVHNTFAnalysis();
-
-        //创建随机振动的分析
-        void slot_createNVHRandomVibrationAnalysis();
-
-        //创建通用频响的分析
-        void slot_createNVHFreqResponseAnalysis();
-
-        //创建瞬态的分析
-        void slot_createNVHTransientAnalysis();
-
-        //创建预定义场
-        void slot_createPredefinedFiel(MxFunctions::PredefinedFieldType type);
-
-        //创建旋转分析
-        void slot_createRotateAnalyse(MxFunctions::RotateAnalysyType type);
-
-        //创建载荷
-        void slot_createLoad(MxFunctions::LoadBoundaryType type);
-
-		//创建边界
-		void slot_createBoundary(MxFunctions::LoadBoundaryType type);
-
-		//创建连接
-		void slot_createConnector(MxFunctions::ConnectorType type);
-
-		//创建连接副
-		void slot_createDeputy(MxFunctions::DeputyType type);
-
-		//创建接触
-		void slot_createContact(MxFunctions::ContactType type);
-
-        //创建单元生死
-        void slot_createElementSetCtrl();
-
-		//创建集合
-		void slot_createSet();
-
-        void slot_createSet_withName(QString setName);
-
-        //创建非结构体质量
-        void slot_createNonStructuralQuality();
-
-        //创建离散场
-        void slot_createDiscreteFieldNoType();
-        void slot_createDiscreteField(MxFunctions::DiscreteSpace spaceType);
-
-        //创建分析场
-        void slot_createAnalysisField();
-
-       //结构优化
-        void slot_createStrual();
-
-        //流道优化
-        void slot_createRunnerStrual();
-
 		//创建剖面
 		void slot_createSection(int type);
 
-		//创建坐标系
-		void slot_createCoordinate();
-
-		/*
-		* 个人开发面板（仅Debug）
-		*/
-		void slot_createMyPanel();
-
-        //创建结构优化向导
-
-		//创建函数
-		void slot_createFunction(int type);
-
-        //创建采样频率点
-        void slot_createFREQ();
-
-		//创建截面形状
-		void slot_createSectionShape(int type);
-
-        //提交计算
-        void slot_startSolver();
-
-        //命令行执行
-        void slot_cmdExecute();
         /*
         * NVH曲线生成
         */
@@ -591,52 +455,9 @@ namespace MechMainWindow
 		/*
 		* 清空当前模型所有数据并更新界面
 		*/
-		void deleteViewportModel(bool isNew = false);
-
-		/*
-		* mpcomm 平台触发：导入指定几何/计算文件（OPEN_NODE/REFRESH_INPUTS 上下文带来，
-		* 不回传 committed，由桥接回声抑制）
-		*/
-		void slot_mpcommImportGeometry(const QString& filePath);
-		void slot_mpcommImportCalcFile(const QString& filePath);
-
-		/*
-		* mpcomm 平台触发：接收到上游场数据（role=mpif），执行点到点映射示例
-		* （引路用，具体集成与面板由后续实现）
-		*/
-		void slot_mpcommImportMpif(const QString& filePath);
-
-		/*
-		* 打开「多体载荷导入」面板（菜单按钮主动唤出；可选预填 coupling 文件路径）
-		*/
-		void slot_openMotionLoadImport(const QString& filePath = QString());
-
-		/*
-		* mpif 点到点映射示例（引路用，供后续集成参考）：
-		* 1) 解析文档打印全部 set 及变量清单；2) 取第一个 set + 第一个变量，
-		*    用源 set 节点包围盒造 6 个目标点（域内 3 / 域外 2 / 精确命中 1）；
-		* 3) Nearest 映射并打印每个目标点的映射值与状态。
-		*/
-		void runMpifMappingDemo(const QString& filePath);
-
-		/*
-		* mpcomm 平台触发：按 context.node.templateId 判定分析类型并创建对应工况
-		* （静态结构/瞬态结构/模态/谐响应/响应谱/随机振动/屈曲分析）
-		*/
-		void slot_mpcommCreateCaseByTemplateId(const QString& templateId);
-
-		/*
-		* mpcomm：几何导入完成统一回报（内部辅助，挂在渲染完成信号上，
-		* 先 disconnect 再 connect 防重复回报）
-		*/
-		void reportMpcommGeometryOnRenderFinished(const QString& filePath);
+		void deleteViewportModel();
 
 		void slotShowSectionShape();   // 点击“截面形状”按钮后触发
-
-		/*
-		* 重新调整符号大小
-		*/
-		void slot_resizeSymbol();
 
 		/************************************************读写文件相关信号与槽****************************************************/
 
@@ -671,24 +492,9 @@ namespace MechMainWindow
 		void slot_importMxFile();
 
 		/*
-		* 导入运动数据文件（Motion JSON，选择文件路径）
-		*/
-		void slot_importMotionJsonFile();
-
-        /*
-        * 导入计算文件
-        */
-        void importMxFile(const QString& fileName);
-
-		/*
 		* 导出计算文件
 		*/
 		void slot_exportMxFile();
-
-		/*
-		* 导出运动数据文件（Motion JSON）
-		*/
-		void slot_exportMotionJsonFile();
 		/*
 		* 导出几何文件
 		*/
@@ -702,7 +508,7 @@ namespace MechMainWindow
         /*
         * 导入外部几何继承
         */
-		void slot_importInheritanceGeoFile();
+        void slot_importInheritanceGeoFile();
 
 		/*
 		* 导入网格文件
@@ -713,11 +519,6 @@ namespace MechMainWindow
 		* 导出网格文件
 		*/
 		void slot_exportMeshFile();
-
-		/*
-		* 打开后处理结果文件：入口已信号化（clickOpenPostCloudFileSig/clickOpenPostNVHFileSig），
-		* 执行方为mPostBrowserWindow::slot_openPostFile/slot_openPostNVHFile
-		*/
 
         /*
          * 打开后处理NVH文件
@@ -759,26 +560,6 @@ namespace MechMainWindow
 		*/
 		void slot_writeMxCaeFinished();
 
-        /*
-        * 写mf文件完成
-        */
-        void slot_writeMfFinished();
-
-        /*
-        * 读mf文件完成
-        */
-        void slot_readMfFinished();
-
-		/*
-		* 自动保存开关按钮切换
-		*/
-		void slot_toggleAutoSave(bool checked);
-
-		/*
-		* 自动保存间隔下拉菜单选择
-		*/
-		void slot_setAutoSaveInterval(QAction* action);
-
 		/********************网格模块********************/
 		void slotShowMeshMenu();
 
@@ -786,54 +567,6 @@ namespace MechMainWindow
         // 直接建模模式切换：enter/exit + install/uninstall 预览显示组件
         void toggleDirectModelingMode(bool enter);
 
-        /*
-        * 集合创建防抖：每次创建会整体卸载/重挂信息面板并触发折叠框的
-        * 延时刷新，快速连点会让多轮重挂交错，控件可能在脱离父窗口的
-        * 空档期被显示成独立浮窗；故静置期内只保留最后一次请求
-        */
-        void deferCreateSet(const QString& setName);
-
-        /*
-     * 初始化弹窗
-        */
-        void slot_createNote();
-
-        /*
-        * 标注
-        */
-        void slot_createLabel();
-
-        /*
-        * 导出word报告
-        */
-        void slot_createWordReport();
-
-        /*
-        * 功能阵列
-        */
-        void slot_createParrayMimage();
-
-        /*
-        * 对比视频
-        */
-        void slot_createCompVideo();
-
-        /*
-        * 爆炸视图
-        */
-        void slot_createExplode();
-
-        /*
-        * 测量工具
-        */
-        void slot_createMeasureTool();
-
-        /*
-        * 路径结果显示
-        */
-        void slot_createResultPath();
-
-    private:
     /*
      * 初始化弹窗
         */
@@ -880,35 +613,6 @@ namespace MechMainWindow
 		void initVariable();
 
 		/*
-		* mpcomm 平台接入初始化：信号接线 + 取回 OPEN_NODE 挂起的待导数据
-		* （构造函数里调用）
-		*/
-		void initMpcomm();
-
-		/*
-		* mpcomm：取回桥接挂到 qApp 属性上的 OPEN_NODE 待导数据
-		* （templateId/geometry/calcfile/mpif，取走即清，幂等）。
-		* OPEN_NODE 早于构造时由 initMpcomm 直调；晚于构造时经
-		* mpcommPendingContextChanged 信号触发。
-		*/
-		void consumePendingMpcommContext();
-
-		/*
-		* 主页菜单栏“文件”选项组中添加自动保存开关按钮（带间隔下拉菜单）
-		*/
-		void addAutoSaveBtn(mGroupWidget* group);
-
-		/*
-		* 启动后检测自动保存文件并弹窗询问是否恢复
-		*/
-		void checkAutoSaveRecovery();
-
-		/*
-		* 打开自动保存文件恢复上次工作内容（与slot_openFile流程一致）
-		*/
-		void restoreAutoSaveFile();
-
-		/*
 		* 主页菜单栏初始化
 		*/
 		void initHomeMenu();
@@ -918,50 +622,6 @@ namespace MechMainWindow
 		*/
 		void initModelMenu();
 
-        /*
-        *材料库菜单初始化（新）
-        */
-        void initMaterialMenu();
-
-		/*
-		* 相互作用菜单初始化
-		*/
-		void initInteractionMenu();
-
-        /*
-        * 结构优化菜单初始化
-        */
-        void initStructuralMenu();
-
-        /*
-        * 流道优化菜单初始化
-        */
-        void initRunnerStructuralMenu();
-
-        /*
-        * 全局参数菜单初始化
-        */
-        void initGlobalParamMenu();
-
-		/*
-		* 截面属性菜单初始化
-		*/
-		void initPropertyMenu();
-
-		/*
-		* 集合菜单栏初始化
-		*/
-		void initSetMenu();
-
-        /*
-        * 场（离散场/分析场）
-        */
-        void initField();
-
-		/*
-		* 坐标系菜单栏初始化
-		*/
-		void initCoordinateMenu();
 
 		/*
 		* 显示菜单栏初始化
@@ -974,35 +634,9 @@ namespace MechMainWindow
 		void initSelectMenu();
 
 		/*
-		* 分析工况下拉菜单
-		*/
-		QMenu* getCaseMenu();
-		QMenu* getSetMenu();
-
-		/*
-		* 相互作用下拉菜单
-		*/
-		QMenu* getInteractionMenu();
-
-		/*
 		* 单位制菜单
 		*/
 		QMenu* getUnitsMenu();
-
-		/*
-		* 截面形状菜单初始化
-		*/
-		void initSectionShapeMenu();
-
-		/*
-		* 函数菜单初始化
-		*/
-		void initFunctionMenu();
-
-		/*
-		* 多体动力学菜单初始化（阶段1：按钮接入mInfoWindow入口桩）
-		*/
-		void initMotionMenu();
 
 		/*
 		* MxAI菜单初始化
@@ -1025,29 +659,6 @@ namespace MechMainWindow
 		void initMeshMenu();
 
 		/*
-		* 分析工况菜单
-		*/
-		void initWorkingConditionMenu();
-
-		/*
-		* “分析工况”页签菜单（静态/动态/稳定性/传热分析及工况向导）
-		*/
-		void initAnalysisCaseMenu();
-
-		/*
-		* NVH分析菜单
-		*/
-		void initNVHAnalysisMenu();
-
-        /*
-        *材料菜单按钮 点击 调用面板的创建
-        */
-        void createMaterial(MxFunctions::MaterialType matType);
-
-		//给坐标系转换列表添加行
-		void addCoordinateTransform(const QString& type, const QString& value, int id = -1);
-
-		/*
 		* 初始化“视图”下拉按钮与快捷图标按钮（新建/保存/打开）
 		*/
 		void initViewMenu();
@@ -1064,41 +675,31 @@ namespace MechMainWindow
 		*/
 		RibbonPage* pageForTabText(const QString& title) const;
 
-		/*
-		* 保存菜单栏设置（常驻页签显隐、树菜单栏联动）到Settings.ini
-		*/
-		void saveMenuBarSettings();
+        /*
+        * 保存菜单栏设置（常驻页签显隐、树菜单栏联动）到Settings.ini
+        */
+        void saveMenuBarSettings();
 
-		/*
-		* 启动时恢复菜单栏设置：移除隐藏的常驻页签并同步“视图”菜单勾选状态
-		*/
-		void loadMenuBarSettings();
+        /*
+        * 启动时恢复菜单栏设置：移除隐藏的常驻页签并同步“视图”菜单勾选状态
+        */
+        void loadMenuBarSettings();
 
 	public slots:
-		/*
-		* 切换菜单栏
-		*/
-		void slot_CurrentTabChanged(int index);
+        /*
+        * 切换菜单栏
+        */
+        void slot_CurrentTabChanged(int index);
 
-		/*
-		* 模型树选中变化
-		*/
-        void slot_browsertreeSelectedChanged(const QList<mItemKey>& items, bool valid);
+        /*
+        * 退出草图模式：移除"草图"动态页签（sketchExited 驱动，覆盖全部退出路径）
+        */
+        void slot_sketchExited();
 
-		/*
-		* 转子动力学设置变化时刷新旋转速度/加速度按钮状态
-		*/
-		void slot_updateRotorButtons(int caseID);
-
-		/*
-		* 退出草图模式：移除"草图"动态页签（sketchExited 驱动，覆盖全部退出路径）
-		*/
-		void slot_sketchExited();
-
-		/*
-		* 切换视口
-		*/
-		void slot_subWindowActivated(int viewportID);
+        /*
+        * 切换视口
+        */
+        void slot_subWindowActivated(int viewportID);
 
         /*
         * 用户点击/聚焦视口后的菜单模式跟随：补齐"点击的已是当前激活视口"场景——
@@ -1108,33 +709,54 @@ namespace MechMainWindow
         */
         void slot_viewportUserFocused(int viewportID);
 
+        /*
+        * 用户切换视口包络（viewportUserSwitchAboutToActivate/Activated，统一入口
+        * activateViewportByUser 成对发出，点击视口与视图页双击共用——2026-11-26
+        * 视口上下文恢复 D3/D5）。
+        * AboutTo：记下切换前页签（包络结束落点的回退值），并挂起本次激活链内的页签
+        *   请求——switchMenuBarWindow 整体不落地（链内请求来自树的选中记忆恢复重放，
+        *   不是用户在树上的显式点击），模式联动 setWorkMode 不受影响；
+        * Activated：解除挂起并按目标视口记忆落页签（三级判定收口在
+        *   mViewportContextPolicy::landingTabForUserSwitch：在栏直切 / 临时页重插 /
+        *   不成立保持切换前页签）
+        */
+        void slot_viewportUserSwitchAboutToActivate(int viewportID);
+        void slot_viewportUserSwitchActivated(int viewportID);
+
+        /*
+        * 切走前记录当前页签（viewportModelAboutToChange 接收端，D2）：把此刻显示的
+        * 页签写进旧当前视口的记忆（此刻当前视口尚未切换）；仅后处理3D视口写（D1）。
+        * 对一切激活路径生效（点击/视图页双击/程序化/删除转移），恢复只在包络结束时做
+        */
+        void slot_recordMenuTabForLeavingViewport(int newViewportID);
+
 		/*
 		* 拾取完成
 		*/
 		void slot_finishedPick();
 
-		/*
-		* 显示/隐藏指定模式的常驻菜单页签（“视图-前处理/后处理/曲线常驻菜单栏”复选框触发）：
-		* 属于当前模式时立即生效（按所属名单顺序插入/移除），非当前模式仅记录意图，
-		* 模式切换时由setWorkMode按意图重建
-		*/
-		void setModeMenuVisible(MenuWorkMode mode, const QString& name, bool visible);
+        /*
+        * 显示/隐藏指定模式的常驻菜单页签（“视图-前处理/后处理/曲线常驻菜单栏”复选框触发）：
+        * 属于当前模式时立即生效（按所属名单顺序插入/移除），非当前模式仅记录意图，
+        * 模式切换时由setWorkMode按意图重建
+        */
+        void setModeMenuVisible(MenuWorkMode mode, const QString& name, bool visible);
 
-		/*
-		* 计算指定模式下应显示的页签集合（按各自候选名单顺序过滤出勾选项）
-		*/
-		QStringList visibleTabsForMode(MenuWorkMode mode) const;
+        /*
+        * 计算指定模式下应显示的页签集合（按各自候选名单顺序过滤出勾选项）
+        */
+        QStringList visibleTabsForMode(MenuWorkMode mode) const;
 
-		/*
-		* 指定模式的候选页签顺序名单
-		*/
-		QStringList candidateNamesForMode(MenuWorkMode mode) const;
+        /*
+        * 指定模式的候选页签顺序名单
+        */
+        QStringList candidateNamesForMode(MenuWorkMode mode) const;
 
-		/*
-		* 切换菜单栏工作模式：按模式重建TabBar页签集合（Post/Curve仅显示模式内页签，
-		* Pre恢复常驻页签+前处理动态页），并落到默认页（Post→结果、Curve→曲线、Pre→主页）
-		*/
-		void setWorkMode(MenuWorkMode mode);
+        /*
+        * 切换菜单栏工作模式：按模式重建TabBar页签集合（Post/Curve仅显示模式内页签，
+        * Pre恢复常驻页签+前处理动态页），并落到默认页（Post→结果、Curve→曲线、Pre→主页）
+        */
+        void setWorkMode(MenuWorkMode mode);
 
         /*
         * 按视口ID对齐菜单工作模式+树窗口：会话恢复收尾调用——恢复激活与当前激活
@@ -1153,34 +775,25 @@ namespace MechMainWindow
         */
         void refreshPostMenuEnabledState();
 
-		/*
-		* 按工作模式同步左侧树（menu→tree方向统一收口）：Post→云图树、Curve→曲线树、
-		* Pre→模型树；setWorkMode末尾与启动恢复路径调用
-		*/
-		void syncTreeWindowsForMode(MenuWorkMode mode);
+        /*
+        * 按工作模式同步左侧树（menu→tree方向统一收口）：Post→云图树、Curve→曲线树、
+        * Pre→模型树；setWorkMode末尾与启动恢复路径调用
+        */
+        void syncTreeWindowsForMode(MenuWorkMode mode);
 
-		MenuWorkMode workMode() const { return _workMode; }
+        MenuWorkMode workMode() const { return _workMode; }
 
-		/*
-		* 单独持久化工作模式：仅由mMechMainWindow::closeEvent与saveLayout（DockingState）
-		* 同时调用，两键同源同刻；setWorkMode不再即时写盘
-		*/
-		void saveWorkModeSetting();
+        /*
+        * 单独持久化工作模式：仅由mMechMainWindow::closeEvent与saveLayout（DockingState）
+        * 同时调用，两键同源同刻；setWorkMode不再即时写盘
+        */
+        void saveWorkModeSetting();
 
-	protected:
-		//事件过滤器
-		bool eventFilter(QObject* watched, QEvent* event) override;
 	private:
 		//最近打开menu
 		QMenu* subMenu1;
-
-		//集合创建防抖：定时器 + 待执行请求（空名 = 按拾取类型创建）
-		QTimer* m_createSetDebounceTimer = nullptr;
-		QString m_pendingCreateSetName;
-		bool m_hasPendingCreateSet = false;
-
-		//自动保存开关按钮（主页-文件选项组）
-		QToolButton* _autoSaveBtn = nullptr;
+        //后处理menu
+		QMenu* postMenu1;
 		//数据库
 		mRecentDataBase* db;
 		//模型快照
@@ -1191,51 +804,52 @@ namespace MechMainWindow
 		// 菜单栏的TabBar
 		MyTabBar* m_menuTabBar_ = nullptr;
 
-		// “视图”下拉按钮与其下拉菜单
-		QToolButton* m_viewButton_ = nullptr;
-		QMenu* m_viewMenu_ = nullptr;
+        // “视图”下拉按钮与其下拉菜单
+        QToolButton* m_viewButton_ = nullptr;
+        QMenu* m_viewMenu_ = nullptr;
+        QMenu* m_preResidentSubMenu_ = nullptr;
+        QMenu* m_fileMenu_ = nullptr;
+        QMenu* m_importMenu_ = nullptr;
+        QMenu* m_exportMenu_ = nullptr;
+        QAction* m_aboutAction_ = nullptr;
+        QList<QLabel*> m_aboutContentLabels_;
+        QString _preDefaultLandingTab = QStringLiteral("主页");
 
 		// 快捷图标按钮：新建/保存/打开
 		QToolButton* m_quickNewBtn_ = nullptr;
 		QToolButton* m_quickSaveBtn_ = nullptr;
 		QToolButton* m_quickOpenBtn_ = nullptr;
 
-		// 常驻（固定）菜单页签名单，“视图-前处理常驻菜单栏”按此勾选控制显隐；
-		// 名单之外的菜单显示在最右侧动态页签位。
-		// 形态开关：_ribbonForm 决定本名单取多体形态还是结构隐式形态（见 MenuRibbonForm）
-		QStringList _residentMenuNames;
+        // 常驻（固定）菜单页签名单，“视图-前处理常驻菜单栏”按此勾选控制显隐；
+        // 名单之外的菜单显示在最右侧动态页签位
+        QStringList _residentMenuNames;
 
-		// 菜单栏常驻形态：见 MechCommon::MenuRibbonForm（mMechGlobalSignals.h，
-		// 与树形态共用同一解析入口 resolveRibbonForm）
-		MechCommon::MenuRibbonForm _ribbonForm = MechCommon::MenuRibbonForm::Mech;
-		// 结构隐式形态常驻名单（dev_Mech 合并后默认形态，原14页原样）
-		QStringList _mechFormResidentMenus;
-		// 多体形态常驻名单（主页/几何/五个多体功能区/求解/显示/选择）
-		QStringList _motionFormResidentMenus;
-		// 多体形态下彻底隐藏的隐式页（switchMenuBarWindow 守卫拦截，不落动态页签位）
-		QStringList _motionFormHiddenMenus;
-		MechCommon::MenuRibbonForm ribbonForm() const { return _ribbonForm; }
+        // 当前菜单栏工作模式（跟随激活视口类型），决定TabBar上可见的页签集合
+        MenuWorkMode _workMode = MenuWorkMode::Pre;
 
-		// 当前菜单栏工作模式（跟随激活视口类型），决定TabBar上可见的页签集合
-		MenuWorkMode _workMode = MenuWorkMode::Pre;
+        // 用户切换视口包络期间挂起页签请求，及切换前记录的当前页签文本
+        // （见 slot_viewportUserSwitchAboutToActivate/Activated）
+        bool _keepTabForViewPageSwitch = false;
+        QString _tabBeforeViewPageSwitch;
 
-		// 后处理/曲线模式的候选页签名单（顺序即页签顺序，含全部可选页；主页三模式共享）
-		QStringList _postMenuCandidates;   //后处理：主页/结果/云图/动画/注释/路径/流线图/.../分析报告
-		QStringList _curveMenuCandidates;  //曲线：主页/曲线/报告
+        // 后处理/曲线模式的候选页签名单（顺序即页签顺序，含全部可选页；主页三模式共享）
+        QStringList _postMenuCandidates;   //后处理：主页/结果/云图/动画/注释/路径/流线图/.../分析报告
+        QStringList _curveMenuCandidates;  //曲线：主页/曲线/报告
 
-		// 各模式的默认勾选名单（首次运行/无配置时复选框的初始状态）
-		QStringList _postModeTabs;   //后处理默认：主页/模型/结果/显示/选择（"云图"改临时页签，不默认勾选）
-		QStringList _curveModeTabs;  //曲线默认：主页/曲线
+        // 各模式的默认勾选名单（首次运行/无配置时复选框的初始状态）
+        QStringList _postModeTabs;   //后处理默认：主页/模型/结果/显示/选择（"云图"改临时页签，不默认勾选）
+        QStringList _curveModeTabs;  //曲线默认：主页/曲线
 
-		// 常驻菜单项勾选动作（菜单名→可勾QAction，按模式各一份；mUiMenu原生自绘行，勾选不关闭菜单），
-		// 用于意图记录与启动恢复
-		QMap<QString, QAction*> _residentMenuActions;
-		QMap<QString, QAction*> _postMenuActions;
-		QMap<QString, QAction*> _curveMenuActions;
+        // 常驻菜单项勾选动作（菜单名→可勾QAction，按模式各一份；mUiMenu原生自绘行，勾选不关闭菜单），
+        // 用于意图记录与启动恢复
+        QMap<QString, QAction*> _residentMenuActions;
+        QMap<QString, QAction*> _postMenuActions;
+        QMap<QString, QAction*> _curveMenuActions;
 
-		// 树菜单栏联动的三个模式动作（顺序与mMechGlobalSignals::TreeMenuLinkMode枚举值对应，
-		// QActionGroup互斥单选），用于启动时恢复选中
-		QList<QAction*> _treeLinkModeItems;
+        // 树菜单栏联动的三个模式动作（顺序与mMechGlobalSignals::TreeMenuLinkMode枚举值对应，
+        // QActionGroup互斥单选），用于启动时恢复选中
+        QList<QAction*> _treeLinkModeItems;
+
 		// 堆叠窗口放置页面
 		QStackedWidget* m_toolBarStackedWid_ = nullptr;
 		// 保存菜单和对应窗口
@@ -1244,52 +858,20 @@ namespace MechMainWindow
 		//转换文件
 		mTransFileInfoDialog* m_transFileInfoDialog = nullptr;
 
+		//曲线模块：Ribbon"定义曲线"按钮（当前激活视口为曲线视窗时可用，
+		//经 mCurveViewportFactory::sig_currentChartChanged 联动启停）
+		QToolButton* m_defineCurveBtn = nullptr;
+
 		//中心视口
 		mCenterMainWindow* m_centerMainWindow = nullptr;
 
 		//材料库
 		mMaterialWindow* m_materialWindow = nullptr;
-		//自定义材料库
-		mCustomMaterialWindow* m_customMaterialWindow = nullptr;
-        //纤维增强复合
-        mFrpCompMaterialWindow* m_FrpCompMaterialWindow = nullptr;
-
-        //NVH模态分析
-        mCaseImplicitModalWindow* m_caseImplicitModalWindow = nullptr;
-        //NVH动刚度分析
-        mCaseImplicitStiffnessWindow* m_caseImplicitStiffnessWindow = nullptr;
-        //VTF分析
-        mCaseImplicitVTFWindow* m_caseImplicitVTFWindow = nullptr;
-        //超单元分析
-        mCaseImplicitSuperElementWindow* m_caseImplicitSuperElementWindow = nullptr;
-        //NTF分析
-        mCaseImplicitNTFWindow* m_caseImplicitNTFWindow = nullptr;
-        //通用频响分析
-        mCaseImplicitFrequencyResponseWindow* m_caseImplicitFreqResponseWindow = nullptr;
-        //瞬态分析
-        mCaseImplicitTransientWindow* m_caseImplicitTransientWindow = nullptr;
-        //随机振动分析
-        mCaseImplicitRandomVibrationWindow* m_caseImplicitRandomVibrationWindow = nullptr;
-
-        //时序热分析工况向导（分析工况页“工况向导”组入口，复用实例）
-        mCaseTimeSeriesHeatWizard* m_timeSeriesHeatWizard = nullptr;
 
 		//通用btn
 		QHash<MxFunctions::MaterialType, QToolButton*>propBtns;
 		//材料btn
 		QHash<MxFunctions::MaterialType, QToolButton*>matBtns;
-
-		// 工况-预定义场类型按钮映射
-		QHash<MxFunctions::CaseType, QHash<MxFunctions::PredefinedFieldType, QToolButton*>> casePredefinedFieldBtns;
-		// 工况-载荷/边界类型按钮映射
-		QHash<MxFunctions::CaseType, QHash<MxFunctions::LoadBoundaryType, QToolButton*>> caseLoadBoundaryBtns;
-		// 工况-符号组按钮映射（目前仅"重新调整"）
-		QHash<MxFunctions::CaseType, QToolButton*> caseSymbolBtns;
-
-		// 分析工况菜单栏选项卡
-		QList<mGroupWidget*> _workingConditionGW;
-
-		      //转移到材料面板文件
 		//当前已选属性
 		QSet<MxFunctions::MaterialType>curProps;
 		//当前可选属性
@@ -1306,30 +888,11 @@ namespace MechMainWindow
 		//选择菜单栏选项卡
 		QList<std::shared_ptr<mGroupWidget>> _selectGW;
 
-		//截面属性菜单栏选项卡
-		QList<std::shared_ptr<mGroupWidget>> _propertyGW;
-
-		//集合菜单栏选项卡
-		QList<std::shared_ptr<mGroupWidget>> _setGW;
-
-        //场菜单栏选项卡
-        QList<std::shared_ptr<mGroupWidget>> _fieldGW;
-
-		//坐标系菜单栏选项卡
-		QList<std::shared_ptr<mGroupWidget>> _coordinateGW;
-		QListWidget* _transformList;//坐标系变换列表
-
 		//几何菜单栏选项卡
 		QList<std::shared_ptr<mGroupWidget>> _geometryGW;
 
-		//函数菜单栏选项卡
-		QList<std::shared_ptr<mGroupWidget>> _functionGW;
-
 		//草图菜单栏选项卡
 		QList<std::shared_ptr<mGroupWidget>> _geometrySketchGW;
-
-		//NVH分析选项卡
-		QList<std::shared_ptr<mGroupWidget>>		_nvhAnalysisGW;
 
 		//最近打开弹窗
 		mFramelessDialog* recentlyOpenedDialog;
@@ -1359,46 +922,12 @@ namespace MechMainWindow
 		QWebEngineView* view;
 
 		//关于迈曦
-		QWebEngineView* viewAbout = nullptr;
+		QWebEngineView* viewAbout;
 
 		//最近打开数量/时间
 		int recentflag = 0;
 		int recentNum = 30;
 		int recentDay = 30;
-
-        // 用于后面分析工况的引用
-        QToolButton* btn1Force = nullptr;
-        QToolButton* btn2Torque = nullptr;
-        QToolButton* btn3Pressure = nullptr;
-        QToolButton* btn4Gravity = nullptr;
-        QToolButton* btn5Bolt = nullptr;
-        QToolButton* btn6RotatePower = nullptr;
-        QToolButton* btn7Surface = nullptr;
-        QToolButton* btn8Edgeface = nullptr;
-        QToolButton* btn1Fixed = nullptr;
-        QToolButton* btn4Displacement = nullptr;
-        QToolButton* btnSpeed = nullptr;
-        QToolButton* btnAcc = nullptr;
-        QToolButton* btn6Temp = nullptr;
-        QToolButton* btn7Virtual = nullptr;
-        QToolButton* btn8Super = nullptr;
-        QToolButton* btnSubMove = nullptr;
-        QToolButton* btnSubTemp = nullptr;
-        QToolButton* btnRotSpeed = nullptr;
-        QToolButton* btnRotAcc = nullptr;
-        QToolButton* btnResizeSymbol = nullptr;
-        QToolButton* btnResizeSymbolLoad = nullptr;
-        QToolButton* btn1HeatFlux = nullptr;
-        QToolButton* btn2Radiation = nullptr;
-        QToolButton* btn3Convection = nullptr;
-        QToolButton* btn1Transient = nullptr;
-        QToolButton* btn2FreqDomain = nullptr;
-        QToolButton* btn3Combined = nullptr;
-        QToolButton* btn4Spectrum = nullptr;
-        QToolButton* btn5Acoustic = nullptr;
-        QToolButton* btn6AcousticFreq = nullptr;
-        QToolButton* btn1InitTemp = nullptr;
-        QToolButton* btn2TempLoad = nullptr;
 	};
 
 }

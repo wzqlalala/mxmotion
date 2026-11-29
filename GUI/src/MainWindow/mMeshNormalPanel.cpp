@@ -68,7 +68,7 @@
 using namespace MechPreData;
 using namespace MeshPanelData;
 using namespace MxFunctions;
-using namespace MechElementData;
+using namespace ElementData;
 using namespace mxr;
 #include <set>
 Q_DECLARE_METATYPE(std::set<int>)
@@ -343,11 +343,8 @@ namespace MechMainWindow
 
     void mMeshNormalPanel::clearNormalSymbol()
     {
-        if (!getCVM) return;
         CCSMRendWidget* rend = getCVM->getPreRenderWidget();
         if (!rend) return;
-
-        m_hasRenderShown = false; // 清除渲染后重置显示状态
 
         // 清除箭头/棱锥符号渲染
         auto symbolController = rend->GetSymbolController();
@@ -900,15 +897,6 @@ namespace MechMainWindow
     void mMeshNormalPanel::updatePanel()
     {
 
-    }
-
-    void mMeshNormalPanel::hideEvent(QHideEvent* event)
-    {
-        // 面板切出时清除法向渲染（箭头/棱锥符号、正反面颜色）及拾取高亮，
-        // 避免切到其它面板后法向颜色残留
-        clearNormalSymbol();
-        clearSelectionAndHighlight();
-        mPanelBase::hideEvent(event);
     }
 
     void mMeshNormalPanel::setMeshSize()

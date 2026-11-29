@@ -15,14 +15,21 @@
 namespace PostCurve
 {
 	mPropertyEditorPopup::mPropertyEditorPopup(QWidget* parent)
-		//属性浮窗与曲线页面并行操作：置顶避免点击页面后被原生视口覆盖
-		: QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+		//属性浮窗与曲线页面并行操作，须盖在软件窗口之上但不得压到其他程序上：靠
+		//"父窗口=主窗口"的所有者关系（被拥有的窗口恒在拥有者之上），不用
+		//WindowStaysOnTopHint——那是全桌面置顶，切到别的程序仍浮在最前。父窗口
+		//取法见 mCurvePropPageManager::buildEditorPopup
+		: QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
 	{
 		buildUi();
-		resize(280, 400);   //UI设计图03.1：宽固定280，高默认400
-		//只记高（宽度恒280不随用户调整；位置每次由 showEditorPopupAt 落到图元旁，不持久化）
+		resize(280, 400);   //UI设计图03.1：默认 280x400（宽高均可拖大，见下）
+		//宽高均记（SizeOnly）：注释页长内容（附着曲线名/位置坐标）在默认宽下
+		//显示不全，用户拖宽后本运行内记住该宽度；位置每次由 showEditorPopupAt
+		//落到图元旁，不持久化
 		DlgGeom::bind(this, "PropertyEditorPopup", DlgGeom::Mode::SizeOnly);
-		setFixedWidth(280);   //宽度锁死280（放在 bind 后：覆盖已持久化的旧宽度）
+		//宽度下限：标签列(labelWidth 84)+列间距+可编辑字段的可用下限，拖不进
+		//行控件不可用的宽度（DlgGeom 恢复的 200 下限同理被这里收窄盖过）
+		setMinimumWidth(220);
 	}
 
 	void mPropertyEditorPopup::buildUi()

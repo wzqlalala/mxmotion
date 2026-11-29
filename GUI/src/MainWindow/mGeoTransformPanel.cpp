@@ -33,6 +33,7 @@
 
 #include "mGeoPreviewTypes.h"
 #include "mGeoServer.h"
+#include "PickCommonFunction.h"
 #include <mMeshData.h>
 
 #include "mViewportModelManager.h"
@@ -229,7 +230,7 @@ namespace MechMainWindow
 
             displayAfterInsertFolds({ 16,17 });
 
-            vector<QString> showSymbol = getCVM->getModelData()->getManager<MechCoordinateData::mCoordinateManager>(Physical_Coordinate).getAllCoorinateIDStr();
+            vector<QString> showSymbol = getCVM->getModelData()->getManager<CoordinateData::mCoordinateManager>(Physical_Coordinate).getAllCoorinateIDStr();
             auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
             symbolController->setAllSymbolShowState(false);
             symbolController->setSymbolShowState(showSymbol, true);
@@ -331,29 +332,7 @@ namespace MechMainWindow
 
         // ========== 平移方向折叠块 ==========
         offsetCustomDis = new QCheckBox("自定义距离", this);
-        connect(offsetCustomDis, &QCheckBox::stateChanged, this, [this]() {
-            offsetDisLabel->setVisible(false);
-            offsetDisEdit->setVisible(false);
-            offsetUnitsLabel->setVisible(false);
-            offsetExLabel->setVisible(false);
-            offsetExEdit->setVisible(false);
-            if (offsetCustomDis->checkState())
-            {
-                offsetDisLabel->setVisible(true);
-                offsetDisEdit->setVisible(true);
-                offsetUnitsLabel->setVisible(true);
-                offsetExLabel->setVisible(false);
-                offsetExEdit->setVisible(false);
-            }
-            else
-            {
-                offsetDisLabel->setVisible(false);
-                offsetDisEdit->setVisible(false);
-                offsetUnitsLabel->setVisible(false);
-                offsetExLabel->setVisible(true);
-                offsetExEdit->setVisible(true);
-            }
-            });
+        //（勾选联动见下方 offsetFold_2 组装后的 connect：需捕获折叠块指针刷新高度）
 
         //给offsetReverseBtn占位
         QStackedWidget* stacked = new QStackedWidget(this);
@@ -455,6 +434,35 @@ namespace MechMainWindow
 
         offsetFold_2->addRow(offsetCancelBtn, offsetOkBtn, "Left");
         m_foldWidgets.append(offsetFold_2);
+
+        //勾选"自定义距离"切换 平移距离/放大系数 两行显隐：内容行数变化后折叠块
+        //内容区高度须同步刷新——maximumHeight 只在折叠显示/宽度变化/refreshLayout
+        //时重算，不刷新会被旧值钳住，底部取消/确认按钮行压出内容区遭裁剪
+        //（两点向量+勾选自定义距离实测复现，同 initLocationFold 740 行联动）
+        connect(offsetCustomDis, &QCheckBox::stateChanged, this, [this, offsetFold_2]() {
+            offsetDisLabel->setVisible(false);
+            offsetDisEdit->setVisible(false);
+            offsetUnitsLabel->setVisible(false);
+            offsetExLabel->setVisible(false);
+            offsetExEdit->setVisible(false);
+            if (offsetCustomDis->checkState())
+            {
+                offsetDisLabel->setVisible(true);
+                offsetDisEdit->setVisible(true);
+                offsetUnitsLabel->setVisible(true);
+                offsetExLabel->setVisible(false);
+                offsetExEdit->setVisible(false);
+            }
+            else
+            {
+                offsetDisLabel->setVisible(false);
+                offsetDisEdit->setVisible(false);
+                offsetUnitsLabel->setVisible(false);
+                offsetExLabel->setVisible(true);
+                offsetExEdit->setVisible(true);
+            }
+            offsetFold_2->refreshLayout();
+            });
 
         connect(offsetVec, QOverload<int>::of(&QComboBox::activated),
             [this, offsetReverseBtn, offsetMousePickBtn, offsetPickStartBtn, offsetPickEndBtn, stacked, stackWidget,
@@ -733,7 +741,7 @@ namespace MechMainWindow
         QFrame* horizontalLine = createHorizontalLine(offsetFold_2);
         offsetFold_2->addRow(horizontalLine);
 
-        offsetFold_2->addRow(spFaceByPntOkBtn, spFaceByPntCancelBtn, "Left");
+        offsetFold_2->addRow( spFaceByPntCancelBtn, spFaceByPntOkBtn, "Left");
         m_foldWidgets.append(offsetFold_2);
 
 
@@ -799,7 +807,7 @@ namespace MechMainWindow
                     coordSystemB->setVisible(true);
                     pickCoordSystemB->setVisible(true);
 
-                    vector<QString> showSymbol = getCVM->getModelData()->getManager<MechCoordinateData::mCoordinateManager>(Physical_Coordinate).getAllCoorinateIDStr();
+                    vector<QString> showSymbol = getCVM->getModelData()->getManager<CoordinateData::mCoordinateManager>(Physical_Coordinate).getAllCoorinateIDStr();
                     auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
                     symbolController->setAllSymbolShowState(false);
                     symbolController->setSymbolShowState(showSymbol, true);
@@ -1272,7 +1280,7 @@ namespace MechMainWindow
         auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
         if (geoPickWidget->_featPick == LocationSourceCoordinate|| geoPickWidget->_featPick == LocationTargetCoordinate)
         {
-            vector<QString> showSymbol = getCVM->getModelData()->getManager<MechCoordinateData::mCoordinateManager>(Physical_Coordinate).getAllCoorinateIDStr();
+            vector<QString> showSymbol = getCVM->getModelData()->getManager<CoordinateData::mCoordinateManager>(Physical_Coordinate).getAllCoorinateIDStr();
             symbolController->setSymbolShowState(showSymbol, false);
             symbolController->UpdateAllSymbol();
             getCVM->getPreRenderWidget()->updatePaint();
@@ -1284,6 +1292,116 @@ namespace MechMainWindow
         hideAllFold();
     }
 
+
+    namespace
+    {
+        //复制生成结果里定位新建部件 ID：两个引擎（OCC/CGM）都以
+        //GN_ShapeType::Part 引用收尾，但条数不保证恒为 2，按类型扫描取
+        //比按下标 [1] 取稳（条数为 1 时 [1] 越界）。
+        int findGeneratedPartId(const EventDispatcher::mGeoOperationResult& res)
+        {
+            for (auto it = res.generatedObjects.rbegin(); it != res.generatedObjects.rend(); ++it)
+            {
+                if (it->id.type == GeoNeutralData::GN_ShapeType::Part && it->id.id > 0)
+                {
+                    return it->id.id;
+                }
+            }
+            return -1;
+        }
+    }
+
+    //复制操作收尾：把新建部件里 shapeType 维度的全部对象回填 pickObjTable，
+    //并把副本对象整组设为视口选中集。generatedObjects 只携带部件 ID，复制
+    //出的对象 ID 拿不到——经 PartManager 按部件 ID 展开部件拓扑取全量对象。
+    //选中集同步不可省：新部件渲染完成后 appendOneGeoModelRenderFinished→
+    //树高亮→slot_highlightGeoData 的异步回调会按选中集重写表格行，
+    //不同步的话刚回填的行会在该回调里被再次清空。
+    void mGeoTransformPanel::fillPickTableFromPart(int partId, GeoNeutralData::GN_ShapeType shapeType)
+    {
+        if (partId <= 0)
+        {
+            return;
+        }
+        GeoNeutralData::GN_Part* part = getGEOServer.context().PartManager().getPartPtrById(partId);
+        if (part == nullptr)
+        {
+            return;
+        }
+
+        //行前缀与拾取时同口径（GetTableIdsUseSet 按 "类型: id" 解析）
+        QString typeStr;
+        if (shapeType == GeoNeutralData::GN_ShapeType::Vertex)
+        {
+            typeStr = "几何点";
+        }
+        else if (shapeType == GeoNeutralData::GN_ShapeType::Edge)
+        {
+            typeStr = "几何线";
+        }
+        else if (shapeType == GeoNeutralData::GN_ShapeType::Face)
+        {
+            typeStr = "几何面";
+        }
+        else if (shapeType == GeoNeutralData::GN_ShapeType::Solid)
+        {
+            typeStr = "几何体";
+        }
+        else
+        {
+            return;
+        }
+
+        const int dimension = part->dimensionFromShapeType(shapeType);
+        if (dimension < 0 || dimension > 3)
+        {
+            return;
+        }
+
+        const std::vector<int>& objectIds = part->getTopologyByDimension(dimension);
+        if (objectIds.empty())
+        {
+            return;
+        }
+
+        std::vector<int> ids;
+        ids.reserve(objectIds.size());
+        for (int id : objectIds)
+        {
+            pickObjTable->insertRow(pickObjTable->rowCount());
+            pickObjTable->setItem(pickObjTable->rowCount() - 1, 0,
+                new QTableWidgetItem(QString(typeStr + ": %1").arg(id)));
+            ids.push_back(id);
+        }
+
+        //视口选中集整组替换为副本对象（CLEAR+ADD，同 setGeoHighlight 口径）
+        auto geoSelectData = getCVM->getPreRenderWidget()->getSelectionContainer()->getGeoSelectData();
+        if (typeStr == "几何点")
+        {
+            geoSelectData->UpdatePickData(SelectionOperate::CLEAR, SelectionInfoType::GeoPoint, ids);
+            geoSelectData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPoint, ids);
+        }
+        else if (typeStr == "几何线")
+        {
+            geoSelectData->UpdatePickData(SelectionOperate::CLEAR, SelectionInfoType::GeoEdge, ids);
+            geoSelectData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoEdge, ids);
+        }
+        else if (typeStr == "几何面")
+        {
+            geoSelectData->UpdatePickData(SelectionOperate::CLEAR, SelectionInfoType::GeoFace, ids);
+            geoSelectData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoFace, ids);
+        }
+        else
+        {
+            geoSelectData->UpdatePickData(SelectionOperate::CLEAR, SelectionInfoType::GeoSolid, ids);
+            geoSelectData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoSolid, ids);
+        }
+
+        //不 emit ReadyToReadContainer（避免立即重入 slot_highlightGeoData），
+        //渲染完成后的异步链会再做一次带信号的刷新
+        MechPreData::UpdatePreWidgetHighlightWithoutRTRC(getCVM->getPreRenderWidget());
+        getCVM->getPreRenderWidget()->updatePaint();
+    }
 
     //执行平移操作
     void mGeoTransformPanel::slot_offsetAction()
@@ -1371,10 +1489,19 @@ namespace MechMainWindow
 
             if (res.succeeded())
             {
-                if (offsetCopyRadio->isChecked() && res.generatedObjects.size() > 0)
+                int createdPartId = -1;
+                if (offsetCopyRadio->isChecked())
                 {
-                    getCVM->getModelData()->getGeoManager()->registerCreatedPart(res.generatedObjects[1].id.id);
+                    createdPartId = findGeneratedPartId(res);
+                }
+                if (createdPartId > 0)
+                {
+                    getCVM->getModelData()->getGeoManager()->registerCreatedPart(createdPartId);
                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何创建成功！"));
+
+                    //复制后原对象清出拾取表，副本对象回填
+                    clearTableItems(pickObjTable);
+
                 }
                 else
                 {
@@ -1387,6 +1514,12 @@ namespace MechMainWindow
                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功!"));
                 }
                 geoPickWidget->clearHighlight();
+
+                //clearHighlight 会清空选中集，回填必须在它之后执行
+                if (createdPartId > 0)
+                {
+                    fillPickTableFromPart(createdPartId, type);
+                }
             }
             else
             {
@@ -1447,8 +1580,8 @@ namespace MechMainWindow
                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("坐标系参数缺失!"));
                     return;
                 }
-                auto coorDataA = getCVM->getModelData()->getManager<MechCoordinateData::mCoordinateManager>(Physical_Coordinate).getCoordinateData(coordSystemAId);
-                auto coorDataB = getCVM->getModelData()->getManager<MechCoordinateData::mCoordinateManager>(Physical_Coordinate).getCoordinateData(coordSystemBId);
+                auto coorDataA = getCVM->getModelData()->getManager<CoordinateData::mCoordinateManager>(Physical_Coordinate).getCoordinateData(coordSystemAId);
+                auto coorDataB = getCVM->getModelData()->getManager<CoordinateData::mCoordinateManager>(Physical_Coordinate).getCoordinateData(coordSystemBId);
                 QVector3D originA, originB;
                 bool istrue; QString msg;
                 QVector<QVector3D>xyzAxis = coorDataA->getXYZAxis(istrue, msg, originA);
@@ -1632,10 +1765,18 @@ namespace MechMainWindow
 
             if (res.succeeded())
             {
-                if (rotateCopyRadio->isChecked() && res.generatedObjects.size() == 2)
+                int createdPartId = -1;
+                if (rotateCopyRadio->isChecked())
                 {
-                    getCVM->getModelData()->getGeoManager()->registerCreatedPart(res.generatedObjects[1].id.id);
+                    createdPartId = findGeneratedPartId(res);
+                }
+                if (createdPartId > 0)
+                {
+                    getCVM->getModelData()->getGeoManager()->registerCreatedPart(createdPartId);
                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何创建成功！"));
+
+                    //复制后原对象清出拾取表，副本对象回填
+                    clearTableItems(pickObjTable);
                 }
                 else
                 {
@@ -1648,6 +1789,12 @@ namespace MechMainWindow
                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功!"));
                 }
                 geoPickWidget->clearHighlight();
+
+                //clearHighlight 会清空选中集，回填必须在它之后执行
+                if (createdPartId > 0)
+                {
+                    fillPickTableFromPart(createdPartId, type);
+                }
             }
             else
             {
@@ -2263,6 +2410,20 @@ namespace MechMainWindow
 				disconnect(chk, &QCheckBox::toggled, this, slot);
 			}
 			};
+		auto connectRadio = [this, conn](QRadioButton* radio, void (mGeoTransformPanel::* slot)()) {
+			if (!radio)
+			{
+				return;
+			}
+			if (conn)
+			{
+				connect(radio, &QRadioButton::toggled, this, slot, Qt::UniqueConnection);
+			}
+			else
+			{
+				disconnect(radio, &QRadioButton::toggled, this, slot);
+			}
+			};
 		auto connectTable = [this, conn](QTableWidget* table, void (mGeoTransformPanel::* slot)()) {
 			if (!table)
 			{
@@ -2306,6 +2467,8 @@ namespace MechMainWindow
 			connectEdit(offsetDisEdit, previewSlot);
 			connectEdit(offsetExEdit, previewSlot);
 			connectChk(offsetCustomDis, previewSlot);
+			connectRadio(offsetMoveRadio, previewSlot);
+			connectRadio(offsetCopyRadio, previewSlot);
 			connectTable(pickObjTable, previewSlot);
 			if (conn)
 			{
@@ -2324,6 +2487,8 @@ namespace MechMainWindow
 			connectEdit(rotatePntY, previewSlot);
 			connectEdit(rotatePntZ, previewSlot);
 			connectEdit(rotateAngleEdit, previewSlot);
+			connectRadio(rotateMoveRadio, previewSlot);
+			connectRadio(rotateCopyRadio, previewSlot);
 			connectTable(pickObjTable, previewSlot);
 			break;
 		case GeoMirrorimage:
@@ -2333,6 +2498,8 @@ namespace MechMainWindow
 			connectEdit(mirrorimagePntX, previewSlot);
 			connectEdit(mirrorimagePntY, previewSlot);
 			connectEdit(mirrorimagePntZ, previewSlot);
+			connectRadio(mirrorimageMoveRadio, previewSlot);
+			connectRadio(mirrorimageCopyRadio, previewSlot);
 			connectTable(pickObjTable, previewSlot);
 			break;
 		case GeoZoom:
@@ -2343,6 +2510,8 @@ namespace MechMainWindow
 			connectEdit(zoomSy, previewSlot);
 			connectEdit(zoomSz, previewSlot);
 			connectChk(zoomEqualChkBox, previewSlot);
+			connectRadio(zoomMoveRadio, previewSlot);
+			connectRadio(zoomCopyRadio, previewSlot);
 			connectTable(pickObjTable, previewSlot);
 			break;
 		case GeoLinearArray:

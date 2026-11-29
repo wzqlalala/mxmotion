@@ -1,17 +1,169 @@
 //Mesh
 #include "mMeshQualityCheck.h"
+#include "mMeshSmooth.h"
+#include "mTetQualityOptimize.h"
+#include "mTetTopologyOptimize.h"
+#include "mTetCavityOptimize.h"
+#include "mTetSliverOptimize.h"
+#include "GlobalMeshMessage.h"
 
 //Mech
 #include "mQualityPanel.h"
 #include "mDockLayoutManager.h"
 #include "mTableDataWindow.h"
 #include "mOtherFunction.h"
+#include "mViewportModel.h"
+#include "UiMetrics.h"
+
+//Render
+#include "mxr/view/CCSMRendWidget.h"
+#include "mxr/view/HighlightController.h"
+
+//BasicData
+#include "mMeshData.h"
+
+#include <algorithm>
+#include <QTimer>
 
 using namespace MechPreData;
 using namespace MeshPanelData;
 
 Q_DECLARE_METATYPE(std::set<int>)
 Q_DECLARE_METATYPE(MeshParam)          // 头文件
+
+namespace
+{
+    // 按面板勾选启用具体质量指标（en：指标英文名 -> 是否勾选启用）。
+    // 与指标表"默认不勾选，勾选网格类型后按需启用"的设计一致：
+    // 旧实现直接 enable_all() 把该类型全部指标全量计算，勾选多少不影响耗时。
+    void applyLineMetrics(me::LineQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.length = en.count("length") > 0;
+        s.relative_length = en.count("relative_length") > 0;
+    }
+    void applyTriMetrics(me::TriQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.edge_ratio = en.count("edge_ratio") > 0;
+        s.aspect_ratio = en.count("aspect_ratio") > 0;
+        s.radius_ratio = en.count("radius_ratio") > 0;
+        s.aspect_frobenius = en.count("aspect_frobenius") > 0;
+        s.area = en.count("area") > 0;
+        s.minimum_angle = en.count("minimum_angle") > 0;
+        s.maximum_angle = en.count("maximum_angle") > 0;
+        s.condition = en.count("condition") > 0;
+        s.scaled_jacobian = en.count("scaled_jacobian") > 0;
+        s.shape = en.count("shape") > 0;
+        s.distortion = en.count("distortion") > 0;
+        s.equiangle_skew = en.count("equiangle_skew") > 0;
+        s.normalized_inradius = en.count("normalized_inradius") > 0;
+        s.orthogonality = en.count("orthogonality") > 0;
+        s.relative_size_squared = en.count("relative_size_squared") > 0;
+        s.shape_and_size = en.count("shape_and_size") > 0;
+    }
+    void applyQuadMetrics(me::QuadQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.edge_ratio = en.count("edge_ratio") > 0;
+        s.max_edge_ratio = en.count("max_edge_ratio") > 0;
+        s.aspect_ratio = en.count("aspect_ratio") > 0;
+        s.radius_ratio = en.count("radius_ratio") > 0;
+        s.med_aspect_frobenius = en.count("med_aspect_frobenius") > 0;
+        s.max_aspect_frobenius = en.count("max_aspect_frobenius") > 0;
+        s.skew = en.count("skew") > 0;
+        s.taper = en.count("taper") > 0;
+        s.warpage = en.count("warpage") > 0;
+        s.area = en.count("area") > 0;
+        s.stretch = en.count("stretch") > 0;
+        s.minimum_angle = en.count("minimum_angle") > 0;
+        s.maximum_angle = en.count("maximum_angle") > 0;
+        s.oddy = en.count("oddy") > 0;
+        s.condition = en.count("condition") > 0;
+        s.jacobian = en.count("jacobian") > 0;
+        s.scaled_jacobian = en.count("scaled_jacobian") > 0;
+        s.shear = en.count("shear") > 0;
+        s.shape = en.count("shape") > 0;
+        s.distortion = en.count("distortion") > 0;
+        s.equiangle_skew = en.count("equiangle_skew") > 0;
+        s.orthogonality = en.count("orthogonality") > 0;
+        s.relative_size_squared = en.count("relative_size_squared") > 0;
+        s.shape_and_size = en.count("shape_and_size") > 0;
+        s.shear_and_size = en.count("shear_and_size") > 0;
+    }
+    void applyTetMetrics(me::TetQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.edge_ratio = en.count("edge_ratio") > 0;
+        s.radius_ratio = en.count("radius_ratio") > 0;
+        s.aspect_ratio = en.count("aspect_ratio") > 0;
+        s.aspect_gamma = en.count("aspect_gamma") > 0;
+        s.aspect_frobenius = en.count("aspect_frobenius") > 0;
+        s.minimum_angle = en.count("minimum_angle") > 0;
+        s.collapse_ratio = en.count("collapse_ratio") > 0;
+        s.volume = en.count("volume") > 0;
+        s.condition = en.count("condition") > 0;
+        s.jacobian = en.count("jacobian") > 0;
+        s.scaled_jacobian = en.count("scaled_jacobian") > 0;
+        s.mean_ratio = en.count("mean_ratio") > 0;
+        s.normalized_inradius = en.count("normalized_inradius") > 0;
+        s.shape = en.count("shape") > 0;
+        s.distortion = en.count("distortion") > 0;
+        s.equivolume_skew = en.count("equivolume_skew") > 0;
+        s.squish_index = en.count("squish_index") > 0;
+        s.equiangle_skew = en.count("equiangle_skew") > 0;
+        s.orthogonality = en.count("orthogonality") > 0;
+        s.relative_size_squared = en.count("relative_size_squared") > 0;
+        s.shape_and_size = en.count("shape_and_size") > 0;
+    }
+    void applyHexMetrics(me::HexQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.edge_ratio = en.count("edge_ratio") > 0;
+        s.max_edge_ratio = en.count("max_edge_ratio") > 0;
+        s.skew = en.count("skew") > 0;
+        s.taper = en.count("taper") > 0;
+        s.volume = en.count("volume") > 0;
+        s.stretch = en.count("stretch") > 0;
+        s.diagonal = en.count("diagonal") > 0;
+        s.dimension = en.count("dimension") > 0;
+        s.oddy = en.count("oddy") > 0;
+        s.med_aspect_frobenius = en.count("med_aspect_frobenius") > 0;
+        s.max_aspect_frobenius = en.count("max_aspect_frobenius") > 0;
+        s.condition = en.count("condition") > 0;
+        s.jacobian = en.count("jacobian") > 0;
+        s.scaled_jacobian = en.count("scaled_jacobian") > 0;
+        s.shear = en.count("shear") > 0;
+        s.shape = en.count("shape") > 0;
+        s.distortion = en.count("distortion") > 0;
+        s.equiangle_skew = en.count("equiangle_skew") > 0;
+        s.nodal_jacobian_ratio = en.count("nodal_jacobian_ratio") > 0;
+        s.orthogonality = en.count("orthogonality") > 0;
+        s.relative_size_squared = en.count("relative_size_squared") > 0;
+        s.shape_and_size = en.count("shape_and_size") > 0;
+        s.shear_and_size = en.count("shear_and_size") > 0;
+    }
+    void applyWedgeMetrics(me::WedgeQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.volume = en.count("volume") > 0;
+        s.edge_ratio = en.count("edge_ratio") > 0;
+        s.max_aspect_frobenius = en.count("max_aspect_frobenius") > 0;
+        s.mean_aspect_frobenius = en.count("mean_aspect_frobenius") > 0;
+        s.jacobian = en.count("jacobian") > 0;
+        s.distortion = en.count("distortion") > 0;
+        s.max_stretch = en.count("max_stretch") > 0;
+        s.scaled_jacobian = en.count("scaled_jacobian") > 0;
+        s.shape = en.count("shape") > 0;
+        s.condition = en.count("condition") > 0;
+        s.equiangle_skew = en.count("equiangle_skew") > 0;
+        s.orthogonality = en.count("orthogonality") > 0;
+    }
+    void applyPyramidMetrics(me::PyramidQualitySettings& s, const std::map<std::string, bool>& en)
+    {
+        s.volume = en.count("volume") > 0;
+        s.edge_ratio = en.count("edge_ratio") > 0;
+        s.jacobian = en.count("jacobian") > 0;
+        s.scaled_jacobian = en.count("scaled_jacobian") > 0;
+        s.shape = en.count("shape") > 0;
+        s.equiangle_skew = en.count("equiangle_skew") > 0;
+        s.orthogonality = en.count("orthogonality") > 0;
+    }
+}
 
 namespace MechMainWindow
 {
@@ -45,7 +197,7 @@ namespace MechMainWindow
         for (int i = 0; i < sizeMap.size(); i++)
         {
            QCheckBox* box = new QCheckBox(sizeMap[i]);
-           box->setChecked(true);
+           box->setChecked(false);  // 默认不勾选，勾选网格类型后按需启用
            sizeTable->setCellWidget(i,0,box);
            sizeTable->setItem(i,1, new QTableWidgetItem(MetricMap[sizeMap[i]].min)); sizeTable->item(i, 1)->setTextAlignment(Qt::AlignCenter);
            sizeTable->setItem(i,2, new QTableWidgetItem(MetricMap[sizeMap[i]].max)); sizeTable->item(i, 2)->setTextAlignment(Qt::AlignCenter);
@@ -55,6 +207,15 @@ namespace MechMainWindow
         sizeTable->setHorizontalHeaderLabels({ "检查指标",">","<" });
         sizeTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 自动拉伸
         m_sizeFold->addRow(sizeTable);
+        //表尾选择按钮：仅作用于本表；addRow(label,editor) 会把首控件放进
+        //QFormLayout 标签列被压窄，改用跨列行使两按钮等宽（同底部优化/检查行）
+        QPushButton* sizeChooseBtn = new QPushButton("全选");
+        QPushButton* sizeClearBtn = new QPushButton("清空选择");
+        sizeChooseBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        sizeClearBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_sizeFold->addRow(sizeChooseBtn, sizeClearBtn, "");
+        connect(sizeChooseBtn, &QPushButton::clicked, this, [this]() { setTableChecked(sizeTable, true); });
+        connect(sizeClearBtn, &QPushButton::clicked, this, [this]() { setTableChecked(sizeTable, false); });
 
         FoldSection* m_shapeFold = new FoldSection("角度与形状偏差", this);
         shapeTable = new QTableWidget;
@@ -63,7 +224,7 @@ namespace MechMainWindow
         for (int i = 0; i < shapeMap.size(); i++)
         {
             QCheckBox* box = new QCheckBox(shapeMap[i]);
-            box->setChecked(true);
+            box->setChecked(false);  // 默认不勾选，勾选网格类型后按需启用
             shapeTable->setCellWidget(i, 0, box);
             shapeTable->setItem(i, 1, new QTableWidgetItem(MetricMap[shapeMap[i]].min)); shapeTable->item(i, 1)->setTextAlignment(Qt::AlignCenter);
             shapeTable->setItem(i, 2, new QTableWidgetItem(MetricMap[shapeMap[i]].max)); shapeTable->item(i, 2)->setTextAlignment(Qt::AlignCenter);
@@ -72,6 +233,13 @@ namespace MechMainWindow
         shapeTable->setHorizontalHeaderLabels({ "检查指标",">","<" });
         shapeTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 自动拉伸
         m_shapeFold->addRow(shapeTable);
+        QPushButton* shapeChooseBtn = new QPushButton("全选");
+        QPushButton* shapeClearBtn = new QPushButton("清空选择");
+        shapeChooseBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        shapeClearBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_shapeFold->addRow(shapeChooseBtn, shapeClearBtn, "");
+        connect(shapeChooseBtn, &QPushButton::clicked, this, [this]() { setTableChecked(shapeTable, true); });
+        connect(shapeClearBtn, &QPushButton::clicked, this, [this]() { setTableChecked(shapeTable, false); });
        
         FoldSection* m_paramFold = new FoldSection("代数映射与稳定性", this);
         paramTable = new QTableWidget;
@@ -80,7 +248,7 @@ namespace MechMainWindow
         for (int i = 0; i < paramMap.size(); i++)
         {
             QCheckBox* box = new QCheckBox(paramMap[i]);
-            box->setChecked(true);
+            box->setChecked(false);  // 默认不勾选，勾选网格类型后按需启用
             paramTable->setCellWidget(i, 0, box);
             paramTable->setItem(i, 1, new QTableWidgetItem(MetricMap[paramMap[i]].min)); paramTable->item(i, 1)->setTextAlignment(Qt::AlignCenter);
             paramTable->setItem(i, 2, new QTableWidgetItem(MetricMap[paramMap[i]].max)); paramTable->item(i, 2)->setTextAlignment(Qt::AlignCenter);
@@ -89,14 +257,41 @@ namespace MechMainWindow
         paramTable->setHorizontalHeaderLabels({ "检查指标",">","<" });
         paramTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);  // 自动拉伸
         m_paramFold->addRow(paramTable);
+        QPushButton* paramChooseBtn = new QPushButton("全选");
+        QPushButton* paramClearBtn = new QPushButton("清空选择");
+        paramChooseBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        paramClearBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_paramFold->addRow(paramChooseBtn, paramClearBtn, "");
+        connect(paramChooseBtn, &QPushButton::clicked, this, [this]() { setTableChecked(paramTable, true); });
+        connect(paramClearBtn, &QPushButton::clicked, this, [this]() { setTableChecked(paramTable, false); });
         QFrame* horizontalLine = createHorizontalLine();
         QHBoxLayout* hlayout = new QHBoxLayout;
-        QPushButton* chooseBtn = new QPushButton("全选");      
-        QPushButton* clearBtn = new QPushButton("清空选择");      
+        //全局全选/清空已由各选项表表尾的按钮替代，保留成员实现备查
+        //QPushButton* chooseBtn = new QPushButton("全选");
+        //QPushButton* clearBtn = new QPushButton("清空选择");
+        QPushButton* optimizeBtn = new QPushButton("优化");
+        this->optimizeBtn = optimizeBtn;
         QPushButton* applyBtn = new QPushButton("检查");
-        hlayout->addWidget(chooseBtn);
-        hlayout->addWidget(clearBtn);
+        this->applyBtn = applyBtn;
+        //hlayout->addWidget(chooseBtn);
+        //hlayout->addWidget(clearBtn);
+        // 检查按钮位置恒定=并排态右半格：左半格由与优化按钮同尺寸策略的
+        // 占位 widget 顶位，优化显示时换走占位、隐藏时换回，检查原地不动
+        QWidget* optimizeGap = new QWidget;
+        optimizeGap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        this->optimizeGap = optimizeGap;
+        // 优化/检查等宽并排（Expanding 均分行宽）
+        optimizeBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        applyBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        applyBtn->setMinimumWidth(applyBtn->sizeHint().width());
+        hlayout->addWidget(optimizeGap);
+        hlayout->addWidget(optimizeBtn);
         hlayout->addWidget(applyBtn);
+        // 优化只支持四面体 sliver，未勾选"四面体"时隐藏（由占位顶左半格）
+        syncOptimizeSlot(tet->isChecked());
+        // 延迟到布局/样式生效后取"优化+检查并排"时检查按钮的实际宽度并锁死，
+        // 之后优化按钮显隐切换检查按钮宽度都不再变（以并排态宽度为准）
+        QTimer::singleShot(0, this, [this]() { updateApplyBtnWidth(); });
         mainLay->addWidget(m_defineFold);
         mainLay->addWidget(m_sizeFold);
         mainLay->addWidget(m_shapeFold);
@@ -116,13 +311,49 @@ namespace MechMainWindow
         connect(wedge, &QCheckBox::stateChanged, this, &mQualityPanel::setTableEnable);
         connect(pyramid, &QCheckBox::stateChanged, this, &mQualityPanel::setTableEnable);
         connect(applyBtn, &QPushButton::clicked, this, &mQualityPanel::analysis);
-        connect(chooseBtn, &QPushButton::clicked, this, &mQualityPanel::chooseAllCheckBox);
-        connect(clearBtn, &QPushButton::clicked, this, &mQualityPanel::clearAllCheckBox);
+        //connect(chooseBtn, &QPushButton::clicked, this, &mQualityPanel::chooseAllCheckBox);
+        //connect(clearBtn, &QPushButton::clicked, this, &mQualityPanel::clearAllCheckBox);
+        connect(optimizeBtn, &QPushButton::clicked, this, &mQualityPanel::optimizeSliver);
     }
 
     mQualityPanel::~mQualityPanel()
     {
 
+    }
+
+    void mQualityPanel::updateApplyBtnWidth()
+    {
+        if (!optimizeBtn || !applyBtn || m_applyBtnWidthLocked) return;
+        // 采样"优化+检查并排"状态下检查按钮的实际宽度作为恒定宽度。
+        // 若当前优化隐藏（未勾四面体），先临时强制显示再布局，才能拿到并排态宽度。
+        const bool wasVisible = optimizeBtn->isVisible();
+        if (!wasVisible)
+        {
+            syncOptimizeSlot(true);
+            if (QWidget* p = optimizeBtn->parentWidget())
+            {
+                p->layout()->activate();
+            }
+        }
+        const int w = applyBtn->width();
+        if (!wasVisible)
+        {
+            syncOptimizeSlot(false);
+        }
+        if (w <= 0) return;  // 面板尚未真正布局，留待下次（setTableEnable 时再试）
+        // 锁死：之后优化按钮显隐、布局重排都不再改变检查按钮宽度
+        applyBtn->setMinimumWidth(w);
+        applyBtn->setMaximumWidth(w);
+        m_applyBtnWidthLocked = true;
+    }
+
+    //优化按钮槽位显隐：显示时优化按钮占左半格、占位隐藏；
+    //隐藏时占位顶左半格，检查按钮保持右半格位置不动
+    void mQualityPanel::syncOptimizeSlot(bool showOptimize)
+    {
+        if (!optimizeBtn || !optimizeGap) return;
+        optimizeBtn->setVisible(showOptimize);
+        optimizeGap->setVisible(!showOptimize);
     }
 
     void mQualityPanel::setDisableAll()
@@ -165,36 +396,12 @@ namespace MechMainWindow
     }
     void mQualityPanel::analysis()
     {
+        if (ctx)
+        {
+            delete ctx;
+            ctx = nullptr;
+        }
         ctx = new QualityCheckContext;
-        if (line->isChecked())
-        {
-            ctx->settings.line.enable_all();
-        }
-        if (tri->isChecked())
-        {          
-            ctx->settings.tri.enable_all();
-        }
-        if (quad->isChecked())
-        {
-            ctx->settings.quad.enable_all();
-        }
-        if (tet->isChecked())
-        {
-            ctx->settings.tet.enable_all();
-        }
-        if (hex->isChecked())
-        {
-            ctx->settings.hex.enable_all();
-        }
-        if (wedge->isChecked())
-        {
-            ctx->settings.wedge.enable_all();
-        }
-        if (pyramid->isChecked())
-        {
-            ctx->settings.pyramid.enable_all();
-        }
-
         if (getCVM == nullptr) return;
         auto* modelData = getCVM->getModelData();
         if (!modelData) return;
@@ -202,15 +409,77 @@ namespace MechMainWindow
         ctx->meshData = modelData->getMeshData();
         if (!ctx->meshData) return;
 
-        meshQualityCheck(*ctx);
+        //收集勾选指标的面板阈值，供后端筛出不合格单元
+        static const std::map<QString, std::string> cnToEn = {
+            { QStringLiteral("边长比"), "edge_ratio" }, { QStringLiteral("长度"), "length" },
+            { QStringLiteral("纵横比"), "aspect_ratio" }, { QStringLiteral("Frobenius纵横比"), "aspect_frobenius" },
+            { QStringLiteral("半径比"), "radius_ratio" }, { QStringLiteral("面积"), "area" },
+            { QStringLiteral("归一化内切圆半径"), "normalized_inradius" }, { QStringLiteral("相对尺寸平方"), "relative_size_squared" },
+            { QStringLiteral("最大边长比"), "max_edge_ratio" }, { QStringLiteral("中值Frobenius纵横比"), "med_aspect_frobenius" },
+            { QStringLiteral("最大Frobenius纵横比"), "max_aspect_frobenius" }, { QStringLiteral("纵横比Gamma"), "aspect_gamma" },
+            { QStringLiteral("体积"), "volume" }, { QStringLiteral("对角线"), "diagonal" },
+            { QStringLiteral("维度"), "dimension" }, { QStringLiteral("平均Frobenius纵横比"), "mean_aspect_frobenius" },
+            { QStringLiteral("最小角"), "minimum_angle" }, { QStringLiteral("最大角"), "maximum_angle" },
+            { QStringLiteral("形状"), "shape" }, { QStringLiteral("等角偏斜"), "equiangle_skew" },
+            { QStringLiteral("形状和尺寸"), "shape_and_size" }, { QStringLiteral("偏斜度"), "skew" },
+            { QStringLiteral("锥度"), "taper" }, { QStringLiteral("翘曲度"), "warpage" },
+            { QStringLiteral("拉伸度"), "stretch" }, { QStringLiteral("剪切度"), "shear" },
+            { QStringLiteral("剪切和尺寸"), "shear_and_size" }, { QStringLiteral("坍塌比"), "collapse_ratio" },
+            { QStringLiteral("等体积偏斜"), "equivolume_skew" }, { QStringLiteral("挤压指数"), "squish_index" },
+            { QStringLiteral("最大拉伸"), "max_stretch" }, { QStringLiteral("平均比"), "mean_ratio" },
+            { QStringLiteral("条件数"), "condition" }, { QStringLiteral("缩放雅可比"), "scaled_jacobian" },
+            { QStringLiteral("畸变"), "distortion" }, { QStringLiteral("雅可比"), "jacobian" },
+            { QStringLiteral("Oddy指标"), "oddy" }, { QStringLiteral("节点雅可比比"), "nodal_jacobian_ratio" },
+            { QStringLiteral("增强型正交质量"), "orthogonality" }
+        };
+        //勾选启用的指标集合（英文名），供下面按需设置算法层开关
+        std::map<std::string, bool> enabledMetrics;
+        for (QTableWidget* table : { sizeTable, shapeTable, paramTable })
+        {
+            for (int row = 0; row < table->rowCount(); ++row)
+            {
+                QCheckBox* box = qobject_cast<QCheckBox*>(table->cellWidget(row, 0));
+                if (!box || !box->isChecked() || !box->isEnabled())
+                    continue;
+                auto it = cnToEn.find(box->text());
+                if (it == cnToEn.end())
+                    continue;
+                enabledMetrics[it->second] = true;
+                QTableWidgetItem* minItem = table->item(row, 1);
+                QTableWidgetItem* maxItem = table->item(row, 2);
+                QString minText = minItem ? minItem->text().trimmed() : QString();
+                QString maxText = maxItem ? maxItem->text().trimmed() : QString();
+                if (minText.isEmpty() && maxText.isEmpty())
+                    continue;
+                ctx->thresholds[it->second] = { minText, maxText };
+            }
+        }
 
-        mTableDataWindow::getInstance()->resetInitialTable();
+        //只计算勾选启用的指标：旧版 enable_all() 对勾选类型全量计算 20+ 项，
+        //勾选多少不影响耗时；统计表对未计算的指标行本就按空结果跳过更新
+        if (line->isChecked())
+            applyLineMetrics(ctx->settings.line, enabledMetrics);
+        if (tri->isChecked())
+            applyTriMetrics(ctx->settings.tri, enabledMetrics);
+        if (quad->isChecked())
+            applyQuadMetrics(ctx->settings.quad, enabledMetrics);
+        if (tet->isChecked())
+            applyTetMetrics(ctx->settings.tet, enabledMetrics);
+        if (hex->isChecked())
+            applyHexMetrics(ctx->settings.hex, enabledMetrics);
+        if (wedge->isChecked())
+            applyWedgeMetrics(ctx->settings.wedge, enabledMetrics);
+        if (pyramid->isChecked())
+            applyPyramidMetrics(ctx->settings.pyramid, enabledMetrics);
+
+        meshQualityCheck(*ctx);
+  
         mTableDataWindow::getInstance()->setTableTitle("质量统计");
         QStringList header;
-        header << "检查指标"<<"最大值"<<"最小值"<<"平均值";
+        header << "检查指标"<<"最大值"<<"最小值"<<"平均值"<<"不满足网格个数";
         mTableDataWindow::getInstance()->getTableWidget()->clear();
         mTableDataWindow::getInstance()->getTableWidget()->setRowCount(Metric.size());
-        mTableDataWindow::getInstance()->getTableWidget()->setColumnCount(4);
+        mTableDataWindow::getInstance()->getTableWidget()->setColumnCount(5);
 
         //第一列 各项指标
         for (int i = 0; i < Metric.size(); i++)
@@ -225,13 +494,234 @@ namespace MechMainWindow
 
         //设置最大值、最小值、平均值
         setTableMaxMin();
+
+        //最后一列：各启用指标判为不合格的单元个数，未启用阈值的指标行显示 N/A
+        for (int i = 0; i < Metric.size(); i++)
+        {
+            auto it = cnToEn.find(Metric[i]);
+            QTableWidgetItem* countItem = nullptr;
+            if (it != cnToEn.end())
+            {
+                auto countIt = ctx->badMetricCounts.find(it->second);
+                if (countIt != ctx->badMetricCounts.end())
+                    countItem = new QTableWidgetItem(QString::number(countIt->second));
+            }
+            if (!countItem)
+                countItem = new QTableWidgetItem("N/A");
+            mTableDataWindow::getInstance()->getTableWidget()->setItem(i, 4, countItem);
+        }
+
         mTableDataWindow::getInstance()->setHorizontalHeaders(header);
+        // 五列均分拉伸，占满表格窗口宽度
+        mTableDataWindow::getInstance()->getTableWidget()->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         mDockLayoutManager::getInstance()->activateDock("Table");
-       
+
+        highlightBadElements();
     }
+    void mQualityPanel::highlightBadElements()
+    {
+        if (!ctx)
+            return;
+        auto* widget = getCVM->getPreRenderWidget();
+        if (!widget)
+            return;
+        auto* meshData = getCVM->getModelData()->getMeshData();
+        if (!meshData)
+            return;
+        auto* highlightController = widget->getHighlightController();
+        if (!highlightController)
+            return;
+
+        // 先清掉上一轮检查遗留的选中态高亮
+        if (widget->getSelectionContainer() && widget->getSelectionContainer()->getMeshSelectData())
+            widget->getSelectionContainer()->getMeshSelectData()->ClearAll();
+        highlightController->clearHighlightMesh();
+
+        std::vector<RenderPickResultData> badElements;
+        auto appendBad = [&badElements](const std::vector<RenderPickResultData>& eles) { badElements.insert(badElements.end(), eles.begin(), eles.end()); };
+        appendBad(ctx->badLineElements);
+        appendBad(ctx->badTriElements);
+        appendBad(ctx->badQuadElements);
+        appendBad(ctx->badTetElements);
+        appendBad(ctx->badHexElements);
+        appendBad(ctx->badWedgeElements);
+        appendBad(ctx->badPyramidElements);
+        if (badElements.empty())
+            return;
+
+        std::vector<mxr::MeshSelectInfoData> meshSelectInfos;
+        meshSelectInfos.reserve(badElements.size());
+        for (const auto& ele : badElements)
+        {
+            mxr::MeshSelectInfoData info;
+            info.dim = meshData->getDim(ele);
+            info.part_id = ele.part_id;
+            info.data_id.element_id = ele.result_id;
+            info.data_index.face_index = -1;
+            info.depth = 0.0f;
+            meshSelectInfos.push_back(info);
+        }
+
+        auto* selectData = new mxr::MeshSelectMemoryData();
+        selectData->UpdateSelectDataByType(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::MeshElement, meshSelectInfos);
+        highlightController->updateHighlightMeshData(selectData);
+    }
+
+    void mQualityPanel::setTableChecked(QTableWidget* table, bool checked)
+    {
+        table->setUpdatesEnabled(false);  // 性能优化
+        for (int row = 0; row < table->rowCount(); ++row) {
+            QCheckBox* checkBox = qobject_cast<QCheckBox*>(table->cellWidget(row, 0));
+            if (checkBox) {
+                checkBox->setChecked(checked);
+            }
+        }
+        table->setUpdatesEnabled(true);
+    }
+    void mQualityPanel::optimize()
+    {
+        // 未先执行检查时没有不合格集合，直接返回
+        if (!ctx)
+            return;
+        auto* meshData = getCVM->getModelData()->getMeshData();
+        if (!meshData)
+            return;
+
+        // 四面体内部节点质量驱动优化（任务书第一阶段）：只动坐标、不改拓扑
+        bool meshChanged = false;
+        if (!ctx->badTetElements.empty())
+        {
+            // 判定"坏"沿用面板阈值：把 collapse_ratio 一条透传进优化器
+            TetQualityCriteria tetCriteria;
+            auto it = ctx->thresholds.find("collapse_ratio");
+            if (it != ctx->thresholds.end())
+                tetCriteria["collapse_ratio"] = it->second;
+            TetOptimizeOptions optOptions;
+            const auto stage1 = optimizeInternalTetVertices(meshData, ctx->badTetElements, tetCriteria, optOptions);
+            meshChanged = meshChanged || stage1.movedNodeCount > 0;
+
+            // 第二阶段：第一阶段平滑后仍有坏单元时，做局部拓扑交换（2-3/3-2/4-4）
+            TetTopology::TetTopologyOptions topoOptions;
+            if (it != ctx->thresholds.end())
+            {
+                bool conv = false;
+                const double v = it->second.first.toDouble(&conv);
+                if (conv) topoOptions.collapseRatioThreshold = v;
+            }
+            const auto stage2 = TetTopology::optimizeTetTopology(meshData, ctx->badTetElements, tetCriteria, topoOptions);
+            meshChanged = meshChanged ||
+                (stage2.flip23Commits + stage2.flip32Commits + stage2.flip44Commits) > 0;
+
+            // 第三阶段：拓扑交换后仍有坏单元时，做空腔重构（重连/删点/星形/插点）
+            TetCavity::TetCavityOptions cavityOptions;
+            if (it != ctx->thresholds.end())
+            {
+                bool conv = false;
+                const double v = it->second.first.toDouble(&conv);
+                if (conv) cavityOptions.collapseRatioThreshold = v;
+            }
+            const auto stage3 = TetCavity::optimizeTetCavities(meshData, ctx->badTetElements, tetCriteria, cavityOptions);
+            // AllQualified / ImprovedButResidual 都意味着至少一次提交落到了 draft
+            meshChanged = meshChanged ||
+                stage3.stopReason == TetCavity::CavityStopReason::AllQualified ||
+                stage3.stopReason == TetCavity::CavityStopReason::ImprovedButResidual;
+        }
+
+        // 其余类型（三/四边形、六面体、三棱柱、金字塔）沿用整体光滑
+        std::vector<RenderPickResultData> smoothElements;
+        auto appendSmooth = [&smoothElements](const std::vector<RenderPickResultData>& eles) { smoothElements.insert(smoothElements.end(), eles.begin(), eles.end()); };
+        appendSmooth(ctx->badTriElements);
+        appendSmooth(ctx->badQuadElements);
+        appendSmooth(ctx->badHexElements);
+        appendSmooth(ctx->badWedgeElements);
+        appendSmooth(ctx->badPyramidElements);
+        if (!smoothElements.empty())
+        {
+            GlobalMeshMessage::getInstance()->setMeshData(meshData);
+            meshSmooth(smoothElements, true, 30.0, 20);
+            meshChanged = true;
+        }
+
+        if (ctx->badTetElements.empty() && smoothElements.empty())
+            return;
+
+        // 三个优化器都没有实际改动时，坏单元集合与高亮仍然准确，跳过整轮复查
+        if (!meshChanged)
+            return;
+
+        // 清掉旧高亮后重新检查：统计表与高亮同步反映优化结果
+        auto* widget = getCVM->getPreRenderWidget();
+        if (widget && widget->getHighlightController())
+        {
+            if (widget->getSelectionContainer() && widget->getSelectionContainer()->getMeshSelectData())
+                widget->getSelectionContainer()->getMeshSelectData()->ClearAll();
+            widget->getHighlightController()->clearHighlightMesh();
+        }
+        analysis();
+    }
+
+    void mQualityPanel::optimizeSliver()
+    {
+        // 未先执行检查时没有不合格集合，直接返回
+        if (!ctx)
+            return;
+        auto* meshData = getCVM->getModelData()->getMeshData();
+        if (!meshData)
+            return;
+        if (ctx->badTetElements.empty())
+            return;
+
+        // 基于不合格单元的实际质量值推导优化推荐阈值：
+        // 对每个坏四面体计算优化器内部使用的指标（min/max 二面角、坍塌比），
+        // 取各指标的"最大值"作为优化阈值——即把当前这批坏单元里最不差的那个值
+        // 作为达标线，优化器的目标是把所有 sliver 至少拉到这个水平之上。
+        // 与面板设定的阈值相比，这个阈值由数据驱动、随坏单元分布自适应，
+        // 不会因面板阈值过严（如坍塌比 0.5）而把优化目标定到不可达。
+        TetSliver::SliverOptimizeOptions opts;
+        {
+            double maxMinDihedral = 0.0;    // 各坏单元 minDihedral 的最大值
+            double maxMaxDihedral = 0.0;    // 各坏单元 maxDihedral 的最大值
+            double maxCollapse = 0.0;       // 各坏单元 collapseRatio 的最大值
+            for (const auto& t : ctx->badTetElements)
+            {
+                const std::vector<int> nodes = meshData->getNodeIndexByID(t.part_id, t.result_id);
+                if (nodes.size() != 4) continue;
+                std::array<QVector3D, 4> p;
+                for (int i = 0; i < 4; ++i) p[i] = meshData->getVectorById(nodes[i]);
+                const auto q = TetSliver::evaluateSliverTet(p);
+                if (!q.valid) continue;
+                maxMinDihedral = std::max(maxMinDihedral, q.minDihedralDeg);
+                maxMaxDihedral = std::max(maxMaxDihedral, q.maxDihedralDeg);
+                maxCollapse = std::max(maxCollapse, q.collapseRatio);
+            }
+            if (maxMinDihedral > 0.0 && maxMinDihedral < 180.0)
+                opts.thresholds.minDihedralDeg = maxMinDihedral;
+            if (maxMaxDihedral > 0.0 && maxMaxDihedral < 180.0)
+                opts.thresholds.maxDihedralDeg = maxMaxDihedral;
+            if (maxCollapse > 0.0)
+                opts.thresholds.minCollapseRatio = maxCollapse;
+        }
+        // 合理性钳制：min 不应超过 max，坍塌比不应超过正四面体的 sqrt(2/3)
+        if (opts.thresholds.minDihedralDeg >= opts.thresholds.maxDihedralDeg)
+            opts.thresholds.minDihedralDeg = opts.thresholds.maxDihedralDeg * 0.25;
+        opts.thresholds.minCollapseRatio = std::min(opts.thresholds.minCollapseRatio, 0.8);
+
+        TetSliver::optimizeSliverTets(meshData, ctx->badTetElements, opts);
+
+        // 清掉旧高亮后重新检查：统计表与高亮同步反映优化结果
+        auto* widget = getCVM->getPreRenderWidget();
+        if (widget && widget->getHighlightController())
+        {
+            if (widget->getSelectionContainer() && widget->getSelectionContainer()->getMeshSelectData())
+                widget->getSelectionContainer()->getMeshSelectData()->ClearAll();
+            widget->getHighlightController()->clearHighlightMesh();
+        }
+        analysis();
+    }
+
     void mQualityPanel::chooseAllCheckBox()
     {
-       
+
         sizeTable->setUpdatesEnabled(false);  // 性能优化
 
         for (int row = 0; row < sizeTable->rowCount(); ++row) {
@@ -377,7 +867,13 @@ namespace MechMainWindow
     }
     void mQualityPanel::setTableEnable()
     {
-        setDisableAll();         
+        setDisableAll();
+        // 优化按钮只对四面体有意义（内部走 sliver 优化器），其它单元类型不显示
+        if (optimizeBtn)
+        {
+            syncOptimizeSlot(tet->isChecked());
+            updateApplyBtnWidth();
+        }
         if (line->isChecked())
         {
             setRowEnabled(sizeTable, std::find(sizeMap.begin(), sizeMap.end(), "长度") - sizeMap.begin(), true);
@@ -519,7 +1015,7 @@ namespace MechMainWindow
 
             setRowEnabled(paramTable, std::find(paramMap.begin(), paramMap.end(), "缩放雅可比") - paramMap.begin(), true);
             setRowEnabled(paramTable, std::find(paramMap.begin(), paramMap.end(), "雅可比") - paramMap.begin(), true);
-    
+
 
         }
         renumberVisibleRows(sizeTable);

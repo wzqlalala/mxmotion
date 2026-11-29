@@ -40,12 +40,19 @@ stdout 写 JSON-lines 强制 flush）。
 
 二期（08/09 蓝图批次 A，2026-11-12）：①缺项策略覆盖键 FR-211/212——数据集
 顶层 missing_policy_override（缺省/null/空串=一期语义；三枚举=tdrrules.
-MISSING_POLICY_ENUM），Ctx 构造期读入、_slot_policy 统一解析序（override＞
-槽级 missing_policy＞L5 全局，三处解析点共用；顺带消除图片槽两处无 L5 回退
-漂移=D3-5 已裁定行为语义变化点），M1 契约校验（非法值=条目级错误，引擎与
-tdr_validate 双消费端一次覆盖），生效告警恰 1 条（E2.6）；②R2-03 修复
-FR-261——iter_paragraph_spans 混合块（表+表外段）顶层直系 w:p 并入枚举
-（文档序并集，纯块逐字节一致）。
+MISSING_POLICY_ENUM），Ctx 构造期读入、_slot_policy 统一解析序，M1 契约校验
+（非法值=条目级错误，引擎与 tdr_validate 双消费端一次覆盖），生效告警恰 1 条
+（E2.6）；②R2-03 修复 FR-261——iter_paragraph_spans 混合块（表+表外段）
+顶层直系 w:p 并入枚举（文档序并集，纯块逐字节一致）。
+
+【BUG-303/304 修复 2026-11-20】①_slot_policy 解析序改订=槽级 missing_policy
+显式声明＞数据集 override＞L5 全局（产品口径：槽级显式声明优先，全局 override
+仅对无槽级声明槽生效；htsy 等无槽级声明容器行为零变化——旧序 override＞槽级
+曾把改版容器求解器软件名 keep_blank 覆盖写成"-"）；②章标题字面改写单趟化：
+_literal_rewrite 全部命中按原始段落一次收集（重叠防御取左缘）、自右向左改写、
+替换结果不再参与匹配（无重扫循环=结构上不可级联）——手动工况名含匹配字面
+（如"强度工况一"含"工况一"）不再 61 重前缀增殖；不含字面的常规工况名输出
+与旧实现逐字节一致（每命中恰改写一次）。
 """
 
 import bisect
@@ -128,21 +135,29 @@ def emit_stage(stage, pct, msg=""):
     sys.stdout.flush()
 
 
-def emit_failed(msg, errors=None):
-    # type: (str, Optional[List[str]]) -> None
+def emit_failed(msg, errors=None, details=None):
+    # type: (str, Optional[List[str]], Optional[List[str]]) -> None
+    # details=排障技术串（可选附加键；GUI 只读 msg+errors，附加键透传无害）
     payload = {"stage": "failed", "pct": 0, "msg": msg}
     if errors:
         payload["errors"] = errors
+    if details:
+        payload["details"] = details
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 
 class EngineError(Exception):
-    def __init__(self, msg, errors=None):
-        # type: (str, Optional[List[str]]) -> None
+    def __init__(self, msg, errors=None, details=None):
+        # type: (str, Optional[List[str]], Optional[List[str]]) -> None
+        # 【向导校验文案人话化 2026-11-19】details=排障用技术串（实现细节：
+        # slots[N].bind/键名原文），与用户可见 errors（人话句）分通道——
+        # tdr_validate 打印"[validate] 详情（排障用）"行进日志/CLI，GUI 按
+        # "  - "bullet 协议不透传（缺省 None=旧调用点零回归）
         super(EngineError, self).__init__(msg)
         self.msg = msg
         self.errors = errors or []
+        self.details = details or []
 
 
 # ---------------------------------------------------------------------------
@@ -174,14 +189,14 @@ def _check_policy_override(dataset):
     if ov is None:
         return []
     if not isinstance(ov, str):
-        return [u"missing_policy_override 必须为字符串（实测 %s）：允许值 %s，"
-                u"或缺省/null/空串=不覆盖"
+        return [u"数据集缺项策略改设（missing_policy_override）必须为文字（实测 %s）：只能填 %s 之一，"
+                u"或不填=不改设"
                 % (type(ov).__name__, " / ".join(tdrrules.MISSING_POLICY_ENUM))]
     if ov == "":
         return []
     if ov not in tdrrules.MISSING_POLICY_ENUM:
-        return [u"missing_policy_override 非法值 %r：必须为 %s 之一，"
-                u"或缺省/null/空串=不覆盖"
+        return [u"数据集缺项策略改设（missing_policy_override）取值有误 %r：只能填 %s 之一，"
+                u"或不填=不改设"
                 % (ov, " / ".join(tdrrules.MISSING_POLICY_ENUM))]
     return []
 
@@ -198,7 +213,7 @@ def load_and_verify_container(path, dataset):
         tdroox.zip_preflight(path, ENGINE_INPUT_LIMITS)   # ⓪ 内建硬下限零解压预检
         manifest_bytes = tdroox.read_entry_limited(path, "manifest.json", _MANIFEST_CAP)
     except tdroox.PackageLimitError as e:
-        raise EngineError(u"%s（S5-3 拒载）" % e)
+        raise EngineError(u"%s（超出输入规模上限，已拒绝处理）" % e)
     except Exception as e:
         raise EngineError(u"容器损坏或非 rtdoc 格式（无法按 zip 解包），请重新提炼：%s" % e)
     con = Container()
@@ -211,14 +226,14 @@ def load_and_verify_container(path, dataset):
     # manifest 自身完整性锚（CC-09：旧格式容器无锚=跳过，向后兼容）
     anchor_ok = _manifest_integrity_ok(con.manifest)
     if anchor_ok is False:
-        raise EngineError(u"manifest 完整性校验失败（manifest 被改动，请重新提炼）")
+        raise EngineError(u"manifest 完整性检查失败（manifest 被改动，请重新提炼）")
     limits = _effective_limits(con.manifest)
     try:
         if limits != ENGINE_INPUT_LIMITS:
             tdroox.zip_preflight(path, limits)   # 声明值更严时按声明口径再预检
         store_bytes = tdroox.read_package_limited(path, limits)
     except tdroox.PackageLimitError as e:
-        raise EngineError(u"%s（S5-3 拒载）" % e)
+        raise EngineError(u"%s（超出输入规模上限，已拒绝处理）" % e)
     except Exception as e:
         raise EngineError(u"容器损坏或非 rtdoc 格式（无法按 zip 解包），请重新提炼：%s" % e)
     con.store_bytes = store_bytes
@@ -238,13 +253,13 @@ def load_and_verify_container(path, dataset):
     limits = _effective_limits(con.manifest)
     total = 0
     if len(store_bytes) > limits["max_parts"]:
-        raise EngineError(u"容器部件数超输入上限（S5-3）")
+        raise EngineError(u"容器部件数超输入上限")
     for _n, v in store_bytes.items():
         total += len(v)
         if len(v) > limits["max_part_bytes"]:
-            raise EngineError(u"容器存在超单件体积上限的部件（S5-3）")
+            raise EngineError(u"容器存在超单件体积上限的部件")
     if total > limits["max_total_bytes"]:
-        raise EngineError(u"容器解压总体积超上限（S5-3）")
+        raise EngineError(u"容器解压总体积超上限")
     # SHA1 逐部件对账（E5 运行期：不符即拒载；仅资产化部件——T-01-⑤）
     bad = []
     for p in con.manifest.get("parts", []):
@@ -257,7 +272,7 @@ def load_and_verify_container(path, dataset):
         elif sha1_bytes(data) != want:
             bad.append(p.get("source_part", st))
     if bad:
-        raise EngineError(u"完整性校验失败（部件被改动，请重新提炼）：%s" % ", ".join(bad))
+        raise EngineError(u"完整性检查失败（部件被改动，请重新提炼）：%s" % ", ".join(bad))
     # 规则层加载（JSON+注释剥离）与三层校验
     try:
         con.rules = tdrrules.load_rules(store_bytes["rules/rules.json"].decode("utf-8"))
@@ -271,11 +286,17 @@ def load_and_verify_container(path, dataset):
     # 双消费端一次覆盖——09 §3）；引擎 main 侧形状预检已先行（_check_dataset_shape）
     ov_errors = _check_policy_override(dataset)
     if ov_errors:
-        raise EngineError(u"数据集覆盖键校验失败 %d 条" % len(ov_errors), ov_errors)
+        raise EngineError(u"数据集缺项策略改设项有误 %d 条" % len(ov_errors), ov_errors)
     rule_errors = tdrrules.validate_rules(con.rules, con.index, dataset)
     hard = [e for e in rule_errors if not e.is_warn]
     if hard:
-        raise EngineError(u"规则校验失败 %d 条" % len(hard), [str(e) for e in hard])
+        # 【向导校验文案人话化 2026-11-19】用户可见 msg/errors=人话头+序数+
+        # 锚点原文+原因与指引；实现细节（旧"[slots[0].bind] 锚点=…"技术串）
+        # 移入 details 分通道（tdr_validate 详情行/GUI 不透传）。"规则校验
+        # 失败 N 条"旧头无 contains() 判据引用（GUI 仅判"版本不符"）=换文案安全
+        raise EngineError(tdrrules.hard_fail_header(len(hard)),
+                          tdrrules.hard_fail_lines(hard),
+                          details=[str(e) for e in hard])
     # 块装载（与 index.blocks 一一对应）
     n_blocks = int(con.manifest.get("blocks", {}).get("count", 0))
     index_blocks = con.index.get("blocks", [])
@@ -330,7 +351,7 @@ def _verify_rels_closure(con):
             if full not in source_names:
                 problems.append(u"%s -> %s" % (store, target))
     if problems:
-        raise EngineError(u"rels 闭包校验失败（悬空引用，T-01-②）：%s"
+        raise EngineError(u"容器内部链接不完整（引用了不存在的部件，请重新提炼）：%s"
                           % "；".join(problems[:5]))
 
 
@@ -364,11 +385,57 @@ class Ctx(object):
         # type: () -> str
         return str((self.rules.get("exception_policy") or {}).get("missing_text", "-"))
 
+    def image_subs(self, key, case_i):
+        # type: (str, Optional[int]) -> List[Dict[str, Any]]
+        """【Q1 语义修订：动态子图 2026-11-19】【图片槽工况化 2026-11-20】
+        images 条目可选 subs 数组（[{"path":..., "caption":...}, ...]）——动态
+        子图槽（规则槽 subs="dynamic"）按序连续插入。匹配序与 image.<key>.path
+        同一：具体工况条目（case==当前实例工况名）优先，回退通配条目（字段级：
+        具体条目无 subs 回退通配 subs）。
+        【图片槽工况化消费契约】GUI 子图集合已按（图号槽×工况）独立组织（抓取/
+        导入落 "<key>#<序>|case|<工况>" 键→Collector 发射 case 维条目）：逐工况
+        实例化（循环章 case_i）消费**该工况自己的 subs 序列与题注**；某工况某图
+        号无子图=落该槽缺项策略（不串用其它工况的 subs——具体条目仅按工况名匹
+        配）。通配条目回退=兼容锚，仅两类合法来源：①前处理来源槽（pre 无工况维
+        =全局集合，全部工况章共享同一前处理画面）；②legacy 数据集（工况化前通配
+        存储/旧版 GUI 发射）。case_i=None（非循环章图片槽全局 pass）恒取通配
+        =非循环章全局语义。旧数据集全无 subs 字段=[]（单图旧路径零漂移）。"""
+        case_name = ""
+        if case_i is not None:
+            cases = self.dataset.get("cases") or []
+            if case_i - 1 < len(cases) and isinstance(cases[case_i - 1], dict):
+                case_name = str(cases[case_i - 1].get("name") or "")
+        specific = None   # type: Optional[Dict[str, Any]]
+        wildcard = None   # type: Optional[Dict[str, Any]]
+        for img in self.dataset.get("images") or []:
+            if img.get("key") != key:
+                continue
+            img_case = img.get("case")
+            if img_case is not None and case_name \
+                    and str(img_case) == case_name:
+                if specific is None:
+                    specific = img
+            elif img_case is None:
+                if wildcard is None:
+                    wildcard = img
+        node = specific if specific is not None else wildcard
+        subs = (node or {}).get("subs")
+        return subs if isinstance(subs, list) else []
+
     def resolve(self, bind, case_i=None):
         # type: (str, Optional[int]) -> Tuple[Optional[Any], str]
         """bind 键路径取值，返回 (value, owner_case)。实例键 case.* 经
         instance_binding 语义解析为 cases[case_i-1]；全局共享键白名单
-        （materials.*/model_stats.*/manual_fields.*/meta.*）不参与改写（C3-05）。"""
+        （materials.*/model_stats.*/manual_fields.*/meta.*）不参与改写（C3-05）。
+        【工况级 manual 槽补丁 2026-11-18】case.texts.<叶> 为 digest 工况级
+        manual 槽（循环章内 per_case 锚点）的每工况通道：本分支 case.* 前缀
+        逐段下钻 cases[case_i-1]["texts"][叶] 即消费，无新增分支——手动工况
+        （结果文件无此工况）的值同样从 cases[] 子树取（Collector 手动段
+        applyCaseExtras 同一发射面）；缺值=owner=工况名按槽级缺项策略告警，
+        不回退全局 manual_fields（绝不静默填同值，否则复现"每工况章同值"
+        误分类缺陷）。【表8 工况化 2026-11-19】case.results.stress_peak /
+        case.results.reserve_factor=表8 值列逐工况标量通道（引擎 _bind_group_cells
+        标量分支写组首行格；Collector 逐工况发射，录入>自动>null）。"""
         b = str(bind)
         ds = self.dataset
         parts = b.split(".")
@@ -390,9 +457,37 @@ class Ctx(object):
         if b.startswith("image."):
             key = parts[1] if len(parts) > 1 else ""
             field = parts[2] if len(parts) > 2 else "path"
+            # 【工况感知】images 条目可选 case 字段：具体工况条目按
+            # (key,当前实例工况名) 匹配优先，命中时 owner=工况名（缺图告警
+            # 归属相应工况）；【S2 已落实】字段级回退——具体条目存在但该字段
+            # （如 caption）缺失/为 null 时回退无 case 条目同字段取值（题注
+            # 保持，防静默丢失）。零漂移锚：旧数据集全无 case 字段=specific
+            # 恒 None，查找路径与现状逐字节一致。
+            case_name = ""
+            if case_i is not None:
+                cases = ds.get("cases") or []
+                if case_i - 1 < len(cases) and isinstance(cases[case_i - 1], dict):
+                    case_name = str(cases[case_i - 1].get("name") or "")
+            specific = None   # type: Optional[Dict[str, Any]]
+            wildcard = None   # type: Optional[Dict[str, Any]]
             for img in ds.get("images") or []:
-                if img.get("key") == key:
-                    return img.get(field), ""
+                if img.get("key") != key:
+                    continue
+                img_case = img.get("case")
+                if img_case is not None and case_name \
+                        and str(img_case) == case_name:
+                    if specific is None:
+                        specific = img
+                elif img_case is None:
+                    if wildcard is None:
+                        wildcard = img
+            if specific is not None:
+                value = specific.get(field)
+                if value is None and wildcard is not None:
+                    value = wildcard.get(field)   # S2 字段级回退（题注保持）
+                return value, case_name
+            if wildcard is not None:
+                return wildcard.get(field), ""
             return None, ""
         if b.startswith(("model_stats.", "manual_fields.", "meta.",
                          "conclusion.", "custom.")):
@@ -411,18 +506,21 @@ class Ctx(object):
 
 def _slot_policy(slot, ctx):
     # type: (Dict[str, Any], Ctx) -> str
-    """缺项策略统一解析序（08 §2.2/09 §4.2）：数据集 override（非空字符串，
-    M1 已校验枚举）→ 槽级 missing_policy → L5 exception_policy.missing_data
-    → "dash_and_warn"。三处解析点（_resolve_slot_value 文本/条件缺项、
-    process_image_slot 缺图与图片校验失败两分支）共用本入口，消除三处重复
-    判定的漂移；顺带消除旧图片槽两处无 L5 回退漂移（D3-5 已裁定：行为语义
-    变化点=图片槽缺图策略跟随 L5 全局默认；htsy 图片槽草稿显式声明 dash，
-    基线产物零变化——S6 行为语义变化点登记）。"""
-    if ctx.policy_override:
-        return ctx.policy_override
+    """缺项策略统一解析序（08 §2.2/09 §4.2；【BUG-304 解析序改订 2026-11-20】）：
+    槽级 missing_policy 显式声明（容器伴生表/向导编辑）→ 数据集 override（非空
+    字符串，M1 已校验枚举）→ L5 exception_policy.missing_data → "dash_and_warn"。
+    【产品口径】槽级显式声明优先于全局 override——override 仅对未声明槽级策略的
+    槽生效（旧序 override＞槽级 曾把改版容器求解器软件名槽级 keep_blank 覆盖写成
+    "-"）；对无槽级声明槽（htsy 全槽）两序同值=旧行为零变化回归硬门槛。三处解析
+    点（_resolve_slot_value 文本/条件缺项、process_image_slot 缺图与图片校验失败
+    两分支）共用本入口，消除三处重复判定的漂移；顺带消除旧图片槽两处无 L5 回退
+    漂移（D3-5 已裁定：行为语义变化点=图片槽缺图策略跟随 L5 全局默认；htsy 图片
+    槽草稿显式声明 dash，基线产物零变化——S6 行为语义变化点登记）。"""
     slot_policy = slot.get("missing_policy")
     if slot_policy:
         return str(slot_policy)
+    if ctx.policy_override:
+        return ctx.policy_override
     return str((ctx.rules.get("exception_policy") or {}).get("missing_data",
                                                              "dash_and_warn"))
 
@@ -482,13 +580,19 @@ def _resolve_slot_value(slot, ctx, case_i, match):
     if value is None:
         policy = _slot_policy(slot, ctx)   # FR-211 统一解析序（override>槽级>L5）
         if policy == "block_export":
-            raise EngineError(u"槽 %r 绑定键 %r 无数据且策略=block_export" % (match, bind))
+            raise EngineError(u"槽 %r 对应键 %r 无数据，缺项策略为“阻断导出”，已停止导出" % (match, bind))
         if policy == "keep_highlight":
             if owner:
                 ctx.warn_case(owner, bind)
             else:
                 ctx.warn(u"键 %r 无数据（保留原文）" % bind)
             return None, owner
+        if policy == "keep_blank":
+            # 【改版模板适配批 2026-11-19】新缺项策略 keep_blank=导出留空：
+            # 锚点替换为空串、不打警告（无 ⚠/缺项告警）、不写"-"——求解器
+            # 软件名称等"客户自行输入"槽的契约口径（tdrrules 枚举已放行，
+            # GUI 缺项显示同步为空）
+            return "", owner
         value = ctx.missing_text()
         if owner:
             ctx.warn_case(owner, bind)
@@ -699,6 +803,12 @@ def process_table_slot(block_xml, slot, ctx, case_i=None):
     columns = slot.get("columns", [])
     row_group = slot.get("row_group")
     need = _bound_row_count(slot, ctx, case_i)
+    # 【工况感知/O3】case_scope 槽矩阵叠加（cases[].tables[槽键]，槽键=
+    # anchor.match）：逐格取值顺序=矩阵文本优先→列绑定→keep_literal 不动；
+    # 行数语义=矩阵逻辑行数（B3 选项 a：case_scope 限定单行组模板，组数=
+    # 行数）；无矩阵=None=与现状路径一致。不加 grow 枚举（B4 选项 a：引擎
+    # 零消费 grow，行组增长复制源本就是末组 :721-726，Q4=A 现状已达）。
+    matrix = _case_table_matrix(slot, ctx, case_i)
     if row_group is not None:
         merge_col = int(row_group.get("merge_col", 0))
         restart_row = int(row_group.get("restart_row", 1))
@@ -717,13 +827,13 @@ def process_table_slot(block_xml, slot, ctx, case_i=None):
         for g in range(keep):
             ga, gb = group_spans[g]
             pieces.append(_bind_group_cells(tbl[ga:gb], columns, ctx, case_i, g,
-                                            merge_col))
+                                            merge_col, matrix))
         if need > len(groups):
             ga, gb = group_spans[-1]
             template_group = tbl[ga:gb]
             for g in range(len(groups), need):
                 pieces.append(_bind_group_cells(template_group, columns, ctx, case_i, g,
-                                                merge_col))
+                                                merge_col, matrix))
         new_tbl = head_xml + "".join(pieces) + tail_xml
     else:
         data_rows = slot.get("data_rows") or []
@@ -734,16 +844,67 @@ def process_table_slot(block_xml, slot, ctx, case_i=None):
         first_dr, last_dr = min(data_rows), max(data_rows)
         head_xml = tbl[:row_spans[first_dr][0]]
         tail_xml = tbl[row_spans[last_dr][1]:]
-        template_row = tbl[row_spans[first_dr][0]:row_spans[last_dr][1]]
+        # 【3b 泛化配套 2026-11-19】复制源=首数据行（多行 data_rows 声明=样本
+        # 行区域：区域整体被 need 个"首数据行"副本替换，其余样本行随区域弃用
+        # ——改版模板表5 无 vMerge 单行组语义；单行声明（htsy 表7）切片与
+        # 改前逐字节一致=零漂移）
+        template_row = tbl[row_spans[first_dr][0]:row_spans[first_dr][1]]
         pieces = []
         for _g in range(need):
-            pieces.append(_bind_row_cells(template_row, columns, ctx, case_i))
+            pieces.append(_bind_row_cells(template_row, columns, ctx, case_i,
+                                          matrix, _g))
         new_tbl = head_xml + "".join(pieces) + tail_xml
     return replace_sub(block_xml, ta, tb, new_tbl), True
 
 
+def _case_table_matrix(slot, ctx, case_i):
+    # type: (Dict[str, Any], Ctx, Optional[int]) -> Optional[Dict[str, Any]]
+    """【O3/B3 选项 a】case_scope 槽的工况表格矩阵：cases[case_i-1].tables
+    [槽键]（槽键=anchor.match），须含 rows 数组。非 case_scope/无实例上下文/
+    无矩阵=返回 None（行数与取值路径全部回退现状）。"""
+    if not slot.get("case_scope") or case_i is None:
+        return None
+    cases = ctx.dataset.get("cases") or []
+    if case_i - 1 >= len(cases) or not isinstance(cases[case_i - 1], dict):
+        return None
+    tbl_map = cases[case_i - 1].get("tables")
+    if not isinstance(tbl_map, dict):
+        return None
+    m = tbl_map.get(str((slot.get("anchor") or {}).get("match", "")))
+    if isinstance(m, dict) and isinstance(m.get("rows"), list):
+        return m
+    return None
+
+
+def _matrix_cell(matrix, r, col):
+    # type: (Dict[str, Any], int, int) -> Optional[str]
+    """【O3】矩阵格 rows[r][col]——col=物理格序（w:tc 序，非逻辑列）：
+    digest table_meta.grid_span 与 GUI 渲染/dataset 回写两侧同源对齐。
+    越界/None/空串=无覆盖（返回 None→回退列绑定/标缺）。"""
+    rows = matrix.get("rows") or []
+    if not isinstance(r, int) or r < 0 or r >= len(rows):
+        return None
+    row = rows[r]
+    if not isinstance(row, list) or col < 0 or col >= len(row):
+        return None
+    v = row[col]
+    if v is None or str(v) == "":
+        return None
+    return str(v)
+
+
 def _bound_row_count(slot, ctx, case_i):
     # type: (Dict[str, Any], Ctx, Optional[int]) -> int
+    m = _case_table_matrix(slot, ctx, case_i)
+    if m is not None:
+        # 【O3/B3 选项 a】case_scope 槽=矩阵逻辑行数（单行组模板下组数=行数，
+        # 与行组分支 need 语义对齐；无矩阵回退 1 行现状）
+        # 【两表加删行补丁 2026-11-19】行组槽（表8 形）矩阵行数例外撤销：GUI
+        # 加行/删行=界面真源（FR-10 导出=界面数据），导出组数随矩阵行数增缩——
+        # 加行超模板组数走既有末组复制机制（need>len(groups) 分支），删行=组数
+        # 收缩（materials.name 列表元素 g 越界不再导出）。GUI 矩阵行数=可见行数
+        # 同步写穿（deleted_rows 键引擎零消费），无误增组面。
+        return len(m.get("rows") or [])
     for c in slot.get("columns", []) or []:
         b = str(c.get("bind", ""))
         v, _owner = ctx.resolve(b, case_i)
@@ -781,10 +942,14 @@ def _detect_row_groups(tbl, row_spans, merge_col, restart_row):
     return groups
 
 
-def _bind_group_cells(grp, columns, ctx, case_i, g, merge_col):
-    # type: (str, List[Dict[str, Any]], Ctx, Optional[int], int, int) -> str
+def _bind_group_cells(grp, columns, ctx, case_i, g, merge_col, matrix=None):
+    # type: (str, List[Dict[str, Any]], Ctx, Optional[int], int, int, Optional[Dict[str, Any]]) -> str
     """行组各列绑定（materials 第 g 元素）：值写入组首行对应格（merge 列写
-    restart 格；其余数据列写首行格、续行格保持模板原样）；keep_literal 保留。"""
+    restart 格；其余数据列写首行格、续行格保持模板原样）。
+    【O3/R1-F3】matrix 非空（case_scope 槽）时矩阵文本优先（rows[g][col]，物理格
+    序）——keep_literal 列（未识别表头=自由格）同样先取矩阵格：非空=写入（GUI
+    自由格可编辑写穿，FR-10 导出=界面数据），空/越界=保留模板原文（不标缺不
+    告警）；None=现状路径逐字节一致。"""
     out = []
     pos = 0
     row_spans = tdroox.child_spans(grp, "w:tr")
@@ -793,14 +958,28 @@ def _bind_group_cells(grp, columns, ctx, case_i, g, merge_col):
         if ri == 0:
             for c in columns:
                 b = str(c.get("bind", ""))
-                if b == "keep_literal":
-                    continue
-                arr, _owner = ctx.resolve(b, case_i)
-                value = arr[g] if isinstance(arr, list) and g < len(arr) else None
+                col = int(c.get("col", 0))
+                value = None
+                if matrix is not None:
+                    # 【R1-F3】矩阵文本优先（含 keep_literal 列=自由格，GUI 可编辑
+                    # 写穿矩阵——此前 keep_literal 在矩阵读取前 continue，编辑值
+                    # 静默丢失；非空矩阵格=写入，空格=无覆盖）
+                    value = _matrix_cell(matrix, g, col)
+                if value is None:
+                    if b == "keep_literal":
+                        continue   # 无矩阵覆盖=保留模板原文（不标缺不告警，现状语义）
+                    arr, _owner = ctx.resolve(b, case_i)
+                    if isinstance(arr, list):
+                        value = arr[g] if g < len(arr) else None
+                    elif arr is not None:
+                        # 【表8 工况化 2026-11-19】case.* 标量通道（表8 值列=
+                        # case.results.stress_peak/reserve_factor，每工况标量）：
+                        # 组首行格写该工况标量值（行组结构全局、组间同值=该工况
+                        # 唯一采集峰值口径）；缺值走下方标缺链（"-"+"⚠"，C7 不编造）
+                        value = arr
                 if value is None:
                     ctx.warn(u"键 %r 无数据（表格标缺）" % b)
                     value = ctx.missing_text()
-                col = int(c.get("col", 0))
                 cells = tdroox.child_spans(row, "w:tc")
                 if col < len(cells):
                     ca, cb = cells[col]
@@ -813,9 +992,12 @@ def _bind_group_cells(grp, columns, ctx, case_i, g, merge_col):
     return "".join(out)
 
 
-def _bind_row_cells(row, columns, ctx, case_i):
-    # type: (str, List[Dict[str, Any]], Ctx, Optional[int]) -> str
-    """单行模板各格绑定（表7：case.* 实例键→实例值）。"""
+def _bind_row_cells(row, columns, ctx, case_i, matrix=None, row_idx=0):
+    # type: (str, List[Dict[str, Any]], Ctx, Optional[int], Optional[Dict[str, Any]], int) -> str
+    """单行模板各格绑定（表7：case.* 实例键→实例值）。【O3/R1-F3】matrix 非空
+    （case_scope 槽）时矩阵文本优先（rows[row_idx][ci]，物理格序）——keep_literal
+    列（未识别表头=自由格）同样先取矩阵格：非空=写入（GUI 自由格可编辑写穿，
+    FR-10 导出=界面数据），空/越界=保留模板原文；None=现状路径逐字节一致。"""
     case = None
     if case_i is not None:
         cases = ctx.dataset.get("cases") or []
@@ -829,20 +1011,31 @@ def _bind_row_cells(row, columns, ctx, case_i):
         for c in columns:
             if int(c.get("col", -1)) == ci:
                 b = str(c.get("bind", ""))
-                if b == "keep_literal":
-                    break
                 value = None
-                if b.startswith("case.") and case is not None:
-                    node = case
-                    value = case
-                    for seg in b.split(".")[1:]:
-                        if not isinstance(node, dict) or seg not in node:
-                            value = None
-                            break
-                        node = node[seg]
-                    value = node
-                else:
-                    value, _owner = ctx.resolve(b, case_i)
+                if matrix is not None:
+                    # 【R1-F3】矩阵文本优先（含 keep_literal 列；此前 keep_literal
+                    # 在矩阵读取前 break，编辑值静默丢失）
+                    value = _matrix_cell(matrix, row_idx, ci)
+                if value is None:
+                    if b == "keep_literal":
+                        break   # 无矩阵覆盖=保留模板原文（现状语义）
+                    if b.startswith("case.") and case is not None:
+                        node = case
+                        value = case
+                        for seg in b.split(".")[1:]:
+                            if not isinstance(node, dict) or seg not in node:
+                                value = None
+                                break
+                            node = node[seg]
+                        value = node
+                    else:
+                        value, _owner = ctx.resolve(b, case_i)
+                        # 【3b 泛化配套 2026-11-19】全局共享键列表值按行序取第
+                        # row_idx 项（materials.name 行分发，行=材料；标量键
+                        # 不受影响=htsy 表7 case.* 全标量零漂移）
+                        if isinstance(value, list):
+                            value = value[row_idx] \
+                                if row_idx < len(value) else None
                 if value is None:
                     if case is not None:
                         ctx.warn_case(str(case.get("name") or ""), b)
@@ -894,23 +1087,319 @@ def _find_table_span(block_xml):
 # M4 图片槽（三形态锚点 + 版心/格宽等比，FR-24/E7；A-06 媒体接力）
 # ---------------------------------------------------------------------------
 
+def _dyn_sub_letter(i):
+    # type: (int) -> str
+    """动态子图序号命名：0→a、1→b…25→z；≥26→s26 起（与 digest 形态2
+    旧派生键 s%d 后备口径一致）。"""
+    return chr(ord("a") + i) if i < 26 else "s%d" % (i + 1)
+
+
+# 【补丁 2026-11-20：图片高度塌陷=细带（用户实测 2026-11-19）】根因：htsy
+# 样式"文件正文"（styleId 44，图3/图4 题注锚段与失稳模态表锚点格段 pStyle
+# 皆指向它）pPr 固定行距 <w:spacing w:line="440" w:lineRule="exact"/>——行内
+# 图片在 Word/WPS 中被裁成一行高（440 twip≈0.78cm 细横带，宽全）；drawing
+# extent cx/cy 数字本身按图片像素等比正确（导出件实读证），纯显示被裁。
+_AUTOLINE_SP = '<w:spacing w:line="240" w:lineRule="auto"/>'
+
+
+def _ppr_autoline(ppr):
+    # type: (str) -> str
+    """段落 pPr 行距归一单倍自动（w:line="240" w:lineRule="auto"）：直接格式
+    压过样式面 spacing（exact 固定行距=细带根因）；已有 spacing 元素就地改
+    line/lineRule 两属性（before/after 等其余属性原样保留），无则按 CT_PPr
+    顺序插在 pStyle 之后（jc/ind/rPr 之前），无 pPr 视为传入空串补全。"""
+    if not ppr.startswith("<w:pPr>"):
+        return "<w:pPr>%s</w:pPr>" % _AUTOLINE_SP
+    m = re.search(r"<w:spacing\b[^>]*/>", ppr)
+    if m:
+        sp = m.group(0)
+        if 'w:line="' in sp:
+            sp = re.sub(r'w:line="[^"]*"', 'w:line="240"', sp)
+        else:
+            sp = sp[:-2] + ' w:line="240"/>'
+        if 'w:lineRule="' in sp:
+            sp = re.sub(r'w:lineRule="[^"]*"', 'w:lineRule="auto"', sp)
+        else:
+            sp = sp[:-2] + ' w:lineRule="auto"/>'
+        return ppr[:m.start()] + sp + ppr[m.end():]
+    pm = re.search(r"<w:pStyle\b[^>]*/>", ppr)
+    at = pm.end() if pm else len("<w:pPr>")
+    return ppr[:at] + _AUTOLINE_SP + ppr[at:]
+
+
+def _para_autoline(para):
+    # type: (str) -> str
+    """宿主段行距归一（细带修复）：有 pPr 就地补，无则紧随 <w:p…> 开标签
+    注入 <w:pPr>（段落属性必须是段首子元素）。"""
+    pm = re.search(r"<w:pPr>.*?</w:pPr>", para, re.S)
+    if pm:
+        return para[:pm.start()] + _ppr_autoline(pm.group(0)) + para[pm.end():]
+    om = re.match(r"<w:p(?:\s[^>]*)?>", para)
+    at = om.end() if om else 0
+    return para[:at] + "<w:pPr>%s</w:pPr>" % _AUTOLINE_SP + para[at:]
+
+
+def _split_pic_paras(host_para, pics, caps=None):
+    # type: (str, List[str], Optional[List[str]]) -> Tuple[str, List[str]]
+    """图组逐张独立成段（同段多图挤压面消除，2026-11-20 补丁）：首张注入
+    宿主段（行距归一后），其余各张克隆宿主段 <w:p> 开标签+pPr（同样行距
+    归一）成独立段。
+    【补丁 2026-11-20：子图题注居中+编号前缀（用户实测 2026-11-19）】caps
+    与 pics 等长对位（可为 None=无题注旧行为）：caps[i] 非空=第 i 张图所在
+    段之后紧跟其独立居中题注段（jc=center+编号前缀，_sub_caption_para 形态）；
+    空串=该子图零写入零漂移。返回（新宿主段 XML（含首图及其题注）, [后续独立
+    段/题注段 XML…]）。"""
+    at = host_para.rfind("</w:p>")
+    host2 = _para_autoline(host_para[:at] + pics[0] + host_para[at:])
+    if caps and caps[0]:
+        host2 += caps[0]
+    om = re.match(r"<w:p(?:\s[^>]*)?>", host_para)
+    open_tag = om.group(0) if om else "<w:p>"
+    pm = re.search(r"<w:pPr>.*?</w:pPr>", host_para, re.S)
+    clone_ppr = _ppr_autoline(pm.group(0)) if pm \
+        else "<w:pPr>%s</w:pPr>" % _AUTOLINE_SP
+    extras = []
+    for k, g in enumerate(pics[1:]):
+        extras.append("%s%s%s</w:p>" % (open_tag, clone_ppr, g))
+        if caps and caps[k + 1]:
+            extras.append(caps[k + 1])
+    return host2, extras
+
+
+def _sub_caption_para(letter, cap):
+    # type: (str, str) -> str
+    """子图题注段（独立成段，2026-11-20 补丁：用户实测题注未居中/缺编号
+    前缀——原实现为图后同段内联 run 无法独立居中）：pPr=单倍自动行距
+    （与图段归一同口径，防样式面 exact 残留）+<w:jc w:val="center"/>（居中
+    与模板图题风格一致）；文字=<字母>）<描述>（字母=_dyn_sub_letter 与图号
+    后缀"图6a"同源小写序；全角右括号"）"与模板"（A）失稳模态…"风格一致；
+    空描述不建段=零写入口径不变，调用方过滤）。"""
+    return (u'<w:p><w:pPr>%s<w:jc w:val="center"/></w:pPr>'
+            u'<w:r><w:t xml:space="preserve">%s）%s</w:t></w:r></w:p>'
+            % (_AUTOLINE_SP, letter, tdroox.xml_escape(cap)))
+
+
+# 【补丁 2026-11-20：图片插入位置至题注上方（用户实测 2026-11-19）】导出件
+# 实读：图3/图4 首张图落题注段内（"图3 网格划分"段含 blip、"XXX图"/"."锚行
+# 残留零图）——形态2 block_paragraph 宿主=块内末段，而 htsy 源模板该两块末段
+# 恰为题注段（blk_054=[空书签段,"XXX图"锚行,题注]、blk_058=["."锚行,题注]，
+# 模板原序=图行在前题注行在后）→ 图落题注段内/其后=题注下方。修复面=形态2
+# 宿主定位通用化：题注段=块内含 SEQ 图 域指令段（Word 题注域通用判据，
+# 不写死图号/容器）；题注段之前有先行段→宿主=其前最近非空文字段（占位锚行，
+# 首张替换锚行文字、后续子图紧随、题注行保持图序列之后=源模板原序）；
+# 题注段在块首/块内无题注段→维持旧末段行为（个别模板题注在前=不调换模板
+# 原序；xxx/xxyyyx 空段锚点块零漂移）。
+_SEQ_CAPTION_RE = re.compile(r"SEQ\s*(?:图|Figure|Fig)", re.I)
+
+
+def _para_caption_seq(para):
+    # type: (str) -> bool
+    """题注段判据（通用，不写死图号/容器）：段内域指令（w:instrText 拼接）
+    含 SEQ 图/Figure（Word 题注域 `SEQ 图 \* ARABIC` 通用形态；SEQ 表 等
+    非图题注不命中）。"""
+    instr = "".join(re.findall(r"<w:instrText[^>]*>([^<]*)</w:instrText>",
+                               para))
+    return bool(_SEQ_CAPTION_RE.search(instr))
+
+
+def _clear_para_text(para):
+    # type: (str) -> str
+    """锚点占位行文字清空（保留 pPr/rPr/书签；调用方保证段内无域指令）：
+    w:t 文本体清空、元素与属性保留（与形态1 占位字面清空同语义）；并去
+    pPr 编号（numPr）——锚行被图替换后不得残留悬挂列表号。"""
+    para = re.sub(r"(<w:t(?:\s[^>]*)?>)[^<]*(</w:t>)", r"\1\2", para)
+    para = re.sub(r"<w:numPr>.*?</w:numPr>", "", para, flags=re.S)
+    return para
+
+
+def _block_image_row(block_xml, pms):
+    # type: (str, List[Tuple[int, int]]) -> Tuple[int, bool]
+    """形态2（block_paragraph）插图宿主段定位（返回 (段序号, 是否清文字)）：
+    块内题注段=首个含 SEQ 图 域段；其之前有先行段→宿主=题注前最近非空文字
+    段（跳过纯书签空段）=模板占位锚行（"XXX图"/"."等）；仅当锚行文字为
+    占位形态（XXX 标记/纯标点/空）才清文字（非占位实文段保守不清）；锚行
+    含域指令（fldChar/instrText）不清文字。题注段在块首（ci==0）或块内无
+    题注段→返回块内文档序末段+不清（旧行为零漂移：题注在前模板维持原序、
+    xxx/xxyyyx 空段锚点块原位）。"""
+    ci = None
+    for i, (pa, pb) in enumerate(pms):
+        if _para_caption_seq(block_xml[pa:pb]):
+            ci = i
+            break
+    if ci is None or ci == 0:
+        return len(pms) - 1, False
+    ai = ci - 1
+    for j in range(ci - 1, -1, -1):
+        if tdroox.fragment_text(block_xml[pms[j][0]:pms[j][1]]).strip():
+            ai = j
+            break
+    seg = block_xml[pms[ai][0]:pms[ai][1]]
+    if "<w:fldChar" in seg or "<w:instrText" in seg:
+        return ai, False
+    txt = tdroox.fragment_text(seg).strip()
+    is_placeholder = (not txt) or ("XXX" in txt.upper()) \
+        or not txt.strip(u".。·•*×xX…~－-—_　 ")
+    return ai, is_placeholder
+
+
+def _insert_dynamic_subs(block_xml, slot, anchor, bind, subs, ctx, registry,
+                         box):
+    # type: (str, Dict[str, Any], Dict[str, Any], str, List[Dict[str, Any]], Ctx, Optional[Any], Tuple[int, int]) -> Tuple[str, Optional[bool]]
+    """【Q1 语义修订：动态子图 2026-11-19】动态子图槽连续插入：subs 条目
+    逐张魔数+可解析尺寸双校验（与单图同口径 E7/BUG-02），无效子图跳过+
+    告警（不落包不插）；有效子图按序各注册媒体关系、fit 版心/格宽等比缩放
+    后生成 drawing run 插入锚点位置（表格坐标=首格段，空段坐标=段内；形态1
+    =占位字面清空后段内）。
+    【补丁 2026-11-20：图片高度塌陷=细带（用户实测 2026-11-19）】宿主段行距
+    归一单倍自动（样式面 exact 固定行距会把行内图裁成一行高细带——extent
+    数字本身正确，纯显示被裁）；且子图**每张独立成段**（首张入宿主段，其余
+    克隆宿主 pPr 追加，消除同段多图挤压）。返回 (新 XML, True/False)
+    ——None=无一可用子图，调用方落缺项链（与单图缺图口径一致）。
+    【子图描述编辑 2026-11-19】【补丁 2026-11-20：题注居中+编号前缀（用户
+    实测）】subs[i].caption 非空=该子图所在段之后**独立居中题注段**
+    （_sub_caption_para：jc=center+文字=<字母>）<描述>，字母=当前编号
+    a/b/c… 与图号后缀"图6a"同源；空 caption=零写入零漂移）——题注段落落位
+    =模板该图号图片位置的题注语义（图下居中题注，与单图槽 image.<key>.caption
+    独立题注槽互不影响；docPr 占位 id 仍由 M5 全篇重算，文本 run 无 id 不涉）。"""
+    box_w, box_h = box
+    cell_span = None   # type: Optional[Tuple[int, int]]
+    if anchor.get("element") == "table":
+        cell_span = _find_cell_span(block_xml, anchor)
+        if cell_span is None:
+            ctx.warn(u"图片槽 %r 表格坐标未命中（%s），动态子图未插入"
+                     % (bind, anchor.get("cell")))
+            return block_xml, None
+        cell = block_xml[cell_span[0]:cell_span[1]]
+        tcw = re.search(r"<w:tcW\b[^>]*/>", cell)
+        if tcw:
+            wv = re.search(r'w:w="(\d+)"', tcw.group(0))
+            wt = re.search(r'w:type="(\w+)"', tcw.group(0))
+            # CA-16 同口径：w="0"/type="auto" 不取格宽，回退版心宽
+            if wv and int(wv.group(1)) > 0 and (not wt or wt.group(1) != "auto"):
+                box_w = int(wv.group(1)) * tdroox.TWIP_TO_EMU
+                box_h = box_w * 3
+    pics = []
+    caps = []   # 与 pics 等长对位：非空=该子图段后独立居中题注段（空描述=空串零写入）
+    for si, sub in enumerate(subs):
+        sp = str(sub.get("path") or "") if isinstance(sub, dict) else str(sub or "")
+        if not sp or not os.path.isfile(sp):
+            ctx.warn(u"图片槽 %r 子图 %s 缺图（%r），跳过"
+                     % (bind, _dyn_sub_letter(si), sp))
+            continue
+        fmt, dims = tdroox.probe_image(sp)
+        if fmt is None or fmt not in ("png", "jpeg", "bmp") or dims is None:
+            ctx.warn(u"图片槽 %r 子图 %s 图片校验未过（%r），跳过（不落包不插入）"
+                     % (bind, _dyn_sub_letter(si), sp))
+            continue
+        rid = registry.register(sp)[0] if registry is not None else "rIdImgX"
+        cx, cy = tdroox.scaled_emu(dims[0], dims[1], box_w, box_h)
+        piece = tdroox.picture_run_xml(rid, 0, cx, cy)
+        # 【子图描述编辑 2026-11-19】【补丁 2026-11-20 题注居中+编号前缀】各自
+        # 子图的题注独立成段随图写入（消费 Collector 发射的 subs[i].caption）；
+        # 编号=当前序字母（重排由上游 subs 序承载，删 b 后 c 前缀同步变 b）；
+        # 空描述=空串零写入
+        cap = str(sub.get("caption") or "").strip() if isinstance(sub, dict) else ""
+        caps.append(_sub_caption_para(_dyn_sub_letter(si), cap) if cap else "")
+        pics.append(piece)
+    if not pics:
+        return block_xml, None
+    if anchor.get("element") == "table":
+        cell_span = _find_cell_span(block_xml, anchor)
+        if cell_span is None:
+            return block_xml, None
+        ca, cb = cell_span
+        cell = block_xml[ca:cb]
+        pms = tdroox.child_spans(cell, "w:p")
+        if not pms:
+            return block_xml, None
+        pa, pb = pms[0]
+        para = cell[pa:pb]
+        # 【补丁 2026-11-20 细带修复】宿主段行距归一（exact 裁剪根因）+首张
+        # 入宿主段、其余各张独立段（同格追加，不再同段并排挤压）
+        host2, extras = _split_pic_paras(para, pics, caps)
+        new_cell = cell[:pa] + host2 + "".join(extras) + cell[pb:]
+        return replace_sub(block_xml, ca, cb, new_cell), True
+    if anchor.get("element") == "block_paragraph":
+        # 【补丁 2026-11-20 图片落位至题注上方】宿主=题注段前占位锚行
+        # （源模板原序图在上题注在下；末段兜底仅题注在块首/无题注段时走）
+        pms = iter_paragraph_spans(block_xml)
+        if not pms:
+            return block_xml, None
+        pi, clear_txt = _block_image_row(block_xml, pms)
+        pa, pb = pms[pi]
+        para = block_xml[pa:pb]
+        if clear_txt:
+            para = _clear_para_text(para)
+        host2, extras = _split_pic_paras(para, pics, caps)
+        return replace_sub(block_xml, pa, pb, host2 + "".join(extras)), True
+    # 形态 1：占位段落文本——占位字面清为空（保留 rPr）+子图组注入该段
+    target = _find_span(block_xml, str(anchor.get("match", "")))
+    if target is None:
+        ctx.warn(u"图片槽 %r 占位字面未命中（%r）" % (bind, anchor.get("match")))
+        return block_xml, None
+    _kind, pa, pb, payload = target
+    para = block_xml[pa:pb]
+    runs = tdroox.iter_runs(para)
+    run_spans = [(r.start, r.end) for r in runs]
+    if _kind == "hl":
+        para2 = tdroox.replace_span_with_single_run(
+            para, run_spans, payload["run_range"][0], payload["run_range"][1], "")
+        if para2 is None:
+            ctx.warn(u"图片槽 %r 高亮跨度跨包装边界，合并拒绝（原样保留 CC-05）" % bind)
+            return block_xml, None
+    else:
+        para2 = tdroox.rewrite_runs_with_text(para, run_spans, payload, "")
+    at = para2.rfind("</w:p>")
+    # 【补丁 2026-11-20 细带修复】宿主段行距归一+首张入宿主段、其余各张
+    # 独立段（克隆宿主段 pPr，图号段居中/样式随宿主）
+    host2, extras = _split_pic_paras(para2, pics, caps)
+    return replace_sub(block_xml, pa, pb, host2 + "".join(extras)), True
+
+
 def process_image_slot(block_xml, slot, ctx, case_i=None, registry=None,
                        box=(tdroox.DEFAULT_BODY_WIDTH_EMU, tdroox.DEFAULT_BODY_WIDTH_EMU * 3)):
     # type: (str, Dict[str, Any], Ctx, Optional[int], Optional[Any], Tuple[int, int]) -> Tuple[str, bool]
     """形态1=占位段落文本（match：替换占位字面为图）；形态2=空段落坐标
-    （block_paragraph：块即目标空段）；形态3=表格坐标（table_match+cell：
-    图入空单元格，caption_cell 子题注格不动——其高亮由收口清除）。缺图走
+    （block_paragraph：块即目标段——【补丁 2026-11-20 图片落位至题注上方】
+    块内含 SEQ 图 域题注段且其前有占位锚行时宿主=题注前锚行（图在题注上方
+    =源模板原序），末段仅题注在块首/无题注段时兜底零漂移）；形态3=表格坐标
+    （table_match+cell：图入空单元格，caption_cell 子题注格不动——其高亮由
+    收口清除）。缺图走
     missing_policy（形态1 dash=占位文本标缺；其余留空+告警）。图片文件先经
     魔数+可解析尺寸双校验（E7/BUG-02，C12-Q-03），不过=阻断该槽+区分文案
-    告警，不落包不插 drawing。"""
+    告警，不落包不插 drawing。
+    【Q1 语义修订：动态子图 2026-11-19】规则槽 subs="dynamic"（digest 合并
+    产出的单一动态子图槽）：dataset images[] 条目 subs 数组（path+caption
+    按 a/b/c… 序）在锚点位置**连续插入 N 张**（_insert_dynamic_subs）；
+    0 张/全无效=按缺项策略（与单图口径一致）。无 subs 字段旧数据集=单图
+    旧路径逐字节一致（零漂移锚）。"""
     anchor = slot.get("anchor") or {}
     bind = str(slot.get("bind", ""))
     value, owner = ctx.resolve(bind, case_i)
     size_policy = (slot.get("size") or {}).get("policy", "fit_section_width")
+    # 【动态子图】分支先行：subs 非空→连续插入返回；无一可用→落缺项链
+    # 【补丁 2026-11-20：图号位子图缺插+逐章同图（用户实测 2026-11-19）】触发面
+    # 由"规则槽 subs="dynamic" 标记"扩为"标记声明 或 数据面该（键×工况）确有
+    # subs 数组"——GUI 图号槽 2026-11-19 补丁起不再区分 digest 标记（figureNo
+    # 槽一律动态行组，子图键 <key>#<序>[|case|<工况>] 归并 subs 发射），老容器
+    # 规则面（htsy fig3/fig4 槽无标记）未随升级：引擎此前对无标记槽走单图路径
+    # 消费孤儿子图桶兜底 path=首张子图→每锚点恰插 1 张（图3 截 4 张只落 1）、
+    # pre 通配槽（fig4）逐工况章落同一张。数据面 subs 在=按子图序列连续插入
+    # （消费面与发射面契约对齐）；无 subs 旧单图数据集/非图号槽走原单图路径
+    # 逐字节一致（零漂移锚）。_bkey 缺段防御：bind 无键段时恒 []（同原查空语义）。
+    _bkey = bind.split(".")[1] if bind.count(".") >= 2 else ""
+    _subs = ctx.image_subs(_bkey, case_i) if _bkey else []
+    if str(slot.get("subs") or "") == "dynamic" or _subs:
+        if _subs:
+            out, ok = _insert_dynamic_subs(block_xml, slot, anchor, bind,
+                                           _subs, ctx, registry, box)
+            if ok is not None:
+                return out, ok
+        # 0 张/全无效：value 通常缺→走下方缺项策略（口径与单图一致）
     if value is None or not os.path.isfile(str(value)):
         policy = _slot_policy(slot, ctx)   # FR-211 统一解析序（override>槽级>L5）
         if policy == "block_export":
-            raise EngineError(u"图片槽 %r 缺图且策略=block_export（%r）" % (bind, value))
+            raise EngineError(u"图片槽 %r 缺图，缺项策略为“阻断导出”，已停止导出（%r）" % (bind, value))
         if owner:
             ctx.warn_case(owner, bind)
         else:
@@ -937,7 +1426,7 @@ def process_image_slot(block_xml, slot, ctx, case_i=None, registry=None,
     if reason is not None:
         policy = _slot_policy(slot, ctx)   # FR-211 统一解析序（override>槽级>L5）
         if policy == "block_export":
-            raise EngineError(u"图片槽 %r %s 且策略=block_export（%r）"
+            raise EngineError(u"图片槽 %r %s，缺项策略为“阻断导出”，已停止导出（%r）"
                               % (bind, reason, value))
         ctx.warn(u"图片槽 %r %s，已阻断该槽（不落包不插入），其余槽继续：%r"
                  % (bind, reason, value))
@@ -974,13 +1463,25 @@ def process_image_slot(block_xml, slot, ctx, case_i=None, registry=None,
         pa, pb = pms[0]
         para = cell[pa:pb]
         at = para.rfind("</w:p>")
-        new_para = para[:at] + pic + para[at:]
+        # 【补丁 2026-11-20 细带修复】单图同病同治：宿主段行距归一（样式面
+        # exact 固定行距会把行内图裁成一行高细带，extent 数字本身正确）
+        new_para = _para_autoline(para[:at] + pic + para[at:])
         return replace_sub(block_xml, ca, cb, replace_sub(cell, pa, pb, new_para)), True
     if anchor.get("element") == "block_paragraph":
-        at = block_xml.rfind("</w:p>")
-        if at < 0:
+        # 【补丁 2026-11-20 图片落位至题注上方】单图同口径：宿主=题注段前
+        # 占位锚行（末段兜底仅题注在块首/无题注段时走，零漂移锚）
+        pms = iter_paragraph_spans(block_xml)
+        if not pms:
             return block_xml, False
-        return block_xml[:at] + pic + block_xml[at:], True
+        pi, clear_txt = _block_image_row(block_xml, pms)
+        pa, pb = pms[pi]
+        para = block_xml[pa:pb]
+        if clear_txt:
+            para = _clear_para_text(para)
+        at = para.rfind("</w:p>")
+        # 【补丁 2026-11-20 细带修复】单图宿主段行距归一（同细带根因）
+        new_para = _para_autoline(para[:at] + pic + para[at:])
+        return replace_sub(block_xml, pa, pb, new_para), True
     # 形态 1：占位段落文本——占位字面清为空（保留 rPr）+图注入该段
     target = _find_span(block_xml, str(anchor.get("match", "")))
     if target is None:
@@ -999,7 +1500,8 @@ def process_image_slot(block_xml, slot, ctx, case_i=None, registry=None,
     else:
         para2 = tdroox.rewrite_runs_with_text(para, run_spans, payload, "")
     at = para2.rfind("</w:p>")
-    para2 = para2[:at] + pic + para2[at:]
+    # 【补丁 2026-11-20 细带修复】单图宿主段行距归一（同细带根因）
+    para2 = _para_autoline(para2[:at] + pic + para2[at:])
     return replace_sub(block_xml, pa, pb, para2), True
 
 
@@ -1113,7 +1615,7 @@ def instantiate_loop(blocks, loop_rule, slot_targets, ctx, registry, box):
             end = i
             break
     if start is None or end is None:
-        raise EngineError(u"循环章 template_range 解析失败（%r→%r）" % (from_h, to_h))
+        raise EngineError(u"循环章范围声明无法解析（%s→%s），请重新提炼" % (from_h, to_h))
     # ① 死子节剔除区间（子节标题块→下一标题块前）
     excluded = set()
     for name in loop_rule["template_range"].get("exclude_subsections", []) or []:
@@ -1372,26 +1874,64 @@ def _renumber_leading_number(xml, new_number, number_pat):
 def _literal_rewrite(xml, literal, case_name):
     # type: (str, str, str) -> str
     """④ 非高亮字面改写（R-d 域回避）：跨 run 拼接匹配（w:br/w:tab 与域体
-    为边界）仅命中非高亮文本 run；命中 run 序列文本改写、run 结构与 rPr 保持。"""
+    为边界）仅命中非高亮文本 run；命中 run 序列文本改写、run 结构与 rPr 保持。
+    【BUG-303 单趟化 2026-11-20】旧实现"改一段→重扫→再改"（≤64 次循环）——
+    实例工况名包含匹配字面（如"强度工况一"含"工况一"）时替换产物仍命中字面，
+    级联再改写致章标题/TOC 缓存 61 重前缀增殖。单趟语义：各段全部命中按**原始
+    段落**一次收集（重叠命中防御过滤=取左缘）、自右向左改写（前序命中坐标不受
+    影响）、段间编辑自后向前回写（前段偏移不受影响）——替换结果不再参与匹配，
+    无重扫循环=结构上不可级联（防递归护栏）；不含字面的常规工况名输出与旧实现
+    逐字节一致（每命中恰改写一次）。"""
     if not literal or not case_name or literal == case_name:
         return xml
-    for _attempt in range(64):
-        target = None
-        for pa, pb in iter_paragraph_spans(xml):
-            para = xml[pa:pb]
-            if literal not in tdroox.fragment_text(para):
-                continue
-            runs = tdroox.iter_runs(para)
-            hits = tdroox.match_literal_in_runs(runs, literal)
-            if hits:
-                run_spans = [(r.start, r.end) for r in runs]
-                new_para = tdroox.rewrite_runs_with_text(para, run_spans, hits[0], case_name)
-                target = (pa, pb, new_para)
-                break
-        if target is None:
-            return xml
-        xml = replace_sub(xml, target[0], target[1], target[2])
+    edits = []   # type: List[Tuple[int, int, str]]   # (pa, pb, 改写后段落)
+    for pa, pb in iter_paragraph_spans(xml):
+        para = xml[pa:pb]
+        if literal not in tdroox.fragment_text(para):
+            continue
+        runs = tdroox.iter_runs(para)
+        hits = tdroox.match_literal_in_runs(runs, literal)
+        if not hits:
+            continue
+        kept = _literal_hits_single_pass(runs, hits)
+        run_spans = [(r.start, r.end) for r in runs]
+        for hit in reversed(kept):
+            para = tdroox.rewrite_runs_with_text(para, run_spans, hit, case_name)
+        edits.append((pa, pb, para))
+    for pa, pb, para in reversed(edits):
+        xml = replace_sub(xml, pa, pb, para)
     return xml
+
+
+def _literal_hits_single_pass(runs, hits):
+    # type: (List[Any], List[Tuple[int, int, int, int]]) -> List[Tuple[int, int, int, int]]
+    """BUG-303 防递归护栏配套：命中重叠过滤（段内拼接坐标系）。match_literal_
+    in_runs 允许自重叠命中继续枚举（防御相接占位）——单趟改写下重叠命中按原始
+    坐标自右向左应用会互相踩踏，防御性只留互不重叠集（同位取左缘）；常规模板
+    字面（如"工况一"）不存在自重叠，本过滤恒空转=回归零漂移。"""
+    seg_off = []   # 每 run 段内拼接文本起点（None=拼接边界 run：域体/高亮/无文本）
+    base = 0
+    for r in runs:
+        if (r.fld is not None or r.instr is not None
+                or not r.has_text or r.highlight):
+            seg_off.append(None)
+            base = 0
+        else:
+            seg_off.append(base)
+            base += len(r.text)
+    kept = []            # type: List[Tuple[int, int, int, int]]
+    kept_end = -1        # 已收命中段内拼接终点（互斥下界）
+    for hit in hits:
+        i0 = hit[0]
+        base0 = seg_off[i0]
+        if base0 is None:
+            continue     # 防御：匹配器不产边界 run 命中（恒不达）
+        g0 = base0 + hit[2]
+        if g0 < kept_end:
+            continue     # 与已收命中重叠（自重叠字面防御）——丢弃取左缘
+        kept.append(hit)
+        kept_end = base0 + hit[3]
+    return kept
 
 
 def _caption_implicit(xml, literal, case_name):
@@ -1804,7 +2344,7 @@ def package_doc(con, blocks, registry, dataset):
         if full not in parts:
             missing.append(t)
     if missing:
-        raise EngineError(u"输出包 rels 悬空（阻断，T-01-③）：%s" % "; ".join(missing[:5]))
+        raise EngineError(u"输出文件内部链接不完整（引用缺失，已中止导出）：%s" % "; ".join(missing[:5]))
     # 输出侧 sanity 收口（CC-04/CC-05/CC-09 共用兜底面，E5 结构性损坏阻断）：
     # document.xml 落包前 expat 解析自检（任何手术引入的畸形=拒载零产出，
     # rc 如实反映失败）；[Content_Types].xml 必须非空且可解析。
@@ -1816,7 +2356,7 @@ def package_doc(con, blocks, registry, dataset):
         try:
             parser.Parse(data, True)
         except expat.ExpatError as e:
-            raise EngineError(u"输出包 %s 结构性损坏（well-formed 自检失败，阻断）：%s"
+            raise EngineError(u"输出文件 %s 结构性损坏（XML 格式自检未通过，已中止）：%s"
                               % (part_name, e))
     return parts
 
@@ -1987,8 +2527,8 @@ def _check_dataset_shape(dataset):
                 raise EngineError(u"数据集 cases[%d] 必须为对象（实测 %s）"
                                   % (i, type(c).__name__))
         if len(cases) > MAX_CASES:
-            raise EngineError(u"数据集工况数 %d 超上限 %d（导出耗时随工况数超线性"
-                              u"增长，将超界面超时限制；请拆分项目或分批导出）"
+            raise EngineError(u"数据集工况数 %d 超上限 %d（工况越多导出耗时增长越快"
+                              u"，会超出界面等待上限；请拆分项目或分批导出）"
                               % (len(cases), MAX_CASES))
     mats = dataset.get("materials")
     if mats is not None:
@@ -2042,7 +2582,7 @@ def main(argv):
     except EngineError as e:
         # CC-13：数据集非法也必须发结构化 failed 行（旧实现裸 raise 冒出 main）
         _cleanup(tmp_path)
-        emit_failed(e.msg, e.errors)
+        emit_failed(e.msg, e.errors, getattr(e, "details", None))
         sys.stderr.write(u"[error] %s\n" % e.msg)
         return 1
     except ValueError as e:
@@ -2104,10 +2644,15 @@ def main(argv):
         return 0
     except EngineError as e:
         _cleanup(tmp_path)
-        emit_failed(e.msg, e.errors)
+        emit_failed(e.msg, e.errors, getattr(e, "details", None))
         sys.stderr.write(u"[error] %s\n" % e.msg)
         for er in e.errors:
             sys.stderr.write(u"  - %s\n" % er)
+        # 【向导校验文案人话化 2026-11-19】排障技术串回 stderr 日志（CLI/负例
+        # 判据面不丢实现细节）；GUI 试导出只解析 stdout JSON-lines（msg/errors
+        # 人话通道）不受影响
+        for dt in getattr(e, "details", None) or []:
+            sys.stderr.write(u"  [detail] %s\n" % dt)
         return 1
     except Exception as e:
         _cleanup(tmp_path)

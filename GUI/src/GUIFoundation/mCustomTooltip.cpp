@@ -1,6 +1,7 @@
 #include "mCustomTooltip.h"
 #include "ui_mCustomTooltip.h"
 #include "UiPalette.h"
+#include "UiMetrics.h"
 
 using namespace MxFunctions;
 
@@ -100,7 +101,7 @@ namespace MechMainWindow
         // 底色/边框随主题（UiPalette surface/border）
         p.setBrush(UiPalette::surface());
         p.setPen(QPen(UiPalette::border(), 1));
-        p.drawRoundedRect(rect(), 6, 6);
+        p.drawRoundedRect(rect(), UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
     }
 
     void mCustomTooltip::refreshTheme()

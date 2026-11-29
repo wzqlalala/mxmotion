@@ -12,6 +12,7 @@
 #include <QDebug>
 #include "mMechGlobalSignals.h"
 #include "default.h"
+#include "UiMetrics.h"
 
 namespace MechCommon
 {
@@ -50,28 +51,28 @@ namespace MechCommon
             btnLayout->setSpacing(4);
 
             m_choiceBtn = new QPushButton("请选择", this);
-            m_choiceBtn->setFixedSize(124, 24);
-            m_choiceBtn->setStyleSheet(R"(
+            m_choiceBtn->setFixedSize(124, MxFunctions::UiMetrics::controlHeight());
+            m_choiceBtn->setStyleSheet(QString(R"(
                 QPushButton {
                     text-align: left;
                     padding-left: 8px;
                     border: 1px solid black;
-                    border-radius: 5px;
+                    border-radius:%1px;
                     background-color: #E6F2FF;
                     color: #0078D7;
                 }
-            )");
+            )").arg(MxFunctions::UiMetrics::zoneRadius()));
 
             m_applyBtn = new QPushButton("应用", this);
-            m_applyBtn->setFixedSize(40, 24);
-            m_applyBtn->setStyleSheet(R"(
+            m_applyBtn->setFixedSize(40, MxFunctions::UiMetrics::controlHeight());
+            m_applyBtn->setStyleSheet(QString(R"(
                 QPushButton {
                     border: 1px solid #ccc;
-                    border-radius: 5px;
+                    border-radius:%1px;
                     background-color: #f5f5f5;
                     color: #000000;
                 }
-            )");
+            )").arg(MxFunctions::UiMetrics::zoneRadius()));
 
             btnLayout->addWidget(m_choiceBtn);
             btnLayout->addWidget(m_applyBtn);
@@ -79,16 +80,16 @@ namespace MechCommon
 
             m_contentEdit = new QLineEdit(this);
             m_contentEdit->setReadOnly(true);
-            m_contentEdit->setFixedSize(168, 24);
+            m_contentEdit->setFixedSize(168, MxFunctions::UiMetrics::controlHeight());
             m_contentEdit->setPlaceholderText("暂无生成内容");
-            m_contentEdit->setStyleSheet(R"(
+            m_contentEdit->setStyleSheet(QString(R"(
                 QLineEdit {
                     border: 1px solid #ccc;
-                    border-radius: 5px;
+                    border-radius:%1px;
                     background-color: #ffffff;
                     padding: 2px 8px;
                 }
-            )");
+            )").arg(MxFunctions::UiMetrics::zoneRadius()));
             mainLayout->addWidget(m_contentEdit);
 
             setFixedWidth(168);
@@ -164,15 +165,15 @@ namespace MechCommon
             else {
                 m_applyBtn->setEnabled(false);
                 m_choiceBtn->setText("点击去选择");
-                m_choiceBtn->setStyleSheet(R"(
+                m_choiceBtn->setStyleSheet(QString(R"(
                     QPushButton {
                         border: 1px solid #ccc;
-                        border-radius: 3px;
+                        border-radius:%1px;
                         background-color: #ffffff;
                         padding: 2px 8px;
                         color: #409EFF;
                     }
-                )");
+                )").arg(MxFunctions::UiMetrics::zoneRadius()));
                 m_contentEdit->setEnabled(true);
                 if (m_pickingStateCallback) m_pickingStateCallback(false);
             }
@@ -267,44 +268,44 @@ namespace MechCommon
             case LineStatus::ActivatedNoObject:
                 m_applyBtn->setEnabled(false);
                 m_choiceBtn->setText("请选择");
-                m_choiceBtn->setStyleSheet(R"(
+                m_choiceBtn->setStyleSheet(QString(R"(
                     QPushButton {
                         border: 1px solid black;
-                        border-radius: 5px;
+                        border-radius:%1px;
                         background-color: #E6F2FF;
                         padding: 2px 8px;
                         text-align: left;
                         color: #0078D7;
                     }
-                )");
+                )").arg(MxFunctions::UiMetrics::zoneRadius()));
                 break;
             case LineStatus::ActivatedHasObject:
                 m_applyBtn->setEnabled(m_points.size() == 2 || m_hasTempLine);
                 m_choiceBtn->setText(QString("已选%1个").arg(m_pickCount));
-                m_choiceBtn->setStyleSheet(R"(
+                m_choiceBtn->setStyleSheet(QString(R"(
                     QPushButton {
                         border: 1px solid black;
-                        border-radius: 3px;
+                        border-radius:%1px;
                         background-color: #eeeeee;
                         padding: 2px 8px;
                         text-align: left;
                         color: #000000;
                     }
-                )");
+                )").arg(MxFunctions::UiMetrics::zoneRadius()));
                 break;
             case LineStatus::HasValueInactivated:
                 m_applyBtn->setEnabled(false);
                 m_choiceBtn->setText(QString("已选%1个").arg(m_pickCount));
-                m_choiceBtn->setStyleSheet(R"(
+                m_choiceBtn->setStyleSheet(QString(R"(
                     QPushButton {
                         border: 1px solid #f8a8a8;
-                        border-radius: 3px;
+                        border-radius:%1px;
                         background-color: #ffd6d6;
                         padding: 2px 8px;
                         text-align: left;
                         color: #000000;
                     }
-                )");
+                )").arg(MxFunctions::UiMetrics::zoneRadius()));
                 break;
             }
         }

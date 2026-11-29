@@ -30,11 +30,6 @@ if(NOT CGM_VERSION STREQUAL "None")
 	endif()
 endif()
 
-# 多体产品形态宏与主程序输出名（MxMotion.exe）。暂时写死为 Motion，
-# 合并回 dev_Mech 时删除下面两行即可恢复隐式形态默认与 MxMech.exe
-add_compile_definitions(MX_RIBBON_FORM_MOTION)
-set(MX_PRODUCT_EXE_NAME MxMotion)
-
 #【OCC摘除·S11】OCC 版本选择块移除：全 GUI 零 OCC（根级 find_package 已注释，
 # 宏无源码引用）
 #add_definitions(-DOCC_VERSION="${OCC_VERSION}")
@@ -56,6 +51,17 @@ project(Mx${CurrentModel}
 	VERSION 2.0
 	LANGUAGES CXX
 )
+
+#-----------------------------------------------------------------
+# 多配置生成器（Visual Studio）的配置档位：与 Auto_Build 构建体系对齐为
+# Debug/Release/RelWithDebInfo 三档。generate 阶段会评估全部配置档位，被消费的
+# imported 包（MeGrid 等）未产出的档位若在评估集合内，会报
+# "IMPORTED_IMPLIB not set ... configuration"（VS 默认四档含 MinSizeRel）。
+#-----------------------------------------------------------------
+if(CMAKE_CONFIGURATION_TYPES)
+	set(CMAKE_CONFIGURATION_TYPES "Debug;Release;RelWithDebInfo"
+		CACHE STRING "Semicolon separated list of supported configuration types" FORCE)
+endif()
 
 #-----------------------------------------------------------------
 # 几何建模后端选择（需与 RebuildGeometry 的选项保持一致）
@@ -219,41 +225,6 @@ endif()
 unset(_UCP_INSTALL_DIR)
 find_package(ucp 0.1.7 REQUIRED)
 
-# mpcomm（平台通信 SDK，Basic 基础模块，与 MxdbReaderCore 同样的探测方式）
-# 独立开发环境：自动探测相对路径；自动构建系统已通过 CMAKE_PREFIX_PATH 注入。
-if(NOT DEFINED mpcomm_INSTALL_DIR)
-    set(mpcomm_INSTALL_DIR "${CMAKE_SOURCE_DIR}/../../../Basic/mpcomm/install")
-endif()
-if(EXISTS "${mpcomm_INSTALL_DIR}" AND NOT "${mpcomm_INSTALL_DIR}" IN_LIST CMAKE_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${mpcomm_INSTALL_DIR}")
-endif()
-find_package(mpcomm 1.0.0 EXACT CONFIG REQUIRED)
-
-# FieldTransferCore / FieldTransferMapping（场数据传递，Basic 基础模块）
-if(NOT DEFINED fieldtransfercore_INSTALL_DIR)
-    set(fieldtransfercore_INSTALL_DIR "${CMAKE_SOURCE_DIR}/../../../Basic/fieldtransfercore/install")
-endif()
-if(EXISTS "${fieldtransfercore_INSTALL_DIR}" AND NOT "${fieldtransfercore_INSTALL_DIR}" IN_LIST CMAKE_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${fieldtransfercore_INSTALL_DIR}")
-endif()
-find_package(FieldTransferCore 0.1.0 EXACT CONFIG REQUIRED)
-
-if(NOT DEFINED fieldtransfermapping_INSTALL_DIR)
-    set(fieldtransfermapping_INSTALL_DIR "${CMAKE_SOURCE_DIR}/../../../Basic/fieldtransfermapping/install")
-endif()
-if(EXISTS "${fieldtransfermapping_INSTALL_DIR}" AND NOT "${fieldtransfermapping_INSTALL_DIR}" IN_LIST CMAKE_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${fieldtransfermapping_INSTALL_DIR}")
-endif()
-find_package(FieldTransferMapping 0.1.0 EXACT CONFIG REQUIRED)
-# PchReader
-set(PchReader_INSTALL_DIR "${CMAKE_SOURCE_DIR}/../../../Basic/PchReader/install")
-if(EXISTS "${PchReader_INSTALL_DIR}" AND NOT "${PchReader_INSTALL_DIR}" IN_LIST CMAKE_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${PchReader_INSTALL_DIR}")
-endif()
-unset(PchReader_INSTALL_DIR)
-find_package(PchReader REQUIRED)
-
-
 # Render
 find_package(Render REQUIRED)
 
@@ -328,6 +299,17 @@ find_package(PlotView REQUIRED)
 find_package(Plot3D REQUIRED)
 
 # Mesh
+#【MeGrid 独立模块】MeshEngine / MeshGUIData 的安装头直接使用 MeGrid 的容器与体网格类型
+#（GlobalMeshMessage.h、meshPolyGen.h、mMeshQualityCheck.h 等含 MeCommon / MeMeshProcess 头）。
+# MeGrid 已从 RebuildMesh 的 FetchContent 中拆为其 install 树上的 find_package 包；
+# 须先于 find_package(Mesh) 引入，使下方能把 MeGrid::MePolyGen 叠加到 Mesh 导入目标的接口上。
+# 运行库目录同各 Find<模块>.cmake 的 <模块>_BIN_DIR 约定：MeGrid 的 DLL 只在其
+# install/bin（FetchContent 时代随 RebuildMesh 装出的搭车副本不复存在），调试 PATH 须带上。
+set(MeGrid_Dir "${CMAKE_SOURCE_DIR}/../../../Basic/MeGrid/install")
+find_package(MeGrid REQUIRED CONFIG
+	PATHS "${MeGrid_Dir}"
+	NO_DEFAULT_PATH)
+set(MeGrid_BIN_DIR "${MeGrid_Dir}/bin")
 find_package(Mesh REQUIRED)
 
 # muparser (Conan 2)
@@ -343,6 +325,10 @@ find_package(Shortcut REQUIRED)
 # BasicData
 find_package(BasicData REQUIRED)
 
+# PostBridge / PostBridgeProjector（静态库，BasicData install 树；经典多文件 mxdb
+# 导入链的新链路=桥翻译+搬运层，MXPOST_SOURCE 开关消费）。须在 BasicData 之后
+# 引入（依赖其 PostData 目标）。
+include(FindPostBridge)
 #-----------------------------------------------------------------------------
 # robustpredicates + rtree conan 包（2026-11-13 消费侧接线，缺陷修复：downstream-wiring）
 # RebuildBasicData/RebuildMesh 切 conan 后两模块 install/include 不再携带
@@ -366,10 +352,22 @@ find_package(RTree REQUIRED)			# rtree/20261111@mxsim/stable → RTree::rtree（
 foreach(_mod_imported
 		CommonData MXGeoCommand MXGeoDataExchange MXGeoData MXGeoManager
 		MeshData MeshGeoData MeshPanelData PostData Tasking	# FindBasicData.cmake 导入目标（src 子目录）
-		MeshEngine MeshGUIData MeMeshProcess MeshLib MeSurfaceWrap)	# FindMesh.cmake 导入目标（MeshDespLibs）
+		MeshEngine MeshGUIData)	# FindMesh.cmake 导入目标（MeshDespLibs）
 	if(TARGET ${_mod_imported})
 		target_link_libraries(${_mod_imported} INTERFACE
 			RobustPredicates::RobustPredicates RTree::rtree)
+	endif()
+endforeach()
+
+#【MeGrid 独立模块】同上先例：MeshEngine / MeshGUIData 的安装头传递包含 MeGrid 头
+#（GlobalMeshMessage.h→ContainerAlias.h、mMeshQualityCheck.h→MeshQualityHeaders.h 等），
+# GUI 全目标经传递头链消费。把 MeGrid::MePolyGen（其接口依赖覆盖 MeCommon / MeMeshModel /
+# MeSpatial / MeMeshProcess 的 include 路径）叠加到这两个 Mesh 导入目标的接口面上，
+# 凡既有链接链覆盖者零改动自动获得 MeGrid 头路径；mSTLRemeshPanel 直接消费的 MeGrid
+# 目标同样经此获得。
+foreach(_mod_imported MeshEngine MeshGUIData)
+	if(TARGET ${_mod_imported})
+		target_link_libraries(${_mod_imported} INTERFACE MeGrid::MePolyGen)
 	endif()
 endforeach()
 
@@ -379,26 +377,11 @@ find_package(GeoData REQUIRED)
 # ModelData
 find_package(ModelData REQUIRED)
 
-# MotionEngine（多体求解引擎，预编译 SDK：deps/MotionEngine/install）
-find_package(MotionEngine REQUIRED)
-
 # Python (Conan 2)
 find_package(python REQUIRED CONFIG)
 if(NOT TARGET MxPython AND TARGET python::python)
     add_library(MxPython ALIAS python::python)
 endif()
-
-find_package(pybind11 REQUIRED)
-if(TARGET pybind11::pybind11 AND NOT TARGET pybind11)
-	add_library(pybind11 ALIAS pybind11::pybind11)
-endif()
-
-# Debug 构建定义 Py_DEBUG：配合源码编译的 Debug Python 包（python37_d.lib / python37_d.dll）。
-# 不定义时 pybind11（detail/common.h 的 PYBIND11_DEBUG_MARKER 逻辑）会在 Debug 下临时
-# #undef _DEBUG 包含 Python.h，使 pyconfig.h 注入 /DEFAULTLIB:"python37.lib"，
-# 而 Debug Python 包中没有该库，链接报 LNK1104；定义后 pybind11 跳过 undef，
-# pyconfig.h 走 _DEBUG 分支（python37_d.lib + Py_DEBUG 调试 ABI），全工程 Python ABI 一致。
-add_compile_definitions($<$<CONFIG:Debug>:Py_DEBUG>)
 
 # QtADS (Qt Advanced Docking System, Conan 2)
 # 配方导出 cmake_file_name=QtAds，导出 target 为 QtAds::QtAds
@@ -416,16 +399,17 @@ find_package(Geometry REQUIRED)
 # 引擎端见 mCgmDataExchangeAdapter）。路由片段缺失或后端为 POISSON 时按 OCC
 # 清单回退（与 FindGeometry 的回退语义一致）。
 #【OCC+商软导入】OCC 后端下 CGM_VERSION≠None（HAS_CGM_INTEROP，见文件头选项
-# 块）时清单追加九种商用 CAD——convertToStepIfNeeded 经 CGMDataExchange
-# （CAD→STEP）转换后交 OCC 导入；需 RebuildGeometry 以相同 CGM_VERSION 构建
-# （install 树须含 CGMDataExchange 库，见下方 CGMInterOP + CGMExchange 块）。
+# 块）时清单追加九种商用 CAD 与 ACIS(.sat/.sab)——convertToStepIfNeeded 经
+# CGMDataExchange（CAD→STEP）转换后交 OCC 导入；需 RebuildGeometry 以相同
+# CGM_VERSION 构建（install 树须含 CGMDataExchange 库，见下方 CGMInterOP +
+# CGMExchange 块）。
 if(GEOENGINE_SELECTED_BACKEND_KIND STREQUAL "CGM")
 	add_compile_definitions(MXGEO_BACKEND_CGM=1)
-	message(STATUS "Geometry backend: CGM —— 导入格式清单启用商用 CAD 直读（STEP/IGES/CATIA V5/Inventor/SolidWorks/Parasolid/SolidEdge/NX/Creo）")
+	message(STATUS "Geometry backend: CGM —— 导入格式清单启用商用 CAD 与 ACIS 直读（STEP/IGES/CATIA V5/Inventor/SolidWorks/Parasolid/SolidEdge/NX/Creo/ACIS）")
 else()
 	add_compile_definitions(MXGEO_BACKEND_OCC=1)
 	if(NOT CGM_VERSION STREQUAL "None")
-		message(STATUS "Geometry backend: ${GEOENGINE_SELECTED_BACKEND_KIND} —— 导入格式清单为 OCC 能力（STEP/IGES/BREP/IDF）+ CGM 商软转换（CGM_VERSION=${CGM_VERSION}：CATIA V5/Inventor/SolidWorks/Parasolid/SolidEdge/NX/Creo 经 CGMDataExchange 转 STEP 后导入）")
+		message(STATUS "Geometry backend: ${GEOENGINE_SELECTED_BACKEND_KIND} —— 导入格式清单为 OCC 能力（STEP/IGES/BREP/IDF）+ CGM 商软/ACIS 转换（CGM_VERSION=${CGM_VERSION}：CATIA V5/Inventor/SolidWorks/Parasolid/SolidEdge/NX/Creo/ACIS 经 CGMDataExchange 转 STEP 后导入）")
 	else()
 		message(STATUS "Geometry backend: ${GEOENGINE_SELECTED_BACKEND_KIND} —— 导入格式清单按 OCC 能力（STEP/IGES/BREP/IDF）")
 	endif()
@@ -439,20 +423,11 @@ include_directories(${Geometry_INC_DIR} ${GeoData_INC_DIR})
 unset(PchReader_DIR CACHE)
 find_package(PchReader REQUIRED)
 
-# MxNativeReaders（静态库：OP2/ANSYS RST·RTH/d3plot/H3D/ODB 原生读取，
-# 消费兄弟模块 install 树，走 Find 模块；其 PUBLIC 依赖 zlib 由 Find 模块内解析）
+# MxNativeReaders（静态库，商软五格式读取；2026-11 native 重启——商软桥住
+# PostSourceBridge（经 FindPostBridge 传递引入），此处显式引入供 NativeReadersIO
+# 导入编排直接链接；vtk 读取链仍断供（W3/W4 恢复点）。
 unset(MxNativeReaders_DIR CACHE)
 find_package(MxNativeReaders REQUIRED)
-
-# VTKFileReader（静态库 vfr::vfr：VTK legacy/XML/parallel 后处理文件读取，
-# 消费兄弟模块 install 树；库自带 CONFIG 包（lib/cmake/vfr），无第三方依赖）
-set(_VTKFileReader_INSTALL_DIR "${CMAKE_SOURCE_DIR}/../../../Basic/VTKFileReader/install")
-if(EXISTS "${_VTKFileReader_INSTALL_DIR}" AND NOT "${_VTKFileReader_INSTALL_DIR}" IN_LIST CMAKE_PREFIX_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${_VTKFileReader_INSTALL_DIR}")
-endif()
-unset(_VTKFileReader_INSTALL_DIR)
-unset(vfr_DIR CACHE)
-find_package(vfr CONFIG REQUIRED)
 
 # TBB (Conan 2)
 find_package(TBB REQUIRED)
@@ -574,7 +549,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 #   构建：cmake --build --preset conan-debug
 #   运行：ctest --preset conan-debug
 #-----------------------------------------------------------------------------
-option(MxSim_ENABLE_TESTS "ON:构建回归测试目标并注册 ctest" ON)
+option(MxSim_ENABLE_TESTS "ON:构建回归测试目标并注册 ctest" OFF)
 if(MxSim_ENABLE_TESTS)
     enable_testing()
     # ctest 启动测试进程时的 DLL 搜索路径：

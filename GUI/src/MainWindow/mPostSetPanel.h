@@ -14,12 +14,12 @@
 
 #include "mPanelBase.h"
 #include "mCalcLineEdit.h"
-#include "mPostDataBase.h"
 #include "mMeshPanel.h"
 #include <qtextedit.h>
-#include "PickCommonFunction.h"
-
+#include "PickCommonFunction.h"
 using namespace PostData;
+
+
 
 namespace MechMainWindow
 {
@@ -60,9 +60,7 @@ namespace MechMainWindow
         void onViewportRenamed(const QString& oldName, const QString& newName) override;
 
     private:
-        void initConnncet();
-        QPointer<mPostDataBase> _db = nullptr;      // 后处理渲染数据，窗口创建时newSectionPanel 从全局获取
-        mxr::REBUILD_PostRend* _rWidget = nullptr;  // 渲染窗口, 窗口创建时newSectionPanel 从全局获取
+        void initConnncet();        mxr::REBUILD_PostRend* _rWidget = nullptr;  // 渲染窗口, 窗口创建时newSectionPanel 从全局获取
         // B1b(M12/N-B-3)：原自有 _curViewName 遮蔽基类 mPanelBase 成员且未接改名
         // 分发，视口改名跟随对本面板失效——消遮蔽，成员所有权归基类，改名跟随
         // 经下方 onViewportRenamed override 接入

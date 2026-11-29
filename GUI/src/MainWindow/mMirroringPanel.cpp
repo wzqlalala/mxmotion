@@ -288,7 +288,7 @@ namespace MechMainWindow
     {
 
     }
-    
+
     void mMirroringPanel::editMeshPanel(int meshId)
     {
         _meshOptPanelData = getCVM->getModelData()->getManager<mMeshOptPanelManager>(Physical_MeshOptPanel).getMeshPanelData(meshId);

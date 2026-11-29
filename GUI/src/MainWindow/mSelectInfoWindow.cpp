@@ -39,8 +39,11 @@ inline void GUI_PERF_LOG(const char* tag, double ms, const std::string& extra)
 #include "mxr/view/REBUILD_PostRender.h"
 
 //Post
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
+// P4-b 收口批 G2：单元节点双层值表换源件（q 就绪走 q v1.6 角口，空态回落
+// db）与影子探针（单头组件，MainWindow 未挂 PostWindow include 路径，按
+// mIMxdbFileNewChain.cpp 先例走相对路径引入）
+#include "mPostBridgeAttach.h"
+#include "mIMxdbFileNewChain.h"   // postRegistryNameOf 过渡折名（X1 1c；1d 末随 db 消亡）
  
 //Geo
 #include "mGeoManager.h"
@@ -52,11 +55,12 @@ inline void GUI_PERF_LOG(const char* tag, double ms, const std::string& extra)
 #include "mMeshData.h"
 #include "mDataElement.h"
 #include "mOtherFunction.h"
+using namespace PostData;
+
 using namespace mxr;
-using namespace MechElementData;
+using namespace ElementData;
 using namespace MechPreData;
 using namespace MxFunctions;
-using namespace PostData;
 namespace MechMainWindow
 {
 	mSelectInfoWindow* mSelectInfoWindow::_instance = nullptr;
@@ -1564,186 +1568,7 @@ namespace MechMainWindow
 		QString postname = postRend->getPostDataName();
 
 		//获取后处理数据
-		QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-		if (postDB == nullptr)
-			return;
-
-		mPostModelData* modeldata = postDB->getModelData(guidata->_cloudFrame);
-		if (modeldata == nullptr) return;
-
-		//整帧结果与选中数量无关，只取一次供所有行使用；逐行调用会按行数放大整帧取值开销
-		const auto perfT0 = std::chrono::steady_clock::now();
-		int resultFlag = 0;
-		const QHash<int, double> frameValues = postDB->getResultDataByFrameID(guidata->_cloudFrame, resultFlag);
-
-		//批量填充：一次性分配行并暂停重绘，避免逐行insertRow+setItem触发布局刷新
-		int writeRow = 0;
-		_table->setUpdatesEnabled(false);
-		_table->setRowCount(static_cast<int>(ids.size()));
-
-		//节点
-		if (type == 1)
-		{
-			for (int i = 0; i < ids.size(); i++)
-			{
-				QStringList itemList{};
-
-				//序号
-				itemList << QString("节点%1").arg(i + 1);
-
-				//ID
-				itemList << MxFunctions::mNumberToString(ids[i]);
-
-				//节点坐标
-				int cId = modeldata->_nodedata.nodeidmap.value(ids[i]);
-				if (cId == -1)
-				{
-					continue;
-				}
-
-				QVector3D vertex = modeldata->getCoordinates(cId);
-				QString coord = QString("%1 %2 %3").arg(MxFunctions::mNumberToString(vertex.x(), 'f', 2))
-					.arg(MxFunctions::mNumberToString(vertex.y(), 'f', 2)).arg(MxFunctions::mNumberToString(vertex.z(), 'f', 2));
-				itemList << coord;
-
-				//单元包含的节点
-				itemList << " ";
-
-				//结果值
-				//flag结果类型 0：节点 1：单元 2：单元节点
-				if (resultFlag == 0)
-				{
-				double value = frameValues.value(cId);
-				QString noderes = MxFunctions::mNumberToString(value, 'E', 3);
-					itemList << noderes;
-				}
-				else
-				{
-					itemList << " ";
-				}
-
-				//部件名称
-				int cid = modeldata->_nodedata.nodeidmap.value(ids[i]);
-				if (cId == -1)
-				{
-					continue;
-				}
-				int nodepartid = modeldata->getPartIDByNodeID(cid);
-				QString nodepartname = modeldata->getPartNameByPartId(nodepartid);
-				itemList << nodepartname;
-
-				//工况名称
-				QString casename = modeldata->_frameInfo._frameCase;
-				itemList << casename;
-
-				for (int col = 0; col < itemList.size(); ++col)
-				{
-					_table->setItem(writeRow, col, new QTableWidgetItem(itemList[col]));
-			}
-				++writeRow;
-		}
-		}
-		//单元
-		else
-		{
-			//单元节点结果（flag==2）同样与行无关，只取一次
-			QHash<int, QHash<int, double>> eleNodeVals;
-			if (resultFlag == 2)
-			{
-				eleNodeVals = postDB->getEleNodeResultDataByFrameID(guidata->_cloudFrame);
-			}
-			for (int i = 0; i < ids.size(); i++)
-			{
-				QStringList itemList{};
-
-				//序号
-				itemList << QString("单元%1").arg(i + 1);
-
-				//ID
-				itemList << MxFunctions::mNumberToString(ids[i]);
-
-				//节点坐标
-				itemList << "  ";
-
-				//单元包含的节点
-				int element = ids[i];
-				int partid = modeldata->getPartIDByEleID(element);
-				//连续id
-				QList<int> nodeid = modeldata->getElementNodeId(partid, element);
-
-				QStringList stringList;
-				for (int num : nodeid)
-				{
-					//真实id
-					int id = modeldata->_nodedata.ids[num];
-					stringList.append(MxFunctions::mNumberToString(id));
-				}
-				QString result = stringList.join("  ");
-				itemList << result;
-
-				//结果值
-				//flag结果类型 0：节点 1：单元 2：单元节点
-
-				//单元
-				if (resultFlag == 1)
-				{
-					int partid = modeldata->getPartIDByEleID(ids[i]);
-					double value = frameValues.value(ids[i]);
-					QString eleres = MxFunctions::mNumberToString(value, 'E', 3);
-					itemList << eleres;
-				}
-				//单元节点
-				else if (resultFlag == 2)
-				{
-					int element = ids[i];
-					int partid = modeldata->getPartIDByEleID(element);
-					QList<int> nodeid = modeldata->getElementNodeId(partid, element);
-
-					double sum = 0;
-					QHash<int, double> nodeVals = eleNodeVals[element];
-					for (int n = 0; n < nodeid.size(); ++n)
-					{
-						sum += nodeVals[nodeid[n]];
-					}
-					double value = sum / nodeid.size();
-					QString elenoderes = MxFunctions::mNumberToString(value, 'E', 3);
-					itemList << elenoderes;
-				}
-				else
-				{
-					itemList << " ";
-				}
-
-				//部件名称
-				int elepartid = modeldata->getPartIDByEleID(ids[i]);
-				QString elepartname = modeldata->getPartNameByPartId(elepartid);
-				itemList << elepartname;
-
-				//工况名称
-				QString casename = modeldata->_frameInfo._frameCase;
-				itemList << casename;
-
-				for (int col = 0; col < itemList.size(); ++col)
-				{
-					_table->setItem(writeRow, col, new QTableWidgetItem(itemList[col]));
-			}
-				++writeRow;
-		}
-
-		_table->setRowCount(writeRow);
-		_table->setUpdatesEnabled(true);
-
-		GUI_PERF_LOG("gui-post-table-fill",
-			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - perfT0).count(),
-			("rows=" + std::to_string(writeRow)).c_str());
-	}
-
-		_table->setRowCount(writeRow);
-		_table->setUpdatesEnabled(true);
-
-		GUI_PERF_LOG("gui-post-table-fill",
-			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - perfT0).count(),
-			("rows=" + std::to_string(writeRow)).c_str());
+		// X1 件 2：db 回落面随库族退役删（G2 q 口在 flag==2 门内）。
 	}
 
 	void mSelectInfoWindow::slot_contextMenuTableData(const QPoint& pos)
@@ -1840,7 +1665,7 @@ namespace MechMainWindow
 		{
 			//unit->getSwitchUnitSystemRatio(Unit::Length);
 			_length = UnitsLibrary[1].at(index);
-			_scale = unit->getUnitSystemFromToRatio(Unit::Length,{ 3, 0, 0, 0 }, unit->getCurUnitsIndex());
+			_scale = unit->getUnitSystemFromToRatio(Unit::Length,{ 2, 0, 0, 0 }, unit->getCurUnitsIndex());
 		}
 		slot_highlightGeoData();
 	}

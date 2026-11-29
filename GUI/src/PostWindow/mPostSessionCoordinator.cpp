@@ -9,6 +9,7 @@
 #include "mPostBrowserWindow.h"
 #include "DerivedCase/mPostDerivedCaseStore.h"
 #include "mPostInfoHub.h"
+#include "mPost3DResult.h"
 
 //Common
 #include "mGlobalSignals.h"
@@ -18,10 +19,13 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mViewTreeFunction.h"
+#include "mPostGUIData.h"
+
+//Render
+#include "mxr/view/REBUILD_PostRend.h"   //X2 收口补漏：恢复应用链改名源取渲染器
 
 //BasicData
 #include "mModelData.h"
-#include "mPostDataManager.h"
 
 using namespace MxFunctions;
 using namespace MechPreData;
@@ -110,7 +114,7 @@ namespace PostWindow
 	}
 
 	void mPostSessionCoordinator::queuePostResultImport(int modelID, const QStringList& resultFiles,
-		const QByteArray& postItemsChunk)
+		const QByteArray& postItemsChunk, const QHash<QString, QByteArray>& guiChunks)
 	{
 		//仅排队不启动（见头注释：编排方同步重建期间当前模型漂移，过早启动
 		//会使导入收尾链按 getCVM 读到错误模型）
@@ -118,6 +122,7 @@ namespace PostWindow
 		entry.modelID = modelID;
 		entry.resultFiles = resultFiles;
 		entry.postItemsChunk = postItemsChunk;
+		entry.guiChunks = guiChunks;
 		_queue.append(entry);
 	}
 
@@ -211,7 +216,9 @@ namespace PostWindow
 			{
 				QString itemName, viewName;
 				in >> itemName >> viewName;
-				if (!itemName.isEmpty() && !viewName.isEmpty())
+				//viewName 为空=云图缓存节点（去视口化预设，无独立视口）；旧版本
+				//会话无此类条目，非空校验只需 itemName
+				if (!itemName.isEmpty())
 					items.append({ itemName, viewName });
 			}
 			//派生工况定义块（批次A0）：云图条目后的 [魔数][版本][载荷]；旧会话
@@ -242,40 +249,147 @@ namespace PostWindow
 		//结果数据应用到该模型的全部云图视口：导入收尾链只绑定/应用其单视口
 		//（_curPostRend），会话恢复重建的其余视口无人触发应用会呈空白。延迟到
 		//本次信号分发（收尾链剩余步骤）结束后执行，避免与收尾链互踩
-		if (vm != nullptr && vm->getModelData() != nullptr)
+		if (vm != nullptr)
 		{
-			const QStringList postNames = vm->getModelData()
-				->getManager<PostData::mPostDataManager>(Physical_Post).getAllDatabaseName();
-			if (!postNames.isEmpty())
+			//按视口ID升序（=创建序，与保存序对齐）收集后应用：getAllViewportIDs
+			//为 QHash 哈希序（Qt 指针哈希每进程随机种子），顺序漂移会使应用顺序
+			//随机——后处理面板单例的"当前视口"随最后应用者变化，与导入收尾链
+			//（按 _curPostRend 工作）互踩，表现为恢复间歇性空白/崩溃
+			QList<int> vpIDs = vm->getAllViewportIDs();
+			std::sort(vpIDs.begin(), vpIDs.end());
+			QStringList viewNames;
+			for (int vpID : vpIDs)
 			{
-				//按视口ID升序（=创建序，与保存序对齐）收集后应用：getAllViewportIDs
-				//为 QHash 哈希序（Qt 指针哈希每进程随机种子），顺序漂移会使应用顺序
-				//随机——后处理面板单例的"当前视口"随最后应用者变化，与导入收尾链
-				//（按 _curPostRend 工作）互踩，表现为恢复间歇性空白/崩溃
-				QList<int> vpIDs = vm->getAllViewportIDs();
-				std::sort(vpIDs.begin(), vpIDs.end());
-				QStringList viewNames;
-				for (int vpID : vpIDs)
+				QWidget* sub = vm->getSubWindowByViewportID(vpID);
+				auto* priv = sub ? vm->getViewportPrivate(sub) : nullptr;
+				if (priv != nullptr && priv->getViewportType() == MxFunctions::ViewportPost3D)
+					viewNames.append(priv->getViewportName());
+			}
+			//结果库名取法（X2 收口补漏）：db 库名表（manager.getAllDatabaseName）随
+			//库族退役，改从本模型的后处理视口渲染器取名——恢复重建的其余视口此刻
+			//尚未绑定，导入收尾链绑定过的那个视口持有本次恢复的结果库名，取首个
+			//非空名（对应旧链"取首库名"的应用语义）
+			QString postName;
+			for (const QString& viewName : viewNames)
+			{
+				mxr::REBUILD_PostRend* rend = vm->getPostRenderByViewName(viewName);
+				if (rend != nullptr && !rend->getPostDataName().isEmpty())
 				{
-					QWidget* sub = vm->getSubWindowByViewportID(vpID);
-					auto* priv = sub ? vm->getViewportPrivate(sub) : nullptr;
-					if (priv != nullptr && priv->getViewportType() == MxFunctions::ViewportPost3D)
-						viewNames.append(priv->getViewportName());
+					postName = rend->getPostDataName();
+					break;
 				}
-				const QString postName = postNames.first();
-					const int modelID = entry.modelID;
-				QTimer::singleShot(0, this, [modelID, viewNames, postName]()
+			}
+			const int modelID = entry.modelID;
+			const bool hasResultToApply = !viewNames.isEmpty() && !postName.isEmpty();
+			if (hasResultToApply || !entry.guiChunks.isEmpty())
+			{
+				QTimer::singleShot(0, this, [this, modelID, viewNames, postName,
+					guiChunks = entry.guiChunks, hasResultToApply]()
 				{
-					//应用链内部按 getCVM（当前模型）按名查渲染器，多模型排队恢复时
-					//须先切回目标模型（期间激活/收尾均按视口ID工作，不受当前模型影响）
-					mViewportModelManager::getInstance()->setCurrentViewportModel(modelID);
-					mPostInfoHub::getInstance()->applyResultToViewports(viewNames, postName);
+					if (hasResultToApply)
+					{
+						//应用链内部按 getCVM（当前模型）按名查渲染器，多模型排队恢复时
+						//须先切回目标模型（期间激活/收尾均按视口ID工作，不受当前模型影响）
+						mViewportModelManager::getInstance()->setCurrentViewportModel(modelID);
+						mPostInfoHub::getInstance()->applyResultToViewports(viewNames, postName);
+					}
+					//GUI状态紧随默认级联落定后回填并重驱动：同一定时器回调内顺序执行，
+					//先于队列排空的完成回调——收尾的激活视口切换/面板同步看到的是终态
+					restoreViewportGuiState(modelID, guiChunks);
 				});
 			}
 		}
 
 		//驱动下一个（队列空则触发完成回调）
 		startHeadImport();
+	}
+
+	void mPostSessionCoordinator::restoreViewportGuiState(int modelID,
+		const QHash<QString, QByteArray>& guiChunks)
+	{
+		if (guiChunks.isEmpty()) return;
+
+		auto* vm = mViewportModelManager::getInstance()->getViewportModel(modelID);
+		if (vm == nullptr || !vm->isPostModel()) return;
+		std::shared_ptr<mPost3DResultPanel> panel = mPostInfoHub::getInstance()->cloudResultPanel();
+		if (panel == nullptr) return;
+
+		//按视口ID升序（=创建序，与保存序/结果应用序对齐）串行驱动：云图面板单实例，
+		//其"当前视口"随最后一次驱动者变化，顺序不定会使收尾前的面板状态不确定
+		QList<QPair<int, QString>> views;
+		for (int vpID : vm->getAllViewportIDs())
+		{
+			QWidget* sub = vm->getSubWindowByViewportID(vpID);
+			auto* priv = sub ? vm->getViewportPrivate(sub) : nullptr;
+			if (priv == nullptr || priv->getViewportType() != MxFunctions::ViewportPost3D) continue;
+			if (guiChunks.contains(priv->getViewportName()))
+				views.append({ vpID, priv->getViewportName() });
+		}
+		std::sort(views.begin(), views.end());
+
+		for (const auto& view : views)
+		{
+			const QString& viewName = view.second;
+			mPostGUIData* guidata = vm->getGUIDataByViewName(viewName);
+			if (guidata == nullptr) continue;
+
+			//默认级联落定的显示态（工况/帧/变量/分量/层/复数）：保存值在当前结果中
+			//查无时回落到它
+			const QString fbCase = guidata->_cloudCase;
+			const QString fbVar = guidata->_cloudVarName;
+			const QString fbCompo = guidata->_cloudCompo;
+			const QString fbLayer = guidata->_cloudLayerName;
+			const QString fbComplex = guidata->_cloudComplex;
+			const int fbFrameIndex = guidata->_cloudFrameIndex;
+			const int fbFrame = guidata->_cloudFrame;
+
+			//快照版本未知/损坏：整体拒绝，保持默认级联的显示
+			if (!guidata->deserializeSessionState(guiChunks.value(viewName))) continue;
+
+			mxr::REBUILD_PostRend* rend = vm->getPostRenderByViewName(viewName);
+			if (rend == nullptr || rend->getPostDataName().isEmpty())
+				continue;   //结果未绑定本视口：无云图可重驱动，仅保留已落回的状态
+
+			//① 按保存工况重建帧表/变量表——回填（updateResultInfoGUI）的候选表数据源，
+			//帧下拉按保存的帧索引定位，表必须是保存工况自己的帧表才对得上
+			const QString savedCase = guidata->_cloudCase;
+			const int savedFrameIndex = guidata->_cloudFrameIndex;
+			bool tupleValid = false;
+			if (!savedCase.isEmpty())
+			{
+				//先清帧表作探针：selectCaseByName 工况查无时静默不动作，切换成功
+				//（含未物化的派生工况）则必重写帧表——以帧表非空判定"保存工况在
+				//当前结果中有帧"；帧索引越界（结果文件帧数变更）同样判无效
+				guidata->_cloudFrames.clear();
+				panel->selectCaseByName(viewName, savedCase);
+				tupleValid = !guidata->_cloudFrames.isEmpty()
+					&& savedFrameIndex >= 0 && savedFrameIndex < guidata->_cloudFrames.size();
+			}
+			if (!tupleValid)
+			{
+				//回落默认显示态：候选表/下拉重级联回默认工况，七元组写回默认值
+				//（其余状态——图例/磨平/缓存快照等——仍取快照）
+				if (!fbCase.isEmpty())
+					panel->selectCaseByName(viewName, fbCase);
+				guidata->_cloudCase = fbCase;
+				guidata->_cloudVarName = fbVar;
+				guidata->_cloudCompo = fbCompo;
+				guidata->_cloudLayerName = fbLayer;
+				guidata->_cloudComplex = fbComplex;
+				guidata->_cloudFrameIndex = fbFrameIndex;
+				guidata->_cloudFrame = fbFrame;
+			}
+
+			//② 级联把面板留在"待生效"态（slot_chooseVariable 完整路径收尾只记脏不
+			//绘制，分量/层/复数停在各列表默认项）：此态下回填按"面板待生效优先"保留
+			//下拉现状、顶掉 guidata 的保存值，须先清脏再重载。帧未就绪时本次绘制
+			//走渐进装载兜底早退，帧就绪后的补绘重入读的也是此刻回填好的下拉
+			panel->discardPendingCloudSelection();
+
+			//③ 面板全控件按 guidata 回填并整幅重绘（已应用=恢复云图；未应用=按保存
+			//帧绑定几何+模型颜色；向量图/截面剖切在绘制链尾自动重放）
+			panel->reloadCloudFromGUIData(viewName);
+		}
 	}
 
 	void mPostSessionCoordinator::onImportFailed(int postModelID)

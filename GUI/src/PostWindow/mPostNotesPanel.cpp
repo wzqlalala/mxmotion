@@ -1,7 +1,8 @@
-/*
+﻿/*
  * 文件：mPostNotesPanel.cpp
  * 说明：后处理标注面板实现，用于控制后处理三维视口右上角的信息标注。
  */
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include "mPostNotesPanel.h"
@@ -14,9 +15,6 @@
 #include "mPostGUIData.h"
 #include "mModelData.h"
 #include "mPostDataManager.h"
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
-#include "mPostResultDataStruct.h"
 
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
@@ -34,13 +32,14 @@
 #include <QLabel>
 #include <QDebug>
 #include <QCursor>
-#include "mFbdColorPicker.h"
+#include "mColorButton.h"
 #include "mPrimaryButton.h"
 #include "mOtherFunction.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechPreData;
-using namespace PostData;
 
 namespace PostWindow
 {
@@ -129,17 +128,9 @@ namespace PostWindow
 
         // 字体颜色标签与选择按钮
         _label_color = new PanelLabel("字体颜色");
-        _pushButton_color = new QPushButton(this);
+        _pushButton_color = new mColorButton(_color, this);
         _pushButton_color->setObjectName(QString::fromUtf8("pushButton_color"));
-        _pushButton_color->setMinimumSize(QSize(24, 24));
-        _pushButton_color->setMaximumSize(QSize(24, 24));
-        _pushButton_color->setText(QString(""));
-        //色块样式自管（applySwatchColor 按取色实时重发）——挂 ThemeManager 按钮
-        //豁免约定（mxBtnNoTheme），防弹窗形态 applyDialogTheme 整表替换冲掉色块底色
-        _pushButton_color->setProperty("mxBtnNoTheme", true);
-        //色块初始显示默认色（共享 applySwatchColor 口径：底色+浅灰描边+2px 圆角，
-        //白底面板上白色块也可见）
-        applySwatchColor(_pushButton_color, _color);
+        _pushButton_color->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 
         // 字体大小标签与输入框
         _label_fontSize = new PanelLabel("字体大小");
@@ -258,7 +249,7 @@ namespace PostWindow
      */
     void mPostNotesPanel::initialUI()
     {
-        applySwatchColor(_pushButton_color, _color);
+        _pushButton_color->setColor(_color);
 
         _spinBox_fontSize->setValue(_fontSize);
     }
@@ -344,37 +335,17 @@ namespace PostWindow
     }
 
     /**
-     * @brief 色块按钮换色（共享口径，同 mPostTagPanel::applySwatchColor）
-     */
-    void mPostNotesPanel::applySwatchColor(QPushButton* swatch, const QColor& color)
-    {
-        swatch->setStyleSheet(QString(
-            "QPushButton{background:%1;border:1px solid #DCE2E9;border-radius:2px;}")
-            .arg(color.name()));
-    }
-
-    /**
-     * @brief 打开字体颜色取色弹窗
+     * @brief 弹出 QColorDialog 模态取色设置字体颜色
      *
-     * 使用共享可复用取色控件 FbdColorPicker（V1.3 面板同款：测量/标签/截面力/
-     * 剖切均用它），替代原 QColorDialog 系统对话框；取色变化实时回写 _color
-     * 并刷新色块，随"确定"统一应用到视口。
+     * 取色确定后回写 _color 并刷新色块，随"确定"统一应用到视口。
      */
     void mPostNotesPanel::setFontColor()
     {
-        if (!_colorPicker)
-        {
-            _colorPicker = new FbdColorPicker(this);
-            connect(_colorPicker, &FbdColorPicker::colorChanged, this,
-                [this](const QColor& color) {
-                    if (!color.isValid())
-                        return;
-                    _color = color;
-                    applySwatchColor(_pushButton_color, _color);
-                });
-        }
-        _colorPicker->setCurrentColor(_color);
-        _colorPicker->popupAt(QCursor::pos());
+        const QColor color = QColorDialog::getColor(_color, this, QString("选择颜色"));
+        if (!color.isValid())
+            return;
+        _color = color;
+        _pushButton_color->setColor(_color);
     }
 
     /**
@@ -447,59 +418,7 @@ namespace PostWindow
             return contents;
 
         QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return contents;
-
-        int fi = guidata->_cloudFrame;
-        mPostModelData* modeldata = postDB->getModelData(fi);
-        if (modeldata == nullptr)
-            return contents;
-
-        QString frameName = postDB->getFrameNameByFrameNum(fi);
-
-        QList<QListWidgetItem*> items = getSelectedItems();
-        for (QListWidgetItem* item : items)
-        {
-            QString key = item->data(Qt::UserRole).toString();
-            if (key == "model")
-            {
-                contents.append(QString("Model:%1  ").arg(postDB->getName()));
-            }
-            else if (key == "case")
-            {
-                contents.append(QString("Case:%1  ").arg(postDB->getFrameCase(fi)));
-            }
-            else if (key == "frame")
-            {
-                contents.append(QString("Frame:%1  ").arg(frameName));
-            }
-            else if (key == "time")
-            {
-                if (!modeldata->_frameInfo._isFrequency)
-                    contents.append(QString("Time:%1  ").arg(MxFunctions::mNumberToString(postDB->getFrameTime(fi), 'f', 6)));
-                else
-                    contents.append(QString("Time: "));
-            }
-            else if (key == "file")
-            {
-                contents.append(QString("File:%1  ").arg(postDB->getFile()));
-            }
-            else if (key == "fre")
-            {
-                if (modeldata->_frameInfo._isFrequency)
-                    contents.append(QString("Frequency:%1 ").arg(MxFunctions::mNumberToString(modeldata->_frameInfo._frequency._modalFreq, 'E', 3)));
-                else
-                    contents.append(QString("Frequency: "));
-            }
-            else if (key == "igen")
-            {
-                if (modeldata->_frameInfo._isFrequency)
-                    contents.append(QString("Eigenvalue:%1 ").arg(MxFunctions::mNumberToString(modeldata->_frameInfo._frequency._modalEigen, 'E', 3)));
-                else
-                    contents.append(QString("Eigenvalue: "));
-            }
-        }
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
         return contents;
     }
 

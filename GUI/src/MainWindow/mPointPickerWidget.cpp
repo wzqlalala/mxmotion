@@ -1,19 +1,14 @@
-#ifndef MX_MOTION_OCC_COMPAT
 #include <mGeoManager.h>
 #include <mMeshData.h>
-#else
-#include "picking/LegacyPickContext.h"
-#endif
 #include "mPointPickerWidget.h"
 #include "mGeneralPickUp.h"
 
 #include <QDebug>
+#include <QFontMetrics>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
-#include <QPointer>
-#ifndef MX_MOTION_OCC_COMPAT
 #include "mGeoManager.h"  //【集成回补】GeoManager 完整类型（旧栈测量调用仍存）
-#endif
 #include "mFoldSection.h" //PanelLabel：行内标签定宽 labelWidth，随档位
 #include "mGroupBox.h"    //外层分组框(MxFunctions::mGroupBox 骑线标题)
 
@@ -83,13 +78,30 @@ namespace MechMainWindow
             .arg(componentToString(vec.z()));
     }
 
+    //行标签底色/文字色：与折叠区内容底 surface 同源，切主题经 applyThemeStyles 重发
+    static QString pointPickerLabelQss()
+    {
+        return QStringLiteral(
+            "#pointPickerLabel {"
+            "  background-color: %1;"
+            "  color: %2;"
+            "  border: none;"
+            "}").arg(UiPalette::surfaceHex(), UiPalette::textHex());
+    }
+
+    //“应用”两字按钮宽：文字宽 + 左右单侧内距，取 baseWmin 下限，随档位/字体缩放
+    static int pointPickerApplyButtonWidth()
+    {
+        QFont f(UiMetrics::uiFontFamily());
+        f.setPixelSize(UiMetrics::bodyFontSize());
+        const int textWidth = QFontMetrics(f).horizontalAdvance(QStringLiteral("应用"));
+        return qMax(UiMetrics::baseWmin(),
+            textWidth + 2 * UiMetrics::pushbuttonInner());
+    }
+
     // 默认坐标计算器（与起点-终点模式的 defaultCoordinateCalculator 逻辑完全一致）
     static QVector3D defaultCoordinateCalculator(const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData> >& picks)
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        auto* context = MotionOcc::LegacyPickContext::current();
-        return context ? context->averageCoordinate(picks) : QVector3D();
-#else
         if (picks.empty())
             return QVector3D();
 
@@ -203,8 +215,6 @@ namespace MechMainWindow
         }
         if (count == 0) return QVector3D();
         return sum / count;
-
-#endif
     }
 
     // ========== 类实现 ==========
@@ -212,17 +222,15 @@ namespace MechMainWindow
         : QWidget(parent)
     {
         initUI(groupTitle, labelText);
-        setCoordinateCalculator({});
-
-        //档位/主题跟随：切档/切主题后按 UiMetrics 重发行高与标签列宽
         applyThemeStyles();
         QPointer<mPointPickerWidget> guard(this);
         ThemeManager::addDockThemeExtraApplier([guard]() { if (guard) guard->applyThemeStyles(); });
+        _coordinateCalculator = &defaultCoordinateCalculator;
     }
 
     mPointPickerWidget::~mPointPickerWidget()
     {
-        clearPreviewRender();
+
     }
 
     void mPointPickerWidget::initUI(const QString& groupTitle, const QString& labelText)
@@ -247,18 +255,23 @@ namespace MechMainWindow
         // 第一行：标签 + 拾取控件 + 应用按钮（标签走 PanelLabel 定宽，随档位）
         _label = new PanelLabel(labelText, _groupBox->contentWidget());
         _label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        _label->setObjectName(QStringLiteral("pointPickerLabel"));
+        _label->setStyleSheet(pointPickerLabelQss());
 
         _pickController = mGeneralPickUp::createDirectionPickWidgetPickMore(CBNone, _groupBox->contentWidget());
         _pickController->setDefultTip(QStringLiteral("请选择"), groupTitle.isEmpty() ? labelText : groupTitle);
         _pickController->widget()->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        _pickController->widget()->setFixedHeight(UiMetrics::baseH());
 
         _applyBtn = new QToolButton(_groupBox->contentWidget());
         _applyBtn->setText(QStringLiteral("应用"));
+        _applyBtn->setFixedSize(pointPickerApplyButtonWidth(), UiMetrics::baseH());
 
         // 第二行：输入框（跨第1、2列，与上方拾取+应用按钮右边缘对齐，左侧第0列留白）
         _edit = new QLineEdit(_groupBox->contentWidget());
         _edit->setValidator(createVectorValidator(_edit));
         _edit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        _edit->setFixedHeight(UiMetrics::baseH());
 
         // 布局装配
         _mainLayout->addWidget(_label, 0, 0, Qt::AlignVCenter);
@@ -276,26 +289,35 @@ namespace MechMainWindow
         _edit->setText(vectorToString(QVector3D(0, 0, 0)));
     }
 
-    //档位/主题跟随：行高/标签列宽按 UiMetrics 重发。
-    //颜色一律由全局 QSS/令牌下发，本函数不拼任何字面色值
+    //档位/主题跟随：字体、行控件外高、标签列宽与细线框颜色统一按令牌重发
     void mPointPickerWidget::applyThemeStyles()
     {
-        //正文族/字号（标签/输入行兜底，随档位）
         QFont f(UiMetrics::uiFontFamily());
         f.setPixelSize(UiMetrics::bodyFontSize());
         setFont(f);
 
-        //行高统一控件外高 H；应用按钮同高不锁宽（与方向控件应用按钮一致）
+        if (_label)
+            _label->setStyleSheet(pointPickerLabelQss());
+
+        //外层细线框颜色随主题重发（mGroupBox 底数不随主题，须在此显式下发）
+        if (_groupBox)
+        {
+            _groupBox->setFrameColor(UiPalette::border());
+            _groupBox->setFillColor(UiPalette::surface());
+            _groupBox->setTitleColor(UiPalette::text());
+        }
+
         if (_pickController)
             _pickController->widget()->setFixedHeight(UiMetrics::baseH());
         if (_applyBtn)
-            _applyBtn->setFixedHeight(UiMetrics::baseH());
+            _applyBtn->setFixedSize(pointPickerApplyButtonWidth(), UiMetrics::baseH());
         if (_edit)
             _edit->setFixedHeight(UiMetrics::baseH());
-
-        //行内标签列宽（PanelLabel 构造时定宽，切档后重发）
         if (_label)
             _label->setFixedWidth(UiMetrics::labelWidth());
+
+        updateGeometry();
+        adjustSize();
     }
 
     void mPointPickerWidget::onApplyClicked()
@@ -364,7 +386,7 @@ namespace MechMainWindow
         _edit->setText(vectorToString(coord));
 
         // 清空拾取框数据与高亮
-        _pickController->displayData(PickWidgetData(), true);
+        _pickController->displayData(PickWidgetData());
         _pickController->clearAllHighlight();
 
         // 拾取清空后，回退到用输入框坐标保留渲染
@@ -386,13 +408,6 @@ namespace MechMainWindow
 
     void mPointPickerWidget::updatePreviewRender()
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        auto* context = MotionOcc::LegacyPickContext::forObject(this);
-        if (!context || !_pickController) return;
-        const auto& data = _pickController->getAllData().pickedData;
-        const QVector3D point = isPickDataValid(data) ? computeCoordinateFromController() : coordinate();
-        context->setPreviewPoints(QStringLiteral("point:%1").arg(quintptr(this)), {point}, UiPalette::primary());
-#else
         auto cvm = getCVM;
         if (!cvm || !cvm->getPreRenderWidget())
             return;
@@ -414,22 +429,17 @@ namespace MechMainWindow
             renderPos = parseVectorString(_edit->text());
         }
 
-        // 预览点颜色随主题主色（与方向控件预览一致）
+        //预览点颜色取主题主色，归一化到渲染接口的 0~1 区间
         const QColor previewColor = UiPalette::primary();
-        QVector3D color(previewColor.redF(), previewColor.greenF(), previewColor.blueF());
+        const QVector3D color(
+            previewColor.redF(), previewColor.greenF(), previewColor.blueF());
 
         render->deletePoint(renderKey);
         render->appendPoint(renderKey, { renderPos }, color);
-
-#endif
     }
 
     void mPointPickerWidget::clearPreviewRender()
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        if (auto* context = MotionOcc::LegacyPickContext::forObject(this))
-            context->clearPreviewPoints(QStringLiteral("point:%1").arg(quintptr(this)));
-#else
         auto cvm = getCVM;
         if (!cvm || !cvm->getPreRenderWidget())
             return;
@@ -438,8 +448,6 @@ namespace MechMainWindow
             return;
 
         render->deletePoint("point_picker_preview");
-
-#endif
     }
 
     // ========== 对外接口 ==========
@@ -456,14 +464,7 @@ namespace MechMainWindow
 
     void mPointPickerWidget::setCoordinateCalculator(CoordinateCalculator calculator)
     {
-#ifdef MX_MOTION_OCC_COMPAT
-        _coordinateCalculator = calculator ? std::move(calculator) : CoordinateCalculator([this](const auto& picks) {
-            auto* context = _pickController ? _pickController->context() : MotionOcc::LegacyPickContext::forObject(this);
-            return context ? context->averageCoordinate(picks) : QVector3D();
-        });
-#else
         _coordinateCalculator = calculator ? std::move(calculator) : &defaultCoordinateCalculator;
-#endif
     }
 
     PickWidgetData mPointPickerWidget::pickData() const

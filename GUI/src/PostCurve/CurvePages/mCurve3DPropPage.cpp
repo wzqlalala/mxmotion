@@ -100,9 +100,10 @@ namespace PostCurve
 		//updateStyleRowStates）
 		_appearFold = new mCurveFoldSection(QStringLiteral("外观与着色"), this);
 		//颜色（kColor，生效；提交后 m3DChartView 增量刷新保视角）
-		_colorBtn = new mCurveColorButton(Qt::blue, this);
+		_colorBtn = new MxFunctions::mColorButton(Qt::blue, this);
+		_colorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_appearFold->addRow(QStringLiteral("颜色"), _colorBtn);
-		connect(_colorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_colorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kColor, c);
 		});
@@ -130,7 +131,8 @@ namespace PostCurve
 		//kSymbolColor（符号色独立于线色）。启停走 setRowEnabled(容器)——行标签
 		//一并置灰（与 mAxis3DPropPage 用法一致）
 		_symbolStyleCombo = new mCurveSymbolStyleCombo(this);
-		_symbolColorBtn = new mCurveColorButton(QColor(204, 0, 0), this);   //初值=模块符号色默认同源，回填覆盖
+		_symbolColorBtn = new MxFunctions::mColorButton(QColor(204, 0, 0), this);   //初值=模块符号色默认同源，回填覆盖
+		_symbolColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_symbolRow = pairRow(_symbolStyleCombo, _symbolColorBtn, this);
 		_appearFold->addRow(QStringLiteral("符号"), _symbolRow);
 		connect(_symbolStyleCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
@@ -138,7 +140,7 @@ namespace PostCurve
 		{
 			commit(CurveProp::kSymbolStyle, idx);
 		});
-		connect(_symbolColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_symbolColorBtn, [this](const QColor& c)
 		{
 			commit(CurveProp::kSymbolColor, c);
 		});
@@ -230,24 +232,40 @@ namespace PostCurve
 			if (n && n->series.plot3dType == 2)
 				commit(CurveProp::kDrawStyle, qBound(0, idx, 2));
 		});
-		//2.颜色：通栏色条形态（R34 B02 bar 模式先例），构造即禁用占位不连
-		//commit；静态色值照设计稿截图（瀑布=蓝/曲面=橙/柱状=紫，截图取色备案），
-		//同一控件三类型显示不同静态色=loadFromModel 按当前类型 setColor
-		//（阻塞信号；置灰态 Qt 照常显色）
-		_bandColorBtn = new mCurveColorButton(QColor(85, 116, 189), this);
+		//2.颜色：通栏色条形态（R34 B02 bar 模式先例），构造即禁用占位；曲面/
+		//瀑布/柱状接活（R57；connect 带类型守卫=本曲线 plot3dType∈{0,2,3}
+		//才 commit），回显模型色；占位静态色照设计稿截图仅兜底未绑定态
+		//（瀑布=蓝/曲面=橙/柱状=紫，截图取色备案）
+		_bandColorBtn = new mCurveColorButton(QColor(221, 147, 96), this);
 		_bandColorBtn->setBarMode(true);
 		_bandColorBtn->setEnabled(false);
 		_appearFold->addRow(QStringLiteral("颜色"), _bandColorBtn);
-		//3.不透明度：置灰静态滑条（滑位照截图就近取整备案：瀑布 65/曲面 50/
-		//柱状 50，loadFromModel 按类型就位），不连 commit
+		connect(_bandColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		{
+			CurveDocument* docG = mCurveDocController::getInstance()->document();
+			CurveNode* nG = docG ? docG->node(_nodeId) : nullptr;
+			if (nG && (nG->series.plot3dType == 0 || nG->series.plot3dType == 2
+				|| nG->series.plot3dType == 3))
+				commit(CurveProp::kColor, c);
+		});
+		//3.不透明度：置灰静态滑条接活（R57，plot3dType==0 瀑布/==2 曲面=提交
+		//kBandOpacity 0..100，滑位=模型值；柱状行集无此行）
 		_bandOpacitySlider = new QSlider(Qt::Horizontal, this);
 		_bandOpacitySlider->setRange(0, 100);
 		_bandOpacitySlider->setValue(50);
 		_bandOpacitySlider->setEnabled(false);
 		_appearFold->addRow(QStringLiteral("不透明度"), _bandOpacitySlider);
+		connect(_bandOpacitySlider, &QSlider::valueChanged, this, [this](int v)
+		{
+			CurveDocument* docG = mCurveDocController::getInstance()->document();
+			CurveNode* nG = docG ? docG->node(_nodeId) : nullptr;
+			if (nG && (nG->series.plot3dType == 0 || nG->series.plot3dType == 2))
+				commit(CurveProp::kBandOpacity, v);
+		});
 		//4.云图：行内[勾选框"云图"+变量组合 x/y/z+"编辑图例..."按钮]三控件
-		//容器，全置灰占位（引擎对色带类本就自带色带，云图键下一期再议；
-		//编辑图例钮 tooltip 同 R36"色带图例编辑下一期"）
+		//容器（R57 曲面/瀑布接活勾选框/下拉=提交 kContour/kContourVar；柱状
+		//保持占位禁用——行集无云图行；编辑图例钮恒置灰 tooltip 同 R36"色带
+		//图例编辑下一期"）
 		_bandContourCheck = createRowCheck(QStringLiteral("云图"), this);
 		_bandContourCheck->setEnabled(false);
 		_bandContourCombo = new QComboBox(this);
@@ -268,6 +286,21 @@ namespace PostCurve
 			lay->addWidget(_bandContourEditBtn);
 			_appearFold->addRow(_bandContourRow);
 		}
+		connect(_bandContourCheck, &QCheckBox::toggled, this, [this](bool on)
+		{
+			CurveDocument* docG = mCurveDocController::getInstance()->document();
+			CurveNode* nG = docG ? docG->node(_nodeId) : nullptr;
+			if (nG && (nG->series.plot3dType == 0 || nG->series.plot3dType == 2))
+				commit(CurveProp::kContour, on);
+		});
+		connect(_bandContourCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this, [this](int idx)
+		{
+			CurveDocument* docG = mCurveDocController::getInstance()->document();
+			CurveNode* nG = docG ? docG->node(_nodeId) : nullptr;
+			if (nG && (nG->series.plot3dType == 0 || nG->series.plot3dType == 2))
+				commit(CurveProp::kContourVar, idx);
+		});
 
 		//构造默认=曲线类九行（plot3dType 缺省 1，页面骨架与 R36 现状一致）；
 		//色带类四行待 loadFromModel 按本曲线类型切换（未绑定节点不显四行）
@@ -323,8 +356,9 @@ namespace PostCurve
 		updateStyleRowStates(isCurve);
 		//色带类四行可见性；显示模式仅曲面（plot3dType==2）可用——瀑布/柱状
 		//引擎无样式 API 置灰防假编辑，曲线类行隐藏同步置灰（占位控件不参与
-		//生效控件普查，与"可用下拉恰四"既有口径一致）；颜色/不透明度/云图
-		//构造即禁用恒占位，无动态启停
+		//生效控件普查，与"可用下拉恰四"既有口径一致）。R57 三行接活启停同口径：
+		//颜色行=三类色带（∈{0,2,3}）翻活；不透明度/云图行=曲面/瀑布（∈{0,2}）
+		//翻活（云图勾选框/变量下拉为容器子控件，自身 enabled 独立须显式启停）
 		const bool isBand = !isCurve;
 		const bool bandWithModes = (plot3dType == 0 || plot3dType == 2);   //瀑布/曲面四行；柱状仅颜色一行
 		_appearFold->setRowVisible(_drawStyleCombo, isBand && bandWithModes);
@@ -332,6 +366,13 @@ namespace PostCurve
 		_appearFold->setRowVisible(_bandOpacitySlider, isBand && bandWithModes);
 		_appearFold->setRowVisible(_bandContourRow, isBand && bandWithModes);
 		_appearFold->setRowEnabled(_drawStyleCombo, plot3dType == 2);
+		const bool colorLive = (plot3dType == 0 || plot3dType == 2 || plot3dType == 3);
+		const bool opacityContourLive = (plot3dType == 0 || plot3dType == 2);
+		_appearFold->setRowEnabled(_bandColorBtn, colorLive);
+		_appearFold->setRowEnabled(_bandOpacitySlider, opacityContourLive);
+		_appearFold->setRowEnabled(_bandContourRow, opacityContourLive);
+		_bandContourCheck->setEnabled(opacityContourLive);
+		_bandContourCombo->setEnabled(opacityContourLive);
 	}
 
 	void mCurve3DPropPage::loadFromModel()
@@ -388,26 +429,43 @@ namespace PostCurve
 			_contourCombo->setCurrentIndex(qBound(0, n->series.contourVar, 2));
 		}
 
-		//色带类四行静态占位值（R38）：显示模式仅曲面回显模型值（钳 0..2），
-		//占位类型固定单选项"着色曲面"（下标 0，照截图）；颜色/滑位照设计稿
-		//截图按类型就位（取色备案：瀑布=蓝 85,116,189/曲面=橙 221,147,96/
-		//柱状=紫 145,112,188；滑位备案：瀑布 65/曲面 50/柱状 50）。置灰控件
-		//不连 commit，QSignalBlocker 是回填防毒化双保险（R30 教训）
+		//色带类四行回显（R38 占位口径 + R57 曲面/瀑布/柱状接活）：色带类锚曲线
+		//即模型回显——颜色=series.color（三类）；不透明度=bandOpacity 钳 0..100
+		//与云图两件钳档回填（曲面/瀑布；柱状行集无此两行）；显示模式仅曲面回显
+		//模型值（钳 0..2），瀑布/柱状固定单选项"着色曲面"（下标 0）；空选中/
+		//曲线类兜底静态备案（瀑布=蓝 85,116,189 滑位 65/曲面=橙 221,147,96/
+		//柱状=紫 145,112,188）。QSignalBlocker 回填防毒化（R30 教训；生效行
+		//提交靠控件信号，占位纪律"不连 commit"由 connect 类型守卫等价实现）
 		{
 			const QSignalBlocker blockerDraw(_drawStyleCombo);
 			const QSignalBlocker blockerColor(_bandColorBtn);
 			const QSignalBlocker blockerOpacity(_bandOpacitySlider);
-			if (n->series.plot3dType == 2)
-				_drawStyleCombo->setCurrentIndex(qBound(0, n->series.drawStyle, 2));
-			else
-				_drawStyleCombo->setCurrentIndex(0);
-			switch (n->series.plot3dType)
+			const QSignalBlocker blockerContour(_bandContourCheck);
+			const QSignalBlocker blockerContourVar(_bandContourCombo);
+			if (n->series.plot3dType == 0 || n->series.plot3dType == 2
+				|| n->series.plot3dType == 3)
 			{
-			case 2: _bandColorBtn->setColor(QColor(221, 147, 96)); break;   //曲面=橙
-			case 3: _bandColorBtn->setColor(QColor(145, 112, 188)); break;  //柱状=紫
-			default: _bandColorBtn->setColor(QColor(85, 116, 189)); break;  //瀑布=蓝
+				if (n->series.plot3dType == 2)
+					_drawStyleCombo->setCurrentIndex(qBound(0, n->series.drawStyle, 2));
+				else
+					_drawStyleCombo->setCurrentIndex(0);
+				_bandColorBtn->setColor(n->series.color);
+				_bandOpacitySlider->setValue(qBound(0, n->series.bandOpacity, 100));
+				_bandContourCheck->setChecked(n->series.contour);
+				_bandContourCombo->setCurrentIndex(qBound(0, n->series.contourVar, 2));
 			}
-			_bandOpacitySlider->setValue(n->series.plot3dType == 0 ? 65 : 50);
+			else
+			{
+				_drawStyleCombo->setCurrentIndex(0);
+				switch (n->series.plot3dType)
+				{
+				case 3: _bandColorBtn->setColor(QColor(145, 112, 188)); break;  //柱状=紫
+				default: _bandColorBtn->setColor(QColor(85, 116, 189)); break;  //瀑布=蓝
+				}
+				_bandOpacitySlider->setValue(n->series.plot3dType == 0 ? 65 : 50);
+				_bandContourCheck->setChecked(false);
+				_bandContourCombo->setCurrentIndex(0);
+			}
 		}
 
 		//两套行集按类型二分+动态启停（R38 统一出口，仿 updateStyleRowStates

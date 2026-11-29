@@ -30,10 +30,14 @@ namespace PostCurve
 		//按钮可收缩化（B02 根治）：显式最小宽≈1（覆盖 minimumSizeHint，QLayout
 		//即允许压缩到任意宽度）+ 紧凑横向内边距（行高不缩）——按钮随面板宽度
 		//实时收缩，文字极端窄时截断（tooltip 兜底），符合"控件随大小变化而变化"
-		//用户拍板；不改全局 QSS，仅按钮自身样式表（优先级最高）
+		//用户拍板；不改全局 QSS，仅按钮自身样式表（优先级最高）。**打
+		//mxBtnNoMinCap 标记**：编辑链路 mInfoWindow::editCurveNode 的窄宽适配
+		//遍历会对页内 QPushButton 以 min(52,·) 回钉最小宽（七钮行 7×52+缝=400
+		//直接溢出），带标记钮跳过下限适配（R50 数值页导航钮同款口径）
 		void makeShrinkable(QPushButton* btn)
 		{
 			btn->setMinimumWidth(1);
+			btn->setProperty("mxBtnNoMinCap", true);
 			btn->setStyleSheet(QStringLiteral("QPushButton { padding-left: 2px; padding-right: 2px; }"));
 		}
 
@@ -42,7 +46,8 @@ namespace PostCurve
 		//QComboBox/QLineEdit/QSpinBox/QDoubleSpinBox，QPushButton 以自身样式表
 		//兜底置灰观感（自身样式表优先级最高，宿主 QWidget 级规则压不过）。
 		//R46 后仅 {U}{V}{W} 三模板钮使用（显示注释/剪切/复制/粘贴/新增/显示边框/
-		//其余四模板钮均已翻活——其中前四者随注释管理组 R46 整组退役）
+		//其余四模板钮均已翻活——其中前四者随注释管理组 R46 整组退役）。
+		//mxBtnNoMinCap 标记同 makeShrinkable（七钮行整体随面板压缩）
 		QPushButton* frozenButton(const QString& text, QWidget* parent)
 		{
 			QPushButton* btn = new QPushButton(text, parent);
@@ -51,6 +56,7 @@ namespace PostCurve
 				"QPushButton { padding-left: 2px; padding-right: 2px; }"
 				"QPushButton:disabled { background-color:#F5F7FA; color:#A8ABB2; border-color:#E4E7ED; }"));
 			btn->setMinimumWidth(1);
+			btn->setProperty("mxBtnNoMinCap", true);
 			return btn;
 		}
 

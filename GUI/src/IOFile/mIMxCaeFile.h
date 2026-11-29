@@ -4,8 +4,6 @@
 //Qt
 #include <QThread>
 #include <QStringList>
-#include <QList>
-#include <QByteArray>
 #include <QVector>
 #include <QVector2D>
 #include <QVector3D>
@@ -15,7 +13,6 @@
 #include <set>
 #include <iostream>
 #include <fstream>
-#include <atomic>
 #include <QMutex>
 #include <QTreeWidgetItem>
 
@@ -23,7 +20,7 @@
 #include "mIOEnum.h"
 #include "mElementFunction.h"
 
-namespace MechModelData
+namespace ModelData
 {
 	class mModelData;
 }
@@ -89,7 +86,7 @@ namespace MechIOFile
         bool _isSuccessRead;
 
         //数据库
-        MechModelData::mModelData* _modelData;
+        ModelData::mModelData* _modelData;
 
         //文件大小
         quint64 _fileSize;

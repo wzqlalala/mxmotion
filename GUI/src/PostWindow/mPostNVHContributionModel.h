@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "mpostwindow_global.h"
+#include "mPostNVHContributionSeries.h"
 #include "pch/PchModel.h"
 
 namespace PchReader {
@@ -86,13 +87,11 @@ public:
                                        double frequency) const;
 
     //—— 频率范围序列（[frequencyMin, frequencyMax] 闭区间）——
-    struct ResponseSeries
-    {
-        std::vector<double> frequencies;
-        std::vector<std::complex<double>> total;
-        //模态全集逐点参与量（pch 缺行补 0），与 frequencies 对齐
-        std::map<int, std::vector<std::complex<double>>> modes;
-    };
+    //载体已共享化（design D6：键类型模板化提为共享自由函数，见
+    //mPostNVHContributionSeries.h）：本类内限定名保留（=ContributionSeries<int>），
+    //字段名 frequencies/total/modes 保持原样，类内限定调用点（mPostNVHContributionPanel.cpp
+    //:2467/:2508 等）零编译变化；modes 键=模态号
+    using ResponseSeries = ContributionSeries<int>;
     std::optional<ResponseSeries> responseSeries(int subcaseId, const std::string& resultTypeName,
                                                  int gridId, const std::string& component,
                                                  double frequencyMin, double frequencyMax) const;

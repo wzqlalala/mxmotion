@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "miofile_global.h"
 
 //Qt
@@ -13,10 +13,12 @@
 #include <QStringList>
 #include <QHash>
 
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
+
+// X1 步骤 3：值链变量信息型=MIOFile::MxFrameVarInfo（帧表登记处，NewChain 头）；
+// toPostVariableInfo 过渡桥已撤。前向声明够签名用（cpp 侧完整类型）
+namespace MIOFile { struct MxFrameVarInfo; }
 #include "mPostEnumType.h"
-#include "mPostResultDataStruct.h"
+#include "mPostEnumType.h"   // X1 件3：Compones 供型（原 mPostResultDataStruct.h 随 db 族死面退役）
 #include "tsl/robin_set.h"
 #include "PostCurveStruct.h"
 #include "MxdbReaderCore/MxdbReaderBase.h"
@@ -24,10 +26,13 @@
 #include "MxdbReaderCore/NewFormatMxdbReader.h"
 #include <memory>
 
+namespace postbridge
+{
+	class PostCorpusQuery;   // X1 1d-B：readNewFormatScalarValues 节点域换算用
+}
+
 namespace PostData
 {
-	class mPostModelData;
-	class mPostDataBase;
 	class mPostDataManager;
 }
 using namespace PostData;
@@ -39,7 +44,7 @@ namespace MIOFile
 		Q_OBJECT
 
 	public:
-		mMxdbThread(const QString& inp_file, QPointer<mPostDataBase> modeldb, QObject* parent = NULL);
+		mMxdbThread(const QString& inp_file, QObject* parent = NULL);
 
 		~mMxdbThread();
 
@@ -62,7 +67,6 @@ namespace MIOFile
 		*/
 		void setNotifyScanHint(bool on) { _notifyScanHint = on; }
 
-        bool readModelAndFrameInfo_TestData();
 
         /*
         * 读取变量数据（添加自定义坐标系）
@@ -203,16 +207,15 @@ namespace MIOFile
 		bool ensureReaderOpen(const QString& filename);
 
 		//将 PostVariableInfo 转换为 MxdbVariable（逻辑同 mIMxdbFile1::convertToMxdbVariable）
-		MxdbReader::MxdbVariable convertToMxdbVariable(const PostData::PostVariableInfo& info) const;
+		MxdbReader::MxdbVariable convertToMxdbVariable(const MIOFile::MxFrameVarInfo& info) const;
 
 		//将 reader 解析出的帧变量信息写入对应帧的 PostFrameInfo._frameVars
 		void convertFrameVariables(const std::vector<MxdbReader::MxdbVariable>& vars, int frameId);
 
 		//201/202 的 Displacement 是普通变量，import 时预读到 DisplacementValuesR
-		void fillLegacyDisplacement(MxdbReader::NewSingleMxdbReader* legacyReader, int frameId);
 
 		//按需读取变量值
-		bool readVariableValuesCore(const PostData::PostVariableInfo& varInfo,
+		bool readVariableValuesCore(const MIOFile::MxFrameVarInfo& varInfo,
 			const std::vector<int>& entityIds,
 			std::vector<MxdbReader::MxdbVariableValue>& outValues);
 
@@ -220,26 +223,22 @@ namespace MIOFile
 		//取每个实体一个标量值写入 outVals；valueType 返回 0 节点 / 1 单元。
 		//值布局由 reader 返回的 MxdbVariableValue 携带（单元变量取第一结果位置），无旧格式布局假设。
 		//键契约：节点值键 = 连续节点 cid（渲染端 _raw_value 按下标直取，v07 文件节点 ID 可稀疏，
-		//文件 ID 须先经 nodeidmap 转换）；单元值键 = 文件单元 ID（消费端哈希查找）
-		bool readNewFormatScalarValues(const PostData::PostVariableInfo& varInfo,
+		//文件 ID 须先经 q 换算——X1 1d-B 起 modeldb 参数换 corpusQuery，nodeidmap 等价）；
+		//单元值键 = 文件单元 ID（消费端哈希查找）。q 为空时节点行按文件 ID 落键
+		//（与旧 modelData 空指针同构）
+		bool readNewFormatScalarValues(const MIOFile::MxFrameVarInfo& varInfo,
 			const QString& compoName, const QString& layer, const QString& complex,
 			QHash<int, double>& outVals, int& valueType,
-			PostData::mPostModelData* modelData = nullptr);
+			const std::shared_ptr<postbridge::PostCorpusQuery>& corpusQuery = {});
 
 		//桥接：将 reader 读出的变量值摊平为旧布局连续数组（喂给 calcu*）
 		// 输出：ids（实体ID）、real（实部，每实体 ncompo 个连续值）、imag（虚部，复数时非空）
 		// 返回：是否成功（变量名不匹配或读取失败返回 false）
-		bool readVarValuesToArrays(const PostData::PostVariableInfo& curVarInfo,
+		bool readVarValuesToArrays(const MIOFile::MxFrameVarInfo& curVarInfo,
 			const std::vector<int>& entityIds,
 			std::vector<int>& ids,
 			std::vector<double>& real,
 			std::vector<double>& imag);
-
-		//按需读取单元-节点面变量值
-		bool readElementNodeFaceValuesCore(const PostData::PostVariableInfo& varInfo,
-			PostData::mPostModelData* modelData,
-			const std::vector<int>& elementIds,
-			std::vector<MxdbReader::MxdbElementNodeFaceValue>& outValues);
 
 		//旧版变量块读取（委托 _reader；readLegacyVarHead 查 varByte 缓存，readLegacyVarValues 摊平）
 		// vpE1/vpE2：实体块/壳块每实体值数（20/16/nCompo），(0,0) 两段式保留旧流读取（Stress(N) 待样本）
@@ -287,47 +286,6 @@ namespace MIOFile
 		*/
 		QHash<int, float> calcuComponeValues1(float* values, int nums, const QStringList& lis, const QString& layer, int* ids, int varIndex);
 	
-		/*
-		* 单元节点应力计算实体分量值
-		* values： 变量值指针数组  nums： 单元或节点个数  lis：当前变量的分量名 ids：单元或节点ID  varIndex：分量索引
-		*/
-		QHash<int, QHash<int, double>> calcuEleNodeComponeValuesR(const double* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		/*
-		* 单元节点应力计算实体分量值
-		*/
-		QHash<int, QHash<int, float>> calcuEleNodeComponeValuesR(float* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		
-		QHash<int, double> calcuEleNodeComponeValR(const double* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		
-		QHash<int, float> calcuEleNodeComponeValR(float* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		/*
-		* 单元节点应力计算壳分量值
-		*/
-		QHash<int, QHash<int, double>> calcuEleNodeComponeValuesQ(double* values, int nums, const QStringList& lis, const QString& layer, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		/*
-		* 单元节点应力计算壳分量值
-		*/
-		QHash<int, QHash<int, float>> calcuEleNodeComponeValuesQ(float* values, int nums, const QStringList& lis, const QString& layer, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		QHash<int, double> calcuEleNodeComponeValQ(double* values, int nums, const QStringList& lis, const QString& layer, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		QHash<int, float> calcuEleNodeComponeValQ(float* values, int nums, const QStringList& lis, const QString& layer, int* ids, int varIndex, QPointer<mPostModelData> modelData, QVector<double> local);
-
-		//梁、杆单元节点应力
-		QHash<int, QHash<int, double>> calcuEleNodeComponeValues(double* values, int nums, const QStringList& lis,int* ids, int varIndex, QPointer<mPostModelData> modelData);
-
-		//梁、杆单元节点应力
-		QHash<int, QHash<int, float>> calcuEleNodeComponeValues(float* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData);
-
-
-		QHash<int, double> calcuEleNodeComponeVal(double* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData);
-
-		QHash<int, float> calcuEleNodeComponeVal(float* values, int nums, const QStringList& lis, int* ids, int varIndex, QPointer<mPostModelData> modelData);
 
 	signals:
 		// 读完数据将模型名字和模型路径名字发出
@@ -369,7 +327,8 @@ namespace MIOFile
         QHash<QString, int> _elenodes_num_per_part;
         QHash<QString, int> _ele_num_per_part;
 
-		QPointer<mPostDataBase> _modeldb;
+		// X1 1d-C：_modeldb db 句柄成员随构造参数删除（导入链 session-only；
+		// 名键=文件全路径+baseName，见收尾 store* 自推）
 
 		QHash<int, int> _flag;  //key 帧号  value -1标识与其他不相同  0-n表示与其他帧相同
 

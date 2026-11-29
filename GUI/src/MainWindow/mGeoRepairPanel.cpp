@@ -59,6 +59,16 @@ namespace MechMainWindow
         // initFitCurvesFold();
         _mainLayout->addStretch();
 
+        //【单位同步】注册进基类单位表：单位系统切换时标签与输入值随
+        // slot_unitSystemResponse 同步（与特征/拼接等面板同款；提交侧
+        // 均已 getDefaultValue 换算，minAngle 见提交处注释）。
+        // 注意：maxDisFitCurves/Unit 创建于 initFitCurvesFold()（拟合曲线
+        // 功能隐藏，构造不调用）——成员从未创建，注册会把未初始化指针
+        // （0xcdcdcdcd）挂进单位表，切换单位时基类槽遍历即崩溃（实测）。
+        // 启用拟合曲线时再补注册。
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(maxLengthUnit, maxLength));
+        m_AngleLabels.append(QPair<QLabel*, mCalcLineEdit*>(minAngleUnit, minAngle));
+
         //全局信号（拾取/视口切换）统一改由 mInfoWindow 进入面板后 connectGeoSignals 连接
 	}
 
@@ -77,6 +87,9 @@ namespace MechMainWindow
         } else {
             conn_viewportChanged = connect(MechPreData::mViewportModelManager::getInstance(), &MechPreData::mViewportModelManager::currentViewportChanged, this, [this](int) { slot_subWindowActivated(); });
         }
+
+        //单位制信号（最大长度/拟合最大距离/最小角度随单位系统同步）
+        connectUnitSystemResponse();
     }
 
     void mGeoRepairPanel::disconnectGeoSignals()
@@ -91,6 +104,7 @@ namespace MechMainWindow
             disconnect(conn_viewportChanged);
             conn_viewportChanged = QMetaObject::Connection();
         }
+        disconnectUnitSystemResponse();
     }
 
     mGeoRepairPanel::~mGeoRepairPanel()
@@ -528,7 +542,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_faceColor = { 255, 0, 0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -552,7 +567,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_pointColor = { 255, 0, 0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -576,7 +592,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_lineColor = { 255, 0, 0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -600,7 +617,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_lineColor = { 255,0,0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -623,7 +641,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_lineColor = { 255,0,0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -646,7 +665,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_pointColor = { 255, 0, 0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -670,7 +690,8 @@ namespace MechMainWindow
                 {
                     symbolFont->_lineColor = { 255, 0, 0 };
                 }
-                disHighlightSymbol(result.at(0));
+                //【变绿修复·延迟一拍】同缺失面：事件尾取消选中+重建，避开拾取管线的高亮重编译覆盖
+                disHighlightSymbolDeferred(result.at(0));
             }
             else
             {
@@ -1639,8 +1660,10 @@ namespace MechMainWindow
                 ? getDefaultValue(Unit::Length, maxLengthInput)
                 : -1.0;
 
-            // 本面板角度控件固定为“°”；OCC checkSplitPoints 的 minAngle 参数为弧度
-            searchRequest.minAngle = qDegreesToRadians(inputValue(minAngle, 150.0));
+            // 角度控件随单位系统显示（°/rad），提交先换算回度再转弧度
+            //（OCC checkSplitPoints 的 minAngle 参数为弧度）。
+            searchRequest.minAngle = qDegreesToRadians(
+                getDefaultValue(Unit::Angle, inputValue(minAngle, 150.0)));
 
             EventDispatcher::mGeoRepairSearchResult searchResult =
                 getGEOServer.geoEdit().repairSearchOCC(searchRequest);

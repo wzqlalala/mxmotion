@@ -1,10 +1,6 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 
-#ifdef MX_MOTION_OCC_COMPAT
-#include "picking/OccPickPersistence.h"
-#else
-
 #include <QObject>
 #include <QString>
 #include <QSet>
@@ -15,19 +11,12 @@
 #include <functional>
 
 #include "mPickWidgetData.h"
-#include "mSetBase.h"
 #include "mMapRelationEnum.h"
 
-using namespace MechSetData;
 
 namespace mxr
 {
     class CCSMRendWidget;
-}
-
-namespace MechSetData
-{
-    class mMixSet;
 }
 
 namespace MechMainWindow
@@ -59,7 +48,7 @@ namespace MechMainWindow
     };
 
     /**
-     * @brief 用于 MechMapRelation 型持久化：单集合 -> 直接映射；多集合/混合 -> 创建 MixSet
+     * @brief 用于 MapRelation 型持久化：单集合 -> 直接映射；多集合/混合 -> 创建 MixSet
      */
     class MapRelationPersistenceStrategy : public IPickPersistenceStrategy
     {
@@ -88,46 +77,6 @@ namespace MechMainWindow
     };
 
     /**
-     * @brief API 型持久化策略：与 MapRelationPersistenceStrategy 接口一致，
-     * 但不直接操作数据与映射，而是根据 _fieldType/_idProvider/_mapType
-     * 组装增量参数调用对应模块的 API，并静默记录可回放的 Python 命令。
-     * 当前支持：Physical_Contact（contact API）。
-     */
-    class APIPersistenceStrategy : public IPickPersistenceStrategy
-    {
-    public:
-        APIPersistenceStrategy(
-            MxFunctions::PhysicalFieldType fieldType,
-            int idProvider,
-            MxFunctions::MapRelationType mapType = MxFunctions::MapRelation_None)
-            : _fieldType(fieldType)
-            , _idProvider(idProvider)
-            , _mapType(mapType)
-        {}
-
-        void save(
-            const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& data) override;
-
-        // 单集合无拾取：通过 API 将映射改为引用已有集合
-        void saveSingleSet(const QString& setName) override;
-
-        QString strategyName() const override { return "APIPersistenceStrategy"; }
-
-    private:
-        // 拾取数据 → "GeoFace:1,2,3;Element:10@1:0" 通用ID字符串
-        static QString serializePickData(
-            const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& data);
-        // 根据 _fieldType 组装 {api键, python setter}（contact: master/slave）
-        bool resolveFieldMapping(QString& apiKey, QString& pySetter) const;
-        // 按 _fieldType 查询业务对象名称（contact: 接触名称）
-        QString resolveObjectName() const;
-
-        MxFunctions::PhysicalFieldType _fieldType;
-        MxFunctions::MapRelationType   _mapType;
-        int                            _idProvider;
-    };
-
-    /**
      * @brief 用于连接类数据：将数据直接写入 mConnectorBase 的 mainnodes_/subnodes_ 等
      */
     class DataClassPersistenceStrategy : public IPickPersistenceStrategy
@@ -135,12 +84,9 @@ namespace MechMainWindow
     public:
         using DataWriter = std::function<void(
             const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>&)>;
-        // 集合名 -> 类型化拾取数据（与 mPickWidgetController 的 SetResolver 一致）
-        using SetResolver = std::function<std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>(const QString&)>;
 
-        explicit DataClassPersistenceStrategy(DataWriter writer, SetResolver setResolver = nullptr)
+        explicit DataClassPersistenceStrategy(DataWriter writer)
             : _writer(writer)
-            , _setResolver(std::move(setResolver))
         {}
 
         void save(
@@ -150,47 +96,11 @@ namespace MechMainWindow
                 _writer(data);
         }
 
-        // 仅选集合时 commit 走 saveSingleSet 而非 save：
-        // 需解析集合后经同一写入通道写入数据类字段，
-        // 否则连接数据字段不更新，完整性检查会误报"未选择"。
-        void saveSingleSet(const QString& setName) override
-        {
-            if (_writer && _setResolver)
-                _writer(_setResolver(setName));
-        }
-
         QString strategyName() const override { return "DataClassPersistenceStrategy"; }
 
     private:
         DataWriter _writer;
-        SetResolver _setResolver;
     };
-
-    /**
-     * @brief 集合面板持久化策略：将拾取数据按集合类型直接写入当前编辑的 mSetBase 派生对象
-     * 典型场景：集合面板（mSetPanel），拾取数据即集合本体数据，不走 MechMapRelation 映射。
-     */
-    class SetDataPersistenceStrategy : public IPickPersistenceStrategy
-    {
-    public:
-        // 集合对象提供器：commit 时现取（面板可能按 ID 重建集合对象，避免裸指针失效）
-        using SetProvider = std::function<mSetBase*()>;
-
-        explicit SetDataPersistenceStrategy(SetProvider provider)
-            : _provider(std::move(provider))
-        {}
-
-        void save(
-            const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& data) override;
-
-        QString strategyName() const override { return "SetDataPersistenceStrategy"; }
-
-    private:
-        SetProvider _provider;
-    };
-
-    // 通用：根据集合名获取 mSetBase 指针，供 MapRelationPersistenceStrategy 的 SetResolver 使用。
-    mSetBase* resolveSetBaseByName(const QString& setName);
 
     /**
      * @brief 工厂：创建"单值写入"策略 writer
@@ -290,5 +200,3 @@ namespace MechMainWindow
         };
     }
 }
-
-#endif // MX_MOTION_OCC_COMPAT

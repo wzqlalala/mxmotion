@@ -31,11 +31,13 @@ namespace MechMainWindow
 {
     class FoldSection;
 }
+namespace MxFunctions
+{
+    class mColorButton;
+}
 
 namespace PostWindow
 {
-    class FbdColorPicker;
-
     /**
      * @brief 后处理标注面板
      *
@@ -107,7 +109,7 @@ namespace PostWindow
         void deselectAll();
 
         /**
-         * @brief 打开共享取色弹窗（FbdColorPicker）设置字体颜色
+         * @brief 弹出 QColorDialog 模态取色设置字体颜色
          */
         void setFontColor();
 
@@ -118,10 +120,6 @@ namespace PostWindow
         void setFontSize(int size);
 
     private:
-        /**
-         * @brief 色块按钮换色（共享口径，同 mPostTagPanel::applySwatchColor）
-         */
-        void applySwatchColor(QPushButton* swatch, const QColor& color);
         /**
          * @brief 初始化界面显示状态
          *
@@ -209,7 +207,7 @@ namespace PostWindow
         // 样式折叠块
         FoldSection* _styleFold = nullptr;               ///< 样式设置折叠块
         QLabel* _label_color = nullptr;                  ///< 字体颜色标签
-        QPushButton* _pushButton_color = nullptr;        ///< 字体颜色选择按钮
+        MxFunctions::mColorButton* _pushButton_color = nullptr; ///< 字体颜色选择按钮
         QLabel* _label_fontSize = nullptr;               ///< 字体大小标签
         QSpinBox* _spinBox_fontSize = nullptr;           ///< 字体大小输入框
         //【R13】上次已应用的标注文本（内容比对门：播放换帧每帧触发 apply，标注内容
@@ -221,7 +219,6 @@ namespace PostWindow
         QPushButton* _pushButton_ok = nullptr;           ///< 确定/应用按钮
 
         QColor _color{ 0, 0, 0 };                       ///< 当前字体颜色，默认黑色
-        FbdColorPicker* _colorPicker = nullptr;      ///< 共享受色弹窗（懒创建，FbdColorPicker 复用控件）
         int _fontSize = 15;                              ///< 当前字体大小（像素），默认 15
         int _language = 0;                               ///< 当前语言，0 中文 / 1 英文
         int _caseId = -1;                                ///< 当前后处理工况 ID

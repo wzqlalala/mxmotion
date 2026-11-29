@@ -1,6 +1,7 @@
 #include "mFoldSection.h"
 
 #include <QEvent>
+#include <QLayout>
 #include <QPalette>
 #include <QStyle>
 #include <QPainter>
@@ -17,6 +18,79 @@ namespace
         static QList<QPointer<MechMainWindow::FoldWidget>> s_live;
         return s_live;
     }
+}
+
+namespace
+{
+    //全宽跨列行项：QFormLayout 分配行矩形时，向左右抵消表单区边距，
+    //使控件铺满 formHost；控件仍是 formHost 子级，不依赖负坐标布局
+    class FullWidthLayoutItem final : public QLayoutItem
+    {
+    public:
+        explicit FullWidthLayoutItem(QWidget* widget)
+            : m_widget(widget)
+        {
+        }
+
+        Qt::Orientations expandingDirections() const override
+        {
+            return m_widget ? m_widget->sizePolicy().expandingDirections() : Qt::Orientations();
+        }
+
+        QRect geometry() const override
+        {
+            return m_widget ? m_widget->geometry() : QRect();
+        }
+
+        bool isEmpty() const override
+        {
+            return !m_widget;
+        }
+
+        QSize maximumSize() const override
+        {
+            return m_widget ? m_widget->maximumSize() : QSize();
+        }
+
+        QSize minimumSize() const override
+        {
+            return m_widget ? m_widget->minimumSize() : QSize();
+        }
+
+        void setGeometry(const QRect& rect) override
+        {
+            if (!m_widget)
+                return;
+            if (QWidget* formHost = m_widget->parentWidget())
+            {
+                if (QLayout* form = formHost->layout())
+                {
+                    const QMargins margins = form->contentsMargins();
+                    m_widget->setGeometry(rect.adjusted(-margins.left(), 0, margins.right(), 0));
+                    return;
+                }
+            }
+            m_widget->setGeometry(rect);
+        }
+
+        QSize sizeHint() const override
+        {
+            if (!m_widget)
+                return QSize();
+            QSize hint = m_widget->sizeHint();
+            if (!hint.isValid() || hint.width() <= 0 || hint.height() <= 0)
+                hint = m_widget->minimumSize();
+            return QSize(qMax(1, hint.width()), qMax(1, hint.height()));
+        }
+
+        QWidget* widget() override
+        {
+            return m_widget;
+        }
+
+    private:
+        QWidget* m_widget = nullptr;
+    };
 }
 
 namespace MechMainWindow
@@ -209,6 +283,7 @@ namespace MechMainWindow
         m_contentWidget = content;
         m_contentWidget->setParent(this);
         m_mainLayout->addWidget(m_contentWidget);
+        m_contentWidget->installEventFilter(this);
 
         m_contentWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         if (m_btn->isChecked())
@@ -293,6 +368,15 @@ namespace MechMainWindow
         {
             m_btn->click();
             return true;
+        }
+        //内容区内部尺寸变化（行内控件显隐、追加块显隐等）经 LayoutRequest 上报：高度帽
+        //随最新 sizeHint 同步。收缩时折叠组自身 resize、resizeEvent 会重算；增长时
+        //折叠组被旧帽卡住不产生 resize，只在此处能补——否则长出的行被裁在旧高度里
+        if (watched == m_contentWidget && event->type() == QEvent::LayoutRequest)
+        {
+            if (m_btn->isChecked())
+                m_contentWidget->setMaximumHeight(m_contentWidget->sizeHint().height());
+            return false;
         }
         return QWidget::eventFilter(watched, event);
     }
@@ -469,6 +553,11 @@ namespace MechMainWindow
                 }
                 if (row.label)
                     m_formLayout->insertRow(pos, row.label, row.editor);
+                else if (m_fullWidthRows.contains(editor))
+                {
+                    m_formLayout->insertRow(pos, static_cast<QWidget*>(nullptr), static_cast<QWidget*>(nullptr));
+                    m_formLayout->setItem(pos, QFormLayout::SpanningRole, new FullWidthLayoutItem(editor));
+                }
                 else
                     m_formLayout->insertRow(pos, row.editor);   //单控件跨列行
                 if (row.label)
@@ -523,6 +612,20 @@ namespace MechMainWindow
         if (QWidget* label = m_formLayout->labelForField(editor))
             label->setEnabled(on);
         editor->setEnabled(on);
+    }
+
+    void FoldSection::addFullWidthRow(QWidget* widget)
+    {
+        if (!widget || m_formLayout->indexOf(widget) >= 0)
+            return;
+
+        widget->setParent(m_formLayout->parentWidget());
+        const int row = m_formLayout->rowCount();
+        m_formLayout->insertRow(row, static_cast<QWidget*>(nullptr), static_cast<QWidget*>(nullptr));
+        m_formLayout->setItem(row, QFormLayout::SpanningRole, new FullWidthLayoutItem(widget));
+        m_formLayout->invalidate();
+        m_fullWidthRows.insert(widget);
+        registerRow(widget);
     }
 
     void FoldSection::addBlock(QWidget* block)

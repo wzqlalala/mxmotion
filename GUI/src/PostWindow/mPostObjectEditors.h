@@ -28,8 +28,9 @@ namespace PostWindow
 	*   改回原值重新置灰（原型 refresh：签名 vs 基线）；
 	* - 未保存切换保护：checkSwitch() 在 dirty 时弹三选一确认窗
 	*   （继续编辑/放弃并切换/保存并切换；Esc=继续编辑；保存失败保持原对象）；
-	* - 即时保存：勾选后隐藏双按钮行，编辑变更自动触发 saveRequested(true)，
-	*   失败置状态行"修改尚未保存，请完善有效参数。"；默认关闭；
+* - 即时保存：勾选后隐藏双按钮行，编辑变更自动触发 saveRequested(true)，
+*   自动保存未通过校验时置状态行"修改尚未保存，请完善有效参数。"（仅尝试失败后才
+*   提示，编辑后待保存的间隙不提示）；默认关闭；
 	* - 删空禁用：endEdit() 后双钮禁用、编辑区（setEditorHost）整体禁用。
 	*
 	* 面板接线（对照原型 register(kind,{save,cancel,draft,currentId})）：
@@ -107,6 +108,7 @@ namespace PostWindow
 
 		QString _baseline;
 		QString _attempt;          //上次自动保存尝试的签名（防同签名反复尝试）
+		bool _autoSaveFailed = false;  //最近一次自动保存未通过（无修改时复位；状态行据此提示）
 		bool _editing = false;
 		bool _dirty = false;
 		bool _bypass = false;      //确认窗放行中（checkSwitch 内 action 不再过闸）

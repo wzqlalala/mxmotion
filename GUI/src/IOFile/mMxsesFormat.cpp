@@ -63,8 +63,9 @@ namespace MechIOFile
 	{
 		InStreamMxsesModelEntryV3(in, entry);
 		in >> entry.resultFiles >> entry.postItemsChunk;
-		//二期条件字段（ViewportGuiData/MeasureHistory 位）追加在此，按
-		//MXSES_FIELD_MASK 分发，当前版本无对应位字段
+		//条目级条件字段预留位（MeasureHistory）追加在此，按 MXSES_FIELD_MASK
+		//分发，当前版本无对应位字段。每视口后处理GUI状态（ViewportGuiData 位）
+		//不在此条目内：它按视口名单表存于文件级流末尾，见 InStreamMxsesFileDataV4
 		return in;
 	}
 
@@ -97,6 +98,19 @@ namespace MechIOFile
 			qint32 activeChart = -1;
 			in >> activeChart;
 			data.activeChartNodeId = activeChart;
+		}
+		//每视口后处理GUI状态尾部块：按位分发，老文件缺位走默认空表；
+		//老程序读含此块的新文件时，本函数在上方读完后即返回，尾部块被忽略
+		if (mask & MxsesFieldMask::ViewportGuiData)
+		{
+			quint32 guiCount = 0;
+			in >> guiCount;
+			for (quint32 i = 0; i < guiCount && in.status() == QDataStream::Ok; ++i)
+			{
+				MxsesGuiDataEntry guiEntry;
+				in >> guiEntry.viewportName >> guiEntry.guiDataChunk;
+				data.viewportGuiData.append(guiEntry);
+			}
 		}
 		return in;
 	}
@@ -182,12 +196,22 @@ namespace MechIOFile
 		//字段存在位标志先写（读端条目级条件字段按位分发；新字段占新位
 		//追加在流末尾，保证旧程序读新文件时尾部多余字段被安全忽略）
 		quint32 mask = MxsesFieldMask::CurveDoc | MxsesFieldMask::ActiveChartCard;
+		const bool hasViewportGuiData = !data.viewportGuiData.isEmpty();
+		if (hasViewportGuiData)
+			mask |= MxsesFieldMask::ViewportGuiData;
 		out << mask;
 		out << data.pages;
 		out << data.currentPageName << data.activeViewportName << data.viewportSynced;
 		out << data.models;
 		out << data.curveSourceFiles << qint32(data.curveCurrentNodeId) << data.curveDocChunk;
 		out << qint32(data.activeChartNodeId);
+		//每视口后处理GUI状态尾部块（流末尾追加，位门控）
+		if (hasViewportGuiData)
+		{
+			out << quint32(data.viewportGuiData.size());
+			for (const MxsesGuiDataEntry& guiEntry : data.viewportGuiData)
+				out << guiEntry.viewportName << guiEntry.guiDataChunk;
+		}
 		return out;
 	}
 

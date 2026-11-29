@@ -1,6 +1,7 @@
 #include "mPostDockProvider.h"
 #include "mPanelHostProvider.h"
 #include "mCenterWindowProvider.h"
+#include "IRibbonHost.h"
 
 namespace MechCommon
 {
@@ -55,6 +56,17 @@ namespace MechCommon
 	IPanelHost*& panelHostRef()
 	{
 		static IPanelHost* inst = nullptr;
+		return inst;
+	}
+}
+
+//Ribbon宿主接口实例持有（mMenuWidget构造注册，见 IRibbonHost.h；接口居
+//MechMainWindow 命名空间——与 IRibbonHost 本体同处，跨模块经头文件引用）
+namespace MechMainWindow
+{
+	IRibbonHost*& ribbonHostRef()
+	{
+		static IRibbonHost* inst = nullptr;
 		return inst;
 	}
 }

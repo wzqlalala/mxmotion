@@ -10,15 +10,13 @@
 #include "mMapRelationManager.h"
 #include "mPropertyManager.h"
 #include "mPropertyBase.h"
-#include "mLoadBoundaryBase.h"
-#include "mLoadBoundaryManager.h"
+#include "mLoadManager.h"
+#include "mLoadBase.h"
+#include "mBoundaryBase.h"
+#include "mBoundaryManager.h"
 #include "mConnectorManager.h"
 #include "mConnectorBase.h"
 #include "mMeshData.h"
-#include "mOptimizationConstraintData.h"
-#include "mOptimizationDesignData.h"
-#include "mOptimizationGoalData.h"
-#include "mStructOption.h"
 
 #include "LowCPlusDefine.h"
 #include "mViewportModelManager.h"
@@ -26,14 +24,12 @@
 #include "mMechGlobalSignals.h"
 #include "mOtherFunction.h"
 
-using namespace MechMaterialData;
-using namespace MechPropertyData;
+using namespace MaterialData;
+using namespace PropertyData;
 using namespace MechCommon;
 using namespace MxFunctions;
-using namespace MechCaseData;
-using namespace MechConnectorData;
-using namespace MechStructOptionData;
-
+using namespace CaseData;
+using namespace ConnectorData;
 namespace MechPreData
 {
 	QHash<PhysicalFieldType, QString> phyTypeToStr
@@ -41,9 +37,9 @@ namespace MechPreData
 		{Physical_Part, "部件"},
 		{Physical_Assembly, "装配"},
 		{Physical_Material, "材料"},
-		{Physical_FRCMaterial, "纤维增强复合材料"},
 		{Physical_Case, "分析工况"},
-		{Physical_LoadBoundary, "载荷边界"},
+		{Physical_Load, "载荷"},
+		{Physical_Boundary, "边界条件"},
 		{Physical_Set, "集合"},
 		{Physical_Coordinate, "坐标系"},
 		{Physical_Function, "函数"},
@@ -52,47 +48,7 @@ namespace MechPreData
 		{Physical_MeshPanel, "网格"},
 		{Physical_Contact, "接触"},
 		{Physical_Connector,"连接关系"},
-		{Physical_OptimationDesign,"结构优化设计域"},
-		{Physical_OptimationConstraint,"结构优化约束"},
-        {Physical_OptimationGoal,"结构优化目标"},
-        {Physical_FreqSamplPoint,"采样频率点"},
-        {Physical_Laminate,"层合结构"},
-        {Physical_GenericParam,"超单元参数" },
-        {Physical_GenericAssign,"超单元调用" },
-        {Physical_GenericMatrix,"超单元矩阵名称" },
-        {Physical_MotionBody,"运动体"},
-        {Physical_MotionJoint,"运动副"},
-        {Physical_MotionCoupling,"耦合副"},
-        {Physical_MotionDrive,"驱动"},
-        {Physical_MotionVectorForce,"力元"},
-        {Physical_MotionScenario,"方案"},
-        // 多体其余类型：名称与模型树父节点文案一致
-        {Physical_MotionMarker,"标记点"},
-        {Physical_MotionContact,"接触"},
-        {Physical_MotionSpring,"弹簧"},
-        {Physical_MotionSensor,"传感器"},
-        {Physical_MotionControlInput,"控制输入"},
-        {Physical_MotionController,"PID控制器"},
-        {Physical_MotionElectroImport,"机电导入"},
-        {Physical_MotionElectroExport,"机电导出"},
-        {Physical_MotionHydraulic,"液压协同"},
-        {Physical_MotionRL,"强化学习"},
-        {Physical_MotionAutoFlex,"自动柔性体"},
-        { Physical_ModalContri,"模态贡献量" },
-        { Physical_NodeContri,"节点贡献量" },
-        { Physical_TPContri,"传递路径贡献量" },
-        { Physical_PanelContri,"面板贡献量" },
-        { Physical_ERP,"等效辐射功率" },
-        { Physical_PeakFilter,"峰值筛选" },
-        {Physical_GenericMatrix,"超单元矩阵名称" },
-        {Physical_NonStructuralQuality, "非结构体质量"},
-        {Physical_ASCouplingSearch, "声固耦合对搜索"},
-        {Physical_Field, "场"},
-        {Physical_PredefinedField, "预定义场"},
-        {Physical_Deputy, "连接副"},
-        {Physical_PeriodicBoundary, "周期性边界"},
-        {Physical_ModelFix, "模型修改"}
- };
+	};
 
 
 	void mDataStatusManager::clearAllData()
@@ -108,10 +64,6 @@ namespace MechPreData
 	{
 		_dynamicInfoData.clear();
 		return _dynamicInfoData;
-	}
-	QString mDataStatusManager::moduleOf(MxFunctions::PhysicalFieldType phyType)
-	{
-		return phyTypeToStr.value(phyType);
 	}
 	void mDataStatusManager::updateDynamicInfoData(MxFunctions::PhysicalFieldType phyType, int phyID)
 	{
@@ -185,9 +137,41 @@ namespace MechPreData
 		QString module = phyTypeToStr[phyType];
 		QHash<QString, QSet<int>> deleteInfoData;
 
-		for (int& id : phyIDs)
+
+		switch (phyType)
 		{
-			deleteInfoData[module].insert(id);
+		//case MxFunctions::Physical_Load:
+		//{
+		//	mLoadManager& loadManager = getCVM->getModelData()->getManager<mLoadManager>(Physical_Load);
+		//	for (auto& id : phyIDs)
+		//	{
+		//		shared_ptr<mLoadBase> base = loadManager.getLoadData(id);
+		//		if (base != nullptr)
+		//			continue;
+
+		//		deleteInfoData[module].insert(id);
+		//	}
+		//	break;
+		//}
+		//case MxFunctions::Physical_Boundary:
+		//{
+		//	mBoundaryManager& boundaryManager = getCVM->getModelData()->getManager<mBoundaryManager>(Physical_Boundary);
+		//	for (auto& id : phyIDs)
+		//	{
+		//		shared_ptr<mBoundaryBase> base = boundaryManager.getBoundaryData(id);
+		//		if (base != nullptr)
+		//			continue;
+
+		//		deleteInfoData[module].insert(id);
+		//	}
+		//	break;
+		//}
+		default:
+			for (int& id : phyIDs)
+			{
+				deleteInfoData[module].insert(id);
+			}
+			break;
 		}
 
 		removeDynamicInfoData(module, phyIDs);
@@ -220,7 +204,6 @@ namespace MechPreData
 		{
 			QString linetext;
 			QTextStream reader(&file);
-			reader.setCodec("UTF-8");
 			while (!reader.atEnd())
 			{
 				linetext = reader.readLine();
@@ -268,26 +251,31 @@ namespace MechPreData
 	{
 		std::unordered_map<MxFunctions::PhysicalFieldType, std::set<int>> deleteDataMap = getCVM->getModelData()->getMapRelationManager().getDeleteDataMap();
 		BrowserTreeStatus status = Tree_Yes;
+		QString phyName, module;
 		QList<outputInfoData> tabelDynamic;
-        QString phyName;
 		for (auto& it : deleteDataMap)
 		{
 			QHash<int, MxFunctions::BrowserTreeStatus> phyIDToStatus;
 			vector<int> phyIDs;
-            QString module = phyTypeToStr[it.first];
 			switch (it.first)
 			{
 			case MxFunctions::Physical_Part:
 			{
+				module = "部件";
 				mMeshData* meshData = getCVM->getModelData()->getMeshData();
 				for (auto& id : it.second)
 				{
 					mPartData* part = meshData->getPartData(id);
+					deleteInfoData[module].insert(id);
 					if (part == nullptr)
 						continue;
 
-                    phyName = part->getPartName();
-                    stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
+					QVector<QPair<QString, QString>> info;
+					status = getCVM->getModelData()->getDataStatus(info, Physical_Part, id);
+					phyIDToStatus[id] = status;
+					phyName = part->getPartName();
+					phyIDs.push_back(id);
+					AddListOutputInfoData(tabelDynamic, info, module, phyName, id);
 				}
 				break;
 			}
@@ -295,22 +283,49 @@ namespace MechPreData
 				break;
 			case MxFunctions::Physical_Case:
 				break;
-			case MxFunctions::Physical_LoadBoundary:
-			{
-                mLoadBoundaryManager& loadboundaryManager = getCVM->getModelData()->getManager<mLoadBoundaryManager>(Physical_LoadBoundary);
-				for (auto& id : it.second)
-				{
-					shared_ptr<mLoadBoundaryBase> base = loadboundaryManager.getLoadBoundaryData(id);
-					if (base == nullptr)
-						continue;
+			//case MxFunctions::Physical_Load:
+			//{
+			//	module = "载荷";	
+			//	mLoadManager& loadManager = getCVM->getModelData()->getManager<mLoadManager>(Physical_Load);
+			//	for (auto& id : it.second)
+			//	{
+			//		shared_ptr<mLoadBase> base = loadManager.getLoadData(id);
+			//		deleteInfoData[module].insert(id);
+			//		if (base == nullptr)
+			//			continue;
 
-					phyName = base->getLoadBoundaryName();
-                    stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
-				}
-				break;
-			}
+			//		QVector<QPair<QString, QString>> info;
+			//		status = getCVM->getModelData()->getDataStatus(info, Physical_Load, id);
+			//		phyIDToStatus[id] = status;
+			//		phyName = base->getLoadName();
+			//		phyIDs.push_back(id);
+			//		AddListOutputInfoData(tabelDynamic, info, module, phyName, id);
+			//	}
+			//	break;
+			//}
+			//case MxFunctions::Physical_Boundary:
+			//{
+			//	module = "边界";
+			//	mBoundaryManager& boundaryManager = getCVM->getModelData()->getManager<mBoundaryManager>(Physical_Boundary);
+			//	for (auto& id : it.second)
+			//	{
+			//		shared_ptr<mBoundaryBase> base = boundaryManager.getBoundaryData(id);
+			//		deleteInfoData[module].insert(id);
+			//		if (base == nullptr)
+			//			continue;
+
+			//		QVector<QPair<QString, QString>> info;
+			//		status = getCVM->getModelData()->getDataStatus(info, Physical_Boundary, id);
+			//		phyIDToStatus[id] = status;
+			//		phyName = base->getBoundaryName();
+			//		phyIDs.push_back(id);
+			//		AddListOutputInfoData(tabelDynamic, info, module, phyName, id);
+			//	}
+			//	break;
+			//}
 			case MxFunctions::Physical_Connector:
 			{
+				module = "连接";
 				mConnectorManager& connectorManager = getCVM->getModelData()->getManager<mConnectorManager>(Physical_Connector);
 				for (auto& id : it.second)
 				{
@@ -318,8 +333,13 @@ namespace MechPreData
 					if (base == nullptr)
 						continue;
 
+					QVector<QPair<QString, QString>> info;
+					status = getCVM->getModelData()->getDataStatus(info, Physical_Connector, id);
+					phyIDToStatus[id] = status;
 					phyName = base->getConnectorName();
-                    stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
+					phyIDs.push_back(id);
+					AddListOutputInfoData(tabelDynamic, info, module, phyName, id);
+					deleteInfoData[module].insert(id);
 				}
 				break;
 			}
@@ -331,6 +351,7 @@ namespace MechPreData
 				break;
 			case MxFunctions::Physical_Property:
 			{
+				module = "截面属性";
 				mPropertyManager& proManager = getCVM->getModelData()->getManager<mPropertyManager>(Physical_Property);
 				for (auto& id : it.second)
 				{
@@ -338,48 +359,16 @@ namespace MechPreData
 					if (base == nullptr)
 						continue;
 
+					QVector<QPair<QString, QString>> info;
+					status = getCVM->getModelData()->getDataStatus(info, Physical_Property, id);
+					phyIDToStatus[id] = status;
 					phyName = base->getPropertyName();
-                    stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
+					phyIDs.push_back(id);
+					AddListOutputInfoData(tabelDynamic, info, module, phyName, id);
+					deleteInfoData[module].insert(id);
 				}
 				break;
 			}
-            case MxFunctions::Physical_OptimationGoal:
-            {
-                if (getCVM->getModelData()->getStructOptionBase() == nullptr) break;
-
-                int id = getCVM->getModelData()->getModelDataID();
-                phyName = "优化目标";
-                stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
-                break;
-            }
-            case MxFunctions::Physical_OptimationDesign:
-            {
-                if (getCVM->getModelData()->getStructOptionBase() == nullptr) break;
-                for (auto& id : it.second)
-                {
-                    mOptimizationConstraintData* base = getCVM->getModelData()->getStructOptionBase()->getOptimizationConstraintData(id);
-                    if (base == nullptr)
-                        continue;
-
-                    phyName = base->getName();
-                    stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
-                }
-                break;
-            }
-            case MxFunctions::Physical_OptimationConstraint:
-            {
-                if (getCVM->getModelData()->getStructOptionBase() == nullptr) break;
-                for (auto& id : it.second)
-                {
-                    mOptimizationDesignData* base = getCVM->getModelData()->getStructOptionBase()->getOptimizationDesignData(id);
-                    if (base == nullptr)
-                        continue;
-
-                    phyName = base->getName();
-                    stateInfoFunction(it.first, tabelDynamic, deleteInfoData, phyIDToStatus, phyIDs, phyName, id);
-                }
-                break;
-            }
 			case MxFunctions::Physical_PropertyShape:
 				break;
 			case MxFunctions::Physical_MeshPanel:
@@ -409,17 +398,6 @@ namespace MechPreData
 			}
 		}
 	}
-    void mDataStatusManager::stateInfoFunction(MxFunctions::PhysicalFieldType phyType, QList<outputInfoData>& tabelDynamic, QHash<QString, QSet<int>>& deleteInfoData,
-        QHash<int, MxFunctions::BrowserTreeStatus>& phyIDToStatus, std::vector<int>& phyIDs, const QString& phyName, int id)
-    {
-        QVector<QPair<QString, QString>> info;
-        BrowserTreeStatus status = getCVM->getModelData()->getDataStatus(info, phyType, id);
-        phyIDToStatus[id] = status;
-        phyIDs.push_back(id);
-        QString module = phyTypeToStr[phyType];
-        AddListOutputInfoData(tabelDynamic, info, module, phyName, id);
-        deleteInfoData[module].insert(id);
-    }
 	void mDataStatusManager::AddListOutputInfoData(QList<outputInfoData>& tabelDynamic, const QVector<QPair<QString, QString>>& info, const QString& module, const QString& phyName, const int& ID)
 	{
 		for (auto& its : info)

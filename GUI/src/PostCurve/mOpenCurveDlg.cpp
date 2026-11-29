@@ -3,6 +3,7 @@
 #include <QFileDialog>
 #include "mAppConfiguration.h"
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 #include "mCurveDataSourceStore.h"
 #include "mCurveImportCoordinator.h"
 #include "mGlobalSignals.h"
@@ -15,7 +16,6 @@
 #include <exception>
 #include <memory>
 #include <QToolButton>
-#include <QMainWindow>
 
 namespace
 {
@@ -42,6 +42,35 @@ namespace
             label->setText(QString::number(list->selectedItems().size())
                 + QLatin1Char('/') + QString::number(list->count()));
     }
+
+    //搜索框左侧放大镜图标：资源切图（不用 Qt 主题标准图标，保证各主题下
+    //外观一致）
+    void addSearchLeadingIcon(QLineEdit* edit)
+    {
+        edit->addAction(QIcon(QStringLiteral(":/mMainWidgets/Icon/Curve/操作/搜索.svg")),
+            QLineEdit::LeadingPosition);
+    }
+
+    //弹出前先按当前字体重排弹出列表的下拉框。
+    //应用带全局样式表时，无父构造的下拉挂进布局（setParent）会先收到一次
+    //StyleChange，QComboBox 借此把弹出容器建出来——此刻控件尚未润色，字体还是
+    //应用默认字号，菜单式弹出列表的行高（Fusion：字体行高+8）按默认字号算出
+    //并缓存行位置（标准档 31px）。润色后字体改为样式字号，条目高度随之变小
+    //（标准档 25px），行位置却仍按旧行距排：弹出时行距过松、末行被挤出可视区
+    //并冒出滚动箭头。弹出前强制重排一次，行距与弹出高度恒与当前字体一致
+    class PopupRelayoutComboBox : public QComboBox
+    {
+    public:
+        using QComboBox::QComboBox;
+
+    protected:
+        void showPopup() override
+        {
+            if (count() > 0)   //同 QComboBox::showPopup 的前置条件（空下拉不弹出）
+                view()->doItemsLayout();
+            QComboBox::showPopup();
+        }
+    };
 }
 
 namespace PostCurve
@@ -71,36 +100,21 @@ namespace PostCurve
     {
         if (!m_instance)
         {
-            m_instance = new mOpenCurveDlg(parent);
+            //父窗口在此一次取定（单例只创建一次）：有不传父直接取单例的入口
+            //（mMenuWidget::slot_NVHCurve），而本弹窗不置顶，点击曲线页面后仍盖
+            //在主窗口上全靠被主窗口拥有，无父即被盖住
+            m_instance = new mOpenCurveDlg(dlgHostWindow(parent));
         }
         return m_instance;
     }
 
     void mOpenCurveDlg::showInstance(QWidget* parent)
     {
-        //父窗口须为真正的顶层主窗口：调用方传的 window() 在停靠/MDI 环境里可能
-        //是承载弹窗请求的某个小面板（dock 内容、MDI 子窗，甚至切树瞬间暂离布局
-        //的树控件自身），以它为父时弹窗会被"居中"到小面板上（左/上溢出屏幕），
-        //层级也被卷进面板管理——先沿父链走到顶层；顶层仍不是 QMainWindow 时
-        //兜底取应用主窗口（同 mDefineCurveDlg/mApplyStyleDlg 的取父策略）
-        QWidget* host = parent;
-        while (host && host->parentWidget())
-            host = host->parentWidget();
-        if (!qobject_cast<QMainWindow*>(host))
-        {
-            const QWidgetList tops = QApplication::topLevelWidgets();
-            for (QWidget* w : tops)
-            {
-                if (qobject_cast<QMainWindow*>(w))
-                {
-                    host = w;
-                    break;
-                }
-            }
-        }
-        if (!host)
-            host = parent;
-        mOpenCurveDlg* dlg = getInstance(host);
+        //调用方传的 window() 在停靠/MDI 环境里可能是承载弹窗请求的某个小面板
+        //（dock 内容、MDI 子窗，甚至切树瞬间暂离布局的树控件自身），以它为父时
+        //弹窗会被"居中"到小面板上（左/上溢出屏幕），层级也被卷进面板管理——
+        //首开居中须以取定后的父窗口为准（取父规则见 dlgHostWindow）
+        mOpenCurveDlg* dlg = getInstance(parent);
         //本次运行首开居中于父窗口（主窗口）：无边框窗口无系统定位，缺省落点
         //随环境（部分环境半离屏），且标题栏拖动此前失效无法拉回——首开显式居中
         if (dlg->_needCenter)
@@ -124,8 +138,10 @@ namespace PostCurve
     }
 
     mOpenCurveDlg::mOpenCurveDlg(QWidget* parent)
-        //从文件创建曲线与曲线页面并行操作：置顶避免点击页面后被原生视口覆盖
-        : QDialog(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //从文件创建曲线与曲线页面并行操作，须盖在软件窗口之上但不得压到其他程序
+        //上：靠挂主窗口为父的所有者关系（取父见 getInstance），不用
+        //WindowStaysOnTopHint——那是全桌面置顶，切到别的程序仍浮在最前
+        : QDialog(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         //自样式弹窗：豁免 ThemeManager 整窗重发，保留自带设计稿 QSS
         setProperty(MechMainWindow::ThemeManager::kSelfStyledProp, true);
@@ -196,9 +212,16 @@ namespace PostCurve
                 background: transparent;
                 border: none;
                 border-bottom: 2px solid transparent;
-                padding: 8px 15px;
+                padding: 8px 12px;
                 margin-right: 2px;
                 color: black;
+                font-size: 13px;   /*页签文字比默认（16px）小；绘制用，sizeHint 须由构造函数里给页签控件设的同值字体保证*/
+                /*两页签等宽对齐："Y轴数据源"左缘须落在文件行内 92px 处（= 文件
+                标签宽 80 + 行间距 12，与上方数据文件下拉框左缘对齐）。QSS
+                min-width 按"内容最小宽"计，实测盒宽 = 66 + 左右 padding 24 +
+                边框 2 = 92，左缘恰好 92；13px 字体下文字自然宽约 60px < 66，
+                min-width 必然生效（探针实测两左缘绝对坐标同为 112）*/
+                min-width: 66px;
             }
             QTabBar::tab:selected {
                 color: #1385F6;
@@ -210,6 +233,7 @@ namespace PostCurve
             #myContainer{
                 background-color:#F0F3F6;
                 border:1px solid #D9DCE0;
+                border-bottom:none;   /*分隔线由下方 #Container 顶边框承担，两条叠加显粗*/
                 border-top-left-radius:7px;
                 border-top-right-radius:7px;
                 border-bottom-left-radius:0px;
@@ -223,6 +247,8 @@ namespace PostCurve
             #Container{
                 background-color:#FFFFFF;
                 border:1px solid #D9DCE0;
+                border-bottom-left-radius:7px;
+                border-bottom-right-radius:7px;
             }
             QLineEdit{
                 background-color:#FFFFFF;
@@ -230,6 +256,23 @@ namespace PostCurve
             #Container QListWidget{
                 background-color:#FFFFFF;
                 border:none;
+                /*列表白底画满容器内腔，不带同款圆角会把容器底部圆角盖成直角*/
+                border-bottom-left-radius:7px;
+                border-bottom-right-radius:7px;
+                /*关掉键盘焦点环：列表拿到焦点后 Fusion 会沿条目内容矩形（比行左缘
+                缩进下方 padding-left 的 8px）另画一圈渐变描边，叠在选中高亮上错位
+                显脏。焦点环只读本控件规则的 outline，全局 QSS 写在 ::item 上的
+                outline:none 管不到这里*/
+                outline:none;
+            }
+            /*全局 QSS 给条目留了左右 8px 外边距，选中高亮天生比视口窄 16px，
+            悬浮滚动条下高亮到不了滑块下缘、也不与搜索框同宽——清掉左右外边
+            距让高亮铺满视口，文字缩进用 padding-left 保持原观感（padding 在
+            底色内不缩高亮）*/
+            #Container QListWidget::item{
+                margin-left:0px;
+                margin-right:0px;
+                padding-left:8px;
             }
             QPushButton#btnCreate{
                 background-color:#1385F6;
@@ -286,6 +329,13 @@ namespace PostCurve
         QTabBar* tabBar = new QTabBar();
         tabBar->setExpanding(false);
         tabBar->setDocumentMode(true);
+        //页签 13px 字号须设在控件上：QSS font-size 只影响绘制、不参与
+        //sizeHint（提示尺寸仍按应用默认字体 16px 算，页签盒被撑大且与文件行
+        //错位），须在控件上显式设同值字体，页签盒宽才能按 min-width 等宽
+        //对齐文件行（见下方 QSS 注释）
+        QFont tabFont = tabBar->font();
+        tabFont.setPixelSize(13);
+        tabBar->setFont(tabFont);
         tabBar->addTab("X轴数据源");
         tabBar->addTab("Y轴数据源");
         tabBar->setCurrentIndex(0);
@@ -321,7 +371,11 @@ namespace PostCurve
         // 列1：结果类型
         QFrame* xframe1 = new QFrame();
         xframe1->setObjectName("myContainer");
+        //栏头上下边距收窄（9->3）：默认边距使栏头灰带 ~38px 高，文字下方
+        //空出一段灰条形似阴影；收窄后栏头 ~24px 与搜索框高度协调。
+        //7 个栏头（X/Y 页各列）同款
         QHBoxLayout* x_list1 = new QHBoxLayout(xframe1);
+        x_list1->setContentsMargins(9, 3, 9, 3);
         QLabel* xLabel1 = new QLabel("结果类型");
         xLabel_1 = new QLabel();
         x_list1->addWidget(xLabel1);
@@ -331,7 +385,8 @@ namespace PostCurve
         QVBoxLayout* x_list1_1 = new QVBoxLayout(xframe1_1);
         QLineEdit* xSearchEdit = new QLineEdit();
         xSearchEdit->setPlaceholderText("搜索...");
-        m_xResultList = new QListWidget();
+        addSearchLeadingIcon(xSearchEdit);
+        m_xResultList = new OverlayScrollListWidget();
         x_list1_1->addWidget(xSearchEdit);
         x_list1_1->addWidget(m_xResultList);
 
@@ -354,6 +409,7 @@ namespace PostCurve
         QFrame* xframe2 = new QFrame();
         xframe2->setObjectName("myContainer");
         QHBoxLayout* x_list2 = new QHBoxLayout(xframe2);
+        x_list2->setContentsMargins(9, 3, 9, 3);
         QLabel* xLabel2 = new QLabel("对象");
         xLabel_2 = new QLabel();
         x_list2->addWidget(xLabel2);
@@ -363,6 +419,7 @@ namespace PostCurve
         QVBoxLayout* x_list2_1 = new QVBoxLayout(xframe2_1);
         QLineEdit* xSearch2 = new QLineEdit();
         xSearch2->setPlaceholderText("搜索...");
+        addSearchLeadingIcon(xSearch2);
         m_xObjectList = new KeepSelectionListWidget();
         x_list2_1->addWidget(xSearch2);
         x_list2_1->addWidget(m_xObjectList);
@@ -379,6 +436,7 @@ namespace PostCurve
         QFrame* xframe3 = new QFrame();
         xframe3->setObjectName("myContainer");
         QHBoxLayout* x_list3 = new QHBoxLayout(xframe3);
+        x_list3->setContentsMargins(9, 3, 9, 3);
         QLabel* xLabel3 = new QLabel("分量");
         xLabel_3 = new QLabel();
         x_list3->addWidget(xLabel3);
@@ -388,6 +446,7 @@ namespace PostCurve
         QVBoxLayout* x_list3_1 = new QVBoxLayout(xframe3_1);
         QLineEdit* xSearch3 = new QLineEdit();
         xSearch3->setPlaceholderText("搜索...");
+        addSearchLeadingIcon(xSearch3);
         m_xComponentList = new KeepSelectionListWidget();
         x_list3_1->addWidget(xSearch3);
         x_list3_1->addWidget(m_xComponentList);
@@ -420,19 +479,16 @@ namespace PostCurve
         QLabel* layoutLabel = new QLabel("布局");
         layoutLabel->setFixedWidth(72);
         selectLayout->addWidget(layoutLabel);
-        m_layoutCombo = new QComboBox();
+        m_layoutCombo = new PopupRelayoutComboBox();
         m_layoutCombo->addItem("使用当前绘图");
         m_layoutCombo->addItem("一个对象生成一个图表");
         m_layoutCombo->addItem("一个分量生成一个图表");
         m_layoutCombo->addItem("一条曲线生成一个图表");
         m_layoutCombo->setFixedWidth(320);
-
-        QListView* listView = qobject_cast<QListView*>(m_layoutCombo->view());
-        if (listView) {
-            // 开启统一尺寸，提高性能
-            listView->setUniformItemSizes(true);
-            listView->setGridSize(QSize(20, 20));
-        }
+        //弹出列表保持默认，不在此处定制：此刻下拉尚未润色（字体还是应用默认字号），
+        //给弹出列表设网格/统一尺寸会把行距钉死在格子高，条目却按样式行高画——行被
+        //压扁叠在一起、弹出底部多出空白（原 20x20 网格即如此）。行距与弹出高度随
+        //样式字体走；弹出前按当前字体重排见 PopupRelayoutComboBox
 
         selectLayout->addWidget(m_layoutCombo);
 
@@ -465,6 +521,7 @@ namespace PostCurve
         QFrame* yframe1 = new QFrame();
         yframe1->setObjectName("myContainer");
         QHBoxLayout* y_list1 = new QHBoxLayout(yframe1);
+        y_list1->setContentsMargins(9, 3, 9, 3);
         QLabel* yLabel1 = new QLabel("工况");
         yLabel_1 = new QLabel();
         y_list1->addWidget(yLabel1);
@@ -474,7 +531,8 @@ namespace PostCurve
         QVBoxLayout* y_list1_1 = new QVBoxLayout(yframe1_1);
         QLineEdit* ySearch1 = new QLineEdit();
         ySearch1->setPlaceholderText("搜索...");
-        m_ySubcaseList = new QListWidget();
+        addSearchLeadingIcon(ySearch1);
+        m_ySubcaseList = new OverlayScrollListWidget();
         y_list1_1->addWidget(ySearch1);
         y_list1_1->addWidget(m_ySubcaseList);
         //工况列包整列容器（_ySubcaseCol）：R22 起 ascii 文件（csv/txt）无工况
@@ -497,6 +555,7 @@ namespace PostCurve
         QFrame* yframe2 = new QFrame();
         yframe2->setObjectName("myContainer");
         QHBoxLayout* y_list2 = new QHBoxLayout(yframe2);
+        y_list2->setContentsMargins(9, 3, 9, 3);
         QLabel* yLabel2 = new QLabel("结果类型");
         yLabel_2 = new QLabel();
         y_list2->addWidget(yLabel2);
@@ -506,7 +565,8 @@ namespace PostCurve
         QVBoxLayout* y_list2_1 = new QVBoxLayout(yframe2_1);
         QLineEdit* ySearch2 = new QLineEdit();
         ySearch2->setPlaceholderText("搜索...");
-        m_yResultList = new QListWidget();
+        addSearchLeadingIcon(ySearch2);
+        m_yResultList = new OverlayScrollListWidget();
         y_list2_1->addWidget(ySearch2);
         y_list2_1->addWidget(m_yResultList);
         QVBoxLayout* col2 = new QVBoxLayout();
@@ -519,6 +579,7 @@ namespace PostCurve
         QFrame* yframe3 = new QFrame();
         yframe3->setObjectName("myContainer");
         QHBoxLayout* y_list3 = new QHBoxLayout(yframe3);
+        y_list3->setContentsMargins(9, 3, 9, 3);
         QLabel* yLabel3 = new QLabel("对象");
         yLabel_3 = new QLabel();
         y_list3->addWidget(yLabel3);
@@ -528,6 +589,7 @@ namespace PostCurve
         QVBoxLayout* y_list3_1 = new QVBoxLayout(yframe3_1);
         QLineEdit* ySearch3 = new QLineEdit();
         ySearch3->setPlaceholderText("搜索...");
+        addSearchLeadingIcon(ySearch3);
         m_yObjectList = new KeepSelectionListWidget();
         m_yObjectList->setSelectionMode(QAbstractItemView::ExtendedSelection);
 
@@ -544,6 +606,7 @@ namespace PostCurve
         QFrame* yframe4 = new QFrame();
         yframe4->setObjectName("myContainer");
         QHBoxLayout* y_list4 = new QHBoxLayout(yframe4);
+        y_list4->setContentsMargins(9, 3, 9, 3);
         QLabel* yLabel4 = new QLabel("分量");
         yLabel_4 = new QLabel();
         y_list4->addWidget(yLabel4);
@@ -553,6 +616,7 @@ namespace PostCurve
         QVBoxLayout* y_list4_1 = new QVBoxLayout(yframe4_1);
         QLineEdit* ySearch4 = new QLineEdit();
         ySearch4->setPlaceholderText("搜索...");
+        addSearchLeadingIcon(ySearch4);
         m_yComponentList = new KeepSelectionListWidget();
         m_yComponentList->setSelectionMode(QAbstractItemView::ExtendedSelection);
         y_list4_1->addWidget(ySearch4);
@@ -590,7 +654,9 @@ namespace PostCurve
         btnLayout->addWidget(m_createBtn);
 
         outer->addLayout(mainLayout);
-        drawOption = new mDrawingOptions();
+        //挂本弹窗为父：绘图选项窗不置顶，盖在本弹窗之上靠被本弹窗拥有（无父时点回
+        //本弹窗即被盖住）。挂父后首次显示的尺寸修正见 slot_drawOptions
+        drawOption = new mDrawingOptions(this);
         drawOption->hide();
 
         // 信号槽连接
@@ -1106,7 +1172,12 @@ namespace PostCurve
 
     void mOpenCurveDlg::slot_drawOptions()
     {
+        //绘图选项已改白卡弹窗族窗体（Qt::Window+无边框，见 mDrawingOptions），
+        //无原生框收拢问题，show 即按 DlgGeom 恢复/默认尺寸出现
         drawOption->show();
+        //show 对已可见窗口不改 Z 序：绘图选项窗落到本弹窗后面后重复点击靠 raise/activate 唤回
+        drawOption->raise();
+        drawOption->activateWindow();
     }
 
     bool mOpenCurveDlg::buildSeriesHash(const QList<QListWidgetItem*>& objects,

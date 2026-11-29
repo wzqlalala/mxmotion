@@ -46,8 +46,6 @@ namespace MechMainWindow
 		void setMeshSize();
 		//初始化默认参数
 		void initSize() override;
-
-
 	private:
 		// 刷新实体集合下拉框：加载模型树中所有部件名
 		void refreshGeoComboBox();
@@ -64,6 +62,7 @@ namespace MechMainWindow
 		FoldSection* m_GeoFold = nullptr;
 		QLabel* _geoLabel;
 		QComboBox* _geoComboBox;
+
 
 		FoldSection* m_OrderFold = nullptr;
 		QComboBox* _orderComboBox;

@@ -17,14 +17,6 @@
 #include <QStyle>
 #include <QWindow>
 
-#ifdef Q_OS_WIN
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-#  include <windowsx.h>
-#endif
-
 using namespace MxFunctions;
 
 namespace MechMainWindow
@@ -191,14 +183,15 @@ namespace MechMainWindow
 
 			if (m_dialogFlat)
 			{
-				// 弹窗族档：hover 淡灰圆角 2（先例 QSS 仅 hover 无 pressed 规则，
+				// 弹窗族档：hover 淡灰圆角（先例 QSS 仅 hover 无 pressed 规则，
 				// 按下不变色）；close3x 图标静止/hover 均原样绘制，无反白
 				if (hover)
 				{
 					p.setRenderHint(QPainter::Antialiasing);
 					p.setPen(Qt::NoPen);
 					p.setBrush(QColor(QStringLiteral("#EFF1F2")));
-					p.drawRoundedRect(rect().adjusted(1, 1, -1, -1), 2, 2);
+					p.drawRoundedRect(rect().adjusted(1, 1, -1, -1),
+						UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
 				}
 				m_flatIcon.paint(&p, rect(), Qt::AlignCenter);
 				return;
@@ -296,7 +289,10 @@ namespace MechMainWindow
 		m_iconLabel->setObjectName(QStringLiteral("titleBarIcon"));
 		m_iconLabel->setAlignment(Qt::AlignCenter);
 		m_iconLabel->setCursor(Qt::ArrowCursor);
-		m_iconLabel->installEventFilter(this);
+		// 图标不接收鼠标事件（2026-11-19 用户裁定禁用系统菜单弹窗）：
+		// 单击不再弹系统菜单、双击不再关窗；透明穿透后命中走 isInCaptionArea，
+		// 图标区已被排除，不会变成拖动区
+		m_iconLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
 
 		m_titleLabel = new QLabel(this);
 		m_titleLabel->setObjectName(QStringLiteral("titleBarTitle"));
@@ -306,6 +302,9 @@ namespace MechMainWindow
 		m_btnMin = new mCaptionButton(mCaptionButton::Role::Min, this);
 		m_btnMax = new mCaptionButton(mCaptionButton::Role::Max, this);
 		m_btnClose = new mCaptionButton(mCaptionButton::Role::Close, this);
+		// 最小化键默认隐藏（2026-11-19 用户裁定按需显示）：仅主窗口经
+		// setMinimizeButtonVisible(true) 开启，弹窗/浮动容器一律不显示
+		m_btnMin->setVisible(false);
 
 		QHBoxLayout* lay = new QHBoxLayout(this);
 		lay->setContentsMargins(0, 0, 0, 0);
@@ -429,8 +428,9 @@ namespace MechMainWindow
 	{
 		if (!rect().contains(mapFromGlobal(globalPos)))
 			return false;
-		// 排除按钮区与图标区（图标区走系统菜单，不算拖动区）；
-		// 隐藏的键（提示窗 closeOnly 下的 min/max）几何已失效，一并跳过防拖动死区
+		// 排除按钮区与图标区（图标不可点也不算拖动区）；
+		// 隐藏的键（默认隐藏的最小化、提示窗 closeOnly 下的 min/max）几何已失效，
+		// 一并跳过防拖动死区
 		for (QWidget* w : { static_cast<QWidget*>(m_iconLabel), static_cast<QWidget*>(m_btnMin),
 							static_cast<QWidget*>(m_btnMax), static_cast<QWidget*>(m_btnClose) })
 		{
@@ -442,24 +442,8 @@ namespace MechMainWindow
 
 	bool mWindowTitleBar::eventFilter(QObject* watched, QEvent* event)
 	{
-		if (watched == m_iconLabel)
-		{
-			if (event->type() == QEvent::MouseButtonPress)
-			{
-				auto* me = static_cast<QMouseEvent*>(event);
-				if (me->button() == Qt::LeftButton)
-				{
-					showSystemMenu(m_iconLabel->mapToGlobal(QPoint(0, m_iconLabel->height())));
-					return true;
-				}
-			}
-			else if (event->type() == QEvent::MouseButtonDblClick)
-			{
-				// 对齐原生：双击标题栏图标关闭窗口
-				m_host->close();
-				return true;
-			}
-		}
+		// 图标已设 WA_TransparentForMouseEvents（禁用系统菜单），本函数暂无
+		// 其他过滤对象，保留接口备扩展
 		return QWidget::eventFilter(watched, event);
 	}
 
@@ -474,8 +458,17 @@ namespace MechMainWindow
 	{
 		if (m_closeOnly == on) return;
 		m_closeOnly = on;
-		m_btnMin->setVisible(!on);
+		m_btnMin->setVisible(!on && m_minimizeButton);
 		m_btnMax->setVisible(!on);
+		update();
+	}
+
+	void mWindowTitleBar::setMinimizeButtonVisible(bool on)
+	{
+		if (m_minimizeButton == on) return;
+		m_minimizeButton = on;
+		// closeOnly 优先级更高：只留关闭键的小窗无论如何都不显示最小化
+		m_btnMin->setVisible(on && !m_closeOnly);
 		update();
 	}
 
@@ -535,32 +528,6 @@ namespace MechMainWindow
 			p.setPen(UiPalette::border());
 			p.drawLine(0, height() - 1, width() - 1, height() - 1);
 		}
-	}
-
-	void mWindowTitleBar::showSystemMenu(const QPoint& globalPos)
-	{
-#ifdef Q_OS_WIN
-		if (!m_host) return;
-		const HWND hwnd = reinterpret_cast<HWND>(m_host->winId());
-		if (!hwnd) return;
-		HMENU menu = GetSystemMenu(hwnd, FALSE);
-		if (!menu) return;
-		// 按当前窗口状态刷新菜单项可用性
-		const UINT maximized = m_host->isMaximized() ? (MF_BYCOMMAND | MF_GRAYED) : (MF_BYCOMMAND | MF_ENABLED);
-		const UINT restored = m_host->isMaximized() ? (MF_BYCOMMAND | MF_ENABLED) : (MF_BYCOMMAND | MF_GRAYED);
-		EnableMenuItem(menu, SC_MAXIMIZE, maximized);
-		EnableMenuItem(menu, SC_RESTORE, restored);
-		EnableMenuItem(menu, SC_MOVE, restored);
-		EnableMenuItem(menu, SC_SIZE, restored);
-		EnableMenuItem(menu, SC_MINIMIZE, MF_BYCOMMAND | MF_ENABLED);
-		EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | MF_ENABLED);
-		SetMenuDefaultItem(menu, UINT_MAX, FALSE);
-		const UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD, globalPos.x(), globalPos.y(), 0, hwnd, nullptr);
-		if (cmd != 0)
-			PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
-#else
-		Q_UNUSED(globalPos);
-#endif
 	}
 
 	void mWindowTitleBar::onMinClicked()

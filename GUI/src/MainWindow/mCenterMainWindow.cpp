@@ -12,6 +12,10 @@
 #include <QWidgetAction>
 #include <QGridLayout>
 #include <QPainter>
+#include <QIcon>
+#include <QPixmap>
+#include <QPen>
+#include <QPolygonF>
 #include <QFile>
 //【关闭挂起探针·临时】追加写关闭链路日志（定位完成后整体删除）
 static void shutdownTrace(const QString& tag) {
@@ -65,7 +69,6 @@ static void shutdownTrace(const QString& tag) {
 #include "mSectionWindow.h"
 #include "IViewportWidget.h"
 #include "PreViewportWidget.h"
-
 #include "mShortcutManager.h"
 
 //tip过滤器
@@ -85,6 +88,153 @@ namespace MechMainWindow
 {
     static mCenterMainWindow* g_centerMainWindowInstance = nullptr;
 
+    //模型颜色钮合成图（V1.4 原型 .pre-model-color-toggle 的两个槽）：左槽 control 宽居中 icon 档
+    //三色立方体，右槽 dropdownSlot 宽居中 body 档下箭头。立方体三面与
+    //resource/Icon/post/svg/moxingyanse.svg 同 path（24 视图盒、描边 1.5，改形须同步）；
+    //下箭头取原型 path m3 4.5 3 3 3-3（12 视图盒、描边 1.3），展开态绕盒心翻转 180°
+    static QIcon makeModelColorGlyph(const QColor& ink, bool expanded)
+    {
+        const int iconSlot = MxFunctions::UiMetrics::baseH();
+        const int arrowSlot = MxFunctions::UiMetrics::dropdownSlot();
+        const int iconPx = MxFunctions::UiMetrics::controlIconSize();
+        const int arrowPx = MxFunctions::UiMetrics::bodyFontSize();
+        const QSize logical(iconSlot + arrowSlot, iconPx);
+        QIcon glyph;
+        for (qreal dpr : { 1.0, 2.0 })
+        {
+            QPixmap pm(qRound(logical.width() * dpr), qRound(logical.height() * dpr));
+            pm.setDevicePixelRatio(dpr);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing);
+
+            p.save();
+            p.translate((iconSlot - iconPx) / 2.0, 0.0);
+            p.scale(iconPx / 24.0, iconPx / 24.0);
+            p.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            const QPolygonF faces[3] = {
+                QPolygonF() << QPointF(3, 7) << QPointF(12, 2) << QPointF(21, 7) << QPointF(12, 12),
+                QPolygonF() << QPointF(3, 7) << QPointF(3, 17) << QPointF(12, 22) << QPointF(12, 12),
+                QPolygonF() << QPointF(12, 12) << QPointF(21, 7) << QPointF(21, 17) << QPointF(12, 22) };
+            const QColor fills[3] = { QColor(0xe5b072), QColor(0x78add4), QColor(0x8ebf9f) };
+            for (int i = 0; i < 3; ++i)
+            {
+                p.setBrush(fills[i]);
+                p.drawPolygon(faces[i]);
+            }
+            p.restore();
+
+            p.save();
+            p.translate(iconSlot + (arrowSlot - arrowPx) / 2.0, (iconPx - arrowPx) / 2.0);
+            if (expanded)
+            {
+                p.translate(arrowPx / 2.0, arrowPx / 2.0);
+                p.rotate(180.0);
+                p.translate(-arrowPx / 2.0, -arrowPx / 2.0);
+            }
+            p.scale(arrowPx / 12.0, arrowPx / 12.0);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(ink, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPolyline(QPolygonF() << QPointF(3, 4.5) << QPointF(6, 7.5) << QPointF(9, 4.5));
+            p.restore();
+            p.end();
+            glyph.addPixmap(pm);
+        }
+        return glyph;
+    }
+
+    //模型颜色钮：合成图自画，不走 QIcon——QToolButton 把图标整体缩放到 iconSize（栏级为 icon
+    //档方块），44×20 的合成图经 QIcon 会被压扁（动画工具栏类型钮同坑，见
+    //mPostRealtimeAnimWidget::refreshModeMenuUi）；图标位只放透明占位，与相邻按钮走同一条尺寸
+    //路径得出同一行高（本栏按钮高 = icon 档 + 样式余量，照原型定死 26 会把整栏撑高）
+    class mModelColorButton : public QToolButton
+    {
+    public:
+        explicit mModelColorButton(QWidget* parent = nullptr) : QToolButton(parent)
+        {
+            refreshMetrics();
+        }
+
+        //尺寸档/主题变更后重算槽宽、占位图标与合成图（宿主 applyToolbarTheme 调用）
+        void refreshMetrics()
+        {
+            const int iconPx = MxFunctions::UiMetrics::controlIconSize();
+            QPixmap blank(iconPx, iconPx);
+            blank.fill(Qt::transparent);
+            setIcon(QIcon(blank));
+            setIconSize(QSize(iconPx, iconPx));
+            const int slotW = MxFunctions::UiMetrics::baseH() + MxFunctions::UiMetrics::dropdownSlot();
+            setFixedWidth(slotW);
+            _glyphSize = QSize(slotW, iconPx);
+            _glyph = makeModelColorGlyph(QColor(0x303133), false);
+            _glyphExpanded = makeModelColorGlyph(MxFunctions::UiPalette::selectedText(), true);
+            update();
+        }
+
+        //菜单显隐 = 展开态切换（原型 aria-expanded）；盯显隐事件而非 aboutToHide，
+        //任意隐藏路径都能复位
+        void watchMenu(QWidget* menu)
+        {
+            menu->installEventFilter(this);
+        }
+
+        void setExpanded(bool expanded)
+        {
+            if (_expanded == expanded)
+                return;
+            _expanded = expanded;
+            update();
+        }
+
+    protected:
+        bool eventFilter(QObject* watched, QEvent* e) override
+        {
+            if (e->type() == QEvent::Show)
+                setExpanded(true);
+            else if (e->type() == QEvent::Hide)
+                setExpanded(false);
+            return QToolButton::eventFilter(watched, e);
+        }
+
+        void paintEvent(QPaintEvent* e) override
+        {
+            QToolButton::paintEvent(e);   //常态/悬停/禁用底色仍由工具栏 QSS 画
+            QPainter p(this);
+            if (_expanded)
+            {
+                //hover 底 + 1px inset 描边。自画而非 QSS border：QSS 边框计入盒尺寸，
+                //菜单开合瞬间按钮行高跳变，带得整条工具栏重排
+                p.setRenderHint(QPainter::Antialiasing);
+                p.setPen(QPen(MxFunctions::UiPalette::border(), 1.0));
+                p.setBrush(MxFunctions::UiPalette::hover());
+                p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                    MxFunctions::UiMetrics::zoneRadius(), MxFunctions::UiMetrics::zoneRadius());
+            }
+            const QPixmap pm = (_expanded ? _glyphExpanded : _glyph).pixmap(_glyphSize,
+                isEnabled() ? QIcon::Normal : QIcon::Disabled);
+            p.drawPixmap(QPoint((width() - _glyphSize.width()) / 2, (height() - _glyphSize.height()) / 2), pm);
+        }
+
+    private:
+        bool _expanded = false;
+        QSize _glyphSize;
+        QIcon _glyph;
+        QIcon _glyphExpanded;
+    };
+
+    //模型颜色钮提示标题随当前模式（原型 title='模型颜色：'+当前模式）；TooltipInstaller
+    //无标题写口，按模式重装
+    static void installModelColorTip(QToolButton* btn, const QString& modeName)
+    {
+        if (TooltipInstaller* old = btn->findChild<TooltipInstaller*>())
+        {
+            btn->removeEventFilter(old);
+            old->deleteLater();
+        }
+        btn->installEventFilter(new TooltipInstaller("模型颜色：" + modeName,
+            QPixmap(":/mMainWidgets/Icon/post/svg/moxingyanse.svg"),
+            "切换模型显示颜色：按部件/按材料/按属性。", 500, btn));
+    }
 
     mCenterMainWindow* mCenterMainWindow::instance()
     {
@@ -325,16 +475,19 @@ namespace MechMainWindow
                 // 按钮宽高贴栏级图标尺寸（iconSz=controlIconSize），行高不随 baseH
                 // 抬高；QSS 宽高为下限，带文字按钮（映射/捕捉）仍按内容加宽
                 "QToolButton { color:%2; background:transparent; border:none; width:%7px; height:%7px; }"
-                "QToolButton:hover { background:%4; border-radius:3px; }"
-                "QToolButton:pressed, QToolButton:checked { background:%5; border-radius:3px; }"
+                "QToolButton:hover { background:%4; border-radius:%8px; }"
+                "QToolButton:pressed, QToolButton:checked { background:%5; border-radius:%8px; }"
                 "QToolButton:disabled { color:%6; }"
                 "QToolButton#mappingDropButton::menu-indicator,"
                 "QToolButton#snapDropButton::menu-indicator,"
                 "QToolButton#layoutDropButton::menu-indicator,"
+                "QToolButton#modelColorDropButton::menu-indicator,"
                 "QToolButton#mappingDropButton::menu-arrow,"
                 "QToolButton#snapDropButton::menu-arrow,"
-                "QToolButton#layoutDropButton::menu-arrow { image:none; width:0px; height:0px; }"
-            ).arg(surface, text, border, hover, selected, disabled, QString::number(iconSz)));
+                "QToolButton#layoutDropButton::menu-arrow,"
+                "QToolButton#modelColorDropButton::menu-arrow { image:none; width:0px; height:0px; }"
+            ).arg(surface, text, border, hover, selected, disabled, QString::number(iconSz))
+             .arg(MxFunctions::UiMetrics::zoneRadius()));
 
             // 栏内子控件（下拉框/数字框/标签/吸附菜单行）随主题
             for (QWidget* w : bar->findChildren<QWidget*>())
@@ -345,7 +498,7 @@ namespace MechMainWindow
                 {
                     combo->setFixedHeight(ctlH);
                     combo->setStyleSheet(QStringLiteral(
-                        "QComboBox { font-family:'%10'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:2px; padding:1px 4px; }"
+                        "QComboBox { font-family:'%11'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:%12px; padding:1px 4px; }"
                         "QComboBox:hover { border-color:%5; }"
                         "QComboBox:focus { border-color:%5; }"
                         "QComboBox:disabled { color:%6; background:%7; }"
@@ -356,21 +509,23 @@ namespace MechMainWindow
                      .arg(MxFunctions::UiPalette::focus().name())
                      .arg(disabled, panel)
                      .arg(MxFunctions::UiPalette::selected().name(), MxFunctions::UiPalette::selectedText().name())
-                     .arg(MxFunctions::UiMetrics::uiFontFamily()));
+                     .arg(MxFunctions::UiMetrics::uiFontFamily())
+                     .arg(MxFunctions::UiMetrics::zoneRadius()));
                     continue;
                 }
                 if (auto* spin = qobject_cast<QDoubleSpinBox*>(w))
                 {
                     spin->setFixedHeight(ctlH);
                     spin->setStyleSheet(QStringLiteral(
-                        "QDoubleSpinBox { font-family:'%8'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:2px; padding:1px 4px; }"
+                        "QDoubleSpinBox { font-family:'%9'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:%10px; padding:1px 4px; }"
                         "QDoubleSpinBox:hover { border-color:%5; }"
                         "QDoubleSpinBox:focus { border-color:%5; }"
                         "QDoubleSpinBox:disabled { color:%6; background:%7; }"
                     ).arg(bodySz).arg(text, surface, border)
                      .arg(MxFunctions::UiPalette::focus().name())
                      .arg(disabled, panel)
-                     .arg(MxFunctions::UiMetrics::uiFontFamily()));
+                     .arg(MxFunctions::UiMetrics::uiFontFamily())
+                     .arg(MxFunctions::UiMetrics::zoneRadius()));
                     continue;
                 }
                 if (auto* lbl = qobject_cast<QLabel*>(w))
@@ -393,6 +548,10 @@ namespace MechMainWindow
                 }
             }
         }
+
+        //模型颜色钮：槽宽/占位图标/合成图随尺寸档与主题重算
+        if (_modelColorBtn != nullptr)
+            _modelColorBtn->refreshMetrics();
 
         // 吸附/映射下拉菜单及网格布局菜单：与全局命令菜单统一（规则 1.0）。
         // 统一走 ThemeManager::applyMenuStyle（清空 QSS + mUiStyle 全自绘），
@@ -460,14 +619,16 @@ namespace MechMainWindow
         _toolBar->setStyleSheet(R"(
             QToolBar { spacing: 0px; }
             QToolButton#mappingDropButton::menu-indicator,
-            QToolButton#snapDropButton::menu-indicator {
+            QToolButton#snapDropButton::menu-indicator,
+            QToolButton#modelColorDropButton::menu-indicator {
                 image: none;
                 width: 0px;
                 height: 0px;
                 subcontrol-position: right center;
             }
             QToolButton#mappingDropButton::menu-arrow,
-            QToolButton#snapDropButton::menu-arrow {
+            QToolButton#snapDropButton::menu-arrow,
+            QToolButton#modelColorDropButton::menu-arrow {
                 image: none;
                 width: 0px;
                 height: 0px;
@@ -654,6 +815,40 @@ namespace MechMainWindow
             }
             });
         _actionShowMesh->setChecked(true);
+
+        // ===== 模型颜色渲染下拉（2026-11-23：按部件/按材料/按属性，V1.4 原型
+        // 视口工具栏三色立方体控件）。功能体在 PostWindow（隔离约束），经总线
+        // 信号往返：点击发 clickPostModelColorSig，勾选态收 postModelColorChangedSig
+        // 回同步。仅后处理 3D 视口可用（slot_subWindowActivated 按视口类型启禁）。
+        // 归显示模式组：紧跟显示样式按钮，组内不加分隔线（原型"显示"组同款）=====
+        _modelColorBtn = new mModelColorButton();
+        _modelColorBtn->setObjectName("modelColorDropButton");
+        _modelColorBtn->setPopupMode(QToolButton::InstantPopup);
+        _modelColorBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        _modelColorBtn->setAutoRaise(true);
+        _modelColorActionGroup = new QActionGroup(this);
+        _modelColorActionGroup->setExclusive(true);
+        auto* modelColorMenu = new mUiMenu(this);
+        const QString modelColorNames[3] = { "按部件", "按材料", "按属性" };
+        installModelColorTip(_modelColorBtn, modelColorNames[0]);
+        for (int i = 0; i < 3; ++i)
+        {
+            QAction* act = new QAction(modelColorNames[i], this);
+            act->setCheckable(true);
+            _modelColorActionGroup->addAction(act);
+            const int mode = i;
+            connect(act, &QAction::triggered, this, [mode]() {
+                emit mMechGlobalSignals::getInstance()->clickPostModelColorSig(mode);
+                });
+            modelColorMenu->addAction(act);
+            if (i == 0)
+                act->setChecked(true);   // 默认按部件（后处理模型 guidata._modelColorMode 缺省同号）
+        }
+        _modelColorBtn->setMenu(modelColorMenu);
+        _modelColorBtn->watchMenu(modelColorMenu);
+        _toolBar->addWidget(_modelColorBtn);
+        _modelColorBtn->setEnabled(false);   // 初始无后处理视口，激活视口后放开
+
         _toolBar->addSeparator();
 
         _selectViewActionGroup = new QActionGroup(this);
@@ -741,6 +936,7 @@ namespace MechMainWindow
         _toolBar->addSeparator();
         // ===================== 下拉按钮 =====================
         QToolButton* dropButton = new QToolButton();
+        dropButton->setObjectName("mappingDropButton");
         dropButton->setText("映射");
         dropButton->setIcon(QIcon(":/mMainWidgets/Icon/CenterMainWindow/yinshe@3x.png"));
         dropButton->setPopupMode(QToolButton::InstantPopup); // 立即弹出菜单
@@ -797,7 +993,7 @@ namespace MechMainWindow
         _snapButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         _snapButton->setAutoRaise(true);
         _snapButton->installEventFilter(new TooltipInstaller("对象捕捉",
-            QString(":/mMainWidgets/Icon/CenterMainWindow/duixiangbuzhuo@3x.png"), "设置对象捕捉类型", 500, _snapButton));
+            QString(":/mMainWidgets/Icon/CenterMainWindow/duixiangbuzhuo.png"), "设置对象捕捉类型", 500, _snapButton));
 
         _snapMenu = new mUiMenu(_snapButton);
         _snapMenu->setAttribute(Qt::WA_Hover, true);
@@ -855,16 +1051,16 @@ namespace MechMainWindow
 
         _toolBar->addWidget(_snapButton);
         _toolBar->addSeparator();
-    
-		//添加窗口同步功能
-		//QAction* actSync = new QAction(QIcon(QString(":/mMainWidgets/Icon/Custom center.png")), "窗口同步", this);
-		//connect(actSync, &QAction::triggered, this, &mCenterMainWindow::slot_winSync);
-		//actSync->setCheckable(true);
-		//QToolButton* syncBtn = new QToolButton();
-		//syncBtn->setDefaultAction(actSync);
-		//syncBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-		//syncBtn->setAutoRaise(true);
-		//_toolBar->addWidget(syncBtn);
+
+        //添加窗口同步功能
+        //QAction* actSync = new QAction(QIcon(QString(":/mMainWidgets/Icon/Custom center.png")), "窗口同步", this);
+        //connect(actSync, &QAction::triggered, this, &mCenterMainWindow::slot_winSync);
+        //actSync->setCheckable(true);
+        //QToolButton* syncBtn = new QToolButton();
+        //syncBtn->setDefaultAction(actSync);
+        //syncBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        //syncBtn->setAutoRaise(true);
+        //_toolBar->addWidget(syncBtn);
 
         // 添加到主窗口
         this->addToolBar(_toolBar);
@@ -979,9 +1175,9 @@ namespace MechMainWindow
             }
             });
 
-		// 通用拾取控件 setAllowedTypes 转发：置灰白名单外拾取按钮，从根上禁用非法拾取数据。
-		// 空 QVector=全部启用。若当前勾选类型被禁用则自动切到首个可用类型。
-		connect(MxFunctions::mGlobalSignals::getInstance(), &MxFunctions::mGlobalSignals::setPickTypesEnabledSig,
+        // 通用拾取控件 setAllowedTypes 转发：置灰白名单外拾取按钮，从根上禁用非法拾取数据。
+        // 空 QVector=全部启用。若当前勾选类型被禁用则自动切到首个可用类型。
+        connect(MxFunctions::mGlobalSignals::getInstance(), &MxFunctions::mGlobalSignals::setPickTypesEnabledSig,
             this, [this, group](const QVector<bool>& enabled) {
                 _pickTypesEnabled = enabled;  // 保存全局拾取类型启用状态
                 auto actions = group->actions();
@@ -1013,9 +1209,17 @@ namespace MechMainWindow
                 updateMappingMenuState();
             });
 
-		connect(MechPreData::mViewportModelManager::getInstance(), &MechPreData::mViewportModelManager::currentViewportChanged, this, &mCenterMainWindow::slot_subWindowActivated);
-		connect(mMechGlobalSignals::getInstance(), &mMechGlobalSignals::switchMenuBarWindow, this, &mCenterMainWindow::slot_switchMenuBarWindow);//切换菜单信号
-	}
+        connect(MechPreData::mViewportModelManager::getInstance(), &MechPreData::mViewportModelManager::currentViewportChanged, this, &mCenterMainWindow::slot_subWindowActivated);
+        connect(mMechGlobalSignals::getInstance(), &mMechGlobalSignals::switchMenuBarWindow, this, &mCenterMainWindow::slot_switchMenuBarWindow);//切换菜单信号
+        //模型颜色渲染模式回同步（PostWindow 模式落定/云图面板按模型激活回读时同步菜单勾选）
+        connect(mMechGlobalSignals::getInstance(), &mMechGlobalSignals::postModelColorChangedSig, this, [this](int mode) {
+            if (_modelColorActionGroup == nullptr || mode < 0 || mode >= 3)
+                return;
+            _modelColorActionGroup->actions().at(mode)->setChecked(true);
+            if (_modelColorBtn != nullptr)
+                installModelColorTip(_modelColorBtn, _modelColorActionGroup->actions().at(mode)->text());
+            });
+    }
 
 	void mCenterMainWindow::setViewToolBarVisibility(bool isShow, QAction* action)
 	{
@@ -1125,6 +1329,13 @@ namespace MechMainWindow
             }
         }
 
+        //模型颜色渲染：仅后处理视口可用（前处理/曲线视口置灰；功能体在 PostWindow）
+        if (_modelColorBtn != nullptr)
+        {
+            _modelColorBtn->setEnabled(
+                dynamic_cast<MechPreData::mPostViewportPrivate*>(viewportPrivate) != nullptr);
+        }
+
         if (_showViewActionGroup && _showViewActionGroup->actions().size() == 4)
         {
             _showViewActionGroup->actions().at(viewportPrivate->_showViewCheckedStatus)->setChecked(true);
@@ -1214,189 +1425,189 @@ namespace MechMainWindow
         }
     }
 
-    void mCenterMainWindow::slot_switchMenuBarWindow(const QString& name)
-    {
-        if (!getCVM->getPreRenderWidget())
-            return;
-        _currentSecondMenuName = name;
-        MechPreData::mPreViewportPrivate* m_currentViewportPrivate = dynamic_cast<MechPreData::mPreViewportPrivate*>(VMManager->getCurrentViewportPrivate());
-        if (m_currentViewportPrivate != nullptr)//前处理特有
-        {
-            bool checked = m_currentViewportPrivate->isActiveShowMesh();
+	void mCenterMainWindow::slot_switchMenuBarWindow(const QString& name)
+	{
+		if (!getCVM->getPreRenderWidget()) 
+			return;
+		_currentSecondMenuName = name;
+		MechPreData::mPreViewportPrivate* m_currentViewportPrivate = dynamic_cast<MechPreData::mPreViewportPrivate*>(VMManager->getCurrentViewportPrivate());
+		if (m_currentViewportPrivate != nullptr)//前处理特有
+		{
+			bool checked = m_currentViewportPrivate->isActiveShowMesh();
 
-            if (_currentSecondMenuName == "网格" || checked)
-            {
-                getCVM->getPreRenderWidget()->getPreRender()->setGeoShowFuntion(ShowFuntion::ALL);
-                slot_setShowMode(m_currentViewportPrivate->_showViewCheckedStatus);
-            }
-            else
-            {
-                getCVM->getPreRenderWidget()->getPreRender()->setGeoShowFuntion(ShowFuntion::ALL);
-                getCVM->getPreRenderWidget()->getPreRender()->setMeshShowFuntion(ShowFuntion::None);
-            }
-        }
-    }
+			if (_currentSecondMenuName == "网格" || checked)
+			{
+				getCVM->getPreRenderWidget()->getPreRender()->setGeoShowFuntion(ShowFuntion::ALL);
+				slot_setShowMode(m_currentViewportPrivate->_showViewCheckedStatus);
+			}
+			else
+			{
+				getCVM->getPreRenderWidget()->getPreRender()->setGeoShowFuntion(ShowFuntion::ALL);
+				getCVM->getPreRenderWidget()->getPreRender()->setMeshShowFuntion(ShowFuntion::None);
+			}
+		}
+	}
 
-    void mCenterMainWindow::slot_onPickModeSelected(int mode)
-    {
-        if (!getCVM)
-        {
-            return;
-        }
-        // mode = 0, 1, 2
-        //qDebug() << "当前模式编号:" << mode;
-        mBaseRend* rend = nullptr;
+	void mCenterMainWindow::slot_onPickModeSelected(int mode)
+	{
+		if (!getCVM)
+		{
+			return;
+		}
+		// mode = 0, 1, 2
+		//qDebug() << "当前模式编号:" << mode;
+		mBaseRend* rend = nullptr;
 
-        auto viewportPrivate = VMManager->getCurrentViewportPrivate();
-        if (viewportPrivate == nullptr)
-        {
-            return;
-        }
-        auto render = viewportPrivate->getRendWidget();
-        if (render == nullptr) return; // render 可能为空
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
+		auto render = viewportPrivate->getRendWidget();
+		if (render == nullptr) return; // render 可能为空
 
-        // 记录修改前的过滤器
-        int oldMode = viewportPrivate->_pickFilter;
-        PickFilter newFilter = PickFilter::PickGeoPoint;
-
-        // 根据 mode 设置新的过滤器
-        switch (mode)
-        {
+		// 记录修改前的过滤器
+		int oldMode = viewportPrivate->_pickFilter;
+		PickFilter newFilter = PickFilter::PickGeoPoint;
+		
+		// 根据 mode 设置新的过滤器
+		switch (mode)
+		{
         case 0: newFilter = PickFilter::PickGeoSmartPick; break;
-        case 1: newFilter = PickFilter::PickGeoPoint; break;
-        case 2: newFilter = PickFilter::PickGeoLine; break;
-        case 3: newFilter = PickFilter::PickGeoFace; break;
-        case 4: newFilter = PickFilter::PickGeoSolid; break;
-        case 5: newFilter = PickFilter::PickMeshNode; break;
-        case 6: newFilter = PickFilter::PickMeshLine; break;
-        case 7: newFilter = PickFilter::PickMeshFace; break;
-        case 8: newFilter = PickFilter::PickMeshElement; break;
-        case 9: newFilter = PickFilter::PickGeoPart | PickFilter::PickMeshPart; break;
-        default: break;
-        }
-        viewportPrivate->_pickFilter = mode;
-        // 设置新的 pickFilter
-        render->setPickFilter(newFilter);
+		case 1: newFilter = PickFilter::PickGeoPoint; break;
+		case 2: newFilter = PickFilter::PickGeoLine; break;
+		case 3: newFilter = PickFilter::PickGeoFace; break;
+		case 4: newFilter = PickFilter::PickGeoSolid; break;
+		case 5: newFilter = PickFilter::PickMeshNode; break;
+		case 6: newFilter = PickFilter::PickMeshLine; break;
+		case 7: newFilter = PickFilter::PickMeshFace; break;
+		case 8: newFilter = PickFilter::PickMeshElement; break;
+		case 9: newFilter = PickFilter::PickGeoPart | PickFilter::PickMeshPart; break;
+		default: break;
+		}
+		viewportPrivate->_pickFilter = mode;
+		// 设置新的 pickFilter
+		render->setPickFilter(newFilter);
 
-        // 判断新旧是否匹配
-        //if (mode != oldMode)
-        //{
-        //	//清空拾取
-        //	getCVM->clearPick();
-        //}
+		// 判断新旧是否匹配
+		if (mode != oldMode)
+		{
+			//清空拾取
+			getCVM->clearPick();
+		}
 
-    }
+	}
 
-    void mCenterMainWindow::slot_onPickMapping(int mode)
-    {
-        switch (mode)
-        {
-        case 0:	// 智能拾取
-            //render->setPickFilter(PickFilter::SmartPickGeo);
-            break;
-        case 1:	// 几何点
-            mSelectMenuFunction::getInstance()->slot_mappingGeoPoint();
-            break;
-        case 2:	// 几何边
-            mSelectMenuFunction::getInstance()->slot_mappingGeoEdge();
-            break;
-        case 3:	// 几何面
-            mSelectMenuFunction::getInstance()->slot_mappingGeoFace();
-            break;
-        case 4:	// 几何体
-            mSelectMenuFunction::getInstance()->slot_mappingGeoSolid();
-            break;
-        case 5:	// 网格点
-            mSelectMenuFunction::getInstance()->slot_mappingNode();
-            break;
-        case 6:	// 网格线
-            mSelectMenuFunction::getInstance()->slot_mappingMeshLine();
-            break;
-        case 7:	// 网格面
-            mSelectMenuFunction::getInstance()->slot_mappingMeshFace();
-            break;
-        case 8:	// 网格单元
-            mSelectMenuFunction::getInstance()->slot_mappingEle();
-            break;
-        case 9:	// 部件
-            mSelectMenuFunction::getInstance()->slot_mappingPart();
-            break;
-        default:
-            break;
-        }
+	void mCenterMainWindow::slot_onPickMapping(int mode)
+	{
+		switch (mode)
+		{
+		case 0:	// 智能拾取
+			//render->setPickFilter(PickFilter::SmartPickGeo);
+			break;
+		case 1:	// 几何点
+			mSelectMenuFunction::getInstance()->slot_mappingGeoPoint();
+			break;
+		case 2:	// 几何边
+			mSelectMenuFunction::getInstance()->slot_mappingGeoEdge();
+			break;
+		case 3:	// 几何面
+			mSelectMenuFunction::getInstance()->slot_mappingGeoFace();
+			break;
+		case 4:	// 几何体
+			mSelectMenuFunction::getInstance()->slot_mappingGeoSolid();
+			break;
+		case 5:	// 网格点
+			mSelectMenuFunction::getInstance()->slot_mappingNode();
+			break;
+		case 6:	// 网格线
+			mSelectMenuFunction::getInstance()->slot_mappingMeshLine();
+			break;
+		case 7:	// 网格面
+			mSelectMenuFunction::getInstance()->slot_mappingMeshFace();
+			break;
+		case 8:	// 网格单元
+			mSelectMenuFunction::getInstance()->slot_mappingEle();
+			break;
+		case 9:	// 部件
+			mSelectMenuFunction::getInstance()->slot_mappingPart();
+			break;
+		default:
+			break;
+		}
 
-    }
+	}
 
-    void mCenterMainWindow::slot_setLeftButtonViewMode(int mode)
-    {
-        if (!getCVM)
-        {
-            return;
-        }
-        mBaseRend* rend = nullptr;
+	void mCenterMainWindow::slot_setLeftButtonViewMode(int mode)
+	{
+		if (!getCVM)
+		{
+			return;
+		}
+		mBaseRend* rend = nullptr;
 
-        auto viewportPrivate = VMManager->getCurrentViewportPrivate();
-        if (viewportPrivate == nullptr)
-        {
-            return;
-        }
-        viewportPrivate->_leftViewCheckedStatus = mode;
-        rend = viewportPrivate->getRendWidget();
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
+		viewportPrivate->_leftViewCheckedStatus = mode;
+		rend = viewportPrivate->getRendWidget();
         auto widiget = viewportPrivate->getWidget();
-        if (rend == nullptr)
-        {
-            return;
-        }
+		if (rend == nullptr)
+		{
+			return;
+		}
         auto& input_map = widiget->interaction()->keymap()->base(mxr::Domain::Navigation);
-        switch (mode)
-        {
-        case 0:
+		switch (mode)
+		{
+		case 0:
+            input_map.clear();
+            input_map.bind(InputChord{ GestureType::Press, Qt::LeftButton, Qt::NoModifier }, Action::Cam_Orbit);
+            input_map.bind(InputChord{ GestureType::Press, Qt::MiddleButton, Qt::NoModifier }, Action::Cam_Pan);   // 平移
+            input_map.bind(InputChord{ GestureType::Wheel, Qt::NoButton, Qt::NoModifier }, Action::Cam_Zoom);      // 缩放
+			rend->setCameraKeys({ Qt::LeftButton, Qt::NoModifier }, CameraOperateMode::Rotate);
+			rend->SetRotateType(RotateType::Rotate_XY);
+			break;
+		case 1:
             input_map.clear();
             input_map.bind(InputChord{ GestureType::Press, Qt::LeftButton, Qt::NoModifier }, Action::Cam_Orbit);
             input_map.bind(InputChord{ GestureType::Press, Qt::MiddleButton, Qt::NoModifier }, Action::Cam_Pan);   // 平移
             input_map.bind(InputChord{ GestureType::Wheel, Qt::NoButton, Qt::NoModifier }, Action::Cam_Zoom);      // 缩放
             rend->setCameraKeys({ Qt::LeftButton, Qt::NoModifier }, CameraOperateMode::Rotate);
-            rend->SetRotateType(RotateType::Rotate_XY);
-            break;
-        case 1:
-            input_map.clear();
-            input_map.bind(InputChord{ GestureType::Press, Qt::LeftButton, Qt::NoModifier }, Action::Cam_Orbit);
-            input_map.bind(InputChord{ GestureType::Press, Qt::MiddleButton, Qt::NoModifier }, Action::Cam_Pan);   // 平移
-            input_map.bind(InputChord{ GestureType::Wheel, Qt::NoButton, Qt::NoModifier }, Action::Cam_Zoom);      // 缩放
-            rend->setCameraKeys({ Qt::LeftButton, Qt::NoModifier }, CameraOperateMode::Rotate);
-            rend->SetRotateType(RotateType::Rotate_Z);
-            break;
-        case 2:
+			rend->SetRotateType(RotateType::Rotate_Z);
+			break;
+		case 2:
             input_map.clear();
             input_map.bind(InputChord{ GestureType::Press, Qt::LeftButton, Qt::NoModifier }, Action::Cam_Pan);
             input_map.bind(InputChord{ GestureType::Press, Qt::MiddleButton, Qt::NoModifier }, Action::Cam_Pan);   // 平移
             input_map.bind(InputChord{ GestureType::Wheel, Qt::NoButton, Qt::NoModifier }, Action::Cam_Zoom);      // 缩放
             rend->setCameraKeys({ Qt::LeftButton, Qt::NoModifier }, CameraOperateMode::Translate);
-            break;
-        }
-        rend->updatePaint();
-    }
+			break;
+		}
+		rend->updatePaint();
+	}
 
-    void mCenterMainWindow::slot_setScaleViewMode(int mode)
-    {
-        if (!getCVM)
-        {
-            return;
-        }
-        mBaseRend* rend = nullptr;
+	void mCenterMainWindow::slot_setScaleViewMode(int mode)
+	{
+		if (!getCVM)
+		{
+			return;
+		}
+		mBaseRend* rend = nullptr;
 
-        auto viewportPrivate = VMManager->getCurrentViewportPrivate();
-        if (viewportPrivate == nullptr)
-        {
-            return;
-        }
-        rend = viewportPrivate->getRendWidget();
-        if (rend == nullptr)
-        {
-            return;
-        }
-        switch (mode)
-        {
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
+		rend = viewportPrivate->getRendWidget();
+		if (rend == nullptr)
+		{
+			return;
+		}
+		switch (mode)
+		{
         case 0:
         {
             rend->FitView();
@@ -1404,95 +1615,96 @@ namespace MechMainWindow
                 emit rend->signal_CameraSync();
                 });
         }
-        break;
-        case 1:rend->SetZoomAtViewCenter_ByButton(ScaleDirection::Zoom_in);
-            break;
-        case 2:rend->SetZoomAtViewCenter_ByButton(ScaleDirection::Zoom_out);
-            break;
-        }
-        rend->updatePaint();
-    }
+			break;
+		case 1:rend->SetZoomAtViewCenter_ByButton(ScaleDirection::Zoom_in);
+			break;
+		case 2:rend->SetZoomAtViewCenter_ByButton(ScaleDirection::Zoom_out);
+			break;
+		}
+		rend->updatePaint();
+	}
 
-    void mCenterMainWindow::slot_setRotateViewMode(int mode)
-    {
-        if (!getCVM)
-        {
-            return;
-        }
-        mBaseRend* rend = nullptr;
+	void mCenterMainWindow::slot_setRotateViewMode(int mode)
+	{
+		if (!getCVM)
+		{
+			return;
+		}
+		mBaseRend* rend = nullptr;
 
-        auto viewportPrivate = VMManager->getCurrentViewportPrivate();
-        if (viewportPrivate == nullptr)
-        {
-            return;
-        }
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
         rend = viewportPrivate->getRendWidget();
         auto viewport_widget = viewportPrivate->getWidget();
-        if (rend == nullptr)
-        {
-            return;
-        }
-        switch (mode)
-        {
-        case 0:rend->SetRotateCenterToViewCenter();
-            break;
-        case 1:rend->SetRotateCenterToModelCenter();
-            break;
-        case 2:
-            //rend->SetRotateCenterToPoint();
+		if (rend == nullptr)
+		{
+			return;
+		}
+		switch (mode)
+		{
+		case 0:rend->SetRotateCenterToViewCenter();
+			break;
+		case 1:rend->SetRotateCenterToModelCenter(); 
+			break;
+		case 2:
+			//rend->SetRotateCenterToPoint();
             viewport_widget->interaction()->dispatch(Action::SetRotateCenter);
-            break;
-        case 3:rend->slotSetRotate_ByButton(_rotateSpinBox->value());///2025.11.4调整旋转函数由 void SetRotate_ByButton(float angle)改为void slotSetRotate_ByButton(float angle, ModeGeomTransf _axis_type = Z_AXIS_PLUS)。
-            break;
-        case 4:rend->slotSetRotate_ByButton(-_rotateSpinBox->value());///2025.11.4调整旋转函数由 void SetRotate_ByButton(float angle)改为void slotSetRotate_ByButton(float angle, ModeGeomTransf _axis_type = Z_AXIS_PLUS)。
-        }
-        rend->updatePaint();
-    }
+			break;
+		case 3:rend->slotSetRotate_ByButton(_rotateSpinBox->value());///2025.11.4调整旋转函数由 void SetRotate_ByButton(float angle)改为void slotSetRotate_ByButton(float angle, ModeGeomTransf _axis_type = Z_AXIS_PLUS)。
+			break;
+		case 4:rend->slotSetRotate_ByButton(-_rotateSpinBox->value());///2025.11.4调整旋转函数由 void SetRotate_ByButton(float angle)改为void slotSetRotate_ByButton(float angle, ModeGeomTransf _axis_type = Z_AXIS_PLUS)。
+		}
+		rend->updatePaint();
+	}
 
-    void mCenterMainWindow::slot_setViewMode(int mode)
-    {
-        if (!getCVM)
-        {
-            return;
-        }
-        mBaseRend* rend = nullptr;
+	void mCenterMainWindow::slot_setViewMode(int mode)
+	{
+		if (!getCVM)
+		{
+			return;
+		}
+		mBaseRend* rend = nullptr;
 
-        auto viewportPrivate = VMManager->getCurrentViewportPrivate();
-        if (viewportPrivate == nullptr)
-        {
-            return;
-        }
-        rend = viewportPrivate->getRendWidget();
-        if (rend == nullptr)
-        {
-            return;
-        }
-        switch (mode)
-        {
-        case 0:rend->SetPerspective(Perspective::Front);
-            break;
-        case 1:rend->SetPerspective(Perspective::Rear);
-            break;
-        case 2:rend->SetPerspective(Perspective::Top);
-            break;
-        case 3:rend->SetPerspective(Perspective::Bottom);
-            break;
-        case 4:rend->SetPerspective(Perspective::Left);
-            break;
-        case 5:rend->SetPerspective(Perspective::Right);
-            break;
-        case 6:rend->SetPerspective(Perspective::ISO1);
-            break;
-        case 7:rend->SaveCurrentView();
-            break;
-        case 8:rend->CallSavedView();
-            break;
-        }
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
+		rend = viewportPrivate->getRendWidget();
+		if (rend == nullptr)
+		{
+			return;
+		}
+		switch (mode)
+		{
+		case 0:rend->SetPerspective(Perspective::Front);
+			break;
+		case 1:rend->SetPerspective(Perspective::Rear);
+			break;
+		case 2:rend->SetPerspective(Perspective::Top);
+			break;
+		case 3:rend->SetPerspective(Perspective::Bottom);
+			break;
+		case 4:rend->SetPerspective(Perspective::Left);
+			break;
+		case 5:rend->SetPerspective(Perspective::Right);
+			break;
+		case 6:rend->SetPerspective(Perspective::ISO1);
+			break;
+		case 7:rend->SaveCurrentView();
+			break;
+		case 8:rend->CallSavedView();
+			break;
+		}
         VMManager->setCameraSyncTimer(500, 30, [rend]() {
             emit rend->signal_CameraSync();
             });
-        rend->updatePaint();
-    }
+		rend->updatePaint();
+	}
+
 
     void mCenterMainWindow::slot_setselectMode(int mode)
     {
@@ -1528,19 +1740,19 @@ namespace MechMainWindow
         rend->updatePaint();
     }
 
-    void mCenterMainWindow::slot_setShowMode(int mode)
-    {
-        if (!getCVM)
-        {
-            return;
-        }
-        auto viewportPrivate = VMManager->getCurrentViewportPrivate();
-        if (viewportPrivate == nullptr)
-        {
-            return;
-        }
-
-        viewportPrivate->_showViewCheckedStatus = mode;
+	void mCenterMainWindow::slot_setShowMode(int mode)
+	{
+		if (!getCVM)
+		{
+			return;
+		}
+		auto viewportPrivate = VMManager->getCurrentViewportPrivate();
+		if (viewportPrivate == nullptr)
+		{
+			return;
+		}
+		
+		viewportPrivate->_showViewCheckedStatus = mode;
         if (viewportPrivate->getViewportType() == Viewport3D)
         {
             CCSMRendWidget* rend = getCVM->getPreRenderWidget();
@@ -1569,38 +1781,37 @@ namespace MechMainWindow
             render->setMeshShowFuntion(showFuntion);
             rend->updatePaint();
         }
+		else
+		{
+			REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
+			if (rend == nullptr)
+			{
+				return;
+			}
+			auto render = rend->getPostRender();
+			if (render == nullptr)
+			{
+				return;
+			}
+			switch (mode)
+			{
+			case 0:render->setShowFuntion(ShowFuntion::WireEdge);
+				break;
+			case 1:render->setShowFuntion(ShowFuntion::WireFrame);
+				break;
+			case 2:render->setShowFuntion(ShowFuntion::ElementFace);
+				break;
+			case 3:render->setShowFuntion(ShowFuntion::SmoothShaded);
+				break;
+			}
+			rend->updatePaint();
+		}
+	}
 
-        else
-        {
-            REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
-            if (rend == nullptr)
-            {
-                return;
-            }
-            auto render = rend->getPostRender();
-            if (render == nullptr)
-            {
-                return;
-            }
-            switch (mode)
-            {
-            case 0:render->setShowFuntion(ShowFuntion::WireEdge);
-                break;
-            case 1:render->setShowFuntion(ShowFuntion::WireFrame);
-                break;
-            case 2:render->setShowFuntion(ShowFuntion::ElementFace);
-                break;
-            case 3:render->setShowFuntion(ShowFuntion::SmoothShaded);
-                break;
-            }
-            rend->updatePaint();
-        }
-    }
-
-    void mCenterMainWindow::slot_winSync()
-    {
-        QAction* action = qobject_cast<QAction*>(sender());
-        if (action == nullptr)	return;
+	void mCenterMainWindow::slot_winSync()
+	{
+		QAction* action = qobject_cast<QAction*>(sender());
+		if (action == nullptr)	return;
 
 		int isChecked = action->isChecked();
 		int mode /*= Common::mViewportManager::getInstance()->getViewportDisplayMode()*/;
@@ -1749,3 +1960,4 @@ namespace MechMainWindow
         }
     }
 }
+

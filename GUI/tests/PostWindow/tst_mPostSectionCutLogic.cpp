@@ -38,6 +38,7 @@ private slots:
     void vertexWithOffsetAndShift();
     void effectiveKeepSideFolding();
     void effectiveClipModelFolding();
+    void effectiveElementClipFolding();
     void bandVerticesSymmetry();
     void nearestNodeDisplacementCases();
 };
@@ -262,15 +263,28 @@ void TestPostSectionCutLogic::effectiveKeepSideFolding()
     QCOMPARE(detail::effectiveKeepSide(-1, true), 0);   //越界先钳回正向侧，再受反向翻转
 }
 
-//裁剪单元折算：裁剪开且非两侧才参与模型裁剪；裁剪关/保留两侧一律零方程占位
+//平滑裁剪折算：裁剪单元未勾选且非两侧才下发平滑裁剪方程；勾选（整单元剔除
+//模式）/保留两侧一律零方程占位
 void TestPostSectionCutLogic::effectiveClipModelFolding()
 {
-    QCOMPARE(detail::effectiveClipModel(true, 2), true);    //裁剪开+正向侧→裁
-    QCOMPARE(detail::effectiveClipModel(true, 0), true);    //裁剪开+负向侧→裁（经翻转方程）
-    QCOMPARE(detail::effectiveClipModel(true, 1), false);   //裁剪开+两侧→不裁
-    QCOMPARE(detail::effectiveClipModel(false, 2), false);  //裁剪关→不裁（保留侧不救）
-    QCOMPARE(detail::effectiveClipModel(false, 0), false);
-    QCOMPARE(detail::effectiveClipModel(false, 1), false);
+    QCOMPARE(detail::effectiveClipModel(false, 2), true);   //裁剪关+正向侧→平滑裁剪
+    QCOMPARE(detail::effectiveClipModel(false, 0), true);   //裁剪关+负向侧→平滑裁剪（经翻转方程）
+    QCOMPARE(detail::effectiveClipModel(false, 1), false);  //裁剪关+两侧→不裁
+    QCOMPARE(detail::effectiveClipModel(true, 2), false);   //整单元剔除模式→不下发平滑裁剪
+    QCOMPARE(detail::effectiveClipModel(true, 0), false);
+    QCOMPARE(detail::effectiveClipModel(true, 1), false);
+}
+
+//整单元剔除折算：裁剪单元勾选且非两侧才启用引擎 elementClip；
+//未勾选（平滑裁剪）/保留两侧一律关闭
+void TestPostSectionCutLogic::effectiveElementClipFolding()
+{
+    QCOMPARE(detail::effectiveElementClip(true, 2), true);   //勾选+正向侧→整单元剔除
+    QCOMPARE(detail::effectiveElementClip(true, 0), true);   //勾选+负向侧→整单元剔除
+    QCOMPARE(detail::effectiveElementClip(true, 1), false);  //勾选+两侧→不剔除（两侧本无剔除侧）
+    QCOMPARE(detail::effectiveElementClip(false, 2), false); //未勾选→平滑裁剪
+    QCOMPARE(detail::effectiveElementClip(false, 0), false);
+    QCOMPARE(detail::effectiveElementClip(false, 1), false);
 }
 
 //截面带双平面：关于"基点+法向×偏移"对称分布，间距=带宽

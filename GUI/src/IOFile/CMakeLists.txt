@@ -32,12 +32,12 @@ target_compile_definitions(${CurrentModel}IOFile PRIVATE "MIOFILE_LIB")
 
 list(APPEND _depend_library ${CurrentModel}Common ${CurrentModel}PreData MeshPanelData)
 list(APPEND _runtimes_libraries
-	Qt5::Core Qt5::Gui Qt5::Widgets MxFunctions CommonData MeshData MxRenderLib MXGeoData MeshPanelData MeshGUIData MeshGeoData #【产品集成】GN 面边镜像反查（mOMxFile 拾取展开）
-	MechModelData MeshData MechElementData MechMapRelation MechMaterialData MechSetData
-    MechFunctionData MechCoordinateData MechCaseData MechPropertyData MechContactData
-    MechConnectorData MechSectionShapeData MechStructOptionData MechGlobalParamData MechMotionData
-    MechDiscreteFieldData MechModelFixData MechFrpBaseData
-    GeoNeutralData EventDispatcher GeoServer GeoAdapter GeoEngineData
+	Qt5::Core Qt5::Gui Qt5::Widgets MxFunctions MeshData  MxRenderLib MXGeoData MeshGUIData
+	ModelData MeshData ElementData MapRelation MaterialData SetData FunctionData CoordinateData CaseData PropertyData ContactData MeshPanelData
+	#H3（测量审计 M-G3）：mModelInOutSteam 流算子内联引用 PostData::mPostDataManager
+	#测量历史序列化口（writeMeasureHistory/readMeasureHistory），ModelData 对
+	#PostData 为 PRIVATE 依赖不外传——本目标直连 PostData 补链接闭包
+    GeoNeutralData EventDispatcher GeoServer GeoAdapter GeoEngineData PostData
 )
 target_compile_options(${CurrentModel}IOFile PRIVATE
 $<$<PLATFORM_ID:Windows>:/bigobj>

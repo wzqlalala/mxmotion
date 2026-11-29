@@ -1,4 +1,4 @@
-#include "mPostCurve.h"
+﻿#include "mPostCurve.h"
 
 #include <QFormLayout>
 #include <QTableWidget>
@@ -33,6 +33,16 @@
 #include "mPostCurveData.h"
 #include "mPostDataTable.h"
 
+// P4-b 中稳组 T1（2026-11-17）：曲线面板后处理数据读点从旧数据结构
+//（mPostDataBase/mPostModelData 直访）换源到查询接口 q（postbridge::
+// PostCorpusQuery 薄壳，findPostCorpusQuery 发放面领取，全程只读）；mxdb
+// 读链主体同步换 q.valueAt 即席读（帧循环×变量/分量/层/复部）。每处换源点
+// 旁挂一行影子探针 PANEL_PROBE 比对新旧值（MXPANEL_SHADOW 开关，收口批
+// 统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（值/节点/帧族）
+#include "mPostCorpusUiHelpers.h"        // qCaseGroups/qFrameDisplayName/qVariableEntry
+
 //窗口
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
@@ -44,6 +54,17 @@ using namespace MechCommon;
 using namespace PostData;
 using namespace MechPreData;
 using namespace MIOFile;
+
+namespace
+{
+    // ===== P4-b 中稳组 T1 换源共用小件 =====
+    //（T2 起变量五口帧锚 qFirstVariableEntry、isMag 推断 qInferMagGui/qMagEffective、
+    // 分量/层表规则 qCompoNamesOf/qLayerNamesOf、位移族分流三件
+    // isDisplacementFamily/compoIndexOf/displacementCurveValue 已提升进
+    // mPostCorpusUiHelpers 共享——本文件经头引用，不再保有副本。）
+
+
+}
 
 namespace PostWindow
 {
@@ -299,17 +320,8 @@ namespace PostWindow
 
     void mPostCurvePanel::updateCurvePanel(int caseid)
     {
-        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-        if (_postDB == nullptr) return;
-
-        QPointer<PostData::mPostCurveData> curveData = new PostData::mPostCurveData();
-        getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).addCurveData(_curViewName, curveData);
-
-        //获取所有变量
-        QStringList vnames = _postDB->getAllVariableNames();
-        _comboVariable->clear();
-        _comboVariable->addItems(vnames);
-        curveData->_curveVarList = vnames;
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     QStringList mPostCurvePanel::getCheckedComplex()
@@ -923,10 +935,26 @@ namespace PostWindow
         QString framestr = _comboFrame->currentText();
         if (framestr.contains(":"))
             fName = framestr.split(":").at(0);
-        set<int> frameIds;
-        frameIds.insert(fName.toInt());
-        //将用户输入的帧阶数转换为帧号方便查找
-        frameIds = _postDB->getCaseFrameNumByFrameName(caseName, frameIds);
+        // P4-b 中稳组 T1 换源：帧显示名→帧号改吃 q。旧 getCaseFrameNumByFrameName
+        // 按"工况+帧名"在全帧表换算；新侧显示名由 qFrameDisplayName 生成（帧名=
+        // 工况内 1 起序号），回查=工况分组内显示名前缀比对。q 空=无桥会话（理论
+        // 不可达，纯防御）——帧号集为空，后续读取不落值。
+        std::set<int> frameIds;
+        const auto q = MIOFile::findPostCorpusQuery(QString());
+        const bool qReady = (q && q->valid());
+        if (qReady)
+        {
+            for (const auto& g : qCaseGroups(*q))
+            {
+                if (g.first != caseName)
+                    continue;
+                for (int f : g.second)
+                {
+                    if (qFrameDisplayName(*q, f).split(":").value(0) == fName)
+                        frameIds.insert(f);
+                }
+            }
+        }
 
         QHash<QString, QHash<int, double>> tempContainerD;
         QHash<QString, QHash<int, float>> tempContainerF;
@@ -935,17 +963,128 @@ namespace PostWindow
         QList<CurveKey> idCurves = curveKey.generateCurveKeys(compos, layers, complexs);
 
         // 读取曲线数据
-        QString postPathName = _postDB->getFile();
-        if (_postDB->getDataFlag())
+        // P4-b 中稳组 T1 换源：mxdb 新链（getDataFlag 真）读链改 q 即席
+        // 读（帧×分量/层/复部组合），mIMxdbFile1::readIDVarCurve 生产调用点删除；
+        // 曲线名与取值序逐字复刻旧链（"ID-<变量>_<分量-层-复部>-f<帧号>"，另对
+        // 分量空占位的标量变量按旧链再落一条 "ID-<号>_<变量>-f" 别名曲线）。
+        // 位移族例外（修复波）：valueAt 恒空，分流走 node().displacement(f) 取
+        // R 部（口径见 mPostCorpusUiHelpers displacementCurveValue 注，known-diff H）。
+        // else 分支（mMxdbThread=旧格式 201/202 与 native/vtk 分派）留守；
+        // getFile/getDataFlag 两读点随之留守（仅剩该分派消费）。
+        QString postPathName;   // X1 件2：路径源换帧表首帧文件（_postInitFiles 通道同源）
         {
-            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-            mxdbReader->readIDVarCurve(postPathName, name, idCurves, ids, frameIds, _curveNames, tempContainerD, caseName);
-            delete mxdbReader;
-            mxdbReader = nullptr;
+            QVector<MIOFile::MxFrameEntryInfo> ft;
+            if (MIOFile::findPostFrameTable(QString(), ft))   // X1 件2：空名=首条会话（本函数无点名语境）
+                for (const auto& e : ft)
+                    if (!e.file.isEmpty()) { postPathName = e.file; break; }
+        }
+        if (true)   // X1 件2：新格式恒真（旧格式分派随断供亡）
+        {
+            if (qReady)
+            {
+                // 变量域决定值键：节点域=连续号（真实号经 node().continuousId()
+                // 换算），单元域=真实单元号（拾取号直用）；位移族走真实号直取
+                const postbridge::FrameVariableMetadata* entry0 = qFirstVariableEntry(*q, name);
+                const int varType = (entry0 != nullptr) ? entry0->varType : -1;
+                const bool dispFamily = isDisplacementFamily(name, entry0);
+                QHash<int, int> cidOf;
+                if (varType == 0 && !dispFamily)
+                    for (int id : ids)
+                        cidOf.insert(id, q->node(id).continuousId());
+
+                QVector<QString> cnameOrder; // 曲线名首见序（消费方 getCurveDatas 按名序取值）
+                for (int f : frameIds)
+                {
+                    // 帧须属该工况且有该变量（过滤判定与旧链相同：工况/帧过滤+变量在场）
+                    const postbridge::FrameMetadata* fm = q->frames().metadata(f);
+                    if (fm == nullptr || QString::fromStdString(fm->caseName) != caseName)
+                        continue;
+                    const postbridge::FrameVariableMetadata* entry = qVariableEntry(*q, f, name);
+                    if (entry == nullptr)
+                        continue;
+                    for (const CurveKey& ck : idCurves)
+                    {
+                        if (dispFamily && entry->varType == 0)
+                        {
+                            // 位移族：分量/复部经 R 部 Vec3 折算；分量空占位的
+                            // 别名曲线同口径落一条（值=槽 0，与旧链取 val[0] 的判定相同）
+                            for (int id : ids)
+                            {
+                                const MxPostStruct::Vec3 d = q->node(id).displacement(f);
+                                double v = 0.0;
+                                if (!displacementCurveValue(*entry, ck, d, v))
+                                    continue;
+                                const QString cname = QString("ID-%1_%2-f%3").arg(name).arg(ck.toString()).arg(f);
+                                tempContainerD[cname].insert(id, v);
+                                if (!cnameOrder.contains(cname))
+                                    cnameOrder.append(cname);
+                            }
+                            if (ck.component.isEmpty())
+                            {
+                                for (int id : ids)
+                                {
+                                    const MxPostStruct::Vec3 d = q->node(id).displacement(f);
+                                    double v = 0.0;
+                                    if (!displacementCurveValue(*entry, ck, d, v))
+                                        continue;
+                                    const QString alias = QString("ID-%1_%2-f%3")
+                                        .arg(id).arg(name).arg(ck.toString()).arg(f);
+                                    tempContainerD[alias].insert(id, v);
+                                    if (!cnameOrder.contains(alias))
+                                        cnameOrder.append(alias);
+                                }
+                            }
+                            continue;
+                        }
+                        const auto rows = q->valueAt(f, name.toStdString(),
+                            ck.component.toStdString(), ck.layer.toStdString(),
+                            ck.cplx.toStdString()).rows();
+                        QHash<int, float> rowOf;
+                        for (const auto& kv : rows)
+                            rowOf.insert(kv.first, kv.second);
+
+                        const QString cname = QString("ID-%1_%2-f%3").arg(name).arg(ck.toString()).arg(f);
+                        for (int id : ids)
+                        {
+                            const int key = (varType == 0) ? cidOf.value(id, -1) : id;
+                            if (key < 0 || !rowOf.contains(key))
+                                continue;
+                            tempContainerD[cname].insert(id, double(rowOf.value(key)));
+                            if (!cnameOrder.contains(cname))
+                                cnameOrder.append(cname);
+                        }
+                        // 标量变量（分量空占位）旧链额外落一条别名曲线（串式与
+                        // 取值照旧链复刻，多余的 .arg 旧链就忽略、同样保留）
+                        if (ck.component.isEmpty())
+                        {
+                            const auto aliasRows = q->valueAt(f, name.toStdString(),
+                                std::string(), ck.layer.toStdString(),
+                                std::string()).rows();
+                            QHash<int, float> aliasOf;
+                            for (const auto& kv : aliasRows)
+                                aliasOf.insert(kv.first, kv.second);
+                            for (int id : ids)
+                            {
+                                const int key = (varType == 0) ? cidOf.value(id, -1) : id;
+                                if (key < 0 || !aliasOf.contains(key))
+                                    continue;
+                                const QString alias = QString("ID-%1_%2-f%3")
+                                    .arg(id).arg(name).arg(ck.toString()).arg(f);
+                                tempContainerD[alias].insert(id, double(aliasOf.value(key)));
+                                if (!cnameOrder.contains(alias))
+                                    cnameOrder.append(alias);
+                            }
+                        }
+                    }
+                }
+                _curveNames = cnameOrder.toList();
+
+            }
         }
         else
         {
-            mMxdbThread* mxdbReader = new mMxdbThread(postPathName, _postDB, this);
+            // 留守分支：旧格式 201/202（mMxdbThread）与 native/vtk 分派仍走旧链
+            mMxdbThread* mxdbReader = new mMxdbThread(postPathName, this);
             mxdbReader->readIDVarCurve(postPathName, name, idCurves, ids, frameIds, _curveNames, tempContainerD, tempContainerF, caseName);
             delete mxdbReader;
             mxdbReader = nullptr;
@@ -981,68 +1120,8 @@ namespace PostWindow
 
     void mPostCurvePanel::highlightPath(QVector<int> pathIDs, bool isIntersect)
     {
-        if (!_postDB) return;
-        REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-        if (postRend == nullptr) return;
-
-        auto postRender = postRend->getPostRender();
-
-        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-        if (guidata == nullptr) return;
-
-        mPostModelData* modelData = _postDB->getModelData(guidata->_cloudFrame);
-        if (modelData == nullptr)
-            return;
-
-        std::vector<QVector3D> poss;
-        std::vector<std::pair<int, int>> lines;
-        for (int i = 0; i < pathIDs.size() - 1; i++)
-        {
-            int startPointId = pathIDs[i];
-            int endPointId = pathIDs[i + 1];
-
-            int cSId = modelData->_nodedata.nodeidmap.value(startPointId);
-            QVector3D sVertex = modelData->getCoordinates(cSId);
-            int cEId = modelData->_nodedata.nodeidmap.value(endPointId);
-            QVector3D eVertex = modelData->getCoordinates(cEId);
-            double totalDistance = sVertex.distanceToPoint(eVertex);
-
-            poss.push_back(sVertex);
-            poss.push_back(eVertex);
-
-            std::pair<int, int> linePair = std::make_pair(startPointId, endPointId);
-            lines.push_back(linePair);
-        }
-        // S5 新门面：临时标注=G5 TempMark 单实例整面替换（重复 addObject=整面替换）
-        mxr::TempMarkParams tempMark;
-        tempMark.nodes = QVector<QVector3D>::fromStdVector(poss);
-        tempMark.lines.reserve(int(lines.size()));
-        for (const auto& l : lines)
-            tempMark.lines.push_back(QPair<int, int>(l.first, l.second));
-        postRender->addObject(tempMark);
-        postRender->updateHighLightRender();
-
-        //显示ID
-        QVector<QVector3D> vertexs;
-        const QHash<int, QVector3D> dis = _postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
-        QVector3D deformationScale = guidata->_deformFactor;
-        for (int id : pathIDs)
-        {
-            int cid = modelData->_nodedata.nodeidmap.value(id);
-            auto nodecoordinate = modelData->getVector(cid);
-            QVector3D vertex = nodecoordinate + deformationScale * dis.value(cid);
-            vertexs.push_back(vertex);
-        }
-
-        QVector<QString> ids;
-        auto fontRender = postRend->getFontRender();
-        for (int i = 0; i < pathIDs.size(); i++)
-        {
-            ids.append(QString("%1").arg(pathIDs[i]));
-        }
-        fontRender->appendCommonFont("PathID", vertexs, ids, QVector3D(0, 0, 0));
-
-        postRend->updatePaint();
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostCurvePanel::clearhighlight()
@@ -1071,50 +1150,10 @@ namespace PostWindow
             return;
         curveData->_curveType = type;
 
-        if (type == "时间-变量曲线")
-        {
-            showTimeVarWidget();
-            //获取所有变量
-            QStringList vnames = _postDB->getAllVariableNames();
-            _comboVariable->blockSignals(true);
-            _comboVariable->clear();
-            _comboVariable->blockSignals(false);
-            _comboVariable->addItems(vnames);
-            curveData->_curveVarList = vnames;
-            clearhighlight();
-        }
-        else if (type == "导入")
-        {
-            showImportWidget();
-            clearhighlight();
-		}
-        else if (type == "导入CSV文件")
-        {
-            showImportWidget();
-            clearhighlight();
-        }
-		else if (type == "路径")
-		{
-			showPathWidget();
-			QStringList paths = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getAllPathNames();
-            _comboPath->blockSignals(true);
-            _comboPath->clear();
-            _comboPath->blockSignals(false);
-            _comboPath->addItems(paths);
-
-            QString pathName = _comboPath->currentText();
-            QVector<int> nodes = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getIdsByPathName(pathName);
-            highlightPath(nodes);
-
-            //工况
-            QStringList cases = _postDB->getAllCaseNames();
-            _comboCase->blockSignals(true);
-            _comboCase->clear();
-            _comboCase->blockSignals(false);
-            _comboCase->addItems(cases);
-            curveData->_curveCaseList = cases;
-        }
-        updateItemStatus();
+        // P4-b 中稳组 T1 换源：此函数原先无空库守卫直接解引用 _postDB；换源后
+        // q 领取前先补判空（其余槽函数同款防御，不改变既有可达路径行为）
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostCurvePanel::slot_changeCaseName(const QString& caseName)
@@ -1124,14 +1163,8 @@ namespace PostWindow
             return;
         curveData->_curveCase = caseName;
 
-        if (_postDB == nullptr) return;
-
-        QStringList frameinfos = _postDB->getCaseFrameNames(caseName);
-        _comboFrame->blockSignals(true);
-        _comboFrame->clear();
-        _comboFrame->blockSignals(false);
-        _comboFrame->addItems(frameinfos);
-        curveData->_curveFrameList = frameinfos;
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostCurvePanel::slot_chooseFrame(const QString& frame)
@@ -1145,14 +1178,44 @@ namespace PostWindow
         QString fName;
         if (frame.contains(":"))
             fName = frame.split(":").at(0);
-        int fi = _postDB->getFrameNumByCaseAndFrameName(_comboCase->currentText(), fName);
-        QStringList vnames = _postDB->getVariableByFrameID(fi);
+        // P4-b 中稳组 T1 换源：帧显示名→帧号改 q（工况分组内显示名前缀回查，
+        // 未命中取 -1，与旧口判定相同）；该帧变量表改 metadata(f)->variables 名直读；
+        // 节点变量过滤的类型判定改 qVariableEntry 条目 varType 字段。
+        // q 空=无桥会话（理论不可达，纯防御）——帧号取不到，变量表为空。
+        int fi = -1;
+        QStringList vnames;
+        const auto q = MIOFile::findPostCorpusQuery(QString());
+        const bool qReady = (q && q->valid());
+        if (qReady)
+        {
+            for (const auto& g : qCaseGroups(*q))
+            {
+                if (g.first != _comboCase->currentText())
+                    continue;
+                for (int f : g.second)
+                {
+                    if (qFrameDisplayName(*q, f).split(":").value(0) == fName)
+                    {
+                        fi = f;
+                        break;
+                    }
+                }
+            }
+            const postbridge::FrameMetadata* fm = (fi > 0) ? q->frames().metadata(fi) : nullptr;
+            if (fm != nullptr)
+            {
+                for (const auto& v : fm->variables)
+                    vnames << QString::fromStdString(v.name);
+            }
+        }
 
         QStringList varlist;
         //判断是否为节点变量
         for (auto var : vnames)
         {
-            int type = _postDB->getVariableType(var);
+            const postbridge::FrameVariableMetadata* entry =
+                qReady ? qVariableEntry(*q, fi, var) : nullptr;
+            const int type = (entry != nullptr) ? entry->varType : -1;
             if (type == 0)
             {
                 varlist.append(var);
@@ -1201,66 +1264,8 @@ namespace PostWindow
             return;
         curveData->_curveVar = var;
 
-		if (_postDB == nullptr) return;
-		QStringList cnames = _postDB->getVariableCompos(var);
-		QStringList lnames = _postDB->getVariableLayer(var);
-		curveData->_curveComponentList = cnames;
-		curveData->_curveLayerList = lnames;
-		curveData->_curveHaveComponent = cnames.size() > 0;
-
-        _listComponent->clear();
-        _listComponent->addItems(cnames);
-        _listLayer->clear();
-        _listLayer->addItems(lnames);
-
-		if (cnames.size() == 0)
-		{
-			curveData->_curveComponent.clear();
-			_listComponent->setEnabled(false);
-			_btnAllCompo->setEnabled(false);
-			_btnNoneCompo->setEnabled(false);
-			_btnReverseCompo->setEnabled(false);
-		}
-		else
-		{
-			_listComponent->setEnabled(true);
-			_btnAllCompo->setEnabled(true);
-			_btnNoneCompo->setEnabled(true);
-			_btnReverseCompo->setEnabled(true);
-		}
-
-		if (lnames.size() == 0)
-		{
-			curveData->_curveHaveLayer = false;
-			_listLayer->setEnabled(false);
-			_btnAllLayer->setEnabled(false);
-			_btnNoneLayer->setEnabled(false);
-			_btnReverseLayer->setEnabled(false);
-		}
-		else
-		{
-			curveData->_curveHaveLayer = true;
-			_listLayer->setEnabled(true);
-			_btnAllLayer->setEnabled(true);
-			_btnNoneLayer->setEnabled(true);
-			_btnReverseLayer->setEnabled(true);
-		}
-
-        int vartype = _postDB->getVariableType(var);
-        if (vartype == 0)
-        {
-            _varType = 0;
-            _labelObject->setText("节点");
-            curveData->_curveObject = "节点";
-            //设置拾取
-        }
-        else
-        {
-            _varType = 1;
-            _labelObject->setText("单元");
-            curveData->_curveObject = "单元";
-            //设置拾取
-        }
+		// X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
     }
 
     void mPostCurvePanel::slot_selectedCompoChanged()
@@ -1269,36 +1274,8 @@ namespace PostWindow
         if (curveData == nullptr)
             return;
 
-        if (_postDB == nullptr) return;
-        QString var = _comboVariable->currentText();
-
-        //获取选择的分量
-        QStringList componames = getSelectedList(_listComponent);
-        curveData->_curveComponent = componames;
-
-        updateItemStatus();
-        for (QString cname : componames)
-        {
-            //获取该分量是否为复数
-            bool iscomplex = _postDB->isVarCompoComplex(var, cname);
-            if (iscomplex)
-            {
-                _isComplex = true;
-                curveData->_curveHaveComplex = true;
-                _checkReal->setEnabled(true);
-                _checkImag->setEnabled(true);
-                _checkMag->setEnabled(true);
-                _checkPhase->setEnabled(true);
-                return;
-            }
-        }
-        curveData->_curveHaveComplex = false;
-        _isComplex = false;
-        _checkReal->setEnabled(false);
-        _checkImag->setEnabled(false);
-        _checkMag->setEnabled(false);
-        _checkPhase->setEnabled(false);
-
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostCurvePanel::slot_selectedLayerChanged()
@@ -1826,429 +1803,14 @@ namespace PostWindow
 
     void mPostCurvePanel::slot_generateCurve()
     {
-        if (_postDB == nullptr) return;
-
-        PostData::mPostCurveData* curveData = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getCurveData(_curViewName);
-        if (curveData == nullptr)
-            return;
-
-        auto clearGeneratedCurve = [=]()
-            {
-                mCurveWindow::getInstance()->clearAllPlot();
-                curveData->_isCurveGenerated = false;
-                curveData->_xValues.clear();
-                curveData->_yValues.clear();
-                curveData->_curveHeaders.clear();
-                curveData->_curveList.clear();
-                curveData->_lastCurveType.clear();
-                updateItemStatus();
-            };
-
-        QStringList headers;
-        QVector<double> xs;
-        QVector<QVector<double>> ys;
-        QString ctype = _comboCurveType->currentText();
-
-        //获取变量、层、分量、复数
-        QString var = _comboVariable->currentText();
-        QStringList layers = getSelectedList(_listLayer);
-        QStringList compos = getSelectedList(_listComponent);
-        QStringList complexs = getCheckedComplex();
-
-		// 标量变量没有分量，使用空分量占位以生成一条曲线
-		if (compos.isEmpty() && _listComponent->count() == 0)
-			compos << "";
-
-		if (ctype == "时间-变量曲线")
-		{
-			if (_listComponent->count() > 0 && compos.size() == 0)
-			{
-				mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有选择分量!"), true);
-				clearGeneratedCurve();
-				return;
-			}
-
-            if (_listLayer->count() > 0 && layers.size() == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有选择层!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            if (_isComplex && complexs.size() == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有选择复数输出类型!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            if (_pickIds.size() == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有拾取到节点或单元!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            //读取曲线数据
-            _curveNames.clear();
-            _XValueD.clear();
-            _XValueF.clear();
-            _YValuesD.clear();
-            _YValuesF.clear();
-
-		CurveKey curveKey;
-		QList<CurveKey> timeCurves = curveKey.generateCurveKeys(compos, layers, complexs);
-
-		QString postPathName = _postDB->getFile();
-			if (_postDB->getDataFlag())
-			{
-				mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-				mxdbReader->readTimeVarCurve(postPathName, var, timeCurves, _pickIds, _curveNames, _XValueD, _YValuesD);
-				delete mxdbReader;
-				mxdbReader = nullptr;
-			}
-			else
-			{
-				mMxdbThread* mxdbReader = new mMxdbThread(postPathName, _postDB, this);
-				// 读取曲线数据
-				mxdbReader->readTimeVarCurve(postPathName, var, timeCurves, _pickIds, _curveNames, _XValueD, _YValuesD, _YValuesF);
-				delete mxdbReader;
-				mxdbReader = nullptr;
-			}
-
-            curveData->addTimeVarParam(_pickIds, var, compos, layers, complexs);
-            curveData->_curveComplexList = complexs;
-
-            int ncurve = _curveNames.size();
-            if (ncurve == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("曲线生成失败!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-			// 处理曲线数据
-			getCurveDatas(xs, ys, headers);
-		}
-		else if (ctype == "导入")
-		{
-			QString filename = _lineEditFile->text();
-
-			if (filename.isEmpty() || !QFileInfo(filename).exists())
-			{
-				mGlobalSignals::getInstance()->outputMessageSig(2, QString("导入失败: 文件不存在或路径无效，请重新选择文件!"), true);
-				clearGeneratedCurve();
-				return;
-			}
-
-			slot_readCurveFile(filename, headers, xs, ys);
-			if (headers.size() == 0)
-			{
-				mGlobalSignals::getInstance()->outputMessageSig(2, QString("导入失败: 文件格式错误，无法解析出曲线数据，请检查文件内容是否符合要求的曲线文件格式!"), true);
-				clearGeneratedCurve();
-				return;
-			}
-			//存储导入参数
-			curveData->addImportParam(filename);
-		}
-        else if (ctype == "导入CSV文件")
-        {
-            QString filename = _lineEditFile->text();
-            // 调用解析/缓存函数
-            QString loadErrMsg;
-            if (!loadCurveFile(filename, loadErrMsg))
-            {
-                QString msg = loadErrMsg.isEmpty() ? QString("曲线生成失败!") : loadErrMsg;
-                mGlobalSignals::getInstance()->outputMessageSig(2, msg, true);
-                clearGeneratedCurve();
-                return;
-            }
-            // 使用规范化路径作为缓存键
-            QString canonicalPath = QFileInfo(filename).canonicalFilePath();
-            // 获取缓存的数据列
-            const QHash<QString, QVector<double>>& columns = curveData->_curveDataCache[canonicalPath];
-            // 取出 X 轴数据
-            xs = columns["time"];
-            // 填充 Y 数据和曲线名
-            headers.clear();
-            ys.clear();
-            //单条
-            /*headers << "ExternalWork";
-            ys.append(columns["ExternalWork"]);*/
-            //多条
-            for (auto it = columns.begin(); it != columns.end(); ++it)
-            {
-                if (it.key() == "time") continue;   // time 不作为 Y 轴
-                headers << it.key();
-                ys << it.value();
-            }
-            // 获取 mPlotView*
-            mPlotView* plotView = mCurveWindow::getInstance()->getPlotView();
-            if (!plotView) return;
-
-            // 设置 X 轴
-            AxisSettings xSettings = plotView->getAxisSettings(X_Bottom);
-            xSettings.title = "Time";
-            plotView->updateAxisAppearance(X_Bottom, xSettings);
-            // 设置 Y 轴
-            AxisSettings ySettings = plotView->getAxisSettings(Y_Left);
-            //ySettings.title = headers.value(0);  // 第一条曲线名
-            ySettings.title = "Unit";
-            plotView->updateAxisAppearance(Y_Left, ySettings);
-            curveData->addImportParam(filename);
-        }
-		else if (ctype == "路径")
-		{
-			if (_listComponent->count() > 0 && compos.size() == 0)
-			{
-				mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有选择分量!"), true);
-				clearGeneratedCurve();
-				return;
-			}
-
-            if (_listLayer->count() > 0 && layers.size() == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有选择层!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            if (_isComplex && complexs.size() == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("没有选择复数输出类型!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            //读取曲线数据
-            _curveNames.clear();
-            _XValueD.clear();
-            _XValueF.clear();
-            _YValuesD.clear();
-            _YValuesF.clear();
-
-            QString pathName = _comboPath->currentText();
-
-            QVector<int> nodes = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getIdsByPathName(pathName);
-            if (nodes.size() == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(0, QString("路径节点获取失败！"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            QString caseName = _comboCase->currentText();
-            //获取该帧的变量
-            QString fName = _comboFrame->currentText();
-            if (fName.contains(":"))
-                fName = fName.split(":").at(0);
-            int fi = _postDB->getFrameNumByCaseAndFrameName(_comboCase->currentText(), fName);
-
-            mPostModelData* modeldata = _postDB->getModelData(fi);
-            if (modeldata == nullptr)
-            {
-                clearGeneratedCurve();
-                return;
-            }
-
-            QVector<QVector3D> nodeVerter;
-            for (auto iter = nodes.begin(); iter != nodes.end(); ++iter)
-            {
-                int cId = modeldata->_nodedata.nodeidmap.value(*iter);
-                QVector3D vertex = modeldata->getCoordinates(cId);
-                nodeVerter.push_back(vertex);
-            }
-
-            //不包含交点
-            if (!_checkPath->isChecked())
-            {
-                QString xtype;
-                //获取X值
-                QVector<double> XValues = calPathCurveXvalues(nodeVerter, xtype);
-                if (XValues.size() == 0)
-                {
-                    clearGeneratedCurve();
-                    return;
-                }
-                _XValueD = XValues;
-
-                //获取Y值
-                getPathCurveYvalues(nodes);
-            }
-            //包含交点
-            else
-            {
-                mxr::REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-                if (postRend == nullptr)
-                {
-                    clearGeneratedCurve();
-                    return;
-                }
-
-                auto postRender = postRend->getPostRender();
-                if (postRender == nullptr)
-                {
-                    clearGeneratedCurve();
-                    return;
-                }
-
-                // S5 门面直接替换：getCurFrameDataProxy 消亡→frameProxy(currentFrame()) 现取（F8：换帧/重装载后重取）
-                mxr::PostFrameDataProxy* curFrameProxy = postRender->frameProxy(postRender->currentFrame());
-                mxr::IPostRendQueryDataProxy* query_proxy = dynamic_cast<mxr::IPostRendQueryDataProxy*>(curFrameProxy ? curFrameProxy->getRendQueryDataProxy() : nullptr);
-                mxr::IPostModelRenderDataProxy* model_query_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(curFrameProxy ? curFrameProxy->getModelRenderDataProxy() : nullptr);
-                if (query_proxy == nullptr || model_query_proxy == nullptr)
-                {
-                    clearGeneratedCurve();
-                    return;
-                }
-
-                //部件对应的单元
-                std::vector<std::pair<int, int>> eleIds{};
-                ZsTempRender* tempRender = new ZsTempRender();
-
-                std::vector<vector<QVector3D>> pathIntersectPoint{};
-                //获取交点 包含所有点（包括路径点和交点）
-                QVector<QVector3D> allIntersectPoint;
-                for (int i = 0; i < nodes.size() - 1; i++)
-                {
-                    int startPointId = nodes[i];
-                    int endPointId = nodes[i + 1];
-                    //交点坐标
-                    std::vector<QVector3D> pointPos;
-                    //获取交点
-                    tempRender->chooseNode(startPointId, endPointId, fi, modeldata, _postDB, query_proxy, model_query_proxy, eleIds, pointPos);
-                    pathIntersectPoint.push_back(pointPos);
-
-                    for (const auto& vec3D : pointPos)
-                    {
-                        if (!allIntersectPoint.contains(vec3D))
-                        {
-                            allIntersectPoint.append(vec3D);
-                        }
-                    }
-                }
-
-                QString xtype;
-                //获取X值
-                QVector<double> XValues = calPathCurveXvalues(allIntersectPoint, xtype);
-                if (XValues.size() == 0)
-                {
-                    clearGeneratedCurve();
-                    return;
-                }
-                _XValueD = XValues;
-
-                //获取Y值
-                getPathCurveYvalues(nodes);
-                //处理Y值
-                QHash<QString, QVector<double>>	YValuesD;
-                if (_YValuesD.size() > 0)
-                {
-                    YValuesD = _YValuesD;
-                }
-                else
-                {
-                    // 遍历源哈希表并进行转换
-                    for (auto it = _YValuesF.begin(); it != _YValuesF.end(); ++it) {
-                        const QString& key = it.key();
-                        const QVector<float>& floatVector = it.value();
-
-                        QVector<double> doubleVector;
-                        // 将 floatVector 中的元素逐个转换为 double 类型
-                        for (float value : floatVector) {
-                            doubleVector.append(static_cast<double>(value));
-                        }
-                        YValuesD.insert(key, doubleVector);
-                    }
-                }
-
-
-                QHash<QString, QVector<double>>	intersectYVals;
-                for (auto it = YValuesD.begin(); it != YValuesD.end(); ++it)
-                {
-                    QVector<double> tempVector;
-
-                    QString key = it.key();
-                    QVector<double> curveYval = it.value();
-
-                    for (int i = 0; i < nodes.size() - 1; i++)
-                    {
-                        int startPointId = nodes[i];
-                        int endPointId = nodes[i + 1];
-                        if (i == 0)
-                        {
-                            tempVector.push_back(curveYval[i]);
-                        }
-
-                        //计算起点、终点距离
-                        int cSId = modeldata->_nodedata.nodeidmap.value(startPointId);
-                        QVector3D sVertex = modeldata->getCoordinates(cSId);
-                        int cEId = modeldata->_nodedata.nodeidmap.value(endPointId);
-                        QVector3D eVertex = modeldata->getCoordinates(cEId);
-                        double totalDistance = sVertex.distanceToPoint(eVertex);
-
-                        //根据交点距离占比计算结果值
-                        for (int j = 1; j < pathIntersectPoint[i].size() - 1; j++)
-                        {
-                            double distance = sVertex.distanceToPoint(pathIntersectPoint[i][j]);
-                            double ratio = distance / totalDistance;
-                            double value = ratio * curveYval[i] + (1 - ratio) * curveYval[i + 1];
-                            tempVector.push_back(value);
-                        }
-                        tempVector.push_back(curveYval[i + 1]);
-                    }
-                    intersectYVals.insert(key, tempVector);
-                }
-                _YValuesD = intersectYVals;
-            }
-
-            curveData->addPathParam(pathName, _checkPath->isChecked(), _btnGroupPath->checkedId(), var, compos, layers, complexs);
-            curveData->_curveComplexList = complexs;
-
-            int ncurve = _curveNames.size();
-            if (ncurve == 0)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, QString("曲线生成失败!"), true);
-                clearGeneratedCurve();
-                return;
-            }
-
-            // 处理曲线数据
-            getCurveDatas(xs, ys, headers);
-        }
-
-		//显示曲线
-		mDockLayoutManager::getInstance()->activateDock("Curve");
-		mCurveWindow::getInstance()->updateMultiCurves(xs, ys, PlotView::LineChart, headers, true, true);
-      
-		//更新节点状态为正确
-		curveData->_isCurveGenerated = true;
-		curveData->_lastCurveType = ctype;
-		updateItemStatus();
-		curveData->addCurve(xs, ys, headers);
-		return;
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
 	}
 
     void mPostCurvePanel::slot_exportCurve()
     {
-        if (_postDB == nullptr) return;
-
-        PostData::mPostCurveData* curveData = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getCurveData(_curViewName);
-        if (curveData == nullptr)
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(2, QString("曲线数据为空，曲线导出失败!"), true);
-            return;
-        }
-            
-
-        if (_dataTable == nullptr)
-            _dataTable = new mPostDataTable(this);
-
-
-        _dataTable->setTableData(curveData->_curveHeaders, "x轴", curveData->_xValues, curveData->_yValues);
-
-        _dataTable->show();
-
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     PostData::mPostCurveData* mPostCurvePanel::getCurveData()

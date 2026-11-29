@@ -53,7 +53,7 @@ namespace PostCurve
 		double fnLog10(double v) { return std::log10(v); }
 		double fnLog2(double v)  { return std::log2(v); }
 		double fnSqrt(double v)  { return std::sqrt(v); }
-		double fnCint(double v)  { return std::trunc(v); }         //C 风格向零截断
+		double fnCint(double v)  { return std::round(v); }         //就近取整（0.5 远离零，R63 对齐官方 cint(4.5)=5/cint(-4.5)=-5）
 		double fnInt(double v)   { return std::floor(v); }         //向下取整
 		double fnFloor(double v) { return std::floor(v); }
 		double fnCeil(double v)  { return std::ceil(v); }
@@ -77,9 +77,6 @@ namespace PostCurve
 			thread_local std::uniform_real_distribution<double> dist(0.0, 1.0);
 			return dist(gen);
 		}
-		double fnMin(double a, double b) { return a < b ? a : b; }
-		double fnMax(double a, double b) { return a > b ? a : b; }
-
 		//标准正态累积分布 Φ(x)=0.5·(1+erf(x/√2))；官方 cdf(0)=0.5
 		double fnCdf(double x)
 		{
@@ -763,28 +760,133 @@ namespace PostCurve
 			return double(count);
 		}
 
+		//delta（R63 对齐官方语义）：标量 = 末点 - 首点（官方算例 delta({3,5,7,9})=6）
+		double aggDelta(const QVector<double>& y, const QVector<double>&, QString* err)
+		{
+			if (!checkVec(y, err))
+				return kNaN;
+			return y.last() - y.first();
+		}
+
+		//max/min（R63 对齐官方"Maximum/Minimum value function"）：单参向量聚合；
+		//官方另有 max(expr) 标量直通形态——数值引擎"v"实参槽不接受数字字面量，
+		//该形态不支持（目录描述注明）
+		double aggVecMax(const QVector<double>& y, const QVector<double>&, QString* err)
+		{
+			if (!checkVec(y, err))
+				return kNaN;
+			double m = y.first();
+			for (int i = 1; i < y.size(); ++i)
+				if (y.at(i) > m)
+					m = y.at(i);
+			return m;
+		}
+
+		double aggVecMin(const QVector<double>& y, const QVector<double>&, QString* err)
+		{
+			if (!checkVec(y, err))
+				return kNaN;
+			double m = y.first();
+			for (int i = 1; i < y.size(); ++i)
+				if (y.at(i) < m)
+					m = y.at(i);
+			return m;
+		}
+
 		// =============================================================================
 		// 向量变换实现（vector -> vector）
 		// =============================================================================
-		QVector<double> xfmDelta(const QVector<double>& y, const QVector<double>&, QString* err)
+
+		//≥n 的最小 2 的幂（fft 族/ifft/psd/freq 长度规则，官方"the least power
+		//of 2 greater than or equal to the number of elements"）
+		int nextPow2Len(int n)
 		{
-			if (!checkVec(y, err))
+			int m = 1;
+			while (m < n)
+				m <<= 1;
+			return m;
+		}
+
+		//integral（R63 对齐官方语义）：累积梯形不定积分向量（同长，首点 0）。
+		//官方算例 {0:10:2} 与 sin → 0, 0.909297, 1.06179, 0.0255744, 0.735517, 1.18085
+		QVector<double> xfnIntegral(const QVector<double>& x, const QVector<double>& y,
+			QString* err)
+		{
+			if (!checkVec(y, err, "dep") || !checkVec(x, err, "indep"))
 				return {};
+			if (x.size() != y.size())
+			{
+				if (err)
+					*err = QStringLiteral("indep 与 dep 数据长度不一致（%1 ≠ %2）")
+						.arg(x.size()).arg(y.size());
+				return {};
+			}
 			QVector<double> out(y.size(), 0.0);
 			for (int i = 1; i < y.size(); ++i)
-				out[i] = y.at(i) - y.at(i - 1);
+				out[i] = out.at(i - 1) + (x.at(i) - x.at(i - 1)) * (y.at(i) + y.at(i - 1)) * 0.5;
 			return out;
 		}
 
-		//峰点提取：局部极大值处保留幅值，其余置 0（端点不计）；保长
-		QVector<double> xfmPeaks(const QVector<double>& y, const QVector<double>&, QString* err)
+		//derivative（R63 新增，官方二阶中心差分）：内点 d[i]=(y[i+1]-y[i-1])/(x[i+1]-x[i-1])，
+		//端点一阶差分；同长。官方算例 {0,1,2,3},{0,0.5,3.5,10.5} → 0.5, 1.75, 5, 7。
+		//横坐标相邻重复除零按 IEEE 得 inf（求值器按 NaN 断口清洗）
+		QVector<double> xfnDerivative(const QVector<double>& x, const QVector<double>& y,
+			QString* err)
+		{
+			if (!checkVec(y, err, "dep") || !checkVec(x, err, "indep"))
+				return {};
+			if (x.size() != y.size())
+			{
+				if (err)
+					*err = QStringLiteral("indep 与 dep 数据长度不一致（%1 ≠ %2）")
+						.arg(x.size()).arg(y.size());
+				return {};
+			}
+			const int n = y.size();
+			if (n < 2)
+			{
+				if (err)
+					*err = QStringLiteral("derivative 至少需要 2 个数据点");
+				return {};
+			}
+			QVector<double> out(n, 0.0);
+			out[0] = (y.at(1) - y.at(0)) / (x.at(1) - x.at(0));
+			out[n - 1] = (y.at(n - 1) - y.at(n - 2)) / (x.at(n - 1) - x.at(n - 2));
+			for (int i = 1; i + 1 < n; ++i)
+				out[i] = (y.at(i + 1) - y.at(i - 1)) / (x.at(i + 1) - x.at(i - 1));
+			return out;
+		}
+
+		//freq（R63 新增）：频率向量，长度=≥N 最小 2 的幂，f_k=k/M（单位采样，
+		//范围 0..2×Nyquist）。注意官方页正文与示例自相矛盾（示例 5 输入给 5 点
+		//k/N），按正文（2 的幂）实现，矛盾点挂 HG 实测确认项
+		QVector<double> xfnFreq(const QVector<double>& y, QString* err)
 		{
 			if (!checkVec(y, err))
 				return {};
-			QVector<double> out(y.size(), 0.0);
+			const int m = nextPow2Len(y.size());
+			QVector<double> out(m, 0.0);
+			for (int k = 0; k < m; ++k)
+				out[k] = double(k) / double(m);
+			return out;
+		}
+
+		//peaks（R63 对齐官方语义）：返回局部极值点索引向量（double 承载，0 基升序，
+		//仅内点；option>0 极大 / <0 极小 / 0 或缺省两者；极大=≥两邻，极小=≤两邻）。
+		//官方算例 a={1,2,3,2,2,5,6,-1,5}: peaks(a,1)={2,6}, peaks(a)={2,3,4,6,7}
+		QVector<double> xfPeaks(const QVector<double>& y, double option, QString* err)
+		{
+			if (!checkVec(y, err))
+				return {};
+			QVector<double> out;
 			for (int i = 1; i + 1 < y.size(); ++i)
-				if (y.at(i) > y.at(i - 1) && y.at(i) > y.at(i + 1))
-					out[i] = y.at(i);
+			{
+				const bool isMax = y.at(i) >= y.at(i - 1) && y.at(i) >= y.at(i + 1);
+				const bool isMin = y.at(i) <= y.at(i - 1) && y.at(i) <= y.at(i + 1);
+				if ((option > 0.0 && isMax) || (option < 0.0 && isMin)
+					|| (option == 0.0 && (isMax || isMin)))
+					out.push_back(double(i));
+			}
 			return out;
 		}
 
@@ -998,8 +1100,12 @@ namespace PostCurve
 			return out;
 		}
 
-		//指数拟合 y ≈ a·e^(bx)：仅取正值样本线性化 ln y = ln a + bx，返回 x 上的拟合曲线
-		QVector<double> xfExpfit(const QVector<double>& x, const QVector<double>& y, QString* err)
+		//指数拟合 y ≈ a·e^(bx)：仅取正值样本线性化 ln y = ln a + bx。
+		//R63 补可选模式参（官方 expfit(indep, dep[, flag])）：flag=1 返回
+		//[a, b, 平均偏差] 系数向量（平均偏差=参与拟合样本的 mean(|y-â·e^(b·x)|)），
+		//缺省返回 x 上拟合曲线（现状行为）
+		QVector<double> xfExpfit(const QVector<double>& x, const QVector<double>& y,
+			double mode, QString* err)
 		{
 			if (!checkVec(y, err, "y") || !checkVec(x, err, "x"))
 				return {};
@@ -1038,6 +1144,17 @@ namespace PostCurve
 			const double b = (double(m) * sxl - sx * sl) / den;
 			const double lna = (sl - b * sx) / double(m);
 			const double a = std::exp(lna);
+			if (mode == 1.0)
+			{
+				double dev = 0.0;
+				for (int i = 0; i < y.size(); ++i)
+				{
+					if (y.at(i) <= 0.0)
+						continue;   //与拟合样本口径一致
+					dev += std::fabs(y.at(i) - a * std::exp(b * x.at(i)));
+				}
+				return { a, b, dev / double(m) };
+			}
 			QVector<double> out;
 			out.reserve(x.size());
 			for (double v : x)
@@ -1063,9 +1180,6 @@ namespace PostCurve
 		// =============================================================================
 		// 新增：频谱与信号处理
 		// =============================================================================
-		//单边谱长度：N/2+1（N 偶）或 (N+1)/2（N 奇）
-		int oneSidedLen(int n) { return n / 2 + 1; }
-
 		//实信号 -> 复谱（完整谱，未归一化）；失败返回空
 		bool realFft(const QVector<double>& y, std::vector<Cx>& spec, QString* err)
 		{
@@ -1077,72 +1191,79 @@ namespace PostCurve
 			return fftAny(spec, false, err);
 		}
 
-		QVector<double> xfFftComponent(const QVector<double>& y, int comp, QString* err)
+		//实信号零补到 ≥N 最小 2 的幂 -> 复谱（R63 fft 族全长规则）
+		bool realFftPow2(const QVector<double>& y, std::vector<Cx>& spec, QString* err)
 		{
-			//comp: 0=幅值 1=实部 2=虚部 3=相位
+			if (!checkVec(y, err))
+				return false;
+			const int m = nextPow2Len(y.size());
+			spec.assign(m, Cx());
+			for (int i = 0; i < y.size(); ++i)
+				spec[i] = Cx(y.at(i));
+			return fftAny(spec, false, err);
+		}
+
+		//fft 族全长分量（R63 对齐官方：全长双边谱，长度=≥N 最小 2 的幂，缺省
+		//不除 N；normalize 仅 fftmag 提供（官方 fftreal/fftimag/fftphase 页无此
+		//可选参）；comp: 0=幅值 1=实部 2=虚部 3=相位（弧度））
+		QVector<double> xfFftFullComponent(const QVector<double>& y, int comp,
+			bool normalize, QString* err)
+		{
 			std::vector<Cx> spec;
-			if (!realFft(y, spec, err))
+			if (!realFftPow2(y, spec, err))
 				return {};
-			const int n = int(spec.size());
-			const int m = oneSidedLen(n);
-			QVector<double> out(m, 0.0);
-			for (int k = 0; k < m; ++k)
+			const double scale = normalize ? 1.0 / double(spec.size()) : 1.0;
+			QVector<double> out(int(spec.size()), 0.0);
+			for (int k = 0; k < int(spec.size()); ++k)
 			{
-				const bool edge = (k == 0) || (k == n - k);   //DC 与 Nyquist 不加倍
-				const double scale = edge ? 1.0 / double(n) : 2.0 / double(n);
-				const double re = spec[k].re * scale;
-				const double im = spec[k].im * scale;
 				switch (comp)
 				{
-				case 0: out[k] = std::sqrt(re * re + im * im); break;
-				case 1: out[k] = re; break;
-				case 2: out[k] = im; break;
+				case 0: out[k] = spec[k].abs() * scale; break;
+				case 1: out[k] = spec[k].re * scale; break;
+				case 2: out[k] = spec[k].im * scale; break;
 				case 3: out[k] = std::atan2(spec[k].im, spec[k].re); break;
 				}
 			}
 			return out;
 		}
 
-		//单边幅值谱 -> 时域重构（共轭对称、零相位；输出 2(M-1) 点）
-		QVector<double> xfIfft(const QVector<double>& mag, QString* err)
+		//ifft（R63 对齐官方）：ifft(real, imag) 双参全长谱 → 逆 FFT 实部；
+		//长度=≥N 最小 2 的幂（与 fft 族补零规则一致）
+		QVector<double> xfIfft2(const QVector<double>& re, const QVector<double>& im,
+			QString* err)
 		{
-			if (!checkVec(mag, err))
+			if (!checkVec(re, err, "real"))
 				return {};
-			const int m = mag.size();
-			const int n = 2 * (m - 1);
-			if (n <= 0)
+			if (!im.isEmpty() && im.size() != re.size())
 			{
 				if (err)
-					*err = QStringLiteral("ifft 输入至少需要 2 个谱线");
+					*err = QStringLiteral("real 与 imag 数据长度不一致（%1 ≠ %2）")
+						.arg(re.size()).arg(im.size());
 				return {};
 			}
-			std::vector<Cx> spec(n, Cx());
-			spec[0] = Cx(mag.at(0) * double(n));
-			for (int k = 1; k < m; ++k)
-			{
-				const bool nyq = (k == n - k);
-				const Cx v = mag.at(k) * (nyq ? double(n) : double(n) / 2.0);
-				spec[k] = v;
-				if (k != n - k)
-					spec[n - k] = v.conj();
-			}
+			const int m = nextPow2Len(re.size());
+			std::vector<Cx> spec(m, Cx());
+			for (int i = 0; i < re.size(); ++i)
+				spec[i] = Cx(re.at(i), im.isEmpty() ? 0.0 : im.at(i));
 			if (!fftAny(spec, true, err))
 				return {};
 			QVector<double> out;
-			out.reserve(n);
+			out.reserve(m);
 			for (const Cx& v : spec)
 				out.push_back(v.re);
 			return out;
 		}
 
+		//dft 族全长分量（R63 对齐官方：长度=输入点数 N，不补零、不折叠、缺省
+		//不归一——官方算例以 y/numpts 自行归一；comp: 0=幅值 1=实部 2=虚部
+		//3=相位（弧度）；直接法 O(n²)）
 		QVector<double> xfDftComponent(const QVector<double>& y, int comp, QString* err)
 		{
 			if (!checkVec(y, err))
 				return {};
 			const int n = y.size();
-			const int m = oneSidedLen(n);
-			QVector<double> out(m, 0.0);
-			for (int k = 0; k < m; ++k)
+			QVector<double> out(n, 0.0);
+			for (int k = 0; k < n; ++k)
 			{
 				double re = 0.0, im = 0.0;
 				for (int t = 0; t < n; ++t)
@@ -1151,119 +1272,135 @@ namespace PostCurve
 					re += y.at(t) * std::cos(ang);
 					im += y.at(t) * std::sin(ang);
 				}
-				const bool edge = (k == 0) || (k == n - k);
-				const double scale = edge ? 1.0 / double(n) : 2.0 / double(n);
 				switch (comp)
 				{
-				case 0: out[k] = std::sqrt(re * re + im * im) * scale; break;
-				case 1: out[k] = re * scale; break;
-				case 2: out[k] = im * scale; break;
+				case 0: out[k] = std::sqrt(re * re + im * im); break;
+				case 1: out[k] = re; break;
+				case 2: out[k] = im; break;
 				case 3: out[k] = std::atan2(im, re); break;
 				}
 			}
 			return out;
 		}
 
-		QVector<double> xfIdft(const QVector<double>& mag, QString* err)
+		//idft（R63 对齐官方"Real component of an inverse DFT"）：与 ifft 同语义，
+		//双参 (real, imag) 全长谱 → 逆变换实部
+		QVector<double> xfIdft(const QVector<double>& re, const QVector<double>& im,
+			QString* err)
 		{
-			//与 ifft 同语义，直接 DFT 逆（O(n²)）
-			return xfIfft(mag, err);
+			return xfIfft2(re, im, err);
 		}
 
-		//Welch 分段参数：默认 4 段不重叠；段长不足时自动减段
-		int welchSegments(int n)
+		//psd（R63 对齐官方）：psd(time, amplitude) 双参周期图。M=≥N 最小 2 的幂
+		//（零补），Δt=time[1]-time[0]，P_k=|FFT_k|²·Δt/N 全长双边原始谱（N=输入
+		//点数，缺省不归一）；单边显示惯用法=fold(psd(...))。官方算例 256 点
+		//Δt=1/512，y=6+10cos(2π20x+π/6)+8cos(2π50x+π/3) → P[0]=18、P[10]=12.5、
+		//P[25]=8，fold 后 18/25/16
+		QVector<double> xfPsd(const QVector<double>& time, const QVector<double>& amp,
+			QString* err)
 		{
-			int k = 4;
-			while (k > 1 && n / k < 8)
-				--k;
-			return std::max(1, k);
-		}
-
-		QVector<double> xfPsd(const QVector<double>& y, QString* err)
-		{
-			if (!checkVec(y, err))
+			if (!checkVec(time, err, "time") || !checkVec(amp, err, "amplitude"))
 				return {};
-			const int n = y.size();
-			const int K = welchSegments(n);
-			const int L = n / K;               //段长（截去尾段不足）
-			if (L < 2)
+			if (time.size() != amp.size())
 			{
 				if (err)
-					*err = QStringLiteral("psd 数据点数不足（至少 2 点/段）");
+					*err = QStringLiteral("time 与 amplitude 长度不一致（%1 ≠ %2）")
+						.arg(time.size()).arg(amp.size());
 				return {};
 			}
-			//Hann 窗及能量归一因子
-			std::vector<double> w(L);
-			double u = 0.0;
-			for (int i = 0; i < L; ++i)
+			const int n = amp.size();
+			if (n < 2)
 			{
-				w[i] = 0.5 * (1.0 - std::cos(2.0 * kPi * double(i) / double(L - 1)));
-				u += w[i] * w[i];
+				if (err)
+					*err = QStringLiteral("psd 至少需要 2 个数据点");
+				return {};
 			}
-			const int m = L / 2 + 1;
+			const double dt = time.at(1) - time.at(0);
+			if (dt <= 0.0)
+			{
+				if (err)
+					*err = QStringLiteral("psd 时间轴无效（步长非正）");
+				return {};
+			}
+			std::vector<Cx> spec;
+			if (!realFftPow2(amp, spec, err))
+				return {};
+			const int m = int(spec.size());
+			const double scale = dt / double(n);
 			QVector<double> out(m, 0.0);
-			for (int s = 0; s < K; ++s)
-			{
-				std::vector<Cx> seg(L, Cx());
-				for (int i = 0; i < L; ++i)
-					seg[i] = Cx(y.at(s * L + i) * w[i]);
-				if (!fftAny(seg, false, err))
-					return {};
-				for (int k = 0; k < m; ++k)
-				{
-					const bool edge = (k == 0) || (k == L - k);
-					const double scale = edge ? 1.0 / u : 2.0 / u;
-					out[k] += (seg[k].re * seg[k].re + seg[k].im * seg[k].im) * scale;
-				}
-			}
 			for (int k = 0; k < m; ++k)
-				out[k] /= double(K);
+				out[k] = (spec[k].re * spec[k].re + spec[k].im * spec[k].im) * scale;
 			return out;
 		}
 
-		//相干函数（标准 H1 型估计）：coh² = |E[Sxy]|²/(E[Sxx]·E[Syy])，单边；
-		//Welch 分段 + Hann 窗（与 psd 一致），E 为分段平均
-		QVector<double> xfCoherence(const QVector<double>& a, const QVector<double>& b, QString* err)
+		//coherence（R63 对齐官方签名）：coherence(input, output, block_size, overlap)
+		//块平均 |Sxy|²/(Sxx·Syy)（块内矩形窗，块步进=block_size-overlap），输出
+		//长度=≥block_size 最小 2 的幂（全长，x=freq 同覆盖 0..2×Nyquist）；块长>N
+		//时无完整块 → 单发不平均（官方："no averaging occurs"，同信号恒全 1；
+		//异信号按 Cauchy-Schwarz <1——官方页"coherence is 1"表述按同信号口径理解）
+		QVector<double> xfCoherence(const QVector<double>& a, const QVector<double>& b,
+			double blockSize, double overlap, QString* err)
 		{
-			if (!checkVec(a, err, "向量1") || !checkVec(b, err, "向量2"))
+			if (!checkVec(a, err, "input") || !checkVec(b, err, "output"))
 				return {};
 			if (a.size() != b.size())
 			{
 				if (err)
-					*err = QStringLiteral("两路数据长度不一致");
+					*err = QStringLiteral("input 与 output 数据长度不一致");
 				return {};
 			}
-			const int n = a.size();
-			const int K = welchSegments(n);
-			const int L = n / K;
-			if (L < 2)
+			const int bs = int(blockSize);
+			if (bs < 1 || double(bs) != blockSize)
 			{
 				if (err)
-					*err = QStringLiteral("coherence 数据点数不足");
+					*err = QStringLiteral("coherence 块长须为正整数");
 				return {};
 			}
-			const int m = L / 2 + 1;
-			//Hann 窗（能量归一不参与相干比值，只保证与 psd 同一约定）
-			std::vector<double> w(L);
-			for (int i = 0; i < L; ++i)
-				w[i] = 0.5 * (1.0 - std::cos(2.0 * kPi * double(i) / double(L - 1)));
+			const int step = bs - int(overlap);
+			if (step <= 0)
+			{
+				if (err)
+					*err = QStringLiteral("overlap 须小于块长");
+				return {};
+			}
+			const int m = nextPow2Len(bs);
 			std::vector<Cx> sxy(m, Cx());
 			std::vector<double> sxx(m, 0.0), syy(m, 0.0);
-			for (int s = 0; s < K; ++s)
+			int blocks = 0;
+			for (int start = 0; start + bs <= a.size(); start += step)
 			{
-				std::vector<Cx> fa(L), fb(L);
-				for (int i = 0; i < L; ++i)
+				std::vector<Cx> fa(m, Cx()), fb(m, Cx());
+				for (int i = 0; i < bs; ++i)
 				{
-					fa[i] = Cx(a.at(s * L + i) * w[i]);
-					fb[i] = Cx(b.at(s * L + i) * w[i]);
+					fa[i] = Cx(a.at(start + i));
+					fb[i] = Cx(b.at(start + i));
 				}
 				if (!fftAny(fa, false, err) || !fftAny(fb, false, err))
 					return {};
+				++blocks;
 				for (int k = 0; k < m; ++k)
 				{
 					sxy[k] = sxy[k] + fa[k].conj() * fb[k];
 					sxx[k] += fa[k].re * fa[k].re + fa[k].im * fa[k].im;
 					syy[k] += fb[k].re * fb[k].re + fb[k].im * fb[k].im;
+				}
+			}
+			if (blocks == 0)
+			{
+				//块长>N：整段单发（零补到 m），即官方"no averaging"口径
+				std::vector<Cx> fa(m, Cx()), fb(m, Cx());
+				for (int i = 0; i < a.size(); ++i)
+				{
+					fa[i] = Cx(a.at(i));
+					fb[i] = Cx(b.at(i));
+				}
+				if (!fftAny(fa, false, err) || !fftAny(fb, false, err))
+					return {};
+				for (int k = 0; k < m; ++k)
+				{
+					sxy[k] = fa[k].conj() * fb[k];
+					sxx[k] = fa[k].re * fa[k].re + fa[k].im * fa[k].im;
+					syy[k] = fb[k].re * fb[k].re + fb[k].im * fb[k].im;
 				}
 			}
 			QVector<double> out(m, 0.0);
@@ -1326,7 +1463,9 @@ namespace PostCurve
 			return out;
 		}
 
-		//Hilbert 变换（正交分量）：解析信号构造后取虚部
+		//Hilbert（R63 对齐官方）：返回包络 = |解析信号| = sqrt(re²+im²)
+		//（解析信号经 FFT 相移法构造；官方口径 "each element ≥ corresponding
+		//element"。纯余弦输入 → 包络恒等于幅值，官方基准包络≈全 1）
 		QVector<double> xfHilbert(const QVector<double>& y, QString* err)
 		{
 			std::vector<Cx> spec;
@@ -1344,8 +1483,124 @@ namespace PostCurve
 				return {};
 			QVector<double> out;
 			for (const Cx& v : spec)
-				out.push_back(v.im);
+				out.push_back(v.abs());
 			return out;
+		}
+
+		//saefilt95（R63 新增，官方 2025 页原文语义）：SAE J211/1 MAR95 二阶
+		//Butterworth 低通（双线性离散）。saefilt95(time, resp, filter_freq_hz,
+		//padding, direction[, debug])：
+		//  filter_freq = 滤波频率 Hz（官方页原文 "Filter Frequency (Hz)"，直接
+		//              作为 Butterworth 截止频率，不作 class 换算——任务单按
+		//              2021.2 页口径预设 f3dB=class/0.6，以 2025 页原文为准）；
+		//  padding     = 0 不补点 / +N 首尾镜像补 N 点 / -N 首尾零补 N 点
+		//              （补点滤波后裁掉；|N| 不得超过响应点数）；
+		//  direction   = 1 正向 / 2 反向 / 3 正向后反向（零相位）/ 4 反向后正向。
+		//官方页无数值算例，单测仅验长度不变/高频衰减/直流增益（待 HG 实测确认）
+		QVector<double> xfSaefilt95(const QVector<double>& time, const QVector<double>& resp,
+			double freqHz, double padding, double direction, QString* err)
+		{
+			if (!checkVec(time, err, "time") || !checkVec(resp, err, "resp"))
+				return {};
+			if (time.size() != resp.size())
+			{
+				if (err)
+					*err = QStringLiteral("time 与 resp 数据长度不一致");
+				return {};
+			}
+			if (time.size() < 2)
+			{
+				if (err)
+					*err = QStringLiteral("saefilt95 至少需要 2 个数据点");
+				return {};
+			}
+			if (freqHz <= 0.0)
+			{
+				if (err)
+					*err = QStringLiteral("saefilt95 滤波频率须为正数（Hz）");
+				return {};
+			}
+			const int pad = int(padding);
+			if (double(pad) != padding)
+			{
+				if (err)
+					*err = QStringLiteral("saefilt95 padding 须为整数（0 不补/正=镜像补/负=零补）");
+				return {};
+			}
+			if (std::abs(pad) > resp.size())
+			{
+				if (err)
+					*err = QStringLiteral("saefilt95 padding 点数不得超过响应长度（%1）")
+						.arg(resp.size());
+				return {};
+			}
+			const int dir = int(direction);
+			if (dir < 1 || dir > 4 || double(dir) != direction)
+			{
+				if (err)
+					*err = QStringLiteral("saefilt95 direction 须为 1 正向/2 反向/3 正反向/4 反正向");
+				return {};
+			}
+			const double dt = time.at(1) - time.at(0);
+			if (dt <= 0.0)
+			{
+				if (err)
+					*err = QStringLiteral("saefilt95 时间轴无效（步长非正）");
+				return {};
+			}
+			//二阶 Butterworth 双线性离散（与 saefilter 同骨架）
+			const double wn = 2.0 * kPi * freqHz;
+			const double K = 2.0 / dt;
+			const double B = std::sqrt(2.0) * wn;
+			const double C = wn * wn;
+			double d0 = 1.0 / (K * K + B * K + C);
+			double d1 = (-2.0 * K * K + 2.0 * C) * d0;
+			double d2 = (K * K - B * K + C) * d0;
+			double b0 = C * d0;
+			double b1 = 2.0 * C * d0;
+			double b2 = C * d0;
+			auto biquad = [b0, b1, b2, d1, d2](const QVector<double>& in)
+			{
+				QVector<double> o(in.size(), 0.0);
+				for (int k = 0; k < in.size(); ++k)
+				{
+					double s = b0 * in.at(k);
+					if (k >= 1)
+						s += b1 * in.at(k - 1) - d1 * o.at(k - 1);
+					if (k >= 2)
+						s += b2 * in.at(k - 2) - d2 * o.at(k - 2);
+					o[k] = s;
+				}
+				return o;
+			};
+			auto reverse = [](QVector<double> v)
+			{
+				std::reverse(v.begin(), v.end());
+				return v;
+			};
+			//补点构造：+N 首尾镜像（无重复反射：左补位置 j 对应原始索引 pad-j、
+			//右补位置 i 对应 n-2-i，越界钳制到数据范围）；-N 首尾零补
+			const int n = resp.size();
+			QVector<double> padded(n + 2 * std::abs(pad), 0.0);
+			for (int i = 0; i < n; ++i)
+				padded[std::abs(pad) + i] = resp.at(i);
+			for (int i = 0; i < pad; ++i)          //镜像补（pad>0）
+			{
+				padded[pad - 1 - i] = resp.at(std::min(pad - i, n - 1));
+				padded[n + pad + i] = resp.at(std::max(n - 2 - i, 0));
+			}
+			//按方向滤波（1 正向；2 反向；3 正向后反向；4 反向后正向）
+			QVector<double> out;
+			const QVector<double> fwd = biquad(padded);
+			const QVector<double> bwd = reverse(biquad(reverse(padded)));
+			switch (dir)
+			{
+			case 1: out = fwd; break;
+			case 2: out = bwd; break;
+			case 3: out = reverse(biquad(reverse(fwd))); break;
+			case 4: out = biquad(bwd); break;
+			}
+			return out.mid(std::abs(pad), n);      //裁掉补点，输出与输入同长
 		}
 
 		// =============================================================================
@@ -2291,14 +2546,18 @@ namespace PostCurve
 			return y;
 		}
 
+		//fold（R63 对齐官方幅值折叠）：首元素不变、其余加倍，长度 M/2+1
+		//（官方算例 fold({0,1,2,3,4,5,6,7})={0,2,4,6,8}）；配 fftmag/psd 单边
+		//显示惯用法 x=fold(freq)/2
 		QVector<double> xfFold(const QVector<double>& y, QString* err)
 		{
 			if (!checkVec(y, err))
 				return {};
-			QVector<double> out;
-			out.reserve(y.size());
-			for (double v : y)
-				out.push_back(std::fabs(v));
+			const int m = y.size() / 2 + 1;
+			QVector<double> out(m, 0.0);
+			out[0] = y.at(0);
+			for (int i = 1; i < m; ++i)
+				out[i] = 2.0 * y.at(i);
 			return out;
 		}
 
@@ -2755,6 +3014,15 @@ namespace PostCurve
 			f.vecFn = fn;
 			return f;
 		};
+		//向量变换（输出在新域：谱 bin/分箱/转角网格等，无实数横坐标——求值器
+		//按采样索引对位，不随首个向量实参的横坐标插值）
+		auto fxi = [&](const QString& n, const QString& s, std::initializer_list<const char*> p,
+			std::initializer_list<const char*> kinds, const QString& d, const QString& c, VecFnU fn)
+		{
+			auto f = fx(n, s, p, kinds, d, c, fn);
+			f.indexAxisOutput = true;
+			return f;
+		};
 		auto r   = [&](const QString& n, const QString& s, std::initializer_list<const char*> p,
 			const QString& d, const QString& c, Kind kind = Kind::Scalar)
 		{ return mkEntry(n, s, p, {}, d, c, false, kind); };
@@ -2777,13 +3045,13 @@ namespace PostCurve
 			fs (QStringLiteral("log"),    QStringLiteral("log(vector)"),    { "vector" }, QStringLiteral("对数（自然对数，= ln 的别名）"), kCatBasic, &fnLog),
 			fs (QStringLiteral("log10"),  QStringLiteral("log10(vector)"),  { "vector" }, QStringLiteral("常用对数（10 为底）"), kCatBasic, &fnLog10),
 			fs (QStringLiteral("sqrt"),   QStringLiteral("sqrt(vector)"),   { "vector" }, QStringLiteral("平方根"), kCatBasic, &fnSqrt),
-			fs (QStringLiteral("cint"),   QStringLiteral("cint(vector)"),   { "vector" }, QStringLiteral("截断取整（C 风格向零取整）"), kCatBasic, &fnCint),
+			fs (QStringLiteral("cint"),   QStringLiteral("cint(vector)"),   { "vector" }, QStringLiteral("就近取整（0.5 远离零，官方算例 cint(4.5)=5/cint(-4.5)=-5）"), kCatBasic, &fnCint),
 			fs (QStringLiteral("int"),    QStringLiteral("int(vector)"),    { "vector" }, QStringLiteral("取整（向下取整）"), kCatBasic, &fnInt),
 			fs (QStringLiteral("rand"),   QStringLiteral("rand(vector)"),   { "vector" }, QStringLiteral("伪随机数（每次调用取下一个 [0,1) 值，忽略入参）"), kCatBasic, &fnRand),
 			fs (QStringLiteral("dtor"),   QStringLiteral("dtor(vector)"),   { "vector" }, QStringLiteral("角度转弧度"), kCatBasic, &fnDtor),
 			fs (QStringLiteral("rtod"),   QStringLiteral("rtod(vector)"),   { "vector" }, QStringLiteral("弧度转角度"), kCatBasic, &fnRtod),
-			fs2(QStringLiteral("min"),    QStringLiteral("min(a, b)"),      { "a", "b" }, QStringLiteral("较小值（当前为标量双参；参考的向量聚合语义未实现）"), kCatBasic, &fnMin),
-			fs2(QStringLiteral("max"),    QStringLiteral("max(a, b)"),      { "a", "b" }, QStringLiteral("较大值（当前为标量双参；参考的向量聚合语义未实现）"), kCatBasic, &fnMax),
+			fa (QStringLiteral("min"),    QStringLiteral("min(vector)"),     { "vector" }, QStringLiteral("最小值（官方单参向量聚合 Maximum/Minimum value function；max(expr) 标量直通形态因引擎实参形态限制不支持）"), kCatBasic, wrapAggY(&aggVecMin)),
+			fa (QStringLiteral("max"),    QStringLiteral("max(vector)"),     { "vector" }, QStringLiteral("最大值（官方单参向量聚合 Maximum/Minimum value function；max(expr) 标量直通形态因引擎实参形态限制不支持）"), kCatBasic, wrapAggY(&aggVecMax)),
 			fs (QStringLiteral("floor"),  QStringLiteral("floor(vector)"),  { "vector" }, QStringLiteral("向下取整（本引擎补充）"), kCatBasic, &fnFloor),
 			fs (QStringLiteral("ceil"),   QStringLiteral("ceil(vector)"),   { "vector" }, QStringLiteral("向上取整（本引擎补充）"), kCatBasic, &fnCeil),
 			fs (QStringLiteral("round"),  QStringLiteral("round(vector)"),  { "vector" }, QStringLiteral("四舍五入到最近整数（本引擎补充）"), kCatBasic, &fnRound),
@@ -2795,16 +3063,20 @@ namespace PostCurve
 			fa (QStringLiteral("variance"), QStringLiteral("variance(vector)"), { "vector" }, QStringLiteral("方差（总体方差，除 n）"), kCatStat, wrapAggY(&aggVariance)),
 			fa (QStringLiteral("skewness"), QStringLiteral("skewness(vector)"), { "vector" }, QStringLiteral("偏度（g1 = m3/m2^1.5）"), kCatStat, wrapAggY(&aggSkewness)),
 			fa (QStringLiteral("avgdev"), QStringLiteral("avgdev(vector)"), { "vector" }, QStringLiteral("平均绝对偏差"), kCatStat, wrapAggY(&aggAvgdev)),
-			fa (QStringLiteral("integral"), QStringLiteral("integral(y, x)"), { "y", "x" }, QStringLiteral("数值积分（梯形法 ∫y dx）"), kCatStat, wrapAgg2(&trapz)),
-			fa (QStringLiteral("signedarea"), QStringLiteral("signedarea(y, x)"), { "y", "x" }, QStringLiteral("有符号面积（与 integral 同义）"), kCatStat, wrapAgg2(&trapz)),
-			fa (QStringLiteral("absarea"), QStringLiteral("absarea(y, x)"),  { "y", "x" }, QStringLiteral("绝对面积（∫|y| dx）"), kCatStat,
-				wrapAgg2([](const QVector<double>& y, const QVector<double>& x, QString* e)
+			fx (QStringLiteral("integral"), QStringLiteral("integral(indep, dep)"), { "indep", "dep" }, { "v", "v" }, QStringLiteral("数值不定积分（累积梯形向量，同长首点 0：out[i]=out[i-1]+Δx·(y[i]+y[i-1])/2；官方算例 {0:10:2}+sin 已验）"), kCatStat,
+				[](const VecArgs& a, const QVector<double>&, QString* e)
+				{ return xfnIntegral(yAt(a, 0), yAt(a, 1), e); }),
+			fa (QStringLiteral("signedarea"), QStringLiteral("signedarea(indep, dep)"), { "indep", "dep" }, QStringLiteral("有符号面积（梯形 ∫dep dindep；R63 官方页参数序 (indep_vec, dep_vec)）"), kCatStat,
+				wrapAgg2([](const QVector<double>& indep, const QVector<double>& dep, QString* e)
+				{ return trapz(dep, indep, e); })),
+			fa (QStringLiteral("absarea"), QStringLiteral("absarea(indep, dep)"), { "indep", "dep" }, QStringLiteral("绝对面积（∫|dep| dindep；R63 官方页参数序 (indep_vec, dep_vec)，官方算例 sin 一周期=3.99429）"), kCatStat,
+				wrapAgg2([](const QVector<double>& indep, const QVector<double>& dep, QString* e)
 				{
 					QVector<double> a;
-					a.reserve(y.size());
-					for (double v : y)
+					a.reserve(dep.size());
+					for (double v : dep)
 						a.push_back(std::fabs(v));
-					return trapz(a, x, e);
+					return trapz(a, indep, e);
 				})),
 			fa (QStringLiteral("centroid"), QStringLiteral("centroid(y, x)"), { "y", "x" }, QStringLiteral("面积质心横坐标（∫x·y dx / ∫y dx）"), kCatStat,
 				wrapAgg2([](const QVector<double>& y, const QVector<double>& x, QString* e)
@@ -2830,34 +3102,52 @@ namespace PostCurve
 			fa (QStringLiteral("zerocrossings"), QStringLiteral("zerocrossings(vector)"), { "vector" }, QStringLiteral("过零点计数（0 归非负侧）"), kCatStat, wrapAggY(&aggZerocrossings)),
 			fs (QStringLiteral("cdf"),     QStringLiteral("cdf(x)"),              { "x" }, QStringLiteral("标准正态累积分布（官方示例 cdf(0)=0.5）"), kCatStat, &fnCdf),
 			fs (QStringLiteral("invcdf"),  QStringLiteral("invcdf(x)"),           { "x" }, QStringLiteral("标准正态分位（官方示例 invcdf(0.5)=0）"), kCatStat, &fnInvcdf),
-			fx (QStringLiteral("pdf"),     QStringLiteral("pdf(vec, num_bins)"),  { "vec", "num_bins" }, { "v", "s" }, QStringLiteral("概率密度直方图计数（[min,max] 均分 num_bins，输出各区间数据点数）"), kCatStat,
+			fxi(QStringLiteral("pdf"),     QStringLiteral("pdf(vec, num_bins)"),  { "vec", "num_bins" }, { "v", "s" }, QStringLiteral("概率密度直方图计数（[min,max] 均分 num_bins，输出各区间数据点数）"), kCatStat,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{ return xfPdf(a.ys.isEmpty() ? QVector<double>() : *a.ys[0],
 					sc.isEmpty() ? 0.0 : sc.at(0), e); }),
-			fx (QStringLiteral("bins"),    QStringLiteral("bins(vec, num_bins)"), { "vec", "num_bins" }, { "v", "s" }, QStringLiteral("概率密度直方图区间中点（pdf 的 x 向量）"), kCatStat,
+			fxi(QStringLiteral("bins"),    QStringLiteral("bins(vec, num_bins)"), { "vec", "num_bins" }, { "v", "s" }, QStringLiteral("概率密度直方图区间中点（pdf 的 x 向量）"), kCatStat,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{ return xfBins(a.ys.isEmpty() ? QVector<double>() : *a.ys[0],
 					sc.isEmpty() ? 0.0 : sc.at(0), e); }),
-			fx (QStringLiteral("peaks"),  QStringLiteral("peaks(vector)"),  { "vector" }, { "v" }, QStringLiteral("极值点提取（局部极大值保留幅值，其余置 0）"), kCatStat, wrapXfm(&xfmPeaks)),
-			fx (QStringLiteral("delta"),  QStringLiteral("delta(vector)"),  { "vector" }, { "v" }, QStringLiteral("逐点差分（out[0]=0，out[i]=y[i]-y[i-1]）"), kCatStat, wrapXfm(&xfmDelta)),
+			fx (QStringLiteral("peaks"),  QStringLiteral("peaks(vector[, option])"),  { "vector" }, { "v", "s" }, QStringLiteral("局部极值点索引向量（0 基升序仅内点；option>0 极大 / <0 极小 / 0 或缺省两者；极大=≥两邻、极小=≤两邻，官方算例 {1,2,3,2,2,5,6,-1,5}→peaks(a)={2,3,4,6,7}）"), kCatStat,
+				[](const VecArgs& a, const QVector<double>& sc, QString* e)
+				{ return xfPeaks(a.ys.isEmpty() ? QVector<double>() : *a.ys[0],
+					sc.isEmpty() ? 0.0 : sc.at(0), e); }),
+			fa (QStringLiteral("delta"),  QStringLiteral("delta(vector)"),  { "vector" }, QStringLiteral("标量差值（末点减首点 y[n-1]-y[0]，官方算例 delta({3,5,7,9})=6）"), kCatStat, wrapAggY(&aggDelta)),
+			fx (QStringLiteral("derivative"), QStringLiteral("derivative(indep, dep)"), { "indep", "dep" }, { "v", "v" }, QStringLiteral("数值导数（二阶中心差分，同长：内点 d[i]=(y[i+1]-y[i-1])/(x[i+1]-x[i-1])，端点一阶；官方算例 {0,1,2,3}+{0,0.5,3.5,10.5}→0.5,1.75,5,7）"), kCatStat,
+				[](const VecArgs& a, const QVector<double>&, QString* e)
+				{ return xfnDerivative(yAt(a, 0), yAt(a, 1), e); }),
 			//======== 3 插值拟合与曲线处理
 			fx (QStringLiteral("lininterp"), QStringLiteral("lininterp(x, y, xq)"), { "x", "y", "xq" }, { "v", "v", "v" }, QStringLiteral("线性插值查询（x 须严格递增）"), kCatInterp, wrapXfm3(&xfLininterp)),
 			fx (QStringLiteral("logint"), QStringLiteral("logint(x, y, xq)"), { "x", "y", "xq" }, { "v", "v", "v" }, QStringLiteral("对数域插值查询（x/xq 均须为正）"), kCatInterp, wrapXfm3(&xfLogint)),
 			fx (QStringLiteral("spline"), QStringLiteral("spline(x, y, xq)"), { "x", "y", "xq" }, { "v", "v", "v" }, QStringLiteral("自然三次样条插值"), kCatInterp, wrapXfm3(&xfSpline)),
 			fx (QStringLiteral("akima"), QStringLiteral("akima(x, y, xq)"), { "x", "y", "xq" }, { "v", "v", "v" }, QStringLiteral("Akima 插值（至少 5 点）"), kCatInterp, wrapXfm3(&xfAkima)),
 			fx (QStringLiteral("akimaderivative"), QStringLiteral("akimaderivative(x, y, xq)"), { "x", "y", "xq" }, { "v", "v", "v" }, QStringLiteral("Akima 插值导数"), kCatInterp, wrapXfm3(&xfAkimaDeriv)),
-			fx (QStringLiteral("polyfit"), QStringLiteral("polyfit(x, y, n)"), { "x", "y", "n" }, { "v", "v", "s" }, QStringLiteral("多项式最小二乘拟合（返回升幂系数 [c0..cn]）"), kCatInterp,
+			fx (QStringLiteral("polyfit"), QStringLiteral("polyfit(indep, dep, order[, flag[, precision]])"), { "indep", "dep", "order" }, { "v", "v", "s", "s", "s" }, QStringLiteral("多项式最小二乘拟合（缺省/flag=0 返回 indep 上拟合曲线向量；flag=1 返回升幂系数 [c0..cn] 与 polyval 配对；order 上限 20；precision 0-15 有效位接受忽略）"), kCatInterp,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
-				{ return xfPolyfit(yAt(a, 0), yAt(a, 1),
-					sc.isEmpty() ? 0.0 : sc.at(0), e); }),
+				{
+					const double order = sc.isEmpty() ? 0.0 : sc.at(0);
+					if (order > 20.0)
+					{
+						if (e)
+							*e = QStringLiteral("polyfit 阶数上限 20");
+						return QVector<double>();
+					}
+					QVector<double> coef = xfPolyfit(yAt(a, 0), yAt(a, 1), order, e);
+					if (!coef.isEmpty() && (sc.size() < 2 || sc.at(1) != 1.0))
+						return xfPolyval(coef, yAt(a, 0), e);   //缺省形态：拟合曲线
+					return coef;
+				}),
 			fx (QStringLiteral("polyval"), QStringLiteral("polyval(coef, xq)"), { "coef", "xq" }, { "v", "v" }, QStringLiteral("按升幂系数向量求多项式值"), kCatInterp,
 				wrapXfm2([](const QVector<double>& coef, const QVector<double>&, const QVector<double>& xq, QString* e)
 				{ return xfPolyval(coef, xq, e); })),
 			fx (QStringLiteral("polyrootsreal"), QStringLiteral("polyrootsreal(coef)"), { "coef" }, { "v" }, QStringLiteral("多项式实根（全部根的实部，Durand-Kerner）"), kCatInterp, wrapXfm(&xfPolyrootsReal)),
 			fx (QStringLiteral("polyrootsimag"), QStringLiteral("polyrootsimag(coef)"), { "coef" }, { "v" }, QStringLiteral("多项式根的虚部（顺序与 polyrootsreal 一致）"), kCatInterp, wrapXfm(&xfPolyrootsImag)),
-			fx (QStringLiteral("expfit"), QStringLiteral("expfit(x, y)"), { "x", "y" }, { "v", "v" }, QStringLiteral("指数拟合 a·e^(bx)（仅正值样本，返回 x 上拟合曲线）"), kCatInterp,
-				wrapXfm2([](const QVector<double>& x, const QVector<double>&, const QVector<double>& y, QString* e)
-				{ return xfExpfit(x, y, e); })),
+			fx (QStringLiteral("expfit"), QStringLiteral("expfit(indep, dep[, flag])"), { "indep", "dep" }, { "v", "v", "s" }, QStringLiteral("指数拟合 a·e^(bx)（仅正值样本；缺省返回 indep 上拟合曲线，flag=1 返回 [a, b, 平均偏差] 系数向量）"), kCatInterp,
+				[](const VecArgs& a, const QVector<double>& sc, QString* e)
+				{ return xfExpfit(yAt(a, 0), yAt(a, 1),
+					sc.isEmpty() ? 0.0 : sc.at(0), e); }),
 			r  (QStringLiteral("nonlinfit"), QStringLiteral("nonlinfit(x, y, model, params)"), { "x", "y", "model", "params" }, QStringLiteral("非线性拟合（官方：方程为双引号字符串 \"c1+c2*x1+c3*x2\" 形式 + 初始条件向量 c，需字符串/表达式参数机制）"), kCatInterp),
 			faK(QStringLiteral("nr"), QStringLiteral("nr(xvect, yvect, preload[, debug])"), { "xvect", "yvect", "preload" }, { "v", "v", "s", "s" }, QStringLiteral("Newton-Raphson 求根（曲线上求 y=preload 的根，返回首个根的 x 值；官方示例 nr(p1w1c1.x,p1w1c1.y,100)）"), kCatInterp,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
@@ -2922,43 +3212,48 @@ namespace PostCurve
 						sc.size() > 0 ? sc.at(0) : 0.0,
 						sc.size() > 1 ? sc.at(1) : 0.0, steps, e);
 				}),
-			fx (QStringLiteral("resampresp"), QStringLiteral("resampresp(resp_time, resp_mag, rps_time, rps_mag[, rps_reorder])"), { "resp_time", "resp_mag", "rps_time", "rps_mag" }, { "v", "v", "v", "v", "s" }, QStringLiteral("等转角增量的响应幅值（rps 积分得转角轴，官方瀑布图重采样三件套之一；末参数为占位，传 0）"), kCatInterp,
+			fxi(QStringLiteral("resampresp"), QStringLiteral("resampresp(resp_time, resp_mag, rps_time, rps_mag[, rps_reorder])"), { "resp_time", "resp_mag", "rps_time", "rps_mag" }, { "v", "v", "v", "v", "s" }, QStringLiteral("等转角增量的响应幅值（rps 积分得转角轴，官方瀑布图重采样三件套之一；末参数为占位，传 0）"), kCatInterp,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfResampresp(yAt(a, 0), yAt(a, 1), yAt(a, 2), yAt(a, 3), e); }),
-			fx (QStringLiteral("resamprevs"), QStringLiteral("resamprevs(resp_time, rps_time, rps_mag[, rps_reorder])"), { "resp_time", "rps_time", "rps_mag" }, { "v", "v", "v", "s" }, QStringLiteral("等转角增量网格（rps 积分均布，点数与转速测量一致；末参数为占位，传 0）"), kCatInterp,
+			fxi(QStringLiteral("resamprevs"), QStringLiteral("resamprevs(resp_time, rps_time, rps_mag[, rps_reorder])"), { "resp_time", "rps_time", "rps_mag" }, { "v", "v", "v", "s" }, QStringLiteral("等转角增量网格（rps 积分均布，点数与转速测量一致；末参数为占位，传 0）"), kCatInterp,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfResamprevs(yAt(a, 1), yAt(a, 2), e); }),
-			fx (QStringLiteral("resamptime"), QStringLiteral("resamptime(resp_time, rps_time, rps_mag[, rps_reorder])"), { "resp_time", "rps_time", "rps_mag" }, { "v", "v", "v", "s" }, QStringLiteral("等转角增量对应的时间点（rev(t) 反插值；末参数为占位，传 0）"), kCatInterp,
+			fxi(QStringLiteral("resamptime"), QStringLiteral("resamptime(resp_time, rps_time, rps_mag[, rps_reorder])"), { "resp_time", "rps_time", "rps_mag" }, { "v", "v", "v", "s" }, QStringLiteral("等转角增量对应的时间点（rev(t) 反插值；末参数为占位，传 0）"), kCatInterp,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfResamptime(yAt(a, 1), yAt(a, 2), e); }),
 			//======== 4 频谱与信号处理
-			fx (QStringLiteral("fftmag"), QStringLiteral("fftmag(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 单边幅值谱（内部×2/长度，DC/Nyquist 不加倍）"), kCatSpectrum,
+			fxi(QStringLiteral("fftmag"), QStringLiteral("fftmag(vector[, normalize])"), { "vector" }, { "v", "s" }, QStringLiteral("FFT 全长双边幅值谱（长度=≥N 最小 2 的幂零补；缺省不除 N，可选 normalize=1 才 ÷N；官方另有 (实部,虚部) 复数双向量形式——引擎无复向量类型暂不支持，挂确认项）"), kCatSpectrum,
+				[](const VecArgs& a, const QVector<double>& sc, QString* e)
+				{ return xfFftFullComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 0,
+					!sc.isEmpty() && sc.at(0) != 0.0, e); }),
+			fxi(QStringLiteral("fftreal"), QStringLiteral("fftreal(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 全长双边实部谱（长度=≥N 最小 2 的幂，不归一；官方页无 normalize 可选参，仅 (实部,虚部) 复数形式暂不支持）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
-				{ return xfFftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 0, e); }),
-			fx (QStringLiteral("fftreal"), QStringLiteral("fftreal(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 单边实部谱"), kCatSpectrum,
+				{ return xfFftFullComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 1, false, e); }),
+			fxi(QStringLiteral("fftimag"), QStringLiteral("fftimag(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 全长双边虚部谱（长度=≥N 最小 2 的幂，不归一；官方页无 normalize 可选参）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
-				{ return xfFftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 1, e); }),
-			fx (QStringLiteral("fftimag"), QStringLiteral("fftimag(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 单边虚部谱"), kCatSpectrum,
+				{ return xfFftFullComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 2, false, e); }),
+			fxi(QStringLiteral("fftphase"), QStringLiteral("fftphase(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 相位谱（弧度，全长=≥N 最小 2 的幂）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
-				{ return xfFftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 2, e); }),
-			fx (QStringLiteral("fftphase"), QStringLiteral("fftphase(vector)"), { "vector" }, { "v" }, QStringLiteral("FFT 相位谱（弧度）"), kCatSpectrum,
+				{ return xfFftFullComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 3, false, e); }),
+			fxi(QStringLiteral("ifft"), QStringLiteral("ifft(real, imag)"), { "real", "imag" }, { "v", "v" }, QStringLiteral("逆 FFT 实部（双参全长谱→逆变换取实部；长度=≥N 最小 2 的幂，ifft(fftreal(y),fftimag(y))≈y）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
-				{ return xfFftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 3, e); }),
-			fx (QStringLiteral("ifft"), QStringLiteral("ifft(mag)"), { "mag" }, { "v" }, QStringLiteral("单边幅值谱逆变换（零相位重构，输出 2(M-1) 点）"), kCatSpectrum, wrapXfm(&xfIfft)),
-			fx (QStringLiteral("dftmag"), QStringLiteral("dftmag(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 单边幅值谱（直接法）"), kCatSpectrum,
+				{ return xfIfft2(yAt(a, 0), yAt(a, 1), e); }),
+			fxi(QStringLiteral("dftmag"), QStringLiteral("dftmag(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 全长幅值谱（直接法，长度=N 不补零不折叠，缺省不归一——官方算例以 y/numpts 自行归一）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfDftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 0, e); }),
-			fx (QStringLiteral("dftreal"), QStringLiteral("dftreal(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 单边实部谱"), kCatSpectrum,
+			fxi(QStringLiteral("dftreal"), QStringLiteral("dftreal(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 全长实部谱（长度=N，不归一）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfDftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 1, e); }),
-			fx (QStringLiteral("dftimag"), QStringLiteral("dftimag(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 单边虚部谱"), kCatSpectrum,
+			fxi(QStringLiteral("dftimag"), QStringLiteral("dftimag(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 全长虚部谱（长度=N，不归一）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfDftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 2, e); }),
-			fx (QStringLiteral("dftphase"), QStringLiteral("dftphase(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 相位谱（弧度）"), kCatSpectrum,
+			fxi(QStringLiteral("dftphase"), QStringLiteral("dftphase(vector)"), { "vector" }, { "v" }, QStringLiteral("DFT 相位谱（弧度，长度=N）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfDftComponent(a.ys.isEmpty() ? QVector<double>() : *a.ys[0], 3, e); }),
-			fx (QStringLiteral("idft"), QStringLiteral("idft(mag)"), { "mag" }, { "v" }, QStringLiteral("单边幅值谱逆 DFT（与 ifft 同语义）"), kCatSpectrum, wrapXfm(&xfIdft)),
-			fx (QStringLiteral("blockfftmag"), QStringLiteral("blockfftmag(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 幅值（块步进=块长-重叠，块平均；输出长度=≥块长的最小 2 的幂，双边未折叠）"), kCatSpectrum,
+			fxi(QStringLiteral("idft"), QStringLiteral("idft(real, imag)"), { "real", "imag" }, { "v", "v" }, QStringLiteral("逆 DFT 实部（官方 Real component of an inverse DFT，与 ifft 同语义双参全长谱）"), kCatSpectrum,
+				[](const VecArgs& a, const QVector<double>&, QString* e)
+				{ return xfIdft(yAt(a, 0), yAt(a, 1), e); }),
+			fxi(QStringLiteral("blockfftmag"), QStringLiteral("blockfftmag(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 幅值（块步进=块长-重叠，块平均；输出长度=≥块长的最小 2 的幂，双边未折叠）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -2967,7 +3262,7 @@ namespace PostCurve
 						0, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfftreal"), QStringLiteral("blockfftreal(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 实部（同 blockfftmag 块平均）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfftreal"), QStringLiteral("blockfftreal(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 实部（同 blockfftmag 块平均）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -2976,7 +3271,7 @@ namespace PostCurve
 						1, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfftimag"), QStringLiteral("blockfftimag(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 虚部（同 blockfftmag 块平均）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfftimag"), QStringLiteral("blockfftimag(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 虚部（同 blockfftmag 块平均）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -2985,7 +3280,7 @@ namespace PostCurve
 						2, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfftphase"), QStringLiteral("blockfftphase(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 相位（同 blockfftmag 块平均）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfftphase"), QStringLiteral("blockfftphase(vec, block_size, overlap)"), { "vec", "block_size", "overlap" }, { "v", "s", "s" }, QStringLiteral("分块 FFT 相位（同 blockfftmag 块平均）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -2994,7 +3289,7 @@ namespace PostCurve
 						3, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfrfmag"), QStringLiteral("blockfrfmag(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 幅值（每块 H=FFT(输出)/FFT(输入) 块平均，输入谱零频点不计）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfrfmag"), QStringLiteral("blockfrfmag(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 幅值（每块 H=FFT(输出)/FFT(输入) 块平均，输入谱零频点不计）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -3003,7 +3298,7 @@ namespace PostCurve
 						0, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfrfreal"), QStringLiteral("blockfrfreal(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 实部（同 blockfrfmag 块平均）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfrfreal"), QStringLiteral("blockfrfreal(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 实部（同 blockfrfmag 块平均）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -3012,7 +3307,7 @@ namespace PostCurve
 						1, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfrfimag"), QStringLiteral("blockfrfimag(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 虚部（同 blockfrfmag 块平均）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfrfimag"), QStringLiteral("blockfrfimag(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 虚部（同 blockfrfmag 块平均）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -3021,7 +3316,7 @@ namespace PostCurve
 						2, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("blockfrfphase"), QStringLiteral("blockfrfphase(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 相位（同 blockfrfmag 块平均）"), kCatSpectrum,
+			fxi(QStringLiteral("blockfrfphase"), QStringLiteral("blockfrfphase(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("分块 FRF 相位（同 blockfrfmag 块平均）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					QVector<double> out;
@@ -3030,7 +3325,7 @@ namespace PostCurve
 						3, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("frfmag"), QStringLiteral("frfmag(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 幅值（H=FFT(输出)/FFT(输入)，输出长度=≥N 最小 2 的幂；输入谱零频点置 0）"), kCatSpectrum,
+			fxi(QStringLiteral("frfmag"), QStringLiteral("frfmag(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 幅值（H=FFT(输出)/FFT(输入)，输出长度=≥N 最小 2 的幂；输入谱零频点置 0）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{
 					QVector<double> out;
@@ -3038,7 +3333,7 @@ namespace PostCurve
 						a.ys.size() > 1 ? *a.ys[1] : QVector<double>(), 0, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("frfreal"), QStringLiteral("frfreal(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 实部"), kCatSpectrum,
+			fxi(QStringLiteral("frfreal"), QStringLiteral("frfreal(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 实部"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{
 					QVector<double> out;
@@ -3046,7 +3341,7 @@ namespace PostCurve
 						a.ys.size() > 1 ? *a.ys[1] : QVector<double>(), 1, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("frfimag"), QStringLiteral("frfimag(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 虚部"), kCatSpectrum,
+			fxi(QStringLiteral("frfimag"), QStringLiteral("frfimag(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 虚部"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{
 					QVector<double> out;
@@ -3054,7 +3349,7 @@ namespace PostCurve
 						a.ys.size() > 1 ? *a.ys[1] : QVector<double>(), 2, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("frfphase"), QStringLiteral("frfphase(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 相位（弧度）"), kCatSpectrum,
+			fxi(QStringLiteral("frfphase"), QStringLiteral("frfphase(input, output)"), { "input", "output" }, { "v", "v" }, QStringLiteral("FRF 相位（弧度）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{
 					QVector<double> out;
@@ -3062,25 +3357,27 @@ namespace PostCurve
 						a.ys.size() > 1 ? *a.ys[1] : QVector<double>(), 3, out, e);
 					return out;
 				}),
-			fx (QStringLiteral("coherence"), QStringLiteral("coherence(y1, y2)"), { "y1", "y2" }, { "v", "v" }, QStringLiteral("相干函数（Welch 分段 H1 型估计，单边）"), kCatSpectrum,
-				[](const VecArgs& a, const QVector<double>&, QString* e)
+			fxi(QStringLiteral("coherence"), QStringLiteral("coherence(input, output, block_size, overlap)"), { "input", "output", "block_size", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("相干函数（块平均 |Sxy|²/(Sxx·Syy)，输出长度=≥块长最小 2 的幂；块长>N 无完整块 → 单发不平均，同信号=全 1）"), kCatSpectrum,
+				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
-					const QVector<double> v1 = yAt(a, 0);
-					const QVector<double> v2 = yAt(a, 1);
-					return xfCoherence(v1, v2, e);
+					return xfCoherence(yAt(a, 0), yAt(a, 1),
+						sc.size() > 0 ? sc.at(0) : 0.0,
+						sc.size() > 1 ? sc.at(1) : 0.0, e);
 				}),
-			fx (QStringLiteral("fcorr"), QStringLiteral("fcorr(y1, y2)"), { "y1", "y2" }, { "v", "v" }, QStringLiteral("循环互相关（FFT 实现，滞后 0..n-1）"), kCatSpectrum,
+			fxi(QStringLiteral("fcorr"), QStringLiteral("fcorr(y1, y2)"), { "y1", "y2" }, { "v", "v" }, QStringLiteral("循环互相关（FFT 实现，滞后 0..n-1）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfFcorr(yAt(a, 0), yAt(a, 1), e); }),
-			fx (QStringLiteral("dcorr"), QStringLiteral("dcorr(y1, y2)"), { "y1", "y2" }, { "v", "v" }, QStringLiteral("循环互相关（直接求和，与 fcorr 同式）"), kCatSpectrum,
+			fxi(QStringLiteral("dcorr"), QStringLiteral("dcorr(y1, y2)"), { "y1", "y2" }, { "v", "v" }, QStringLiteral("循环互相关（直接求和，与 fcorr 同式）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfDcorr(yAt(a, 0), yAt(a, 1), e); }),
-			fx (QStringLiteral("psd"), QStringLiteral("psd(vector)"), { "vector" }, { "v" }, QStringLiteral("功率谱密度（Welch 4 段 Hann，单边，fs 归一化）"), kCatSpectrum, wrapXfm(&xfPsd)),
-			fx (QStringLiteral("psd5"), QStringLiteral("psd5(time, amplitude, block, overlap)"), { "time", "amplitude", "block", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("修正功率谱密度（逐块去均值+Hann+幅值补偿，双边密度；官方算例幅值 10@20Hz→PSD(20)=8.3333）"), kCatSpectrum,
+			fxi(QStringLiteral("psd"), QStringLiteral("psd(time, amplitude)"), { "time", "amplitude" }, { "v", "v" }, QStringLiteral("功率谱密度（周期图：P_k=|FFT_k|²·Δt/N 全长双边原始谱，长度=≥N 最小 2 的幂；官方算例 256 点 fold 后 PSD(0)=18/PSD(20)=25/PSD(50)=16；单边显示=fold(psd(...))）"), kCatSpectrum,
+				[](const VecArgs& a, const QVector<double>&, QString* e)
+				{ return xfPsd(yAt(a, 0), yAt(a, 1), e); }),
+			fxi(QStringLiteral("psd5"), QStringLiteral("psd5(time, amplitude, block, overlap)"), { "time", "amplitude", "block", "overlap" }, { "v", "v", "s", "s" }, QStringLiteral("修正功率谱密度（逐块去均值+Hann+幅值补偿，双边密度；官方算例幅值 10@20Hz→PSD(20)=8.3333）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{ return xfPsd5(yAt(a, 0), yAt(a, 1),
 					sc.size() > 0 ? sc.at(0) : 0.0, sc.size() > 1 ? sc.at(1) : 0.0, e); }),
-			fx (QStringLiteral("asdcal"), QStringLiteral("asdcal(time, mag, type, block_size, overlap, mean_corr, window, averaging)"), { "time", "mag", "type", "block_size", "overlap", "mean_corr", "window", "averaging" }, { "v", "v", "s", "s", "s", "s", "s", "s" }, QStringLiteral("幅值谱密度（type 0=真值幅值 1=RMS 3=PSD；overlap 百分数；去均值/窗/平均方式可配；输出双边块长谱）"), kCatSpectrum,
+			fxi(QStringLiteral("asdcal"), QStringLiteral("asdcal(time, mag, type, block_size, overlap, mean_corr, window, averaging)"), { "time", "mag", "type", "block_size", "overlap", "mean_corr", "window", "averaging" }, { "v", "v", "s", "s", "s", "s", "s", "s" }, QStringLiteral("幅值谱密度（type 0=真值幅值 1=RMS 3=PSD；overlap 百分数；去均值/窗/平均方式可配；输出双边块长谱）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
 					return xfAsdcal(yAt(a, 0), yAt(a, 1),
@@ -3088,7 +3385,7 @@ namespace PostCurve
 						sc.size() > 2 ? sc.at(2) : 0.0, sc.size() > 3 ? sc.at(3) : 0.0,
 						sc.size() > 4 ? sc.at(4) : 0.0, sc.size() > 5 ? sc.at(5) : 0.0, e);
 				}),
-			fx (QStringLiteral("hilbert"), QStringLiteral("hilbert(vector)"), { "vector" }, { "v" }, QStringLiteral("Hilbert 变换（解析信号正交分量）"), kCatSpectrum, wrapXfm(&xfHilbert)),
+			fx (QStringLiteral("hilbert"), QStringLiteral("hilbert(vector)"), { "vector" }, { "v" }, QStringLiteral("包络（解析信号幅值 sqrt(re²+im²)，FFT 相移法；官方口径 each element ≥ corresponding element，纯余弦输入包络恒等于幅值）"), kCatSpectrum, wrapXfm(&xfHilbert)),
 			r  (QStringLiteral("srs"), QStringLiteral("srs(vector)"), { "vector" }, QStringLiteral("冲击响应谱（参考专用语义）"), kCatSpectrum, Kind::VectorTransform),
 			r  (QStringLiteral("rrs"), QStringLiteral("rrs(vector)"), { "vector" }, QStringLiteral("rrs 谱（参考专用语义）"), kCatSpectrum, Kind::VectorTransform),
 			r  (QStringLiteral("sgcm"), QStringLiteral("sgcm(...)"), { "vector" }, QStringLiteral("Sprague-Geers 组合度量（官方：返回 [C,SG,幅值比,相位差]；度量公式以图片呈现无法提取，需公式文本）"), kCatSpectrum),
@@ -3111,9 +3408,16 @@ namespace PostCurve
 					const QVector<double> aVec = hasIir ? *a.ys[2] : QVector<double>();
 					return xfIrfilter(yAt(a, 0), yAt(a, 1), aVec, hasIir, e);
 				}),
-			fx (QStringLiteral("saefilter"), QStringLiteral("saefilter(indep, dep, class)"), { "indep", "dep", "class" }, { "v", "v", "s" }, QStringLiteral("SAE class 低通（零相位双向二阶 Butterworth，fL=2.5·class；官方规则 fs<3.2·class 不滤波）"), kCatSpectrum,
+			fx (QStringLiteral("saefilter"), QStringLiteral("saefilter(indep, dep, class)"), { "indep", "dep", "class" }, { "v", "v", "s" }, QStringLiteral("SAE class 低通（零相位双向二阶 Butterworth，fL=2.5·class；官方规则 fs<3.2·class 不滤波；官方页未给截止频率公式，2.5·class 系 SAE 810813 引用口径待确认）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{ return xfSaefilter(yAt(a, 0), yAt(a, 1), sc.isEmpty() ? 0.0 : sc.at(0), e); }),
+			fx (QStringLiteral("saefilt95"), QStringLiteral("saefilt95(time, resp, filter_freq, padding, direction[, debug])"), { "time", "resp", "filter_freq", "padding", "direction" }, { "v", "v", "s", "s", "s", "s" }, QStringLiteral("SAE J211/1 MAR95 滤波（二阶 Butterworth 低通，filter_freq 为 Hz 直用；padding 0 不补/正=镜像补点/负=零补点，补点滤波后裁掉；direction 1 正向/2 反向/3 正反向/4 反正向；官方 2025 页原文口径）"), kCatSpectrum,
+				[](const VecArgs& a, const QVector<double>& sc, QString* e)
+				{ return xfSaefilt95(yAt(a, 0), yAt(a, 1),
+					sc.size() > 0 ? sc.at(0) : 0.0,
+					sc.size() > 1 ? sc.at(1) : 0.0,
+					sc.size() > 2 ? sc.at(2) : 3.0, e); }),
+			fxi(QStringLiteral("freq"), QStringLiteral("freq(vector)"), { "vector" }, { "v" }, QStringLiteral("频率向量（长度=≥N 最小 2 的幂，f_k=k/M 单位采样 0..2×Nyquist；官方页正文与示例自相矛盾（示例 5 输入给 5 点 k/N），按正文实现待 HG 实测）"), kCatSpectrum, wrapXfm(&xfnFreq)),
 			fx (QStringLiteral("smean"), QStringLiteral("smean(x_in, y_in, winsize, boundarywinsize, numrep)"), { "x_in", "y_in", "winsize", "boundarywinsize", "numrep" }, { "v", "v", "s", "s", "s" }, QStringLiteral("滑动均值积分（窗口宽 winsize 为 x 单位，梯形积分/窗口宽；边界模式 1/2 夹取 3=镜像；numrep 重复次数）"), kCatSpectrum,
 				[](const VecArgs& a, const QVector<double>& sc, QString* e)
 				{
@@ -3323,7 +3627,7 @@ namespace PostCurve
 			//======== 9 工程评价专用函数（deviation_metric/reldisp 参考专用语义待核对）
 			r  (QStringLiteral("deviation_metric"), QStringLiteral("deviation_metric(...)"), { "ref" }, QStringLiteral("动刚度/损耗角偏差度量（官方：deviation_metric(v1, v2, flag) flag 1=动刚度偏差 2=损耗角偏差；官方页未给出公式，需内部算法定义）"), kCatEngEval),
 			r  (QStringLiteral("reldisp"), QStringLiteral("reldisp(...)"), { "ref" }, QStringLiteral("相对位移变换（官方：reldisp 需 LS-DYNA/PAM-CRASH 结果文件读取与字符串参数，数值引擎不支持）"), kCatEngEval),
-			fx (QStringLiteral("fold"), QStringLiteral("fold(vector)"), { "vector" }, { "v" }, QStringLiteral("幅值折叠（负幅值镜像为正 |y|）"), kCatEngEval, wrapXfm(&xfFold)),
+			fx (QStringLiteral("fold"), QStringLiteral("fold(vector)"), { "vector" }, { "v" }, QStringLiteral("幅值折叠（首元素不变其余加倍，长度 M/2+1；配 fftmag/psd 单边显示惯用法 x=fold(freq)/2，官方算例 fold({0..7})={0,2,4,6,8}）"), kCatEngEval, wrapXfm(&xfFold)),
 			fx (QStringLiteral("intercepts"), QStringLiteral("intercepts(y, x)"), { "y", "x" }, { "v", "v" }, QStringLiteral("与零线交点横坐标（线性插值，含端点恰为 0）"), kCatEngEval,
 				[](const VecArgs& a, const QVector<double>&, QString* e)
 				{ return xfIntercepts(yAt(a, 0), yAt(a, 1), e); }),

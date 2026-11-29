@@ -4,15 +4,14 @@
 
 #include "mpostwindow_global.h"
 #include "mPanelBase.h"
-//对象选择拾取条仅作指针成员（_pickController），头内前向声明——按值包含
-//mPostGeneralPickUp.h 会把 RebuildRender 头拖进无渲染依赖的编译单元；
-//工厂调用 createPickWidget 在本类 .cpp 包含（mPostVectorPlot.h 同款口径）
 
 #include <QHash>
 #include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QStringList>
+using namespace PostData;
+
 
 class QComboBox;
 class QPushButton;
@@ -32,9 +31,7 @@ using namespace MechMainWindow;
 
 namespace PostData
 {
-    class mPostDataBase;
-    struct Compones;
-    class mPostModelData;
+	struct Compones;
 }
 
 namespace PostWindow
@@ -47,15 +44,16 @@ namespace PostWindow
 	*
 	* 界面基准：V1.3 原型 resultQuery/queryParameters（前处理原型内嵌 JS 运行时
 	* 构建；控件级几何与令牌按 V1.3 CSS 规则提取，data-post-query 样式块）。
- * 结构：折叠组"查询对象及坐标系"（对象选择=类型下拉+mPost 通用拾取条单行并排、
+	* 结构：折叠组"查询对象及坐标系"（对象选择=类型下拉+拾取钮共框复合行 1:2、
 	* 坐标系下拉+"＋"占位钮、查询值=高级选项钮"已选 N 项 ›"开弹窗）+ 折叠组
 	* "查询结果"（节点/单元/部件数据三行"N项 ›"钮）+ 查询值弹窗（分组复选清单）
 	* + 查询结果停靠窗（视口底部浮层：三页签+表格+清除/导出）。
 	*
 	* 数据：查询字段目录/默认勾选按原型 fields/selected 常量；云图值/向量值表头
-	* 变量名取当前视口 guidata（缺失回退"未指定变量"）。引擎未接入：拾取为武装
-	* 态视觉，结果表按原型空态（"请先选择查询值"/"暂无查询结果"），对外留
-	* setResults 推送口（原型 window.CAEPostQuery.setResults 契约）。
+	* 变量名取当前视口 guidata（缺失回退"未指定变量"）。引擎已接 V2 q 主路
+	*（runQuery：模型面 findPostCorpusQuery，值面 readVarCompones，部件极值渲染
+	* 代理；材料/属性列 q 无源按"-"占位）；对外保留 setResults 推送口（原型
+	* window.CAEPostQuery.setResults 契约）。
 	*/
 	class MPOSTWINDOW_EXPORT mPostQueryPanel : public mPanelBase
 	{
@@ -106,17 +104,17 @@ protected:
 		/** 刷新查询值钮摘要（"已选 N 项"+tooltip 明细） */
 		void refreshFieldSummary();
 
-		/** 刷新拾取条空态默认文案（随对象类型/语言；切换先退出武装态） */
-		void refreshPickButton();
+	/** 刷新拾取条空态默认文案（随对象类型/语言；切换先退出武装态） */
+	void refreshPickButton();
 
-		/** 退出拾取武装态（Esc/切类型/开弹窗/开结果停靠窗共用；失活收口由拾取栈信号链完成） */
-		void deactivatePick();
+	/** 退出拾取武装态（Esc/切类型/开弹窗/开结果停靠窗共用；失活收口由拾取栈信号链完成） */
+	void deactivatePick();
 
-		/** 拾取栈数据变化 → 增量吸收进面板记录并实时查询（原容器到达槽的栈版） */
-		void absorbPickedData();
+	/** 拾取栈数据变化 → 增量吸收进面板记录并实时查询（原容器到达槽的栈版） */
+	void absorbPickedData();
 
-		/** 清渲染选择容器该类型桶并重建高亮（结果停靠窗"清除"用；面板记录由调用方清） */
-		void clearPickedHighlight(int objectType);
+	/** 清渲染选择容器该类型桶并重建高亮（结果停靠窗"清除"用；面板记录由调用方清） */
+	void clearPickedHighlight(int objectType);
 
 		/** 刷新三行结果入口计数与可用态（"N项"） */
 		void refreshResultEntries();
@@ -192,10 +190,10 @@ protected:
 		/** 无参包装：展开节点数据页签（ui-shot -Invoke 驱动） */
 		void slot_openNodeResults();
 
-		/** 语言切换 */
-		void slot_changeLanguage(int language);
+	/** 语言切换 */
+	void slot_changeLanguage(int language);
 
-		/** 云图重绘（切帧/切变量）：有查询数据的页签按新数据重查 */
+	/** 云图重绘（切帧/切变量）：有查询数据的页签按新数据重查 */
 		void slot_cloudRedrawn(const QString& viewName);
 
 		/* ui-shot 自动化验证驱动（产品交互不走此口）：注入一个拾取对象并实时查询。
@@ -208,10 +206,10 @@ protected:
 		FoldSection*						_objectFold = nullptr;     //查询对象及坐标系
 		FoldSection*						_resultsFold = nullptr;    //查询结果
 
-		QComboBox*							_comboObjectType = nullptr;//对象选择左段（节点/单元/部件类型下拉）
-		mPostPickWidgetController*			_pickController = nullptr;//对象选择右段（mPost 通用拾取条，云图/向量图/阵列/爆炸同款）
-		QComboBox*							_comboCoordSystem = nullptr;//坐标系（分析坐标系/全局坐标系）
-		QToolButton*						_btnCoordAdd = nullptr;     //新建坐标系"＋"（占位禁用）
+	QComboBox*							_comboObjectType = nullptr;//对象选择左段（节点/单元/部件类型下拉；objectName=queryObjectType）
+	mPostPickWidgetController*			_pickController = nullptr;//对象选择右段（mPost 通用拾取条，云图/向量图/阵列/爆炸同款）
+		QComboBox*							_comboCoordSystem = nullptr;//坐标系（全局+用户系；A3 撤分析坐标系档）
+		QToolButton*						_btnCoordAdd = nullptr;     //新建坐标系"＋"（接 clickPostCoordinateCreateSig）
 		QPushButton*						_btnValuesOpen = nullptr;   //查询值"已选 N 项 ›"
 		QLabel*								_labelValuesSummary = nullptr;//"已选 N 项"文本（钮内左段）
 
@@ -231,14 +229,12 @@ protected:
 		//勾选字段（按对象类型独立；原型 selected 三 Set）
 		QSet<QString>						_selectedFields[3];
 
-		//上下文
-		QPointer<PostData::mPostDataBase>	_postDB;
 		bool								_langEn = false;
 
-		//已拾取查询对象（按类型独立；拾取序去重，实时查询的数据源；拾取条数据变化
-		//经 absorbPickedData 增量吸收，重入高亮由拾取栈控制器自管）
-		QList<int>							_pickedNodes;      //节点真实ID
-		QList<QPair<int, int>>				_pickedElements;   //(单元真实ID, 所属部件ID[-1未知])
-		QList<int>							_pickedParts;      //部件ID
-	};
+	//已拾取查询对象（按类型独立；拾取序去重，实时查询的数据源；拾取条数据变化
+	//经 absorbPickedData 增量吸收，重入高亮由拾取栈控制器自管）
+	QList<int>							_pickedNodes;      //节点真实ID
+	QList<QPair<int, int>>				_pickedElements;   //(单元真实ID, 所属部件ID[-1未知])
+	QList<int>							_pickedParts;      //部件ID
+};
 }

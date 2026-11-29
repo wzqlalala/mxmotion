@@ -2,8 +2,9 @@
 
 // mPostDeformation 纯逻辑回归测试
 //
-// 覆盖面：变形变量列表过滤（节点变量且前三分量为空间矢量 X/Y/Z 或 T1/T2/T3，
-// 张量/标量/伪变量剔除）、默认（文件位移）变量判定、三分量标量场组装节点矢量场
+// 覆盖面：变形变量列表过滤（节点矢量双通道判定：分量名白名单 X/Y/Z、T1/T2/T3、
+// U1/V1/A1 系、R0/V0/A0 系，或文件 isMag 矢量声明；张量/标量/伪变量剔除）、
+// 默认（文件位移）变量判定、三分量标量场组装节点矢量场
 //（并集键集/缺分量补0/空输入）。
 // 全部用例只依赖 Qt 容器与 mPostGUIData 纯数据结构（QCoreApplication 即可，无头运行），
 // 不触碰视口/渲染/读取器（applyDeformVariableField 依赖渲染端对象，不在无头用例范围）。
@@ -25,6 +26,7 @@ class TestPostDeformation : public QObject
 private slots:
     void filterVariables();
     void filterVariablesKeepsOrderAndDropsUnknown();
+    void filterVariablesIsMagAndNamedSeries();
     void defaultVariableDetection();
     void assembleField();
     void assembleFieldTolerance();
@@ -67,6 +69,40 @@ void TestPostDeformation::filterVariablesKeepsOrderAndDropsUnknown()
     const QStringList outs = detail::filterDeformVariables(varNames, composByName, varTypes);
     const QStringList expected{ "Rotation", "U2" };
     QCOMPARE(outs, expected);
+}
+
+// 矢量判定双通道（2026-11-25）：显式 mxdb 实测命名系 U1/V1/A1 白名单放行；
+// 未知分量名 + 文件 isMag 声明放行（命名解耦通道）；未知命名且未声明 isMag
+// 剔除；isMag 声明但分量数<3 剔除（读值硬约束）
+void TestPostDeformation::filterVariablesIsMagAndNamedSeries()
+{
+    QStringList varNames{ "Displacement", "Velocity", "Acceleration", "Stress", "Scalar", "Custom" };
+    QHash<QString, QStringList> composByName;
+    composByName.insert("Displacement", QStringList{ "U1", "U2", "U3" });
+    composByName.insert("Velocity", QStringList{ "V1", "V2", "V3" });
+    composByName.insert("Acceleration", QStringList{ "A1", "A2", "A3" });
+    composByName.insert("Stress", QStringList{ "XX", "YY", "ZZ", "XY", "YZ", "ZX" });
+    composByName.insert("Scalar", QStringList{ "Value", "Extra", "More" });
+    composByName.insert("Custom", QStringList{ "Alpha", "Beta", "Gamma" });
+    QHash<QString, int> varTypes;
+    QHash<QString, int> varMags;
+    for (const QString& n : varNames)
+        varTypes.insert(n, 0);
+    varMags.insert("Displacement", 1);   // 吸能盒压溃语料实测：矢量变量 isMag=1
+    varMags.insert("Velocity", 1);
+    varMags.insert("Acceleration", 1);
+    varMags.insert("Stress", 0);         // 张量：未声明矢量，命名也不认识，剔除
+    varMags.insert("Scalar", 1);         // 标量误标 isMag：分量数<3 读值不成立，剔除
+    varMags.insert("Custom", 1);         // 命名不认识 + isMag 声明 → 放行
+
+    const QStringList outs = detail::filterDeformVariables(varNames, composByName, varTypes, varMags);
+    const QStringList expected{ "Displacement", "Velocity", "Acceleration", "Custom" };
+    QCOMPARE(outs, expected);
+
+    // isMag 缺省（旧调用方 3 参口径）：仅命名通道生效——Custom 剔除
+    const QStringList outsLegacy = detail::filterDeformVariables(varNames, composByName, varTypes);
+    const QStringList expectedLegacy{ "Displacement", "Velocity", "Acceleration" };
+    QCOMPARE(outsLegacy, expectedLegacy);
 }
 
 // 默认判定：空变量/空列表/等于首项 → 默认（文件位移变量）

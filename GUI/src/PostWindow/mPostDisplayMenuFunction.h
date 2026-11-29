@@ -15,8 +15,6 @@ namespace mxr
 
 namespace PostData
 {
-	class mPostDataBase;
-	class mPostModelData;
 }
 
 namespace MechPreData
@@ -80,6 +78,20 @@ namespace PostWindow
 		//显示全部单元
 		void slot_showAllModel();
 
+		//模型颜色渲染模式切换（总线 clickPostModelColorSig 接收端；2026-11-23 视图
+		//工具栏下拉接入。mode：0=按部件/1=按材料/2=按属性）：写当前后处理模型
+		//guidata；云图着色中仅记录（点"清除渲染"后按新模式显示），未着色立即应用
+		void slot_setModelColorMode(int mode);
+
+	public:
+		//按 guidata 当前模式应用模型颜色渲染（当前视口便捷入口）：分桶取色→
+		//setPartColorOverride（空=清覆盖回落渲染层缺省色板）→ColorAllPartOperate
+		//重传部件色纹理→ShowSolidColor→updatePaint。mPost3DResult 清除渲染复用
+		//显参重载（按 _curViewName 视口上下文）；不触碰云图着色状态（时机由调用方定）
+		void applyModelColorMode();
+		void applyModelColorMode(mxr::REBUILD_PostRend* postRend, mxr::REBUILD_PostRender* postRender,
+			MechPreData::mPostGUIData* guidata);
+
 	private:
 		/*
 		* 默认构造函数
@@ -91,21 +103,11 @@ namespace PostWindow
 		* 任一环节为空返回false（槽统一从此入口做前置校验）
 		*/
 		bool getPostContext(mxr::REBUILD_PostRend*& postRend, mxr::REBUILD_PostRender*& postRender,
-			MechPreData::mPostGUIData*& guidata, QPointer<PostData::mPostDataBase>& postDB,
-			PostData::mPostModelData*& modelData);
+			MechPreData::mPostGUIData*& guidata);
 
 		/*
 		* 单元显隐变更后同步云图极值与颜色条（自前处理 mDisplayMenuFunction 同名函数移植）
 		*/
 		void updateMaxAndMinData();
-
-		/*
-		* 单元显隐变更后的模型重建：受影响部件面拓扑重分类（与树侧单元集显隐
-		* rebuildPostElementRender 同修）——ParseMesh 的 faceBuilt 守卫会跳过已建
-		* 部件，被藏单元的邻接面仍是"内部面"（渲染只画边界面表）→穿透空洞；
-		* 先清受影响部件面数据强制重收录，边界/内部按当前显隐重算
-		*/
-		void rebuildModelRender(PostData::mPostModelData* modelData, mxr::REBUILD_PostRender* postRender,
-			mxr::REBUILD_PostRend* postRend, const std::set<int>& reclassifyParts);
 	};
 }

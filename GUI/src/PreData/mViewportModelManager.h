@@ -113,6 +113,20 @@ namespace MechPreData
 		void activatePreViewport();
 
 		/*
+		* 跨模型激活前处理视口：当前模型无前处理视口（如后处理上下文中前处理视口
+		* 属于另一模型实例）时，扫描全部模型找到首个存活前处理视口并激活。
+		* 激活经容器换入→sig_activeViewportChanged→slot_viewportActivated 自动恢复
+		* 当前模型/当前视口到前处理侧。找到并激活返回 true，全域无前处理视口返回 false
+		*/
+		bool activatePreViewportGlobal();
+
+		/*
+		* 是否存在存活前处理视口（跨模型查询，不改激活状态）——供"当前模型为后处理"
+		* 上下文判断前处理抓取可用性（渲染控件 QPointer 失效=不存活返回 false）
+		*/
+		bool hasPreViewportGlobal() const;
+
+		/*
 		* 激活后处理视口根据名称(根据当前模型),若要指定模型可先使用setCurrentViewportModel
 		*/
 		void activatePostViewport(QString name = "");
@@ -288,6 +302,28 @@ namespace MechPreData
 		void activateViewportByID(int viewportID);
 
 		/*
+		* 全部模型全部视口的全局ID（E2E 等测试编排枚举用；不含图表卡片等
+		* 非渲染视口——那些不进渲染视口注册表）
+		*/
+		QList<int> allViewportIDs() const;
+
+		/*
+		* 用户切换视口统一入口（2026-11-26 视口上下文恢复计划 D3/D11）：
+		* 点击视口（ViewportContainer::onViewportFocusIn 传 fromViewPage=false）与
+		* 视图页双击（mViewTreeView::activateViewportNode 传 true）都走这里，保证
+		* 两条路同一套上下文恢复逻辑。
+		* 激活前发总线 viewportUserSwitchAboutToActivate、激活后发
+		* viewportUserSwitchActivated，严格成对；发包络的判据（D11）：
+		*   - 目标视口与当前视口相同（点击已激活视口）→ 不发（没有切换，不该把
+		*     用户刚切的页签拽回去）；
+		*   - 否则 fromViewPage || 目标是后处理3D视口 才发——前处理视口点击维持
+		*     原样，视图页双击前处理视口保留"保持当前页签"行为（包络发，面板不恢复）。
+		* 记录时机不在此函数：切走前存上下文挂在 viewportModelAboutToChange（激活链
+		* 内部发出，对一切激活路径生效）。
+		*/
+		void activateViewportByUser(int viewportID, bool fromViewPage);
+
+		/*
 		* 视口从隐藏转为可见后补一次渲染：隐藏期间对渲染部件的重绘请求
 		* （QWidget::update）全部无效，重新显示时呈现的是旧帧，需显式出帧
 		*/
@@ -419,5 +455,5 @@ signals:
 #define getCVM MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()
 //【OCC摘除·S10/P0-1】getGEOServer 切引擎句柄：engine() 返回零 OCC 的 mGeoEngineHandle，
 // 配合同语法服务视图（mGeoEngineServices.h）——318 处调用点语法零改动；
-// server() 模板类型已随 GeoEngineData pimpl 化退出导出头（MechModelData 仓零 OCC）。
+// server() 模板类型已随 GeoEngineData pimpl 化退出导出头（ModelData 仓零 OCC）。
 #define getGEOServer MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData()->getGeoEngineDataMgr()->engine()

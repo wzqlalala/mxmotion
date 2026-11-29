@@ -183,13 +183,13 @@ namespace PostCurve
 		//返回空串表示无对应切图，调用方退回程序化字形（曲线x/y数据直接不画，见 curveNodeIcon）
 		//极坐标图表（chartType=3）主轴 X1/Y1 有专属切图（需求袋供图直用，禁自绘），
 		//直角图表维持通用 X轴/Y轴 切图——polarAxis 按 data() 现算的父图表类型传入
-		QString typeIconResource(CurveNodeType type, bool polarAxis)
+		QString typeIconResource(CurveNodeType type, bool polarAxis, int chartType = 0)
 		{
 			switch (type)
 			{
 			case CurveNodeType::Project:    return QStringLiteral(":/mMainWidgets/Icon/Curve/结构树/工程.svg");
 			case CurveNodeType::Page:       return QStringLiteral(":/mMainWidgets/Icon/Curve/结构树/页面.svg");
-			case CurveNodeType::Chart:      return QStringLiteral(":/mMainWidgets/Icon/Curve/结构树/图表.svg");
+			case CurveNodeType::Chart:      return chartNodeIconResource(chartType);   //D8：极坐标(3)专属切图，XY/柱状/其余=通用图表切图逐字节不变
 			case CurveNodeType::Curve:      return QStringLiteral(":/mMainWidgets/Icon/Curve/结构树/曲线.svg");
 			case CurveNodeType::XAxis:
 				return polarAxis
@@ -216,10 +216,14 @@ namespace PostCurve
 		//避免视图把宽图等比压进默认 16px 图标区导致整体缩小
 		//polarAxis=true 用极坐标 X1/Y1 专属切图（仅 XAxis/YAxis 消费，缓存键并入极坐标档
 		//——同一类型两种切图并存，直角档不受影响）
-		QIcon curveNodeIcon(CurveNodeType type, bool polarAxis = false)
+		//chartType 仅 Chart 节点消费（D8 工程树 Polar 节点专属图标）：极坐标图表
+		//（chartType=3）节点用专属切图，缓存键并入 chartType——防 Polar 命中 XY 的
+		//缓存 pixmap；其余节点类型与图表档无关，键维持原口径
+		QIcon curveNodeIcon(CurveNodeType type, bool polarAxis = false, int chartType = 0)
 		{
-			static QHash<int, QIcon> cache;   //按"类型+极坐标档"缓存（图标与节点状态无关）
-			const int key = static_cast<int>(type) | (polarAxis ? 0x10000 : 0);
+			static QHash<int, QIcon> cache;   //按"类型+极坐标档+图表档（仅Chart消费）"缓存（图标与节点状态无关）
+			const int key = static_cast<int>(type) | (polarAxis ? 0x10000 : 0)
+				| (type == CurveNodeType::Chart ? (chartType << 17) : 0);
 			auto it = cache.find(key);
 			if (it == cache.end())
 			{
@@ -251,7 +255,7 @@ namespace PostCurve
 				}
 				//类型区：优先用 UI 切图；按 2x 请求位图画进 16 逻辑px 区域，保证高分屏不发虚；
 				//切图加载失败（资源缺失/插件异常）时退回程序化字形，保证树仍可用
-				const QString res = typeIconResource(type, polarAxis);
+				const QString res = typeIconResource(type, polarAxis, chartType);
 				if (!res.isEmpty())
 				{
 					const QPixmap glyph = QIcon(res).pixmap(qRound(16 * dpr), qRound(16 * dpr));
@@ -354,11 +358,14 @@ int CurveDocument::rowCount(const QModelIndex& parent) const
 			//状态图标（绿色√=正常）+ 类型图标，仅指示非交互。
 			//极坐标图表（chartType=3）主轴 X1/Y1 用专属切图（父图表类型现算，
 			//副轴/直角图表轴不涉——极坐标无副轴）
+			//Chart 节点按自身 chartType 扩参（D8：Polar 专属图标，XY/Bar 不变；
+			//其余节点类型传 0 与原路径逐字节一致）
 			return curveNodeIcon(node->type,
 				node->parent && node->parent->type == CurveNodeType::Chart
 				&& node->parent->chart.chartType == 3
 				&& (node->type == CurveNodeType::XAxis
-					|| node->type == CurveNodeType::YAxis));
+					|| node->type == CurveNodeType::YAxis),
+				node->type == CurveNodeType::Chart ? node->chart.chartType : 0);
 		case NodeTypeRole:
 			return static_cast<int>(node->type);
 		case NodeIdRole:
@@ -704,6 +711,13 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 			if (p == CurveProp::kAxis3DGridVisible)  return ax.gridVisible;
 			if (p == CurveProp::kAxis3DAutoFit)      return ax.autoFit;
 			if (p == CurveProp::kAxis3DScaleType)    return ax.scaleType;   //刻度类型（R43）
+			if (p == CurveProp::kAxis3DTickMode)     return ax.tickMode;      //刻度方式（R49）
+			if (p == CurveProp::kAxis3DTickIncrement) return ax.tickIncrement; //刻度增量数值（R49）
+			if (p == CurveProp::kAxis3DLabelFormat)  return ax.labelFormat;   //刻度格式（R49）
+			if (p == CurveProp::kAxis3DPrecision)    return ax.precision;     //格式精度位数（R49）
+			if (p == CurveProp::kAxis3DAxisColor)    return ax.axisColor;     //轴线脊线色（R51）
+			if (p == CurveProp::kAxis3DMinorCount)   return ax.minorCount;    //每刻度网格数（R51）
+			if (p == CurveProp::kAxis3DFontSize)     return ax.fontSize;      //刻度数字字号（R51）
 			return QVariant();
 		}
 		//页眉/页脚数据实际挂在图表节点上：Header/Footer 子节点读写重定向到父 Chart
@@ -731,11 +745,16 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 			if (p == CurveProp::kComplexSwapped) return n->chart.complexSwapped;
 			if (p == CurveProp::kDatum3DVisible) return n->chart.datum3DVisible;   //三维基准面图表级总开关（R41）
 			if (p == CurveProp::kAnnotationsVisible) return n->chart.annotationsVisible;   //注释图表级总开关（R42）
+			if (p == CurveProp::kColormapName) return n->chart.colormapName;   //三维图色板名（R62 图表级持久属性，空串=未初始化）
 			//三维图图表级网格样式/背景面配色（R44，存 chart.axis3d；任意轴壳页
 			//编辑全图生效=图表级语义）
 			if (p == CurveProp::kChart3DGridStyle) return n->chart.axis3d.gridStyle;
 			if (p == CurveProp::kChart3DBackdropColor) return n->chart.axis3d.backdropColor;
 			if (p == CurveProp::kChart3DBackdropGridColor) return n->chart.axis3d.backdropGridColor;
+			if (p == CurveProp::kChart3DManualAxisLen) return n->chart.axis3d.manualAxisLen;   //手动轴长度总开关（R51）
+			if (p == CurveProp::kChart3DAxisLenX) return n->chart.axis3d.axisLen[0];   //X 轴长度乘子（R51）
+			if (p == CurveProp::kChart3DAxisLenY) return n->chart.axis3d.axisLen[1];   //Y 轴长度乘子（R51）
+			if (p == CurveProp::kChart3DAxisLenZ) return n->chart.axis3d.axisLen[2];   //Z 轴长度乘子（R51）
 			if (p == CurveProp::kHeaderVisible) return n->header.visible;
 			if (p == CurveProp::kHeaderText)    return n->header.text;
 			if (p == CurveProp::kHeaderAlign)   return n->header.align;
@@ -776,6 +795,7 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 			if (p == CurveProp::kContour)      return n->series.contour;
 			if (p == CurveProp::kContourVar)   return n->series.contourVar;
 			if (p == CurveProp::kDrawStyle)    return n->series.drawStyle;
+			if (p == CurveProp::kBandOpacity) return n->series.bandOpacity;
 			break;
 		case CurveNodeType::XAxis:
 		case CurveNodeType::YAxis:
@@ -1000,6 +1020,21 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 				//刻度类型（R43）：沿既有键口径写侧不做钳制（页侧保证 0..3，
 				//R38 评审备案口径；序列化读侧钳制防脏数据）
 				else if (p == CurveProp::kAxis3DScaleType)   ax.scaleType = value.toInt();
+				//刻度方式/刻度增量/刻度格式/精度（R49 四键）：沿既有键口径写侧
+				//不做钳制（页侧保证 0..1/(>0)/0..2/0..15，同上备案口径；序列化
+				//读侧钳制防脏数据——mode 0..1/format 0..2/precision 0..15/
+				//tickIncrement ≤0 或非有限回退缺省 2.0）
+				else if (p == CurveProp::kAxis3DTickMode)      ax.tickMode = value.toInt();
+				else if (p == CurveProp::kAxis3DTickIncrement) ax.tickIncrement = value.toDouble();
+				else if (p == CurveProp::kAxis3DLabelFormat)   ax.labelFormat = value.toInt();
+				else if (p == CurveProp::kAxis3DPrecision)     ax.precision = value.toInt();
+				//轴颜色/每刻度网格数/字体大小（R51 三键）：沿既有键口径写侧
+				//不做钳制（页侧保证有效色/1..20/6..72，同上备案口径；序列化
+				//读侧钳制防脏数据——minorCount qBound(1,20)/fontSize qBound(6,72)/
+				//axisColor 无效色回退缺省蓝）
+				else if (p == CurveProp::kAxis3DAxisColor)   ax.axisColor = value.value<QColor>();
+				else if (p == CurveProp::kAxis3DMinorCount)  ax.minorCount = value.toInt();
+				else if (p == CurveProp::kAxis3DFontSize)    ax.fontSize = value.toInt();
 				else
 					return false;
 			}
@@ -1023,12 +1058,20 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 				else if (p == CurveProp::kComplexSwapped) n->chart.complexSwapped = value.toBool();
 				else if (p == CurveProp::kDatum3DVisible) n->chart.datum3DVisible = value.toBool();   //三维基准面图表级总开关（R41）
 				else if (p == CurveProp::kAnnotationsVisible) n->chart.annotationsVisible = value.toBool();   //R42 二期
+				else if (p == CurveProp::kColormapName) n->chart.colormapName = value.toString();   //三维图色板名（R62；写侧不钳制——样式页下拉枚举值/入档接缝推导值，沿既有键口径；引擎未知名回落 Jet 兜底）
 				//三维图图表级网格样式/背景面配色（R44）：gridStyle 写侧不钳制
 				//（页侧保证 0..1，沿既有键口径；序列化读侧钳制防脏数据），两色
 				//经 QVariant value.value<QColor>() 直存
 				else if (p == CurveProp::kChart3DGridStyle) n->chart.axis3d.gridStyle = value.toInt();
 				else if (p == CurveProp::kChart3DBackdropColor) n->chart.axis3d.backdropColor = value.value<QColor>();
 				else if (p == CurveProp::kChart3DBackdropGridColor) n->chart.axis3d.backdropGridColor = value.value<QColor>();
+				//手动轴长度总开关+三长度乘子（R51 四键）：写侧不钳制（页侧保证
+				//bool/(0,10]，沿既有键口径；序列化读侧钳制——axisLen ≤0/非有限
+				//回退 1.0，渲染消费侧同口径兜底）
+				else if (p == CurveProp::kChart3DManualAxisLen) n->chart.axis3d.manualAxisLen = value.toBool();
+				else if (p == CurveProp::kChart3DAxisLenX) n->chart.axis3d.axisLen[0] = value.toDouble();
+				else if (p == CurveProp::kChart3DAxisLenY) n->chart.axis3d.axisLen[1] = value.toDouble();
+				else if (p == CurveProp::kChart3DAxisLenZ) n->chart.axis3d.axisLen[2] = value.toDouble();
 				else if (p == CurveProp::kHeaderVisible) n->header.visible = value.toBool();
 				else if (p == CurveProp::kHeaderText) n->header.text = value.toString();
 				else if (p == CurveProp::kHeaderAlign) n->header.align = value.toInt();
@@ -1069,6 +1112,7 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 					else if (p == CurveProp::kContour) n->series.contour = value.toBool();
 					else if (p == CurveProp::kContourVar) n->series.contourVar = value.toInt();
 					else if (p == CurveProp::kDrawStyle) n->series.drawStyle = value.toInt();
+					else if (p == CurveProp::kBandOpacity) n->series.bandOpacity = qBound(0, value.toInt(), 100);
 					break;
 				case CurveNodeType::XAxis:
 				case CurveNodeType::YAxis:
@@ -1377,6 +1421,12 @@ QModelIndex CurveDocument::indexFromNode(const CurveNode* node) const
 				createNode(CurveNodeType::CurveXData, allocateNodeId(), n->id, QStringLiteral("x"));
 				createNode(CurveNodeType::CurveYData, allocateNodeId(), n->id, QStringLiteral("y"));
 			}
+		}
+		else if (type == CurveNodeType::Chart)
+		{
+			//页脚一级字体默认=页脚出厂默认：页眉/页脚共用 CurveTextData，其结构体
+			//默认字体是页眉出厂默认（两者字号不同），图表节点建立时按类型改写
+			n->footer.font = footerDefaultFont();
 		}
 		else if (type == CurveNodeType::Baseline)
 		{

@@ -40,6 +40,11 @@ namespace MechMainWindow
 		void mousePressEvent(QMouseEvent *event);
 
 		/*
+		* 显示表格信息
+		*/
+		void showTableInfo(const QString& filename);
+
+		/*
 		* 开始读取mx文件
 		*/
 		void sendReadMxFileSig();

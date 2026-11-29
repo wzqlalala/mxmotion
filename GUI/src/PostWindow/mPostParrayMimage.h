@@ -28,6 +28,7 @@ namespace MxFunctions
 {
     class mComboActionRow;
     class mChoiceGroup;
+    class mCheckGroup;
     class mJoinedPairRow;
     class mPrimaryButton;
     class mGroupBox;
@@ -126,8 +127,9 @@ namespace PostWindow
         MxFunctions::mComboActionRow* _coordPlanar{ nullptr };
         MxFunctions::mComboActionRow* _coordCircular{ nullptr };
 
-        // 平面镜像：三连单选格 X-Y | Y-Z | Z-X（三面互斥，默认 X-Y）
-        MxFunctions::mChoiceGroup* _mirrorPlanes{ nullptr };
+        // 平面镜像：三连多选格 X-Y | Y-Z | Z-X（可同时勾选 2~3 面，级联镜像
+        // 2^N；默认仅 X-Y——本任务由单选 mChoiceGroup 换多选姊妹件 mCheckGroup）
+        MxFunctions::mCheckGroup* _mirrorPlanes{ nullptr };
 
         // 平面阵列：数量|距离 1:2 拼接行 ×3 + 列头
         MxFunctions::mJoinedPairRow* _pairX{ nullptr };

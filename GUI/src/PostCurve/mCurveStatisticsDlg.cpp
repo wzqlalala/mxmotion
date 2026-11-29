@@ -1,4 +1,5 @@
 #include "mCurveStatisticsDlg.h"
+#include "mDlgHost.h"
 #include "CurveCore/CurveDocument.h"
 #include "CurveCore/mCurveDocController.h"
 
@@ -113,7 +114,9 @@ namespace PostCurve
     }
 
     mCurveStatisticsDlg::mCurveStatisticsDlg(QWidget* parent)
-        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //不置顶：盖在软件窗口之上靠挂主窗口为父的所有者关系（取父见 showInstance）；
+        //WindowStaysOnTopHint 是全桌面置顶，会压到其他程序上
+        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         buildUi();
         //设计图：小体量两行表单弹窗，尺寸固定 480x200（无可调语义，不做缩放手柄/几何记忆）
@@ -138,23 +141,7 @@ namespace PostCurve
         //父窗口须为真正的顶层主窗口：调用方传的 window() 在停靠/MDI 环境里可能
         //是承载弹窗请求的某个小面板——沿父链走到顶层；顶层不是 QMainWindow 时
         //兜底取应用主窗口（同 mOpenCurveDlg/mApplyStyleDlg 的取父策略）
-        QWidget* host = parent;
-        while (host && host->parentWidget())
-            host = host->parentWidget();
-        if (!qobject_cast<QMainWindow*>(host))
-        {
-            const QWidgetList tops = QApplication::topLevelWidgets();
-            for (QWidget* w : tops)
-            {
-                if (qobject_cast<QMainWindow*>(w))
-                {
-                    host = w;
-                    break;
-                }
-            }
-        }
-        if (!host)
-            host = parent;
+        QWidget* host = dlgHostWindow(parent);
 
         if (!_instance)
             _instance = new mCurveStatisticsDlg(host);

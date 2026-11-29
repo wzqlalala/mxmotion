@@ -1,6 +1,5 @@
 #pragma once
 
-#include "mmainwindow_global.h"
 //解决中文乱码
 #pragma execution_character_set("utf-8")
 
@@ -13,7 +12,7 @@
 #include <QAction>
 #include <QToolBar>
 #include <QLineEdit>
-#include <QComboBox>
+#include "mCheckComboBox.h"
 #include <QLabel>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -75,11 +74,11 @@ namespace MechMainWindow
 		QLabel* _filterLabel = nullptr;
 		QLabel* _sortLabel = nullptr;
 
-		QComboBox* _nameComboBox = nullptr;
+		mCheckComboBox* _nameComboBox = nullptr;
 		QStackedWidget* _stackedWidget = nullptr;
 		QLineEdit* _findLineEdit = nullptr;
-		QComboBox* _statusComboBox = nullptr;
+		mCheckComboBox* _statusComboBox = nullptr;
 
-		QComboBox* _sortTypeComboBox = nullptr;
+		mCheckComboBox* _sortTypeComboBox = nullptr;
 	};
 }

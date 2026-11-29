@@ -80,6 +80,12 @@ def main(argv):
         sys.stdout.write(u"[validate] 校验失败：%s\n" % e.msg)
         for er in e.errors:
             sys.stdout.write(u"  - %s\n" % er)
+        # 【向导校验文案人话化 2026-11-19】排障技术串（slots[N].bind/键名原文
+        # 等实现细节）走独立详情行——非"  - "bullet 形态，GUI（探针/向导按
+        # bullet 协议解析）不透传给用户，CLI/日志侧保留完整定位信息
+        if getattr(e, "details", None):
+            sys.stdout.write(u"[validate] 详情（排障用）：%s\n"
+                             % u"；".join(e.details))
         return 1
     warns = tdrrules.validate_rules(con.rules, con.index, dataset)
     warn_items = [e for e in warns if e.is_warn]
@@ -90,7 +96,7 @@ def main(argv):
                         con.manifest.get("blocks", {}).get("count", 0),
                         len(con.rules.get("slots", []))))
     for w in warn_items:
-        sys.stdout.write(u"[validate] warn：%s\n" % w)
+        sys.stdout.write(u"[validate] 告警：%s\n" % w)
     return 0
 
 

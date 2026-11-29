@@ -1,6 +1,8 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostSectionCut.h"
-#include "mFbdColorPicker.h"
+#include "mColorButton.h"
 #include "mPostObjectEditors.h"
+#include "mPostGeneralPickUp.h"     //点拾取条工厂（2026-11-25 换装云图拾取控件，向量图对象选择同款）
 
 #include <QComboBox>
 #include <QPushButton>
@@ -22,6 +24,7 @@
 #include <QGuiApplication>
 #include <QCursor>
 #include <QtMath>
+#include <QGraphicsOpacityEffect>
 #include <algorithm>
 #include <functional>
 
@@ -29,7 +32,6 @@
 #include "mChoiceGroup.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
@@ -40,11 +42,13 @@
 #include "mxr/view/PostSelectionCalculator.h"
 #include "PickCommonFunction.h"   // MechPreData::ClearPostWidgetMeshPick（退出拾取清高亮）
 #include "mPostGUIData.h"
-#include "mPostModelData.h"
+#include "mIMxdbFileNewChain.h"          // MIOFile::findPostCorpusQuery（拾取节点坐标源）
+#include "PostBridge/PostCorpusQuery.h"  // q 节点族（node/position/displacement）
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 
 namespace
 {
@@ -116,64 +120,6 @@ namespace
 				p.drawLine(QPointF(5, 13), QPointF(5, 9));
 			});
 	}
-
-	//数字输入+单位后缀（原型 .section-cut-offset>span：muted 11px 绝对定位右内侧浮）
-	class SuffixEdit : public QLineEdit
-	{
-	public:
-		SuffixEdit(const QString& suffix, QWidget* parent = nullptr) : QLineEdit(parent)
-		{
-			setFixedHeight(kControl);
-			setStyleSheet(QString("QLineEdit{background:#FFFFFF;border:1px solid %1;"
-				"border-radius:%2px;padding:0 %3px;color:%4;}")
-				.arg(kCtrlBorder).arg(kRadius).arg(kGroupInset).arg(kTextColor));
-			_suffix = new QLabel(suffix, this);
-			_suffix->setStyleSheet(QString("color:%1;font-size:11px;background:transparent;").arg(kMuted));
-			_suffix->setAttribute(Qt::WA_TransparentForMouseEvents);
-			setTextMargins(kGroupInset, 0, 30, 0);
-		}
-
-	protected:
-		void resizeEvent(QResizeEvent* event) override
-		{
-			QLineEdit::resizeEvent(event);
-			_suffix->adjustSize();
-			_suffix->move(width() - _suffix->width() - 5, (height() - _suffix->height()) / 2);
-		}
-
-	private:
-		QLabel* _suffix = nullptr;
-	};
-
-	//V1.3 蓝条拾取入口钮（lcs-point-pick：#e7f3ff 底 + #1685ff 描边 + 左 4px 主色竖条，
-	//原型 ::before 蓝条 Qt 无伪元素 → paintEvent 自绘；armed(checked) 描 focus 色；
-	//禁用整钮灰——与曲线提取/标签面板同族形态，按 lcs-workbench 取蓝底变体）
-	class PointPickButton : public QPushButton
-	{
-	public:
-		explicit PointPickButton(QWidget* parent = nullptr) : QPushButton(parent)
-		{
-			setCursor(Qt::PointingHandCursor);
-			setCheckable(true);
-			setStyleSheet(
-				QString("QPushButton{background:#E7F3FF;border:1px solid #1685FF;border-radius:%1px;"
-					"color:%2;text-align:left;padding-left:12px;padding-right:%3px;}"
-					"QPushButton:checked{border-color:%4;}"
-					"QPushButton:disabled{background:#F5F7FA;border-color:%5;color:%6;}")
-				.arg(kRadius).arg(kTextColor).arg(kChoiceGap + 20).arg(kPrimary, kCtrlBorder, kDisabledFg));
-		}
-
-	protected:
-		void paintEvent(QPaintEvent* event) override
-		{
-			QPushButton::paintEvent(event);
-			QPainter p(this);
-			p.setRenderHint(QPainter::Antialiasing);
-			p.setPen(Qt::NoPen);
-			p.setBrush(QColor(isEnabled() ? kPrimary : kDisabledFg));
-			p.drawRoundedRect(QRectF(4, 5, 3, height() - 10), 1.5, 1.5);
-		}
-	};
 
 	//连体增减步长（原型 .section-cut-step：容器 1px 边框圆角 4，内部 −/输入/＋ 直角、
 	//竖线分隔、1:2:1；文字居中）——原型 isosurface-adjustment 同族
@@ -526,7 +472,17 @@ namespace PostWindow
 
     bool detail::effectiveClipModel(bool crop, int side)
     {
-        //裁剪单元关或保留两侧=不参与模型裁剪（E2 零方程占位，仅截面封盖/提示面）
+        //平滑模型裁剪折算：裁剪单元未勾选且保留非两侧=下发光滑裁剪方程
+        //（被切单元剖开显示+截面封盖）；勾选=整单元剔除模式不下发（E4
+        //elementClip 承接）；两侧=零方程占位（仅封盖/提示面）
+        return !crop && side != 1;
+    }
+
+    bool detail::effectiveElementClip(bool crop, int side)
+    {
+        //整单元剔除折算（E4）：裁剪单元勾选且保留非两侧=引擎按单元整体剔除
+        //（完全落在剔除侧的单元隐藏，被切单元含内层以封闭实体整块显示）；
+        //未勾选（平滑裁剪）或两侧（不裁）=关闭
         return crop && side != 1;
     }
 
@@ -567,16 +523,24 @@ namespace PostWindow
     namespace
     {
         //提交单个裁剪平面（旧切面图 mPostSection 三步序列：建面→N|V|R 落位→提示面显隐；
-        //保留负向侧经 Mask_ReverseNormal 翻转平面方程；E1 统一颜色/E2 不裁剪随掩码下发）
+        //保留负向侧经 Mask_ReverseNormal 翻转平面方程；E1 统一颜色/E2 不裁剪随掩码下发；
+        //E3 ghost=剔除侧半透明使能（引擎幽灵面按该槽位方程负侧并集输出）；
+        //E4 elementClip=整单元剔除使能（引擎按单元整体分类剔除侧，与 clipModel 互斥使用）；
+        //E5 capShow=封盖切片显隐（整单元剔除槽位固定 false——被切单元已整块封闭显示，
+        //平面切片与暴露面不同深度或共面，画出即成轮廓细条/共面拼缝的"拼接痕迹"）
         int submitCuttingPlane(const std::shared_ptr<mxr::REBUILD_PostRender>& postRender,
             const QVector3D& normal, const QVector3D& vertex, float maxR,
             bool keepNegative, bool showPlane,
-            const QColor* solidColor = nullptr, bool clipModel = true)
+            const QColor* solidColor = nullptr, bool clipModel = true, bool ghost = false,
+            bool elementClip = false, bool capShow = true)
         {
             mxr::CuttingPlaneParams create;
             create.normal = normal;
             create.vertex = vertex;
             create.clipModel = clipModel;   // E2：addObject 即按此登记真实/零方程
+            create.ghost = ghost;           // E3：addObject 即登记幽灵使能（默认 false=存量行为）
+            create.elementClip = elementClip; // E4：addObject 即登记整单元剔除平面（默认 false=存量行为）
+            create.capShow = capShow;       // E5：addObject 即登记封盖切片显隐（默认 true=存量行为）
             const int id = postRender->addObject(create);
             if (id < 0)
                 return -1;
@@ -610,43 +574,8 @@ namespace PostWindow
             return id;
         }
 
-        //随变形平移近似：基点就近节点的当前帧位移（原始坐标数组直扫，数组下标=连续节点id，
-        //与位移哈希键同域；detail::nearestNodeDisplacement 的免建哈希大批量变体）
-        QVector3D sectionCutDeformShift(const PostData::mPostModelData* modeldata,
-            const QHash<int, QVector3D>& displacements, const QVector3D& base)
-        {
-            const PostData::postnodedata& nd = modeldata->_nodedata;
-            if (nd.nodeamount <= 0 || (nd.isDle ? nd.nodeposD == nullptr : nd.nodeposF == nullptr))
-                return QVector3D();
-            int best = -1;
-            double bestD2 = -1.0;
-            for (int i = 0; i < nd.nodeamount; ++i)
-            {
-                double x, y, z;
-                if (nd.isDle)
-                {
-                    x = nd.nodeposD[i * 3];
-                    y = nd.nodeposD[i * 3 + 1];
-                    z = nd.nodeposD[i * 3 + 2];
-                }
-                else
-                {
-                    x = nd.nodeposF[i * 3];
-                    y = nd.nodeposF[i * 3 + 1];
-                    z = nd.nodeposF[i * 3 + 2];
-                }
-                const double dx = x - base.x();
-                const double dy = y - base.y();
-                const double dz = z - base.z();
-                const double d2 = dx * dx + dy * dy + dz * dz;
-                if (best < 0 || d2 < bestD2)
-                {
-                    bestD2 = d2;
-                    best = i;
-                }
-            }
-            return best >= 0 ? displacements.value(best) : QVector3D();
-        }
+        // X1 件2：变形跟随切面平移（sectionCutDeformShift，读 db 节点表+位移哈希）
+        // 随库族退役恒零（known-diff，X2 手测清单）。
     }
 
     bool applySectionCuts(REBUILD_PostRend* postRend, MechPreData::mPostGUIData* guidata)
@@ -669,21 +598,12 @@ namespace PostWindow
 
         //数据上下文：结果库+当前帧（随变形位移场读取；无库/无帧时随变形记录退化为固定平面）
         const QString postName = postRend->getPostDataName();
-        PostData::mPostDataBase* postDB = getCVM->getModelData()
-            ->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
         const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
 
         bool anyFollowDeform = false;
         for (const MechPreData::SectionCutSpec& spec : guidata->_sectionCutSpecs)
             if (spec._configuration == 1) { anyFollowDeform = true; break; }
-        PostData::mPostModelData* modeldata = nullptr;
-        QHash<int, QVector3D> displacements;
-        if (postDB != nullptr && anyFollowDeform)
-        {
-            modeldata = postDB->getModelData(guidata->_cloudFrame);
-            if (modeldata != nullptr)
-                displacements = postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
-        }
+        // X1 件2：位移哈希与消费段（变形跟随）随库族退役整删（恒零 known-diff）。
 
         //提示面覆盖尺寸（maxR）：当前模型 AABB 对角线长（旧切面图同口径）
         float maxR = 1.0f;
@@ -708,9 +628,7 @@ namespace PostWindow
                 continue;
             normal.normalize();
 
-            QVector3D shift;
-            if (spec._configuration == 1 && modeldata != nullptr)
-                shift = sectionCutDeformShift(modeldata, displacements, spec._base);
+            QVector3D shift;   // X1 件2：变形跟随平移恒零（段退役）
             const QVector3D origin = spec._base + normal * static_cast<float>(spec._offset) + shift;
 
             const int need = (spec._styleMode == 1) ? 2 : 1;
@@ -723,15 +641,20 @@ namespace PostWindow
             if (spec._styleMode == 1)
             {
                 //截面带=双平面对夹：负侧平面保留其上、正侧平面反向保留其下→仅带内保留；
-                //裁剪单元关=双平面零方程占位（仅封盖/提示面，不裁模型）
+                //裁剪单元勾选=双平面整单元剔除（带外单元整块隐藏，带内被切单元封闭实体显示，
+                //零方程占位不裁模型面）；未勾选=双平面平滑裁剪（模型面被剖开）；
+                //E3 ghost=带外侧半透明仅在平滑裁剪时有意义（整单元模式剔除侧整块隐藏无幽灵）
                 const float half = static_cast<float>(spec._bandwidth / 2.0);
                 const QColor* solid = (spec._colorMode == 1) ? &spec._color : nullptr;
+                const bool clipsModel = !spec._crop;
                 int id = submitCuttingPlane(postRender, normal, origin - normal * half, maxR,
-                    false, spec._showPlane, solid, spec._crop);
+                    false, spec._showPlane, solid, clipsModel,
+                    spec._ghost && clipsModel, spec._crop, !spec._crop);
                 if (id >= 0)
                     guidata->_sectionCutEngineIds.append(id);
                 id = submitCuttingPlane(postRender, normal, origin + normal * half, maxR,
-                    true, spec._showPlane, solid, spec._crop);
+                    true, spec._showPlane, solid, clipsModel,
+                    spec._ghost && clipsModel, spec._crop, !spec._crop);
                 if (id >= 0)
                     guidata->_sectionCutEngineIds.append(id);
                 used += 2;
@@ -740,11 +663,18 @@ namespace PostWindow
             {
                 //保留侧：2 正向侧=引擎默认（法向正侧保留）；0 负向侧=翻转方程；
                 //1 两侧=E2 不裁剪（零方程占位，只显示截面封盖/提示面）；
-                //裁剪单元关=一律不裁（detail::effectiveClipModel 折算）
+                //裁剪单元未勾选=平滑裁剪（被切单元剖开显示，effectiveClipModel 折算）；
+                //勾选=整单元剔除（E4 elementClip，effectiveElementClip 折算——完全落在
+                //剔除侧的单元隐藏，被切单元含内层以封闭实体整块显示）；
+                //E3 ghost 仅在平滑裁剪时有剔除侧半透明（整单元模式剔除侧整块隐藏，
+                //两侧/不裁=无输出，显式折算关）
                 const QColor* solid = (spec._colorMode == 1) ? &spec._color : nullptr;
+                const bool clipsModel = detail::effectiveClipModel(spec._crop, spec._side);
                 const int id = submitCuttingPlane(postRender, normal, origin, maxR,
-                    spec._side == 0, spec._showPlane, solid,
-                    detail::effectiveClipModel(spec._crop, spec._side));
+                    spec._side == 0, spec._showPlane, solid, clipsModel,
+                    spec._ghost && clipsModel,
+                    detail::effectiveElementClip(spec._crop, spec._side),
+                    !detail::effectiveElementClip(spec._crop, spec._side));
                 if (id >= 0)
                     guidata->_sectionCutEngineIds.append(id);
                 ++used;
@@ -797,7 +727,7 @@ namespace PostWindow
 		bindShortcut(QKeySequence(Qt::Key_Escape), [this]() { endPick(); });
 
 		updateSectionCutPanel();
-		this->setMinimumWidth(319);	//原型侧栏宽 319（与标签/测量面板同族）
+		//（原 setMinimumWidth(319) 已删，2026-11-27 窄栏裁切排查：与"Info dock 最小宽 280"矛盾，下限回归内容最小宽）
 	}
 
 	void mPostSectionCutPanel::setupUI()
@@ -831,10 +761,12 @@ namespace PostWindow
 			QString("QLineEdit{background:#FFFFFF;border:1px solid %1;border-radius:%2px;"
 				"padding:0 %3px;color:%4;}")
 			.arg(kCtrlBorder).arg(kRadius).arg(kGroupInset).arg(kTextColor));
-		_colorSwatch = new QPushButton(nameColorRow);
+		_colorSwatch = new mColorButton(working().color, nameColorRow);
 		_colorSwatch->setObjectName("sectionCutStyleColor");
-		_colorSwatch->setFixedSize(kControl, kControl);
+		_colorSwatch->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_colorSwatch->setCursor(Qt::PointingHandCursor);
+		_colorSwatch->setToolTip((_langEn ? QString("Section color ")
+			: QString::fromUtf8("截面颜色 ")) + working().color.name().toUpper());
 		nameLayout->addWidget(_nameEdit, 1);
 		nameLayout->addWidget(_colorSwatch);
 		PanelLabel* labelName = new PanelLabel;
@@ -1035,9 +967,14 @@ namespace PostWindow
 
 		_geometryFold->addRow(_planeBox);
 
-		//剖切面偏移（mm 后缀）
-		_offsetEdit = new SuffixEdit(QStringLiteral("mm"), _geometryFold);
+		//剖切面偏移
+		_offsetEdit = new QLineEdit(_geometryFold);
 		_offsetEdit->setObjectName("sectionCutOffset");
+		_offsetEdit->setFixedHeight(kControl);
+		_offsetEdit->setStyleSheet(
+			QString("QLineEdit{background:#FFFFFF;border:1px solid %1;border-radius:%2px;"
+				"padding:0 %3px;color:%4;}")
+			.arg(kCtrlBorder).arg(kRadius).arg(kGroupInset).arg(kTextColor));
 		PanelLabel* labelOffset = new PanelLabel;
 		regLabel(labelOffset, "剖切面偏移", "Offset");
 		_geometryFold->addRow(labelOffset, _offsetEdit);
@@ -1092,8 +1029,13 @@ namespace PostWindow
 		_styleFold->addRow(labelMode, _modeChoice);
 
 		//带宽（截面带模式条件行；行显隐走 FoldSection::setRowVisible）
-		_bandwidthEdit = new SuffixEdit(QStringLiteral("mm"), _styleFold);
+		_bandwidthEdit = new QLineEdit(_styleFold);
 		_bandwidthEdit->setObjectName("sectionCutStyleBandwidth");
+		_bandwidthEdit->setFixedHeight(kControl);
+		_bandwidthEdit->setStyleSheet(
+			QString("QLineEdit{background:#FFFFFF;border:1px solid %1;border-radius:%2px;"
+				"padding:0 %3px;color:%4;}")
+			.arg(kCtrlBorder).arg(kRadius).arg(kGroupInset).arg(kTextColor));
 		PanelLabel* labelBand = new PanelLabel;
 		regLabel(labelBand, "带宽", "Bandwidth");
 		_styleFold->addRow(labelBand, _bandwidthEdit);
@@ -1112,7 +1054,7 @@ namespace PostWindow
 		_cropBox = new MxFunctions::mGroupBox(QString::fromUtf8("裁剪显示"), QPixmap(), QPixmap(), _styleFold);
 		_cropCheck = new QCheckBox(QString::fromUtf8("裁剪单元"), _cropBox->contentWidget());
 		_cropCheck->setObjectName("sectionCutStyleCrop");
-		_cropCheck->setChecked(true);
+		_cropCheck->setChecked(false);   //默认不勾选（平面平滑裁剪；勾选=整单元剔除封闭实体显示）
 		_ghostCheck = new QCheckBox(QString::fromUtf8("剔除侧半透明"), _cropBox->contentWidget());
 		_ghostCheck->setObjectName("sectionCutStyleGhost");
 		_cropBox->grid()->addWidget(_cropCheck, 0, 0);
@@ -1131,6 +1073,8 @@ namespace PostWindow
 			_auxChecks[i] = new QCheckBox(QString::fromUtf8(auxNames[i]), _auxBox->contentWidget());
 			_auxChecks[i]->setObjectName(auxObjects[i]);
 			_auxChecks[i]->setChecked(i == 3);
+			//法向/截面网格/模型特征边功能未实现，置灰禁用
+			_auxChecks[i]->setEnabled(i == 0);
 			_auxBox->grid()->addWidget(_auxChecks[i], i / 2, i % 2);
 		}
 		_auxBox->grid()->setColumnStretch(0, 1);
@@ -1146,6 +1090,14 @@ namespace PostWindow
 		m_foldWidgets.append(_geometryFold);
 		m_foldWidgets.append(_styleFold);
 
+		//窄参数栏自适应（mPost3DResultPanel 同款，2026-11-27 截面剖切窄栏排查）：
+		//mChoiceGroup 自绘控件 minimumSizeHint=sizeHint 不可压缩，"保留侧"三选项
+		//minHint 185、"几何构型"172，把截切几何定义表单最小宽顶到 293——Info dock
+		//拖到 280~293 区间时整组被折叠块右缘裁切。改 Ignored 允许随列宽收缩
+		//（选项文字窄态走省略，宽栏外观不变）
+		for (MxFunctions::mChoiceGroup* choice : findChildren<MxFunctions::mChoiceGroup*>())
+			choice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+
 		/******** 接线 ********/
 		connect(_nameEdit, &QLineEdit::textChanged, this, [this](const QString&)
 			{ if (!_loadingDraft) storeUIToDraft(); });
@@ -1154,7 +1106,7 @@ namespace PostWindow
 		connect(_scopePick, &QPushButton::toggled, this, &mPostSectionCutPanel::slot_scopePickClicked);
 		connect(_scopePickInspect, &QPushButton::clicked, this, [this]() { showScopePickList(); });
 		connect(_scopePickClear, &QPushButton::clicked, this, [this]() { clearScopePick(); });
-		connect(_colorSwatch, &QPushButton::clicked, this, &mPostSectionCutPanel::slot_colorSwatchClicked);
+		connect(_colorSwatch, &QToolButton::clicked, this, &mPostSectionCutPanel::slot_colorSwatchClicked);
 
 		connect(_definitionChoice, &MxFunctions::mChoiceGroup::currentIndexChanged,
 			this, &mPostSectionCutPanel::slot_definitionChanged);
@@ -1328,16 +1280,28 @@ namespace PostWindow
 			regLabel(label, cnNames[index - 1], enNames[index - 1]);
 		}
 
-		//拾取（蓝条入口 1fr）+ 应用（40px）
+		//拾取（云图拾取条 1fr，2026-11-25 换装 mPostGeneralPickUp——向量图对象选择
+		//同款接入：点击条体激活拾取/再点停止，armed 进出口/收割回填经
+		//armPointPick/disarmPointPick 承接，原蓝条 PointPickButton 下线）+ 应用（40px）
 		QWidget* head = new QWidget;
 		QHBoxLayout* headLayout = new QHBoxLayout(head);
 		headLayout->setContentsMargins(0, 0, 0, 0);
 		headLayout->setSpacing(kGap);
-		field.pick = new PointPickButton(head);
-		field.pick->setObjectName(index == 0 ? "sectionCutPointPick"
-			: QString("sectionCutPlanePoint%1Pick").arg(index));
-		field.pick->setIcon(crosshairIcon(QColor(kTextColor)));
-		field.pick->setIconSize(QSize(20, 20));
+		field.pickCtrl = mPostGeneralPickUp::createOnePickWidget(CBBlue, this);
+		field.pickCtrl->widget()->setObjectName(index == 0 ? "sectionCutPointPick"
+			: QString("sectionCutPlanePoint%1Pick").arg(index));	//沿用旧名（ui 定位）
+		field.pickCtrl->setSelectSetBtnVisible(false);         //后处理无集合语义（云图同款）
+		//不设 setAllowedTypes 白名单：激活时 setPickType 的收窄广播会让工具栏自动
+		//切到"节点拾取"模式（mCenterMainWindow 兜底勾选逻辑）——该切换先于本面板
+		//armPick 保存原过滤器执行，会把工具栏改过的 PickMeshNode 存成"原过滤器"，
+		//失活恢复后视口仍处于节点拾取态（未武装也能拾取）。不设白名单=激活广播
+		//全启用（中性态，不触发模式切换），工具栏全程不动，与旧按钮行为一致
+		field.pickCtrl->setDefultTip(pointPickTip(false));
+		//失活保留已拾数据的临时高亮（默认 keepHighlightOnDeactivate=true）：
+		//点拾取回填即失活，失活临时高亮是所拾节点高亮可见的唯一载体
+		field.pickOpacity = new QGraphicsOpacityEffect(field.pickCtrl->widget());
+		field.pickOpacity->setOpacity(1.0);
+		field.pickCtrl->widget()->setGraphicsEffect(field.pickOpacity);
 		field.apply = new QPushButton(QString::fromUtf8("应用"), head);
 		field.apply->setObjectName(index == 0 ? "sectionCutPointApply"
 			: QString("sectionCutPlanePoint%1Apply").arg(index));
@@ -1348,7 +1312,7 @@ namespace PostWindow
 				"QPushButton:hover{background:%4;}"
 				"QPushButton:disabled{background:#F5F7FA;border-color:%1;color:%5;}")
 			.arg(kCtrlBorder).arg(kRadius).arg(kTextColor, kHoverBg, kDisabledFg));
-		headLayout->addWidget(field.pick, 1);
+		headLayout->addWidget(field.pickCtrl->widget(), 1);
 		headLayout->addWidget(field.apply);
 
 		field.edit = new QLineEdit;
@@ -1376,38 +1340,25 @@ namespace PostWindow
 		grid->addWidget(field.error, row, 0, 1, 2);
 		++row;
 
-		//接线（lambda 捕获 index：armed 互斥/应用提交/文本编辑）
-			connect(field.pick, &QPushButton::toggled, this, [this, index](bool checked)
-				{
-					if (_loadingDraft) return;
-					if (checked)
-					{
-						endPick();	//退出其他武装（范围拾取/别的点）
-						REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
-						if (armPick(mxr::PickFilter::PickMeshNode) && rend != nullptr
-							&& rend->getSelectionCaculator() != nullptr)
-						{
-							_activePoint = index;
-							_pickConn = connect(rend->getSelectionCaculator(),
-								&mxr::PostSelectionCalculator::signals_FinishPick, this,
-								[this, index](mxr::FinishPickInfo) { handlePointPicked(index); });
-						}
-						//武装失败（无后处理视口）：_activePoint 保持 -1，
-						//refreshAllPointFields 将回弹按钮勾选态（toggled(false)→endPick 空转）
-					}
-					else if (_activePoint == index)
-					{
-						endPick();
-					}
-					refreshAllPointFields();
-				});
+		//接线（lambda 捕获 index：拾取条激活/失活收口、应用提交、文本编辑）
+		connect(field.pickCtrl, &mPostPickWidgetController::pickActiveChanged, this,
+			[this, index](bool active)
+			{
+				if (_loadingDraft) return;
+				if (active)
+					armPointPick(index);	//武装收口：退出范围拾取+节点过滤器+接回传
+				else
+					disarmPointPick(index);	//失活收口：恢复过滤器/清高亮/清条数据
+			});
 		connect(field.apply, &QPushButton::clicked, this, [this, index]()
 			{
 				if (_loadingDraft) return;
 				SectionCutPointDraft& pd = pointDraftAt(index);
 				const QList<double> values = parsePoint(pd.text);
 				if (!pd.dirty || values.isEmpty()) return;
-				pd.text = QString("%1, %2, %3").arg(values.at(0)).arg(values.at(1)).arg(values.at(2));
+				//框显坐标统一 4 位小数（拾取回填/默认值同口径）
+				pd.text = QString("%1, %2, %3").arg(values.at(0), 0, 'f', 4)
+					.arg(values.at(1), 0, 'f', 4).arg(values.at(2), 0, 'f', 4);
 				pd.dirty = false;
 				endPick();
 				refreshAllPointFields();
@@ -1461,7 +1412,7 @@ namespace PostWindow
 				cz = (aabb.minEdge[2] + aabb.maxEdge[2]) / 2.0;
 			}
 		}
-		const auto coord = [](double v) { return QString::number(v, 'g', 10); };
+		const auto coord = [](double v) { return QString::number(v, 'f', 4); };
 		const QString base = coord(cx) + QStringLiteral(", ") + coord(cy)
 			+ QStringLiteral(", ") + coord(cz);
 		d.basePoint.text = base;
@@ -1578,8 +1529,8 @@ namespace PostWindow
 		_loadingDraft = true;
 
 		_nameEdit->setText(d.name);
-		applySwatchColor(_colorSwatch, d.color);
-		_scopeCombo->setCurrentIndex(d.scope);
+		_colorSwatch->setColor(d.color);
+		_scopeCombo->setCurrentIndex(0);	//暂时限定为全部（下拉单项：scope=1/2 旧值钳 0，防 -1 反写草稿）
 		_definitionChoice->setCurrentIndex(d.definition);
 		_normalCombo->setCurrentIndex(d.normalMode);
 		_reverseBtn->setChecked(d.reversed);
@@ -1768,30 +1719,34 @@ namespace PostWindow
 	void mPostSectionCutPanel::refreshAllPointFields()
 	{
 		const int definition = _definitionChoice->currentIndex();
+		//编辑器宿主禁用（空态未新建）一并算入行有效态：拾取条 QSS 白底皮肤不受
+		//父级禁用调色板影响，禁用态需经透明度效果显式置灰（图示空态未置灰问题）
+		const bool hostEnabled = _editorHost->isEnabled();
 		for (int index = 0; index <= 3; ++index)
 		{
-			PointField& field = (index == 0) ? _basePoint : _threePoints[index - 1];
+			PointField& field = pointFieldAt(index);
 			SectionCutPointDraft& pd = pointDraftAt(index);
-			const bool enabled = (definition == 0) == (index == 0);
-			const bool armed = (_activePoint == index);
+			const bool enabled = hostEnabled && (definition == 0) == (index == 0);
 			const bool valid = parsePoint(pd.text).size() == 3;
 
-			field.pick->setEnabled(enabled);
+			//云图拾取条启停随分支/宿主（armed 视觉/文案由控制器激活链自管；禁用态下
+			//激活被控制器 isEnabled 守卫拒绝，与旧钮禁用口径一致）
+			field.pickCtrl->widget()->setEnabled(enabled);
+			if (field.pickOpacity != nullptr)
+				field.pickOpacity->setOpacity(enabled ? 1.0 : 0.45);	//禁用半透明置灰
 			field.edit->setEnabled(enabled);
 			field.apply->setEnabled(enabled && pd.dirty && valid);
-			//程序化同步勾选态须屏蔽信号：否则 toggled 再入处理器的 endPick/再武装
-			//形成无限递归（V1.3 存量隐患，真实拾取接入后必踩）
-			field.pick->blockSignals(true);
-			field.pick->setChecked(armed);
-			field.pick->blockSignals(false);
-			field.pick->setText(_langEn
-				? (armed ? QString("Picking…") : QString("Pick point"))
-				: (armed ? QString::fromUtf8("正在拾取…") : QString::fromUtf8("拾取点")));
 			if (field.edit->text() != pd.text)
 			{
-				_syncingUI = true;
-				field.edit->setText(pd.text);
-				_syncingUI = false;
+				//Qt 输入信号序：textEdited 先于 textChanged。焦点在本框（用户输入途中）
+				//时草稿仍为旧值，此刻回写会吞字并把光标甩到行尾——跳过回写，
+				//待随后的 textChanged 把草稿同步为当前文本（拾取/装载路径焦点不在框内）
+				if (!field.edit->hasFocus())
+				{
+					_syncingUI = true;
+					field.edit->setText(pd.text);
+					_syncingUI = false;
+				}
 			}
 			field.edit->setToolTip(pd.text);
 
@@ -1826,6 +1781,79 @@ namespace PostWindow
 		case 2: return d.point2;
 		default: return d.point3;
 		}
+	}
+
+	mPostSectionCutPanel::PointField& mPostSectionCutPanel::pointFieldAt(int index)
+	{
+		return (index == 0) ? _basePoint : _threePoints[index - 1];
+	}
+
+	QString mPostSectionCutPanel::pointPickTip(bool armed) const
+	{
+		//云图拾取条空态提示承载 armed 文案（标签面板同款；原蓝条钮文案口径不变）
+		return armed
+			? (_langEn ? QString("Picking…") : QString::fromUtf8("正在拾取…"))
+			: (_langEn ? QString("Pick point") : QString::fromUtf8("拾取点"));
+	}
+
+	void mPostSectionCutPanel::armPointPick(int index)
+	{
+		//云图拾取条激活收口（向量图 slot_objectPickActiveChanged 同口径）：上下文
+		//无效立即失活回弹，避免条体卡在拾取假态（原按钮武装失败回弹口径）
+		PointField& field = pointFieldAt(index);
+		REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
+		if (rend == nullptr || rend->getPostRender() == nullptr)
+		{
+			if (field.pickCtrl != nullptr)
+				field.pickCtrl->setPickActive(false);
+			return;
+		}
+		//范围拾取在场则手动退出（不可走 endPick：其失活循环会取消正在激活的本条，
+		//致 setPickActive(true) 后半程在失活态上续跑）；armPick 内部先 disarm 既有
+		//武装——过滤器恢复/旧回传连接与范围拾取同槽位互斥
+		if (_scopePicking)
+		{
+			_scopePicking = false;
+			_scopePick->blockSignals(true);
+			_scopePick->setChecked(false);
+			_scopePick->blockSignals(false);
+			refreshScopePick();
+		}
+		_activePoint = index;
+		if (armPick(mxr::PickFilter::PickMeshNode) && rend->getSelectionCaculator() != nullptr)
+		{
+			_pickConn = connect(rend->getSelectionCaculator(),
+				&mxr::PostSelectionCalculator::signals_FinishPick, this,
+				[index, this](mxr::FinishPickInfo info)
+				{
+					//预览拾取（临时高亮）不消费，标签/坐标系面板同款
+					if (info.pick_operate == mxr::PickOperate::PreView)
+						return;
+					handlePointPicked(index);
+				});
+			if (field.pickCtrl != nullptr)
+				field.pickCtrl->setDefultTip(pointPickTip(true));	//armed 文案经空态提示承载
+		}
+		else
+		{
+			//武装失败（无后处理视口）：失活回弹（_activePoint 随失活收口回 -1）
+			_activePoint = -1;
+			if (field.pickCtrl != nullptr)
+				field.pickCtrl->setPickActive(false);
+		}
+	}
+
+	void mPostSectionCutPanel::disarmPointPick(int index)
+	{
+		//云图拾取条失活收口：恢复过滤器+断回传连接（disarmPick 未武装时安全空
+		//操作）。不清条内已拾数据（控制器失活链会把已拾节点转为临时高亮保留，
+		//条体显示"已选择节点：N"）——点拾取回填即失活，这是高亮可见的唯一载体
+		if (_activePoint == index)
+			_activePoint = -1;
+		disarmPick(false);	//恢复过滤器且不清视口拾取标记（高亮保留）
+		PointField& field = pointFieldAt(index);
+		if (field.pickCtrl != nullptr)
+			field.pickCtrl->setDefultTip(pointPickTip(false));
 	}
 
 	void mPostSectionCutPanel::refreshScopePick()
@@ -1879,7 +1907,9 @@ namespace PostWindow
 		_colorSwatch->setToolTip((_langEn ? QString("Section color ") : QString::fromUtf8("截面颜色 "))
 			+ d.color.name().toUpper());
 
-		_ghostCheck->setEnabled(d.crop);
+		//剔除侧半透明仅在平滑裁剪（裁剪单元未勾选）时有剔除侧可显示；整单元
+		//模式剔除侧整块隐藏、无幽灵输出，置灰防误配
+		_ghostCheck->setEnabled(!d.crop);
 	}
 
 	void mPostSectionCutPanel::endPick()
@@ -1887,8 +1917,17 @@ namespace PostWindow
 		_scopePicking = false;
 		if (_scopePick->isChecked())
 			_scopePick->setChecked(false);
+		//点拾取条失活即收口（视口过滤器恢复/清高亮/清条数据由 disarmPointPick 统一处理，
+		//向量图 endPick"失活拾取栈控件即可"同口径）
+		for (int i = 0; i <= 3; ++i)
+		{
+			PointField& field = pointFieldAt(i);
+			if (field.pickCtrl != nullptr && field.pickCtrl->isPickActive())
+				field.pickCtrl->setPickActive(false);
+		}
 		_activePoint = -1;
 		disarmPick();
+		clampViewportPick();	//全部失活后钳制回不可拾取态（后处理视口常态=节点拾取，见函数注）
 		refreshScopePick();
 		refreshAllPointFields();
 	}
@@ -1906,7 +1945,7 @@ namespace PostWindow
 		return true;
 	}
 
-	void mPostSectionCutPanel::disarmPick()
+	void mPostSectionCutPanel::disarmPick(bool clearPickMark)
 	{
 		if (_pickConn)
 		{
@@ -1920,16 +1959,54 @@ namespace PostWindow
 		if (rend == nullptr)
 			return;
 		rend->setPickFilter(_savedPickFilter);
-		MechPreData::ClearPostWidgetMeshPick(rend);
+		if (clearPickMark)
+			MechPreData::ClearPostWidgetMeshPick(rend);	//范围拾取等路径：清拾取高亮（原口径）
+		//点拾取完成路径（clearPickMark=false）保留标记：所拾节点高亮留在视口，
+		//回填即失活的原语义下这是唯一可见的拾取反馈
 		rend->updatePaint();
+	}
+
+	void mPostSectionCutPanel::clearPointPickFeedback()
+	{
+		//保存修改后拾取反馈不再需要（用户需求 2026-11-25）：清拾取条已拾数据
+		//（回"拾取点"空态）并清视口所拾节点高亮（失活链保留的临时高亮）
+		for (int i = 0; i <= 3; ++i)
+		{
+			PointField& field = pointFieldAt(i);
+			if (field.pickCtrl == nullptr || field.pickCtrl->getAllData().pickedData.empty())
+				continue;
+			field.pickCtrl->displayData(PickWidgetData{});
+			field.pickCtrl->clearAllHighlight();
+		}
+	}
+
+	void mPostSectionCutPanel::clampViewportPick()
+	{
+		//后处理视口常态=节点拾取模式（mPostViewportPrivate 默认 _pickFilter=5，
+		//视口激活时工具栏同步把过滤器设为 PickMeshNode），拾取条失活也能点击
+		//拾取节点——面板可见且无任何拾取武装时钳制为不可拾取（用户需求：没有
+		//激活拾取时不能拾取）；面板隐藏由 hideEvent 还原常态
+		REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
+		if (rend == nullptr)
+			return;
+		if (_scopePicking)
+			return;
+		for (int i = 0; i <= 3; ++i)
+		{
+			PointField& field = pointFieldAt(i);
+			if (field.pickCtrl != nullptr && field.pickCtrl->isPickActive())
+				return;	//有点拾取武装，过滤器由 armPick 下发
+		}
+		rend->setPickFilter(mxr::PickFilter::PickNothing);
 	}
 
 	void mPostSectionCutPanel::handlePointPicked(int index)
 	{
 		REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
-		if (rend == nullptr || rend->getSelectionCaculator() == nullptr)
+		if (rend == nullptr || rend->getPostRender() == nullptr
+			|| rend->getSelectionCaculator() == nullptr)
 			return;
-		//单点即走：本次点击的计算结果取首个节点
+		//单点即走：本次点击的计算结果取首个节点（号域=真实号，同测量工具/标签面板）
 		const auto compute = rend->getSelectionCaculator()->getMeshSelectComputeData();
 		const auto it = compute.find(mxr::SelectionInfoType::MeshNode);
 		if (it == compute.end() || it->second.empty())
@@ -1937,22 +2014,22 @@ namespace PostWindow
 		const int nodeId = it->second.front().data_id.node_id;
 
 		//坐标口径同测量工具：原始坐标+当前帧位移（变形显示位置）
-		const QString postName = rend->getPostDataName();
-		PostData::mPostDataBase* postDB = getCVM->getModelData()
-			->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-		if (postDB == nullptr)
+		const auto q = MIOFile::findPostCorpusQuery(rend->getPostDataName());
+		if (!q || !q->valid())
 			return;
-		MechPreData::mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rend);
-		PostData::mPostModelData* modeldata = guidata != nullptr
-			? postDB->getModelData(guidata->_cloudFrame) : nullptr;
-		if (modeldata == nullptr || guidata == nullptr)
+		int frame = 0;
+		if (MechPreData::mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rend))
+			frame = guidata->_cloudFrame;
+		if (frame < 1)
+			frame = rend->getPostRender()->currentFrame();	//云图帧号未就绪：拾取本按视口当前帧计算
+		MxPostStruct::Vec3 base;
+		if (!q->node(nodeId).position(frame, base))
 			return;
-		const QHash<int, QVector3D> dis = postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
-		const int cId = modeldata->_nodedata.nodeidmap.value(nodeId, -1);
-		const QVector3D pos = modeldata->getVectorById(nodeId) + dis.value(cId);
-
+		const MxPostStruct::Vec3 disp = q->node(nodeId).displacement(frame);
+		const auto coord = [](double v) { return QString::number(v, 'f', 4); };
 		SectionCutPointDraft& pd = pointDraftAt(index);
-		pd.text = QString("%1, %2, %3").arg(pos.x()).arg(pos.y()).arg(pos.z());
+		pd.text = coord(base.x + disp.x) + QStringLiteral(", ") + coord(base.y + disp.y)
+			+ QStringLiteral(", ") + coord(base.z + disp.z);
 		pd.dirty = false;	//拾取回填=已应用（与点行"应用"钮同语义）
 		endPick();
 		refreshAllPointFields();
@@ -2017,7 +2094,7 @@ namespace PostWindow
 		lay->addWidget(list);
 		popup->adjustSize();
 
-		//锚定拾取钮下方（越界收回屏内；popupUnder 为 FbdColorPicker 专用，此处同规则内联）
+		//锚定拾取钮下方（越界收回屏内；同标签面板 popup 口径内联）
 		const QPoint global = _scopePick->mapToGlobal(QPoint(0, _scopePick->height() + 2));
 		QScreen* screen = QGuiApplication::screenAt(global);
 		if (!screen) screen = QGuiApplication::primaryScreen();
@@ -2051,29 +2128,6 @@ namespace PostWindow
 		}
 	}
 
-	void mPostSectionCutPanel::applySwatchColor(QPushButton* swatch, const QColor& color)
-	{
-		swatch->setStyleSheet(QString(
-			"QPushButton{background:%1;border:1px solid %2;border-radius:%3px;}"
-			"QPushButton:disabled{background:%1;color:%4;}")
-			.arg(color.name(), kCtrlBorder).arg(kRadius).arg(kDisabledFg));
-	}
-
-	void mPostSectionCutPanel::popupUnder(FbdColorPicker* popup, QWidget* anchor)
-	{
-		//标签面板同款：锚点下方弹出，越界收回屏内
-		const QPoint global = anchor->mapToGlobal(QPoint(0, anchor->height() + 2));
-		QScreen* screen = QGuiApplication::screenAt(global);
-		if (!screen) screen = QGuiApplication::primaryScreen();
-		QPoint pos = global;
-		const QRect avail = screen->availableGeometry();
-		if (pos.x() + popup->width() > avail.right())
-			pos.setX(avail.right() - popup->width());
-		if (pos.y() + popup->height() > avail.bottom())
-			pos.setY(global.y() - anchor->height() - 2 - popup->height());
-		popup->popupAt(pos);
-	}
-
 	void mPostSectionCutPanel::slot_changeLanguage(int language)
 	{
 		_langEn = (language == 1);
@@ -2093,7 +2147,14 @@ namespace PostWindow
 		if (_loadingDraft) return;
 		if (checked)
 		{
-			//退出其他武装但不动本钮勾选态（endPick 会取消本钮致重入）：手动清点拾取
+			//退出其他武装但不动本钮勾选态（endPick 会取消本钮致重入）：点拾取条失活
+			//（disarmPointPick 统一恢复过滤器/清高亮/清条数据），再机械清点拾取残留
+			for (int i = 0; i <= 3; ++i)
+			{
+				PointField& field = pointFieldAt(i);
+				if (field.pickCtrl != nullptr && field.pickCtrl->isPickActive())
+					field.pickCtrl->setPickActive(false);
+			}
 			_activePoint = -1;
 			disarmPick();
 			refreshAllPointFields();
@@ -2186,19 +2247,13 @@ namespace PostWindow
 
 	void mPostSectionCutPanel::slot_colorSwatchClicked()
 	{
-		if (!_colorPicker)
-		{
-			_colorPicker = new FbdColorPicker(this);
-			connect(_colorPicker, &FbdColorPicker::colorChanged, this, [this](const QColor& color)
-				{
-					working().color = color;
-					applySwatchColor(_colorSwatch, color);
-					_colorSwatch->setToolTip((_langEn ? QString("Section color ")
-						: QString::fromUtf8("截面颜色 ")) + color.name().toUpper());
-				});
-		}
-		_colorPicker->setCurrentColor(working().color);
-		popupUnder(_colorPicker, _colorSwatch);
+		const QColor color = QColorDialog::getColor(working().color, this, QString("选择颜色"));
+		if (!color.isValid())
+			return;
+		working().color = color;
+		_colorSwatch->setColor(color);
+		_colorSwatch->setToolTip((_langEn ? QString("Section color ")
+			: QString::fromUtf8("截面颜色 ")) + color.name().toUpper());
 	}
 
 	/******** 截面管理表 + 统一编辑动作（V1.3） ********/
@@ -2462,6 +2517,13 @@ namespace PostWindow
 			//保存后回填归一（名称 trim）；即时保存路径不回填，保留焦点/光标
 			rec->editorDraft = rec->saved;
 			loadDraftToUI(rec->editorDraft);
+			clearPointPickFeedback();	//保存修改后拾取高亮/条体已拾显示清除
+		}
+		else
+		{
+			//即时保存：操作（拾取回填/偏移步进等）落盘即清拾取反馈，高亮不常驻
+			//（用户需求 2026-11-25；无拾取数据时空转）
+			clearPointPickFeedback();
 		}
 		renderManagerTable();
 		_editor->markSaved();
@@ -2469,15 +2531,7 @@ namespace PostWindow
 
 		//激活态记录保存后按新参数重投影提交（未激活记录不触碰渲染）
 		if (session().activeIds.contains(rec->id))
-		{
 			syncActiveSectionsToRender();
-			//剖切范围限定（部件/局部）引擎暂按全模型剖切——保存即提示一次
-			if (rec->saved.scope != 0)
-				mGlobalSignals::getInstance()->outputMessageSig(1, _langEn
-					? QString("Section cut scope (parts/elements) is currently applied to the whole model; scoped clipping arrives with the render engine update.")
-					: QString::fromUtf8("剖切范围（部件/局部）当前按全模型剖切渲染，按范围剖切随渲染引擎更新接入。"),
-					true);
-		}
 		return true;
 	}
 
@@ -2572,6 +2626,7 @@ namespace PostWindow
 			spec._colorMode = rec.saved.colorMode;
 			spec._color = rec.saved.color;
 			spec._crop = rec.saved.crop;
+			spec._ghost = rec.saved.ghost;
 			spec._showPlane = rec.saved.showPlane;
 			specs.append(spec);
 		}
@@ -2664,19 +2719,19 @@ namespace PostWindow
 		for (const LabelText& lt : _labelTexts)
 			lt.label->setText(_langEn ? QString::fromLatin1(lt.en) : QString::fromUtf8(lt.cn));
 
-		//剖切范围下拉
-		const int keepScope = _scopeCombo->currentIndex();
+		//剖切范围下拉（暂时限定为全部：按范围剖切引擎未接入；恢复时补回
+		//"部件/局部 | Parts/Elements" 两项即可，拾取武装链 slot_scopePickClicked 起原样保留）
 		_scopeCombo->blockSignals(true);
 		_scopeCombo->clear();
 		_scopeCombo->addItems(_langEn
-			? QStringList{ QString("All"), QString("Parts"), QString("Elements") }
-		: QStringList{ QString::fromUtf8("全部"), QString::fromUtf8("部件"), QString::fromUtf8("局部") });
-		_scopeCombo->setCurrentIndex(keepScope < 0 ? 0 : keepScope);
+			? QStringList{ QString("All") }
+			: QStringList{ QString::fromUtf8("全部") });
+		_scopeCombo->setCurrentIndex(0);
 		_scopeCombo->blockSignals(false);
 
 		//截面名称/颜色提示（查看/清空钮提示由 refreshScopePick 按选择态维护）
 		_nameEdit->setPlaceholderText(_langEn ? QString("Section_1") : QString("Section_1"));
-		applySwatchColor(_colorSwatch, working().color);
+		_colorSwatch->setColor(working().color);
 		_colorSwatch->setToolTip((_langEn ? QString("Section color ") : QString::fromUtf8("截面颜色 "))
 			+ working().color.name().toUpper());
 
@@ -2696,10 +2751,16 @@ namespace PostWindow
 		_normalCombo->blockSignals(false);
 		_reverseBtn->setToolTip(_langEn ? QString("Reverse normal") : QString::fromUtf8("平面法向反向"));
 
-		//点行应用钮文案
+		//点行应用钮文案 + 云图拾取条空态/armed 文案
 		_basePoint.apply->setText(_langEn ? QString("Apply") : QString::fromUtf8("应用"));
 		for (int i = 0; i < 3; ++i)
 			_threePoints[i].apply->setText(_langEn ? QString("Apply") : QString::fromUtf8("应用"));
+		for (int i = 0; i <= 3; ++i)
+		{
+			PointField& field = pointFieldAt(i);
+			if (field.pickCtrl != nullptr)
+				field.pickCtrl->setDefultTip(pointPickTip(field.pickCtrl->isPickActive()));
+		}
 
 		//定义方式/几何构型/保留侧 共框单选
 		_definitionChoice->setOptions(_langEn
@@ -2747,6 +2808,18 @@ namespace PostWindow
 	{
 		//面板退出=退出拾取武装态（宿主 setMainWidget 切换/复位时触发）
 		endPick();
+		//还原后处理视口常态拾取（节点模式，mPostViewportPrivate 默认 _pickFilter=5），
+		//避免面板内钳制的 PickNothing 残留影响查询面板等其它拾取入口
+		REBUILD_PostRend* rend = getCVM->getPostRenderWidget();
+		if (rend != nullptr)
+			rend->setPickFilter(mxr::PickFilter::PickMeshNode);
 		mPanelBase::hideEvent(event);
+	}
+
+	void mPostSectionCutPanel::showEvent(QShowEvent* event)
+	{
+		mPanelBase::showEvent(event);
+		//面板可见即钳制未武装拾取（空态/失活态点击模型不产生拾取，用户需求）
+		clampViewportPick();
 	}
 }

@@ -483,7 +483,7 @@ namespace MGUIMesh
 
         QString currentPath = _geoFiles[_currentGeoIndex];
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData)
         {
             _errorMsg = QString("模型加载后无模型数据：%1").arg(currentPath);
@@ -700,7 +700,7 @@ namespace MGUIMesh
 
             if (meshSuffixes.contains(suffix))
             {
-                MechModelData::mModelData* modelData = getCVM->getModelData();
+                ModelData::mModelData* modelData = getCVM->getModelData();
                 if (modelData && modelData->getMeshData())
                 {
                     GlobalMeshMessage::getInstance()->setMeshData(modelData->getMeshData());

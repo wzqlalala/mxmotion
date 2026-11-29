@@ -30,8 +30,7 @@ namespace MechMainWindow
 
 	namespace
 	{
-		// 规则 0：边框 1px、圆角 4px、焦点 2px 为固定常量，不随档位缩放
-		constexpr int kRadius = 4;
+		// 规则 0：边框 1px、焦点 2px 为固定常量；圆角统一取 UiMetrics::zoneRadius
 		constexpr int kDropArrowGlyphWidth = 6;
 		constexpr qreal kDropArrowPenWidth = 1.2;
 
@@ -357,7 +356,7 @@ namespace MechMainWindow
 				painter->setBrush(UiPalette::surface());
 				// 整 rect 填充不留 -1：与 mUiMenu::paintAll 同理，mask/窗口内未绘制
 				// 的 1px 条带会渲染成黑色边线
-				painter->drawRoundedRect(option->rect, kRadius, kRadius);
+				painter->drawRoundedRect(option->rect, UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
 				painter->restore();
 				return;
 			}
@@ -563,20 +562,20 @@ namespace MechMainWindow
 		{
 			p->setPen(Qt::NoPen);
 			p->setBrush(UiPalette::selected());
-			p->drawRoundedRect(rect, kRadius, kRadius);
+			p->drawRoundedRect(rect, UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
 		}
 		else if (hover)
 		{
 			p->setPen(Qt::NoPen);
 			p->setBrush(UiPalette::hover());
-			p->drawRoundedRect(rect, kRadius, kRadius);
+			p->drawRoundedRect(rect, UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
 		}
 		if (focused)
 		{
 			// 键盘焦点：focus 色 2px 内描边（规则 0.2/1.3：向内绘制以免截断，不改变尺寸）
 			p->setPen(QPen(UiPalette::focus(), 2));
 			p->setBrush(Qt::NoBrush);
-			p->drawRoundedRect(rect.adjusted(1, 1, -1, -1), kRadius, kRadius);
+			p->drawRoundedRect(rect.adjusted(1, 1, -1, -1), UiMetrics::zoneRadius(), UiMetrics::zoneRadius());
 		}
 		p->restore();
 	}

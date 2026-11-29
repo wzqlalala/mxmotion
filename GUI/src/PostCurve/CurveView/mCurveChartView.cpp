@@ -1,4 +1,5 @@
 #include "mCurveChartView.h"
+#include <typeinfo>
 #include "../CurveCore/CurveDocument.h"
 #include "../CurveCore/mCurveDocController.h"
 #include "../CurveCore/ChartTypeProfile.h"
@@ -54,6 +55,8 @@ namespace { QElapsedTimer g_perfTimer; qint64 g_perfLast = 0; }
 #include "mCurveReadoutItem.h"
 //刻度生成方式引擎（均匀分步法=精确"刻度总数"个主刻度数字）
 #include "mCurveAxisTickEngine.h"
+#include "mCurveBandLinePolicy.h"
+#include "mCurveBarGeometry.h"
 //副轴自绘条带（多坐标轴；mCurveScaleDraw 亦定义于其头文件，本视图共用）
 #include "mCurveAxisStripWidget.h"
 
@@ -122,7 +125,9 @@ namespace PostCurve
 			using QWidget::QWidget;
 
 			//极坐标画布不画直角边框（原型 05：纯极坐标画布，2026-11-12 轮）；
-			//直角图表维持 1px 闭合矩形（默认开，存量行为不变）
+			//直角图表维持 1px 闭合矩形（默认开，存量行为不变）。颜色=出厂墨色
+			//chartInkColor（20261123 样式改版：与文字/轴刻度同一深灰，不再纯黑），
+			//复数图例外沿用黑框（见 applyPolarDecor 调用点）
 			void setFrameVisible(bool on)
 			{
 				if (_frameVisible == on)
@@ -131,19 +136,28 @@ namespace PostCurve
 				update();
 			}
 
-		protected:
-			void paintEvent(QPaintEvent* event) override
+			void setFrameColor(const QColor& color)
 			{
-				if (!_frameVisible)
+				if (_frameColor == color)
 					return;
-				QPainter p(this);
-				p.setPen(QPen(Qt::black, 1.0));
-				p.drawRect(rect().adjusted(0, 0, -1, -1));
+				_frameColor = color;
+				update();
 			}
 
-		private:
-			bool _frameVisible = true;
-		};
+		protected:
+		void paintEvent(QPaintEvent* event) override
+		{
+			if (!_frameVisible)
+				return;
+			QPainter p(this);
+			p.setPen(QPen(_frameColor, 1.0));
+			p.drawRect(rect().adjusted(0, 0, -1, -1));
+		}
+
+	private:
+		bool _frameVisible = true;
+		QColor _frameColor = chartInkColor();
+	};
 	}
 
 //刻度数字格式化 'g'4（mCurveScaleDraw）与副轴自绘条带共用，见 mCurveAxisStripWidget.h
@@ -299,6 +313,24 @@ namespace PostCurve
 		return true;
 	}
 
+	bool mCurveChartView::queryAnnotationStrategyTarget(int annotationNodeId, int strategy,
+		double offset, double* posX, double* posY)
+	{
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		const int chartId = doc ? doc->chartNodeId(annotationNodeId) : -1;
+		if (chartId <= 0)
+			return false;
+		const mCurveChartView* view = mCurveViewportFactory::getInstance()->chartView(chartId);
+		QPointF center;
+		if (!view || !view->annotationStrategyTarget(annotationNodeId, strategy, offset, center))
+			return false;
+		if (posX)
+			*posX = center.x();
+		if (posY)
+			*posY = center.y();
+		return true;
+	}
+
 	//符号形状映射：模型 symbolStyle -> QwtSymbol::Style
 	//（0无 1圆 2方 3菱 4三角 5十字 6倒三角 7星(五角星) 8交叉 9点，与绘图选项
 	//symbolCombo 一致；7 映射 PlotView 扩展样式 Sym_Star5，由 mPlotSymbol 渲染；
@@ -320,59 +352,22 @@ namespace PostCurve
 		}
 	}
 
-	//页眉/页脚对齐映射：模型 align（0居中/1左/2右，同绘图选项 headerAlign/
-	//footerAlign 下拉经 alignOf 归一后的值）-> Qt 水平对齐
-	static Qt::Alignment bandAlignmentOf(int align)
-	{
-		if (align == 1)
-			return Qt::AlignLeft;
-		if (align == 2)
-			return Qt::AlignRight;
-		return Qt::AlignHCenter;
-	}
-
-	//多级标题字号折算：基准字号依级缩小 4（基准可能来自 QFontDialog 的磅值
-	//选择，像素/磅两种口径都要覆盖；基准字体未显式设字号（pixel/point 均
-	//-1，如老文档的默认 QFont）时按 QFontInfo 解析出的实际渲染字号递减，
-	//否则各级原样返回会退化成同字号）
-	QFont scaledLevelFont(const QFont& base, int delta)
-	{
-		QFont f = base;
-		if (f.pixelSize() > 0)
-			f.setPixelSize(qMax(1, f.pixelSize() - delta));
-		else if (f.pointSizeF() > 0)
-			f.setPointSizeF(qMax<qreal>(1.0, f.pointSizeF() - delta));
-		else
-		{
-			QFontInfo info(f);
-			if (info.pixelSize() > 0)
-				f.setPixelSize(qMax(1, info.pixelSize() - delta));
-		}
-		return f;
-	}
-
-	//该级标题字体：属性页显式选择过（≠"未选"的默认字体值）用所选值，否则
-	//按一级字号递减。判据必须用默认字体值整体比较——family() 对未设族名的
-	//字体返回的是解析出的应用默认族名（如 SimSun，非空），不能用作"未选"判据
-	//（否则未选的二级/三级都按默认 9pt 渲染，小且同级同字号）
-	QFont levelFontOf(const QFont& base, const QFont& chosen, int delta)
-	{
-		static const QFont kUnsetFont;
-		if (chosen == kUnsetFont)
-			return scaledLevelFont(base, delta);
-		return chosen;
-	}
+	//对齐映射 bandAlignmentOf 与各级字号折算（levelFontStep/scaledLevelFont/
+	//levelFontOf）已抽到 mCurveBandLinePolicy.h（inline 纯函数，无头可测）
+	using PostCurve::bandAlignmentOf;
 
 	//页眉/页脚多级标题按行分级（"编辑字符"弹窗按行输入）：第 1 行=一级标题
 	//（一级字体原样），第 2 行=二级标题，第 3 行起恒为三级标题（行数不限）；
-	//各级字体取模型 font2/font3（未选按一级字号依级缩小 4：二级 -4/三级 -8），
-	//各行共用模型对齐方式（属性页显示组"对齐方式"统一控制），空行保留占位
-	//（空文本整条隐藏由调用方与引擎兜底）。
-	//color/bold：逐行文字颜色与加粗（引擎 PageBandLine::color 能力）——选中态
-	//下发主题蓝+加粗、未选中下发模型色（颜色字段由调用方算好，含无效兜底）
+	//各级字体取模型 font2/font3（未选按一级字号依级等比缩小，见
+	//scaledLevelFont），各行共用模型对齐方式（属性页显示组"对齐方式"统一
+	//控制），空行保留占位（空文本整条隐藏由调用方与引擎兜底）。
+	//color：逐行文字颜色（引擎 PageBandLine::color 能力）——选中态仅下发主题蓝、
+	//不加粗（20261125 拍板：页眉/页脚/轴标题选中只变色），未选中下发模型色（颜色
+	//字段由调用方算好，含无效兜底）。强调行（emphLine）的加粗是表头层级的模型
+	//语义，与选中态无关
 	QVector<PlotView::PageBandLine> bandLinesOf(const QString& text,
 		const QFont& baseFont, const QFont& chosenFont2, const QFont& chosenFont3,
-		Qt::Alignment align, const QColor& color = QColor(), bool bold = false, int emphLine = -1)
+		Qt::Alignment align, const QColor& color = QColor(), int emphLine = -1)
 	{
 		QVector<PlotView::PageBandLine> lines;
 		const QStringList rows = text.split(QLatin1Char('\n'));
@@ -381,20 +376,8 @@ namespace PostCurve
 			PlotView::PageBandLine line;
 			line.text = rows.at(i);
 			line.align = align;
-			//强调行（需求02表头层级）：加粗+一级字号+2 放大；显式选过二级字体用所选值
-			if (i == emphLine)
-			{
-				line.font = levelFontOf(baseFont, chosenFont2, -2);
-				line.font.setBold(true);
-			}
-			else if (i == 1)
-				line.font = levelFontOf(baseFont, chosenFont2, 4);
-			else if (i >= 2)
-				line.font = levelFontOf(baseFont, chosenFont3, 8);
-			else
-				line.font = baseFont;
-			if (bold)
-				line.font.setBold(true);
+			//强调行+行序分级：策略在 mCurveBandLinePolicy.h（bandLineFontOf，无头可测）
+			line.font = bandLineFontOf(i, baseFont, chosenFont2, chosenFont3, emphLine);
 			line.color = color;
 			lines.append(line);
 		}
@@ -799,10 +782,11 @@ namespace PostCurve
 		//本视图只按模型下发文本/字体/对齐
 		_plot = new PlotView::mPlotView(this);
 		//画布外（轴刻度数字所在的边距区）默认是窗口灰底，这里显式刷白；
-		//rebuild() 时随图表背景色 kBackgroundColor 同步重设
+		//20261124 起边距区恒白（背景色只进绘图区），rebuild() 同口径重设
 		_plot->setMarginBackground(Qt::white);
-		//视图自身的边距区（右侧副轴条带所在的外扩区）同步刷白，与引擎边距区
-		//同色；rebuild() 时同样随图表背景色重设
+		//视图自身的边距区（右侧副轴条带所在的外扩区）与引擎边距区同色。实际
+		//铺底在 paintEvent（见其头文件注释），这里的 autofill/调色板只是无样式表
+		//抛光环境下的等价兜底；rebuild() 同口径恒白重设
 		setAutoFillBackground(true);
 		QPalette viewPal = palette();
 		viewPal.setColor(QPalette::Window, Qt::white);
@@ -895,7 +879,7 @@ namespace PostCurve
 		//手工 static_cast<QFrame*>(canvas()) 会写坏控件内存在首次绘制时崩溃
 		_plot->setFrameStyle(QFrame::Box);
 
-	//图例字体加粗对齐原型：随 applyLegend 统一下发（模型字体+加粗），此处不再单独设置
+	//图例字体随 applyLegend 按模型统一下发（默认=出厂 10px 常规体），此处不再单独设置
 
 		mCurveDocController* controller = mCurveDocController::getInstance();
 		connect(controller, &mCurveDocController::sig_nodeAdded, this, &mCurveChartView::onNodeAdded);
@@ -969,6 +953,9 @@ namespace PostCurve
 	//画布双击的样式窗口路径一并关闭（本模块未绑定样式窗口，避免无效告警）
 	_plot->setLegendClickTogglesEnable(false);
 	_plot->setDoubleClickEnabled(false);
+	//图例上鼠标指针保持画布静息指针（十字光标开启=隐藏，否则箭头），不切手型
+	//（20261123 用户拍板：图例悬停/按下/拖拽均不变手型图标）
+	_plot->setLegendHandCursorEnabled(false);
 
 	//画布事件过滤（后装先执行：先于引擎过滤器看到画布事件）
 	ensureCanvasFilter();
@@ -986,9 +973,13 @@ namespace PostCurve
 		if (curveId > 0)
 			emit sig_requestEditorPopup(curveId, mapToGlobal(QPoint(12, 12)));
 	});
-	//图内-用户自定义图例拖拽结束 -> 悬浮位置回写模型（posX/posY，画布百分比
-	//0-100）。不回写的话，之后任何触发图例重应用的操作（改属性/重选节点等）
-	//都会按模型里的旧坐标把图例拉回拖拽前的位置
+	//图内图例拖拽结束 -> 落点回写模型（20261125 拍板：图例在图内即可左键拖拽，
+	//引擎 moveBy 首次拖拽已把四角位置转 Floating 并上报画布百分比 0-100）。
+	//除 posX/posY 外同步写 position=4（图内-用户自定义）并关掉自动定位——
+	//再激活图例属性时显示未勾选自动定位+图内-用户自定义+XY 坐标；不回写的
+	//话，之后任何触发图例重应用的操作（改属性/重选节点等）都会按模型里的
+	//旧位置把图例拉回拖拽前。四项属性同宏提交：一次拖拽一个撤销单元
+	//（setNodeProperty 对值未变的属性不产生命令）
 	connect(_plot, &PlotView::mPlotView::legendFloatingMoved, this, [this](double pctX, double pctY)
 	{
 		const int legendId = legendNodeId();
@@ -997,8 +988,13 @@ namespace PostCurve
 		mCurveDocController* controller = mCurveDocController::getInstance();
 		if (!controller->canSelectNode(legendId))
 			return;
+		QUndoStack* stack = controller->undoStack();
+		stack->beginMacro(QStringLiteral("移动图例"));
+		controller->setNodeProperty(legendId, CurveProp::kAutoPosition, false);
+		controller->setNodeProperty(legendId, CurveProp::kPosition, 4);
 		controller->setNodeProperty(legendId, CurveProp::kPosX, pctX * 100.0);
 		controller->setNodeProperty(legendId, CurveProp::kPosY, pctY * 100.0);
+		stack->endMacro();
 	});
 	//画布右键（含图例区域）：命中图例项/曲线时弹上下文菜单。下面板画布的
 	//ContextMenu 由引擎过滤器以"下面板画布局部"坐标透传本信号，上面板则是
@@ -1037,8 +1033,8 @@ namespace PostCurve
 				if (lowerQwt->canvas())
 					lowerQwt->canvas()->removeEventFilter(this);
 			}
-			//页眉/页脚条带过滤器一并摘除（销毁期防御，同画布；分支本身只认
-			//MouseButtonDblClick，此处为对称保险）
+			//页眉/页脚条带过滤器一并摘除（销毁期防御，同画布；分支本身只认左键
+			//双击与右键按下，此处为对称保险）
 			if (QWidget* w = _headerBandWgt.data())
 				w->removeEventFilter(this);
 			if (QWidget* w = _footerBandWgt.data())
@@ -1060,10 +1056,8 @@ namespace PostCurve
 		//极坐标画布接管图元同为自管，随析构一并摘除
 		clearPolarItems();
 		//频率红线游标同为自管，随析构一并摘除（不 replot，析构期静默摘除）
-		delete _freqCursorTop;
-		_freqCursorTop = nullptr;
-		delete _freqCursorBottom;
-		_freqCursorBottom = nullptr;
+		delete _freqCursorOverlay;
+		_freqCursorOverlay = nullptr;
 		//编辑曲线覆盖层（截取段曲线/裁剪线）同为旁路自管，一并先于引擎销毁
 		clearEditOverlay();
 		//副轴自绘条带同为视图自管（布局边距随析构失效，先于引擎销毁）
@@ -1219,6 +1213,17 @@ namespace PostCurve
 						return true;
 					}
 					_dragAnnotationId = -1;   //左键已放开（防御，正常走 Release）
+				}
+				//基准线拖动中：实时改渲染项线位（不进模型，无撤销垃圾）；消费
+				//移动，不触发 hover/十字线/图例语义
+				if (_dragBaselineId >= 0)
+				{
+					if (static_cast<QMouseEvent*>(event)->buttons() & Qt::LeftButton)
+					{
+						moveBaselineDrag(normPos(static_cast<QMouseEvent*>(event)->pos()));
+						return true;
+					}
+					_dragBaselineId = -1;   //左键已放开（防御，正常走 Release）
 				}
 				//编辑曲线：拖拽中的裁剪线实时更新范围（工厂钳制+广播：视窗线/
 				//截取段与浮动窗口输入同步刷新）；悬停裁剪线切换拖拽光标。
@@ -1394,13 +1399,19 @@ namespace PostCurve
 					}
 					else
 					{
-						//单击基准线选中（基准线 Z50 在曲线上层，先于曲线判定；树/参数栏
-						//经选择中枢联动，数据隔离同注释）
+						//单击基准线选中+按下拖动（基准线 Z50 在曲线上层，先于曲线
+						//判定；树/参数栏经选择中枢联动，数据隔离同注释）：左键按下
+						//即选中并进入拖动（命中带仅 kBaselineHitPx 像素，按下即是
+						//明确意图；单击不动松手=纯选中不提交，无空撤销项）。按下
+						//不消费：画布仍收点击激活所在 MDI 视口
 						const int baselineId = hitBaseline(normPos(me->pos()));
 						if (baselineId > 0)
 						{
 							if (mCurveDocController::getInstance()->canSelectNode(baselineId))
+							{
 								mCurveDocController::getInstance()->setCurrentNodeId(baselineId);
+								startBaselineDrag(baselineId, normPos(me->pos()));
+							}
 						}
 						else
 						{
@@ -1417,9 +1428,11 @@ namespace PostCurve
 							}
 						}
 						//NVH 模态贡献量：画布左键取 X 吸附最近数据点，广播频率拾取
-						//（面板按产出集合过滤并三路回写；视图态红线不进命令栈；
-						//极坐标画布相位非频率，跳过广播）
-						if (!isPolarChart())
+						//（面板按累计联动集合过滤并三路回写；视图态红线不进命令栈）。
+						//仅频域图广播——极坐标角域相位非频率（design D5 既有守卫）；
+						//柱状 X=类目索引 0..N-1，索引曾混入频率态把红线画进柱丛
+						//（2026-11-19 真机 bug 裁定：拾取只限频域图，柱状不广播）
+						if (!isPolarChart() && !isBarChart())
 							emit sig_canvasFrequencyPicked(
 								snapToNearestDataX(qwt->canvasMap(QwtPlot::xBottom)
 									.invTransform(normPos(me->pos()).x())));
@@ -1517,6 +1530,14 @@ namespace PostCurve
 					finishAnnotationDrag();
 					return true;
 				}
+				//基准线拖动结束：最终线位一次提交（单命令可撤销）；消费避免松手
+				//触发点选语义（如拖完停在曲线上误选曲线）
+				if (_dragBaselineId >= 0
+					&& static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+				{
+					finishBaselineDrag();
+					return true;
+				}
 				break;
 
 			default:
@@ -1574,8 +1595,8 @@ namespace PostCurve
 			{
 			case QEvent::MouseButtonDblClick:
 			{
-				//标题带命中 -> 激活轴属性编辑器：经选择中枢选中轴节点（标题主题蓝+
-				//加粗、树回选、参数栏换轴页均由 sig_currentNodeChanged 闭环），再请求
+			//标题带命中 -> 激活轴属性编辑器：经选择中枢选中轴节点（标题变主题蓝、
+			//树回选、参数栏换轴页均由 sig_currentNodeChanged 闭环），再请求
 				//弹窗（视窗左上角，同曲线双击）
 				QMouseEvent* me = static_cast<QMouseEvent*>(event);
 				bool titleHit = false;
@@ -1629,15 +1650,30 @@ namespace PostCurve
 		{
 			//--- 页眉/页脚条带（引擎自绘控件，画布之外）交互 ---
 			//左键双击 = 选中 Header/Footer 节点并请求弹属性编辑器（视窗左上角，
-			//同轴标题双击先例）：经选择中枢选中（条带文字主题蓝+加粗、树回选、
+			//同轴标题双击先例）：经选择中枢选中（条带文字变主题蓝、树回选、
 			//参数栏换页均由 sig_currentNodeChanged 闭环），弹窗页未注册
 			//Header/Footer 类型按既有回退策略落参数栏页。条带隐藏（不可见/无
 			//文本）时 Qt 不向隐藏控件派发鼠标事件，不会进入本分支；
-			//非左键双击放行走默认处理
+			//其余按键/事件放行走默认处理
+			const bool headerBand = (watched == _headerBandWgt);
+			//右键按下 = 页眉/页脚菜单（仅"编辑"，同图例空白区域右键）；三维图
+			//无 Header/Footer 节点（bandNodeId<=0）时不弹、放行
+			if (event->type() == QEvent::MouseButtonPress
+				&& static_cast<QMouseEvent*>(event)->button() == Qt::RightButton)
+			{
+				const int bandId = bandNodeId(headerBand
+					? CurveNodeType::Header : CurveNodeType::Footer);
+				if (bandId > 0)
+				{
+					onBandContextMenu(bandId,
+						static_cast<QMouseEvent*>(event)->globalPos());
+					return true;   //消费右键按下（不透传引擎）
+				}
+			}
 			if (event->type() == QEvent::MouseButtonDblClick
 				&& static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
 			{
-				const int bandId = bandNodeId(watched == _headerBandWgt
+				const int bandId = bandNodeId(headerBand
 					? CurveNodeType::Header : CurveNodeType::Footer);
 				if (bandId > 0
 					&& mCurveDocController::getInstance()->canSelectNode(bandId))
@@ -1745,17 +1781,19 @@ namespace PostCurve
 	ensureEngineCurveKeys();
 
 	//图表级外观：背景色走 PlotSettings（图表属性编辑器"高级"组，引擎已有字段；
-	//网格色在各轴 applyAxis 按图表节点下发）
+	//网格色在各轴 applyAxis 按图表节点下发）。20261124 起对齐参考软件：背景色
+	//只作用于坐标轴内侧绘图区（引擎 canvas QSS），画布外边距区（刻度数字/轴
+	//标题/页眉页脚条带/图例外圈）恒白不随背景色变
 	PlotView::PlotSettings ps = _plot->getPlotSettings();
 	ps.backgroundColor = chart->chart.backgroundColor;
 	_plot->setPlotSettings(ps);
-	//画布外边距区（引擎默认窗口灰底）同步图表背景色，与画布同色
-	_plot->setMarginBackground(chart->chart.backgroundColor);
-	//视图自身边距区（右侧副轴条带所在的外扩区）同色（构造时已开 autofill）
+	_plot->setMarginBackground(QColor(Qt::white));
+	//视图自身边距区（右侧副轴条带所在的外扩列）同为白：paintEvent 铺底取
+	//_viewBackground（调色板 autofill 仅作无样式表抛光环境的兜底，见构造）
+	_viewBackground = QColor(Qt::white);
 	{
 		QPalette viewPal = palette();
-		viewPal.setColor(QPalette::Window, chart->chart.backgroundColor.isValid()
-			? chart->chart.backgroundColor : QColor(Qt::white));
+		viewPal.setColor(QPalette::Window, _viewBackground);
 		setPalette(viewPal);
 	}
 
@@ -1847,8 +1885,14 @@ namespace PostCurve
 		}
 		QString midLabel;
 		if (y1Node && y1Node->axis.titleVisible)
-			midLabel = resolveBandTemplate(y1Node->axis.title,
-				firstVisibleCurveSeries(doc, _chartId));
+		{
+			//空图表兜底（20261123 拍板）：无可见曲线时共享标签位回落"Y Axis"，
+			//与轴标题默认名同规（模板无解析上下文，原样残留不入空载形态）
+			midLabel = hasVisibleCurve()
+				? resolveBandTemplate(y1Node->axis.title,
+					firstVisibleCurveSeries(doc, _chartId))
+				: QStringLiteral("Y Axis");
+		}
 		_plot->setComplexYLabelText(midLabel.trimmed());
 	}
 	//图例最后应用：自动定位按曲线的最终像素位置评估四角遮挡（优先右上）
@@ -1857,6 +1901,37 @@ namespace PostCurve
 	//副轴最后应用（多坐标轴）：引擎上/右轴复位 -> 首枚副轴走原生轴（fit 已按
 	//挂轴曲线算好范围）-> 第2枚起自绘条带（镜像同侧原生轴范围）-> 条带排布
 	applySecondaryAxes();
+
+	//空图表兜底（20261123 拍板，对齐参考软件空载形态"图表为空"）：无可见曲
+	//线时引擎四轴范围回落 -10..10（旧行为=无数据保持当前范围，上一份数据的
+	//范围如 Y 7.75..60/X 1..300 会残留空图；副轴原生轴刚被 applySecondaryAxes
+	//内 applyAxis 重置为引擎自动档，此处统一拉回）。非线性刻度模型轴不重置
+	//（log/dB 刻度空间 -10..10 非法定义域）；曲线回归随重建按模型重新下发，
+	//视图态不落模型。极坐标画布已接管（范围定死 [-1.05,1.05]）不参与
+	if (!hasVisibleCurve() && chart->chart.chartType != 3)
+	{
+		struct EmptyAxisFit { AxisId id; CurveNodeType type; };
+		const EmptyAxisFit emptyFits[] = {
+			{ AxisId::X_Bottom, CurveNodeType::XAxis },
+			{ AxisId::Y_Left, CurveNodeType::YAxis },
+			{ AxisId::X_Top, CurveNodeType::XAxis2 },
+			{ AxisId::Y_Right, CurveNodeType::YAxis2 },
+		};
+		for (const EmptyAxisFit& fit : emptyFits)
+		{
+			if (axisScaleModeOf(fit.type) != 0)
+				continue;
+			AxisSettings as = _plot->getAxisSettings(fit.id);
+			as.autoScale = false;
+			as.min = -10.0;
+			as.max = 10.0;
+			as.logPreTransform = false;
+			_plot->updateAxisRange(fit.id, as);
+		}
+		//自绘副轴条带重镜像 + 轴属性页最小/最大值回显随 -10..10 联动
+		onViewRangeChanged();
+		notifyAxisDisplayRanges();
+	}
 
 	//视图恢复：数据形态（刻度模式/计权/图表类型）未变且重建前已有可见曲线时，
 	//把"用户缩放过"的轴恢复到重建前的分隔（样式/标题/增删曲线等纯外观变更
@@ -1874,8 +1949,20 @@ namespace PostCurve
 		{
 			const int axes[] = { QwtPlot::xBottom, QwtPlot::yLeft, QwtPlot::xTop, QwtPlot::yRight };
 			for (int k = 0; k < 4; ++k)
-				if (!savedAuto[k])   //仅恢复用户缩放过（非自动范围）的轴
+				if (!savedAuto[k])
+				{
+					// [XSYNC-PROBE] 临时探针
+					FILE* pf = fopen("C:/Users/wubo/AppData/Local/Temp/nvh_ui_measure/xsync_probe.log", "a");
+					if (pf)
+						fprintf(pf, "restore axis=%d savedAuto=%d savedDiv=[%s, %s] curUpper=[%s, %s]\n",
+							k, (int)savedAuto[k],
+							QString::number(savedDiv[k].lowerBound(), 'g', 17).toUtf8().constData(),
+							QString::number(savedDiv[k].upperBound(), 'g', 17).toUtf8().constData(),
+							QString::number(qwt->axisScaleDiv(axes[k]).lowerBound(), 'g', 17).toUtf8().constData(),
+							QString::number(qwt->axisScaleDiv(axes[k]).upperBound(), 'g', 17).toUtf8().constData()),
+						fclose(pf);
 					qwt->setAxisScaleDiv(axes[k], savedDiv[k]);
+				}
 		}
 		//恢复用户缩放后原生轴范围已变：自绘副轴条带重镜像一次（条带在
 		//applySecondaryAxes 时镜像的是重建中按数据重算的范围），保持各轴一致
@@ -1890,7 +1977,7 @@ namespace PostCurve
 	applyFrequencyCursorVisuals();
 	//基准线 hover 高亮同样被重置（applyBaseline 写回模型值），重放
 	applyBaselineHoverVisuals();
-	//轴标题外观同样被重置为模型值，轴激活态（主题蓝+加粗）需重放
+	//轴标题外观同样被重置为模型值，轴激活态（标题主题蓝）需重放
 	applyAxisTitleHighlight();
 	//编辑曲线会话覆盖层重放：重建把引擎曲线画笔回满不透明度并清了注册表，
 	//压暗需重做；旁路图元（截取段/裁剪线）不经引擎清理仍在，重采样即可
@@ -1973,12 +2060,9 @@ namespace PostCurve
 			//原始值，位置仍取存活点变换坐标；映射不中回退变换值兜底。
 			//格式='g' 4 位无 + 号（2026-11-11 需求 05 定稿：-1245/681.8/5.098e-06
 			//——带 + 号系 Note 行/曲线点标注口径，柱标注不适用）
-			const double raw = aligned
-				? barSeries->yData.at(i)
-				: (barSeries->xData.indexOf(xs.at(i)) >= 0
-					? barSeries->yData.at(barSeries->xData.indexOf(xs.at(i)))
-					: ys.at(i));
-			texts << QString::number(raw, 'g', 4);
+			//取值规则在纯函数 barLabelRawValue/barLabelText（mCurveBarGeometry.h，无头可测）
+			const double raw = barLabelRawValue(barSeries->xData, barSeries->yData, xs, ys, i, aligned);
+			texts << barLabelText(raw);
 		}
 		_barLabelItem->setBarData(xs, ys, texts);
 	}
@@ -1995,6 +2079,14 @@ namespace PostCurve
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
 		CurveNode* chartNode = doc->node(_chartId);
 		return chartNode && chartNode->chart.chartType == 3;
+	}
+
+	//柱状画布判定（实现见头文件注释：X=类目索引非频率轴，不参与频率拾取/红线联动）
+	bool mCurveChartView::isBarChart() const
+	{
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		CurveNode* chartNode = doc->node(_chartId);
+		return chartNode && chartNode->chart.chartType == 1;
 	}
 
 	//画布点选命中：极坐标向量端点查询（坐标=画布局部，与 draw 的 canvasRect
@@ -2042,12 +2134,18 @@ namespace PostCurve
 		if (!chartNode || chartNode->chart.chartType != 3)
 		{
 			clearPolarItems();
-			//非极坐标图：直角边框恢复（极坐标轮关闭；本函数随每次重建回放，
-			//两向幂等）。成员以 QPointer<QWidget> 持有（匿名命名空间类不入
-			//头文件），调用点在本 .cpp 类定义之后，下行转型安全
+			//非极坐标图：直角边框恢复并按图表形态取色（极坐标轮关闭；本函数随
+			//每次重建回放，两向幂等）。成员以 QPointer<QWidget> 持有（匿名命名
+			//空间类不入头文件），调用点在本 .cpp 类定义之后，下行转型安全。
+			//复数图下面板边框由引擎 LowerCanvas 绘制（固定黑色），为保持上下面板
+			//同色，复数图沿用黑框；其余图表=出厂墨色（20261123 样式改版）
 			if (_borderOverlay)
-				static_cast<BorderOverlay*>(_borderOverlay.data())
-					->setFrameVisible(true);
+			{
+				auto* overlay = static_cast<BorderOverlay*>(_borderOverlay.data());
+				overlay->setFrameColor(chartNode && chartNode->chart.chartType == 2
+					? QColor(Qt::black) : chartInkColor());
+				overlay->setFrameVisible(true);
+			}
 			return;
 		}
 		//极坐标画布独占（原型 05：纯极坐标画布，2026-11-12 轮）：直角轴
@@ -2384,17 +2482,17 @@ namespace PostCurve
 				angleLabels << polarTickLabelText(360.0 * k / nAngles,
 					x1Node->axis.labelFormat, x1Node->axis.precision);
 			_polarFrameItem->setAngleLabels(angleLabels);
-			_polarFrameItem->setAngleLabelFont(x1Node->axis.labelFont);
+			_polarFrameItem->setAngleLabelFont(effectiveTickLabelFont(x1Node->axis));
 			_polarFrameItem->setAngleLabelColor(
 				x1Node->axis.titleColor.isValid()
-					? x1Node->axis.titleColor : QColor(Qt::black));
+					? x1Node->axis.titleColor : chartInkColor());
 			_polarFrameItem->setAngularVisible(x1Node->axis.visible);
 		}
 		else
 		{
 			_polarFrameItem->setAngleLabels(QStringList());
 			_polarFrameItem->setAngleLabelFont(QFont());
-			_polarFrameItem->setAngleLabelColor(QColor(Qt::black));
+			_polarFrameItem->setAngleLabelColor(chartInkColor());
 			_polarFrameItem->setAngularVisible(true);
 		}
 		_polarFrameItem->setRadialVisible(y1Node->axis.visible);
@@ -2404,7 +2502,7 @@ namespace PostCurve
 			: QString());
 		_polarFrameItem->setTitleFont(y1Node->axis.titleFont);
 		_polarFrameItem->setTitleColor(y1Node->axis.titleColor);
-		_polarFrameItem->setLabelFont(y1Node->axis.labelFont);
+		_polarFrameItem->setLabelFont(effectiveTickLabelFont(y1Node->axis));
 		_polarFrameItem->setGridColor(chartNode->chart.gridColor);
 
 		//向量层：可见曲线逐条入列（树序=图例载体序；条目 nodeId 供高亮对号）
@@ -2435,10 +2533,10 @@ namespace PostCurve
 			e.nodeId = childId;
 			e.name = c->series.name;
 			//链形态成员判定（spec：各模态贡献向量按序相连；Response/Others 恒
-			//独立射线——2026-11-12 裁定。判定走产出链名称契约："<值> :Response"/
-			//"<值> :Others" 之外的曲线一律链成员）
-			e.chainLink = !e.name.contains(QStringLiteral(":Response"))
-				&& !e.name.contains(QStringLiteral(":Others"));
+			//独立射线——2026-11-12 裁定。判定单源 polarChainMemberName：纯名字
+			//"Response"/"Others"（面板壳）与"<值> :Response"/"<值> :Others"（模态壳）
+			//两套名称契约之外的曲线一律链成员）
+			e.chainLink = polarChainMemberName(e.name);
 			e.color = c->series.color;
 			e.lineWidth = c->series.lineWidth;
 			e.lineStyle = c->series.lineStyle;
@@ -2482,53 +2580,34 @@ namespace PostCurve
 	}
 
 	//特定频率红线游标（NVH 模态贡献量，视图态不进命令栈）：freq<0 摘除；否则
-	//值回写+上/复数下面板挂载重放。缩放/刻度切换经数据坐标映射天然保持
+	//值回写。缩放/刻度/布局变化由 overlay paintEvent 现算映射天然保持
 	void mCurveChartView::setFrequencyCursor(double freq)
 	{
 		_freqCursorX = freq;
 		applyFrequencyCursorVisuals();
-		if (QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr)
-			qwt->replot();
-		if (QwtPlot* lowerQwt = _plot ? _plot->getLowerQwtPlot() : nullptr)
-			lowerQwt->replot();
 	}
 
-	//游标重放（rebuild 尾部）：复数下面板随重建销毁重建，底部游标重挂新面板
-	//（attach 换绑；旧面板析构已自行 detach）；非复数模式底部游标摘除
+	//游标重放（rebuild 尾部）：overlay 挂渲染引擎（上下 QwtPlot 共同父），复数
+	//下面板随重建销毁重建，经 setLowerPlot 换绑（QPointer 防悬空）；非复数
+	//模式退化为只覆盖上面板 canvas 全高
 	void mCurveChartView::applyFrequencyCursorVisuals()
 	{
 		if (_freqCursorX < 0.0)
 		{
-			delete _freqCursorTop;
-			_freqCursorTop = nullptr;
-			delete _freqCursorBottom;
-			_freqCursorBottom = nullptr;
+			delete _freqCursorOverlay;
+			_freqCursorOverlay = nullptr;
 			return;
 		}
-		if (QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr)
-		{
-			if (_freqCursorTop == nullptr)
-			{
-				_freqCursorTop = new mCurveFrequencyCursor();
-				_freqCursorTop->attach(qwt);
-			}
-			_freqCursorTop->setXValue(_freqCursorX);
+		QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr;
+		if (qwt == nullptr)
+			return;
+		if (_freqCursorOverlay == nullptr || _freqCursorOverlay->parentWidget() != _plot)
+		{	//首次挂载或引擎对象更换后重挂（父=上下 QwtPlot 共同父，一条线贯穿）
+			delete _freqCursorOverlay;
+			_freqCursorOverlay = new mCurveFrequencyCursor(_plot, qwt);
 		}
-		QwtPlot* lowerQwt = _plot ? _plot->getLowerQwtPlot() : nullptr;
-		if (lowerQwt != nullptr)
-		{
-			if (_freqCursorBottom == nullptr)
-			{
-				_freqCursorBottom = new mCurveFrequencyCursor();
-				_freqCursorBottom->attach(lowerQwt);
-			}
-			_freqCursorBottom->setXValue(_freqCursorX);
-		}
-		else if (_freqCursorBottom != nullptr)
-		{
-			delete _freqCursorBottom;
-			_freqCursorBottom = nullptr;
-		}
+		_freqCursorOverlay->setLowerPlot(_plot->getLowerQwtPlot());
+		_freqCursorOverlay->setXValue(_freqCursorX);
 	}
 
 	//画布点选 X 吸附（NVH 模态贡献量）：首条可见曲线 xData 最近点（线性扫
@@ -2718,9 +2797,9 @@ namespace PostCurve
 				if (QWidget* canvas = qwt->canvas())
 					canvasW = qMax(1, canvas->width());
 			}
-			//类目槽宽（D4）：画布宽/类目数
-			const double slotW = canvasW / qMax(1, xs.size());
-			cs.barWidth = qBound(2.0, slotW * 0.6, slotW * 0.8);
+			//类目槽宽（D4，纯函数 barSlotWidth/barWidthOfSlot）：画布宽/类目数，柱宽
+			//钳 [2px, 槽宽×0.8]
+			cs.barWidth = barWidthOfSlot(barSlotWidth(canvasW, xs.size()));
 			//柱基按轴域锚定（任务 3.3/D6）：线性=零基线（正上负下）；对数/dB=
 			//轴域下限——取数据最小值下探一个十倍程（decadeWidthOf 与刻度引擎
 			//同源），基线低于轴底由画布裁剪兜底，柱呈现为"自轴底升起"。恒关
@@ -2728,22 +2807,7 @@ namespace PostCurve
 			//真机"柱自轴顶悬垂"缺陷根因——log10(<1) 全负、auto 规则 maxY<0→maxY
 			//把基线锚到最靠近 0 的负值，柱从高处垂下）
 			cs.barAutoBase = false;
-			const int yModeBar = axisScaleModeOf(CurveNodeType::YAxis);
-			if (yModeBar == 0)
-			{
-				cs.barBaseValue = 0.0;   //线性/ %Plot：零基线，正上负下
-			}
-			else
-			{
-				double yMin = std::numeric_limits<double>::max();
-				for (double v : ys)
-				{
-					if (qIsFinite(v) && v < yMin)
-						yMin = v;
-				}
-				cs.barBaseValue = (yMin < std::numeric_limits<double>::max())
-					? yMin - decadeWidthOf(yModeBar) : 0.0;
-			}
+			cs.barBaseValue = barBaseAnchorValue(axisScaleModeOf(CurveNodeType::YAxis), ys);   //D6 纯函数
 		}
 		_plot->setCurveStyle(engineKey, cs);
 	}
@@ -2965,11 +3029,26 @@ namespace PostCurve
 	//{y.MX*} 等无引用占位符按本图表首条可见曲线解析，非模板文本原样。
 	//titleOverride 非空时优先（复数图上面板轴标题=面板分量名，随显示格式
 	//派生，不取节点标题）
-	as.title = a.titleVisible
-		? (titleOverride.isEmpty()
-			? resolveBandTemplate(a.title, firstVisibleCurveSeries(doc, _chartId))
-			: titleOverride)
-		: QString();
+	//空图表兜底（20261123 拍板，对齐参考软件空载形态）：无可见曲线时轴标题
+	//回落默认名（X 侧"X Axis"/Y 侧"Y Axis"）——标题模板占位符无曲线解析上
+	//下文会原样残留（{p2w1c1.y.MXDatatype} 等），参考软件空载图表轴名即默
+	//认名（优先于 titleOverride：复数面板分量名空载同样不适用）
+	const bool emptyChart = !hasVisibleCurve();
+	if (emptyChart)
+	{
+		const bool engineAxisIsX = (engineAxis == AxisId::X_Bottom
+			|| engineAxis == AxisId::X_Top);
+		as.title = a.titleVisible
+			? (engineAxisIsX ? QStringLiteral("X Axis")
+				: QStringLiteral("Y Axis"))
+			: QString();
+	}
+	else
+		as.title = a.titleVisible
+			? (titleOverride.isEmpty()
+				? resolveBandTemplate(a.title, firstVisibleCurveSeries(doc, _chartId))
+				: titleOverride)
+			: QString();
 	//复数图：分量令牌（MAG|/PHA|/...）合并渲染后无区分意义，轴标题同页眉/图例去令牌
 	if (complexChart)
 		as.title = complexDisplayName(as.title);
@@ -2982,9 +3061,15 @@ namespace PostCurve
 		//replot 不再在原始值空间上跑十倍刻度引擎（实测百万刻度卡死）
 		as.logPreTransform = (a.scaleMode != 0);
 		as.titleFont = a.titleFont;
-		as.labelFont = a.labelFont;
+		//刻度数字字体：模型默认构造（=未显式选择）按出厂默认渲染，用户选过用
+		//所选值（effectiveTickLabelFont）
+		as.labelFont = effectiveTickLabelFont(a);
+		//轴刻度线/刻度数字墨色（20261123 样式改版）：与文字、画布边框同一出厂墨色
+		//（模型无对应属性项，为渲染层固定观感；引擎缺省为纯黑）
+		as.axisColor = chartInkColor();
+		as.labelColor = chartInkColor();
 		//网格：主轴常开（对齐原型：1px 实线网格），副轴不画（主轴已画，再画叠出双线）；
-		//网格色读所属图表节点（图表属性编辑器"高级"组），取不到图表节点时退回默认浅灰
+		//网格色读所属图表节点（图表属性编辑器"高级"组），取不到图表节点时退回出厂默认网格色
 		//极坐标接管画布（chartType=3）：直角主/次网格一律不画（需求 04 原型卡上
 		//只有极坐标底图，2026-11-12 真机复验实锤 8 竖 5 横直角网格残留）
 		const bool isPrimary = (engineAxis == AxisId::X_Bottom || engineAxis == AxisId::Y_Left);
@@ -3002,7 +3087,7 @@ namespace PostCurve
 				|| (a.scaleMode != 0 && a.decadeMinorCount > 0))
 			&& !polarChart;
 		//主/次网格样式统一：颜色取所属图表的网格色，1px 实线
-		QColor gridColor(220, 220, 220);
+		QColor gridColor = chartDefaultGridColor();
 		if (CurveNode* chartNode = doc->node(_chartId))
 			gridColor = chartNode->chart.gridColor;
 		as.majorGridColor = gridColor;
@@ -3117,9 +3202,36 @@ namespace PostCurve
 				const QwtScaleDiv div = lowerQwt->axisScaleDiv(qwtAxis);
 				if (div.lowerBound() < div.upperBound())
 				{
+				// [XSYNC-PROBE] 临时探针（定位双面板 X 域发散，定位后移除）
+				{
+					// [XSYNC-PROBE] 临时探针
+					FILE* pf = fopen("C:/Users/wubo/AppData/Local/Temp/nvh_ui_measure/xsync_probe.log", "a");
+					if (pf)
+						fprintf(pf, "applyAxis-redive %s pre-div-bounds [%s, %s]\n",
+							qwtAxis == QwtPlot::xBottom ? "X" : "Y",
+							QString::number(div.lowerBound(), 'g', 17).toUtf8().constData(),
+							QString::number(div.upperBound(), 'g', 17).toUtf8().constData()),
+						fclose(pf);
+				}
 					lowerQwt->setAxisScale(qwtAxis,
 						div.lowerBound(), div.upperBound());
 					lowerQwt->replot();   //立即按新引擎/格式重排当前区间刻度
+					// [XSYNC-PROBE] 临时探针（定位双面板 X 域发散，定位后移除）
+					{
+						const QwtScaleDiv pd = lowerQwt->axisScaleDiv(qwtAxis);
+						const QRect pc = lowerQwt->canvas()->rect();
+						FILE* pf = fopen("C:/Users/wubo/AppData/Local/Temp/nvh_ui_measure/xsync_probe.log", "a");
+						if (pf)
+							fprintf(pf, "applyAxis-redive %s post-div [%s, %s] maj=%d min=%d canvas=[%d,%d %dx%d] engine=%s\n",
+								qwtAxis == QwtPlot::xBottom ? "X" : "Y",
+								QString::number(pd.lowerBound(), 'g', 17).toUtf8().constData(),
+								QString::number(pd.upperBound(), 'g', 17).toUtf8().constData(),
+								pd.ticks(QwtScaleDiv::MajorTick).size(),
+								pd.ticks(QwtScaleDiv::MinorTick).size(),
+								pc.x(), pc.y(), pc.width(), pc.height(),
+								typeid(*lowerQwt->axisScaleEngine(qwtAxis)).name()),
+							fclose(pf);
+					}
 				}
 			}
 		}
@@ -3238,12 +3350,16 @@ namespace PostCurve
 			return;
 		const CurveLegendData& lg = n->legend;
 
-		//显隐/字体/背景走 PlotSettings（引擎统一应用）；字体加粗对齐原型图例
+		//显隐/字体/背景走 PlotSettings（引擎统一应用）；字体按模型原样下发——
+		//20261123 样式改版：不再强制加粗（默认=出厂 10px 常规体，legendDefaultFont）
 		PlotView::PlotSettings ps = _plot->getPlotSettings();
 		ps.showLegend = lg.visible;
 		ps.legendFont = lg.font;
-		ps.legendFont.setBold(true);
-		ps.legendBgColor = lg.bgColor;
+		//背景填充色：模型无效色=“默认”，取本图表节点背景色（图表背景色改动走
+		//全量重建，尾部重应用图例即跟随）；有效色=用户自定义原样下发
+		CurveNode* legendChart = doc->node(_chartId);
+		ps.legendBgColor = effectiveLegendBgColor(lg,
+			legendChart ? legendChart->chart : CurveChartData());
 		_plot->setPlotSettings(ps);
 
 		PlotView::mPlotLegendItem* legend = _plot->getPlotLegendItem();
@@ -3361,6 +3477,21 @@ namespace PostCurve
 		return count;
 	}
 
+	bool mCurveChartView::hasVisibleCurve() const
+	{
+		//空图表判定：本图表是否存在可见曲线（20261123 拍板空载形态的统一口径：
+		//页眉/页脚隐藏、轴标题回落 X Axis/Y Axis、重建尾范围回落 -10..10、复数
+		//共享标签位回落；隐藏≠删除，勾回可见性即恢复常态渲染）
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		for (int childId : doc->childNodeIds(_chartId))
+		{
+			const CurveNode* n = doc->node(childId);
+			if (n && n->type == CurveNodeType::Curve && n->series.visible)
+				return true;
+		}
+		return false;
+	}
+
 	void mCurveChartView::applyHeader()
 	{
 		//页眉数据挂在图表节点上（属性分发与属性页均按 Chart 类型读写 kHeader*）；
@@ -3370,24 +3501,28 @@ namespace PostCurve
 		if (!chart)
 			return;
 
+		//空图表兜底（20261123 拍板，对齐参考软件空载形态）：无可见曲线时页眉
+		//隐藏——标题模板占位符无解析上下文会原样残留（{p2w1c1.y.MXRequest}
+		//等），整条空文本即隐藏条带
+		if (!hasVisibleCurve())
+		{
+			_plot->setHeaderText(QString());
+			return;
+		}
 		//PlotView 页眉条带（绘图区上方）：开关打开且有文本时显示，否则隐藏条带
 		//（引擎约定：空文本即隐藏）。多级标题按行分级下发（一级/二级/三级），
 		//对齐统一取模型值，保持导出取值一致。
-		//逐行颜色/加粗（仿 applyComplexLowerAxis"按选中态着色"先例）：选中态=
-		//主题蓝+全行加粗（视图状态不进模型/命令栈）；未选中=模型色
-		//（CurveTextData.color，属性页"颜色"行 kHeaderColor 下发；无效兜底黑）
+		//逐行颜色（仿 applyComplexLowerAxis"按选中态着色"先例）：选中态=主题蓝、
+		//不加粗（20261125 拍板，视图状态不进模型/命令栈）；未选中=模型色
+		//（CurveTextData.color，属性页"颜色"行 kHeaderColor 下发；无效兜底出厂墨色）
 		//+模型字体原样。kHeaderColor 走 Chart 节点 scheduleRebuild 默认路径，
 		//重建内经本函数下发，改色即时生效
 		const CurveTextData& h = chart->header;
 		QColor lineColor;
-		bool lineBold = false;
 		if (_selectedBandId > 0 && _selectedBandId == bandNodeId(CurveNodeType::Header))
-		{
 			lineColor = curveHighlightBlue();
-			lineBold = true;
-		}
 		else
-			lineColor = h.color.isValid() ? h.color : QColor(Qt::black);
+			lineColor = h.color.isValid() ? h.color : chartInkColor();
 		if (h.visible && !h.text.isEmpty())
 		{
 			//表头支持"标签内容"同款模板占位符：{p1w1c1.y.MXRequest} 按位置引用
@@ -3401,7 +3536,7 @@ namespace PostCurve
 			if (chart->chart.chartType == 2)
 				text = complexDisplayName(text);
 			_plot->setHeaderLines(bandLinesOf(text, h.font, h.font2, h.font3,
-				bandAlignmentOf(h.align), lineColor, lineBold, h.emphLine));
+				bandAlignmentOf(h.align), lineColor, h.emphLine));
 		}
 		else
 			_plot->setHeaderText(QString());
@@ -3417,16 +3552,18 @@ namespace PostCurve
 		if (!chart)
 			return;
 
+		//空图表兜底（20261123 拍板）：无可见曲线时页脚隐藏（同页眉口径）
+		if (!hasVisibleCurve())
+		{
+			_plot->setFooterText(QString());
+			return;
+		}
 		const CurveTextData& f = chart->footer;
 		QColor lineColor;
-		bool lineBold = false;
 		if (_selectedBandId > 0 && _selectedBandId == bandNodeId(CurveNodeType::Footer))
-		{
 			lineColor = curveHighlightBlue();
-			lineBold = true;
-		}
 		else
-			lineColor = f.color.isValid() ? f.color : QColor(Qt::black);
+			lineColor = f.color.isValid() ? f.color : chartInkColor();
 		if (f.visible && !f.text.isEmpty())
 		{
 			//页脚与页眉同款：模板占位符（{p1w1c1.y.MX*}/{y.MX*}）解析后下发，
@@ -3436,7 +3573,7 @@ namespace PostCurve
 			if (chart->chart.chartType == 2)
 				text = complexDisplayName(text);
 			_plot->setFooterLines(bandLinesOf(text, f.font, f.font2, f.font3,
-				bandAlignmentOf(f.align), lineColor, lineBold));
+				bandAlignmentOf(f.align), lineColor));
 		}
 		else
 			_plot->setFooterText(QString());
@@ -3651,68 +3788,126 @@ namespace PostCurve
 
 	void mCurveChartView::addZeroCrossLines()
 	{
-		//对齐原型：X/Y 都为 Linear 时绘制黑色 2px 实线零线，样式按图表类型
-		//profile（ZeroLineStyle，ChartTypeProfile 渲染行为节）：Cross=十字
-		//x=0/y=0（XY/复数现状）；BaselineOnly=仅水平基线"一"（柱状目标形态，
-		//柱基线 y=0，竖线 x=0 不画）；None=不画
-		if (axisScaleModeOf(CurveNodeType::XAxis) != 0 || axisScaleModeOf(CurveNodeType::YAxis) != 0)
-			return;
-
+		//零线样式按图表类型 profile（ZeroLineStyle，ChartTypeProfile 渲染行为节）：
+		//Cross=十字 x=0/y=0（XY/复数现状）；BaselineOnly=仅水平基线"一"（柱状目标
+		//形态，柱基线 y=0，竖线 x=0 不画）；None=不画。颜色=出厂墨色（20261123
+		//样式改版：原纯黑，与边框/文字统一单一墨色；贴边不画见
+		//syncZeroCrossLineVisibility）
+		//绘制门控（判定单源 ChartTypeProfile.h zeroHLineAllowed/zeroVLineAllowed；
+		//2026-11-25 用户裁定放宽）：原"X/Y 双 Linear"只在 Linear 档出线，dB 档
+		//一律被挡；现 Y 为 dB10/dB20 也画——marker line 取变换后绘图空间值，
+		//dB 档 0 即 0 dB（值等于参考值处）。横线在 dB 档不看 X 刻度；Log 档 0
+		//无零线语义不画；竖线 x=0 仍只在 X 为 Linear 时有定义。越出可见轴域的
+		//线由 mPlotMarkerLine::draw 按画布范围跳过（不钳边）
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
 		CurveNode* chartNode = doc->node(_chartId);
 		const auto zeroStyle = chartNode
 			? chartTypeProfile(chartNode->chart.chartType).zeroLineStyle
 			: ChartTypeProfile::ZeroLineStyle::Cross;
+		const int xScaleMode = axisScaleModeOf(CurveNodeType::XAxis);
+		const int yScaleMode = axisScaleModeOf(CurveNodeType::YAxis);
+		const bool drawV = zeroVLineAllowed(xScaleMode, yScaleMode)
+			&& zeroStyle == ChartTypeProfile::ZeroLineStyle::Cross;
+		const bool drawH = zeroHLineAllowed(xScaleMode, yScaleMode)
+			&& zeroStyle != ChartTypeProfile::ZeroLineStyle::None;
 
+		//旧线先摘再按门控重建（门控不通过即无零线；切刻度档/图表类型不残留）
 		if (PlotView::mPlotMarkerLine* v = _plot->getMarkerLine("_zeroV"))
 			_plot->removeMarkerLine("_zeroV");
 		if (PlotView::mPlotMarkerLine* h = _plot->getMarkerLine("_zeroH"))
 			_plot->removeMarkerLine("_zeroH");
 
-		//竖线 x=0（"I"）仅 Cross 绘制——柱状图切类型后旧线不残留
-		if (zeroStyle == ChartTypeProfile::ZeroLineStyle::Cross)
+		//竖线 x=0（"I"）仅 Cross 绘制（门控通过时）
+		if (drawV)
 		{
 			_plot->addMarkerLine("_zeroV", PlotView::mPlotMarkerLine::Vertical, 0.0);
 			if (PlotView::mPlotMarkerLine* v = _plot->getMarkerLine("_zeroV"))
 			{
-				v->setLineColor(Qt::black);
+				v->setLineColor(chartInkColor());
 				v->setLineWidth(2.0);
 				v->setLineStyle(Qt::SolidLine);
 			}
 		}
-		//横线 y=0（"一"）Cross/BaselineOnly 都绘制
-		if (zeroStyle != ChartTypeProfile::ZeroLineStyle::None)
+		//横线 y=0（"一"）Cross/BaselineOnly 都绘制（门控通过时）
+		if (drawH)
 		{
 			_plot->addMarkerLine("_zeroH", PlotView::mPlotMarkerLine::Horizontal, 0.0);
 			if (PlotView::mPlotMarkerLine* h = _plot->getMarkerLine("_zeroH"))
 			{
-				h->setLineColor(Qt::black);
+				h->setLineColor(chartInkColor());
 				h->setLineWidth(2.0);
 				h->setLineStyle(Qt::SolidLine);
 			}
 		}
 
-		//复数图下面板同绘零线十字（相位面板与幅值面板同语义；随重建移除重建）
+		//复数图下面板同绘零线（相位面板与幅值面板同语义；随重建移除重建）——
+		//横/竖线分别随上面板门控：上面板 0 dB / x=0，下面板相位 0 / x=0
 		if (_plot->isComplexMode())
 		{
 			if (PlotView::mPlotMarkerLine* v = _plot->getMarkerLine("_zeroV", true))
 				_plot->removeMarkerLine("_zeroV", true);
 			if (PlotView::mPlotMarkerLine* h = _plot->getMarkerLine("_zeroH", true))
 				_plot->removeMarkerLine("_zeroH", true);
-			_plot->addMarkerLine("_zeroV", PlotView::mPlotMarkerLine::Vertical, 0.0, true);
-			_plot->addMarkerLine("_zeroH", PlotView::mPlotMarkerLine::Horizontal, 0.0, true);
-			if (PlotView::mPlotMarkerLine* v = _plot->getMarkerLine("_zeroV", true))
+			if (drawV)
 			{
-				v->setLineColor(Qt::black);
-				v->setLineWidth(2.0);
-				v->setLineStyle(Qt::SolidLine);
+				_plot->addMarkerLine("_zeroV", PlotView::mPlotMarkerLine::Vertical, 0.0, true);
+				if (PlotView::mPlotMarkerLine* v = _plot->getMarkerLine("_zeroV", true))
+				{
+					v->setLineColor(chartInkColor());
+					v->setLineWidth(2.0);
+					v->setLineStyle(Qt::SolidLine);
+				}
 			}
-			if (PlotView::mPlotMarkerLine* h = _plot->getMarkerLine("_zeroH", true))
+			if (drawH)
 			{
-				h->setLineColor(Qt::black);
-				h->setLineWidth(2.0);
-				h->setLineStyle(Qt::SolidLine);
+				_plot->addMarkerLine("_zeroH", PlotView::mPlotMarkerLine::Horizontal, 0.0, true);
+				if (PlotView::mPlotMarkerLine* h = _plot->getMarkerLine("_zeroH", true))
+				{
+					h->setLineColor(chartInkColor());
+					h->setLineWidth(2.0);
+					h->setLineStyle(Qt::SolidLine);
+				}
 			}
+		}
+		syncZeroCrossLineVisibility();
+	}
+
+	namespace
+	{
+		//零值是否落在轴当前显示范围的边缘：零线中心距画布边不足 4px（=零线线宽
+		//2px + Qwt 轴范围到画布边的内缩余量——实测 canvasMargin/spacing 清零后
+		//轴界值仍落在画布内 2~3px，贴边零线因此画在紧邻边框的内侧，把该边显成
+		//双线/粗线）。vertical=true 查 x=0（下轴映射），false 查 y=0（左轴映射）。
+		//零值在显示范围外同样判"贴边"（线在画布外本就不可见）。画布尚未定尺寸
+		//（宽高 0）时不判贴边，待 Resize 再同步
+		bool zeroValueOnAxisEdge(QwtPlot* qwt, bool vertical)
+		{
+			if (!qwt || !qwt->canvas())
+				return false;
+			const int len = vertical ? qwt->canvas()->width() : qwt->canvas()->height();
+			if (len <= 0)
+				return false;
+			const QwtScaleMap map = qwt->canvasMap(vertical ? QwtPlot::xBottom : QwtPlot::yLeft);
+			const double px = map.transform(0.0);
+			return px < 4.0 || px > len - 4.0;
+		}
+	}
+
+	void mCurveChartView::syncZeroCrossLineVisibility()
+	{
+		if (!_plot)
+			return;
+		//上面板与复数下面板各自独立的 QwtPlot 与零线（复数未激活时下面板为空）
+		QwtPlot* plots[2] = { _plot->getQwtPlot(), _plot->getLowerQwtPlot() };
+		for (int panel = 0; panel < 2; ++panel)
+		{
+			if (!plots[panel])
+				continue;
+			const bool lower = (panel == 1);
+			if (PlotView::mPlotMarkerLine* v = _plot->getMarkerLine("_zeroV", lower))
+				v->setVisible(!zeroValueOnAxisEdge(plots[panel], true));
+			if (PlotView::mPlotMarkerLine* h = _plot->getMarkerLine("_zeroH", lower))
+				h->setVisible(!zeroValueOnAxisEdge(plots[panel], false));
 		}
 	}
 
@@ -4240,6 +4435,40 @@ namespace PostCurve
 	qwt->replot();
 	}
 
+	//图例属性增量刷新：只重应用图例（applyLegend 读模型全量下发引擎：显隐/字体/
+	//背景/边框/文本色/引线位置/位置或自动定位），不清空重画曲线。此前图例节点
+	//任何属性变更都落到 scheduleRebuild 全量重建——rebuild 开头 clearAll 清空
+	//整张图表再逐条重画，改一个图例属性整图闪一帧（20261124 用户报告：图例
+	//"自动定位"勾选框点击后闪烁；真机日志每次点击一组"已清空所有/绘图设置
+	//已更新/创建新曲线"），并经 fitChartAxes 把用户缩放重置
+	void mCurveChartView::scheduleLegendRefresh()
+	{
+		if (_legendRefreshPending)
+			return;
+		_legendRefreshPending = true;
+		QTimer::singleShot(0, this, [this]()
+		{
+			flushLegendRefresh();
+		});
+	}
+
+	void mCurveChartView::flushLegendRefresh()
+	{
+		_legendRefreshPending = false;
+		//全量重建已在队列里：rebuild 尾部会重应用图例，这里不重复
+		if (_rebuildPending)
+			return;
+		const int legendId = legendNodeId();
+		QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr;
+		if (legendId <= 0 || !qwt)
+			return;
+		applyLegend(legendId);
+		//applyLegendAutoPosition 逐候选位试摆时已 replot，但末次 setPosition(best)
+		//之后没有重画；固定位置分支（applyLegendPosition）不触发重画——补一帧，
+		//并保证引擎缓存的图例包围盒（命中/拖拽用）与画面一致
+		qwt->replot();
+	}
+
 	//轴刻度细项轻量刷新：只重推受影响轴的刻度引擎/网格/数字格式（与注释/
 	//基准线增量刷新同策略——全量重建经 fitChartAxes 重算自动范围会重置缩放）
 	void mCurveChartView::scheduleAxisRefresh(int axisNodeId)
@@ -4316,6 +4545,8 @@ namespace PostCurve
 	void mCurveChartView::flushSeriesStyleRefresh()
 	{
 		_styleRefreshPending = false;
+		//空↔非空转换检测（见尾部）：进门前先记空载态
+		const bool emptyBefore = !hasVisibleCurve();
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
 		const QSet<int> pending = _pendingStyleIds;
 		_pendingStyleIds.clear();
@@ -4345,6 +4576,17 @@ namespace PostCurve
 					_plot->removeCurve(engineKey);
 			}
 		}
+		//增量下发重置了画笔：被刷新的选中曲线高亮丢失（既有行为），图例联动高亮
+		//按画笔现状同步，避免图例停在主题蓝而曲线已是新样式
+		//空↔非空转换（如最后一条可见曲线被隐藏/重新勾选）：页眉页脚/轴标题/
+		//范围随空载形态切换（20261123 拍板），增量路径只动了曲线本身，走全量
+		//重建统一重应用（两向都重建：变空回落默认形态，变非空恢复模型渲染）
+		if (emptyBefore != hasVisibleCurve())
+		{
+			scheduleRebuild();
+			return;
+		}
+		applyLegendCurveHighlight();
 		if (QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr)
 			qwt->replot();   //图例线样图标/读数同步（setCurveStyle 内部已 replot，此处兜底）
 		//复数下面板兜底重绘（setComplexCurveStyle 内部已 replot 下面板，此处兜底）
@@ -4456,10 +4698,9 @@ namespace PostCurve
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
 		CurveNode* n = doc->node(annotationNodeId);
 		auto it = _annotationMarkers.find(annotationNodeId);
-		//最小化（曲线类方块锚在附着点上）不拖；自动定位仅曲线类生效（框位由
-		//策略绕锚点派生，拖框看不到位移），视图类自动定位本就不生效可拖
+		//最小化（曲线类方块锚在附着点上）不拖；其余一律可拖——定位策略是一次性
+		//命令，执行后框位就是模型位置，没有"策略派生框位"不可拖的注释
 		if (!n || n->type != CurveNodeType::Annotation || n->annotation.minimized
-			|| (n->annotation.attachMode == 0 && n->annotation.autoPos)
 			|| it == _annotationMarkers.end() || !_plot)
 			return;
 		//抓取偏移：按下点->框中心（画布像素），拖动中保持，框不跳变
@@ -4510,6 +4751,71 @@ namespace PostCurve
 		stack->endMacro();
 	}
 
+//--- 基准线左键拖动（20261124 新增）：按下进入、移动实时跟手、松手提交 ---
+
+void mCurveChartView::startBaselineDrag(int baselineNodeId, const QPoint& canvasPos)
+{
+	QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr;
+	CurveDocument* doc = mCurveDocController::getInstance()->document();
+	CurveNode* n = doc->node(baselineNodeId);
+	if (!qwt || !n || n->type != CurveNodeType::Baseline || !n->baseline.visible)
+		return;
+	if (!_plot->getMarkerLine(QStringLiteral("baseline_%1").arg(baselineNodeId)))
+		return;   //渲染项不在（撤销/删除/重建竞态）：不进入拖动
+	//抓取偏移：按下点->线位（数据坐标，横向取Y/纵向取X），拖动中保持，线不跳变
+	const bool horizontal = (n->baseline.orientation == 0);
+	const double cursorValue = horizontal
+		? qwt->canvasMap(QwtPlot::yLeft).invTransform(canvasPos.y())
+		: qwt->canvasMap(QwtPlot::xBottom).invTransform(canvasPos.x());
+	_dragBaselineGrab = n->baseline.value - cursorValue;
+	_dragBaselineValue = n->baseline.value;
+	_dragBaselineId = baselineNodeId;
+}
+
+void mCurveChartView::moveBaselineDrag(const QPoint& canvasPos)
+{
+	QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr;
+	CurveDocument* doc = mCurveDocController::getInstance()->document();
+	CurveNode* n = doc->node(_dragBaselineId);
+	PlotView::mPlotMarkerLine* line = _plot
+		? _plot->getMarkerLine(QStringLiteral("baseline_%1").arg(_dragBaselineId))
+		: nullptr;
+	if (_dragBaselineId < 0 || !qwt || !n || n->type != CurveNodeType::Baseline
+		|| !line)
+	{
+		_dragBaselineId = -1;   //渲染项没了（撤销/删除/重建竞态）：终止拖动
+		return;
+	}
+	//线位=光标+抓取偏移（画布像素->数据坐标），只改渲染项不进模型；线上标签
+	//同步贴线（与 applyBaseline 同值同映射）
+	const bool horizontal = (n->baseline.orientation == 0);
+	const double value = (horizontal
+		? qwt->canvasMap(QwtPlot::yLeft).invTransform(canvasPos.y())
+		: qwt->canvasMap(QwtPlot::xBottom).invTransform(canvasPos.x()))
+		+ _dragBaselineGrab;
+	line->setValue(value);
+	if (mCurveBaselineLabel* label = _baselineLabels.value(_dragBaselineId, nullptr))
+		label->setLineValue(value);
+	_dragBaselineValue = value;
+	qwt->replot();
+}
+
+void mCurveChartView::finishBaselineDrag()
+{
+	const int id = _dragBaselineId;
+	_dragBaselineId = -1;
+	CurveDocument* doc = mCurveDocController::getInstance()->document();
+	CurveNode* n = doc->node(id);
+	if (!n || n->type != CurveNodeType::Baseline)
+		return;
+	//线位没动（单击选中）不提交，不产生空撤销项；动了则单命令提交（一次
+	//Ctrl+Z 整次拖动还原）。提交后的增量刷新按同值重建渲染项，画面无跳变
+	if (n->baseline.value == _dragBaselineValue)
+		return;
+	mCurveDocController::getInstance()->setNodeProperty(
+		id, CurveProp::kValue, _dragBaselineValue);
+}
+
 	void mCurveChartView::applyAnnotation(int annotationNodeId)
 	{
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
@@ -4528,36 +4834,11 @@ namespace PostCurve
 
 		//类别（创建位置决定，设计图15）：曲线类=带引出线，视图类=纯文本框
 		//（即使靠近曲线样式也不变）；附着曲线缺失/不可见时退化为视图注释画法。
-		//锚点解析（曲线类）：附着点序号优先（注释始终连在该点上，框调整位置只
-		//改引出线）；未指定序号则取附着曲线上离注释框最近的采样点
+		//锚点解析（曲线类）见 resolveAnnotationAnchor：附着点序号优先（注释始终
+		//连在该点上，框调整位置只改引出线）
 		CurvePointCtx ctx;
-		bool onCurve = false;
 		QString attachKey;   //附着曲线的引擎键（R23；非曲线类/解析失败为空）
-		if (a.attachMode == 0)
-		{
-			//附着曲线按模型名存储（kAttachCurve），引擎查找须经键（R23）：
-			//未指定名时取本图表第一条曲线（键经映射取，重名模型取首个）
-			QString attachName = a.attachCurve;
-			if (attachName.isEmpty())
-			{
-				for (int childId : doc->childNodeIds(_chartId))
-				{
-					CurveNode* c = doc->node(childId);
-					if (c && c->type == CurveNodeType::Curve)
-					{
-						attachKey = keyFor(childId);
-						attachName = c->series.name;
-						break;
-					}
-				}
-			}
-			else
-				attachKey = engineKeyForCurveName(attachName);
-			if (a.attachIndex >= 1)
-				onCurve = curvePointContextAt(attachKey, a.attachIndex - 1, ctx);
-			if (!onCurve)
-				onCurve = nearestCurveContextOn(attachKey, dataToCanvas(a.posX, a.posY), ctx);
-		}
+		const bool onCurve = resolveAnnotationAnchor(a, attachKey, ctx);
 
 		//所附曲线色（曲线注释"跟随曲线颜色"的边框/引出线取色）：经键反查
 		//确切节点（重名曲线各自取色，与命中/选中的节点一致）
@@ -4616,10 +4897,6 @@ namespace PostCurve
 		item->setMinimizeAppearance(a.minimizeRadius, a.minimizeColor);
 		item->setMinimized(mini);
 		item->setContentVisible(content);
-		//自动定位：仅曲线类且有锚点时生效（文本框按策略绕锚点排布，偏移=
-		//注释到点的距离）；视图类不生效，框位即模型位置（附着曲线缺失退化
-		//为视图画法时同样不生效）
-		item->setAutoPosition(onCurve && a.autoPos, a.autoAnchor, a.autoOffset);
 		item->attach(qwt);
 		_annotationMarkers.insert(annotationNodeId, item);
 	}
@@ -4771,6 +5048,196 @@ namespace PostCurve
 		_snappingAnnotation = false;
 	}
 
+	//--- 注释定位策略（一次性命令，20261125 拍板） ---
+	//注释默认"自由定位"：框位就是模型 kPosX/kPosY，鼠标拖到哪就是哪。取消勾选后
+	//属性页显示"定位策略"，策略/偏移只在选择时执行一次——这里只负责算出目标框位
+	//（不写模型），由属性页连同策略状态一并提交、并入同一个撤销宏，此后渲染与
+	//拖拽都不再受策略约束。做成显式命令而非订阅属性变化：撤销/重做只还原当时
+	//写入的框位，不会重算
+
+	//八向锚位（kAutoAnchor 1..8：左上/右上/左中/居中/右中/左下/正下/右下）->
+	//水平/垂直分量：0 贴左/上侧，1 居中，2 贴右/下侧
+	static const int kAnnoAnchorH[9] = { -1, 0, 2, 0, 1, 2, 0, 1, 2 };
+	static const int kAnnoAnchorV[9] = { -1, 0, 0, 1, 1, 1, 2, 2, 2 };
+	//"不重叠"注释框之间留的视觉间距（px）
+	static const double kAnnoGap = 4.0;
+
+	//摆到参考区 ref 的 h/v 向位置上：inside=false 框在参考区外侧、留 off 间距
+	//（ref 退化为锚点即"绕点八向"，几何同引擎 mPlotAnnotation::autoPosBox——改版前
+	//曲线类"自动定位"所见位置）；inside=true 框在参考区内侧、留 off 边距（ref=画布：
+	//视图类注释按画布四角/四边/居中摆）
+	static QRectF placeAroundRef(const QRectF& ref, int h, int v, double off,
+		const QSizeF& size, bool inside)
+	{
+		const double bw = size.width();
+		const double bh = size.height();
+		double x = ref.center().x() - bw / 2.0;
+		double y = ref.center().y() - bh / 2.0;
+		if (h == 0)
+			x = ref.left() + (inside ? off : -off - bw);
+		else if (h == 2)
+			x = ref.right() + (inside ? -off - bw : off);
+		if (v == 0)
+			y = ref.top() + (inside ? off : -off - bh);
+		else if (v == 2)
+			y = ref.bottom() + (inside ? -off - bh : off);
+		return QRectF(QPointF(x, y), size);
+	}
+
+	//不重叠：current 与各障碍已无交叠返回 false（保持原位，不产生命令）；否则在
+	//画布内的离散候选位里取离当前位置最近、与所有障碍留出间距者写入 out，无解
+	//返回 false。候选位=当前位（含贴画布钳位后的位）与"贴各障碍外侧留间距"的
+	//横纵组合
+	static bool placeAvoidingOverlap(const QRectF& current, const QVector<QRectF>& obstacles,
+		const QRectF& canvas, QRectF& out)
+	{
+		//交叠判定把障碍外扩半个间距：候选位恰与障碍边贴齐（<间距）的也算没让开
+		const double clear = kAnnoGap / 2.0;
+		auto blocked = [&obstacles, clear](const QRectF& r)
+		{
+			for (const QRectF& o : obstacles)
+				if (r.intersects(o.adjusted(-clear, -clear, clear, clear)))
+					return true;
+			return false;
+		};
+		if (!blocked(current))
+			return false;
+		const double bw = current.width();
+		const double bh = current.height();
+		if (bw > canvas.width() || bh > canvas.height())
+			return false;   //框比画布还大：画布内不存在放得下的位置
+
+		QVector<double> xs, ys;
+		xs << current.left() << qBound(canvas.left(), current.left(), canvas.right() - bw);
+		ys << current.top() << qBound(canvas.top(), current.top(), canvas.bottom() - bh);
+		for (const QRectF& o : obstacles)
+		{
+			xs << o.right() + kAnnoGap << o.left() - kAnnoGap - bw;
+			ys << o.bottom() + kAnnoGap << o.top() - kAnnoGap - bh;
+		}
+		bool found = false;
+		double bestDist = 0.0;
+		for (double x : xs)
+		{
+			for (double y : ys)
+			{
+				const QRectF r(QPointF(x, y), current.size());
+				if (r.left() < canvas.left() || r.right() > canvas.right()
+					|| r.top() < canvas.top() || r.bottom() > canvas.bottom())
+					continue;
+				if (blocked(r))
+					continue;
+				const double dist = (r.center() - current.center()).manhattanLength();
+				if (!found || dist < bestDist)
+				{
+					found = true;
+					bestDist = dist;
+					out = r;
+				}
+			}
+		}
+		return found;
+	}
+
+	bool mCurveChartView::resolveAnnotationAnchor(const CurveAnnotationData& a, QString& attachKey,
+		CurvePointCtx& ctx) const
+	{
+		attachKey.clear();
+		ctx = CurvePointCtx();
+		if (a.attachMode != 0)
+			return false;
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		//附着曲线按模型名存储（kAttachCurve），引擎查找须经键（R23）：
+		//未指定名时取本图表第一条曲线（键经映射取，重名模型取首个）
+		if (a.attachCurve.isEmpty())
+		{
+			for (int childId : doc->childNodeIds(_chartId))
+			{
+				CurveNode* c = doc->node(childId);
+				if (c && c->type == CurveNodeType::Curve)
+				{
+					attachKey = keyFor(childId);
+					break;
+				}
+			}
+		}
+		else
+			attachKey = engineKeyForCurveName(a.attachCurve);
+		bool onCurve = false;
+		if (a.attachIndex >= 1)
+			onCurve = curvePointContextAt(attachKey, a.attachIndex - 1, ctx);
+		if (!onCurve)
+			onCurve = nearestCurveContextOn(attachKey, dataToCanvas(a.posX, a.posY), ctx);
+		return onCurve;
+	}
+
+	bool mCurveChartView::annotationStrategyTarget(int annotationNodeId, int strategy,
+		double offset, QPointF& centerData) const
+	{
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		CurveNode* n = doc->node(annotationNodeId);
+		QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr;
+		//隐藏注释不渲染（无从摆位）；曲线类最小化的方块画在附着点上，框位不参与显示
+		if (!n || n->type != CurveNodeType::Annotation || !qwt || !n->annotation.visible
+			|| (n->annotation.minimized && n->annotation.attachMode == 0))
+			return false;
+		const CurveAnnotationData& a = n->annotation;
+		strategy = qBound(0, strategy, 8);
+
+		//当前显示框（画布像素）：取渲染项最近一次绘制的框（与画面一致，含画布钳位）；
+		//尚未绘制过（空矩形）按求值文本估算、以模型位置为中心
+		CurvePointCtx ctx;
+		QString attachKey;
+		const bool onCurve = resolveAnnotationAnchor(a, attachKey, ctx);
+		QRectF current;
+		const auto marker = _annotationMarkers.constFind(annotationNodeId);
+		if (marker != _annotationMarkers.constEnd())
+			current = static_cast<const PlotView::mPlotAnnotation*>(marker.value())->lastBox();
+		if (current.isEmpty())
+		{
+			PlotView::mPlotAnnotation probe;
+			probe.setText(evaluateAnnotationText(a.text, ctx.valid ? ctx.x : a.posX,
+				ctx.valid ? ctx.y : a.posY, ctx, a.scalarFmtOn, a.scalarFmtMode, a.scalarFmtPrecision));
+			const QSizeF size = probe.estimatedTextSize();
+			current = QRectF(QPointF(dataToCanvas(a.posX, a.posY)) - QPointF(size.width() / 2.0,
+				size.height() / 2.0), size);
+			if (current.isEmpty())
+				return false;
+		}
+
+		//目标框（画布像素）：越出画布的位一律钳进画布，写回的模型位置=画面所见位置
+		//（否则"位置"回显与首帧拖拽都以越界点为基准）
+		const QRectF canvas(qwt->canvas()->rect());
+		QRectF box;
+		if (strategy == 0)
+		{
+			QVector<QRectF> obstacles;
+			for (auto it = _annotationMarkers.constBegin(); it != _annotationMarkers.constEnd(); ++it)
+			{
+				const QRectF r = static_cast<const PlotView::mPlotAnnotation*>(it.value())->lastBox();
+				if (it.key() != annotationNodeId && !r.isEmpty())
+					obstacles.append(r);
+			}
+			if (!placeAvoidingOverlap(current, obstacles, canvas, box))
+				return false;
+		}
+		else
+		{
+			//参考：曲线类=附着点（框绕点八向）；视图类及附着曲线缺失退化的=画布边角
+			const bool canvasAnchored = !onCurve;
+			const QRectF ref = canvasAnchored ? canvas
+				: QRectF(QPointF(dataToCanvas(ctx.x, ctx.y)), QSizeF(0.0, 0.0));
+			box = placeAroundRef(ref, kAnnoAnchorH[strategy], kAnnoAnchorV[strategy],
+				offset, current.size(), canvasAnchored);
+			box.moveLeft(qBound(canvas.left(), box.left(), canvas.right() - box.width()));
+			box.moveTop(qBound(canvas.top(), box.top(), canvas.bottom() - box.height()));
+		}
+		const QPointF center = box.center();
+		centerData = QPointF(qwt->canvasMap(QwtPlot::xBottom).invTransform(center.x()),
+			qwt->canvasMap(QwtPlot::yLeft).invTransform(center.y()));
+		return true;
+	}
+
 	void mCurveChartView::applyAnnotationSelection()
 	{
 		//选中是视图状态：只把标志写到现有渲染项并重绘，不重建项
@@ -4849,6 +5316,8 @@ void mCurveChartView::onNodeRemoved(int nodeId)
 		_selectedAnnotationId = -1;   //渲染项随后删除，无需再重放选中框
 	if (nodeId == _dragAnnotationId)
 		_dragAnnotationId = -1;       //拖动目标被删：终止拖动（后续 Release 空返回）
+	if (nodeId == _dragBaselineId)
+		_dragBaselineId = -1;         //基准线同款：拖动目标被删终止拖动
 	if (nodeId == _selectedAxisId)
 		_selectedAxisId = -1;         //轴为图表固定子节点（随图表删），此处仅保险清引用
 	if (nodeId == _selectedLegendId)
@@ -4923,6 +5392,17 @@ void mCurveChartView::onNodeRemoved(int nodeId)
 		if (nodeId != _chartId && doc->nodeType(nodeId) == CurveNodeType::Baseline)
 		{
 			scheduleBaselineRefresh(nodeId);
+			return;
+		}
+		//图例节点属性（显隐/位置/自动定位/边框/字体/文本色/背景/引线位置）：增量
+		//刷新——只重应用图例并保留用户缩放。此前落到全量重建：rebuild 开头 clearAll
+		//清空整张图表再逐条重画，改一个图例属性整图闪一帧，且 fitChartAxes 重置缩放
+		//（20261124 用户报告图例"自动定位"点击后闪烁）。仅本图表实际应用的那个图例
+		//子节点（legendNodeId）走增量，其余照旧全量
+		if (nodeId != _chartId && doc->nodeType(nodeId) == CurveNodeType::Legend
+			&& nodeId == legendNodeId())
+		{
+			scheduleLegendRefresh();
 			return;
 		}
 		//轴刻度细项（刻度总数/生成方式/固定步长/网格数/格式/精度/每十倍参数）：
@@ -5005,7 +5485,8 @@ void mCurveChartView::onCurrentNodeChanged(int nodeId)
 	int newAnnSel = -1;
 	if (doc->nodeType(nodeId) == CurveNodeType::Annotation && doc->chartNodeId(nodeId) == _chartId)
 		newAnnSel = nodeId;
-	//本图表的坐标轴节点（X/Y主轴与 X2/Y2 副轴）选中 -> 标题主题蓝+加粗
+	//本图表的坐标轴节点（X/Y主轴与 X2/Y2 副轴）选中 -> 标题仅变主题蓝（20261125
+	//拍板：轴标题/页眉/页脚选中只变色不加粗）
 	//（设计图05/06：双击轴标题/轴区右键/树上点选同经选择中枢；副轴条带以
 	//setSelected 重放选中态）
 	int newAxisSel = -1;
@@ -5020,7 +5501,7 @@ void mCurveChartView::onCurrentNodeChanged(int nodeId)
 	int newLegendSel = -1;
 	if (doc->nodeType(nodeId) == CurveNodeType::Legend && doc->chartNodeId(nodeId) == _chartId)
 		newLegendSel = nodeId;
-	//本图表的页眉/页脚节点选中 -> 条带文字主题蓝+加粗（双击条带/树上点选同经
+	//本图表的页眉/页脚节点选中 -> 条带文字仅变主题蓝（双击条带/树上点选同经
 	//选择中枢；Header/Footer 共用 _selectedBandId，applyHeader/applyFooter 内
 	//按选中态着色）
 	int newBandSel = -1;
@@ -5188,8 +5669,8 @@ void mCurveChartView::applyHighlightVisuals()
 		if (!curve)
 			continue;
 
-		//以引擎当前设置为基础恢复，再按状态覆盖：只改画笔不写引擎设置，
-		//图例图标本色不受影响（选中是视图状态，不进模型/命令栈）
+		//以引擎当前设置为基础恢复，再按状态覆盖：只改画笔不写引擎设置（选中是
+		//视图状态，不进模型/命令栈）；图例侧经 applyLegendCurveHighlight 联动
 		PlotView::CurveSettings base = _plot->getCurveSettings(engineKey);
 		QPen pen = curve->pen();
 		pen.setColor(base.lineColor);
@@ -5244,6 +5725,9 @@ void mCurveChartView::applyHighlightVisuals()
 		_polarSeriesItem->setHoveredNodeId(_hoveredCurveId);
 	}
 
+	//图例联动：选中曲线的图例项同变主题蓝（随下方 replot 生效）
+	applyLegendCurveHighlight();
+
 	if (QwtPlot* qwt = _plot->getQwtPlot())
 		qwt->replot();
 	//复数下面板是独立 QwtPlot：改其子曲线画笔必须单独 replot（qwt->replot 不覆盖
@@ -5253,6 +5737,31 @@ void mCurveChartView::applyHighlightVisuals()
 		if (QwtPlot* lowerQwt = _plot->getLowerQwtPlot())
 			lowerQwt->replot();
 	}
+}
+
+void mCurveChartView::applyLegendCurveHighlight()
+{
+	//图例项联动高亮（20261123 用户拍板）：选中曲线在图例中的对应项（线样/柱
+	//图标，文字跟随曲线色时含文字）同变主题蓝，与画布曲线两头联动；hover 不
+	//联动。仍是视图状态——经引擎图例项的高亮名单下发，不写引擎曲线设置
+	//联动基准=画布曲线当前确处于选中高亮（画笔=主题蓝）：增量样式下发
+	//（flushSeriesStyleRefresh）会重置画笔，曲线高亮到下次 hover/rebuild 才
+	//重放（既有行为，保留改色后的即时反馈），图例如实跟随，不出现"图例蓝而
+	//曲线本色"；编辑曲线会话期间曲线不做选中高亮，名单同步为空（applyEditDimming 调用）
+	PlotView::mPlotLegendItem* legend = _plot ? _plot->getPlotLegendItem() : nullptr;
+	if (!legend)
+		return;
+	QStringList names;
+	CurveDocument* doc = mCurveDocController::getInstance()->document();
+	CurveNode* n = _selectedCurveId > 0 ? doc->node(_selectedCurveId) : nullptr;
+	if (!_editMode && n && n->type == CurveNodeType::Curve && n->series.visible)
+	{
+		const QString engineKey = keyFor(_selectedCurveId);
+		const QwtPlotCurve* curve = _plot->getCurve(engineKey);
+		if (curve && curve->pen().color() == curveHighlightBlue())
+			names << engineKey;
+	}
+	legend->setHighlightedItems(names, curveHighlightBlue());
 }
 
 void mCurveChartView::applyBaselineHoverVisuals()
@@ -5386,6 +5895,8 @@ void mCurveChartView::applyEditDimming()
 	QwtPlot* qwt = _plot ? _plot->getQwtPlot() : nullptr;
 	if (!qwt)
 		return;
+	//编辑会话期间曲线不做选中高亮：图例联动高亮同步清除（随本函数收尾重绘生效）
+	applyLegendCurveHighlight();
 	CurveDocument* doc = mCurveDocController::getInstance()->document();
 	for (int childId : doc->childNodeIds(_chartId))
 	{
@@ -5715,7 +6226,7 @@ bool mCurveChartView::hitYAxisTitle(const QPoint& pos) const
 
 	//复数图下面板 Y 轴标题命中：布局近似同上面板左轴（旋转90°，控件最左侧
 	//条带），但几何/标题取下面板控件——标题字体取轴标题实际字体（覆盖口下发，
-	//选中加粗后带宽随之变化，读实际值更稳）；空标题不占条带不命中
+	//读实际值更稳）；空标题不占条带不命中
 	bool mCurveChartView::hitLowerYAxisTitle(const QPoint& pos) const
 	{
 		QwtPlot* lowerQwt = _plot ? _plot->getLowerQwtPlot() : nullptr;
@@ -5860,27 +6371,30 @@ bool mCurveChartView::hitYAxisTitle(const QPoint& pos) const
 		const CurveAxisData& a = n->axis;
 
 		//标题=面板分量名（随显示格式派生，HyperGraph 语义：面板标题为图表固有
-		//分量名）；选中该轴节点时标题主题蓝+加粗（applyAxisTitleHighlight 经
-		//本函数重推，与上面板选中观感一致）；titleVisible=false 即清空标题
+		//分量名）；选中该轴节点时标题仅变主题蓝、不加粗（20261125 拍板；
+		//applyAxisTitleHighlight 经本函数重推，与上面板选中观感一致）；
+		//titleVisible=false 即清空标题
 		//（引擎约定"无独立标题显隐字段"）。覆盖口只暂存文本，须随即
 		//refreshComplexPanelAxes 物化到下面板（镜像+标题应用），否则 replot
 		//仍画上一次的标题——格式切换后下面板标题不更新的根因
 		QColor titleColor = a.titleColor;
-		QFont titleFont = a.titleFont;
+		const QFont titleFont = a.titleFont;
 		if (_selectedAxisId == axisNodeId)
-		{
 			titleColor = curveHighlightBlue();
-			titleFont.setBold(true);
-		}
+		//空图表兜底（20261123 拍板）：无可见曲线时下面板标题回落"Y Axis"
+		//（与 applyAxis 默认轴名同规；分量名是图表固有派生名，空载不适用）
 		_plot->setLowerAxisTitleOverride(true,
-			a.titleVisible ? complexPanelComponentTitle(
-				n->type == CurveNodeType::YAxis, displayFmt) : QString(),
+			a.titleVisible
+				? (hasVisibleCurve() ? complexPanelComponentTitle(
+					n->type == CurveNodeType::YAxis, displayFmt)
+					: QStringLiteral("Y Axis"))
+				: QString(),
 			titleFont, titleColor);
 		_plot->refreshComplexPanelAxes();
 
 		//轴可见性 / 刻度数字字体
 		lowerQwt->enableAxis(QwtPlot::yLeft, a.visible);
-		lowerQwt->setAxisFont(QwtPlot::yLeft, a.labelFont);
+		lowerQwt->setAxisFont(QwtPlot::yLeft, effectiveTickLabelFont(a));
 
 		//刻度引擎（同 applyAxis 的 makeTickEngine 分派语义，读 Phase 轴节点
 		//配置；log/dB 下均匀/固定步长在刻度变换空间生效，缺省回落每十倍）
@@ -5978,6 +6492,14 @@ bool mCurveChartView::hitYAxisTitle(const QPoint& pos) const
 			strip->refreshScale();
 		for (mCurveAxisStripWidget* strip : _rightStrips)
 			strip->refreshScale();
+		//零线随显示范围重新判定贴边（缩放后原贴边的零值可能落入绘图区内部）
+		syncZeroCrossLineVisibility();
+		//频率红线游标随缩放/平移重算像素位（2026-11-27）：overlay 是画布的兄弟层，
+		//引擎重绘画布不会带它重画——不显式刷新则线停在旧像素位、与两面板 X 映射
+		//脱节（商软缩放/平移时游标随轴走；两面板 X 刻度双向同步，线按上面板映射
+		//换算即与两面板一致）
+		if (_freqCursorOverlay)
+			_freqCursorOverlay->refresh();
 
 		//轴属性页"最小值/最大值"联动：把手势期间的当前显示范围广播出去，
 		//各轴页收到后回查回显（只影响面板数字，不写模型）
@@ -6124,6 +6646,9 @@ bool mCurveChartView::hitYAxisTitle(const QPoint& pos) const
 			if (n && n->type == CurveNodeType::Curve)
 				applySeries(childId);
 		}
+		//逐条 applySeries 把柱画笔重置回模型色：选中/hover 高亮需重放（同全量
+		//重建尾部；图例联动高亮随之同步）
+		applyHighlightVisuals();
 	}
 
 	void mCurveChartView::updateAxisStrips()
@@ -6134,6 +6659,8 @@ bool mCurveChartView::hitYAxisTitle(const QPoint& pos) const
 		//避免布局激活中同步改画布子控件几何的重入崩溃）
 		if (_borderOverlay && canvas)
 			_borderOverlay->setGeometry(canvas->rect());
+		//零线贴边判定以画布像素为准：画布尺寸变化后重新同步
+		syncZeroCrossLineVisibility();
 		//顶部条带在引擎内部布局中（页眉下方），几何由 Qt 布局自动排布，无需
 		//视图参与；视图布局边距只服务右侧条带（右侧条带仍为手动几何，纵向与
 		//画布对齐）。无右侧条带时边距复位（布局改动会引起重排，避免残留外扩）
@@ -6191,6 +6718,15 @@ bool mCurveChartView::hitYAxisTitle(const QPoint& pos) const
 	//  - 只做几何，不碰用户缩放/激活态/焦点（017a5d0eb 守卫还原语义不变）；
 	//  - 非布局激活中调用安全（导出守卫在事件循环之后/之外调用；本函数自身
 	//    的 activate 与 updateAxisStrips 内部 activate 均为顺序调用，不重入）
+	void mCurveChartView::paintEvent(QPaintEvent* event)
+	{
+		Q_UNUSED(event)
+		//视图自身铺底（图表背景色，原因见头文件声明处注释）：引擎与右侧条带
+		//都是子控件，其后绘制，铺满整幅只落在它们覆盖不到的外扩列上/下区
+		QPainter p(this);
+		p.fillRect(rect(), _viewBackground);
+	}
+
 	void mCurveChartView::syncSelfDrawnGeometry()
 	{
 		if (layout())
@@ -6310,13 +6846,36 @@ void mCurveChartView::onAxisZoneContextMenu(int axisNodeId, bool vertical, const
 		if (axisType == CurveNodeType::XAxis2 || axisType == CurveNodeType::YAxis2)
 		{
 			QAction* removeAct = menu.addAction(curveOpIcon("删除"), QStringLiteral("删除坐标轴"));
-			connect(removeAct, &QAction::triggered, this, [controller, axisNodeId]()
-			{
-				controller->removeSecondaryAxis(axisNodeId);
-			});
-		}
+				connect(removeAct, &QAction::triggered, this, [controller, axisNodeId]()
+				{
+					controller->removeSecondaryAxis(axisNodeId);
+				});
+			}
 		menu.exec(globalPos);
 	}
+
+void mCurveChartView::onBandContextMenu(int nodeId, const QPoint& globalPos)
+{
+	//关闭销毁阶段不再弹菜单（qApp 析构中仍可能触发）
+	if (QCoreApplication::closingDown())
+		return;
+	mCurveDocController* controller = mCurveDocController::getInstance();
+	//右键同时选中该页眉/页脚节点（条带文字变主题蓝/树回选/参数栏换页经选择
+	//中枢闭环，同图例空白区域右键）；数据隔离：作用域外类型只出菜单不选中
+	if (controller->canSelectNode(nodeId))
+		controller->setCurrentNodeId(nodeId);
+
+	//菜单仅"编辑"一项："编辑"弹页眉/页脚属性编辑器（视窗左上角，同双击条带
+	//链路——弹窗页未注册 Header/Footer 类型，回退参数栏页眉/页脚页）
+	MechMainWindow::mUiMenu menu(this);
+	menu.setFixedWidth(144);   //右键菜单固定宽度
+	QAction* editAct = menu.addAction(curveOpIcon("编辑"), QStringLiteral("编辑"));
+	connect(editAct, &QAction::triggered, this, [this, nodeId]()
+	{
+		emit sig_requestEditorPopup(nodeId, mapToGlobal(QPoint(12, 12)));
+	});
+	menu.exec(globalPos);
+}
 
 	void mCurveChartView::showZoneHighlight(const QRect& rectInView)
 	{
@@ -6347,23 +6906,21 @@ void mCurveChartView::onAxisZoneContextMenu(int axisNodeId, bool vertical, const
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
 		CurveNode* chartNode = doc->node(_chartId);
 		//复数图（HyperGraph 排布）：Y_Left 引擎轴按排布归属上面板轴节点（标题
-		//=面板分量名），选中态只覆盖颜色/粗细、恢复读该节点模型值；下面板标题
-		//走引擎覆盖口（applyComplexLowerAxis 内按选中态着色）。不走下方通用
-		//四轴循环——其"Y1=Y_Left"映射是旧排布假设，会把幅值侧行节点的选中态
-		//涂到上面板的相位标题上
+		//=面板分量名），选中态只覆盖颜色（20261125 拍板：轴标题选中仅变色、
+		//不加粗）、恢复读该节点模型值；下面板标题走引擎覆盖口
+		//（applyComplexLowerAxis 内按选中态着色）。不走下方通用四轴循环——其
+		//"Y1=Y_Left"映射是旧排布假设，会把幅值侧行节点的选中态涂到上面板的
+		//相位标题上
 		if (chartNode && chartNode->chart.chartType == 2)
 		{
 			int topAxisId = -1, bottomAxisId = -1;
 			complexPanelAxisIds(&topAxisId, &bottomAxisId);
 			AxisSettings as = _plot->getAxisSettings(AxisId::Y_Left);
 			if (_selectedAxisId == topAxisId)
-			{
 				as.titleColor = curveHighlightBlue();
-				as.titleFont.setBold(true);
-			}
 			else
 			{
-				//颜色/字体从模型重读（同通用路径：引擎缓存可能残留上次高亮加粗）
+				//颜色/字体从模型重读（以引擎当前设置为基础，模型值为准）
 				as.titleColor = doc->nodeProperty(topAxisId, CurveProp::kTitleColor).value<QColor>();
 				if (!as.titleColor.isValid())
 					as.titleColor = Qt::black;
@@ -6375,10 +6932,10 @@ void mCurveChartView::onAxisZoneContextMenu(int axisNodeId, bool vertical, const
 			return;
 		}
 		//X/Y 主轴与首枚副轴（引擎上/右轴）逐轴应用：以引擎当前设置为基础
-		//（rebuild 的 applyAxis 已按模型重置外观），只覆盖标题颜色与粗细：
-		//选中=主题蓝+加粗；恢复=模型颜色（kTitleColor 无效兜底黑）+模型字体
-		//（引擎缓存可能残留上次高亮的加粗，必须从模型重读）。视图状态不进模型/
-		//命令栈（同曲线高亮策略）；自绘条带的选中态经 setSelected 重放
+		//（rebuild 的 applyAxis 已按模型重置外观），选中只覆盖标题颜色（20261125
+		//拍板：轴标题选中仅变主题蓝、不加粗）；恢复=模型颜色（kTitleColor 无效兜底
+		//黑）+模型字体。视图状态不进模型/命令栈（同曲线高亮策略）；自绘条带的
+		//选中态经 setSelected 重放
 		const struct { int nodeId; AxisId engineAxis; } axes[] = {
 			{ xAxisNodeId(), AxisId::X_Bottom },
 			{ yAxisNodeId(), AxisId::Y_Left },
@@ -6392,14 +6949,11 @@ void mCurveChartView::onAxisZoneContextMenu(int axisNodeId, bool vertical, const
 
 			AxisSettings as = _plot->getAxisSettings(axis.engineAxis);
 			if (_selectedAxisId == axis.nodeId)
-			{
 				as.titleColor = curveHighlightBlue();
-				as.titleFont.setBold(true);
-			}
 			else
 			{
 				//颜色从模型重读（属性编辑器"颜色"行 kTitleColor），无效兜底黑；
-				//字体同样从模型重读（缓存可能残留上次高亮的加粗）
+				//字体同样从模型重读
 				as.titleColor = doc->nodeProperty(axis.nodeId, CurveProp::kTitleColor).value<QColor>();
 				if (!as.titleColor.isValid())
 					as.titleColor = Qt::black;
@@ -6407,7 +6961,7 @@ void mCurveChartView::onAxisZoneContextMenu(int axisNodeId, bool vertical, const
 			}
 			_plot->updateAxisAppearance(axis.engineAxis, as);
 		}
-		//自绘副轴条带选中态（标题主题蓝+加粗，条带自绘）
+		//自绘副轴条带选中态（标题主题蓝、不加粗，条带自绘）
 		for (mCurveAxisStripWidget* strip : _topStrips)
 			strip->setSelected(strip->axisNodeId() == _selectedAxisId);
 		for (mCurveAxisStripWidget* strip : _rightStrips)
@@ -6471,11 +7025,12 @@ void mCurveChartView::onAxisZoneContextMenu(int axisNodeId, bool vertical, const
 		}
 		//页眉/页脚条带控件（引擎 headerWidget()/footerWidget() 访问器）：挂事件
 		//过滤器消费条带左键双击（选中 Header/Footer 节点并弹属性编辑器，同轴
-		//标题先例）。条带由引擎构造期一次性创建、setUseOpenGL 只重建画布不动
-		//条带——正常整个视图生命周期仅装一次，重复安装幂等（控件指针未变即跳过）。
+		//标题先例）与右键按下（页眉/页脚菜单，仅"编辑"）。条带由引擎构造期
+		//一次性创建、setUseOpenGL 只重建画布不动条带——正常整个视图生命周期
+		//仅装一次，重复安装幂等（控件指针未变即跳过）。
 		//须在本函数下方"画布未变即返回"的短路之前执行（同下面板控件套路）。
 		//QPointer 防悬挂：视图析构随引擎销毁自动置空；条带隐藏（不可见/无文本）
-		//时 Qt 不派发鼠标事件，双击天然无响应
+		//时 Qt 不派发鼠标事件，双击/右键天然无响应
 		if (_plot)
 		{
 			QWidget* headerWgt = _plot->headerWidget();

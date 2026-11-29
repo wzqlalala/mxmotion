@@ -1692,7 +1692,7 @@ namespace MechMainWindow
     void mCustomEncryptionPanel::slot_boxDelete()
     {
         cancelPreview();
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         MeshEntity* Entity = meshdata->getMeshEntity();
         //删除自定义尺寸场
@@ -1759,7 +1759,7 @@ namespace MechMainWindow
         //删除预览的包围盒
         cancelPreview();
         //覆盖之前保存的包围盒
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         MeshEntity* Entity = meshdata->getMeshEntity();
         //删除自定义尺寸场
@@ -1847,8 +1847,8 @@ namespace MechMainWindow
 
     void mCustomEncryptionPanel::boxChange()
     {
-        //保存预览
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        //实时修改最后一次保存的包围盒
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         MeshEntity* Entity = meshdata->getMeshEntity();
         FieldManager* manger = Entity->getFields();

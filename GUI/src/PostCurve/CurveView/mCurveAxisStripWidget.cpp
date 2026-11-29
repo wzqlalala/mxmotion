@@ -69,14 +69,13 @@ namespace PostCurve
 	}
 	_title = a.titleVisible ? a.title : QString();
 		_titleFont = a.titleFont;
-		_labelFont = a.labelFont;
+		//刻度数字字体：模型未显式选择时取出厂默认（与主轴 applyAxis 同口径）
+		_labelFont = effectiveTickLabelFont(a);
 		_titleColor = a.titleColor;
-		//背景与图表边距区同色（引擎 setMarginBackground 同源取图表背景色）；
-		//条带可能落在视图外扩边距的窗口灰底区（右侧条带），须自绘填充不透底
-		if (CurveNode* chartNode = doc->node(doc->parentNodeId(axisNodeId)))
-			_bgColor = chartNode->chart.backgroundColor;
-		if (!_bgColor.isValid())
-			_bgColor = QColor(Qt::white);
+		//背景与图表边距区同色（20261124 起边距区恒白——背景色只进绘图区，见
+		//mCurveChartView::rebuild 背景口径）；条带可能落在视图外扩边距的窗口
+		//灰底区（右侧条带），须自绘填充不透底
+		_bgColor = QColor(Qt::white);
 		rebuildScale(qwt);
 		//顶部条带由引擎内部布局排布，厚度即占位高度（右侧条带为手动几何不设限）
 		if (_top)
@@ -180,16 +179,17 @@ namespace PostCurve
 		QPainter p(this);
 		p.setFont(_labelFont);
 		QPalette pal;
-		pal.setColor(QPalette::Text, Qt::black);
+		//刻度线/基线（WindowText）与刻度数字（Text）=出厂墨色，与主轴轴刻度、
+		//画布边框同色（20261123 样式改版；此前纯黑）
+		pal.setColor(QPalette::WindowText, chartInkColor());
+		pal.setColor(QPalette::Text, chartInkColor());
 
-		//标题字体/颜色：选中=主题蓝+加粗（视图状态），否则模型值（无效兜底黑）
-		QFont titleFont = _titleFont;
-		QColor titleColor = _titleColor.isValid() ? _titleColor : QColor(Qt::black);
+		//标题字体/颜色：选中=仅主题蓝、不加粗（20261125 拍板，视图状态），否则
+		//模型值（无效兜底出厂墨色）
+		const QFont titleFont = _titleFont;
+		QColor titleColor = _titleColor.isValid() ? _titleColor : chartInkColor();
 		if (_selected)
-		{
-			titleFont.setBold(true);
 			titleColor = kStripSelectedColor;
-		}
 
 		if (_top)
 		{
@@ -241,7 +241,9 @@ namespace PostCurve
 			const QwtScaleDraw* rightDraw = rightScale ? rightScale->scaleDraw() : nullptr;
 			if (rightDraw && rightDraw->length() > 0.0 && parentWidget())
 			{
-				y0 = rightScale->mapTo(parentWidget(), QPoint(0, 0)).y()
+				//y0 是条带本地坐标：原生轴原点须映射到本条带（条带顶=画布顶，
+				//只映射到宿主会把这段纵向偏移重复计入，刻度整体下移）
+				y0 = mapFrom(parentWidget(), rightScale->mapTo(parentWidget(), QPoint(0, 0))).y()
 					+ static_cast<int>(rightDraw->pos().y());
 				len = static_cast<int>(rightDraw->length());
 			}

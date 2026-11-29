@@ -63,6 +63,15 @@ namespace MechIOFile
 		QList<MxsesPageItem> visibleItems;  //V4：手动布局可见组（与 items 同构）
 	};
 
+	//每视口后处理GUI状态条目（V4 尾部块，ViewportGuiData 位门控）。
+	//视口名全局唯一（renameViewport 强制），作单键；
+	//guiDataChunk 为 mPostGUIData::serializeSessionState 白名单快照（内部带版本号）
+	struct MxsesGuiDataEntry
+	{
+		QString viewportName;
+		QByteArray guiDataChunk;
+	};
+
 	//整个会话文件
 	struct MxsesFileData
 	{
@@ -79,6 +88,8 @@ namespace MechIOFile
 		                                 //卡片激活时 activeViewportName 为空，此字段与其
 		                                 //互补承载保存时的曲线上下文；卡片ID每次运行重新
 		                                 //分配，节点id随 curveDocChunk 稳定，故按节点id引用
+		QList<MxsesGuiDataEntry> viewportGuiData;  //V4 尾部块：每视口后处理GUI状态
+		                                 //白名单快照（仅后处理模型视口，空表示无）
 	};
 
 	/*
@@ -93,7 +104,9 @@ namespace MechIOFile
 	* InStreamV4 按位分发条件字段；写端按写出的字段置位）。
 	* 二期新增字段（每视口后处理GUI状态、测量历史）占新位并追加在流末尾，
 	* 一期程序读二期文件时跳过未知位字段不受影响（容器整体解压后多余尾部
-	* 字节天然被忽略），二期程序读一期文件按缺位走默认值
+	* 字节天然被忽略），二期程序读一期文件按缺位走默认值。
+	* 注意：按位跳过只对流末尾的块成立——新字段必须整体追加在最后写出的
+	* 块之后，夹在两个已启用块中间会使老程序的后续块读取错位
 	*/
 	extern MIOFILE_EXPORT quint32 MXSES_FIELD_MASK;
 
@@ -102,8 +115,9 @@ namespace MechIOFile
 		enum Bits : quint32
 		{
 			CurveDoc = 0x1,        //曲线文档块（curveDocChunk/curveSourceFiles/curveCurrentNodeId）
-			ViewportGuiData = 0x2, //预留（二期）：每视口后处理GUI状态 guiDataChunk
-			MeasureHistory = 0x4,  //预留（二期）：后处理测量历史 measureChunk
+			ViewportGuiData = 0x2, //每视口后处理GUI状态尾部块（viewportGuiData，
+			                       //mPostGUIData 白名单快照，20261124 启用）
+			MeasureHistory = 0x4,  //预留：后处理测量历史 measureChunk（现随 modelDataChunk 走）
 			ActiveChartCard = 0x8, //保存时激活视口为图表卡片（activeChartNodeId）
 		};
 	}
@@ -113,7 +127,8 @@ namespace MechIOFile
 	* 读端 operator>> 按文件版本号（MXSES_FILE_VERSION）分发到对应 InStream 函数；
 	* 写端 operator<< 直接按当前格式写出，不做版本封装。
 	* V3(0x3000)：前处理模型/渲染视口/页结构（旧字段）；读入时由旧名列表合成 items。
-	* V4(0x4000)：+ 页内图表卡片条目、曲线文档快照、后处理结果文件与树条目。
+	* V4(0x4000)：+ 页内图表卡片条目、曲线文档快照、后处理结果文件与树条目；
+	* 流末尾按位追加每视口后处理GUI状态块（ViewportGuiData 位，不升版本号）。
 	* 后续格式演进时新增 V5 函数并在此分发
 	*/
 	QDataStream& InStreamMxsesViewportStateV3(QDataStream& in, MxsesViewportState& state);

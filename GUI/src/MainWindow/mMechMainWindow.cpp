@@ -76,33 +76,17 @@ static void shutdownTrace(const QString& tag) {
 //案例库
 #include "mCaseWindow.h"
 
-//材料库
-#include "mMaterialWindow.h"
-//案例库
-#include "mCaseWindow.h"
-
 //快捷键
 #include "mShortcutManager.h"
 #include "mShortcutActionList.h"
 
-//几何编辑信号
-//#include "mGeoGlobalSignals.h" //【OCC摘除·S10】BasicData 旧栈全局信号头（拉 mGeoDataModelSet→OCC 链）
-#include "mModelData.h"
-#include "mViewportModelManager.h"
-#include "mViewportModel.h"
-#include "mSetManager.h"
-#include "mGeoSet.h"
-#include "mMixSet.h"
-
-//python命令注册
-#include "mPythonCommand.h"
-
-//求解器
-#include "mSolveTaskCenter.h"
 // 批量剖分 CLI
 #include "mMeshBatchCLI.h"
 #include "BatchCLIConfig.h"
 #include "mAppConfiguration.h"
+#include "mViewportModelManager.h"
+#include "mCommonLanguage.h"
+#include "mLanguageVarible.h"
 #include "mIConfigurationFile.h"
 
 #ifdef Q_OS_WIN
@@ -146,26 +130,20 @@ namespace MechMainWindow
 
         if (MAppConfiguration::mAppConfiguration::getInstance()->_softwareName.isEmpty())
         {
-            //配置未指定软件名时按形态回退（多体产品为 MxSim.Motion；配置中
-            //*MXSOFTWARENAME 非空时始终以配置为准，两形态共用同一配置文件）
-            this->setWindowTitle(
-                MechCommon::resolveRibbonForm() == MechCommon::MenuRibbonForm::Motion
-                ? QString::fromUtf8("MxSim.Motion V1.0")
-                : QString::fromUtf8("MxSim.Mechanical V3.0"));
+            this->setWindowTitle("MxSim.Mechanical V3.0");
         }
         else
         {
             this->setWindowTitle(MAppConfiguration::mAppConfiguration::getInstance()->_softwareName);
         }
 
-		//中心视图
-		_center = new mCenterMainWindow;
-		_material = new mMaterialWindow(this);
-		//this->setCentralWidget(_center);
-		
-		// uncomment the following line to enable focus highlighting of the dock
-		// widget that has the focus
-		CDockManager::setConfigFlag(CDockManager::FocusHighlighting, true);
+        //中心视图
+        _center = new mCenterMainWindow;
+        //this->setCentralWidget(_center);
+
+        // uncomment the following line to enable focus highlighting of the dock
+        // widget that has the focus
+        CDockManager::setConfigFlag(CDockManager::FocusHighlighting, true);
 
         // uncomment if you would like to enable dock widget auto hiding
         CDockManager::setAutoHideConfigFlags({ CDockManager::DefaultAutoHideConfig });
@@ -464,6 +442,31 @@ namespace MechMainWindow
 
         connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::sig_requestVideoViewportClose, this,
             [this]() { closeVideoViewportCard(false); });
+
+        //Python 批量命令功能4（mPostBatchAPIRegistrar）"信号请求+主窗口代办"同款：
+        //新建视图页并切换（同线程直连=同步，返回前页已就绪），供后续 newViewport
+        //经 sig_viewportAdded 自动挂页
+        connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::sig_requestCreateViewPage, this,
+            [this](const QString& pageName)
+        {
+            if (auto* viewTree = mViewBrowserWindow::getInstance()->getViewTree())
+            {
+                const int pageId = viewTree->createPageAndGetId(pageName);
+                if (pageId >= 0)
+                    viewTree->switchToPage(pageId);
+            }
+        });
+
+        //Python 批量命令功能4：设置当前视图页布局（layoutIndex=布局表下标，与
+        //mCenterMainWindow 布局网格按钮同口径；-1=不动作）
+        connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::sig_requestSetViewPageLayout, this,
+            [this](int layoutIndex)
+        {
+            if (layoutIndex < 0)
+                return;
+            if (auto* viewTree = mViewBrowserWindow::getInstance()->getViewTree())
+                viewTree->setCurrentPageLayout(layoutIndex);
+        });
 
         //曲线树/视图树双击图表节点 -> 激活其视口卡片（先切到卡片所属页——卡片随页显隐；
         //单击仅选中不激活，替换呈现由双击显式发起；未物化卡片由工厂先物化再发本请求）
@@ -775,6 +778,10 @@ namespace MechMainWindow
         m_Menu_->setMinimumHeight(MxFunctions::UiMetrics::menuBarTotalHeight());
         m_Menu_->setCenterMainWindow(_center);
 
+        //（2026-11-26 视口上下文恢复）旧的"视图树自有包络→主窗口直连菜单栏"接线已删：
+        //点击视口与视图页双击统一走 activateViewportByUser，包络经全局总线
+        //（viewportUserSwitchAboutToActivate/Activated），mMenuWidget 在 initVariable 自行订阅
+
         // 自绘标题栏 + 菜单栏一起包进垂直容器，再经 setMenuWidget 挂到主窗：
         // QMainWindowLayout 只认"菜单栏项在第 0 行"，无法把自绘标题栏插到
         // 菜单栏之上。包装后整个容器就是"菜单栏"，容器内标题栏自然在最顶行
@@ -812,19 +819,10 @@ namespace MechMainWindow
         connect(mSelectInfoWindow::getInstance(), &mSelectInfoWindow::updateStatusBarSelectInfo, _statusBar, &mStatusBar::slot_updateSelectInfo);
         connect(MxFunctions::mGlobalSignals::getInstance(), &MxFunctions::mGlobalSignals::modelDataThreadStatusChangedSig, this, &mMechMainWindow::slot_modelDataThreadStatusChanged);
 
-        // 连接几何编辑完成信号，更新所有几何集合和 MixSet 中的几何 ID
-        //【OCC摘除·S10 保档】mGeoGlobalSignals 随旧栈冻结岛退役（头拉 mGeoDataModelSet→OCC 链）
-        /*connect(MGeoData::mGeoGlobalSignals::getInstance(),
-            &MGeoData::mGeoGlobalSignals::finishEditShape,
-            this,
-            &mMechMainWindow::updateMixSetGeoIdsByEditHistory);*/
 
         qApp->installEventFilter(this);
 
         initShortcuts();
-
-        //python 命令注册
-        mPythonCommand::getInstance()->registerAPI();
 
         // 主窗标题栏（Windows 非客户区）按当前主题改色。
         // mMenuWidget 构造里的 applyAll 在本窗尚未 setMenuWidget 完成/未进顶层列表时
@@ -847,6 +845,9 @@ namespace MechMainWindow
 		// 标题栏仅创建，不插入 QMainWindow 布局；布局装配在构造函数末尾
 		// setMenuWidget 时经包装容器统一完成（见构造函数中 menuWrapper 段）
 		_titleBar = new mWindowTitleBar(this);
+		// 最小化键按需显示（2026-11-19 用户裁定）：标题栏默认不带最小化键，
+		// 仅主界面保留；其余弹窗/浮动容器一律不显示
+		_titleBar->setMinimizeButtonVisible(true);
 		// 主窗口标题栏下方紧接菜单栏（菜单栏自带底边分界线），
 		// 标题栏底部分隔线在此关闭，仅对话框/浮窗保留
 		_titleBar->setSeparatorVisible(false);
@@ -1109,12 +1110,6 @@ namespace MechMainWindow
         if (viewTree->curPageID() == pageId)
             viewTree->switchToPage(pageId);
     }
-
-    void mMechMainWindow::cmdExecute(QStringList cmdList)
-    {
-        m_Menu_->cmdExecute(cmdList);
-    }
-
     void mMechMainWindow::closeEvent(QCloseEvent* event)
     {
         //退出确认：先处理读写任务保护与保存询问；脚本等自动关闭场景跳过
@@ -1132,18 +1127,16 @@ namespace MechMainWindow
         oconfig->writeConfigureData();
         delete oconfig;
 
-		//保存布局
-		mDockLayoutManager::getInstance()->saveLayout();
-		//工作模式与DockingState同源同刻写入（setWorkMode不再即时写盘）：异常退出时
-		//不会留下“新workMode+旧树布局”的矛盾组合，启动恢复出自洽状态
-		if (m_Menu_ != nullptr)
-			m_Menu_->saveWorkModeSetting();
-		QMainWindow::closeEvent(event);
+        //保存布局
+        mDockLayoutManager::getInstance()->saveLayout();
+        //工作模式与DockingState同源同刻写入（setWorkMode不再即时写盘）：异常退出时
+        //不会留下“新workMode+旧树布局”的矛盾组合，启动恢复出自洽状态
+        if (m_Menu_ != nullptr)
+            m_Menu_->saveWorkModeSetting();
+        QMainWindow::closeEvent(event);
 
-		//delete this;
-        //删除求解器进程
-        mSolveTaskCenter::getInstance()->interruptAll();
-	}
+        //delete this;
+    }
 
 	void mMechMainWindow::resizeEvent(QResizeEvent* event)
 	{
@@ -1223,6 +1216,7 @@ namespace MechMainWindow
 
         // 初始化中英互译
         mLanguageVarible::initLanguageVarible();
+        MechCommon::mCommonLanguage::initLanguageVarible();
 
         // 读取配置文件
         MechIOFile::mIConfigurationFile configReader;
@@ -1287,13 +1281,24 @@ namespace MechMainWindow
             { QKeySequence("Ctrl+Shift+A"), "截图",
               [] { emit MechCommon::mMechGlobalSignals::getInstance()->clickAniQuickScreenshotSig(); } });
 
-        mgr->registerShortcut(ShortcutModule::Global, "create_anim",
-            { QKeySequence("Ctrl+G"), "生成动画",
-              [] { emit MechCommon::mMechGlobalSignals::getInstance()->clickAnimationSig(1); } });
+        //（2026-11-26 计划单元8）Ctrl+G"生成动画"注册已摘除：动画面板入口按钮已于
+        // 2026-11-19 隐藏、初始化函数掏空（PostWindow.md §9.3），快捷键是最后一个
+        // 可达路径，点击会唤出一个空壳面板
+
+        mgr->registerShortcut(ShortcutModule::Global, "create_video",
+            { QKeySequence("Ctrl+Shift+V"), "生成视频",
+              [] { emit MechCommon::mMechGlobalSignals::getInstance()->clickExportVideoSig(); } });
 
         mgr->registerShortcut(ShortcutModule::Global, "hide_element",
             { QKeySequence("Ctrl+D"), "隐藏单元",
-              [] { mDisplayMenuFunction::getInstance()->slot_maskModel(); } });
+              [] {
+                  //双路分发按当前视口自门控：前处理=MainWindow 版直调（无前处理
+                  //视口即空转；其后处理分支已随 X1 件2 退役为早退）；后处理=信号
+                  //总线广播给 PostWindow 版 mPostDisplayMenuFunction（与"隐藏当前"
+                  //按钮同链，getPostContext 非后处理视口即空转）
+                  mDisplayMenuFunction::getInstance()->slot_maskModel();
+                  emit MechCommon::mMechGlobalSignals::getInstance()->clickHideElementSig();
+              } });
 
         // ---- Geometry ----
         mgr->registerShortcut(ShortcutModule::Geometry, "geo_undo",
@@ -1313,181 +1318,5 @@ namespace MechMainWindow
               [] { ShortcutActionList::instance()->geometryDelete(); } });
 
         mgr->dumpAllShortcuts();
-    }
-
-    void mMechMainWindow::updateMixSetGeoIdsByEditHistory(const MGeoData::mEditHistoryTag& editHistoryTag)
-    {
-        // 一次性处理所有类型的映射
-        updateMixSetGeoIds(editHistoryTag._faceHistoryTag, 2);
-        updateMixSetGeoIds(editHistoryTag._edgeHistoryTag, 1);
-        updateMixSetGeoIds(editHistoryTag._vertexHistoryTag, 0);
-        updateMixSetGeoIds(editHistoryTag._solidHistoryTag, 3);
-    }
-
-    void mMechMainWindow::updateMixSetGeoIds(const QHash<int, QVector<int>>& mapping, int shapeType)
-    {
-        if (mapping.isEmpty())
-        {
-            return;
-        }
-
-        auto modelData = getCVM->getModelData();
-        if (modelData == nullptr)
-        {
-            return;
-        }
-
-        MechSetData::mSetManager& setManager = getCVM->getModelData()->getManager<MechSetData::mSetManager>(Physical_Set);
-        std::vector<int> allSetIds = setManager.getAllSetID();
-
-        for (int setId : allSetIds)
-        {
-            MechSetData::mSetBase* set = setManager.getSetData(setId);
-            if (set == nullptr)
-            {
-                continue;
-            }
-
-            // 判断是否为几何集合类型（几何点集、几何线集、几何面集、几何实体集合）
-            SetType setType = set->getSetType();
-            bool isGeoSet = (setType == SetType::GeoPoint || setType == SetType::GeoEdge ||
-                setType == SetType::GeoFace || setType == SetType::GeoSolid);
-
-            if (isGeoSet)
-            {
-                // 处理几何集合
-                MechSetData::mGeoSet* geoSet = dynamic_cast<MechSetData::mGeoSet*>(set);
-                if (geoSet == nullptr)
-                {
-                    continue;
-                }
-
-                // 根据 shapeType 确定目标 SetType
-                SetType targetSetType;
-                switch (shapeType)
-                {
-                case 0: targetSetType = SetType::GeoPoint; break;
-                case 1: targetSetType = SetType::GeoEdge; break;
-                case 2: targetSetType = SetType::GeoFace; break;
-                case 3: targetSetType = SetType::GeoSolid; break;
-                default: continue;
-                }
-
-                // 只更新匹配类型的几何集合
-                if (setType != targetSetType)
-                {
-                    continue;
-                }
-
-                // 获取并更新几何集合数据
-                std::vector<int> geoData = geoSet->getGeoSetData();
-                bool updated = false;
-                std::vector<int> newGeoData;
-
-                for (int oldId : geoData)
-                {
-                    bool found = false;
-                    for (auto mapIt = mapping.constBegin(); mapIt != mapping.constEnd(); ++mapIt)
-                    {
-                        if (mapIt.key() == oldId)
-                        {
-                            for (int newId : mapIt.value())
-                            {
-                                newGeoData.push_back(newId);
-                            }
-                            found = true;
-                            updated = true;
-                            break;
-                        }
-                    }
-                    if (!found)
-                    {
-                        newGeoData.push_back(oldId);
-                    }
-                }
-
-                if (updated)
-                {
-                    geoSet->setGeoSetData(newGeoData);
-                }
-                continue;
-            }
-
-            // 处理 MixSet
-            if (setType != SetType::Mix)
-            {
-                continue;
-            }
-
-            MechSetData::mMixSet* mixSet = dynamic_cast<MechSetData::mMixSet*>(set);
-            if (mixSet == nullptr)
-            {
-                continue;
-            }
-
-            // 获取当前 MixSet 数据
-            auto mixSetData = mixSet->getMixSetData();
-            bool updated = false;
-
-            // 根据 shapeType 确定要更新的 SetType
-            PickDataType targetSetType;
-            switch (shapeType)
-            {
-            case 0: targetSetType = PickDataType::GeoPoint; break;
-            case 1: targetSetType = PickDataType::GeoEdge; break;
-            case 2: targetSetType = PickDataType::GeoFace; break;
-            case 3: targetSetType = PickDataType::GeoSolid; break;
-            default: continue;
-            }
-
-            // 查找并更新对应类型的数据
-            auto it = mixSetData.find(targetSetType);
-            if (it != mixSetData.end())
-            {
-                std::vector<RenderPickResultData>& dataList = it->second;
-                std::vector<RenderPickResultData> newDataList;
-
-                for (const RenderPickResultData& data : dataList)
-                {
-                    int oldId = data.result_id;
-                    bool found = false;
-
-                    // 在映射中查找旧 ID
-                    for (auto mapIt = mapping.constBegin(); mapIt != mapping.constEnd(); ++mapIt)
-                    {
-                        if (mapIt.key() == oldId)
-                        {
-                            // 为每个新 ID 创建新的 RenderPickResultData
-                            for (int newId : mapIt.value())
-                            {
-                                RenderPickResultData newData = data;
-                                newData.result_id = newId;
-                                newDataList.push_back(newData);
-                            }
-                            found = true;
-                            updated = true;
-                            break;
-                        }
-                    }
-
-                    // 如果没有找到映射，保留原数据
-                    if (!found)
-                    {
-                        newDataList.push_back(data);
-                    }
-                }
-
-                if (updated)
-                {
-                    mixSetData[targetSetType] = newDataList;
-                }
-            }
-
-            // 如果有更新，写回 MixSet
-            if (updated)
-            {
-                mixSet->setMixSetData(mixSetData);
-            }
-        }
     }
 }

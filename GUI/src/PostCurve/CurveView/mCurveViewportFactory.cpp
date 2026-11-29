@@ -80,6 +80,38 @@ namespace PostCurve
 		//时机节点类型可查，与上方卡片关闭同口径）
 		if (nodeId == _pointSeekCurveId || nodeId == _pointSeekChartId)
 			setPointSeekMarker(-1, -1, -1);
+		//截面状态失效联动（R53）：图表被删（含页删除子树整体移除——子图表不
+		//逐个发本信号）→ 清对应分桶（视图态随节点消亡；曲线删除不清桶——截面
+		//按值定义，画布逐帧重解析自然消线）
+		if (doc->nodeType(nodeId) == CurveNodeType::Chart)
+			_sectionBuckets.remove(nodeId);
+		else if (doc->nodeType(nodeId) == CurveNodeType::Page)
+		{
+			for (int chartId : doc->childNodeIds(nodeId))
+				_sectionBuckets.remove(chartId);
+		}
+		//瀑布曲线跟踪失效联动（R54）：跟踪曲线被删 → 清该图跟踪（下次 Apply
+		//回落新建路径）；图表/页被删 → 清对应/子图表跟踪桶（视图态随节点消亡；
+		//AboutToBeRemoved 时机节点类型可查，与上方截面清桶同口径）
+		if (doc->nodeType(nodeId) == CurveNodeType::Chart)
+			_waterfallCurveBuckets.remove(nodeId);
+		else if (doc->nodeType(nodeId) == CurveNodeType::Page)
+		{
+			for (int chartId : doc->childNodeIds(nodeId))
+				_waterfallCurveBuckets.remove(chartId);
+		}
+		else if (doc->nodeType(nodeId) == CurveNodeType::Curve)
+		{
+			QList<int> staleCharts;
+			for (auto it = _waterfallCurveBuckets.constBegin();
+				it != _waterfallCurveBuckets.constEnd(); ++it)
+			{
+				if (it.value() == nodeId)
+					staleCharts.append(it.key());
+			}
+			for (int chartId : staleCharts)
+				_waterfallCurveBuckets.remove(chartId);
+		}
 		});
 			//视口显隐（设计图02 树勾选/图表属性"显示"）：kChartVisible 变化 ->
 			//显示/隐藏对应 MDI 视口窗口（不销毁，撤销勾选即恢复）。
@@ -221,7 +253,7 @@ namespace PostCurve
 			{
 				emit sig_curvePicked(chartId, curveNodeId);
 			});
-			//NVH 频率拾取中继（模态贡献量三联动，面板侧 chartId 过滤+三路回写）
+			//NVH 频率拾取中继（模态贡献量三联动，面板侧累计频域集合过滤+三路回写）
 			connect(curveView, &mCurveChartView::sig_canvasFrequencyPicked, this,
 				[this, chartId](double xValue)
 			{
@@ -243,12 +275,31 @@ namespace PostCurve
 		else if (auto* view3d = qobject_cast<m3DChartView*>(view))
 		{
 			view3d->setAnnotation3DMode(_annotation3DMode);
+			//截面拾取模式承接（R55）：全局开关回放给晚物化三维视图（R46 注释
+			//模式同款先例）；拾取命中经视图信号 → 本工厂中继（sig_curvePicked
+			//中继先例，带上图表节点 id 免监听方反查）
+			view3d->setSectionPickMode(_sectionPickMode);
+			connect(view3d, &m3DChartView::sig_sectionPointPicked, this,
+				[this, chartId](int, double px, double py, double pz)
+			{
+				//首参=视图自带 chartId 按位置丢弃（信号→少参 lambda 按位置
+				//传参且 int→double 可隐式转换，少写首参会把 chartId 错位收进
+				//px——全参声明显式丢弃，位置对齐防裁剪）
+				emit sig_sectionPointPicked(chartId, px, py, pz);
+			});
 			//寻点标记承接（R47）：工厂全局单标记状态回放给晚物化三维视图
 			//（LRU 回收再物化/晚物化场景标记不丢；状态经 materializeChart
 			//统一承接，R46 注释模式同款先例）
 			if (_pointSeekChartId == chartId && _pointSeekCurveId > 0
 				&& _pointSeekPointIndex >= 0)
 				view3d->setSeekMarker(_pointSeekCurveId, _pointSeekPointIndex);
+			//截面状态承接（R53）：分桶回放给晚物化三维视图（LRU 回收再物化/
+			//晚物化场景切割线不丢，R47 寻点状态同构）+"显示截面"全局开关一并
+			//承接（先开关后内容，回放即正确）
+			view3d->setSectionsVisible(_sectionsVisible);
+			const QVector<mSectionEntry> bucket = _sectionBuckets.value(chartId);
+			if (!bucket.isEmpty())
+				view3d->setSections(bucket);
 		}
 		//视口窗口被用户直接关闭（非节点删除路径）时视图会被销毁，同步清除映射，
 		//避免后续按 chartId 取到悬空指针
@@ -699,6 +750,10 @@ void mCurveViewportFactory::setAnnotationMode(bool on)
 		//定义等互斥模式）
 		if (on && _annotationMode)
 			setAnnotationMode(false);
+		//互斥：一次只允许一种画布左键打点模式（R55）——开启三维注释模式先退
+		//出截面拾取模式（经其公开接口关闭，联动信号齐全，页面检出钮自动回弹）
+		if (on && _sectionPickMode)
+			setSectionPickMode(false);
 		emit sig_annotation3DModeChanged(on);
 	}
 
@@ -729,6 +784,81 @@ void mCurveViewportFactory::setAnnotationMode(bool on)
 			if (auto* view = qobject_cast<m3DChartView*>(_chartViews.value(chartId, nullptr)))
 				view->setSeekMarker(curveId, pointIndex);
 		}
+	}
+
+	//--- 截面状态（R53，三维数据查询页切割面；按 chartId 分桶的视图态） ---
+
+	void mCurveViewportFactory::setSections(int chartId, const QVector<mSectionEntry>& sections)
+	{
+		//非法入参防御（无宿主图表不下发；页面侧 _chartId 失效窗口安全短路）
+		if (chartId <= 0)
+			return;
+		//同值守卫（幂等：页面回填链路重复下发不重复重摆/广播；mSectionEntry
+		//逐字段精确比较——视图态列表与分桶一致即收敛）
+		if (_sectionBuckets.value(chartId) == sections)
+			return;
+		_sectionBuckets.insert(chartId, sections);
+		//广播：仅已物化三维视图消费（qobject_cast 安全短路不崩溃；未物化时
+		//状态即真相，materializeChart 回放补齐——R47 寻点状态同构）
+		if (auto* view = qobject_cast<m3DChartView*>(_chartViews.value(chartId, nullptr)))
+			view->setSections(sections);
+		emit sig_sectionsChanged(chartId);
+	}
+
+	void mCurveViewportFactory::setSectionsVisible(bool on)
+	{
+		//同值守卫（幂等）
+		if (_sectionsVisible == on)
+			return;
+		_sectionsVisible = on;
+		//全局开关广播给全部已物化三维图视图（三维注释模式同款全局态——一次
+		//切换全视图生效；非三维视图 qobject_cast 失败安全短路）
+		for (auto it = _chartViews.constBegin(); it != _chartViews.constEnd(); ++it)
+		{
+			if (auto* view = qobject_cast<m3DChartView*>(it.value()))
+				view->setSectionsVisible(on);
+		}
+		emit sig_sectionsVisibleChanged(on);
+	}
+
+	//--- 截面拾取模式（R55，数据查询页点列表截取画布拾取） ---
+
+	void mCurveViewportFactory::setSectionPickMode(bool on)
+	{
+		//同值守卫（幂等：页面检出钮切换与互斥踢出双路径去重）
+		if (_sectionPickMode == on)
+			return;
+		//互斥：一次只允许一种画布左键打点模式——开启截面拾取先退出三维注释
+		//模式（经其公开接口关闭，联动信号齐全；注释模式侧同样开拾取互踢，
+		//双向收口；关方向无互斥动作）
+		if (on && _annotation3DMode)
+			setAnnotation3DMode(false);
+		_sectionPickMode = on;
+		//广播给全部已物化三维图视图（三维注释模式同款全局态；非三维视图
+		//qobject_cast 失败安全短路）
+		for (auto it = _chartViews.constBegin(); it != _chartViews.constEnd(); ++it)
+		{
+			if (auto* view = qobject_cast<m3DChartView*>(it.value()))
+				view->setSectionPickMode(on);
+		}
+		emit sig_sectionPickModeChanged(on);
+	}
+
+	//--- 瀑布曲线跟踪（R54，三维瀑布图工具页 Apply"有则更新无则新建"判据） ---
+
+	void mCurveViewportFactory::setWaterfallCurve(int chartId, int curveId)
+	{
+		//非法入参防御（chartId<=0 不下发；curveId<=0=解除跟踪，页面侧失效
+		//窗口安全短路）
+		if (chartId <= 0)
+			return;
+		//同值守卫（幂等：Apply 回填链路重复登记不重复入桶）
+		if (_waterfallCurveBuckets.value(chartId, -1) == curveId)
+			return;
+		if (curveId <= 0)
+			_waterfallCurveBuckets.remove(chartId);
+		else
+			_waterfallCurveBuckets.insert(chartId, curveId);
 	}
 
 	void mCurveViewportFactory::setBaselineMode(bool on, int orientation)

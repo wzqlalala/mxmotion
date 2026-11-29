@@ -103,7 +103,7 @@ namespace MechMainWindow
 		void slot_setAllRodBeamVisble(bool show, MxFunctions::PropertyType type);
 
 		//设置全部弹簧的显隐
-		void slot_setAllSpringVisble(bool show, MxFunctions::PropertyType type = MxFunctions::Elas1Property);
+		void slot_setAllSpringVisble(bool show, MxFunctions::ConnectorType type = MxFunctions::Connector_Spring);
 
 		//设置实体化显隐
 		void slot_setEntityVisble(bool show, std::vector<int> partIds);

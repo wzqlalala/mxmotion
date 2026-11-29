@@ -67,14 +67,6 @@ namespace MechMainWindow
         // 设置编辑状态，进入编辑时置 true，退出编辑时置 false
         void setEditing(bool editing) { _isEditing = editing; }
 
-        /*
-        * 卸载并销毁全部折叠框（从父布局移除、清空行、删除控件）。
-        * unEdit 收尾的 UI 清理必须走本函数而非各分支自行删除：
-        * 数据被删除或当前模型已切换（按 ID 复核落空）时同样需要清理 UI，
-        * 否则折叠框残留布局，后续其它对象进入编辑会与新折叠框叠加显示
-        */
-        void clearFoldWidgets();
-
         static bool setRowVisible(QWidget* w1, QWidget* w2, bool visible);
 
     public:

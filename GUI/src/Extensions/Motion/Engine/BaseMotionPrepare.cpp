@@ -1,0 +1,1372 @@
+#include "BaseMotionPrepare.h"
+#include "MotionJsonBridge.h"
+#include "FemMesh.h"
+#include "NativeMotionGeometry.h"
+
+#include "mModelData.h"
+#include "mMeshData.h"
+#include "mElementFunction.h"
+#include "MeshEntity.h"
+#include "MXMesh.h"
+#include "mMaterialManager.h"
+#include "mMaterialBase.h"
+#include "mGeoEngineData.h"
+#include "mGeoEngineHandle.h"
+#include "mGeoEngineServices.h"
+#include "mMotionResultData.h"
+
+#include <Eigen/Dense>
+#include <Eigen/Eigenvalues>
+
+#include <QDir>
+#include <QJsonArray>
+#include <QMatrix4x4>
+#include <QQuaternion>
+#include <QSet>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <tuple>
+
+using namespace MxFunctions;
+using namespace MechMotionData;
+
+namespace MxMotionExt
+{
+    namespace
+    {
+        using MotionOcc::BodyProperties;
+        using MotionOcc::FemMesh;
+        using MotionOcc::MeshKind;
+        using MotionOcc::NativeCurveGeometry;
+        using MotionOcc::NativeFlexGeometry;
+        using MotionOcc::NativeMotionDocument;
+        using MotionOcc::NativeMotionGeometry;
+        using MotionOcc::NativeMotionInput;
+        using MotionOcc::NativeTriangleMesh;
+        using MotionOcc::PreparedBody;
+        using MotionOcc::ResultChannel;
+        using MotionOcc::RigidResult;
+        using MotionOcc::Vector3d;
+
+        [[noreturn]] void fail(const QString& message)
+        {
+            throw std::runtime_error(message.toUtf8().constData());
+        }
+
+        Vector3d parseVec3(const QJsonValue& value, Vector3d fallback = {})
+        {
+            if (value.isUndefined() || value.isNull())
+                return fallback;
+            Vector3d result{};
+            if (value.isArray()) {
+                const auto a = value.toArray();
+                if (a.size() != 3)
+                    fail(QStringLiteral("三维向量必须包含三个分量。"));
+                for (int d = 0; d < 3; ++d)
+                    result[d] = a[d].toDouble(NAN);
+            } else {
+                const auto o = value.toObject();
+                result = {o.value("x").toDouble(NAN), o.value("y").toDouble(NAN), o.value("z").toDouble(NAN)};
+            }
+            for (double x : result)
+                if (!std::isfinite(x))
+                    fail(QStringLiteral("三维向量含无效数值。"));
+            return result;
+        }
+
+        GeoServer::mGeoEngineHandle* engineOf(ModelData::mModelData* model)
+        {
+            if (!model || !model->getGeoEngineDataMgr())
+                return nullptr;
+            return &model->getGeoEngineDataMgr()->engine();
+        }
+
+        NativeTriangleMesh buildWeldedMeshFromParts(GeoServer::mGeoEngineHandle* geoEngine,
+                                                    const QVector<int>& partIds,
+                                                    const Vector3d& origin,
+                                                    const std::set<int>* faceFilter = nullptr)
+        {
+            if (!geoEngine)
+                fail(QStringLiteral("几何引擎未初始化，无法生成三角网格。"));
+
+            NativeTriangleMesh out;
+            std::map<std::array<long long, 3>, int> welded;
+            const auto addVertex = [&](double x, double y, double z) -> int {
+                const double lx = x - origin[0], ly = y - origin[1], lz = z - origin[2];
+                std::array<long long, 3> key{
+                    std::llround(lx * 1e7),
+                    std::llround(ly * 1e7),
+                    std::llround(lz * 1e7)
+                };
+                const auto ins = welded.emplace(key, static_cast<int>(welded.size()));
+                if (ins.second) {
+                    out.nodes.push_back(lx);
+                    out.nodes.push_back(ly);
+                    out.nodes.push_back(lz);
+                }
+                return ins.first->second;
+            };
+
+            const auto addTriangle = [&](double ax, double ay, double az,
+                                         double bx, double by, double bz,
+                                         double cx, double cy, double cz) {
+                if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az) ||
+                    !std::isfinite(bx) || !std::isfinite(by) || !std::isfinite(cz))
+                    return;
+                const double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+                const double e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+                const double nx = e1y * e2z - e1z * e2y;
+                const double ny = e1z * e2x - e1x * e2z;
+                const double nz = e1x * e2y - e1y * e2x;
+                if (nx * nx + ny * ny + nz * nz < 1e-24)
+                    return;
+                const int ia = addVertex(ax, ay, az);
+                const int ib = addVertex(bx, by, bz);
+                const int ic = addVertex(cx, cy, cz);
+                if (ia != ib && ib != ic && ic != ia)
+                    out.triangles.insert(out.triangles.end(), {ia, ib, ic});
+            };
+
+            if (faceFilter && !faceFilter->empty()) {
+                // 优先采用面级高精度离散 faceTessellation（0.02mm 弦高）
+                for (int faceId : *faceFilter) {
+                    const EventDispatcher::mGeoObjectRef faceRef(GeoNeutralData::GN_ShapeType::Face, faceId);
+                    const auto ft = geoEngine->faceTessellation(faceRef, 0.02);
+                    if (!ft.ok || ft.points.empty() || ft.triangles.empty())
+                        continue;
+                    for (std::size_t i = 0; i + 2 < ft.triangles.size(); i += 3) {
+                        const int i0 = ft.triangles[i], i1 = ft.triangles[i + 1], i2 = ft.triangles[i + 2];
+                        if (i0 < 0 || i1 < 0 || i2 < 0 ||
+                            std::size_t(i0) >= ft.points.size() ||
+                            std::size_t(i1) >= ft.points.size() ||
+                            std::size_t(i2) >= ft.points.size())
+                            continue;
+                        const auto& p0 = ft.points[std::size_t(i0)];
+                        const auto& p1 = ft.points[std::size_t(i1)];
+                        const auto& p2 = ft.points[std::size_t(i2)];
+                        addTriangle(p0.x(), p0.y(), p0.z(), p1.x(), p1.y(), p1.z(), p2.x(), p2.y(), p2.z());
+                    }
+                }
+            }
+
+            if (out.triangles.empty()) {
+                for (int partId : partIds) {
+                    EventDispatcher::mGeoTessellationRequest req;
+                    req.partID = static_cast<uint64_t>(partId);
+                    req.linearDeflection = 0.02;
+                    const auto res = geoEngine->partTessellation(req);
+                    if (!res.succeeded())
+                        continue;
+                    const auto& disc = res.mesh;
+                    for (const auto& fk : disc.facePoints) {
+                        if (faceFilter && !faceFilter->empty() && !faceFilter->count(fk.first))
+                            continue;
+                        const auto& idx = fk.second;
+                        for (std::size_t i = 0; i + 2 < idx.size(); i += 3) {
+                            auto p0 = disc.globalPoints.find(idx[i]);
+                            auto p1 = disc.globalPoints.find(idx[i + 1]);
+                            auto p2 = disc.globalPoints.find(idx[i + 2]);
+                            if (p0 == disc.globalPoints.end() || p1 == disc.globalPoints.end() || p2 == disc.globalPoints.end())
+                                continue;
+                            addTriangle(p0->second.x(), p0->second.y(), p0->second.z(),
+                                        p1->second.x(), p1->second.y(), p1->second.z(),
+                                        p2->second.x(), p2->second.y(), p2->second.z());
+                        }
+                    }
+                }
+            }
+
+            if (out.triangles.empty())
+                fail(QStringLiteral("选定几何没有可用于求解的三角网格。"));
+            return out;
+        }
+
+        double pointToMeshDistance(const Vector3d& worldPt, const Vector3d& origin, const NativeTriangleMesh& mesh)
+        {
+            const Eigen::Vector3d p(worldPt[0] - origin[0], worldPt[1] - origin[1], worldPt[2] - origin[2]);
+            double best2 = std::numeric_limits<double>::infinity();
+            for (std::size_t t = 0; t + 2 < mesh.triangles.size(); t += 3) {
+                const int ia = 3 * mesh.triangles[t], ib = 3 * mesh.triangles[t + 1], ic = 3 * mesh.triangles[t + 2];
+                const Eigen::Vector3d a(mesh.nodes[ia], mesh.nodes[ia + 1], mesh.nodes[ia + 2]);
+                const Eigen::Vector3d b(mesh.nodes[ib], mesh.nodes[ib + 1], mesh.nodes[ib + 2]);
+                const Eigen::Vector3d c(mesh.nodes[ic], mesh.nodes[ic + 1], mesh.nodes[ic + 2]);
+                const Eigen::Vector3d ab = b - a, ac = c - a, ap = p - a;
+                const double d1 = ab.dot(ap), d2 = ac.dot(ap);
+                Eigen::Vector3d q;
+                if (d1 <= 0.0 && d2 <= 0.0) {
+                    q = a;
+                } else {
+                    const Eigen::Vector3d bp = p - b;
+                    const double d3 = ab.dot(bp), d4 = ac.dot(bp);
+                    if (d3 >= 0.0 && d4 <= d3) {
+                        q = b;
+                    } else {
+                        const double vc = d1 * d4 - d3 * d2;
+                        if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+                            q = a + (d1 / (d1 - d3)) * ab;
+                        } else {
+                            const Eigen::Vector3d cp = p - c;
+                            const double d5 = ab.dot(cp), d6 = ac.dot(cp);
+                            if (d6 >= 0.0 && d5 <= d6) {
+                                q = c;
+                            } else {
+                                const double vb = d5 * d2 - d1 * d6;
+                                if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+                                    q = a + (d2 / (d2 - d6)) * ac;
+                                } else {
+                                    const double va = d3 * d6 - d5 * d4;
+                                    if (va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0)
+                                        q = b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
+                                    else {
+                                        const double denom = 1.0 / (va + vb + vc);
+                                        q = a + ab * (vb * denom) + ac * (vc * denom);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                best2 = std::min(best2, (p - q).squaredNorm());
+            }
+            return std::sqrt(best2);
+        }
+
+        NativeCurveGeometry sampleCurveFromEdges(GeoServer::mGeoEngineHandle* geoEngine,
+                                                 const QJsonArray& edgeIdArr,
+                                                 const Vector3d& origin,
+                                                 double& outTotalLength,
+                                                 std::vector<Eigen::Vector3d>& outWorldPoints)
+        {
+            if (!geoEngine)
+                fail(QStringLiteral("几何引擎未初始化，无法采样约束曲线。"));
+            if (edgeIdArr.isEmpty())
+                fail(QStringLiteral("未选择约束曲线边。"));
+
+            using Sample = std::array<double, 10>;
+            std::vector<std::vector<Sample>> chains;
+            outTotalLength = 0.0;
+            double maxEdgeLen = 0.0;
+            std::set<int> seenEdges;
+
+            for (const auto& v : edgeIdArr) {
+                const int edgeId = v.toInt(-1);
+                if (edgeId < 0 || !seenEdges.insert(edgeId).second)
+                    continue;
+                const EventDispatcher::mGeoObjectRef edgeRef(GeoNeutralData::GN_ShapeType::Edge, edgeId);
+                const double length = geoEngine->curveLength(edgeRef);
+                if (!std::isfinite(length) || length <= 1e-9)
+                    fail(QStringLiteral("约束边 %1 不存在或为退化边。").arg(edgeId));
+                outTotalLength += length;
+                maxEdgeLen = std::max(maxEdgeLen, length);
+
+                const int count = std::clamp(static_cast<int>(std::ceil(length / 0.02)), 32, 4096);
+                const auto rawSamples = geoEngine->edgeSamplesUniformAbscissa(edgeRef, count);
+                std::vector<Sample> samples;
+                samples.reserve(rawSamples.size());
+                for (const auto& s : rawSamples) {
+                    if (!s.ok)
+                        fail(QStringLiteral("约束边 %1 包含奇异切向，无法建立连续曲线副。").arg(edgeId));
+                    samples.push_back({
+                        s.point.x() - origin[0], s.point.y() - origin[1], s.point.z() - origin[2],
+                        s.tangent.dx(), s.tangent.dy(), s.tangent.dz(),
+                        s.curvature.dx(), s.curvature.dy(), s.curvature.dz(), 1.0
+                    });
+                }
+                if (samples.size() < 2)
+                    fail(QStringLiteral("约束边 %1 弧长采样点数不足。").arg(edgeId));
+                chains.push_back(std::move(samples));
+            }
+
+            if (chains.empty())
+                fail(QStringLiteral("约束曲线为空。"));
+
+            const double stitchTol = std::max(1e-3, 0.005 * maxEdgeLen);
+            const auto distance = [](const Sample& a, const Sample& b) {
+                return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            };
+
+            std::vector<Sample> merged = std::move(chains.front());
+            chains.erase(chains.begin());
+            while (!chains.empty()) {
+                bool found = false;
+                for (auto it = chains.begin(); it != chains.end(); ++it) {
+                    bool atFront = false, reverse = false;
+                    if (distance(merged.back(), it->front()) <= stitchTol) {}
+                    else if (distance(merged.back(), it->back()) <= stitchTol) reverse = true;
+                    else if (distance(merged.front(), it->back()) <= stitchTol) atFront = true;
+                    else if (distance(merged.front(), it->front()) <= stitchTol) { atFront = true; reverse = true; }
+                    else continue;
+
+                    if (reverse) {
+                        std::reverse(it->begin(), it->end());
+                        for (auto& s : *it)
+                            for (int d = 3; d < 6; ++d)
+                                s[d] = -s[d];
+                    }
+                    if (atFront)
+                        merged.insert(merged.begin(), it->begin(), it->end() - 1);
+                    else
+                        merged.insert(merged.end(), it->begin() + 1, it->end());
+                    chains.erase(it);
+                    found = true;
+                    break;
+                }
+                if (!found)
+                    fail(QStringLiteral("所选约束边不能首尾连接成一条连续曲线。"));
+            }
+
+            NativeCurveGeometry out;
+            out.closed = distance(merged.front(), merged.back()) <= stitchTol;
+            outWorldPoints.clear();
+            outWorldPoints.reserve(merged.size());
+            for (const auto& sample : merged) {
+                out.nodes.insert(out.nodes.end(), sample.begin(), sample.begin() + 3);
+                out.samples.insert(out.samples.end(), sample.begin(), sample.end());
+                outWorldPoints.emplace_back(sample[0] + origin[0], sample[1] + origin[1], sample[2] + origin[2]);
+            }
+            return out;
+        }
+
+        double pointToPolylineDistance(const Vector3d& pt, const std::vector<Eigen::Vector3d>& poly)
+        {
+            const Eigen::Vector3d p(pt[0], pt[1], pt[2]);
+            double best = std::numeric_limits<double>::infinity();
+            for (std::size_t i = 0; i + 1 < poly.size(); ++i) {
+                const Eigen::Vector3d ab = poly[i + 1] - poly[i];
+                const double len2 = ab.squaredNorm();
+                const double t = len2 > 1e-20 ? std::clamp((p - poly[i]).dot(ab) / len2, 0.0, 1.0) : 0.0;
+                best = std::min(best, (p - (poly[i] + t * ab)).norm());
+            }
+            return best;
+        }
+
+        double polylineToPolylineDistance(const std::vector<Eigen::Vector3d>& polyA,
+                                          const std::vector<Eigen::Vector3d>& polyB)
+        {
+            double best = std::numeric_limits<double>::infinity();
+            for (const auto& p : polyA)
+                best = std::min(best, pointToPolylineDistance({p.x(), p.y(), p.z()}, polyB));
+            for (const auto& p : polyB)
+                best = std::min(best, pointToPolylineDistance({p.x(), p.y(), p.z()}, polyA));
+            return best;
+        }
+
+        void checkInitialDistance(int id, const QString& type, double distance, double tolerance)
+        {
+            if (distance > tolerance) {
+                fail(QStringLiteral("%1副 %2 的初始贴合距离为 %3 mm，超过容差 %4 mm。请先使应用点或两条曲线贴合。")
+                         .arg(type).arg(id).arg(distance, 0, 'g', 8).arg(tolerance, 0, 'g', 8));
+            }
+        }
+
+        BodyProperties prepareBodyProperties(GeoServer::mGeoEngineHandle* geoEngine,
+                                             const NativeMotionDocument& doc,
+                                             const QJsonObject& source,
+                                             QString& diagnostic)
+        {
+            BodyProperties props;
+            const int id = source.value("id").toInt(-1);
+            props.massKg = source.value("mass").toDouble();
+            props.centerMm = parseVec3(source.value("centerOfMass"));
+            const auto inertia = source.value("inertia").toArray();
+            bool needGeometry = inertia.size() != 6;
+            for (int i = 0; i < inertia.size() && i < 6; ++i)
+                props.inertiaKgM2[i] = inertia[i].toDouble() * 1e-6;
+            if (!needGeometry)
+                needGeometry = props.inertiaKgM2[0] <= 0 || props.inertiaKgM2[1] <= 0 || props.inertiaKgM2[2] <= 0;
+
+            const bool fixed = source.value("isFixed").toBool();
+            if (needGeometry && !fixed) {
+                const auto partIds = doc.bodyPartBindings.value(id);
+                if (!geoEngine || partIds.isEmpty())
+                    fail(QStringLiteral("运动体 %1 没有有效惯量；请分配几何部件或填写完整质量属性。").arg(id));
+                const std::vector<int> stdParts(partIds.begin(), partIds.end());
+                const auto geoMass = geoEngine->calcCalculatePartMass(stdParts, 7.85e-6);
+                if (geoMass.mass <= 1e-12)
+                    fail(QStringLiteral("运动体 %1 无法由几何自动计算质量属性，请检查封闭实体或手动指定质量与惯量。").arg(id));
+                const double massRatio = props.massKg > 0 ? (props.massKg / geoMass.mass) : 1.0;
+                if (props.massKg <= 0)
+                    props.massKg = geoMass.mass;
+                props.centerMm = {geoMass.centroid.x(), geoMass.centroid.y(), geoMass.centroid.z()};
+                const double scale = massRatio * 1e-6;
+                props.inertiaKgM2 = {
+                    geoMass.Ixx * scale, geoMass.Iyy * scale, geoMass.Izz * scale,
+                    geoMass.Ixy * scale, geoMass.Ixz * scale, geoMass.Iyz * scale
+                };
+            } else if (!needGeometry) {
+                const QString convention = source.value("inertiaConvention").toString("auto");
+                if (convention == "products") {
+                    for (int i = 3; i < 6; ++i)
+                        props.inertiaKgM2[i] = -props.inertiaKgM2[i];
+                    diagnostic = QStringLiteral("运动体 %1 按显式 inertiaConvention=products 转换惯量积符号。").arg(id);
+                } else if (convention == "auto") {
+                    const QString decl = doc.root.value("generatorNotes").toObject()
+                                             .value("coordinateAndInertiaConvention").toObject()
+                                             .value("inertia").toString();
+                    QString compact;
+                    for (QChar c : decl) if (!c.isSpace()) compact += c;
+                    if (compact.contains(QStringLiteral("[Ixx,Iyy,Izz,-CAD_tensor_xy,-CAD_tensor_xz,-CAD_tensor_yz]"))) {
+                        for (int i = 3; i < 6; ++i)
+                            props.inertiaKgM2[i] = -props.inertiaKgM2[i];
+                    }
+                }
+            }
+
+            if (!fixed) {
+                if (!std::isfinite(props.massKg) || props.massKg <= 0)
+                    fail(QStringLiteral("运动体 %1 的质量必须为正数。").arg(id));
+                const auto& a = props.inertiaKgM2;
+                Eigen::Matrix3d tensor;
+                tensor << a[0], a[3], a[4],
+                          a[3], a[1], a[5],
+                          a[4], a[5], a[2];
+                Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(tensor);
+                const auto& moments = eig.eigenvalues();
+                if (!tensor.allFinite() || eig.info() != Eigen::Success || moments[0] <= 0
+                    || moments[2] > moments[0] + moments[1] + 1e-8 * std::abs(moments[2])) {
+                    fail(QStringLiteral("运动体 %1 的惯量张量不满足正定性或主惯量三角不等式（kg·mm²）。").arg(id));
+                }
+            }
+            return props;
+        }
+
+        bool collectOrGenerateTetraMesh(ModelData::mModelData* model,
+                                        const QVector<int>& partIds,
+                                        double elementSize,
+                                        std::vector<double>& coords,
+                                        std::vector<int>& tets,
+                                        std::map<int, int>& globalToLocal,
+                                        const std::function<void(const QString&)>& log)
+        {
+            if (!model || partIds.isEmpty())
+                return false;
+            mMeshData* meshData = model->getMeshData();
+            if (!meshData)
+                return false;
+
+            const auto readExisting = [&]() -> bool {
+                coords.clear();
+                tets.clear();
+                globalToLocal.clear();
+                for (int pid : partIds) {
+                    mPartData* partData = meshData->getPartData(static_cast<uint64_t>(pid));
+                    if (!partData)
+                        continue;
+                    for (const auto& e : meshData->getAllElements()) {
+                        const int eid = e.result_id;
+                        if (partData->getMeshTypeByElement(eid) != MeshType::MeshTet)
+                            continue;
+                        const auto ns = partData->getNodesByElementId(eid);
+                        if (ns.size() != 4)
+                            continue;
+                        int local[4] = {-1, -1, -1, -1};
+                        bool ok = true;
+                        for (int k = 0; k < 4; ++k) {
+                            auto found = globalToLocal.find(ns[k]);
+                            if (found == globalToLocal.end()) {
+                                const QVector3D p = meshData->getVectorById(ns[k]);
+                                if (std::isnan(p.x()) || std::isnan(p.y()) || std::isnan(p.z())) {
+                                    ok = false;
+                                    break;
+                                }
+                                const int idx = static_cast<int>(coords.size() / 3);
+                                coords.push_back(p.x());
+                                coords.push_back(p.y());
+                                coords.push_back(p.z());
+                                globalToLocal[ns[k]] = idx;
+                                local[k] = idx;
+                            } else {
+                                local[k] = found->second;
+                            }
+                        }
+                        if (!ok)
+                            continue;
+                        tets.insert(tets.end(), {local[0], local[1], local[2], local[3]});
+                    }
+                }
+                if (tets.empty())
+                    return false;
+
+                // 保留最大连通四面体分量，剔除历史重剖残留碎片
+                const int nT = static_cast<int>(tets.size() / 4);
+                std::vector<int> comp(nT, -1);
+                std::vector<std::vector<int>> nodeTets(coords.size() / 3);
+                for (int t = 0; t < nT; ++t)
+                    for (int k = 0; k < 4; ++k)
+                        nodeTets[tets[4 * t + k]].push_back(t);
+                int bestComp = -1, bestSize = 0, nComp = 0;
+                for (int t = 0; t < nT; ++t) {
+                    if (comp[t] != -1) continue;
+                    std::vector<int> stack{t};
+                    comp[t] = nComp;
+                    int size = 0;
+                    while (!stack.empty()) {
+                        const int cur = stack.back();
+                        stack.pop_back();
+                        ++size;
+                        for (int k = 0; k < 4; ++k)
+                            for (int nb : nodeTets[tets[4 * cur + k]])
+                                if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
+                    }
+                    if (size > bestSize) { bestSize = size; bestComp = nComp; }
+                    ++nComp;
+                }
+                if (nComp > 1) {
+                    std::vector<int> kept;
+                    kept.reserve(bestSize * 4);
+                    for (int t = 0; t < nT; ++t)
+                        if (comp[t] == bestComp)
+                            kept.insert(kept.end(), tets.begin() + 4 * t, tets.begin() + 4 * t + 4);
+                    tets = std::move(kept);
+                }
+                return !tets.empty();
+            };
+
+            if (readExisting())
+                return true;
+
+            auto* geoEngine = engineOf(model);
+            MeshEntity* entity = meshData->getMeshEntity();
+            if (!geoEngine || !entity)
+                return false;
+
+            std::set<int> solidGeoIds;
+            for (int pid : partIds) {
+                const auto ids3D = geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3);
+                solidGeoIds.insert(ids3D.begin(), ids3D.end());
+            }
+            if (solidGeoIds.empty())
+                return false;
+
+            const double lc = elementSize > 0 ? elementSize : MAX_LC;
+            if (log)
+                log(QStringLiteral("  [自动柔性体] 自动生成四面体网格（目标尺寸 %1 mm，几何体 %2 个）...")
+                        .arg(elementSize).arg(solidGeoIds.size()));
+            entity->resetPreMeshSize(3, lc);
+            entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
+            {
+                auto mesher = std::make_shared<MXMesh>();
+                mesher->setMeshData(meshData);
+                mesher->MXMeshInterface(3, entity, solidGeoIds, {});
+                meshData->ensureMesh();
+            }
+            return readExisting();
+        }
+
+        NativeFlexGeometry prepareBaseFlex(ModelData::mModelData* model,
+                                           const NativeMotionDocument& doc,
+                                           const QJsonObject& definition,
+                                           const std::function<void(const QString&)>& log)
+        {
+            NativeFlexGeometry out;
+            out.id = definition.value("id").toInt();
+            out.bodyId = definition.value("targetBodyId").toInt(-1);
+            out.definition = definition;
+            if (definition.value("attachmentMeshChanged").toBool())
+                fail(QStringLiteral("自动柔性体 %1 的体网格或目标几何已改变，请重新选择附着节点。").arg(out.id));
+
+            QJsonObject material = definition.value("material").toObject();
+            if (material.isEmpty())
+                material = doc.entity("materials", definition.value("materialId").toInt(-1));
+            if (material.isEmpty() && model) {
+                const int matId = definition.value("materialId").toInt(-1);
+                if (auto mat = model->getManager<MaterialData::mMaterialManager>(Physical_Material).getMaterialData(matId))
+                    material = writeBaseMaterial(*mat);
+            }
+            if (material.isEmpty()) {
+                material = QJsonObject{{"youngModulus", 2.1e5}, {"poissonRatio", 0.3}, {"density", 7.85e-6}};
+                if (log)
+                    log(QStringLiteral("  [自动柔性体] %1 未配置材料属性，默认采用结构钢（E=2.1e5 MPa, ν=0.3, ρ=7.85e-6 kg/mm³）。")
+                            .arg(definition.value("name").toString()));
+            }
+
+            out.youngModulus = material.value("youngModulus").toDouble(NAN) * 1000.0;
+            out.poissonRatio = material.value("poissonRatio").toDouble(NAN);
+            out.density = material.value("density").toDouble(NAN);
+            if (!std::isfinite(out.youngModulus) || !std::isfinite(out.density) || !std::isfinite(out.poissonRatio)
+                || !(out.youngModulus > 0) || !(out.density > 0) || out.poissonRatio <= -1.0 || out.poissonRatio >= 0.5) {
+                fail(QStringLiteral("自动柔性体 %1 的材料参数无效（需 E>0, -1<ν<0.5, ρ>0）。").arg(out.id));
+            }
+
+            std::map<int, int> globalToLocal;
+            const auto mesh = definition.value("mesh").toObject();
+            if (!definition.value("meshFile").toString().isEmpty()) {
+                FemMesh parsed;
+                QString err;
+                const QString path = doc.assetPath(definition.value("meshFile").toString());
+                if (!MotionOcc::readNetgenMesh(path, MeshKind::Volume, parsed, err))
+                    fail(err);
+                for (const auto& node : parsed.nodes)
+                    out.nodes.insert(out.nodes.end(), node.begin(), node.end());
+                for (const auto& tet : parsed.tetrahedra)
+                    for (auto i : tet)
+                        out.tetrahedra.push_back(static_cast<int>(i));
+            } else if (!mesh.value("nodes").toArray().isEmpty() && !mesh.value("tetrahedra").toArray().isEmpty()) {
+                for (const auto& node : mesh.value("nodes").toArray()) {
+                    const auto p = parseVec3(node);
+                    out.nodes.insert(out.nodes.end(), p.begin(), p.end());
+                }
+                for (const auto& tet : mesh.value("tetrahedra").toArray()) {
+                    const auto indices = tet.toArray();
+                    if (indices.size() != 4)
+                        fail(QStringLiteral("柔性体体网格必须使用四节点四面体。"));
+                    for (const auto& i : indices)
+                        out.tetrahedra.push_back(i.toInt(-1));
+                }
+                const auto ids = mesh.value("nodeIds").toArray();
+                for (int i = 0; i < ids.size(); ++i)
+                    globalToLocal[ids[i].toInt(-1)] = i;
+            } else {
+                const auto partIds = doc.bodyPartBindings.value(out.bodyId);
+                const double elemSize = definition.value("elementSize").toDouble(0.0);
+                if (!collectOrGenerateTetraMesh(model, partIds, elemSize, out.nodes, out.tetrahedra, globalToLocal, log))
+                    fail(QStringLiteral("自动柔性体 %1 无法获取或自动生成四面体体网格。").arg(out.id));
+            }
+
+            const int nNodes = static_cast<int>(out.nodes.size() / 3);
+            for (int idx : out.tetrahedra)
+                if (idx < 0 || idx >= nNodes)
+                    fail(QStringLiteral("自动柔性体 %1 的体网格节点索引越界。").arg(out.id));
+
+            for (const auto& entry : definition.value("attachGroups").toArray()) {
+                std::vector<int> group;
+                for (const auto& index : entry.toArray()) {
+                    const int i = index.toInt(-1);
+                    if (i < 0 || i >= nNodes)
+                        fail(QStringLiteral("柔性体附着节点索引无效。"));
+                    group.push_back(i);
+                }
+                if (!group.empty())
+                    out.attachGroups.push_back(std::move(group));
+            }
+
+            const auto originalAttachments = definition.value("attachPoints").toArray();
+            const auto attachmentPositions = definition.value("attachPointPositions").toArray();
+            if (out.attachGroups.empty()) {
+                for (const auto& value : attachmentPositions) {
+                    const auto p = parseVec3(value);
+                    out.attachPositions.insert(out.attachPositions.end(), p.begin(), p.end());
+                }
+            }
+
+            if (!originalAttachments.isEmpty() && out.attachGroups.empty() && attachmentPositions.isEmpty()) {
+                std::set<int> selected;
+                mMeshData* meshData = model ? model->getMeshData() : nullptr;
+                for (const auto& idVal : originalAttachments) {
+                    const int gid = idVal.toInt(-1);
+                    int local = -1;
+                    auto found = globalToLocal.find(gid);
+                    if (found != globalToLocal.end()) {
+                        local = found->second;
+                    } else if (meshData) {
+                        const QVector3D p = meshData->getVectorById(gid);
+                        double bestD2 = std::numeric_limits<double>::infinity();
+                        for (int i = 0; i < nNodes; ++i) {
+                            const double dx = out.nodes[3 * i] - p.x();
+                            const double dy = out.nodes[3 * i + 1] - p.y();
+                            const double dz = out.nodes[3 * i + 2] - p.z();
+                            const double d2 = dx * dx + dy * dy + dz * dz;
+                            if (d2 < bestD2) { bestD2 = d2; local = i; }
+                        }
+                    }
+                    if (local < 0)
+                        fail(QStringLiteral("自动柔性体 %1 的附着节点 %2 在体网格中不存在。").arg(out.id).arg(gid));
+                    selected.insert(local);
+                }
+
+                const double radius = definition.value("connectionRadius").toDouble(0.0);
+                if (radius > 0.0) {
+                    const auto centers = selected;
+                    for (int c : centers) {
+                        for (int i = 0; i < nNodes; ++i) {
+                            const double dist = std::hypot(out.nodes[3 * i] - out.nodes[3 * c],
+                                                           out.nodes[3 * i + 1] - out.nodes[3 * c + 1],
+                                                           out.nodes[3 * i + 2] - out.nodes[3 * c + 2]);
+                            if (dist <= radius)
+                                selected.insert(i);
+                        }
+                    }
+                }
+
+                std::map<int, std::set<int>> neighbours;
+                for (std::size_t t = 0; t + 3 < out.tetrahedra.size(); t += 4) {
+                    for (int a = 0; a < 4; ++a) {
+                        for (int b = a + 1; b < 4; ++b) {
+                            const int lhs = out.tetrahedra[t + a], rhs = out.tetrahedra[t + b];
+                            if (selected.count(lhs) && selected.count(rhs)) {
+                                neighbours[lhs].insert(rhs);
+                                neighbours[rhs].insert(lhs);
+                            }
+                        }
+                    }
+                }
+                while (!selected.empty()) {
+                    std::vector<int> group{*selected.begin()};
+                    selected.erase(group.front());
+                    for (std::size_t i = 0; i < group.size(); ++i)
+                        for (int adj : neighbours[group[i]])
+                            if (selected.erase(adj))
+                                group.push_back(adj);
+                    std::sort(group.begin(), group.end());
+                    out.attachGroups.push_back(std::move(group));
+                }
+            }
+
+            if (out.attachGroups.empty() && out.attachPositions.empty()) {
+                for (const auto& value : doc.collection("joints")) {
+                    const auto joint = value.toObject();
+                    if (joint.value("actionBodyId").toInt(-1) == out.bodyId ||
+                        joint.value("baseBodyId").toInt(-1) == out.bodyId) {
+                        const auto p = parseVec3(joint.value("origin"));
+                        out.attachPositions.insert(out.attachPositions.end(), p.begin(), p.end());
+                    }
+                }
+            }
+            return out;
+        }
+
+        void prepareIndependentInterfaces(NativeMotionInput& input, NativeMotionGeometry& geometry)
+        {
+            auto data = input.document.root.value("motionData").toObject();
+            int nextBodyId = 0;
+            for (const auto& body : input.bodies) {
+                if (body.body.id >= std::numeric_limits<int>::max() - 10000)
+                    fail(QStringLiteral("运动体 ID 过大，无法分配独立柔性接口 ID。"));
+                nextBodyId = std::max(nextBodyId, body.body.id + 1);
+            }
+            std::set<int> targets;
+            const auto pointObject = [](const Vector3d& p) {
+                return QJsonObject{{"x", p[0]}, {"y", p[1]}, {"z", p[2]}};
+            };
+            const auto distance = [](const Vector3d& a, const Vector3d& b) {
+                return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            };
+
+            for (auto& flex : geometry.flexBodies) {
+                if (!targets.insert(flex.bodyId).second)
+                    fail(QStringLiteral("一个运动体不能被重复转换为多个自动柔性体。"));
+                const auto mode = flex.definition.value("interfaceMode").toString("SharedBody");
+                if (mode != "SharedBody" && mode != "Independent")
+                    fail(QStringLiteral("自动柔性体接口模式无效。"));
+                if (mode == "SharedBody")
+                    continue;
+
+                flex.independentInterfaces = true;
+                const auto originalIt = std::find_if(input.bodies.begin(), input.bodies.end(),
+                    [&](const PreparedBody& b) { return b.body.id == flex.bodyId; });
+                if (originalIt == input.bodies.end())
+                    fail(QStringLiteral("独立接口的原运动体不存在。"));
+                const PreparedBody original = *originalIt;
+                const auto originalDefinition = input.document.entity("bodies", flex.bodyId);
+                auto joints = data.value("joints").toArray();
+                std::map<int, QJsonObject> bodyJoints;
+                for (const auto& value : joints) {
+                    const auto joint = value.toObject();
+                    const bool action = joint.value("actionBodyId").toInt(-1) == flex.bodyId;
+                    const bool base = joint.value("baseBodyId").toInt(-1) == flex.bodyId;
+                    if (!action && !base)
+                        continue;
+                    const auto type = joint.value("jointType").toString();
+                    if ((base && (type == "PointOnCurve" || type == "PointOnSurface")) || type == "CurveOnCurve")
+                        fail(QStringLiteral("柔性体 %1 的几何曲线/曲面副不可作为独立接口约束面。").arg(flex.id));
+                    bodyJoints.emplace(joint.value("id").toInt(), joint);
+                }
+                for (const auto& value : data.value("contacts").toArray()) {
+                    const auto contact = value.toObject();
+                    if (contact.value("enabled").toBool(true) &&
+                        (contact.value("actionBodyId").toInt(-1) == flex.bodyId ||
+                         contact.value("baseBodyId").toInt(-1) == flex.bodyId)) {
+                        fail(QStringLiteral("柔性体 %1 的独立接口全有限元目前不支持刚体接触壳。").arg(flex.id));
+                    }
+                }
+
+                std::vector<Vector3d> centers;
+                std::map<int, int> jointPort;
+                const auto explicitGroups = flex.definition.value("interfaceJointGroups").toArray();
+                if (!explicitGroups.isEmpty()) {
+                    for (const auto& value : explicitGroups) {
+                        if (!value.isArray() || value.toArray().isEmpty())
+                            fail(QStringLiteral("interfaceJointGroups 每组需要至少一个有效运动副 ID。"));
+                        std::vector<int> group;
+                        Vector3d center{};
+                        for (const auto& item : value.toArray()) {
+                            const int id = item.toInt(-1);
+                            if (id < 0 || !bodyJoints.count(id) || jointPort.count(id))
+                                fail(QStringLiteral("独立接口副分组包含无效或重复的运动副 ID。"));
+                            jointPort[id] = static_cast<int>(centers.size());
+                            group.push_back(id);
+                            const auto p = parseVec3(bodyJoints.at(id).value("origin"));
+                            for (int d = 0; d < 3; ++d)
+                                center[d] += p[d];
+                        }
+                        for (double& v : center)
+                            v /= group.size();
+                        centers.push_back(center);
+                        flex.interfaceJointGroups.push_back(std::move(group));
+                    }
+                    if (jointPort.size() != bodyJoints.size())
+                        fail(QStringLiteral("interfaceJointGroups 必须覆盖目标运动体的全部运动副端点。"));
+                    if (flex.attachGroups.empty()) {
+                        flex.attachPositions.clear();
+                        for (const auto& p : centers)
+                            flex.attachPositions.insert(flex.attachPositions.end(), p.begin(), p.end());
+                    }
+                } else if (!flex.attachGroups.empty()) {
+                    for (const auto& group : flex.attachGroups) {
+                        Vector3d center{};
+                        for (int node : group)
+                            for (int d = 0; d < 3; ++d)
+                                center[d] += flex.nodes[3 * node + d];
+                        for (double& v : center)
+                            v /= group.size();
+                        centers.push_back(center);
+                    }
+                } else {
+                    for (std::size_t i = 0; i + 2 < flex.attachPositions.size(); i += 3) {
+                        const Vector3d p{flex.attachPositions[i], flex.attachPositions[i + 1], flex.attachPositions[i + 2]};
+                        if (std::none_of(centers.begin(), centers.end(), [&](const Vector3d& c) { return distance(c, p) < 1e-8; }))
+                            centers.push_back(p);
+                    }
+                    flex.attachPositions.clear();
+                    for (const auto& p : centers)
+                        flex.attachPositions.insert(flex.attachPositions.end(), p.begin(), p.end());
+                }
+
+                if (centers.size() < 2)
+                    fail(QStringLiteral("自动柔性体 %1 的独立接口模式至少需要两个不同接口。").arg(flex.id));
+
+                const auto nearest = [&](const Vector3d& p, const QJsonObject& object, const QString& field) {
+                    const QString overrideKey = field + "InterfaceIndex";
+                    const auto overrideVal = object.contains(overrideKey) ? object.value(overrideKey) : object.value("flexInterfaceIndex");
+                    if (!overrideVal.isUndefined()) {
+                        const int index = overrideVal.toInt(-1);
+                        if (index < 0 || index >= static_cast<int>(centers.size()))
+                            fail(QStringLiteral("独立柔性接口索引无效。"));
+                        return index;
+                    }
+                    int best = 0;
+                    double bestD = std::numeric_limits<double>::infinity();
+                    for (std::size_t i = 0; i < centers.size(); ++i) {
+                        const double d = distance(centers[i], p);
+                        if (d < bestD) { bestD = d; best = static_cast<int>(i); }
+                    }
+                    return best;
+                };
+
+                if (explicitGroups.isEmpty()) {
+                    flex.interfaceJointGroups.resize(centers.size());
+                    for (const auto& item : bodyJoints) {
+                        const int port = nearest(parseVec3(item.second.value("origin")), item.second, "joint");
+                        jointPort[item.first] = port;
+                        flex.interfaceJointGroups[port].push_back(item.first);
+                    }
+                }
+
+                auto bodyDefinitions = data.value("bodies").toArray();
+                const auto velocity = parseVec3(originalDefinition.value("initialVelocity"));
+                const auto angular = parseVec3(originalDefinition.value("initialAngularVelocity"));
+                const Eigen::Vector3d omega(angular[0] * 3.14159265358979323846 / 180.0,
+                                            angular[1] * 3.14159265358979323846 / 180.0,
+                                            angular[2] * 3.14159265358979323846 / 180.0);
+                for (std::size_t i = 0; i < centers.size(); ++i) {
+                    if (i == 0) {
+                        flex.interfaceBodyIds.push_back(flex.bodyId);
+                        continue;
+                    }
+                    PreparedBody port = original;
+                    port.body.id = nextBodyId++;
+                    port.body.fixed = false;
+                    port.body.partId = -1;
+                    port.body.name = QStringLiteral("%1 / 接口 %2").arg(original.body.name).arg(i + 1);
+                    port.properties.centerMm = centers[i];
+                    input.bodies.push_back(port);
+                    flex.interfaceBodyIds.push_back(port.body.id);
+
+                    auto source = originalDefinition;
+                    source["id"] = port.body.id;
+                    source["name"] = port.body.name;
+                    source["isFixed"] = false;
+                    source["geoEntityIds"] = QJsonArray{};
+                    source["geoEntityNames"] = QJsonArray{};
+                    source["centerOfMass"] = pointObject(centers[i]);
+                    const Eigen::Vector3d r(centers[i][0] - original.properties.centerMm[0],
+                                            centers[i][1] - original.properties.centerMm[1],
+                                            centers[i][2] - original.properties.centerMm[2]);
+                    const auto induced = omega.cross(r);
+                    source["initialVelocity"] = pointObject({velocity[0] + induced[0], velocity[1] + induced[1], velocity[2] + induced[2]});
+                    source["internalFlexPortOf"] = flex.id;
+                    source["internalFlexPortIndex"] = static_cast<int>(i);
+                    bodyDefinitions.append(source);
+                }
+                data["bodies"] = bodyDefinitions;
+
+                for (int i = 0; i < joints.size(); ++i) {
+                    auto o = joints[i].toObject();
+                    const auto found = jointPort.find(o.value("id").toInt(-1));
+                    if (found == jointPort.end()) continue;
+                    for (const auto* key : {"actionBodyId", "baseBodyId"})
+                        if (o.value(key).toInt(-1) == flex.bodyId)
+                            o[key] = flex.interfaceBodyIds[found->second];
+                    joints[i] = o;
+                }
+                data["joints"] = joints;
+
+                const std::map<QString, std::vector<std::pair<QString, QString>>> endpoints{
+                    {"markers", {{"bodyId", "localPosition"}}},
+                    {"vectorForces", {{"bodyId", "actionPoint"}, {"baseBodyId", "actionPoint"}}},
+                    {"springs", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
+                    {"scalarForces", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
+                    {"scalarTorques", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
+                    {"tensionCables", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
+                    {"softStops", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
+                    {"threePointForces", {{"bodyIId", "localI"}, {"originBodyId", "localOrigin"}, {"targetBodyId", "localTarget"}}},
+                    {"threePointTorques", {{"bodyIId", "localI"}, {"originBodyId", "localOrigin"}, {"targetBodyId", "localTarget"}}}
+                };
+                for (const auto& collection : endpoints) {
+                    auto values = data.value(collection.first).toArray();
+                    for (int i = 0; i < values.size(); ++i) {
+                        auto o = values[i].toObject();
+                        if (!o.value("enabled").toBool(true)) continue;
+                        for (const auto& field : collection.second) {
+                            if (o.value(field.first).toInt(-1) == flex.bodyId) {
+                                const int port = nearest(parseVec3(o.value(field.second)), o, field.first);
+                                o[field.first] = flex.interfaceBodyIds[port];
+                            }
+                        }
+                        values[i] = o;
+                    }
+                    if (data.contains(collection.first))
+                        data[collection.first] = values;
+                }
+
+                auto sensors = data.value("sensors").toArray();
+                for (int i = 0; i < sensors.size(); ++i) {
+                    auto sensor = sensors[i].toObject();
+                    const auto routePoint = [&](QJsonObject& object, const QString& bodyField, const QString& pointField) {
+                        if (object.value(bodyField).toInt(-1) != flex.bodyId) return;
+                        auto p = parseVec3(object.value(pointField));
+                        for (int d = 0; d < 3; ++d) p[d] += original.properties.centerMm[d];
+                        const int port = nearest(p, object, bodyField);
+                        object[bodyField] = flex.interfaceBodyIds[port];
+                        const auto& center = port == 0 ? original.properties.centerMm : centers[port];
+                        for (int d = 0; d < 3; ++d) p[d] -= center[d];
+                        object[pointField] = pointObject(p);
+                    };
+                    const auto type = sensor.value("sensorType").toString();
+                    if (type == "Distance") {
+                        for (const auto* key : {"pointA", "pointB"}) {
+                            auto point = sensor.value(key).toObject();
+                            routePoint(point, "bodyId", "localPos");
+                            sensor[key] = point;
+                        }
+                    }
+                    if (type == "BodyDisplacement" || type == "BodyVelocity" || type == "BodyAcceleration")
+                        routePoint(sensor, "targetBodyId", "referencePoint");
+                    for (const auto* field : {"referenceBodyId", "bodyAId", "bodyBId", "axisBodyId"}) {
+                        if (sensor.value(field).toInt(-1) == flex.bodyId) {
+                            const int port = sensor.value(QString::fromLatin1(field) + "InterfaceIndex").toInt(0);
+                            if (port >= 0 && port < static_cast<int>(centers.size()))
+                                sensor[field] = flex.interfaceBodyIds[port];
+                        }
+                    }
+                    sensors[i] = sensor;
+                }
+                if (data.contains("sensors"))
+                    data["sensors"] = sensors;
+
+                geometry.diagnostics.append(QStringLiteral("自动柔性体 %1 使用 %2 个独立接口和共回转 tetra4 全有限元求解。")
+                                                .arg(flex.id).arg(centers.size()));
+                input.document.root["motionData"] = data;
+            }
+        }
+    } // namespace
+
+    bool prepareBaseNativeMotion(ModelData::mModelData* model,
+                                 MotionModelRecord& rec,
+                                 int scenarioId,
+                                 MotionOcc::NativeMotionInput& input,
+                                 QString& error,
+                                 const std::function<void(const QString&)>& log)
+    {
+        try {
+            syncRecordToDocument(model, rec);
+            const auto& document = rec.extDoc;
+
+            QStringList issues;
+            if (!MotionOcc::validateNativeMotionDocument(document, issues))
+                fail(issues.join('\n'));
+
+            const auto sourceScenario = document.entity("scenarios", scenarioId);
+            if (sourceScenario.isEmpty())
+                fail(QStringLiteral("仿真方案 %1 不存在。").arg(scenarioId));
+
+            NativeMotionInput next;
+            next.document = document;
+            next.scenario.id = scenarioId;
+            next.scenario.name = sourceScenario.value("name").toString();
+            next.scenario.duration = sourceScenario.value("endTime").toDouble(1.0);
+            next.scenario.step = sourceScenario.value("stepSize").toDouble(0.01);
+            const auto gravity = parseVec3(sourceScenario.value("gravity"), {0.0, 0.0, -9810.0});
+            for (int i = 0; i < 3; ++i)
+                next.scenario.gravityMS2[i] = gravity[i] * 0.001;
+            if (!(next.scenario.duration > 0) || !(next.scenario.step > 0) ||
+                std::ceil(next.scenario.duration / next.scenario.step) > 1000000)
+                fail(QStringLiteral("仿真时长、步长无效或超过 1000000 步。"));
+
+            auto* geoEngine = engineOf(model);
+            auto geometry = std::make_shared<NativeMotionGeometry>();
+            std::map<int, Vector3d> centers;
+            for (const auto& value : document.collection("bodies")) {
+                const auto source = value.toObject();
+                PreparedBody body;
+                body.body.id = source.value("id").toInt(-1);
+                body.body.name = source.value("name").toString();
+                body.body.fixed = source.value("isFixed").toBool();
+                body.body.partId = document.bodyPartBindings.value(body.body.id).value(0, -1);
+                QString diagnostic;
+                body.properties = prepareBodyProperties(geoEngine, document, source, diagnostic);
+                if (!diagnostic.isEmpty())
+                    geometry->diagnostics.append(diagnostic);
+                body.body.massKg = body.properties.massKg;
+                centers[body.body.id] = body.properties.centerMm;
+                next.bodies.push_back(body);
+            }
+
+            const auto ensureMesh = [&](int bodyId) -> const NativeTriangleMesh& {
+                const auto existing = geometry->bodyMeshes.find(bodyId);
+                if (existing != geometry->bodyMeshes.end())
+                    return existing->second;
+                const auto center = centers.find(bodyId);
+                if (center == centers.end())
+                    fail(QStringLiteral("几何约束或接触引用的运动体 %1 不存在。").arg(bodyId));
+                return geometry->bodyMeshes.emplace(
+                    bodyId,
+                    buildWeldedMeshFromParts(geoEngine, document.bodyPartBindings.value(bodyId), center->second)
+                ).first->second;
+            };
+
+            for (const auto& value : document.collection("contacts")) {
+                const auto c = value.toObject();
+                if (!c.value("enabled").toBool(true)) continue;
+                if (c.contains("analyticContact")) continue;
+                ensureMesh(c.value("actionBodyId").toInt(-1));
+                ensureMesh(c.value("baseBodyId").toInt(-1));
+            }
+
+            for (const auto& value : document.collection("joints")) {
+                const auto joint = value.toObject();
+                const auto type = joint.value("jointType").toString();
+                const int id = joint.value("id").toInt();
+                const int a = joint.value("actionBodyId").toInt(-1);
+                const int b = joint.value("baseBodyId").toInt(-1);
+
+                if (type == "PointOnSurface") {
+                    if (!centers.count(b))
+                        fail(QStringLiteral("点在面上副 %1 未指定有效基本体。").arg(id));
+                    auto& prepared = geometry->joints[id];
+                    const auto faceArr = joint.value("surfaceFaceIds").toArray();
+                    if (faceArr.isEmpty()) {
+                        prepared.surface = ensureMesh(b);
+                    } else {
+                        std::set<int> faceFilter;
+                        for (const auto& fv : faceArr)
+                            faceFilter.insert(fv.toInt(-1));
+                        prepared.surface = buildWeldedMeshFromParts(geoEngine, document.bodyPartBindings.value(b), centers.at(b), &faceFilter);
+                    }
+                    double maxEdge = 0.0;
+                    const auto& mesh = prepared.surface;
+                    for (std::size_t t = 0; t + 2 < mesh.triangles.size(); t += 3) {
+                        for (int e = 0; e < 3; ++e) {
+                            const int i = 3 * mesh.triangles[t + e];
+                            const int j = 3 * mesh.triangles[t + (e + 1) % 3];
+                            maxEdge = std::max(maxEdge, std::hypot(mesh.nodes[i] - mesh.nodes[j],
+                                                                   mesh.nodes[i + 1] - mesh.nodes[j + 1],
+                                                                   mesh.nodes[i + 2] - mesh.nodes[j + 2]));
+                        }
+                    }
+                    const auto p = parseVec3(joint.value("origin"));
+                    const double dist = pointToMeshDistance(p, centers.at(b), mesh);
+                    checkInitialDistance(id, QStringLiteral("点在面上"), dist, std::max(0.5, 0.5 * maxEdge));
+                } else if (type == "PointOnCurve") {
+                    if (!centers.count(b))
+                        fail(QStringLiteral("点在线上副 %1 未指定有效基本体。").arg(id));
+                    double length = 0.0;
+                    std::vector<Eigen::Vector3d> poly;
+                    geometry->joints[id].curveJ = sampleCurveFromEdges(geoEngine, joint.value("curveEdgeIds").toArray(), centers.at(b), length, poly);
+                    const auto p = parseVec3(joint.value("origin"));
+                    checkInitialDistance(id, QStringLiteral("点在线上"), pointToPolylineDistance(p, poly), std::max(0.1, 0.002 * length));
+                } else if (type == "CurveOnCurve") {
+                    if (!centers.count(a) || !centers.count(b))
+                        fail(QStringLiteral("线在线上副 %1 未指定有效的动作体和基本体。").arg(id));
+                    double lenI = 0.0, lenJ = 0.0;
+                    std::vector<Eigen::Vector3d> polyI, polyJ;
+                    auto& prepared = geometry->joints[id];
+                    prepared.curveI = sampleCurveFromEdges(geoEngine, joint.value("curveIEdgeIds").toArray(), centers.at(a), lenI, polyI);
+                    prepared.curveJ = sampleCurveFromEdges(geoEngine, joint.value("curveJEdgeIds").toArray(), centers.at(b), lenJ, polyJ);
+                    checkInitialDistance(id, QStringLiteral("线在线上"), polylineToPolylineDistance(polyI, polyJ), 0.2);
+                }
+            }
+
+            for (const auto& value : document.collection("autoFlexBodies")) {
+                const auto definition = value.toObject();
+                if (definition.value("enabled").toBool(true))
+                    geometry->flexBodies.push_back(prepareBaseFlex(model, document, definition, log));
+            }
+            prepareIndependentInterfaces(next, *geometry);
+            next.geometry = std::move(geometry);
+            input = std::move(next);
+            error.clear();
+            return true;
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = QStringLiteral("运动模型前处理准备失败。");
+        }
+        return false;
+    }
+
+    bool prepareSingleAutoFlexInput(ModelData::mModelData* model,
+                                    MotionModelRecord& rec,
+                                    int flexId,
+                                    MotionOcc::NativeMotionInput& input,
+                                    QString& error,
+                                    const std::function<void(const QString&)>& log)
+    {
+        try {
+            syncRecordToDocument(model, rec);
+            const auto& document = rec.extDoc;
+            const auto definition = document.entity("autoFlexBodies", flexId);
+            if (definition.isEmpty())
+                fail(QStringLiteral("自动柔性体 %1 不存在。").arg(flexId));
+
+            NativeMotionInput next;
+            next.document = document;
+            auto* geoEngine = engineOf(model);
+            auto geometry = std::make_shared<NativeMotionGeometry>();
+            for (const auto& value : document.collection("bodies")) {
+                const auto source = value.toObject();
+                PreparedBody body;
+                body.body.id = source.value("id").toInt(-1);
+                body.body.name = source.value("name").toString();
+                body.body.fixed = source.value("isFixed").toBool();
+                body.body.partId = document.bodyPartBindings.value(body.body.id).value(0, -1);
+                QString diag;
+                body.properties = prepareBodyProperties(geoEngine, document, source, diag);
+                body.body.massKg = body.properties.massKg;
+                next.bodies.push_back(body);
+            }
+            geometry->flexBodies.push_back(prepareBaseFlex(model, document, definition, log));
+            prepareIndependentInterfaces(next, *geometry);
+            next.geometry = std::move(geometry);
+            input = std::move(next);
+            error.clear();
+            return true;
+        } catch (const std::exception& e) {
+            error = QString::fromUtf8(e.what());
+        } catch (...) {
+            error = QStringLiteral("模态检查前处理失败。");
+        }
+        return false;
+    }
+
+    QStringList syncSolvedResultToScenario(ModelData::mModelData* model,
+                                           MotionModelRecord& rec,
+                                           int scenarioId,
+                                           const MotionOcc::NativeMotionInput& input,
+                                           const MotionOcc::RigidResult& result)
+    {
+        Q_UNUSED(model);
+        rec.solvedResults[scenarioId] = std::make_shared<MotionOcc::RigidResult>(result);
+        auto* scenario = rec.scenarios.getData(scenarioId);
+        if (!scenario)
+            return {};
+
+        constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+        const auto qvec3 = [](const Vector3d& v) { return QVector3D(v[0], v[1], v[2]); };
+
+        using ChannelKey = std::tuple<QString, int, QString>;
+        std::map<ChannelKey, const ResultChannel*> channels;
+        for (const auto& c : result.channels) {
+            const ChannelKey key{c.sourceType, c.sourceId, c.variable};
+            const auto ins = channels.emplace(key, &c);
+            if (!ins.second)
+                ins.first->second = nullptr;
+        }
+
+        const std::size_t frameCount = result.frames.size();
+        QSet<QString> unavailable;
+        const auto findChannel = [&](const QString& source, int id, const QString& var) -> const ResultChannel* {
+            const auto it = channels.find({source, id, var});
+            return it == channels.end() ? nullptr : it->second;
+        };
+        const auto readScalar = [&](const QString& source, int id, const QString& var,
+                                    std::size_t frame, int comp = 0, int comps = 1, const QString& unit = {}) -> double {
+            const auto* c = findChannel(source, id, var);
+            if (!c || comp < 0 || c->components != comps || comp >= comps ||
+                frame >= frameCount || c->values.size() != frameCount * std::size_t(comps) ||
+                (!unit.isEmpty() && c->unit != unit)) {
+                unavailable.insert(QStringLiteral("%1/%2/%3").arg(source).arg(id).arg(var));
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            const double val = c->values[frame * std::size_t(comps) + comp];
+            if (!std::isfinite(val)) {
+                unavailable.insert(QStringLiteral("%1/%2/%3").arg(source).arg(id).arg(var));
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            return val;
+        };
+        const auto readVec3 = [&](const QString& source, int id, const QString& var,
+                                  std::size_t frame, const QString& unit = {}) -> QVector3D {
+            return QVector3D(readScalar(source, id, var, frame, 0, 3, unit),
+                             readScalar(source, id, var, frame, 1, 3, unit),
+                             readScalar(source, id, var, frame, 2, 3, unit));
+        };
+        const auto readMarker = [&](const QString& source, int id, std::size_t frame, const QString& suffix = {}) -> mMotionMarkerFrame {
+            mMotionMarkerFrame m;
+            m.m_markerId = id;
+            m.m_worldPosition = readVec3(source, id, "Position" + suffix, frame, "mm");
+            m.m_worldRotation = QQuaternion::fromEulerAngles(readVec3(source, id, "Rotation" + suffix, frame, QStringLiteral("°")));
+            m.m_linearVelocity = readVec3(source, id, "Velocity" + suffix, frame, "mm/s");
+            m.m_linearAcceleration = readVec3(source, id, "Acceleration" + suffix, frame, QStringLiteral("mm/s²"));
+            m.m_angularVelocity = readVec3(source, id, "AngularVelocity" + suffix, frame, QStringLiteral("°/s")) * kDegToRad;
+            m.m_angularAcceleration = readVec3(source, id, "AngularAcceleration" + suffix, frame, QStringLiteral("°/s²")) * kDegToRad;
+            return m;
+        };
+        const auto idsOf = [&](const QString& source) {
+            std::set<int> out;
+            for (const auto& kv : channels)
+                if (std::get<0>(kv.first) == source)
+                    out.insert(std::get<1>(kv.first));
+            return out;
+        };
+
+        auto typed = std::make_unique<mMotionResultData>();
+        std::map<int, QVector3D> initialCenters;
+        for (const auto& prepared : input.bodies)
+            initialCenters.emplace(prepared.body.id, qvec3(prepared.properties.centerMm));
+
+        const auto markerIds = idsOf("markers"), jointIds = idsOf("joints"),
+                   couplingIds = idsOf("couplings"), driveIds = idsOf("drives");
+        typed->m_frames.reserve(frameCount);
+
+        for (std::size_t idx = 0; idx < frameCount; ++idx) {
+            const auto& srcFrame = result.frames[idx];
+            mMotionFrame frame;
+            frame.m_time = srcFrame.seconds;
+
+            for (const auto& body : srcFrame.bodies) {
+                const int id = body.bodyId;
+                const auto centerIt = initialCenters.find(id);
+                const float nanF = std::numeric_limits<float>::quiet_NaN();
+                const QVector3D initial = centerIt != initialCenters.end() ? centerIt->second : QVector3D(nanF, nanF, nanF);
+                const auto q = body.rotation;
+                const QQuaternion rot(q[0], q[1], q[2], q[3]);
+                QMatrix4x4 xf;
+                xf.translate(qvec3(body.positionMm));
+                xf.rotate(rot);
+                xf.translate(-initial);
+                if (centerIt != initialCenters.end())
+                    frame.m_bodyTransforms[id] = xf;
+
+                mMotionBodyFrame bf;
+                bf.m_position = qvec3(body.positionMm);
+                bf.m_rotation = rot;
+                bf.m_velocity = qvec3(body.velocityMmS);
+                bf.m_acceleration = readVec3("bodies", id, "Acceleration", idx, QStringLiteral("mm/s²"));
+                bf.m_displacement = bf.m_position - initial;
+                bf.m_angularVelocity = qvec3(body.angularVelocityDegS) * kDegToRad;
+                bf.m_angularAcceleration = readVec3("bodies", id, "AngularAcceleration", idx, QStringLiteral("°/s²")) * kDegToRad;
+                bf.m_potentialEnergy = readScalar("bodies", id, "PotentialEnergy", idx, 0, 1, "J");
+                bf.m_kineticEnergy = readScalar("bodies", id, "KineticEnergy", idx, 0, 1, "J");
+                frame.m_bodyFrames[id] = bf;
+            }
+
+            for (int id : markerIds)
+                frame.m_markerFrames[id] = readMarker("markers", id, idx);
+
+            const auto fillJointFrames = [&](const QString& col, const std::set<int>& ids, std::map<int, mMotionJointFrame>& dst) {
+                for (int id : ids) {
+                    mMotionJointFrame jf;
+                    jf.m_nodeI = readMarker(col, id, idx);
+                    jf.m_nodeJ = readMarker(col, id, idx, "J");
+                    jf.m_reactionForce = readVec3(col, id, "ReactionForce", idx, "N");
+                    jf.m_reactionTorque = readVec3(col, id, "ReactionTorque", idx, QStringLiteral("N·mm"));
+                    dst[id] = jf;
+                }
+            };
+            fillJointFrames("joints", jointIds, frame.m_jointFrames);
+            fillJointFrames("couplings", couplingIds, frame.m_couplingFrames);
+
+            for (int id : driveIds) {
+                mMotionDriveFrame df;
+                df.m_absCoord = readMarker("drives", id, idx);
+                df.m_isRotation = input.document.entity("drives", id).value("motionType").toString() == "Rotation";
+                df.m_imposedValue = readScalar("drives", id, findChannel("drives", id, "ImposedValue") ? "ImposedValue" : "Coordinate",
+                                               idx, 0, 1, df.m_isRotation ? QStringLiteral("°") : QStringLiteral("mm"));
+                df.m_imposedSpeed = readScalar("drives", id, findChannel("drives", id, "ImposedSpeed") ? "ImposedSpeed" : "Rate",
+                                               idx, 0, 1, df.m_isRotation ? QStringLiteral("°/s") : QStringLiteral("mm/s"));
+                df.m_imposedAcc = readScalar("drives", id, findChannel("drives", id, "ImposedAcc") ? "ImposedAcc" : "CoordinateAcceleration",
+                                             idx, 0, 1, df.m_isRotation ? QStringLiteral("°/s²") : QStringLiteral("mm/s²"));
+                df.m_actuationForce = readVec3("drives", id, "ActuationForce", idx, "N");
+                df.m_actuationTorque = readVec3("drives", id, "ActuationTorque", idx, QStringLiteral("N·mm"));
+                df.m_reactionForce = readVec3("drives", id, "ReactionForce", idx, "N");
+                df.m_reactionTorque = readVec3("drives", id, "ReactionTorque", idx, QStringLiteral("N·mm"));
+                frame.m_driveFrames[id] = df;
+            }
+
+            typed->m_frames.push_back(std::move(frame));
+        }
+
+        for (int id : idsOf("controllers")) {
+            for (std::size_t i = 0; i < frameCount; ++i) {
+                mMotionPidSample p;
+                p.m_time = result.frames[i].seconds;
+                p.m_target = readScalar("controllers", id, "PidTarget", i);
+                p.m_feedback = readScalar("controllers", id, "PidFeedback", i);
+                p.m_error = readScalar("controllers", id, "PidError", i);
+                p.m_output = readScalar("controllers", id, "PidOutput", i);
+                typed->m_pidHistories[id].push_back(p);
+            }
+        }
+
+        for (const auto& source : result.flexBodies) {
+            const QString col = source.modalBasis.kind == "MNF" ? "importedMnfBodies" : "autoFlexBodies";
+            mMotionFlexBodyData f;
+            f.m_bodyId = source.bodyId;
+            f.m_name = rec.extDoc.entity(col, source.flexId).value("name").toString();
+            f.m_nodeX0 = QVector<double>::fromStdVector(source.referenceNodes);
+            f.m_tetIds = QVector<int>::fromStdVector(source.tetrahedra);
+            f.m_surfaceTris = QVector<int>::fromStdVector(source.surfaceTriangles);
+            f.m_psi = QVector<double>::fromStdVector(source.psiInternal);
+            f.m_nModes = source.modeCount;
+            f.m_nInterfaces = source.interfaceCount;
+            f.m_interfacePose0 = QVector<double>::fromStdVector(source.initialInterfacePoses);
+            const std::size_t flexFrames = std::max(source.modalCoordinates.size(), source.nodePositions.size());
+            for (std::size_t i = 0; i < flexFrames && i < frameCount; ++i) {
+                mMotionFlexFrame ff;
+                ff.m_time = result.frames[i].seconds;
+                if (i < source.modalCoordinates.size())
+                    ff.m_modalQ = QVector<double>::fromStdVector(source.modalCoordinates[i]);
+                if (i < source.interfacePoses.size())
+                    ff.m_interfacePose = QVector<double>::fromStdVector(source.interfacePoses[i]);
+                if (i < source.nodePositions.size())
+                    ff.m_nodePositions = QVector<double>::fromStdVector(source.nodePositions[i]);
+                f.m_frames.append(ff);
+            }
+            typed->m_flexBodies.append(f);
+        }
+
+        rec.solvedResults[scenario->getId()] = std::make_shared<MotionOcc::RigidResult>(result);
+        rec.solvedInputs[scenario->getId()] = std::make_shared<MotionOcc::NativeMotionInput>(input);
+        scenario->attachResult(typed.release());
+        QStringList missing = unavailable.values();
+        missing.sort();
+        return missing;
+    }
+}

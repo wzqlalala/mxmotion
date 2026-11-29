@@ -98,11 +98,11 @@ namespace PostCurve
         plan.valid = true;
         plan.visible = lg->visible;
         plan.iconBelowText = (lg->leaderPos == 1);
-        plan.bgColor = lg->bgColor;   //含 alpha（默认白半透明必须保留）
+        //含 alpha；模型无效色=“默认”，取本图表节点背景色（与二维 applyLegend 同口径）
+        plan.bgColor = effectiveLegendBgColor(*lg, chart->chart);
 
-        //文字字体 = lg.font 加粗（对齐 2D applyLegend 的 setBold(true)）
+        //文字字体 = lg.font 原样（对齐 2D applyLegend：按模型字体下发、不加粗）
         plan.font = lg->font;
-        plan.font.setBold(true);
         const QFontMetrics fm(plan.font);
 
         //布局常量与引擎 mPlotLegendItem 同值（观感一致）；引线在下方时每条目

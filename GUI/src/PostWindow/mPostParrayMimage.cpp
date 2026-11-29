@@ -1,4 +1,6 @@
 #include "mPostParrayMimage.h"
+#include "mIMxdbFileNewChain.h"   // findPostCorpusQuery（X1 件2）
+#include "PostBridge/PostCorpusQuery.h"  // q 完整类型
 #include "mCommonFunctions.h"
 #include "mGlobalSignals.h"
 #include "mAppConfiguration.h"
@@ -26,6 +28,7 @@
 
 #include "mComboActionRow.h"
 #include "mChoiceGroup.h"
+#include "mCheckGroup.h"    //镜像平面多选格（mChoiceGroup 姊妹件；mChoiceGroup 仍被圆周轴/轴向轴单选消费，勿删）
 #include "mJoinedPairRow.h"
 #include "mPrimaryButton.h"
 #include "mGroupBox.h"
@@ -35,7 +38,6 @@
 #include "mPostGeneralPickUp.h"
 #include "mPostPartScopeField.h"
 #include "mPostDataManager.h"
-#include "mPostDataBase.h"
 #include "mPhysicalFieldEnum.h"
 
 
@@ -51,9 +53,13 @@ namespace PostWindow
             if (model == nullptr) return {};
             auto* data = model->getModelData();
             if (data == nullptr) return {};
-            auto db = data->getManager<PostData::mPostDataManager>(MxFunctions::Physical_Post).getPostDatabase();
-            if (db.isNull()) return {};
-            return db->getAllPartId();
+            // X1 件2：db 部件表口随库族退役——q 部件表供给（首会话语境）
+            const auto q = MIOFile::findPostCorpusQuery(QString());
+            if (!(q && q->valid())) return {};
+            QVector<int> partIds;
+            for (int pid : q->parts(1))
+                partIds.append(pid);
+            return partIds;
         }
 
         // 阵列四槽共用就绪守卫（功能阵列接回 2026-11-06，契约 FR-22 §5①）：
@@ -242,20 +248,25 @@ namespace PostWindow
     {
         auto* grid = box->grid();
 
-        // 坐标系：下拉伸展 + "＋"待接入置灰（变形控制同款）
+        // 坐标系：下拉伸展 + "＋"待接入置灰（变形控制同款）；下拉本身置灰——
+        // 阵列暂仅支持全局坐标系，自定义坐标系待接入（2026-11-23 需求）
         _coordMirror = new MxFunctions::mComboActionRow(box);
         _coordMirror->setObjectName(QString::fromUtf8("coordMirror"));
         _coordMirror->combo()->addItem(QString::fromUtf8("全局坐标系"));
+        _coordMirror->combo()->setEnabled(false);
+        _coordMirror->combo()->setToolTip(QString::fromUtf8("当前仅支持全局坐标系（自定义坐标系待接入）"));
         _coordMirror->actionButton()->setToolTip(QString::fromUtf8("快捷创建坐标系（待接入）"));
         _coordMirror->actionButton()->setEnabled(false);
         grid->addWidget(regLabel(QString::fromUtf8("坐标系"), QString("Coordinate System")), 0, 0);
         grid->addWidget(_coordMirror, 0, 1, 1, 4);
 
-        // 镜像平面：三连单选格 X-Y | Y-Z | Z-X（三面互斥，默认 X-Y；选中格 selected 底蓝字）
-        _mirrorPlanes = new MxFunctions::mChoiceGroup({ QString::fromUtf8("X-Y"), QString::fromUtf8("Y-Z"), QString::fromUtf8("Z-X") }, box);
+        // 镜像平面：三连多选格 X-Y | Y-Z | Z-X（可同时勾选 2~3 面，级联镜像
+        // 2^N；默认仅 X-Y 勾选；多选姊妹件 mCheckGroup，勾选态经
+        // checkedIndices/isChecked 读取，零勾选拦截在执行时校验）
+        _mirrorPlanes = new MxFunctions::mCheckGroup({ QString::fromUtf8("X-Y"), QString::fromUtf8("Y-Z"), QString::fromUtf8("Z-X") }, box);
         _mirrorPlanes->setObjectName(QString::fromUtf8("mirrorPlanes"));
         _mirrorPlanes->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        _mirrorPlanes->setCurrentIndex(0);
+        _mirrorPlanes->setChecked(0, true);
         grid->addWidget(regLabel(QString::fromUtf8("镜像平面"), QString("Mirror Plane")), 1, 0);
         grid->addWidget(_mirrorPlanes, 1, 1, 1, 4);
     }
@@ -267,6 +278,8 @@ namespace PostWindow
         _coordPlanar = new MxFunctions::mComboActionRow(box);
         _coordPlanar->setObjectName(QString::fromUtf8("coordPlanar"));
         _coordPlanar->combo()->addItem(QString::fromUtf8("全局坐标系"));
+        _coordPlanar->combo()->setEnabled(false);   // 暂仅支持全局坐标系（自定义坐标系待接入）
+        _coordPlanar->combo()->setToolTip(QString::fromUtf8("当前仅支持全局坐标系（自定义坐标系待接入）"));
         _coordPlanar->actionButton()->setToolTip(QString::fromUtf8("快捷创建坐标系（待接入）"));
         _coordPlanar->actionButton()->setEnabled(false);
         grid->addWidget(regLabel(QString::fromUtf8("坐标系"), QString("Coordinate System")), 0, 0);
@@ -314,6 +327,8 @@ namespace PostWindow
         _coordCircular = new MxFunctions::mComboActionRow(box);
         _coordCircular->setObjectName(QString::fromUtf8("coordCircular"));
         _coordCircular->combo()->addItem(QString::fromUtf8("全局坐标系"));
+        _coordCircular->combo()->setEnabled(false); // 暂仅支持全局坐标系（自定义坐标系待接入）
+        _coordCircular->combo()->setToolTip(QString::fromUtf8("当前仅支持全局坐标系（自定义坐标系待接入）"));
         _coordCircular->actionButton()->setToolTip(QString::fromUtf8("快捷创建坐标系（待接入）"));
         _coordCircular->actionButton()->setEnabled(false);
         grid->addWidget(regLabel(QString::fromUtf8("坐标系"), QString("Coordinate System")), 0, 0);
@@ -541,7 +556,7 @@ namespace PostWindow
         updateExecuteEnabled();
 
         // 字段变更 → 状态行清空（原型任意 change 清状态的语义）
-        connect(_mirrorPlanes, &MxFunctions::mChoiceGroup::currentIndexChanged, this, [this]() { setSymmetryStatus(QString()); });
+        connect(_mirrorPlanes, &MxFunctions::mCheckGroup::checkedChanged, this, [this]() { setSymmetryStatus(QString()); });
         connect(_circularAxis, &MxFunctions::mChoiceGroup::currentIndexChanged, this, [this]() { setSymmetryStatus(QString()); });
         for (MxFunctions::mJoinedPairRow* pair : { _pairX, _pairY, _pairZ })
         {
@@ -559,7 +574,7 @@ namespace PostWindow
             this, SLOT(slot_changeLanguage(int)));
         slot_changeLanguage(MAppConfiguration::mAppConfiguration::getInstance()->_language);
 
-        this->setMinimumWidth(300);
+        //（原 setMinimumWidth(300) 已删，2026-11-27 窄栏裁切排查：与"Info dock 最小宽 280"矛盾，下限回归内容最小宽）
     }
 
 
@@ -581,8 +596,9 @@ namespace PostWindow
         _checkBox_orderRect->setChecked(false);
         _checkBox_orderCircular->setChecked(false);
         resetDefaultOrder();
-        // 平面镜像：默认 X-Y（单选组恒有选中项，无需"未选平面"校验）
-        _mirrorPlanes->setCurrentIndex(0);
+        // 平面镜像：默认仅 X-Y 勾选（多选组幂等复位；"零勾选"拦截在执行时校验）
+        _mirrorPlanes->setAllChecked(false);
+        _mirrorPlanes->setChecked(0, true);
         // 平面阵列：数量 1 / 距离 0
         for (MxFunctions::mJoinedPairRow* pair : { _pairX, _pairY, _pairZ })
         {
@@ -827,13 +843,13 @@ namespace PostWindow
         if (!parrayReadyGuard(postRender.get()))
             return;
 
-        // 阵列收编（unify-addobject-arch）：全族清除=removeObject（无对象时等价现状空清安全）
+        // 清除全族阵列效果：删除场景中的阵列对象（当前本就没有阵列对象时不动作，同样安全）
         {
             const int _paId = PostCommon::firstSceneObjectId(postRender.get(), mxr::SceneObjectType::PartArray);
             if (_paId >= 0)
                 postRender->removeObject(_paId);
         }
-        postRend->update();
+        postRend->updatePaint();
 
         setSymmetryStatus(QString());
     }
@@ -853,11 +869,24 @@ namespace PostWindow
         const bool planarOn = _groupBox_rectEnable->isChecked();
         const bool circularOn = _groupBox_circularEnable->isChecked();
 
-        // 镜像（三面互斥单选；未启用族按原型只作用于启用槽：标志恒 false）
-        const int mirrorIndex = _mirrorPlanes->currentIndex();
-        const bool mirrorXY = mirrorOn && mirrorIndex == 0;
-        const bool mirrorYZ = mirrorOn && mirrorIndex == 1;
-        const bool mirrorZX = mirrorOn && mirrorIndex == 2;
+        // 镜像（多选位映射：0=X-Y→mirrorXY、1=Y-Z→mirrorYZ、2=Z-X→mirrorXZ，
+        // 多勾选合法=级联镜像 2^N；未启用族按原型只作用于启用槽：标志恒 false）
+        const bool mirrorXY = mirrorOn && _mirrorPlanes->isChecked(0);
+        const bool mirrorYZ = mirrorOn && _mirrorPlanes->isChecked(1);
+        const bool mirrorXZ = mirrorOn && _mirrorPlanes->isChecked(2);
+
+        // 零勾选拦截（FR-03③）：镜像启用但一个平面都未勾选 → 不下发任何参数，
+        // 面板状态行双语提示（落 _symmetryStatus，不走 outputMessageSig 全局输出
+        // ——与既有数值校验通道不同，判定按文案文字）。插桩位：就绪守卫之后、
+        // 位映射之后、环形/平面数值校验与 addObject 之前
+        if (mirrorOn && !_mirrorPlanes->anyChecked())
+        {
+            if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 0)
+                setSymmetryStatus(QString::fromUtf8("请至少选择一个镜像平面"));
+            else
+                setSymmetryStatus(QString::fromUtf8("Please select at least one mirror plane."));
+            return;
+        }
 
         // 环形（旋转轴取单选组：0=X，1=Y，2=Z，与 ArrayAxis 同序；V1.3 默认 X）
         mxr::ArrayAxis polarAxis = mxr::ArrayAxis::Z;
@@ -943,7 +972,7 @@ namespace PostWindow
         // 环形/轴向四族 + 启用槽应用 + 执行序 setType 同次下发同次消费
         mxr::ArrayApplyParams params;
         params.mirrorXY = mirrorXY;
-        params.mirrorXZ = mirrorZX;
+        params.mirrorXZ = mirrorXZ;
         params.mirrorYZ = mirrorYZ;
         params.polarAxis = polarAxis;
         params.polarNum = num;
@@ -976,8 +1005,41 @@ namespace PostWindow
         else if (orderSeq == "circular,rect,mirror")
             params.order = mxr::GeometryArrayType::POLAR_PATH_MIRROR;
 
-        // 阵列收编（unify-addobject-arch）：整面板批量下发=addObject(PartArrayParams{mode=FullPanel})
-        //（Q7=A 重复下发=改参替换保持既有 id，覆盖式"先清后应用"语义由既有实现承载）
+        // 部件范围（拾取条生效，FR-01/02）：拾取条已拾取部件 → 仅拾取部件参与
+        // 阵列；未拾取（空集）→ 全部件阵列（引擎语义：arrayParts 空集=无部件
+        // 参与复制——"空=全部件"由 GUI 在此填满后下发达成，与轴向回转组口径
+        // 一致，勿按字面传空集）。采集后与 currentAllPartIds() 求交过滤陈旧
+        // 部件号（换模型/换工况后部件表已变，01 §6-2 失效边界）；交空视同空集
+        std::set<int> arrayParts;
+        {
+            const auto& picked = _symmetryPickController->getAllData().pickedData;
+            const auto it = picked.find(MxFunctions::PickDataType::Part);
+            if (it != picked.end())
+                for (const auto& item : it->second)
+                    if (item.part_id >= 0)
+                        arrayParts.insert(item.part_id);
+        }
+        {
+            const QVector<int> allIds = currentAllPartIds();
+            if (allIds.isEmpty())
+                return; // 无部件数据，无可作用对象
+            for (auto itP = arrayParts.begin(); itP != arrayParts.end();)
+            {
+                if (!allIds.contains(*itP))
+                    itP = arrayParts.erase(itP);    // 陈旧部件号（不在当前部件表）剔除
+                else
+                    ++itP;
+            }
+            if (arrayParts.empty())
+            {
+                for (int id : allIds)
+                    arrayParts.insert(id);          // 空集/交空 → 全部件填满（Q1=A）
+            }
+        }
+        params.arrayParts = arrayParts;
+
+        // 整面板批量下发：addObject(PartArrayParams{mode=FullPanel})；重复下发=改参替换
+        //（保持既有 id，无需先删再建），覆盖式"先清后应用"语义由既有实现承载
         {
             mxr::PartArrayParams _pa;
             _pa.mode = mxr::PartArrayParams::FullPanel;
@@ -985,7 +1047,7 @@ namespace PostWindow
             postRender->addObject(_pa);
         }
 
-        postRend->update();
+        postRend->updatePaint();
         setSymmetryStatus(QString());
 
         // 自适应视图（勾选时执行）
@@ -1007,8 +1069,8 @@ namespace PostWindow
         if (!parrayReadyGuard(postRender.get()))
             return;
 
-        // 阵列收编（unify-addobject-arch）：仅清轴向=updateObject 动作位 ClearAxialOnly
-        //（无对象时等价现状空清安全——clearAxialRevolveState 本就未绑定/未启用 fail-soft）
+        // 仅清轴向回转：按动作位 ClearAxialOnly 更新场景阵列对象
+        //（当前无阵列对象时不动作，与现状一致——clearAxialRevolveState 未启用时本就静默放行）
         {
             const int _paId = PostCommon::firstSceneObjectId(postRender.get(), mxr::SceneObjectType::PartArray);
             if (_paId >= 0)
@@ -1018,7 +1080,7 @@ namespace PostWindow
                 postRender->updateObject(_paId, _pa);
             }
         }
-        postRend->update();
+        postRend->updatePaint();
 
         setAxialStatus(QString());
     }
@@ -1091,8 +1153,8 @@ namespace PostWindow
         axParams.axis = axialAxis;
         axParams.num = num;
         axParams.totalAngle = angle;
-        // 阵列收编（unify-addobject-arch）：轴向回转下发=addObject(PartArrayParams{mode=AxialOnly})
-        //（Q7=A 重复下发=改参替换；"先清镜像/路径/环形级联"由既有实现内嵌承载）
+        // 轴向回转下发：addObject(PartArrayParams{mode=AxialOnly})；重复下发=改参替换
+        //（对象 id 不变），"先清镜像/路径/环形级联"由既有实现内嵌承载
         {
             mxr::PartArrayParams _pa;
             _pa.mode = mxr::PartArrayParams::AxialOnly;
@@ -1100,7 +1162,7 @@ namespace PostWindow
             postRender->addObject(_pa);
         }
 
-        postRend->update();
+        postRend->updatePaint();
         setAxialStatus(QString());
 
         // 自适应视图（勾选时执行）

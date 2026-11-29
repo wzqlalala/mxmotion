@@ -7,7 +7,7 @@
 #include <mxr/view/mBaseRend.h>
 #include "mVRMLExporter.h"
 
-using MechModelData::mModelData;
+using ModelData::mModelData;
 
 namespace MechMainWindow
 {

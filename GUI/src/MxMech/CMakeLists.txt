@@ -31,10 +31,6 @@ include_directories(${Render_INC_DIR})
 # GeoCommand 头文件（mDirectModelingController.h 等引用）已迁入 RebuildBasicData
 # （MXGeoCommand_INC_DIR 为旧架构遗留空变量），改用 BasicData 安装头目录
 include_directories(${BasicData_INC_DIR})
-# ModelData 头文件（mSolveTaskCenter.h 引用 mSolveTaskData.h 等），由 FindModelData
-# 定位到 Basic/RebuildModelData/install/include；MainWindow 对各 Mech* 库的
-# 链接为私有传播，MxMech 需显式加入该 include 目录
-include_directories(${ModelData_INC_DIR})
 # PostWindow/Common 头（组合根装配：mPostMenuContributor/IRibbonHost）
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../PostWindow)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../Common)
@@ -55,7 +51,7 @@ add_executable(${CMAKE_PROJECT_NAME}
     ${_source}
     icon.rc
 )
-# 多体产品主程序输出名（根 CMakeLists 的 MX_PRODUCT_EXE_NAME）；未定义时保持 MxMech.exe
+set(MX_PRODUCT_EXE_NAME "" CACHE STRING "可选主程序输出名覆盖（为空时默认保持 ${CMAKE_PROJECT_NAME}）")
 if(MX_PRODUCT_EXE_NAME)
     set_target_properties(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${MX_PRODUCT_EXE_NAME})
 endif()
@@ -80,9 +76,6 @@ list(APPEND _depend_library
 list(APPEND _runtimes_libraries
     Qt5::Core Qt5::Gui Qt5::Widgets  MxFunctions MxPython
     Qt5::Network Qt5::WebSockets Qt5::Sql  Qt5::WebEngine Qt5::WebEngineWidgets ssl crypto
-    mpcomm::mpcomm
-    FieldTransferCore::FieldTransferCore
-    FieldTransferMapping::FieldTransferMapping
     #【OCC摘除·S11】${OpenCASCADE_LIBRARIES} 引用移除：根级 find_package 已注释
     # （S10 终局），变量为空的链接无效果；二进制零 TK 已由 dumpbin 验证
 )
@@ -184,8 +177,9 @@ endif()
 # 顺序约束：属主模块的 install\bin 必须排在 RebuildMesh 之前——RebuildMesh 的
 # install\bin 里带有其他模块 DLL 的搭车副本（GeoServerd/OCCAdapterd/MXGeoManagerd/
 # MeshGeoDatad），若 Mesh 在前会用旧副本遮蔽属主模块的新版本，导致"无法找到入口"。
-set(_my_path_common ${TBB_BIN_DIR} ${BasicData_BIN_DIR} ${GeoData_BIN_DIR} ${ModelData_BIN_DIR} ${MxFunctions_BIN_DIR} ${Geometry_BIN_DIR} ${Mesh_BIN_DIR} ${PlotView_BIN_DIR} ${Plot3D_BIN_DIR}
-${Render_BIN_DIR} ${Qt5_PATH} ${MotionEngine_BIN_DIR})
+# MeGrid（独立模块，DLL 只在其 install/bin）同理排在 Mesh 之前。
+set(_my_path_common ${TBB_BIN_DIR} ${BasicData_BIN_DIR} ${GeoData_BIN_DIR} ${ModelData_BIN_DIR} ${MxFunctions_BIN_DIR} ${Geometry_BIN_DIR} ${MeGrid_BIN_DIR} ${Mesh_BIN_DIR} ${PlotView_BIN_DIR} ${Plot3D_BIN_DIR}
+${Render_BIN_DIR} ${Qt5_PATH})
 set(MY_PATH_RELEASE ${CONAN_RUNTIME_PATHS_RELEASE} ${_my_path_common})
 set(MY_PATH_DEBUG ${CONAN_RUNTIME_PATHS_DEBUG} ${_my_path_common})
 set(MY_PATH_RELWITHDEBINFO ${CONAN_RUNTIME_PATHS_RELWITHDEBINFO} ${_my_path_common})
@@ -246,8 +240,13 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
 # 不同产品共机部署时任务栏身份互不干扰；同一产品各版本保持稳定不丢固定项。
 # 与安装器开始菜单/桌面快捷方式写入的 AUMID 保持一致。
 # ---------------------------------------------------------------------------
-set(MX_APP_AUMID "Hnmx.MxSim.${CurrentModel}")
-set(MX_APP_DISPLAY_NAME "MxSim-${CurrentModel}")
+if(MX_PRODUCT_EXE_NAME)
+    set(MX_APP_AUMID "Hnmx.MxSim.${MX_PRODUCT_EXE_NAME}")
+    set(MX_APP_DISPLAY_NAME "MxSim-${MX_PRODUCT_EXE_NAME}")
+else()
+    set(MX_APP_AUMID "Hnmx.MxSim.${CurrentModel}")
+    set(MX_APP_DISPLAY_NAME "MxSim-${CurrentModel}")
+endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     "MX_APP_AUMID=L\"${MX_APP_AUMID}\""
     "MX_APP_DISPLAY_NAME=L\"${MX_APP_DISPLAY_NAME}\"")
@@ -256,6 +255,9 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 # ⑨ 依赖 & 运行时拷贝（保持你原来）
 # ---------------------------------------------------------------------------
 add_dependencies(${CMAKE_PROJECT_NAME} ${_depend_library})
+if(MX_WORKBENCH_EXTENSION_TARGETS)
+    add_dependencies(${CMAKE_PROJECT_NAME} ${MX_WORKBENCH_EXTENSION_TARGETS})
+endif()
 
 list(APPEND MxPre_Runtimes_Libraries ${_runtimes_libraries})
 set(MxPre_Runtimes_Libraries ${MxPre_Runtimes_Libraries} PARENT_SCOPE)

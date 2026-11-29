@@ -347,7 +347,7 @@ namespace MGUIMesh
         std::unordered_map<int, MeshParam> faceAutoResultMap;
         std::unordered_map<int, MeshParam> lineAutoResultMap;
 public:
-		MechModelData::mModelData* modelData = getCVM->getModelData();
+		ModelData::mModelData* modelData = getCVM->getModelData();
 		mMeshData* meshdata = modelData->getMeshData();
 	};
 }

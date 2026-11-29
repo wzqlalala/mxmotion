@@ -26,6 +26,10 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../src/PostCommon)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../src/PostIOFile)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../src/PostCurve)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/../../src/IOFile)
+# RebuildRender 头路径（mxr/view/*）：面板头直含渲染类型头（2026-11-21 起
+# mPostDeformation.h 含 REBUILD_PostRenderTypes.h）；主库经 PRIVATE 链 MxRenderLib
+# 取得该路径但不向消费者传播，测试须同样自备（Render_INC_DIR 由 FindRender.cmake 置于根作用域）
+include_directories(${Render_INC_DIR})
 
 # 显式携带 include 路径：本工程各模块 vcxproj 均未内嵌 Qt 头路径，
 # 依赖外部 INCLUDE 环境变量（含 Core/Gui/Widgets 但未必含 Test），此处显式声明保证任何环境可编
@@ -62,9 +66,10 @@ unset(_m)
 # 公共设定包装（两测试目标同构：源文件→目标→注册 ctest）
 #-----------------------------------------------------------------------------
 function(add_postwindow_test TARGET_NAME)
-    #可选 RESULT_FILE：测试结果落盘（无控制台宿主下 QtTest 调试版直写控制台
-    #句柄会异常退出——零输出+非零退出码，2026-11-12 实测；落盘后仍按退出码判定）
-    cmake_parse_arguments(TST "" "RESULT_FILE" "" ${ARGN})
+    #可选 EXTRA_INCLUDES/EXTRA_LINKS：非 QtTest 形态测试的扩展面（NativeImportTest
+    #直链 PostBridge/MxNativeReaders 静态库与 native 头，2026-11 native 重启）；
+    #均为多值选项（空格分隔传参，分号串经 ${ARGN} 再展开会被拆成独立实参）
+    cmake_parse_arguments(TST "" "RESULT_FILE" "EXTRA_INCLUDES;EXTRA_LINKS" ${ARGN})
     add_executable(${TARGET_NAME} ${TST_UNPARSED_ARGUMENTS})
 
     target_compile_features(${TARGET_NAME} PRIVATE cxx_std_17)
@@ -74,6 +79,7 @@ function(add_postwindow_test TARGET_NAME)
         ${Qt5Widgets_INCLUDE_DIRS}
         ${MxFunctions_INC_DIR}
         ${BasicData_INC_DIR}
+        ${TST_EXTRA_INCLUDES}
     )
     # conan Qt5::Test 目标的 INTERFACE_INCLUDE_DIRECTORIES 只含 include/ 父目录且包在
     # CONFIG genex 里（解析不了 #include <QtTest>），显式补 QtTest 模块目录；
@@ -93,6 +99,7 @@ function(add_postwindow_test TARGET_NAME)
         "$<$<CONFIG:Debug>:${Qt5_DIR}/../../../lib/Qt5Testd.lib>"
         "$<$<NOT:$<CONFIG:Debug>>:${Qt5_DIR}/../../../lib/Qt5Test.lib>"
         Dbghelp          # CRT 断言钩子的栈回溯（SymInitialize/SymFromAddr）
+        ${TST_EXTRA_LINKS}
     )
 
     set_target_properties(${TARGET_NAME} PROPERTIES FOLDER Tests)
@@ -144,17 +151,51 @@ add_postwindow_test(PostWindowTests tst_mPostTreeModel.cpp
 add_postwindow_test(PostWindowDeformationTests tst_mPostDeformation.cpp)
 add_postwindow_test(PostResultRegistryTests tst_mPostResultRegistry.cpp)
 add_postwindow_test(PostDerivedCaseStoreTests tst_mPostDerivedCaseStore.cpp)
-# 批次A1：Basic 派生帧接口族无头回归（宿主在 GUI 测试工程——BasicData 无独立测试基建）；
-# RESULT_FILE 落盘（无控制台宿主下 QtTest 调试版直写控制台句柄异常退出）
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostDerivedFrames.cpp")
-    add_postwindow_test(PostDerivedFramesTests tst_mPostDerivedFrames.cpp
-        RESULT_FILE ${CMAKE_BINARY_DIR}/PostDerivedFramesTests-result.txt)
-    # 直链 BasicData：本套件直接 new mPostDataBase/mPostModelData（符号在 PostDatad.dll），
-    # 函数公共链接表只经 PostWindow 传递、dllimport 直引不传递（同 MechPreData 先例注释）
-    target_link_libraries(PostDerivedFramesTests PRIVATE PostData)
+# 视口上下文恢复纯决策（2026-11-26 计划单元2）：页签落点三级判定与面板恢复门据，
+# 表驱动无 GUI 依赖；实现=src/Common/mViewportContextPolicy.h
+add_postwindow_test(ViewportContextPolicyTests tst_mViewportContextPolicy.cpp)
+# 后处理面板目录表（2026-11-26 计划单元5）：37 行/键唯一/三类数量与互斥划分，
+# 实现=src/PostWindow/mPostPanelCatalog.h；面板新增/退役必须同步
+add_postwindow_test(PostPanelCatalogTests tst_mPostPanelCatalog.cpp)
+# 模型颜色渲染分桶→颜色映射纯函数（2026-11-23 工具栏接入）：按部件空表/
+# 按材料按属性桶序赋色与无归属置灰 / default 占位置灰 / 色板循环 / 空桶
+add_postwindow_test(PostModelColorMapTests tst_mPostModelColorMap.cpp)
+# NativeImportTest（2026-11 native 重启）：商软五格式导入端到端——自包含部分
+#（write_h3d 合成临时 H3D→mIONativeFile 导入线程→corpus 三登记+q 值面断言）恒跑；
+# 真实样本冒烟按 MXDB_TEST_SAMPLE_FILE 环境变量在场自动附加。非 QtTest 形态
+#（plain main），扩展面直链 PostBridge/MxNativeReaders 静态库（桥符号
+# translateNativeModel/NativeValueSource 与 read_result/write_h3d 不经
+# PostIOFiled.dll 导出，须静态链入测试体）+ native 头路径。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostNativeImport.cpp")
+    add_postwindow_test(NativeImportTest tst_mPostNativeImport.cpp
+        # mIONativeFile.h 在 src/PostIOFile/NativeReadersIO/ 子目录，目录级 include
+        # 只到 src/PostIOFile，须显式补；MxNativeReaders_INC_DIR 供 native_readers 头
+        EXTRA_INCLUDES ${MxNativeReaders_INC_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../src/PostIOFile/NativeReadersIO
+        EXTRA_LINKS PostIOFile PostBridge MxNativeReaders)
 else()
-    message(STATUS "tst_mPostDerivedFrames.cpp 未入库,跳过 PostDerivedFramesTests 注册")
+    message(STATUS "tst_mPostNativeImport.cpp 未入库,跳过 NativeImportTest 注册")
 endif()
+# H3dExportTests（H3D 导出重写批次 B，2026-11-24）：导出适配层
+# （src/PostIOFile/NativeReadersIO/mIONativeH3dExport）的无界面回归——本功能的主验证面：
+# CellType/DiscreteKind 归类全量、可写类型写出回读、位移稀疏与整帧无值、复数结果命名、
+# 派生分量省略/拒绝、层变量、取消、标准验证数据经语料构建后导出→read_h3d 回读/重新导入
+# 逐值比对。与 NativeImportTest 同一扩展面（直链 PostBridge/MxNativeReaders 静态库 +
+# native 头路径；Psapi 供手动性能模式量峰值内存）。非 QtTest 形态（plain main）；
+# `--perf <数据目录> <输出目录> [Explicit|Implicit] [最多帧数]` 为界面侧性能基线的手动
+# 模式，不进 ctest（用法见源文件头注：`--perf <数据目录> <输出目录> …`；另有手动审计
+# 模式 `--invariants <数据目录>`）。
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostH3dExport.cpp")
+    add_postwindow_test(H3dExportTests tst_mPostH3dExport.cpp
+        EXTRA_INCLUDES ${MxNativeReaders_INC_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../src/PostIOFile/NativeReadersIO
+        EXTRA_LINKS PostIOFile PostBridge MxNativeReaders Psapi)
+else()
+    message(STATUS "tst_mPostH3dExport.cpp 未入库,跳过 H3dExportTests 注册")
+endif()
+# 批次A1 派生帧接口回归（tst_mPostDerivedFrames）随 mPostDataBase 库族退役整件
+# 退役（X1 删类；X2 收口补漏落定——被测接口已无实现，corpus 侧派生工况的回归
+# 如有需求由后续批在 PostSourceBridge 侧补建）
 # 批次B：包络归约纯函数（mPostDerivedCaseEngine 静态函数，符号在 PostWindowd.dll，
 # 函数公共链接表的 PostWindow 即够，无需额外链接）
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostEnvelopeReduce.cpp")
@@ -162,6 +203,14 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostEnvelopeReduce.cpp")
         RESULT_FILE ${CMAKE_BINARY_DIR}/PostEnvelopeReduceTests-result.txt)
 else()
     message(STATUS "tst_mPostEnvelopeReduce.cpp 未入库,跳过 PostEnvelopeReduceTests 注册")
+endif()
+# 2026-11-25 派生工况全变量目标枚举纯函数（mPostDerivedCaseEngine 静态函数：
+# 目标交集/层名/复部/三分量合量，符号在 PostWindowd.dll，包络归约测试同款链接）
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostDerivedCaseTargets.cpp")
+    add_postwindow_test(PostDerivedCaseTargetTests tst_mPostDerivedCaseTargets.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostDerivedCaseTargetTests-result.txt)
+else()
+    message(STATUS "tst_mPostDerivedCaseTargets.cpp 未入库,跳过 PostDerivedCaseTargetTests 注册")
 endif()
 # 向量图接入：参数折算纯函数（mPostVectorPlot detail 族，符号在 PostWindowd.dll，
 # 函数公共链接表的 PostWindow 即够；RESULT_FILE 落盘同上）
@@ -178,6 +227,69 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostSectionCutLogic.cpp")
         RESULT_FILE ${CMAKE_BINARY_DIR}/PostSectionCutLogicTests-result.txt)
 else()
     message(STATUS "tst_mPostSectionCutLogic.cpp 未入库,跳过 PostSectionCutLogicTests 注册")
+endif()
+# 统一编辑契约（mPostObjectEditController）：即时保存状态行显隐时序回归
+# （2026-11-24 截面剖切"即时保存"下方字样闪烁——编辑后待自动保存的间隙状态行
+# 先显后隐）。footer 显隐需真实 QWidget：QApplication + offscreen 平台无头运行；
+# 符号在 PostWindowd.dll，函数公共链接表的 PostWindow 即够
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostObjectEditors.cpp")
+    add_postwindow_test(PostObjectEditorsTests tst_mPostObjectEditors.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostObjectEditorsTests-result.txt)
+else()
+    message(STATUS "tst_mPostObjectEditors.cpp 未入库,跳过 PostObjectEditorsTests 注册")
+endif()
+# 云图图例值域决策表（mPostLegendRange 纯函数，符号在 PostWindowd.dll）：模式 × 图例
+# 范围的取值顺序、三个回退、范围档文本解析（图例"模式=显示部件"修复）。只依赖
+# Qt 容器，QCoreApplication 无头运行；RESULT_FILE 落盘同上
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostLegendRange.cpp")
+    add_postwindow_test(PostLegendRangeTests tst_mPostLegendRange.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostLegendRangeTests-result.txt)
+else()
+    message(STATUS "tst_mPostLegendRange.cpp 未入库,跳过 PostLegendRangeTests 注册")
+endif()
+# 视口激活绑回判据（mPostViewportBindBack 头内联纯函数，无窗口依赖）：视口绑定类
+# 条目（曲线/报告/路径，按云图视口名登记）与裸初始视口不绑回，存量派生条目按类型
+# 带出菜单页名。视图页双击云图视口跳"分析报告"的回归（2026-11-26）。只依赖 Qt 容器，
+# QCoreApplication 无头运行；RESULT_FILE 落盘同上
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostViewportBindBack.cpp")
+    add_postwindow_test(PostViewportBindBackTests tst_mPostViewportBindBack.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostViewportBindBackTests-result.txt)
+else()
+    message(STATUS "tst_mPostViewportBindBack.cpp 未入库,跳过 PostViewportBindBackTests 注册")
+endif()
+# 坐标系定义点标记的显示规则（mPostCoordinatePoints 头内联纯函数，无窗口依赖）：置位才算
+# 定义点（不按坐标非零）、基准轴方式只留原点、定义点→局部轴槽/颜色、标记键不撞三轴
+# 符号键。三点拾取创建坐标系后看不出由哪三个点定义的回归（2026-11-26）。只依赖 Qt 容器，
+# QCoreApplication 无头运行；RESULT_FILE 落盘同上
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostCoordinatePoints.cpp")
+    add_postwindow_test(PostCoordinatePointTests tst_mPostCoordinatePoints.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostCoordinatePointTests-result.txt)
+else()
+    message(STATUS "tst_mPostCoordinatePoints.cpp 未入库,跳过 PostCoordinatePointTests 注册")
+endif()
+# 坐标系显隐共享口径（mPostCoordinateVisibilityPolicy 头内联纯函数，无窗口依赖）：
+# 三轴符号键空间（与面板 symbolKeyOf/定义点标记键不撞）、无覆盖值默认显隐
+# （全局显/文件隐/用户显）、"隐藏其他"目标集合。显隐态驱动回归（2026-11-26）。
+# 只依赖 Qt 容器，QCoreApplication 无头运行；RESULT_FILE 落盘同上
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostCoordinateVisibilityPolicy.cpp")
+    add_postwindow_test(PostCoordinateVisibilityPolicyTests tst_mPostCoordinateVisibilityPolicy.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostCoordinateVisibilityPolicyTests-result.txt)
+else()
+    message(STATUS "tst_mPostCoordinateVisibilityPolicy.cpp 未入库,跳过 PostCoordinateVisibilityPolicyTests 注册")
+endif()
+# 结果语料登记表单测（2026-11-26 后处理模型树显示先前模型内容修复）：登记表发放面
+# （mIMxdbFileNewChain）的名字解析口径——点名直查/查无不回落/空名解析不出当前模型时
+# 取键序首条（原"空名恒首条"口径的基线），与模型持有登记——同名多模型全部释放才
+# 回收、回收连带帧表与文件名键、会话换代后旧持有不误删新会话。会话用 shared_ptr<void>
+# 替身只比地址，不还原 PostCorpus。符号在 PostIOFiled.dll（PostWindow 对它的链接不
+# 传播），经 EXTRA_LINKS 直链（NativeImportTest 同款扩展面）。QCoreApplication 无头
+# 运行；"空名跟随当前模型"的非空分支依赖真实视口，由 GUI 脚本走查覆盖
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tst_mPostCorpusRegistry.cpp")
+    add_postwindow_test(PostCorpusRegistryTests tst_mPostCorpusRegistry.cpp
+        RESULT_FILE ${CMAKE_BINARY_DIR}/PostCorpusRegistryTests-result.txt
+        EXTRA_LINKS PostIOFile)
+else()
+    message(STATUS "tst_mPostCorpusRegistry.cpp 未入库,跳过 PostCorpusRegistryTests 注册")
 endif()
 # 批次3两套件源文件尚未入库（2026-10-29 核实：全分支无历史）,源缺席时守卫跳过,
 # 否则 add_executable 无源使 generate 整体失败、拖垮全部测试注册

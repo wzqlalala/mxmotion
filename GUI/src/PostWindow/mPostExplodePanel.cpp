@@ -1,3 +1,4 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostExplodePanel.h"
 #include "mCommonFunctions.h"
 #include "mGlobalSignals.h"
@@ -7,15 +8,13 @@
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mxr/view/REBUILD_PostModelRender.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
-#include "mPostModelData.h"
 #include "mMechGlobalSignals.h"
 #include "mOtherFunction.h"
 #include "mPostObjectEditors.h"
 #include "mPostPartScopeField.h"
-#include "mPostGeneralPickUp.h"
 
+#include "mPostGeneralPickUp.h"
 #include "mGroupBox.h"
 #include "mDirectionRow.h"
 #include "mPanelTable.h"
@@ -43,8 +42,9 @@
 
 #include <algorithm>
 #include <functional>
-
 using namespace PostData;
+
+
 namespace PostWindow
 {
     namespace
@@ -156,7 +156,7 @@ namespace PostWindow
         connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)), this, SLOT(slot_changeLanguage(int)));
         slot_changeLanguage(MAppConfiguration::mAppConfiguration::getInstance()->_language);
 
-        this->setMinimumWidth(300);
+        //（原 setMinimumWidth(300) 已删，2026-11-27 窄栏裁切排查：与"Info dock 最小宽 280"矛盾，下限回归内容最小宽）
     }
 
     void mPostExplodePanel::regLabel(PanelLabel* label, const char* cn, const char* en)
@@ -306,7 +306,7 @@ namespace PostWindow
             QSet<MxFunctions::PickDataType> types;
             types.insert(MxFunctions::PickDataType::Part);           //本面板仅部件
             return types;
-            });
+        });
         _scopeCtl = new mPostPartScopeField(this);
         _scopeCtl->setObjectType(1);	//部件（文案来源）
         _scopeCtl->hide();
@@ -319,11 +319,11 @@ namespace PostWindow
         //范围文本变化（语言切换）→ 拾取条空态默认文案（云图/向量图/阵列同款）
         connect(_scopeCtl, &mPostPartScopeField::scopeTextChanged, this, [this](const QString& text) {
             _pickController->setDefultTip(text);
-            });
+        });
         //拾取数据变化（视口拾取/详情弹窗删项/清空）→ 编辑缓冲 dirty 通知（装载期屏蔽）
         connect(_pickController, &mPostPickWidgetController::dataChanged, this, [this]() {
             if (!_loadingDraft && _editor) _editor->notifyEditChanged();
-            });
+        });
         //激活/失活收口（云图/向量图/阵列同款；勿用 activePickSig——只同步前处理工具栏）：
         //激活=校验后处理上下文（无效立即失活回退）+视口设部件拾取过滤器；失活=清过滤器
         //与拾取高亮+恢复工具栏全部拾取类型；收割/高亮/重入回显由拾取栈控制器自管
@@ -345,7 +345,7 @@ namespace PostWindow
                         postRend->setPickFilter(mxr::PickFilter::PickNothing);
                     emit MxFunctions::mGlobalSignals::getInstance()->setPickTypesEnabledSig(QVector<bool>());
                 }
-            });
+        });
 
         //爆炸模式（平移/从模型中心爆炸/从所选部件中心爆炸）
         _comboMode = new QComboBox(this);
@@ -645,7 +645,7 @@ namespace PostWindow
         connect(_ctrlFold, &FoldSection::foldExpandChanged, this, [this](bool expand) {
             if (!expand && _pickController != nullptr && _pickController->isPickActive())
                 _pickController->setPickActive(false);
-            });
+        });
 
         _mainLayout->addWidget(_ctrlFold);
 
@@ -671,7 +671,7 @@ namespace PostWindow
     {
         //切到其他功能面板（面板宿主 setMainWidget 换主控件即隐藏本面板）：
         //先把当前爆炸状态落账到激活的自建条目，再清除爆炸显示并立即重绘，
-        //让截面/云图等其他功能看到装配态模型；切回时由 showEvent 按激活条目恢复。
+        //让截面/云图等其他功能看到装配态模型；切回时由 showEvent 按激活条目恢复
         //拾取条同步收口（云图/向量图/阵列同款：激活态解除+清高亮，弹窗随宿主隐藏）
         if (_pickController != nullptr)
             _pickController->setPickWidgetVisible(false);
@@ -853,6 +853,7 @@ namespace PostWindow
         for (int r = 0; r < _table->rowCount(); ++r)
             if (entryIdAt(r) == e->id)
                 refreshRowCheckVisual(r);
+        refreshManagerState();
     }
 
     void mPostExplodePanel::slot_selectAllClicked()
@@ -1252,12 +1253,16 @@ namespace PostWindow
             if (e.checked) ++totalChecked;
         }
         const bool all = visibleCount > 0 && visibleChecked == visibleCount;
-        _btnSelectAll->setText(all ? QString::fromUtf8("取消") : QString::fromUtf8("全选"));
+        _btnSelectAll->setText(_langEn ? (all ? QString("None") : QString("All"))
+            : (all ? QString::fromUtf8("取消") : QString::fromUtf8("全选")));
         _btnSelectAll->setEnabled(visibleCount > 0);
         _btnDelete->setEnabled(totalChecked > 0);
-        _selectedCount->setText(hiddenChecked > 0
-            ? QString::fromUtf8("已选 %1 项（筛选外 %2）").arg(totalChecked).arg(hiddenChecked)
-            : QString::fromUtf8("已选 %1 项").arg(totalChecked));
+        QString countText = _langEn ? QString("%1 selected").arg(totalChecked)
+            : QString::fromUtf8("已选 %1 项").arg(totalChecked);
+        if (hiddenChecked > 0)
+            countText += _langEn ? QString(" (%1 filtered out)").arg(hiddenChecked)
+                : QString::fromUtf8("（筛选外 %1）").arg(hiddenChecked);
+        _selectedCount->setText(countText);
     }
 
     void mPostExplodePanel::slot_searchChanged(const QString&)
@@ -1401,17 +1406,13 @@ namespace PostWindow
     std::set<int> mPostExplodePanel::getSelectedPartIds()
     {
         std::set<int> partIds;
-        if (_postDB == nullptr) return partIds;
-
         //拾取条已拾取部件 → 仅该集合爆炸（对齐旧版"通过材料"勾选部件的行为口径，
-        //原范围弹窗/材料级联随拾取条接入下线）；一个都没拾取时保持全部，与未筛选衔接
+        //原范围弹窗/材料级联随拾取条接入下线）；一个都没拾取时返回空集，
+        //空集由渲染端解释为"全部件"（X1 件2 后 db 全部件兜底退役；恢复批起
+        //ExplodedViewParams.partNames 空=全部件，见 REBUILD_PostRenderTypes.h）
         std::set<int> picked = pickedPartIds();
         if (!picked.empty())
             return picked;
-
-        QVector<int> ids = _postDB->getAllPartId();
-        for (auto id : ids)
-            partIds.insert(id);
         return partIds;
     }
 
@@ -1603,7 +1604,8 @@ namespace PostWindow
 
     void mPostExplodePanel::newExplodePanel(int caseid)
     {
-        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
+        // X1 件2：db 折回恒空，db 句柄赋值随类型退役删除（面板爆炸视图功能中断=既批中间态）
+        Q_UNUSED(caseid);
     }
 
     void mPostExplodePanel::setCurViewName(const QString& viewName)

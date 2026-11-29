@@ -41,6 +41,11 @@ namespace MechMainWindow
 	void setContentWidget(QWidget* content);
 
 	/*
+	* 标题栏只留关闭键转发：隐藏最小化/最大化，并禁用双击最大化与顶边吸附。
+	*/
+	void setTitleBarCloseOnly(bool on);
+
+	/*
 	* 装入已组装好的外部布局（裸 new、尚未挂到任何部件）：包进内容容器再交给
 	* 本对话框，用于旧代码 QDialog->setLayout(...) 形态的迁移。applyTheme 为
 	* true 时内容容器按当前主题上色（ThemeManager::applyDialogTheme，与首选项
@@ -62,12 +67,6 @@ namespace MechMainWindow
 		*（mFramelessMessageBox，各种提示/警告）构造时传 false 去掉横线
 		*/
 		void setTitleBarSeparatorVisible(bool on);
-
-		/*
-		* 标题栏只留关闭键转发：提示窗子类（mFramelessMessageBox）构造时传
-		* true，隐藏最小化/最大化并禁双击最大化与顶边吸附（原型固定小窗形态）
-		*/
-		void setTitleBarCloseOnly(bool on);
 
 		/*
 		* 标题栏高度覆盖转发（0=随窗口头档位）：提示窗原型形态按 34 覆盖

@@ -6,6 +6,7 @@
 #include "mPost3DResult.h"
 
 #include "mPostDataBase.h"
+#include "mPostModelData.h"
 #include "mPostResultDataStruct.h"
 //包含顺序约束：mIMxdbFile1.h 必须先于 mIONativeFile.h——前者在 PostIOFile 目录内
 //同名引索命中本目录 mIOEnum.h（MIOFile 命名空间）钉住 IOFileErrorType；否则
@@ -20,6 +21,66 @@ namespace PostWindow
 {
 	namespace
 	{
+		/*
+		* 键域归一（fetch 专属，publish 不动）：节点位（flag==0）才换算 value1/value2
+		* 的键，单元位四链路均为真实单元id 不动，仅按位形回填 isNodeFace=（flag==0）
+		* （原查询面板/自动测试换算补丁的布局语义泛化到四链路）。源键域由 source 决定
+		* （MxdbNew=真实id，其余=连续id），只在源域≠目标域时换算——真实id 与连续id
+		* 数值重叠，对已是目标域的键二次映射会错换；映射缺失的键保留原值（不静默丢数据）
+		*/
+		void applyFetchKeyDomain(PostData::Compones& compone, PostData::mPostDataBase* db,
+			int frame, IPostValueProvider::KeyDomain domain, IPostValueProvider::SourceKind source)
+		{
+			if (domain == IPostValueProvider::KeyDomain::AsIs)
+				return;
+			compone.isNodeFace = (compone.flag == 0);
+			if (compone.flag != 0 || db == nullptr)
+				return;
+			const bool sourceIsContinuous = source != IPostValueProvider::SourceKind::MxdbNew;
+			const bool needConvert = (domain == IPostValueProvider::KeyDomain::RealId) == sourceIsContinuous;
+			if (!needConvert)
+				return;
+			QPointer<PostData::mPostModelData> md = db->getModelData(frame);
+			if (md == nullptr && frame == 0)
+				md = db->getModelData(1);   //初始帧注册在 [1]（mMxdbThread 出参重载同口径）
+			if (md == nullptr)
+				return;
+			if (sourceIsContinuous)
+			{
+				//连续id→真实id：帧模型 ids 表换算（越界键保留原值，补丁口径）
+				const int nodeCount = md->_nodedata.nodeamount;
+				const int* realIds = md->_nodedata.ids;
+				auto rekey = [nodeCount, realIds](const QHash<int, double>& src)
+				{
+					QHash<int, double> dst;
+					dst.reserve(src.size());
+					for (auto it = src.cbegin(); it != src.cend(); ++it)
+					{
+						const int k = it.key();
+						dst.insert(k >= 0 && k < nodeCount ? realIds[k] : k, it.value());
+					}
+					return dst;
+				};
+				compone.value1 = rekey(compone.value1);
+				compone.value2 = rekey(compone.value2);
+			}
+			else
+			{
+				//真实id→连续id：nodeidmap 反查（缺失键保留原值），与位移/矢量哈希同域
+				const QHash<int, int>& idMap = md->_nodedata.nodeidmap;
+				auto rekey = [&idMap](const QHash<int, double>& src)
+				{
+					QHash<int, double> dst;
+					dst.reserve(src.size());
+					for (auto it = src.cbegin(); it != src.cend(); ++it)
+						dst.insert(idMap.value(it.key(), it.key()), it.value());
+					return dst;
+				};
+				compone.value1 = rekey(compone.value1);
+				compone.value2 = rekey(compone.value2);
+			}
+		}
+
 		/*
 		* 原生格式（OP2/RST·RTH/d3plot/H3D/ODB）适配器：readVarDatas 只有发布式
 		* （从常驻 Dataset 按需摊平写库），fetch 按原查询面板口径=发布后回取快照。
@@ -39,11 +100,12 @@ namespace PostWindow
 					&& _reader->readVarDatas(req.frame, req.var, req.compo, req.complexMode, req.layer);
 			}
 
-			bool fetch(const ValueRequest& req, PostData::Compones& out) override
+			bool fetch(const ValueRequest& req, PostData::Compones& out, KeyDomain keys) override
 			{
 				if (!publish(req))
 					return false;
 				out = _db->getComponeValues();
+				applyFetchKeyDomain(out, _db, req.frame, keys, SourceKind::Native);
 				return true;
 			}
 
@@ -67,11 +129,12 @@ namespace PostWindow
 					&& _reader->readVarDatas(req.frame, req.var, req.compo, req.complexMode, req.layer);
 			}
 
-			bool fetch(const ValueRequest& req, PostData::Compones& out) override
+			bool fetch(const ValueRequest& req, PostData::Compones& out, KeyDomain keys) override
 			{
 				if (!publish(req))
 					return false;
 				out = _db->getComponeValues();
+				applyFetchKeyDomain(out, _db, req.frame, keys, SourceKind::Vtk);
 				return true;
 			}
 
@@ -108,13 +171,16 @@ namespace PostWindow
 					req.layer, req.complexMode, req.coordinateName, req.userCoord);
 			}
 
-			bool fetch(const ValueRequest& req, PostData::Compones& out) override
+			bool fetch(const ValueRequest& req, PostData::Compones& out, KeyDomain keys) override
 			{
 				MIOFile::mIMxdbFile1* reader = pooledReader();
 				if (reader == nullptr || _db == nullptr)
 					return false;
-				return reader->readCloudData(_db->getName(), req.frame, req.var, req.compo,
+				const bool ok = reader->readCloudData(_db->getName(), req.frame, req.var, req.compo,
 					req.layer, req.complexMode, req.coordinateName, req.userCoord, out);
+				if (ok)
+					applyFetchKeyDomain(out, _db, req.frame, keys, SourceKind::MxdbLegacy);
+				return ok;
 			}
 
 		private:
@@ -154,13 +220,16 @@ namespace PostWindow
 					req.layer, req.complexMode, req.userCoord);
 			}
 
-			bool fetch(const ValueRequest& req, PostData::Compones& out) override
+			bool fetch(const ValueRequest& req, PostData::Compones& out, KeyDomain keys) override
 			{
 				MIOFile::mMxdbThread* reader = pooledReader();
 				if (reader == nullptr || _db == nullptr)
 					return false;
-				return reader->readVarDatas(_db->getFile(), req.frame, req.var, req.compo,
+				const bool ok = reader->readVarDatas(_db->getFile(), req.frame, req.var, req.compo,
 					req.layer, req.complexMode, out, req.userCoord);
+				if (ok)
+					applyFetchKeyDomain(out, _db, req.frame, keys, SourceKind::MxdbNew);
+				return ok;
 			}
 
 		private:

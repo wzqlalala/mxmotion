@@ -1,6 +1,5 @@
 #pragma once
 
-#include "mmainwindow_global.h"
 #include <QtCore/qglobal.h>
 
 #ifndef BUILD_STATIC

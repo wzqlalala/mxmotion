@@ -5,7 +5,6 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
-#include "mGeoDevPreviewGate.h" //【GUI 门控】孔特征依赖未推送 API
 #include "mMechGlobalSignals.h"
 #include "mUiMenu.h"
 #include "mViewportModelManager.h"
@@ -540,6 +539,7 @@ namespace MechMainWindow
 
 		chamferDimEdit = new MxFunctions::mCalcLineEdit(this); chamferDimEdit->setExpression("2");
 		chamferAngEdit = new MxFunctions::mCalcLineEdit(this); chamferAngEdit->setExpression("45");
+        chamferAngEdit->setRange(1e-6,90-1e-6);
 		QLabel* chamferDimTypeLabel = new QLabel("半径");
 		chamferUnitsLabel = new QLabel("mm");
 
@@ -624,9 +624,6 @@ namespace MechMainWindow
 
 	void mGeoFeaturePanel::showFeatureFold(GeoOperationType type)
 	{
-		// 进入编辑时连接单位制切换信号（退出编辑由mInfoWindow::uneditGeometry统一断开）
-		connectUnitSystemResponse();
-
 		hideAllFold();
 		currentFeature = type;
 		pickObjTable->setVisible(true);
@@ -1112,10 +1109,12 @@ namespace MechMainWindow
                 }
                 geoPickWidget->clearHighlight();
                 clearTableItems(pickObjTable);
+                clearTableItems(sweepPickLineTable);
             }
             else
             {
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建失败！"));
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString::fromStdString(res.message));
             }
 		}
 		catch (...)
@@ -1161,7 +1160,7 @@ namespace MechMainWindow
             req.name = "SolidOfLoft";
 
             EventDispatcher::mGeoOperationResult res = getGEOServer.features().loft(req);
-            if (res.succeeded() && !sweepMergeChkBox->isChecked() && res.generatedObjects.size() == 2)
+            if (res.succeeded() )
             {
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何创建成功！"));
                 getCVM->getModelData()->getGeoManager()->registerCreatedPart(res.generatedObjects[1].id.id);
@@ -1296,14 +1295,24 @@ namespace MechMainWindow
             req.name = "SolidOfDraft";
 
             EventDispatcher::mGeoOperationResult res = getGEOServer.features().draftangle(req);
-            if (res.succeeded() && !sweepMergeChkBox->isChecked() && res.generatedObjects.size() == 2)
+            // 拔模是编辑操作：结果走 modifiedObjectIds（对齐倒角/圆角判定），
+            // 不能用创建语义的 generatedObjects 判成功。
+            if (res.succeeded())
             {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何创建成功！"));
-                getCVM->getModelData()->getGeoManager()->registerCreatedPart(res.generatedObjects[1].id.id);
+                for (auto editpart : res.modifiedObjectIds)
+                {
+                    getGEOServer.context().PartManager()._editPart.insert(editpart.id);
+            }
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功！"));
+                clearStretchPreviewRender();
+                getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
+                geoPickWidget->clearHighlight();
+                clearTableItems(pickObjTable);
             }
             else
             {
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建失败！"));
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何编辑失败！"));
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString::fromStdString(res.message));
             }
 		}
 		catch (...)
@@ -1346,7 +1355,8 @@ namespace MechMainWindow
                 //倒角/圆角预览会把源部件置透明；正式编辑成功后必须先恢复
                 //原 alpha 并删除预览面片，再触发模型刷新，否则结果体残留透明态。
                 clearStretchPreviewRender();
-				getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();                geoPickWidget->clearHighlight();
+				getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
+                geoPickWidget->clearHighlight();
                 clearTableItems(pickObjTable);
 			}
 			else
@@ -1441,28 +1451,8 @@ namespace MechMainWindow
 				//mEditShapeList.append(mEditShape);
 			//}
 
-#if MXGUI_HAS_HOLE_FEATURE
-			mGeoCommandSolidEditOfHole* mGeoHole = mGeoCommandFactory::createSolidEditOfHole();
-			mGeoHole->setGeoDataBase(getCVM->getModelData()->getGeoData());
-			mGeoHole->setModelDataEditShape(mEditShapeList);
-			mGeoHole->setPointFaceIds(points);
-			mGeoHole->setHoleType(HoleCircle);
-			mGeoHole->setRadius(radius);
-			mGeoHole->setDepth(depth);
-			int modelDataID = getCVM->getModelData()->getModelDataID();
-			if (mGeoHole->handleCommand())
-			{
-				getCVM->getPreRenderWidget()->getSelectionContainer()->getGeoSelectData()->UpdateMorePickData(SelectionOperate::CLEAR, SelectionInfoType::GeoFace, vecSelInfos);
-
-				geoPickWidget->clearHighlight();
-				MxFunctions::mGlobalSignals::getInstance()->editGeoModelSignal(modelDataID);
-				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("孔创建成功!"));
-			}
-			else
-			{
-				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("孔创建失败!"));
-			}
-#endif // MXGUI_HAS_HOLE_FEATURE
+			//【GUI 门控清理】孔特征旧命令（mGeoCommandSolidEditOfHole）已随 OCC 摘除退役，
+			//恒 0 门控块删除；引擎路径待接线（当前该槽为空操作）
 		}
 		catch (...)
 		{

@@ -1,4 +1,4 @@
-
+﻿
 #include "mMeshPanel.h"
 #include "mAppConfiguration.h"
 #include "mMechGlobalSignals.h"
@@ -793,7 +793,7 @@ namespace MechMainWindow
         int _dim = 1;
         int num = 1;
         double factor = 0;//_offsetDistanceEdit1->text().toDouble();（偏移功能暂时屏蔽，偏置因子固定为 0）
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         MeshEntity* entity = meshdata->getMeshEntity();
         std::shared_ptr<MXMesh>mesh = std::make_shared<MXMesh>();
@@ -1002,7 +1002,7 @@ namespace MechMainWindow
 
     void mLocalSizePanel::meshNumChanged()
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
 
         _meshPanelData->setMeshSize(_meshSizeEdit->text().toDouble());
@@ -1177,7 +1177,7 @@ namespace MechMainWindow
         _meshPanelData->setMeshSize(_meshSizeEdit->text().toDouble());
         double size = _meshPanelData->getMeshSize();
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
 
         meshdata->deleteAllMeshPart();
@@ -1429,7 +1429,7 @@ namespace MechMainWindow
 
     void mLocalSizePanel::getIDToCenterOfGEdge(std::shared_ptr<MXMesh> mesh, set<int> meshGeoId)
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         MeshEntity* entity = meshdata->getMeshEntity();
         QVector<double> txt;
@@ -1517,7 +1517,7 @@ namespace MechMainWindow
                             NUM = 2;
                         }
 
-                        Range<double> par = it1->parBounds(0);
+                        EdgeParRange<double> par = it1->parBounds(0);
                         double t = (par.low() + par.high()) / 2;
                         //【OCC摘除·S10】旧 getPoint(gp_Pnt) 接口切中性 E-01 curvePoint
                         GeoNeutralData::GN_Point V = it1->curvePoint(t);
@@ -1547,7 +1547,7 @@ namespace MechMainWindow
                             //获取所有的子几何边
                             double x = 0, y = 0, z = 0;
                             for (auto ite : it1->getCombineEdge()->subGEdges) {
-                                Range<double> par = it1->parBounds(0);
+                                EdgeParRange<double> par = it1->parBounds(0);
                                 double t = (par.low() + par.high()) / 2;
                                 //【OCC摘除·S10】旧 getPoint(gp_Pnt) 接口切中性 E-01 curvePoint
                                 GeoNeutralData::GN_Point V = it1->curvePoint(t);
@@ -1662,7 +1662,7 @@ namespace MechMainWindow
     }
     void mLocalSizePanel::setLocalNum()
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
 
         _meshPanelData->setMeshSize(_meshSizeEdit->text().toDouble());
@@ -1861,7 +1861,7 @@ namespace MechMainWindow
             _meshPanelData->setMeshSize(_meshSizeEdit->text().toDouble());
             double size = _meshPanelData->getMeshSize();
 
-            MechModelData::mModelData* modelData = getCVM->getModelData();
+            ModelData::mModelData* modelData = getCVM->getModelData();
             mMeshData* meshdata = modelData->getMeshData();
 
             meshdata->deleteAllMeshPart();

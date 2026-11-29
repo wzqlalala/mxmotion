@@ -26,42 +26,9 @@ namespace {
 
 constexpr double kFreqEps = 1e-9;   //频率命中容差（绝对）
 
-//块 $ITEM 类型名提取：去 "(REAL/IMAG)" 尾注并收尾空白；无 ITEM 标签回退 schemaName
-std::string itemTypeNameOf(const PchReader::PchResultBlock& block)
-{
-    for (const auto& label : block.labels) {
-        if (label.name == "ITEM" && label.hasValue) {
-            std::string value = label.value;
-            const auto suffix = value.rfind("(REAL/IMAG)");
-            if (suffix != std::string::npos) {
-                value.erase(suffix);
-            }
-            while (!value.empty() && (std::isspace(static_cast<unsigned char>(value.back())) != 0)) {
-                value.pop_back();
-            }
-            if (!value.empty()) {
-                return value;
-            }
-        }
-    }
-    return block.schemaName;
-}
-
-//总响应合成：TOTAL RESPONSE 幅值+相位→复数；缺行按模态求和合成
-std::complex<double> totalResponseOf(const PchReader::PchResultBlock& block,
-                                     const std::map<int, std::complex<double>>& modes)
-{
-    if (block.totalResponseMagnitude && block.totalResponsePhaseDegrees) {
-        const double mag = *block.totalResponseMagnitude;
-        const double phaseRad = *block.totalResponsePhaseDegrees * 0.017453292519943295; //kDegToRad
-        return { mag * std::cos(phaseRad), mag * std::sin(phaseRad) };
-    }
-    std::complex<double> sum {};
-    for (const auto& [mode, value] : modes) {
-        sum += value;
-    }
-    return sum;
-}
+//块 $ITEM 类型名提取 / 总响应合成（design D6 共享化）：实现移入
+//mPostNVHContributionSeries.h 共享头，本文件调用点直连共享函数（int 键实例化），
+//行为零变化
 
 //块数据行→模态号→复数参与量
 std::map<int, std::complex<double>> modeValuesOf(const PchReader::PchResultBlock& block)
@@ -273,14 +240,8 @@ std::vector<double> ModalContributionModel::frequencies(int subcaseId,
 
 double ModalContributionModel::nearestFrequency(const std::vector<double>& candidates, double frequency)
 {
-    if (candidates.empty()) {
-        return frequency;
-    }
-    const auto it = std::min_element(candidates.begin(), candidates.end(),
-        [frequency](double a, double b) {
-            return std::abs(a - frequency) < std::abs(b - frequency);
-        });
-    return *it;
+    //design D6 共享化：委托共享头自由函数（特征化用例锁定行为）
+    return PostWindow::nearestFrequency(candidates, frequency);
 }
 
 std::map<int, double> ModalContributionModel::modeFrequencies(int subcaseId) const
@@ -437,35 +398,15 @@ std::vector<std::pair<int, double>> ModalContributionModel::rssRanking(
 std::vector<std::complex<double>> ModalContributionModel::partialSumSeries(
     const ResponseSeries& series, const std::map<int, double>& modeRatiosPercent, bool exclude)
 {
-    std::vector<std::complex<double>> out(series.frequencies.size(), std::complex<double> {});
-    std::vector<const std::vector<std::complex<double>>*> picked;
-    std::vector<double> ratios;
-    for (const auto& [mode, ratio] : modeRatiosPercent) {
-        const auto it = series.modes.find(mode);
-        if (it != series.modes.end()) {
-            picked.push_back(&it->second);
-            ratios.push_back(ratio / 100.0);
-        }
-    }
-    for (std::size_t i = 0; i < out.size(); ++i) {
-        std::complex<double> sum {};
-        for (std::size_t k = 0; k < picked.size(); ++k) {
-            sum += ratios[k] * (*picked[k])[i];
-        }
-        out[i] = exclude ? series.total[i] - sum : sum;
-    }
-    return out;
+    //design D6 共享化：委托共享模板（int 实例化），勿在模态侧保留第二实现
+    return PostWindow::partialSumSeries(series, modeRatiosPercent, exclude);
 }
 
 std::vector<std::complex<double>> ModalContributionModel::differenceSeries(
     const ResponseSeries& series, const std::vector<std::complex<double>>& partialSum)
 {
-    std::vector<std::complex<double>> out;
-    out.reserve(series.frequencies.size());
-    for (std::size_t i = 0; i < series.frequencies.size(); ++i) {
-        out.push_back(series.total[i] - partialSum[i]);
-    }
-    return out;
+    //design D6 共享化：委托共享模板（int 实例化），勿在模态侧保留第二实现
+    return PostWindow::differenceSeries(series, partialSum);
 }
 
 const ModalContributionModel::ComponentSeries* ModalContributionModel::findSeries(

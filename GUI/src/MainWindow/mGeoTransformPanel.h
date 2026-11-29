@@ -166,6 +166,13 @@ namespace MechMainWindow
 		void clearPreviewRender();
 
 		/*
+		* 复制操作成功后把新建部件里 shapeType 维度的全部对象回填 pickObjTable，
+		* 并把副本对象整组设为视口选中集（generatedObjects 只携带部件 ID，
+		* 对象 ID 经 PartManager 按部件 ID 展开拓扑获得）
+		*/
+		void fillPickTableFromPart(int partId, GeoNeutralData::GN_ShapeType shapeType);
+
+		/*
 		* 把预览离散化结果渲染到视口（颜色取被操作部件内色，面/线/点一致）
 		*/
 		void renderPreviewResult(const EventDispatcher::mGeoPreviewResult& res);

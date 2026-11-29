@@ -117,27 +117,29 @@ namespace MechMainWindow
                     collapsed = sizes[1] <= 50;
             }
             // 收起态按钮在线左侧贴右缘；展开态按钮在线右侧贴左缘
-            const QString edge = collapsed
-                ? QStringLiteral("border-right:none; border-left:1px solid %2;")
-                : QStringLiteral("border-left:none; border-right:1px solid %2;");
+            const QString edge = (collapsed
+                ? QStringLiteral("border-right:none; border-left:1px solid %1;")
+                : QStringLiteral("border-left:none; border-right:1px solid %1;")
+            ).arg(UiPalette::border().name());
             m_btn->setStyleSheet(QStringLiteral(
                 "QToolButton {"
                 "  background-color: %1;"
                 "  border-top: 1px solid %2;"
                 "  border-bottom: 1px solid %2;"
                 "  %4"
-                "  border-radius: 3px;"
+                "  border-radius:%7px;"
                 "  color: %3;"
                 "  font-weight: bold;"
                 "}"
                 "QToolButton:hover { background-color: %5; }"
                 "QToolButton:pressed { background-color: %6; }"
-            ).arg(UiPalette::surface().name(),
-                UiPalette::border().name(),
-                UiPalette::text().name(),
-                edge.arg(UiPalette::border().name()),
-                UiPalette::hover().name(),
-                UiPalette::selected().name()));
+            ).arg(UiPalette::surface().name())
+             .arg(UiPalette::border().name())
+             .arg(UiPalette::text().name())
+             .arg(edge)
+             .arg(UiPalette::hover().name())
+             .arg(UiPalette::selected().name())
+             .arg(UiMetrics::zoneRadius()));
             update();
         }
 
@@ -206,6 +208,7 @@ namespace MechMainWindow
         {
             setHandleWidth(30);
             setStyleSheet("QSplitter::handle { background: transparent; }");
+            setCollapsible(0, false);
 
             connect(this, &QSplitter::splitterMoved, this, [this](int pos, int index) {
                 Q_UNUSED(pos);
@@ -241,25 +244,13 @@ namespace MechMainWindow
 
     /* 单例实例指针 */
     mCurveWindow* mCurveWindow::_instance = nullptr;
-    QPointer<mCurveWindow> mCurveWindow::_activeProjectWindow;
 
     /*================== 单例获取 ==================*/
     mCurveWindow* mCurveWindow::getInstance()
     {
-        if (_activeProjectWindow) return _activeProjectWindow;
         if (!_instance)
             _instance = new mCurveWindow();
         return _instance;
-    }
-
-    mCurveWindow* mCurveWindow::createForProject(QWidget* owner)
-    {
-        return new mCurveWindow(owner);
-    }
-
-    void mCurveWindow::setActiveProjectWindow(mCurveWindow* window)
-    {
-        _activeProjectWindow = window;
     }
 
     mPlotView* mCurveWindow::getPlotView()
@@ -366,12 +357,9 @@ namespace MechMainWindow
 
         splitter->addWidget(_plotView);
         splitter->addWidget(styleDlg);
-        splitter->setCollapsible(0, false);
         splitter->setStretchFactor(0, 2);
         splitter->setStretchFactor(1, 1);
         splitter->setSizes(QList<int>{800, 400});
-        // 曲线面板默认隐藏右侧“曲线设置/样式”子窗口，需要时仍可通过“曲线样式”入口或 setViewStyleVisible(true) 打开
-        styleDlg->hide();
         
         vLayout->addWidget(splitter);
 
@@ -382,24 +370,19 @@ namespace MechMainWindow
 
         /* 曲线页"曲线样式"按钮（发送方为PostCurve模块的mCurveMenuContributor，经全局信号总线解耦） */
         connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::clickCurveStyleSig, this, [this]() {
-            if (this == (_activeProjectWindow ? _activeProjectWindow.data() : _instance))
-                getPlotView()->getPlotViewStyleWidget()->show();
+            getPlotView()->getPlotViewStyleWidget()->show();
             });
 
-        QFont font(MxFunctions::UiMetrics::uiFontFamily());
-        font.setPixelSize(MxFunctions::UiMetrics::helperFontSize());
+        QFont font(MxFunctions::UiMetrics::uiFontFamily(), 10);   // 第二参数是点阵大小
         _plotView->getQwtPlot()->setAxisFont(X_Bottom, font);
         _plotView->getQwtPlot()->setAxisFont(X_Top, font);
         _plotView->getQwtPlot()->setAxisFont(Y_Left, font);
         _plotView->getQwtPlot()->setAxisFont(Y_Right, font);
-        setPlotTitle(QString());
     }
 
     /*================== 析构：释放曲线 ==================*/
     mCurveWindow::~mCurveWindow()
     {
-        if (_instance == this)
-            _instance = nullptr;
         //clearBaseCurve();
         //clearMultiCurves();
         if (_plotView)
@@ -411,9 +394,7 @@ namespace MechMainWindow
 
     void mCurveWindow::setPlotTitle(QString title)
     {
-        auto s = _plotView->getPlotSettings();
-        s.title = title;
-        _plotView->setPlotSettings(s);
+        _plotView->getQwtPlot()->setTitle(title);
     }
 
     void mCurveWindow::clearAllPlot()

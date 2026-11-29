@@ -73,6 +73,7 @@ private slots:
     void removeTreeHelpers();
     void removeIndexsBatch();
     void globalCoordinateNotDeletable();
+    void fileCoordinateNodesReadOnly();
     void groupLifecycle();
     void groupDuplicateAndRenameRejections();
     void groupRenameSuccess();
@@ -474,6 +475,81 @@ void TestPostTreeModel::globalCoordinateNotDeletable()
     mPostTreeItem* reborn = model.getChildrenItem(PostCoordinateChildItem, PostGlobalCoordinatePhyID);
     QVERIFY(reborn);
     QCOMPARE(model.indexFromItem(reborn).data(Qt::DisplayRole).toString(), QStringLiteral("全局坐标系"));
+}
+
+//////////////////////////////////////////////////////////////////////////
+// 文件坐标系节点（结果文件带来的求解器坐标系，phyID = PostFileCoordinatePhyIdBase 起，
+// 2026-11-24）：只读——无勾选态、不可勾、不可改名、对外删除被拒；分支重建专用的
+// removeTreeItemUnchecked 可移除；守卫不波及同批的用户系节点，也不放行全局节点
+//////////////////////////////////////////////////////////////////////////
+
+void TestPostTreeModel::fileCoordinateNodesReadOnly()
+{
+    QVERIFY(isFileCoordinatePhyId(PostFileCoordinatePhyIdBase));
+    QVERIFY(isFileCoordinatePhyId(PostFileCoordinatePhyIdBase - 1));
+    QVERIFY(!isFileCoordinatePhyId(PostFileCoordinatePhyIdBase + 1));
+    QVERIFY(!isFileCoordinatePhyId(PostGlobalCoordinatePhyID));
+    QVERIFY(!isFileCoordinatePhyId(7));
+
+    mPostTreeModel model;
+    model.addPostModelTree(1);
+    mPostTreeItem* coordRoot = skeletonItem(model, PostCoordinateRootItem);
+    mPostTreeItem* globalItem = model.getChildrenItem(PostCoordinateChildItem, PostGlobalCoordinatePhyID);
+    QVERIFY(coordRoot);
+    QVERIFY(globalItem);
+
+    // 骨架之外挂两个文件系节点与一个用户系节点（rebuildCoordinateTree 的落位顺序同款）
+    mPostTreeItem* fileA = new mPostTreeItem(1, PostCoordinateChildItem, QStringLiteral("坐标系 1"),
+        PostFileCoordinatePhyIdBase, MxFunctions::Tree_Yes, QStringLiteral(":/x/a.svg"));
+    mPostTreeItem* fileB = new mPostTreeItem(1, PostCoordinateChildItem, QStringLiteral("坐标系 2"),
+        PostFileCoordinatePhyIdBase - 1, MxFunctions::Tree_Yes, QStringLiteral(":/x/b.svg"));
+    mPostTreeItem* userItem = new mPostTreeItem(1, PostCoordinateChildItem, QStringLiteral("用户系"), 7);
+    model.appendChildren(coordRoot, fileA);
+    model.appendChildren(coordRoot, fileB);
+    model.appendChildren(coordRoot, userItem);
+    const QModelIndex coordRootIdx = model.indexFromItem(coordRoot);
+    const QModelIndex fileAIdx = model.indexFromItem(fileA);
+    const QModelIndex userIdx = model.indexFromItem(userItem);
+    QCOMPARE(model.rowCount(coordRootIdx), 4);
+    QVERIFY(model.getChildrenItem(PostCoordinateChildItem, PostFileCoordinatePhyIdBase) == fileA);
+
+    // 无勾选态（Qt 只要角色有效就画复选框）；不可勾、不可编辑；可选
+    QVERIFY(!fileAIdx.data(Qt::CheckStateRole).isValid());
+    QVERIFY(userIdx.data(Qt::CheckStateRole).isValid());
+    QVERIFY(!model.setData(fileAIdx, 0, Qt::CheckStateRole));
+    QVERIFY(!model.flags(fileAIdx).testFlag(Qt::ItemIsEditable));
+    QVERIFY(!model.flags(fileAIdx).testFlag(Qt::ItemIsUserCheckable));
+    QVERIFY(model.flags(fileAIdx).testFlag(Qt::ItemIsSelectable));
+    QVERIFY(model.flags(userIdx).testFlag(Qt::ItemIsEditable));
+    QCOMPARE(fileAIdx.data(Qt::DisplayRole).toString(), QStringLiteral("坐标系 1"));
+
+    // 不可改名：模型本体拦截（视图侧 renameValidator 放行也改不了）
+    model.renameValidator = [](mPostTreeItem*, const QString&) { return true; };
+    QVERIFY(!model.setData(fileAIdx, QStringLiteral("改名"), Qt::EditRole));
+    QCOMPARE(fileAIdx.data(Qt::DisplayRole).toString(), QStringLiteral("坐标系 1"));
+
+    // 对外删除被拒：单删、整批（整批含文件系/全局节点时整批拒绝，不做部分删除）
+    QSignalSpy removeSpy(&model, &mPostTreeModel::rowsRemoved);
+    QVERIFY(!model.removeTreeItem(fileA));
+    model.removeIndexs({ fileAIdx });
+    QVERIFY(!model.removeRows(1, 2, coordRootIdx));
+    QVERIFY(!model.removeRows(0, 4, coordRootIdx));
+    QVERIFY(!model.removeTreeChildrenItem(coordRoot));
+    QCOMPARE(removeSpy.count(), 0);
+    QCOMPARE(model.rowCount(coordRootIdx), 4);
+
+    // 分支重建专用口绕过守卫；用完守卫恢复；全局节点的守卫始终不放行
+    QVERIFY(model.removeTreeItemUnchecked(fileB));
+    QCOMPARE(removeSpy.count(), 1);
+    QCOMPARE(model.rowCount(coordRootIdx), 3);
+    QVERIFY(model.getChildrenItem(PostCoordinateChildItem, PostFileCoordinatePhyIdBase - 1) == nullptr);
+    QVERIFY(!model.removeTreeItem(fileA));
+    QVERIFY(!model.removeTreeItemUnchecked(globalItem));
+    QVERIFY(model.getChildrenItem(PostCoordinateChildItem, PostGlobalCoordinatePhyID) == globalItem);
+
+    // 用户系节点不受波及
+    QVERIFY(model.removeTreeItem(userItem));
+    QCOMPARE(model.rowCount(coordRootIdx), 2);
 }
 
 //////////////////////////////////////////////////////////////////////////

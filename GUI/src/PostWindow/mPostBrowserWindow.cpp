@@ -1,8 +1,15 @@
+﻿#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mBasicGUIEnum.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
 #include "mPostBrowserWindow.h"
+#include "mPostViewportBindBack.h"   //视口激活绑回判据（slot_viewportActivated 派生视口绑回分支）
 #include "mUiMenu.h"
 
 #include "mCenterWindowProvider.h"
 #include "mxr/view/REBUILD_PostRend.h"
+#include "mxr/data/SpaceTree.h"              // mxr::AABB（整模包围盒中心定位）
+#include "mxr/label/SymbolDescription.h"    // Arrow_Font_Axis_Implicit（全局坐标系轴符号）
+#include "mxr/label/mSymbolController.h"
 #include "mCaseBase.h"	//mCaseBase完整类型（原经mTreeView.h传递提供，断链后自含）
 #include "mTreeDelegate.h"
 #include "mTreeModel.h"
@@ -11,6 +18,8 @@
 #include "mMechGlobalSignals.h"
 #include "mPostDockProvider.h"
 #include "mPostInfoHub.h"
+#include "mPostCoordinateVisibilityPolicy.h"	//坐标系符号键/显隐默认口径（2026-11-26 显隐态驱动）
+#include "mPostCoordinatePanel.h"	//视口符号回放：用户系段经面板 applyAllVisibilityToViewport（完整类型）
 #include "mPostMeasureTool.h"	//测量树联动：单击/高亮查询面板公开接口（完整类型）
 #include "mPostSessionCoordinator.h"
 #include "mAppConfiguration.h"
@@ -21,10 +30,7 @@
 #include "mGlobalSignals.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
-#include "mPostModelData.h"
-#include "mPostParseMesh.h"
 #include "mModelStruct.h"
 #include "mViewTreeFunction.h"
 #include "mPhysicalFieldEnum.h"
@@ -34,13 +40,17 @@
 #include "UiPalette.h"
 #include "ThemeManager.h"	//refreshToolBarTheme 经共享入口统一下发（与前处理树窗口同一实现）
 #include "mUiStyle.h"
+// T3c 换源件：集合五族读写改走 PostSetStore 会话存储（经 findPostSetStore 领句柄，
+// 首次获取时已从 db 播种；db 集合表自播种后停更退役）
+#include "mIMxdbFileNewChain.h"
+#include "PostBridge/PostSetStore.h"
 
 //与 mTreeView.cpp 的搬迁代码环境保持一致
 using namespace MxFunctions;
-using namespace MechModelData;
+using namespace ModelData;
 using namespace MechCommon;
 using namespace MechPreData;
-using namespace MechCaseData;
+using namespace CaseData;
 using namespace PostData;
 
 //Qt
@@ -340,6 +350,12 @@ namespace PostWindow
 
         scopeToCurrentModel();
 
+        //坐标系符号按显隐态回放（2026-11-26 显隐态驱动）：任意路径进入后处理视口
+        //（含导入建首视口的激活——此时用户切换包络尚未发生，全局系默认显由此在
+        //导入后即上屏）都把三类坐标系的符号状态对齐 hub 显隐仓；幂等，已对齐时零
+        //差异。渲染器未就绪（帧未建）时 apply 内部早退，后续激活再补
+        replayAllCoordinateSymbols();
+
         //参数栏跟随视口内容（优先）：按激活视口名反查当前模型的结果节点，命中即选中并
         //重放单击派发——面板即该视口对应项，选中记忆经 updateItemSelected 自愈。
         //不以此为优先时，若选中记忆是容器节点（如"结果"，无面板语义），重放派发不动作，
@@ -351,48 +367,53 @@ namespace PostWindow
             return;
         }
 
+        //裸初始视口（导入时创建、无云图子节点承载）判定前移：它就是该模型唯一的云图
+        //视口，findNodeByViewportName 必然未命中（无节点可反查），但不是派生视口——
+        //下方条目反查不得把它绑回派生面板，交由选中记忆恢复/末尾裸初始视口分支按云图
+        //处理。识别走结构判定（协议名锚点已随显示名接管废除）：云图根无真实云图子节点
+        //（缓存节点不占位）⇒ 该视口即初始视口（"无云图 ⇒ 唯一 Post3D 视口"不变量，
+        //见 solePost3DViewportName）
+        mPostTreeItem* bareCloudRootItem = _treeModel->getParentItem(MxFunctions::ResultParentItem, PostCloudRootPhyID);
+        const bool bareInitialViewport = bareCloudRootItem != nullptr
+            && realCloudChildCount(bareCloudRootItem) == 0
+            && viewportPrivate->getViewportName() == solePost3DViewportName(_treeModel->getCurrentModelID());
+
         //派生视口绑回（去节点化 2026-11-04）：派生视口（动画/切面/矢量等）无树节点可反查，
         //经条目类型反查（findItemTypesByViewName）命中即打开对应参数面板——与原树节点
-        //单击派发 editXxx 等价；2D 视口绑定类（曲线/报告/路径）同理在此唤出面板
+        //单击派发 editXxx 等价。哪些条目类型算绑回、裸初始视口恒不绑回，判据收口在
+        //mViewportBindBack：只有存量会话的派生视口（条目登记在派生视口名下）符合；
+        //视口绑定类（曲线/报告/路径）条目登记在云图视口自身名下，按名命中不代表激活的
+        //是它们的视口
         {
             const QString activeViewName = viewportPrivate->getViewportName();
             const QVector<PostData::ItemType> hitTypes = getCVM->getModelData()
                 ->getManager<PostData::mPostDataManager>(Physical_Post).findItemTypesByViewName(activeViewName);
-            for (PostData::ItemType t : hitTypes)
+            const mViewportBindBack::Target bindBack = mViewportBindBack::resolve(bareInitialViewport, hitTypes);
+            if (!bindBack.menuName.isEmpty())
             {
-                QString menuName;
-                switch (t)
+                switch (bindBack.type)
                 {
                 case PostData::AnimationItem:
-                    mPostInfoHub::getInstance()->editAnimation(activeViewName); menuName = "动画"; break;
+                    mPostInfoHub::getInstance()->editAnimation(activeViewName); break;
                 case PostData::LinearItem:
-                    mPostInfoHub::getInstance()->editLinear(activeViewName); menuName = "线性叠加"; break;
+                    mPostInfoHub::getInstance()->editLinear(activeViewName); break;
                 case PostData::ScalarOperationItem:
-                    mPostInfoHub::getInstance()->editScalarOperation(activeViewName); menuName = "标量运算"; break;
+                    mPostInfoHub::getInstance()->editScalarOperation(activeViewName); break;
                 case PostData::SectionItem:
-                    mPostInfoHub::getInstance()->editSection(activeViewName); menuName = "切面图"; break;
+                    mPostInfoHub::getInstance()->editSection(activeViewName); break;
                 case PostData::IsosurfaceItem:
-                    mPostInfoHub::getInstance()->editIsosurface(activeViewName); menuName = "等值面图"; break;
+                    mPostInfoHub::getInstance()->editIsosurface(activeViewName); break;
                 case PostData::VectorItem:
-                    mPostInfoHub::getInstance()->editVector(activeViewName); menuName = "矢量图"; break;
+                    mPostInfoHub::getInstance()->editVector(activeViewName); break;
                 case PostData::StreamLineItem:
-                    mPostInfoHub::getInstance()->editStreamLine(activeViewName); menuName = "流线图"; break;
+                    mPostInfoHub::getInstance()->editStreamLine(activeViewName); break;
                 case PostData::SetItem:
-                    mPostInfoHub::getInstance()->editSet(activeViewName); menuName = "后处理-集合"; break;
-                case PostData::CurveItem:
-                    mPostInfoHub::getInstance()->editCurve(activeViewName); menuName = "后处理-曲线"; break;
-                case PostData::ExportWordItem:
-                    mPostInfoHub::getInstance()->editExportWord(activeViewName); menuName = "分析报告"; break;
-                case PostData::PathItem:
-                    mPostInfoHub::getInstance()->editPath(activeViewName); menuName = "路径"; break;
+                    mPostInfoHub::getInstance()->editSet(activeViewName); break;
                 default:
                     break;
                 }
-                if (!menuName.isEmpty())
-                {
-                    MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(menuName);
-                    return;
-                }
+                MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(bindBack.menuName);
+                return;
             }
         }
 
@@ -422,15 +443,10 @@ namespace PostWindow
             return;
         }
 
-        //裸初始视口（导入时创建、无云图子节点承载）绑定"云图"根：激活/双击该视口时
-        //选中云图根节点并打开云图参数面板——edit3DResult 对已激活视口只做面板激活，
-        //不切换视口（activatePostViewport 同视口幂等早退），不会反向覆盖本次激活。
-        //识别走结构判定（协议名锚点已随显示名接管废除）：云图根无真实云图子节点
-        //（缓存节点不占位）⇒ 该视口即初始视口（"无云图 ⇒ 唯一 Post3D 视口"不变量，
-        //见 solePost3DViewportName）
-        mPostTreeItem* bareCloudRootItem = _treeModel->getParentItem(MxFunctions::ResultParentItem, PostCloudRootPhyID);
-        if (bareCloudRootItem != nullptr && realCloudChildCount(bareCloudRootItem) == 0
-            && viewportPrivate->getViewportName() == solePost3DViewportName(_treeModel->getCurrentModelID()))
+        //裸初始视口绑定"云图"根：激活/双击该视口时选中云图根节点并打开云图参数面板
+        //——edit3DResult 对已激活视口只做面板激活，不切换视口（activatePostViewport
+        //同视口幂等早退），不会反向覆盖本次激活（判定见上方 bareInitialViewport）
+        if (bareInitialViewport)
         {
             selectSourceIndex(_treeModel->indexFromItem(bareCloudRootItem));
             MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow("云图");
@@ -542,6 +558,10 @@ namespace PostWindow
         //派生工况定义桶随模型回收（批次A0；removeModel 幂等、不触发变更通知）
         mPostDerivedCaseStore::instance().removeModel(modelDataID);
 
+        //释放该模型对结果语料的持有：结果名已无其它模型持有时，登记表条目随之回收
+        //（须在下方"无树根早退"之前——模型已删而树根缺席的删除路径同样要回收）
+        MIOFile::releasePostResultsOfModel(modelDataID);
+
         //按 {modelID, PostTreeRootItem} 定位根节点（phyID/caseID 取默认值，与建根时一致）
         mItemKey key;
         key._modelID = modelDataID;
@@ -577,6 +597,19 @@ namespace PostWindow
         QModelIndex proxyIdx = _proxy->mapFromSource(idxs[0]);
         if (proxyIdx.isValid())
             edit(proxyIdx);
+    }
+
+    void mPostTreeView::slot_switchToMaxFrame()
+    {
+        //右键不必然先单击：先按单击派发同款链路把右键云图节点绑定到云图面板
+        //（缓存节点条目无视口，跳过绑定按面板当前云图处理），再走 hub 最大帧跳转
+        QModelIndexList idxs = getSelectIndex();
+        if (idxs.isEmpty()) return;
+        QString viewport = getCVM->getModelData()->getManager<PostData::mPostDataManager>(Physical_Post)
+            .getViewNameByID(PostData::CloudItem, getPhyIdByModelIndex(idxs[0]));
+        if (!viewport.isEmpty())
+            mPostInfoHub::getInstance()->edit3DResult(viewport);
+        mPostInfoHub::getInstance()->slot_switchToMaxFrame();
     }
 
     void mPostTreeView::slot_rightClickItem()
@@ -790,7 +823,8 @@ namespace PostWindow
     }
 
     //////////////////////////////////////////////////////////////////////////
-    // 会话保存/恢复（.mxses）：云图条目采集与回放
+    // 会话保存/恢复（.mxses）：云图条目采集与回放（含云图缓存节点——去视口化
+    // 预设，条目 viewName 留空即缓存标记；快照本体随视口 guidata 进会话）
     //////////////////////////////////////////////////////////////////////////
     QList<QPair<QString, QString>> mPostTreeView::collectCloudItems(int modelDataID)
     {
@@ -809,8 +843,9 @@ namespace PostWindow
                 continue;
             const int resultID = mTreeItemUtil::phyIdOfItem(_treeModel, child);
             const QString itemName = mTreeItemUtil::textOfItem(_treeModel, child);
+            //viewName 空=云图缓存节点（无独立视口），同样进会话；条目格式不变
             const QString viewName = manager.getViewNameByID(PostData::CloudItem, resultID);
-            if (itemName.isEmpty() || viewName.isEmpty())
+            if (itemName.isEmpty())
                 continue;
             items.append({ itemName, viewName });
         }
@@ -837,6 +872,26 @@ namespace PostWindow
             const QString& viewName = pair.second;
             if (manager.ExistItemName(PostData::CloudItem, itemName))
                 continue;   //幂等（重复回放保护）
+
+            if (viewName.isEmpty())
+            {
+                //云图缓存节点（去视口化预设）：无独立视口——不建视口、不发创建
+                //信号、不改显示名，仅登记条目并挂树节点（配方同
+                //slot_updateCloudPresetTree；viewName 留空=缓存标记，isCloudPresetNode
+                //据此识别）。快照本体已随视口 guidata 恢复，单击节点按名反查
+                const int presetID = manager.getItemId(PostData::CloudItem);
+                PostData::CloudInfo presetInfo;
+                presetInfo.caseId = -1;
+                presetInfo.itemName = itemName;
+                presetInfo.viewName = QString();
+                presetInfo.resultId = presetID;
+                manager.addItem(PostData::CloudItem, presetInfo);
+
+                mPostTreeItem* presetItem = new mPostTreeItem(modelDataID,
+                    MxFunctions::threeDResultParentItem, itemName, presetID);
+                _treeModel->appendChildren(parentItem, presetItem);
+                continue;
+            }
 
             //视口按保存名重绑：缺失时补建；首个条目无条件发创建信号——已存在时
             //槽内仅绑定面板 _curPostRend/_curViewName（回放先于 updateResultTree，
@@ -887,6 +942,8 @@ namespace PostWindow
             QList<mItemKey> keys;
             for (const QModelIndex& idx : srcIdxs)
                 keys << _treeModel->itemKeyFromIndex(idx);
+            //多选不再联动全局坐标系轴符号显隐（2026-11-26 显隐态驱动退役选中驱动：
+            //显示/隐藏只归树勾选框与右键菜单）
             updateItemSelected();
             MechCommon::mMechGlobalSignals::getInstance()->browsertreeSelectedChanged(keys, true);
             return;
@@ -969,10 +1026,11 @@ namespace PostWindow
             break;
         }
         //坐标系子节点→用户坐标系打开面板编辑该坐标系（hub editCoordinate 回填）；
-        //全局坐标系只切"模型"页（只读固有定义，无参数面板动作，对齐前处理口径）
+        //全局坐标系与文件坐标系（结果文件带来，只读）只切"模型"页（只读固有定义，
+        //无参数面板动作，对齐前处理口径）
         case MxFunctions::PostCoordinateChildItem:
         {
-            if (phyID != PostGlobalCoordinatePhyID)
+            if (phyID != PostGlobalCoordinatePhyID && !isFileCoordinatePhyId(phyID))
                 mPostInfoHub::getInstance()->editCoordinate(phyID);
             name = "模型";
             break;
@@ -1030,6 +1088,10 @@ namespace PostWindow
             break;
         }
 
+        //全局坐标系轴符号的选中驱动显隐已退役（2026-11-26 显隐态驱动）：显示/隐藏
+        //只归树勾选框与右键菜单（hub setCoordinateVisible 单入口），选中节点仅做
+        //面板绑定/页签切换，不再自动显隐符号
+
         if (_partitionOverrideActive)
         {
             const auto& r = getCVM->getPostRenderWidget()->getPostRender();
@@ -1065,6 +1127,119 @@ namespace PostWindow
                 keys << _treeModel->itemKeyFromIndex(i);
             priv->setTreeSelectItems(keys);
         }
+    }
+
+    //////////////////////////////////////////////////////////////////////////
+    // 坐标系三轴符号显隐（显隐态驱动，2026-11-26；键空间 coordinate_<id> 三类共用，
+    // upsert 参考前处理 createGlobalCoordinate；状态权威与路由在 mPostInfoHub）
+    //////////////////////////////////////////////////////////////////////////
+    void mPostTreeView::applyCoordinateSymbolVisible(int coordinatePhyId, bool visible, bool fitCamera)
+    {
+        auto* postRend = getCVM->getPostRenderWidget();
+        if (postRend == nullptr)
+            return;
+        mxr::mSymbolController* controller = postRend->GetSymbolController();
+        if (controller == nullptr)
+            return;
+
+        const QString key = mCoordinateVisibilityPolicy::coordinateSymbolKey(coordinatePhyId);
+        float fitCenter[3] = { 0.0f, 0.0f, 0.0f };
+        if (visible)
+        {
+            //按需 upsert（每视口一份；_depthState 关深度测试，符号不被模型遮挡；
+            //轴色用类默认 RGB）
+            const auto& arrow = controller->getOrCreateSymbolData<mxr::Arrow_Font_Axis_Implicit>(key);
+            if (coordinatePhyId == PostGlobalCoordinatePhyID)
+            {
+                //全局坐标系：原点 0、单位正交轴、笛卡尔（参数同前处理 createGlobalCoordinate）
+                arrow->_point_origin = { 0, 0, 0 };
+                arrow->_vec_x = { 1, 0, 0 };
+                arrow->_vec_xy = { 0, 1, 0 };
+                arrow->_type = mxr::LocalAxisType::LocalAxisType_Rectangular;
+            }
+            else
+            {
+                //文件坐标系（结果文件求解器坐标系）：按 hub 目录定义 upsert
+                bool found = false;
+                for (const auto& file : mPostInfoHub::getInstance()->fileCoordinateSystems())
+                {
+                    if (file.phyId != coordinatePhyId)
+                        continue;
+                    //axes 行主序、列=局部轴（面板 updateCoordinateSymbol 同款布局：
+                    //_vec_x/_vec_xy=局部 X/Y 轴，渲染端柱画 R/T/Z、球画 R/T/P 由 _type 决定）
+                    arrow->_point_origin = { float(file.origin[0]), float(file.origin[1]), float(file.origin[2]) };
+                    arrow->_vec_x = { float(file.axes[0]), float(file.axes[3]), float(file.axes[6]) };
+                    arrow->_vec_xy = { float(file.axes[1]), float(file.axes[4]), float(file.axes[7]) };
+                    arrow->_type = static_cast<mxr::LocalAxisType>(qBound(0, file.typeIdx, 2));
+                    fitCenter[0] = float(file.origin[0]);
+                    fitCenter[1] = float(file.origin[1]);
+                    fitCenter[2] = float(file.origin[2]);
+                    found = true;
+                    break;
+                }
+                if (!found)
+                    return;   //目录查无（跨模型旧键）：不创建符号（覆盖仓已随模型切换清理）
+            }
+            arrow->_depthState = false;
+            arrow->_showState = true;
+            controller->createSymbol(arrow);
+
+            //fitCamera 仅用户"显示当前"动作（回放/批量显隐不动相机）：旋转中心移到
+            //该坐标系原点（对齐原全局系选中显示的观感：后处理相机默认对准模型包围
+            //盒中心，原点符号会沉到画面边缘/底部），适配半径取整模 AABB 对原点的
+            //覆盖半径|中心|+半对角线×1.1（FitView 同款冗余），模型整体保持在视野内；
+            //盒无效（帧未就绪）时只显示符号不动相机
+            if (fitCamera)
+            {
+                mxr::AABB aabb = postRend->getAABBOfView();
+                if (aabb.valid())
+                {
+                    const float radius = 1.1f * (aabb.getCenter().length() + aabb.getDiagonal() * 0.5f);
+                    postRend->getCameraController()->fitToRotateCenter(fitCenter[0], fitCenter[1], fitCenter[2], radius);
+                }
+            }
+        }
+        else
+        {
+            //隐藏只置已有符号标志（键不存在时为空操作），不创建、不碰其他符号
+            controller->setSymbolShowState(std::vector<QString>{ key }, false);
+        }
+        //后处理视口需显式重建渲染数据+重绘（坐标系面板 updateCoordinateSymbol 同款收尾）
+        controller->UpdateAllSymbol();
+        postRend->updatePaint();
+    }
+
+    void mPostTreeView::replayAllCoordinateSymbols()
+    {
+        if (!getCVM || !getCVM->isPostModel())
+            return;
+        auto* postRend = getCVM->getPostRenderWidget();
+        if (postRend == nullptr)
+            return;
+        if (postRend->GetSymbolController() == nullptr)
+            return;
+
+        mPostInfoHub* hub = mPostInfoHub::getInstance();
+        //用户坐标系段一次回放（面板遍历会话记录按 rec.visible upsert/隐藏轴符号，
+        //定义点标记保持选中驱动——回放期无选中即清理，不亮点）
+        if (auto* panel = hub->existingCoordinatePanel())
+            panel->applyAllVisibilityToViewport();
+
+        //全局/文件坐标系段逐键回放（隐藏键 setSymbolShowState(false) 顺带清理
+        //该视口切换前的遗留显示；fitCamera=false 一律不动相机）
+        for (int id : hub->allCoordinateIds())
+        {
+            if (id == PostGlobalCoordinatePhyID || isFileCoordinatePhyId(id))
+                applyCoordinateSymbolVisible(id, hub->coordinateVisible(id), /*fitCamera*/false);
+        }
+    }
+
+    void mPostTreeView::slot_replayCoordinateSymbols(int viewportID)
+    {
+        //用户切换视口包络结束（信号在激活链跑完后发，getCVM 已是新当前视口）；
+        //非后处理上下文由 replayAllCoordinateSymbols 自守卫
+        Q_UNUSED(viewportID);
+        replayAllCoordinateSymbols();
     }
 
     //////////////////////////////////////////////////////////////////////////
@@ -1170,6 +1345,7 @@ namespace PostWindow
 
     mPostTreeView::mPostTreeView(QWidget* parent) : QTreeView(parent)
     {
+        setObjectName("postTreeView");	//ui-shot 点分驱动用（部件显隐动作，如 postTreeView.slot_menuHideOtherPostPart()）
         //选中背景变白：消除原生选中高亮（branch 缩进区的左侧蓝色块），选中样式由委托绘制（同前处理树）
         setStyleSheet(R"(
         QTreeView{
@@ -1214,49 +1390,17 @@ namespace PostWindow
             case MxFunctions::PostSetEdgeChildItem:
             case MxFunctions::PostSetPartChildItem:
             {
-                mPostDataBase* postDB = getCVM->getModelData()->getManager<PostData::mPostDataManager>(Physical_Post).getPostDatabase();
-                if (!postDB) return false;
-                //重名拒绝：库内五张哈希任一命中（排除自身）
-                const bool taken = postDB->getElementSets().contains(newName)
-                    || postDB->getNodeSets().contains(newName)
-                    || postDB->getFaceSets().contains(newName)
-                    || postDB->getEdgeSets().contains(newName)
-                    || postDB->getPartSets().contains(newName);
-                if (taken && newName != oldName)
-                {
-                    mGlobalSignals::getInstance()->outputMessageSig(QString("集合名称 %1 已存在").arg(newName), false);
-                    return false;
-                }
-                //key 迁移（按原类型哈希；名字在库内唯一，从所在哈希搬家即可）
-                auto migrate = [postDB, &oldName, &newName](auto getter, auto setter)
-                {
-                    auto sets = (postDB->*getter)();
-                    if (sets.contains(oldName))
-                    {
-                        auto data = sets.value(oldName);
-                        sets.remove(oldName);
-                        sets.insert(newName, data);
-                        (postDB->*setter)(sets);
-                    }
-                };
-                migrate(&mPostDataBase::getElementSets, &mPostDataBase::setElementSets);
-                migrate(&mPostDataBase::getNodeSets, &mPostDataBase::setNodeSets);
-                migrate(&mPostDataBase::getFaceSets, &mPostDataBase::setFaceSets);
-                migrate(&mPostDataBase::getEdgeSets, &mPostDataBase::setEdgeSets);
-                migrate(&mPostDataBase::getPartSets, &mPostDataBase::setPartSets);
-
-                //树集合子树按库重建（新名生效）；面板若正编辑该集合同步当前名
-                MechCommon::mMechGlobalSignals::getInstance()->updatePostModelTree();
-                mPostInfoHub::getInstance()->notifySetRenamed(oldName, newName);
-                return true;
+                // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+                return false;
             }
             //用户坐标系节点：会话记录查重+改名（面板单一数据源，编辑名同步）
             case MxFunctions::PostCoordinateChildItem:
             {
-                //全局坐标系不可重命名（对齐 removeRows 拒删同款守卫语义）
-                if (mTreeItemUtil::phyIdOfItem(_treeModel, item) == PostGlobalCoordinatePhyID)
-                    return false;
+                //全局坐标系与文件坐标系节点（结果文件带来，只读）不可重命名（对齐 removeRows 拒删
+                //同款守卫语义）
                 const int coordId = mTreeItemUtil::phyIdOfItem(_treeModel, item);
+                if (coordId == PostGlobalCoordinatePhyID || isFileCoordinatePhyId(coordId))
+                    return false;
                 const auto records = mPostInfoHub::getInstance()->coordinateTreeRecords();
                 for (const auto& rec : records)
                 {
@@ -1266,6 +1410,13 @@ namespace PostWindow
                             QString::fromUtf8("坐标系名称 %1 已存在").arg(newName), false);
                         return false;
                     }
+                }
+                //与结果文件带来的坐标系重名也拒绝（下拉里不能出现同名两项）
+                if (mPostInfoHub::isFileCoordinateName(newName))
+                {
+                    mGlobalSignals::getInstance()->outputMessageSig(
+                        QString::fromUtf8("坐标系名称 %1 已存在").arg(newName), false);
+                    return false;
                 }
                 //树节点文本由 setData 正常路径更新；记录与面板编辑名经 hub 同步
                 mPostInfoHub::getInstance()->renameCoordinateRecord(coordId, newName);
@@ -1328,6 +1479,12 @@ namespace PostWindow
 
         //全局信号（自 mTreeView initConnect 迁移）：后处理结果的创建/树更新驱动
         auto* globalSig = MechCommon::mMechGlobalSignals::getInstance();
+        //坐标系符号视口回放（2026-11-26 显隐态驱动）：用户切换视口包络结束后按
+        //显隐态重放/清理全部坐标系三轴符号（信号在激活链跑完后发，getCVM 已是
+        //新当前视口）；原 viewportModelAboutToChange 跨模型隐藏全局符号的连接随
+        //选中驱动解绑一并退役（符号 per-viewport，切走不清理）
+        connect(globalSig, &MechCommon::mMechGlobalSignals::viewportUserSwitchActivated,
+            this, &mPostTreeView::slot_replayCoordinateSymbols);
         connect(globalSig, &MechCommon::mMechGlobalSignals::click3DResultSig, this, &mPostTreeView::slot_switchCloudPanel);
         connect(globalSig, &MechCommon::mMechGlobalSignals::clickPostCurveSig, this, &mPostTreeView::slot_createCurve);
         connect(globalSig, &MechCommon::mMechGlobalSignals::clickPostExportWordSig, this, &mPostTreeView::slot_createExportWord);
@@ -1376,6 +1533,8 @@ namespace PostWindow
         connect(globalSig, &MechCommon::mMechGlobalSignals::postMeasureRecordsChangedSig, this, &mPostTreeView::slot_updateMeasureTree);
         //测量编辑对象变化（选中切换/新建登记/删除回落）："测量"分支高亮跟随
         connect(globalSig, &MechCommon::mMechGlobalSignals::measureEditingChangedSig, this, &mPostTreeView::slot_measureEditingChanged);
+        //标签编辑对象变化（列表行选中/树节点点击/新建登记）："标签"分支高亮跟随
+        connect(globalSig, &MechCommon::mMechGlobalSignals::tagEditingChangedSig, this, &mPostTreeView::slot_tagEditingChanged);
         //标签记录变更（标签面板记录结构变化后发射）："标签"分支子节点同步
         connect(globalSig, &MechCommon::mMechGlobalSignals::postTagRecordsChangedSig, this, &mPostTreeView::slot_updateTagTree);
         //坐标系数据变更（面板创建/重命名、树侧菜单删除/复制后发射；前处理同款全局
@@ -1566,9 +1725,8 @@ namespace PostWindow
             getPostTree()->updateResultTree();
         });
 
-        //贡献量两族（原mInfoWindow接收端，随面板迁入mPostInfoHub；模态贡献量
-        //旧链下线 openspec §8.1——新链=曲线 Ribbon 诊断组）
-        connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::clickPanelContributionSig, this, [this]() { mPostInfoHub::getInstance()->panelContributionAmount(); });
+        //传递路径贡献量（原mInfoWindow接收端，随面板迁入mPostInfoHub；面板贡献量
+        //旧世代实现 widget 未实例化已下线 add-panel-contribution-analysis design D9）
         connect(MechCommon::mMechGlobalSignals::getInstance(), &MechCommon::mMechGlobalSignals::clickPathContributionSig, this, [this]() { mPostInfoHub::getInstance()->pathContributionAmount(); });
 
         //曲线页菜单动作（原mInfoWindow接收端，随曲线面板迁入mPostInfoHub改由此接收）
@@ -1594,12 +1752,12 @@ namespace PostWindow
         _filterLabel = new QLabel("过滤：", this);
         _filterLabel->setFixedWidth(40);
 
-        _nameComboBox = new QComboBox(this);
+        _nameComboBox = new MxFunctions::mCheckComboBox(this);
         _nameComboBox->addItems({ "名称", "状态" });
         _findLineEdit = new QLineEdit(this);
         _findLineEdit->setPlaceholderText("搜索概要");
 
-        _statusComboBox = new QComboBox(this);
+        _statusComboBox = new MxFunctions::mCheckComboBox(this);
         _statusComboBox->addItems({ "全部", "正确", "警告", "错误" });
 
         _stackedWidget = new QStackedWidget(this);
@@ -1608,7 +1766,7 @@ namespace PostWindow
 
         _sortLabel = new QLabel("排序：", this);
         _sortLabel->setFixedWidth(40);
-        _sortTypeComboBox = new QComboBox(this);
+        _sortTypeComboBox = new MxFunctions::mCheckComboBox(this);
         _sortTypeComboBox->addItems({ "拼音/字母", "后缀序号" });
 
         _sortTool = new QToolBar(this);
@@ -1654,7 +1812,7 @@ namespace PostWindow
         _sortTypeComboBox->setMinimumWidth(70);
         _findLineEdit->setMinimumWidth(90);
 
-        connect(_nameComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+        connect(_nameComboBox, QOverload<int>::of(&MxFunctions::mCheckComboBox::currentIndexChanged), this,
             [this](int index) {
                 _findLineEdit->clear();
                 _statusComboBox->blockSignals(true);
@@ -1674,7 +1832,7 @@ namespace PostWindow
                 _treeView->nameFilterTree(_findLineEdit->text());
             });
 
-        connect(_statusComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+        connect(_statusComboBox, QOverload<int>::of(&MxFunctions::mCheckComboBox::currentIndexChanged), this,
             [this](int index) {
                 if (index == 0)
                     _treeView->nameFilterTree("");
@@ -1740,13 +1898,10 @@ namespace PostWindow
             if (!record->filePaths.isEmpty())
                 return record->filePaths;
         }
-        //回退：数据层记录的数据库文件（native 格式单文件即完整选择；
-        //旧格式缺帧文件，回放会被过滤器拒绝并跳过——注册表缺登记属异常路径）
-        auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelDataID);
-        if (vm == nullptr || vm->getModelData() == nullptr)
-            return QStringList();
-        return vm->getModelData()->getManager<PostData::mPostDataManager>(Physical_Post)
-            .getAllDatabaseFile();
+        //回退源（manager.getAllDatabaseFile）已随 db 库族退役（X1；X2 收口补漏
+        //落定）：无登记即返回空清单，回放按"无记录"跳过——正常导入/恢复链
+        //都有注册表登记（见 registerSessionRestoredResult），漏登记属异常路径
+        return QStringList();
     }
 
     void mPostBrowserWindow::registerSessionRestoredResult(int postModelID, const QStringList& filePaths)

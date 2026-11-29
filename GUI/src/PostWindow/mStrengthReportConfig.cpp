@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -28,11 +29,18 @@ namespace StrengthReport
 			{ QStringLiteral("case.results.displacement_max"), QStringLiteral("位移最大值") },
 			{ QStringLiteral("case.results.buckling_mode"), QStringLiteral("失稳模态阶次") },
 			{ QStringLiteral("case.results.reserve_factor"), QStringLiteral("剩余系数") },
+			//【R1-F8/A-F8】工况感知新键族登记（digest 数据字典 case.texts.*/case.tables.*
+			//已登记——GUI 字典同步，步③下拉候选可达；尾段=作者自定义名）
+			{ QStringLiteral("case.texts.*"), QStringLiteral("工况自定义文本") },
+			{ QStringLiteral("case.tables.*"), QStringLiteral("工况自定义表格") },
 			{ QStringLiteral("manual_fields.element_type"), QStringLiteral("单元类型") },
 			{ QStringLiteral("manual_fields.constraint_desc"), QStringLiteral("约束形式描述") },
 			{ QStringLiteral("manual_fields.load_case_desc"), QStringLiteral("加载形式描述") },
 			{ QStringLiteral("manual_fields.calc_method"), QStringLiteral("计算方法") },
 			{ QStringLiteral("manual_fields.project_subject"), QStringLiteral("对象名/报告标题") },
+			//【改版模板适配批 2026-11-19】新键契约（digest 数据字典按槽产出登记同源）
+			{ QStringLiteral("manual_fields.prepost_software_name"), QStringLiteral("前处理软件名称（默认 MxSim，可修改）") },
+			{ QStringLiteral("manual_fields.solver_software_name"), QStringLiteral("求解器软件名称（客户自行输入，未填导出留空）") },
 			};
 			return dict;
 		}
@@ -46,6 +54,12 @@ namespace StrengthReport
 		const QMap<QString, QString>& dict = bindingKeyDict();
 		if (dict.contains(bindKey))
 			return dict.value(bindKey);
+		//【R1-F8/A-F8】工况自定义键族前缀匹配：case.texts.<自定义名>/case.tables.<自定义名>
+		//按族显示人话（未知尾段不静默失实，tooltip 另见键名原文）
+		if (bindKey.startsWith(QStringLiteral("case.texts.")))
+			return dict.value(QStringLiteral("case.texts.*"));
+		if (bindKey.startsWith(QStringLiteral("case.tables.")))
+			return dict.value(QStringLiteral("case.tables.*"));
 		if (bindKey.startsWith(QStringLiteral("case.results.")))
 		{
 			const QStringList segs = bindKey.split(QLatin1Char('.'));
@@ -55,10 +69,20 @@ namespace StrengthReport
 		return QString();
 	}
 
-	//字典全部键清单（与 bindingKeyDescription 同源；步③建议键名格下拉候选）
+	//字典全部键清单（与 bindingKeyDescription 同源；步③建议键名格下拉候选）。
+	//【R2-G1】通配登记键（case.texts.*/case.tables.*）不外泄下拉候选：通配键仅作
+	//bindingKeyDescription 前缀匹配的人话显示数据源（同文件族匹配分支），字面键作
+	//bind 无消费语义（Collector 按 case.texts. 前缀命中会把"*"当自定义名发射形状
+	//数据，语义悬空）；editable 手输兜底不受影响（未知键仍允许）
 	QStringList bindingKeyKeys()
 	{
-		return bindingKeyDict().keys();
+		QStringList keys = bindingKeyDict().keys();
+		for (int i = keys.size() - 1; i >= 0; --i)
+		{
+			if (keys.at(i).endsWith(QStringLiteral(".*")))
+				keys.removeAt(i);
+		}
+		return keys;
 	}
 
 	namespace
@@ -237,6 +261,10 @@ QString mStrengthReportProjectConfig::configFilePath() const
 		calcMethod = obj.value(QStringLiteral("calcMethod")).toString();
 		elementType = obj.value(QStringLiteral("elementType")).toString();
 		projectSubject = obj.value(QStringLiteral("projectSubject")).toString();
+		//【改版模板适配批 2026-11-19】新键装载缺失=空默认（旧配置零丢失）；
+		//prepost 未填=Collector 兜底发射默认常量 MxSim，solver 未填=keep_blank 留空
+		prepostSoftwareName = obj.value(QStringLiteral("prepostSoftwareName")).toString();
+		solverSoftwareName = obj.value(QStringLiteral("solverSoftwareName")).toString();
 		missingPolicy = obj.value(QStringLiteral("missingPolicy")).toString();
 		const QJsonObject paths = obj.value(QStringLiteral("imagePaths")).toObject();
 		imagePaths.clear();
@@ -246,6 +274,16 @@ QString mStrengthReportProjectConfig::configFilePath() const
 		imageCaptions.clear();
 		for (auto it = captions.begin(); it != captions.end(); ++it)
 			imageCaptions.insert(it.key(), it.value().toString());
+		//【前处理视口截图支持 2026-11-19】视口来源表装载：仅接受 "post"/"pre" 两枚举值
+		//（其它值清洗剥离不阻断——E2.2 同精神）；键缺失=post 缺省，旧配置零迁移
+		imageViewportSource.clear();
+		const QJsonObject vpSrc = obj.value(QStringLiteral("imageViewportSource")).toObject();
+		for (auto it = vpSrc.begin(); it != vpSrc.end(); ++it)
+		{
+			const QString v = it.value().toString();
+			if (v == QStringLiteral("pre") || v == QStringLiteral("post"))
+				imageViewportSource.insert(it.key(), v);
+		}
 		//二期批次 B：两组录入面装载（FR-241）——E2.2 非法历史值清洗为 null+计数
 		//（黄字提示经页签②消息行呈现，不阻断）
 		const QStringList caseNumKeys{ QStringLiteral("stress_peak"),
@@ -320,10 +358,89 @@ QString mStrengthReportProjectConfig::configFilePath() const
 				++lastMappingDroppedCount;
 		}
 		const QJsonValue autoCaptureVal = obj.value(QStringLiteral("autoCapture"));
+		const QJsonValue semiAutoVal = obj.value(QStringLiteral("semiAutoGrab"));
 		if (autoCaptureVal.isBool() || autoCaptureVal.isDouble())
 			autoCapture = autoCaptureVal.toBool(false);
-		else if (semiAutoGrab)
-			autoCapture = true;   //O3-2：旧试点开关迁移（一次性；save 起新键为准）。L5-03：键存在但为 null/非数值布尔（手编配置）按类型门视为未提供——归一化默认值，迁移不被压制
+		else if (semiAutoVal.isBool())
+			autoCapture = semiAutoGrab;   //O3-2/R1-F8：旧开关迁移——true/false 皆尊重。
+			                              //此前仅迁移 true：存量显式关（false）升版后开关静默
+			                              //变开+叠加 D-07 自动采纳持久化通配映射（A 线 F7）。
+			                              //键为 null/非布尔（手编配置，L5-03 类型门）或完全缺失
+			                              //（无开关时代的配置）=落成员默认开（D-06）
+		else
+			autoCapture = true;   //无 autoCapture 键且旧开关键非布尔：按 D-06 默认开
+		//——工况感知专项：手动工况/工况文本/工况表格装载（03 §3.1-3，照 caseResults 段
+		//E2.2 类型门+清洗模式；键缺失=空默认，旧配置零丢失不阻断）
+		manual_cases.clear();
+		const QJsonValue manualArr = obj.value(QStringLiteral("manual_cases"));
+		if (manualArr.isArray())
+		{
+			const QJsonArray arr = manualArr.toArray();
+			for (const QJsonValue& v : arr)
+			{
+				const QString nm = v.toString().trimmed();
+				if (!nm.isEmpty() && !manual_cases.contains(nm))
+					manual_cases.append(nm);   //空名/重名清洗（E2.2 同精神）
+			}
+		}
+		//【docx-report-5fixes】手动材料/派生排除两键装载（manual_cases 同款范式：
+		//trim+去重+空名清洗；键缺失=空默认，旧配置零迁移零丢失 NFR1）
+		manual_materials.clear();
+		const QJsonValue matArr = obj.value(QStringLiteral("manual_materials"));
+		if (matArr.isArray())
+		{
+			const QJsonArray arr = matArr.toArray();
+			for (const QJsonValue& v : arr)
+			{
+				const QString nm = v.toString().trimmed();
+				if (!nm.isEmpty() && !manual_materials.contains(nm))
+					manual_materials.append(nm);
+			}
+		}
+		derived_excluded.clear();
+		const QJsonValue exclArr = obj.value(QStringLiteral("derived_excluded"));
+		if (exclArr.isArray())
+		{
+			const QJsonArray arr = exclArr.toArray();
+			for (const QJsonValue& v : arr)
+			{
+				const QString nm = v.toString().trimmed();
+				if (!nm.isEmpty() && !derived_excluded.contains(nm))
+					derived_excluded.append(nm);
+			}
+		}
+		caseTexts.clear();
+		const QJsonObject ctexts = obj.value(QStringLiteral("caseTexts")).toObject();
+		for (auto it = ctexts.begin(); it != ctexts.end(); ++it)
+		{
+			const QString v = it.value().toString();
+			if (!v.isEmpty())   //空值不发（录入空=未录，清洗剥离；CB-08 同口径）
+				caseTexts.insert(it.key(), v);
+		}
+		caseTables.clear();
+		const QJsonObject ctables = obj.value(QStringLiteral("caseTables")).toObject();
+		for (auto it = ctables.begin(); it != ctables.end(); ++it)
+		{
+			//值=QJsonDocument(compact) 序列化串（save 恒写字符串形态）；手编配置
+			//直写对象形态也接受（容错归一），rows 非数组=非法清洗剥离
+			const QJsonValue v = it.value();
+			QJsonDocument d;
+			if (v.isString())
+				d = QJsonDocument::fromJson(v.toString().toUtf8());
+			else if (v.isObject())
+				d = QJsonDocument(v.toObject());
+			if (d.isObject() && d.object().value(QStringLiteral("rows")).isArray())
+				caseTables.insert(it.key(),
+					QString::fromUtf8(d.toJson(QJsonDocument::Compact)));
+		}
+		lastMappingMigratedCount = 0;   //O6：通配迁移提示计数随本次 load 重置
+		for (auto it = slotMappings.begin(); it != slotMappings.end(); ++it)
+		{
+			//O6 零改写迁移：无"|case|"段的存量键=通配"全部自动工况"记录，原样
+			//保留（键名零改写、配置文件零漂移），仅计数供黄字提示
+			if (!it.key().contains(QStringLiteral("|case|")))
+				++lastMappingMigratedCount;
+		}
 		return true;
 	}
 
@@ -347,6 +464,9 @@ QString mStrengthReportProjectConfig::configFilePath() const
 		obj.insert(QStringLiteral("calcMethod"), calcMethod);
 		obj.insert(QStringLiteral("elementType"), elementType);
 		obj.insert(QStringLiteral("projectSubject"), projectSubject);
+		//【改版模板适配批 2026-11-19】新键持久化（D-12 按项目隔离落盘）
+		obj.insert(QStringLiteral("prepostSoftwareName"), prepostSoftwareName);
+		obj.insert(QStringLiteral("solverSoftwareName"), solverSoftwareName);
 		obj.insert(QStringLiteral("missingPolicy"), missingPolicy);
 		QJsonObject paths;
 		for (auto it = imagePaths.begin(); it != imagePaths.end(); ++it)
@@ -356,6 +476,11 @@ QString mStrengthReportProjectConfig::configFilePath() const
 		for (auto it = imageCaptions.begin(); it != imageCaptions.end(); ++it)
 			captions.insert(it.key(), it.value());
 		obj.insert(QStringLiteral("imageCaptions"), captions);
+		//【前处理视口截图支持 2026-11-19】视口来源表持久化（D-12 按项目隔离落盘）
+		QJsonObject vpSrc;
+		for (auto it = imageViewportSource.begin(); it != imageViewportSource.end(); ++it)
+			vpSrc.insert(it.key(), it.value());
+		obj.insert(QStringLiteral("imageViewportSource"), vpSrc);
 		//二期批次 B：两组录入面持久化（FR-241/D-12——按项目隔离落盘）
 		QJsonObject caseRes;
 		for (auto it = caseResults.begin(); it != caseResults.end(); ++it)
@@ -383,6 +508,24 @@ QString mStrengthReportProjectConfig::configFilePath() const
 			mappings.insert(it.key(), it.value());
 		obj.insert(QStringLiteral("slotMappings"), mappings);
 		obj.insert(QStringLiteral("autoCapture"), autoCapture);
+		//——工况感知专项：手动工况/工况文本/工况表格持久化（FR-01/FR-09；
+		//三键 QMap 序稳定输出，D-12 按项目隔离落盘）
+		obj.insert(QStringLiteral("manual_cases"),
+			QJsonArray::fromStringList(manual_cases));
+		//【docx-report-5fixes】手动材料/派生排除两键持久化（QStringList 序稳定输出，
+		//D-12 按项目隔离落盘）
+		obj.insert(QStringLiteral("manual_materials"),
+			QJsonArray::fromStringList(manual_materials));
+		obj.insert(QStringLiteral("derived_excluded"),
+			QJsonArray::fromStringList(derived_excluded));
+		QJsonObject ctexts;
+		for (auto it = caseTexts.begin(); it != caseTexts.end(); ++it)
+			ctexts.insert(it.key(), it.value());
+		obj.insert(QStringLiteral("caseTexts"), ctexts);
+		QJsonObject ctables;
+		for (auto it = caseTables.begin(); it != caseTables.end(); ++it)
+			ctables.insert(it.key(), it.value());
+		obj.insert(QStringLiteral("caseTables"), ctables);
 
 		const QJsonDocument doc(obj);
 		QFile file(path);
@@ -394,5 +537,103 @@ QString mStrengthReportProjectConfig::configFilePath() const
 		file.write(doc.toJson(QJsonDocument::Indented));
 		file.close();
 		return true;
+	}
+
+	void mStrengthReportProjectConfig::renameCase(const QString& oldName,
+		const QString& newName)
+	{
+		//【补丁 2026-11-19：工况改名状态迁移统一】登记清单见头文件本函数注
+		//（①caseTexts ②caseTables ③caseResults ④imagePaths ⑤slotMappings
+		//⑥slotFrameMap ⑦manual_cases ⑧imageCaptions【图片槽工况化新增】；
+		//逐族遍历改写=原 R1-F7 内联五段循环收拢单点）
+		if (oldName.isEmpty() || newName.isEmpty() || oldName == newName)
+			return;
+		//①工况文本（"<旧>|<bind>"前缀形态）
+		const QString op = oldName + QStringLiteral("|");
+		const QString np = newName + QStringLiteral("|");
+		for (auto it = caseTexts.begin(); it != caseTexts.end();)
+		{
+			if (it.key().startsWith(op))
+			{
+				caseTexts.insert(np + it.key().mid(op.size()), it.value());
+				it = caseTexts.erase(it);
+			}
+			else
+				++it;
+		}
+		//②工况表格（"<旧>|<槽键>"前缀形态；值=QJsonDocument(compact) 串原样搬）
+		for (auto it = caseTables.begin(); it != caseTables.end();)
+		{
+			if (it.key().startsWith(op))
+			{
+				caseTables.insert(np + it.key().mid(op.size()), it.value());
+				it = caseTables.erase(it);
+			}
+			else
+				++it;
+		}
+		//③工况结果历史录入（精确键=工况名；R1-F7 原迁移面，防旧名孤儿误报
+		//"历史录入不匹配"+同名重建假复活）
+		if (caseResults.contains(oldName))
+		{
+			caseResults.insert(newName, caseResults.value(oldName));
+			caseResults.remove(oldName);
+		}
+		//④⑤⑥"|case|<旧>"尾段形态（基键与动态子图键"<槽>#<序>|case|<旧>"统一
+		//endsWith 匹配；通配键无尾段不命中——O6 存量语义零改写）
+		const QString oc = QStringLiteral("|case|") + oldName;
+		const QString nc = QStringLiteral("|case|") + newName;
+		const auto renameSuffixKeys = [oc, nc](auto& map)
+		{
+			for (auto it = map.begin(); it != map.end();)
+			{
+				if (it.key().endsWith(oc))
+				{
+					map.insert(it.key().left(it.key().size() - oc.size()) + nc,
+						it.value());
+					it = map.erase(it);
+				}
+				else
+					++it;
+			}
+		};
+		renameSuffixKeys(imagePaths);    //④含动态子图键
+		renameSuffixKeys(slotMappings);  //⑤
+		renameSuffixKeys(slotFrameMap);  //⑥legacy
+		renameSuffixKeys(imageCaptions); //【图片槽工况化 2026-11-20】⑧子图题注键：
+		                                 //工况化后题注与路径键同形镜像（"<槽>#<序>|case|<工况>"
+		                                 //尾段）——描述随改名迁移不串工况；剥尾段旧键
+		                                 //（legacy 无尾段形态）不命中=零触碰
+		//⑦manual_cases 原位替换（导出章序不变，R1-F7"非删旧建新"；兜底=旧名不在
+		//表内则新名追加——与原 Dlg 内联实现同语义，防调用方清单/配置短暂失步漏名）
+		const int midx = manual_cases.indexOf(oldName);
+		if (midx >= 0)
+			manual_cases[midx] = newName;
+		else
+			manual_cases.append(newName);
+	}
+
+	void mStrengthReportProjectConfig::renameMaterial(const QString& oldName,
+		const QString& newName)
+	{
+		//【docx-report-5fixes FR-A2】材料改名状态迁移单点（登记清单见头文件本函数注：
+		//①manual_materials ②materialValues；独立于 renameCase 工况七键族——材料无
+		//工况维键，材料名不进 imagePaths/caseTexts 等工况键族）
+		if (oldName.isEmpty() || newName.isEmpty() || oldName == newName)
+			return;
+		//①manual_materials 原位替换（行序不变；兜底=旧名不在表内则新名追加，
+		//与 renameCase ⑦同语义，防调用方行集/配置短暂失步漏名）
+		const int midx = manual_materials.indexOf(oldName);
+		if (midx >= 0)
+			manual_materials[midx] = newName;
+		else
+			manual_materials.append(newName);
+		//②materialValues 键整体迁移（旧名条目→新名，值对象原样搬；改名后录入值
+		//跨会话回显不丢——FR-A2③）
+		if (materialValues.contains(oldName))
+		{
+			materialValues.insert(newName, materialValues.value(oldName));
+			materialValues.remove(oldName);
+		}
 	}
 }

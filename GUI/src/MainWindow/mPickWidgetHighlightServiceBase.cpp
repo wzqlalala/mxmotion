@@ -47,7 +47,7 @@ namespace MechMainWindow
         case PickDataType::GeoPoint:        return mxr::SelectionInfoType::GeoPoint;
         case PickDataType::GeoEdge:         return mxr::SelectionInfoType::GeoEdge;
         case PickDataType::GeoFace:         return mxr::SelectionInfoType::GeoFace;
-        case PickDataType::GeoSolid:        return mxr::SelectionInfoType::GeoSolid;
+        case PickDataType::GeoSolid:         return mxr::SelectionInfoType::GeoSolid;
         case PickDataType::Node:            return mxr::SelectionInfoType::MeshNode;
         case PickDataType::Element:         return mxr::SelectionInfoType::MeshElement;
         case PickDataType::ElementFace:     return mxr::SelectionInfoType::MeshFace;
@@ -225,13 +225,8 @@ namespace MechMainWindow
         if (!_widget) return;
         // _widget 均来源于 getPreRenderWidget()（见 ensureRenderWidget/setRenderWidget）。
         // 定时器触发时前处理视口可能已被删除，_widget 悬空；与当前视口不一致则跳过。
-        if (_widget != getCVM->getPreRenderWidget()) return;
-        // 云图模式等高亮抑制场景：不从共享选中容器重画高亮（保留拾取数据，仅抑制显示）
-        if (_highlightSuppressed)
-        {
-            _widget->updatePaint();
-            return;
-        }
+        // 模型全删后 getCVM 为空，同样跳过（避免空指针解引用）。
+        if (!getCVM || _widget != getCVM->getPreRenderWidget()) return;
         MechPreData::UpdatePreWidgetHighlightWithoutRTRC(_widget);
         _widget->updatePaint();
     }

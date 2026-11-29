@@ -4,6 +4,7 @@
 #include <QtConcurrent/qtconcurrentiteratekernel.h>
 #include <QtConcurrent/qtconcurrentreducekernel.h>
 #include<vector>
+#include"mViewportManager.h"
 #include <vector>
 #include <memory>
 #include <QObject>
@@ -16,6 +17,7 @@
 #include"mGeoManager.h"
 #include"mMeshData.h"
 #include"mViewportModelManager.h"
+#include"mViewportManager.h"
 #include"mViewportModel.h"
 #include"mxr/view/CCSMPreRender.h"
 #include"mxr/view/CCSMRendWidget.h"

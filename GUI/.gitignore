@@ -28,10 +28,6 @@
 /.License_57764_preserve
 /.WorkingDir_21096_preserve
 /plans
-/.vs
-/out/build
-/CMakePresets.json
-/.idea
 /conan_install
 /CMakePresets.json
 /launch.vs.json
@@ -48,6 +44,10 @@
 !tests/CMakeLists.txt
 !tests/PostWindow/
 !tests/PostCurveDocName/
+!tests/PostCurveSurfaceStyle/
+!tests/PostCurveColormap/
+!tests/PostCurveMath/
+!tests/PostCurveMathR63/
 /ArchitectureNotes.md
 /.vs
 
@@ -58,3 +58,5 @@ __pycache__/
 /doc/航天四院
 /doc
 /tools_proto
+/tools/api_walkthrough
+/docs/superpowers/plans

@@ -20,8 +20,11 @@
 //               绘图区下方；接入方式与页眉对称）
 //   Baseline -> addMarkerLine（纵向=固定X值，横向=固定Y值）+ 线样式
 //   Annotation -> PlotView::mPlotAnnotation 库图元（边框文本框；曲线注释带
-//              引出线且整体用曲线色，无锚点符号；配色/最小化/自动定位走
-//              AnnotationSettings）。Ribbon"注释"按钮进入注释模式：左键打点创建
+//              引出线且整体用曲线色，无锚点符号；配色/最小化走
+//              AnnotationSettings）。框位恒取模型 kPosX/kPosY（默认自由定位，
+//              鼠标拖到哪就是哪）；"定位策略"是宿主侧一次性命令——属性页选择时经
+//              queryAnnotationStrategyTarget 算出框位写回模型，不参与渲染。
+//              Ribbon"注释"按钮进入注释模式：左键打点创建
 //              （曲线上=模板求值+引出线，曲线外=先置"视图注释"占位），
 //              悬停曲线实时预览；退出后双击注释边框内部弹出注释文本对话框
 //              （"视图注释"占位回填默认模板）。单击注释选中（主题蓝选中框+
@@ -36,10 +39,13 @@
 //   双击曲线/图例项 -> 请求弹出浮动属性编辑器（视窗左上角）；
 //   右键曲线/图例项 -> 上下文菜单（编辑/删除等）；
 //   hover 曲线 -> 仅变主题蓝不加粗。图例单击隐藏曲线的行为已在引擎侧关闭。
-//   双击纵/横轴标题 -> 激活坐标轴属性编辑器（标题变主题蓝+加粗，视窗左上角弹窗，
+//   双击纵/横轴标题 -> 激活坐标轴属性编辑器（标题仅变主题蓝、不加粗——20261125
+//   拍板，页眉/页脚/轴标题选中只变色；视窗左上角弹窗，
 //   设计图05/06；轴标题画在 QwtScaleWidget 上，画布过滤器覆盖不到，单独挂过滤器）
-//   双击页眉/页脚条带 -> 激活页眉/页脚属性编辑器（条带文字主题蓝+加粗，同轴标题
+//   双击页眉/页脚条带 -> 激活页眉/页脚属性编辑器（条带文字仅变主题蓝，同轴标题
 //   先例；条带控件经引擎 headerWidget()/footerWidget() 访问器挂事件过滤器）
+//   右键页眉/页脚条带 -> 上下文菜单（仅"编辑"；右键同时选中 Header/Footer 节点，
+//   "编辑"弹页眉/页脚属性编辑器，同图例空白右键先例）
 //
 // 生命周期：由 mCurveViewportFactory 创建并放入 MDI 视口；图表节点被删除
 // （含撤销新建）时发射 sig_requestClose，由工厂关闭对应视口。
@@ -57,6 +63,7 @@
 #include <QMap>
 #include <QSet>
 #include <QPointer>
+#include <QColor>
 
 class QwtPlotItem;
 class QwtPlotCurve;
@@ -130,6 +137,14 @@ namespace PostCurve
 		//Pages->View 单向（View 不依赖 Pages，维持既有分层）
 		static bool queryAxisDisplayRange(int axisNodeId, double* lo, double* hi);
 
+		//跨视图查询：注释按给定"定位策略"（kAutoAnchor 值）与偏移（px）执行一次后的
+		//目标框中心（数据坐标），只算不写（20261125 拍板：注释默认自由定位；取消勾选
+		//后所选策略在选择时执行一次，结果由属性页写回 kPosX/kPosY，之后仍可拖拽）。
+		//返回 false=无可摆位：无已打开视口、注释隐藏、曲线类最小化，或"不重叠"当前
+		//无需挪动/画布内无解。属性页族经此取值，依赖方向同 queryAxisDisplayRange
+		static bool queryAnnotationStrategyTarget(int annotationNodeId, int strategy, double offset,
+			double* posX, double* posY);
+
 		//按模型内容全量刷新：清空曲线/基准线后遍历图表子节点逐一应用，最后适配范围。
 		//注意：批量修改（如 pch 导入宏）应经 scheduleRebuild 合并，避免重建风暴
 		void rebuild();
@@ -202,6 +217,13 @@ namespace PostCurve
 			int index = -1;      //最近点采样序号（0基，附着点顺序回显用）
 		};
 
+		//视图自身铺底（图表背景色）：引擎与条带均为子控件，覆盖不到的区域——
+		//右侧副轴条带所在的外扩列及其上/下无控件区——由本视图负责。不依赖
+		//autoFillBackground：宿主 dock 的无选择器样式表（"border:none;" 即
+		//* {…}）级联到本视图后，QStyleSheetStyle 抛光会关掉自定义 QWidget
+		//子类的 autofill 且不置 WA_StyledBackground，视图整片透明、外扩列透出
+		//视口容器灰底（调色板 autofill 仅在无样式表抛光的离屏环境成立）
+		void paintEvent(QPaintEvent* event) override;
 		//画布尺寸变化时同步边框覆盖层的几何（覆盖层铺满画布绘制闭合矩形）；
 		//注释模式的鼠标事件在此拦截（本视图的过滤器晚于引擎安装，先于引擎收到）；
 		//非注释模式下实现单击选中/hover 高亮/双击弹编辑器（设计图03.1）
@@ -234,11 +256,19 @@ namespace PostCurve
 		void showAnnotationEditor(int annotationNodeId);
 		//选中注释左键拖动（选中后拖动）：已选中注释再按进入拖动，未选中首按
 		//只选中（防误拖）；拖动中实时改渲染项框位（不进模型，无撤销垃圾），
-		//松手一次提交 kPosX/kPosY（撤销宏）。最小化/曲线类自动定位注释不拖：
-		//显示位置由锚点或策略派生，拖框看不到位移（视图类自动定位不生效可拖）
-		void startAnnotationDrag(int annotationNodeId, const QPoint& canvasPos);
-		void moveAnnotationDrag(const QPoint& canvasPos);
-		void finishAnnotationDrag();
+		//松手一次提交 kPosX/kPosY（撤销宏）。最小化注释不拖（曲线类方块锚在
+		//附着点上，视图类方块悬停才显内容）；其余一律可拖——定位策略是一次性
+		//命令，执行后框位就是模型位置（20261125 拍板）
+	void startAnnotationDrag(int annotationNodeId, const QPoint& canvasPos);
+	void moveAnnotationDrag(const QPoint& canvasPos);
+	void finishAnnotationDrag();
+	//基准线左键拖动（20261124 新增，注释拖动同款三段式）：命中按下即选中并
+	//进入拖动（命中带仅 kBaselineHitPx 像素，按下即是明确意图；单击不动松手
+	//=纯选中不提交，无空撤销项）；拖动中实时改渲染项线位（不进模型，无撤销
+	//垃圾），松手一次提交 kValue（单命令，一次 Ctrl+Z 整次拖动还原）
+	void startBaselineDrag(int baselineNodeId, const QPoint& canvasPos);
+	void moveBaselineDrag(const QPoint& canvasPos);
+	void finishBaselineDrag();
 		//在指定曲线上找离画布位置最近的采样点（不限半径），填充上下文；
 		//曲线不存在/不可见/无数据返回 false。第一参数为引擎键（R23，
 		//引擎 getCurve 查找用），ctx.curveName 回填模型名
@@ -253,6 +283,18 @@ namespace PostCurve
 		//按框当前位置取最近点（视图切曲线用：序号是上次曲线附着残留，
 		//按它回跳不符合预期）
 		void snapAnnotationToCurve(int annotationNodeId, bool byPosition = false);
+		//曲线类注释锚点解析（渲染 applyAnnotation 与定位策略共用）：附着曲线按
+		//模型名经引擎键查找（R23；未指定名取本图表第一条曲线），附着点序号优先，
+		//未指定/越界则取附着曲线上离注释框最近的采样点。解析成功返回 true 并
+		//回填引擎键与上下文；非曲线类/附着曲线缺失返回 false（键置空）
+		bool resolveAnnotationAnchor(const CurveAnnotationData& a, QString& attachKey,
+			CurvePointCtx& ctx) const;
+		//"定位策略"目标框中心（实例侧，静态入口见 queryAnnotationStrategyTarget）：
+		//曲线类八向锚位绕附着点、视图类（含附着曲线缺失退化）按画布四角/四边/居中摆，
+		//"不重叠"=避开本图表其他注释框、取离当前位置最近的画布内位置。越出画布的位
+		//一律钳进画布；返回 false=无需挪动/无解
+		bool annotationStrategyTarget(int annotationNodeId, int strategy, double offset,
+			QPointF& centerData) const;
 		//注释模板求值：{X}/{Y}/{Time} 取锚点坐标；{Label}/{Slope}/{Curv} 取曲线
 		//上下文（无曲线上下文时以 "-" 占位）。勾选标量值格式化时数值按
 		//格式（0科学计数法 1定点格式）与精度显示，否则默认 g/6
@@ -290,6 +332,9 @@ namespace PostCurve
 		void clearPolarItems();
 		bool isPolarChart() const;
 		bool hitPolarSeries(const QPoint& pos, QString& name) const;
+		//柱状画布判定（chartType==1；X=类目索引 0..N-1 非频率轴，2026-11-19
+		//真机 bug 裁定：不广播 NVH 频率拾取、不参与红线联动）
+		bool isBarChart() const;
 		//游标重放（rebuild 尾部调用：复数下面板随重建销毁重建，重挂+回写值；
 		//setFrequencyCursor 公开入口走此实现）
 		void applyFrequencyCursorVisuals();
@@ -300,6 +345,13 @@ namespace PostCurve
 		//与注释同策略）
 		void scheduleBaselineRefresh(int baselineNodeId);
 		void flushBaselineRefresh();
+		//图例节点属性变更增量刷新合并入口（显隐/位置/自动定位/边框/字体/文本色/
+		//背景/引线位置）：图例是画布上的独立图元，属性变化只需重应用图例
+		//（applyLegend + replot），不走全量 rebuild——全量重建先 clearAll 清空图表
+		//再重画（每次改图例属性整图闪一帧），还会经 fitChartAxes 重置用户缩放。
+		//0ms singleShot 去重，一次宏内多条图例属性变更只重应用一遍
+		void scheduleLegendRefresh();
+		void flushLegendRefresh();
 		//轴刻度细项增量刷新合并入口（刻度总数/生成方式/步长/网格数/格式/精度/
 		//每十倍参数）：0ms singleShot 去重后只重推受影响轴的刻度引擎/网格/数字
 		//格式，不走全量 rebuild（保留用户缩放/平移状态）
@@ -407,17 +459,26 @@ private:
 	int countCurvePointsInRect(const QRect& rect) const;
 	//页眉应用：引擎 PlotView 页眉条带（绘图区上方，空文本自动隐藏），
 	//自选字体+左/中/右对齐（引擎条带独立于 Qwt 内部布局，导出图像一并导出）。
-	//逐行颜色/加粗按选中态着色（仿 applyComplexLowerAxis 先例）：选中=
-	//主题蓝+全行加粗（视图状态，重放/rebuild 内自动生效）；未选中=模型色
+	//逐行颜色按选中态着色（仿 applyComplexLowerAxis 先例）：选中=仅主题蓝、
+	//不加粗（20261125 拍板；视图状态，重放/rebuild 内自动生效）；未选中=模型色
 	//（CurveTextData.color，kHeaderColor；无效兜底黑）+模型字体原样
 	void applyHeader();
 	//页脚应用：引擎 PlotView 页脚条带（绘图区下方），数据与渲染同页眉对称
 	void applyFooter();
+	//空图表判定：本图表是否存在可见曲线（20261123 拍板空载形态统一口径：
+	//页眉/页脚隐藏、轴标题回落 X Axis/Y Axis、重建尾范围回落 -10..10、
+	//复数共享标签位回落；隐藏≠删除，勾回可见性即恢复常态渲染）
+	bool hasVisibleCurve() const;
 	//自动范围轴的数据适配：变换空间取 min/max，精确贴合数据边界不留白
 	//（左/下=数据最小值，右/上=数据最大值；刻度模式切换后重建即按此适配）
 	void fitChartAxes();
-	//零线十字：双 Linear 时绘制 x=0/y=0 黑色 2px 实线（对齐原型）
+	//零线十字：双 Linear 时绘制 x=0/y=0 2px 实线（颜色=出厂墨色；对齐原型的
+	//线宽，20261123 样式改版由纯黑改墨色）
 	void addZeroCrossLines();
+	//零线贴边显隐同步：零值落在轴当前显示范围边缘（距画布边不足线宽，与画布
+	//闭合边框重合）时不叠画零线——边框已标示该处为零；落入绘图区内部才画。
+	//重建尾/画布 Resize/用户缩放平移后各同步一次（视图状态，不进模型）
+	void syncZeroCrossLineVisibility();
 	//取本图表某类型轴节点的刻度模式（无该轴节点返回 0=Linear）
 	int axisScaleModeOf(CurveNodeType type) const;
 	//取本图表某类型轴节点的计权模式（镜像 axisScaleModeOf 遍历规则，无返回 0=无）
@@ -454,10 +515,16 @@ private:
 	//写入选择中枢（树/参数栏/曲线树回选联动经控制器信号闭环）
 	void selectCurve(int curveNodeId);
 	//选中/hover 高亮应用与恢复：直改 QwtPlotCurve 画笔（选中=主题蓝+加粗1px，
-	//hover=仅主题蓝），不碰引擎 CurveSettings（选中是视图状态非模型属性，
-	//图例图标本色不受影响）；选中与 hover 叠加时选中优先。
-	//编辑曲线会话期间直接返回：压暗（20%不透明度）是该期间的视图状态
+	//hover=仅主题蓝），不碰引擎 CurveSettings（选中是视图状态非模型属性）；
+	//选中与 hover 叠加时选中优先。选中曲线的图例项经 applyLegendCurveHighlight
+	//同变主题蓝。编辑曲线会话期间直接返回：压暗（20%不透明度）是该期间的
+	//视图状态
 	void applyHighlightVisuals();
+	//图例项联动高亮（20261123 用户拍板）：选中曲线在图例中的对应项（线样/柱
+	//图标，文字跟随曲线色时含文字）同变主题蓝，与画布曲线两头联动；hover 不
+	//联动。仍是视图状态（引擎图例项高亮名单，不写引擎曲线设置），rebuild 后
+	//由 applyHighlightVisuals 重放；编辑曲线会话期间名单为空（applyEditDimming）
+	void applyLegendCurveHighlight();
 	//基准线 hover 高亮应用与恢复：hover=主题蓝+加粗1px（视图状态不进模型/
 	//命令栈，同曲线高亮策略），恢复时颜色/线宽从模型重读；全量重建与基准线
 	//增量刷新重置画笔后重放（rebuild 尾部 / flushBaselineRefresh）
@@ -484,7 +551,7 @@ private:
 	//本图表 Legend 子节点id（无返回 -1；双击图例空白/右键"编辑"的弹窗目标）
 	int legendNodeId() const;
 	//本图表 Header/Footer 占位子节点id（type 取 Header/Footer，无返回 -1；
-	//双击条带选中与弹窗目标，仿 legendNodeId 遍历）
+	//双击条带选中与弹窗目标、右键菜单"编辑"目标，仿 legendNodeId 遍历）
 	int bandNodeId(CurveNodeType type) const;
 	//轴标题带命中：QwtScaleWidget 无公开标题区域 API，按布局近似——左轴标题
 	//旋转90°绘制在控件最左侧条带（带宽自左边起算），下轴标题水平绘制在控件
@@ -492,9 +559,9 @@ private:
 	//刻度数字在带外天然区分；空标题不占条带，不命中
 	bool hitYAxisTitle(const QPoint& pos) const;
 	bool hitXAxisTitle(const QPoint& pos) const;
-	//轴标题激活态应用与恢复（X/Y 两轴）：选中=主题蓝+加粗（视图状态不进模型/
-	//命令栈，同曲线高亮策略）；恢复时标题颜色/字体从模型重读（kTitleColor
-	//无效兜底黑；引擎缓存可能残留高亮加粗）。全量 rebuild 重置外观后由
+	//轴标题激活态应用与恢复（X/Y 两轴）：选中=仅主题蓝、不加粗（20261125 拍板；
+	//视图状态不进模型/命令栈，同曲线高亮策略）；恢复时标题颜色/字体从模型重读
+	//（kTitleColor 无效兜底黑）。全量 rebuild 重置外观后由
 	//rebuild 尾部重放
 	void applyAxisTitleHighlight();
 	//--- 多坐标轴（顶部 X2..Xn / 右侧 Y2..Yn，对齐 HyperGraph） ---
@@ -539,6 +606,9 @@ private:
 	//轴区（左/下/上/右轴控件与自绘条带）右键菜单：复制/粘贴置灰占位、
 	//添加坐标轴（同侧再叠加一枚）、编辑（该轴属性编辑器）
 	void onAxisZoneContextMenu(int axisNodeId, bool vertical, const QPoint& globalPos);
+	//页眉/页脚条带右键菜单：仅"编辑"一项（该页眉/页脚属性编辑器，链路同双击
+	//条带）；右键同时选中该 Header/Footer 节点
+	void onBandContextMenu(int nodeId, const QPoint& globalPos);
 	//轴区 hover 高亮覆盖层（浅蓝，鼠标穿透；随所在轴区显示/隐藏）
 	void showZoneHighlight(const QRect& rectInView);
 	void hideZoneHighlight();
@@ -557,6 +627,8 @@ private:
 
 	int _chartId;                       //绑定的图表节点id
 	PlotView::mPlotView* _plot = nullptr;   //渲染引擎（页眉/页脚条带由引擎内部提供）
+	QColor _viewBackground{Qt::white};  //视图自身边距区背景（恒白——20261124 起背景色
+	                                     //只进绘图区；rebuild 同步，paintEvent 铺底）
 
 	//--- 引擎键 <-> 节点双向映射（R23 曲线允许重名） ---
 	//引擎键视口内唯一（键=名 或 名#2/名#3…），模型名可重复；进引擎
@@ -578,9 +650,12 @@ private:
 	QPointF _dragGrabPx;               //按下点->框中心的画布像素偏移（拖动中保持，框不跳变）
 	double _dragPosX = 0.0;            //拖动中最后一次实时框位（数据坐标，松手比对提交）
 	double _dragPosY = 0.0;
-	int _selectedAxisId = -1;          //选中的坐标轴节点id（X/Y轴，<=0 无选中；标题主题蓝+加粗，设计图05/06）
+	int _dragBaselineId = -1;          //拖动中的基准线节点id（-1无；左键拖线，松手提交）
+	double _dragBaselineGrab = 0.0;    //按下点->线位的数据坐标偏移（拖动中保持，线不跳变）
+	double _dragBaselineValue = 0.0;   //拖动中最后一次实时线位（数据坐标，松手比对提交）
+	int _selectedAxisId = -1;          //选中的坐标轴节点id（X/Y轴，<=0 无选中；标题仅主题蓝不加粗，设计图05/06）
 	int _selectedLegendId = -1;        //选中的图例节点id（<=0 无选中；主题蓝外框，设计图08）
-	int _selectedBandId = -1;          //选中的页眉/页脚节点id（<=0 无选中；条带文字主题蓝+加粗。
+	int _selectedBandId = -1;          //选中的页眉/页脚节点id（<=0 无选中；条带文字仅主题蓝不加粗。
 	                                   //Header/Footer 两类型共用一个状态：选择中枢单选，
 	                                   //同一时刻至多一个被选中；视图状态不进模型/命令栈）
 	QWidget* _filteredCanvas = nullptr; //已挂事件过滤器的画布（重建后需重挂）
@@ -592,7 +667,7 @@ private:
 	//引擎页眉/页脚条带控件（引擎构造期一次性创建、setUseOpenGL 只重建画布不动
 	//条带，正常仅装一次过滤器，重复安装幂等）。QPointer 防悬挂：视图析构随
 	//引擎销毁自动置空；条带隐藏（不可见/无文本）时 Qt 不派发鼠标事件，
-	//双击天然无响应
+	//双击/右键天然无响应
 	QPointer<QWidget> _headerBandWgt;
 	QPointer<QWidget> _footerBandWgt;
 
@@ -632,7 +707,7 @@ private:
 	bool _styleRefreshPending = false;            //外观增量刷新是否已在事件循环排队
 	QMap<int, mCurveBaselineLabel*> _baselineLabels; //基准线节点id -> 线上标签图元
 	mCurveBarLabelItem* _barLabelItem = nullptr; //柱状图柱顶数值标注图元（chartType=1 时持有）
-	mCurveFrequencyCursor* _freqCursorTop = nullptr;    //频率红线游标（上面板）
+	mCurveFrequencyCursor* _freqCursorOverlay = nullptr; //频率红线游标（跨面板贯穿 overlay，父=渲染引擎 mPlotView；2026-11-18 对齐原型：双 marker 方案间隙断开+双面板各自映射像素错位，两弊一并消除）
 	mCurvePolarFrameItem* _polarFrameItem = nullptr;    //极坐标底图（chartType=3 时持有）
 	mCurvePolarSeriesItem* _polarSeriesItem = nullptr;  //极坐标向量层（chartType=3 时持有）
 	bool _polarChainForm = false;                       //极坐标首尾相接形态（视图态；默认=面板 displayPhase 默认不显示相位/非首尾相接——2026-11-13 大图01"默认选项如下"权威对齐，旧 true 口径作废；产出链仍显式下发，11-12 补发时序修复后首渲染即正确）
@@ -664,7 +739,6 @@ private:
 	//最近一次 applyPolarDecor 渲染的主刻度步长（变换空间，majors[1]-majors[0]；
 	//不足 2 条主刻度不更新）——_polarZoomTickStep 的捕获源
 	double _polarLastMajorStep = 0.0;
-	mCurveFrequencyCursor* _freqCursorBottom = nullptr; //频率红线游标（复数下面板）
 	double _freqCursorX = -1.0;                         //游标 X（数据坐标；<0 关闭）
 	                                               //（增量维护，随线显隐/删除同步摘除）
 
@@ -679,5 +753,10 @@ private:
 	mCurveTrimMarker* _editTrimStart = nullptr;    //起始裁剪线（旁路自管，Z=60）
 	mCurveTrimMarker* _editTrimEnd = nullptr;      //终止裁剪线
 	int _editDragLine = -1;                        //拖拽中的裁剪线（-1无 0起始 1终止）
+
+	//--- 图例属性增量刷新状态 ---
+	//（置于成员表末尾：本头被 MainWindow/PostWindow 等模块包含，中部插入成员会
+	//移动其后成员偏移，未重编的模块按旧偏移访问即错位）
+	bool _legendRefreshPending = false;           //图例属性增量刷新是否已在事件循环排队
 	};
 }

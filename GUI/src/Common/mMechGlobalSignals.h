@@ -14,20 +14,6 @@
 
 namespace MechCommon
 {
-
-	/*
-	* 菜单栏/树常驻形态：mMenuWidget（菜单）与 mTreeView（树）共用。
-	* 暂时写死为 Motion（多体产品）；合并回 dev_Mech 时把返回值改回 Mech 即可
-	*/
-	enum class COMMON_EXPORT MenuRibbonForm
-	{
-		Mech,
-		Motion
-	};
-	inline MenuRibbonForm resolveRibbonForm()
-	{
-		return MenuRibbonForm::Motion;
-	}
 	class COMMON_EXPORT mMechGlobalSignals : public QObject
 	{
 		Q_OBJECT
@@ -52,9 +38,20 @@ namespace MechCommon
 	signals:
 
 		/*
-		* 主动发送切换拾取模式(0://智能拾取;1:// 几何点 2://几何边 3:几何面;4:// 几何体;5:// 网格点;6:// 网格线;7:// 网格面; 8:// 网格单元;9:// 部件
+		* 主动发送切换拾取模式(0://智能拾取;1:// 几何点 2://几何边 3:几何面;4:// 几何体;5:// 网格点;6:// 网格线;7:// 网格面; 8:// 网格单元
 		*/
 		void activePickSig(int pickFilter);
+
+		/*
+		* 用户切换视口包络（成对发出，由 mViewportModelManager::activateViewportByUser
+		* 在激活前/后各发一次，参数=目标视口全局ID；点击已激活视口、程序化激活
+		* （activateViewportByID）、删除后的激活转移都不发）。
+		* 记录时机不在此包络——"切走前存上下文"挂在 viewportModelAboutToChange（切走
+		* 前信号对一切激活路径生效）；本包络只承载"切换完成后按目标视口记忆恢复"
+		* （菜单栏落页签 / 调度中心重开面板）。跨模块信号经总线，符合 PostWindow.md §2
+		*/
+		void viewportUserSwitchAboutToActivate(int viewportID);
+		void viewportUserSwitchActivated(int viewportID);
 
 		/*
 		* 当前视口/模型即将切换：由视口模型管理器在切换内部状态（当前模型/视口指针）之前发出，
@@ -66,12 +63,6 @@ namespace MechCommon
 		void viewportModelAboutToChange(int newViewportID);
 
 		/*
-		* 持有"模型内数据裸指针"的模块（如求解任务中心的run记录委托task指针）
-		* 须在收到本信号时先行清理，避免模型析构后悬空访问
-		*/
-		void viewportModelAboutToBeDeleted(int modelID);
-
-		/*
 		* 显示信息到状态栏，永不消失
 		*/
 		void outputPermanentInfoSig(const QString& msg);
@@ -80,26 +71,6 @@ namespace MechCommon
 		* 创建集合成功信号
 		*/
 		void createUpdateSetSig(bool isCreate, int setID);
-
-		/*
-		* 批量删除集合信号（数据与树的同步由mTreeView接收处理）
-		*/
-		void deleteSetsSig(const QVector<int>& setIDs);
-
-		/*
-		* 批量删除载荷信号（数据与树的同步由mTreeView接收处理）
-		*/
-		void deleteLoadsSig(const QVector<int>& loadIDs);
-
-		/*
-		* 批量删除边界信号（数据与树的同步由mTreeView接收处理）
-		*/
-		void deleteBoundarysSig(const QVector<int>& boundaryIDs);
-
-		/*
-		* 批量删除预定义场信号（数据与树的同步由mTreeView接收处理）
-		*/
-		void deletePredefinedFieldsSig(const QVector<int>& fieldIDs);
 
 		/*
 		* 创建坐标系成功信号
@@ -122,11 +93,6 @@ namespace MechCommon
 		void createUpdateCaseSig(bool isCreate, int caseID);
 
 		/*
-		* 隐式模态分析转子动力学设置发生变化
-		*/
-		void caseRotorSettingChangedSig(int caseID);
-
-		/*
 		* 创建载荷成功信号
 		*/
 		void createUpdateLoadSig(bool isCreate, int loadID);
@@ -137,29 +103,9 @@ namespace MechCommon
 		void createUpdateBoundarySig(bool isCreate, int boundaryID);
 
 		/*
-		* 创建旋转分析成功信号
-		*/
-		void createUpdateRotateAnalyseSig(bool isCreate, int rotateAnalyseID);
-
-		/*
-		* 创建预定义场成功信号
-		*/
-		void createUpdatePredefinedFieldSig(bool isCreate, int fieldID);
-
-		/*
 		* 创建连接成功信号
 		*/
 		void createUpdateConnectorSig(bool isCreate, int connectorID);
-
-        /*
-        * 连接\连接副名称更新
-        */
-        void updateConnectorName(const int phyID, const QString& OldName, const QString& NewName, const QString& tarName);
-
-        /*
-        * 创建连接副成功信号
-        */
-        void createUpdateConnectorDeputySig(bool isCreate, int connectorID);
 
 		/*
 		* 创建接触成功信号
@@ -172,14 +118,9 @@ namespace MechCommon
 		void batchCreateContactSig(std::vector<int> ids);
 
 		/*
-		* 创建模型修复成功信号
+		* 连接副名称更新
 		*/
-		void createUpdateModelFixSig(bool isCreate, int modelFixID);
-
-		/*
-		* 模型修复管理器中，勾选删除时发出信号，实时更新模型树
-		*/
-		void updateModelFixTreeView(int caseID, int modelFixID, int way);
+		void updateConnectingDeputyName(int connid, QString newname);
 
 		/*
 		* 创建材料成功信号
@@ -187,196 +128,15 @@ namespace MechCommon
 		void createUpdateMaterialSig(bool isCreate, int matID);
 
 		/*
-		* 加载自定义材料库
+		* 创建属性成功信号
 		*/
-		void loadCustomDepotSig();
-
-        /*
-        * 复合纤维增强材料
-        */
-        void loadFrpCompMatSig();
-
-        /*
-        * 添加到自定义材料库
-        */
-        void addToMaterialDepot(QVector<int> matIds);
-
-        /*
-        * 创建结构成功信号
-        */
-		void createUpdateOptimizationSig(bool isCreate);
-
-        /*
-        * 创建结构优化设计域成功信号
-        */
-        void createUpdateOptimizationDesignSig(bool isCreate, int designID);
-
-        /*
-        * 创建结构优化约束成功信号
-        */
-        void createUpdateOptimizationConstraintSig(bool isCreate, int designID);
+		void createUpdatePropertySig(bool isCreate, int propertyID);
 
 		/*
-        * 创建流道结构成功信号
-        */
-		void createUpdateRunnerOptimizationSig(bool isCreate);
-
-        /*
-        * 创建结构优化设计域成功信号
-        */
-        void createUpdateRunnerOptimizationDesignSig(bool isCreate, int designID);
-
-        /*
-        * 创建结构优化约束成功信号
-        */
-        void createUpdateRunnerOptimizationConstraintSig(bool isCreate, int designID);
-
-        /*
-        * 创建超单元参数成功信号
-        */
-        void createUpdateGenericParamSig(bool isCreate, int designID);
-
-        /*
-        * 创建超单元矩阵成功信号
-        */
-        void createUpdateGenericMatrixSig(bool isCreate);
-
-        /*
-        * 创建超单元调用成功信号
-        */
-        void createUpdateGenericAssignSig(bool isCreate);
-
-        /*
-        * 创建超单元部件成功信号
-        */
-        void createUpdateGenericPartSig(bool isCreate);
-
-        /*
-        * 创建求解控制成功信号
-        */
-        void createUpdateSolveControlSig(bool isCreate);
-
-        /*
-        * 创建全局输出控制成功信号
-        */
-        void createUpdateGlobalOutputControlSig(bool isCreate);
-
-  /*
-        /*
-        * 创建声固耦合对搜索成功信号
-        */
-        void createUpdateASCouplingSearchSig(bool isCreate);
-
-        /*
-        * 创建属性成功信号
-        */
-        void createUpdatePropertySig(bool isCreate, int propertyID);
-
-        /*
-        * 创建多体运动体成功信号
-        */
-        void createUpdateMotionBodySig(bool isCreate, int motionBodyID);
-
-        /*
-        * 批量创建多体运动体成功信号（树一次追加全部节点+一次选中/状态刷新，
-        * 替代逐体发射 createUpdateMotionBodySig 的 N 次选中/滚动/信息表重建）
-        */
-        void createUpdateMotionBodyBatchSig(const QVector<int>& motionBodyIDs);
-
-        /*
-        * 创建多体运动副成功信号
-        */
-        void createUpdateMotionJointSig(bool isCreate, int motionJointID);
-
-        /*
-        * 创建多体耦合副成功信号
-        */
-        void createUpdateMotionCouplingSig(bool isCreate, int motionCouplingID);
-
-        /*
-        * 创建多体驱动成功信号
-        */
-        void createUpdateMotionDriveSig(bool isCreate, int motionDriveID);
-
-        /*
-        * 创建多体标记点成功信号
-        */
-        void createUpdateMotionMarkerSig(bool isCreate, int motionMarkerID);
-
-        /*
-        * 创建多体力元（矢量力/力矩/标量力等）成功信号
-        */
-        void createUpdateMotionVectorForceSig(bool isCreate, int motionVectorForceID);
-
-        /*
-        * 创建多体接触成功信号
-        */
-        void createUpdateMotionContactSig(bool isCreate, int motionContactID);
-
-        /*
-         * 创建多体弹簧成功信号
-         */
-        void createUpdateMotionSpringSig(bool isCreate, int motionSpringID);
-
-        /*
-        * 创建多体控制输入成功信号
-        */
-        void createUpdateMotionControlInputSig(bool isCreate, int motionControlInputID);
-
-        /*
-        * 创建多体机电导入成功信号
-        */
-        void createUpdateMotionElectroImportSig(bool isCreate, int motionElectroImportID);
-
-        /*
-        * 创建多体机电导出成功信号
-        */
-        void createUpdateMotionElectroExportSig(bool isCreate, int motionElectroExportID);
-
-        /*
-        * 创建多体液压协同成功信号
-        */
-        void createUpdateMotionHydraulicSig(bool isCreate, int motionHydraulicID);
-
-        /*
-        * 创建多体强化学习成功信号
-        */
-        void createUpdateMotionRLSig(bool isCreate, int motionRLID);
-
-        /*
-        * 创建多体传感器成功信号
-        */
-        void createUpdateMotionSensorSig(bool isCreate, int motionSensorID);
-
-        /*
-        * 创建多体控制器成功信号
-        */
-        void createUpdateMotionControllerSig(bool isCreate, int motionControllerID);
-
-        /*
-        * 创建多体自动柔性体成功信号
-        */
-        void createUpdateMotionAutoFlexSig(bool isCreate, int motionAutoFlexID);
-
-        /*
-        * 创建多体方案成功信号
-        */
-        void createUpdateMotionScenarioSig(bool isCreate, int motionScenarioID);
-
-        /*
-        * 多体方案求解成功信号
-        */
-        void createUpdateMotionResultSig(bool isCreate, int motionScenarioID);
-
-        /*
-        * 创建非结构质量子节点成功信号
-        */
-        void createUpdateNonStructuralQualitySig(bool isCreate, int nonStructuralQualityID);
-
-        /*
-        * 创建/更新场子节点成功信号（离散场与分析场共用，按数据子类型区分）
-        */
-        void createUpdateFieldSig(bool isCreate, int fieldID);
+		* 更新材料模块菜单
+		*/
+		void updateMaterialMenuSig(int matID);
+		
 		/*
 		* 创建三维结果信号
 		*/
@@ -392,129 +152,122 @@ namespace MechCommon
 		*/
 		void clickPostCurveSig();
 
-		/*
-		* 曲线页点击表格（曲线数据表格窗口）
-		*/
-		void clickShowTableDataSig();
+        /*
+        * 曲线页点击表格（曲线数据表格窗口）
+        */
+        void clickShowTableDataSig();
 
-		/*
-		* 曲线显隐变化后刷新曲线显示
-		*/
-		void clickUpdateCurveDisplaySig();
+        /*
+        * 曲线显隐变化后刷新曲线显示
+        */
+        void clickUpdateCurveDisplaySig();
 
-		/*
-		* 曲线页点击曲线样式
-		*/
-		void clickCurveStyleSig();
+        /*
+        * 曲线页点击曲线样式
+        */
+        void clickCurveStyleSig();
 
-		/*
-		* 结果页NVH诊断优化：面板贡献量
-		*/
-		void clickPanelContributionSig();
+        /*
+        * 结果页NVH诊断优化：传递路径贡献量
+        */
+        void clickPathContributionSig();
 
-		/*
-		* 结果页NVH诊断优化：传递路径贡献量（dev_base 的 mPostBrowserWindow 在用，
-		* dev_base 版头文件此声明在别处，合并到此处统一保留）
-		*/
-		void clickPathContributionSig();
+        /*
+        * 动画页帧控制：第一帧/上一帧/下一帧/最后一帧
+        */
+        void clickAniFirstFrameSig();
+        void clickAniPrevFrameSig();
+        void clickAniNextFrameSig();
+        void clickAniLastFrameSig();
 
-		/*
-		* 动画页帧控制：第一帧/上一帧/下一帧/最后一帧
-		*/
-		void clickAniFirstFrameSig();
-		void clickAniPrevFrameSig();
-		void clickAniNextFrameSig();
-		void clickAniLastFrameSig();
+        /*
+        * 动画页播放控制：播放暂停开关/动画参数区启用状态
+        */
+        void clickAniPlaySig(bool isrun);
+        void clickAniSetStatusSig(bool isEnable);
 
-		/*
-		* 动画页播放控制：播放暂停开关/动画参数区启用状态
-		*/
-		void clickAniPlaySig(bool isrun);
-		void clickAniSetStatusSig(bool isEnable);
+        /*
+        * 动画页渲染设置：渲染范围/循环播放/失效单元隐藏/动画速率
+        */
+        void clickAniSetRenderRangeSig(const QString& type);
+        void clickAniSetLoopPlaySig(bool istrue);
+        void clickAniSetHideFailedElementSig(bool checked);
+        void clickAniSetFrameRateSig(int fr);
 
-		/*
-		* 动画页渲染设置：渲染范围/循环播放/失效单元隐藏/动画速率
-		*/
-		void clickAniSetRenderRangeSig(const QString& type);
-		void clickAniSetLoopPlaySig(bool istrue);
-		void clickAniSetHideFailedElementSig(bool checked);
-		void clickAniSetFrameRateSig(int fr);
+        /*
+        * 动画页输出：导出视频/自定义视频
+        */
+        void clickAniExportVideoSig();
+        void clickCreateCustomVideoSig();
 
-		/*
-		* 动画页输出：导出视频/自定义视频
-		*/
-		void clickAniExportVideoSig();
-		void clickCreateCustomVideoSig();
+        /*
+        * 云图页查询：显示值/隐藏值/隐藏全部/高级查询
+        */
+        void clickCloudShowValueSig();
+        void clickCloudHideValueSig();
+        void clickCloudHideAllSig();
+        void clickAdvancedQuerySig();
 
-		/*
-		* 云图页查询：显示值/隐藏值/隐藏全部/高级查询
-		*/
-		void clickCloudShowValueSig();
-		void clickCloudHideValueSig();
-		void clickCloudHideAllSig();
-		void clickAdvancedQuerySig();
+        /*
+        * 云图页过滤：启动过滤(min,max,规则)/清空过滤
+        */
+        void clickCloudStartFilterSig(QString min, QString max, QString type);
+        void clickCloudClearFilterSig();
 
-		/*
-		* 云图页过滤：启动过滤(min,max,规则)/清空过滤
-		*/
-		void clickCloudStartFilterSig(QString min, QString max, QString type);
-		void clickCloudClearFilterSig();
+        /*
+        * 云图页导出过滤后模型STL（文件路径由发起方选定）
+        */
+        void clickExportFilterSTLSig(QString fileName);
 
-		/*
-		* 云图页导出过滤后模型STL（文件路径由发起方选定）
-		*/
-		void clickExportFilterSTLSig(QString fileName);
+        /*
+        * 截屏双钮（主页视图区）：快速截屏/自定义截屏
+        * （接收端mPostInfoHub，经总线解耦MainWindow->PostWindow）
+        */
+        void clickAniQuickScreenshotSig();
+        void clickCustomScreenshotSig();
 
-		/*
-		* 截屏双钮（主页视图区）：快速截屏/自定义截屏
-		* （接收端mPostInfoHub，经总线解耦MainWindow->PostWindow）
-		*/
-		void clickAniQuickScreenshotSig();
-		void clickCustomScreenshotSig();
+        /*
+        * 命令行导入成功后自动快照（带求解目录路径）
+        */
+        void clickAniQuickScreenshotPathSig(const QString& path);
 
-		/*
-		* 命令行导入成功后自动快照（带求解目录路径）
-		*/
-		void clickAniQuickScreenshotPathSig(const QString& path);
+        /*
+        * 前处理树入口的注释/3D结果创建（结果树右键"标注"、导入后处理结果）
+        */
+        void clickCreateNoteSig(int caseid);
+        void clickCreate3DResultSig(bool isRead, int caseid);
 
-		/*
-		* 前处理树入口的注释/3D结果创建（结果树右键"标注"、导入后处理结果）
-		*/
-		void clickCreateNoteSig(int caseid);
-		void clickCreate3DResultSig(bool isRead, int caseid);
+        /*
+        * 主窗口resize/move：重绘自定义截屏框
+        */
+        void requestRepaintRecordWindowSig();
 
-		/*
-		* 主窗口resize/move：重绘自定义截屏框
-		*/
-		void requestRepaintRecordWindowSig();
+        /*
+        * 参数栏总复位时连带复位后处理面板（路径拾取态等，
+        * 接收端mPostInfoHub::uneditPath，直连保持原同步语义）
+        */
+        void requestUneditPostPanelsSig();
 
-		/*
-		* 参数栏总复位时连带复位后处理面板（路径拾取态等，
-		* 接收端mPostInfoHub::uneditPath，直连保持原同步语义）
-		*/
-		void requestUneditPostPanelsSig();
+        /*
+        * 前处理树信号挂起/恢复（mViewTreeFunction 视口激活操作包裹用；
+        * 接收端mBrowserWindow直连到树视图 disconnectSig/connectSig，保持同步语义）
+        */
+        void suspendBrowserTreeSig();
+        void resumeBrowserTreeSig();
 
-		/*
-		* 前处理树信号挂起/恢复（mViewTreeFunction 视口激活操作包裹用；
-		* 接收端mBrowserWindow直连到树视图 disconnectSig/connectSig，保持同步语义）
-		*/
-		void suspendBrowserTreeSig();
-		void resumeBrowserTreeSig();
+        /*
+        * 打开后处理结果文件：云图结果 / 曲线结果
+        * （入口：主页文件菜单"后处理"子菜单与主页"后处理"按钮，
+        *   执行方：mPostBrowserWindow——后处理树建/删入口所在）
+        */
+        void clickOpenPostCloudFileSig();
+        void clickOpenPostNVHFileSig();
 
-		/*
-		* 打开后处理结果文件：云图结果 / 曲线结果
-		* （入口：主页文件菜单"后处理"子菜单与主页"后处理"按钮，
-		*   执行方：mPostBrowserWindow——后处理树建/删入口所在）
-		*/
-		void clickOpenPostCloudFileSig();
-		void clickOpenPostNVHFileSig();
-
-		/*
-		* 后处理结果树整体刷新（导入/删除模型后；发送方mPost3DResult等，
-		* 接收方PostWindow侧mPostBrowserWindow）
-		*/
-		void updateResultTreeSig();
-
+        /*
+        * 后处理结果树整体刷新（导入/删除模型后；发送方mPost3DResult等，
+        * 接收方PostWindow侧mPostBrowserWindow）
+        */
+        void updateResultTreeSig();
 
         /*
         * 后处理结果文件导入失败（异步解析失败/结果库无效；发送方mPost3DResult，
@@ -541,6 +294,12 @@ namespace MechCommon
         void clickPostCompVideoSig();
 
         /*
+        * 菜单栏结果页视频导出（对比视频左侧入口；打开自定义视频面板，
+        * 与动画页"自定义视频"同一 mPostCustomVideoPanel 链路）
+        */
+        void clickPostExportVideoSig();
+
+        /*
         * 对比视频-独立视口形态（图表卡片同款"信号请求+主窗口代办"模式）：
         * PostWindow 侧 mVideoWindow 不依赖 MainWindow，建/关视口格子经此请求；
         * 外部删除（视图树删节点）回落时经 sig_videoViewportClosed 通知面板回弹
@@ -548,6 +307,19 @@ namespace MechCommon
         void sig_requestVideoViewportOpen();
         void sig_requestVideoViewportClose();
         void sig_videoViewportClosed();
+
+        /*
+        * Python 批量命令功能4（API_View_CreateCaseMatrix，mPostBatchAPIRegistrar）：
+        * 新建视图页并切换（同线程直连=同步执行，返回前页已就绪）；pageName 空=
+        * 视图树自动命名"视图页-N"。主窗口接线到视图树 createPageAndGetId+switchToPage
+        */
+        void sig_requestCreateViewPage(const QString& pageName);
+
+        /*
+        * Python 批量命令功能4：设置当前视图页布局（layoutIndex=视图布局表下标，
+        * 与 mCenterMainWindow 布局网格按钮同口径）；-1=不动作
+        */
+        void sig_requestSetViewPageLayout(int layoutIndex);
 
         /*
         * 菜单栏爆炸视图
@@ -602,6 +374,20 @@ namespace MechCommon
         void clickPostModalContributionSig();
 
         /*
+        * 菜单栏面板贡献量分析（曲线页诊断组，唯一入口）：唤醒 NVHToolSet 独立
+        * 窗口页并切面板外壳页（mPostInfoHub::createPanelContribution→宿主切页
+        * +activateDock；openspec add-panel-contribution-analysis 6.1）
+        */
+        void clickPostPanelContributionSig();
+
+        /*
+        * 菜单栏节点贡献量分析（曲线页诊断组，唯一入口）：唤醒 NVHToolSet 独立
+        * 窗口页并切节点外壳页（mPostInfoHub::createNodeContribution→宿主切页
+        * +activateDock；openspec add-node-contribution-analysis D2 / D10）
+        */
+        void clickPostNodeContributionSig();
+
+        /*
         * 菜单栏路径结果显示
         */
         void clickPostResultPathSig();
@@ -637,6 +423,22 @@ namespace MechCommon
 		void createAnimationSig(int type);
 
 		/*
+		* 生成视频信号（快捷键 Ctrl+Shift+V）：触发报告面板导出动画视频
+		* （与"导出分析报告→导出动画"按钮同链，AVI/GIF/MPEG/MP4/H3D）
+		*/
+		void clickExportVideoSig();
+
+		/*
+		* 隐藏单元信号（快捷键 Ctrl+D 后处理支路）：广播给 PostWindow 版
+		* mPostDisplayMenuFunction::slot_maskModel（与"隐藏当前"按钮同链）。
+		* MainWindow 版 mDisplayMenuFunction::slot_maskModel 的后处理分支已随
+		* X1 件2（31a6be7f7，db 库族退役）坍缩早退，快捷键需双路分发：
+		* 前处理走 MainWindow 版（直调），后处理走本信号。双侧均按当前视口
+		* 自门控（getPre/PostRenderWidget 非本类视口时为空），不会同时生效
+		*/
+		void clickHideElementSig();
+
+		/*
 		* 点击线性叠加信号
 		*/
 		void clickLinearSuperpositionSig();
@@ -645,6 +447,22 @@ namespace MechCommon
 		* 点击标量运算信号
 		*/
 		void clickScalarOperationSig();
+
+		/*
+		* 模型颜色渲染模式切换信号（视图工具栏"模型颜色"下拉菜单；2026-11-23 接入）。
+		* mode：0=按部件/1=按材料/2=按属性（与 mPostGUIData::_modelColorMode 同号）。
+		* 发射端 MainWindow 工具栏按钮，接收端 mPostDisplayMenuFunction——写当前后处理
+		* 模型 guidata 并在云图未着色时立即应用渲染；云图着色中仅记录（点"清除渲染"
+		* 后按新模式显示）
+		*/
+		void clickPostModelColorSig(int mode);
+
+		/*
+		* 模型颜色渲染模式变更通知（方向与 clickPostModelColorSig 相反；2026-11-23 接入）。
+		* PostWindow 在模式落定（点击应用/云图面板按模型激活回读）时发射，MainWindow
+		* 收到后同步工具栏菜单勾选态。mode 值域同上
+		*/
+		void postModelColorChangedSig(int mode);
 
 		      /*
 		      * 点击切面图信号
@@ -882,6 +700,13 @@ namespace MechCommon
 		void measureEditingChangedSig(int recordId);
 
 		/*
+		* 后处理标签编辑对象变化（标签面板列表行选中/树节点点击/新建登记后发射；
+		* 参数=当前编辑记录 id（-1 无编辑对象）。后处理树"标签"分支高亮据此跟随，
+		* 与"测量"分支同款口径——面板当前记录与树选中项恒一致）
+		*/
+		void tagEditingChangedSig(int recordId);
+
+		/*
 		* 后处理标签记录变更（结果标签面板记录结构变化[新建/转正/删除]后发射；
 		* 后处理树"标签"分支据此重建子节点）
 		*/
@@ -960,6 +785,11 @@ namespace MechCommon
 		* 切换菜单栏窗口
 		*/
 		void switchMenuBarWindow(const QString& name);
+
+		/*
+		* 材料属性可用性
+		*/
+		void disableAllMaterialProps(bool on);
 
 		/*
 		* 创建网格(全局尺寸)成功信号
@@ -1047,11 +877,6 @@ namespace MechCommon
 		void updateMeshStatus();
 
 		/*
-		* 材料属性可用性（主线装配/材料联动信号，装配树重建时屏蔽全部材料属性面板）
-		*/
-		void disableAllMaterialProps(bool on);
-
-		/*
 		* 删除几何，更新网格子节点列表
 		*/
 		void updateMeshList(std::map<int, std::set<int>> map);
@@ -1061,163 +886,12 @@ namespace MechCommon
 		*/
 		void updateStatusImportGeo();
 
-		/*
-		* 更新结果状态（modelID为结果所属模型，接收方据此定位模型而非当前模型）
-		*/
-		void updateStatusPostResult(int modelID, int caseID);
-
-        /*
-        * 计算完成导入后处理结果（modelID为结果所属模型）
-        */
-        void importPostResult(int modelID, int caseID);
-
-        /*
-        * 模型切换时，更新实时表格
-        */
-        void updateTableChangedModel(bool isChanged);
-
-        /*
-         * 载荷边界管理器中，勾选删除时发出信号，实时更新模型树
-         */
-        void updataLoadBoundaryTreeView(int caseID, int loadBoundaryId, int way);
-      
-        /*
-         * 预定义场管理器中，勾选删除时发出信号，实时更新模型树
-         */
-        void updatePredefinedFieldTreeView(int caseID, int fieldID, int way);
-
-        /*
-         * 相互作用管理器中，勾选删除时发出信号，实时更新模型树
-         */
-        void updateContactTreeView(int caseID, int fieldID, int way);
-      
-        /*
-         * 频率采样方式创建成功信号
-         */
-        void updateFreqSamplPointTree(bool isCreate, int freqSamplPointID);
-
-        /*
-        * 层合结构创建成功信号
-        */
-        void updateLaminateTree(bool isCreate, int laminateID);
-
-        /*
-         * 周期性边界创建成功信号
-         */
-        void createUpdatePeriodicBoundarySig(bool isCreate, int pbID);
-
-        /*
-         * 贡献量创建成功信号
-         */
-        void createUpdateContriSig(bool isCreate, int ContriID, QString name);
-
-        /*
-         * 峰值筛选创建成功信号
-         */
-        void createUpdatePeakFilterSig(bool isCreate, int peakFilterID);
-
-        /*
-         * 工况下峰值筛选创建成功信号
-         */
-        void createUpdateCasePeakFilterSig(bool isCreate, int caseID);
-
-        /*
-         * 线程执行完成
-         */
-        void threadExecuteFinishSig();
-
         /*
         * 删除模型树几何节点
         */
         void deleteGeoTree(std::set<int> partIds);
 
-        //新增导入成功信号
-        void importSuccessful();
-
         // 写文件前通知界面做准备（无参数）
         void requestPrepareWriteFile();
-	public:
-		/*
-		* mpcomm 平台会话中：平台模式下仅允许单模型（禁用"新建"）。
-		*/
-		bool _isPlatformMode = false;
-
-	signals:
-		/*
-		* 平台经 mpcomm 下发求解请求（EXECUTE_ACTION solve）。
-		* 主窗口/求解线程收到后触发求解。
-		*/
-		void mpcommStartSolveRequested();
-
-        /*
-        * 几何模型导入完成（含文件路径），供 mpcomm 向平台回传 committed。
-        */
-        void mpcommImportGeometryFinished(const QString& geometryPath);
-
-        /*
-        * mpcomm 平台触发：请求导入指定几何/计算文件（OPEN_NODE/REFRESH_INPUTS 上下文带来）。
-        */
-        void mpcommImportGeometryRequested(const QString& filePath);
-        void mpcommImportCalcFileRequested(const QString& filePath);
-
-        /*
-        * mpcomm：运动数据(Motion JSON)导入/导出完成回传（fromPlatform 标记平台触发，桥接防回声）。
-        */
-        void mpcommImportMotionDataFinished(bool success, const QString& path, bool fromPlatform);
-
-        /*
-        * 求解状态变化（started/finished/failed），供 mpcomm 回报平台。
-        * outputs 可带 resultPath。
-        */
-        void mpcommSolverStatusChanged(const QString& state, const QVariantMap& outputs);
-
-        /*
-        * 手动导出特征工况 JSON 完成（供 mpcomm 向平台 results 通道上报该文件）。
-        */
-        void mpcommLoadCaseExported(const QString& filePath);
-
-        /*
-        * 模型被删除（删除视口模型），供 mpcomm 通知平台清空单元格状态。
-        */
-        void mpcommModelCleared();
-
-        /*
-        * 计算文件（.mx）导入完成，供 mpcomm 向平台回传 committed(mesh+setup)。
-        * 不做回声抑制：所有导入完成（含平台触发的）都回报，平台幂等。
-        */
-        void mpcommImportCalcFileFinished(bool success, const QString& filePath);
-
-        /*
-        * 计算文件（.mx）导出完成（手动"导出计算模型"），供 mpcomm 向平台回传
-        * committed(mesh+setup)。求解流程的自动导出不走此信号（求解完成会单独
-        * 回报 committed(solution+results)，避免重复刷新 mesh/setup 行状态）。
-        */
-        void mpcommExportCalcFileFinished(bool success, const QString& filePath);
-
-        /*
-        * mpcomm 平台触发：接收到上游场数据（role=mpif，OPEN_NODE/REFRESH_INPUTS
-        * 上下文带来），请求处理该文件。
-        */
-        void mpcommImportMpifRequested(const QString& filePath);
-
-        /*
-        * mpcomm：OPEN_NODE 挂起的后处理结果文件（前序导入完成后触发），请求
-        * 打开这些结果文件（执行方为 PostWindow 的后处理树窗口：建 post 模型树/
-        * 视口+读文件+登记跳转）。
-        */
-        void mpcommImportPostResultsSig(const QStringList& filePaths);
-
-        /*
-        * mpcomm：桥接已把 OPEN_NODE 的待导数据（templateId/geometry/calcfile/
-        * mpif）挂到 qApp 属性上。OPEN_NODE 经队列投递，可能早于也可能晚于界面
-        * 构造：界面构造时主动取一次，本信号发出后再取一次，两种时序都覆盖。
-        */
-        void mpcommPendingContextChanged();
-
-        /*
-        * 几何模型导出完成（手动"导出几何模型" stp/step/iges），供 mpcomm 向平台
-        * 回传 committed(geometry)。
-        */
-        void mpcommExportGeometryFinished(const QString& filePath);
 	};
 }

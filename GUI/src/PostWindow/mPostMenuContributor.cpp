@@ -70,6 +70,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSpinBox>
 
 #include <functional>
 
@@ -146,6 +147,10 @@ namespace PostWindow
 		mGroupWidget* threeFreeNodeGW = host->addGroup("云图", "自由节点");
 		mGroupWidget* threeQueryGW = host->addGroup("云图", "查询");
 		mGroupWidget* threeFilterGW = host->addGroup("云图", "过滤");
+		//htx add 过滤组按要求整组暂时隐藏（2026-11-25）：组内控件构建与信号接收端
+		//原样保留，恢复显示去掉 hide 即可；导出STL入口迁至等值面面板"等值面样式"组底部
+		if (threeFilterGW)
+			threeFilterGW->hide();
 		//（原 _postCloudGW 选项卡列表只写不读，随迁移移除）
 
 		auto* bus = MechCommon::mMechGlobalSignals::getInstance();
@@ -179,12 +184,14 @@ namespace PostWindow
 				emit bus->clickAnimationSig(2);
 				});
 			animationBtn->setMenu(animationMenu);
+			animationBtn->hide(); //htx add 动画入口按要求暂时隐藏（2026-11-19），保留代码可恢复
 
 			QToolButton* sectionBtn = threeNewGW->addToolBtn("切面图", ":/mMainWidgets/Icon/post/svg/qiemiantu.svg", 0, 2, 2, 1, QSize(30, 30));
 			host->setQToolButton(sectionBtn, "切面图", ":/mMainWidgets/Icon/post/svg/qiemiantu.svg", "查看切面图。");
 			QObject::connect(sectionBtn, &QToolButton::clicked, sectionBtn, [bus]() {
-				emit bus->clickSectionSig();
-				});
+                emit bus->clickSectionSig();
+            });
+			sectionBtn->hide(); //htx add 切面图入口按要求暂时隐藏（2026-11-19），保留代码可恢复
 
 			QToolButton* streamlineBtn = threeNewGW->addToolBtn("流线图", ":/mMainWidgets/Icon/post/svg/liuxiantu.svg", 0, 3, 2, 1, QSize(30, 30));
 			host->setQToolButton(streamlineBtn, "流线图", ":/mMainWidgets/Icon/post/svg/liuxiantu.svg", "查看流线图。");
@@ -729,13 +736,20 @@ namespace PostWindow
 			host->setQToolButton(reportBtn, "分析报告", ":/mMainWidgets/Icon/post/svg/fenxibaogao.svg", "输出结果分析报告。");
 			QObject::connect(reportBtn, &QToolButton::clicked, reportBtn, [bus]() { emit bus->clickPostExportWordSig(); });
 
-			QToolButton* VideoResultToolBtn = outputGW->addToolBtn("对比视频", ":/mMainWidgets/Icon/post/icon_对比视频（30x30）@3x.png", 0, 1, 2, 1, QSize(30, 30));
+			//视频导出（用户 2026-11-23：对比视频左侧新增入口）：复用动画页"自定义视频"
+			//同一 mPostCustomVideoPanel（hub createCustomVideo 挂载）；图标与动画页
+			//"导出视频"同源 daochushiping.png（setQToolButton 内 QPixmap 直载，路径须带扩展名）
+			QToolButton* videoExportBtn = outputGW->addToolBtn("视频导出", ":/mMainWidgets/Icon/post/daochushiping.png", 0, 1, 2, 1, QSize(30, 30));
+			host->setQToolButton(videoExportBtn, "视频导出", ":/mMainWidgets/Icon/post/daochushiping.png", "导出当前视口动画视频。");
+			QObject::connect(videoExportBtn, &QToolButton::clicked, videoExportBtn, [bus]() { emit bus->clickPostExportVideoSig(); });
+
+			QToolButton* VideoResultToolBtn = outputGW->addToolBtn("对比视频", ":/mMainWidgets/Icon/post/icon_对比视频（30x30）@3x.png", 0, 2, 2, 1, QSize(30, 30));
 			host->setQToolButton(VideoResultToolBtn, "对比视频", ":/mMainWidgets/Icon/post/icon_对比视频（30x30）@3x", "对比视频");
 			QObject::connect(VideoResultToolBtn, &QToolButton::clicked, VideoResultToolBtn, [bus]() { emit bus->clickPostCompVideoSig(); });
 
 			//强度计算报告导出（规则模板容器一键导出；真机发现"报告"页在强度上下文不可达，
 			//补挂结果页——与曲线模块"报告"页入口同一 showInstance 单例）
-			QToolButton* strengthReportBtn = outputGW->addToolBtn("强度报告导出", ":/mMainWidgets/Icon/post/svg/qiangdubaogao.svg", 0, 2, 2, 1, QSize(30, 30));
+			QToolButton* strengthReportBtn = outputGW->addToolBtn("强度报告导出", ":/mMainWidgets/Icon/post/svg/qiangdubaogao.svg", 0, 3, 2, 1, QSize(30, 30));
 			host->setQToolButton(strengthReportBtn, "强度报告导出", ":/mMainWidgets/Icon/post/svg/qiangdubaogao.svg", "按规则模板一键导出强度计算报告");
 			QObject::connect(strengthReportBtn, &QToolButton::clicked, strengthReportBtn, [strengthReportBtn]() {
 				StrengthReport::mStrengthReportDlg::showInstance(strengthReportBtn->window());
@@ -1061,13 +1075,13 @@ namespace PostWindow
 			//模板配置/动刚度曲线/VTF曲线/NTF曲线（设计图：曲线组中部四项，
             //模板配置/动刚度曲线/VTF曲线/NTF曲线已接入（模板配置生成动刚度/VTF/NTF
             //CSV 映射模板，各曲线对话框导入 pch+CSV 批量生成实测+目标值曲线）；
-            //曲线统计亦已接入（见下方 statBtn）。图标暂借用既有曲线图标，
-			//正式切图后期替换（同名SVG入qrc后改路径即可）
+            //曲线统计亦已接入（见下方 statBtn）。图标=正式切图：Icon/Curve/工具栏/
+			//下同名 SVG（qrc 已注册）
 			const std::initializer_list<std::tuple<const char*, const char*, const char*>> scaffoldBtns = {
-				std::make_tuple("模板配置", ":/mMainWidgets/Icon/Curve/工具栏/保存项目_大.svg", "配置动刚度/VTF曲线模板（pch 提取生成 CSV 映射文件）"),
-				std::make_tuple("动刚度曲线", ":/mMainWidgets/Icon/Curve/工具栏/定义曲线_大.svg", "生成动刚度响应曲线"),
-				std::make_tuple("VTF曲线", ":/mMainWidgets/Icon/Curve/工具栏/编辑曲线_大.svg", "生成振动传递率曲线"),
-				std::make_tuple("NTF曲线", ":/mMainWidgets/Icon/Curve/工具栏/新建_大.svg", "生成噪声传递函数曲线"),
+				std::make_tuple("模板配置", ":/mMainWidgets/Icon/Curve/工具栏/模板配置.svg", "配置动刚度/VTF曲线模板（pch 提取生成 CSV 映射文件）"),
+				std::make_tuple("动刚度曲线", ":/mMainWidgets/Icon/Curve/工具栏/动刚度曲线.svg", "生成动刚度响应曲线"),
+				std::make_tuple("VTF曲线", ":/mMainWidgets/Icon/Curve/工具栏/VTF曲线.svg", "生成振动传递率曲线"),
+				std::make_tuple("NTF曲线", ":/mMainWidgets/Icon/Curve/工具栏/NTF曲线.svg", "生成噪声传递函数曲线"),
 			};
 			int scaffoldCol = 2;   //编辑曲线占 (0,1)，其后顺延
 			for (const auto& scaffoldBtn : scaffoldBtns)
@@ -1109,8 +1123,8 @@ namespace PostWindow
 
 			//曲线统计（设计图：点击弹出"曲线统计"弹窗——曲线形式单选/频率范围/
 			//关闭/保存，保存经文件对话框导出 xlsx/pptx，见 mCurveStatisticsDlg）
-			QToolButton* statBtn = editGroup->addToolBtn("曲线统计", ":/mMainWidgets/Icon/Curve/工具栏/基准线_大.svg", 0, scaffoldCol++, 2, 1, QSize(30, 30));
-			host->setQToolButton(statBtn, "曲线统计", ":/mMainWidgets/Icon/Curve/工具栏/基准线_大.svg", "统计动刚度/VTF/NTF 实测曲线相对目标值的超限频段并导出 Excel");
+			QToolButton* statBtn = editGroup->addToolBtn("曲线统计", ":/mMainWidgets/Icon/Curve/工具栏/曲线统计.svg", 0, scaffoldCol++, 2, 1, QSize(30, 30));
+			host->setQToolButton(statBtn, "曲线统计", ":/mMainWidgets/Icon/Curve/工具栏/曲线统计.svg", "统计动刚度/VTF/NTF 实测曲线相对目标值的超限频段并导出 Excel");
 			QObject::connect(statBtn, &QToolButton::clicked, statBtn, [statBtn]() {
 				PostCurve::mCurveStatisticsDlg::showInstance(statBtn->window());
 				});
@@ -1208,6 +1222,28 @@ namespace PostWindow
 			auto* bus = MechCommon::mMechGlobalSignals::getInstance();
 			QObject::connect(nvhContributionBtn, &QToolButton::clicked, nvhContributionBtn, [bus]() {
 				emit bus->clickPostModalContributionSig();
+				});
+
+			//面板贡献量分析（openspec add-panel-contribution-analysis 6.1）：模态
+			//钮右侧并排，同款 30×30 大按钮档（>24 判为 Mode::Big）；点击切
+			//NVHToolSet 宿主面板外壳页（bus=上方已取的单例）
+			QToolButton* panelContributionBtn = diagnoseGroup->addToolBtn("面板贡献量分析",
+				":/mMainWidgets/Icon/Curve/工具栏/面板贡献量分析_大@3x.png", 0, 1, 1, 1, QSize(30, 30));
+			host->setQToolButton(panelContributionBtn, "面板贡献量分析",
+				":/mMainWidgets/Icon/Curve/工具栏/面板贡献量分析_大@3x.png", "唤醒 NVH工具集窗口页进行面板贡献量分析");
+			QObject::connect(panelContributionBtn, &QToolButton::clicked, panelContributionBtn, [bus]() {
+				emit bus->clickPostPanelContributionSig();
+				});
+
+			//节点贡献量分析（openspec add-node-contribution-analysis D2 / D10）：
+			//面板钮右侧并排第三钮，同款 30×30 大按钮档；点击切 NVHToolSet 宿主
+			//节点外壳页（bus=上方已取的单例）
+			QToolButton* nodeContributionBtn = diagnoseGroup->addToolBtn("节点贡献量分析",
+				":/mMainWidgets/Icon/Curve/工具栏/节点贡献量分析_大@3x.png", 0, 2, 1, 1, QSize(30, 30));
+			host->setQToolButton(nodeContributionBtn, "节点贡献量分析",
+				":/mMainWidgets/Icon/Curve/工具栏/节点贡献量分析_大@3x.png", "唤醒 NVH工具集窗口页进行节点贡献量分析");
+			QObject::connect(nodeContributionBtn, &QToolButton::clicked, nodeContributionBtn, [bus]() {
+				emit bus->clickPostNodeContributionSig();
 				});
 		}
 	}
@@ -1436,7 +1472,21 @@ namespace PostWindow
 		for (QComboBox* combo : page->findChildren<QComboBox*>())
 			combo->setMinimumWidth(qMin(50, effectiveMin(combo)));
 		for (QPushButton* btn : page->findChildren<QPushButton*>())
+		{
+			//导航网格钮豁免（R50）：数值页六等列导航网格需按钮 min≈1 随面板
+			//宽伸缩，此处的 52px 下限适配（防 width:80px 撑宽）对它反而构成
+			//溢出下限——按 mxBtnNoMinCap 标记跳过（注释页七 token 钮同标记，
+			//经 editCurveNode 链路的同款遍历豁免）
+			if (btn->property("mxBtnNoMinCap").toBool())
+				continue;
 			btn->setMinimumWidth(qMin(qMin(52, effectiveMin(btn)), btn->maximumWidth()));
+		}
+		//数值框同口径降下限（R50 同理扩展到三维轴页）：上下箭头+部分文本在
+		//窄面板下仍可读，优先于整行溢出裁切
+		for (QSpinBox* spin : page->findChildren<QSpinBox*>())
+			spin->setMinimumWidth(qMin(50, effectiveMin(spin)));
+		for (QDoubleSpinBox* dspin : page->findChildren<QDoubleSpinBox*>())
+			dspin->setMinimumWidth(qMin(50, effectiveMin(dspin)));
 		for (QLineEdit* edit : page->findChildren<QLineEdit*>())
 		{
 			QWidget* pw = edit->parentWidget();
@@ -1465,8 +1515,8 @@ namespace PostWindow
 		mGroupWidget* templateGroup = host->addGroup("报告", "模板");
 		if (templateGroup)
 		{
-			QToolButton* saveTemplateBtn = templateGroup->addToolBtn("保存模板", ":/mMainWidgets/Icon/Curve/工具栏/保存项目_大.svg", 0, 0, 2, 1, QSize(30, 30));
-			host->setQToolButton(saveTemplateBtn, "保存模板", ":/mMainWidgets/Icon/Curve/工具栏/保存项目_大.svg", "将当前曲线页面保存为模板文件（*.mxtpl）");
+			QToolButton* saveTemplateBtn = templateGroup->addToolBtn("保存模板", ":/mMainWidgets/Icon/Curve/工具栏/保存模板.svg", 0, 0, 2, 1, QSize(30, 30));
+			host->setQToolButton(saveTemplateBtn, "保存模板", ":/mMainWidgets/Icon/Curve/工具栏/保存模板.svg", "将当前曲线页面保存为模板文件（*.mxtpl）");
 			//整文档保存链路：另存为对话框→落盘→登记 recents（任务 2.1/2.2）
 			QObject::connect(saveTemplateBtn, &QToolButton::clicked, saveTemplateBtn, []() {
 				PostCurve::mCurveTemplateManager::getInstance()->saveCurrentAsTemplate(
@@ -1474,9 +1524,9 @@ namespace PostWindow
 					nullptr);
 			});
 
-			//"模板编辑"脚手架更名"模板曲线"（入口名对齐设计图），接线打开应用对话框单例
-			QToolButton* editTemplateBtn = templateGroup->addToolBtn("模板曲线", ":/mMainWidgets/Icon/Curve/工具栏/编辑曲线_大.svg", 0, 1, 2, 1, QSize(30, 30));
-			host->setQToolButton(editTemplateBtn, "模板曲线", ":/mMainWidgets/Icon/Curve/工具栏/编辑曲线_大.svg", "应用模板生成曲线（追加/叠加/替换）");
+			//"模板编辑"脚手架更名"模板曲线"（入口名对齐设计图），接线打开应用对话框单例；图标沿用切图原名 模版编辑.svg
+			QToolButton* editTemplateBtn = templateGroup->addToolBtn("模板曲线", ":/mMainWidgets/Icon/Curve/工具栏/模版编辑.svg", 0, 1, 2, 1, QSize(30, 30));
+			host->setQToolButton(editTemplateBtn, "模板曲线", ":/mMainWidgets/Icon/Curve/工具栏/模版编辑.svg", "应用模板生成曲线（追加/叠加/替换）");
 			QObject::connect(editTemplateBtn, &QToolButton::clicked, editTemplateBtn, []() {
 				PostCurve::mTemplateCurveDlg::showInstance(nullptr);
 			});
@@ -1486,8 +1536,8 @@ namespace PostWindow
 		mGroupWidget* outputGroup = host->addGroup("报告", "输出");
 		if (outputGroup)
 		{
-			QToolButton* exportReportBtn = outputGroup->addToolBtn("报告导出", ":/mMainWidgets/Icon/post/svg/baogao.svg", 0, 0, 2, 1, QSize(30, 30));
-			host->setQToolButton(exportReportBtn, "报告导出", ":/mMainWidgets/Icon/post/svg/baogao.svg", "按所选格式导出报告");
+			QToolButton* exportReportBtn = outputGroup->addToolBtn("报告导出", ":/mMainWidgets/Icon/Curve/工具栏/报告输出.svg", 0, 0, 2, 1, QSize(30, 30));
+			host->setQToolButton(exportReportBtn, "报告导出", ":/mMainWidgets/Icon/Curve/工具栏/报告输出.svg", "按所选格式导出报告");
 			QObject::connect(exportReportBtn, &QToolButton::clicked, exportReportBtn, [exportReportBtn]()
 				{
 					mExportReportDlg::showInstance(exportReportBtn->window());
@@ -1825,17 +1875,21 @@ namespace PostWindow
 
 		if (entityGW)
 		{
-			// 梁/杆实体化切换大按钮：按下显示实体化，弹起隐藏
+			// 梁/杆实体化切换大按钮：功能有缺陷先置灰停用（槽已坍缩早退，见
+			// mPostDisplayMenuFunction::slot_setAllBeamVolume/slot_setAllRodVolume），
+			// 修复后移除 setEnabled(false) 即可恢复
 			auto* btn = entityGW->addToolBtn("梁", ":/mMainWidgets/Icon/display/xianshiquanbuliang.png", 0, 0, 2, 1, QSize(30, 30));
-			host->setQToolButton(btn, "梁", ":/mMainWidgets/Icon/display/xianshiquanbuliang.png", "按下：显示全部梁实体化\n弹起：隐藏全部梁实体化");
+			host->setQToolButton(btn, "梁", ":/mMainWidgets/Icon/display/xianshiquanbuliang.png", "梁实体化功能维护中，暂不可用");
 			btn->setCheckable(true);
+			btn->setEnabled(false);
 			QObject::connect(btn, &QToolButton::toggled, btn, [fn](bool checked) {
 				fn->slot_setAllBeamVolume(checked);
 				});
 
 			btn = entityGW->addToolBtn("杆", ":/mMainWidgets/Icon/display/xianshiquanbugan.png", 0, 1, 2, 1, QSize(30, 30));
-			host->setQToolButton(btn, "杆", ":/mMainWidgets/Icon/display/xianshiquanbugan.png", "按下：显示全部杆实体化\n弹起：隐藏全部杆实体化");
+			host->setQToolButton(btn, "杆", ":/mMainWidgets/Icon/display/xianshiquanbugan.png", "杆实体化功能维护中，暂不可用");
 			btn->setCheckable(true);
+			btn->setEnabled(false);
 			QObject::connect(btn, &QToolButton::toggled, btn, [fn](bool checked) {
 				fn->slot_setAllRodVolume(checked);
 				});

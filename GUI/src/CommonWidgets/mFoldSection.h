@@ -44,6 +44,7 @@
 #include <QTimer>
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <qpalette.h>
 #include <qpainter.h>
 #include <qstyle.h>
@@ -350,6 +351,10 @@ namespace MechMainWindow
             m_formLayout->addRow(widget);
         }
 
+        //全宽跨列行：仍位于普通表单行序中，布局分配行矩形时铺满 formHost，
+        //抵消表单左右边距；主题档位变化后随布局激活自动重算
+        void addFullWidthRow(QWidget* widget);
+
         void addRow(QWidget* label, QLayout* field)
         {
             m_formLayout->addRow(label, field);
@@ -425,20 +430,28 @@ namespace MechMainWindow
         };
 
 
-        //移除但不释放
+        //移除但不释放：先脱父保活行控件，再删除布局项；全宽行同样复用该语义
         void removeAll() {
                 if (!m_formLayout) return;
-                while (QLayoutItem* item = m_formLayout->takeAt(0)) {
-                    // 如果是 widget，先把它从父窗口脱离并隐藏（或 delete）
-                    if (QWidget* w = item->widget()) {
-                        w->hide();
-                        w->setParent(nullptr);
+                while (m_formLayout->rowCount() > 0)
+                {
+                    QFormLayout::TakeRowResult taken = m_formLayout->takeRow(0);
+                    if (QWidget* rowWidget = taken.labelItem ? taken.labelItem->widget() : nullptr)
+                    {
+                        rowWidget->hide();
+                        rowWidget->setParent(nullptr);
                     }
-                    // 如果是 spacer / layout，直接 delete
-                    delete item;
+                    if (QWidget* rowWidget = taken.fieldItem ? taken.fieldItem->widget() : nullptr)
+                    {
+                        rowWidget->hide();
+                        rowWidget->setParent(nullptr);
+                    }
+                    delete taken.labelItem;
+                    delete taken.fieldItem;
                 }
                 m_takenRows.clear();
                 m_rowOrder.clear();
+                m_fullWidthRows.clear();
         };
 
         //刷新该折叠块布局
@@ -457,8 +470,6 @@ namespace MechMainWindow
                     const int keepWidth = contentWidget()->width();
                     contentWidget()->adjustSize();
                     contentWidget()->resize(keepWidth, contentWidget()->height());
-                    // 再次按最新内容重算高度，避免内容减少时仍保持旧高度导致布局空白
-                    contentWidget()->setMaximumHeight(contentWidget()->sizeHint().height());
                     onFoldClicked(m_btn->isChecked());
                 }
                 });
@@ -510,6 +521,7 @@ namespace MechMainWindow
         };
         QHash<QWidget*, HiddenRow> m_takenRows;
         QList<QWidget*> m_rowOrder;
+        QSet<QWidget*> m_fullWidthRows;
 
         QFormLayout* m_formLayout = nullptr;
         QVBoxLayout* m_contentLayout = nullptr;   //内容区纵向布局（表单区 + addBlock 块）

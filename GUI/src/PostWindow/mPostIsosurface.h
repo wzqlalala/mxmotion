@@ -18,7 +18,6 @@ class QTimer;
 #include "mCalcLineEdit.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
 
 //共享 UI 库控件（实现见 mPostIsosurface.cpp；V1.3 原型 #isosurfaceParameters）
 namespace MxFunctions
@@ -117,6 +116,10 @@ namespace PostWindow
 		/** 生成形式切换（小于/等于/大于；已生成时实时按新模式重生成） */
 		void slot_comparisonChanged();
 
+		/** 导出STL：按当前生成形式提取与显示同源的等值面三角几何（等于=等值面，
+		* 大于/小于=区域壳），复用 MIOFile::writeBinarySTL 写出二进制 STL */
+		void slot_exportSTL();
+
 		/** 云图重绘完成：重绘本面板绑定视口且已生成等值面时，按存储实际阈值自动重提取
 		*（HyperView 语义：纯切帧时归一化基准保持——阈值/滑条/范围栏不动，同一实际值
 		* 逐帧提取；切变量时基准重锚新变量值域）；未生成时仅维持现状 */
@@ -208,6 +211,7 @@ namespace PostWindow
 	MxFunctions::mStepAdjustRow*			_adjustRow{};				//阈值调整行=共框[‹|步长|›]（步长=实际值增量）
 	QLineEdit*								_editStep{};					//步长输入（_adjustRow 内件裸出）
 	MxFunctions::mChoiceGroup*				_choiceComparison{};		//生成形式：小于(0)/等于(1)/大于(2) 共框单选
+	QPushButton*							_btnExportSTL{};			//导出STL（等值面样式组末行：空标签占位，按钮占满字段列、与上方"生成形式"行左右缘对齐；随样式字段行按生成态显隐）
 
 		//--------- 操作条 ---------
 	QPushButton*							_btnReuse{};

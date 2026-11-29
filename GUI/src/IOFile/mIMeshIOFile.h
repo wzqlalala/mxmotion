@@ -21,7 +21,7 @@
 #include "mElementFunction.h"
 #include "mMeshIO.h"
 
-namespace MechModelData
+namespace ModelData
 {
 	class mModelData;
 }

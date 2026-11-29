@@ -31,12 +31,18 @@ namespace PchReader { struct PchFile; }
 
 namespace PostCurve
 {
+    //悬浮滚动条：视口右缘外扩纵向滚动条列宽（全局 QSS QScrollBar:vertical 细条
+    //宽 6px，QAbstractScrollArea 默认为其在视口右侧保留一列，行内容因此比搜索
+    //框窄）。外扩后行内容铺满列表整宽——选中行高亮与上方搜索框同宽，滚动条浮
+    //于行右缘之上（滚动条 z 序在视口之上），对齐原型交互
     //点击空白处保持选中的列表控件：点击有效项走正常单选/多选，
     //点击空白拦截事件不清空选中（四级联动列表的交互保护）
     class KeepSelectionListWidget : public QListWidget {
         Q_OBJECT
     public:
-        using QListWidget::QListWidget;
+        KeepSelectionListWidget(QWidget* parent = nullptr) : QListWidget(parent) {
+            setViewportMargins(0, 0, -6, 0);
+        }
 
     protected:
         // 重写鼠标按下事件
@@ -50,6 +56,14 @@ namespace PostCurve
                 // 如果点击的是空白处，拦截事件，什么都不做，保持现有选中状态
                 event->accept();
             }
+        }
+    };
+
+    //普通列表的同款悬浮滚动条形态（构造即应用，用法与 QListWidget 一致）
+    class OverlayScrollListWidget : public QListWidget {
+    public:
+        OverlayScrollListWidget(QWidget* parent = nullptr) : QListWidget(parent) {
+            setViewportMargins(0, 0, -6, 0);
         }
     };
 

@@ -17,11 +17,10 @@
 #include <set>
 #include <iostream>
 #include <fstream>
-#include <atomic>
 #include <QMutex>
 #include <QTreeWidgetItem>
 
-namespace MechModelData
+namespace ModelData
 {
 	class mModelData;
 }

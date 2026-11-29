@@ -53,6 +53,7 @@ class QWidget;
 namespace PostWindow
 {
 	class ModalContributionModel;
+	class mPostNVHSliderBubble;   //特定频率滑条气泡（按值声明成员指针，见 _freqBubble）
 
 	class MPOSTWINDOW_EXPORT mPostNVHContributionPanel : public MechMainWindow::mPanelBase
 	{
@@ -64,6 +65,12 @@ namespace PostWindow
 
 		//析构函数
 		~mPostNVHContributionPanel() override;
+
+		//排序依据英文名纯映射（rss=RSS 档后缀、projected=投影绝对值口径）——
+		//极坐标表头按真实排序口径（复数分量组合框）取值，排序依据组合框不参与
+		//极坐标排序（2026-11-12 晚）；public static 供无头测试直测四组合字面
+		//（2026-11-26：原落 private 段，11-25 补的用例一直编不进去）
+		static QString sortMetricEnglishText(bool rss, bool projected);
 
 	private:
 		//默认构造函数（私有，单例）
@@ -101,6 +108,13 @@ namespace PostWindow
 		//加载成功后回显文件实际频率范围到研究页范围框（spec：回显文件实际范围
 		//如 1 Hz ~ 1000 Hz）
 		void refreshResearchFreqRange();
+
+		//「…」钮（选择贡献项编辑入口）门控刷新：可用=部分和档 && 模态列表
+		//选中集非空——空选置灰不使能非警退（2026-11-20 用户裁定，同右轨第 4 钮
+		//置灰交互语言）；叠加档置灰簇判据（research-overlay-gating）并入本函数
+		//统一计算。触发点=计算类型切换/列表选中变化（点选与全选/清空/反选/
+		//第 4 钮程序化选中均经 itemSelectionChanged）/列表重建回填后显式调
+		void updateSelContribBtnGating();
 
 		//研究页"显示"漏斗（§7.2 流程）：部分和=先弹贡献项对话框确认排除集合
 		//再产出；贡献量叠加=模态列表多选直接产出
@@ -186,8 +200,10 @@ namespace PostWindow
 		int produce2DLineChart(int pageId, int reuseChartId = -1);
 
 		//§3.5/3.6 柱状图：单柱曲线 M+2 柱（Response+前 N+Others，类目签挂曲线）
-		//+ 投影组合附加物（4 条 Datum 基准线 + Note 贡献列表注释）；复用布局下
-		//reuseChartId>=0 清空重建（§4 频率刷新同通道）
+		//+ 投影组合附加物（4 条 Datum 基准线 + Note 贡献列表注释）；缩放双态
+		//（design D4/D5）：投影 {Linear,%Plot} 数据级换算、幅值 {Linear,Log,
+		//dB10,dB20} 轴刻度档下发；复用布局下 reuseChartId>=0 清空重建（§4 频率
+		//刷新同通道）
 		int produceBarChart(int pageId, int reuseChartId = -1);
 
 		//§3.7 极坐标图：模态向量（θ=相位 r=幅值）复数三壳曲线族占位产出（渲染
@@ -199,24 +215,19 @@ namespace PostWindow
 		//物化时 chartView 返回空跳过（同频率红线口径，物化后随下次下发补齐）
 		void applyPolarChainForm(int chartId);
 
-		//响应曲线 Y 轴标题（"Structural Response (Scale=…)" 后缀随 NVHCtx_Load
+		//响应曲线 Y 轴标题（"Structural Response (Scale: …)" 后缀随 NVHCtx_Load
 		//语境档+公共行计权联动）
 		QString responseAxisTitle() const;
 
 		//参与量轴标题：%Plot="% Participation"（无后缀），其余 "Participation
-		//(Scale=…)"；ctx=NVHDisplayCtx（柱状产出传 NVHCtx_ShowBar、研究叠加传
-		//NVHCtx_Research——后缀读各自语境档）
+		//(Scale=…)"（2026-11-26 裁定字面）；ctx=NVHDisplayCtx（柱状产出传
+		//NVHCtx_ShowBar、研究叠加传 NVHCtx_Research——后缀读各自语境档）
 		QString participationAxisTitle(int ctx) const;
 
 		//排序依据英文名（Note 末行/Ranked By 标签用，spec 柱状 Note 要求：
 		//投影绝对值→Abs of Projected、幅值→Magnitude、RSS 档→Abs of Projected
 		//RSS / Magnitude RSS）
 		QString sortMetricEnglishName(bool rss = false) const;
-
-		//排序依据英文名纯映射（rss=RSS 档后缀、projected=投影绝对值口径）——
-		//极坐标表头按真实排序口径（复数分量组合框）取值，排序依据组合框不参与
-		//极坐标排序（2026-11-12 晚）
-		static QString sortMetricEnglishText(bool rss, bool projected);
 
 		//—— §4 特定频率红线三联动 ——
 
@@ -261,6 +272,8 @@ namespace PostWindow
 		                                                //见 slot_chartTypeChanged）
 		QLineEdit* _freqEdit = nullptr;         //特定频率（数值输入框）
 		QSlider* _freqSlider = nullptr;         //特定频率滑条（按频率点索引步进）
+		mPostNVHSliderBubble* _freqBubble = nullptr; //特定频率滑条气泡（拖动/点击轨道/
+		                                        //键盘调节期间显示，2026-11-26 用户裁定）
 		QWidget* _freqRangeRow = nullptr;       //频率范围行（2D线图档框内行，与
 		                                        //特定频率/滑条行互斥；内联起始/终止
 		                                        //标签+行尾 Hz，权威大图 08 形态）
@@ -299,7 +312,8 @@ namespace PostWindow
 		                                        //（局部 moreBtn 升成员，2026-11-18 裁定
 		                                        //叠加档随计算类型联动置灰）
 
-		QList<int> _producedChartIds;           //本次产出 chartId 集合（§4 联动作用域）
+		QList<int> _producedChartIds;           //本次产出 chartId 集合（落位收口/激活用；红线联动作用域见 _linkageChartIds）
+		QList<int> _linkageChartIds;            //§4 红线联动作用域=本功能累计产出的频域图（点击拾取过滤+红线下发；2026-11-19 裁定改累计——原"仅最近一次产出"使早轮图点击被静默吞掉、红线冻结；仅收频域图 chartType∉{1 柱状,3 极坐标}，换文件加载时重置）
 		int _producedAuxChartId = -1;           //随频率刷新的辅助图 id（柱状/极坐标；-1 无）
 		int _producedAuxChartType = -1;         //辅助图类型（图表类型下拉口径 0 柱状/1 极坐标）
 

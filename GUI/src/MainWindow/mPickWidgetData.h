@@ -123,7 +123,6 @@ namespace MechMainWindow
         case MxFunctions::GeoFace:        return MxFunctions::PickDataType::GeoFace;
         case MxFunctions::GeoSolid:      return MxFunctions::PickDataType::GeoSolid;
         case MxFunctions::Node:           return MxFunctions::PickDataType::Node;
-        case MxFunctions::NodeSurface:    return MxFunctions::PickDataType::Node; // 节点面集按节点拾取/显示
         case MxFunctions::Element:      return MxFunctions::PickDataType::Element;
         case MxFunctions::ElementSurface: return MxFunctions::PickDataType::ElementFace;
         case MxFunctions::ElementEdge:    return MxFunctions::PickDataType::ElementEdge;

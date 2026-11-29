@@ -79,7 +79,7 @@ namespace MechMainWindow
         posPick.labelpicked->setText(QString("默认为全部"));
 
         MeshIDs.clear();
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         std::vector<RenderPickResultData> allElements = meshdata->getAllElements();
         MeshIDs = allElements;
@@ -234,7 +234,7 @@ namespace MechMainWindow
             posPick.setState(false);
             posPick.labelpicked->setText(QString("默认为全部"));
             MeshIDs.clear();
-            MechModelData::mModelData* modelData = getCVM->getModelData();
+            ModelData::mModelData* modelData = getCVM->getModelData();
             mMeshData* meshdata = modelData->getMeshData();
             std::vector<RenderPickResultData> allElements = meshdata->getAllElements();
             MeshIDs = allElements;

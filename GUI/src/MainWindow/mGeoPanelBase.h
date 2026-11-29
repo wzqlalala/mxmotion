@@ -218,17 +218,7 @@ namespace MechMainWindow
         FitCurves,
 
         //直接建模
-        DirectModel,
-
-        //---------------梁截面--------------//
-        //自定义梁截面-平面法向自定义向量(拾取几何线自动填充方向)
-        SectionNormalCustomVec,
-
-        //自定义梁截面-截面基准点自定义坐标(拾取几何点自动填充坐标)
-        SectionBasePointCustomPnt,
-
-        //自定义梁截面-Y轴方向自定义向量(拾取几何线自动填充方向)
-        SectionYAxisCustomVec
+        DirectModel
     };
 
     enum GeoOperationType
@@ -541,6 +531,13 @@ namespace MechMainWindow
       * 取消高亮符号
       */
         void disHighlightSymbol(SymbolSelectInfoData data);
+
+        /*
+      * 取消高亮符号（延迟一拍）：排到当前事件处理完毕后执行取消选中+符号重建。
+      * 拾取管线在 ReadyToReadContainer 槽返回后还会重编译符号高亮（选中态以橙色
+      * 覆盖烘焙色），同步执行会被其覆盖，须让本方重建成为最后一拍。
+      */
+        void disHighlightSymbolDeferred(SymbolSelectInfoData data);
 
         /*
         * 高亮

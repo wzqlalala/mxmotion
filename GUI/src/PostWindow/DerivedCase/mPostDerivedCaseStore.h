@@ -28,10 +28,9 @@ namespace PostWindow
 	*  - 名称空间：同桶全 kind 共用一个名域（树"派生工况"分支同名节点无法
 	*    区分）——默认命名查重递增（"步序列-N"）与重名校验；
 	*  - 引用校验（原型 validateDefinition）：环检测 + 两层派生引用上限 +
-	*    引用目标缺失；支持编辑草稿模拟（editingId 的启用派生引用集以
-	*    draftRefs 覆盖，candidate 追加模拟"再勾选一行"）；
-	*  - 定义展开（引擎生成用，批次A1接入）：递归展开派生来源至原生来源，
-	*    同帧比例相加；
+	*    引用目标缺失 + 标量运算不可被引用；支持编辑草稿模拟（editingId 的启用
+	*    派生引用集以 draftRefs 覆盖，candidate 追加模拟"再勾选一行"）；
+	*  - 派生来源行枚举（原型 sources() 派生段，三面板来源表共用）；
 	*  - 序列化往返（.mxses postItemsChunk 派生块载荷，帧头由会话层拼装）。
 	*
 	* 变更通知：definitionsChanged 回调列表（树"派生工况"分支重建订阅；
@@ -48,28 +47,18 @@ namespace PostWindow
 			MissingTarget,	//引用的派生工况不存在
 			Cycle,			//自身/循环引用
 			DepthExceeded,	//超过两层派生引用
-			InvalidScale	//来源行缩放系数非有限数值（展开时校验）
+			ScalarNotReferenceable	//引用了标量运算定义（标量不允许被引用，先于缺失/环/层数判定）
 		};
 
-		//删除定义结果
-		enum class RemoveResult
-		{
-			Removed = 0,
-			NotFound,
-			Referenced	//被其它定义引用，须先删引用方（referencedBy 回带引用方 id 列表）
-		};
+	//删除定义结果
+	enum class RemoveResult
+	{
+		Removed = 0,
+		NotFound,
+		Referenced	//被其它定义引用，须先删引用方（referencedBy 回带引用方 id 列表）
+	};
 
-		//展开产物：定义递归展开后的原生来源
-		struct ExpandedSource
-		{
-			QString caseName;	//原生工况名
-			QString frameName;	//原生帧名
-			QString rowId;		//来源行标识（原生 "工况|帧"）
-			int frameId = 0;	//线性叠加定义展开出的帧号（其余 kind 为 0，生成时解析）
-			double scale = 1.0;	//同帧累计比例
-		};
-
-		static mPostDerivedCaseStore& instance();
+	static mPostDerivedCaseStore& instance();
 
 		//——定义集——
 		QList<DerivedCaseDefinition> definitions(int modelKey) const;					//全 kind（树分支用）
@@ -90,23 +79,50 @@ namespace PostWindow
 		//默认命名查重递增：base + "-N"（N 自 1 递增至不重名）
 		QString uniqueName(int modelKey, const QString& base) const;
 
-		/*
-		* 引用校验（纯函数，无状态）：defs 为该桶全 kind 定义集；editingId 的
-		* 启用派生引用集以 draftRefs 覆盖（面板编辑草稿模拟；editingId<0 即
-		* 校验存量集）；candidateDerivedId>0 模拟"再勾选一个派生来源行"
-		* （行级禁用预判/整体兜底共用）。
-		*/
-		static ReferenceError checkReferences(const QList<DerivedCaseDefinition>& defs,
-			int editingId, const QList<int>& draftRefs, int candidateDerivedId = -1);
+	/*
+	* 引用校验（纯函数，无状态）：defs 为该桶全 kind 定义集；editingId 的
+	* 启用派生引用集以 draftRefs 覆盖（面板编辑草稿模拟；editingId<0 即
+	* 校验存量集）；candidateDerivedId>0 模拟"再勾选一个派生来源行"
+	* （行级禁用预判/整体兜底共用）。引用目标或候选目标是标量运算定义时
+	* 返回 ScalarNotReferenceable。
+	*/
+	static ReferenceError checkReferences(const QList<DerivedCaseDefinition>& defs,
+		int editingId, const QList<int>& draftRefs, int candidateDerivedId = -1);
 
-		/*
-		* 定义展开（纯函数）：definitionId 递归展开至原生来源列表（按定义行序，
-		* 同帧比例相加）；失败（引用缺失/环/超两层/系数非法）返回 false 并经
-		* errorKind 回带原因。checkReferences 通过的存量集不会失败，防御性
-		* 保留环/深度检查（引擎消费未校验数据时的兜底）。
-		*/
-		static bool expandDefinition(const QList<DerivedCaseDefinition>& defs, int definitionId,
-			QList<ExpandedSource>* out, ReferenceError* errorKind = nullptr);
+	//——派生来源行（三面板来源表"派生工况"组的行；原型 sources() 派生段）——
+	//一行的显示态描述。不含勾选与系数——那是各面板的草稿状态。
+	struct DerivedSourceItem
+	{
+		enum class State
+		{
+			Current = 0,		//正在编辑的定义自身（禁勾，显示"当前"）
+			Unconfigured,		//未配置（禁勾，显示"待配置"）
+			Normal,				//可勾选；成环/超两层的禁用由面板按草稿另行判定
+			NotReferenceable	//标量运算：不允许被引用（禁勾，显示"禁用"）
+		};
+		QString rowId;		//行号："derived:<定义id>|<子行id>"，与定义行的 id 同一约定
+		int defId = -1;		//被引用定义 id
+		QString name;		//定义名
+		QString frame;		//帧文本："—"/"第 N 步"/"0：线性叠加"/"0：包络"/"0：标量运算"
+		State state = State::Normal;
+	};
+
+	/*
+	* 派生来源行枚举（纯函数）：editingId 自身一行 Current；标量运算一行
+	* NotReferenceable；未配置一行 Unconfigured；已配置的步序列每步一行，行号
+	* 带内层行 id（引擎据此定位到该步的派生帧）；已配置的线性叠加/包络单行。
+	* 行序照 defs。面板据此建行，环/层数禁用不在此判。
+	*/
+	static QList<DerivedSourceItem> derivedSourceItems(const QList<DerivedCaseDefinition>& defs,
+		int editingId, bool langEn);
+
+	/*
+	* 派生行号约定："derived:<定义id>|<子行id>"。子行 id 取 "current"、"0" 或
+	* 内层行 id——内层行 id 自身可含 '|'（原生行 "工况|帧"、嵌套派生行），
+	* 解析时取第一个 '|' 之后的整段。parse 失败时两个出参都不动。
+	*/
+	static QString makeDerivedRowId(int defId, const QString& refRowId);
+	static bool parseDerivedRowId(const QString& rowId, int* defId, QString* refRowId);
 
 		//——序列化（.mxses postItemsChunk 派生块载荷；QDataStream 版本与会话层同口径）——
 		QByteArray serialize(int modelKey) const;

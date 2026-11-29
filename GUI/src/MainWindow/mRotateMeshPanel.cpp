@@ -222,11 +222,9 @@ namespace MechMainWindow
     void mRotateMeshPanel::applyRotateStretch()
     {
         if (MeshIDs.empty())
-        {
-            QString msg = QString("未拾取任何单元，请重新拾取！");
-            mGlobalSignals::getInstance()->outputMessageSig(WarningMessage, msg, true);
             return;
-        }
+        // 获得拾取的网格单元ID
+        std::vector<MeshSelectInfoData> pickMeshIDs = getCVM->getPreRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(SelectionInfoType::MeshElement);
 
         // 获得旋转基准点
         SPoint3 basePoint = SPoint3(centerx->text().toDouble(), centery->text().toDouble(), centerz->text().toDouble());

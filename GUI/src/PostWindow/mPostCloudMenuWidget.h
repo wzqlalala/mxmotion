@@ -19,7 +19,6 @@
 #include "mCalcLineEdit.h"
 
 //post
-#include "mPostDataBase.h"
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -27,8 +26,10 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
+namespace PostData { struct oneCaseInfo; }   // X1 件2：类型前向自足
 using namespace PostData;
 using namespace MxFunctions;
+
 namespace PostWindow
 {
 	class MPOSTWINDOW_EXPORT mPostCloudMenuWidget : public QWidget

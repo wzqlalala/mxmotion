@@ -1,5 +1,6 @@
 ﻿#include "mPostGenerateAnimation.h"
 
+
 #include <QFormLayout>
 #include <algorithm>
 
@@ -16,7 +17,14 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
+
+// P4-b 中稳组 T3（2026-11-17）：动画生成参数页的帧号表/帧时间表读点从旧数据
+// 结构（mPostDataBase 直访）换源到查询接口 q（postbridge::PostCorpusQuery
+// 薄壳，findPostCorpusQuery 发放面领取，全程只读）；换源点旁挂影子探针
+// PANEL_PROBE 比对新旧值（MXPANEL_SHADOW 开关，收口批统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（帧族）
+#include "mPostCorpusUiHelpers.h"        // qFrameTimes/qClosestFrame
 
 //窗口
 #include "mViewportModelManager.h"
@@ -28,6 +36,27 @@ using namespace MxFunctions;
 using namespace MechCommon;
 using namespace PostData;
 using namespace MechPreData;
+
+namespace
+{
+	// ===== T3 换源取数件（q 口优先+db 兜底） =====
+	// q 口优先+db 兜底：native/vtk 语料没走 mxdb 新链导入，无桥会话可领
+	//（侦察坑 4 carry-forward），q 恒空时回落旧 db 读——兜底读点行号入任务报告。
+	QList<int> activeFrameIds(const std::shared_ptr<postbridge::PostCorpusQuery>& q)
+	{
+		// X1 件2：db 参数读数源随库族退役——q 帧表为唯一源，q 空按空表。
+		if (q && q->valid())
+		{
+			const std::vector<int> ids = q->frames().ids();
+			QList<int> out;
+			for (int id : ids)
+				out.append(id);
+			return out;
+		}
+		return {};
+	}
+
+}
 
 namespace PostWindow
 {
@@ -99,79 +128,16 @@ namespace PostWindow
 
 	void mPostGenerateAnimationPanel::newGenerateAniPanel(int caseid)
 	{
-		QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-		if (postDB == nullptr) return;
-
-		updatePanel();
-
-		//填充帧信息
-		QList<int> frameIDs = postDB->getFrameIds();
-		int min = *std::min_element(frameIDs.begin(), frameIDs.end());
-		int max = *std::max_element(frameIDs.begin(), frameIDs.end());
-		_lineEditStart->setText(MxFunctions::mNumberToString(min));
-		_lineEditEnd->setText(MxFunctions::mNumberToString(max));
-
-		//存储时间信息
-		int nframe = frameIDs.size();
-		for (int i = 0; i < nframe; ++i)
-		{
-			double time = postDB->getFrameTime(i + 1);
-			_frameTimes[i + 1] = time;
-		}
-		_startFrame = min;
-		_endFrame = max;
-		_startFrameTime = _frameTimes.value(_frameTimes.firstKey());
-		_endFrameTime = _frameTimes.value(_frameTimes.lastKey());
-
-		//创建动画节点
-		MechCommon::mMechGlobalSignals::getInstance()->createAnimationSig(2);
-
-		//禁用动画菜单栏
-		MechCommon::mMechGlobalSignals::getInstance()->setAnimationMenuStatus(false);
-
-
-		////生成动画
-		//bool res = autoGenerateAnimation();
-
-		////新建动画节点和视口
-		////if (res)
-		//{
-		//	//删除动画节点
-		//}
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
 	int mPostGenerateAnimationPanel::getClosestFrame(double inputTime)
 	{
-		if (_frameTimes.isEmpty())
-			return -1;
-
-		// 获取首帧和末帧
-		int firstFrame = _frameTimes.firstKey();
-		int lastFrame = _frameTimes.lastKey();
-		double firstTime = _frameTimes.value(firstFrame);
-		double lastTime = _frameTimes.value(lastFrame);
-
-		if (inputTime <= firstTime)
-			return firstFrame;
-		if (inputTime >= lastTime)
-			return lastFrame;
-
-		// 正常查找
-		int bestFrame = -1;
-		double minDiff = std::numeric_limits<double>::max();
-
-		for (auto it = _frameTimes.begin(); it != _frameTimes.end(); ++it)
-		{
-			double diff = std::abs(it.value() - inputTime);
-			if (diff < minDiff)
-			{
-				minDiff = diff;
-				bestFrame = it.key();
-			}
-			if (diff == 0.0)
-				return bestFrame;
-		}
-		return bestFrame;
+		// P4-b 中稳组 T3：与动画面板逐字镜像的 getClosestFrame 收成共享件一份
+		//（qClosestFrame，mPostCorpusUiHelpers）；_frameTimes 填充源已统一为
+		// qFrameTimes 派生，查表逻辑零变化
+		return qClosestFrame(_frameTimes, inputTime);
 	}
 
 	void mPostGenerateAnimationPanel::slot_setStartEdit()

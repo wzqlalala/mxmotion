@@ -39,14 +39,17 @@
 #include "mCaseManager.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
+#include "mPostBridgeAttach.h"   // X1 1d-D: V2 render-session dispatch (attachPostModelDispatch)
+#include "mPostEnumType.h"          // X1 件3：oneCaseInfo 工况信息迁入存续头（_caseInfos 全型消费）
+// P4-b 活跃组 T2a 换源引入：工况/帧名/派生/变量元数据族改吃 q（PostCorpusQuery）
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（帧/派生族）
+#include "mPostCorpusUiHelpers.h"        // qCaseGroups/qFrameDisplayName/qFirstVariableEntry 等共享件
 #include "mMxdbThread.h"
+// 2026-11 native 重启：商软五格式导入线程（corpus 会话登记形态）
 #include "NativeReadersIO/mIONativeFile.h"
-#include "VtkIO/mIOVtkFile.h"
 #include "CameraManager.h"
-#include "mPostParseMesh.h"
-#include "mPostMeshSignature.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -58,8 +61,6 @@
 #include <InteractionCore/Dialog/Legend/CLegendEditorWidget.h>
 #include "PostViewportWidget.h"
 #include "mxr/view/REBUILD_PostOneFrameRender.h"
-#include "mPostOneFrameRendData.h"
-#include "mPostRigidWallData.h"
 
 //（mPostSlider 已迁移共享库为 MxFunctions::mSlider——V1.3 云图面板收敛）
 #include "mPostRealtimeAnimWidget.h"
@@ -85,6 +86,7 @@
 #include "mPostVectorPlot.h"   // refreshVectorPlotIfActive（向量图跟随切帧/重绘）
 #include "mPostSectionCut.h"   // refreshSectionCutIfActive（截面剖切跟随切帧/重绘/变形系数）
 #include "mPostPartScopeField.h"
+#include "mPostDisplayMenuFunction.h"   // applyModelColorMode（2026-11-23 模型颜色渲染：清除渲染按当前模式恢复）
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mModelData.h"
@@ -149,57 +151,833 @@ namespace
             resultName = varName + QStringLiteral(" ") + compoName;
         return resultName;
     }
+
+    // ===== P4-b 活跃组 T2a 换源件：工况/帧名/派生/变量元数据族 =====
+    // 口径：q（postbridge::PostCorpusQuery，经 findPostCorpusQuery(filename) 领句柄）就绪
+    // 时走 q 读；q 空（native/vtk 语料、201/202 旧格式单文件链、未导入——这些路径
+    // 无桥会话登记）回落旧 db 直读保行为（中稳组 T3/T4 兜底先例）。探针只在
+    // q 生效分支挂，旧值=同一 db 的兜底读，MXPANEL_SHADOW 未开时实参不求值。
+    // 帧名约定：q 元数据不携带旧链 _frameName，共享件口径=帧名取工况内 1 起序号
+    //（mPostCorpusUiHelpers.h 头注）；经典多文件链标准文件名后缀（xxx_1.mxdb 取
+    // "1"）在通常命名下同为工况内序号，非常规命名的差异记 known-diff。
+    // X1 件 2 终态：db 侧已退役（会话登记按名直查），以下函数只走 q 路径，
+    // q 无会话时按各自默认值返回
+    QStringList q3AllCaseNames(const QString& postName)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList cases;
+            for (const auto& g : PostWindow::qCaseGroups(*q))
+                cases << g.first;
+            return cases;
+        }
+        return {};
+    }
+
+    QStringList q3DerivedCaseNames(const QString& postName)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList names;
+            for (const auto& n : q->derivedCaseNames())
+                names << QString::fromStdString(n);
+            return names;
+        }
+        return {};
+    }
+
+    // 派生工况名下的活跃派生帧显示名（帧号升序；isDerivedFrame 精确判定 v1.4
+    // 口径，元数据 caseName 匹配）。withTime=true 出"帧名:Time = 科学计数3位"
+    // 完整显示串，false 只出帧名（工况内 1 起序号——与文件帧"工况内序号"规则
+    // 一致，派生帧不进 qCaseGroups，qFrameDisplayName 对其退化为帧号字符串）。
+    QStringList q3DerivedCaseFrameDisplayNames(const postbridge::PostCorpusQuery& q,
+        const QString& cname, bool withTime)
+    {
+        QStringList names;
+        int index = 0;
+        for (int f : q.frames().ids())
+        {
+            if (!q.isDerivedFrame(f))
+                continue;
+            const postbridge::FrameMetadata* md = q.frames().metadata(f);
+            if (md == nullptr || QString::fromStdString(md->caseName) != cname)
+                continue;
+            ++index;
+            names << (withTime
+                ? (QString::number(index) + QStringLiteral(":Time = ")
+                    + QString::number(md->timeOrFreqValue, 'E', 3))
+                : QString::number(index));
+        }
+        return names;
+    }
+
+    // 帧名文本→派生帧号（工况内 1 起序号比对；q3DerivedCaseFrameDisplayNames
+    // 的逆查）。查无=-1。
+    int q3DerivedCaseFrameNumByName(const postbridge::PostCorpusQuery& q,
+        const QString& cname, const QString& frameName)
+    {
+        int index = 0;
+        for (int f : q.frames().ids())
+        {
+            if (!q.isDerivedFrame(f))
+                continue;
+            const postbridge::FrameMetadata* md = q.frames().metadata(f);
+            if (md == nullptr || QString::fromStdString(md->caseName) != cname)
+                continue;
+            ++index;
+            if (QString::number(index) == frameName)
+                return f;
+        }
+        return -1;
+    }
+
+    QStringList q3CaseFrameNames(const QString& postName, const QString& cname)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList fnames;
+            for (const auto& g : PostWindow::qCaseGroups(*q))
+            {
+                if (g.first != cname) continue;
+                for (int f : g.second)
+                    fnames << PostWindow::qFrameDisplayName(*q, f);
+            }
+            //派生工况帧：工况分组只收文件帧，切到派生工况（步序列/包络物化）时
+            //帧表经此补齐（帧名=组内 1 起序号，时间串 qFrameDisplayName 同款拼法）
+            fnames << q3DerivedCaseFrameDisplayNames(*q, cname, true);
+            return fnames;
+        }
+        return {};
+    }
+
+    QStringList q3CaseFrameShortNames(const QString& postName, const QString& cname)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList names;
+            for (const auto& g : PostWindow::qCaseGroups(*q))
+            {
+                if (g.first != cname) continue;
+                for (int f : g.second)
+                    names << PostWindow::qFrameDisplayName(*q, f).section(':', 0, 0);
+            }
+            names << q3DerivedCaseFrameDisplayNames(*q, cname, false);
+            return names;
+        }
+        return {};
+    }
+
+    // 旧口语义（mPostDataBase.cpp:494）：全帧表按帧号升序找"工况名+帧名"都匹配的
+    // 首帧，返回帧号；查无=-1。q 侧等价反查：工况分组内显示名前缀（=帧名）比对，
+    // 派生工况帧（分组不收）经派生帧行同规则补查。
+    int q3FrameNumByCaseAndFrameName(const QString& postName, const QString& caseName, const QString& frameName)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            int hit = -1;
+            for (const auto& g : PostWindow::qCaseGroups(*q))
+            {
+                if (g.first != caseName) continue;
+                for (int f : g.second)
+                {
+                    if (PostWindow::qFrameDisplayName(*q, f).section(':', 0, 0) == frameName)
+                    {
+                        hit = f;
+                        break;
+                    }
+                }
+                if (hit > 0) break;
+            }
+            if (hit <= 0)
+                hit = q3DerivedCaseFrameNumByName(*q, caseName, frameName);
+            return hit;
+        }
+        return -1;
+    }
+
+    QString q3CaseNameByFrameNum(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const postbridge::FrameMetadata* md = q->frames().metadata(frame);
+            const QString name = (md != nullptr) ? QString::fromStdString(md->caseName) : QString();
+            return name;
+        }
+        return {};
+    }
+
+    QString q3FrameNameByFrameNum(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            // 元数据缺帧=查无此帧，旧口同判返回空串；在册帧取显示名前缀（=帧名）
+            const postbridge::FrameMetadata* md = q->frames().metadata(frame);
+            const QString name = (md != nullptr)
+                ? PostWindow::qFrameDisplayName(*q, frame).section(':', 0, 0) : QString();
+            return name;
+        }
+        return {};
+    }
+
+    QList<int> q3FrameIds(const QString& postName)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QList<int> ids;
+            for (int f : q->frames().ids())
+                ids << f;
+            return ids;
+        }
+        return {};
+    }
+
+    // G1 登记态读侧：某帧当前登记变量名（db 复合名格式）。共享件
+    // qRegisteredResultVarName（mPostCorpusUiHelpers）的领取+探针包装：q 就绪
+    // 读 valueSelectionFor 登记拼名，q 空回落 db->getResultVarNameByFrameID。
+    // 消费族=读数缓存命中门/派生守卫/查询面板等值判定（V2 补登记两处例外：
+    // 名字源保持 db 直读——那是 db 名向 corpus 的搬运，读 q 尚未登记的空值
+    // 会把空名登记进去）。
+    QString q3ResultVarNameByFrameID(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const QString name = PostWindow::qRegisteredResultVarName(q.get(), frame);
+            return name;
+        }
+        return {};
+    }
+
+    // 总帧数=活跃帧全集大小（含派生帧，R 节口径），所以取 ids().size() 而不是
+    // 文件帧数 frames().count()——旧 getTotalFrameCount 同为 getFrameIds().size()。
+    int q3TotalFrameCount(const QString& postName)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const int count = static_cast<int>(q->frames().ids().size());
+            return count;
+        }
+        return 0;
+    }
+
+    double q3FrameTime(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            // 旧口帧不在库返回 0.0（mPostDataBase.cpp:1601），q 侧元数据缺帧同判 0.0
+            const postbridge::FrameMetadata* md = q->frames().metadata(frame);
+            const double t = (md != nullptr) ? md->timeOrFreqValue : 0.0;
+            return t;
+        }
+        return 0.0;
+    }
+
+    // 【2026-11-23 用户口径回退】q3FrameAxisIsFrequency 随模态频率轴读数（Hz 直显）
+    // 退役整体删除：帧元数据 timeOrFreqType 判定无消费方
+
+    bool q3IsDerivedFrame(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const bool derived = q->isDerivedFrame(frame);
+            return derived;
+        }
+        return false;
+    }
+
+    // 该帧变量名表：q=该帧元数据 variables 的文件序全量条目；旧口=该帧 _frameVars
+    // 同序名表。两侧同源（元数据即 _frameVars 搬运产物），known-diff 见报告（R3
+    // 聚合序差条目：跨帧聚合口径的 getAllVariableNames 与 frames().variableNames()
+    // 仅序可能不同——本口是单帧口径，内容序一致）。
+    QStringList q3VariableNamesByFrame(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList vnames;
+            const postbridge::FrameMetadata* md = q->frames().metadata(frame);
+            if (md != nullptr)
+            {
+                for (const auto& v : md->variables)
+                    vnames << QString::fromStdString(v.name);
+            }
+            return vnames;
+        }
+        return {};
+    }
+
+    // 以下变量四口都是"全帧扫描、首帧命中"取数（旧口逐口同构，帧锚口径收成
+    // helpers qFirstVariableEntry）；查无变量旧口返回缺省 0/空表/false，q 侧同判。
+    int q3VariableType(const QString& postName, const QString& var)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const postbridge::FrameVariableMetadata* entry = PostWindow::qFirstVariableEntry(*q, var);
+            const int type = (entry != nullptr) ? entry->varType : 0;
+            return type;
+        }
+        return 0;
+    }
+
+    // 文件 isMag 原值（求解器"计算矢量模"显式矢量标注；变形/向量图变量过滤的
+    // 命名解耦通道，2026-11-25）。查无变量=0。
+    int q3VariableIsMag(const QString& postName, const QString& var)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const postbridge::FrameVariableMetadata* entry = PostWindow::qFirstVariableEntry(*q, var);
+            return (entry != nullptr && entry->isMag) ? 1 : 0;
+        }
+        return 0;
+    }
+
+    QStringList q3VariableCompos(const QString& postName, const QString& var)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList cnames;
+            const postbridge::FrameVariableMetadata* entry = PostWindow::qFirstVariableEntry(*q, var);
+            if (entry != nullptr)
+                cnames = PostWindow::qCompoNamesOf(*entry);
+            return cnames;
+        }
+        return {};
+    }
+
+    // 层表：旧口=_varLayerNames+_varLayerNames1 并集去重（toSet 序不定）；q 侧
+    // helpers qLayerNamesOf 只摊平 layerNames（与 layerNames1 内容通常一致）。两侧
+    // 内容一致、顺序可能不同——探针红如实记 known-diff（中稳组 T1 同款）。
+    QStringList q3VariableLayer(const QString& postName, const QString& var)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QStringList lnames;
+            const postbridge::FrameVariableMetadata* entry = PostWindow::qFirstVariableEntry(*q, var);
+            if (entry != nullptr)
+                lnames = PostWindow::qLayerNamesOf(*entry);
+            return lnames;
+        }
+        return {};
+    }
+
+    bool q3IsVarCompoComplex(const QString& postName, const QString& var, const QString& compo)
+    {
+        //判定规则抽成共享件 qCompoComplexEffective（2026-11-25 派生工况全变量
+        //物化：显示链的复部下拉可用性与引擎取值的复部模式同用一条规则）
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const postbridge::FrameVariableMetadata* entry = PostWindow::qFirstVariableEntry(*q, var);
+            return entry != nullptr && PostWindow::qCompoComplexEffective(*entry, compo);
+        }
+        return false;
+    }
+
+    // 派生帧值块读口（q v1.10 derivedValueInfo 的领取+转调；名字去首尾空白——值块
+    // 的变量/分量名是物化时 trim 过的）：非派生帧/查无=false，info 不动
+    bool q3DerivedValueInfo(const QString& postName, int frame, const QString& var,
+        const QString& compo, postbridge::PostCorpusQuery::DerivedValueInfo* info)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        return q && q->valid()
+            && q->derivedValueInfo(frame, var.trimmed().toStdString(), compo.trimmed().toStdString(), *info);
+    }
+
+    // 复部模式文本是否"实部"（空、"实部"、"Real" 同义——值层 complexPart 接受集）
+    bool q3ComplexTextIsReal(const QString& text)
+    {
+        const QString t = text.trimmed();
+        return t.isEmpty() || t == QStringLiteral("实部") || t == QStringLiteral("Real");
+    }
+
+    /*
+     * 派生帧切变量的守卫与登记（slot_showCloud 与切帧读数链两处同款）。
+     * 派生帧的值在内存值块里（2026-11-25 线性叠加/包络全变量物化后一帧多块，
+     * 块身份=变量+分量；步序列/标量运算仍只有生成变量一块）：
+     *  - 帧上登记的就是请求的变量：放行；
+     *  - 不等但帧上有这个块：补登记（与图例身份治愈同参）并失效渲染侧该帧的
+     *    值缓存，放行——值随登记由 valuesFor 从值块装出，不读文件；
+     *  - 不等且没有这个块：输出窗提示后拦截（调用方保持当前画面）。
+     * 全变量物化时每个变量只取生成时云图选的那一个层/复部（记在块上），请求的
+     * 层/复部与之不同时给"不生效"提示，不拦截。
+     * registeredName=该帧当前登记的变量名（q3ResultVarNameByFrameID）。
+     */
+    bool guardDerivedFrameVariable(const QString& postName, int frame, const QString& varstr,
+        const QString& compostr, const QString& layerstr, const QString& complexstr,
+        bool complexSelectable, const QString& coordinateName, const QString& registeredName)
+    {
+        const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
+        const QString label = expectedResultVarName(varstr, compostr);
+        const bool registered = registeredName == label;
+        postbridge::PostCorpusQuery::DerivedValueInfo info;
+        const bool present = q3DerivedValueInfo(postName, frame, varstr, compostr, &info);
+        if (!registered && !present)
+        {
+            mGlobalSignals::getInstance()->outputMessageSig(2,
+                isChinese ? QStringLiteral("派生工况没有「%1」的结果数据，无法切换。").arg(label)
+                          : QStringLiteral("The derived case has no data of \"%1\"; cannot switch to it.").arg(label),
+                true);
+            return false;
+        }
+        if (!registered)
+        {
+            //用值块自己的名字登记：块匹配是字符串全等，下拉文本带空白时也能命中
+            registerPostBridgeValueSelection(postName, frame, QString::fromStdString(info.variable),
+                QString::fromStdString(info.component), layerstr, complexstr, info.varType, coordinateName);
+            invalidatePostRenderValueCaches(postName, frame);
+        }
+        if (present)
+        {
+            //块上记了层名才比对（步序列/标量运算的块不记层）
+            const QString blockLayer = QString::fromStdString(info.layer);
+            if (!blockLayer.isEmpty() && layerstr != blockLayer)
+                mGlobalSignals::getInstance()->outputMessageSig(2,
+                    isChinese ? QStringLiteral("派生工况的「%1」按层「%2」生成，切换层对它不生效。").arg(label, blockLayer)
+                              : QStringLiteral("Derived case \"%1\" was generated with layer \"%2\"; switching layer has no effect on it.").arg(label, blockLayer),
+                    true);
+            const QString blockMode = QString::fromStdString(info.complexPart);
+            if (complexSelectable && !complexstr.isEmpty()
+                && !(complexstr == blockMode || (q3ComplexTextIsReal(complexstr) && q3ComplexTextIsReal(blockMode))))
+                mGlobalSignals::getInstance()->outputMessageSig(2,
+                    isChinese ? (blockMode.isEmpty()
+                            ? QStringLiteral("派生工况的「%1」按实部生成，切换复部对它不生效。").arg(label)
+                            : QStringLiteral("派生工况的「%1」按复部「%2」生成，切换复部对它不生效。").arg(label, blockMode))
+                              : (blockMode.isEmpty()
+                            ? QStringLiteral("Derived case \"%1\" was generated with the real part; switching complex part has no effect on it.").arg(label)
+                            : QStringLiteral("Derived case \"%1\" was generated with complex part \"%2\"; switching complex part has no effect on it.").arg(label, blockMode)),
+                    true);
+        }
+        return true;
+    }
+
+    // ===== P4-b 活跃组 T2b 换源件：值读/墙/拓扑几何/失效单元族 =====
+    // 口径与上段 T2a 相同：q 就绪走 q 读，q 空（native/vtk 语料、旧格式单文件链）
+    // 回落旧 db 直读保行为；探针只在 q 生效分支挂，旧值=同一 db 的兜底读，
+    // MXPANEL_SHADOW 未开时实参不求值。值族域口径：q 的值行键与旧 _resultDatas
+    // 同域（节点域=连续号、单元域=真实单元号）；行值 q 侧 float 承载、旧链
+    // double（R3 口径 1e-6 容差内，中稳组先例）。
+    // 拓扑族兜底需要帧模型句柄（mPostModelData*），句柄由调用方传 nullptr 安全。
+
+    // QVector3D 摊平成数值表进探针（宏实参里不能用花括号初始化——逗号会切开
+    // 宏参数表；动画面板同款）
+    QVector<double> q3ProbeVec3(const QVector3D& v)
+    {
+        QVector<double> out;
+        out.append(v.x());
+        out.append(v.y());
+        out.append(v.z());
+        return out;
+    }
+
+    // V2CellType 到单元维数的映射（旧 getDimOfCellType 的 q 侧等价表；桥映射
+    // 无档案的 Invalid 按旧 default 分支给 0）
+    int q3V2CellDim(postbridge::V2CellType type)
+    {
+        switch (type)
+        {
+        case postbridge::V2CellType::Vertex:
+            return 0;
+        case postbridge::V2CellType::Line:
+            return 1;
+        case postbridge::V2CellType::Triangle:
+        case postbridge::V2CellType::Quad:
+        case postbridge::V2CellType::QuadraticTriangle:
+        case postbridge::V2CellType::QuadraticQuad:
+            return 2;
+        case postbridge::V2CellType::Tetra:
+        case postbridge::V2CellType::QuadraticTetra:
+        case postbridge::V2CellType::Pyramid:
+        case postbridge::V2CellType::QuadraticPyramid:
+        case postbridge::V2CellType::Wedge:
+        case postbridge::V2CellType::QuadraticWedge:
+        case postbridge::V2CellType::Hexahedron:
+        case postbridge::V2CellType::QuadraticHexahedron:
+            return 3;
+        default:
+            return 0;
+        }
+    }
+
+    // 帧值装载域类型（0 节点/1 单元；未装载=-1）：q=登记值面的 varType，
+    // 与旧 _resultTypes 同源（测量工具/结果路径面板同款先例）
+    int q3FrameResultType(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const int type = q->value(frame).varType();
+            return type;
+        }
+        return -1;
+    }
+
+    // 帧结果值表（键域=值域 id：节点连续号/单元真实号）：q=登记值面 rows
+    //（读云数据时 mIMxdbFile1 逐帧登记，逐帧最值/回看循环里每帧都有登记）；
+    // flag 出参=值域类型（q varType 与旧 _resultTypes 同源）。行值 float 承载
+    // 与旧 double 在 1e-6 相对容差内同值（R3 口径）。
+    QHash<int, double> q3ResultDataByFrameID(const QString& postName, int frame, int& flag)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const auto view = q->value(frame);
+            flag = view.varType();
+            QHash<int, double> values;
+            for (const auto& row : view.rows())
+                values.insert(row.first, double(row.second));
+            int flagOld = -1;
+            return values;
+        }
+        return {};
+    }
+
+    // 帧最值对：旧 getMaxMinByFrameID 返回 <max,min> 且未登记帧缺省 (0,0)；
+    // q 的 minMax 返回 {min,max}，这里翻回旧序、未装载翻回 (0,0) 保序等价
+    QPair<double, double> q3MaxMinByFrame(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            std::pair<float, float> mm{ 0.0f, 0.0f };
+            QPair<double, double> out(0, 0);
+            if (q->value(frame).minMax(mm))
+                out = qMakePair(double(mm.second), double(mm.first));
+            return out;
+        }
+        return QPair<double, double>(0, 0);
+    }
+
+    // 单元节点双层值表形状串（外层单元数/内层总行数）——eleNode 换源探针的
+    // 比对值：双层表逐值比对探针不支持，形状+行数对结构分歧足够敏感（值由
+    // q 口双精度原值承载，与旧链同算式，值漂移风险在 PSB 侧测试钉）
+    QString q3EleNodeTableShape(const QHash<int, QHash<int, double>>& table)
+    {
+        int inner = 0;
+        for (auto it = table.cbegin(); it != table.cend(); ++it)
+            inner += it.value().size();
+        return QString("%1/%2").arg(table.size()).arg(inner);
+    }
+
+    // P4-b 收口批 G2 换源：单元节点值表（eleNodeVals，拾取值标签 PostElementNode
+    // 模式的取值面）改吃 q v1.6 角点双层口——共享件在 MIOFile::
+    // qEleNodeResultDataByFrameID（q 就绪走 elementNodeAt 按登记变量/分量整帧
+    // 读，空态回落 db 保旧格式与标量运算等链的写回产物）。G1 批曾在此留守
+    // db 直读（当时 PSB 无双层口，g1 报告 known-gap 有记录），本批由 v1.6
+    // 接管；showValue/eraseValue 两处同用。
+    QHash<int, QHash<int, double>> q3EleNodeResultDataByFrameID(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const QHash<int, QHash<int, double>> fromQ =
+                MIOFile::qEleNodeResultDataByFrameID(postName, frame);
+            return fromQ;
+        }
+        return {};
+    }
+
+    // 帧失效单元集：q=metadata(frame)->failedElementIds（搬运层 B8 与旧
+    // setLoseElems 同源，动画面板同款）；兜底内部自取帧模型句柄
+    std::set<int> q3LoseElems(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const postbridge::FrameMetadata* md = q->frames().metadata(frame);
+            const std::set<int> lose = (md != nullptr)
+                ? std::set<int>(md->failedElementIds.begin(), md->failedElementIds.end())
+                : std::set<int>{};
+            return lose;
+        }
+        return {};
+    }
+
+    // 单元总数：q 无整库计数小口，按旧 getElementAmount 口径（各部件单元数
+    // 之和）用 parts(frame) 枚举逐部件 elementIds 求和（导出面板同款先例）
+    int q3ElementAmount(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            int eleamount = 0;
+            for (int partId : q->parts(frame))
+                eleamount += static_cast<int>(q->part(frame, partId).elementIds().size());
+            return eleamount;
+        }
+        return 0;
+    }
+
+    // 帧模型就绪判定：旧=帧模型句柄非空（导入期装载成功的帧才注册）；q=帧
+    // 在册（元数据可查）。q 元数据在册面与旧帧表同源（文件帧+活跃派生帧）
+    bool q3FrameModelReady(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const bool ready = (q->frames().metadata(frame) != nullptr);
+            return ready;
+        }
+        return false;
+    }
+
+    // 部件号表：q=parts(frame)（目录序）；旧 getAllPartsIDs 为部件注册序
+    QVector<int> q3AllPartsIds(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QVector<int> partIds;
+            for (int pid : q->parts(frame))
+                partIds.append(pid);
+            return partIds;
+        }
+        return {};
+    }
+
+    // 部件节点真实号表：q=part().nodeIds()（真实号，目录序）；旧 getNodeRealIds
+    // 返回 QSet::toList()（无序表）。两侧集合同源、顺序不同——STL 导出按真实号
+    // 建节点索引表，节点出现顺序只影响导出文件的节点编号次序，不影响几何。
+    // 探针按升序摊平比对集合内容。
+    QList<int> q3NodeRealIdsOfPart(const QString& postName, int frame, int partId)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const std::vector<int> ids = q->part(frame, partId).nodeIds();
+            QList<int> realIds;
+            for (int rid : ids)
+                realIds.append(rid);
+            return realIds;
+        }
+        return {};
+    }
+
+    // 真实号→连续号：q=node().continuousId（查不到=-1）；旧 nodeidmap.value
+    // 查不到缺省 0——拾取点都是有效节点，该缺省分支不可达，差异不构成行为面
+    int q3ContinuousId(const QString& postName, int realId)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const int cId = q->node(realId).continuousId();
+            return cId;
+        }
+        return -1;
+    }
+
+    // 连续号→真实号：q=realIdOf（越界/负号=-1）；旧 _nodedata.ids 直接下标
+    //（越界即崩），q 侧守卫返回 -1 由调用方按查无处理，正常号段逐位一致
+    int q3RealIdOf(const QString& postName, int continuousId)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const int rid = q->realIdOf(continuousId);
+            return rid;
+        }
+        return -1;
+    }
+
+    // P3：GUI 坐标系名 → 值层登记名（全局坐标系=Global；用户系名原样——
+    // 登记层按活跃定义携带内联几何，见 mPostBridgeAttach）
+    QString q3BridgeCoordinateName(const QString& guiName)
+    {
+        return (guiName.isEmpty() || guiName == QString::fromUtf8("全局坐标系"))
+            ? QString("Global") : guiName;
+    }
+
+    // T7 云图"使用跟踪坐标"可用性判定（refreshTrackingCoordGate 与登记调用点
+    // 共用）：委托 hub trackCoordApplicable（2026-11-21 向量图批起单源——
+    // 云图/向量图两面板与读链旋转门共用同一判定）
+    bool q3TrackCoordApplicable(const QString& guiName)
+    {
+        return PostWindow::mPostInfoHub::getInstance()->trackCoordApplicable(guiName);
+    }
+
+    // T7 跟踪维度读缓存身份段（slot_showCloud/slot_changedFrame 的 _readIdentity
+    // 与全帧值域缓存键共用）：开关位 + 锚点集指纹（FNV-1a，count 前缀）——勾/
+    // 撤勾或换拾取部件必换身份重读，防旧值缓存命中
+    QString q3TrackScopeSignature(bool trackActive, const QList<int>& trackNodeIds)
+    {
+        if (!trackActive)
+            return QStringLiteral("trk0");
+        qulonglong h = 1469598103934665603ull;
+        for (int id : trackNodeIds)
+        {
+            const qulonglong v = static_cast<qulonglong>(id);
+            for (int b = 0; b < 4; ++b)
+            {
+                h ^= (v >> (8 * b)) & 0xff;
+                h *= 1099511628211ull;
+            }
+        }
+        return QStringLiteral("trk1.%1.%2").arg(trackNodeIds.size()).arg(h, 0, 16);
+    }
+
+    // 节点坐标（入参=连续号）：q=node(realId).position（初始坐标，与旧
+    // nodeposF/nodeposD 同源）；Vec3 double→QVector3D float 与旧链同折法
+    QVector3D q3Coordinates(const QString& postName, int frame, int continuousId)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const int realId = q->realIdOf(continuousId);
+            QVector3D pos;
+            if (realId >= 0)
+            {
+                MxPostStruct::Vec3 out;
+                if (q->node(realId).position(frame, out))
+                    pos = QVector3D(float(out.x), float(out.y), float(out.z));
+            }
+            return pos;
+        }
+        return {};
+    }
+
+    // 节点初始坐标（入参=真实号，STL 导出链 getVectorById 的 q 对应物）
+    QVector3D q3VectorById(const QString& postName, int frame, int realId)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QVector3D pos;
+            MxPostStruct::Vec3 out;
+            if (q->node(realId).position(frame, out))
+                pos = QVector3D(float(out.x), float(out.y), float(out.z));
+            return pos;
+        }
+        return {};
+    }
+
+    // 单元→部件反查表（真实单元号→部件号）：q 无直接口，扫 parts(frame) 逐部件
+    // elementIds 建整表（O(总单元数) 一次成型）；旧口逐查 cell_rid_to_cid。
+    // 失效单元循环里逐单元反查用整表，避免逐查整表扫描退化为平方级
+    QHash<int, int> q3ElePartMap(const QString& postName, int frame)
+    {
+        QHash<int, int> map;
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            for (int partId : q->parts(frame))
+                for (int rid : q->part(frame, partId).elementIds())
+                    if (!map.contains(rid))
+                        map.insert(rid, partId);   // 首部件命中（旧口遍历序首现同判）
+            return map;
+        }
+        return map;
+    }
+
+    // 单元→部件单查（拾取类少量查询直用；批量循环请改用 q3ElePartMap 整表）
+    int q3PartIdByEleId(const QString& postName, int frame, int eleRid)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            int hit = -1;
+            for (int partId : q->parts(frame))
+            {
+                for (int rid : q->part(frame, partId).elementIds())
+                {
+                    if (rid == eleRid)
+                    {
+                        hit = partId;
+                        break;
+                    }
+                }
+                if (hit >= 0)
+                    break;
+            }
+            return hit;
+        }
+        return -1;
+    }
+
+    // 单元节点连续号表（旧 getElementNodeId 同域同序：按行节点序取连续号；
+    // 行查无=空表）
+    QList<int> q3ElementNodeIds(const QString& postName, int frame,
+        int partId, int eleRid)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            QList<int> nodes;
+            for (const auto& row : q->part(frame, partId).elements())
+            {
+                if (row.rid != eleRid)
+                    continue;
+                for (int c : row.nodes)
+                    nodes.append(c);
+                break;
+            }
+            return nodes;
+        }
+        return {};
+    }
+
+    // 整帧位移表（键=连续号，STL 导出链 getAllDisplacementDataR 对应物）：
+    // q=node().displacement 逐节点摊平（corpus 位移缓存惰性装载一次）；旧表
+    // 只含读入映射过的行、缺行 .value() 缺省 (0,0,0)，q 侧全表零行同值等价
+    QHash<int, QVector3D> q3AllDisplacementDataR(const QString& postName, int frame)
+    {
+        const auto q = MIOFile::findPostCorpusQuery(postName);
+        if (q && q->valid())
+        {
+            const int nodeCount = q->nodeCount();
+            QHash<int, QVector3D> map;
+            for (int cId = 0; cId < nodeCount; ++cId)
+            {
+                const int realId = q->realIdOf(cId);
+                if (realId < 0)
+                    continue;
+                const MxPostStruct::Vec3 d = q->node(realId).displacement(frame);
+                map.insert(cId, QVector3D(float(d.x), float(d.y), float(d.z)));
+            }
+            return map;
+        }
+        return {};
+    }
+
+    // 墙注册表名表（显隐重放块消费）：旧链墙名恒为 "rigidwall_<id>"（动画面板
+    // T0 核实的换算规则），q 侧按 id 键一一对应还原
+    // X1 步骤 2（裁定④）：墙注册/显示链随旧桥退役（渲染侧 appendRigidWallData
+    // 口与墙渲染器整链删除，V2 态墙显示本就恒空）——墙名源恒空表；墙修正批
+    // 从 corpus metadata 重建后在此重接（q.rigidWalls() 名源先例见 git 历史）
+    QStringList q3RigidWallNames(const QString& postName)
+    {
+        Q_UNUSED(postName);
+        return {};
+    }
+
+    // X1 步骤 2（裁定④）：墙注册口随渲染侧 appendRigidWallData 虚口退役——
+    // 墙对象构造/挂代理链整体消亡（V2 态墙显示恒空=现状逐位一致）；墙修正批
+    // 从 corpus metadata 重建渲染链后在此重接（构造先例=q.rigidWalls() 五族
+    // switch，git 历史本函数）
+    void q3AppendRigidWallDatas(const QString& postName,
+        mxr::IPostRendQueryDataProxy* queryProxy)
+    {
+        Q_UNUSED(postName);
+        Q_UNUSED(queryProxy);
+    }
 }
 
-using namespace MechCaseData;
+using namespace CaseData;
 namespace PostWindow
 {
-    MIOFile::mIONativeFile* mPost3DResultPanel::nativeReaderFor(const QString& postFile) const
-    {
-        return _nativeReaders.value(postFile);
-    }
-
-    MIOFile::mIOVtkFile* mPost3DResultPanel::vtkReaderFor(const QString& postFile) const
-    {
-        return _vtkReaders.value(postFile);
-    }
-
-    QString mPost3DResultPanel::initFileFor(const QString& postName) const
-    {
-        return _postInitFiles.value(postName);
-    }
-
-    MIOFile::mIMxdbFile1* mPost3DResultPanel::mxdbOldReaderFor(const QString& postFile)
-    {
-        if (MIOFile::mIMxdbFile1* existing = _mxdbOldReaderPool.value(postFile))
-            return existing;
-        MIOFile::mIMxdbFile1* reader = new MIOFile::mIMxdbFile1();
-        reader->setParent(this);
-        //老格式 getFile() 即 .mxdb0 初始帧文件，池键兼作产品线/精度探测入参
-        reader->setInitFileName(postFile);
-        _mxdbOldReaderPool.insert(postFile, reader);
-        return reader;
-    }
-
-    MIOFile::mMxdbThread* mPost3DResultPanel::mxdbNewReaderFor(const QString& postFile, QPointer<PostData::mPostDataBase> modeldb)
-    {
-        if (MIOFile::mMxdbThread* existing = _mxdbNewReaderPool.value(postFile))
-            return existing;
-        MIOFile::mMxdbThread* reader = new MIOFile::mMxdbThread(postFile, modeldb, this);
-        _mxdbNewReaderPool.insert(postFile, reader);
-        return reader;
-    }
-
-    bool mPost3DResultPanel::isLazyNativeResult(const QString& postFile) const
-    {
-        return nativeReaderFor(postFile) != nullptr;
-    }
-
-    bool mPost3DResultPanel::isLazyVtkResult(const QString& postFile) const
-    {
-        return vtkReaderFor(postFile) != nullptr;
-    }
-
     mPost3DResultPanel::mPost3DResultPanel(QWidget* parent) : mPanelBase(parent)
     {
         _curPostRend = nullptr;
@@ -229,6 +1007,7 @@ namespace PostWindow
         //V1.3：应用渲染=原型 symmetry-execute 恒主色（用户拍板删"待应用高亮"增强，
         //样式统一取共享库 mPrimaryButton/令牌，不再本地 QSS）
         _btnApplyRendering = new MxFunctions::mPrimaryButton("应用渲染");
+        _btnApplyRendering->setObjectName("cloudApplyRendering");	//ui-shot 点分驱动用（变量选择是延迟应用，走查"改下拉→应用渲染"链）
         //三按钮等宽且允许随窄栏压缩（全局 QSS 的 width:80 与文字宽不再是硬下限）
         for (QPushButton* btn : { _btnSavePreset, _btnClearRendering, _btnApplyRendering })
         {
@@ -268,6 +1047,10 @@ namespace PostWindow
         for (QPushButton* btn : { _btnFirstFrame, _btnPreFrame, _btnNextFrame, _btnLastFrame })
         {
             btn->setMinimumSize(QSize(26, 24));
+            //行内并列导航钮：豁免 mountToHost 的 52px 下限适配（R50 mxBtnNoMinCap
+            //同款，理由同注释上方——显式 26 下限四等分字段列，被规范值抬到 52 后
+            //帧导航行最小宽 226，窄栏下把表单顶出折叠块右缘）
+            btn->setProperty("mxBtnNoMinCap", true);
             frameNavLayout->addWidget(btn, 1);
         }
         _comboVariable = new QComboBox();
@@ -292,8 +1075,11 @@ namespace PostWindow
         _changeFold->addRow(new PanelLabel("层"), _comboLayer);
         //复数
         _changeFold->addRow(new PanelLabel("复数"), _comboComplex);
-        //使用角点数据（渲染TODO）
+        //使用角点数据（渲染TODO→2026-11-21 全链接入：结构探测门控
+        // refreshCornerDataGate——mxdb 角点变量名集/native element_nodal 场可勾；
+        //勾选=不平均角点云图，登记携带角点态、值层双层口装载、渲染 ft==2 逐角着色）
         _checkCornerData = new QCheckBox("使用角点数据");
+        _checkCornerData->setEnabled(false);   //初建无变量上下文，首过门控再放开
         //变形系数（内联快捷输入 + 齿轮跳转变形控制面板；等值面接管共享组时隐藏本半区，同原型）
         auto lableDeform = new QLabel("变形系数");
         _editInlineDeformCoef = new QLineEdit();
@@ -375,6 +1161,42 @@ namespace PostWindow
         coordLayout->addWidget(_btnCoordAdd);
         _objectFold->addRow(new PanelLabel("坐标系"), coordRow);
 
+        //P3：选中写 guidata（此前下拉无接线，选中不持久化）；坐标系记录增删改名/类型切换
+        //经全局信号联动刷新候选（保持当前选中）
+        connect(_comboCoordSystem, &QComboBox::currentTextChanged, this, [this](const QString& text) {
+            REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+            if (postRend == nullptr) return;
+            if (mPostGUIData* gd = getCVM->getGUIDataByPostRender(postRend))
+            {
+                gd->_renderCoordSystem = text;
+                // P3：选择同步桥登记层（定义随行/清除）+ 延迟应用（分量切换 markCloudDirty 同口径）
+                mPostInfoHub::getInstance()->syncActiveCoordinateToBridge(text);
+                // A1：柱/球系切换 → 分量下拉显示名按新系类型重映射（查询名不变）
+                const QString keepQuery = componentQueryText(_comboComponent->currentText());
+                _comboComponent->blockSignals(true);
+                _comboComponent->clear();
+                QStringList remapCompos;
+                remapCompos.reserve(gd->_cloudCompos.size());
+                for (const QString& cn : gd->_cloudCompos)
+                    remapCompos << componentDisplayText(cn);
+                _comboComponent->addItems(remapCompos);
+                _comboComponent->setCurrentText(componentDisplayText(keepQuery));
+                _comboComponent->blockSignals(false);
+                markCloudDirty();
+                // T7：跟踪坐标门随坐标系选择刷新（直角系才可勾；程序性撤勾经
+                // toggled 槽清 guidata+再标脏）
+                refreshTrackingCoordGate();
+            }
+            });
+        connect(MechCommon::mMechGlobalSignals::getInstance(),
+            &MechCommon::mMechGlobalSignals::createUpdateCoordinateSig,
+            this, [this](bool, int) {
+                refreshCoordSystemCandidates(false);
+                // T7：记录可被编辑改类型（同名直角→柱/球），候选刷新不动选中
+                // 文本时 currentTextChanged 不发——门在此兜底刷新
+                refreshTrackingCoordGate();
+            });
+
         //组尾双列区（原型 coordinate-flags tail-check-composite）：使用跟踪坐标 | 边中点值
         _checkTrackingCoord = new QCheckBox("使用跟踪坐标");
         _checkMidsideValues = new QCheckBox("边中点值");
@@ -442,6 +1264,7 @@ namespace PostWindow
         /********************图例（V1.3 更名，原"图例和标签"；信息标签行用户定案保留）********************/
         FoldSection* rangeFold = new FoldSection("图例", this);
         _comboRangeMode = new QComboBox();
+        _comboRangeMode->setObjectName("comboRangeMode");	//ui-shot 点分驱动用（切图例模式）
         _comboRangeMode->addItems({ "所有部件", "显示部件" });
         //最大/最小值行=图例边界行（输入+复位+显隐，库 mLegendBoundRow；
         //复位恢复当前帧原始值域、眼睛独立控制极值显隐——语义沿用原三联行）
@@ -487,13 +1310,17 @@ namespace PostWindow
         refreshLegendBoundEditState();	//初始逐帧档=不可编辑（含复位；眼睛独立）
         /********************样式（并入图例）********************/
         //插值阶数（V1.3 拆三行：阶数独立行；平滑方式/分布方式各为二选一单选组，原型 vp-contour-binary）
-        _spinOrder = new QSpinBox();
+        //2026-11-20 用户定案：界面隐藏阶数行。控件保留为隐形取值器（默认 9；
+        //guidata 往返/setDefaultDiscreteOrder/slot_discreteOrder 链路原样），仅不再
+        //入表单——沿用向量图 _btnObjectScope 隐形控制器口径（挂父对象接管所有权
+        //+显式 hide，防无布局子件随面板显示）
+        _spinOrder = new QSpinBox(this);
+        _spinOrder->hide();
         _spinOrder->setMinimum(2);
         _spinOrder->setMaximum(30);
         _spinOrder->setSingleStep(1);
         _spinOrder->setValue(9);
         connect(_spinOrder, SIGNAL(valueChanged(int)), this, SLOT(slot_discreteOrder(int)));
-        rangeFold->addRow(new PanelLabel("插值阶数"), _spinOrder);
 
         _interpSmoothChoice = new MxFunctions::mChoiceGroup({ "平滑", "离散" }, this);
         connect(_interpSmoothChoice, &MxFunctions::mChoiceGroup::currentTextChanged,
@@ -675,9 +1502,8 @@ namespace PostWindow
             if (postRend->getPostRender()->playbackState() == mxr::PlaybackState::Playing) return;
             if (isRealtimeAnimPlaying()) return;
             auto postRender = postRend->getPostRender();
-            mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postRend->getPostDataName());
-            mPostGUIData* guidata = postDB != nullptr ? getCVM->getGUIDataByPostRender(postRend) : nullptr;
-            if (postDB != nullptr && guidata != nullptr
+            mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
+            if (guidata != nullptr
                 && postRender->displayMode() != mxr::DisplayMode::ParametricAnimation
                 && _comboFrame->count() > 0)
             {
@@ -688,7 +1514,7 @@ namespace PostWindow
                     {
                         const QString itemText = _comboFrame->itemText(i);
                         const QString itemFrameName = itemText.contains(":") ? itemText.split(":").at(0) : itemText;
-                        if (postDB->getFrameNumByCaseAndFrameName(guidata->_cloudCase, itemFrameName) == sessionFi)
+                        if (q3FrameNumByCaseAndFrameName(postRend->getPostDataName(), guidata->_cloudCase, itemFrameName) == sessionFi)
                         {
                             if (i != guidata->_cloudFrameIndex)
                                 guidata->_cloudFrameIndex = i;
@@ -765,6 +1591,10 @@ namespace PostWindow
             mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
             if (guidata == nullptr) return;
             guidata->_useCornerData = checked;
+            //2026-11-21 接入：角点态改变读数身份与值装载口径，延迟到"应用渲染"
+            //生效（对齐分量/层/磨平的 markCloudDirty 口径；可用性门的程序性撤勾
+            //同样经此回默认显示）
+            markCloudDirty();
             });
         connect(_checkTrackingCoord, &QCheckBox::toggled, this, [this](bool checked) {
             REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
@@ -772,6 +1602,17 @@ namespace PostWindow
             mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
             if (guidata == nullptr) return;
             guidata->_useTrackingCoord = checked;
+            //2026-11-21 接入：跟踪态改变值层坐标系口径（静态→随动），延迟到
+            //"应用渲染"生效（对齐角点数据 markCloudDirty 口径；可用性门的
+            //程序性撤勾同样经此回静态系显示）
+            markCloudDirty();
+            //等值面接管期自动触发（2026-11-21 跟踪坐标向量图批）：共享组被等值面
+            //持有时，云图操作条（"应用渲染"按钮）不可达——直接整幅重绘源视口云图
+            //走权威链（登记+失效+图例同步+cloudRedrawnSig 等值面重提取），勾完拖
+            //阈值滑块立即是新坐标系下的值。接管态判据=对象组已 reparent 出本面板
+            //（takeSharedSections 的 insertWidget 会改 parentWidget）
+            if (_objectFold != nullptr && _objectFold->parentWidget() != this)
+                drawCloudMapIfApplied();   //云图未应用时保持模型颜色显示（不冒云图）
             });
 
         //数据处理
@@ -809,7 +1650,10 @@ namespace PostWindow
         connect(_btnLabelHide, &QPushButton::clicked, this, &mPost3DResultPanel::slot_labelHide);
         connect(_btnLabelReset, &QPushButton::clicked, this, &mPost3DResultPanel::slot_labelReset);
         connect(_btnLabelCustom, &QPushButton::clicked, this, &mPost3DResultPanel::slot_labelCustom);
-        this->setMinimumWidth(300);
+        //（原 this->setMinimumWidth(300) 已删，2026-11-27 云图窄栏裁切排查：与
+        //"Info dock 最小宽 280 + 本面板窄栏自适应"现行设计矛盾——面板最小宽钉
+        //300 后 dock 拖到 280~300 区间整幅右缘被裁 0~20px；下限回归内容最小宽，
+        //由 dock 侧 280 兜底）
 
     }
 
@@ -933,7 +1777,9 @@ namespace PostWindow
                 .arg(MxFunctions::UiPalette::textHex()).arg(MxFunctions::UiMetrics::bodyFontSize())
                 .arg(MxFunctions::UiPalette::disabledHex()));
             edit->setValidator(new QRegularExpressionValidator(
-                QRegularExpression(QStringLiteral("^-?[0-9.]*$")), edit));   //允许负数和小数
+                //任意实数：负号/小数点/科学计数法（1.5、-0.25、3e-2 均可；回填 'g' 格
+                //式可能带 e 记法，键入中间态靠 PartialMatch 放行）
+                QRegularExpression(QStringLiteral("^-?[0-9]*\\.?[0-9]*([eE][-+]?[0-9]*)?$")), edit));
             connect(edit, SIGNAL(returnPressed()), this, SLOT(slot_setLightPosition()));
             edit->setEnabled(false);   //默认"跟随"，坐标框禁用（仅固定启用）
             coordLay->addWidget(edit, 1);
@@ -1008,13 +1854,10 @@ namespace PostWindow
 
             REBUILD_PostRend* postRend = _curPostRend;
             if (postRend == nullptr) return false;
-            QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-            if (postDB == nullptr) return false;
-            QString postname = postDB->getName();
-            postRend->setPostDataName(postname);
-
-            QString viewName = _curPostRend->getViewportName();
-            update3DResultPanel(viewName);
+            // X1 件2：caseid→库名映射随 db 库族退役无源（旧 getPostDatabase(int) 语义）。
+            // 有名键的活链走导入收尾侧（slot_postResultImported 按名登记）；本分支保持
+            // 1d-D 以来的既成行为：库不可得即按失败返回。
+            return false;
         }
         return true;
     }
@@ -1026,6 +1869,116 @@ namespace PostWindow
         _caseId = caseId;
 
         readPostResultFile();
+    }
+
+    int mPost3DResultPanel::currentCoordinateType() const
+    {
+        //当前渲染坐标系类型：按 guidata 选中名查面板记录（全局/未定义/直角=0）
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend == nullptr) return 0;
+        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
+        if (guidata == nullptr) return 0;
+        const QString csName = guidata->_renderCoordSystem;
+        if (csName.isEmpty() || csName == QString::fromUtf8("全局坐标系"))
+            return 0;
+        double origin[3];
+        double axes[9];
+        int typeIdx = 0;
+        return mPostInfoHub::getInstance()->coordinateDefinitionByName(csName, origin, axes, typeIdx)
+            ? typeIdx : 0;
+    }
+
+    //色表标题统一出口：云图三条绘制链（slot_showCloud/slot_setMostValue/
+    //slot_changedFrame）与向量图 apply/clear 共用。仲裁口径=谁接管色条谁署名：
+    //向量图数值着色档（arrowType==1，引擎 applyVectorRangeSnapshotInternal 同
+    //条件接管色条数值域）期间标题写向量变量+分量后缀（着色值=矢量模或所选
+    //分量值——2026-11-26 分量批，Mag=模长旧行为；分量显示名走 A1 共享映射，
+    //坐标系类型按传入 guidata 解析，不依赖云图面板 _curViewName）；自定义通道
+    //色为纯色箭头不接管色条，标题维持云图变量
+    void mPost3DResultPanel::applyColorTableTitle(mxr::REBUILD_PostRender* postRender, MechPreData::mPostGUIData* guidata)
+    {
+        if (postRender == nullptr || guidata == nullptr)
+            return;
+        QString title;
+        if (guidata->_vectorPlotActive && guidata->_vectorPlotArrowType == 1
+            && !guidata->_vectorPlotVarName.isEmpty())
+        {
+            int coordType = 0;
+            const QString csName = guidata->_renderCoordSystem;
+            if (!csName.isEmpty() && csName != QString::fromUtf8("全局坐标系"))
+            {
+                double origin[3];
+                double axes[9];
+                int typeIdx = 0;
+                if (mPostInfoHub::getInstance()->coordinateDefinitionByName(csName, origin, axes, typeIdx))
+                    coordType = typeIdx;
+            }
+            title = guidata->_vectorPlotVarName + QStringLiteral(" - ")
+                + componentDisplayTextByCoordType(guidata->_vectorPlotCompoName, coordType);
+        }
+        else
+        {
+            title = guidata->_cloudVarName;
+            if (!guidata->_cloudCompo.isEmpty())
+                title += " - " + componentDisplayText(guidata->_cloudCompo);
+            if (!guidata->_cloudLayerName.isEmpty())
+                title += " : " + guidata->_cloudLayerName;
+        }
+        postRender->getColorTableWindow()->SetTitle(0, "MxSim");
+        postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
+    }
+
+    QString mPost3DResultPanel::componentDisplayText(const QString& queryName) const
+    {
+        //A1：仅映射文件分量名（值层 gate 集）；Mag/Mises/Pressure 等其余名原样
+        //（2026-11-26 映射表提升 mPostCorpusUiHelpers 共享件，向量图分量行同源，此处薄委托）
+        return componentDisplayTextByCoordType(queryName, currentCoordinateType());
+    }
+
+    QString mPost3DResultPanel::componentQueryText(const QString& displayName) const
+    {
+        //A1 反查：按当前系类型逆向（非映射名/Mag 等原样返回；映射表内无歧义）
+        const int t = currentCoordinateType();
+        if (t == 1) {
+            if (displayName == "R") return "X";
+            if (displayName == "T") return "Y";
+            if (displayName == "RR") return "XX";
+            if (displayName == "TT") return "YY";
+            if (displayName == "RT") return "XY";
+            if (displayName == "TZ") return "YZ";
+            if (displayName == "RZ") return "XZ";
+        } else if (t == 2) {
+            if (displayName == "R") return "X";
+            if (displayName == "T") return "Y";
+            if (displayName == "P") return "Z";
+            if (displayName == "RR") return "XX";
+            if (displayName == "TT") return "YY";
+            if (displayName == "PP") return "ZZ";
+            if (displayName == "RT") return "XY";
+            if (displayName == "TP") return "YZ";
+            if (displayName == "RP") return "XZ";
+        }
+        return displayName;
+    }
+
+    void mPost3DResultPanel::refreshCoordSystemCandidates(bool restoreFromGuidata)
+    {
+        //P3：候选=全局+用户坐标系记录（hub 单一源=坐标系面板会话记录）；
+        //restore 按持久值恢复选中，联动刷新保持当前选中（候选消失回全局）
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        mPostGUIData* guidata = (postRend != nullptr) ? getCVM->getGUIDataByPostRender(postRend) : nullptr;
+        const QString persisted = (restoreFromGuidata && guidata != nullptr)
+            ? guidata->_renderCoordSystem : QString();
+        const QString selected = mPostInfoHub::fillCoordSystemCombo(_comboCoordSystem, persisted);
+
+        //候选快照与选中同步 guidata（会话持久；值未变等值写）
+        if (guidata != nullptr)
+        {
+            guidata->_cloudCoordinateNames = mPostInfoHub::getInstance()->coordinateCandidateNames();
+            guidata->_renderCoordSystem = selected;
+        }
+        // P3：记录联动刷新后活跃定义复核（轴系编辑/改名后定义随行更新）
+        mPostInfoHub::getInstance()->syncActiveCoordinateToBridge(selected);
     }
 
     void mPost3DResultPanel::update3DResultPanel(QString viewname)
@@ -1043,11 +1996,6 @@ namespace PostWindow
         }
 
         QString postName = rebuildPostRend->getPostDataName();
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-        {
-            return;
-        }
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
@@ -1080,9 +2028,14 @@ namespace PostWindow
 
         //获取所有工况（分析工况在前 + 派生工况拼接在后——D5 修订：派生工况进
         //当前视口下拉；getAllCaseNames 排除派生，其余消费方零感知）
-        QStringList cnames = modeldb->getAllCaseNames();
-        cnames.removeAll(QString()); // 无工况帧（如新版格式无变量的初始帧）不进工况下拉
-        const QStringList derivedCnames = modeldb->getDerivedCaseNames();
+        // 数据源=我们的 q 链（q3AllCaseNames/q3DerivedCaseNames，T 系换源）；
+        // 行为=团队的空工况过滤（团队进账：新版格式无变量的初始帧 caseName 为空，
+        // 不滤会以空串进工况下拉，帧名"1"与首个结果帧在 getFrameNumByCaseAndFrameName
+        // 撞车导致切首帧变量表被解析到初始帧只剩 SolidColor）——q3 返回值与旧
+        // getAllCaseNames 同形，空串过滤对其同样成立
+        QStringList cnames = q3AllCaseNames(postName);
+        cnames.removeAll(QString());
+        const QStringList derivedCnames = q3DerivedCaseNames(postName);
         for (const QString& derived : derivedCnames)
         {
             if (!cnames.contains(derived))
@@ -1099,8 +2052,13 @@ namespace PostWindow
         // 这里手动触发工况选择，使后续帧、变量级联刷新。
         if (!cnames.isEmpty())
             slot_chooseCase(cnames.first());
-        //级联为手动调用（sender 非帧下拉），延迟口径下只记脏不绘——此处显式整幅重绘，
-        //保持旧版"导入/新建/批量恢复后首显"行为（时序同旧版：级联→绘制→FitView）
+        //导入/新建/批量恢复后首显（时序同旧版：级联→绘制→FitView）。2026-11-23
+        //模型颜色工具栏批：有无历史云图变量都经 drawCloudMap 同一入口——
+        //_cloudRenderApplied 为真（会话恢复用户已应用的云图）=恢复云图；为假
+        //（新导入，或存量会话 SolidColor 旧值）=slot_showCloud 的 plainModelColor
+        //判据分流为模型颜色显示（仍走完整绑帧链几何上屏，按工具栏当前模式着色；
+        //旧版此步默认选中 SolidColor 伪变量等价于此）。云图由用户点"应用渲染"/
+        //选变量再出
         drawCloudMap();
 
         //更新三维结果菜单栏
@@ -1127,11 +2085,6 @@ namespace PostWindow
         }
 
         QString postName = rebuildPostRend->getPostDataName();
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-        {
-            return;
-        }
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
@@ -1141,8 +2094,8 @@ namespace PostWindow
         }
 
         //工况列表 = 分析工况 + 派生工况（口径同 update3DResultPanel 填充点）
-        QStringList cnames = modeldb->getAllCaseNames();
-        const QStringList derivedCnames = modeldb->getDerivedCaseNames();
+        QStringList cnames = q3AllCaseNames(postName);
+        const QStringList derivedCnames = q3DerivedCaseNames(postName);
         for (const QString& derived : derivedCnames)
         {
             if (!cnames.contains(derived))
@@ -1166,6 +2119,103 @@ namespace PostWindow
         guidata->_cloudCases = cnames;
         //重灌在信号阻塞下完成，手动触发工况级联：帧表/变量重建→标准绘制链接管
         slot_chooseCase(caseName);
+    }
+
+    bool mPost3DResultPanel::applyCloudSelection(const QString& viewname, const QString& caseName,
+        const QString& frameName, const QString& varName,
+        const QString& compoName, const QString& layerName,
+        const QString& complexName, bool markMaxMin)
+    {
+        //工况级联（内含视口守卫/帧表重建/首帧标准链；caseName 无效时不动作，
+        //靠下拉回读判失败——selectCaseByName 自身静默返回）
+        selectCaseByName(viewname, caseName);
+        if (_comboCase->currentText() != caseName)
+        {
+            mGlobalSignals::getInstance()->outputMessageSig(
+                QString("applyCloudSelection：工况 %1 不在当前结果中").arg(caseName), true);
+            return false;
+        }
+
+        //帧：按显示名":"前缀（工况内 1 起序号）匹配；空=保持级联后的首帧
+        if (!frameName.isEmpty())
+        {
+            const QString wantToken = frameName.contains(":") ? frameName.split(":").at(0) : frameName;
+            int frameIdx = -1;
+            for (int i = 0; i < _comboFrame->count(); ++i)
+            {
+                const QString t = _comboFrame->itemText(i);
+                const QString token = t.contains(":") ? t.split(":").at(0) : t;
+                if (token == wantToken) { frameIdx = i; break; }
+            }
+            if (frameIdx < 0)
+            {
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QString("applyCloudSelection：帧 %1 不在工况 %2 帧表内").arg(frameName, caseName), true);
+                return false;
+            }
+            _comboFrame->blockSignals(true);
+            _comboFrame->setCurrentIndex(frameIdx);
+            _comboFrame->blockSignals(false);
+            slot_chooseFrame(_comboFrame->itemText(frameIdx));
+        }
+
+        //变量：查无即失败（后续分量/层列表都挂在它上）；空=保持现状
+        if (!varName.isEmpty())
+        {
+            const int varIdx = _comboVariable->findText(varName);
+            if (varIdx < 0)
+            {
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QString("applyCloudSelection：变量 %1 不在当前帧变量表内").arg(varName), true);
+                return false;
+            }
+            _comboVariable->blockSignals(true);
+            _comboVariable->setCurrentIndex(varIdx);
+            _comboVariable->blockSignals(false);
+            slot_chooseVariable(varName);
+        }
+
+        //分量/层/复数：blockSignals 选中后手动触发对应槽（槽内"记脏"，统一由
+        //应用渲染收口）；查无保持变量默认选择不算失败（仍是有效云图）
+        auto driveCombo = [this](QComboBox* combo, const QString& text,
+            void (mPost3DResultPanel::* chooseSlot)(const QString&)) {
+            if (text.isEmpty() || combo->findText(text) < 0)
+                return;
+            const int idx = combo->findText(text);
+            combo->blockSignals(true);
+            combo->setCurrentIndex(idx);
+            combo->blockSignals(false);
+            (this->*chooseSlot)(text);
+        };
+        driveCombo(_comboComponent, compoName, &mPost3DResultPanel::slot_chooseCompo);
+        driveCombo(_comboLayer, layerName, &mPost3DResultPanel::slot_chooseLayer);
+        driveCombo(_comboComplex, complexName, &mPost3DResultPanel::slot_chooseComplex);
+
+        //图例最值标注（Max/Min 两侧分头发下发+持久化，口径同 slot_setPositionVisible，
+        //后者依赖 sender() 区分行只能在此独立实现）
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend != nullptr)
+        {
+            if (auto postRender = postRend->getPostRender())
+            {
+                mxr::MinMaxLabelParams mmMax;
+                mmMax.updateMask = mxr::MinMaxLabelParams::Mask_Max;
+                mmMax.maxVisible = markMaxMin;
+                PostCommon::ensureUpdateSceneObject(postRender.get(), mmMax);
+                mxr::MinMaxLabelParams mmMin;
+                mmMin.updateMask = mxr::MinMaxLabelParams::Mask_Min;
+                mmMin.minVisible = markMaxMin;
+                PostCommon::ensureUpdateSceneObject(postRender.get(), mmMin);
+            }
+            if (mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend))
+            {
+                guidata->_cloudShowMaxLine = markMaxMin;
+                guidata->_cloudShowMinLine = markMaxMin;
+            }
+        }
+
+        slot_applyRendering();
+        return true;
     }
 
     bool mPost3DResultPanel::readPostResultFile()
@@ -1220,7 +2270,7 @@ namespace PostWindow
         {
             if (name.trimmed().isEmpty())
                 continue;
-            if (MIOFile::mIOVtkFile::isVtkFile(name))
+            if (isVtkResultFile(name))
                 vtkFiles.append(name.trimmed());
             else
                 others.append(name);
@@ -1236,10 +2286,45 @@ namespace PostWindow
         versions.insert(0xA1B1C601, 0);
         versions.insert(0xA1B1C602, 0);
 
-        //读文件指针
+        // 原生求解器结果分类（原 mIONativeFile::tryGetNativeSelection 规则收拢）：
+        // 唯一 native 文件 + 可选唯一 .bdf 伴随网格；d3plot01..NN 族续文件忽略
+        //（主文件会带全族）；多 native/多 bdf = 分类失败落后续分支。
         QString nativeFile;
         QString bdfFile;
-        if (MIOFile::mIONativeFile::tryGetNativeSelection(others, &nativeFile, &bdfFile))
+        bool nativeSelection = false;
+        bool nativeSelectionFailed = false;
+        for (const QString& name : others)
+        {
+            if (name.trimmed().isEmpty())
+                continue;
+            const QFileInfo fileInfo(name.trimmed());
+            const QString fileName = fileInfo.fileName();
+            const bool isD3plotFamily = fileName.size() >= 7 && fileName.size() <= 9
+                && fileName.left(6).compare(QStringLiteral("d3plot"), Qt::CaseInsensitive) == 0
+                && std::all_of(fileName.mid(6).cbegin(), fileName.mid(6).cend(),
+                    [](const QChar& c) { return c.isDigit(); });
+            if (isNativeResultFile(name))
+            {
+                if (!nativeFile.isEmpty())
+                    nativeSelectionFailed = true;
+                else
+                    nativeFile = QDir::cleanPath(fileInfo.absoluteFilePath());
+            }
+            else if (isD3plotFamily)
+            {
+                // 族续文件忽略
+            }
+            else if (fileInfo.suffix().compare(QStringLiteral("bdf"), Qt::CaseInsensitive) == 0
+                || fileInfo.suffix().compare(QStringLiteral("nas"), Qt::CaseInsensitive) == 0)
+            {
+                if (!bdfFile.isEmpty())
+                    nativeSelectionFailed = true;
+                else
+                    bdfFile = QDir::cleanPath(fileInfo.absoluteFilePath());
+            }
+        }
+        nativeSelection = !nativeSelectionFailed && !nativeFile.isEmpty();
+        if (nativeSelection)
         {
             //显式传入的伴随网格优先于paths里多选的.bdf（服务接口modelFilePath透传）
             const QString effectiveBdf = modelFilePath.isEmpty()
@@ -1294,13 +2379,13 @@ namespace PostWindow
         //if (postRend == nullptr)
         //	return;
         //QString oldName = postRend->getPostDataName();
-        //QPointer<mPostDataBase> dp = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(oldName);
+        //QPointer<mPostDataBase> dp = postDbByName(oldName);
         //if (dp != nullptr)
         //{
         //	if (postRend != nullptr)
         //	{
         //		oldName = postRend->getPostDataName();
-        //		QPointer<mPostDataBase> dp = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(oldName);
+        //		QPointer<mPostDataBase> dp = postDbByName(oldName);
         //		if (dp != nullptr)
         //		{
         //			if (oldName != postName)
@@ -1343,7 +2428,7 @@ namespace PostWindow
 
         //}
 
-        //QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
+        //QPointer<mPostDataBase> modeldb = postDbByName(postName);
         //int frameId = 1;
         //QString viewName = postRend->getViewportName();
 
@@ -1370,117 +2455,75 @@ namespace PostWindow
     bool mPost3DResultPanel::importNativeFile(const QString& filename,
         const QString& explicitBdfFile)
     {
-        QFileInfo fileInfo(filename);
-        const QString resultFile = QDir::cleanPath(fileInfo.absoluteFilePath());
-        const QString suffix = fileInfo.suffix().toLower();
-        const bool isD3plot = fileInfo.fileName().compare(QStringLiteral("d3plot"), Qt::CaseInsensitive) == 0;
-        const bool isNative = suffix == QStringLiteral("op2") ||
-                              suffix == QStringLiteral("rst") ||
-                              suffix == QStringLiteral("rth") ||
-                              suffix == QStringLiteral("odb") ||
-                              suffix == QStringLiteral("h3d") ||
-                              isD3plot;
-        if (!fileInfo.exists() || !isNative)
-            return false;
-        if (MIOFile::mIONativeFile* existing = nativeReaderFor(resultFile))
-        {
-            if (existing->isModelAlive())
-                return true;   //同文件且原实例仍在：沿用既有reader（同文件多实例暂不支持，第二棵树无数据）
-            //悬空reader（所属模型已删，如mtime"删旧重建"）：废弃后走全新导入，
-            //否则重建实例被去重早退挡住、静默拿不到结果数据
-            _nativeReaders.remove(resultFile);
-            _nativeReaderOwner.remove(existing);
-            if (existing->isRunning())
-                existing->wait();   //极端时序兜底：首次导入尚未完成模型即被删
-            existing->deleteLater();
-        }
-
-        // OP2 伴随 BDF：显式传入优先，否则沿用旧候选规则探测；找不到不阻断，
-        // 交由库自行探测（OP2 内嵌几何或同目录 .bdf/.nas），均无才在读取线程报错
-        QString bdfFile;
-        if (suffix == QStringLiteral("op2"))
-        {
-            if (explicitBdfFile.isEmpty())
-            {
-                bdfFile = MIOFile::mIONativeFile::findCompanionBdf(resultFile);
-            }
-            else
-            {
-                //显式伴随网格同步校验：不存在/后缀非法直接失败（上层回滚模型树，
-                //服务调用方经syncErrorDetail感知、showPostResult重建重放返回InvalidKey）
-                //——留到读取线程才失败的话key已返回，只能靠异步回滚作废key
-                const QFileInfo bdfInfo(explicitBdfFile);
-                const QString bdfSuffix = bdfInfo.suffix().toLower();
-                if (!bdfInfo.exists() ||
-                    (bdfSuffix != QStringLiteral("bdf") && bdfSuffix != QStringLiteral("nas")))
-                {
-                    const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-                    mGlobalSignals::getInstance()->outputMessageSig(2, isChinese
-                        ? QStringLiteral("OP2伴随网格文件不存在或不是.bdf/.nas：%1").arg(explicitBdfFile)
-                        : QStringLiteral("OP2 companion mesh file does not exist or is not .bdf/.nas: %1").arg(explicitBdfFile),
-                        true);
-                    return false;
-                }
-                bdfFile = QDir::cleanPath(bdfInfo.absoluteFilePath());
-            }
-        }
-
+        // 2026-11 native 重启（0.3.13 适配，X1 断供解除）：read_result 工作线程 →
+        // PostSourceBridge 商软桥 → corpus 会话三登记（NativeReadersIO/mIONativeFile，
+        // 镜像 importNewFile 的线程编排；旧 mPost* 写者形态不复活——00 决策 J2）。
         QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
-        QPointer<mPostDataBase> modeldbs = new mPostDataBase(resultFile);
-        modeldbs->setCaseId(_caseId);
-        getCVM->getModelData()->addPhysicalFieldP(modeldbs);
-
-        MIOFile::mIONativeFile* reader = new MIOFile::mIONativeFile(resultFile, bdfFile, modeldbs, this);
-        _nativeReaders.insert(resultFile, reader);
-        //捕获宿主模型：读取线程内的解析失败发生在本函数返回之后，届时当前模型可能
-        //已漂移，失败分支按捕获ID删库/通知（见 slot_nativeThreadFinished）
-        _nativeReaderOwner.insert(reader, getCVM->getModelData()->getModelDataID());
-        connect(reader, &MIOFile::mIONativeFile::finishedNativeFileSig,
-            this, &mPost3DResultPanel::slot_nativeThreadFinished);
-        reader->start();
+        auto* nativeImport = new MIOFile::mIONativeFile(filename, explicitBdfFile, this);
+        //捕获宿主模型（同 _mxdbThreadOwner：失败分支按捕获ID操作，防切模型漂移）
+        _nativeImportOwner.insert(nativeImport, getCVM->getModelData()->getModelDataID());
+        connect(nativeImport, &MIOFile::mIONativeFile::finished,
+                this, &mPost3DResultPanel::slot_nativeImportFinished);
+        nativeImport->start();
         return true;
+    }
+
+    void mPost3DResultPanel::slot_nativeImportFinished()
+    {
+        // 编排口径同 slot_mxdbThreadFinished：失败发归属失败通知；成功发
+        // finishedReadPostFileSig(postname) 驱动下游树/面板（值面全部经
+        // findPostCorpusQuery/帧表登记处消费）
+        auto* nativeImport = qobject_cast<MIOFile::mIONativeFile*>(sender());
+        if (nativeImport == nullptr)
+        {
+            QApplication::restoreOverrideCursor();
+            return;
+        }
+        if (!nativeImport->isReadSuccess())
+        {
+            const int ownerID = _nativeImportOwner.value(nativeImport, -1);
+            _nativeImportOwner.remove(nativeImport);
+            nativeImport->exit();
+            nativeImport->wait();
+            nativeImport->deleteLater();
+            QApplication::restoreOverrideCursor();
+            emit MechCommon::mMechGlobalSignals::getInstance()->postResultImportFailedSig(ownerID);
+            return;
+        }
+        const QString postname = nativeImport->getModelName();
+        _finishedImportOwnerID = _nativeImportOwner.value(nativeImport, -1);
+        _nativeImportOwner.remove(nativeImport);
+        nativeImport->exit();
+        nativeImport->wait();
+        nativeImport->deleteLater();
+
+        QString str = postname;
+        //读取后处理文件完成
+        emit finishedReadPostFileSig(str);
+        mGlobalSignals::getInstance()->setProgressBarValue(100);
+        QApplication::restoreOverrideCursor();
     }
 
     bool mPost3DResultPanel::importVtkFile(const QStringList& filenames)
     {
-        if (filenames.isEmpty())
-            return false;
-        // 组键 = 排序后首文件规范化路径（帧序同时在此确定）
-        const QStringList series = MIOFile::mIOVtkFile::sortAsSeries(filenames);
-        const QString resultFile = QDir::cleanPath(QFileInfo(series.first()).absoluteFilePath());
-        if (MIOFile::mIOVtkFile* existing = vtkReaderFor(resultFile))
-        {
-            if (existing->isModelAlive())
-                return true;   //同组文件且原实例仍在：沿用既有reader（语义同 native 链路）
-            _vtkReaders.remove(resultFile);
-            _vtkReaderOwner.remove(existing);
-            if (existing->isRunning())
-                existing->wait();
-            existing->deleteLater();
-        }
-
-        QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
-        QPointer<mPostDataBase> modeldbs = new mPostDataBase(resultFile);
-        modeldbs->setCaseId(_caseId);
-        getCVM->getModelData()->addPhysicalFieldP(modeldbs);
-
-        MIOFile::mIOVtkFile* reader = new MIOFile::mIOVtkFile(series, modeldbs, this);
-        _vtkReaders.insert(resultFile, reader);
-        //捕获宿主模型（同 _nativeReaderOwner：失败分支按捕获ID删库/通知）
-        _vtkReaderOwner.insert(reader, getCVM->getModelData()->getModelDataID());
-        connect(reader, &MIOFile::mIOVtkFile::finishedVtkFileSig,
-            this, &mPost3DResultPanel::slot_vtkThreadFinished);
-        reader->start();
-        return true;
+        // X1 断供窗口（P4-b 收口批）：VTK 结果导入链（mIOVtkFile/VtkDataBuilder）
+        // 随 mPost* 退役整体下线，入口保留报错（口径同 importNativeFile）。
+        // W3/W4 恢复点见 x1-report.md §四。
+        Q_UNUSED(filenames);
+        const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
+        mGlobalSignals::getInstance()->outputMessageSig(2, isChinese
+            ? QStringLiteral("VTK 结果文件导入暂不可用，将在后续版本恢复。")
+            : QStringLiteral("VTK result file import is temporarily unavailable and will be restored in a later version."),
+            true);
+        return false;
     }
 
     bool mPost3DResultPanel::importNewFile(const QString& filename, bool notifyScanHint)
     {
         QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
-        //重导同文件：摘除池内旧 reader（其 modeldb 已随旧库删除而悬空，沿用只会读取失败）
+        //重导同文件：摘除池内旧 reader（其句柄/内部态随旧导入失效，沿用只会读取失败）
         if (MIOFile::mMxdbThread* pooled = _mxdbNewReaderPool.take(filename))
             pooled->deleteLater();
-        //auto db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(filename);
         //if (db != nullptr)
         //{
         //	QFileInfo file(filename);
@@ -1490,10 +2533,10 @@ namespace PostWindow
         //	return;
         //}
 
-        QPointer<mPostDataBase> modeldbs = new mPostDataBase(filename);
-        modeldbs->setCaseId(_caseId);
-        getCVM->getModelData()->addPhysicalFieldP(modeldbs);
-        mMxdbThread* mxdbImport = new mMxdbThread(filename, modeldbs);
+        // X1 1d-C：db 建库登记段（new mPostDataBase+addPhysicalFieldP）随
+        // session-only 化删除——导入产物只进会话登记表（桥会话/帧表/集合），
+        // 名键=mPathName+baseName 由导入器收尾自推。
+        mMxdbThread* mxdbImport = new mMxdbThread(filename);
         //新版格式大文件扫描提示开关：仅用户手动导入提示（会话恢复的自动导入静默）
         mxdbImport->setNotifyScanHint(notifyScanHint);
         //捕获宿主模型（同 _nativeReaderOwner：失败分支按捕获ID操作，防切模型漂移）
@@ -1637,7 +2680,7 @@ namespace PostWindow
                 pooled->deleteLater();
             QFileInfo inifinfo(initfile);
             //QString dbName = inifinfo.baseName();
-            //QPointer<mPostDataBase> db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(dbName);
+            //QPointer<mPostDataBase> db = postDbByName(dbName);
             //if (db != nullptr)
             //{
             //	importRepeatModel(dbName);
@@ -1647,15 +2690,13 @@ namespace PostWindow
             QString inifname = inifinfo.completeBaseName();
             if (inifname.isEmpty())
                 inifname = inifinfo.dir().dirName();
-            QPointer<mPostDataBase> modeldbs = new mPostDataBase(inifname);
-            modeldbs->setCaseId(_caseId);
-            modeldbs->setDataFlag(true);
-            modeldbs->setFile(initfile);
-            getCVM->getModelData()->addPhysicalFieldP(modeldbs);
+            // X1 1d-C：db 建库登记段（new mPostDataBase+setFile+addPhysicalFieldP）
+            // 随 session-only 化删除——导入产物只进会话登记表，名键=初始帧路径
+            // +completeBaseName（与旧建库名规则同源）由导入器收尾自推。
             //记录 postName -> 初始帧文件，供后续按需读取判断产品线使用
             _postInitFiles.insert(pname, initfile);
             //读取文件
-            mIMxdbFile1* mxdbThread1 = new mIMxdbFile1(initfile, framefiles, modeldbs);
+            mIMxdbFile1* mxdbThread1 = new mIMxdbFile1(initfile, framefiles);
             //捕获宿主模型（同 _nativeReaderOwner；整组文件同宿主，逐线程登记）
             _mxdbOldThreadOwner.insert(mxdbThread1, getCVM->getModelData()->getModelDataID());
             connect(mxdbThread1, SIGNAL(readFileSuccessSig(const QString&)), this, SLOT(slot_readFileSuccess(const QString&)));
@@ -1699,17 +2740,14 @@ namespace PostWindow
         if (postRender == nullptr) return;
         QString postname = postRend->getPostDataName();
 
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postDB == nullptr)
-            return;
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
         if (guidata == nullptr)
             return;
 
-        int totalcase = postDB->getAllCaseNames().size();
-        int totalframe = postDB->getTotalFrameCount();
+        int totalcase = q3AllCaseNames(postname).size();
+        int totalframe = q3TotalFrameCount(postname);
         _labelCase->setText(MxFunctions::mNumberToString(totalcase));
         _labelTotalFrame->setText(MxFunctions::mNumberToString(totalframe));
         _labelMax->setText(MxFunctions::mNumberToString(guidata->_cloudMaxValue));
@@ -1731,9 +2769,11 @@ namespace PostWindow
         snapshot._cloudCase = _comboCase->currentText();
         snapshot._cloudFrame = _comboFrame->currentText();
         snapshot._cloudVarName = _comboVariable->currentText();
-        snapshot._cloudCompo = _comboComponent->currentText();
+        snapshot._cloudCompo = componentQueryText(_comboComponent->currentText());   // A1：快照存查询名
         snapshot._cloudLayerName = _comboLayer->currentText();
         snapshot._cloudComplex = _comboComplex->currentText();
+        //角点数据取面板当前状态（变量组同口径；仅角点变量可勾，回放经门控）
+        snapshot._useCornerData = _checkCornerData->isChecked();
         snapshot._smoothMethod = _comboSmoothMethod->currentText();
         //数据处理组其余两项取面板当前状态（与变量组同口径；跨部件 guidata 仅在交互时同步）
         snapshot._smoothAcrossParts = _checkAcrossParts->isChecked();
@@ -1831,10 +2871,17 @@ namespace PostWindow
         auto postRender = postRend->getPostRender();
         if (postRender == nullptr) return;
 
-        //清除云图着色，恢复部件基色显示；不删缓存节点、不清工作参数
-        postRender->updateAllModelOperate(ShowSolidColor);
-        postRend->updatePaint();
-        if (mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend))
+        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
+
+        //清除云图着色，按"模型颜色"工具栏当前模式恢复显示（2026-11-23 起替代
+        //固定 ShowSolidColor：按部件/按材料/按属性三态，覆盖表下发+重传+回纯色
+        //模式均在 applyModelColorMode 内）；不删缓存节点、不清工作参数
+        if (guidata != nullptr)
+            mPostDisplayMenuFunction::getInstance()->applyModelColorMode(
+                postRend, postRender.get(), guidata);
+        else
+            postRender->updateAllModelOperate(ShowSolidColor);   // guidata 缺失兜底（老行为）
+        if (guidata != nullptr)
             guidata->_cloudRenderApplied = false;
         _btnClearRendering->setEnabled(false);
     }
@@ -1845,9 +2892,7 @@ namespace PostWindow
         REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
         mPostGUIData* guidata = (postRend != nullptr) ? getCVM->getGUIDataByPostRender(postRend) : nullptr;
         QString postName = (postRend != nullptr) ? postRend->getPostDataName() : QString();
-        QPointer<mPostDataBase> postDB = postName.isEmpty() ? nullptr
-            : getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postRend == nullptr || guidata == nullptr || postDB == nullptr)
+        if (postRend == nullptr || guidata == nullptr || postName.isEmpty())
         {
             mGlobalSignals::getInstance()->outputMessageSig(QString("云图数据未就绪，无法应用渲染！"), true);
             return;
@@ -1859,8 +2904,8 @@ namespace PostWindow
         }
         QString fName = _comboFrame->currentText();
         if (fName.contains(":")) fName = fName.split(":").at(0);
-        int fi = postDB->getFrameNumByCaseAndFrameName(_comboCase->currentText(), fName);
-        if (fi <= 0 || postDB->getModelData(fi) == nullptr)
+        int fi = q3FrameNumByCaseAndFrameName(postName, _comboCase->currentText(), fName);
+        if (fi <= 0 || !q3FrameModelReady(postName, fi))
         {
             mGlobalSignals::getInstance()->outputMessageSig(QString("当前帧没有结果数据，无法应用渲染！"), true);
             return;
@@ -2182,9 +3227,6 @@ namespace PostWindow
         if (postName.isEmpty())
             return;
 
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-            return;
 
         // 获取GUI数据，确认云图已经初始化过
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
@@ -2195,7 +3237,7 @@ namespace PostWindow
         _btnClearRendering->setEnabled(guidata->_cloudRenderApplied);
 
         // 只有已有有效帧数据时才清理切面并重绘云图
-        if (modeldb->getModelData(guidata->_cloudFrame) == nullptr)
+        if (!q3FrameModelReady(postName, guidata->_cloudFrame))
             return;
 
         auto postRender = rebuildPostRend->getPostRender();
@@ -2215,8 +3257,8 @@ namespace PostWindow
 
         if (!sameViewport)
         {
-            // 触发云图重绘，恢复云图显示
-            drawCloudMap();
+            // 触发云图重绘，恢复云图显示（未应用=保持模型颜色显示，不冒云图）
+            drawCloudMapIfApplied();
         }
         else
         {
@@ -2246,21 +3288,25 @@ namespace PostWindow
         if (postName.isEmpty())
             return;
 
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-            return;
 
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
         if (guidata == nullptr)
             return;
 
-        if (modeldb->getModelData(guidata->_cloudFrame) == nullptr)
+        if (!q3FrameModelReady(postName, guidata->_cloudFrame))
             return;
 
         updateResultInfoGUI();
         //同 slot_chooseVariable 重绘前置位：drawCloudMap 仅在 _isDrawCloudMap 时落 slot_showCloud
         _isDrawCloudMap = true;
-        drawCloudMap();
+        drawCloudMapIfApplied();   //云图未应用时保持模型颜色显示（不冒云图）
+    }
+
+    void mPost3DResultPanel::discardPendingCloudSelection()
+    {
+        //仅清"待生效"记账（无按钮视觉联动）：下拉现状不动，由随后的
+        //reloadCloudFromGUIData 整体按 guidata 回填（见头文件说明）
+        setCloudDirty(false);
     }
 
     QList<FoldSection*> mPost3DResultPanel::sharedSections() const
@@ -2334,9 +3380,6 @@ namespace PostWindow
         guidata->_filterOpen = true;
         guidata->_filterRule = type;
 
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-            return;
 
         // S5 GUI 迁移（引擎缺通道移交项，编译强制）：getOneFrameRender 下钻通道随门面
         // 直接替换消亡，REBUILD_PostModelRender 实例级过滤等值渲染（createSingle/
@@ -2413,9 +3456,6 @@ namespace PostWindow
             return;
 
         QString postname = rebuildPostRend->getPostDataName();
-        QPointer<mPostDataBase> postdb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postdb == nullptr)
-            return;
 
         // 查询查询数据代理
         mxr::IPostRendQueryDataProxy* query_proxy1 = dynamic_cast<mxr::IPostRendQueryDataProxy*>(dataProxy->getRendQueryDataProxy());
@@ -2470,25 +3510,41 @@ namespace PostWindow
             return;
         }
 
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr) return;
-        QPointer<mPostModelData> modelData = modeldb->getModelData(guidata->_cloudFrame);
-        if (modelData == nullptr)
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
-                ? QString("当前帧模型数据为空，无法导出STL！")
-                : QString("No model data for the current frame, cannot export STL!"), true);
-            return;
-        }
 
-        //标量场：按界面当前 变量/分量/层/复数/帧 强制重读一次，保证与云图显示一致。
+        //标量场源（P4-b 收口批 G1 换源）：q 就绪时改读登记值面行表——登记值
+        //选择由 readCloudData 显示链写入（导出前置门"云图已绘制"保证了登记
+        //在），读到的就是云图当前显示的同一份数据，"与显示一致"不再依赖强制
+        //重读动作（值装载惰性、随 setResultVariable 失效）。键域口径与旧链
+        //对齐：节点域=连续节点 id（旧链 8 参重读后 value1 键同域）、单元域=
+        //真实单元号（旧链 flag==1 的容器键同域）。q 生效时跳过下面的 mxdb
+        // 重读（不再发布 db Compones，导出链不搅动 db 值面）。
+        // q 无对等形态回落 db 容器族（known-gap，不静默改导出内容）：
+        // ①登记域为单元节点应力（varType==2 等——值装载面无"单元→节点"
+        //   双层容器）；②节点域 rows 空（电机"按部件输出"语料，q 无 partNode
+        //   形态）。回落=下方缓存兜底路径（显示链刚读过同变量，db 缓存即
+        //   显示值；native/vtk 语料 q 恒空，天然走旧链）。
+        const auto qStl = MIOFile::findPostCorpusQuery(postName);
+        const bool qStlOk = qStl && qStl->valid();
+        QHash<int, double> qEntityVals;
+        int qVarType = -1;
+        bool fieldReady = false;
+        if (qStlOk)
+        {
+            const auto view = qStl->value(guidata->_cloudFrame);
+            qVarType = view.varType();
+            for (const auto& row : view.rows())
+                qEntityVals.insert(row.first, double(row.second));
+            fieldReady = (qVarType == 0 || qVarType == 1) && !qEntityVals.isEmpty();
+        }
+        else
+        {
+        //标量场（旧链）：按界面当前 变量/分量/层/复数/帧 强制重读一次，保证与云图显示一致。
         //注意 mIMxdbFile1 的两个 readCloudData 重载各有一个坑：
         //  1) 8参重载（带坐标系参数）：循环正确（按 _varCount/shape），但节点变量的
         //     value1 以“连续节点id”为 key（:1570）——下方映射时需换算回真实id；
         //  2) 7参重载：value1 以“真实节点id”为 key，但循环上限误用 _nCompo（:1035），
         //     多分量变量（如 Displacement）直接越界崩溃，不可调用。
         // 因此这里固定调用 8 参重载，并在场映射处做 连续id→真实id 换算。
-        bool fieldReady = false;
         {
             QApplication::setOverrideCursor(Qt::WaitCursor);
             mIMxdbFile1* mxdbReader = new mIMxdbFile1;
@@ -2498,30 +3554,28 @@ namespace PostWindow
                 guidata->_cloudComplex, QString("Global"), QVector<double>{}, true);
             delete mxdbReader;
             QApplication::restoreOverrideCursor();
-            const Compones& fresh = modeldb->getComponeValues();
-            fieldReady = readOk && (!fresh.value1.isEmpty() || !fresh.value3.isEmpty()
-                || !fresh.dRValue.isEmpty() || !fresh.fRValue.isEmpty());
+            // X1 件2：readCloudData 已收缩登记-only（无 db Compones 可验），
+            // 读数成功（帧表验在场+登记）即视为场就绪。
+            fieldReady = readOk;
         }
-        // 强制重读成功 ⇒ value1 的 key 是连续节点id；重读失败退回缓存时按真实id理解
-        const bool fieldKeyIsCid = fieldReady;
+        }
+        // 键域判定：q 主路节点域恒连续号；旧链强制重读成功 ⇒ value1 的 key 是
+        // 连续节点id；重读失败退回缓存、以及 q 无对等形态回落（fieldReady 同为
+        // false）时按真实id理解
+        const bool fieldKeyIsCid = (qStlOk && fieldReady) ? (qVarType == 0) : fieldReady;
         if (!fieldReady)
         {
-            //兜底：重读失败（如按帧懒加载的 OP2）且缓存非空时仍可按缓存导出
-            const Compones& cached = modeldb->getComponeValues();
-            const bool cacheUsable = !cached.value1.isEmpty() || !cached.value3.isEmpty()
-                || !cached.dRValue.isEmpty() || !cached.fRValue.isEmpty();
-            if (!cacheUsable)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
-                    ? QString("云图数据读取失败，无法导出STL！")
-                    : QString("Failed to read contour data, cannot export STL!"), true);
-                return;
-            }
+            // X1 件2：db 缓存兜底（单元节点应力/电机 partNode 形态）随库族退役断供，
+            // known-diff 登记（G1 known-gap 两形态断供深化）；q 主路不受影响。
             mGlobalSignals::getInstance()->outputMessageSig(1, lang == 0
-                ? QString("云图数据重读失败，已按当前缓存数据导出！")
-                : QString("Contour data re-read failed, exporting with cached data!"), true);
+                ? QString("云图数据读取失败，无法导出STL！")
+                : QString("Failed to read contour data, cannot export STL!"), true);
+            return;
         }
-        const Compones& comp = modeldb->getComponeValues();
+        // 场格式判定（0 节点/1 单元/2 单元节点）：q 主路=登记域；旧链（含
+        // 重读成功）与 q 无对等形态回落=Compones.flag。comp 引用零成本常在
+        //（q 主路不读它，回落/旧链段用）
+        const int fieldFormat = (qStlOk && fieldReady) ? qVarType : 0;
 
         //规则与范围映射：之间→区间；大于/小于→单值保侧；等于→窄容差区间
         STLFilterRule rule = STLFilterRule::Between;
@@ -2562,11 +3616,12 @@ namespace PostWindow
 
         //节点表：真实节点id -> 连续下标 + 坐标
         QHash<int, quint32> nodeIndex;
-        const QVector<int> partIds = modelData->getAllPartsIDs();
+        const int cloudFrame = guidata->_cloudFrame;
+        const QVector<int> partIds = q3AllPartsIds(postName, cloudFrame);
         quint32 nodeCount = 0;
         for (int partId : partIds)
         {
-            const QList<int> realIds = modelData->getNodeRealIds(partId);
+            const QList<int> realIds = q3NodeRealIdsOfPart(postName, cloudFrame, partId);
             for (int rId : realIds)
             {
                 if (!nodeIndex.contains(rId))
@@ -2591,15 +3646,15 @@ namespace PostWindow
         QHash<int, QVector3D> displacementMap;
         if (applyDeform)
         {
-            displacementMap = modelData->getAllDisplacementDataR();
+            displacementMap = q3AllDisplacementDataR(postName, cloudFrame);
         }
         for (auto it = nodeIndex.constBegin(); it != nodeIndex.constEnd(); ++it)
         {
-            const QVector3D base = modelData->getVectorById(it.key());
+            const QVector3D base = q3VectorById(postName, cloudFrame, it.key());
             QVector3D pos = base;
             if (applyDeform)
             {
-                const int cId = modelData->_nodedata.nodeidmap.value(it.key(), -1);
+                const int cId = q3ContinuousId(postName, it.key());
                 const QVector3D disp = cId >= 0 ? displacementMap.value(cId) : QVector3D();
                 pos = base + QVector3D(deformFactor.x() * disp.x(), deformFactor.y() * disp.y(), deformFactor.z() * disp.z());
             }
@@ -2609,51 +3664,23 @@ namespace PostWindow
             input.z[idx] = pos.z();
         }
 
-        //标量场（与云图显示同源）：合并实体/壳与单/双精度容器
+        //标量场源装配（G1 换源）：q 主路=登记值面行表（面板局部缓存 qEntityVals，
+        // 就绪判定与场映射两段共用一份）；旧链/回落=合并实体/壳与单/双精度容器
+        // X1 件2：旧链 Compones 容器合并（value1~4）随 db 库族退役删；q 主路
+        // 登记值面行表为唯一场源（fieldReady 门保证非空）。
         QHash<int, double> entityVals;
-        for (auto it = comp.value1.constBegin(); it != comp.value1.constEnd(); ++it)
-            entityVals.insert(it.key(), it.value());
-        for (auto it = comp.value2.constBegin(); it != comp.value2.constEnd(); ++it)
-            entityVals.insert(it.key(), it.value());
-        for (auto it = comp.value3.constBegin(); it != comp.value3.constEnd(); ++it)
-            entityVals.insert(it.key(), it.value());
-        for (auto it = comp.value4.constBegin(); it != comp.value4.constEnd(); ++it)
-            entityVals.insert(it.key(), it.value());
+        if (qStlOk && fieldReady)
+        {
+            entityVals = qEntityVals;
+        }
 
         input.field.assign(nodeCount, 0.0);
         std::vector<double> nodeSum;
         std::vector<std::size_t> nodeCnt;
 
-        if (comp.flag == 2)
-        {
-            //单元节点格式：每个单元给出其节点上的值，对节点取平均
-            nodeSum.assign(nodeCount, 0.0);
-            nodeCnt.assign(nodeCount, 0);
-            auto accumulateEleNode = [&nodeSum, &nodeCnt, &nodeIndex](const auto& src)
-                {
-                    for (auto eit = src.constBegin(); eit != src.constEnd(); ++eit)
-                    {
-                        for (auto nit = eit.value().constBegin(); nit != eit.value().constEnd(); ++nit)
-                        {
-                            const auto idxIt = nodeIndex.constFind(nit.key());
-                            if (idxIt == nodeIndex.constEnd())
-                                continue;
-                            nodeSum[idxIt.value()] += nit.value();
-                            ++nodeCnt[idxIt.value()];
-                        }
-                    }
-                };
-            accumulateEleNode(comp.dRValue);
-            accumulateEleNode(comp.dQValue);
-            accumulateEleNode(comp.fRValue);
-            accumulateEleNode(comp.fQValue);
-            for (quint32 i = 0; i < nodeCount; ++i)
-            {
-                if (nodeCnt[i] > 0)
-                    input.field[i] = nodeSum[i] / nodeCnt[i];
-            }
-        }
-        else if (comp.flag == 1)
+        // X1 件2：单元节点格式（fieldFormat==2，唯一来源 comp.flag）随 db 库族
+        // 退役不可达，整块删；q 主路域型=节点(0)/单元(1)。
+        if (fieldFormat == 1)
         {
             //单元格式：单元值平均到节点（与参考实现一致，随单元遍历累计）
             nodeSum.assign(nodeCount, 0.0);
@@ -2661,12 +3688,13 @@ namespace PostWindow
         }
         else
         {
-            //节点格式：直接映射。
-            //8参 readCloudData 的 value1 以连续节点id为 key，这里换算回真实id再查节点表
+            //节点格式：直接映射；按部件输出的节点值(电机)作为兜底。
+            //q 主路键=连续节点id（fieldKeyIsCid）；旧链 8 参 readCloudData 的
+            //value1 同为连续id、缓存兜底为真实id——统一经 realIdOfKey 换算
             auto realIdOfKey = [&](int key) -> int
                 {
-                    if (fieldKeyIsCid && key >= 0 && key < modelData->_nodedata.nodeamount)
-                        return modelData->_nodedata.ids[key];
+                    if (fieldKeyIsCid)
+                        return q3RealIdOf(postName, key);
                     return key;
                 };
             for (auto it = entityVals.constBegin(); it != entityVals.constEnd(); ++it)
@@ -2686,80 +3714,99 @@ namespace PostWindow
         blocks[PostSTLCellBlock::Pyramid].kind = PostSTLCellBlock::Pyramid;
         std::size_t skippedCount = 0;
 
-        for (int partId : partIds)
+        // 单元入块公共体（节点数校验、连接关系写入、单元值累计）：q/旧链两分支
+        // 共用，入参齐备后行为与原内联代码逐位一致
+        auto accumulateCell = [&](int eleRid, PostSTLCellBlock::Kind kind,
+            const std::vector<int>& eleNodeRealIds) -> void
         {
-            QPointer<mPostPartData> partData = modelData->getPartData(partId);
-            if (partData == nullptr)
-                continue;
-            const postelementdata& ped = partData->_parteledata;
-            for (std::size_t cid = 0; cid < ped.cell_rid.size(); ++cid)
+            if (eleNodeRealIds.size() != static_cast<int>(PostSTLCellBlock::nodeCountOf(kind)))
             {
-                const int eleRid = ped.cell_rid[cid];
-                int dim = 0;
-                const std::vector<int> eleNodeRealIds = modelData->getNodeIdsByEleIdWithoutBuild(partId, eleRid, dim);
-                if (dim != 3)
-                {
-                    ++skippedCount;
-                    continue;
-                }
+                ++skippedCount;
+                return;
+            }
 
-                PostSTLCellBlock::Kind kind;
-                switch (ped.cell_types[cid])
+            PostSTLCellBlock& block = blocks[kind];
+            const std::size_t connSizeBefore = block.connectivity.size();
+            bool valid = true;
+            for (int rId : eleNodeRealIds)
+            {
+                const auto idxIt = nodeIndex.constFind(rId);
+                if (idxIt == nodeIndex.constEnd())
                 {
-                case PostCelllType::MX_TETRA: kind = PostSTLCellBlock::Tetra; break;
-                case PostCelllType::MX_HEXAHEDRON: kind = PostSTLCellBlock::Hexa; break;
-                case PostCelllType::MX_WEDGE: kind = PostSTLCellBlock::Wedge; break;
-                case PostCelllType::MX_PYRAMID: kind = PostSTLCellBlock::Pyramid; break;
-                default:
-                    ++skippedCount;
-                    continue;
+                    valid = false;
+                    break;
                 }
-                if (eleNodeRealIds.size() != static_cast<int>(PostSTLCellBlock::nodeCountOf(kind)))
-                {
-                    ++skippedCount;
-                    continue;
-                }
+                block.connectivity.push_back(idxIt.value());
+            }
+            if (!valid)
+            {
+                //回滚本单元已写入的连接关系
+                block.connectivity.resize(connSizeBefore);
+                ++skippedCount;
+                return;
+            }
 
-                PostSTLCellBlock& block = blocks[kind];
-                const std::size_t connSizeBefore = block.connectivity.size();
-                bool valid = true;
-                for (int rId : eleNodeRealIds)
+            //单元变量：把单元值累计到该单元各节点（G1：格式判定换 fieldFormat，
+            // q 主路登记域与旧链 comp.flag 同值）
+            if (fieldFormat == 1)
+            {
+                const auto valIt = entityVals.constFind(eleRid);
+                if (valIt != entityVals.constEnd())
                 {
-                    const auto idxIt = nodeIndex.constFind(rId);
-                    if (idxIt == nodeIndex.constEnd())
+                    const double ev = valIt.value();
+                    for (int rId : eleNodeRealIds)
                     {
-                        valid = false;
-                        break;
+                        const quint32 idx = nodeIndex.value(rId);
+                        nodeSum[idx] += ev;
+                        ++nodeCnt[idx];
                     }
-                    block.connectivity.push_back(idxIt.value());
                 }
-                if (!valid)
-                {
-                    //回滚本单元已写入的连接关系
-                    block.connectivity.resize(connSizeBefore);
-                    ++skippedCount;
-                    continue;
-                }
+            }
+        };
 
-                //单元变量：把单元值累计到该单元各节点
-                if (comp.flag == 1)
+        // P4-b 活跃组 T2b 换源：单元行表改吃 q.part().elements()（行 rid=真实
+        // 单元号、type 桥类型枚举、nodes 连续号经 realIdOf 换真实号）；q 空
+        //（native/vtk 语料）回落旧链 partData 直访（ped 别名行，O4 台账移交本批）
+        //（G1 起 qStl 句柄在标量场段前领取一次，此处直接复用不再重领）
+        if (qStlOk)
+        {
+            for (int partId : partIds)
+            {
+                const auto rows = qStl->part(cloudFrame, partId).elements();
+                for (const auto& row : rows)
                 {
-                    const auto valIt = entityVals.constFind(eleRid);
-                    if (valIt != entityVals.constEnd())
+                    const int eleRid = row.rid;
+                    if (q3V2CellDim(row.type) != 3)
                     {
-                        const double ev = valIt.value();
-                        for (int rId : eleNodeRealIds)
-                        {
-                            const quint32 idx = nodeIndex.value(rId);
-                            nodeSum[idx] += ev;
-                            ++nodeCnt[idx];
-                        }
+                        ++skippedCount;
+                        continue;
                     }
+
+                    PostSTLCellBlock::Kind kind;
+                    switch (row.type)
+                    {
+                    case postbridge::V2CellType::Tetra: kind = PostSTLCellBlock::Tetra; break;
+                    case postbridge::V2CellType::Hexahedron: kind = PostSTLCellBlock::Hexa; break;
+                    case postbridge::V2CellType::Wedge: kind = PostSTLCellBlock::Wedge; break;
+                    case postbridge::V2CellType::Pyramid: kind = PostSTLCellBlock::Pyramid; break;
+                    default:
+                        ++skippedCount;
+                        continue;
+                    }
+                    std::vector<int> eleNodeRealIds;
+                    eleNodeRealIds.reserve(row.nodes.size());
+                    for (int cId : row.nodes)
+                    {
+                        const int rid = qStl->realIdOf(cId);
+                        if (rid >= 0)
+                            eleNodeRealIds.push_back(rid);
+                    }
+                    accumulateCell(eleRid, kind, eleNodeRealIds);
                 }
             }
         }
 
-        if (comp.flag == 1)
+        if (fieldFormat == 1)
         {
             for (quint32 i = 0; i < nodeCount; ++i)
             {
@@ -2885,18 +3932,20 @@ namespace PostWindow
 
         //获取后处理数据
         QString postname = postRend->getPostDataName();
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postDB == nullptr)
-            return;
 
-        mPostModelData* modeldata = postDB->getModelData(guidata->_cloudFrame);
-        if (modeldata == nullptr) return;
-
+        // P4-b 活跃组 T2b 换源：值表/域类型改吃 q（登记值面）；单元节点值表
+        //（eleNodeVals）G2 批换源 q v1.6 角点双层口（q3EleNodeResultDataByFrameID
+        //→MIOFile::qEleNodeResultDataByFrameID，q 空态回落 db）；位移哈希留
+        // db——变形变量场（applyDeformVariableField）会在显示期覆写 db 哈希，
+        // q 的位移缓存不承载该覆盖，换源会改变形变量模式下的取值行为（渲染侧
+        // 覆盖口缺口同记 g1 报告 NEEDS_CONTEXT 段）
         int flag = 0;
-        QHash<int, double> values = postDB->getResultDataByFrameID(guidata->_cloudFrame, flag);
-        QHash<int, QHash<int, double>> eleNodeVals = postDB->getEleNodeResultDataByFrameID(guidata->_cloudFrame);
+        QHash<int, double> values = q3ResultDataByFrameID(postname, guidata->_cloudFrame, flag);
+        QHash<int, QHash<int, double>> eleNodeVals = q3EleNodeResultDataByFrameID(postname, guidata->_cloudFrame);
         QVector3D deformationScale = postRender->frameProxy(postRender->currentFrame())->getRendQueryDataProxy()->getDeformationScale();
-        const QHash<int, QVector3D> dis = postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
+        // X1 件2：位移哈希换 q 位移缓存（q3AllDisplacementDataR）；变形变量覆盖场
+        // 在 V2 态本就不可见（G1 裁定①），拾取位移值不承载覆盖与显示口径一致。
+        const QHash<int, QVector3D> dis = q3AllDisplacementDataR(postname, guidata->_cloudFrame);
         QVector<QPair<QVector3D, QString>> pos_txt;
         QVector<QVector3D> pos;
 
@@ -2923,9 +3972,9 @@ namespace PostWindow
 
             for (auto iter = _ids.begin(); iter != _ids.end(); ++iter)
             {
-                int cId = modeldata->_nodedata.nodeidmap.value(*iter);
+                int cId = q3ContinuousId(postname, *iter);
                 double value = values.value(cId);
-                QVector3D vertex = modeldata->getCoordinates(cId) + deformationScale * dis.value(cId);
+                QVector3D vertex = q3Coordinates(postname, guidata->_cloudFrame, cId) + deformationScale * dis.value(cId);
                 QString stringValue = QString("%1").arg(value);
                 pos_txt.push_back({ {vertex.x(), vertex.y(), vertex.z()}, stringValue });
             }
@@ -2948,13 +3997,13 @@ namespace PostWindow
             for (auto iter = _ids.begin(); iter != _ids.end(); ++iter)
             {
                 int element = *iter;
-                int partid = modeldata->getPartIDByEleID(element);
-                QList<int> nodeid = modeldata->getElementNodeId(partid, element);
+                int partid = q3PartIdByEleId(postname, guidata->_cloudFrame, element);
+                QList<int> nodeid = q3ElementNodeIds(postname, guidata->_cloudFrame, partid, element);
 
                 QVector3D vertex = { 0.0, 0.0, 0.0 };
                 for (int id : nodeid)
                 {
-                    vertex += modeldata->getCoordinates(id) + deformationScale * dis.value(id);
+                    vertex += q3Coordinates(postname, guidata->_cloudFrame, id) + deformationScale * dis.value(id);
                 }
                 vertex = vertex / double(nodeid.size());
 
@@ -2976,13 +4025,13 @@ namespace PostWindow
             for (auto iter = _ids.begin(); iter != _ids.end(); ++iter)
             {
                 int element = *iter;
-                int partid = modeldata->getPartIDByEleID(element);
-                QList<int> nodeid = modeldata->getElementNodeId(partid, element);
+                int partid = q3PartIdByEleId(postname, guidata->_cloudFrame, element);
+                QList<int> nodeid = q3ElementNodeIds(postname, guidata->_cloudFrame, partid, element);
 
                 QVector3D vertex = { 0.0, 0.0, 0.0 };
                 for (int id : nodeid)
                 {
-                    vertex += modeldata->getCoordinates(id) + deformationScale * dis.value(id);
+                    vertex += q3Coordinates(postname, guidata->_cloudFrame, id) + deformationScale * dis.value(id);
                 }
                 vertex = vertex / double(nodeid.size());
 
@@ -3036,18 +4085,18 @@ namespace PostWindow
 
         //获取后处理数据
         QString postname = postRend->getPostDataName();
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postDB == nullptr)
-            return;
 
-        mPostModelData* modeldata = postDB->getModelData(guidata->_cloudFrame);
-        if (modeldata == nullptr) return;
-
+        // P4-b 活跃组 T2b 换源：同 showValue——值表/域类型改吃 q；单元节点值表
+        // G2 批换源同款（q3EleNodeResultDataByFrameID）；位移哈希留 db（q 无
+        // 双层口的历史缺口已由 v1.6 接管；变形变量覆盖场仍不承载，G1 裁定维持
+        // 留守，NEEDS_CONTEXT 记录见 g1 报告）
         int flag = 0;
-        QHash<int, double> values = postDB->getResultDataByFrameID(guidata->_cloudFrame, flag);
-        QHash<int, QHash<int, double>> eleNodeVals = postDB->getEleNodeResultDataByFrameID(guidata->_cloudFrame);
+        QHash<int, double> values = q3ResultDataByFrameID(postname, guidata->_cloudFrame, flag);
+        QHash<int, QHash<int, double>> eleNodeVals = q3EleNodeResultDataByFrameID(postname, guidata->_cloudFrame);
         QVector3D deformationScale = postRender->frameProxy(postRender->currentFrame())->getRendQueryDataProxy()->getDeformationScale();
-        const QHash<int, QVector3D> dis = postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
+        // X1 件2：位移哈希换 q 位移缓存（q3AllDisplacementDataR）；变形变量覆盖场
+        // 在 V2 态本就不可见（G1 裁定①），拾取位移值不承载覆盖与显示口径一致。
+        const QHash<int, QVector3D> dis = q3AllDisplacementDataR(postname, guidata->_cloudFrame);
         QVector<QPair<QVector3D, QString>> pos_txt;
         QVector<QVector3D> pos;
 
@@ -3097,9 +4146,9 @@ namespace PostWindow
             {
                 for (auto iter = _ids.begin(); iter != _ids.end(); ++iter)
                 {
-                    int cId = modeldata->_nodedata.nodeidmap.value(*iter);
+                    int cId = q3ContinuousId(postname, *iter);
                     double value = values.value(cId);
-                    QVector3D vertex = modeldata->getCoordinates(cId) + deformationScale * dis.value(cId);
+                    QVector3D vertex = q3Coordinates(postname, guidata->_cloudFrame, cId) + deformationScale * dis.value(cId);
                     QString stringValue = QString("%1").arg(value);
                     pos_txt.push_back({ {vertex.x(), vertex.y(), vertex.z()}, stringValue });
                 }
@@ -3110,13 +4159,13 @@ namespace PostWindow
             for (auto iter = _ids.begin(); iter != _ids.end(); ++iter)
             {
                 int element = *iter;
-                int partid = modeldata->getPartIDByEleID(element);
-                QList<int> nodeid = modeldata->getElementNodeId(partid, element);
+                int partid = q3PartIdByEleId(postname, guidata->_cloudFrame, element);
+                QList<int> nodeid = q3ElementNodeIds(postname, guidata->_cloudFrame, partid, element);
 
                 QVector3D vertex = { 0.0, 0.0, 0.0 };
                 for (int id : nodeid)
                 {
-                    vertex += modeldata->getCoordinates(id) + deformationScale * dis.value(id);
+                    vertex += q3Coordinates(postname, guidata->_cloudFrame, id) + deformationScale * dis.value(id);
                 }
                 vertex = vertex / double(nodeid.size());
 
@@ -3136,13 +4185,13 @@ namespace PostWindow
             for (auto iter = _ids.begin(); iter != _ids.end(); ++iter)
             {
                 int element = *iter;
-                int partid = modeldata->getPartIDByEleID(element);
-                QList<int> nodeid = modeldata->getElementNodeId(partid, element);
+                int partid = q3PartIdByEleId(postname, guidata->_cloudFrame, element);
+                QList<int> nodeid = q3ElementNodeIds(postname, guidata->_cloudFrame, partid, element);
 
                 QVector3D vertex = { 0.0, 0.0, 0.0 };
                 for (int id : nodeid)
                 {
-                    vertex += modeldata->getCoordinates(id) + deformationScale * dis.value(id);
+                    vertex += q3Coordinates(postname, guidata->_cloudFrame, id) + deformationScale * dis.value(id);
                 }
                 vertex = vertex / double(nodeid.size());
 
@@ -3202,8 +4251,6 @@ namespace PostWindow
         if (postRender == nullptr) return;
 
         QString postName = rebuildPostRend->getPostDataName();
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)	return;
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
@@ -3217,66 +4264,47 @@ namespace PostWindow
         QString compostr = guidata->_cloudCompo;
         QString layerstr = guidata->_cloudLayerName;
         QString complexstr = guidata->_cloudComplex;
-        QString coordinateName = QString("Global");
+        // P3：坐标系随选择传入（全局坐标系=Global；值层按登记旋转/柱球逐节点基）
+        QString coordinateName = q3BridgeCoordinateName(guidata->_renderCoordSystem);
         QVector<double> userCoord{};
-        QString postPathName = modeldb->getFile();
+        QString postPathName = _postInitFiles.value(postName);
 
-        QList<int> frames = modeldb->getFrameIds();
-        // native 懒加载格式逐帧真读会触发整个文件逐帧摊平（大文件卡顿数十秒），
-        // 暂保持跳过——最值搜索基于已发布帧的缓存，结果可能不含未读帧，明确提示而非静默
-        const bool isNative = isLazyNativeResult(postPathName);
-        if (isNative)
-        {
-            const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-            mGlobalSignals::getInstance()->outputMessageSig(2,
-                isChinese ? QStringLiteral("原生结果文件（%1）暂不支持全局最值帧搜索：仅统计已加载帧，最大值帧可能不准")
-                                .arg(postPathName)
-                          : QStringLiteral("Global max-frame search is not fully supported for native result files (%1): only loaded frames are counted, the located frame may be inaccurate")
-                                .arg(postPathName),
-                true);
-        }
+        QList<int> frames = q3FrameIds(postName);
+        // X1 件2：getDataFlag 分派随 db 退役收敛新格式单链（同 slot_showCloud 口径）。
+        // T7 跟踪坐标系（2026-11-21）：勾选+自定义直角系 → 登记携带跟踪态与
+        // 拟合锚点集（拾取部件范围；无拾取=空集全模型）——最大值帧定位须与
+        // 显示同坐标系口径
+        const bool trackActive = guidata->_useTrackingCoord
+            && q3TrackCoordApplicable(guidata->_renderCoordSystem);
+        const QList<int> trackNodes = trackActive ? trackAnchorNodeIds(postName) : QList<int>();
+        // 磨平态同显示口径（2026-11-25"简单磨平"接回值层）：最大值帧按用户看到的场
+        //（磨平后为节点平均值）定位，逐帧登记带磨平态
+        const bool needPlanish = _comboSmoothMethod->currentIndex() >= 1 && _comboSmoothMethod->isEnabled();
         for (int frame : frames)
         {
-            if (isNative)
-                continue;
-
-            if (modeldb->getDataFlag())
+            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
+            mxdbReader->setInitFileName(_postInitFiles.value(postName));
+            if (varstr == "ElementNodalForce")
             {
-                mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-                mxdbReader->setInitFileName(_postInitFiles.value(postName));
-                if (varstr == "ElementNodalForce")
-                {
-                    if (!mxdbReader->readCloudData(postName, frame, varstr, compostr))
-                    {
-                        report3DReadFailure(frame, varstr, compostr, postPathName);
-                    }
-                }
-                else
-                {
-                    if (!mxdbReader->readCloudData(postName, frame, varstr, compostr, layerstr, complexstr, coordinateName, userCoord))
-                    {
-                        report3DReadFailure(frame, varstr, compostr, postPathName);
-                    }
-                }
-                delete mxdbReader;
-            }
-            else
-            {
-                // 这里需要处理变量值
-                mMxdbThread* mxdbReader = new mMxdbThread(postPathName, modeldb, this);
-                // 读取变量值
-                if (!mxdbReader->readVarDatas(postPathName, frame, varstr, compostr, layerstr, complexstr, userCoord))
+                if (!mxdbReader->readCloudData(postName, frame, varstr, compostr))
                 {
                     report3DReadFailure(frame, varstr, compostr, postPathName);
                 }
-                delete mxdbReader;
             }
+            else
+            {
+                if (!mxdbReader->readCloudData(postName, frame, varstr, compostr, layerstr, complexstr, coordinateName, userCoord, false, false, trackActive, trackNodes, needPlanish))
+                {
+                    report3DReadFailure(frame, varstr, compostr, postPathName);
+                }
+            }
+            delete mxdbReader;
         }
 
         QHash<int, QPair<double, double>> allResults;
         for (int i = 0; i < frames.size(); i++)
         {
-            QPair<double, double> pair = modeldb->getMaxMinByFrameID(frames[i]);
+            QPair<double, double> pair = q3MaxMinByFrame(postName, frames[i]);
             allResults[frames[i]] = pair;
         }
 
@@ -3293,13 +4321,14 @@ namespace PostWindow
             }
         }
 
-        QString caseName = modeldb->getCaseNameByFrameNum(maxKey);
-        //跳转=立即应用（同帧导航语义）：守卫屏蔽级联散绘，尾部统一整幅重绘
+        QString caseName = q3CaseNameByFrameNum(postName, maxKey);
+        //跳转=延迟应用（2026-11-20 需求，同帧导航语义）：守卫屏蔽级联散绘，非播放态尾部
+        //统一置门+记脏（点"应用渲染"生效）；播放中维持立即整幅重绘（现状）
         _frameNavGuard = true;
         _comboCase->setCurrentText(caseName);
 
-        QString index = modeldb->getFrameNameByFrameNum(maxKey);
-        QStringList fnames = modeldb->getCaseFrameNames(caseName);
+        QString index = q3FrameNameByFrameNum(postName, maxKey);
+        QStringList fnames = q3CaseFrameNames(postName, caseName);
         for (auto name : fnames)
         {
             QString fName;
@@ -3312,30 +4341,111 @@ namespace PostWindow
             }
         }
         _frameNavGuard = false;
-        drawCloudMap();
+        const bool jumpPlaying = postRender->playbackState() == mxr::PlaybackState::Playing
+            || isRealtimeAnimPlaying();
+        if (jumpPlaying)
+        {
+            drawCloudMapIfApplied();   //云图未应用时保持模型颜色显示
+        }
+        else
+        {
+            _isDrawCloudMap = true;
+            markCloudDirty();
+        }
     }
 
-    bool mPost3DResultPanel::allFrameRange(const QString& postName, QPointer<PostData::mPostDataBase> modeldb,
+    mPost3DResultPanel::AllFrameContext mPost3DResultPanel::allFrameContext(const QString& postName,
+        const QString& varstr, const QString& compostr, const QString& layerstr, const QString& complexstr)
+    {
+        AllFrameContext ctx;
+        // P3：值域聚合与显示同坐标系（guidata 按 _curViewName 现取）
+        ctx.coordinateName = QString("Global");
+        mPostGUIData* rangeGd = nullptr;
+        if (REBUILD_PostRend* rangeRend = getCVM->getPostRenderByViewName(_curViewName))
+            rangeGd = getCVM->getGUIDataByPostRender(rangeRend);
+        if (rangeGd != nullptr)
+            ctx.coordinateName = q3BridgeCoordinateName(rangeGd->_renderCoordSystem);
+        // T7：跟踪维度与显示同口径（勾选+自定义直角系 → 锚点集随登记）
+        ctx.trackActive = rangeGd != nullptr && rangeGd->_useTrackingCoord
+            && q3TrackCoordApplicable(rangeGd->_renderCoordSystem);
+        ctx.trackNodes = ctx.trackActive ? trackAnchorNodeIds(postName) : QList<int>();
+        // 磨平维度入键（2026-11-25"简单磨平"接回值层）：单元域值磨平后值域收窄，
+        // 开关磨平不得命中旧缓存；逐帧登记同带磨平态（同 slot_showCloud 口径）
+        ctx.planish = _comboSmoothMethod->currentIndex() >= 1 && _comboSmoothMethod->isEnabled();
+        // 坐标系维度入键（值域随系变换，换系不得命中旧缓存）；跟踪维度入键
+        // （勾/撤勾或换拾取部件，值域随随动系变换）
+        ctx.key = postName + QChar('|') + varstr + QChar('|') + compostr + QChar('|') +
+            layerstr + QChar('|') + complexstr + QChar('|') + ctx.coordinateName + QChar('|') +
+            q3TrackScopeSignature(ctx.trackActive, ctx.trackNodes) + QChar('|') +
+            QString::number(ctx.planish ? 1 : 0);
+        return ctx;
+    }
+
+    void mPost3DResultPanel::registerAllFrameValueSelections(const QString& postName, const QString& varstr,
+        const QString& compostr, const QString& layerstr, const QString& complexstr, const AllFrameContext& ctx)
+    {
+        //逐帧读侧（G1 换 q）：q 就绪时逐帧登记值选择（登记动作只写登记表、
+        //无文件 IO），聚合段的 q3MaxMinByFrame 读登记值面（惰性装载一次/帧，
+        //装载代数随 setResultVariable 失效）——净效果对齐旧链"逐帧 readCloudData
+        //发布+读 db 最值"。差异：q 路不再逐帧填 db 值面（q 态显示链不吃 db
+        //值面）；派生帧同径（值块内存直读，旧链对派生帧的 readCloudData 本就
+        //早退空转、聚合读物化极值）。varType 从帧元数据取该变量登记域（对齐
+        //readCloudData 主链的 varinfo._varType；元数据查不到按节点域 0——
+        //仅影响装载分流，值面缺变量时装载为空、聚合如实跳过）。
+        //q 空（旧格式单文件链）保留原 db 逐帧读；native/vtk 在调用方函数头已拦。
+        const QList<int> frames = q3FrameIds(postName);
+        const auto qRange = MIOFile::findPostCorpusQuery(postName);
+        const bool qRangeOk = qRange && qRange->valid();
+        QVector<double> userCoord{};
+        QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
+        if (qRangeOk)
+        {
+            for (int frame : frames)
+            {
+                int varType = 0;
+                const auto* entry = PostWindow::qVariableEntry(*qRange, frame, varstr);
+                if (entry != nullptr)
+                    varType = entry->varType;
+                // 坐标系名随登记：键含坐标系，登记也要带，否则用户系下全程值域
+                // 聚合与显示值不一致；跟踪/磨平跟随参同口径
+                registerPostBridgeValueSelection(postName, frame, varstr, compostr,
+                    layerstr, complexstr, varType, ctx.coordinateName, false, ctx.trackActive, ctx.trackNodes, ctx.planish);
+            }
+        }
+        else
+        {
+            // q 无登记的语料逐帧走 mIMxdbFile1 登记-only 读
+            for (int frame : frames)
+            {
+                mIMxdbFile1* mxdbReader = new mIMxdbFile1;
+                mxdbReader->setInitFileName(_postInitFiles.value(postName));
+                if (varstr == "ElementNodalForce")
+                    mxdbReader->readCloudData(postName, frame, varstr, compostr);
+                else
+                    mxdbReader->readCloudData(postName, frame, varstr, compostr, layerstr, complexstr, ctx.coordinateName, userCoord, false, false, ctx.trackActive, ctx.trackNodes, ctx.planish);
+                delete mxdbReader;
+            }
+        }
+        QApplication::restoreOverrideCursor();
+    }
+
+    bool mPost3DResultPanel::allFrameRange(const QString& postName,
         const QString& varstr, const QString& compostr, const QString& layerstr, const QString& complexstr,
         QPair<double, double>& out)
     {
-        //SolidColor 无结果数据；native/VTK 懒加载逐帧真读代价被明确规避（同
-        //switchToMaxFrame 注释），返回 false 由调用方回退逐帧值域
-        if (modeldb == nullptr || varstr.isEmpty() || varstr == QString("SolidColor"))
-            return false;
-        const QString postPathName = modeldb->getFile();
-        if (isLazyNativeResult(postPathName) || isLazyVtkResult(postPathName))
+        //SolidColor 无结果数据，返回 false 由调用方回退逐帧值域
+        if (varstr.isEmpty() || varstr == QString("SolidColor"))
             return false;
 
-        QList<int> frames = modeldb->getFrameIds();
+        QList<int> frames = q3FrameIds(postName);
         if (frames.isEmpty())
             return false;
 
         //缓存按（结果名+变量身份+帧数）：切帧零开销命中；换变量首帧逐帧真读一次
         //（与 switchToMaxFrame 同口径：同步读+等待光标；帧数据按帧号独立存储，
-        //读其它帧不影响当前显示帧）
-        const QString key = postName + QChar('|') + varstr + QChar('|') + compostr + QChar('|') +
-            layerstr + QChar('|') + complexstr;
+        //读其它帧不影响当前显示帧）。坐标系与跟踪口径见 allFrameContext
+        const AllFrameContext ctx = allFrameContext(postName, varstr, compostr, layerstr, complexstr);
+        const QString key = ctx.key;
         auto cached = _allFrameRanges.constFind(key);
         if (cached != _allFrameRanges.constEnd() && _allFrameRangeFrameCounts.value(key) == frames.size())
         {
@@ -3343,43 +4453,50 @@ namespace PostWindow
             return true;
         }
 
-        QString coordinateName = QString("Global");
-        QVector<double> userCoord{};
-        QApplication::setOverrideCursor(QCursor(Qt::WaitCursor));
+        const auto qRange = MIOFile::findPostCorpusQuery(postName);
+        const bool qRangeOk = qRange && qRange->valid();
+        registerAllFrameValueSelections(postName, varstr, compostr, layerstr, complexstr, ctx);
+
+        //逐帧最值聚合（q3MaxMinByFrame 返回旧序 <max,min>；未读成功的空对 (0,0) 跳过）
+        //【用户缺陷修复轮五·一片红 2026-11-20】部分帧集聚合不外发不缓存：渐进装载/
+        //值源并发占用窗口内，未成功帧的 (0,0) 跳过会产出"伪全程"聚合（真机数值反推：
+        //线性档色标顶格 1.4067E-01=已装前段帧集最值，绑定帧真实 max 4.2220198E-01，
+        //比值≈帧序比 2:6；静态档 5.6269E-01 vs 尾帧真值 5.8266932E-01 同源轻度面）
+        //——伪全程既上屏（着色值域成对写入源）又落全量缓存（下方计数位=总帧数恒真，
+        //装载完成后永不重算）。修法=聚合带完整度门：贡献帧数 < 期望帧集（派生帧无
+        //值面/变量不在帧元数据=合法缺席不计入）→ return false（调用方回退绑定帧实
+        //值域=与脚标 max/min 标注同源 live minMax，参数化承载先应用链入口即正确色）；
+        //全量完成后一次重算收敛并落缓存。既存缓存毒化面随本修复进程重启自然清零
+        //（_allFrameRanges 为面板进程态成员）
+        int expectedFrames = 0;
         for (int frame : frames)
         {
-            if (modeldb->getDataFlag())
-            {
-                mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-                mxdbReader->setInitFileName(_postInitFiles.value(postName));
-                if (varstr == "ElementNodalForce")
-                    mxdbReader->readCloudData(postName, frame, varstr, compostr);
-                else
-                    mxdbReader->readCloudData(postName, frame, varstr, compostr, layerstr, complexstr, coordinateName, userCoord);
-                delete mxdbReader;
-            }
-            else
-            {
-                mMxdbThread* mxdbReader = new mMxdbThread(postPathName, modeldb, this);
-                mxdbReader->readVarDatas(postPathName, frame, varstr, compostr, layerstr, complexstr, userCoord);
-                delete mxdbReader;
-            }
+            if (q3IsDerivedFrame(postName, frame))
+                continue;   //派生帧值面按登记域如实空=合法缺席
+            if (qRangeOk && PostWindow::qVariableEntry(*qRange, frame, varstr) == nullptr)
+                continue;   //变量不在该帧元数据=合法缺席（装载恒空）
+            ++expectedFrames;
         }
-        QApplication::restoreOverrideCursor();
-
-        //逐帧最值聚合（getMaxMinByFrameID 返回 <max,min>；未读成功的空对 (0,0) 跳过）
         double gmin = DBL_MAX;
         double gmax = -DBL_MAX;
+        int contributedFrames = 0;
         for (int frame : frames)
         {
-            QPair<double, double> p = modeldb->getMaxMinByFrameID(frame);
+            QPair<double, double> p = q3MaxMinByFrame(postName, frame);
             if (p.second >= p.first)
                 continue;
+            ++contributedFrames;
             gmax = qMax(gmax, p.first);
             gmin = qMin(gmin, p.second);
         }
         if (gmax <= gmin)
             return false;
+        if (contributedFrames < expectedFrames)
+        {
+            //部分帧集瞬态面：不缓存（计数位不落账=下次调用必重算自愈）、不外发
+            //（伪全程禁止上屏，回退绑定帧实值域）
+            return false;
+        }
 
         _allFrameRanges.insert(key, qMakePair(gmin, gmax));
         _allFrameRangeFrameCounts.insert(key, frames.size());
@@ -3387,36 +4504,152 @@ namespace PostWindow
         return true;
     }
 
-    void mPost3DResultPanel::resolveFullRange(float& maxval, float& minval, const QString& postName,
-        QPointer<PostData::mPostDataBase> modeldb, const QString& varstr, const QString& compostr,
-        const QString& layerstr, const QString& complexstr, mxr::IPostRendQueryDataProxy* queryProxy,
-        MechPreData::mPostGUIData* guidata)
+    void mPost3DResultPanel::pushRangeModeToSession(mxr::REBUILD_PostRender* postRender)
     {
+        //模式经色标对象的 Mask_RangeType 交给渲染会话：会话存下它，再推给各帧代理。
+        //最值族（getPartMinMax、极值 ID、最值标注位置）按它决定统计全部件还是只
+        //统计显示的部件。会话里已经是这个值时什么也不做
+        if (postRender == nullptr)
+            return;
+        mxr::ColorLegendParams _lg;
+        _lg.updateMask = mxr::ColorLegendParams::Mask_RangeType;
+        _lg.rangeType = (_comboRangeMode->currentIndex() == 1) ? 1 : 0;
+        PostCommon::ensureUpdateSceneObject(postRender, _lg);
+    }
+
+    bool mPost3DResultPanel::allFrameRangeVisibleParts(const QString& postName, const QString& varstr,
+        const QString& compostr, const QString& layerstr, const QString& complexstr,
+        mxr::REBUILD_PostRender* postRender, QPair<double, double>& out)
+    {
+        //与 allFrameRange 同一道门：伪变量无结果数据
+        if (varstr.isEmpty() || varstr == QString("SolidColor") || postRender == nullptr)
+            return false;
+        const QList<int> frames = q3FrameIds(postName);
+        if (frames.isEmpty())
+            return false;
+        //逐帧的值要经 q 装载；没有 q 的语料与 allFrameRange 一样取不到
+        const auto qRange = MIOFile::findPostCorpusQuery(postName);
+        if (!qRange || !qRange->valid())
+            return false;
+
+        //期望帧集与 allFrameRange 同口径：派生帧无值面、变量不在该帧元数据都算合法缺席
+        QList<int> expected;
+        for (int frame : frames)
+        {
+            if (q3IsDerivedFrame(postName, frame))
+                continue;
+            if (PostWindow::qVariableEntry(*qRange, frame, varstr) == nullptr)
+                continue;
+            expected.append(frame);
+        }
+
+        //缓存按值身份（allFrameRange 的键）加视口存一份：隐藏单元账本按视口（渲染会话）
+        //各记各的，修订号也只在本视口内单调。账本修订号变了就整份作废。部件显隐不入
+        //键：隐藏部件在求并集时才剔除，隐藏/显示部件不触发重扫
+        const AllFrameContext ctx = allFrameContext(postName, varstr, compostr, layerstr, complexstr);
+        const QString cacheKey = ctx.key + QChar('|') + _curViewName;
+        AllFramePartRanges cached = _allFramePartRanges.value(cacheKey);
+        const quint64 revision = postRender->hiddenElementRevision();
+        if (cached.cellHiddenRevision != revision)
+            cached = AllFramePartRanges();
+        cached.cellHiddenRevision = revision;
+
+        QList<int> missing;
+        for (int frame : expected)
+        {
+            if (!cached.byFrame.contains(frame))
+                missing.append(frame);
+        }
+        if (!missing.isEmpty())
+        {
+            //与 allFrameRange 同一条链：先逐帧登记值选择（顺带把值装载进来），再取
+            //逐部件最值。首算要扫全部帧，带等待光标；之后只补新出现的帧
+            registerAllFrameValueSelections(postName, varstr, compostr, layerstr, complexstr, ctx);
+            for (int frame : missing)
+            {
+                std::pair<float, float> mm{ 0.f, 0.f };
+                //值没装载成功：这一帧不进缓存，下次调用重试
+                if (!qRange->value(frame).minMax(mm))
+                    continue;
+                const QVector<QPair<float, float>> parts = postRender->partRangesOfFrame(frame);
+                if (parts.isEmpty())
+                    continue;
+                cached.byFrame.insert(frame, parts);
+            }
+            _allFramePartRanges.insert(cacheKey, cached);
+        }
+
+        //完整度门（同 allFrameRange）：有期望帧拿不到逐部件最值就不外发，回退逐帧值域
+        for (int frame : expected)
+        {
+            if (!cached.byFrame.contains(frame))
+                return false;
+        }
+
+        //在当前显示的部件上求并集。返回值的下标是部件号；没有值的部件是 {FLT_MAX,-FLT_MAX}
+        const std::set<int> hiddenParts = postRender->hiddenParts();
+        double gmin = DBL_MAX;
+        double gmax = -DBL_MAX;
+        for (int frame : expected)
+        {
+            const QVector<QPair<float, float>> parts = cached.byFrame.value(frame);
+            for (int pi = 0; pi < parts.size(); ++pi)
+            {
+                if (hiddenParts.count(pi) > 0)
+                    continue;
+                const QPair<float, float> r = parts[pi];
+                if (!(r.second >= r.first) || !std::isfinite(r.first) || !std::isfinite(r.second))
+                    continue;
+                gmax = qMax(gmax, double(r.second));
+                gmin = qMin(gmin, double(r.first));
+            }
+        }
+        if (gmax <= gmin)
+            return false;
+        out = qMakePair(gmin, gmax);
+        return true;
+    }
+
+    LegendRangeResult mPost3DResultPanel::resolveDisplayRange(const QString& postName,
+        const QString& varstr, const QString& compostr,
+        const QString& layerstr, const QString& complexstr, mxr::IPostRendQueryDataProxy* queryProxy,
+        mxr::IPostModelRenderDataProxy* modelProxy, mxr::REBUILD_PostRender* postRender,
+        const mPostGUIData* rangeGui)
+    {
+        //先把模式下发给渲染会话：modelProxy->getPartMinMax() 统计全部件还是只统计
+        //显示的部件，由会话里的口径决定
+        pushRangeModeToSession(postRender);
+
         //图例范围三模式（见"图例和标签"组，HyperView Fixed/Dynamic Scale 对应）：
         //手动=guidata 锁定值域（用户改上下限后跨帧保持，slot_setMostValue 应用时写回）；
-        //全程=全帧统一值域；逐帧=当前帧原始值域。全程不可得（native/VTK 懒加载等）
-        //同样回退当前帧原始值域
-        if (guidata != nullptr && guidata->_legendRange == QString("手动"))
+        //全程=全帧统一值域（显示部件模式下只统计显示的部件）；逐帧=当前帧值域。
+        //rangeGui 为空时按全程试一次
+        LegendRangeInputs in;
+        in.visiblePartsOnly = _comboRangeMode->currentIndex() == 1;
+        in.mode = (rangeGui != nullptr) ? legendRangeModeFromText(rangeGui->_legendRange)
+            : LegendRangeMode::WholeProcess;
+        if (in.mode == LegendRangeMode::Manual && rangeGui != nullptr
+            && rangeGui->_cloudMaxValue > rangeGui->_cloudMinValue)
         {
-            if (guidata->_cloudMaxValue > guidata->_cloudMinValue)
-            {
-                maxval = float(guidata->_cloudMaxValue);
-                minval = float(guidata->_cloudMinValue);
-                return;
-            }
+            in.manual = makeLegendRangeValue(float(rangeGui->_cloudMinValue), float(rangeGui->_cloudMaxValue));
         }
-        if (guidata == nullptr || guidata->_legendRange == QString("全程"))
+        if (in.mode == LegendRangeMode::WholeProcess)
         {
             QPair<double, double> g;
-            if (allFrameRange(postName, modeldb, varstr, compostr, layerstr, complexstr, g))
-            {
-                maxval = float(g.second);
-                minval = float(g.first);
-                return;
-            }
+            const bool ok = in.visiblePartsOnly
+                ? allFrameRangeVisibleParts(postName, varstr, compostr, layerstr, complexstr, postRender, g)
+                : allFrameRange(postName, varstr, compostr, layerstr, complexstr, g);
+            if (ok)
+                in.wholeProcess = makeLegendRangeValue(float(g.first), float(g.second));
         }
-        maxval = queryProxy->getOriginalMaxData();
-        minval = queryProxy->getOriginalMinData();
+        if (queryProxy != nullptr)
+            in.frameAllParts = makeLegendRangeValue(queryProxy->getOriginalMinData(), queryProxy->getOriginalMaxData());
+        if (modelProxy != nullptr)
+        {
+            const std::pair<float, float> visible = modelProxy->getPartMinMax();
+            in.frameVisibleParts = makeLegendRangeValue(visible.first, visible.second);
+        }
+        return resolveLegendRange(in);
     }
 
     void mPost3DResultPanel::setShowMode()
@@ -3464,6 +4697,16 @@ namespace PostWindow
             this->slot_showCloud();
     }
 
+    void mPost3DResultPanel::drawCloudMapIfApplied()
+    {
+        //程序性重绘统一入口：无条件转调 drawCloudMap——云图已应用=画云图；未应用
+        //=模型颜色显示态，由 slot_showCloud 内 plainModelColor 判据分流（走完整
+        //绑帧链 attach+seekFrame 保证几何上屏，仅不读值/不着云图色，着色按
+        //_modelColorMode 下发）。勿在此另做"未应用就跳过"的短路：渲染会话绑模型
+        //与绑帧只在 slot_showCloud，跳过=几何永不上屏（导入后视口空的根因）
+        drawCloudMap();
+    }
+
     void mPost3DResultPanel::setCloudDirty(bool dirty)
     {
         //V1.3：应用渲染恒主色（用户拍板删 cloudPending 待应用高亮），脏标记仅内部记账
@@ -3478,13 +4721,132 @@ namespace PostWindow
         setCloudDirty(true);
     }
 
+    bool mPost3DResultPanel::cloudPlaybackSessionActive() const
+    {
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend != nullptr && postRend->getPostRender() != nullptr
+            && postRend->getPostRender()->playbackState() != mxr::PlaybackState::Stopped)
+            return true;
+        return isRealtimeAnimPlaying();
+    }
+
+    void mPost3DResultPanel::bumpDataEpochForSelection()
+    {
+        //【播放中延迟应用 2026-11-23】播放会话中只置旗不 bump：值身份四件套（变量/分量/
+        //层/复数）在播放中的改动保持纯待生效——选择期 bump 会使已装载帧条目全表待重验，
+        //播放 tick bind 逐帧撞纪元墙（逐帧后台重建=纯浪费），且 frameReady 补绘重入
+        //drawCloudMap 会按面板待生效选择"后门应用"（点"应用渲染"才生效的用户口径被
+        //tick 链击穿）。旗由两条整幅应用链 seekFrame 前的 consumePendingDataEpochBump
+        //消费，应用时序与静态链完全一致
+        if (cloudPlaybackSessionActive())
+        {
+            _pendingDataEpochBump = true;
+            return;
+        }
+        _pendingDataEpochBump = false;
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend == nullptr)
+            return;
+        // S5 D14 数据纪元：值数据将变化——已装载帧条目置待重验（绑定/重建时工厂重读新值）
+        if (auto* sessionFacade = postRend->getPostRender().get())
+        {
+            sessionFacade->notifyDataChanged();
+        }
+    }
+
+    void mPost3DResultPanel::consumePendingDataEpochBump(mxr::REBUILD_PostRender* postRender)
+    {
+        //【播放中延迟应用 2026-11-23】值身份选择在播放会话中延迟的纪元 bump 在应用链头部
+        //消费：与静态选择-bump 时序完全一致（seekFrame 撞纪元墙→reloadFrame 同步重验→
+        //重试 seekFrame→着色尾段同步完成，§13 修法不受影响）——"应用渲染"/整幅重绘在
+        //播放中顺带应用待生效变量/分量/层/复数由此成立
+        if (!_pendingDataEpochBump || postRender == nullptr)
+            return;
+        _pendingDataEpochBump = false;
+        postRender->notifyDataChanged();
+    }
+
+    void mPost3DResultPanel::refreshCornerDataGate()
+    {
+        //角点数据可用性门（2026-11-21 云图"使用角点数据"）：结构探测
+        // qElementNodeCapable（PSB 单一来源：mxdb=角点变量名集 Stress(N)/
+        // Strain(N)，native=element_nodal 显式映射场——按当前工况/帧/变量
+        // 组合探；帧解析失败/旧链无会话=禁用）。非可勾变量程序性撤勾——经
+        // toggled 槽清 guidata+标脏，后续登记自然回平铺口径（调用点：
+        // slot_chooseVariable、updateResultInfoGUI 回填收尾——后者在
+        // blockSignals 解除后调，撤勾信号可正常入槽）
+        bool eligible = false;
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend != nullptr)
+        {
+            const QString postName = postRend->getPostDataName();
+            QString fName = _comboFrame->currentText();
+            if (fName.contains(":"))
+                fName = fName.split(":").at(0);
+            const int fi = q3FrameNumByCaseAndFrameName(postName, _comboCase->currentText(), fName);
+            eligible = fi > 0
+                && MIOFile::qElementNodeCapable(postName, fi, _comboVariable->currentText());
+        }
+        if (!eligible && _checkCornerData->isChecked())
+            _checkCornerData->setChecked(false);
+        _checkCornerData->setEnabled(eligible);
+    }
+
+    void mPost3DResultPanel::refreshTrackingCoordGate()
+    {
+        //跟踪坐标可用性门（2026-11-21 云图"使用跟踪坐标"）：坐标系下拉选中
+        //自定义直角系才可勾。非可勾态程序性撤勾——toggled 槽清 guidata+标脏，
+        //后续登记自然回静态系口径（调用点：坐标系下拉切换、坐标系记录增删改
+        //联动刷新、updateResultInfoGUI 回填收尾）
+        const bool eligible = q3TrackCoordApplicable(_comboCoordSystem->currentText());
+        if (!eligible && _checkTrackingCoord->isChecked())
+            _checkTrackingCoord->setChecked(false);
+        _checkTrackingCoord->setEnabled(eligible);
+        const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
+        _checkTrackingCoord->setToolTip(eligible
+            ? QString()
+            : (isChinese ? QString::fromUtf8("跟踪坐标仅支持自定义直角坐标系（所选坐标系随云图部件范围的刚体运动逐帧更新）")
+                         : QString("Tracking coordinates require a custom Cartesian system (the selected system follows the rigid motion of the contoured parts per frame)")));
+    }
+
+    QList<int> mPost3DResultPanel::trackAnchorNodeIds(const QString& postName)
+    {
+        //收割对象选择拾取条已拾部件（类型=部件；类型=单元/无拾取=空集，登记侧
+        //语义=全模型拟合——"所有部件"档）
+        std::set<int> partIds;
+        if (_objectPickController != nullptr
+            && _objectTypeCombo != nullptr && _objectTypeCombo->currentIndex() == 1)
+        {
+            const auto& picked = _objectPickController->getAllData().pickedData;
+            const auto it = picked.find(MxFunctions::PickDataType::Part);
+            if (it != picked.end())
+                for (const auto& item : it->second)
+                    if (item.part_id >= 0)
+                        partIds.insert(item.part_id);
+        }
+        //单键缓存（键=postName+部件号集；q 部件目录数据帧间稳定，切帧不重建）
+        QString key = postName;
+        for (int pid : partIds)
+            key += QString("|%1").arg(pid);
+        if (!_trackAnchorKey.isEmpty() && key == _trackAnchorKey)
+            return _trackAnchorCache;
+
+        QList<int> out;
+        //转换段委托 hub trackAnchorNodeIdsOfParts（2026-11-21 向量图批起单源——
+        // 真实号→连续号逆映射；帧 1 初始目录取数，变拓扑帧越界号值层防御丢弃）
+        out = mPostInfoHub::trackAnchorNodeIdsOfParts(postName, partIds);
+        _trackAnchorKey = key;
+        _trackAnchorCache = out;
+        return out;
+    }
+
     void mPost3DResultPanel::applyDiscreteSettings(mxr::REBUILD_PostRender* postRender, MechPreData::mPostGUIData* guidata)
     {
         if (postRender == nullptr || guidata == nullptr)
             return;
         //口径与三个即时槽（slot_discreteCombox/Order/TypeComboBox）原先的下发一致：
         //_cloudDiscrete==1 即"离散"；_cloudIsEquivariance==0 即"等差"
-        // 离散三口收编（unify-addobject-arch）：一口 ColorLegend 掩码段（Dispersed|Order|Equivariance）
+        // 离散/离散序/等方差三设置并为一口：经 ColorLegend 场景对象（Dispersed|Order|Equivariance 三段掩码）一次下发
         mxr::ColorLegendParams _lg;
         _lg.updateMask = mxr::ColorLegendParams::Mask_Dispersed
             | mxr::ColorLegendParams::Mask_DispersedOrder | mxr::ColorLegendParams::Mask_Equivariance;
@@ -3568,16 +4930,13 @@ namespace PostWindow
         postname = mxdb->getModelName();
         if (mxdb->isReadSuccess() == false)
         {
-            //失败按捕获的宿主模型删库/通知（期间切模型会使 getCVM 指向别的模型）。
+            //失败按捕获的宿主模型发失败通知（期间切模型会使 getCVM 指向别的模型）。
             //D-4：原直接 return 连失败信号都不发——会话恢复期间 _importing 永不复位，
-            //恢复收尾与保存/打开会话全部卡死（与旧格式当年只修发射点同型）
+            //恢复收尾与保存/打开会话全部卡死（与旧格式当年只修发射点同型）。
+            //X2 收口补漏：失败删库（manager.deletePostDatabase）随 db 库族退役——
+            //session-only 导入失败时尚无登记可清（登记在成功收尾侧落）
             const int ownerID = _mxdbThreadOwner.value(mxdb, -1);
             _mxdbThreadOwner.remove(mxdb);
-            auto* ownerModel = ownerID >= 0
-                ? MechPreData::mViewportModelManager::getInstance()->getViewportModel(ownerID)
-                : getCVM;
-            if (ownerModel != nullptr && ownerModel->getModelData() != nullptr)
-                ownerModel->getModelData()->getManager<mPostDataManager>(Physical_Post).deletePostDatabase(postname);
             QApplication::restoreOverrideCursor();
             emit MechCommon::mMechGlobalSignals::getInstance()->postResultImportFailedSig(ownerID);
             return;
@@ -3602,7 +4961,7 @@ namespace PostWindow
         //if (postRend != nullptr)
         //{
         //	oldName = postRend->getPostDataName();
-        //	QPointer<mPostDataBase> dp = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(oldName);
+        //	QPointer<mPostDataBase> dp = postDbByName(oldName);
         //	if (dp != nullptr)
         //	{
         //		if (oldName != postname)
@@ -3645,7 +5004,7 @@ namespace PostWindow
         //	connect(postrender.get(), &mxr::REBUILD_PostRender::finishedDragSig, mViewportManager::getInstance(), &mViewportManager::finishedDragSigManger);
         //}
 
-        //QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
+        //QPointer<mPostDataBase> modeldb = postDbByName(postname);
         //int frameId = 1;
         //QString viewName = postRend->getViewportName();
         //mxr::PostFrameDataProxy* frame_data_proxy = modeldb->getFrameDataProxyByFrameId(viewName, frameId);
@@ -3662,81 +5021,6 @@ namespace PostWindow
         emit finishedReadPostFileSig(str);
         mGlobalSignals::getInstance()->setProgressBarValue(100);
 
-        QApplication::restoreOverrideCursor();
-    }
-
-    void mPost3DResultPanel::slot_nativeThreadFinished(const QString& postname)
-    {
-        MIOFile::mIONativeFile* reader = qobject_cast<MIOFile::mIONativeFile*>(sender());
-        if (reader == nullptr)
-            return;
-
-        if (postname.isEmpty())
-        {
-            //失败回滚按导入启动时捕获的宿主模型删库（期间用户切模型会使 getCVM
-            //指向别的模型，误删他模型的结果库）；捕获缺失时退回当前模型保持原行为
-            const int ownerID = _nativeReaderOwner.value(reader, -1);
-            _nativeReaderOwner.remove(reader);
-            const QString databaseName = reader->getPostDataName();
-            if (!databaseName.isEmpty())
-            {
-                auto* ownerModel = ownerID >= 0
-                    ? MechPreData::mViewportModelManager::getInstance()->getViewportModel(ownerID)
-                    : getCVM;
-                if (ownerModel != nullptr && ownerModel->getModelData() != nullptr)
-                    ownerModel->getModelData()->getManager<mPostDataManager>(Physical_Post).deletePostDatabase(databaseName);
-            }
-            _nativeReaders.remove(_nativeReaders.key(reader, QString()));
-            reader->deleteLater();
-            mGlobalSignals::getInstance()->setProgressBarValue(100);
-            QApplication::restoreOverrideCursor();
-            //导入失败通知（postModelID=捕获的宿主模型：会话恢复队列据此跳过该条，
-            //后处理树窗口回滚槽据此回收漏斗新建的空模型树并作废key，不发则恢复链
-            //等待永不到来的 updateResultTreeSig 而卡死）
-            emit MechCommon::mMechGlobalSignals::getInstance()->postResultImportFailedSig(ownerID);
-            return;
-        }
-
-        //归属中转（成功路径 reader 常驻 _nativeReaders 供懒读，owner 映射保留）：
-        //下游 slot_finishedImportFiles 结果库无效分支据此发失败通知
-        _finishedImportOwnerID = _nativeReaderOwner.value(reader, -1);
-        emit finishedReadPostFileSig(postname);
-        mGlobalSignals::getInstance()->setProgressBarValue(100);
-        QApplication::restoreOverrideCursor();
-    }
-
-    void mPost3DResultPanel::slot_vtkThreadFinished(const QString& postname)
-    {
-        MIOFile::mIOVtkFile* reader = qobject_cast<MIOFile::mIOVtkFile*>(sender());
-        if (reader == nullptr)
-            return;
-
-        if (postname.isEmpty())
-        {
-            //失败回滚按导入启动时捕获的宿主模型删库（同 slot_nativeThreadFinished）
-            const int ownerID = _vtkReaderOwner.value(reader, -1);
-            _vtkReaderOwner.remove(reader);
-            const QString databaseName = reader->getPostDataName();
-            if (!databaseName.isEmpty())
-            {
-                auto* ownerModel = ownerID >= 0
-                    ? MechPreData::mViewportModelManager::getInstance()->getViewportModel(ownerID)
-                    : getCVM;
-                if (ownerModel != nullptr && ownerModel->getModelData() != nullptr)
-                    ownerModel->getModelData()->getManager<mPostDataManager>(Physical_Post).deletePostDatabase(databaseName);
-            }
-            _vtkReaders.remove(_vtkReaders.key(reader, QString()));
-            reader->deleteLater();
-            mGlobalSignals::getInstance()->setProgressBarValue(100);
-            QApplication::restoreOverrideCursor();
-            emit MechCommon::mMechGlobalSignals::getInstance()->postResultImportFailedSig(ownerID);
-            return;
-        }
-
-        //归属中转（成功路径 reader 常驻 _vtkReaders 供懒读，owner 映射保留）
-        _finishedImportOwnerID = _vtkReaderOwner.value(reader, -1);
-        emit finishedReadPostFileSig(postname);
-        mGlobalSignals::getInstance()->setProgressBarValue(100);
         QApplication::restoreOverrideCursor();
     }
 
@@ -3769,7 +5053,7 @@ namespace PostWindow
         //if (postRend != nullptr)
         //{
         //	oldName = postRend->getPostDataName();
-        //	QPointer<mPostDataBase> dp = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(oldName);
+        //	QPointer<mPostDataBase> dp = postDbByName(oldName);
         //	if (dp != nullptr)
         //	{
         //		if (oldName != postname)
@@ -3811,7 +5095,7 @@ namespace PostWindow
         //	connect(postrender.get(), &mxr::REBUILD_PostRender::finishedDragSig, mViewportManager::getInstance(), &mViewportManager::finishedDragSigManger);
         //}
 
-        //QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
+        //QPointer<mPostDataBase> modeldb = postDbByName(postname);
 
         //int frameId = 1;
         //QString viewName = postRend->getViewportName();
@@ -3857,21 +5141,9 @@ namespace PostWindow
             return;
         }
         //结果库查 owner 模型而非 getCVM（同失败分支的捕获ID法）：导入期间用户切模型
-        //会使 getCVM 指向别的模型——在错误模型上查不到库会被误判成导入失败，回滚槽
-        //据此删掉导入成功且已注册的实例并作废有效key；宿主模型已被删（读取中途删除）
-        //则库随模型俱亡，按失败收尾同样正确。查得的库也供下方 autoApplyNotes 使用
-        auto* ownerModel = _finishedImportOwnerID >= 0
-            ? MechPreData::mViewportModelManager::getInstance()->getViewportModel(_finishedImportOwnerID)
-            : getCVM;
-        mPostDataBase* postDB = (ownerModel != nullptr && ownerModel->getModelData() != nullptr)
-            ? ownerModel->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname)
-            : nullptr;
-        if (postDB == nullptr)
-        {
-            //结果库无效：同样按导入失败通知（恢复链不可就此认为导入完成）
-            emit MechCommon::mMechGlobalSignals::getInstance()->postResultImportFailedSig(_finishedImportOwnerID);
-            return;
-        }
+        // X1 件2：导入完成的"库在场"校验随 db 库族退役（会话登记即导入成功凭证，
+        //失败路径由读链自身报错）；下方 autoApplyNotes 的工况号改用面板随导入
+        //记录的 _caseId（旧 postDB->getCaseId() 同源）。
 
         if (!_isUpdateResult)
         {
@@ -3880,6 +5152,8 @@ namespace PostWindow
             emit MechCommon::mMechGlobalSignals::getInstance()->updateResultTreeSig();
             if (_curPostRend == nullptr) return;
             _curPostRend->setPostDataName(postname);
+            // 结果语料的模型持有登记：后处理模型删除时回收它在登记表里的条目
+            bindPostResultToModel(postname, getCVM->getModelData()->getModelDataID());
 
             mGlobalSignals::getInstance()->setProgressBarValue(98);
             //激活后处理视图
@@ -3909,7 +5183,7 @@ namespace PostWindow
             _curPostRend->updatePaint();
 
             // 导入完成后自动显示标注信息
-            mPostInfoHub::getInstance()->autoApplyNotes(postDB->getCaseId());
+            mPostInfoHub::getInstance()->autoApplyNotes(_caseId);
 
             //初始视口显示名接管：导入收尾链（含面板 _curViewName 全链）以协议名工作
             //完毕后才改名——中途改名会使 getPostRenderByViewName/getGUIDataByViewName
@@ -3969,15 +5243,12 @@ namespace PostWindow
         if (guidata == nullptr) return;
 
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return;
 
-        QStringList fnames = postDB->getCaseFrameNames(cname);
+        QStringList fnames = q3CaseFrameNames(postName, cname);
         fnames = sortQStringList(fnames);
         guidata->_cloudFrames = fnames;
 
-        QStringList names = postDB->getCaseFrameShortNames(cname);
+        QStringList names = q3CaseFrameShortNames(postName, cname);
         names = sortQStringList(names);
         guidata->_cloudShortFrames = names;
 
@@ -4010,9 +5281,6 @@ namespace PostWindow
         if (guidata == nullptr) return;
 
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return;
 
         //获取帧号（根据当前帧显示的帧名称与工况名获取帧号）
         int fi = 0;
@@ -4021,7 +5289,7 @@ namespace PostWindow
         if (framestr.contains(":"))
             fName = framestr.split(":").at(0);
         QString cur_text = _comboCase->currentText();
-        fi = postDB->getFrameNumByCaseAndFrameName(cur_text, fName);
+        fi = q3FrameNumByCaseAndFrameName(postName, cur_text, fName);
         //实时动画 v1：面板侧切帧（帧下拉/导航钮）同步浮层滑条与帧号显示
         //（applyIndex 不回发信号，无环路）。v1.1 观察项 B：上移到 fi<=0 早退之前——
         //帧名解析失败帧上浮层滑条同样回同步，防浮层与面板显示脱节（早退分支原跳过同步）
@@ -4034,9 +5302,11 @@ namespace PostWindow
             return;
 
         //获取该帧的变量
-        QStringList vnames = postDB->getVariableByFrameID(fi);
-        //首项插入伪变量SolidColor：不读取结果数据，按部件自身颜色显示
-        vnames.prepend(QString("SolidColor"));
+        QStringList vnames = q3VariableNamesByFrame(postName, fi);
+        //SolidColor 伪变量已退役（2026-11-23"模型颜色"视图工具栏接入）：按部件/
+        //材料/属性基色显示改由工具栏下拉承载，变量表只含真实结果变量。存量会话
+        //恢复可能带回 _cloudVarName=="SolidColor"，体内各 isSolidColor 守卫保留
+        //拦旧值（7f4b13fa6 历史崩溃教训），只不再向下拉插入该伪变量
         //恢复源取本视口的持久状态而非共享控件残留文字：云图面板单实例跨模型共用，
         //读控件会把上一结果文件的变量选择泄漏进新导入文件（同名变量被误恢复）
         QString oldVar = guidata->_cloudVarName;
@@ -4119,42 +5389,61 @@ namespace PostWindow
                 _comboVariable->clear();
                 _comboVariable->addItems(vnames);
                 // 优先恢复本视口上次的变量；没有历史变量（如新导入文件的视口）则默认选中
-                // 首项伪变量 SolidColor（按部件基色显示，产品确认的默认项）
+                // 首个真实变量（仅选中不自动应用渲染——默认显示按"模型颜色"工具栏当前模式）
                 if (vari >= 0 && !oldVar.isEmpty())
                     _comboVariable->setCurrentText(oldVar);
                 else if (!vnames.isEmpty())
                     _comboVariable->setCurrentIndex(0);
                 _comboVariable->blockSignals(false);
                 guidata->_cloudVarNames = vnames;
-                //变形变量列表同步：当前帧节点变量且前三分量为空间矢量（X/Y/Z 或 T1/T2/T3；
-                //首项=文件位移变量，作变形默认；张量/标量/伪变量 SolidColor 不入表）
+                //变形变量列表同步：当前帧节点变量且为矢量（分量名白名单或文件
+                //isMag 声明，见 filterDeformVariables；首项=文件位移变量，作变形
+                //默认；张量/标量/伪变量 SolidColor 不入表）
                 {
                     QHash<QString, QStringList> composMap;
                     QHash<QString, int> varTypes;
+                    QHash<QString, int> varMags;
                     for (const QString& name : vnames)
                     {
                         if (name == QString("SolidColor"))
                             continue;
-                        composMap.insert(name, postDB->getVariableCompos(name));
-                        varTypes.insert(name, postDB->getVariableType(name));
+                        composMap.insert(name, q3VariableCompos(postName, name));
+                        varTypes.insert(name, q3VariableType(postName, name));
+                        varMags.insert(name, q3VariableIsMag(postName, name));
                     }
-                    guidata->_deformVarNames = detail::filterDeformVariables(vnames, composMap, varTypes);
+                    guidata->_deformVarNames = detail::filterDeformVariables(vnames, composMap, varTypes, varMags);
                 }
             }
         }
         // 手动触发变量选择，避免 addItems/setCurrentIndex 在信号阻塞下未发射 currentIndexChanged，
         // 导致导入后云图未绘制。
+        //切帧延迟应用（2026-11-20 需求）：面板帧下拉手选与工况/变量同语义——只记脏不重绘
+        //（视口保持旧帧），点"应用渲染"统一整幅生效。豁免两类保持立即应用：实时工具栏切帧
+        //（_toolbarFrameGuard，浏览语义）与播放中面板选帧（播放链有待生效自愈/仲裁机制，
+        //见上方变量恢复段）
+        const bool manualFramePick = (sender() == _comboFrame && !_frameNavGuard);
+        auto pickSession = postRend->getPostRender();
+        const bool cloudPickPlaying = (pickSession != nullptr
+                && pickSession->playbackState() == mxr::PlaybackState::Playing)
+            || isRealtimeAnimPlaying();
+        const bool deferFramePick = manualFramePick && !_toolbarFrameGuard && !cloudPickPlaying;
+        _framePickDeferred = deferFramePick;
         QString selectedVar = _comboVariable->currentText();
         if (!selectedVar.isEmpty())
             slot_chooseVariable(selectedVar);
+        _framePickDeferred = false;
 
         updatePlanishEnabled();
 
-        //帧切换=立即应用（用户在帧下拉直接选择时 sender 为 _comboFrame；工况级联为手动
-        //调用/帧导航守卫期不在此绘——工况保持延迟，导航由尾部统一补绘）。
-        //整幅重绘现读面板全部控件，会顺带应用其它待生效参数并清脏
-        if (sender() == _comboFrame && !_frameNavGuard)
-            drawCloudMap();
+        if (deferFramePick)
+        {
+            //切帧延迟：置绘制门+记脏（显式置门覆盖级联未跑/变量派发早退边角，同 switchToMaxFrame
+            //前置位模式），点"应用渲染"后 drawCloudMap 按当前面板整幅生效并清脏
+            _isDrawCloudMap = true;
+            markCloudDirty();
+        }
+        else if (manualFramePick)
+            drawCloudMapIfApplied();   //工具栏切帧/播放中面板选帧：已应用才随帧重绘（未应用=保持模型颜色显示；旧版默认变量 SolidColor 时本步天然无云图，退役后需门控等价）
     }
 
     void mPost3DResultPanel::slot_chooseVariable(const QString& vname)
@@ -4166,6 +5455,10 @@ namespace PostWindow
         {
             return;
         }
+        //角点数据可用性门（2026-11-21 接入）：结构探测（mxdb 角点变量名集/
+        // native element_nodal 场）可勾，变量切换即刷新（程序性撤勾经 toggled
+        // 槽清 guidata+标脏）
+        refreshCornerDataGate();
         // S5 D14 数据纪元：值数据将变化——已装载帧条目置待重验（绑定/重建时工厂重读新值）
         //P1-1/P6-3 审计修复：身份判别跳过纪元 bump——实时播放每 tick 经 slot_changedFrame→
         //slot_chooseFrame 进入本槽（逐帧切换，变量/分量/层/复数/磨平身份未变），无条件
@@ -4182,10 +5475,9 @@ namespace PostWindow
         if (chooseVarIdentity != _lastChooseVarIdentity)
         {
             _lastChooseVarIdentity = chooseVarIdentity;
-            if (auto* sessionFacade = postRend->getPostRender().get())
-            {
-                sessionFacade->notifyDataChanged();
-            }
+            //【播放中延迟应用 2026-11-23】播放会话中推迟到应用链（bumpDataEpochForSelection
+            //统口：非播放即 bump 维持既有语义，播放中置旗由 slot_showCloud 消费）
+            bumpDataEpochForSelection();
         }
         else if (!chooseVarIdentity.isEmpty())
         {
@@ -4205,15 +5497,19 @@ namespace PostWindow
             // 守卫不过即落入下方完整路径，行为与既有代码一致。
             if (postRend->getViewportName() == _curViewName)
             {
-                mPostDataBase* postDBFast = getCVM->getModelData()
-                    ->getManager<mPostDataManager>(Physical_Post)
-                    .getPostDatabase(postRend->getPostDataName());
-                mPostGUIData* guidataFast = postDBFast != nullptr
-                    ? getCVM->getGUIDataByPostRender(postRend) : nullptr;
-                if (postDBFast != nullptr && guidataFast != nullptr
+                mPostGUIData* guidataFast = getCVM->getGUIDataByPostRender(postRend);
+                if (guidataFast != nullptr
                     && guidataFast->_cloudVarName == vname)
                 {
                     _isDrawCloudMap = true;
+                    //切帧延迟应用：面板手动选帧（_framePickDeferred）或帧导航守卫级联
+                    //（_frameNavGuard）进入本快速路径时只记脏不散绘——帧导航尾部统一收口，
+                    //手动选帧点"应用渲染"统一生效；播放 tick 与正常变量重选仍即时绘制
+                    if (_framePickDeferred || _frameNavGuard)
+                    {
+                        markCloudDirty();
+                        return;
+                    }
                     drawCloudMap();
                     return;
                 }
@@ -4225,9 +5521,6 @@ namespace PostWindow
             return;
         }
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return;
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
@@ -4261,8 +5554,6 @@ namespace PostWindow
         }
 
         guidata->_caseInfos = _caseInfos;
-        if (postDB == nullptr)
-            return;
 
         //伪变量SolidColor：无分量/层/复数，不读取结果数据，按部件自身颜色显示
         if (vname == QString("SolidColor"))
@@ -4294,51 +5585,14 @@ namespace PostWindow
             updatePlanishEnabled();
             _isDrawCloudMap = true;
             //延迟应用：伪变量切换同样待"应用渲染"生效
+            //【播放中延迟应用 2026-11-23】FR-07② 二期"播放中即时应用一次"退役：即时应用
+            //与"播放中变量改动待'应用渲染'生效"用户口径冲突。原退役理由（停机回填静默丢
+            //待生效选择）已被 §11 待生效保留链覆盖（updateResultInfoGUI 回填保留待生效
+            //变量/分量/层/复数+脏标），停机后选择不丢，应用渲染照常生效。
+            //【合并解析 2026-11-23】origin/dev_base 79ae78b27 在 FR-07② 块内将 drawCloudMap
+            //换 drawCloudMapIfApplied（模型颜色特性配套）——块随本退役整体不取，该函数
+            //另有约 10 处调用点不受影响
             markCloudDirty();
-            //【FR-07② 二期（cloud-panel-frame-sync）】预生成瞬态播放中无逐 tick 整幅重绘，
-            //延迟应用的变量改动会被停机回填按"未应用的修改随之丢弃"语义静默丢弃——
-            //即时应用一次：以会话当前帧静默对齐帧下拉 → 既有 drawCloudMap 整幅重绘
-            //"顺带应用"（应用通道零新增，延迟应用语义本体不改写）→ 恢复冻结显示
-            //（FR-08 口径一致）。浮层播放中不进（playbackState 恒 Stopped）；参数化插值域
-            //不进（P4-1 双域防误伤）；非播放态不进（延迟应用原样）。帧名映射工况取
-            //guidata->_cloudCase（04 建议 5：与一期失步收敛段同源，免疫 UI 时序差）；
-            //未命中 fail-soft 放弃应用（帧对齐漂移由停机收敛段兜底）
-            auto applySession = postRend->getPostRender();
-            if (applySession != nullptr
-                && applySession->playbackState() == mxr::PlaybackState::Playing
-                && applySession->displayMode() == mxr::DisplayMode::TransientAnimation)
-            {
-                const int sessionFi = applySession->currentFrame();
-                int hitIndex = -1;
-                if (sessionFi > 0)
-                {
-                    for (int i = 0; i < _comboFrame->count(); ++i)
-                    {
-                        const QString itemText = _comboFrame->itemText(i);
-                        const QString itemFrameName = itemText.contains(":") ? itemText.split(":").at(0) : itemText;
-                        if (postDB->getFrameNumByCaseAndFrameName(guidata->_cloudCase, itemFrameName) == sessionFi)
-                        {
-                            hitIndex = i;
-                            break;
-                        }
-                    }
-                }
-                if (hitIndex >= 0)
-                {
-                    const int frozenIdx = _comboFrame->currentIndex();
-                    if (hitIndex != frozenIdx)
-                    {
-                        _comboFrame->blockSignals(true);
-                        _comboFrame->setCurrentIndex(hitIndex);
-                        _comboFrame->blockSignals(false);
-                    }
-                    _isDrawCloudMap = true;
-                    drawCloudMap();	//整幅重绘顺带应用待生效参数并清脏（既有通道）
-                    _comboFrame->blockSignals(true);
-                    _comboFrame->setCurrentIndex(frozenIdx);
-                    _comboFrame->blockSignals(false);
-                }
-            }
             return;
         }
 
@@ -4348,9 +5602,9 @@ namespace PostWindow
         QString framestr = _comboFrame->currentText();
         if (framestr.contains(":"))
             fName = framestr.split(":").at(0);
-        fi = postDB->getFrameNumByCaseAndFrameName(_comboCase->currentText(), fName);
+        fi = q3FrameNumByCaseAndFrameName(postName, _comboCase->currentText(), fName);
         //获取该变量的分量
-        QStringList cnames = postDB->getVariableCompos(vname);
+        QStringList cnames = q3VariableCompos(postName, vname);
         QString oldcompo = _comboComponent->currentText();
 
         _comboComponent->blockSignals(true);
@@ -4364,7 +5618,7 @@ namespace PostWindow
 
 
             //获取该变量的层
-            QStringList lnames = postDB->getVariableLayer(vname);
+            QStringList lnames = q3VariableLayer(postName, vname);
             lnames.sort();
 
             QString oldlayer = _comboLayer->currentText();
@@ -4400,7 +5654,12 @@ namespace PostWindow
         {
             _comboComponent->setDisabled(false);
             _comboComponent->blockSignals(true);
-            _comboComponent->addItems(cnames);
+            //A1：下拉承显示名（柱/球系 R/T/Z…）；guidata->_cloudCompos 仍存查询名
+            QStringList dnames;
+            dnames.reserve(cnames.size());
+            for (const QString& cn : cnames)
+                dnames << componentDisplayText(cn);
+            _comboComponent->addItems(dnames);
             _comboComponent->blockSignals(false);
             guidata->_cloudCompos = cnames;
 
@@ -4418,31 +5677,31 @@ namespace PostWindow
             {
                 if (isContainStr(cnames, "Mag", temp))
                 {
-                    _comboComponent->setCurrentText(temp);
-                    bool iscomplex = postDB->isVarCompoComplex(vname, temp);
+                    _comboComponent->setCurrentText(componentDisplayText(temp));
+                    bool iscomplex = q3IsVarCompoComplex(postName, vname, temp);
                     //设置控件显隐
                     _comboComplex->setDisabled(!iscomplex);
                     guidata->_cloudHaveComplex = iscomplex;
-                    slot_chooseCompo(temp);
+                    slot_chooseCompo(componentDisplayText(temp));
                 }
                 else if (isContainStr(cnames, "Mises", temp))
                 {
-                    _comboComponent->setCurrentText(temp);
-                    slot_chooseCompo(temp);
+                    _comboComponent->setCurrentText(componentDisplayText(temp));
+                    slot_chooseCompo(componentDisplayText(temp));
                 }
                 else if (isContainStr(cnames, "Pressure", temp))
                 {
-                    _comboComponent->setCurrentText(temp);
-                    bool iscomplex = postDB->isVarCompoComplex(vname, temp);
+                    _comboComponent->setCurrentText(componentDisplayText(temp));
+                    bool iscomplex = q3IsVarCompoComplex(postName, vname, temp);
                     //设置控件显隐
                     _comboComplex->setDisabled(!iscomplex);
                     guidata->_cloudHaveComplex = iscomplex;
-                    slot_chooseCompo(temp);
+                    slot_chooseCompo(componentDisplayText(temp));
                 }
             }
 
             //获取该变量的层
-            QStringList lnames = postDB->getVariableLayer(vname);
+            QStringList lnames = q3VariableLayer(postName, vname);
             lnames.sort();
 
             QString oldlayer = _comboLayer->currentText();
@@ -4478,7 +5737,7 @@ namespace PostWindow
         //控制大小控制的是点单元的大小而不是自由节点的大小（逻辑存疑）
         //根据当前帧是否包含自由节点以及当前变量是否为节点变量判断是否禁用自由节点操作按钮
         //bool hasFreeNode = postDB->isHaveFreeNode(fi);
-        int varType = postDB->getVariableType(vname);
+        int varType = q3VariableType(postRend->getPostDataName(), vname);
         if (/*hasFreeNode &&*/ varType == 0)
         {
             guidata->_cloudHaveFreeNode = true;
@@ -4493,46 +5752,12 @@ namespace PostWindow
         updatePlanishEnabled();
         _isDrawCloudMap = true;
         //延迟应用：变量切换待"应用渲染"生效（级联回填仍即时完成）
+        //【播放中延迟应用 2026-11-23】FR-07② 二期"播放中即时应用一次"随 SolidColor 出口
+        //同批退役（判据/理由同款）：播放中变量改动=纯待生效，点"应用渲染"生效；停机回填
+        //按 §11 待生效保留链不丢选择。
+        //【合并解析 2026-11-23】origin/dev_base 79ae78b27 的 FR-07② 块（drawCloudMapIfApplied
+        //版）同随本退役不取
         markCloudDirty();
-        //【FR-07② 二期（cloud-panel-frame-sync）】预生成瞬态播放中即时应用一次（与
-        //SolidColor 出口同款：会话当前帧对齐→drawCloudMap 顺带应用→恢复冻结显示；
-        //判据/映射/守卫口径逐字同源，帧名映射工况取 guidata->_cloudCase）
-        auto applySession = postRend->getPostRender();
-        if (applySession != nullptr
-            && applySession->playbackState() == mxr::PlaybackState::Playing
-            && applySession->displayMode() == mxr::DisplayMode::TransientAnimation)
-        {
-            const int sessionFi = applySession->currentFrame();
-            int hitIndex = -1;
-            if (sessionFi > 0)
-            {
-                for (int i = 0; i < _comboFrame->count(); ++i)
-                {
-                    const QString itemText = _comboFrame->itemText(i);
-                    const QString itemFrameName = itemText.contains(":") ? itemText.split(":").at(0) : itemText;
-                    if (postDB->getFrameNumByCaseAndFrameName(guidata->_cloudCase, itemFrameName) == sessionFi)
-                    {
-                        hitIndex = i;
-                        break;
-                    }
-                }
-            }
-            if (hitIndex >= 0)
-            {
-                const int frozenIdx = _comboFrame->currentIndex();
-                if (hitIndex != frozenIdx)
-                {
-                    _comboFrame->blockSignals(true);
-                    _comboFrame->setCurrentIndex(hitIndex);
-                    _comboFrame->blockSignals(false);
-                }
-                _isDrawCloudMap = true;
-                drawCloudMap();	//整幅重绘顺带应用待生效参数并清脏（既有通道）
-                _comboFrame->blockSignals(true);
-                _comboFrame->setCurrentIndex(frozenIdx);
-                _comboFrame->blockSignals(false);
-            }
-        }
     }
 
     void mPost3DResultPanel::slot_chooseCompo(const QString& cname)
@@ -4540,14 +5765,11 @@ namespace PostWindow
         REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
         if (postRend == nullptr) return;
         // S5 D14 数据纪元：值数据将变化——已装载帧条目置待重验（绑定/重建时工厂重读新值）
-        if (auto* sessionFacade = postRend->getPostRender().get())
-        {
-            sessionFacade->notifyDataChanged();
-        }
+        //【播放中延迟应用 2026-11-23】统口 bumpDataEpochForSelection（播放会话中置旗推迟到
+        //应用链；本槽亦被 slot_chooseVariable 变量切换级联直呼——变量选择期的延迟语义
+        //不被分量级联的无条件 bump 击穿）
+        bumpDataEpochForSelection();
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return;
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
@@ -4563,8 +5785,8 @@ namespace PostWindow
         {
             return;
         }
-        caseInfo->compoName = _comboComponent->currentText();
-        bool iscomplex = postDB->isVarCompoComplex(varName, cname);
+        caseInfo->compoName = _comboComponent->currentText();   //A1：工况记忆存显示名（下拉同域）
+        bool iscomplex = q3IsVarCompoComplex(postName, varName, componentQueryText(cname));   //A1：复数判定收查询名
         //设置控件显隐
         if (iscomplex)
         {
@@ -4626,13 +5848,9 @@ namespace PostWindow
         caseInfo->layerName = _comboLayer->currentText();
 
         // S5 D14 数据纪元：值数据将变化——已装载帧条目置待重验（绑定/重建时工厂重读新值）
-        if (REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName))
-        {
-            if (auto* sessionFacade = postRend->getPostRender().get())
-            {
-                sessionFacade->notifyDataChanged();
-            }
-        }
+        //【播放中延迟应用 2026-11-23】统口 bumpDataEpochForSelection（播放会话中置旗，
+        //推迟到 slot_showCloud 应用链消费）
+        bumpDataEpochForSelection();
 
         //延迟应用：层切换待"应用渲染"生效
         markCloudDirty();
@@ -4653,13 +5871,9 @@ namespace PostWindow
         caseInfo->complexName = _comboComplex->currentText();
 
         // S5 D14 数据纪元：值数据将变化——已装载帧条目置待重验（绑定/重建时工厂重读新值）
-        if (REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName))
-        {
-            if (auto* sessionFacade = postRend->getPostRender().get())
-            {
-                sessionFacade->notifyDataChanged();
-            }
-        }
+        //【播放中延迟应用 2026-11-23】统口 bumpDataEpochForSelection（播放会话中置旗，
+        //推迟到 slot_showCloud 应用链消费）
+        bumpDataEpochForSelection();
 
         //延迟应用：复数切换待"应用渲染"生效
         markCloudDirty();
@@ -4679,8 +5893,8 @@ namespace PostWindow
         //原"所有部件档强制启用"会盖掉图例范围切换的禁用）
         refreshLegendBoundEditState();
 
-        //延迟应用：值域解析/着色在"应用渲染"时由 slot_showCloud 按当前模式统一执行
-        //（:4826 起按模式走 resolveFullRange/可视部件值域并同步编辑框/guidata/色表）
+        //延迟应用：值域解析/着色在"应用渲染"时由 slot_showCloud 按"模式 × 图例范围"决策表
+        //（resolveDisplayRange）统一执行并同步编辑框/guidata/色表；模式下发也在那时做
         _rangeEditPending = true;
         markCloudDirty();
     }
@@ -4700,7 +5914,7 @@ namespace PostWindow
         //获取信号源（V1.3 图例边界行的显隐钮；两行各接本槽）
         MxFunctions::mLegendBoundRow* row = qobject_cast<MxFunctions::mLegendBoundRow*>(sender());
         if (row == _legendMax) {
-            // 最值标注收编（unify-addobject-arch）：单侧掩码切换（首建=全量缺省隐藏=现状初始态）
+            // 最值标注开关：只切一侧（最小值/最大值），首次调用会自动建对象
             mxr::MinMaxLabelParams _mm;
             _mm.updateMask = mxr::MinMaxLabelParams::Mask_Max;
             _mm.maxVisible = isshow;
@@ -4923,24 +6137,25 @@ namespace PostWindow
         _sliderDiffuse->blockSignals(true);
         _sliderMirror->blockSignals(true);
 
-        // S5 移交项（引擎缺通道，用户在途光源联动特性）：渲染侧新旧门面均无
-        // getLightIsDependentCamera/getLightPosition/getLightParameters 只读通道——
-        // 读回段挂起待渲染批次补通道；面板暂以中性缺省填充（follow=false→固定档）
-        const bool follow = false;   // 移交项：postRend->getLightIsDependentCamera();
+        //读回渲染真值（引擎侧 REBUILD_PostRend 已补 getLightIsDependentCamera/
+        //getLightPosition/getLightParameters 只读通道，shadow 状态与 uniform 下发一致）
+        const bool follow = postRend->getLightIsDependentCamera();
         _comboLightPos->setCurrentIndex(follow ? 0 : 1);
         const bool enabled = !follow;
         _lineEditX->setEnabled(enabled);
         _lineEditY->setEnabled(enabled);
         _lineEditZ->setEnabled(enabled);
 
-        const QVector3D pos;   // 移交项：postRend->getLightPosition();
-        _lineEditX->setText(QString::number(pos.x()));
-        _lineEditY->setText(QString::number(pos.y()));
-        _lineEditZ->setText(QString::number(pos.z()));
+        const QVector3D pos = postRend->getLightPosition();
+        //'g' 10：任意实数显示（整数不带尾零、小数/极小值保留有效位且与校验器兼容）
+        _lineEditX->setText(QString::number(pos.x(), 'g', 10));
+        _lineEditY->setText(QString::number(pos.y(), 'g', 10));
+        _lineEditZ->setText(QString::number(pos.z(), 'g', 10));
 
         //渲染浮点值 → 滑条档位（与 slot_setLightParameters 的 ÷10 换算互逆；V1.3 三滑杆）
         QVector3D ambient, diffuse, specular;
-        // 移交项：postRend->getLightParameters(ambient, diffuse, specular, shiness);
+        float shiness = 0.f;
+        postRend->getLightParameters(ambient, diffuse, specular, shiness);
         _sliderAmbient->setValue(qBound(0, qRound(ambient.x() * 10.0f), 10));
         _sliderDiffuse->setValue(qBound(0, qRound(diffuse.x() * 10.0f), 10));
         _sliderMirror->setValue(qBound(0, qRound(specular.x() * 10.0f), 10));
@@ -4953,7 +6168,7 @@ namespace PostWindow
         //guidata 同步为渲染真值，保持视口切换回填路径与本弹窗一致
         guidata->_lightType = follow ? 1 : 2;
         guidata->_lightPos = QStringLiteral("%1,%2,%3").arg(
-            QString::number(pos.x()), QString::number(pos.y()), QString::number(pos.z()));
+            QString::number(pos.x(), 'g', 10), QString::number(pos.y(), 'g', 10), QString::number(pos.z(), 'g', 10));
         guidata->_lightAmbient = _sliderAmbient->value();
         guidata->_lightDiffuse = _sliderDiffuse->value();
         guidata->_lightMirror = _sliderMirror->value();
@@ -5006,7 +6221,7 @@ namespace PostWindow
         postRend->updatePaint();
 
         guidata->_lightPos = QStringLiteral("%1,%2,%3").arg(
-            QString::number(x), QString::number(y), QString::number(z));
+            QString::number(x, 'g', 10), QString::number(y, 'g', 10), QString::number(z, 'g', 10));
     }
 
     void mPost3DResultPanel::slot_setLightParameters(int value)
@@ -5085,18 +6300,15 @@ namespace PostWindow
                 // 补绘指向挂起帧：slot_showCloud 按 currentText 解析帧号，冻结显示语义
                 // 下下拉常态停在旧帧，不临时指向则补的永远是旧帧（渐进装载永不上屏）
                 REBUILD_PostRend* pendRend = getCVM->getPostRenderByViewName(_curViewName);
-                QPointer<mPostDataBase> pendDb = pendRend != nullptr
-                    ? getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(pendRend->getPostDataName())
-                    : nullptr;
                 int pendIndex = -1;
-                if (pendDb != nullptr)
+                if (pendRend != nullptr)
                 {
                     const QString pendCase = _comboCase->currentText();
                     for (int i = 0; i < _comboFrame->count(); ++i)
                     {
                         const QString pendText = _comboFrame->itemText(i);
                         const QString pendName = pendText.contains(":") ? pendText.split(":").at(0) : pendText;
-                        if (pendDb->getFrameNumByCaseAndFrameName(pendCase, pendName) == readyFrame)
+                        if (q3FrameNumByCaseAndFrameName(pendRend->getPostDataName(), pendCase, pendName) == readyFrame)
                         {
                             pendIndex = i;
                             break;
@@ -5108,7 +6320,7 @@ namespace PostWindow
                 const int frozenIdx = _comboFrame->currentIndex();
                 _comboFrame->blockSignals(true);
                 _comboFrame->setCurrentIndex(pendIndex);
-                drawCloudMap();   // 装载完成→补绘云图（同会话同视口，指向挂起帧）
+                drawCloudMapIfApplied();   // 装载完成→补绘云图（同会话同视口，指向挂起帧；云图未应用=保持模型颜色显示）
                 _comboFrame->setCurrentIndex(frozenIdx);
                 _comboFrame->blockSignals(false);
             });
@@ -5134,6 +6346,15 @@ namespace PostWindow
                         _frameReadyRedrawConn = {};
                     }
                 }
+                //墓碑帧静默（2026-11-20）：重新生成同名派生工况时旧帧被 removeDerivedCase
+                //墓碑（帧号不回收），帧表陈旧表项按"纪元陈旧重读"路径再请求死帧→工厂
+                //frameAlive 拒→loadError——非装载故障，报"切帧重试或重新导入"只会误导
+                //用户重导入。判据：派生帧且登记面无条目（引擎物化即登记、墓碑清除登记）
+                REBUILD_PostRend* errRend = getCVM->getPostRenderByViewName(_curViewName);
+                const QString errPost = (errRend != nullptr) ? errRend->getPostDataName() : QString();
+                if (!errPost.isEmpty() && q3IsDerivedFrame(errPost, errFrame)
+                    && q3ResultVarNameByFrameID(errPost, errFrame).isEmpty())
+                    return;
                 mGlobalSignals::getInstance()->outputMessageSig(2,
                     QString("帧 %1 装载失败：%2（切帧重试或重新导入）").arg(errFrame).arg(cause), true);
             });
@@ -5143,72 +6364,132 @@ namespace PostWindow
     // 播放推进轻量镜像（引擎合一 2026-11-16，签名见头文件注释）：全部代理现取零重绘，
     // 手动/全程/逐帧三值域模式口径同动画面板 slot_setCurrentFrame 的 Animation 分支
     void mPost3DResultPanel::mirrorFrameValueDisplay(REBUILD_PostRend* postRend, mxr::REBUILD_PostRender* postRender,
-        MechPreData::mPostGUIData* frameGui, const QPointer<PostData::mPostDataBase>& frameDb, int fi)
+        MechPreData::mPostGUIData* frameGui, int fi)
     {
         mxr::PostFrameDataProxy* tickProxy = postRender->frameProxy(fi);
         mxr::IPostRendQueryDataProxy* query_proxy = tickProxy != nullptr ? dynamic_cast<mxr::IPostRendQueryDataProxy*>(tickProxy->getRendQueryDataProxy()) : nullptr;
         mxr::IPostModelRenderDataProxy* model_query_proxy = tickProxy != nullptr ? dynamic_cast<mxr::IPostModelRenderDataProxy*>(tickProxy->getModelRenderDataProxy()) : nullptr;
         if (query_proxy == nullptr || model_query_proxy == nullptr || frameGui == nullptr)
             return;
+        //按决策表取该帧应显示的值域（模式 × 图例范围），取值前先把模式下发给渲染会话
+        const QString postName = postRend->getPostDataName();
+        const LegendRangeResult range = resolveDisplayRange(postName, frameGui->_cloudVarName,
+            frameGui->_cloudCompo, frameGui->_cloudLayerName, frameGui->_cloudComplex,
+            query_proxy, model_query_proxy, postRender, frameGui);
+        //当前显示的值域写进本帧的查询代理：切面、等值面、最值标注的颜色读它。播放帧
+        //不经过整幅重绘链，不写的话它们停在全部件的值域上
+        query_proxy->setCurrentMaxData(range.range.second);
+        query_proxy->setCurrentMinData(range.range.first);
+        //脚标数值取本帧按模式得到的值域：手动、全程档下色标按锁定值域，脚标仍显示
+        //本帧的实际最值，两者各司其职。位置由下面的极值 ID 决定，统计口径随模式
+        std::pair<float, float> frameRange = { query_proxy->getOriginalMinData(), query_proxy->getOriginalMaxData() };
+        if (_comboRangeMode->currentIndex() == 1)
+        {
+            const std::pair<float, float> visible = model_query_proxy->getPartMinMax();
+            if (visible.second >= visible.first && std::isfinite(visible.first) && std::isfinite(visible.second))
+                frameRange = visible;
+        }
         const mxr::PostNodeOrElement nodeOrElement = query_proxy->getNodeOrElement();
         const std::pair<int, float> maxid = model_query_proxy->getOneTotalMaxID();
         const std::pair<int, float> minid = model_query_proxy->getOneTotalMinID();
         if (nodeOrElement == mxr::PostNodeOrElement::PostElement)
         {
-            postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", query_proxy->getCurrentMaxData());
+            postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", frameRange.second);
             postRender->getColorTableWindow()->setMaxFootLabel(1, "at Elem# %d", maxid.first);
-            postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", query_proxy->getCurrentMinData());
+            postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", frameRange.first);
             postRender->getColorTableWindow()->setMinFootLabel(3, "at Elem# %d", minid.first);
         }
         else
         {
-            postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", query_proxy->getCurrentMaxData());
+            postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", frameRange.second);
             postRender->getColorTableWindow()->setMaxFootLabel(1, "at Node# %d", maxid.first);
-            postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", query_proxy->getCurrentMinData());
+            postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", frameRange.first);
             postRender->getColorTableWindow()->setMinFootLabel(3, "at Node# %d", minid.first);
         }
-        //图例范围三模式（HyperView Fixed/Dynamic Scale 对应）：手动=guidata 锁定值域、
-        //全程=全帧统一值域、逐帧=当前帧实际最值
-        QPair<double, double> allRange{};
-        bool allRangeValid = false;
-        if (frameGui->_legendRange == QString("手动"))
         {
-            if (frameGui->_cloudMaxValue > frameGui->_cloudMinValue)
-            {
-                allRange = qMakePair(double(frameGui->_cloudMinValue), double(frameGui->_cloudMaxValue));
-                allRangeValid = true;
-            }
-        }
-        else if (frameGui->_legendRange == QString("全程"))
-        {
-            if (auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel())
-                allRangeValid = cloudPanel->allFrameRange(postRend->getPostDataName(), frameDb.data(),
-                    frameGui->_cloudVarName, frameGui->_cloudCompo,
-                    frameGui->_cloudLayerName, frameGui->_cloudComplex, allRange);
-        }
-        if (allRangeValid)
-        {
-            // 色表值域收编（C4 仅窗单效：本函数无伴生 setMinMaxData，现状只写窗）
+            //【引擎档逐帧值域条目 2026-11-24（上游动画首轮修复）×决策表取值合并】双掩码一次
+            //应用（applyColorLegendInternal 按位分段应用：WindowOnly=按帧号写图例窗数字；
+            //ValueRange=实例着色归一化值域@帧号）——首播恒引擎档后的帧不再经 slot_showCloud，
+            //条目缺失=该帧切换上屏时着色映射无基准（素模/怪色）。本函数是引擎档每帧必经的
+            //轻量镜像，在此按决策表（模式×图例范围）取值落条目：手动/全程=锁定或全帧统一
+            //值域（含显示部件口径），逐帧（含回退）=该帧按模式的实际值域
             mxr::ColorLegendParams _lg;
-            _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
+            _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly
+                | mxr::ColorLegendParams::Mask_ValueRange;
             _lg.targetFrame = fi;
-            _lg.valueMin = float(allRange.first);
-            _lg.valueMax = float(allRange.second);
-            PostCommon::ensureUpdateSceneObject(postRender, _lg);   // 本函数形参=裸指针
-        }
-        else
-        {
-            mxr::ColorLegendParams _lg;
-            _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
-            _lg.targetFrame = fi;
-            _lg.valueMin = query_proxy->getCurrentMinData();
-            _lg.valueMax = query_proxy->getCurrentMaxData();
+            _lg.valueMin = range.range.first;
+            _lg.valueMax = range.range.second;
             PostCommon::ensureUpdateSceneObject(postRender, _lg);   // 本函数形参=裸指针
         }
         //切帧后保持云图设置的点大小（帧实例已就绪方可调用）
         if (postRender->frameProxy(postRender->currentFrame()) != nullptr)
             postRender->setPointSize(frameGui->_pointSize);
+        qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                 << "轻刷 fi=" << fi << "rangeMode=" << frameGui->_legendRange
+                 << "valid=" << range.valid << "range=[" << range.range.first << "," << range.range.second << "]";
         postRend->updatePaint();
+    }
+
+    // 预写未来帧图例值域条目（声明处注释为根因与口径的完整记录）：逐帧模式取该帧
+    // 语料实际极值——读数物化（preloadFrameValues/帧生成登记）之后 q3ResultDataByFrameID
+    // 即有值，与该帧实例物化同源；语料空=值未就绪，跳过（该帧 bind 后轻刷镜像按
+    // 实例代理现值补权威条目，与本函数前移落位互补）
+    void mPost3DResultPanel::preloadLegendRangeEntry(REBUILD_PostRend* postRend, mxr::REBUILD_PostRender* postRender,
+        MechPreData::mPostGUIData* frameGui, int targetFrame)
+    {
+        if (postRend == nullptr || postRender == nullptr || frameGui == nullptr || targetFrame <= 0)
+            return;
+        float minval = 0.f, maxval = 0.f;
+        if (frameGui->_legendRange == QString("手动"))
+        {
+            if (!(frameGui->_cloudMaxValue > frameGui->_cloudMinValue))
+                return;   // 锁值无效：不写（同轻刷手动分支口径）
+            minval = static_cast<float>(frameGui->_cloudMinValue);
+            maxval = static_cast<float>(frameGui->_cloudMaxValue);
+        }
+        else if (frameGui->_legendRange == QString("全程"))
+        {
+            QPair<double, double> allRange{};
+            auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel();
+            if (cloudPanel == nullptr
+                || !cloudPanel->allFrameRange(postRend->getPostDataName(),
+                    frameGui->_cloudVarName, frameGui->_cloudCompo,
+                    frameGui->_cloudLayerName, frameGui->_cloudComplex, allRange))
+                return;
+            minval = static_cast<float>(allRange.first);
+            maxval = static_cast<float>(allRange.second);
+        }
+        else
+        {
+            //逐帧口径双门：语料登记身份须与已应用身份一致（preload 刚物化/缓存命中
+            //两路都满足；读数失败滞留旧变量登记的帧在此拦下，条目留给 bind 后轻刷
+            //按实例代理现值补权威值），值在册才取极值
+            int probeFlag = 0;   // 域类型出参承载（门只判非空，无下游消费）
+            if (q3ResultVarNameByFrameID(postRend->getPostDataName(), targetFrame)
+                != expectedResultVarName(frameGui->_cloudVarName, frameGui->_cloudCompo))
+                return;
+            const QHash<int, double> values = q3ResultDataByFrameID(postRend->getPostDataName(), targetFrame, probeFlag);
+            if (values.isEmpty())
+                return;   // 值未物化：条目留给 bind 后轻刷（无米不写，防 0/0 污染）
+            double vmin = std::numeric_limits<double>::max();
+            double vmax = std::numeric_limits<double>::lowest();
+            for (const double v : values)
+            {
+                vmin = qMin(vmin, v);
+                vmax = qMax(vmax, v);
+            }
+            minval = static_cast<float>(vmin);
+            maxval = static_cast<float>(vmax);
+        }
+        // 只写窗条目@targetFrame：窗写（setValueMinMax）落按帧 min/max 后，绘制链
+        // SetFrameID→updateValue 即按正确值域生成阶梯值/u_value——首拍原子正确。
+        // 哨兵（±FLT_MAX/非有限）由渲染端 setValueMinMax 守卫拦截，此处不再重复判
+        mxr::ColorLegendParams _lg;
+        _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
+        _lg.targetFrame = targetFrame;
+        _lg.valueMin = minval;
+        _lg.valueMax = maxval;
+        PostCommon::ensureUpdateSceneObject(postRender, _lg);
     }
 
     void mPost3DResultPanel::slot_showCloud()
@@ -5223,9 +6504,6 @@ namespace PostWindow
         if (postRender == nullptr) return;
 
         QString postName = rebuildPostRend->getPostDataName();
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-            return;
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
@@ -5244,14 +6522,14 @@ namespace PostWindow
         QString framestr = _comboFrame->currentText();
         if (framestr.contains(":"))
             fName = framestr.split(":").at(0);
-        fi = modeldb->getFrameNumByCaseAndFrameName(guidata->_cloudCase, fName);
+        fi = q3FrameNumByCaseAndFrameName(postName, guidata->_cloudCase, fName);
         if (fi <= 0)
         {
             // 如果当前面板保留的是旧模型的 case/frame，尝试回到新模型默认第一帧
-            QStringList cases = modeldb->getAllCaseNames();
+            QStringList cases = q3AllCaseNames(postName);
             if (!cases.isEmpty())
                 guidata->_cloudCase = cases.first();
-            QStringList frameNames = modeldb->getCaseFrameNames(guidata->_cloudCase);
+            QStringList frameNames = q3CaseFrameNames(postName, guidata->_cloudCase);
             if (!frameNames.isEmpty())
             {
                 framestr = frameNames.first();
@@ -5259,7 +6537,7 @@ namespace PostWindow
                     fName = framestr.split(":").at(0);
                 else
                     fName = framestr;
-                fi = modeldb->getFrameNumByCaseAndFrameName(guidata->_cloudCase, fName);
+                fi = q3FrameNumByCaseAndFrameName(postName, guidata->_cloudCase, fName);
             }
         }
         if (fi <= 0)
@@ -5276,11 +6554,35 @@ namespace PostWindow
         //获取变量
         QString varstr = _comboVariable->currentText();
         guidata->_cloudVarName = varstr;
-        //伪变量SolidColor：不读取结果数据，按部件自身颜色显示
+        //伪变量SolidColor：不读取结果数据，按部件自身颜色显示。
+        //2026-11-23 退役（模型颜色工具栏承载基色显示）后正常路径恒 false——
+        //守卫保留仅拦存量会话恢复带回的旧 _cloudVarName（legacy 防御；本文件
+        //slot_showCloud 主链与快照重放链两处同款）
         const bool isSolidColor = (varstr == QString("SolidColor"));
+        //模型颜色显示态（2026-11-23 模型颜色工具栏批）= legacy SolidColor 或 云图
+        //未应用（_cloudRenderApplied=false：新导入首显/清除渲染后）。本函数是渲染
+        //会话绑模型的唯一入口（attachPostModelDispatch+seekFrame 在此，切帧尾处理
+        //slot_changedFrame 假定帧已绑定）——模型颜色态必须走完整绑帧链几何才
+        //上屏，仅"不读值/不着云图色"：下列原 isSolidColor 守卫全部改用本判据，
+        //着色分派处按 _modelColorMode 下发部件色（替代固定 8 色板）
+        const bool plainModelColor = isSolidColor || !guidata->_cloudRenderApplied;
+        //角点态（2026-11-21 云图"使用角点数据"）：勾选且值源结构可双层读才生效
+        //——探测 qElementNodeCapable 在 PSB 单一来源（mxdb=Stress(N)/Strain(N)
+        //名集、native=element_nodal 显式映射场）；门控外再探一次=防变量/帧
+        //切换竞态，帧号异常自然 false
+        const bool cornerActive = guidata->_useCornerData
+            && MIOFile::qElementNodeCapable(postName, fi, varstr);
+        //跟踪态（2026-11-21 云图"使用跟踪坐标"）：勾选+自定义直角系才生效
+        //——锚点集=对象选择拾取部件（无拾取=空集全模型）；值层按帧 Kabsch
+        //刚体拟合覆写随动系（真实位移口径，与显示变形系数无关）
+        const bool trackActive = guidata->_useTrackingCoord
+            && q3TrackCoordApplicable(guidata->_renderCoordSystem);
+        const QList<int> trackNodes = trackActive ? trackAnchorNodeIds(postName) : QList<int>();
 
         //获取分量
         QString compostr = _comboComponent->currentText();
+        //A1：反查文件分量名（柱/球系下拉显示 R/T/Z…）——登记/缓存键/guidata 全用查询名
+        compostr = componentQueryText(compostr);
         guidata->_cloudCompo = compostr;
         //获取层
         QString layerstr = _comboLayer->currentText();
@@ -5298,11 +6600,12 @@ namespace PostWindow
         guidata->_cloudComplex = complexstr;
         //根据是否切换帧获取数据
 
-        QString coordinateName = QString("Global");
+        // P3：坐标系随选择传入（全局坐标系=Global；值层按登记旋转/柱球逐节点基）
+        QString coordinateName = q3BridgeCoordinateName(guidata->_renderCoordSystem);
         QVector<double> userCoord{};
 
-        //显示
-        QString postPathName = modeldb->getFile();
+        //显示（X1 件2：文件路径源改 _postInitFiles 名键映射，与 readCloudData 的 setInitFileName 同源）
+        QString postPathName = _postInitFiles.value(postName);
 
         bool needPlanish = _comboSmoothMethod->currentIndex() >= 1 && _comboSmoothMethod->isEnabled();
         guidata->_cloudPlanish = needPlanish;
@@ -5316,98 +6619,81 @@ namespace PostWindow
         //    电机 partNode 清表 :1961-1964——库侧写路径结构性防假命中）；
         // ③ 类型已登记且数据表非空（新导入/电机 _resultNodeDatas 路径自然失配）。
         // 读数失败路径早退不登记（登记点在四分支汇入后），首读照旧
-        const bool _readCacheEligible = !isSolidColor;
-        const bool _readBranchNative = _readCacheEligible && isLazyNativeResult(postPathName);
-        const bool _readBranchVtk = _readCacheEligible && !_readBranchNative && isLazyVtkResult(postPathName);
-        const bool _readBranchMxdbOld = _readCacheEligible && !_readBranchNative && !_readBranchVtk && modeldb->getDataFlag();
+        const bool _readCacheEligible = !plainModelColor;
+        const bool _readBranchMxdbOld = _readCacheEligible;   // X1 件2：新格式为唯一供源（601/602），getDataFlag 恒真
         const QString _readCacheKey = postPathName + QStringLiteral("|") + QString::number(fi);
-        const QString _readIdentity = QStringLiteral("%1|%2|%3|%4|%5|%6")
-            .arg(_readBranchNative ? QStringLiteral("native")
-                 : _readBranchVtk ? QStringLiteral("vtk")
-                 : _readBranchMxdbOld ? QStringLiteral("mxdbold")
+        const QString _readIdentity = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9")
+            .arg(_readBranchMxdbOld ? QStringLiteral("mxdbold")
                  : QStringLiteral("thread"))
             .arg(varstr, compostr, complexstr, layerstr)
-            .arg(needPlanish ? 1 : 0);
+            .arg(needPlanish ? 1 : 0)
+            .arg(coordinateName)   // A1：坐标系维度入键（换系重读，防旧值缓存命中）
+            .arg(cornerActive ? 1 : 0)   // 角点维度（2026-11-21）：同帧同变量切角点开关必换身份重登记
+            .arg(q3TrackScopeSignature(trackActive, trackNodes));   // 跟踪维度（2026-11-21）：切跟踪开关/换拾取部件必换身份（值层随动系口径变）
         bool readCacheHit = false;
+        // 缓存门域类型出参承载（门只判值表非空与域类型就绪，出参无下游消费）
+        int readGateFlag = -1;
         if (_readCacheEligible
             && _cloudReadIdentityByKey.value(_readCacheKey) == _readIdentity
-            && modeldb->getFrameResultType(fi) >= 0
-            && !modeldb->getResultDataByFrameID(fi).isEmpty()
-            && modeldb->getResultVarNameByFrameID(fi) == expectedResultVarName(varstr, compostr))
+            && q3FrameResultType(postName, fi) >= 0
+            && !q3ResultDataByFrameID(postName, fi, readGateFlag).isEmpty()
+            && q3ResultVarNameByFrameID(postName, fi) == expectedResultVarName(varstr, compostr))
         {
             readCacheHit = true;
         }
 
-        //派生工况帧（批次A1）：值已随生成物化在内存 _resultDatas，跳过全部文件读分支
-        //（派生帧号在结果文件帧表之外，文件读必错）；变量守卫——派生帧仅生成变量有
-        //数据，切到其它变量时提示并保持当前画面
-        const bool derivedFrame = modeldb->isDerivedFrame(fi);
-        if (derivedFrame && !isSolidColor
-            && modeldb->getResultVarNameByFrameID(fi) != expectedResultVarName(varstr, compostr))
-        {
-            const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-            mGlobalSignals::getInstance()->outputMessageSig(2,
-                isChinese ? QStringLiteral("派生工况仅包含生成变量 %1 的数据，无法切换到 %2。")
-                                    .arg(modeldb->getResultVarNameByFrameID(fi))
-                                    .arg(expectedResultVarName(varstr, compostr))
-                          : QStringLiteral("The derived case only contains data of the generated variable %1; cannot switch to %2.")
-                                    .arg(modeldb->getResultVarNameByFrameID(fi))
-                                    .arg(expectedResultVarName(varstr, compostr)),
-                true);
+        //派生工况帧：值在内存值块里，跳过全部文件读分支（派生帧号在结果文件帧表
+        //之外，文件读必错）。变量守卫与登记见 guardDerivedFrameVariable——2026-11-25
+        //线性叠加/包络全变量物化后一帧多块，帧上有请求的块就补登记放行；没有才
+        //提示并保持当前画面（步序列/标量运算仍只有生成变量一块）
+        const bool derivedFrame = q3IsDerivedFrame(postName, fi);
+        if (derivedFrame && !plainModelColor
+            && !guardDerivedFrameVariable(postName, fi, varstr, compostr, layerstr, complexstr,
+                _comboComplex->isEnabled(), coordinateName, q3ResultVarNameByFrameID(postName, fi)))
             return;
-        }
 
-        if (!isSolidColor && !readCacheHit && !derivedFrame)
+        // V2 值登记（P4-b 批0 T5）原段已删（2026-11-20 拆分批回归修复）：派生帧
+        // 的值选择随物化即刻登记（引擎 appendDerivedValues setResultVariable，
+        // 两级 variable/component + varType），本段切换期补登记属引擎登记存在前
+        // 的历史兜底——此前它以拼名（q3ResultVarNameByFrameID）+未装载 ValueView
+        // 的 -1 覆写两级登记，致 valuesFor 两级匹配断裂（灰/0~0）且 frameResultType
+        // 落 -1 → 渲染按单元域（Elem#）。守卫（上方 derivedFrame 分支）读的登记
+        // 即引擎登记，纯色路径本就不登记，口径均不变。
+        // 纯色不显示值，与文件读路径口径一致：不登记。
+
+        if (!plainModelColor && !readCacheHit && !derivedFrame)
         {
-            //统一取值 provider（阶段2 二批）：四格式发布式分支收敛（面板级缓存/派生帧门在外）；
-            //本站点四格式失败一律中止重绘（原 native/vtk/mxdb 各分支一致——失败路径早退
-            //不进读数身份登记）；磨平走 needPlanish、ElementNodalForce 特判在适配器内，
-            //老格式 reader 经面板池复用（原临时实例，池化后免逐次重开文件）
-            IPostValueProvider* provider = valueProviderFor(modeldb);
-            ValueRequest req;
-            req.frame = fi;
-            req.var = varstr;
-            req.compo = compostr;
-            req.layer = layerstr;
-            req.complexMode = complexstr;
-            req.coordinateName = coordinateName;
-            req.userCoord = userCoord;
-            req.flattenStress = needPlanish;
-            const bool readOk = provider != nullptr && provider->publish(req);
-            const bool isNativeOrVtk = provider != nullptr
-                && (provider->sourceKind() == IPostValueProvider::SourceKind::Native
-                    || provider->sourceKind() == IPostValueProvider::SourceKind::Vtk);
-            delete provider;
+            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
+            mxdbReader->setInitFileName(_postInitFiles.value(postName));
+            bool readOk = false;
+            if (varstr == "ElementNodalForce")
+            {
+                readOk = mxdbReader->readCloudData(postName, fi, varstr, compostr);
+            }
+            else
+            {
+                //磨平/角点/跟踪同走 readCloudData 登记-only 链，各态随登记进值层：
+                //磨平（2026-11-25"简单磨平"接回值层）=单元域值平均到节点、帧结果
+                //类型报 0；角点态=双层口逐角装载；两者同开时值层按角点态优先
+                readOk = mxdbReader->readCloudData(postName, fi, varstr, compostr, layerstr, complexstr, coordinateName, userCoord, false, cornerActive, trackActive, trackNodes, needPlanish);
+            }
+            delete mxdbReader;
             if (!readOk)
             {
-                if (isNativeOrVtk)
-                {
-                    // 静默返回会让"切变量无图例无颜色变化"无从排查，这里落到输出窗口
-                    const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-                    mGlobalSignals::getInstance()->outputMessageSig(2,
-                        isChinese ? QStringLiteral("读取结果分量失败：帧%1，变量%2，分量%3（%4），详见调试日志")
-                                        .arg(fi).arg(varstr).arg(compostr).arg(postPathName)
-                                  : QStringLiteral("Failed to read result component: frame %1, variable %2, component %3 (%4); see the debug log for details")
-                                        .arg(fi).arg(varstr).arg(compostr).arg(postPathName),
-                        true);
-                }
-                else
-                {
-                    report3DReadFailure(fi, varstr, compostr, postPathName);
-                }
+                report3DReadFailure(fi, varstr, compostr, postPathName);
                 return;
             }
         }
+        // X1 件2：旧格式 mMxdbThread 值读分支随 201/202 断供删（1d-A 既裁；
+        // 新格式 mIMxdbFile1 登记读为唯一供源）。
 
         // S6 读数身份登记（段c）：四分支任一汇入即读数成功（失败路径已早退不登记），
         // 登记供下次同（帧，身份）切换命中
-        if (!isSolidColor && !readCacheHit)
+        if (!plainModelColor && !readCacheHit)
             _cloudReadIdentityByKey[_readCacheKey] = _readIdentity;
 
-        //处理失效单元：对比上/当前帧失效集合，增量设置单元显隐；返回值标识是否有失效显隐变化
-        bool hasFailedChange = false;
-        hasFailedChange = processFailedElements(modeldb, rebuildPostRend, fi, lastFi);
-
+        // X1 件2：失效单元面分类链（processFailedElements→classifyAndWriteFaces）随
+        // db 模型族退役销账（X0 concern 2/4 既裁）；单元级显隐由 V2 渲染编辑口承载。
         //变形变量非默认时按其矢量场覆盖位移哈希（须在建帧代理前：代理创建时物化位移数据）
         applyDeformVariableField(rebuildPostRend, guidata);
 
@@ -5421,7 +6707,7 @@ namespace PostWindow
         // hosted=frameProxy(fi)，D9 现取契约），探针本体从未析构=每次全量代理泄漏。
         // 工厂空判条件（REBUILD_FrameDataProxy.cpp:88 !db||!getModelDataByFrameID）
         // 在 GUI 侧以同库同帧查询等价替代（同表同判，语义等价）
-        const bool frameReadable = (modeldb->getModelData(fi) != nullptr);
+        const bool frameReadable = q3FrameModelReady(postName, fi);
         if (!frameReadable)
         {
             // S6 帧装载回归诊断（2026-11-09）：此处原为静默 return——帧模型数据未在
@@ -5432,19 +6718,28 @@ namespace PostWindow
                 QString("帧 %1 模型数据未装载（导入期读取失败或被跳过），请重新导入并查看调试日志").arg(fi), true);
             return;
         }
-        postRender->attachModel(modeldb.data(), rebuildPostRend->getViewportName());
+        MIOFile::attachPostModelDispatch(*postRender, postName, rebuildPostRend->getViewportName());   // T8：开关分派（v2→attachBridgeModel/缺省 old）
         // S5 D14 数据纪元：变量/分量/工况切换处理已 notifyDataChanged()——绑定/重建时
         // 惰性重读新值（revalidateIfStale），本函数无需感知变量切换
         // S5 首绑/同帧重绘必须显式绑定：emit=true 绕过同帧去重——异步装载完成后的重入
         // seek(fi) 会命中"同帧&&就绪→零动作"分支跳过 bind，实例保持隐藏=模型不显示；
         // 同帧变量切换也依赖此路径触发纪元重验（bind→revalidateIfStale 工厂重读新值）
-        const bool seekOk = postRender->seekFrame(fi, mxr::FrameChangeSource::UserSeek, true);
-        QPointer<PostData::mPostModelData> modelData = modeldb->getModelData(fi);
-        if (modelData == nullptr)
+        //【播放中延迟应用 2026-11-23】播放会话中延迟的值身份纪元 bump 在此消费
+        //（slot_changedFrame 同款对偶点）——"应用渲染"/整幅重绘在播放中顺带应用待生效
+        //变量/分量/层/复数由此成立
+        consumePendingDataEpochBump(postRender.get());
+        bool seekOk = postRender->seekFrame(fi, mxr::FrameChangeSource::UserSeek, true);
+        // 补推离散数（色表分几档）。v2 模式下 attach 会重建渲染会话，离散数
+        // 不跟着传过去，新会话里它是 0，云图会整个变成纯蓝（2026-11-13 查实）。
+        // guidata 里存着用户设置的档数，重建后补推一次。旧直调 setDisperedOrder
+        // 已随团队矢量图值域批从渲染门面退役（收编进 ColorLegend 掩码段），这里
+        // 改写 Mask_DispersedOrder 一段，只补档数、不动离散开关/等差的其它状态。
         {
-            return;
+            mxr::ColorLegendParams _lg;
+            _lg.updateMask = mxr::ColorLegendParams::Mask_DispersedOrder;
+            _lg.dispersedOrder = guidata->_cloudDiscreteNum;
+            PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
         }
-
         // S5 F8 契约：托管代理一次性现取（换帧/重装载后须重取）；未装载帧兜底（Q10：
         // 保持上一帧画面+提示，不崩）。渐进装载为后台分片——frameReady(fi) 单发重入
         // drawCloudMap 完成补绘（防多次守护返回叠加连接）
@@ -5455,6 +6750,24 @@ namespace PostWindow
         // 渲染侧已修复 tick 纪元跳过缺口（2026-11-05 install），异步链为唯一收敛通道；
         // 勿 reintroduce 同步重建捷径（D16 同族内联重建风险）
         mxr::PostFrameDataProxy* hosted = postRender->frameProxy(fi);
+        //【用户缺陷修复轮三·切线性丢着色 2026-11-20】纪元陈旧同步重验重试：面板变量选择=
+        //延迟应用语义，slot_chooseVariable 在选择时已 notifyDataChanged() bump 数据纪元
+        //（:4868 一带，身份变更判定），延迟应用落到本链（浮层参数化承载先应用/应用渲染/
+        //整幅重绘）时 bind 恒命中纪元墙（mPostFrameTable::bind buildEpoch!=_dataEpoch→
+        //false+后台排队，渲染库 :182-194）→本函数早退进异步兜底，着色尾段（值域写入/
+        //UpdateVariableValue/ShowNodeColor|ShowElementColor）整段未执行——复现：设变量→
+        //浮层切线性→点播放，画面回退旧变量且着色丢失（模型自身色兜底显示）。修法=帧已
+        //登记（hosted 非空）时先走门面 reloadFrame 同步重验（头文件 :156-159 变量切换
+        //路径专口：工厂重读→替换代理+实例同步重建+纪元对齐，GateGuard 结构化路径，非
+        //D16 禁令的 GUI 内联重建捷径），重试 seekFrame 绑定成功则着色尾段随本函数同步
+        //完成（参数化懒生成/起播即按新变量绑定帧插值）；仍失败（工厂读数失败/未绑定）
+        //保持下方既有异步兜底不动（帧未登记 hosted==nullptr 不进本分支，纯渐进装载语义
+        //不变）。重读成功路径不置挂起集合（instanceReady 已由重验链单发，无补绘需求）
+        if (!seekOk && hosted != nullptr && postRender->reloadFrame(fi))
+        {
+            seekOk = postRender->seekFrame(fi, mxr::FrameChangeSource::UserSeek, true);
+            hosted = postRender->frameProxy(fi);   // 重读后持代理方需重取（reloadFrame 契约）
+        }
         if (!seekOk || hosted == nullptr)
         {
             // 渐进装载兜底：挂起集合+常驻连接补绘统一入口（FR-08，2026-11-16 收敛至
@@ -5465,13 +6778,9 @@ namespace PostWindow
         mxr::IPostRendQueryDataProxy* query_proxy = dynamic_cast<mxr::IPostRendQueryDataProxy*>(hosted->getRendQueryDataProxy());
         if (query_proxy != nullptr)
         {
-            for (auto it : modeldb->getAllRigidWallDatas())
-            {
-                QString name = it->getRigidWallName();
-                QVector3D endPos = modelData->_frameInfo.getRigidWallEndPos(name);
-                it->updatePos(endPos);
-                query_proxy->appendRigidWallData(it);
-            }
+            // P4-b 活跃组 T2b 换源：墙注册表改吃 q.rigidWalls()（终点位恒空
+            // 复刻旧链生产行为，件内注记）；q 空回落旧 db 注册表直挂
+            q3AppendRigidWallDatas(postName, query_proxy);
         }
         // B1b(R18-2①) 刚体墙替代重放（R22-H1 恢复）：append 数据错过实例构建期
         // ImportOperate，改走 GUI 可达替代入口 ReplaceOnePartOperate 逐墙重建
@@ -5479,8 +6788,8 @@ namespace PostWindow
         // UpdateAllRigidWallOperate(ImportOperate)，移交依赖不变）
         {
             std::set<QString> appendedWallNames;
-            for (auto it : modeldb->getAllRigidWallDatas())
-                appendedWallNames.insert(it->getRigidWallName());
+            for (const QString& wallName : q3RigidWallNames(postName))
+                appendedWallNames.insert(wallName);
             if (!appendedWallNames.empty())
                 // S5 G5（D9 载体）：RigidWall=登记型——寻/登台账 id 后 updateObject
                 // ReplaceOnePartOperate 逐墙重建（query_proxy 现读已含 append 数据）
@@ -5489,19 +6798,18 @@ namespace PostWindow
         }
 
         //显示自由节点
+        // X1 件2：db 侧自由节点表随库族退役（V2 无自由节点数据口=渲染侧操作
+        // 按现状恒空，known-diff 登记）；渲染操作保留维持面板开关链完整。
         if (guidata->_cloudShowFreeNode && !guidata->_cloudDeleteFreeNode)
         {
-            modeldb->showFreeNode(guidata->_cloudFrame, guidata->_cloudRelatedCloud);
             postRender->updateAllModelOperate(ShowFreeNode);
         }
         else if (!guidata->_cloudShowFreeNode)
         {
-            modeldb->hideFreeNode(guidata->_cloudFrame);
             postRender->updateAllModelOperate(ClearFreeNode);
         }
         else if (guidata->_cloudDeleteFreeNode)
         {
-            modeldb->deleteFreeNode(guidata->_cloudFrame);
             postRender->updateAllModelOperate(ClearFreeNode);
         }
 
@@ -5509,15 +6817,7 @@ namespace PostWindow
         mxr::IPostModelRenderDataProxy* model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(hosted->getModelRenderDataProxy());
         if (model_proxy != nullptr)
         {
-            if (hasFailedChange)
-            {
-                //存在失效单元显隐变化：需重建渲染索引(buildIndex)使 is_show 生效，同时更新颜色
-                model_proxy->RebuildModelData();
-            }
-            else
-            {
-                model_proxy->updateValue();
-                }
+            model_proxy->updateValue();
         }
 
         //必须在 setRendCurrentFrameData 与 updateValue 之后调用：
@@ -5539,7 +6839,7 @@ namespace PostWindow
         refreshSectionCutIfActive(rebuildPostRend, guidata);
 
         {
-            // 色表值域收编（C4 仅窗单效：本函数无伴生 setMinMaxData）；具名映射与现状
+            // 只刷新图例窗数字（本函数无实例值域伴生写入）；具名映射与现状
             // (maxval,minval) 形参序状态等价（窗内 std::min/max 归一）
             mxr::ColorLegendParams _lg;
             _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
@@ -5548,11 +6848,6 @@ namespace PostWindow
             _lg.valueMax = query_proxy->getCurrentMaxData();
             PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
             }
-        if (hasFailedChange)
-        {
-            //此场景下 OSG 窗口跟随，未使用视口也要同步变换
-            postRender->updateAllModelOperate(UpdateModel);
-        }
         {
             postRender->updateAllModelOperate(UpdateVariableValue);
             }
@@ -5561,14 +6856,17 @@ namespace PostWindow
             }
 
 
-        if (isSolidColor)
+        if (plainModelColor)
         {
-            //伪变量SolidColor：不显示云图，按部件自身颜色渲染
-            postRender->updateAllModelOperate(ShowSolidColor);
+            //模型颜色显示态：不显示云图，按工具栏"模型颜色"当前模式着色——帧已在
+            //上方 seekFrame 绑定，此处下发覆盖表（空=按部件回落缺省色板；按材料/
+            //按属性=分桶色+无归属置灰）即时扇出到在册代理并重传部件色纹理
+            mPostDisplayMenuFunction::getInstance()->applyModelColorMode(
+                rebuildPostRend, postRender.get(), guidata);
         }
         else
         {
-            const auto frame_type = modeldb->getFrameResultType(fi); // 值的类型
+            const auto frame_type = q3FrameResultType(postName, fi); // 值的类型
             if (frame_type == 0) //节点
             {
                 postRender->updateAllModelOperate(ShowNodeColor);
@@ -5577,6 +6875,10 @@ namespace PostWindow
             {
                 postRender->updateAllModelOperate(ShowElementColor);
                     }
+            else if (frame_type == 2) //共节点角点（云图"使用角点数据"，2026-11-21）：逐角槽位着色走单元值纹理路径
+            {
+                postRender->updateAllModelOperate(ShowElementColor);
+            }
         }
 
         // R5 导入首显补偿：导入收尾两处 FitView 因帧实例未就绪早退时置位的挂起旗标，
@@ -5588,17 +6890,20 @@ namespace PostWindow
             rebuildPostRend->FitView();
         }
 
-        if (isSolidColor)
+        if (plainModelColor)
         {
-            //隐藏色标并按部件颜色渲染
+            //隐藏色标（部件色已由上方 applyModelColorMode 下发重传，此处的
+            //ColorAllPartOperate 随之冗余故移除——apply 内部已含重传+ShowSolidColor）
             postRender->getColorTableWindow()->setVisiable(false);
-            postRender->updateAllModelOperate(ColorAllPartOperate);
         }
         else
         {
             postRender->getColorTableWindow()->setVisiable(true);
         }
-        std::set<int> hideParts = getCVM->getModelPartVisualData(rebuildPostRend->getViewportName());
+        // 部件隐藏集换源（2026-11-19）：旧源 CVM _modelPartHides 为死账本（全仓
+        // 无写入者，恒空=此处实际在写"全显"，隐藏部件被抹掉）；渲染会话
+        // rendStatus 权威集才是唯一真相（树显隐操作维护、新帧 ImportOperate 重放）
+        std::set<int> hideParts = postRender->hiddenParts();
         auto id_all = query_proxy->getAllPartID();
 
         if (auto* stateEditor = query_proxy->partStateEditor())
@@ -5606,11 +6911,9 @@ namespace PostWindow
             stateEditor->setVisibleParts(id_all);
             stateEditor->setInvisibleParts(hideParts);
         }
+        // X1 件2：db 侧 setMeshPartVisual 镜像随库族退役删（部件显隐由
+        // partStateEditor/setPostSomePartVisual 渲染与 GUI 双侧承载）。
         getCVM->updateAllPostView();
-        for (auto id : hideParts)
-        {
-            modelData->setMeshPartVisual(rebuildPostRend->getViewportName(), id, false);
-        }
 
         //【极值显示冻结（cloud-panel-frame-sync 二期追加，FR-07 边界扩展）】播放中（任一
         //动源：会话 playbackState()==Playing 或浮层 isRealtimeAnimPlaying()，与 FR-09 旁听
@@ -5621,80 +6924,48 @@ namespace PostWindow
         //一次性回填停机真值（解除冻结）
         const bool frozenExtremes = (postRender->playbackState() == mxr::PlaybackState::Playing)
             || isRealtimeAnimPlaying();
+        //【FlashDiag·临时排查】首播闪色取证
+        qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                 << "showCloud尾段 fi=" << fi << "var=" << varstr << "plain=" << plainModelColor
+                 << "frozen=" << frozenExtremes << "rangeModeIndex=" << _comboRangeMode->currentIndex();
         //SolidColor无结果数据，跳过范围计算与色标数值更新
-        if (!isSolidColor)
+        if (!plainModelColor)
         {
-            float minval = FLT_MAX;
-            float maxval = -FLT_MAX;
+            //按决策表取值域（模式 × 图例范围：手动 → 全程 → 按模式取当前帧值域），取值前
+            //先把模式下发给渲染会话。写入序列沿用原两分支：来源是"当前帧显示部件"时
+            //多写一笔默认值域，其余只写图例窗数字
+            const LegendRangeResult range = resolveDisplayRange(postName, varstr, compostr,
+                layerstr, complexstr, query_proxy, model_proxy, postRender.get(), guidata);
+            float minval = range.range.first;
+            float maxval = range.range.second;
 
-            int index = _comboRangeMode->currentIndex();
-            if (index == 0)
+            _legendMax->lineEdit()->blockSignals(true);
+            _legendMin->lineEdit()->blockSignals(true);
+            if (!frozenExtremes)	//【极值显示冻结（cloud-panel-frame-sync 二期追加）】播放中跳过回写：面板停驻旧值，值域计算/渲染驱动照常
             {
-                //全帧统一值域按图例范围模式解析（逐帧/全程/手动），不可得回退当前帧原始值域
-                resolveFullRange(maxval, minval, postName, modeldb, varstr, compostr,
-                    layerstr, complexstr, query_proxy, guidata);
-                _legendMax->lineEdit()->blockSignals(true);
-                _legendMin->lineEdit()->blockSignals(true);
-                if (!frozenExtremes)	//【极值显示冻结（cloud-panel-frame-sync 二期追加）】播放中跳过回写：面板停驻旧值，值域计算/渲染驱动照常
-                {
-                    _legendMax->lineEdit()->setText(MxFunctions::mNumberToString(maxval, 'f', 12));
-                    _legendMin->lineEdit()->setText(MxFunctions::mNumberToString(minval, 'f', 12));
-                }
-                _legendMax->lineEdit()->blockSignals(false);
-                _legendMin->lineEdit()->blockSignals(false);
-                query_proxy->setCurrentMaxData(maxval);
-                query_proxy->setCurrentMinData(minval);
-                // 色表值域收编（C4 双效点：与本函数尾段 setMinMaxData 伴生——窗写段，实例写段见尾段）
-                {
-                    mxr::ColorLegendParams _lg;
-                    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;   // 窗写段（现状首笔）
-                    _lg.valueMin = minval;
-                    _lg.valueMax = maxval;
-                    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-                }
-                this->slot_setMostValue(false);
-                guidata->_cloudMaxValue = maxval;
-                guidata->_cloudMinValue = minval;
+                _legendMax->lineEdit()->setText(MxFunctions::mNumberToString(maxval, 'f', 12));
+                _legendMin->lineEdit()->setText(MxFunctions::mNumberToString(minval, 'f', 12));
             }
-            else if (index == 1)
+            _legendMax->lineEdit()->blockSignals(false);
+            _legendMin->lineEdit()->blockSignals(false);
+            query_proxy->setCurrentMaxData(maxval);
+            query_proxy->setCurrentMinData(minval);
             {
-                auto cur_min_max = model_proxy->getPartMinMax();
-                minval = cur_min_max.first;
-                maxval = cur_min_max.second;
-                //半就绪防御：无值部件的哨兵条目 {FLT_MAX,-FLT_MAX} 参与聚合会得
-                //min=FLT_MAX>max（倒挂），按帧无数据回落 0/0（同图例范围档兜底语义）
-                if (!(maxval >= minval) || !std::isfinite(maxval) || !std::isfinite(minval))
-                {
-                    maxval = 0.0f;
-                    minval = 0.0f;
-                }
-
-                _legendMax->lineEdit()->blockSignals(true);
-                _legendMin->lineEdit()->blockSignals(true);
-                if (!frozenExtremes)	//【极值显示冻结（cloud-panel-frame-sync 二期追加）】播放中跳过回写：面板停驻旧值，值域计算/渲染驱动照常
-                {
-                    _legendMax->lineEdit()->setText(MxFunctions::mNumberToString(maxval, 'f', 12));
-                    _legendMin->lineEdit()->setText(MxFunctions::mNumberToString(minval, 'f', 12));
-                }
-                _legendMax->lineEdit()->blockSignals(false);
-                _legendMin->lineEdit()->blockSignals(false);
-                query_proxy->setCurrentMinData(minval);
-                query_proxy->setCurrentMaxData(maxval);
-                // 色表值域收编（C4 双效点）：默认值域段+窗写段一口两掩码（顺序按现状），实例写段见尾段
-                {
-                    mxr::ColorLegendParams _lg;
-                    _lg.updateMask = mxr::ColorLegendParams::Mask_DefaultRange
-                        | mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
-                    _lg.valueMin = minval;
-                    _lg.valueMax = maxval;
-                    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-                }
-                this->slot_setMostValue(false);
-                guidata->_cloudMaxValue = maxval;
-                guidata->_cloudMinValue = minval;
+                mxr::ColorLegendParams _lg;
+                _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;   // 只写图例窗显示
+                if (range.source == LegendRangeSource::FrameVisibleParts)
+                    _lg.updateMask |= mxr::ColorLegendParams::Mask_DefaultRange;   // 该来源沿用原"显示部件"分支的写入
+                _lg.valueMin = minval;
+                _lg.valueMax = maxval;
+                PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
             }
+            this->slot_setMostValue(false);
+            guidata->_cloudMaxValue = maxval;
+            guidata->_cloudMinValue = minval;
 
-            // 色表值域收编（C4 双效点·实例写段）：旧 setMinMaxData 原体（含窗写+刷新链）
+            // 设置云图着色值域（内部会联动刷新图例窗数字与刷新链）——旧 setMinMaxData 的等价写入
+            qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                     << "showCloud值域写 fi=" << fi << "range=[" << minval << "," << maxval << "]";
             {
                 mxr::ColorLegendParams _lg;
                 _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRange;
@@ -5742,26 +7013,8 @@ namespace PostWindow
         //	postRender->update();
         //}
 
-        postRender->getColorTableWindow()->SetTitle(0, "MxSim");
-        if (guidata->_cloudLayerName.isEmpty())
-        {
-            QString title = guidata->_cloudVarName;
-            if (!guidata->_cloudCompo.isEmpty()) {
-                title += " - " + guidata->_cloudCompo;
-            }
-            postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
-        }
-        else
-        {
-            QString title = guidata->_cloudVarName;
-            if (!guidata->_cloudCompo.isEmpty()) {
-                title += " - " + guidata->_cloudCompo;
-            }
-            if (!guidata->_cloudLayerName.isEmpty()) {
-                title += " : " + guidata->_cloudLayerName;
-            }
-            postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
-        }
+        //色表标题统一出口（云图/向量图仲裁见 applyColorTableTitle）
+        applyColorTableTitle(postRender.get(), guidata);
         //桥梁杆实体化显示
         if (guidata->_cloudShowSBR)
             postRender->updateAllModelOperate(ShowBeamShellVolume);
@@ -5857,7 +7110,7 @@ namespace PostWindow
         {
             query_proxy1->setCurrentMaxData(maxval);
             query_proxy1->setCurrentMinData(minval);
-            // 色表值域收编（C4 双效点）：实例写段+窗写段两笔（顺序按现状）；具名映射与
+            // 设置云图着色值域并刷新图例窗数字（分两笔提交，顺序按现状）；具名映射与
             // 现状 (maxval,minval) 窗形参序状态等价（窗内 std::min/max 归一）
             {
                 mxr::ColorLegendParams _lg;
@@ -5880,31 +7133,10 @@ namespace PostWindow
             }
         }
         QString postname = postRend->getPostDataName();
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
 
-        if (modeldb == nullptr)
-            return;
 
-        postRender->getColorTableWindow()->SetTitle(0, "MxSim");
-        if (guidata->_cloudLayerName.isEmpty())
-        {
-            QString title = guidata->_cloudVarName;
-            if (!guidata->_cloudCompo.isEmpty()) {
-                title += " - " + guidata->_cloudCompo;
-            }
-            postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
-        }
-        else
-        {
-            QString title = guidata->_cloudVarName;
-            if (!guidata->_cloudCompo.isEmpty()) {
-                title += " - " + guidata->_cloudCompo;
-            }
-            if (!guidata->_cloudLayerName.isEmpty()) {
-                title += " : " + guidata->_cloudLayerName;
-            }
-            postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
-        }
+        //色表标题统一出口（云图/向量图仲裁见 applyColorTableTitle）
+        applyColorTableTitle(postRender.get(), guidata);
 
 
 
@@ -5946,135 +7178,81 @@ namespace PostWindow
         if (postRender == nullptr) return;
 
         QString postName = rebuildPostRend->getPostDataName();
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (modeldb == nullptr)
-            return;
 
-        //只切换当前工况的帧
-        /*QString casename = _comboCase->currentText();
-        QStringList frameList = modeldb->getCaseFrameNames(casename);
-        frameList = sortQStringList(frameList);
-        if (frameList.size() == 0) return;
-        QString currentFrame;
-
-        if (pb == _btnFirstFrame)
-        {
-            currentFrame = frameList[0];
-        }
-        else if (pb == _btnPreFrame)
-        {
-            QString cur = _comboFrame->currentText();
-            int index = frameList.indexOf(cur);
-
-            int curindex = index - 1;
-            if (curindex >= 0)
-            {
-                currentFrame = frameList[curindex];
-            }
-            else
-            {
-                currentFrame = frameList[index];
-            }
-        }
-        else if (pb == _btnNextFrame)
-        {
-            QString cur = _comboFrame->currentText();
-            int index = frameList.indexOf(cur);
-
-            int curindex = index + 1;
-            if (curindex < frameList.size())
-            {
-                currentFrame = frameList[curindex];
-            }
-            else
-            {
-                currentFrame = frameList[index];
-            }
-        }
-        else if (pb == _btnLastFrame)
-        {
-            int index = frameList.size();
-            currentFrame = frameList[index - 1];
-        }
-        _comboFrame->setCurrentText(currentFrame);*/
-
-        //所有帧号
-        QList<int> frameList = modeldb->getFrameIds();
+        //全局帧号导航（2026-11-20 修崩溃）：原实现把全局帧号当工况内序号索引帧名表
+        //（frameNameList[帧号±1-1]），单工况帧号==序号时成立；派生工况（全局号
+        //7..10、工况内仅 4 帧）或多工况全局号≠序号即越界崩溃（真机：派生帧 7 点
+        //下一帧取 [7]）。改为：排序后的全局帧号表内按位置导航（首/末帧取端点、
+        //到端点保持当前帧），目标帧号反查工况名与帧名（帧名表逐条经
+        //q3FrameNumByCaseAndFrameName 对号——不引入帧号==位置假设），提交走原
+        //_frameNavGuard 收尾（跨工况语义保持）。
+        QList<int> frameList = q3FrameIds(postName);
         if (frameList.size() == 0) return;
         std::sort(frameList.begin(), frameList.end());
 
-        int frame;
         QString currentFrame;
         QString currentCase;
 
-        QString curC = _comboCase->currentText();
-        QString curF = _comboFrame->currentText();
+        const QString curC = _comboCase->currentText();
+        const QString curF = _comboFrame->currentText();
+        QString curFrameName = curF;
+        if (curF.contains(":"))
+            curFrameName = curF.split(":").at(0);
+        const int curNum = q3FrameNumByCaseAndFrameName(postName, curC, curFrameName);
+        const int pos = (curNum > 0) ? frameList.indexOf(curNum) : -1;
+        if (pos < 0) return;   //当前帧号解析失败/不在全帧表：保持现状（无可靠的导航基准）
+
+        int targetPos = pos;
         if (pb == _btnFirstFrame)
-        {
-            frame = frameList[0];
-            currentCase = modeldb->getCaseNameByFrameNum(frame);
-            QStringList frameNameList = modeldb->getCaseFrameNames(currentCase);
-            //阶数
-            currentFrame = frameNameList[frame - 1];
-        }
+            targetPos = 0;
         else if (pb == _btnPreFrame)
-        {
-            QString curFrameName;
-            if (curF.contains(":"))
-                curFrameName = curF.split(":").at(0);
-            int framenum = modeldb->getFrameNumByCaseAndFrameName(curC, curFrameName);
-
-            int curindex = framenum - 1;
-            if (curindex >= 1)
-            {
-                currentCase = modeldb->getCaseNameByFrameNum(curindex);
-                QStringList frameNameList = modeldb->getCaseFrameNames(currentCase);
-                currentFrame = frameNameList[curindex - 1];
-            }
-            else
-            {
-                currentCase = modeldb->getCaseNameByFrameNum(framenum);
-                QStringList frameNameList = modeldb->getCaseFrameNames(currentCase);
-                currentFrame = frameNameList[framenum - 1];
-            }
-        }
+            targetPos = qMax(pos - 1, 0);
         else if (pb == _btnNextFrame)
-        {
-            QString curFrameName;
-            if (curF.contains(":"))
-                curFrameName = curF.split(":").at(0);
-            int framenum = modeldb->getFrameNumByCaseAndFrameName(curC, curFrameName);
-
-            int curindex = framenum + 1;
-            if (curindex <= frameList.size())
-            {
-                currentCase = modeldb->getCaseNameByFrameNum(curindex);
-                QStringList frameNameList = modeldb->getCaseFrameNames(currentCase);
-                currentFrame = frameNameList[curindex - 1];
-            }
-            else
-            {
-                currentCase = modeldb->getCaseNameByFrameNum(framenum);
-                QStringList frameNameList = modeldb->getCaseFrameNames(currentCase);
-                currentFrame = frameNameList[framenum - 1];
-            }
-        }
+            targetPos = qMin(pos + 1, frameList.size() - 1);
         else if (pb == _btnLastFrame)
+            targetPos = frameList.size() - 1;
+        const int target = frameList[targetPos];
+        if (target == curNum) return;   //已在端点：保持当前帧（原分支同义，且免无谓重绘）
+
+        currentCase = q3CaseNameByFrameNum(postName, target);
+        if (currentCase.isEmpty()) return;
+        const QStringList frameNameList = q3CaseFrameNames(postName, currentCase);
+        for (const QString& fn : frameNameList)
         {
-            frame = frameList[frameList.size() - 1];
-            currentCase = modeldb->getCaseNameByFrameNum(frame);
-            QStringList frameNameList = modeldb->getCaseFrameNames(currentCase);
-            //阶数
-            currentFrame = frameNameList[frame - 1];
+            QString nm = fn;
+            if (fn.contains(":"))
+                nm = fn.split(":").at(0);
+            if (q3FrameNumByCaseAndFrameName(postName, currentCase, nm) == target)
+            {
+                currentFrame = fn;
+                break;
+            }
         }
-        //帧导航=立即应用：守卫期间级联（工况/帧/变量回填）只记脏不散绘，此处统一按
-        //当前面板设置整幅重绘一次（覆盖跨工况 setCurrentText 同文本不发射信号的边角）
+        if (currentFrame.isEmpty()) return;
+
+        //帧导航=延迟应用（2026-11-20 需求，与帧下拉同语义）：守卫期间级联（工况/帧/变量
+        //回填）只记脏不散绘（slot_chooseVariable 快速路径同被 _frameNavGuard 抑制），非播放
+        //态此处统一置门+记脏，点"应用渲染"统一生效；播放中维持立即整幅重绘（现状）。
+        //显式置门覆盖跨工况 setCurrentText 同文本不发射信号、级联未跑的边角
         _frameNavGuard = true;
         _comboCase->setCurrentText(currentCase);
         _comboFrame->setCurrentText(currentFrame);
         _frameNavGuard = false;
-        drawCloudMap();
+        auto navSession = rebuildPostRend->getPostRender();
+        const bool navPlaying = (navSession != nullptr
+                && navSession->playbackState() == mxr::PlaybackState::Playing)
+            || isRealtimeAnimPlaying();
+        if (navPlaying)
+        {
+            drawCloudMapIfApplied();   //云图未应用时保持模型颜色显示
+        }
+        else
+        {
+            _isDrawCloudMap = true;
+            markCloudDirty();
+        }
     }
+
 
     //实时动画播放 v1（HyperView 式）：v1.4 起常显工具栏（原按帧数自动显隐随 ADS 退役）。
     //P2-2 审计修复：实时动画播放态对外查询——控件条空/未播放均 false（测量面板
@@ -6129,7 +7307,9 @@ namespace PostWindow
         }
 
         //帧范围动态刷新（切工况/切结果帧表变化→控件条刷新，不重建不闪动）+帧时间轴
-        //批量下发（FR-09/11/14 真接入数据源：时间档读数/W2 时间域映射/倍率缩放）
+        //批量下发（FR-09/11/14 真接入数据源：时间档读数/W2 时间域映射/倍率缩放）。
+        //【2026-11-23 用户口径回退】模态频率轴读数（§11 的 Hz 直显）退役：时间档读数
+        //恒走归一化时间样式（原展示形式），帧元数据频率类型不再改变读数格式
         _realtimeAnimWidget->setFrameCount(frameCount, _comboFrame->currentIndex());
         _realtimeAnimWidget->setEnabledContext(frameCount);
         _realtimeAnimWidget->setFrameTimes(animFrameTimes());
@@ -6146,9 +7326,6 @@ namespace PostWindow
         if (postRend == nullptr)
             return times;
         const QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (db == nullptr)
-            return times;
         const QString caseName = _comboCase->currentText();
         const int n = _comboFrame->count();
         times.reserve(n);
@@ -6156,8 +7333,8 @@ namespace PostWindow
         {
             const QString itemText = _comboFrame->itemText(i);
             const QString frameName = itemText.contains(":") ? itemText.split(":").at(0) : itemText;
-            const int frameNum = db->getFrameNumByCaseAndFrameName(caseName, frameName);
-            times.append(frameNum > 0 ? db->getFrameTime(frameNum) : 0.0);
+            const int frameNum = q3FrameNumByCaseAndFrameName(postName, caseName, frameName);
+            times.append(frameNum > 0 ? q3FrameTime(postName, frameNum) : 0.0);
         }
         return times;
     }
@@ -6168,6 +7345,30 @@ namespace PostWindow
     //_curViewName 已是本视图，与重绑时点解耦）；门面未就绪（先挂载后加载）=保持断开，
     //后续挂载/切视口重入重试。调用点=挂载出口（ensureRealtimeAnimMounted 尾，每次重入
     //幂等重绑）+switchViewGuard 异名分支（新视口名直传——调用时点 _curViewName 未切）
+    //【用户缺陷修复轮·幽灵播放兜底 2026-11-20】三通道门判据统一改经
+    //realtimeEngineMirrorGateOpen()：enginePlayback 在账放行原样；旗-会话脱钩态（旗已
+    //清而会话真实态在播且浮层播放钮仍呈播放态）重新收养后放行——镜像滑条跟随/停机
+    //回写/按钮联动即刻恢复，收养后旗-会话重新配对
+    bool mPost3DResultPanel::realtimeEngineMirrorGateOpen()
+    {
+        if (_realtimeAnimWidget == nullptr) return false;
+        if (_realtimeAnimWidget->enginePlayback()) return true;
+        REBUILD_PostRend* rend = getCVM->getPostRenderByViewName(_curViewName);
+        auto pr = (rend != nullptr) ? rend->getPostRender() : nullptr;
+        //幽灵签名=门旗已清+当前视口会话 Playing+播放钮仍呈播放态（按钮态判据排除预生成：
+        //预生成在播时浮层播放钮必已同步复位为未按下——B-03 守卫/反向互斥链保证）
+        if (pr == nullptr || pr->playbackState() != mxr::PlaybackState::Playing
+            || !_realtimeAnimWidget->playButtonChecked()
+            || _realtimeAnimWidget->isPlaying())
+            return false;
+        //isPlaying() 排除项（用户缺陷修复轮二收紧）：混合档自驱表活跃=isPlaying 真——
+        //该态会话在播只可能是预生成（结构性排除面），不得收养；幽灵态定时器已停
+        //（enterEnginePlayback 承诺）+旗已清=isPlaying 假，收养不受影响
+        _realtimeAnimWidget->enterEnginePlayback();
+        _realtimeEngineActive = true;
+        return true;
+    }
+
     void mPost3DResultPanel::rebindRealtimeEngineMirrorConns(const QString& viewName)
     {
         if (_rtMirrorFrameConn)
@@ -6195,7 +7396,7 @@ namespace PostWindow
             [this](int frame, mxr::FrameChangeSource source)
         {
             if (source != mxr::FrameChangeSource::PlayAdvance) return;
-            if (_realtimeAnimWidget == nullptr || !_realtimeAnimWidget->enginePlayback()) return;
+            if (!realtimeEngineMirrorGateOpen()) return;
             REBUILD_PostRend* rend = getCVM->getPostRenderByViewName(_curViewName);
             if (rend == nullptr || rend->getPostRender() == nullptr) return;
             auto pr = rend->getPostRender();
@@ -6212,32 +7413,77 @@ namespace PostWindow
                 return;
             }
             mPostGUIData* gui = getCVM->getGUIDataByPostRender(rend);
-            QPointer<mPostDataBase> engDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(rend->getPostDataName());
-            //值就绪复核：换变量/分量后未重读帧（值仍是旧变量）→ 自动暂停引擎（正确性
-            //优先；重播转惰性物化混合档逐帧补读续播）
-            const bool dataReady = gui != nullptr && engDb != nullptr
+            //值就绪复核：帧登记身份 vs 已应用身份（guidata 账面，tick 快路径同源）。
+            //【播放中延迟应用 2026-11-23】按已应用口径判读——播放中面板待生效变量/分量
+            //不参与就绪复核（旧口径读实时下拉时选择即失配误暂停）。X1 件2：db 值面读点
+            //换 q3 元数据双子（q3FrameResultType/q3ResultDataByFrameID，语义同源）
+            int readyProbeFlag = 0;   // 域类型出参承载（门只判非空，出参无下游消费）
+            const bool dataReady = gui != nullptr
                 && gui->_cloudVarName != QString("SolidColor")
-                && engDb->getFrameResultType(frame) >= 0
-                && !engDb->getResultDataByFrameID(frame).isEmpty()
-                && engDb->getResultVarNameByFrameID(frame) == expectedResultVarName(_comboVariable->currentText(), _comboComponent->currentText());
+                && q3FrameResultType(rend->getPostDataName(), frame) >= 0
+                && !q3ResultDataByFrameID(rend->getPostDataName(), frame, readyProbeFlag).isEmpty()
+                && q3ResultVarNameByFrameID(rend->getPostDataName(), frame) == expectedResultVarName(gui->_cloudVarName, gui->_cloudCompo);
             if (!dataReady)
             {
-                _realtimeAnimWidget->pausePlayback();
-                mGlobalSignals::getInstance()->outputMessageSig(2,
-                    QString("变量/分量已切换且帧 %1 结果数据未重读，实时播放已自动暂停——重新点播放将逐帧补读续播").arg(frame), true);
+                qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                         << "引擎档失配补读 frame=" << frame << "committed=" << gui->_cloudVarName;
+                //【应用不暂停+渲染端原子绑定 2026-11-23（用户口径 2026-11-24 确认）】
+                //身份失配帧：只做 GUI 读数物化（mxdb→语料登记，preloadFrameValues 单帧
+                //同款、按已应用身份），不绑定、不切换、不上屏。可见翻转由渲染端完成
+                //更新后才发生：已就绪实例走 refreshFrameValues 直补值（实例保活零重建，
+                //渲染线程泵上传）；未就绪实例由会话下一 tick bind 纪元重验后台重建。
+                //两条路都是"值与值域随实例一体切换"，消除 GUI 全量链"实例先上屏、值域
+                //后写入"的非原子窗口（首播逐帧同步读保持，读完走渲染端数据绑定）
+                if (gui != nullptr)
+                {
+                    preloadFrameValues(frame, frame, nullptr,
+                        gui->_cloudVarName, gui->_cloudCompo,
+                        gui->_cloudLayerName, gui->_cloudComplex);
+                    pr->refreshFrameValues(frame);
+                    //【值域条目前移落位 2026-11-24】补读物化后顺手落该帧窗条目——
+                    // 该帧后续 bind 上屏首拍即有正确值域（消除 0/0 首拍）
+                    preloadLegendRangeEntry(rend, pr.get(), gui, frame);
+                }
                 return;
             }
             if (gui != nullptr)
                 gui->_cloudFrame = frame;   // 真实帧锚前推（同帧幂等判据消费）
-            mirrorFrameValueDisplay(rend, pr.get(), gui, engDb, frame);
+            mirrorFrameValueDisplay(rend, pr.get(), gui, frame);
             MechCommon::mMechGlobalSignals::getInstance()->postCloudFrameChanged(frame);
+            //【前瞻读·双向 2026-11-24】显示第 N 帧时预读 N±步长两帧（按已应用身份单帧
+            //物化，同身份缓存跳过——反方向邻帧=刚显示过的帧，缓存命中零文件 IO）：渲染
+            //层不读 mxdb，未物化帧的值只能 GUI 读；双向前瞻覆盖 PingPong 换向拍与 Loop
+            //回绕拍的目标帧（目标在反方向），配合渲染端 bind 失败保持原帧原子切换。
+            //读数时机仍在播放中逐帧，仅先行一拍
+            {
+                const int stepSz = qMax(1, static_cast<int>(_realtimeAnimWidget->settings().stepSize));
+                const int fwdFi = frame + stepSz;
+                const int bwdFi = frame - stepSz;
+                if (fwdFi >= 1)
+                {
+                    preloadFrameValues(fwdFi, fwdFi, nullptr,
+                        gui->_cloudVarName, gui->_cloudCompo,
+                        gui->_cloudLayerName, gui->_cloudComplex);
+                    //【值域条目前移落位 2026-11-24】预读物化后同步预写该帧窗条目——
+                    // 先于渲染端 bind 就绪，目标帧切换上屏首拍不再按 0/0 生成阶梯值
+                    preloadLegendRangeEntry(rend, pr.get(), gui, fwdFi);
+                }
+                if (bwdFi >= 1)
+                {
+                    preloadFrameValues(bwdFi, bwdFi, nullptr,
+                        gui->_cloudVarName, gui->_cloudCompo,
+                        gui->_cloudLayerName, gui->_cloudComplex);
+                    preloadLegendRangeEntry(rend, pr.get(), gui, bwdFi);
+                }
+            }
         });
         //参数化镜像通道（unify-anim-playback 既有 lambda 原样迁移）：档位域事件物理隔离
         //+录制互斥+自然停机收口+mirrorEngineStep+updatePaint 尾补
         _rtMirrorStepConn = connect(pr.get(), &mxr::REBUILD_PostRender::interpolationAdvanced, this,
             [this](int step, int direction)
         {
-            if (_realtimeAnimWidget == nullptr || !_realtimeAnimWidget->enginePlayback()) return;
+            if (_realtimeAnimWidget == nullptr) return;
+            if (!realtimeEngineMirrorGateOpen()) return;
             REBUILD_PostRend* stepRend = getCVM->getPostRenderByViewName(_curViewName);
             if (stepRend == nullptr || stepRend->getPostRender() == nullptr) return;
             auto stepPr = stepRend->getPostRender();
@@ -6263,7 +7509,8 @@ namespace PostWindow
         _rtMirrorDirConn = connect(pr.get(), &mxr::REBUILD_PostRender::playbackDirectionChanged, this,
             [this](int direction)
         {
-            if (_realtimeAnimWidget == nullptr || !_realtimeAnimWidget->enginePlayback()) return;
+            if (_realtimeAnimWidget == nullptr) return;
+            if (!realtimeEngineMirrorGateOpen()) return;
             _realtimeAnimWidget->mirrorEngineDirection(direction);
         });
     }
@@ -6314,12 +7561,10 @@ namespace PostWindow
                 if (_realtimeAnimWidget->mode() != mPostRealtimeAnimWidget::AnimMode::Frame) return;
                 REBUILD_PostRend* bridgeRend = getCVM->getPostRenderByViewName(_curViewName);
                 if (bridgeRend == nullptr) return;
-                QPointer<mPostDataBase> bridgeDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(bridgeRend->getPostDataName());
-                if (bridgeDb == nullptr) return;
                 //O(1) 快路径：事件帧==面板当前帧（播放 tick 自身通知/同帧重发）零动作
                 const QString curText = _comboFrame->currentText();
                 const QString curName = curText.contains(":") ? curText.split(":").at(0) : curText;
-                if (bridgeDb->getFrameNumByCaseAndFrameName(_comboCase->currentText(), curName) == f)
+                if (q3FrameNumByCaseAndFrameName(bridgeRend->getPostDataName(), _comboCase->currentText(), curName) == f)
                     return;
                 //P2-1 同款映射回写：遍历帧下拉按"帧名:"前缀解析匹配事件帧；未命中
                 //（如工况命名差异）静默跳过保持现状
@@ -6327,7 +7572,7 @@ namespace PostWindow
                 {
                     const QString bridgeText = _comboFrame->itemText(i);
                     const QString bridgeName = bridgeText.contains(":") ? bridgeText.split(":").at(0) : bridgeText;
-                    if (bridgeDb->getFrameNumByCaseAndFrameName(_comboCase->currentText(), bridgeName) == f)
+                    if (q3FrameNumByCaseAndFrameName(bridgeRend->getPostDataName(), _comboCase->currentText(), bridgeName) == f)
                     {
                         _comboFrame->blockSignals(true);
                         _comboFrame->setCurrentIndex(i);
@@ -6377,15 +7622,14 @@ namespace PostWindow
             {
                 const int sessionFrame = alignRender->currentFrame();
                 const QString alignPost = alignRend->getPostDataName();
-                QPointer<mPostDataBase> alignDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(alignPost);
-                if (alignDb != nullptr && sessionFrame > 0)
+                if (sessionFrame > 0)
                 {
                     const QString alignCase = _comboCase->currentText();
                     for (int i = 0; i < _comboFrame->count(); ++i)
                     {
                         const QString alignText = _comboFrame->itemText(i);
                         const QString alignName = alignText.contains(":") ? alignText.split(":").at(0) : alignText;
-                        if (alignDb->getFrameNumByCaseAndFrameName(alignCase, alignName) == sessionFrame)
+                        if (q3FrameNumByCaseAndFrameName(alignPost, alignCase, alignName) == sessionFrame)
                         {
                             const bool wasBlocked = _comboFrame->blockSignals(true);
                             _comboFrame->setCurrentIndex(i);
@@ -6499,7 +7743,14 @@ namespace PostWindow
         if (!_realtimeAnimWidget->isPlaying())
         {
             if (index != _comboFrame->currentIndex())
+            {
+                //切帧延迟豁免：工具栏步进/滑条是浏览语义，经下拉 setCurrentIndex 触发全链时
+                //sender 同为 _comboFrame——置守卫让 slot_chooseFrame 识别为本工具栏切帧，
+                //保持立即应用（云图面板帧下拉才走延迟应用）
+                _toolbarFrameGuard = true;
                 _comboFrame->setCurrentIndex(index);	//触发 slot_chooseFrame 全链
+                _toolbarFrameGuard = false;
+            }
             return;
         }
         //【2026-11-16 播放快路径】播放 tick 只通知渲染层做帧表 bind 翻转，不再走全量
@@ -6508,20 +7759,18 @@ namespace PostWindow
         //翻转显隐（单发 frameChanged，轻量镜像跟随）+ 脚标/图例值域代理现取轻刷 +
         //postCloudFrameChanged 面板跟随；未就绪帧：会话后台装载+armFrameLoadFallback
         //挂起集合补绘（首遍渐进上屏）。全量切帧链只在身份变化链与非播放态手动派发运行。
+        //【混合档退役 2026-11-23】本槽播放分支的消费方=浮层自驱表（混合档 tick），首播
+        //恒引擎档后 enterEnginePlayback 已停自驱表，播放期不再到达；分支保留为防御性
+        //残留（程序性 toggled 路径），混合档语义退役。
         //同帧幂等（FR-08 二期语义保持）：index 是 0 基下拉下标、_cloudFrame 是真实帧号
         //（快路径/补绘链写入），解析真实帧号后比较；解析失败 fail-open 走原全量派发链。
         mPostGUIData* frameGui = getCVM->getGUIDataByPostRender(postRend);
         int tickFi = -1;
-        QPointer<mPostDataBase> frameDb{};
         if (frameGui != nullptr)
         {
-            frameDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postRend->getPostDataName());
-            if (frameDb != nullptr)
-            {
-                const QString tickText = _comboFrame->itemText(index);
-                const QString tickName = tickText.contains(":") ? tickText.split(":").at(0) : tickText;
-                tickFi = frameDb->getFrameNumByCaseAndFrameName(_comboCase->currentText(), tickName);
-            }
+            const QString tickText = _comboFrame->itemText(index);
+            const QString tickName = tickText.contains(":") ? tickText.split(":").at(0) : tickText;
+            tickFi = q3FrameNumByCaseAndFrameName(postRend->getPostDataName(), _comboCase->currentText(), tickName);
         }
         if (tickFi > 0 && frameGui != nullptr)
         {
@@ -6532,18 +7781,26 @@ namespace PostWindow
             //不符的帧走原全量派发链（读数物化→工厂建实例→挂起补绘上屏，保持旧链
             //"读→建"不变式）；值已就绪帧才走快路径。SolidColor 无结果值语义同走全链。
             const bool isSolidColorTick = (frameGui->_cloudVarName == QString("SolidColor"));
+            int tickProbeFlag = 0;   // 域类型出参承载（同上，无下游消费）
+            //【播放中延迟应用 2026-11-23】身份判读改已应用口径（guidata 账面）：播放中面板
+            //待生效变量/分量选择不参与 tick 渲染路由——按实时下拉判读时，选择即失配走
+            //全量派发链（slot_chooseFrame→slot_showCloud 读实时下拉）=待生效选择被下一
+            //tick 立即应用。_cloudCompo 落账即查询名（slot_showCloud :6192 同源），无需
+            //componentQueryText 再转
             const bool frameDataReady = !isSolidColorTick
-                && frameDb->getFrameResultType(tickFi) >= 0
-                && !frameDb->getResultDataByFrameID(tickFi).isEmpty()
-                && frameDb->getResultVarNameByFrameID(tickFi) == expectedResultVarName(_comboVariable->currentText(), _comboComponent->currentText());
+                && q3FrameResultType(postRend->getPostDataName(), tickFi) >= 0
+                && !q3ResultDataByFrameID(postRend->getPostDataName(), tickFi, tickProbeFlag).isEmpty()
+                && q3ResultVarNameByFrameID(postRend->getPostDataName(), tickFi) == expectedResultVarName(frameGui->_cloudVarName, frameGui->_cloudCompo);
             if (!frameDataReady)
             {
                 // 全量派发链：读数物化→全链→挂起补绘上屏（与旧逐 tick 行为一致）
+                qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                         << "混合档全量链 index=" << index << "committed=" << frameGui->_cloudVarName;
                 const int frozenIndex = _comboFrame->currentIndex();
                 _comboFrame->blockSignals(true);
                 _comboFrame->setCurrentIndex(index);
                 slot_chooseFrame(_comboFrame->itemText(index));
-                drawCloudMap();
+                drawCloudMapIfApplied();   //云图未应用时保持模型颜色显示
                 _comboFrame->setCurrentIndex(frozenIndex);
                 _comboFrame->blockSignals(false);
                 return;
@@ -6552,7 +7809,7 @@ namespace PostWindow
             {
                 frameGui->_cloudFrame = tickFi;   // 真实帧锚前推（同帧幂等判据消费）
                 // 轻量镜像：脚标/图例值域/点大小代理现取零重绘（统一助手，与引擎单通道共用）
-                mirrorFrameValueDisplay(postRend, postRender.get(), frameGui, frameDb, tickFi);
+                mirrorFrameValueDisplay(postRend, postRender.get(), frameGui, tickFi);
                 // 通知标注面板等跟随动画当前帧刷新（测量面板播放门控自拦）
                 MechCommon::mMechGlobalSignals::getInstance()->postCloudFrameChanged(tickFi);
             }
@@ -6568,7 +7825,7 @@ namespace PostWindow
         _comboFrame->blockSignals(true);
         _comboFrame->setCurrentIndex(index);
         slot_chooseFrame(_comboFrame->itemText(index));
-        drawCloudMap();
+        drawCloudMapIfApplied();   //云图未应用时保持模型颜色显示
         _comboFrame->setCurrentIndex(frozenIndex);
         _comboFrame->blockSignals(false);
     }
@@ -6669,39 +7926,57 @@ namespace PostWindow
         //上方存活校验+反向闸挡住不入此路）
         if (postRender->displayMode() == mxr::DisplayMode::ParametricAnimation)
             postRender->stop();
-        //【引擎合一 2026-11-16】帧形态引擎分诊：播放范围全帧值已物化（读数缓存三重门
-        //库侧判据）→ 会话播放器驱动（playTick 每 tick 补发 PlayAdvance frameChanged，
-        //推进/装载/淘汰/纪元全在渲染层闭环，轻量镜像经镜像单通道跟随）。未全就绪→
-        //浮层自驱混合档（定时器已由播放钮启动，逐 tick 值就绪门+全量派发链惰性物化，
-        //与历史行为一致）——逃生口含"未就绪+往返"组合（02 §3.4）
+        //【混合档退役 2026-11-23·首播恒引擎档】原"引擎合一 2026-11-16 帧形态引擎分诊"
+        //（全帧值已物化→会话播放器；未全就绪→浮层自驱混合档逃生口，02 §3.4）退役：
+        //值未全物化不再拦截起播——未物化帧由引擎档镜像通道按需补读（失配帧全量链物化
+        //→bind 原子切换，"应用不暂停"批次已就位），首播与续播路径统一，消除混合档 GUI
+        //全量链"实例上屏先于值域写入"的闪色窗口。循环仅建立播放域端点与起播位置；
+        //anyFrameValueReady 仅存证（FlashDiag 观察补读面），不参与分诊
         const auto domain = _realtimeAnimWidget->frameDomain();
         if (!domain.valid)
             return;
-        QPointer<mPostDataBase> engDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postRend->getPostDataName());
-        if (engDb == nullptr)
-            return;
         const QString engCase = _comboCase->currentText();
-        const QString engVar = _comboVariable->currentText();
-        const QString engCompo = _comboComponent->currentText();
-        bool allReady = true;
+        //【播放中延迟应用 2026-11-23】就绪探针取已应用身份（guidata 账面）：面板待生效
+        //变量/分量不参与承载分诊。账面缺省回落实时下拉（保持既有失败路径口径）
+        mPostGUIData* engGui = getCVM->getGUIDataByPostRender(postRend);
+        const QString engVar = (engGui != nullptr && !engGui->_cloudVarName.isEmpty())
+            ? engGui->_cloudVarName : _comboVariable->currentText();
+        const QString engCompo = (engGui != nullptr && !engGui->_cloudCompo.isEmpty())
+            ? engGui->_cloudCompo : _comboComponent->currentText();
+        bool anyFrameValueReady = true;
         int firstFi = -1, lastFi = -1, curFi = -1;
         for (int i = domain.lo; i <= domain.hi; ++i)
         {
             const QString text = _comboFrame->itemText(i);
             const QString name = text.contains(":") ? text.split(":").at(0) : text;
-            const int fi = engDb->getFrameNumByCaseAndFrameName(engCase, name);
-            if (fi <= 0) { allReady = false; break; }
+            const int fi = q3FrameNumByCaseAndFrameName(postRend->getPostDataName(), engCase, name);
+            if (fi <= 0) { anyFrameValueReady = false; break; }
             if (firstFi < 0) firstFi = fi;
             lastFi = fi;
             if (i == _realtimeAnimWidget->frameIndex())
                 curFi = fi;
-            allReady = engDb->getFrameResultType(fi) >= 0
-                && !engDb->getResultDataByFrameID(fi).isEmpty()
-                && engDb->getResultVarNameByFrameID(fi) == expectedResultVarName(engVar, engCompo);
-            if (!allReady) break;
+            int engProbeFlag = 0;   // 域类型出参承载（无下游消费）
+            const bool frameValueReady = q3FrameResultType(postRend->getPostDataName(), fi) >= 0
+                && !q3ResultDataByFrameID(postRend->getPostDataName(), fi, engProbeFlag).isEmpty()
+                && q3ResultVarNameByFrameID(postRend->getPostDataName(), fi) == expectedResultVarName(engVar, componentQueryText(engCompo));
+            if (!frameValueReady)
+                anyFrameValueReady = false;
         }
-        if (!allReady || firstFi <= 0 || curFi <= 0)
-            return;	//未全就绪：保持浮层自驱（混合档）
+        //【FlashDiag·临时排查】首播闪色取证：起播分诊读数
+        qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                 << "probe anyFrameValueReady=" << anyFrameValueReady << "range=[" << firstFi << "," << lastFi << "]"
+                 << "curFi=" << curFi
+                 << "committed=" << engVar << "compo=" << engCompo;
+        if (firstFi <= 0 || lastFi <= 0)
+        {
+            //【混合档退役】帧名解析失败=播放域无法建立：作废本次播放请求（原回退浮层
+            //自驱的出口随混合档退役收回；录制拒启同款复位口径）
+            mGlobalSignals::getInstance()->outputMessageSig(2, "播放范围帧名解析失败，无法开始播放！", true);
+            _realtimeAnimWidget->pausePlayback();
+            return;
+        }
+        if (curFi <= 0)
+            curFi = firstFi;   //滑条位置越域/未解析：全新起播从域起点开始（恢复态账面权威不受影响）。
         //【A-1 修复·unify-anim-playback】暂停恢复态判定（先于尾端检查）：会话 Paused=
         //上次引擎档暂停的续推请求——FR-06③ 口径=按会话账面（_aniCurrentFrame/
         //_aniDirection 全在会话落账）原样续推，尾端不跳对端、不重定位（PingPong 端点
@@ -6709,16 +7984,12 @@ namespace PostWindow
         //端点恢复=按字面语义自然停机）。浮层镜像播放期逐 tick 回流、暂停态滑条/帧下拉
         //改动经既有链同步会话账面，恢复时 frameIndex 与会话当前帧恒一致，无重定位必要
         const bool resumeFromPause = (postRender->playbackState() == mxr::PlaybackState::Paused);
-        // FR-08 起播方向尾端检查复刻（引擎档，对齐浮层 applyPlayStart；仅全新起播生效
-        //——"首次点播放"口径，恢复态跳过见上）：正向在终点/反向在起点→先跳对端起点
-        //再播（否则引擎档首 tick 即回绕/自停=按下无反应）
-        if (!resumeFromPause)
-        {
-            if (_realtimeAnimWidget->direction() > 0 && curFi >= lastFi)
-                curFi = firstFi;
-            else if (_realtimeAnimWidget->direction() < 0 && curFi <= firstFi)
-                curFi = lastFi;
-        }
+        //【尾端摆位置退役 2026-11-24】原 FR-08"方向尾端→先跳对端起点"（全新起播/Once
+        //端点恢复）随渲染端原子切换退役：端点起播交渲染层端点分支原生处理——循环回绕
+        //帧 1、往返换向反放、单次在末帧=上屏一拍即停（用户口径：单次=播放到最后一帧，
+        //在末帧起播直接停机）。摆位置的历史理由（旧"先推进后绑定"下 Once 端点起播按下
+        //无反应、seek bind 失败无重试）均已由 bind-first 保持重试消化。恢复态口径不变
+        //（账面续推，无重定位）
         // 引擎档：参数下发+定位+起播（_aniTimer 推进，事件经镜像单通道回流）
         _realtimeAnimWidget->enterEnginePlayback();
         _realtimeEngineActive = true;
@@ -6730,17 +8001,60 @@ namespace PostWindow
         postRender->setPlaybackDirection(_realtimeAnimWidget->direction());
         postRender->setFrameInterval(static_cast<int>(rtSettings.stepSize));
         postRender->setPlayRange(firstFi, lastFi);
-        //【A-1 修复】恢复态不 seek：同帧 seek 看似 no-op，但恢复场景 curFi 已与账面一致，
-        //重定位既无必要也会在账面外重入定位链；全新起播照常定位起播帧
-        if (!resumeFromPause)
-            postRender->seekFrame(curFi, mxr::FrameChangeSource::PlayAdvance);
         //【F-1 修复·unify-anim-playback】TransientAnimation 模式前置：playTick 瞬态分支
         //以 _mode==TransientAnimation 为门——新会话 _mode 初值 StaticFrame，无前置则引擎
         //档 playTick 双分支都不命中（当前帧账面空转、画面不动、到端点即假停机）。幂等
         //（同值再设=零副作用）；先例=预生成恢复路径 mPostAnimation.cpp:939 同款
         if (postRender->displayMode() != mxr::DisplayMode::TransientAnimation)
             postRender->setDisplayMode(mxr::DisplayMode::TransientAnimation);
+        //【用户缺陷修复轮六·机制级】帧形态入口治愈面重断言：线性/正弦/模态切回帧动画后
+        //值身份/值色模式可能残留旧态（changedFrame 链 ShowSolidColor 泄漏族/登记滞后），
+        //定位后按绑定帧现读治愈（仅身份失配或退化值域发生时回写，健康态不动图例范围
+        //三模式语义——瞬态引擎档逐帧刷新链照常，§15 全程聚合+完整度门不回退）
+        reassertAnimEntryColoring(postRender.get(), false);
+        //【首拍目标帧预读 2026-11-24】起播 seek 命中同帧去重不发射（账面=起播位置），
+        //首个 bind 目标=起播位置沿方向×步长的下一帧——该帧可能从未物化，而链式前瞻
+        //要等首个 frameChanged 才启动（它又只有该帧 bind 成功才发），起播时单帧预读
+        //补上这个空窗（仅一帧，成本可忽略；后续帧由镜像链式前瞻接管）。
+        //【首拍目标帧值域条目预写 2026-11-24】预读同步预写该帧图例窗值域条目
+        //（preloadLegendRangeEntry）——bind 上屏首拍绘制链按色标卡按帧条目生成阶梯值/
+        //u_value，条目晚于首拍即 0/0 素模（本轮根因）。越出播放域的端点分支首拍目标
+        //一并覆盖：循环=回绕对端、往返=换向邻帧（单次越域=首拍停机，无目标不预读）
+        {
+            const int dirNow = _realtimeAnimWidget->direction();
+            const int stepNow = qMax(1, static_cast<int>(rtSettings.stepSize));
+            const int firstBindTarget = curFi + dirNow * stepNow;
+            int firstPreFi = -1;
+            if (firstBindTarget >= firstFi && firstBindTarget <= lastFi)
+                firstPreFi = firstBindTarget;
+            else if (rtSettings.playStyle == mPostRealtimeAnimWidget::PlayStyle::Loop)
+                firstPreFi = (dirNow > 0) ? firstFi : lastFi;   //首拍回绕目标
+            else if (rtSettings.playStyle == mPostRealtimeAnimWidget::PlayStyle::PingPong)
+                firstPreFi = curFi - dirNow * stepNow;          //首拍换向目标
+            if (firstPreFi >= firstFi && firstPreFi <= lastFi)
+            {
+                preloadFrameValues(firstPreFi, firstPreFi, nullptr,
+                    engGui != nullptr ? engGui->_cloudVarName : QString(),
+                    engGui != nullptr ? engGui->_cloudCompo : QString(),
+                    engGui != nullptr ? engGui->_cloudLayerName : QString(),
+                    engGui != nullptr ? engGui->_cloudComplex : QString());
+                preloadLegendRangeEntry(postRend, postRender.get(), engGui, firstPreFi);
+            }
+        }
+        //【2026-11-23 活体取证修复】起播先于定位：seekFrame 的定位事件（尾端跳时帧真
+        //变更→同步发射 PlayAdvance frameChanged）不得早于 play()——镜像通道自然停机
+        //检查以 playbackState()==Playing 为判据，先 seek 后 play 时该事件在 Stopped 态
+        //回流被误判"自然停机"→pausePlayback 弹回按钮+清引擎旗，随后 play() 照常起播=
+        //幽灵播放（会话在跑、画面冻结靠鼠标事件重绘、进度条不动；仅尾端跳/反向起播等
+        //跨帧定位场景触发，正常位置起播同帧去重不发射故不复现）。先 play 后 seek：定位
+        //事件回流时会话已 Playing，停机检查自然放行；Qt 定时器在本事件循环处理完前不
+        //触发，无 tick 先于定位的竞态。恢复态不 seek（A-1 口径不变）
         postRender->play();
+        //【A-1 修复】恢复态不 seek：同帧 seek 看似 no-op，但恢复场景 curFi 已与账面一致，
+        //重定位既无必要也会在账面外重入定位链；全新起播照常定位起播帧（bind 失败由
+        //渲染端 playTick 保持重试消化，bind 失败诊断见渲染层 FlashDiag 日志）
+        if (!resumeFromPause)
+            postRender->seekFrame(curFi, mxr::FrameChangeSource::PlayAdvance);
     }
 
     //引擎合一（2026-11-16）：浮层引擎态在播→pausePlayback 停播（预生成动画链互斥入口，
@@ -6752,6 +8066,157 @@ namespace PostWindow
             _realtimeAnimWidget->pausePlayback();
     }
 
+    mPostRealtimeAnimWidget* mPost3DResultPanel::realtimeAnimWidget()
+    {
+        return _realtimeAnimWidget.data();
+    }
+
+    //报告动画导出录制范围源（2026-11-20）：浮层有效帧域→真实帧号。帧域边界为帧下拉
+    //序（0 基），按 FR-05 跳帧桥同款"帧名:"前缀解析映射回帧号；浮层未挂载/域无效/
+    //任一边界解析失败=false，调用方回落全帧表
+    bool mPost3DResultPanel::realtimeFrameIdDomain(int& firstFrameId, int& lastFrameId)
+    {
+        if (_realtimeAnimWidget == nullptr)
+            return false;
+        const auto domain = _realtimeAnimWidget->frameDomain();
+        if (!domain.valid || domain.hi < domain.lo)
+            return false;
+        REBUILD_PostRend* rend = getCVM->getPostRenderByViewName(_curViewName);
+        if (rend == nullptr)
+            return false;
+        auto frameIdOfIndex = [this, rend](int idx) -> int {
+            const QString text = _comboFrame->itemText(idx);
+            const QString frameName = text.contains(":") ? text.split(":").at(0) : text;
+            return q3FrameNumByCaseAndFrameName(rend->getPostDataName(), _comboCase->currentText(), frameName);
+        };
+        if (domain.lo >= _comboFrame->count() || domain.hi >= _comboFrame->count())
+            return false;
+        const int firstId = frameIdOfIndex(domain.lo);
+        const int lastId = frameIdOfIndex(domain.hi);
+        if (firstId <= 0 || lastId <= 0 || lastId < firstId)
+            return false;
+        firstFrameId = firstId;
+        lastFrameId = lastId;
+        return true;
+    }
+
+    //报告动画导出预装载（2026-11-20）：渲染层不读 mxdb 文件——工厂第二道门
+    //modelFor 为空即 nullptr，值数据只在 GUI 切帧时 readCloudData 读入语料，从未
+    //切过的帧渲染层无米下锅（帧模型导入期 appendModelData 全帧注册，缺的是值）。
+    //本函数按当前云图变量身份对范围逐帧补值读，读数段/身份登记与 slot_showCloud
+    //同款（后续真实切帧命中读数缓存不重读）；纯色/派生帧跳过。读数失败不中断
+    //（逐帧记账），由调用方决定成败口径。diag 非空时带回读数/跳过计数与语料登记
+    //核验（q->valueSelectionFor 逐帧直查，即渲染值层消费的同一份登记）——素模
+    //排障面（2026-11-20 首轮真机素模回读在案）
+    int mPost3DResultPanel::preloadFrameValues(int firstFrameId, int lastFrameId, QString* diag,
+        const QString& varOverride, const QString& compoOverride,
+        const QString& layerOverride, const QString& complexOverride)
+    {
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend == nullptr || postRend->getPostRender() == nullptr)
+        {
+            if (diag) *diag = QStringLiteral("skip: 视口门面未取到（面板 _curViewName=%1）").arg(_curViewName);
+            return -1;
+        }
+        const QString postName = postRend->getPostDataName();
+        if (postName.isEmpty() || !_postInitFiles.contains(postName))
+        {
+            if (diag) *diag = QStringLiteral("skip: postName 空或无初始文件登记（postName=%1）").arg(postName);
+            return -1;
+        }
+        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
+        if (guidata == nullptr)
+        {
+            if (diag) *diag = QStringLiteral("skip: guidata 未取到");
+            return -1;
+        }
+
+        //变形矢量场覆盖须先于帧代理创建（代理创建时物化位移数据，同 slot_showCloud 口径）
+        applyDeformVariableField(postRend, guidata);
+
+        //变量身份五件套（与 slot_showCloud 同源同口径）。【首播恒引擎档·起播预物化
+        //2026-11-23】身份覆盖参数：起播承载按"已应用身份"（guidata 账面）补读——面板
+        //实时选择可能含待生效改动（延迟应用语义），按其读入会让预物化身份与播放渲染
+        //身份失配（镜像通道仍逐帧补读=闪色窗口复存）。缺省空=面板实时选择（报告导出
+        //既有调用口径不变）
+        const QString varstr = varOverride.isEmpty() ? _comboVariable->currentText() : varOverride;
+        const bool isSolidColor = (varstr == QString("SolidColor"));
+        const QString compostr = varOverride.isEmpty()
+            ? componentQueryText(_comboComponent->currentText()) : compoOverride;
+        const QString layerstr = varOverride.isEmpty() ? _comboLayer->currentText() : layerOverride;
+        QString complexstr;
+        if (varOverride.isEmpty())
+        {
+            if (_comboComplex->isEnabled())
+                complexstr = _comboComplex->currentText();
+        }
+        else
+            complexstr = complexOverride;
+        const QString coordinateName = q3BridgeCoordinateName(guidata->_renderCoordSystem);
+        const bool needPlanish = _comboSmoothMethod->currentIndex() >= 1 && _comboSmoothMethod->isEnabled();
+        const QString postPathName = _postInitFiles.value(postName);
+        const QString readIdentity = QStringLiteral("%1|%2|%3|%4|%5|%6|%7")
+            .arg(QStringLiteral("mxdbold"))   // X1 件2：新格式为唯一供源，身份段恒 mxdbold（同切帧链）
+            .arg(varstr, compostr, complexstr, layerstr)
+            .arg(needPlanish ? 1 : 0)
+            .arg(coordinateName);
+
+        int failed = 0, readCount = 0, cachedSkip = 0, derivedSkip = 0;
+        for (int fi = firstFrameId; fi <= lastFrameId; ++fi)
+        {
+            if (isSolidColor)
+                break;   //纯色不读值（同切帧链口径）
+            if (q3IsDerivedFrame(postName, fi))
+            {
+                ++derivedSkip;
+                continue;   //派生帧值已随生成物化，文件读必错（同切帧链守卫）
+            }
+            const QString cacheKey = postPathName + QStringLiteral("|") + QString::number(fi);
+            if (_cloudReadIdentityByKey.value(cacheKey) == readIdentity)
+            {
+                ++cachedSkip;
+                continue;   //同身份已读：真实切帧命中缓存不会重读，此处跳过省一遍文件 IO
+            }
+            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
+            mxdbReader->setInitFileName(postPathName);
+            bool readOk = false;
+            //磨平（needPlanish）随登记进值层（同 slot_showCloud 口径）：预装载帧的
+            //值域口径须与播放/导出渲染一致，磨平开启时逐帧按节点平均值登记
+            if (varstr == "ElementNodalForce")
+                readOk = mxdbReader->readCloudData(postName, fi, varstr, compostr);
+            else
+                readOk = mxdbReader->readCloudData(postName, fi, varstr, compostr, layerstr, complexstr, coordinateName, QVector<double>{}, false, false, false, QList<int>(), needPlanish);
+            delete mxdbReader;
+            if (!readOk)
+            {
+                ++failed;
+                continue;
+            }
+            _cloudReadIdentityByKey[cacheKey] = readIdentity;   //同切帧链登记（段c）
+            ++readCount;
+        }
+        //登记核验：逐帧直查语料当前登记（q v1.5 纯读口，渲染值层消费的同一份）——
+        //素模排障关键面：读数返回 true 只代表 GUI 侧登记动作执行，登记是否落到渲染
+        //消费的语料会话由本核验直接作证
+        int registered = 0;
+        const int total = lastFrameId - firstFrameId + 1;
+        const auto corpusQuery = MIOFile::findPostCorpusQuery(postName);
+        if (corpusQuery && corpusQuery->valid())
+        {
+            for (int fi = firstFrameId; fi <= lastFrameId; ++fi)
+            {
+                postbridge::PostCorpusQuery::ValueSelectionEntry sel;
+                if (corpusQuery->valueSelectionFor(fi, sel))
+                    ++registered;
+            }
+        }
+        if (diag)
+            *diag = QStringLiteral("总%1: 读%2 缓存跳%3 派生跳%4 失败%5 | 语料登记在册 %6/%7 | 变量身份=%8|%9")
+                .arg(total).arg(readCount).arg(cachedSkip).arg(derivedSkip).arg(failed)
+                .arg(registered).arg(total).arg(varstr, compostr);
+        return failed;
+    }
+
     // 引擎档播放中设置即时下发（引擎合一 2026-11-16）：浮层 engineSettingsChanged
     // → 会话现值重下发（setFrameRate 播放中重启定时器=速度即调即生效；方向/步长/
     // 循环下一 tick 生效；范围重设 playTick 回绕域）。
@@ -6759,7 +8224,13 @@ namespace PostWindow
     //移除）：setPingPong 参数下发即时生效，推进至端点即换向（FR-05 验收③）
     void mPost3DResultPanel::reconfigureRealtimeEngine()
     {
-        if (_realtimeAnimWidget == nullptr || !_realtimeAnimWidget->enginePlayback())
+        //【用户缺陷修复轮二·FR-05】门判据改经 realtimeEngineMirrorGateOpen（§11 收养同
+        //款语义）：enginePlayback 在账=原样重发；幽灵旗陈旧态（旗已清而会话真实态在播）
+        //=收养后重发——修复"播放中改步长/速度不即时生效、重播才生效"（根因=apply 发射
+        //与下发同被陈旧旗拦，play() 全量重发成为唯一生效路径）
+        if (_realtimeAnimWidget == nullptr)
+            return;
+        if (!realtimeEngineMirrorGateOpen())
             return;
         const auto& rtSettings = _realtimeAnimWidget->settings();
         REBUILD_PostRend* rend = getCVM->getPostRenderByViewName(_curViewName);
@@ -6771,7 +8242,13 @@ namespace PostWindow
         //往返中改循环→下一端点按回绕不再往返（playTick 端点分支按现值分流，字段即改即生效）
         postRender->setPingPong(rtSettings.playStyle == mPostRealtimeAnimWidget::PlayStyle::PingPong);
         postRender->setPlaybackDirection(_realtimeAnimWidget->direction());
-        postRender->setFrameInterval(static_cast<int>(rtSettings.stepSize));
+        //【D-02 升级修复（相邻面，本轮顺带）】步长 int 收窄硬化：超大合法值（(INT_MAX,2^53-1]）
+        //此前经 static_cast<int> 实现定义截断为负→setFrameInterval qMax(1,·) 静默降级为 1；
+        //先钳 int 域上界再下发（会话步进域本就以 tick 有界推进，钳位语义=超大步长按域宽收敛）
+        const long long stepSize = qMax<long long>(1, rtSettings.stepSize);
+        const int stepSizeInt = stepSize > static_cast<long long>(std::numeric_limits<int>::max())
+            ? std::numeric_limits<int>::max() : static_cast<int>(stepSize);
+        postRender->setFrameInterval(stepSizeInt);
         //范围块限 Frame 模式：参数化域恒 1..20 无范围语义（02 §3.3；W2 时间域映射
         //只作用于帧形态帧序域）
         if (_realtimeAnimWidget->mode() == mPostRealtimeAnimWidget::AnimMode::Frame)
@@ -6779,16 +8256,14 @@ namespace PostWindow
             const auto domain = _realtimeAnimWidget->frameDomain();
             if (domain.valid)
             {
-                QPointer<mPostDataBase> engDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(rend->getPostDataName());
-                if (engDb != nullptr)
                 {
                     const QString engCase = _comboCase->currentText();
                     const QString loText = _comboFrame->itemText(domain.lo);
                     const QString loName = loText.contains(":") ? loText.split(":").at(0) : loText;
                     const QString hiText = _comboFrame->itemText(domain.hi);
                     const QString hiName = hiText.contains(":") ? hiText.split(":").at(0) : hiText;
-                    const int firstFi = engDb->getFrameNumByCaseAndFrameName(engCase, loName);
-                    const int lastFi = engDb->getFrameNumByCaseAndFrameName(engCase, hiName);
+                    const int firstFi = q3FrameNumByCaseAndFrameName(rend->getPostDataName(), engCase, loName);
+                    const int lastFi = q3FrameNumByCaseAndFrameName(rend->getPostDataName(), engCase, hiName);
                     if (firstFi > 0 && lastFi > 0)
                         postRender->setPlayRange(firstFi, lastFi);
                 }
@@ -6875,10 +8350,241 @@ namespace PostWindow
     //（01 §6-1）。序=懒生成（原 slot_realtimeInterpolationChanged 首 tick 链搬迁，时机
     //前移到点播放——首播延迟只早不晚）→参数下发→档位域尾端检查→enterEnginePlayback
     //→定位→play()
+    //【用户缺陷修复轮六·机制级统一重着色断言 2026-11-20；轮七 §17 修订】模态路径语义
+    //为基准（用户裁定"看模态动画怎么做的"——模态=逐阶单帧结果，值面单帧物化无竞态，
+    //入口色标恒与画面脚标同源，切动画"一点事没有"）：形态切换全方向（Frame↔Linear↔
+    //Sine↔Modal）的着色腐蚀面（0~0 色标/自身色残留/伪值域/面板帧与绑定帧脱钩）收敛为
+    //入口单机制——
+    //①值身份失配（换变量/分量后面板帧或绑定帧登记滞后）→按面板当前选择补登记+值面
+    //  失效重读（updateValue 惰性重拉），物化未就绪的统一"重试到就绪"面；
+    //②绑定帧值域现读+退化兜底（§17 B-8R01）：原始对退化（0~0/±FLT_MAX 哨兵倒挂，含
+    //  "显示部件"尾段哨兵 0/0 已上屏态）→改取查询侧守卫对（塌缩守卫：派生帧极值→0-1
+    //  默认档，与渲染侧图例塌缩回退同款）；守卫对仍退化=值面未就绪零写入（渐进装载收
+    //  敛链后续接管）；
+    //④值着色模式重断言（ShowNodeColor/ShowElementColor）恒执行（§17 A-8R01：提至范围
+    //  写面门之前，不依赖身份治愈/值域写面结果——→Frame 三向健康态真实可达），治愈
+    //  changedFrame 链（slot_changedFrame 首笔 ShowSolidColor 后尾段无值色恢复）泄漏族；
+    //③范围写面门+手动锁门（§17 A-8R02）：rangeChanged=身份治愈∨退化兜底∨force；手动
+    //  锁门=图例范围"手动"且锁值有效→以手动锁为界写入实例值域/图例窗且账本不覆写
+    //  （决策表 resolveLegendRange 的手动锁语义保持）；非手动 force=绑定帧实值域+账本同步（§16
+    //  既定参数化口径）；治愈面不写账本（账本语义归全链应用）；
+    //⑤脚标=绑定帧真实极值（getOneTotalMaxID/MinID）——着色值域与脚标口径分流（手动档
+    //  下脚标显示实际最值、色标按锁域，各司其职）。
+    //面板帧↔渲染绑定帧脱钩归一由调用方（参数化入口）在本断言后执行
+    void mPost3DResultPanel::reassertAnimEntryColoring(mxr::REBUILD_PostRender* postRender, bool forceBoundFrameRange)
+    {
+        if (postRender == nullptr) return;
+        REBUILD_PostRend* postRend = getCVM->getPostRenderByViewName(_curViewName);
+        if (postRend == nullptr) return;
+        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
+        if (guidata == nullptr) return;
+        const int boundFi = postRender->currentFrame();
+        if (boundFi <= 0) return;
+        mxr::PostFrameDataProxy* hosted = postRender->frameProxy(boundFi);
+        if (hosted == nullptr) return;
+        mxr::IPostRendQueryDataProxy* query_proxy = dynamic_cast<mxr::IPostRendQueryDataProxy*>(hosted->getRendQueryDataProxy());
+        mxr::IPostModelRenderDataProxy* model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(hosted->getModelRenderDataProxy());
+        if (query_proxy == nullptr || model_proxy == nullptr) return;
+
+        //面板当前真实选择单源（§14 后回填链已保选择；此处现读=应用身份唯一来源）
+        const QString varstr = _comboVariable->currentText();
+        if (varstr.isEmpty() || varstr == QString("SolidColor")) return;   //伪变量无值面语义
+        const QString compostr = componentQueryText(_comboComponent->currentText());
+        const QString postName = postRend->getPostDataName();
+        //先把图例"模式"下发给渲染会话：下面 getPartMinMax() 和极值 ID 统计全部件还是
+        //只统计显示的部件，由它决定
+        pushRangeModeToSession(postRender);
+
+        //①值身份失配治愈：登记名≠期望（换变量/分量后绑定帧登记滞后/帧未重读）→补登记
+        //+值面失效（ensureMinMax/_rawValue 等派生缓存随 updateValue 重算，下次查询惰性
+        //重读=物化就绪重试；登记只写表无文件 IO）
+        bool identityHealed = false;
+        //派生帧上没有请求的块时不补登记：补了只会装出空值。登记留着原变量，值域
+        //与守卫保持的当前画面一致（切变量的拦截在 slot_showCloud 一侧）
+        postbridge::PostCorpusQuery::DerivedValueInfo derivedInfo;
+        if (q3ResultVarNameByFrameID(postName, boundFi) != expectedResultVarName(varstr, compostr)
+            && !(q3IsDerivedFrame(postName, boundFi)
+                && !q3DerivedValueInfo(postName, boundFi, varstr, compostr, &derivedInfo)))
+        {
+            QString layerstr = _comboLayer->currentText();
+            QString complexstr;
+            if (_comboComplex->isEnabled())
+                complexstr = _comboComplex->currentText();
+            const QString coordinateName = q3BridgeCoordinateName(guidata->_renderCoordSystem);
+            //磨平态随治愈登记同口径（2026-11-25，同 slot_showCloud）：否则治愈后的
+            //动画帧按未磨平的单元值显示，与静态画面值域不一致
+            const bool needPlanish = _comboSmoothMethod->currentIndex() >= 1 && _comboSmoothMethod->isEnabled();
+            registerPostBridgeValueSelection(postName, boundFi, varstr, compostr, layerstr,
+                complexstr, q3VariableType(postName, varstr), coordinateName, false, false, QList<int>(), needPlanish);
+            model_proxy->updateValue();
+            identityHealed = true;
+        }
+
+        //②绑定帧值域现读+退化兜底（B-8R01）：原始对退化（0~0/哨兵倒挂——含"显示部件"
+        //尾段哨兵 0/0 已上屏态）→改取查询侧守卫对（getCurrentMin/MaxData=queryMinMax
+        //塌缩守卫：派生帧极值→0-1 默认档，与渲染侧图例塌缩回退同款）——0/0 滞留面封堵；
+        //守卫对仍退化=值面未就绪，零写入不外发（渐进装载收敛链接管）
+        float rangeMin = 0.f, rangeMax = 0.f;
+        bool degenerateHealed = false;
+        {
+            const auto raw = model_proxy->getPartMinMax();
+            const bool rawDegenerate = !(raw.second >= raw.first) || !std::isfinite(raw.first) || !std::isfinite(raw.second);
+            if (!rawDegenerate)
+            {
+                rangeMin = raw.first;
+                rangeMax = raw.second;
+            }
+            else
+            {
+                //守卫对读原始值域：getCurrentMin/MaxData 可能带着上次写入的当前值域
+                // （播放帧、手动档），这里要的是当前帧全部件的值域
+                const float qmin = query_proxy->getOriginalMinData();
+                const float qmax = query_proxy->getOriginalMaxData();
+                if (!(qmax >= qmin) || !std::isfinite(qmin) || !std::isfinite(qmax))
+                    return;   //值面未就绪：连守卫对都退化=渐进装载窗口，零写入（收敛链接管）
+                rangeMin = qmin;
+                rangeMax = qmax;
+                degenerateHealed = true;
+            }
+        }
+
+        //④值着色模式重断言（A-8R01：提至范围写面门之前——不依赖身份治愈与值域写面结果，
+        //→Frame 三向（模态/线性/正弦→帧）健康态真实可达；治愈 changedFrame 链 ShowSolidColor
+        //首笔无恢复泄漏（slot_changedFrame :8475/:8854 语义）与参数化懒生成前残留；零图例
+        //范围语义触碰）
+        const int frameType = q3FrameResultType(postName, boundFi);
+        if (frameType == 0)
+            postRender->updateAllModelOperate(ShowNodeColor);
+        else if (frameType == 1)
+            postRender->updateAllModelOperate(ShowElementColor);
+
+        //③范围写面门+A-8R02 手动锁门：rangeChanged=身份治愈∨退化兜底∨force——健康态零
+        //触碰（帧形态入口图例范围三模式语义归逐帧刷新链，§15 全程聚合+完整度门不回退）。
+        //手动锁门：图例范围=手动且锁值有效→实例值域/图例窗以手动锁为界写入、账本不覆写
+        //（决策表消费账本的锁语义保持——用户手动范围不被绑定帧实值域
+        //静默销毁，跨形态残留随锁值域写入自然消除）；全程/逐帧（及手动锁无效）→绑定帧
+        //实值域；账本同步仅 force 口径（治愈面不写账本=账本语义归全链应用）
+        const bool rangeChanged = identityHealed || degenerateHealed || forceBoundFrameRange;
+        qDebug() << "[FlashDiag]" << QDateTime::currentDateTime().toString("HH:mm:ss.zzz")
+                 << "reassert boundFi=" << boundFi << "healed=" << identityHealed
+                 << "degenerate=" << degenerateHealed << "rangeChanged=" << rangeChanged
+                 << "range=[" << rangeMin << "," << rangeMax << "]";
+        if (rangeChanged)
+        {
+            const bool manualLock = (guidata->_legendRange == QString("手动"))
+                && guidata->_cloudMaxValue > guidata->_cloudMinValue;
+            float wmin = rangeMin, wmax = rangeMax;
+            if (manualLock)
+            {
+                wmin = static_cast<float>(guidata->_cloudMinValue);
+                wmax = static_cast<float>(guidata->_cloudMaxValue);
+            }
+            //色标值域成对写入（窗口数字+实例着色值域一笔一掩码，序同 slot_showCloud 尾段）
+            {
+                mxr::ColorLegendParams _lg;
+                _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
+                _lg.valueMin = wmin;
+                _lg.valueMax = wmax;
+                PostCommon::ensureUpdateSceneObject(postRender, _lg);
+            }
+            {
+                mxr::ColorLegendParams _lg;
+                _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRange;
+                _lg.valueMin = wmin;
+                _lg.valueMax = wmax;
+                PostCommon::ensureUpdateSceneObject(postRender, _lg);
+            }
+            //⑤脚标同源回写（max/min 标注=绑定帧真实极值，与着色值域口径分流——脚标显示
+            //实际最值、色标按模式域，手动档下两者各司其职同屏合理）
+            {
+                const mxr::PostNodeOrElement nodeOrElement = query_proxy->getNodeOrElement();
+                const std::pair<int, float> maxid = model_proxy->getOneTotalMaxID();
+                const std::pair<int, float> minid = model_proxy->getOneTotalMinID();
+                if (postRender->getColorTableWindow() != nullptr)
+                {
+                    if (nodeOrElement == mxr::PostNodeOrElement::PostElement)
+                    {
+                        postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", rangeMax);
+                        postRender->getColorTableWindow()->setMaxFootLabel(1, "at Elem# %d", maxid.first);
+                        postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", rangeMin);
+                        postRender->getColorTableWindow()->setMinFootLabel(3, "at Elem# %d", minid.first);
+                    }
+                    else
+                    {
+                        postRender->getColorTableWindow()->setMaxFootLabel(0, "max: %E", rangeMax);
+                        postRender->getColorTableWindow()->setMaxFootLabel(1, "at Node# %d", maxid.first);
+                        postRender->getColorTableWindow()->setMinFootLabel(2, "min: %E", rangeMin);
+                        postRender->getColorTableWindow()->setMinFootLabel(3, "at Node# %d", minid.first);
+                    }
+                    postRender->getColorTableWindow()->setVisiable(true);
+                }
+            }
+            //账本单源：手动锁=锁值即值域（账本不覆写）；非手动 force=绑定帧实值域同步账本
+            //（§16 既定口径）；治愈面（帧入口）不写账本（账本语义归全链应用）
+            if (!manualLock && forceBoundFrameRange)
+            {
+                guidata->_cloudMaxValue = rangeMax;
+                guidata->_cloudMinValue = rangeMin;
+            }
+        }
+        postRend->updatePaint();
+    }
+
     void mPost3DResultPanel::ensureParametricEnginePlayback(mxr::REBUILD_PostRender* postRender)
     {
         if (postRender == nullptr || _realtimeAnimWidget == nullptr) return;
         const auto& rtSettings = _realtimeAnimWidget->settings();
+
+        //【用户缺陷修复轮·切型丢变量 2026-11-20】参数化承载入口先应用待生效云图参数：
+        //面板变量选择为延迟应用语义（markCloudDirty），懒生成/插值取的是绑定帧值段=
+        //上次应用变量——不先应用则线性动画按旧变量插值且界面选择与画面不一致（02 §5-5
+        //口径"换型……云图变量必须保持"）。应用走既有整幅重绘通道（S6 v1.2 播放中即时
+        //应用先例 :4992 同款：置绘制闸→drawCloudMap→slot_showCloud 顺带应用待生效参数
+        //并清脏）；会话此刻 Stopped/Paused，slot_showCloud 的 seekFrame Playing 拒绝门
+        //放行。应用失败（帧未就绪等）fail-soft：脏标保留，画面/下拉由上方回填保持面兜底
+        const bool pendingApplied = _cloudParamDirty;
+        if (pendingApplied)
+        {
+            _isDrawCloudMap = true;
+            drawCloudMap();
+        }
+
+        //【用户缺陷修复轮六·机制级】参数化入口统一重着色断言（模态路径语义=基准）：应用
+        //链可能因纪元墙重试失败走异步兜底早退（着色尾段未跑，色标/脚标/值色残留旧态），
+        //此处以渲染绑定帧实值域无条件单源重写色标+脚标+值色模式（插值不改值面，帧聚合
+        //概念对参数化无意义——全程/逐帧模式在参数化下取绑定帧等价，模态路径即此语义）
+        reassertAnimEntryColoring(postRender, true);
+        //面板帧↔渲染绑定帧归一（双账本分叉面）：面板帧下拉/账本对齐渲染绑定帧（动画所
+        //显即账面所记；blockSignals 不回发无级联；异步补绘链下次整幅按归一帧收敛）
+        {
+            const int boundFiAlign = postRender->currentFrame();
+            REBUILD_PostRend* alignRend = getCVM->getPostRenderByViewName(_curViewName);
+            if (boundFiAlign > 0 && alignRend != nullptr)
+            {
+                const QString alignPost = alignRend->getPostDataName();
+                for (int i = 0; i < _comboFrame->count(); ++i)
+                {
+                    const QString itemText = _comboFrame->itemText(i);
+                    const QString itemFrameName = itemText.contains(":") ? itemText.split(":").at(0) : itemText;
+                    if (q3FrameNumByCaseAndFrameName(alignPost, _comboCase->currentText(), itemFrameName) == boundFiAlign)
+                    {
+                        if (i != _comboFrame->currentIndex())
+                        {
+                            _comboFrame->blockSignals(true);
+                            _comboFrame->setCurrentIndex(i);
+                            _comboFrame->blockSignals(false);
+                        }
+                        mPostGUIData* alignGui = getCVM->getGUIDataByPostRender(alignRend);
+                        if (alignGui != nullptr)
+                        {
+                            alignGui->_cloudFrameIndex = i;
+                            alignGui->_cloudFrame = boundFiAlign;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
 
         //懒生成：参数化形态不存在或类型与当前形态不符（线性↔正弦切换后）→ 按形态
         //重新生成（生成即就绪，毫秒级；"先停后生成"内建；boundProxy 门=云图未显示
@@ -6926,28 +8632,41 @@ namespace PostWindow
         postRender->setPlayRange(1, mPostRealtimeAnimWidget::kParamStepCount);
         //【A-1 修复+B-01 修复·unify-anim-playback】暂停恢复态判定：playbackState==Paused
         //且本次未发生懒生成（freshGenerated 否证——"先停后生成"实际落 Paused 而非
-        //Stopped，见上方 B-01 注释）——FR-06③ 口径=按会话账面（_aniCurrentFrame/
+        //Stopped，见上方 B-01 注释）——FR-06③ 口径=按会话账面（插值档位 _aniStep/
         //_aniDirection 全在会话落账）原样续推，尾端不跳对端、不重定位（PingPong 端点
         //暂停→续推由 playTick 端点分支翻向，Loop 端点恢复=首 tick 原生回绕等价，Once
-        //端点恢复=按字面语义自然停机）。浮层镜像播放期逐 tick 回流、暂停态滑条提交经
+        //端点恢复见下方尾端检查例外）。浮层镜像播放期逐 tick 回流、暂停态滑条提交经
         //静态定位路由同步账面，恢复时 step/_direction 与会话账面恒一致，无重定位必要。
         //残余知悉面（审计 B-04/维度C 维持判定）：预生成参数化暂停后浮层同型点播=接管
         //续推（懒生成跳过、Paused、无浮层暂停史），为第 2 轮观察-3 择期收紧项非本修复面
         const bool resumeFromPause = (!freshGenerated
             && postRender->playbackState() == mxr::PlaybackState::Paused);
-        //档位域起播方向尾端检查复刻（帧模式承载段同式，域=1..kParamStepCount；仅全新
-        //起播生效——"首次点播放"口径，恢复态跳过见上）：正向在终点/反向在起点→先跳
-        //对端起点再播（否则首 tick 即回绕/换向/自停=按下无反应）
+        const bool onceStyle = (rtSettings.playStyle == mPostRealtimeAnimWidget::PlayStyle::Once);
+        //档位域起播方向尾端检查复刻（帧模式承载段同式，域=1..kParamStepCount）：全新
+        //起播恒查（"首次点播放"口径）；恢复态按 FR-06③/A-1 账面续推不重定位，唯 Once
+        //（单次）例外——无内建换向/回绕可续推，端点恢复=首 tick 自然停机（按下无反应，
+        //2026-11-23"切到最后一档再点播放没反应"缺陷）：端点恢复同样跳对端起播。
+        //PingPong 端点恢复由 playTick 内建翻向续推、Loop 由回绕续推，账面口径不动
         int curStep = _realtimeAnimWidget->step();
-        if (!resumeFromPause)
+        if (!resumeFromPause || onceStyle)
         {
             if (_realtimeAnimWidget->direction() > 0 && curStep >= mPostRealtimeAnimWidget::kParamStepCount)
                 curStep = 1;
             else if (_realtimeAnimWidget->direction() < 0 && curStep <= 1)
                 curStep = mPostRealtimeAnimWidget::kParamStepCount;
             //档位定位（positionInterpolation：clamp+写账面+按 _postMode 单点重算插值，
-            //不发射——GUI 本地镜像由 applyStep 维护；仅全新起播，恢复态账面即权威）
+            //不发射——GUI 本地镜像由 applyStep 维护；Once 恢复续推中段=账面/镜像本已
+            //对齐，此调用幂等 no-op；仅端点跳转或全新起播发生实际重定位）
             postRender->positionInterpolation(curStep);
+        }
+        else if (pendingApplied)
+        {
+            //【用户缺陷修复轮】待生效应用链之后按浮层镜像档位复位插值（positionInterpolation：
+            //clamp+单点重算插值，Paused 态放行）。恢复续推口径 FR-06③ 的"账面"以浮层镜像
+            //step 为权威（播放期逐 tick 回流/暂停态滑条提交维护），应用链（slot_showCloud→
+            //seekFrame 绑定帧重绑）不得让插值系数偏离镜像档位——会话档位独立账本
+            //（_aniStep）后 seekFrame 不再改写档位，本复位为幂等保险
+            postRender->positionInterpolation(_realtimeAnimWidget->step());
         }
         //起播（enterEnginePlayback 已停自驱表，滑条 applyPlayStart 尾端跳被 !isActive
         //守卫跳过，全新起播尾端检查由上方承担；恢复续推由 playTick 按账面方向推进）
@@ -6980,7 +8699,18 @@ namespace PostWindow
         if (postRender == nullptr) return;
         if (postRender->displayMode() == mxr::DisplayMode::ParametricAnimation
             && postRender->playbackState() != mxr::PlaybackState::Playing)
+        {
             postRender->stop();
+            //stop 冻结口径不清插值形变残留（实例滞留 deform_scale×_deformFactor 中间值，
+            //切瞬态帧动画逐帧重推=参数化残留与瞬态帧两动画混合渲染），此处按既定系数
+            //复位：未变形武装态改 applyRealtimeUndeformedShape（重置零保留武装，直接
+            //restore 会清武装丢用户构形选择，判据同 reassertRealtimeUndeformedShape），
+            //非武装态走 restoreRealtimeDeformedShape 权威链
+            if (_realtimeAnimWidget->settings().shape == mPostRealtimeAnimWidget::ShapeMode::Undeformed)
+                applyRealtimeUndeformedShape(postRend);
+            else
+                restoreRealtimeDeformedShape(postRend);
+        }
     }
 
     //---- FR-13 未变形构形真接入（D-05 升格，渲染侧三件+槽）----
@@ -7097,13 +8827,11 @@ namespace PostWindow
         if (postRend == nullptr) return;
 
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr) return;
 
         QString varName = _comboVariable->currentText();
         if (varName.isEmpty()) return;
 
-        int varType = postDB->getVariableType(varName);
+        int varType = q3VariableType(postName, varName);
     }
 
     void mPost3DResultPanel::updateResultInfoGUI()
@@ -7115,14 +8843,29 @@ namespace PostWindow
         if (postRender == nullptr) return;
 
         QString postname = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postDB == nullptr)
-            return;
 
         //获取GUI数据
         mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
         if (guidata == nullptr)
             return;
+
+        //【用户缺陷修复轮·切型丢变量 2026-11-20】待生效云图变量保持：面板变量选择为
+        //延迟应用语义（markCloudDirty，slot_chooseVariable 尾），guidata 侧仍为上次
+        //应用值——本回填（浮层停机补发链等触发）原样按 guidata 重建会把它复位为旧值
+        //且尾部落脏清零=待生效选择被静默丢弃（复现：设变量→浮层切线性/停播→下拉复位）。
+        //脏标在位且当前选择可保留时，重建后恢复用户选择并保留脏标（延迟应用语义不变，
+        //下次整幅重绘/应用渲染照常生效）；变量不在表（切工况等列表已变）时维持现状丢弃
+        const bool pendingVarKeep = _cloudParamDirty;
+        const QString pendingVarName = _comboVariable->currentText();
+        //【用户缺陷修复轮四·分量错位 2026-11-20】待生效分量/层/复数同步捕获：脏标在位时
+        //三件控件态=用户真实选择，guidata 账面=上次应用值——下方回填原按账面重建分量/
+        //层列表并回写选中项，待生效分量选择被静默复位（§11 只保住了变量名）。复位后的
+        //分量随应用链（参数化承载先应用/应用渲染/整幅重绘）进读数身份=颜色落在账面分量
+        //而非用户所选分量（复现：设变量→浮层切线性→点播放，颜色跳变为非当前分量色，
+        //见 05-实施记录 §14 根因）。捕获在重建前，恢复门见下方各重建点
+        const QString pendingCompoName = _comboComponent->currentText();
+        const QString pendingLayerName = _comboLayer->currentText();
+        const QString pendingComplexName = _comboComplex->currentText();
 
         _comboCase->blockSignals(true);
         _comboVariable->blockSignals(true);
@@ -7158,7 +8901,7 @@ namespace PostWindow
         _comboCase->clear();
         //派生工况拼接：guidata 缓存可能早于生成时刻（其它视口），postDB 现查补齐
         QStringList caseItems = guidata->_cloudCases;
-        const QStringList derivedCaseItems = postDB->getDerivedCaseNames();
+        const QStringList derivedCaseItems = q3DerivedCaseNames(postname);
         for (const QString& derived : derivedCaseItems)
         {
             if (!caseItems.contains(derived))
@@ -7169,8 +8912,61 @@ namespace PostWindow
         _comboVariable->clear();
         _comboVariable->addItems(guidata->_cloudVarNames);
         _comboVariable->setCurrentText(guidata->_cloudVarName);
-        _comboComplex->setCurrentText(guidata->_cloudComplex);
-        _comboComplex->setDisabled(!guidata->_cloudHaveComplex);
+        //【用户缺陷修复轮·切型丢变量】待生效变量恢复（捕获于函数头；列表含该名才恢复
+        //——同数据上下文内回填不再弹回用户选择，跨上下文回填维持现状丢弃语义）
+        bool pendingVarRestored = false;
+        if (pendingVarKeep && !pendingVarName.isEmpty()
+            && _comboVariable->findText(pendingVarName) >= 0)
+        {
+            _comboVariable->setCurrentText(pendingVarName);
+            pendingVarRestored = (guidata->_cloudVarName != pendingVarName);
+        }
+        //【用户缺陷修复轮四·分量错位】变量实际切换（≠账面）标记：分量/层列表需按待生效
+        //变量重列（见下方分量/层重建点），否则列表仍为账面变量的分量集，待生效分量恢复
+        //门 findText 恒失配=恢复空转
+        const bool pendingVarSwitched = pendingVarRestored;
+        //【用户缺陷修复轮四·分量错位】待生效复数恢复（列表本段不重建，findText 门同款；
+        //列表无该名=跨上下文维持账面丢弃语义）
+        if (pendingVarKeep && !pendingComplexName.isEmpty()
+            && _comboComplex->findText(pendingComplexName) >= 0)
+        {
+            _comboComplex->setCurrentText(pendingComplexName);
+            if (pendingComplexName != guidata->_cloudComplex)
+                pendingVarRestored = true;
+        }
+        else
+        {
+            _comboComplex->setCurrentText(guidata->_cloudComplex);
+        }
+        //【用户缺陷修复轮四·分量错位】分量/层列表源裁定（提前到复数可用态回填前：两态
+        //同源对齐）：待生效变量已切换（≠账面）→ 分量/层列表按待生效变量重列（与
+        //slot_chooseVariable 级联同源 q3VariableCompos/q3VariableLayer），否则待生效分
+        //量名不在账面列表内=下方恢复门恒失配；查询空/失败（跨上下文）回落账面列表=恢
+        //复丢弃语义。层/复数可用态同源对齐（下方 setDisabled 的账面旗随待生效变量修正
+        //——待生效变量无层而列表留旧层名时，应用链会把旧层名读进身份=同族错位）
+        QStringList compoSources = guidata->_cloudCompos;
+        QStringList layerSources = guidata->_cloudLayerNames;
+        bool pendingHaveComplex = guidata->_cloudHaveComplex;
+        bool pendingHaveLayer = guidata->_cloudHaveLayer;
+        if (pendingVarKeep && pendingVarSwitched && !pendingVarName.isEmpty()
+            && pendingVarName != QString("SolidColor"))
+        {
+            const QStringList pendingCompos = q3VariableCompos(postname, pendingVarName);
+            if (!pendingCompos.isEmpty())
+                compoSources = pendingCompos;
+            QStringList pendingLayersQuery = q3VariableLayer(postname, pendingVarName);
+            if (!pendingLayersQuery.isEmpty())
+            {
+                pendingLayersQuery.sort();
+                layerSources = pendingLayersQuery;
+            }
+            pendingHaveLayer = !pendingLayersQuery.isEmpty();
+            pendingHaveComplex = pendingHaveLayer && !pendingCompoName.isEmpty()
+                && q3IsVarCompoComplex(postname, pendingVarName, componentQueryText(pendingCompoName));
+        }
+        //【用户缺陷修复轮四·分量错位】复数可用态随待生效变量/分量对齐（账面旗仅对未
+        //切换变量成立，见上方 pendingHaveComplex 推导）
+        _comboComplex->setDisabled(!pendingHaveComplex);
         _comboFrame->clear();
         _comboFrame->addItems(guidata->_cloudFrames);
         _comboFrame->setCurrentIndex(guidata->_cloudFrameIndex);
@@ -7182,12 +8978,35 @@ namespace PostWindow
         updateRealtimeAnimEnabled();
 
         _comboComponent->clear();
-        _comboComponent->addItems(guidata->_cloudCompos);
-        _comboComponent->setCurrentText(guidata->_cloudCompo);
+        //A1：guidata 存查询名，下拉承显示名（映射随当前坐标系类型）；列表源裁定见上方
+        //分量源推导块（待生效变量切换=按待生效变量重列，此处只消费 compoSources）
+        QStringList restoreCompos;
+        restoreCompos.reserve(compoSources.size());
+        for (const QString& cn : compoSources)
+            restoreCompos << componentDisplayText(cn);
+        _comboComponent->addItems(restoreCompos);
+        _comboComponent->setCurrentText(componentDisplayText(guidata->_cloudCompo));
+        //【用户缺陷修复轮四·分量错位】待生效分量恢复（脏标在位且列表含该名才恢复；
+        //与账面不同时计入脏标保留判定——延迟应用语义对分量维度同样成立）
+        if (pendingVarKeep && !pendingCompoName.isEmpty()
+            && _comboComponent->findText(pendingCompoName) >= 0)
+        {
+            _comboComponent->setCurrentText(pendingCompoName);
+            if (componentQueryText(pendingCompoName) != guidata->_cloudCompo)
+                pendingVarRestored = true;
+        }
         _comboLayer->clear();
-        _comboLayer->addItems(guidata->_cloudLayerNames);
+        _comboLayer->addItems(layerSources);
         _comboLayer->setCurrentText(guidata->_cloudLayerName);
-        _comboLayer->setDisabled(!guidata->_cloudHaveLayer);
+        //【用户缺陷修复轮四·分量错位】待生效层恢复（门/语义同分量）
+        if (pendingVarKeep && !pendingLayerName.isEmpty()
+            && _comboLayer->findText(pendingLayerName) >= 0)
+        {
+            _comboLayer->setCurrentText(pendingLayerName);
+            if (pendingLayerName != guidata->_cloudLayerName)
+                pendingVarRestored = true;
+        }
+        _comboLayer->setDisabled(!pendingHaveLayer);
         int index = guidata->_rangeIndex;
         _comboRangeMode->setCurrentIndex(index);
         //图例边界行回填：值域文本 + 眼睛显隐（编辑/复位启停随图例范围档统一刷新，
@@ -7218,15 +9037,8 @@ namespace PostWindow
             _objectPickController->displayData(PickWidgetData{});
             _objectPickController->setDefultTip(_btnObjectScope->scopeText());
         }
-        _comboCoordSystem->clear();
-        _comboCoordSystem->addItem("全局坐标系");
-        for (const QString& name : guidata->_cloudCoordinateNames)
-        {
-            if (name != QString("全局坐标系"))
-                _comboCoordSystem->addItem(name);
-        }
-        if (!guidata->_renderCoordSystem.isEmpty())
-            _comboCoordSystem->setCurrentText(guidata->_renderCoordSystem);
+        //P3：坐标系候选=全局+用户坐标系记录（hub 单一源），选中恢复 guidata 持久值
+        refreshCoordSystemCandidates(true);
         _checkTrackingCoord->setChecked(guidata->_useTrackingCoord);
         _checkMidsideValues->setChecked(guidata->_midsideValues);
 
@@ -7334,10 +9146,23 @@ namespace PostWindow
 
         //回填后面板与 guidata 对齐：未应用的修改随之丢弃（回填语义，同旧版"改了没回车"），清"待应用"提示。
         //离散三件套同样清位：guidata 可能是未动过控件的默认值，重放会覆盖该视口渲染
-        //会话默认态——恢复链的离散回填不生效是与旧版一致的既有缺口，不在本次范围
+        //会话默认态——恢复链的离散回填不生效是与旧版一致的既有缺口，不在本次范围。
+        //【用户缺陷修复轮·切型丢变量】待生效变量已恢复时保留脏标（延迟应用语义不变：
+        //下一次整幅重绘/应用渲染顺带生效；guidata 未变的恢复=幂等选择，脏标照常清零）
         _rangeEditPending = false;
         _discreteEditPending = false;
-        setCloudDirty(false);
+        //角点门在 blockSignals 解除后刷新：回填的变量若非角点变量，程序性撤勾
+        //经 toggled 槽清 guidata（角点勾选态不允许跨变量残留）
+        refreshCornerDataGate();
+        //跟踪门同口径（2026-11-21）：回填的坐标系若非自定义直角系（全局/柱/
+        //球/记录已删），程序性撤勾经 toggled 槽清 guidata+标脏，登记回静态系
+        refreshTrackingCoordGate();
+        //【用户缺陷修复轮·切型丢变量】待生效变量已恢复时保留脏标（延迟应用语义不变：
+        //下一次整幅重绘/应用渲染顺带生效；guidata 未变的恢复=幂等选择，脏标照常清零）
+        //（合并解析：远端门刷新为增量功能保留；无条件 setCloudDirty(false) 以本条件版
+        //取代——无条件清脏会使"切型丢变量"回归，见 1946f6fb0）
+        if (!pendingVarRestored)
+            setCloudDirty(false);
     }
 
     void mPost3DResultPanel::applyResultToViewports(const QStringList& views, const QString& postname)
@@ -7379,6 +9204,9 @@ namespace PostWindow
                 update3DResultPanel(views[i]);
             }
         }
+        // 结果更新/会话恢复应用把结果名绑到当前模型的视口：同样登记模型持有
+        //（同一模型换绑了别的结果名时，两个名字都归它，删除时一并回收）
+        bindPostResultToModel(postname, getCVM->getModelData()->getModelDataID());
     }
 
     void mPost3DResultPanel::setDefaultDiscreteOrder(int order)
@@ -7416,11 +9244,19 @@ namespace PostWindow
         //获取变量
         QString varstr = _comboVariable->currentText();
         guidata->_cloudVarName = varstr;
-        //伪变量SolidColor：不读取结果数据，按部件自身颜色显示
+        //伪变量SolidColor：不读取结果数据，按部件自身颜色显示。
+        //2026-11-23 退役（模型颜色工具栏承载基色显示）后正常路径恒 false——
+        //守卫保留仅拦存量会话恢复带回的旧 _cloudVarName（legacy 防御；本文件
+        //slot_showCloud 主链与快照重放链两处同款）
         const bool isSolidColor = (varstr == QString("SolidColor"));
+        //模型颜色显示态（同 slot_showCloud 判据）：切帧/播放尾处理在云图未应用时
+        //不得走云图值域与着色分支（旧版靠变量名==SolidColor 天然分流，退役后改此判据）
+        const bool plainModelColor = isSolidColor || !guidata->_cloudRenderApplied;
 
         //获取分量
         QString compostr = _comboComponent->currentText();
+        //A1：反查文件分量名（柱/球系下拉显示 R/T/Z…）——登记/缓存键/guidata 全用查询名
+        compostr = componentQueryText(compostr);
         guidata->_cloudCompo = compostr;
         //获取层
         QString layerstr = _comboLayer->currentText();
@@ -7441,113 +9277,99 @@ namespace PostWindow
         //获取后处理数据库名称
         QString postname = rebuildPostRend->getPostDataName();
 
-        QString coordinateName = QString("Global");
+        // P3：坐标系随选择传入（全局坐标系=Global；值层按登记旋转/柱球逐节点基）
+        QString coordinateName = q3BridgeCoordinateName(guidata->_renderCoordSystem);
         QVector<double> userCoord{};
+        // T7 跟踪态（2026-11-21 云图"使用跟踪坐标"）：切帧链与主链同口径——
+        // 逐帧重登记时携带跟踪态，值层按帧拟合随动系（切帧自动跟随）
+        const bool trackActive = guidata->_useTrackingCoord
+            && q3TrackCoordApplicable(guidata->_renderCoordSystem);
+        const QList<int> trackNodes = trackActive ? trackAnchorNodeIds(postname) : QList<int>();
 
-        ////显示
-        QPointer<mPostDataBase> modeldb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
+        ////显示（X1 件2：文件路径源改 _postInitFiles 名键映射）
 
-        if (modeldb == nullptr)
-            return;
+        QString postPathName = _postInitFiles.value(postname);
 
-        QString postPathName = modeldb->getFile();
+        // 磨平态（2026-11-25"简单磨平"接回值层，同 slot_showCloud 口径）：磨平改变
+        // 值域类型与数值，切帧重登记必须带同一磨平态
+        const bool needPlanish = _comboSmoothMethod->currentIndex() >= 1 && _comboSmoothMethod->isEnabled();
 
-        // S6 读数缓存命中门（段c，同 slot_showCloud 三重门口径，无磨平维度——
-        // 本槽读数级联无 planish 入口）：同帧回看/切帧回跳直复用既有 _resultDatas
-        // 表（同帧表键），首次读照旧；失败路径早退不登记
-        const bool _readCacheEligible = !isSolidColor;
-        const bool _readBranchNative = _readCacheEligible && isLazyNativeResult(postPathName);
-        const bool _readBranchVtk = _readCacheEligible && !_readBranchNative && isLazyVtkResult(postPathName);
-        const bool _readBranchMxdbOld = _readCacheEligible && !_readBranchNative && !_readBranchVtk && modeldb->getDataFlag();
+        // S6 读数缓存命中门（段c，同 slot_showCloud 口径；磨平维度入键——开关磨平后
+        // 切回已读帧必须换身份重登记，否则该帧滞留旧磨平态的登记）：同帧回看/切帧
+        // 回跳直复用既有 _resultDatas 表（同帧表键），首次读照旧；失败路径早退不登记
+        const bool _readCacheEligible = !plainModelColor;
+        const bool _readBranchMxdbOld = _readCacheEligible;   // X1 件2：新格式为唯一供源（601/602），getDataFlag 恒真
         const QString _readCacheKey = postPathName + QStringLiteral("|") + QString::number(fi);
-        const QString _readIdentity = QStringLiteral("%1|%2|%3|%4|%5")
-            .arg(_readBranchNative ? QStringLiteral("native")
-                 : _readBranchVtk ? QStringLiteral("vtk")
-                 : _readBranchMxdbOld ? QStringLiteral("mxdbold")
+        const QString _readIdentity = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
+            .arg(_readBranchMxdbOld ? QStringLiteral("mxdbold")
                  : QStringLiteral("thread"))
-            .arg(varstr, compostr, complexstr, layerstr);
+            .arg(varstr, compostr, complexstr, layerstr)
+            .arg(coordinateName)   // A1：坐标系维度入键（换系重读）
+            .arg(q3TrackScopeSignature(trackActive, trackNodes))   // 跟踪维度（2026-11-21）：切跟踪开关/换拾取部件必换身份
+            .arg(needPlanish ? 1 : 0);   // 磨平维度（2026-11-25）
         bool readCacheHit = false;
+        // 缓存门域类型出参承载（门只判值表非空与域类型就绪，出参无下游消费）
+        int readGateFlag = -1;
         if (_readCacheEligible
             && _cloudReadIdentityByKey.value(_readCacheKey) == _readIdentity
-            && modeldb->getFrameResultType(fi) >= 0
-            && !modeldb->getResultDataByFrameID(fi).isEmpty()
-            && modeldb->getResultVarNameByFrameID(fi) == expectedResultVarName(varstr, compostr))
+            && q3FrameResultType(postname, fi) >= 0
+            && !q3ResultDataByFrameID(postname, fi, readGateFlag).isEmpty()
+            && q3ResultVarNameByFrameID(postname, fi) == expectedResultVarName(varstr, compostr))
         {
             readCacheHit = true;
             qDebug() << "[CloudFrame] readData(cache-hit) frame=" << fi << "var=" << varstr;
         }
 
-        //派生工况帧（批次A1，同 slot_showCloud 守卫）：内存数据免文件读 + 变量守卫
-        const bool derivedFrame = modeldb->isDerivedFrame(fi);
-        if (derivedFrame && !isSolidColor
-            && modeldb->getResultVarNameByFrameID(fi) != expectedResultVarName(varstr, compostr))
-        {
-            const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-            mGlobalSignals::getInstance()->outputMessageSig(2,
-                isChinese ? QStringLiteral("派生工况仅包含生成变量 %1 的数据，无法切换到 %2。")
-                                    .arg(modeldb->getResultVarNameByFrameID(fi))
-                                    .arg(expectedResultVarName(varstr, compostr))
-                          : QStringLiteral("The derived case only contains data of the generated variable %1; cannot switch to %2.")
-                                    .arg(modeldb->getResultVarNameByFrameID(fi))
-                                    .arg(expectedResultVarName(varstr, compostr)),
-                true);
+        //派生工况帧：内存值块免文件读 + 变量守卫（同 slot_showCloud，见
+        //guardDerivedFrameVariable：帧上有请求的块就补登记放行）
+        const bool derivedFrame = q3IsDerivedFrame(postname, fi);
+        if (derivedFrame && !plainModelColor
+            && !guardDerivedFrameVariable(postname, fi, varstr, compostr, layerstr, complexstr,
+                _comboComplex->isEnabled(), coordinateName, q3ResultVarNameByFrameID(postname, fi)))
             return;
-        }
 
-        if (!isSolidColor && !readCacheHit && !derivedFrame)
+        // V2 值登记（P4-b 批0 T5）原段已删（2026-11-20，同 slot_showCloud 的孪生段）：
+        // 派生帧值选择随物化即刻登记（引擎 appendDerivedValues 两级+varType），此处
+        // 切帧期补登记属历史兜底——此前以拼名+未装载 ValueView 的 -1 覆写两级登记，
+        // 随后任何纪元触发（变量切换 bump）的实例重验在 ensureRawValue 里按
+        // frameResultType==-1 烘全哨兵=切帧云图冻结（图例走 queryMinMax 值块极值
+        // 兜底不依赖登记故照常变——真机"图例变云图不变"）。守卫（上方 derivedFrame
+        // 分支）读的登记即引擎登记，纯色路径本就不登记，口径均不变。
+
+        if (!plainModelColor && !readCacheHit && !derivedFrame)
         {
-            //统一取值 provider（阶段2 二批）：四格式发布式分支收敛（面板级缓存/派生帧门在外）；
-            //本变体无磨平链，四格式失败一律中止（失败早退不进读数身份登记）；
-            //ElementNodalForce 特判在适配器内，老格式 reader 经面板池复用
-            IPostValueProvider* provider = valueProviderFor(modeldb);
-            ValueRequest req;
-            req.frame = fi;
-            req.var = varstr;
-            req.compo = compostr;
-            req.layer = layerstr;
-            req.complexMode = complexstr;
-            req.coordinateName = coordinateName;
-            req.userCoord = userCoord;
-            const bool readOk = provider != nullptr && provider->publish(req);
-            const bool isNativeOrVtk = provider != nullptr
-                && (provider->sourceKind() == IPostValueProvider::SourceKind::Native
-                    || provider->sourceKind() == IPostValueProvider::SourceKind::Vtk);
-            delete provider;
+            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
+            mxdbReader->setInitFileName(_postInitFiles.value(postname));
+            bool readOk = false;
+            if (varstr == "ElementNodalForce")
+            {
+                readOk = mxdbReader->readCloudData(postname, fi, varstr, compostr);
+            }
+            else
+            {
+                readOk = mxdbReader->readCloudData(postname, fi, varstr, compostr, layerstr, complexstr, coordinateName, userCoord, false, false, trackActive, trackNodes, needPlanish);
+            }
+            delete mxdbReader;
             if (!readOk)
             {
-                if (isNativeOrVtk)
-                {
-                    // 静默返回会让"切变量无图例无颜色变化"无从排查，这里落到输出窗口
-                    const bool isChinese = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
-                    mGlobalSignals::getInstance()->outputMessageSig(2,
-                        isChinese ? QStringLiteral("读取结果分量失败：帧%1，变量%2，分量%3（%4），详见调试日志")
-                                        .arg(fi).arg(varstr).arg(compostr).arg(postPathName)
-                                  : QStringLiteral("Failed to read result component: frame %1, variable %2, component %3 (%4); see the debug log for details")
-                                        .arg(fi).arg(varstr).arg(compostr).arg(postPathName),
-                        true);
-                }
-                else
-                {
-                    report3DReadFailure(fi, varstr, compostr, postPathName);
-                }
+                report3DReadFailure(fi, varstr, compostr, postPathName);
                 return;
             }
         }
+        // X1 件2：旧格式 mMxdbThread 值读分支随 201/202 断供删（同 slot_showCloud）。
 
         // S6 读数身份登记（段c，同 slot_showCloud：失败路径早退不登记）
-        if (!isSolidColor && !readCacheHit)
+        if (!plainModelColor && !readCacheHit)
             _cloudReadIdentityByKey[_readCacheKey] = _readIdentity;
 
-        //处理失效单元：对比上/当前帧失效集合，增量设置单元显隐；返回值标识是否有失效显隐变化
-        bool hasFailedChange = processFailedElements(modeldb, rebuildPostRend, fi, lastFi);
-
+        // X1 件2：失效单元面分类链随 db 模型族退役销账（X0 concern 2/4 既裁）。
         //变形变量非默认时按其矢量场覆盖位移哈希（须在建帧代理前：代理创建时物化位移数据）
         applyDeformVariableField(rebuildPostRend, guidata);
 
         // S5 门面直接替换：三连调残余收敛 attachModel+seekFrame（同链一口径）
         // S6 段a：探针代理省略（同 slot_showCloud 口径：工厂空判等价式现取替代，
         // 下游 hostedCur=frameProxy(currentFrame) 现取不受影响）
-        const bool frameReadable = (modeldb->getModelData(fi) != nullptr);
+        const bool frameReadable = q3FrameModelReady(postname, fi);
         if (!frameReadable)
         {
             // S6 帧装载回归诊断（2026-11-09）：同 slot_showCloud 口径，静默 return
@@ -7556,12 +9378,15 @@ namespace PostWindow
                 QString("帧 %1 模型数据未装载（导入期读取失败或被跳过），请重新导入并查看调试日志").arg(fi), true);
             return;
         }
-        postRender->attachModel(modeldb.data(), rebuildPostRend->getViewportName());
+        MIOFile::attachPostModelDispatch(*postRender, postName, rebuildPostRend->getViewportName());   // T8：开关分派（v2→attachBridgeModel/缺省 old）
         // S5 D14 数据纪元：同 slot_showCloud 口径（切换处理 notifyDataChanged 驱动惰性重验）
         // S5 首绑/同帧重绘必须显式绑定：emit=true 绕过同帧去重——异步装载完成后的重入
         // seek(fi) 会命中"同帧&&就绪→零动作"分支跳过 bind，实例保持隐藏=模型不显示；
         // 同帧变量切换也依赖此路径触发纪元重验（bind→revalidateIfStale 工厂重读新值）
+        //【播放中延迟应用 2026-11-23】播放会话中延迟的值身份纪元 bump 在此消费
+        //（slot_showCloud 同款对偶点；本链同读面板当前选择去绑定帧）
         // 兜底与 slot_showCloud 的 !seekOk 兜底门同口径（2026-11-16 收敛至 armFrameLoadFallback 统一维护）
+        consumePendingDataEpochBump(postRender.get());
         const bool seekOk = postRender->seekFrame(fi, mxr::FrameChangeSource::UserSeek, true);
         if (!seekOk)
         {
@@ -7570,6 +9395,16 @@ namespace PostWindow
             return;
         }
         {
+            QElapsedTimer _tDeformCF;//【临时诊断】播放卡顿段位测量，量完删除
+            _tDeformCF.start();
+            // 补推离散数，原因同 slot_showCloud 里的注释；setDisperedOrder 退役后
+            // 改写 ColorLegend 的 Mask_DispersedOrder 段（同款单段补推）
+            {
+                mxr::ColorLegendParams _lg;
+                _lg.updateMask = mxr::ColorLegendParams::Mask_DispersedOrder;
+                _lg.dispersedOrder = guidata->_cloudDiscreteNum;
+                PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
+            }
             applyPostDeformation(rebuildPostRend, guidata);
         }
         //FR-13 未变形武装期重断言（渐进装载补绘同 slot_showCloud 口径，防切帧即失效）
@@ -7582,31 +9417,23 @@ namespace PostWindow
         //截面剖切跟随切帧：随变形构型按当前帧位移场平移基点后重切（固定平面在世界系原位重切）
         refreshSectionCutIfActive(rebuildPostRend, guidata);
 
-        QPointer<mPostModelData> modelData = modeldb->getModelData(fi);
-        if (modelData == nullptr)
-            return;
-
         mxr::PostFrameDataProxy* hostedCur = postRender->frameProxy(postRender->currentFrame());
         if (hostedCur == nullptr)
             return;   // 未装载帧：保持上一帧画面，不崩（装载完成重入见上方 !seekOk 兜底）
         mxr::IPostRendQueryDataProxy* query_proxy = dynamic_cast<mxr::IPostRendQueryDataProxy*>(hostedCur->getRendQueryDataProxy());
         if (query_proxy == nullptr)
             return;
-        for (auto it : modeldb->getAllRigidWallDatas())
-        {
-            QString name = it->getRigidWallName();
-            QVector3D endPos = modelData->_frameInfo.getRigidWallEndPos(name);
-            it->updatePos(endPos);
-            query_proxy->appendRigidWallData(it);
-        }
+        // P4-b 活跃组 T2b 换源：墙注册表改吃 q.rigidWalls()（终点位恒空复刻
+        // 旧链生产行为，件内注记）；q 空回落旧 db 注册表直挂
+        q3AppendRigidWallDatas(postname, query_proxy);
         // B1b(R18-2①) 刚体墙替代重放（R22-H1 恢复）：append 数据错过实例构建期
         // ImportOperate，改走 GUI 可达替代入口 ReplaceOnePartOperate 逐墙重建
         // partRender（幂等覆盖；渲染库修复落地后改回单发
         // UpdateAllRigidWallOperate(ImportOperate)，移交依赖不变）
         {
             std::set<QString> appendedWallNames;
-            for (auto it : modeldb->getAllRigidWallDatas())
-                appendedWallNames.insert(it->getRigidWallName());
+            for (const QString& wallName : q3RigidWallNames(postname))
+                appendedWallNames.insert(wallName);
             if (!appendedWallNames.empty())
                 // S5 G5（D9 载体）：RigidWall=登记型——寻/登台账 id 后 updateObject
                 // ReplaceOnePartOperate 逐墙重建（query_proxy 现读已含 append 数据）
@@ -7618,19 +9445,18 @@ namespace PostWindow
         // setRendCurrentFrameData 手造代理注入路径随移除集消亡）
 
         //显示自由节点
+        // X1 件2：db 侧自由节点表随库族退役（V2 无自由节点数据口=渲染侧操作
+        // 按现状恒空，known-diff 登记）；渲染操作保留维持面板开关链完整。
         if (guidata->_cloudShowFreeNode && !guidata->_cloudDeleteFreeNode)
         {
-            modeldb->showFreeNode(guidata->_cloudFrame, guidata->_cloudRelatedCloud);
             postRender->updateAllModelOperate(ShowFreeNode);
         }
         else if (!guidata->_cloudShowFreeNode)
         {
-            modeldb->hideFreeNode(guidata->_cloudFrame);
             postRender->updateAllModelOperate(ClearFreeNode);
         }
         else if (guidata->_cloudDeleteFreeNode)
         {
-            modeldb->deleteFreeNode(guidata->_cloudFrame);
             postRender->updateAllModelOperate(ClearFreeNode);
         }
 
@@ -7653,22 +9479,14 @@ namespace PostWindow
         mxr::IPostModelRenderDataProxy* model_proxy = dynamic_cast<mxr::IPostModelRenderDataProxy*>(hostedFrame->getModelRenderDataProxy());
         if (model_proxy != nullptr)
         {
-            if (hasFailedChange)
-            {
-                //存在失效单元显隐变化：需重建渲染索引(buildIndex)使 is_show 生效，同时更新颜色
-                model_proxy->RebuildModelData();
-            }
-            else
-            {
-                model_proxy->updateValue();
-            }
+            model_proxy->updateValue();
         }
 
-        if (isSolidColor)
+        if (plainModelColor)
             postRender->getColorTableWindow()->setVisiable(false);
         else
         {
-            // 色表值域收编（C4 仅窗单效：本函数无伴生 setMinMaxData 直调）
+            // 只刷新图例窗数字（本函数无伴生的实例值域直调写入）
             mxr::ColorLegendParams _lg;
             _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
             _lg.targetFrame = postRender->frameProxy(postRender->currentFrame())->getFrameID();
@@ -7677,11 +9495,6 @@ namespace PostWindow
             PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
         }
 
-        if (hasFailedChange)
-        {
-            //重新绑定 OSG 几何索引，使重建后的单元可见性生效
-            postRender->updateAllModelOperate(UpdateModel);
-        }
         {
             postRender->updateAllModelOperate(UpdateVariableValue);
         }
@@ -7698,103 +9511,64 @@ namespace PostWindow
         //驱动/guidata 真值写入照常，停机经停机同步链 updateResultInfoGUI 回填真值
         const bool frozenExtremes = (postRender->playbackState() == mxr::PlaybackState::Playing)
             || isRealtimeAnimPlaying();
-        if (varstr == "SolidColor")
+        if (plainModelColor)
         {
             postRender->updateAllModelOperate(ShowSolidColor);
         }
 
         //获取变量类型
-        int vartype = modeldb->getVariableType(varstr);
-        if (varstr == QString("SolidColor"))
+        int vartype = q3VariableType(postName, varstr);
+        if (plainModelColor)
         {
-            if (isNew)
-            {
-                rebuildPostRend->updatePaint();
-            }
-            postRender->updateAllModelOperate(ColorAllPartOperate);
+            //模型颜色显示态切帧：帧绑定由上游完成，此处按当前模式重下发部件色
+            //（覆盖表模型级权威，新帧代理构造期已重放——此处重传保证纹理随新帧实例上屏）
+            mPostDisplayMenuFunction::getInstance()->applyModelColorMode(
+                rebuildPostRend, postRender.get(), guidata);
         }
         else
         {
-            std::set<int> hideParts = getCVM->getModelPartVisualData(rebuildPostRend->getViewportName());
+            // 部件隐藏集换源（2026-11-19，同 slot_showCloud 尾段口径）：渲染会话
+            // 权威集为唯一真相；必须在 setPostAllPartVisual(true)（ShowAll 会清
+            // 权威集）之前快照，随后回放恢复
+            std::set<int> hideParts = postRender->hiddenParts();
             getCVM->setPostAllPartVisual(rebuildPostRend->getViewportName(), true);
             getCVM->setPostSomePartVisual(rebuildPostRend->getViewportName(), hideParts, false);
+            // X1 件2：db 侧 setMeshPartVisual 镜像随库族退役删（同 slot_showCloud）。
             getCVM->updateAllPostView();
-            for (auto id : hideParts)
+
+            //按决策表取值域（模式 × 图例范围：手动 → 全程 → 按模式取当前帧值域），取值前
+            //先把模式下发给渲染会话。写入序列沿用原两分支：来源是"当前帧显示部件"时
+            //多写一笔默认值域，其余只写图例窗数字
+            const LegendRangeResult range = resolveDisplayRange(postname, varstr, compostr,
+                layerstr, complexstr, query_proxy, model_proxy, postRender.get(), guidata);
+            float minval = range.range.first;
+            float maxval = range.range.second;
+
+            _legendMax->lineEdit()->blockSignals(true);
+            _legendMin->lineEdit()->blockSignals(true);
+            if (!frozenExtremes)	//【极值显示冻结（cloud-panel-frame-sync 二期追加）】播放中跳过回写：面板停驻旧值，值域计算/渲染驱动照常
             {
-                modelData->setMeshPartVisual(rebuildPostRend->getViewportName(), id, false);
+                _legendMax->lineEdit()->setText(MxFunctions::mNumberToString(maxval, 'f', 12));
+                _legendMin->lineEdit()->setText(MxFunctions::mNumberToString(minval, 'f', 12));
             }
-
-            float minval = FLT_MAX;
-            float maxval = -FLT_MAX;
-
-            int index = _comboRangeMode->currentIndex();
-            if (index == 0)
+            _legendMax->lineEdit()->blockSignals(false);
+            _legendMin->lineEdit()->blockSignals(false);
+            query_proxy->setCurrentMaxData(maxval);
+            query_proxy->setCurrentMinData(minval);
             {
-                //全帧统一值域按图例范围模式解析（逐帧/全程/手动），不可得回退当前帧原始值域
-                resolveFullRange(maxval, minval, postname, modeldb, varstr, compostr,
-                    layerstr, complexstr, query_proxy, guidata);
-                _legendMax->lineEdit()->blockSignals(true);
-                _legendMin->lineEdit()->blockSignals(true);
-                if (!frozenExtremes)	//【极值显示冻结（cloud-panel-frame-sync 二期追加）】播放中跳过回写：面板停驻旧值，值域计算/渲染驱动照常
-                {
-                    _legendMax->lineEdit()->setText(MxFunctions::mNumberToString(maxval, 'f', 12));
-                    _legendMin->lineEdit()->setText(MxFunctions::mNumberToString(minval, 'f', 12));
-                }
-                _legendMax->lineEdit()->blockSignals(false);
-                _legendMin->lineEdit()->blockSignals(false);
-                query_proxy->setCurrentMaxData(maxval);
-                query_proxy->setCurrentMinData(minval);
-                // 色表值域收编（C4 双效点：与本函数尾段 setMinMaxData 伴生——窗写段，实例写段见尾段）
-                {
-                    mxr::ColorLegendParams _lg;
-                    _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;   // 窗写段（现状首笔）
-                    _lg.valueMin = minval;
-                    _lg.valueMax = maxval;
-                    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-                }
-                this->slot_setMostValue(false);
-                guidata->_cloudMaxValue = maxval;
-                guidata->_cloudMinValue = minval;
+                mxr::ColorLegendParams _lg;
+                _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;   // 只写图例窗显示
+                if (range.source == LegendRangeSource::FrameVisibleParts)
+                    _lg.updateMask |= mxr::ColorLegendParams::Mask_DefaultRange;   // 该来源沿用原"显示部件"分支的写入
+                _lg.valueMin = minval;
+                _lg.valueMax = maxval;
+                PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
             }
-            else if (index == 1)
-            {
-                auto cur_min_max = model_proxy->getPartMinMax();
-                minval = cur_min_max.first;
-                maxval = cur_min_max.second;
-                //半就绪防御：无值部件的哨兵条目 {FLT_MAX,-FLT_MAX} 参与聚合会得
-                //min=FLT_MAX>max（倒挂），按帧无数据回落 0/0（同图例范围档兜底语义）
-                if (!(maxval >= minval) || !std::isfinite(maxval) || !std::isfinite(minval))
-                {
-                    maxval = 0.0f;
-                    minval = 0.0f;
-                }
+            this->slot_setMostValue(false);
+            guidata->_cloudMaxValue = maxval;
+            guidata->_cloudMinValue = minval;
 
-                _legendMax->lineEdit()->blockSignals(true);
-                _legendMin->lineEdit()->blockSignals(true);
-                if (!frozenExtremes)	//【极值显示冻结（cloud-panel-frame-sync 二期追加）】播放中跳过回写：面板停驻旧值，值域计算/渲染驱动照常
-                {
-                    _legendMax->lineEdit()->setText(MxFunctions::mNumberToString(maxval, 'f', 12));
-                    _legendMin->lineEdit()->setText(MxFunctions::mNumberToString(minval, 'f', 12));
-                }
-                _legendMax->lineEdit()->blockSignals(false);
-                _legendMin->lineEdit()->blockSignals(false);
-                query_proxy->setCurrentMinData(minval);
-                query_proxy->setCurrentMaxData(maxval);
-                // 色表值域收编（C4 双效点）：默认值域段+窗写段一口两掩码（顺序按现状），实例写段见尾段
-                {
-                    mxr::ColorLegendParams _lg;
-                    _lg.updateMask = mxr::ColorLegendParams::Mask_DefaultRange
-                        | mxr::ColorLegendParams::Mask_ValueRangeWindowOnly;
-                    _lg.valueMin = minval;
-                    _lg.valueMax = maxval;
-                    PostCommon::ensureUpdateSceneObject(postRender.get(), _lg);
-                }
-                this->slot_setMostValue(false);
-                guidata->_cloudMaxValue = maxval;
-                guidata->_cloudMinValue = minval;
-            }
-
-            // 色表值域收编（C4 双效点·实例写段）：旧 setMinMaxData 原体（含窗写+刷新链）
+            // 设置云图着色值域（内部会联动刷新图例窗数字与刷新链）——旧 setMinMaxData 的等价写入
             {
                 mxr::ColorLegendParams _lg;
                 _lg.updateMask = mxr::ColorLegendParams::Mask_ValueRange;
@@ -7845,26 +9619,8 @@ namespace PostWindow
         //	postRender->update();
         //}
 
-        postRender->getColorTableWindow()->SetTitle(0, "MxSim");
-        if (guidata->_cloudLayerName.isEmpty())
-        {
-            QString title = guidata->_cloudVarName;
-            if (!guidata->_cloudCompo.isEmpty()) {
-                title += " - " + guidata->_cloudCompo;
-            }
-            postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
-        }
-        else
-        {
-            QString title = guidata->_cloudVarName;
-            if (!guidata->_cloudCompo.isEmpty()) {
-                title += " - " + guidata->_cloudCompo;
-            }
-            if (!guidata->_cloudLayerName.isEmpty()) {
-                title += " : " + guidata->_cloudLayerName;
-            }
-            postRender->getColorTableWindow()->SetTitle(1, title.toStdString().c_str());
-        }
+        //色表标题统一出口（云图/向量图仲裁见 applyColorTableTitle）
+        applyColorTableTitle(postRender.get(), guidata);
 
         //桥梁杆实体化显示
         if (guidata->_cloudShowSBR)
@@ -7898,12 +9654,11 @@ namespace PostWindow
         rebuildPostRend->FitView();
         rebuildPostRend->updatePaint();
 
-        std::set<int> hideParts = getCVM->getModelPartVisualData(rebuildPostRend->getViewportName());
+        // 部件隐藏集换源（2026-11-19，同 slot_changedFrame 前段口径）：上方已
+        // 快照-回放过，此处幂等再放一次（渲染会话权威集）
+        std::set<int> hideParts = postRender->hiddenParts();
+        // X1 件2：db 侧 setMeshPartVisual 镜像随库族退役删。
         getCVM->setPostSomePartVisual(_curViewName, hideParts, false);
-        for (auto id : hideParts)
-        {
-            modelData->setMeshPartVisual(_curViewName, id, false);
-        }
         //P2-1 审计修复：高级查询跳帧回写帧下拉与浮层（三方失步防御）——本槽此前直改
         //guidata 帧字段+seekFrame 而不回写 _comboFrame/浮层：暂停态浮层滑条/面板下拉
         //与画面三方失步，再按播放从旧位置跳走。回写走 blockSignals+setFrameIndex
@@ -7912,15 +9667,13 @@ namespace PostWindow
         {
             const int jumpFrame = guidata->_cloudFrame;
             QString jumpPost = rebuildPostRend->getPostDataName();
-            QPointer<mPostDataBase> jumpDb = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(jumpPost);
-            if (jumpDb != nullptr)
             {
                 const QString jumpCase = _comboCase->currentText();
                 for (int i = 0; i < _comboFrame->count(); ++i)
                 {
                     const QString jumpText = _comboFrame->itemText(i);
                     const QString jumpName = jumpText.contains(":") ? jumpText.split(":").at(0) : jumpText;
-                    if (jumpDb->getFrameNumByCaseAndFrameName(jumpCase, jumpName) == jumpFrame)
+                    if (q3FrameNumByCaseAndFrameName(jumpPost, jumpCase, jumpName) == jumpFrame)
                     {
                         _comboFrame->blockSignals(true);
                         _comboFrame->setCurrentIndex(i);
@@ -7934,343 +9687,4 @@ namespace PostWindow
         }
     }
 
-    //基于当前 is_show 状态重建模型面数据
-    void rebuildFacesForModelData(QPointer<PostData::mPostModelData> modelData)
-    {
-        PerfTimer _t("rebuildFacesForModelData");
-        if (modelData == nullptr)
-            return;
-        mPostParseMesh* parseMesh = new mPostParseMesh(nullptr);
-        parseMesh->ParseMesh(modelData);
-        delete parseMesh;
-        parseMesh = nullptr;
-    }
-
-    // 检查共享 part 数据当前 is_show 状态是否已等于目标状态（全部单元显示，仅 loseEles 隐藏）。
-    // 判定直接实测分类建面的真实输入（cell_info[].is_show），而非任何簿记表：
-    // 第一道 O(总单元数) 纯布尔扫描（与 mPostPartData::getMaskEleNum 同款，
-    // 参照既有先例 mPostResultPath::computeVisibilityFingerprint 的低频显隐指纹口径），
-    // 要求隐藏单元总数恰为失效集大小；第二道逐失效单元 isMaskEle 复核确已隐藏。
-    // 鸽笼原理：两道合取 ⟹ 隐藏集恰为当前失效集——任何链外残留隐藏（手动隐藏单元/
-    // 集合操作/其他帧失效残留）都会使隐藏计数不符被判为"未就绪"走原全量路径，无漏判。
-    static bool isVisualStateAlreadyApplied(QPointer<PostData::mPostModelData> modelData, const std::set<int>& loseEles)
-    {
-        if (modelData == nullptr)
-            return false;
-
-        int hiddenTotal = 0;
-        for (auto part : modelData->_partdata)
-        {
-            if (part == nullptr)
-                continue;
-            hiddenTotal += part->getMaskEleNum();
-        }
-        if (hiddenTotal != static_cast<int>(loseEles.size()))
-            return false;
-
-        for (int eleRid : loseEles)
-        {
-            int partid = modelData->getPartIDByEleID(eleRid);
-            if (partid < 0)
-                return false;
-            QPointer<PostData::mPostPartData> part = modelData->getPartData(partid);
-            if (part == nullptr || !part->isMaskEle(eleRid))
-                return false;
-        }
-        return true;
-    }
-
-    // S6 回归修复（克隆帧面片未物化豁口）：检测目标帧 modelData 自身的分类面数据
-    // 是否已物化（classifyAndWriteFaces 已对该帧各部件执行过、_partfacedata 非空）。
-    // mxdb 引用帧（sameFrame=0/n）在导入期刻意不做面解析（mMxdbThread.cpp "不在导入期
-    // 单独做网格面解析"），其面片必须由显示期 classify 现场构建；而跨帧面缓存按
-    // computeMeshFaceCacheKey 把引用帧解析到被引用帧，引用帧首访会共享源帧的
-    // cache/failureSignature，若仅凭"缓存+签名未变+is_show 已就绪"跳过，克隆帧自身的
-    // 面片缓冲将永远为空 → updateIndex 空索引 → 切帧空白。故守卫跳过前必须确认
-    // 目标帧面片已物化。判定口径：有单元的部件其 face_node_counts 必须非空
-    // （classifyAndWriteFaces 会 resize face_node_counts 为边界+内部面总数）。
-    // 零单元部件 face 数据合法为空，不参与判定。
-    static bool isFaceBufferMaterialized(QPointer<PostData::mPostModelData> modelData)
-    {
-        if (modelData == nullptr)
-            return false;
-        for (auto part : modelData->_partdata)
-        {
-            if (part == nullptr)
-                continue;
-            const bool hasCells = !part->_parteledata.cell_types.empty();
-            if (hasCells && part->_partfacedata.face_node_counts.empty())
-                return false;
-        }
-        return true;
-    }
-
-    // 基于缓存复用策略重建模型面数据
-    // 返回值：true 表示使用了缓存复用（完全复用、仅重新分类或零动作跳过），false 表示执行了完整重建
-    bool rebuildFacesForModelDataWithCache(
-        QPointer<PostData::mPostDataBase> postDB,
-        QPointer<PostData::mPostModelData> modelData,
-        const QString& viewportName,
-        int frame)
-    {
-        QElapsedTimer totalTimer;
-        totalTimer.start();
-
-        if (postDB == nullptr || modelData == nullptr)
-            return false;
-
-        using namespace PostData;
-
-        std::shared_ptr<mPostModelData::MeshFaceCache> cache = postDB->getMeshFaceCacheForFrame(frame);
-        std::set<int> currentLoseEles = modelData->getLoseElems();
-
-        // 渲染线移交项1建议①②（渲染线移交清单-GUI协调项-2026-11-06）：失效集对比前置 + 触发去重。
-        // 建面的合理触发条件是网格拓扑/失效单元集变化，而非"变量切换"事件本身。零动作判定
-        // （四条件同时成立时跳过，跳过为行为等价）：
-        //  1) 该帧建面缓存在——拓扑输入与上次建面一致的前提；
-        //  2) 失效集签名未变——cache->failureSignature 即上次建面时的失效集哈希，
-        //     classifyAndWriteFaces 是其输入 (拓扑, is_show) 的纯函数（mPostParseMesh.cpp:652
-        //     仅消费 cell_info[].is_show），输入相同则输出与现面数据逐位一致；
-        //  3) is_show 实测已等于目标状态（全显示+仅当前失效集隐藏，见 isVisualStateAlreadyApplied）。
-        //  4) 目标帧自身面片缓冲已物化（见 isFaceBufferMaterialized）——克隆帧豁口修复：
-        //     引用帧与源帧共享跨帧缓存与签名，前三条件在克隆帧首访时同样成立，但该帧
-        //     面片尚未 classify，跳过将导致空索引空白，必须放行走 classify。
-        // 一次切变量的重复绘制入口（slot_chooseVariable/slot_chooseCompo 等多路汇入同链）与
-        // count=0→count=0 切换均在此零动作返回，消除 ~4.2s 级全量 classifyAndWriteFaces 重复执行。
-        const bool guardCacheValid = (cache != nullptr);
-        const bool guardSigMatch = guardCacheValid &&
-            (cache->failureSignature == mPostMeshSignature::computeFailureSignature(modelData));
-        const bool guardVisualApplied = guardSigMatch &&
-            isVisualStateAlreadyApplied(modelData, currentLoseEles);
-        // S6 回归修复：第 4 条件——目标帧自身面片缓冲已物化。克隆帧首访时前三条件
-        // 皆成立（共享源帧缓存/签名/is_show 状态），但本帧面片从未 classify，必须放行。
-        const bool guardFacesReady = guardVisualApplied &&
-            isFaceBufferMaterialized(modelData);
-        if (guardFacesReady)
-        {
-            return true;
-        }
-
-        // 缓存存在时，直接复用拓扑并按当前帧失效集合重新分类
-        if (cache != nullptr && !cache->partTopologies.empty())
-        {
-            QElapsedTimer incTimer;
-            incTimer.start();
-
-            // 防御：缓存拓扑的 part 数量必须与当前模型一致，否则降级为完整重建
-            if (static_cast<int>(cache->partTopologies.size()) == static_cast<int>(modelData->_partdata.size()))
-            {
-                modelData->setAllEleShow(viewportName);
-
-                for (auto eleId : currentLoseEles)
-                {
-                    int partid = modelData->getPartIDByEleID(eleId);
-                    if (partid >= 0)
-                        modelData->setEleVisual(viewportName, partid, eleId, false);
-                }
-
-                int partIdx = 0;
-                for (auto part : modelData->_partdata)
-                {
-                    if (part == nullptr)
-                    {
-                        ++partIdx;
-                        continue;
-                    }
-                    mPostParseMesh::classifyAndWriteFaces(part, cache->partTopologies[partIdx]);
-                    ++partIdx;
-                }
-
-
-                return true;
-            }
-        }
-
-        QElapsedTimer rebuildTimer;
-        rebuildTimer.start();
-
-        // 缓存未命中：完整重建并缓存拓扑
-        modelData->setAllEleShow(viewportName);
-
-        for (auto eleId : currentLoseEles)
-        {
-            int partid = modelData->getPartIDByEleID(eleId);
-            if (partid >= 0)
-                modelData->setEleVisual(viewportName, partid, eleId, false);
-        }
-
-        mPostParseMesh parseMesh(nullptr);
-        for (auto part : modelData->_partdata)
-        {
-            if (part == nullptr)
-                continue;
-            parseMesh.buildMeshFace(part);
-        }
-
-        std::shared_ptr<mPostModelData::MeshFaceCache> newCache = std::make_shared<mPostModelData::MeshFaceCache>();
-        newCache->signature = mPostMeshSignature::computeFullSignature(modelData);
-        newCache->failureSignature = mPostMeshSignature::computeFailureSignature(modelData);
-        for (auto part : modelData->_partdata)
-        {
-            if (part == nullptr)
-            {
-                newCache->partTopologies.emplace_back();
-                continue;
-            }
-            UniqueFaceTopology topology;
-            mPostParseMesh::buildUniqueFaceTopology(part, topology);
-            newCache->partTopologies.push_back(std::move(topology));
-        }
-        postDB->setMeshFaceCacheForFrame(frame, newCache);
-        return false;
-
-    }
-
-    bool processFailedElements(QPointer<PostData::mPostDataBase> modeldb, mxr::REBUILD_PostRend* rebuildPostRend, int fi, int lastFi)
-    {
-        if (modeldb == nullptr || rebuildPostRend == nullptr)
-            return false;
-
-        QString viewportName = rebuildPostRend->getViewportName();
-
-        //获取上一帧失效单元集合
-        std::set<int> lastLoseEles{};
-        QPointer<mPostModelData> lastModelData = modeldb->getModelData(lastFi);
-        if (lastModelData != nullptr)
-        {
-            lastLoseEles = lastModelData->getLoseElems();
-        }
-
-        //获取当前帧失效单元集合
-        QPointer<mPostModelData> modelData = modeldb->getModelData(fi);
-        if (modelData == nullptr)
-            return false;
-        std::set<int> loseEles = modelData->getLoseElems();
-        int totalEleCount = modelData->getElementAmount();
-
-        //若上/当前帧均无失效单元，仍需恢复共享 part 数据上可能残留的隐藏状态并重建面，
-        //避免动画视图或其他帧残留的隐藏状态污染云图当前帧面重建。
-        //该防御语义由 rebuildFacesForModelDataWithCache 内部前置零动作判定统一覆盖
-        //（移交项1建议①）：is_show 实测无残留且失效签名未变时零动作直接返回；
-        //判有残留时仍走原"全恢复→按当前失效集隐藏→逐部件重分类"路径，语义不变。
-        //原外层 setAllEleShow 已冗余（非跳过路径函数内部同款执行；跳过路径已证明全显示）。
-        if (lastLoseEles.empty() && loseEles.empty())
-        {
-            rebuildFacesForModelDataWithCache(modeldb, modelData, viewportName, fi);
-            return true;
-        }
-
-        //获取需要恢复显示的单元（上一帧失效但当前帧不再失效）
-        std::set<int> needShowEles{};
-        for (auto id : lastLoseEles)
-        {
-            if (loseEles.count(id) == 0)
-            {
-                needShowEles.insert(id);
-            }
-        }
-
-        // needShow/needHide 数量已在上方统一输出，此处不再重复打印
-
-        // 重建面：rebuildFacesForModelDataWithCache 内部会先恢复所有单元显示，
-        // 再按当前帧失效集合隐藏并重新分类/重建面，避免多帧共享 part 数据时
-        // 残留隐藏状态污染当前帧。
-        rebuildFacesForModelDataWithCache(modeldb, modelData, viewportName, fi);
-
-        //存在失效单元显隐变化，调用方需重建渲染索引（buildIndex）使新面数据生效
-        return true;
-    }
-
-    bool hideFailedElementsForFrame(QPointer<PostData::mPostDataBase> modeldb, mxr::REBUILD_PostRend* rebuildPostRend, int fi)
-    {
-        PerfTimer _t("hideFailedElementsForFrame");
-        if (modeldb == nullptr || rebuildPostRend == nullptr)
-            return false;
-
-        QString viewportName = rebuildPostRend->getViewportName();
-
-        QPointer<mPostModelData> modelData = modeldb->getModelData(fi);
-        if (modelData == nullptr)
-            return false;
-
-        std::set<int> loseEles = modelData->getLoseElems();
-        int totalEleCount = modelData->getElementAmount();
-
-        if (loseEles.empty())
-        {
-            // 即使当前帧无失效单元，恢复共享 part 数据残留隐藏状态并重建面的防御语义
-            // 也由 rebuildFacesForModelDataWithCache 内部前置零动作判定统一覆盖
-            // （移交项1建议①）：无残留且失效签名未变时零动作；判有残留时仍走原
-            // "全恢复→重建"路径。原外层 setAllEleShow 已冗余，理由同 processFailedElements。
-            rebuildFacesForModelDataWithCache(modeldb, modelData, viewportName, fi);
-            return true;
-        }
-
-        // 防御：若失效单元数量占总单元比例过高，极有可能是失效集合解析错误
-        //（例如把全部单元误标记为失效），此时不执行隐藏并输出告警。
-        double loseRatio = totalEleCount > 0 ? (double)loseEles.size() / (double)totalEleCount : 0.0;
-        if (loseRatio > 0.9)
-        {
-            return false;
-        }
-
-        // 基于当前 is_show 状态重新构建面数据；
-        // rebuildFacesForModelDataWithCache 内部会先恢复所有单元显示并隐藏当前帧失效单元。
-        QElapsedTimer timer;
-        timer.start();
-        rebuildFacesForModelDataWithCache(modeldb, modelData, viewportName, fi);
-
-        return true;
-    }
-
-    bool hideFailedElementsForFrameWithCache(
-        QPointer<PostData::mPostDataBase> modeldb,
-        mxr::REBUILD_PostRend* rebuildPostRend,
-        int fi,
-        const std::set<int>& lastLoseEles)
-    {
-        Q_UNUSED(lastLoseEles);
-        PerfTimer _t("hideFailedElementsForFrameWithCache");
-        if (modeldb == nullptr || rebuildPostRend == nullptr)
-            return false;
-
-        QPointer<mPostModelData> modelData = modeldb->getModelData(fi);
-        if (modelData == nullptr)
-            return false;
-
-        std::set<int> loseEles = modelData->getLoseElems();
-        int totalEleCount = modelData->getElementAmount();
-
-        // 防御：若失效单元数量占总单元比例过高，极有可能是失效集合解析错误
-        double loseRatio = totalEleCount > 0 ? (double)loseEles.size() / (double)totalEleCount : 0.0;
-        if (loseRatio > 0.9)
-        {
-            return false;
-        }
-
-        QString viewportName = rebuildPostRend->getViewportName();
-        QElapsedTimer timer;
-        timer.start();
-        rebuildFacesForModelDataWithCache(modeldb, modelData, viewportName, fi);
-        return true;
-    }
-
-    bool restoreFailedElementsForFrame(QPointer<PostData::mPostDataBase> modeldb, mxr::REBUILD_PostRend* rebuildPostRend, int fi)
-    {
-        if (modeldb == nullptr || rebuildPostRend == nullptr)
-            return false;
-
-        QString viewportName = rebuildPostRend->getViewportName();
-
-        QPointer<mPostModelData> modelData = modeldb->getModelData(fi);
-        if (modelData == nullptr)
-            return false;
-
-        // 无论是否存在失效单元，都先恢复当前视图所有单元为显示，
-        // 再重建面，确保跨视图/跨帧残留的隐藏状态被彻底清除。
-        modelData->setAllEleShow(viewportName);
-        rebuildFacesForModelData(modelData);
-
-        return true;
-    }
 }

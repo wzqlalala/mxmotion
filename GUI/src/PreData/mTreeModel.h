@@ -94,10 +94,7 @@ namespace MechPreData
     class MPREDATA_EXPORT mTreeModel : public QAbstractItemModel {
         Q_OBJECT
     public:
-        //partGroupUnderMotionRoot：多体形态开关——true 时"部件"分组（ModelParentItem）挂
-        //多体根首位而非模型根下。构造函数内即执行 AddModelTree 建树，标志必须随构造传入，
-        //事后设置无效（形态进程内不变，由 mTreeView 构造时按 resolveRibbonForm 决定）
-        explicit mTreeModel(int modelDataID, bool partGroupUnderMotionRoot = false, QObject* parent = nullptr);
+        explicit mTreeModel(int modelDataID, QObject* parent = nullptr);
         ~mTreeModel() override;
 
         QModelIndex index(int row, int col, const QModelIndex& parent) const override;
@@ -122,8 +119,6 @@ namespace MechPreData
         mTreeItem* treeItemFromKey(const mItemKey& key) const;
         //增加前处理模型树
         void AddModelTree(int modelDataID);
-        //增加多体动力学顶层根树（与模型根平级，固定分组常驻）
-        void addMotionRootTree(int modelDataID);
         //清空模型树
         void clearModelTree(mTreeItem* item, int newModelID);
         //移除自身及其子节点
@@ -160,8 +155,6 @@ namespace MechPreData
         QHash<mItemKey, mTreeItem*> m_index;
         int _currentModelID;
         bool _isSelectRenames = false;
-        //"部件"分组挂多体根（多体形态）开关，见 setPartGroupUnderMotionRoot
-        bool _partGroupUnderMotionRoot = false;
 
 
         void indexItemRecursive(mTreeItem* item);

@@ -63,9 +63,11 @@ namespace StrengthReport
 		bool frameOnly = true;
 	};
 
-	//逐槽截图结果（E3-6 原因分类聚合数据面；导出汇总披露行=第三行拼接消费）
+	//逐槽截图结果（E3-6 原因分类聚合数据面；导出汇总披露行=第三行拼接消费）。
+	//【工况感知 03 §3.1-33】增 caseName 维——执行清单展开后逐（工况,槽）结果
 	struct CaptureSlotResult
 	{
+		QString caseName;         //执行工况（通配展开=各自动工况名；空=单工况/旧签名）
 		QString slotKey;
 		bool ok = false;          //true=已落图（suspect 可真——可疑不失败）
 		bool suspect = false;     //单色可疑（提示性不阻断，O3-5）
@@ -76,6 +78,22 @@ namespace StrengthReport
 		QString reason;           //人读原因（分类汇总/披露行原文）
 	};
 
+	//【工况感知 03 §3.1-33】批量执行目标（（工况×槽）展开产物）：
+	//通配映射→全部自动工况各一条同 path 共享（sharedPath=true 只抓一次，O6）；
+	//具体工况映射→对应工况一条
+	struct CaptureTarget
+	{
+		QString caseName;              //执行工况（导出章序口径=截图归属工况）
+		QString slotKey;
+		CaptureMapping mapping;        //数据工况映射（caseName 必指自动工况——:269 校验闸）
+		bool sharedPath = false;       //通配共享=同 path 只抓一次
+		QString fileNameHint;          //【FR-13①】图号命名 Hint（图6.png/图6a.png/
+		                               //图6_工况二.png；空=旧命名降级——调用方展开后填充）
+		bool preSource = false;        //【前处理视口截图支持 2026-11-19】前处理来源槽：
+		                               //跳过回放/帧等待直接抓前处理视口（映射对 pre 槽
+		                               //不适用——构建执行清单时已剔除映射目标）
+	};
+
 	class MPOSTWINDOW_EXPORT mStrengthReportAutoCapture : public QObject
 	{
 		Q_OBJECT
@@ -84,9 +102,24 @@ namespace StrengthReport
 
 		//映射解析（R3-9 兼容读取）：槽键→四元组——slotMappings 命中→解析（frame>0 校验，
 		//非法丢弃）；未命中→旧 slotFrameMap int 形态=仅帧维特例（var="SolidColor" 语义）；
-		//两处皆无=该槽不入映射表（调用方=跳过槽保持现状）。返回表键序=slotKeys 序
+		//两处皆无=该槽不入映射表（调用方=跳过槽保持现状）。返回表键序=slotKeys 序。
+		//【工况感知 03 §3.1-34】拆两表重载：bySlot=通配表（无"|case|"段键）；
+		//byCaseSlot[槽键][工况名]=具体工况表（槽键|case|<工况名>键）。旧单表形态
+		//保留（内部=只填 bySlot 的退化调用）
 		static QMap<QString, CaptureMapping> mappingsFromConfig(
 			const mStrengthReportProjectConfig* cfg, const QStringList& slotKeys);
+		static void mappingsFromConfig(const mStrengthReportProjectConfig* cfg,
+			const QStringList& slotKeys,
+			QMap<QString, CaptureMapping>& bySlot,
+			QMap<QString, QMap<QString, CaptureMapping>>& byCaseSlot);
+
+		//【工况感知 03 §3.1-33】执行清单展开纯函数（镜像自测锚）：
+		//具体记录优先（覆盖通配）、通配记录展开=全部自动工况各一条 sharedPath=true
+		//同 path 共享（发射序=通配在前按槽序、具体按清单序在后）；无任何映射槽不产目标
+		static QList<CaptureTarget> expandTargets(
+			const QMap<QString, CaptureMapping>& bySlot,
+			const QMap<QString, QMap<QString, CaptureMapping>>& byCaseSlot,
+			const QStringList& autoCaseNames);
 
 		//失败分类纯判定（镜像自测锚；T3-2 口径=三道闸独立、回显校验闸先于等待闸触发、
 		//早退/失配分类 E3-8 不落超时误报）。优先级：中止＞视口/会话不可达＞播放中＞
@@ -100,7 +133,13 @@ namespace StrengthReport
 		static bool isSuspectMonochrome(const QImage& img);
 
 		//批量执行（GUI 线同步逐槽；槽内等待走嵌套 QEventLoop——UI 步间保持响应，
-		//与二期试点 grabWithAlign 同构；progress=逐槽进度回调可空）
+		//与二期试点 grabWithAlign 同构；progress=逐槽进度回调可空）。
+		//【工况感知 03 §3.1-35】目标清单重载=逐 Target 走既有 captureOne 四步链；
+		//sharedPath=同 path 只抓一次（结果广播到同 path 其余 Target=ok 同 path）。
+		//旧签名保留=内部经 expandTargets(bySlot,空 byCaseSlot,工况清单) 兼容
+		QList<CaptureSlotResult> runBatch(const QList<CaptureTarget>& targets,
+			bool watermarkOff, QWidget* hideDuringGrab,
+			const std::function<void(int, int, const QString&)>& progress);
 		QList<CaptureSlotResult> runBatch(const QMap<QString, CaptureMapping>& mappings,
 			const QStringList& slotKeys, bool watermarkOff, QWidget* hideDuringGrab,
 			const std::function<void(int, int, const QString&)>& progress);
@@ -112,11 +151,15 @@ namespace StrengthReport
 
 	private:
 		CaptureSlotResult captureOne(const CaptureMapping& mapping, const QString& slotKey,
-			bool watermarkOff, QWidget* hideDuringGrab);
+			bool watermarkOff, QWidget* hideDuringGrab,
+			bool preSource = false);   //【前处理视口截图支持】true=跳过回放直接抓前处理视口
 
 		//等待态（与 Dlg 试点 _alignLoop/_alignAborted 同构——批量级互斥与中止）
 		bool _batchActive = false;
 		bool _batchAborted = false;
 		QPointer<QEventLoop> _batchLoop;   //活跃等待循环（非空=等待中，abortBatch→quit）
+		QString _batchHint;                //【工况感知/FR-13】当前 Target 图号命名 Hint
+		                                   //（runBatch 逐 Target 设置→captureOne 落盘透传；
+		                                   //空=旧命名降级）
 	};
 }

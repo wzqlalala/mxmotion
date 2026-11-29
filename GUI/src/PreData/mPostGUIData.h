@@ -2,6 +2,7 @@
 #pragma execution_character_set("utf-8")
 #include "MPreData_global.h"
 #include <QString>
+#include <QByteArray>
 #include <QPair>
 #include <QStringList>
 #include <QVector>
@@ -10,7 +11,8 @@
 #include <QVector3D>
 #include <QColor>
 
-#include "mPostDataBase.h"
+namespace PostData { struct oneCaseInfo; }   // X1 件2：类型前向自足
+
 namespace MechPreData
 {
 	/** 切割图结构体 */
@@ -52,7 +54,8 @@ namespace MechPreData
 		bool								_fill{ true };								//填充截面（false 渲染暂等同 true，引擎封盖开关遗留）
 		int									_colorMode{ 0 };							//填充方式 0 结果着色/1 统一颜色（引擎 E1）
 		QColor								_color{ 0x16, 0x77, 0xC8 };					//统一颜色
-		bool								_crop{ true };								//裁剪单元（false=该截面不参与模型裁剪，仅显示截面封盖/提示面）
+		bool								_crop{ false };								//裁剪单元：false=平面平滑裁剪（默认，被切单元剖开显示）；true=整单元剔除（E4，被切单元含内层以封闭实体整块显示）
+		bool								_ghost{ false };							//剔除侧半透明（E3：true=模型被裁侧以幽灵面半透明显示；裁剪关/两侧=无剔除侧自然无输出）
 		bool								_showPlane{ false };						//辅助显示-剖切平面（引擎半透明提示面 isShow）
 	};
 
@@ -66,6 +69,7 @@ namespace MechPreData
 		QString								_cloudCompo{};							//分量名
 		QString								_cloudLayerName{};							//层名称
 		QString								_cloudComplex{};							//复数
+		bool								_useCornerData{ false };					//使用角点数据（仅角点变量有效，2026-11-21 接入）
 		QString								_smoothMethod{ "无" };						//磨平方式
 		bool								_smoothAcrossParts{ false };				//跨部件磨平
 		bool								_smoothVariationEnabled{ false };			//高级磨平变化率启用
@@ -105,6 +109,20 @@ namespace MechPreData
 
 		/** 根据名称获取结构体数据 */
 		ClipView getClipViewStruct(const QString& name);
+
+		/*
+		* 会话保存/恢复（.mxses）用的白名单序列化：只存用户可设置的界面状态
+		* 字段（云图七元组/图例/磨平/数据口径/显示杂项/光源/变形控制/向量图/
+		* 截面剖切/云图缓存快照），跳过结果导入与级联可重建的下拉列表、运行期
+		* 缓存与指针字段（_cloudCases/_cloudFrames/_caseInfos/_defaultColors 等）。
+		* chunk 头带内部版本号，字段演进时升版本；读端版本高于已知时整体拒绝
+		* （返回 false，不落任何字段，恢复侧回落默认级联）。
+		* 反序列化必须对本对象原地填充（对象归 mPostViewportPrivate 所有，
+		* 面板按视口现取指针，不可换对象）；字段按固定顺序读写，与白名单
+		* 注释一一对应，新增字段只能追加在流末尾并升版本
+		*/
+		QByteArray serializeSessionState() const;
+		bool deserializeSessionState(const QByteArray& chunk);
 
 	public:
         QString                                 _currentFileName{};                                         // 当前打开的Mxdb文件名称
@@ -205,11 +223,12 @@ namespace MechPreData
 		QVector3D								_deformFactor{};											//变形图-变形系数
 
 		//--------- 云图面板新字段（对齐前后处理整合原型；部分字段渲染端尚未对接，先落UI持久化） ---------
-		bool									_useCornerData{ false };									//云图-使用角点数据（渲染TODO）
-		QString									_renderObjectType{ "部件" };									//云图-渲染对象类型（单元/部件，渲染TODO）
+		bool									_useCornerData{ false };									//云图-使用角点数据（2026-11-21 接入：仅角点变量 Stress(N)/Strain(N) 有效，不平均角点云图）
+		QString									_renderObjectType{ "部件" };									//云图-渲染对象类型（单元/部件；向量图 2026-11-26 起拆分独用 _vectorRenderObjectType，避免"节点"值回填污染云图下拉）
+		QString									_vectorRenderObjectType{ "节点" };							//向量图-渲染对象类型（节点/单元/部件；默认节点=向量图数据均为节点域矢量场，2026-11-26 拆分自 _renderObjectType）
 		QString									_renderObjectScope{ "所有部件" };								//云图-渲染对象范围（渲染TODO）
 		QString									_renderCoordSystem{ "全局坐标系" };							//云图-渲染坐标系（渲染TODO）
-		bool									_useTrackingCoord{ false };									//云图-使用跟踪坐标（渲染TODO）
+		bool									_useTrackingCoord{ false };									//使用跟踪坐标（2026-11-21 接入：云图=勾选+自定义直角系时值层按帧对部件范围节点做 Kabsch 刚体拟合、所选系随刚体运动逐帧更新；向量图=同批接入，readNodeVectorField/readElementNodeVectorField 返回前按所选直角系（静态/随动）旋场，即席不登记；等值面=共享云图控件与登记链天然继承。仅直角系，refreshTrackingCoordGate 门控）
 		bool									_midsideValues{ true };										//云图-边中点值（渲染TODO）
 		QString									_smoothMethod{ "无" };										//云图-磨平方式（无/简单磨平/最大值/最小值/高级磨平/差值磨平/角点最大值/角点最小值/角点极值）
 		bool									_smoothAcrossParts{ false };									//云图-跨部件磨平（渲染TODO）
@@ -217,6 +236,7 @@ namespace MechPreData
 		double									_smoothVariationLimit{ 0 };									//云图-高级磨平变化率上限%（渲染TODO）
 		QString									_legendRange{ "逐帧" };										//云图-图例范围（逐帧/全程/手动，默认逐帧）
 		bool									_cloudRenderApplied{ false };								//云图-是否已应用渲染（清除渲染按钮状态源，随视口切换同步）
+		int										_modelColorMode{ 0 };										//模型颜色渲染-当前模式（0=按部件/1=按材料/2=按属性，2026-11-23 工具栏下拉承载；云图着色中切换仅记录，清除渲染后按此模式显示）
 		bool									_pendingFitView{ false };									//云图-导入首显挂起视角适配（异步链下收尾 FitView 因帧未就绪早退时置位，slot_showCloud 就绪尾部补偿一次即复位，防切帧跳相机）
 		QString									_labelVisible{ "显示" };										//云图-信息标签显隐（渲染TODO）
 		QList<CloudPresetSnapshot>				_cloudPresets{};											//云图-缓存快照列表
@@ -227,7 +247,7 @@ namespace MechPreData
 	QHash<int, QVector3D>					_origDisplacement{};										//变形控制-切非默认变量前缓存的原始位移场（键为连续节点id，与位移哈希同域）
 	int										_origDisplacementFrame{ -1 };								//变形控制-原始位移缓存对应帧号（切帧失效重取）
 		QString									_deformScaleStrategy{ "变形系数" };							//变形控制-缩放策略（变形系数/模型比例/模型单位；后两档渲染TODO）
-		QString									_deformCoordSystem{ "全局坐标系" };							//变形控制-坐标系（渲染TODO）
+		QString									_deformCoordSystem{ "全局坐标系" };							//变形控制-坐标系（2026-11-23 起渲染消费：位移分解到所选系分量×方向系数后回全局，直角=GPU折叠矩阵/柱球=逐节点基烤流；等比例模式与系无关）
 		double									_deformUniformScale{ 1 };									//变形控制-等比例系数（与分方向XYZ _deformFactor 分开保存，切换模式各自恢复）
 		QString									_initialDisplayMode{ "不显示" };								//变形控制-初始构型显示（不显示/线框/边线/特征线/仅显示初始构型；仅显示初始构型=变形系数置0）
 		QString									_initialColorMode{ "部件" };									//变形控制-初始构型颜色（部件=部件色表/网格=默认黑/自定义=用户色）
@@ -252,16 +272,24 @@ namespace MechPreData
 		//--------- 向量图（结果页"向量图"，源视口直作用）字段 ---------
 		bool									_vectorPlotActive{ false };								//向量图-是否已应用渲染（切帧/重绘跟随重建的开关，随云图视口 guidata 存续）
 		QString									_vectorPlotVarName{};									//向量图-矢量变量名（实际结果变量，数据驱动列表选中项）
+		QString									_vectorPlotCompoName{ "Mag" };							//向量图-数值着色分量（帧表分量名+GUI Mag 伪分量，默认 Mag=矢量模长旧行为；2026-11-26 分量批）
+		bool									_vectorPlotUseCornerData{ false };						//向量图-使用角点数据（2026-11-21 接入：仅 native element_nodal 矢量场可勾，逐 (单元,角点) 未平均箭头；mxdb 无角点矢量变量恒禁用）
 		QVector<QPair<QString, QVector3D>>		_vectorPlotLabels{};									//向量图-渲染通道表（通道名X/Y/Z/XY/YZ/XZ/XYZ→颜色0-255，引擎VectorGraphParams.labels同域）
-		double									_vectorPlotScale{ 1.0 };								//向量图-符号尺寸倍率（渲染端像素级统一长度×scale）
+		double									_vectorPlotScale{ 1.0 };								//向量图-符号尺寸倍率（缩放档语义=最大档倍率；渲染端像素级长度基准×scale）
+		bool									_vectorPlotScaleByMagnitude{ false };					//向量图-按模长缩放（"缩放"档置位，2026-11-23）：渲染端逐箭头倍率=scale×(|d|/最大模长)——最大档=scale×，其余按比例（可<1/>1，恒不超过最大档）
 		int										_vectorPlotArrowType{ 1 };								//向量图-着色方式（0=自定义通道色 CommonArrow，1=数值 MinMax色表；引擎arrowType同域）
+		int										_vectorPlotSymbolPos{ 2 };								//向量图-符号形式（0=头部 1=中点 2=尾部；引擎 VectorGraphParams.symbolPos/ArrowAnchor 同域，默认尾部）
+		int										_vectorPlotHeadForm{ 0 };								//向量图-符号线型（0=箭头=轴线+四棱锥 1=线条=仅轴线；引擎 VectorGraphParams.headForm/ArrowForm 同域）
 		bool									_vectorPlotShowText{ false };							//向量图-是否显示数值文字（通道模长）
 		QString									_vectorPlotLegendRange{ "逐帧" };						//向量图-图例范围（逐帧/全程/手动，独立于云图_legendRange防语义越界）
+		int										_vectorPlotLegendMode{ 0 };								//向量图-图例模式（0=所有部件 1=显示部件，云图_rangeIndex同域）：显示部件=逐帧/全程值域只统计树上显示的部件，隐藏集读渲染会话hiddenParts（2026-11-26接线；此前仅有界面无消费方）
 		double									_vectorPlotLegendMax{ 1.0 };								//向量图-手动档上限缓存（apply 时锁定下发）
 		double									_vectorPlotLegendMin{ 0.0 };								//向量图-手动档下限缓存
 		bool									_vectorPlotEquivariance{ true };						//向量图-分布方式是否等差（true=等差 false=等比，引擎 _isEquivariance 同口径）
 		double									_vectorPlotResolvedMax{ 0.0 };							//向量图-最近一次应用的解析值域上限（逐帧随帧/全程缓存/手动锁定；边界行回显与复位源）
 		double									_vectorPlotResolvedMin{ 0.0 };							//向量图-最近一次应用的解析值域下限
+		std::set<int>							_vectorPlotNodeFilterIDs{};								//向量图-对象过滤节点白名单（连续节点号；apply 时拾取对象收割展开重写，空=不过滤按全部节点=旧版行为；applyVectorPlot 按白名单收窄全帧覆盖场，removeVectorPlot 清）
+		QList<int>								_vectorPlotTrackNodes{};								//向量图-T7 跟踪拟合锚点快照（对象选择拾取部件→连续节点号；面板"确定"/勾选时收割写入，切帧链 refreshVectorPlotIfActive 读此旋场——最近一次应用口径，与向量图参数随 guidata 的既有约定一致）
 		//--------- 截面剖切（结果页"截面剖切"，源视口直作用）字段 ---------
 		bool									_sectionCutActive{ false };							//截面剖切-是否有激活截面（切帧/重绘跟随重建的开关，随云图视口 guidata 存续）
 		QList<SectionCutSpec>					_sectionCutSpecs{};									//截面剖切-激活记录渲染投影表（面板激活/保存/删除时全量重投影）

@@ -4,7 +4,7 @@
 #include "mmainwindow_global.h"
 
 #include <QWidget>
-#include <QComboBox>
+#include "mCheckComboBox.h"
 #include <QLineEdit>
 #include <QToolButton>
 #include <QHBoxLayout>
@@ -16,17 +16,11 @@
 #include <functional>
 #include <vector>
 
-#ifdef MX_MOTION_OCC_COMPAT
-#include "mFoldSection.h"
-#else
 #include "mPanelBase.h"
-#endif
 #include "mPickWidgetData.h"
 #include "mModelStruct.h"
 #include "mPickWidgetController.h"
 #include "mCalcLineEdit.h"
-
-using MxFunctions::mCalcLineEdit;
 
 struct LableAndLineEdit
 {
@@ -96,9 +90,6 @@ namespace MxFunctions { class mGroupBox; }
 
 namespace MechMainWindow
 {
-    //通用方向细线框（实现见 mDirectionSelectorWidget.cpp）
-    class mDirectionFrame;
-
     /**
      * @brief 方向选择复合控件
      *
@@ -159,7 +150,9 @@ namespace MechMainWindow
             const QString& unitText = QString(),
             bool hasDefaultDirect = false,
             QWidget* parent = nullptr,
-            mColorBlock objectPickColorBlock = CBRed);
+            mColorBlock objectPickColorBlock = CBRed,
+            const QString& defineLabel = QStringLiteral("定义方式"),
+            bool useGroupBox = true);
 
         ~mDirectionSelectorWidget();
 
@@ -169,8 +162,11 @@ namespace MechMainWindow
         DirectionMode directionMode() const;
         void setDirectionMode(DirectionMode mode);
 
-        /// 设置外层分组框标题（透传 QGroupBox::setTitle，运行时可改）
+        /// 设置外层分组框标题（透传 QGroupBox::setTitle，运行时可改；无分组框模式为空操作）
         void setGroupTitle(const QString& title);
+
+        /// 设置首行标签文本（构造参数 defineLabel 的运行时版，默认"定义方式"）
+        void setDefineLabel(const QString& label);
 
         // 运行时显隐整个拾取控件
         void setPickWidgetVisible(bool visible);
@@ -297,10 +293,6 @@ namespace MechMainWindow
         */
         void clearAllHighlight();
 
-        /// 起点-终点页是否仍处于出厂默认值（创建后未被编辑/拾取/反显过）。
-        /// 供外部在模式切换瞬间避免默认方向(+X)顶掉已有数据。
-        bool customCoordinatesUntouched() const { return _customPage && _customUntouched; }
-
     signals:
         /**
          * @brief 方向发生变化时发射
@@ -348,7 +340,9 @@ namespace MechMainWindow
             bool hasUnit,
             const QString& unitText,
             bool hasDefaultDirect,
-            mColorBlock objectPickColorBlock);
+            mColorBlock objectPickColorBlock,
+            const QString& defineLabel,
+            bool useGroupBox);
         void updateDirectionFromAxis();
         void updateReverseIcon();
         void setInputLineEditText(QLineEdit* edit, const QVector3D& vec);
@@ -387,14 +381,20 @@ namespace MechMainWindow
         // 抑制 refreshContainerLayout 在同一事件循环内重复发射 layoutRefreshRequested
         bool _layoutRefreshPending = false;
 
-        // 第一行（业务标题改由细线框题注承载，行内标签统一「定义方式」）
+        // 第一行
         QLabel* _label = nullptr;
-        QComboBox* _modeCombo = nullptr;
+        MxFunctions::mCheckComboBox* _modeCombo = nullptr;
         QToolButton* _reverseBtn = nullptr;
         QWidget* _topWidget = nullptr;
+        QHBoxLayout* _topLayout = nullptr;
 
-        // 外边框分组框（MxFunctions::mGroupBox 骑线标题=构造参数 labelText）
+        // 外边框分组框（MxFunctions::mGroupBox 骑线标题=构造参数 labelText）；
+        // useGroupBox=false（平铺模式）时为 nullptr，行内容直接挂根布局
         MxFunctions::mGroupBox* _groupBox = nullptr;
+        bool _useGroupBox = true;
+
+        // 首行标签文本（构造参数 defineLabel，运行时经 setDefineLabel 切换）
+        QString _defineLabelText = QStringLiteral("定义方式");
 
         // 内容区域（动态切换）
         QStackedWidget* _stackedWidget = nullptr;
@@ -441,8 +441,5 @@ namespace MechMainWindow
         /// 缓存坐标是否来源于有效拾取（未拾取过/已应用清空后为 false）
         bool _cachedStartCoordValid = false;
         bool _cachedEndCoordValid = false;
-
-        /// 起点-终点页是否仍为出厂默认值（未被用户编辑/拾取/外部设置过）
-        bool _customUntouched = false;
     };
 }

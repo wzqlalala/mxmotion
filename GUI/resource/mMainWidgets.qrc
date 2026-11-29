@@ -1,14 +1,13 @@
 <RCC>
     <qresource prefix="/mMainWidgets">
         <file>Icon/poly.png</file>
-        <file>Icon/plyThick.png</file>
+        <file>Icon/ply.png</file>
         <file>Icon/Rec.png</file>
         <file>Icon/T.png</file>
         <file>Icon/L.png</file>
         <file>Icon/Cir.png</file>
         <file>Icon/ch.png</file>
         <file>Icon/ch1.png</file>
-        <file>Icon/ch2.png</file>
         <file>Icon/H.png</file>
         <file>Icon/I.png</file>
         <file>Icon/I1.png</file>
@@ -41,7 +40,6 @@
         <file>Icon/AIModels3x.png</file>
         <file>Icon/AIEvaluates3x.png</file>
         <file>Icon/start.png</file>
-        <file>Icon/start_Motion.png</file> <file>Icon/关于_Motion.png</file>
         <file>Icon/AIPredict.svg</file>
         <file>Icon/yes.svg</file>
         <file>mApplicationStart.qss</file>
@@ -60,7 +58,6 @@
         <file>Icon/floating.png</file>
         <file>Icon/close.png</file>
         <file>Icon/logo.png</file>
-        <file>Icon/viewport_mxsim_logo.png</file>
         <file>Icon/promptWarning.png</file>
         <file>Icon/bg.png</file>
         <file>Icon/Pick any.png</file>
@@ -84,7 +81,6 @@
         <file>Icon/choice/dingdian3x.png</file>
         <file>Icon/choice/danyuanmian3x.png</file>
         <file>Icon/choice/danyuanbian3x.png</file>
-        <file>Icon/choice/jiexibiaomian3x.png</file>
         <file>Icon/choice/jiedian3x.png</file>
         <file>Icon/choice/Xshiti3x.png</file>
         <file>Icon/choice/Yshiti3x.png</file>
@@ -380,6 +376,7 @@
         <file>Icon/geometry/combine.png</file>
         <file>Icon/geometry/combineFace.png</file>
         <file>Icon/geometry/shanchu.png</file>
+        <file>Icon/geometry/shanchu.png</file>
         <file>Icon/geometry/shanchumian.png</file>
         <file>Icon/geometry/shanchuti.png</file>
         <file>Icon/sectionShape/H.png</file>
@@ -402,6 +399,13 @@
         <file>Icon/detach3x.png</file>
         <file>Icon/menu3x.png</file>
         <file>Icon/菜单栏设置.svg</file>
+        <file>Icon/删除视口.svg</file>
+        <file>Icon/删除模型.svg</file>
+        <file>Icon/布局.svg</file>
+        <file>Icon/后处理.svg</file>
+        <file>Icon/工作目录.svg</file>
+        <file>Icon/打开会话.svg</file>
+        <file>Icon/保存会话.svg</file>
         <file>Icon/ping3x.png</file>
         <file>Icon/pinghorizal3x.png</file>
         <file>Icon/minimize3x.png</file>
@@ -498,7 +502,6 @@
         <file>Icon/Connector/xuanzhuan.png</file>
         <file>Icon/Connector/zhouxiang.png</file>
         <file>Icon/Connector/mianmianbangding.png</file>
-        <file>Icon/Connector/jiexigangti.png</file>
         <file>Icon/file.png</file>
         <file>Icon/CenterMainWindow/jiangxu.png</file>
         <file>Icon/CenterMainWindow/jiangxuhover.png</file>
@@ -664,81 +667,13 @@
         <file>Icon/Case/pinyuzaihe.png</file>
         <file>Icon/Case/shuntaizaihe.png</file>
         <file>Icon/Case/zuhezaihe.png</file>
-        <file>Icon/Connector/lisangangti.png</file>
-        <file>Icon/TopologyOptimization/pinglu.png</file>
-        <file>Icon/TopologyOptimization/qita.png</file>
-        <file>Icon/TopologyOptimization/roudu.png</file>
-        <file>Icon/TopologyOptimization/shejiyushiti.png</file>
-        <file>Icon/TopologyOptimization/tiji.png</file>
-        <file>Icon/TopologyOptimization/tijifenshu.png</file>
-        <file>Icon/TopologyOptimization/tuopuyouhua.png</file>
-        <file>Icon/TopologyOptimization/weiyi.png</file>
-        <file>Icon/TopologyOptimization/zhiliang.png</file>
-        <file>Icon/TopologyOptimization/zhiliangfenshu.png</file>
-        <file>Icon/TopologyOptimization/zongheroudu.png</file>
-        <file>Icon/BrowserTree/youhua.png</file>
-        <file>Icon/BrowserTree/youhuacanshu3x.png</file>
-        <file>Icon/BrowserTree/youhuamubioa.png</file>
-        <file>Icon/BrowserTree/youhuasheji.png</file>
-        <file>Icon/BrowserTree/youhuayueshu.png</file>
-        <file>Icon/BrowserTree/bianjieguanliqi.png</file>
-        <file>Icon/BrowserTree/zaiheguanliqi.png</file>
-        <file>Icon/Connector/luoshuanyueshu.png</file>
         <file>Icon/Case/luoshuanzaihe.png</file>
         <file>Icon/Case/puzaihe.png</file>
-        <file>Icon/TopologyOptimization/jiedianwendu .png</file>
-        <file>Icon/TopologyOptimization/qiaoti.png</file>
-        <file>Icon/TopologyOptimization/reroudu.png</file>
-        <file>Icon/TopologyOptimization/rouduzhishu.png</file>
-        <file>Icon/TopologyOptimization/yingli.png</file>
-        <file>Icon/TopologyOptimization/zonghepingyu.png</file>
-        <file>Icon/Property/tanhuang.png</file>
-        <file>Icon/Property/zuni.png</file>
-        <file>Icon/TopologyOptimization/xingzhuang.png</file>
-        <file>Icon/homepage/caiyangpinlvdian.png</file>
         <file>Icon/Case/shengxuejizhongli.png</file>
         <file>Icon/Case/shengxuepinyuzaihe.png</file>
         <file>Icon/choice/clear.png</file>
-        <file>Icon/TopologyOptimization/averagePressure.png</file>
-        <file>Icon/TopologyOptimization/dischargeUniformity.png</file>
-        <file>Icon/TopologyOptimization/runner.png</file>
-        <file>Icon/choice/pinlvdian.png</file>
-        <file>Icon/choice/ziyoudu.png</file>
-        <file>Icon/BrowserTree/genericAssign.png</file>
-        <file>Icon/BrowserTree/genericMatrix.png</file>
-        <file>Icon/BrowserTree/genericParam.png</file>
-        <file>Icon/BrowserTree/globalParam.png</file>
-        <file>Icon/choice/dofNode@3x.png</file>
-        <file>Icon/choice/freqPoint@3x.png</file>
-        <file>Icon/choice/panel@3x.png</file>
-        <file>Icon/BrowserTree/cengheban.png</file>
-        <file>Icon/BrowserTree/dancengban.png</file>
-        <file>Icon/BrowserTree/quanjudancengban.png</file>
         <file>Icon/Case/tongyongyueshu.png</file>
-        <file>Icon/BrowserTree/chuandilujinggongxianliang.png</file>
-        <file>Icon/BrowserTree/dengxiaofushegonglv.png</file>
-        <file>Icon/BrowserTree/gongxianliang.png</file>
-        <file>Icon/BrowserTree/jiediangongxianliang.png</file>
-        <file>Icon/BrowserTree/mianbangongxianliang.png</file>
-        <file>Icon/BrowserTree/motaigongxianliang.png</file>
-        <file>Icon/BrowserTree/peakfilter.png</file>
-        <file>Icon/Case/weiyizhuanjiao.png</file>
-        <file>Icon/Case/xuniyueshu.png</file>
         <file>Icon/Case/zhongli.png</file>
-        <file>Icon/BrowserTree/ascouplingSearch.png</file>
-        <file>Icon/BrowserTree/filterTree.png</file>
-        <file>Icon/BrowserTree/genericPart.png</file>
-        <file>Icon/BrowserTree/mapTree.png</file>
-        <file>Icon/GlobalParam/ascouplingSearch.png</file>
-        <file>Icon/GlobalParam/genericPart.png</file>
-        <file>Icon/Connector/fastener.png</file>
-        <file>Icon/Connector/lianjieqi.png</file>
-        <file>Icon/Case/nsm@3x.png</file>
-        <file>Icon/DiscreteField/angelSpace@3x.png</file>
-        <file>Icon/DiscreteField/coorSpace@3x.png</file>
-        <file>Icon/DiscreteField/discreteField@3x.png</file>
-        <file>Icon/DiscreteField/thickSpace@3x.png</file>
-        <file>Icon/BrowserTree/yudingyichang.png</file>
         <file>Icon/Case/chushiwendu.png</file>
         <file>Icon/Case/wenduzaihe.png</file>
         <file>Icon/geometry/duplicateFace.png</file>
@@ -752,13 +687,6 @@
         <file>Icon/geometry/queshimian.png</file>
         <file>Icon/geometry/removePoint.png</file>
         <file>Icon/geometry/repairSplitEdge.png</file>
-        <file>Icon/Property/dian.png</file>
-        <file>Icon/coordinate/lisan.png</file>
-        <file>Icon/function/biaoge.png</file>
-        <file>Icon/function/kepingyi.png</file>
-        <file>Icon/function/kesuofang.png</file>
-        <file>Icon/function/mihanshu.png</file>
-        <file>Icon/Case/openFile@3x.png</file>
         <file>Icon/message.png</file>
         <file>Icon/geometry/bianjiemian.png</file>
         <file>Icon/geometry/duanbian.png</file>
@@ -779,6 +707,7 @@
         <file>Icon/post/nvh_mode_all.svg</file>
         <file>Icon/post/nvh_mode_none.svg</file>
         <file>Icon/post/nvh_mode_invert.svg</file>
+        <file>Icon/post/nvh_mode_bar.png</file>
         <file>Icon/post/celianggongju.png</file>
         <file>Icon/post/lujingjieguoxianshi.png</file>
         <file>Icon/post/fenxibaogao.png</file>
@@ -800,82 +729,8 @@
         <file>Icon/rightClickMenu/ke.png</file>
         <file>Icon/rightClickMenu/pinmianyingbian.png</file>
         <file>Icon/rightClickMenu/pinmianyingli.png</file>
-        <file>Icon/Connector/fenbushiouhelianjie.png</file>
-        <file>Icon/Connector/guoyingjiechu.png</file>
-        <file>Icon/Connector/zijiechu.png</file>
-        <file>Icon/mat/Mooney-Rivlin@3x.png</file>
-        <file>Icon/mat/常规塑性@3x.png</file>
-        <file>Icon/mat/刚体材料@3x.png</file>
-        <file>Icon/mat/各向同性@3x.png</file>
-        <file>Icon/mat/热学材料@3x.png</file>
-        <file>Icon/mat/声学材料@3x.png</file>
-        <file>Icon/mat/剪切损伤_大@3x.png</file>
-        <file>Icon/mat/xianweizengqiang.png</file>
-        <file>Icon/Property/dianpian.png</file>
-        <file>Icon/Property/ti.png</file>
-        <file>Icon/Property/mian.png</file>
-        <file>Icon/Property/xian.png</file>
-        <file>Icon/Property/tanhaungzuni.png</file>
-        <file>Icon/GlobalParameters/chuandilujinggongxianliang.png</file>
-        <file>Icon/GlobalParameters/dengxiaofushegonglv.png</file>
-        <file>Icon/GlobalParameters/genericAssign.png</file>
-        <file>Icon/GlobalParameters/genericMatrix.png</file>
-        <file>Icon/GlobalParameters/genericParam.png</file>
-        <file>Icon/GlobalParameters/jiediangongxianliang.png</file>
-        <file>Icon/GlobalParameters/mianbangongxianliang.png</file>
-        <file>Icon/GlobalParameters/motaigongxianliang.png</file>
-        <file>Icon/GlobalParameters/peakfilter.png</file>
-        <file>Icon/Connector/bangding.png</file>
-        <file>Icon/BrowserTree/tijiaojisuan.png</file>
-        <file>Icon/BrowserTree/jiegouyouhua.png</file>
-        <file>Icon/BrowserTree/lisanchang.png</file>
-        <file>Icon/BrowserTree/zuobiaoxixiao.png</file>
-        <file>Icon/BrowserTree/cenghejiegou.png</file>
-        <file>Icon/BrowserTree/jiechu.png</file>
-        <file>Icon/BrowserTree/lianjiefu.png</file>
-        <file>Icon/BrowserTree/dianmianjiechu.png</file>
-        <file>Icon/BrowserTree/guoyingjiechu.png</file>
-        <file>Icon/BrowserTree/mianmianjiechu.png</file>
-        <file>Icon/BrowserTree/tongyongjiechu.png</file>
-        <file>Icon/BrowserTree/zijiechu.png</file>
-        <file>Icon/BrowserTree/zuni.png</file>
-        <file>Icon/BrowserTree/ban.png</file>
-        <file>Icon/BrowserTree/dianpian.png</file>
-        <file>Icon/BrowserTree/gan.png</file>
-        <file>Icon/BrowserTree/guan.png</file>
-        <file>Icon/BrowserTree/ke.png</file>
-        <file>Icon/BrowserTree/liang.png</file>
-        <file>Icon/BrowserTree/pingmianyingbian.png</file>
-        <file>Icon/BrowserTree/pingmianyingli.png</file>
-        <file>Icon/BrowserTree/pucengfucai.png</file>
-        <file>Icon/BrowserTree/sanweishiti.png</file>
-        <file>Icon/BrowserTree/tanhuang.png</file>
-        <file>Icon/BrowserTree/tanhuangzuni.png</file>
-        <file>Icon/Property/jianxi.png</file>
-        <file>Icon/Case/chongxintiaozheng.png</file>
-        <file>Icon/BrowserTree/fenbushiouhelianjie.png</file>
-        <file>Icon/BrowserTree/jianxi.png</file>
-        <file>Icon/BrowserTree/yizhi.png</file>
-        <file>Icon/coordinate/jiedian.png</file>
-        <file>Icon/homepage/houchuli.png</file>
-        <file>Icon/Connector/jiechuduisousuo.png</file>
-        <file>Icon/Connector/lianjiesousuo.png</file>
-        <file>Icon/choice/bujian3x.png</file>
-        <file>Icon/choice/zhuan_bujian.png</file>
-        <file>Icon/choice/zhuan_danyuan.png</file>
-        <file>Icon/choice/zhuan_danyuanbian.png</file>
-        <file>Icon/choice/zhuan_danyuanmian.png</file>
-        <file>Icon/choice/zhuan_jiedian.png</file>
-        <file>Icon/choice/zhuan_jihedian.png</file>
-        <file>Icon/choice/zhuan_jihemian.png</file>
-        <file>Icon/choice/zhuan_jiheti.png</file>
-        <file>Icon/choice/zhuan_jihexian.png</file>
         <file>Icon/Case/旋转加速度@3x.png</file>
         <file>Icon/Case/旋转速度@3x.png</file>
-        <file>Icon/Connector/pingyibianjie.png</file>
-        <file>Icon/Connector/xuanzhuanbianjie.png</file>
-        <file>Icon/BrowserTree/zhouchengdanyuan.png</file>
-        <file>Icon/Connector/zhouchengdanyuan.png</file>
         <file>Icon/mSectionWindow/biyan@3x.png</file>
         <file>Icon/mSectionWindow/kaiyan@3x.png</file>
         <file>Icon/mSectionWindow/bianji.png</file>
@@ -888,46 +743,6 @@
         <file>Icon/CenterMainWindow/xingxindian.png</file>
         <file>Icon/CenterMainWindow/yuanxin.png</file>
         <file>Icon/CenterMainWindow/zhongdian.png</file>
-        <file>Icon/CenterMainWindow/pingmianwangedian.png</file>
-        <file>Icon/load/单元生死_大@3x.png</file>
-        <file>Icon/load/位移边界@3x.png</file>
-        <file>Icon/load/温度边界@3x.png</file>
-        <file>Icon/load/旋转体力@3x.png</file>
-        <file>Icon/CaseType/linearStatic.svg</file>
-        <file>Icon/CaseType/nonlinearStatic.svg</file>
-        <file>Icon/CaseType/modal.svg</file>
-        <file>Icon/CaseType/responseSpectrum.svg</file>
-        <file>Icon/CaseType/randomVibration.svg</file>
-        <file>Icon/CaseType/frequencyResponse.svg</file>
-        <file>Icon/CaseType/linearTransient.svg</file>
-        <file>Icon/CaseType/nonlinearTransient.svg</file>
-        <file>Icon/CaseType/acousticCoupling.svg</file>
-        <file>Icon/CaseType/superElement.svg</file>
-        <file>Icon/CaseType/linearBuckling.svg</file>
-        <file>Icon/CaseType/postBuckling.svg</file>
-        <file>Icon/CaseType/steadyHeat.svg</file>
-        <file>Icon/CaseType/transientHeat.svg</file>
-        <file>Icon/CaseType/structuralCoupledHeat.svg</file>
-        <file>Icon/CaseType/nvhAnalysis.svg</file>
-        <file>Icon/BrowserTree/xianghuzuoyong.png</file>
-        <file>Icon/BrowserTree/xianghuzuoyongxiao.png</file>
-        <file>Icon/Mesh/chongpoufen.png</file>
-        <file>Icon/Mesh/faxiang.png</file>
-        <file>Icon/pickIcon/clear.png</file>
-        <file>Icon/pickIcon/clear_disable.png</file>
-        <file>Icon/pickIcon/clear_hover.png</file>
-        <file>Icon/pickIcon/firstNode.png</file>
-        <file>Icon/pickIcon/firstNode_disable.png</file>
-        <file>Icon/pickIcon/firstNode_hover.png</file>
-        <file>Icon/pickIcon/result.png</file>
-        <file>Icon/pickIcon/result_disabl.png</file>
-        <file>Icon/pickIcon/result_hover.png</file>
-        <file>Icon/pickIcon/select.png</file>
-        <file>Icon/pickIcon/select_disable.png</file>
-        <file>Icon/pickIcon/select_hover.png</file>
-        <file>Icon/pickIcon/unfold.png</file>
-        <file>Icon/pickIcon/unfold_disable.png</file>
-        <file>Icon/pickIcon/unfold_hover.png</file>
         <file>Icon/load/位移边界@3x.png</file>
         <file>Icon/load/温度边界@3x.png</file>
         <file>Icon/load/旋转体力@3x.png</file>
@@ -1064,52 +879,12 @@
         <file>Icon/post/icon_文本@3x.png</file>
         <file>Icon/post/icon_注释@3x.png</file>
         <file>Icon/post/iocn_标注（30x30）@3x.png</file>
-        <file>Icon/Case/acceleration@3x.png</file>
         <file>Icon/Case/speed@3x.png</file>
-        <file>Icon/function/zhouqihanshu.png</file>
-        <file>Icon/function/tiaozhihanshu.png</file>
-        <file>Icon/function/zhishushuaijian.png</file>
-        <file>Icon/NVH/motaifenxi.png</file>
-        <file>Icon/fanxiang2@3x.png</file>
-        <file>Icon/fanxiang1@3x.png</file>
-        <file>Icon/BrowserTree/qiujiekongzhi.png</file>
-        <file>Icon/GlobalParam/qiujiekongzhi.png</file>
-        <file>Icon/CenterMainWindow/yinshe.png</file>
-        <file>Icon/CenterMainWindow/yinshe@3x.png</file>
-        <file>Icon/BrowserTree/lianjieqi.png</file>
-        <file>Icon/choice/jiedianmian.png</file>
-        <file>Icon/undo.png</file>
-        <file>Icon/MaterialWindow/addtomaterials@3x.png</file>
-        <file>Icon/MaterialWindow/zidingyicailiaoku@3x.png</file>
-        <file>Icon/CenterMainWindow/duixiangbuzhuo@3x.png</file>
         <file>Icon/load/biaomianzaihe.png</file>
-        <file>Icon/NVH/dagou.svg</file>
-        <file>Icon/NVH/jihuo.svg</file>
-        <file>Icon/NVH/shuchu_jihuo.svg</file>
-        <file>Icon/NVH/shuchu_weijihuo.svg</file>
-        <file>Icon/NVH/weijihuo.svg</file>
-        <file>Icon/NVH/donggangdufenxi.png</file>
-        <file>Icon/NVH/VTFfenxi.png</file>
-        <file>Icon/NVH/shuchu_kedianji.svg</file>
-        <file>Icon/NVH/chaodanyuanfenxi.png</file>
-        <file>Icon/NVH/NTFfenxi.png</file>
-        <file>Icon/NVH/tongyongpinxiangfenxi.png</file>
-        <file>Icon/NVH/quxian_wancheng.png</file>
-        <file>Icon/NVH/quxian_weishezhi.png</file>
-        <file>Icon/NVH/quxian_zhiwei.png</file>
-        <file>Icon/NVH/shuntaifenxi.png</file>
-        <file>Icon/geometry/逆向建模_小@3x.png</file>
         <file>Icon/geometry/逆向建模_大@3x.png</file>
-        <file>Icon/geometry/检查微小实体_小@3x.png</file>
         <file>Icon/geometry/检查微小实体_大@3x.png</file>
         <file>Icon/geometry/检查开放边_大@3x.png</file>
-        <file>Icon/geometry/检查开放边_小@3x.png</file>
-        <file>Icon/geometry/孔_小@3x.png</file>
         <file>Icon/geometry/孔_大@3x.png</file>
-        <file>Icon/geometry/去除狭长面_小@3x.png</file>
-        <file>Icon/geometry/去除狭长面_大@3x.png</file>
-        <file>Icon/geometry/去除小面_小@3x.png</file>
-        <file>Icon/geometry/去除小面_大@3x.png</file>
         <file>Icon/post/post_单元边集@3x.png</file>
         <file>Icon/post/post_单元集@3x.png</file>
         <file>Icon/post/post_单元面集@3x.png</file>
@@ -1122,6 +897,7 @@
         <file>Icon/post/buxulie.png</file>
         <file>Icon/post/baoluo.png</file>
         <file>Icon/post/svg/yuntu.svg</file>
+        <file>Icon/post/svg/moxingyanse.svg</file>
         <file>Icon/post/svg/xiangliangtu.svg</file>
         <file>Icon/post/svg/qiemiantu.svg</file>
         <file>Icon/post/svg/dengzhimian.svg</file>
@@ -1202,11 +978,22 @@
         <file>Icon/Curve/工具栏/新建_大.svg</file>
         <file>Icon/Curve/工具栏/注释_大.svg</file>
         <file>Icon/Curve/工具栏/模态贡献量分析_大@3x.png</file>
+        <file>Icon/Curve/工具栏/面板贡献量分析_大@3x.png</file>
+        <file>Icon/Curve/工具栏/模板配置.svg</file>
+        <file>Icon/Curve/工具栏/动刚度曲线.svg</file>
+        <file>Icon/Curve/工具栏/VTF曲线.svg</file>
+        <file>Icon/Curve/工具栏/NTF曲线.svg</file>
+        <file>Icon/Curve/工具栏/曲线统计.svg</file>
+        <file>Icon/Curve/工具栏/保存模板.svg</file>
+        <file>Icon/Curve/工具栏/模版编辑.svg</file>
+        <file>Icon/Curve/工具栏/报告输出.svg</file>
+        <file>Icon/Curve/工具栏/节点贡献量分析_大@3x.png</file>
         <file>Icon/Curve/结构树/X轴.svg</file>
         <file>Icon/Curve/结构树/Y轴.svg</file>
         <file>Icon/Curve/结构树/极坐标X1.svg</file>
         <file>Icon/Curve/结构树/极坐标Y1.svg</file>
         <file>Icon/Curve/结构树/工程.svg</file>
+        <file>Icon/Curve/结构树/工程-极坐标.svg</file>
         <file>Icon/Curve/结构树/横向基准.svg</file>
         <file>Icon/Curve/结构树/曲线.svg</file>
         <file>Icon/Curve/结构树/图表.svg</file>
@@ -1235,153 +1022,26 @@
         <file>Icon/Curve/操作/全选.svg</file>
         <file>Icon/Curve/操作/全不选.svg</file>
         <file>Icon/Curve/操作/反选.svg</file>
-        <file>Icon/NVH/suijizhendongfenxi.png</file>
-        <file>Icon/NVH/bianji_kedianji.svg</file>
-        <file>Icon/NVH/bianji_zhihui.svg</file>
-        <file>Icon/NVH/bianij.png</file>
-        <file>Icon/GlobalParam/quanjushuchu.png</file>
-        <file>Icon/BrowserTree/quanjushuchu.png</file>
+        <file>Icon/Curve/操作/搜索.svg</file>
         <file>Icon/Case/bianzaihe.png</file>
         <file>Icon/Curve/操作/函数.svg</file>
         <file>Icon/Curve/操作/选取.svg</file>
         <file>Icon/CenterMainWindow/yinshe@3x.png</file>
         <file>Icon/CenterMainWindow/yinshe.png</file>
-        <file>Icon/Motion/aircraftReport.png</file>
-        <file>Icon/Motion/automobileReport.png</file>
-        <file>Icon/Motion/axletree.png</file>
-        <file>Icon/Motion/beam.png</file>
-        <file>Icon/Motion/bush.png</file>
-        <file>Icon/Motion/concurrent.png</file>
-        <file>Icon/Motion/contact.png</file>
-        <file>Icon/Motion/controlCalculation.png</file>
-        <file>Icon/Motion/controlInput.png</file>
-        <file>Icon/Motion/controlOutput.png</file>
-        <file>Icon/Motion/CouplingPair.png</file>
-        <file>Icon/Motion/custom.png</file>
-        <file>Icon/Motion/cylindricalPair.png</file>
-        <file>Icon/Motion/direction.png</file>
-        <file>Icon/Motion/drive.png</file>
-        <file>Icon/Motion/electromagnetism.png</file>
-        <file>Icon/Motion/electromechanicalCoupling.png</file>
-        <file>Icon/Motion/FixedDeputy.png</file>
-        <file>Icon/Motion/force.png</file>
-        <file>Icon/Motion/GearPair.png</file>
-        <file>Icon/Motion/movingBody.png</file>
-        <file>Icon/Motion/parallel.png</file>
-        <file>Icon/Motion/pavement.png</file>
-        <file>Icon/Motion/rotaryJoint.png</file>
-        <file>Icon/Motion/solve.png</file>
-        <file>Icon/Motion/sphericalPair.png</file>
-        <file>Icon/Motion/spring.png</file>
-        <file>Icon/Motion/suspension.png</file>
-        <file>Icon/Motion/tcSpring.png</file>
-        <file>Icon/Motion/torsionSpring.png</file>
-        <file>Icon/Motion/tyre.png</file>
-        <file>Icon/Motion/undercart.png</file>
-        <file>Icon/Motion/vertical.png</file>
-        <file>Icon/Motion/joint_revolute.png</file>
-        <file>Icon/Motion/joint_prismatic.png</file>
-        <file>Icon/Motion/joint_cylindrical.png</file>
-        <file>Icon/Motion/joint_spherical.png</file>
-        <file>Icon/Motion/joint_fixed.png</file>
-        <file>Icon/Motion/joint_universal.png</file>
-        <file>Icon/Motion/joint_pointPlane.png</file>
-        <file>Icon/Motion/joint_line.png</file>
-        <file>Icon/Motion/joint_parallel.png</file>
-        <file>Icon/Motion/joint_perpendicular.png</file>
-        <file>Icon/Motion/joint_direction.png</file>
-        <file>Icon/Motion/joint_centripetal.png</file>
-        <file>Icon/Motion/joint_cv.png</file>
-        <file>Icon/Motion/joint_hooke.png</file>
-        <file>Icon/Motion/joint_screw.png</file>
-        <file>Icon/Motion/joint_planar.png</file>
-        <file>Icon/Motion/joint_coupling.png</file>
-        <file>Icon/Motion/joint_gear.png</file>
-        <file>Icon/Motion/joint_pointLine.png</file>
-        <file>Icon/Motion/joint_pointOnCurve.png</file>
-        <file>Icon/Motion/joint_pointOnSurface.png</file>
-        <file>Icon/Motion/joint_curveOnCurve.png</file>
-        <file>Icon/Motion/force_vector.png</file>
-        <file>Icon/Motion/force_torque.png</file>
-        <file>Icon/Motion/force_uni.png</file>
-        <file>Icon/Motion/force_uni_torque.png</file>
-        <file>Icon/Motion/force_tri.png</file>
-        <file>Icon/Motion/force_tri_torque.png</file>
-        <file>Icon/Motion/force_general.png</file>
-        <file>Icon/Motion/force_gravity.png</file>
-        <file>Icon/Motion/force_field.png</file>
-        <file>Icon/Motion/force_spring.png</file>
-        <file>Icon/Motion/force_tire.png</file>
-        <file>Icon/Motion/mech_electro_import.png</file>
-        <file>Icon/Motion/mech_electro_export.png</file>
-        <file>Icon/Motion/mech_hydraulic.png</file>
-        <file>Icon/Motion/mp_hyd_cylinder.svg</file>
-        <file>Icon/Motion/mp_hyd_motor.svg</file>
-        <file>Icon/Motion/mp_hyd_pump.svg</file>
-        <file>Icon/Motion/mp_hyd_tank.svg</file>
-        <file>Icon/Motion/mp_hyd_pressure_source.svg</file>
-        <file>Icon/Motion/mp_hyd_flow_source.svg</file>
-        <file>Icon/Motion/mp_hyd_chamber.svg</file>
-        <file>Icon/Motion/mp_hyd_node_group.svg</file>
-        <file>Icon/Motion/mp_hyd_comp_group.svg</file>
-        <file>Icon/Motion/mp_valve_directional.svg</file>
-        <file>Icon/Motion/mp_valve_servo.svg</file>
-        <file>Icon/Motion/mp_valve_relief.svg</file>
-        <file>Icon/Motion/mp_valve_reducing.svg</file>
-        <file>Icon/Motion/mp_valve_check.svg</file>
-        <file>Icon/Motion/mp_valve_throttle.svg</file>
-        <file>Icon/Motion/mp_valve_sequence.svg</file>
-        <file>Icon/Motion/mp_hyd_pipe.svg</file>
-        <file>Icon/Motion/mp_hyd_accumulator.svg</file>
-        <file>Icon/Motion/mp_hyd_filter.svg</file>
-        <file>Icon/Motion/mp_elec_motor.svg</file>
-        <file>Icon/Motion/mp_power_supply.svg</file>
-        <file>Icon/Motion/mp_inverter.svg</file>
-        <file>Icon/Motion/mp_eha_actuator.svg</file>
-        <file>Icon/Motion/mp_ema_actuator.svg</file>
-        <file>Icon/Motion/mp_port_connection.svg</file>
-        <file>Icon/Motion/mp_schematic.svg</file>
-        <file>Icon/Motion/mp_circuit_check.svg</file>
-        <file>Icon/Motion/mp_hyd_fluid.svg</file>
-        <file>Icon/Motion/coupling_cam.svg</file>
-        <file>Icon/BrowserTree/motion_chartChildItem.png</file>
-        <file>Icon/BrowserTree/motion_connectorParentItem.png</file>
-        <file>Icon/BrowserTree/motion_curveChildItem.png</file>
-        <file>Icon/BrowserTree/motion_driveParentItem.png</file>
-        <file>Icon/BrowserTree/motion_liYuanParentItem.png</file>
-        <file>Icon/BrowserTree/motion_movingBodyParentItem.png</file>
-        <file>Icon/BrowserTree/motion_postParentItem.png</file>
-        <file>Icon/BrowserTree/motion_solveParentItem.png</file>
-        <file>Icon/BrowserTree/motion.png</file>
-        <file>Icon/Motion/moment.png</file>
-        <file>Icon/Motion/mech_elec_hyd.png</file>
-        <file>Icon/Motion/mnf.png</file>
-        <file>Icon/Motion/sensor.png</file>
-        <file>Icon/Motion/sensor_displacement.png</file>
-        <file>Icon/Motion/sensor_velocity.png</file>
-        <file>Icon/Motion/sensor_acceleration.png</file>
-        <file>Icon/Motion/sensor_jointReaction.png</file>
-        <file>Icon/Motion/sensor_driveActuation.png</file>
-        <file>Icon/Motion/sensor_distance.png</file>
-        <file>Icon/Motion/sensor_angle.png</file>
-        <file>Icon/Motion/bodyBatch.png</file>
-        <file>Icon/BrowserTree/motion_couplingParentItem.png</file>
-        <file>Icon/Motion/coupling_gearRack.png</file>
-        <file>Icon/Motion/coupling_gear.png</file>
-        <file>Icon/Motion/coupling_cable.png</file>
         <file>Icon/PostCurve/dakaixiangmu3x.png</file>
         <file>Icon/PostCurve/daochu3x.png</file>
         <file>Icon/PostCurve/daoru3x.png</file>
         <file>Icon/PostCurve/hongcha3x.png</file>
         <file>Icon/PostCurve/lvgou3x.png</file>
         <file>Icon/PostCurve/nvh_file_browse.png</file>
+        <file>Icon/PostCurve/nvh_pick_bar_chart.png</file>
+        <file>Icon/PostCurve/nvh_result_cloud.png</file>
         <file>Icon/PostCurve/qianhuigou3x.png</file>
         <file>Icon/PostCurve/qiehuan3x.png</file>
         <file>Icon/PostCurve/shanchu3x.png</file>
         <file>Icon/PostCurve/shangxiahuhuan3x.png</file>
         <file>Icon/PostCurve/tuceng.svg</file>
         <file>Icon/PostCurve/tuli.svg</file>
-        <file>Icon/CaseType/shixure.svg</file>
         <file>Icon/pickIcon/clear.png</file>
         <file>Icon/pickIcon/clear_disable.png</file>
         <file>Icon/pickIcon/clear_hover.png</file>

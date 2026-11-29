@@ -4,8 +4,9 @@
 // =============================================================================
 // 曲线模块 - 浮动属性编辑器（UI设计图03.1）
 //
-// 图上双击曲线/图例项/轴标题、右键"编辑"时弹出：宽固定 280（高默认 400）的
-// 无边框窗口，可拖动标题栏移动、右下角 QSizeGrip 缩放高度，标题栏含关闭按钮。
+// 图上双击曲线/图例项/轴标题、右键"编辑"时弹出：默认 280x400 的无边框窗口
+// （长内容如附着曲线名/位置坐标在默认宽下显示不全，右下角 QSizeGrip 弹性
+// 缩放宽高，本次运行内记住调整后的宽高），可拖动标题栏移动，标题栏含关闭按钮。
 // 标题栏固定"属性编辑器"（设计图03.1）。
 //
 // 内容为弹窗专属页面族（mCurveEditorPages，经 mCurvePropPageManager::
@@ -33,6 +34,7 @@ namespace PostCurve
 		Q_OBJECT
 	public:
 		//无边框顶层窗口（Qt::Window | Qt::FramelessWindowHint），默认 resize(280,400)；
+		//不置顶（不带 WindowStaysOnTopHint）：盖在软件窗口之上靠被主窗口拥有。
 		//父窗口由创建方传入（宿主主窗口，见 mCurvePropPageManager::buildEditorPopup）
 		explicit mPropertyEditorPopup(QWidget* parent = nullptr);
 

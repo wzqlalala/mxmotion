@@ -540,11 +540,7 @@ namespace MechMainWindow
 		const auto groups = m_page_->groups();
 		for (mGroupWidget* g : groups)
 		{
-			//隐藏组不画分隔线：隐藏控件不参与布局，x()/width() 是滞留几何，
-			//按它画线会落进相邻组内容区凭空多出竖线（如多体形态整组隐藏的
-			//"实体化"组）。用 isHidden 而非 isVisible：页签切走时整页后代
-			//isVisible 皆 false，isHidden 只反映组自身的显式隐藏
-			if (!g || g->isHidden() || !g->drawsSeparator())
+			if (!g || !g->drawsSeparator())
 				continue;
 			// 组在 viewport 内的 x：用 content 坐标减去滚动值
 			const int x = g->x() + g->width() - 2

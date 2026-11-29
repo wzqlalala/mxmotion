@@ -17,7 +17,6 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -30,10 +29,11 @@
 #include "mViewportModel.h"
 #include "mModelData.h"
 #include "PostViewportWidget.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 using namespace MIOFile;
 
@@ -50,9 +50,8 @@ namespace PostWindow
         FoldSection* styleFold = new FoldSection("样式", this);
         _lineText = new QLineEdit();
 
-        _btnColor = new QToolButton();
-        _btnColor->setFixedSize(24, 24);
-        _btnColor->setStyleSheet("QToolButton { background-color: rgb(0, 0, 0);}");
+        _btnColor = new mColorButton(QColor(0, 0, 0), this);
+        _btnColor->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 
         _spinFontSize = new QSpinBox();
         _spinFontSize->setRange(8, 72);
@@ -100,7 +99,7 @@ namespace PostWindow
         const auto& tool = mgr->active<mxr::InteractionCFDAnnotationTool>();
         tool->createTextBox();
 
-        QColor color = _btnColor->property("currentColor").value<QColor>();
+        QColor color = _btnColor->getColor();
         tool->setTextAnnotation(
             getCVM->getPostRenderWidget(),
             _lineText->text(),
@@ -137,7 +136,7 @@ namespace PostWindow
         // 创建文本
         const auto& tool = mgr->active<mxr::InteractionCFDAnnotationTool>();
 
-        QColor color = _btnColor->property("currentColor").value<QColor>();
+        QColor color = _btnColor->getColor();
         tool->setTextAnnotation(
             getCVM->getPostRenderWidget(),
             _lineText->text(),
@@ -151,13 +150,11 @@ namespace PostWindow
     {
         //获取颜色
         QColor color;
-        color = QColorDialog::getColor(Qt::black, this, QString("选择颜色"));
+        color = QColorDialog::getColor(_btnColor->getColor(), this, QString("选择颜色"));
 
         if (!color.isValid()) return;
 
-        _btnColor->setStyleSheet(QString("background-color: rgb(%1, %2, %3);")
-            .arg(color.red()).arg(color.green()).arg(color.blue()));
-        _btnColor->setProperty("currentColor", color);
+        _btnColor->setColor(color);
 
         auto* postWidget = getCVM->getPostWidget();
         if (postWidget == nullptr) return;

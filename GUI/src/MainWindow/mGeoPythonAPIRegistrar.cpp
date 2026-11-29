@@ -1,5 +1,4 @@
 #include "mGeoPythonAPIRegistrar.h"
-#include "mGeoDevPreviewGate.h" //【GUI 门控】直模 V2 依赖未推送 API
 //#include <mGeoCommandFactory.h> //【OCC摘除·S10/P0-1 终局】退役头（DirectModelingCommand/枚举经 mDirectModelingController.h 中性获得）
 #include <mViewportModelManager.h>
 #include "mModelData.h"
@@ -64,7 +63,10 @@ namespace MechMainWindow
         static const QStringList cgmSuffixes = {
             "catpart", "catproduct", "ipt", "iam",
             "sldprt", "sldasm", "x_t", "x_b",
-            "par", "psm"
+            "par", "psm",
+            // ACIS 内核格式：InterOp 直读 SAT/SAB（Spatial 自家格式），
+            // 与商用 CAD 同链转 STEP 后交 OCC 后端导入。
+            "sat", "sab"
         };
         needConvert = cgmSuffixes.contains(suffix);
         if (!needConvert && suffix == "prt")

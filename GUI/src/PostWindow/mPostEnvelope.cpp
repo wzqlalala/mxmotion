@@ -1,3 +1,4 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostEnvelope.h"
 
 #include <QCollator>
@@ -32,19 +33,23 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mPhysicalFieldEnum.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
 #include "mPostGUIData.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 #include "mMechGlobalSignals.h"
 #include "mPostInfoHub.h"
+#include "mPostStepSequence.h"
 #include "mPost3DResult.h"
 #include "mxr/view/REBUILD_PostRend.h"
+// corpus 独立桥（X1 件2 后重接）：q 会话名键领取（findPostCorpusQuery）+ 完整类型
+#include "mIMxdbFileNewChain.h"
+#include "PostBridge/PostCorpusQuery.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 
 namespace PostWindow
@@ -168,7 +173,7 @@ namespace PostWindow
 			this, SLOT(slot_changeLanguage(int)));
 		slot_changeLanguage(MAppConfiguration::mAppConfiguration::getInstance()->_language);
 
-		this->setMinimumWidth(319);	//原型侧栏宽（derivedLoadParameters 面板宽，与标签/测量面板同族）
+		//（原 setMinimumWidth(319) 已删，2026-11-27 窄栏裁切排查：与"Info dock 最小宽 280"矛盾，下限回归内容最小宽）
 	}
 
 	mPostEnvelopePanel::~mPostEnvelopePanel() = default;
@@ -411,25 +416,31 @@ namespace PostWindow
 
 	void mPostEnvelopePanel::resolveContext()
 	{
-		_postDB = nullptr;
+		// corpus 独立桥（X1 件2 后重接）：视口→postName→桥会话判活（q 发放面，
+		// findPostCorpusQuery 名键直查），store 桶键随有效上下文更新；无会话
+		//（未导入/会话构建失败）保持空态（_storeKey 维持 -1，定义集兜底建首定义）
+		_postName.clear();
 		REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 		if (postRend && postRend->getPostRender())
 		{
 			const QString postName = postRend->getPostDataName();
 			if (!postName.isEmpty())
 			{
-				_postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-				if (_postDB)
+				const auto q = MIOFile::findPostCorpusQuery(postName);
+				if (q && q->valid())
+				{
+					_postName = postName;
 					_storeKey = getCVM->getModelData()->getModelDataID();	//store 桶键随有效上下文更新
+				}
 			}
 		}
 	}
 
-	QList<DerivedCaseDefinition> mPostEnvelopePanel::kindDefinitions() const
+	QList<DerivedCaseDefinition> mPostEnvelopePanel::allDefinitions() const
 	{
 		if (_storeKey < 0)
 			return {};
-		return mPostDerivedCaseStore::instance().definitions(_storeKey, DerivedCaseKind::Envelope);
+		return mPostDerivedCaseStore::instance().definitions(_storeKey);
 	}
 
 	void mPostEnvelopePanel::newDefinition()
@@ -516,59 +527,71 @@ namespace PostWindow
 			savedById.insert(row.id, row);
 
 		QList<SourceRow> rows;
-		//原生来源：当前结果库 工况×帧 笛卡尔积（原型 sources() 原生段）
-		if (_postDB)
+		//原生来源：当前结果库 工况×帧 笛卡尔积（corpus 独立桥：qCaseGroups 只收
+		//文件帧，帧名=工况内 1 起序号（显示名前缀，q3CaseFrameShortNames 同口径））
+		if (!_postName.isEmpty())
 		{
-			const QStringList caseNames = naturalSorted(_postDB->getAllCaseNames());
-			for (const QString& caseName : caseNames)
+			const auto q = MIOFile::findPostCorpusQuery(_postName);
+			if (q && q->valid())
 			{
-				const QStringList frameNames = naturalSorted(_postDB->getCaseFrameNames(caseName));
-				for (const QString& frameName : frameNames)
+				const std::vector<std::pair<QString, std::vector<int>>> groups = qCaseGroups(*q);
+				QStringList caseNames;
+				for (const auto& g : groups)
+					caseNames << g.first;
+				for (const QString& caseName : naturalSorted(caseNames))
 				{
-					SourceRow row;
-					row.id = caseName + QLatin1Char('|') + frameName;
-					row.name = caseName;
-					row.frame = frameName;
-					rows.append(row);
+					QStringList frameNames;
+					for (const auto& g : groups)
+					{
+						if (g.first != caseName)
+							continue;
+						for (int f : g.second)
+							frameNames << qFrameDisplayName(*q, f).section(':', 0, 0);
+					}
+					for (const QString& frameName : naturalSorted(frameNames))
+					{
+						SourceRow row;
+						row.id = caseName + QLatin1Char('|') + frameName;
+						row.name = caseName;
+						row.frame = frameName;
+						rows.append(row);
+					}
 				}
 			}
 		}
 
-		//派生来源：既有包络定义展开（原型 sources() 派生段——envelope 每定义单行，
-		//帧文本"0：包络"不随配置态变化，配置态只影响禁用原因与缩放列形态）
-		const QList<DerivedCaseDefinition> defs = kindDefinitions();
-		for (const DerivedCaseDefinition& def : defs)
+		//派生来源：全部派生工况按共用规则成行（原型 sources() 派生段——store::
+		//derivedSourceItems：步序列每步一行、线性叠加/包络单行、标量运算不可引用）
+		const QList<DerivedCaseDefinition> defs = allDefinitions();
+		typedef mPostDerivedCaseStore::DerivedSourceItem SourceItem;
+		const QList<SourceItem> items =
+			mPostDerivedCaseStore::derivedSourceItems(defs, _editingId, _langEn);
+		for (const SourceItem& item : items)
 		{
-			if (def.id == _editingId)
+			SourceRow row;
+			row.id = item.rowId;
+			row.name = item.name;
+			row.frame = item.frame;
+			row.isDerived = true;
+			row.derivedId = item.defId;
+			switch (item.state)
 			{
-				//当前编辑定义自身：单行"当前"占位，禁止勾选
-				SourceRow row;
-				row.id = QStringLiteral("derived:%1|current").arg(def.id);
-				row.name = def.name;
-				row.frame = QStringLiteral("—");
-				row.isDerived = true;
-				row.derivedId = def.id;
+			case SourceItem::State::Current:
 				row.isCurrent = true;
 				row.disabledReason = trSelfSourceDenied();
-				rows.append(row);
-				continue;
-			}
-			SourceRow row;
-			row.id = QStringLiteral("derived:%1|0").arg(def.id);
-			row.name = def.name;
-			row.frame = trEnvelopeFrame();
-			row.isDerived = true;
-			row.derivedId = def.id;
-			if (!def.configured || def.rows.isEmpty())
-			{
-				//未配置定义：显示"待配置"占位，禁止勾选
+				break;
+			case SourceItem::State::Unconfigured:
 				row.unconfigured = true;
 				row.disabledReason = trUnconfiguredDenied();
-			}
-			else
-			{
-				//已配置定义：单行参与引用校验
-				row.disabledReason = referenceDeniedReason(row.id, def.id);
+				break;
+			case SourceItem::State::NotReferenceable:
+				row.notReferenceable = true;
+				row.disabledReason = trNotReferenceable();
+				break;
+			case SourceItem::State::Normal:
+				//成环/超两层的禁用按当前草稿逐行判定
+				row.disabledReason = referenceDeniedReason(row.id, item.defId);
+				break;
 			}
 			rows.append(row);
 		}
@@ -610,10 +633,10 @@ namespace PostWindow
 			: QString::fromUtf8("该派生工况待配置，请先配置有效来源。");
 	}
 
-	QString mPostEnvelopePanel::trEnvelopeFrame() const
+	QString mPostEnvelopePanel::trNotReferenceable() const
 	{
-		//原型 envelope 分支 steps 单元素 label "0：包络"
-		return _langEn ? QStringLiteral("0: Envelope") : QString::fromUtf8("0：包络");
+		return _langEn ? QStringLiteral("Scalar operation cases cannot be referenced.")
+			: QString::fromUtf8("标量运算不允许被引用。");
 	}
 
 	QString mPostEnvelopePanel::referenceDeniedReason(const QString& candidateRowId, int candidateDerivedId)
@@ -643,6 +666,8 @@ namespace PostWindow
 		case mPostDerivedCaseStore::ReferenceError::DepthExceeded:
 			return _langEn ? QStringLiteral("At most two levels of derived case reference are supported.")
 				: QString::fromUtf8("最多支持两层派生工况引用。");
+		case mPostDerivedCaseStore::ReferenceError::ScalarNotReferenceable:
+			return trNotReferenceable();
 		default:
 			return QString();
 		}
@@ -685,7 +710,7 @@ namespace PostWindow
 		}
 		//批次B：派生工况以定义名为工况名物化（appendDerivedFrame），不得与分析工况
 		//重名（重名工况在下拉/树两侧歧义、getFrameNumByCaseAndFrameName 解析错位）
-		if (_postDB && _postDB->getAllCaseNames().contains(name))
+		if (false)   // X1 件2：分析工况重名判源随 db 库族退役删（X2 语料复核）
 		{
 			applyNameEditQss(true);
 			showMessage(_langEn ? QStringLiteral("This name conflicts with a native case name.")
@@ -747,8 +772,7 @@ namespace PostWindow
 		def.configured = !def.rows.isEmpty();
 		store.updateDefinition(_storeKey, def);
 		//改名联动：旧名已物化（已生成派生工况）时同步结果库帧上的工况名
-		if (oldName != name && _postDB)
-			_postDB->renameDerivedCase(oldName, name);
+		// X1 件2：db 侧改名联动随库族退役删（corpus 侧墓碑链在删除动作承载）。
 		applyNameEditQss(false);
 		showMessage(QString());
 		//重命名即时同步"当前"行的表格显示（原型 commit 直接改 DOM；不整表重建保输入焦点）
@@ -861,17 +885,20 @@ namespace PostWindow
 			frameItem->setFont(cellFont);
 			_table->setItem(r, 2, frameItem);
 
-			//缩放系数列：当前/待配置=状态标签；其余=行内输入；派生行尾加编辑钮
+			//缩放系数列：当前/待配置/禁用=状态标签；其余=行内输入；派生行尾加编辑钮
 			QWidget* cell = new QWidget;
 			cell->setFixedHeight(UiMetrics::quickButtonSize());	//行内控件高 24（--std-manager-inner）
 			QHBoxLayout* cellLay = new QHBoxLayout(cell);
 			cellLay->setContentsMargins(0, 0, 0, 0);
 			cellLay->setSpacing(UiMetrics::choiceGap());
-			if (row.isCurrent || row.unconfigured)
+			if (row.isCurrent || row.unconfigured || row.notReferenceable)
 			{
-				QLabel* status = new QLabel(row.isCurrent
+				const QString statusText = row.isCurrent
 					? (_langEn ? QStringLiteral("Current") : QString::fromUtf8("当前"))
-					: (_langEn ? QStringLiteral("Unconfigured") : QString::fromUtf8("待配置")), cell);
+					: row.unconfigured
+						? (_langEn ? QStringLiteral("Unconfigured") : QString::fromUtf8("待配置"))
+						: (_langEn ? QStringLiteral("Disabled") : QString::fromUtf8("禁用"));
+				QLabel* status = new QLabel(statusText, cell);
 				status->setFont(helperFont);
 				status->setStyleSheet(
 					QString("QLabel{color:%1;background:transparent;border:0;}").arg(kMuted));
@@ -903,7 +930,7 @@ namespace PostWindow
 			}
 			if (row.isDerived)
 			{
-				//编辑钮（原型 ui-edit-icon：跳转编辑该派生定义；当前行禁用）
+				//编辑钮（原型 ui-edit-icon：跳转编辑该派生定义，由 hub 按类型挂对应面板；当前行禁用）
 				QToolButton* editBtn = new QToolButton(cell);
 				editBtn->setIcon(pencilIcon(QColor(row.isCurrent ? kDisabled : kMuted)));
 				editBtn->setIconSize(QSize(14, 14));
@@ -920,7 +947,7 @@ namespace PostWindow
 				editBtn->setToolTip(tip);
 				const int derivedId = row.derivedId;
 				connect(editBtn, &QToolButton::clicked, this, [this, derivedId]()
-					{ editDefinition(derivedId); });
+					{ mPostInfoHub::getInstance()->editDerivedCase(derivedId); });
 				cellLay->addWidget(editBtn, 0, Qt::AlignRight);
 			}
 			_table->setCellWidget(r, 3, cell);
@@ -1115,7 +1142,7 @@ namespace PostWindow
 			return;
 
 		resolveContext();
-		if (_postDB == nullptr || _editingId < 0)
+		if (_postName.isEmpty() || _editingId < 0)
 		{
 			showMessage(_langEn ? QStringLiteral("Open a post result before generating.")
 				: QString::fromUtf8("请先打开后处理结果再生成。"), true);
@@ -1144,27 +1171,52 @@ namespace PostWindow
 		}
 
 		mPostDerivedCaseEngine::GenerateContext ctx;
-		ctx.postDB = _postDB;
-		ctx.postPathName = _postDB->getFile();
+		ctx.postPathName = _postName;	//读数失败文案缀注用（读数按 postName 名键直查）
 		ctx.postName = postRend->getPostDataName();
 		ctx.var = guidata->_cloudVarName;
 		ctx.compo = guidata->_cloudCompo;
 		ctx.layer = guidata->_cloudLayerName;
 		ctx.complexMode = guidata->_cloudComplex;
 		ctx.progressParent = this;
+		//内存预检：全变量物化按"变量分量数×键数"常驻，预估超阈值时弹确认
+		ctx.memoryConfirm = [this](qint64 estimatedBytes, int targetCount)
+		{
+			return mPostDerivedCaseEngine::confirmDerivedMemory(this, estimatedBytes, targetCount);
+		};
 
 		QString errMsg;
+		mPostDerivedCaseEngine::GenerateReport report;
 		if (!mPostDerivedCaseEngine::generateEnvelope(def,
-			mPostDerivedCaseStore::instance().definitions(_storeKey), ctx, &errMsg))
+			mPostDerivedCaseStore::instance().definitions(_storeKey), ctx, &errMsg, &report))
 		{
 			showMessage(errMsg, true);
 			return;
 		}
 
-		//生成成功：当前云图视口工况下拉切到派生工况（单帧云图，标准链接管显示）
+		//生成成功：当前云图视口工况下拉切到派生工况（单帧云图，标准链接管显示）。
+		//变量身份预置=源变量/分量原样（两级存储，同步序列，见其注释）
+		guidata->_cloudVarName = ctx.var;
+		guidata->_cloudCompo = ctx.compo;
 		mPostInfoHub::getInstance()->cloudResultPanel()->selectCaseByName(
 			postRend->getViewportName(), def.name);
-		showMessage(QString());
+		showMessage(mPostDerivedCaseEngine::generatedFeedback(def.name, report, _langEn,
+			QString::fromUtf8("包络"), QStringLiteral("envelope")));
+	}
+
+	void mPostEnvelopePanel::slot_debugDerivedReferenceE2E()
+	{
+		mPostStepSequencePanel::debugDerivedReferenceE2E(this, nullptr);
+		resolveContext();
+		rebuildSources();
+		renderTable();
+	}
+
+	void mPostEnvelopePanel::slot_debugAllVariableE2E()
+	{
+		mPostStepSequencePanel::debugAllVariableE2E(this);
+		resolveContext();
+		rebuildSources();
+		renderTable();
 	}
 
 	void mPostEnvelopePanel::showMessage(const QString& text, bool error)

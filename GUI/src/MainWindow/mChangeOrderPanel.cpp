@@ -140,7 +140,7 @@ namespace MechMainWindow
         }
 
         // 获取模型数据与网格数据
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
 
         // 获取拾取的网格部件名称

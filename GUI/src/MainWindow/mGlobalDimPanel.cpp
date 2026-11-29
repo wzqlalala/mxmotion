@@ -89,7 +89,7 @@ namespace MechMainWindow
     }
     void MechMainWindow::mGlobalDimPanel::setDefaultSize()
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData) return;
 
         mMeshData* meshdata = modelData->getMeshData();
@@ -168,7 +168,7 @@ namespace MechMainWindow
     void mGlobalDimPanel::apply()
     {
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
         if (!meshdata) return;
 

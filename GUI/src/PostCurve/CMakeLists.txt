@@ -41,7 +41,7 @@ target_compile_definitions(PostCurve PRIVATE "POSTCURVE_LIB")
 
 list(APPEND _depend_library ${CurrentModel}PreData ${CurrentModel}Common)   #Common：mDrawingOptions 自绘标题栏基类 mFramelessDialog
 list(APPEND _runtimes_libraries
-	Qt5::Core Qt5::Gui Qt5::Widgets Qt5::OpenGL MxFunctions PlotView Qwt MechModelData PostData PostCommon MxRenderLib  # ModelData->MechModelData：本工作区 Basic 仓 target 带 Mech 前缀
+	Qt5::Core Qt5::Gui Qt5::Widgets Qt5::OpenGL MxFunctions PlotView Qwt ModelData PostData PostCommon MxRenderLib
 	#表达式求值（定义曲线-数学运算来源）已改用模块内自研 mCurveMathExpression/mCurveMathFunctions，无第三方依赖
 	CommonWidgets   #参数栏折叠分组控件（前处理/后处理/曲线三方样式单一来源）
 	GUIFoundation   #曲线树分支虚线（PaintDashBranches，与视图树/前处理树同源）

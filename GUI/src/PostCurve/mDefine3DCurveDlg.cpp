@@ -1,5 +1,6 @@
 #include "mDefine3DCurveDlg.h"
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 #include "m3DPlotDataParser.h"
 #include "mCurveExpressionEvaluator.h"
 #include "CurveCore/mCurveDocController.h"
@@ -144,7 +145,9 @@ namespace PostCurve
     // =============================================================================
 
     mDefine3DCurveDlg::mDefine3DCurveDlg(QWidget* parent)
-        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //不置顶：盖在软件窗口之上靠挂主窗口为父的所有者关系（取父见 showInstance）；
+        //WindowStaysOnTopHint 是全桌面置顶，会压到其他程序上
+        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         buildUi();
         resize(1000, 560);
@@ -174,23 +177,7 @@ namespace PostCurve
     {
         //父窗口须为真正的顶层主窗口：沿父链走到顶层；顶层不是 QMainWindow 时
         //兜底取应用主窗口（同 mCreate3DPlotDlg 的取父策略）
-        QWidget* host = parent;
-        while (host && host->parentWidget())
-            host = host->parentWidget();
-        if (!qobject_cast<QMainWindow*>(host))
-        {
-            const QWidgetList tops = QApplication::topLevelWidgets();
-            for (QWidget* w : tops)
-            {
-                if (qobject_cast<QMainWindow*>(w))
-                {
-                    host = w;
-                    break;
-                }
-            }
-        }
-        if (!host)
-            host = parent;
+        QWidget* host = dlgHostWindow(parent);
 
         if (!_instance)
             _instance = new mDefine3DCurveDlg(host);
@@ -507,11 +494,16 @@ namespace PostCurve
         _browseBtn = new QPushButton(QStringLiteral("浏览..."), page);
         _browseBtn->setAutoDefault(false);
         _browseBtn->setFixedHeight(24);
+        //整条共用一份（修订九）：按钮 tooltip 明示共用口径与换文件代价
+        _browseBtn->setToolTip(QStringLiteral(
+            "数据文件为整条对象共用：X/Y/Z 各侧分量列均取自同一文件；"
+            "更换文件将清空各侧已选分量列"));
         fileRow->addWidget(_browseBtn);
         _fileEdit = new QLineEdit(page);
         _fileEdit->setReadOnly(true);
         _fileEdit->setFixedHeight(24);
-        _fileEdit->setPlaceholderText(QStringLiteral("选择 CSV 或文本数据文件"));
+        _fileEdit->setPlaceholderText(
+            QStringLiteral("选择 CSV 或文本数据文件（整条对象共用一份）"));
         fileRow->addWidget(_fileEdit, 1);
         connect(_browseBtn, &QPushButton::clicked, this, &mDefine3DCurveDlg::onBrowseClicked);
         lay->addLayout(fileRow);
@@ -583,7 +575,9 @@ namespace PostCurve
         lay->addWidget(_exprEdit);
 
         //计算器键盘（照截图 4 行 12 列；按键光标处插入，←=退格；
-        //向量级函数与子对话框类按键本期未支持，置灰带 tooltip）
+        //R63 起积分/微分/freq/PSD/[FFT]/FFTφ/RFPφ 已启用（插入函数调用串，
+        //对齐官方 Templex 语义）；滤波.../[RFI]/拟合.../曲线.../加密.../希尔伯特/
+        //函数... 仍为占位键置灰带 tooltip）
         QGridLayout* grid = new QGridLayout();
         grid->setSpacing(6);
         const QString disabledTip = QStringLiteral("本期未支持");
@@ -597,9 +591,12 @@ namespace PostCurve
             QStringLiteral("插入自变量 x"));
         addKeypadButton(grid, 0, 6, 1, 1, QStringLiteral("sin"), QStringLiteral("sin("), true, QString());
         addKeypadButton(grid, 0, 7, 1, 1, QStringLiteral("ln"), QStringLiteral("ln("), true, QString());
-        addKeypadButton(grid, 0, 8, 1, 1, QStringLiteral("积分"), QString(), false, disabledTip);
-        addKeypadButton(grid, 0, 9, 1, 1, QStringLiteral("freq"), QString(), false, disabledTip);
-        addKeypadButton(grid, 0, 10, 1, 1, QStringLiteral("PSD"), QString(), false, disabledTip);
+        addKeypadButton(grid, 0, 8, 1, 1, QStringLiteral("积分"), QStringLiteral("integral("), true,
+            QStringLiteral("插入 integral(indep, dep)（累积梯形向量，R63 官方口径）"));
+        addKeypadButton(grid, 0, 9, 1, 1, QStringLiteral("freq"), QStringLiteral("freq("), true,
+            QStringLiteral("插入 freq(vector)（频率向量，长度=≥N 最小 2 的幂）"));
+        addKeypadButton(grid, 0, 10, 1, 1, QStringLiteral("PSD"), QStringLiteral("psd("), true,
+            QStringLiteral("插入 psd(time, amplitude)（周期图功率谱密度，R63 官方口径）"));
         addKeypadButton(grid, 0, 11, 1, 1, QStringLiteral("滤波..."), QString(), false, disabledTip);
         //行1（y 键插入自变量 y：四类型 Z 侧开放（网格类网格求值/曲线逐点配对），
         //动态启停见 refreshYKeyState——启用态随活动向量侧刷新，其余侧置灰带
@@ -612,8 +609,10 @@ namespace PostCurve
             QStringLiteral("自变量 y 仅 Z 侧数学来源支持"));
         addKeypadButton(grid, 1, 6, 1, 1, QStringLiteral("cos"), QStringLiteral("cos("), true, QString());
         addKeypadButton(grid, 1, 7, 1, 1, QStringLiteral("exp"), QStringLiteral("exp("), true, QString());
-        addKeypadButton(grid, 1, 8, 1, 1, QStringLiteral("微分"), QString(), false, disabledTip);
-        addKeypadButton(grid, 1, 9, 1, 1, QStringLiteral("[FFT]"), QString(), false, disabledTip);
+        addKeypadButton(grid, 1, 8, 1, 1, QStringLiteral("微分"), QStringLiteral("derivative("), true,
+            QStringLiteral("插入 derivative(indep, dep)（二阶中心差分，R63 官方口径）"));
+        addKeypadButton(grid, 1, 9, 1, 1, QStringLiteral("[FFT]"), QStringLiteral("fftmag("), true,
+            QStringLiteral("插入 fftmag(vector[, normalize])（全长双边幅值谱，缺省不除 N）"));
         addKeypadButton(grid, 1, 10, 1, 1, QStringLiteral("[RFI]"), QString(), false, disabledTip);
         addKeypadButton(grid, 1, 11, 1, 1, QStringLiteral("拟合..."), QString(), false, disabledTip);
         //行2
@@ -625,8 +624,10 @@ namespace PostCurve
         addKeypadButton(grid, 2, 5, 1, 1, QStringLiteral(")"), QStringLiteral(")"), true, QString());
         addKeypadButton(grid, 2, 6, 1, 1, QStringLiteral("tan"), QStringLiteral("tan("), true, QString());
         addKeypadButton(grid, 2, 7, 1, 1, QStringLiteral("log"), QStringLiteral("log("), true, QString());
-        addKeypadButton(grid, 2, 8, 1, 1, QStringLiteral("FFTφ"), QString(), false, disabledTip);
-        addKeypadButton(grid, 2, 9, 1, 1, QStringLiteral("RFPφ"), QString(), false, disabledTip);
+        addKeypadButton(grid, 2, 8, 1, 1, QStringLiteral("FFTφ"), QStringLiteral("fftphase("), true,
+            QStringLiteral("插入 fftphase(vector)（FFT 相位谱，弧度）"));
+        addKeypadButton(grid, 2, 9, 1, 1, QStringLiteral("RFPφ"), QStringLiteral("frfphase("), true,
+            QStringLiteral("插入 frfphase(input, output)（FRF 相位，弧度）"));
         addKeypadButton(grid, 2, 10, 1, 1, QStringLiteral("曲线..."), QString(), false, disabledTip);
         //行3
         addKeypadButton(grid, 3, 0, 1, 1, QStringLiteral("←"), QStringLiteral("\b"), true,
@@ -1090,7 +1091,9 @@ namespace PostCurve
             if (e.filePath.isEmpty())
             {
                 _fileEdit->clear();
-                _fileEdit->setToolTip(QString());
+                //空路径 tooltip 同占位符口径（有路径=完整路径回显不变）
+                _fileEdit->setToolTip(QStringLiteral(
+                    "数据文件为整条对象共用：X/Y/Z 各侧分量列均取自同一文件"));
             }
             else
             {
@@ -1618,6 +1621,21 @@ namespace PostCurve
         if (path.isEmpty())
             return;   //取消选择不清空既有回显
         Define3DEntry& e = _entries[_current];
+        //文件行整条共用一份（修订九）：换不同文件=确认框+全侧分量列复位——
+        //列下标不得跨文件静默沿用（列数够时原样保留会静默指向新文件=拼装）；
+        //同路径重选=仅重解析+越界复位，列选择保留（内容更新后重读不丢选择）
+        const bool fileChanged = (path != e.filePath);
+        if (fileChanged)
+        {
+            bool anyComponent = false;
+            for (int i = 0; i < kVecCount && !anyComponent; ++i)
+                anyComponent = e.sides[i].component >= 0;
+            if (anyComponent && QMessageBox::warning(this, QStringLiteral("提示"),
+                QStringLiteral("更换数据文件将清空各向量侧已选分量列"
+                    "（一条曲线共用同一数据文件）。是否继续？"),
+                QStringLiteral("取消"), QStringLiteral("继续"), QString(), 1, 0) != 1)
+                return;   //取消：条目零变化，既有回显保持
+        }
         e.filePath = path;
         e.fileParsed = false;
         e.fileInvalid = false;
@@ -1629,11 +1647,12 @@ namespace PostCurve
         else
             mCurveDocController::getInstance()->reportWarning(
                 QStringLiteral("定义曲线：数据文件解析失败——%1").arg(err));
-        //新文件列数变少时失效的分量选择复位为未选
+        //换不同文件=各向量侧分量列一律复位为未选（显式重选，应用侧既有
+        //「未选择分量列」红字兜底）；同路径重选=列数变少时失效的选择复位
         const int colCount = e.fileParsed ? e.parsed.columnNames.size() : 0;
         for (int i = 0; i < kVecCount; ++i)
         {
-            if (e.sides[i].component >= colCount)
+            if (fileChanged || e.sides[i].component >= colCount)
                 e.sides[i].component = -1;
         }
         loadSideToPanel();

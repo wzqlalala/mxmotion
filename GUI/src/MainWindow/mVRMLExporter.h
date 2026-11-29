@@ -2,7 +2,7 @@
 
 
 #include "mmainwindow_global.h"
-namespace MechModelData
+namespace ModelData
 {
     class mModelData;
 }

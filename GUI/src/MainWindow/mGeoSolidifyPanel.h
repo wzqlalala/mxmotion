@@ -1,5 +1,4 @@
 #pragma once
-#include "mGeoDevPreviewGate.h" //【GUI 门控】实体化 V2 依赖未推送 API
 #include "mGeoDirectModelingTypes.h" //【直模引擎化·S11】缺失面分组契约
 
 //解决中文乱码
@@ -121,6 +120,8 @@ namespace MechMainWindow
         //间距控件
         MxFunctions::mCalcLineEdit* maxGapSize;
         MxFunctions::mCalcLineEdit* minGapSize;
+        QLabel* maxGapUnit;
+        QLabel* minGapUnit;
         
         //缺失面控件
         MxFunctions::mCalcLineEdit* faceTolerance;
@@ -133,9 +134,6 @@ namespace MechMainWindow
         QVector<EventDispatcher::mGeoMissingFaceGroup> m_engineMissingFaceGroups;
 
         //MGeoCommand::mGeoCommandSurfaceEditOfPinHole* mGeoMissingFaces = nullptr; //【OCC摘除·S10/P0-1 终局2】退役类型/using（操作在恒0门控或死代码内）
-#if MXGUI_HAS_SOLIDIFY_V2
-        //std::vector<MGeoCommand::mGeoCommandSurfaceEditOfPinHole::PinHoleGroup> missingFacesGroups; //【OCC摘除·S10/P0-1 终局2】退役类型/using（操作在恒0门控或死代码内）
-#endif // missingFacesGroups
 
         //逆向建模控件
         QRadioButton* reverseSourceFileRadio = nullptr;
@@ -147,9 +145,6 @@ namespace MechMainWindow
         QCheckBox* reverseGenStepChk = nullptr;
         QCheckBox* reverseCreatePartChk = nullptr;
         QPushButton* reverseConvertBtn = nullptr;
-#if MXGUI_HAS_SOLIDIFY_V2
-        //MGeoCommand::mGeoCommandSolidOfStlToStep* mGeoReverseCmd = nullptr; //【OCC摘除·S10/P0-1 终局2】退役类型/using（操作在恒0门控或死代码内）
-#endif // mGeoReverseCmd
         int reverseTaskId = -1;
 
 

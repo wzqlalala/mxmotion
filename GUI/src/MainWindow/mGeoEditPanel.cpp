@@ -47,6 +47,7 @@
 
 #include <QMenu>
 #include <QHash>
+#include <QHBoxLayout>
 
 #include <mViewportModelManager.h>
 #include "mGeoManager.h"
@@ -210,8 +211,13 @@ namespace MechMainWindow
 
 
         m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(shortEdgeMaxLenUnit, shortEdgeMaxLen));
-        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(sharpEdgeMaxAngleUnit, sharpEdgeMaxAngle));
-        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(smallFaceMaxAreaUnit, smallFaceMaxArea));
+        //【类别修正】锐边"最大棱角"是角度（°，提交走 getDefaultValue(Angle)），
+        // 原误注册进长度表——切长度单位时标签被改成"m"、数值按长度比换算
+        //（提交与显示口径随即错位）。移入角度表。
+        m_AngleLabels.append(QPair<QLabel*, mCalcLineEdit*>(sharpEdgeMaxAngleUnit, sharpEdgeMaxAngle));
+        //【不注册】小面"最大面积"单位为 mm²（面积量纲）：单位系统无面积
+        // 单位，无法同步；且提交侧按原始 mm² 直传，进长度表会导致显示换算
+        // 与提交错位。标签固定 mm²。
         m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(smallFaceMaxWidthUnit, smallFaceMaxWidth));
     }
 
@@ -257,10 +263,6 @@ namespace MechMainWindow
 
 	FeaturePick mGeoEditPanel::getPickType(QString type)
 	{
-		if (GeoCancelTrimFace == currentFeature)
-		{
-			return FeaturePick::ExternalCutEdge;
-		}
 		if (type.compare("几何点分割") == 0)
 		{
 
@@ -315,6 +317,8 @@ namespace MechMainWindow
 
         spPickTable->setVisible(false);
         geoPickWidget_2->setVisible(false);
+        //外部/内部单选行仅取消裁剪面显示，其余功能统一隐藏（未入布局前避免浮在面板左上角）
+        trimRadioRow->setVisible(false);
         pickObjTable->setVisible(true);
         //部分分支（开放边、微小实体等）会隐藏拾取行，切换功能时统一恢复，需要的分支会再自行隐藏
         geoPickWidget->setVisible(true);
@@ -396,18 +400,19 @@ namespace MechMainWindow
         }
         if (GeoCancelTrimFace == type)
         {
-            geoPickWidget->pickLabel->setText("外部剪裁边");
-            geoPickWidget_2->pickLabel->setText("内部剪裁边");
-
+            //单拾取列表 + 外部/内部单选：确认时按当前单选类型执行
             geoPickWidget->pickObjTypeCombo->addItem("几何线");
-            geoPickWidget_2->pickObjTypeCombo->addItem("几何线");
 
-            m_FoldSections[13]->insertRow(0, spPickTable);
-            m_FoldSections[13]->insertRow(0, geoPickWidget_2);
             m_FoldSections[13]->insertRow(0, pickObjTable);
             m_FoldSections[13]->insertRow(0, geoPickWidget);
-            spPickTable->setVisible(true);
-            geoPickWidget_2->setVisible(true);
+            m_FoldSections[13]->insertRow(0, trimRadioRow);
+            trimRadioRow->setVisible(true);
+
+            //默认外部模式；上次停留在内部时切回触发单选同步（延伸/保持点行随之显隐）
+            externalTrimRadio->setChecked(true);
+            geoPickWidget->pickLabel->setText("外部剪裁边");
+            extendChkBox->setVisible(true);
+            keepVertexChkBox->setVisible(true);
 
             displayAfterInsertFolds({ 13 });
             geoPickWidget->setPickModeByCombo(geoPickWidget->pickObjTypeCombo);
@@ -710,20 +715,53 @@ namespace MechMainWindow
         }
 
         //清空干涉结果的渲染
-        if (!InterferName.isEmpty())
+        clearInterferenceDisplay();
+
+
+
+    }
+
+    //移除干涉检查结果渲染
+    void mGeoEditPanel::clearInterferenceDisplay()
+    {
+        if (InterferName.isEmpty())
         {
-            //几何体
-            getCVM->getPreRenderWidget()->GetBeamSystem()->deleteSetSymbol(InterferName);
-
-            //几何面
-            auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
-            symbolController->deleteSymbol({ InterferName });
-
-            InterferName = "";
+            return;
         }
 
+        //先复位再删渲染：删除引发的回调不能再进一次清除
+        QString symbolName = InterferName;
+        InterferName = "";
 
+        if (getCVM == nullptr || getCVM->getPreRenderWidget() == nullptr)
+        {
+            return;
+        }
 
+        auto* preRenderWidget = getCVM->getPreRenderWidget();
+
+        //几何体：红色三角网格是 BeamSystem 渲染实体，按名删除
+        if (auto* beamSystem = preRenderWidget->GetBeamSystem())
+        {
+            beamSystem->deleteSetSymbol(symbolName);
+        }
+
+        //几何面：红色交线符号；deleteSymbol 只摘数据，必须 UpdateAllSymbol
+        //重编译才真正下屏（此前缺这步，导致取消后红线符号一直留在视口里）
+        if (auto* symbolController = preRenderWidget->GetSymbolController())
+        {
+            symbolController->deleteSymbol({ symbolName });
+            symbolController->UpdateAllSymbol();
+        }
+
+        preRenderWidget->updatePaint();
+    }
+
+    //参数面板被切走（setMainWidget 隐藏旧面板）即清干涉结果渲染
+    void mGeoEditPanel::hideEvent(QHideEvent* event)
+    {
+        clearInterferenceDisplay();
+        mGeoPanelBase::hideEvent(event);
     }
 
 	//初始化分割面界面控件
@@ -1274,6 +1312,32 @@ namespace MechMainWindow
 	{
 		keepVertexChkBox = new QCheckBox("保持点", this);
 		extendChkBox = new QCheckBox("延伸", this);
+
+		//外部/内部单选：确认时按当前类型对单拾取列表执行
+		externalTrimRadio = new QRadioButton("外部", this);
+		internalTrimRadio = new QRadioButton("内部", this);
+		externalTrimRadio->setChecked(true);
+
+		trimRadioRow = new QWidget(this);
+		trimRadioRow->setVisible(false);
+		QHBoxLayout* trimRadioLayout = new QHBoxLayout(trimRadioRow);
+		trimRadioLayout->setContentsMargins(0, 0, 0, 0);
+		trimRadioLayout->setSpacing(MxFunctions::UiMetrics::rowGap());
+		trimRadioLayout->addWidget(externalTrimRadio);
+		trimRadioLayout->addWidget(internalTrimRadio);
+		trimRadioLayout->addStretch();
+
+		connect(internalTrimRadio, &QRadioButton::toggled, this, [this](bool checked) {
+			if (GeoCancelTrimFace != currentFeature)
+			{
+				return;
+			}
+			//单列表不切换：仅提示当前类型；延伸/保持点为外部专用参数（内部模式引擎不读）
+			geoPickWidget->pickLabel->setText(checked ? "内部剪裁边" : "外部剪裁边");
+			extendChkBox->setVisible(!checked);
+			keepVertexChkBox->setVisible(!checked);
+			setGeoHighlight(pickObjTable, geoPickWidget->strPickType);
+			});
 
 		QPushButton* cancelTrimCancelBtn = new QPushButton("取消", this);
 		QPushButton* cancelTrimOkBtn = new QPushButton("确认", this);
@@ -2749,94 +2813,53 @@ namespace MechMainWindow
 	{
 		try
 		{
-            // 外部裁剪边
-            std::vector<uint64_t> geoExternalIds;
-            // 内部裁剪边
-            std::vector<uint64_t> geoInternalIds;
+			//单列表：按当前单选类型执行（外部=ByTrimLines，内部=ByInternalLines）
+			bool isInternal = internalTrimRadio->isChecked();
 
-            std::set<int> externalIds = GetTableIdsUseSet();
-            geoExternalIds.reserve(externalIds.size());
-            for (int id : externalIds) {
-                geoExternalIds.push_back(static_cast<uint64_t>(id));
-            }
-            geoInternalIds.reserve(spPickTable->rowCount());
-			for (int i = 0; i < spPickTable->rowCount(); ++i)
-			{
-				QString strId = spPickTable->item(i, 0)->text();
-				strId = strId.mid(strId.lastIndexOf(":") + 1);
-				int id = strId.toInt();
-                geoInternalIds.push_back(static_cast<uint64_t>(id));
-			}
-			if (geoExternalIds.empty() && geoInternalIds.empty())
+			std::set<int> geoIdsSet = GetTableIdsUseSet();
+			if (geoIdsSet.empty())
 			{
 				return;
 			}
 
-            EventDispatcher::mGeoCancelTrimFaceRequest req;
-
-			if (geoExternalIds.size() > 0)
-			{
-                req.geoIds = geoExternalIds;
-                req.isExtend = extendChkBox->isChecked();
-                req.isKeepVer = keepVertexChkBox->isChecked();
-                req.mUntrimType = EventDispatcher::ByTrimLines;
-
-                EventDispatcher::mGeoOperationResult res = getGEOServer.geoEdit().cancelCutFace(req);
-                if (res.succeeded())
-				{
-                    int modelDataID = getCVM->getModelData()->getModelDataID();
-
-                    //将编辑成功的partID记录
-                    for (auto editpart : res.modifiedObjectIds)
-					{
-                        getGEOServer.context().PartManager()._editPart.insert(editpart.id);
-					}
-                    getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
-					geoPickWidget->clearHighlight();
-					clearTableItems(pickObjTable);
-					MxFunctions::mGlobalSignals::getInstance()->editGeoModelSignal(modelDataID);
-                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("[外部裁剪面]几何编辑成功!"));
-				}
-				else
-				{
-                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("[外部裁剪面]几何编辑失败!"));
-				}
+			std::vector<uint64_t> geoIds;
+			geoIds.reserve(geoIdsSet.size());
+			for (int id : geoIdsSet) {
+				geoIds.push_back(static_cast<uint64_t>(id));
 			}
 
-			if (geoInternalIds.size() > 0)
+			EventDispatcher::mGeoCancelTrimFaceRequest req;
+			req.geoIds = geoIds;
+			req.isExtend = extendChkBox->isChecked();
+			req.isKeepVer = keepVertexChkBox->isChecked();
+			req.mUntrimType = isInternal ? EventDispatcher::ByInternalLines : EventDispatcher::ByTrimLines;
+
+			EventDispatcher::mGeoOperationResult res = getGEOServer.geoEdit().cancelCutFace(req);
+			QString tag = isInternal ? tr("[内部裁剪面]") : tr("[外部裁剪面]");
+			if (res.succeeded())
 			{
-                req.geoIds = geoInternalIds;
-                req.isExtend = extendChkBox->isChecked();
-                req.isKeepVer = keepVertexChkBox->isChecked();
-                req.mUntrimType = EventDispatcher::ByInternalLines;
+				int modelDataID = getCVM->getModelData()->getModelDataID();
 
-                EventDispatcher::mGeoOperationResult res = getGEOServer.geoEdit().cancelCutFace(req);
-                if (res.succeeded())
+				//将编辑成功的partID记录
+				for (auto editpart : res.modifiedObjectIds)
 				{
-                    int modelDataID = getCVM->getModelData()->getModelDataID();
-
-                    //将编辑成功的partID记录
-                    for (auto editpart : res.modifiedObjectIds)
-					{
-                        getGEOServer.context().PartManager()._editPart.insert(editpart.id);
-					}
-                    getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
-					geoPickWidget->clearHighlight();
-                    clearTableItems(pickObjTable);
-					MxFunctions::mGlobalSignals::getInstance()->editGeoModelSignal(modelDataID);
-                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("[内部裁剪面]几何编辑成功!"));
+					getGEOServer.context().PartManager()._editPart.insert(editpart.id);
 				}
-				else
-				{
-                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("[内部裁剪面]几何编辑失败!"));
-				}
-               
+				getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
+				geoPickWidget->clearHighlight();
+				clearTableItems(pickObjTable);
+				MxFunctions::mGlobalSignals::getInstance()->editGeoModelSignal(modelDataID);
+				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tag + tr("几何编辑成功!"));
+			}
+			else
+			{
+				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tag + tr("几何编辑失败!"));
 			}
 
 		}
 		catch (...)
 		{
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建出错！"));
+			MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何创建出错！"));
 		}
 	}
 
@@ -2940,7 +2963,11 @@ namespace MechMainWindow
 			}
 			else
 			{
-                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何编辑失败!"));
+                    //引擎侧具体失败原因透出（找不到面/更新失败等），便于排查
+                    QString errMsg = res.message.empty()
+                        ? tr("几何编辑失败!")
+                        : QString::fromStdString(res.message);
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, errMsg);
 			}
 		}
 		catch (...)
@@ -2996,7 +3023,11 @@ namespace MechMainWindow
 			}
 			else
 			{
-                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, tr("几何编辑失败!"));
+                //引擎侧具体失败原因透出（找不到体/更新失败等），便于排查
+                QString errMsg = res.message.empty()
+                    ? tr("几何编辑失败!")
+                    : QString::fromStdString(res.message);
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, errMsg);
 			}
             ///*std::set<int> geoIds = GetTableIdsUseSet();
             //if (geoIds.empty())
@@ -3849,6 +3880,9 @@ namespace MechMainWindow
 
             QString checkType = geoPickWidget->pickObjTypeCombo->currentText();
 
+            //新一轮检查前移除上一轮结果渲染（体检查网格名随机，不清会残留）
+            clearInterferenceDisplay();
+
             EventDispatcher::mGeoInterferenceCheckRequest req;
             req.geoIds.assign(geoIds.begin(), geoIds.end());
             if (checkType == "几何面")
@@ -3878,6 +3912,15 @@ namespace MechMainWindow
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0,
                     QString::fromStdString(res.message));
                 return;
+            }
+
+            //发现干涉：信息面板同步输出检查结果（渲染高亮之外）
+            {
+                const QString summary = (checkType == "几何面")
+                    ? tr("干涉检查完成：发现%1处面干涉！")
+                    : tr("干涉检查完成：发现%1对实体干涉！");
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0,
+                    summary.arg(static_cast<int>(res.value.entries.size())));
             }
 
                 geoPickWidget->clearHighlight();

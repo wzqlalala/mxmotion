@@ -6,6 +6,7 @@
 // =============================================================================
 
 #include "mLayerManageDlg.h"
+#include "mDlgHost.h"
 #include "mCurveLayerManager.h"
 #include "CurveCore/mCurveDocController.h"
 #include "CurveCore/CurveDocument.h"
@@ -61,11 +62,7 @@ namespace PostCurve
 	void mLayerManageDlg::showInstance(QWidget* parent)
 	{
 		//父窗口沿链走到顶层主窗口（对齐 mTemplateCurveDlg 同款处理）
-		QWidget* host = parent;
-		while (host && host->parentWidget())
-			host = host->parentWidget();
-		if (!host)
-			host = parent;
+		QWidget* host = dlgHostWindow(parent);
 
 		if (!_instance)
 			_instance = new mLayerManageDlg(host);
@@ -76,7 +73,9 @@ namespace PostCurve
 	}
 
 	mLayerManageDlg::mLayerManageDlg(QWidget* parent)
-		: QDialog(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+		//不置顶：盖在软件窗口之上靠挂主窗口为父的所有者关系（取父见 showInstance）；
+		//WindowStaysOnTopHint 是全桌面置顶，会压到其他程序上
+		: QDialog(parent, Qt::Window | Qt::FramelessWindowHint)
 	{
 		//自样式弹窗：豁免 ThemeManager 整窗重发，保留自带设计稿 QSS
 		setProperty(MechMainWindow::ThemeManager::kSelfStyledProp, true);

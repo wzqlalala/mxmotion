@@ -47,8 +47,12 @@
 //                窗 Shift+左键点曲线即回填引用到激活向量侧（X=.x 整体替换，
 //                Y/yp/ym=.y 光标处插入；点击输入框可切换目标侧），也可经下方
 //                表达式构建器插入——"曲线"页选中曲线"直接插入/用于表达式"
-//                按当前向量侧补 .x/.y（函数参数格 fx 弹曲线选择器双击插入）；
-//                函数页仅可插入 Y 侧表达式（X 为单引用槽，函数调用串作 X 无效）；
+//                按当前向量侧补 .x/.y（函数参数格 fx 弹曲线选择器双击插入；
+//                自变量向量参数（indep/time/x 一类）默认取 .x，其余取 .y）；
+//                函数页两按钮在 X/Y 侧均可用：X 侧"直接插入"把函数调用串整体
+//                替换进 X 行（X 行=曲线向量引用或函数表达式，频谱惯用法
+//                X=freq(p1w1c1.y) 配 Y=fftmag(p1w1c1.y)），"用于表达式"恒落
+//                Y 表达式框；
 //                复数图目标两按钮分流：直接插入按激活向量侧直落 x/yp/ym 框
 //                （yp/ym 各为独立表达式槽，互不镜像），用于表达式只落
 //                "表达式"框（预览跟随表达式框）；
@@ -133,7 +137,7 @@ namespace PostCurve
 		int activeVector = 1;       //当前编辑向量：0 X 1 Y/yp 2 ym（复数图目标三槽，
 		                            //默认 Y=主通道；文件来源兼作四级列编辑目标侧，
 		                            //数学来源兼作插入目标）
-		QString xText;              //X 回显：文件=文件:对象/分量或结果类型；数学=曲线向量引用
+		QString xText;              //X 回显：文件=文件:对象/分量或结果类型；数学=曲线向量引用或函数表达式
 		QString yText;              //Y 回显：文件=文件:对象/分量；数学=表达式
 		QString ypText;             //复数图相位侧：文件=文件:对象/PHA|方向 回显；数学=相位表达式
 		QString ymText;             //复数图幅值侧：文件=文件:对象/MAG|方向 回显；数学=幅值表达式
@@ -307,6 +311,7 @@ namespace PostCurve
 		QString currentInsertText() const;  //当前可插入文本（函数合成串或曲线引用）
 		void insertIntoExpression(const QString& text);  //插入到表达式光标处并同步
 		void refreshPreview();          //值预览（当前条目来源数据前几个点）
+		void fitPreviewHintRow();       //值预览错误提示行行高贴合折行内容（置提示格后/列宽变化后调）
 		void refreshVectorEditability();  //向量框按来源与激活侧启停
 		void refreshValueVectorTexts(); //数值来源 X/Y 回显文本
 
@@ -348,9 +353,15 @@ namespace PostCurve
 		void rebuildValueTableView();             //数值表按当前模式整表重建（类型切换/复位）
 		void fillBarColumnFromEntry(int entryIndex); //共享表：单条目数值列回填（行不足自动扩行）
 
-		//--- 引用解析（文档结构 p页w视口c曲线.[x|y]） ---
-		bool resolveRef(const QString& ref, int* curveId, bool* isX, QString* normalized) const;
-		bool buildRefData(const QString& ref, CurveRefData* out, QString& errMsg) const;
+	//--- 引用解析（文档结构 p页w视口c曲线.[x|y]） ---
+	bool resolveRef(const QString& ref, int* curveId, bool* isX, QString* normalized) const;
+	//按引用装配求值数据（.y=曲线 x/y 数据；.x=取值横坐标、自变量同为曲线横坐标
+	//——与模板重放共用 CurveRefData::fromCurve 唯一样）
+	bool buildRefData(const QString& ref, CurveRefData* out, QString& errMsg) const;
+	//X 行数学内容装配（X 侧来源为数学）：单引用直接取其数据序列；函数表达式
+	//（freq(p1w1c1.y)、fold(freq(p1w1c1.x))/2 等）整向量求值得 X 向量——频谱类
+	//函数给自然长度的频率轴，Y 侧谱向量在其上按位配对
+	bool buildMathXData(const DefineCurveEntry& e, QVector<double>& out, QString& errMsg) const;
 
 		//--- 应用 ---
 		bool applyEntries();
@@ -383,7 +394,10 @@ namespace PostCurve
 		bool assembleSideData(const DefineCurveEntry& e, int vector, QVector<double>& out,
 			QString& errMsg) const;   //单侧按该侧来源装配取值序列
 		bool evalMathSide(const DefineCurveEntry& e, const QString& expr, QVector<double>& xs,
-			QVector<double>& out, QString& errMsg) const;   //数学表达式按采样求值（xs 入/出=实际采样）
+			QVector<double>& out, QString& errMsg,
+			const QVector<double>& xVec = QVector<double>()) const;
+		//数学表达式按采样求值（xs 入/出=实际采样）；xVec=整向量函数裸 x 实参
+		//绑定的完整 X 向量（R56，预览抽稀只作用采样不作用它；空=取 xs 兜底）
 		bool buildMixedXYData(const DefineCurveEntry& e, QVector<double>& xData,
 			QVector<double>& yData, QString& errMsg, int maxSamples = -1) const;
 		//maxSamples>1 时 X 侧采样先均匀抽点再求值（buildMathData 预览同款，
@@ -498,7 +512,7 @@ namespace PostCurve
 		QWidget* _yRowWidget = nullptr;          //向量 Y/表达式 行容器
 		QWidget* _ymRowWidget = nullptr;         //复数图 ym 行容器（仅复数图目标显示）
 		QButtonGroup* _vectorGroup = nullptr;
-		QLineEdit* _xEdit = nullptr;             //X 回显（仅数学运算来源可编辑引用）
+		QLineEdit* _xEdit = nullptr;             //X 回显（仅数学运算来源可编辑：曲线向量引用或函数表达式）
 		QLineEdit* _yEdit = nullptr;             //Y 向量（数学运算且 Y 激活时可编辑=表达式；其余置灰回显）
 		QLineEdit* _ymEdit = nullptr;            //复数图幅值侧（数学来源可编辑表达式，文件/数值来源置灰回显）
 		QRadioButton* _fileRadio = nullptr;      //来源：文件

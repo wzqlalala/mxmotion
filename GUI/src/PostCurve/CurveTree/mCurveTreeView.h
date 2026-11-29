@@ -16,9 +16,8 @@
 //   - 双击选中节点 -> 控制器选择中枢 setCurrentNodeId
 //     -> mMechMainWindow 连接 sig_currentNodeChanged -> 参数栏切换属性页；
 //     单击仅移动当前项、不产生选中阴影（防误触，见 selectionCommand）；
-//   - 筛选与选中：筛选（类型/名称）只影响可见性，可见行（含骨架节点）
-//     全部可选中并写中枢；切换筛选后原选中节点被筛掉（不可见）时清选中
-//     并写空中枢；
+//   - 数据隔离：类型筛选下仅允许集合内类型交互（骨架节点可见但不可交互）；
+//     仅允许集合内类型写中枢；切换筛选后原选中不在允许集内时清选中并写空中枢；
 //   - 反向联动：图上点选曲线/图例项写入中枢后，本树监听 sig_currentNodeChanged
 //     回选对应节点（同值短路防回环）；
 //   - 右键菜单 -> 菜单项清单按所属图表的类型声明查表（ChartTypeProfile.menus：
@@ -47,7 +46,8 @@ class mCurveDocController;   //右键菜单辅助方法签名用（实现经 mCu
 //由 mCurveBrowserWindow 顶部的筛选按钮行与搜索框驱动；
 //类型筛选时 Project/Page/Chart 骨架节点始终显示，保证树结构完整（只筛选叶子层）；
 //名称搜索时保留命中节点及其祖先链（父行被拒则整棵子树不可见）；
-//筛选只影响可见性，不改交互能力（可见行全部可选中）
+//数据隔离：类型筛选下仅允许集合内类型交互，骨架等其余节点仅显示不可交互
+//（isTypeInteractive 判定，flags/data 落实）；名称搜索不改交互能力
 class POSTCURVE_EXPORT mCurveTreeFilterProxy : public QSortFilterProxyModel
 {
 	Q_OBJECT
@@ -58,8 +58,16 @@ public:
 	void clearFilter();   //恢复显示全部
 	//名称搜索过滤：显示名称含关键字的节点及其祖先链；与类型筛选叠加生效，空串=关闭
 	void setFilterText(const QString& text);
+	//类型筛选启用时仅允许集合内类型交互（骨架节点仅显示不可交互）；
+	//空集合=完整结构树=全部可交互。判定委托控制器（图上点选与树共用同一事实源）
+	bool isTypeInteractive(int type) const;
 protected:
 	bool filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const override;
+	//数据隔离：不可交互节点剥掉可选/可编辑（点击/右键/键盘/F2/双击重命名，
+	//以及程序化 select/setCurrentIndex 一律不选中）
+	Qt::ItemFlags flags(const QModelIndex& idx) const override;
+	//不可交互节点文字置灰（禁用色），向用户明示"仅可见"
+	QVariant data(const QModelIndex& idx, int role) const override;
 private:
 	//行类型是否可通过（骨架节点不受类型筛选限制）
 	bool rowAcceptedByType(const QModelIndex& idx) const;
@@ -92,10 +100,12 @@ private:
 		//过滤代理（供筛选下拉调用 setAllowedTypes/clearFilter）
 		mCurveTreeFilterProxy* proxyModel() const;
 
-		//当前中枢选中节点已被筛选隐藏（不在代理可见行内）时，
-		//清空树选中并写空选择中枢（参数栏/图上高亮随 sig_currentNodeChanged 复位）；
-		//仍可见的节点（含骨架）选中保持，不动作
-		void clearSelectionIfFilteredOut();
+		//应用类型筛选（数据隔离口径）：显示过滤与控制器交互允许集一并切换。
+		//原选中节点类型仍在新允许集内 -> 保持它的选中；否则清选中并写空选择中枢
+		//（参数栏/图上高亮随 sig_currentNodeChanged 复位）。
+		//切换期间的树选中信号屏蔽：过滤引发的行增删会让视图擅自改选中（单选保底），
+		//选中去向只由原选中节点决定
+		void applyTypeFilter(const QSet<int>& types);
 
 protected:
 //右键菜单（按节点类型出菜单项，见类头注释）

@@ -46,10 +46,13 @@ namespace MechMainWindow
 {
 	class mImageGridComboBox;
 }
+namespace MxFunctions
+{
+	class mColorButton;   //库取色色块（QToolButton，实心色块统一用），成员指针前向声明
+}
 
 namespace PostCurve
 {
-	class mCurveColorButton;
 	class mCurveFontButton;
 	class mCurveTextButton;
 	class mCurvePenStyleCombo;
@@ -94,16 +97,17 @@ namespace PostCurve
 		QCheckBox* _headerVisibleCheck = nullptr; //表头可见（kHeaderVisible）
 		mCurveTextButton* _headerTextBtn = nullptr; //表头（kHeaderText，点击弹"编辑字符"弹窗）
 		QComboBox* _typeCombo = nullptr;       //图表类型（kChartType 0..4，setupChartTypeCombo 填充；XY/柱状/复数已接渲染，其余置灰占位）
-		mCurveColorButton* _bgColorBtn = nullptr;   //背景颜色（kBackgroundColor，高级组）
-		mCurveColorButton* _gridColorBtn = nullptr; //网格线颜色（kGridColor，高级组）
+		MxFunctions::mColorButton* _bgColorBtn = nullptr;   //背景颜色（kBackgroundColor，高级组）
+		MxFunctions::mColorButton* _gridColorBtn = nullptr; //网格线颜色（kGridColor，高级组）
 	};
 
 	//曲线属性页：标准[可见性] / 曲线标签[显示标签·标签内容·显示标签前缀·标签前缀·
 	//显示标签后缀·标签后缀] / 线条属性[线型·线条颜色·线宽·区域填充] /
 	//符号属性[符号样式]，截图03。标签内容/前缀/后缀为模板下拉（mCurveTemplateCombo：
 	//点箭头勾选来源变量按"~"拼接模板，编辑区可直接输入），文本入 kLabelText/
-	//kLabelPrefix/kLabelSuffix；取消"显示标签"则下方标签设置项置灰（截图交互），
-	//前缀/后缀开关各管其下拉可用态。标签渲染待实现（模型与编辑UI先行）；
+	//kLabelPrefix/kLabelSuffix；20261125 拍板改版为级联显隐（未勾"显示标签"整组
+	//只剩复选框，勾前缀/后缀才现出对应行，与属性编辑器曲线页同步）。
+	//标签渲染待实现（模型与编辑UI先行）；
 	//符号样式>0 即绘制符号（渲染层按 kSymbolStyle 派生，见 mCurveChartView）
 	class POSTCURVE_EXPORT mCurveSeriesPropPage : public mCurvePropPageBase
 	{
@@ -113,7 +117,7 @@ namespace PostCurve
 		void loadFromModel() override;
 	private:
 		void buildUi();
-		void updateLabelStates();   //标签设置项置灰联动（显示标签/前缀/后缀开关）
+		void updateLabelStates();   //标签设置行级联显隐联动（显示标签/前缀/后缀开关）
 		void updateSymbolRows();    //符号设置行显隐联动（选非空标记后现出颜色/密度/缩放尺寸）
 		mCurveFoldSection* _labelFold = nullptr;      //曲线标签组
 		mCurveFoldSection* _symbolFold = nullptr;     //符号属性组
@@ -125,11 +129,11 @@ namespace PostCurve
 		QCheckBox* _labelSuffixCheck = nullptr;       //显示标签后缀（kLabelSuffixVisible）
 		mCurveTemplateCombo* _labelSuffixEdit = nullptr;   //标签后缀（kLabelSuffix，模板下拉）
 		mCurvePenStyleCombo* _lineStyleCombo = nullptr; //线型（kLineStyle，TecLinePattern 0..3）
-		mCurveColorButton* _colorBtn = nullptr;       //线条颜色（kColor）
+		MxFunctions::mColorButton* _colorBtn = nullptr;       //线条颜色（kColor）
 		mCurveLineWidthCombo* _lineWidthCombo = nullptr; //线宽（kLineWidth，图标行0..3=1..4px）
 		QCheckBox* _areaFillCheck = nullptr;          //区域填充（kAreaFill）
 		mCurveSymbolStyleCombo* _symbolStyleCombo = nullptr; //符号样式（kSymbolStyle 0..9）
-		mCurveColorButton* _symbolColorBtn = nullptr; //符号颜色（kSymbolColor）
+		MxFunctions::mColorButton* _symbolColorBtn = nullptr; //符号颜色（kSymbolColor）
 		QSpinBox* _densitySpin = nullptr;             //符号密度（kSymbolDensity，1=逐点）
 		QDoubleSpinBox* _scaleSpin = nullptr;         //缩放尺寸（kSymbolScale，实际大小=基准×系数）
 	};
@@ -275,7 +279,7 @@ void applyImportedSource(const QString& filePath);
 		mCurveTextButton* _titleEdit = nullptr;  //文本（kTitle，按钮弹"编辑字符"弹窗；支持模板占位符，渲染时解析）
 		QLineEdit* _typeEdit = nullptr;          //类型（只读回显：X轴=水平，Y/Y2轴=垂直，置灰）
 		mCurveFontButton* _titleFontBtn = nullptr; //标签字体设置（kTitleFont，弹窗选择）
-		mCurveColorButton* _colorBtn = nullptr;  //颜色（kTitleColor）
+		MxFunctions::mColorButton* _colorBtn = nullptr;  //颜色（kTitleColor）
 		mCurveFoldSection* _rangeFold = nullptr; //缩放设置分组（条件行显隐用）
 		QComboBox* _scaleModeCombo = nullptr;    //缩放方式（kScaleMode：0 Linear/1 Logarithmic/2 dB20/3 dB10）
 		QLabel* _dbRefLabel = nullptr;           //参考值行标签（文本随缩放方式切换 dB20/dB10）
@@ -301,10 +305,12 @@ void applyImportedSource(const QString& filePath);
 		mCurveFontButton* _labelFontBtn = nullptr; //刻度字体设置（kLabelFont，弹窗选择）
 	};
 
-	//图例属性页（参数栏，截图08）：标准[可见性/自动定位/图例位置(9选项，勾选自动
-	//定位时隐藏)] + 显示[边框样式(5式)/边框颜色/字体设置/引线位置/背景填充色/
-	//曲线文本色/文本颜色(自定义模式)]。X/Y 坐标编辑在弹窗专属页 mLegendEditorPropPage
-	//（两族页面编辑同一组模型键，枚举语义一致，防止两族页面写坏彼此的值）
+//图例属性页（参数栏，截图08）：标准[可见性/自动定位/图例位置(9选项，勾选自动
+//定位时隐藏)/X坐标/Y坐标(选"图内-用户自定义"时显示，画布百分比)] + 显示[边框
+//样式(5式)/边框颜色/字体设置/引线位置/背景填充色(默认|用户自定义)/选择背景色
+//(选"用户自定义"时显示)/曲线文本色/文本颜色(自定义模式)]。X/Y 坐标与弹窗专属页
+// mLegendEditorPropPage 同键共写（kPosX/kPosY，图例侧语义=画布百分比），两处入口
+//编辑同一组模型键、枚举语义一致，防止写坏彼此的值
 	class POSTCURVE_EXPORT mLegendPropPage : public mCurvePropPageBase
 	{
 		Q_OBJECT
@@ -313,20 +319,25 @@ void applyImportedSource(const QString& filePath);
 		void loadFromModel() override;
 	private:
 		void buildUi();
-		//条件行显隐：勾选自动定位->隐藏图例位置行；曲线文本色选"自定义"->显示文本颜色行
-		void updateRowStates();
-		mCurveFoldSection* _baseFold = nullptr;  //标准组（条件行显隐用）
-		mCurveFoldSection* _dispFold = nullptr;  //显示组（条件行显隐用）
-		QCheckBox* _visibleCheck = nullptr;      //可见性（kVisible）
-		QCheckBox* _autoPosCheck = nullptr;      //自动定位（kAutoPosition）
-		QComboBox* _positionCombo = nullptr;     //图例位置（kPosition 0..8：图内四角/自定义/图外四向）
-		mCurveBorderWidthCombo* _borderWidthCombo = nullptr; //边框线宽（kLegendBorderWidth：0无边框 1..4px）
-		mCurveColorButton* _borderColorBtn = nullptr; //边框颜色（kBorderColor）
-		mCurveFontButton* _fontBtn = nullptr;    //字体设置（kLegendFont，弹窗选择）
-		QComboBox* _leaderPosCombo = nullptr;    //引线位置（kLeaderPos：0左侧 1下方）
-		mCurveColorButton* _bgColorBtn = nullptr;     //背景填充色（kBgColor）
+	//条件行显隐：勾选自动定位->隐藏图例位置行；位置选"图内-用户自定义"->显示
+	//X/Y坐标行；背景填充色选"用户自定义"->显示选择背景色行；曲线文本色选
+	//"自定义"->显示文本颜色行
+	void updateRowStates();
+	mCurveFoldSection* _baseFold = nullptr;  //标准组（条件行显隐用）
+	mCurveFoldSection* _dispFold = nullptr;  //显示组（条件行显隐用）
+	QCheckBox* _visibleCheck = nullptr;      //可见性（kVisible）
+	QCheckBox* _autoPosCheck = nullptr;      //自动定位（kAutoPosition）
+	QComboBox* _positionCombo = nullptr;     //图例位置（kPosition 0..8：图内四角/自定义/图外四向）
+	QDoubleSpinBox* _xSpin = nullptr;        //X坐标（kPosX，画布百分比0-100，仅自定义位置显示）
+	QDoubleSpinBox* _ySpin = nullptr;        //Y坐标（kPosY，仅自定义位置显示）
+	mCurveBorderWidthCombo* _borderWidthCombo = nullptr; //边框线宽（kLegendBorderWidth：0无边框 1..4px）
+	MxFunctions::mColorButton* _borderColorBtn = nullptr; //边框颜色（kBorderColor）
+	mCurveFontButton* _fontBtn = nullptr;    //字体设置（kLegendFont，弹窗选择）
+	QComboBox* _leaderPosCombo = nullptr;    //引线位置（kLeaderPos：0左侧 1下方）
+	QComboBox* _bgColorModeCombo = nullptr;  //背景填充色（kBgColor：0默认=无效色 1用户自定义）
+	MxFunctions::mColorButton* _bgColorBtn = nullptr;     //选择背景色（kBgColor，用户自定义时显示）
 		QComboBox* _textColorModeCombo = nullptr; //曲线文本色（kTextColorMode：0跟随曲线颜色 1自定义）
-		mCurveColorButton* _textColorBtn = nullptr;   //文本颜色（kTextColor）
+		MxFunctions::mColorButton* _textColorBtn = nullptr;   //文本颜色（kTextColor）
 	};
 
 	//页眉属性页：标准[可见性/文本/类型(只读回显:页眉)] + 显示[一级字体设置/
@@ -349,7 +360,7 @@ void applyImportedSource(const QString& filePath);
 		mCurveFontButton* _font2Btn = nullptr;   //二级字体设置（kHeaderFont2，弹窗选择）
 		mCurveFontButton* _font3Btn = nullptr;   //三级字体设置（kHeaderFont3，弹窗选择）
 		QComboBox* _alignCombo = nullptr;        //对齐方式（kHeaderAlign：0中 1左 2右）
-		mCurveColorButton* _colorBtn = nullptr;  //颜色（kHeaderColor，已接线渲染：引擎条带逐行颜色，
+		MxFunctions::mColorButton* _colorBtn = nullptr;  //颜色（kHeaderColor，已接线渲染：引擎条带逐行颜色，
 		                                         //选中态高亮优先、未选中=模型色/无效兜底黑）
 	};
 
@@ -371,7 +382,7 @@ void applyImportedSource(const QString& filePath);
 		mCurveFontButton* _font2Btn = nullptr;   //二级字体设置（kFooterFont2，弹窗选择）
 		mCurveFontButton* _font3Btn = nullptr;   //三级字体设置（kFooterFont3，弹窗选择）
 		QComboBox* _alignCombo = nullptr;        //对齐方式（kFooterAlign：0中 1左 2右）
-		mCurveColorButton* _colorBtn = nullptr;  //颜色（kFooterColor，已接线渲染：引擎条带逐行颜色，
+		MxFunctions::mColorButton* _colorBtn = nullptr;  //颜色（kFooterColor，已接线渲染：引擎条带逐行颜色，
 		                                         //选中态高亮优先、未选中=模型色/无效兜底黑）
 	};
 
@@ -400,17 +411,21 @@ void applyImportedSource(const QString& filePath);
 		mCurveFontButton* _fontBtn = nullptr;        //字体设置（kLabelFont，弹窗选择，渲染下一期）
 		QComboBox* _labelPosCombo = nullptr;         //标签位置（kLabelPos：9宫格，默认右中）
 		mCurvePenStyleCombo* _lineStyleCombo = nullptr; //线型（kLineStyle，Qt::PenStyle）
-		mCurveColorButton* _colorBtn = nullptr;      //线条颜色（kColor，默认蓝）
+		MxFunctions::mColorButton* _colorBtn = nullptr;      //线条颜色（kColor，默认蓝）
 		mCurveLineWidthCombo* _lineWidthCombo = nullptr; //线宽（kLineWidth，1..4px图标档）
 	};
 
 	//注释属性页（截图10）：标准[可见性/名称/文本/标量值格式化(格式/精度)/附着于/
 	//附着曲线/附着点/位置] + 选项[最小化(半径/颜色)] + 显示[字体设置(kFont，弹窗
 	//选择，渲染下一期)/对齐方式/边框线宽/边框颜色(跟随曲线颜色/自定义，自定义显示
-	//选择边框颜色；视图类整行隐藏，样式同弹窗编辑器)/自动定位(策略/偏移，仅曲线类)/
+	//选择边框颜色；视图类整行隐藏，样式同弹窗编辑器)/自由定位(取消勾选显示
+	//定位策略，策略非"不重叠"再加显定位偏移；两类注释同款)/
 	//背景颜色(默认|自定义+取色)/文本颜色(默认|自定义
-	//+取色)]。名称/文本/位置/可见性/附着/最小化/自动定位/各颜色接既有模型属性；
-	//条件行由 updateConditionalRows 整行显隐
+	//+取色)]。名称/文本/位置/可见性/附着/最小化/各颜色接既有模型属性；
+	//条件行由 updateConditionalRows 整行显隐。
+	//定位交互（20261125 拍板）：自由定位默认勾选，注释位置鼠标拖到哪就是哪；
+	//取消勾选/改选策略/改偏移都是一次性命令——视图按策略算出框位写回模型
+	//（requestPositionStrategy），之后鼠标依然可拖，策略状态留作下次执行用
 	class POSTCURVE_EXPORT mAnnotationPropPage : public mCurvePropPageBase
 	{
 		Q_OBJECT
@@ -421,6 +436,7 @@ void applyImportedSource(const QString& filePath);
 		void buildUi();
 		void updateConditionalRows();   //按勾选/下拉状态刷新各条件行显隐
 		void syncPosEdit();             //位置框回显："X Y"（固定 5 位小数，空格分隔，与弹窗编辑页同语义）
+		void requestPositionStrategy(); //自由定位未勾选时按当前策略/偏移请求执行一次定位命令（排 0ms，见实现注释）
 		mCurveFoldSection* _annoFold = nullptr;        //标准分组（条件行显隐用）
 		mCurveFoldSection* _optFold = nullptr;         //选项分组
 		mCurveFoldSection* _dispFold = nullptr;        //显示分组
@@ -437,18 +453,18 @@ void applyImportedSource(const QString& filePath);
 		QLineEdit* _posEdit = nullptr;                 //位置"X Y"（kPosX/kPosY，数据坐标，空格分隔单框）
 		QCheckBox* _minimizeCheck = nullptr;           //最小化（勾选后显示半径/颜色）
 		QSpinBox* _minimizeRadiusSpin = nullptr;       //最小化半径（kMinimizeRadius）
-		mCurveColorButton* _minimizeColorBtn = nullptr; //最小化颜色（kMinimizeColor）
+		MxFunctions::mColorButton* _minimizeColorBtn = nullptr; //最小化颜色（kMinimizeColor）
 		mCurveFontButton* _fontBtn = nullptr;          //字体设置（kFont，弹窗选择，渲染下一期）
 		QComboBox* _alignCombo = nullptr;              //对齐方式（kAlign：0左 1中 2右）
 		mCurveLineWidthCombo* _borderWidthCombo = nullptr; //边框线宽（kBorderWidth：线宽样本图标1..4px）
 		QComboBox* _borderColorCombo = nullptr;        //边框颜色（kBorderMode：跟随曲线颜色/自定义，与弹窗编辑页同语义）
-		mCurveColorButton* _borderColorBtn = nullptr;  //选择边框颜色（kBorderColor，取消勾选后显示）
-		QCheckBox* _autoPosCheck = nullptr;            //自动定位（kAutoPos，勾选后显示策略/偏移）
-		QComboBox* _autoAnchorCombo = nullptr;         //自动定位策略（kAutoAnchor 0..8，"不重叠"时隐藏偏移）
-		QDoubleSpinBox* _autoOffsetSpin = nullptr;     //自动定位偏移（kAutoOffset）
+		MxFunctions::mColorButton* _borderColorBtn = nullptr;  //选择边框颜色（kBorderColor，取消勾选后显示）
+		QCheckBox* _freePosCheck = nullptr;            //自由定位（kAutoPos 取反：勾选=自由定位，取消勾选显示定位策略）
+		QComboBox* _posStrategyCombo = nullptr;        //定位策略（kAutoAnchor 0..8，首项"不重叠"；非"不重叠"时显示定位偏移）
+		QDoubleSpinBox* _posOffsetSpin = nullptr;      //定位偏移（kAutoOffset）
 		QComboBox* _bgColorCombo = nullptr;            //背景颜色（默认=无效色/自定义）
-		mCurveColorButton* _bgColorBtn = nullptr;      //选择背景颜色（kBgColor，自定义时显示）
+		MxFunctions::mColorButton* _bgColorBtn = nullptr;      //选择背景颜色（kBgColor，自定义时显示）
 		QComboBox* _textColorCombo = nullptr;          //文本颜色（默认=无效色/自定义）
-		mCurveColorButton* _textColorBtn = nullptr;    //选择文本颜色（kColor，自定义时显示）
+		MxFunctions::mColorButton* _textColorBtn = nullptr;    //选择文本颜色（kColor，自定义时显示）
 	};
 }

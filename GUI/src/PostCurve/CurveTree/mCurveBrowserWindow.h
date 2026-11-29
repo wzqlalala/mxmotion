@@ -70,6 +70,12 @@ namespace PostCurve
 		QWidget* createFilterBar();
 
 		/*
+		* 应用筛选按钮（按钮id 0~6）：树的类型过滤 + 数据隔离交互允许集
+		* （筛选按钮行点击与页下拉框切页回"全部"共用）
+		*/
+		void applyFilter(int buttonId);
+
+		/*
 		* 刷新页下拉框选项（页增删/改名/选中联动后重列曲线页，
 		* 并回显当前选中节点所属页）
 		*/

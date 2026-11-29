@@ -92,6 +92,10 @@ namespace MechMainWindow
         // 设置整个控件是否可用（置灰/恢复）
         void setPickWidgetEnabled(bool enabled);
 
+        // 子类可重写扩展自身行（重写时记得调用本类版本）
+        virtual void applyUiTokens();
+        static void applyThemeToAll();
+
     signals:
         void activatePick();                     // 请求激活拾取
         void removePickRequested(const QList<PickDisplayItem>& items); // 删除指定项
@@ -161,10 +165,9 @@ namespace MechMainWindow
         QString _roundTooltipText;
         bool _roundTooltipVisible = false;
 
-        // 公共样式常量（静态共享，减少内存）
-        static const QString lineEditBlackStyle;
-        static const QString lineEditBlueStyle;
-        static const QString lineEditRedStyle;
+        // 主行文字三态样式生成（常态 text / 空态提示 selectedText / 超限 error）：
+        // 颜色与正文字号取令牌，切主题/切档随 applyUiTokens 重发
+        static QString lineEditStateStyle(const QString& textColorHex);
 
     private:
         QList<QWidget*> _registeredPopups; // 弹窗注册表

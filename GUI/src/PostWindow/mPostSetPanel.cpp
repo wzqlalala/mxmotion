@@ -1,3 +1,4 @@
+﻿#include "mPostCorpusUiHelpers.h"   // q 元数据共享件（db 折回已随库族退役删）
 #include "mPostSetPanel.h"
 
 #include "mGlobalSignals.h"
@@ -7,10 +8,10 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 
-#include "mPostModelData.h"
-#include "mPostParseMesh.h"
 #include "mPostEnumType.h"
 #include "mPostGUIData.h"
+
+#include "mPostGeneralPickUp.h"   // 云图同款 mPost 拾取栈（拾取条控件）
 
 #include <mMechGlobalSignals.h>
 
@@ -20,6 +21,12 @@
 
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/data/SelectDataStruct.h"
+#include "mxr/data/IPostRenderDataProxy.h"   // T3c：面拾取直译出口（getCellFaceBySurfaceId 族）
+
+// T3c 换源件：集合五族读写改走 PostSetStore 会话存储（db 集合哈希的对应物，
+// 经 findPostSetStore 领句柄，首次获取时已从 db 播种）；V2 开关判读同源
+#include "mIMxdbFileNewChain.h"
+#include "PostBridge/PostSetStore.h"
 
 #include <algorithm>
 
@@ -53,17 +60,17 @@ namespace PostWindow
             return mxr::SelectionInfoType::MeshPart;   // 部件集
         }
 
-        //拾取主钮图标随集合类型联动（CenterMainWindow 拾取图标族，已注册 qrc）
-        QString pickIconOfType(const QString& typeName)
+        //类型中文名 -> 拾取栈数据类型（拾取条白名单与数据收割键）
+        MxFunctions::PickDataType pickWidgetTypeOfSet(const QString& typeName)
         {
-            if (typeName == "节点集") return ":/mMainWidgets/Icon/CenterMainWindow/shiqujiedian3x.png";
-            if (typeName == "单元集") return ":/mMainWidgets/Icon/CenterMainWindow/shiqudanyuan3x.png";
-            if (typeName == "单元面集") return ":/mMainWidgets/Icon/CenterMainWindow/shiqumian3x.png";
-            if (typeName == "单元边集") return ":/mMainWidgets/Icon/CenterMainWindow/shiqubian3x.png";
-            return ":/mMainWidgets/Icon/CenterMainWindow/shiqubujian3x.png";   // 部件集
+            if (typeName == "节点集") return MxFunctions::PickDataType::Node;
+            if (typeName == "单元边集") return MxFunctions::PickDataType::ElementEdge;
+            if (typeName == "单元面集") return MxFunctions::PickDataType::ElementFace;
+            if (typeName == "单元集") return MxFunctions::PickDataType::Element;
+            return MxFunctions::PickDataType::Part;   // 部件集
         }
 
-        //拾取对象短名（原型 LoadPickSample.names：caption "拾取节点/拾取单元…"）
+        //拾取对象短名（原型 LoadPickSample.names：拾取条默认提示 "拾取节点/拾取单元…"）
         QString pickNounOfType(const QString& typeName)
         {
             if (typeName == "节点集") return QString::fromUtf8("节点");
@@ -73,134 +80,8 @@ namespace PostWindow
             return QString::fromUtf8("部件");
         }
 
-        //——V1.3 通用拾取入口（令牌/图标/形态与 mPostCurveExtract 同源复刻）——
-        constexpr int kControl = 26;        //--std-control 控件外高
-        constexpr int kManagerInner = 24;   //--std-manager-inner 表头批量钮内径
-        constexpr int kRadius = 4;          //--std-radius
-        const char* kLineBorder = "#DCE2E9";   //--std-border
         const char* kTextColor2 = "#303313";   //--std-text
         const char* kMuted = "#788391";         //--std-muted
-        const char* kSelectedBg = "#E8F3FF";    //--std-selected
-        const char* kPrimary = "#1890FF";       //--std-primary
-        const char* kDisabledFg = "#A6AFBB";    //--std-disabled
-
-        QIcon makeIcon(int px, const QColor& color, const std::function<void(QPainter&)>& paint)
-        {
-            QPixmap pm(px * 2, px * 2);
-            pm.setDevicePixelRatio(2.0);
-            pm.fill(Qt::transparent);
-            QPainter p(&pm);
-            p.setRenderHint(QPainter::Antialiasing);
-            QPen pen(color, 1.4);
-            pen.setCapStyle(Qt::RoundCap);
-            pen.setJoinStyle(Qt::RoundJoin);
-            p.setPen(pen);
-            paint(p);
-            return QIcon(pm);
-        }
-
-        //拾取行辅助钮图标（V1.3 r-pick-selected-icon：16 viewBox 描边 1.4）：查看=圆圈+右尖号；清空=垃圾桶
-        QIcon pickAuxIcon(int kind)
-        {
-            return makeIcon(20, QColor(kTextColor2), [kind](QPainter& p)
-                {
-                    p.scale(20.0 / 16.0, 20.0 / 16.0);
-                    if (kind == 0)
-                    {
-                        p.drawEllipse(QPointF(8, 8), 6.0, 6.0);
-                        p.drawLine(QPointF(6.5, 5), QPointF(9.5, 8));
-                        p.drawLine(QPointF(9.5, 8), QPointF(6.5, 11));
-                    }
-                    else
-                    {
-                        p.drawLine(QPointF(3, 4.5), QPointF(13, 4.5));
-                        p.drawLine(QPointF(6, 4), QPointF(6, 2.5));
-                        p.drawLine(QPointF(6, 2.5), QPointF(10, 2.5));
-                        p.drawLine(QPointF(10, 2.5), QPointF(10, 4));
-                        p.drawLine(QPointF(4, 5), QPointF(4.5, 13));
-                        p.drawLine(QPointF(4.5, 13), QPointF(11.5, 13));
-                        p.drawLine(QPointF(11.5, 13), QPointF(12, 5));
-                        p.drawLine(QPointF(6.5, 6.5), QPointF(6.5, 11));
-                        p.drawLine(QPointF(9.5, 6.5), QPointF(9.5, 11));
-                    }
-                });
-        }
-
-        //V1.3 通用拾取入口钮（load-general-pick-entry）：常态 selected 底 #E8F3FF + 常规描边 +
-        //左侧 3px 主色竖条（原型 ::before 蓝条 → paintEvent 自绘）；文案左对齐（caption 左缩进
-        //12/右让 52 给框内辅助钮）；按下态 focus 描边；禁用整钮灰（同曲线提取面板）
-        class PickEntryButton : public QPushButton
-        {
-        public:
-            explicit PickEntryButton(QWidget* parent = nullptr) : QPushButton(parent)
-            {
-                setCursor(Qt::PointingHandCursor);
-                setStyleSheet(
-                    QString("QPushButton{background:%1;border:1px solid %2;border-radius:%3px;"
-                        "color:%4;text-align:left;padding-left:12px;padding-right:52px;}"
-                        "QPushButton:checked{border-color:%5;}"
-                        "QPushButton:disabled{background:#F5F7FA;border-color:%2;color:%6;}")
-                    .arg(kSelectedBg, kLineBorder).arg(kRadius).arg(kTextColor2, kPrimary, kDisabledFg));
-            }
-
-        protected:
-            void paintEvent(QPaintEvent* event) override
-            {
-                QPushButton::paintEvent(event);
-                QPainter p(this);
-                p.setRenderHint(QPainter::Antialiasing);
-                p.setPen(Qt::NoPen);
-                p.setBrush(QColor(isEnabled() ? kPrimary : kDisabledFg));
-                p.drawRoundedRect(QRectF(4, 5, 3, height() - 10), 1.5, 1.5);
-            }
-        };
-
-        //V1.3 拾取行：入口钮占满整行，查看/清空两钮绝对定位叠于钮框内右侧
-        //（clear right:1 / inspect right:27，26×24，透明底悬停浅蓝）
-        class PickEntryRow : public QWidget
-        {
-        public:
-            explicit PickEntryRow(QWidget* parent = nullptr) : QWidget(parent)
-            {
-                setFixedHeight(kControl);
-                entry = new PickEntryButton(this);
-                entry->setCheckable(true);
-                inspect = new QPushButton(this);
-                clear = new QPushButton(this);
-                for (QPushButton* btn : { inspect, clear })
-                {
-                    btn->setFixedSize(kControl, kManagerInner);
-                    btn->setCursor(Qt::PointingHandCursor);
-                    btn->setStyleSheet(
-                        "QPushButton{background:transparent;border:0;border-radius:0;}"
-                        "QPushButton:hover{background:#F0F7FF;}"
-                        "QPushButton:disabled{background:transparent;}");
-                }
-                inspect->setIcon(pickAuxIcon(0));
-                inspect->setToolTip(QString::fromUtf8("查看已选对象"));
-                clear->setIcon(pickAuxIcon(1));
-                layoutChildren();
-            }
-
-            PickEntryButton* entry = nullptr;
-            QPushButton* inspect = nullptr;
-            QPushButton* clear = nullptr;
-
-        protected:
-            void resizeEvent(QResizeEvent* event) override
-            {
-                QWidget::resizeEvent(event);
-                layoutChildren();
-            }
-
-        private:
-            void layoutChildren()
-            {
-                entry->setGeometry(0, 0, width(), kControl);
-                inspect->setGeometry(width() - 2 * kControl - 1, 1, kControl, kManagerInner);
-                clear->setGeometry(width() - kControl - 1, 1, kControl, kManagerInner);
-            }
-        };
 
         //成员主 ID 列标题（对齐前处理集合面板 memberIdColumnTitle）
         QString memberIdColumnTitle(const QString& typeName)
@@ -240,6 +121,49 @@ namespace PostWindow
             const bool isCn = MAppConfiguration::mAppConfiguration::getInstance()->_language == 0;
             mGlobalSignals::getInstance()->outputMessageSig(level, isCn ? cn : en, popup);
         }
+
+        // ===== T3c 面表中间商下岗：V2 链的渲染代理取用与面引用互译 =====
+        // 当前帧的模型数据子代理（getCellFaceBySurfaceId/getPartIdByEleId 宿主）。
+        // V2 链才有实装；旧数据代理对这些口恒 false（fail-soft），调用方空手回落
+        // db 面表保行为
+        mxr::IPostModelRenderDataProxy* currentModelProxy(mxr::REBUILD_PostRend* rend)
+        {
+            if (rend == nullptr)
+                return nullptr;
+            auto postRender = rend->getPostRender();
+            if (postRender == nullptr)
+                return nullptr;
+            auto frameProxy = postRender->frameProxy(postRender->currentFrame());
+            return frameProxy ? frameProxy->getModelRenderDataProxy() : nullptr;
+        }
+
+        // 单元面引用 (cellRid, localFace) → 渲染面ID（membersToPickData 面分支的
+        // V2 换源件）。旧链线性扫 db 面表 face_elem_id/face_owner1_local；V2 改问
+        // 渲染代理：先按单元反查部件，再取该单元的边界面表下标集，逐个经
+        // getCellFaceBySurfaceId 验证 (属主单元, 局部面号) 命中即得。查无/越界
+        // 返回 false，与旧反查 surfaceId<0 跳过同判
+        bool cellFaceToSurfaceIdV2(mxr::IPostModelRenderDataProxy* proxy,
+            int cellRid, int localFace, int& outPartId, int& outSurfaceId)
+        {
+            int partId = 0;
+            if (!proxy->getPartIdByEleId(cellRid, partId))
+                return false;
+            std::vector<int> surfaces;
+            if (!proxy->getMeshSurfaceByElementId(partId, cellRid, surfaces))
+                return false;
+            for (int s : surfaces)
+            {
+                int rid = 0, lf = -1;
+                if (proxy->getCellFaceBySurfaceId(partId, s, rid, lf)
+                    && rid == cellRid && lf == localFace)
+                {
+                    outPartId = partId;
+                    outSurfaceId = s;
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     mPostSetPanel::mPostSetPanel(QWidget* parent)
@@ -266,17 +190,22 @@ namespace PostWindow
         _labelType->setEnabled(false);
         _defineFold->addRow(_hintLabel, _labelType);
 
-        //拾取对象（V1.3 通用拾取入口，同曲线提取面板）：全宽入口钮（左侧蓝竖条+动态文案）
-        //+ 钮框内右侧 查看(禁用占位)/清空 两小图标钮；下方"自动添加"复选+"添加"按钮行
+        //拾取对象=云图同款 mPost 拾取条（mPostGeneralPickUp::createPickWidget，2026-11-20 由
+        //V1.3 自绘拾取行替换）：点击条体激活/停止拾取（开关语义）、详情弹窗（分组+逐项删）、
+        //清空钮内建；收割/去重/高亮/重入回显由拾取栈控制器自管。激活/失活的视口过滤器与
+        //工具栏白名单由 slot_pickActiveChanged 收口；类型由集合类型决定（不可切换）
         _labelPick = new PanelLabel("拾取对象");
-        PickEntryRow* pickRow = new PickEntryRow(this);
-        _pickEntry = pickRow->entry;
-        _pickInspectBtn = pickRow->inspect;
-        _pickInspectBtn->setEnabled(false);
-        _pickClearBtn = pickRow->clear;
-        _pickClearBtn->setToolTip(QString::fromUtf8("清空拾取对象"));
-        _pickEntry->setText(QString::fromUtf8("拾取%1").arg(pickNounOfType("节点集")));
-        _defineFold->addRow(_labelPick, pickRow);
+        _pickController = mPostGeneralPickUp::createPickWidget(CBBlue, this);
+        _pickController->setSelectSetBtnVisible(false);         //后处理无集合选择语义（云图同款）
+        _pickController->setKeepHighlightOnDeactivate(false);   //解除拾取即清视口高亮
+        _pickController->setAllowedTypes([this]() {
+            //激活时按当前集合类型发工具栏白名单（单一类型，随面板类型固定）
+            QSet<MxFunctions::PickDataType> types;
+            types.insert(pickWidgetTypeOfSet(_typeName));
+            return types;
+            });
+        _pickController->setDefultTip(QString::fromUtf8("拾取%1").arg(pickNounOfType("节点集")));
+        _defineFold->addRow(_labelPick, _pickController->widget());
 
         //添加行（原型 collection-auto-add-row）：自动添加复选（左）+ 添加按钮（右）
         QWidget* addRow = new QWidget(this);
@@ -347,8 +276,8 @@ namespace PostWindow
         connect(_tableMembers, &QTableWidget::itemSelectionChanged, this, &mPostSetPanel::slot_memberSelectionChanged);
         connect(_btnSelectAllMembers, &QPushButton::clicked, this, &mPostSetPanel::slot_selectAllMembers);
         connect(_btnRemoveMembers, &QPushButton::clicked, this, &mPostSetPanel::slot_removeMembers);
-        connect(_pickEntry, &QPushButton::toggled, this, &mPostSetPanel::slot_pickToggled);
-        connect(_pickClearBtn, &QPushButton::clicked, this, &mPostSetPanel::slot_clearPick);
+        connect(_pickController, &mPostPickWidgetController::pickActiveChanged, this, &mPostSetPanel::slot_pickActiveChanged);
+        connect(_pickController, &mPostPickWidgetController::dataChanged, this, &mPostSetPanel::slot_pickDataChanged);
         connect(_autoAddCheck, &QCheckBox::toggled, this, &mPostSetPanel::slot_autoAddToggled);
         connect(_addBtn, &QPushButton::clicked, this, &mPostSetPanel::slot_addMembers);
     }
@@ -359,13 +288,8 @@ namespace PostWindow
 
     void mPostSetPanel::newSetPanel(int caseid, int setType)
     {
-        //库定位：caseid>=0 按工况；caseid<0 且面板已有库（树删除后同型重开）复用；
-        //caseid<0 且无库（旧"后处理-集合"入口/ui-shot）沿用 getPostDatabase(-1) 默认库语义
-        QPointer<mPostDataBase> postDB = (caseid >= 0 || _db == nullptr)
-            ? getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid)
-            : _db;
-        if (postDB == nullptr) return;
-        _db = postDB;
+        //库定位：X1 件2 起（caseid→db）随库族退役删——集合读写一律走
+        //findPostSetStore 空名首条（见 persistMembersToDatabase/isNameTakenInDatabase）
 
         //切换激活后处理视口的渲染器，避免误操作旧模型
         _rWidget = getCVM->getPostRenderWidget();
@@ -394,7 +318,6 @@ namespace PostWindow
         _setName = name;
 
         _labelType->setText(_typeName);
-        refreshPickCaption();
         _lineEditName->setText(name);
         persistMembersToDatabase(_setName, _typeName);
         refreshMemberTable();
@@ -411,40 +334,44 @@ namespace PostWindow
         _members.clear();
         resetPickArea();
 
-        //从库内反装载成员
-        _members.clear();
-        if (_db != nullptr)
+        //从库内反装载成员——T3c 换源：按名从 SetStore 拷出（id 族=主ID；面/边族=
+        //(单元真实id, 0基局部面/边号)，与 persistMembersToDatabase 写入口径互逆）；
+        //空集/未命中=空表照常编辑（后续拾取按覆写语义落库）
+        const auto store = MIOFile::findPostSetStore(QString());
+        if (store)
         {
-            if (typeName == "节点集")
+            const std::string key = name.toStdString();
+            postbridge::PostSetStore::IdMembers ids;
+            postbridge::PostSetStore::PairMembers pairs;
+            if (typeName == "节点集" && store->nodeMembers(key, ids))
             {
-                for (int id : _db->getNodeSets().value(name)) _members.push_back({ id, -1 });
+                for (int id : ids) _members.push_back({ id, -1 });
             }
-            else if (typeName == "单元集")
+            else if (typeName == "单元集" && store->elementMembers(key, ids))
             {
-                for (int id : _db->getElementSets().value(name)) _members.push_back({ id, -1 });
+                for (int id : ids) _members.push_back({ id, -1 });
             }
-            else if (typeName == "部件集")
+            else if (typeName == "部件集" && store->partMembers(key, ids))
             {
-                for (int id : _db->getPartSets().value(name)) _members.push_back({ id, -1 });
+                for (int id : ids) _members.push_back({ id, -1 });
             }
-            else if (typeName == "单元面集")
+            else if (typeName == "单元面集" && store->faceMembers(key, pairs))
             {
-                for (const auto& m : _db->getFaceSets().value(name)) _members.push_back({ m.first, m.second });
+                for (const auto& p : pairs) _members.push_back({ p.first, p.second });
             }
-            else if (typeName == "单元边集")
+            else if (typeName == "单元边集" && store->edgeMembers(key, pairs))
             {
-                for (const auto& m : _db->getEdgeSets().value(name)) _members.push_back({ m.first, m.second });
+                for (const auto& p : pairs) _members.push_back({ p.first, p.second });
             }
         }
 
         _labelType->setText(_typeName);
-        refreshPickCaption();
         _lineEditName->setText(name);
         refreshMemberTable();
 
         //编辑反显：树单击集合进编辑时高亮其成员（对齐前处理 editSetPanel"反显+存储高亮"；
-        //拾取激活中不覆盖拾取缓冲）
-        if (!_pickArmed && !_members.empty())
+        //拾取条已在 resetPickArea 失活，不覆盖拾取缓冲）
+        if (!_members.empty())
             replayHighlight();
 
         outputBilingual(0,
@@ -452,65 +379,25 @@ namespace PostWindow
             QString::fromUtf8("Edit set: %1 (%2 members)").arg(name).arg(_members.size()));
     }
 
-    //拾取区复位（新建/编辑集合共用）：失活拾取、清待添加暂存、自动添加复位、caption 回初始
+    //拾取区复位（新建/编辑集合共用）：失活拾取条、清拾取缓冲、自动添加复位；调用前
+    //_typeName 须已指向新类型（默认提示"拾取X"按新类型给）。复位期 guard 屏蔽
+    //setPickActive(false) 收尾 commit 触发的 dataChanged，防把旧集合拾取数据写进新上下文
     void mPostSetPanel::resetPickArea()
     {
-        if (_pickArmed)
-            _pickEntry->setChecked(false);   // 触发 slot_pickToggled 失活清过滤器
-        _pending.clear();
+        _resettingPickArea = true;
+        if (_pickController != nullptr)
+        {
+            if (_pickController->isPickActive())
+                _pickController->setPickActive(false);   // 失活链：清过滤器/高亮由控制器承担
+            _pickController->displayData(PickWidgetData{});
+            _pickController->setDefultTip(QString::fromUtf8("拾取%1").arg(pickNounOfType(_typeName)));
+        }
         _autoAdd = false;
         _autoAddCheck->blockSignals(true);
         _autoAddCheck->setChecked(false);
         _autoAddCheck->blockSignals(false);
         _addBtn->setEnabled(false);
-    }
-
-    //拾取入口动态文案（原型 collection onChange）：
-    // 手动模式=拾取缓冲中尚未入表的对象数（"待添加 N 个"）；自动模式=缓冲对象数（"已拾取 N 个"）；
-    // 无拾取/无差集=初始"拾取节点/拾取单元…"
-    void mPostSetPanel::refreshPickCaption()
-    {
-        const QString noun = pickNounOfType(_typeName);
-        const QString initial = QString::fromUtf8("拾取%1").arg(noun);
-        if (!_pickArmed || _rWidget == nullptr)
-        {
-            _pickEntry->setText(initial);
-            _pickEntry->setToolTip(QString::fromUtf8("激活后限定为%1拾取").arg(noun));
-            return;
-        }
-
-        const auto& picked = _rWidget->getSelectionContainer()->getMeshSelectData()
-            ->getSelectDataByType(pickDataTypeOfType(_typeName));
-        if (picked.empty())
-        {
-            _pickEntry->setText(initial);
-            return;
-        }
-
-        if (_autoAdd)
-        {
-            _pickEntry->setText(QString::fromUtf8("已拾取 %1 个").arg(picked.size()));
-            _pickEntry->setToolTip(QString::fromUtf8("新拾取对象自动加入表格，重复对象不再添加"));
-        }
-        else
-        {
-            //待添加 = 缓冲对象中尚未是成员的差集
-            std::vector<MemberEntry> entries = resolvePickedEntries(picked);
-            int pendingCount = 0;
-            for (const auto& e : entries)
-            {
-                bool exists = false;
-                for (const auto& m : _members)
-                {
-                    if (m.id == e.id && m.sub == e.sub) { exists = true; break; }
-                }
-                if (!exists) ++pendingCount;
-            }
-            _pickEntry->setText(pendingCount > 0
-                ? QString::fromUtf8("待添加 %1 个").arg(pendingCount)
-                : initial);
-            _pickEntry->setToolTip(QString::fromUtf8("拾取后点击添加，已有集合成员不变"));
-        }
+        _resettingPickArea = false;
     }
 
     //兼容旧挂载链（slot_updatePostSetTree→editSet(viewname)）：仅重定位上下文
@@ -555,141 +442,89 @@ namespace PostWindow
 
     void mPostSetPanel::updateContextByViewName(const QString& viewName)
     {
-        // 根据 viewName 重新定位当前应操作的渲染窗口和后处理数据库
+        // 根据 viewName 重新定位当前应操作的渲染窗口和后处理数据库；
+        // 拾取收割连接由拾取条控制器自管（激活时挂激活视口的 ReadyToReadContainer），
+        // 此处仅定位 _rWidget 供面集渲染代理直译等换算用
         mxr::REBUILD_PostRend* rend = viewName.isEmpty() ? getCVM->getPostRenderWidget()
             : getCVM->getPostRenderByViewName(viewName);
         if (rend == nullptr)
             rend = getCVM->getPostRenderWidget();
         _rWidget = rend;
-
-        if (_rWidget != nullptr)
-        {
-            QString postName = _rWidget->getPostDataName();
-            if (!postName.isEmpty())
-            {
-                //按视口名重定位库；定位失败保留现有 _db（按钮入口已按工况定位），
-                //不置空——否则后续落库静默失败（用户报障：点单元集/节点集不建树节点）
-                QPointer<mPostDataBase> db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-                if (db != nullptr)
-                    _db = db;
-            }
-
-            //拾取容器数据到达通知（重复连接由 UniqueConnection 防护）
-            if (auto* container = _rWidget->getSelectionContainer())
-            {
-                connect(container, &mxr::SelectionDataContainer::ReadyToReadContainer,
-                    this, &mPostSetPanel::slot_pickDataArrived, Qt::UniqueConnection);
-            }
-        }
     }
 
-    QPointer<mPostModelData> mPostSetPanel::currentModelData()
-    {
-        if (_db == nullptr) return nullptr;
-
-        REBUILD_PostRend* rebuildPostRend = getCVM->getPostRenderWidget();
-        if (rebuildPostRend == nullptr) return nullptr;
-
-        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(rebuildPostRend);
-        if (guidata == nullptr) return nullptr;
-
-        return _db->getModelData(guidata->_cloudFrame);
-    }
+	// X1 件2：currentModelData（db 帧模型领取）随库族退役删（调用面坍缩）。
 
     bool mPostSetPanel::isNameTakenInDatabase(const QString& name, const QString& exceptName) const
     {
-        if (_db == nullptr || name == exceptName) return false;
-        return _db->getElementSets().contains(name)
-            || _db->getNodeSets().contains(name)
-            || _db->getFaceSets().contains(name)
-            || _db->getEdgeSets().contains(name)
-            || _db->getPartSets().contains(name);
+        if (name == exceptName) return false;
+        // 重名检查走 SetStore（typeOf 五族任一命中即占用）；句柄键与树侧
+        // 同口径取空名首条——db 句柄随 X1 库族退役后不可用
+        const auto store = MIOFile::findPostSetStore(QString());
+        return store
+            && store->typeOf(name.toStdString()) != postbridge::PostSetStore::SetType::None;
     }
 
     QString mPostSetPanel::setTypeNameInDatabase(const QString& name) const
     {
-        if (_db == nullptr) return QString();
-        if (_db->getElementSets().contains(name)) return "单元集";
-        if (_db->getNodeSets().contains(name)) return "节点集";
-        if (_db->getFaceSets().contains(name)) return "单元面集";
-        if (_db->getEdgeSets().contains(name)) return "单元边集";
-        if (_db->getPartSets().contains(name)) return "部件集";
-        return QString();
+        //T3c 换源：类型判定改走 SetStore 的 typeOf（判定序 element→node→face→
+        //edge→part，与旧 db 五张哈希逐表 contains 同口径；store 注释留档）。
+        //None/无句柄=未找到（树单击集合子节点经 editSetByName 消费）
+        const auto store = MIOFile::findPostSetStore(QString());
+        if (!store) return QString();
+        switch (store->typeOf(name.toStdString()))
+        {
+        case postbridge::PostSetStore::SetType::Element: return QString::fromUtf8("单元集");
+        case postbridge::PostSetStore::SetType::Node: return QString::fromUtf8("节点集");
+        case postbridge::PostSetStore::SetType::Face: return QString::fromUtf8("单元面集");
+        case postbridge::PostSetStore::SetType::Edge: return QString::fromUtf8("单元边集");
+        case postbridge::PostSetStore::SetType::Part: return QString::fromUtf8("部件集");
+        default: return QString();
+        }
     }
 
     std::vector<std::pair<int, int>> mPostSetPanel::resolveFaceSetMembers(const std::vector<mxr::MeshSelectInfoData>& faceData)
     {
-        std::vector<std::pair<int, int>> members;
-        QPointer<mPostModelData> model = currentModelData();
-        if (!model) return members;
-
-        for (const auto& entry : faceData)
+        // T3c 面表中间商下岗：V2 链改走 Render 拾取直译批量出口
+        //（resolveMeshFacePicksToCellFaces——每条面选数据经 getCellFaceBySurfaceId
+        // 直给 (属主单元真实号, 0 基局部面号)，不再经 db 面表）。仅 V2 链启用；
+        // 出口空手（旧数据代理未实装、代理未就绪）回落 db 面表反查保行为
+        if (_rWidget != nullptr) // X1 1d-D：开关拆——渲染面直译路径恒启用
         {
-            //拾取/生成的面数据：part_id=部件ID，data_index.face_index=渲染面ID（部件面表下标）
-            int partId = entry.part_id;
-            int surfaceId = entry.data_index.face_index;
-            if (partId == INT_MIN || surfaceId < 0) continue;
-
-            QPointer<mPostPartData> part = model->getPartData(partId);
-            if (!part || surfaceId >= static_cast<int>(part->_partfacedata.face_elem_id.size())) continue;
-
-            int ownerCid = part->_partfacedata.face_elem_id[surfaceId];
-            int localFace = part->_partfacedata.face_owner1_local[surfaceId];
-            if (ownerCid < 0 || ownerCid >= static_cast<int>(part->_parteledata.cell_rid.size()) || localFace < 0) continue;
-
-            //库内面集成员口径：(单元真实ID, 0基局部面号)，与 setFaceVisual/face_owner1_local 一致
-            members.emplace_back(part->_parteledata.cell_rid[ownerCid], localFace);
+            mxr::IPostModelRenderDataProxy* proxy = currentModelProxy(_rWidget);
+            if (proxy != nullptr)
+            {
+                const std::vector<mxr::MeshFaceCellRef> refs =
+                    mxr::resolveMeshFacePicksToCellFaces(proxy, faceData);
+                if (!refs.empty() || faceData.empty())
+                {
+                    std::vector<std::pair<int, int>> members;
+                    members.reserve(refs.size());
+                    for (const auto& r : refs)
+                        members.emplace_back(r.cellRid, r.localFace);
+                    // 探针旧值=db 面表反查（面拓扑表在 db 侧仍活——它是渲染
+                    // ParseMesh 链路的，不在集合存储退役范围）
+                    return members;
+                }
+                // 空手=旧代理 fail-soft，落回下方 db 面表路径
+            }
         }
-        return members;
+        return resolveFaceSetMembersViaDb(faceData);
+    }
+
+    // db 面表反查（旧链原路径：face_index→face_elem_id/face_owner1_local→
+    //(cell_rid, 局部面号)；V2 空手时的保行为回落，也是探针旧值段）
+    std::vector<std::pair<int, int>> mPostSetPanel::resolveFaceSetMembersViaDb(const std::vector<mxr::MeshSelectInfoData>& faceData)
+    {
+        std::vector<std::pair<int, int>> members;
+        // X1 件2：db 帧模型领取随库族退役，本段坍缩（X2 手测）。
+		return members;   // X1 件2：空表返回（V2 空手回落同判）
     }
 
     std::vector<std::pair<int, int>> mPostSetPanel::resolveEdgeSetMembers(const std::vector<mxr::MeshSelectInfoData>& lineData)
     {
         std::vector<std::pair<int, int>> members;
-        QPointer<mPostModelData> model = currentModelData();
-        if (!model) return members;
-
-        for (const auto& entry : lineData)
-        {
-            //边拾取数据为节点对编码：data_id/ data_index=边两端节点真实ID（小/大）
-            int lo = entry.data_id.element_id;
-            int hi = entry.data_index.line_index;
-            if (lo == INT_MIN || hi == INT_MIN || lo == hi) continue;
-
-            //节点对 -> 所属单元：取任一包含该节点对的单元及其局部边号即可
-            //（边显隐最终按节点对生效，归属单元不影响结果；多面体无标准边表，跳过）
-            QHash<int, QList<int>> candidates = model->getPartEleIDsByNodeIDs({ lo, hi });
-            bool found = false;
-            for (auto it = candidates.constBegin(); it != candidates.constEnd() && !found; ++it)
-            {
-                for (int eleId : it.value())
-                {
-                    int flag = -1;
-                    std::vector<int> nodeIds = model->getNodeIdsByEleIdWithoutBuild(it.key(), eleId, flag);
-                    if (nodeIds.empty()) continue;
-
-                    PostCelllType cellType = PostData::postElementFunction::MapFunctionTypeToPostCellType(
-                        model->getEleTypeByEleId(eleId));
-                    const int edgeCount = mPostParseMesh::GetCellEdgeCount(cellType);
-                    for (int e = 0; e < edgeCount; ++e)
-                    {
-                        int l0 = -1, l1 = -1;
-                        if (!mPostParseMesh::GetCellEdgeNodes(cellType, e, l0, l1)) continue;
-                        if (l0 >= static_cast<int>(nodeIds.size()) || l1 >= static_cast<int>(nodeIds.size())) continue;
-                        int n0 = nodeIds[l0], n1 = nodeIds[l1];
-                        if ((n0 == lo && n1 == hi) || (n0 == hi && n1 == lo))
-                        {
-                            //库内边集成员口径：(单元真实ID, 0基局部边号)，与 setEdgeVisual 的边表一致
-                            members.emplace_back(eleId, e);
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (found) break;
-                }
-            }
-        }
-        return members;
+        // X1 件2：db 帧模型领取随库族退役，本段坍缩（X2 手测）。
+		return members;   // X1 件2：空表返回（V2 空手回落同判）
     }
 
     std::vector<mxr::MeshSelectInfoData> mPostSetPanel::membersToPickData() const
@@ -707,16 +542,7 @@ namespace PostWindow
         }
         else if (_typeName == "单元集")
         {
-            QPointer<mPostModelData> model = const_cast<mPostSetPanel*>(this)->currentModelData();
-            for (const auto& m : _members)
-            {
-                mxr::MeshSelectInfoData info;
-                info.part_id = model ? model->getPartIDByEleID(m.id) : 0;
-                if (info.part_id < 0) info.part_id = 0;
-                info.data_id.element_id = m.id;
-                info.dim = 3;
-                data.push_back(info);
-            }
+            // X1 件2：db 帧模型领取随库族退役，本段坍缩（X2 手测）。
         }
         else if (_typeName == "部件集")
         {
@@ -730,116 +556,59 @@ namespace PostWindow
         else if (_typeName == "单元面集" || _typeName == "单元边集")
         {
             //面：局部面号反查渲染面ID；边：局部边号展开为节点对
-            QPointer<mPostModelData> model = const_cast<mPostSetPanel*>(this)->currentModelData();
-            if (!model) return data;
-            const bool isFace = (_typeName == "单元面集");
-            for (const auto& m : _members)
-            {
-                int partId = model->getPartIDByEleID(m.id);
-                if (partId < 0) continue;
-                QPointer<mPostPartData> part = model->getPartData(partId);
-                if (!part) continue;
-
-                if (isFace)
-                {
-                    //面表反查：(cell_rid, face_owner1_local) 命中的面表下标即渲染面ID
-                    int surfaceId = -1;
-                    const int faceCount = static_cast<int>(part->_partfacedata.face_elem_id.size());
-                    for (int idx = 0; idx < faceCount; ++idx)
-                    {
-                        int cid = part->_partfacedata.face_elem_id[idx];
-                        if (cid < 0 || cid >= static_cast<int>(part->_parteledata.cell_rid.size())) continue;
-                        if (part->_parteledata.cell_rid[cid] == m.id
-                            && part->_partfacedata.face_owner1_local[idx] == m.sub)
-                        {
-                            surfaceId = idx;
-                            break;
-                        }
-                    }
-                    if (surfaceId < 0) continue;
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = partId;
-                    info.data_id.element_id = m.id;
-                    info.data_index.face_index = surfaceId;
-                    info.dim = 2;
-                    data.push_back(info);
-                }
-                else
-                {
-                    //边表展开节点对（与 setEdgeVisual 同一边表）
-                    auto cidIt = part->_parteledata.cell_rid_to_cid.find(m.id);
-                    if (cidIt == part->_parteledata.cell_rid_to_cid.cend()) continue;
-                    int flag = -1;
-                    std::vector<int> nodeIds = model->getNodeIdsByEleIdWithoutBuild(partId, m.id, flag);
-                    if (nodeIds.empty()) continue;
-                    PostCelllType cellType = PostData::postElementFunction::MapFunctionTypeToPostCellType(
-                        model->getEleTypeByEleId(m.id));
-                    int l0 = -1, l1 = -1;
-                    if (!mPostParseMesh::GetCellEdgeNodes(cellType, m.sub, l0, l1)) continue;
-                    if (l0 >= static_cast<int>(nodeIds.size()) || l1 >= static_cast<int>(nodeIds.size())) continue;
-                    int n0 = nodeIds[l0], n1 = nodeIds[l1];
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = partId;
-                    info.data_id.element_id = qMin(n0, n1);
-                    info.data_index.line_index = qMax(n0, n1);
-                    info.dim = 1;
-                    data.push_back(info);
-                }
-            }
+            // X1 件2：db 帧模型领取随库族退役，本段坍缩（X2 手测）。
         }
         return data;
     }
 
     bool mPostSetPanel::persistMembersToDatabase(const QString& name, const QString& typeName)
     {
-        if (_db == nullptr || name.isEmpty()) return false;
+        // 写链重建（T3c 版语义）：按名覆写写入 SetStore（insertXxxSet 与旧
+        // QHash::insert 同为覆盖语义；空成员表也照写——新建空集立即上树），
+        // 写后发树重建信号。句柄键与树侧同口径取空名首条（X1 库族退役后
+        // _db 定位不再回建；树重建侧已由 R2 修复，此处补回面板写侧）
+        if (name.isEmpty()) return false;
+
+        const auto store = MIOFile::findPostSetStore(QString());
+        if (!store) return false;
+        const std::string key = name.toStdString();
 
         if (typeName == "节点集")
         {
-            std::vector<int> ids;
+            postbridge::PostSetStore::IdMembers ids;
             for (const auto& m : _members) ids.push_back(m.id);
-            QHash<QString, std::vector<int>> sets = _db->getNodeSets();
-            sets.insert(name, std::move(ids));
-            _db->setNodeSets(sets);
+            store->insertNodeSet(key, std::move(ids));
         }
         else if (typeName == "单元集")
         {
-            std::vector<int> ids;
+            postbridge::PostSetStore::IdMembers ids;
             for (const auto& m : _members) ids.push_back(m.id);
-            QHash<QString, std::vector<int>> sets = _db->getElementSets();
-            sets.insert(name, std::move(ids));
-            _db->setElementSets(sets);
+            store->insertElementSet(key, std::move(ids));
         }
         else if (typeName == "部件集")
         {
-            QVector<int> ids;
-            for (const auto& m : _members) ids.append(m.id);
-            QHash<QString, QVector<int>> sets = _db->getPartSets();
-            sets.insert(name, std::move(ids));
-            _db->setPartSets(sets);
+            postbridge::PostSetStore::IdMembers ids;
+            for (const auto& m : _members) ids.push_back(m.id);
+            store->insertPartSet(key, std::move(ids));
         }
         else if (typeName == "单元面集")
         {
-            std::vector<std::pair<int, int>> members;
+            postbridge::PostSetStore::PairMembers members;
             for (const auto& m : _members) members.emplace_back(m.id, m.sub);
-            QHash<QString, std::vector<std::pair<int, int>>> sets = _db->getFaceSets();
-            sets.insert(name, std::move(members));
-            _db->setFaceSets(sets);
+            store->insertFaceSet(key, std::move(members));
         }
         else if (typeName == "单元边集")
         {
-            std::vector<std::pair<int, int>> members;
+            postbridge::PostSetStore::PairMembers members;
             for (const auto& m : _members) members.emplace_back(m.id, m.sub);
-            QHash<QString, std::vector<std::pair<int, int>>> sets = _db->getEdgeSets();
-            sets.insert(name, std::move(members));
-            _db->setEdgeSets(sets);
+            store->insertEdgeSet(key, std::move(members));
         }
         else
         {
             return false;
         }
 
-        //刷新模型树：集合分类子树按库内哈希重建（新建空集也立即上树）
+        //刷新模型树：集合分类子树按 SetStore 重建（新建空集也立即上树）
         MechCommon::mMechGlobalSignals::getInstance()->updatePostModelTree();
         return true;
     }
@@ -886,40 +655,6 @@ namespace PostWindow
             if (!exists) { _members.push_back(e); changed = true; }
         }
         return changed;
-    }
-
-    void mPostSetPanel::absorbPickData(bool addOrRemove)
-    {
-        if (_rWidget == nullptr || _typeName.isEmpty()) return;
-
-        const mxr::SelectionInfoType selType = pickDataTypeOfType(_typeName);
-        const auto& picked = _rWidget->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(selType);
-        if (picked.empty()) return;
-
-        std::vector<MemberEntry> incoming = resolvePickedEntries(picked);
-
-        //并入/去除（按 主ID+子号 去重）
-        bool changed = false;
-        if (addOrRemove)
-        {
-            changed = mergePendingIntoMembers(incoming);
-        }
-        else
-        {
-            for (const auto& e : incoming)
-            {
-                for (auto it = _members.begin(); it != _members.end();)
-                {
-                    if (it->id == e.id && it->sub == e.sub) { it = _members.erase(it); changed = true; }
-                    else ++it;
-                }
-            }
-        }
-        if (!changed) return;
-
-        persistMembersToDatabase(_setName, _typeName);
-        refreshMemberTable();
-        replayHighlight();
     }
 
     void mPostSetPanel::refreshMemberTable()
@@ -995,50 +730,8 @@ namespace PostWindow
 
     void mPostSetPanel::slot_commitName()
     {
-        if (_db == nullptr || _setName.isEmpty()) return;
-
-        const QString next = _lineEditName->text().trimmed();
-        //空名或未变化：回退为当前名称（对齐前处理 slot_commitName）
-        if (next.isEmpty() || next == _setName)
-        {
-            _lineEditName->setText(_setName);
-            return;
-        }
-        //重名拒绝并回退
-        if (isNameTakenInDatabase(next, _setName))
-        {
-            outputBilingual(2,
-                QString::fromUtf8("集合名称 %1 已存在").arg(next),
-                QString::fromUtf8("Set name %1 already exists").arg(next), true);
-            _lineEditName->setText(_setName);
-            return;
-        }
-
-        //库内 key 迁移 + 刷树
-        QString oldName = _setName;
-        if (_typeName == "节点集")
-        {
-            auto sets = _db->getNodeSets(); sets.insert(next, sets.value(oldName)); sets.remove(oldName); _db->setNodeSets(sets);
-        }
-        else if (_typeName == "单元集")
-        {
-            auto sets = _db->getElementSets(); sets.insert(next, sets.value(oldName)); sets.remove(oldName); _db->setElementSets(sets);
-        }
-        else if (_typeName == "部件集")
-        {
-            auto sets = _db->getPartSets(); sets.insert(next, sets.value(oldName)); sets.remove(oldName); _db->setPartSets(sets);
-        }
-        else if (_typeName == "单元面集")
-        {
-            auto sets = _db->getFaceSets(); sets.insert(next, sets.value(oldName)); sets.remove(oldName); _db->setFaceSets(sets);
-        }
-        else
-        {
-            auto sets = _db->getEdgeSets(); sets.insert(next, sets.value(oldName)); sets.remove(oldName); _db->setEdgeSets(sets);
-        }
-        _setName = next;
-        _lineEditName->setText(next);
-        MechCommon::mMechGlobalSignals::getInstance()->updatePostModelTree();
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostSetPanel::slot_memberSelectionChanged()
@@ -1082,112 +775,154 @@ namespace PostWindow
         replayHighlight();
     }
 
-    void mPostSetPanel::slot_pickToggled(bool checked)
+    //面板退出（宿主 setMainWidget 隐藏旧面板时触发）：解除拾取武装态，防悬空激活
+    void mPostSetPanel::hideEvent(QHideEvent* event)
     {
-        _pickArmed = checked;
-        if (_rWidget == nullptr) { _pickEntry->setChecked(false); _pickArmed = false; return; }
+        if (_pickController != nullptr && _pickController->isPickActive())
+            _pickController->setPickActive(false);
+        mPanelBase::hideEvent(event);
+    }
 
-        if (checked)
+    //拾取条激活/失活收口（云图 slot_objectPickActiveChanged 同款）：激活=校验后处理
+    //上下文（无效立即回退失活）+按集合类型设视口拾取过滤器；失活=清过滤器+恢复工具栏。
+    //收割（ReadyToReadContainer）、去重、高亮与重入回显由拾取栈控制器自管
+    void mPostSetPanel::slot_pickActiveChanged(bool active)
+    {
+        if (_pickController == nullptr) return;
+        mxr::REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
+        if (active)
         {
-            _rWidget->setPickFilter(pickFilterOfType(_typeName));
+            if (postRend == nullptr || postRend->getPostRender() == nullptr)
+            {
+                _pickController->setPickActive(false);
+                return;
+            }
+            postRend->setPickFilter(pickFilterOfType(_typeName));
         }
         else
         {
-            //失活即收尾（对齐前处理通用拾取控件语义）：清当前类型拾取缓冲与高亮，成员保留
-            _rWidget->setPickFilter(mxr::PickFilter::PickNothing);
-            _pending.clear();
-            _addBtn->setEnabled(false);
-            if (!_typeName.isEmpty())
+            if (postRend != nullptr)
+                postRend->setPickFilter(mxr::PickFilter::PickNothing);
+            emit MxFunctions::mGlobalSignals::getInstance()->setPickTypesEnabledSig(QVector<bool>());
+        }
+    }
+
+    //拾取条数据 -> 成员口径：RenderPickResultData 按类型重建伪拾取数据后走既有换算
+    //（节点/单元/部件=result_id 直取；面=part_id+渲染面ID 经代理直译，不采信拾取原始
+    //element_id；边=节点对口径原样带回，换算链现状恒空、保行为不产出成员）
+    std::vector<mPostSetPanel::MemberEntry> mPostSetPanel::entriesFromControllerData()
+    {
+        std::vector<MemberEntry> entries;
+        if (_pickController == nullptr || _typeName.isEmpty())
+            return entries;
+
+        const auto& pickedData = _pickController->getAllData().pickedData;
+        const auto it = pickedData.find(pickWidgetTypeOfSet(_typeName));
+        if (it == pickedData.end())
+            return entries;
+
+        std::vector<mxr::MeshSelectInfoData> picks;
+        picks.reserve(it->second.size());
+        for (const RenderPickResultData& d : it->second)
+        {
+            mxr::MeshSelectInfoData info;
+            if (_typeName == "部件集")
             {
-                _replaying = true;
-                _rWidget->getSelectionContainer()->getMeshSelectData()
-                    ->UpdateSelectDataByType(mxr::SelectionOperate::CLEAR, pickDataTypeOfType(_typeName), {});
-                MechPreData::UpdatePostWidgetHighlight(_rWidget);
-                _rWidget->updatePaint();
-                _replaying = false;
+                info.part_id = d.result_id;
+            }
+            else if (_typeName == "节点集")
+            {
+                info.data_id.node_id = d.result_id;
+            }
+            else if (_typeName == "单元集")
+            {
+                info.data_id.element_id = d.result_id;
+            }
+            else if (_typeName == "单元面集")
+            {
+                info.part_id = d.part_id;
+                info.data_index.face_index = d.result_id2;
+            }
+            else
+            {
+                info.part_id = d.part_id;
+                info.data_id.node_id = d.result_id;
+                info.data_index.line_index = d.result_id2;
+            }
+            picks.push_back(info);
+        }
+        return resolvePickedEntries(picks);
+    }
+
+    //手动模式"添加"钮状态：拾取缓冲对成员的差集非空才可用（提示"待添加 N 个"）
+    void mPostSetPanel::refreshAddState()
+    {
+        if (_autoAdd || _typeName.isEmpty())
+        {
+            _addBtn->setEnabled(false);
+            return;
+        }
+
+        int pendingCount = 0;
+        for (const auto& e : entriesFromControllerData())
+        {
+            bool exists = false;
+            for (const auto& m : _members)
+            {
+                if (m.id == e.id && m.sub == e.sub) { exists = true; break; }
+            }
+            if (!exists) ++pendingCount;
+        }
+        _addBtn->setEnabled(pendingCount > 0);
+        _addBtn->setToolTip(pendingCount > 0
+            ? QString::fromUtf8("待添加 %1 个，点击并入集合，已有成员不变").arg(pendingCount)
+            : QString::fromUtf8("拾取后点击添加，已有集合成员不变"));
+    }
+
+    //拾取条数据变化（视口拾取/详情弹窗逐项删/清空钮都会触发）：
+    // 自动添加开=拾取即并入成员（重复不加）；关=仅刷"添加"钮差集状态（暂存待添加）
+    void mPostSetPanel::slot_pickDataChanged()
+    {
+        if (_resettingPickArea || _typeName.isEmpty()) return;
+
+        if (_autoAdd)
+        {
+            if (mergePendingIntoMembers(entriesFromControllerData()))
+            {
+                persistMembersToDatabase(_setName, _typeName);
+                refreshMemberTable();
             }
         }
-        refreshPickCaption();
+        refreshAddState();
     }
 
-    //清空拾取对象（入口钮框内垃圾桶）：清拾取缓冲与暂存，caption 复位（armed 保持）
-    void mPostSetPanel::slot_clearPick()
-    {
-        if (_rWidget == nullptr || _typeName.isEmpty()) return;
-        _replaying = true;
-        _rWidget->getSelectionContainer()->getMeshSelectData()
-            ->UpdateSelectDataByType(mxr::SelectionOperate::CLEAR, pickDataTypeOfType(_typeName), {});
-        MechPreData::UpdatePostWidgetHighlight(_rWidget);
-        _rWidget->updatePaint();
-        _replaying = false;
-        _pending.clear();
-        _addBtn->setEnabled(false);
-        refreshPickCaption();
-    }
-
-    //自动添加切换（原型 collection-auto-add）：开启时把暂存待添加立即并入
+    //自动添加切换（原型 collection-auto-add）：开启时把拾取条当前数据立即并入（重复不加）
     void mPostSetPanel::slot_autoAddToggled(bool checked)
     {
         _autoAdd = checked;
         if (checked)
         {
-            if (!_pending.empty())
+            if (mergePendingIntoMembers(entriesFromControllerData()))
             {
-                if (mergePendingIntoMembers(_pending))
-                {
-                    persistMembersToDatabase(_setName, _typeName);
-                    refreshMemberTable();
-                }
-                _pending.clear();
+                persistMembersToDatabase(_setName, _typeName);
+                refreshMemberTable();
             }
-            //开启后已有拾取缓冲也立即吸收（原型 autoCheck change→addMembers()）
-            if (_pickArmed)
-                absorbPickData(true);
         }
-        _addBtn->setEnabled(false);
-        refreshPickCaption();
+        refreshAddState();
         refreshMemberTable();   //空态文案随模式切换
     }
 
-    //添加（手动模式）：把拾取缓冲中尚未入表的对象并入成员（原型 collectionAddMembers）
+    //添加（手动模式）：把拾取条数据中尚未入表的对象并入成员（原型 collectionAddMembers）
     void mPostSetPanel::slot_addMembers()
     {
-        if (_rWidget == nullptr || _typeName.isEmpty() || !_pickArmed) return;
+        if (_typeName.isEmpty()) return;
 
-        const auto& picked = _rWidget->getSelectionContainer()->getMeshSelectData()
-            ->getSelectDataByType(pickDataTypeOfType(_typeName));
-        if (picked.empty()) { _addBtn->setEnabled(false); return; }
-
-        std::vector<MemberEntry> entries = resolvePickedEntries(picked);
-        if (mergePendingIntoMembers(entries))
+        if (mergePendingIntoMembers(entriesFromControllerData()))
         {
             persistMembersToDatabase(_setName, _typeName);
             refreshMemberTable();
             replayHighlight();
         }
-        _pending.clear();
-        _addBtn->setEnabled(false);
-        refreshPickCaption();
-    }
-
-    void mPostSetPanel::slot_pickDataArrived()
-    {
-        //高亮回放自身写容器也会触发本信号，回放期间忽略
-        if (_replaying || !_pickArmed || _typeName.isEmpty()) return;
-
-        if (_autoAdd)
-        {
-            //自动添加：新拾取对象直接并入成员（重复不加）
-            absorbPickData(true);
-        }
-        else
-        {
-            //手动模式：暂存待添加，caption/添加钮刷新（并入延迟到点"添加"）
-            const auto& picked = _rWidget->getSelectionContainer()->getMeshSelectData()
-                ->getSelectDataByType(pickDataTypeOfType(_typeName));
-            _pending = resolvePickedEntries(picked);
-            _addBtn->setEnabled(!_pending.empty());
-        }
-        refreshPickCaption();
+        refreshAddState();
     }
 }

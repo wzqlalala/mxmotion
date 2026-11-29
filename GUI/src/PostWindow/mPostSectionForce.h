@@ -10,7 +10,7 @@
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
-namespace MechMainWindow { }
+namespace MxFunctions { class mColorButton; }
 using namespace MechMainWindow;
 
 class QLineEdit;
@@ -19,10 +19,10 @@ class QShowEvent;
 class QHideEvent;
 class QTableWidgetItem;
 class QPushButton;
-class QToolButton;
 class QComboBox;
 class QCheckBox;
 class QLabel;
+class QToolButton;
 class QStackedLayout;
 class QTextEdit;
 
@@ -43,12 +43,10 @@ namespace MxFunctions
 
 namespace PostData
 {
-	class mPostDataBase;
 }
 
 namespace PostWindow
 {
-	class FbdColorPicker;
 	class mPostObjectEditController;
 	class mPostPickWidgetController;
 
@@ -155,17 +153,11 @@ namespace PostWindow
 		/** 构建求和节点拾取弹窗 */
 		void ensureSumNodePopup();
 
-		/** 构建颜色拾取弹窗（懒创建，按取色目标同步截面颜色或显示设置色块） */
-		void ensureColorPopup();
-
 		/** 显示设置色块点击：弹出取色（index 0-6力分量/7-13力矩分量） */
 		void slot_showDsColorPopup(int index);
 
-		/** 取色结果应用到显示设置色块（样式与颜色列表同步） */
+		/** 取色结果应用到显示设置色块（颜色列表同步+已计算时符号重绘） */
 		void applyDsSwatchColor(int index, const QColor& color);
-
-		/** 显示设置色块点击过滤（打开取色） */
-		bool eventFilter(QObject* watched, QEvent* event) override;
 
 		/** 按当前编辑截面刷新拾取进度提示（必选单元/节点交集说明）显隐 */
 		void updatePickHint();
@@ -314,7 +306,7 @@ namespace PostWindow
 		bool							_loadingWorking{ false };	//缓冲装载期间屏蔽变更通知
 
 		QPointer<mxr::REBUILD_PostRend> _postRend;			//当前后处理视口(视口删除时随QObject析构自动置空)
-		QPointer<PostData::mPostDataBase> _postDB;			//当前后处理数据库
+// X1 件2：db 成员随库族退役删。
 
 		//--------- 拾取编号弹窗 ---------
 		QWidget*						_pickPopup{};		//弹窗（Qt::Popup，点击外部自动关闭）
@@ -332,10 +324,6 @@ namespace PostWindow
 		QLabel*							_snIdsText{};		//实体编号标签
 		QLineEdit*						_snEdit{};			//节点编号输入（单个）
 		MxFunctions::mPrimaryButton*	_snOkBtn{};			//确认
-
-		//--------- 颜色拾取弹窗 ---------
-		FbdColorPicker*					_colorPicker{};		//取色弹窗（可复用控件 mFbdColorPicker）
-		int								_colorSectionId{ -1 };	//正在取色的截面id
 
 		//--------- 显示设置弹窗 ---------
 		QWidget*						_displayPopup{};	//弹窗（Qt::Popup，点击外部自动关闭）
@@ -362,12 +350,10 @@ namespace PostWindow
 		QPushButton*					_dsRestoreBtn{};	//恢复默认
 
 		//--------- 显示设置分量色块 ---------
-		QList<QLabel*>					_dsForceSwatches{};		//力分量色块（点击取色）
-		QList<QLabel*>					_dsMomentSwatches{};	//力矩分量色块
+		QList<mColorButton*>			_dsForceSwatches{};		//力分量色块（点击取色）
+		QList<mColorButton*>			_dsMomentSwatches{};	//力矩分量色块
 		QList<QColor>					_dsForceColors{};		//力分量当前颜色
 		QList<QColor>					_dsMomentColors{};		//力矩分量当前颜色
-		int								_colorTarget{ 0 };		//取色目标：0截面颜色/1显示设置色块
-		int								_dsColorIndex{ -1 };	//色块索引：0-6力分量/7-13力矩分量
 		bool							_dsBulkUpdating{ false };	//显示设置批量回填（恢复默认）期间抑制符号重建
 		bool							_hasCalcResult{ false };	//已点击计算（力/力矩仅在计算后绘制，显示设置联动重绘以此为门控）
 		int								_calcSectionId{ -1 };		//已计算结果的截面id（切换编辑截面即失效）

@@ -106,9 +106,6 @@ namespace MechMainWindow
 
 	void mGeoRemovalPanel::showFold(GeoOperationType type)
 	{
-		// 进入编辑时连接单位制切换信号（退出编辑由mInfoWindow::uneditGeometry统一断开）
-		connectUnitSystemResponse();
-
 		hideAllFold();
 		
 		//geoPickWidget->pickObjTypeCombo->clear();

@@ -27,7 +27,7 @@ namespace MechMainWindow
      *
      * 改造说明：
      * DirectModelingController 负责几何会话、精确预览与提交；DirectTool 负责箭头/圆环交互。
-         * 单面/偏置双面平移由适配器调用矩阵绘制；旋转源面通过独立接口配置到 Tool，拖动时
+     * 单面/实体平移由适配器调用矩阵绘制；旋转源面通过独立接口配置到 Tool，拖动时
      * 即时旋转、释放后更新精确预览。替换和圆角显示后台结果，不访问 Tool 私有状态。
      *
      * 重要语义：编辑框回车、箭头拖动和拖动结束都只更新预览；只有当前功能块
@@ -43,7 +43,7 @@ namespace MechMainWindow
         {
             ReplaceFace, ///< 主面 + 目标面 + 可选偏置距离。
             RotateFace,  ///< 旋转面 + 可选直线轴 + [-90°, 90°] 角度。
-            OffsetFace,  ///< 单面 + 有符号移动距离；勾选偏置后自动联动相对平面。
+            OffsetFace,  ///< 单面 + 有符号移动距离；可选整体平移该面所属实体。
             ResizeFillet ///< 单个圆角面或共享边 + 目标绝对半径。
         };
         Q_ENUM(DirectModelingType)
@@ -138,12 +138,6 @@ namespace MechMainWindow
         void slot_distanceEditingFinished();
         /** 统一预览入口：累计值先排队渲染；实体仅平移，其他操作按需请求精确结果。 */
         void updateCurrentPreview(double accumulatedValue, bool finished);
-        /** 仅供移动面界面使用；偏置启用时建立双面会话，不进入脚本 API。 */
-        bool beginMoveFaceUiOperation(int faceId, bool pairedOffset);
-        /** 已拾面后切换偏置：重新识别联动面并重建预览，失败恢复原会话。 */
-        void slot_pairedOffsetToggled(bool checked);
-        /** 显示主面和自动联动面的 ID，不向全局拾取容器追加自动选择。 */
-        void updateMoveFacePickDisplay();
 
         /*
         * 取消按钮：转发到 Controller 取消当前会话
@@ -192,8 +186,7 @@ namespace MechMainWindow
 
         // 参数输入框：用户输入的是累计/绝对参数，不是单帧拖动增量。
         QLineEdit* m_offsetDistanceEdit = nullptr;
-        // 保留原控件成员名以减少内网界面合并改动；“偏置”现在是双面同向联动，
-        // 不再代表整个实体平移。API 的 moveSolid 字段及其语义不受该控件影响。
+        // 移动面“偏置”模式：勾选后平移包含所选面的整个实体，而不是只移动该面。
         QCheckBox* m_moveSolidCheckBox = nullptr;
         QLineEdit* m_filletRadiusEdit = nullptr;
         QLineEdit* m_rotateAngleEdit = nullptr;

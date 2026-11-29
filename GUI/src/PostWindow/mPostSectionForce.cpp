@@ -1,9 +1,8 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostSectionForce.h"
-#include "mFbdColorPicker.h"
+#include "mColorButton.h"
 #include "mPostObjectEditors.h"
 #include "mPostDataManager.h"
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
 #include "mPostGUIData.h"
 #include "mIMxdbFile1.h"
 #include "mViewportModelManager.h"
@@ -22,13 +21,18 @@
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/label/mSymbolController.h"
 #include "mxr/data/SelectDataStruct.h"
+// P4-b 稳定组 T5（2026-11-15）：截面力面板的后处理数据读点（真实号到连续号的
+// 映射、按帧位移）从旧数据结构直访换源到查询接口 q（postbridge::PostCorpusQuery）。
+// q 经 findPostCorpusQuery 按面板既有的 db 句柄领取，全程只读；每处换源点旁
+// 挂一行影子探针 PANEL_PROBE 比对新旧值（MXPANEL_SHADOW 开关，收口批统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（值/节点/部件/帧四族）
 
+#include <QTimer>
 #include <QLineEdit>
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QPushButton>
-#include <QToolButton>
-#include <QTimer>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QLabel>
@@ -49,9 +53,10 @@
 #include <set>
 #include <functional>
 #include <algorithm>
+using namespace PostData;
+
 
 using namespace MechPreData;
-using namespace PostData;
 
 namespace
 {
@@ -133,6 +138,16 @@ namespace
 
 	//主操作蓝按钮（新建/计算/确认）：公共控件 mPrimaryButton（MxFunctions）
 	//分段格（求和点/计算类型/载荷类型/符号尺寸/符号位置）：公共控件 mChoiceGroup（MxFunctions）
+
+	// q 的位移三元组（MxPostStruct::Vec3，double 分量）折成 GUI 侧 QVector3D。
+	// 旧链 db 位移哈希本就是 QVector3D（投影入 db 时已折过 float），两侧
+	// 同源同精度，这一折不引入新的舍入差
+	QVector3D toQVector3D(const MxPostStruct::Vec3& v)
+	{
+		return QVector3D(static_cast<float>(v.x), static_cast<float>(v.y),
+			static_cast<float>(v.z));
+	}
+
 }
 
 namespace PostWindow
@@ -140,7 +155,6 @@ namespace PostWindow
 	mPostSectionForce::mPostSectionForce(QWidget* parent)
 		: mPanelBase(parent)
 		, _postRend(nullptr)
-		, _postDB(nullptr)
 	{
 		setupUI();
 
@@ -148,11 +162,19 @@ namespace PostWindow
 		m_foldWidgets.append(_manageFold);
 		m_foldWidgets.append(_calcFold);
 
+		//窄参数栏自适应（mPost3DResultPanel/mPostSectionCutPanel 同款，2026-11-27
+		//截面力窄栏排查）：mChoiceGroup 自绘控件 minimumSizeHint=sizeHint 不可压缩，
+		//三选项组 minHint 185 把截面定义表单最小宽顶到 293——Info dock 拖到
+		//280~293 区间时整组被折叠块右缘裁切。改 Ignored 允许随列宽收缩（选项文字
+		//窄态走省略，宽栏外观不变）
+		for (MxFunctions::mChoiceGroup* choice : findChildren<MxFunctions::mChoiceGroup*>())
+			choice->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+
 		// 切换界面语言
 		connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)), this, SLOT(slot_changeLanguage(int)));
 		slot_changeLanguage(MAppConfiguration::mAppConfiguration::getInstance()->_language);
 
-		this->setMinimumWidth(300);
+		//（原 setMinimumWidth(300) 已删，2026-11-27 窄栏裁切排查：与"Info dock 最小宽 280"矛盾，下限回归内容最小宽）
 	}
 
 	mPostSectionForce::~mPostSectionForce()
@@ -277,7 +299,7 @@ namespace PostWindow
 				controller->setPickMode(PickOne);					//求和节点=单节点覆盖式拾取
 			controller->setAllowedTypes([type]() {
 				return QSet<MxFunctions::PickDataType>{ type };	//激活时工具栏白名单仅本类型
-				});
+			});
 			controller->setDefultTip(tip);
 			//激活/失活收口（云图/向量图同款）：激活=按条类型设视口拾取过滤器（无效后
 			//处理上下文立即失活回弹）；失活=清过滤器+恢复工具栏全部拾取类型；全部失活
@@ -302,8 +324,8 @@ namespace PostWindow
 						if (!anyPickBarActive())
 							refreshCombinedHighlight();
 					}
-					});
-			};
+				});
+		};
 		//收割：拾取条数据 → 编辑缓冲（V1.3 契约：拾取全走缓冲，保存写回记录）
 		auto wireHarvest = [this](mPostPickWidgetController* controller, MxFunctions::PickDataType type, int target) {
 			connect(controller, &mPostPickWidgetController::dataChanged, this,
@@ -333,8 +355,8 @@ namespace PostWindow
 					updatePickHint();
 					notifyEditChanged();
 					invalidateCalcResult();	//拾取变化后已计算结果失效，需重新点击计算
-					});
-			};
+				});
+		};
 		//"编号"小钮：打开手工编号录入弹窗（target 0单元/1节点/2求和节点）
 		auto makeIdsButton = [this](QToolButton*& btn, const QString& objectName, int target, const QString& tip) {
 			btn = new QToolButton(this);
@@ -351,7 +373,7 @@ namespace PostWindow
 				connect(btn, &QToolButton::clicked, this, &mPostSectionForce::slot_showSumNodePopup);
 			else
 				connect(btn, &QToolButton::clicked, this, [this, target]() { slot_showPickPopup(target); });
-			};
+		};
 		makePickBar(_elemPick, QStringLiteral("fbdElemPick"), MxFunctions::PickDataType::Element,
 			mxr::PickFilter::PickMeshElement, false, QString::fromUtf8("选择单元"));
 		wireHarvest(_elemPick, MxFunctions::PickDataType::Element, 0);
@@ -529,7 +551,6 @@ namespace PostWindow
 		if (viewportPrivate->getViewportType() != ViewportPost3D)
 		{
 			_postRend = nullptr;
-			_postDB = nullptr;
 			return;
 		}
 
@@ -539,7 +560,6 @@ namespace PostWindow
 
 		_postRend = postRend;
 		QString postname = postRend->getPostDataName();
-		_postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
 		//视口拾取过滤/收割由拾取条激活会话自管；组合高亮重锚到新视口
 		refreshCombinedHighlight();
 		invalidateCalcResult();	//视口/工况切换后已计算结果失效（原视口已绘符号随其视口保留）
@@ -898,7 +918,7 @@ namespace PostWindow
 
 		refreshEmptyState();
 		syncSelectionState();
-		refreshCombinedHighlight();	//删除后视口高亮跟随剩余编辑截面（无编辑对象则清空）
+		refreshCombinedHighlight();	//删除后清空云图上的全部高亮
 		invalidateCalcResult();	//截面删除后已计算结果与符号一并失效
 	}
 
@@ -1110,7 +1130,7 @@ namespace PostWindow
 		QTimer::singleShot(0, this, [this]() {
 			if (isVisible() && !anyPickBarActive())
 				refreshCombinedHighlight();
-			});
+		});
 	}
 
 	void mPostSectionForce::hideEvent(QHideEvent* event)
@@ -1148,7 +1168,7 @@ namespace PostWindow
 				vec.push_back(RenderPickResultData(id, 0));	//part_id=0 与容器收割口径互逆一致
 			data.pickedData[type] = std::move(vec);
 			return data;
-			};
+		};
 		_elemPick->displayData(buildData(MxFunctions::PickDataType::Element, _working.elementIds));
 		_nodePick->displayData(buildData(MxFunctions::PickDataType::Node, _working.nodeIds));
 		bool snOk = false;
@@ -1167,6 +1187,7 @@ namespace PostWindow
 		if (!rend || !rend->getSelectionContainer())
 			return;
 		//无结果帧数据时代理为空，UpdatePostWidgetHighlight 系列会解引用空指针，跳过
+		//（S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())，F8 现取）
 		if (!rend->getPostRender() || !rend->getPostRender()->frameProxy(rend->getPostRender()->currentFrame()))
 			return;
 		MechPreData::ClearPostWidgetMeshPick(rend);
@@ -1286,54 +1307,8 @@ namespace PostWindow
 
 	QHash<int, QVector3D> mPostSectionForce::readSectionNodalForceField()
 	{
-		SectionData* sec = activeSection();
-		if (!sec || sec->elementIds.isEmpty() || !_postRend || !_postDB)
-			return {};
-		auto* guidata = getCVM->getGUIDataByPostRender(_postRend.data());
-		if (!guidata)
-			return {};
-
-		//按帧缓存：显示设置联动重绘（分量/尺寸/精度等）直接复用，免全量重读文件
-		const int frame = guidata->_cloudFrame;
-		if (_nodalForceFrame == frame)
-			return _nodalForceField;
-
-		//X/Y/Z分量索引按变量分量表定位（无对应名时回落前三分量）
-		const QStringList compos = _postDB->getVariableCompos(QString("ElementNodalForce"));
-		int ix = compos.indexOf(QString("X"));
-		int iy = compos.indexOf(QString("Y"));
-		int iz = compos.indexOf(QString("Z"));
-		if (ix < 0 || iy < 0 || iz < 0)
-		{
-			ix = 0;
-			iy = 1;
-			iz = 2;
-		}
-
-		//仅解码所选单元（reader对其余单元seekg跳过），出参读取不写数据库缓存、不污染云图当前显示态
-		QHash<int, QHash<int, QVector<double>>> eleNodeVals;
-		MIOFile::mIMxdbFile1 reader;
-		const std::vector<int> eleFilter(sec->elementIds.cbegin(), sec->elementIds.cend());
-		if (!reader.readElementNodeCompValues(_postRend->getPostDataName(), frame,
-			QString("ElementNodalForce"), eleNodeVals, eleFilter))
-			return {};
-
-		//按所选单元逐节点求和（自由体力约定：网格点合力=所属截面单元在该点的贡献之和）
-		QHash<int, QVector3D> field;
-		for (auto it = eleNodeVals.cbegin(); it != eleNodeVals.cend(); ++it)
-		{
-			for (auto nit = it->cbegin(); nit != it->cend(); ++nit)
-			{
-				const QVector<double>& comps = nit.value();
-				auto compAt = [&comps](int idx) {
-					return (idx >= 0 && idx < comps.size()) ? comps.at(idx) : 0.0;
-					};
-				field[nit.key()] += QVector3D(compAt(ix), compAt(iy), compAt(iz));
-			}
-		}
-		_nodalForceField = field;
-		_nodalForceFrame = frame;
-		return field;
+		// X1 件2：节点力读数链（db 值面）随库族退役坍缩（1d-D 以来既成空值；X2 手测）。
+		return {};
 	}
 
 	void mPostSectionForce::refreshForceMomentSymbols()
@@ -1361,34 +1336,48 @@ namespace PostWindow
 		//输出节点与坐标（未变形坐标+当前帧位移，对齐测量工具的节点定位方式）
 		const QList<int> nodeIds = (forceGroups.isEmpty() && momentGroups.isEmpty())
 			? QList<int>() : collectOutputNodeIds();
-		mPostModelData* modeldata = nullptr;
-		QHash<int, QVector3D> dis;
+		// P4-b T5 换源：整帧位移哈希与真实号→连续号映射退出生产路径，位移改在
+		// nodePos 内按节点经 q 直读。q 空=无桥会话（T1a/T1b 会话登记恒化后理论
+		// 不可达，纯防御）——nodePos 按零位移处理，与旧链空位移哈希的取值同判
+		std::shared_ptr<postbridge::PostCorpusQuery> q;
+		int curFrame = -1;	// q 位移取帧（未取到 guidata 时保持 -1，此时 q 亦空不会被消费）
 		QHash<int, QVector3D> nodalForce;	//真实节点力（真实节点id→矢量；云图变量为ElementNodalForce时读取）
-		if (!nodeIds.isEmpty() && _postDB)
+		if (!nodeIds.isEmpty())   // X1 件2：db 在场判退役
 		{
 			if (auto* guidata = getCVM->getGUIDataByPostRender(_postRend.data()))
 			{
-				modeldata = _postDB->getModelData(guidata->_cloudFrame);
-				if (modeldata)
+				// X1 件2：q 会话直判（db 在场门退役）
+				q = MIOFile::findPostCorpusQuery(QString());
+				if (q && q->valid())
 				{
-					dis = _postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
+					curFrame = guidata->_cloudFrame;
 					if (guidata->_cloudVarName == QString("ElementNodalForce"))
 						nodalForce = readSectionNodalForceField();
 				}
 			}
 		}
 
-		auto nodePos = [&modeldata, &dis](int nodeId) {
-			return modeldata->getVectorById(nodeId)
-				+ dis.value(modeldata->_nodedata.nodeidmap.value(nodeId));
-			};
+		// 节点位置=未变形坐标+位移（getVectorById 按真实号取坐标，沿用旧链方法
+		// 调用面）。q 的位移装载失败返回零向量，与旧哈希缺该节点时 value 的
+		// 缺省零向量同判
+		auto nodePos = [&q, &curFrame, this](int nodeId) {
+			// X1 件2：节点位置源换 q（db getVectorById 退役；装载失败=零位同旧判）
+			MxPostStruct::Vec3 dispQ{};
+			MxPostStruct::Vec3 posQ{};
+			if (q && q->valid())
+			{
+				dispQ = q->node(nodeId).displacement(curFrame);
+				q->node(nodeId).position(curFrame, posQ);
+			}
+			return toQVector3D(posQ) + toQVector3D(dispQ);
+		};
 
 		//合力模式：简化中心与三分量合计只算一次（与分量组无关）——数据来自输出点
 		//（有限定节点且未忽略节点集时为交集节点）；合力=ΣFi，合力矩=ΣMi+Σ(ri×Fi)
 		//简化中心按求和点设置：形心=所选单元全部节点均值（默认，不随节点限定移动）；
 		//节点=求和节点位置（节点不存在时回落形心）；坐标=输入的全局坐标
 		QVector3D center(0, 0, 0), forceSum(0, 0, 0), momentSum(0, 0, 0);
-		const bool resultantMode = modeldata && _calcTypeChoice->currentIndex() == 1;
+		const bool resultantMode = _calcTypeChoice->currentIndex() == 1;   // X1 件2：db 在场判退役
 		if (resultantMode)
 		{
 			bool centerSet = false;
@@ -1397,7 +1386,12 @@ namespace PostWindow
 			{
 				bool ok = false;
 				const int sumNodeId = secR->nodeName.toInt(&ok);
-				if (ok && modeldata->_nodedata.nodeidmap.contains(sumNodeId))
+				// 求和节点存在性：旧链 nodeidmap 按帧查表；q 的 continuousId 源=
+				// 初始治理模型全表（帧无关），常拓扑语料下恒等，变拓扑差异为
+				// T0 已登记 known-diff。q 空按不存在处理（回落形心）
+				const bool qHasSumNode = ok && q && q->valid()
+					&& q->node(sumNodeId).continuousId() >= 0;
+				if (qHasSumNode)
 				{
 					center = nodePos(sumNodeId);
 					centerSet = true;
@@ -1438,7 +1432,7 @@ namespace PostWindow
 				const bool isForce = (side == 0);
 				const QList<int>& groups = isForce ? forceGroups : momentGroups;
 				const QString name = QString::fromLatin1(isForce ? "SectionForce_F_%1" : "SectionForce_M_%1").arg(g);
-				if (!modeldata || !groups.contains(g))
+				if (!groups.contains(g))   // X1 件2：db 在场判退役
 				{
 					if (symbolController->isExistSymbol(name))
 						symbolController->deleteSymbol(std::vector<QString>{ name });
@@ -1599,7 +1593,7 @@ namespace PostWindow
 				: QString("Please pick elements first"));
 			return;
 		}
-		if (!_postRend || !_postDB)
+		if (!_postRend)   // X1 件2：db 在场判退役
 		{
 			MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(lang == 0
 				? QString::fromUtf8("无可用后处理视口或结果数据")
@@ -1628,7 +1622,6 @@ namespace PostWindow
 	{
 		invalidateCalcResult();
 	}
-
 
 	void mPostSectionForce::ensurePickPopup()
 	{
@@ -1968,115 +1961,65 @@ namespace PostWindow
 	}
 	void mPostSectionForce::slot_showDsColorPopup(int index)
 	{
-		deactivatePickBars();	//弹窗打开退出瞬时拾取态（原型互斥模式）
-		if (!_colorPicker)
-			ensureColorPopup();
-		_colorTarget = 1;
-		_dsColorIndex = index;
+		deactivatePickBars();	//取色退出瞬时拾取态（原型互斥模式）
+		if (index < 0 || index > 13)
+			return;
 		const QColor c = index < 7 ? _dsForceColors.at(index) : _dsMomentColors.at(index - 7);
-		_colorPicker->setCurrentColor(c);
-
-		//锚定色块下方
-		QLabel* sw = index < 7 ? _dsForceSwatches.at(index) : _dsMomentSwatches.at(index - 7);
-		const QPoint pos = sw->mapToGlobal(QPoint(sw->width() + 4, 0));
-		_colorPicker->popupAt(pos);
+		const QColor color = QColorDialog::getColor(c, this, QString("选择颜色"));
+		if (!color.isValid())
+			return;
+		applyDsSwatchColor(index, color);
 	}
 
 	void mPostSectionForce::applyDsSwatchColor(int index, const QColor& color)
 	{
 		if (index < 0 || index > 13)
 			return;
-		const QString style = QString("background:%1;border:1px solid %2;border-radius:2px;")
-			.arg(color.name()).arg(kCtrlBorder);
 		if (index < 7)
 		{
 			_dsForceColors[index] = color;
-			_dsForceSwatches.at(index)->setStyleSheet(style);
+			_dsForceSwatches.at(index)->setColor(color);
 		}
 		else
 		{
 			_dsMomentColors[index - 7] = color;
-			_dsMomentSwatches.at(index - 7)->setStyleSheet(style);
+			_dsMomentSwatches.at(index - 7)->setColor(color);
 		}
 		if (_hasCalcResult)
 			refreshForceMomentSymbols();	//已计算时取色实时反映到力/力矩符号（批量回填期间由守卫跳过）
 	}
 
-	bool mPostSectionForce::eventFilter(QObject* watched, QEvent* event)
-	{
-		//显示设置弹窗的色块点击 → 打开取色（光标手型在创建时已设置）
-		if (event->type() == QEvent::MouseButtonPress)
-		{
-			const int fi = _dsForceSwatches.indexOf(qobject_cast<QLabel*>(watched));
-			if (fi >= 0)
-			{
-				slot_showDsColorPopup(fi);
-				return true;	//消费按压：避免事件上传触发显示设置弹窗自动关闭（连带关闭取色器）
-			}
-			const int mi = _dsMomentSwatches.indexOf(qobject_cast<QLabel*>(watched));
-			if (mi >= 0)
-			{
-				slot_showDsColorPopup(7 + mi);
-				return true;	//同上
-			}
-		}
-		return QWidget::eventFilter(watched, event);
-	}
-	void mPostSectionForce::ensureColorPopup()
-	{
-		if (_colorPicker)
-			return;
-		_colorPicker = new FbdColorPicker(this);
-		connect(_colorPicker, &FbdColorPicker::colorChanged, this, [this](const QColor& color) {
-			//显示设置色块取色
-			if (_colorTarget == 1)
-			{
-				applyDsSwatchColor(_dsColorIndex, color);
-				return;
-			}
-			//实时同步到截面数据与列表颜色格
-			const int di = dataIndexById(_colorSectionId);
-			if (di < 0)
-				return;
-			_sections[di].color = color;
-			for (int r = 0; r < _table->rowCount(); ++r)
-			{
-				QTableWidgetItem* nameIt = _table->item(r, 1);
-				if (nameIt && nameIt->data(Qt::UserRole).toInt() == _colorSectionId)
-				{
-					_table->item(r, 4)->setBackground(QBrush(color));
-					break;
-				}
-			}
-			//V1.3：编辑中截面的快捷换色同步缓冲且不计 dirty（原型 rebase）
-			if (_colorSectionId == _editingId)
-			{
-				_working.color = color;
-				if (_editor)
-					_editor->rebase();
-			}
-			});
-	}
 	void mPostSectionForce::slot_showColorPopup(int row)
 	{
-		deactivatePickBars();	//弹窗打开退出瞬时拾取态（原型互斥模式）
-		if (!_colorPicker)
-			ensureColorPopup();
+		deactivatePickBars();	//取色退出瞬时拾取态（原型互斥模式）
 
 		QTableWidgetItem* nameIt = _table->item(row, 1);
 		if (!nameIt)
 			return;
-		_colorSectionId = nameIt->data(Qt::UserRole).toInt();
-		const int di = dataIndexById(_colorSectionId);
+		const int sectionId = nameIt->data(Qt::UserRole).toInt();
+		const int di = dataIndexById(sectionId);
 		if (di < 0)
 			return;
-		_colorPicker->setCurrentColor(_sections.at(di).color);
-
-		//锚定颜色单元格下方
-		QTableWidgetItem* colorIt = _table->item(row, 4);
-		const QPoint pos = _table->visualItemRect(colorIt).bottomLeft()
-			+ _table->viewport()->mapToGlobal(QPoint(0, 0));
-		_colorPicker->popupAt(pos);
+		const QColor color = QColorDialog::getColor(_sections.at(di).color, this, QString("选择颜色"));
+		if (!color.isValid())
+			return;
+		_sections[di].color = color;
+		for (int r = 0; r < _table->rowCount(); ++r)
+		{
+			QTableWidgetItem* rowNameIt = _table->item(r, 1);
+			if (rowNameIt && rowNameIt->data(Qt::UserRole).toInt() == sectionId)
+			{
+				_table->item(r, 4)->setBackground(QBrush(color));
+				break;
+			}
+		}
+		//V1.3：编辑中截面的快捷换色同步缓冲且不计 dirty（原型 rebase）
+		if (sectionId == _editingId)
+		{
+			_working.color = color;
+			if (_editor)
+				_editor->rebase();
+		}
 	}
 void mPostSectionForce::ensureDisplayPopup()
 {
@@ -2122,7 +2065,7 @@ void mPostSectionForce::ensureDisplayPopup()
 	//defaultCheckIndex指定默认勾选的分量行（力列默认X，力矩列默认Z）
 	auto makeCompColumn = [this, &labelQss](QWidget* parent, const QString& head,
 		QLabel** headText, QCheckBox** allCheck, QList<QCheckBox*>* rows,
-		QList<QLabel*>* swatches, QList<QColor>* colors, int defaultCheckIndex) {
+		QList<mColorButton*>* swatches, QList<QColor>* colors, int defaultCheckIndex, int colorIndexBase) {
 		QWidget* col = new QWidget(parent);
 		auto* colLayout = new QVBoxLayout(col);
 		colLayout->setContentsMargins(0, 0, 0, 0);
@@ -2158,12 +2101,13 @@ void mPostSectionForce::ensureDisplayPopup()
 			name->setStyleSheet(labelQss);
 			rowLayout->addWidget(name);
 			rowLayout->addStretch();
-			QLabel* swatch = new QLabel(row);
-			swatch->setFixedSize(20, 20);
+			auto* swatch = new mColorButton(kDsCompColors[i], row);
+			swatch->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 			swatch->setCursor(Qt::PointingHandCursor);
-			swatch->setStyleSheet(QString("background:%1;border:1px solid %2;border-radius:2px;")
-				.arg(kDsCompColors[i].name()).arg(kCtrlBorder));
-			swatch->installEventFilter(this);
+			const int colorIndex = colorIndexBase + i;
+			connect(swatch, &QToolButton::clicked, this, [this, colorIndex]() {
+				slot_showDsColorPopup(colorIndex);
+				});
 			rowLayout->addWidget(swatch);
 			colLayout->addWidget(row);
 			rows->append(cb);
@@ -2195,8 +2139,8 @@ void mPostSectionForce::ensureDisplayPopup()
 	QHBoxLayout* columnsLayout = new QHBoxLayout(columns);
 	columnsLayout->setContentsMargins(0, 0, 0, 0);
 	columnsLayout->setSpacing(12);
-	columnsLayout->addWidget(makeCompColumn(columns, QString::fromUtf8("力分量"), &_dsForceHeadText, &_dsForceAll, &_dsForceChecks, &_dsForceSwatches, &_dsForceColors, 0), 1);
-	columnsLayout->addWidget(makeCompColumn(columns, QString::fromUtf8("力矩分量"), &_dsMomentHeadText, &_dsMomentAll, &_dsMomentChecks, &_dsMomentSwatches, &_dsMomentColors, 2), 1);
+	columnsLayout->addWidget(makeCompColumn(columns, QString::fromUtf8("力分量"), &_dsForceHeadText, &_dsForceAll, &_dsForceChecks, &_dsForceSwatches, &_dsForceColors, 0, 0), 1);
+	columnsLayout->addWidget(makeCompColumn(columns, QString::fromUtf8("力矩分量"), &_dsMomentHeadText, &_dsMomentAll, &_dsMomentChecks, &_dsMomentSwatches, &_dsMomentColors, 2, 7), 1);
 	bodyLayout->addWidget(columns);
 
 	//符号尺寸（自动/统一/缩放分段 + 数值输入；标签与控件行紧凑成组；自动时输入置灰）

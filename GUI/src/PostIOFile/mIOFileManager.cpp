@@ -1,8 +1,7 @@
-#include "mIOFileManager.h"
+﻿#include "mIOFileManager.h"
 #include "mIMxdbFile1.h"
 #include "mIF06File.h"
 #include "mGlobalSignals.h"
-#include "mDataPost1.h"
 
 using namespace MxFunctions;
 namespace MIOFile
@@ -25,20 +24,8 @@ namespace MIOFile
 	void mIOFileManager::killFileThread()
 	{}
 
-	void mIOFileManager::readMxdbFile(const QString & initfile, const QStringList & framefiles, QPointer<mPostDataBase> modeldb)
-	{
-		mIMxdbFile1* mxdbThread1 = new mIMxdbFile1(initfile, framefiles, modeldb);
-		QThread *thread = new QThread;
-		mxdbThread1->moveToThread(thread);
-		connect(this, &mIOFileManager::readMxdbFileManagerSig, mxdbThread1, &mIMxdbFile1::slot_importAllMxDbFile, Qt::QueuedConnection);
-		connect(mxdbThread1, SIGNAL(readMxdbErrorSig(IOFileErrorType)), this, SIGNAL(ioFileErrorManagerSig(IOFileErrorType)));
-		connect(mxdbThread1, SIGNAL(readFileSuccessSig(const QString&)), this, SIGNAL(readFileSuccessSig(const QString&)));
-		connect(mxdbThread1, SIGNAL(finishedMxdbFileSig(const QString&)), this, SIGNAL(finishedMxdbManagerSig(const QString&)));
-		connect(mxdbThread1, SIGNAL(finishedAllMxdbSig(const QString&)), this, SIGNAL(finishedAllMxdbManagerSig(const QString&)));
-		thread->start();
-		_mxdbThreads.insert(mxdbThread1, thread);
-
-	}
+	// readMxdbFile（曾经的第二处 mIMxdbFile1 构造点，全仓无调用方的遗留路径）
+	// 已随 D 阶段旧链退役删除
 
 	QHash<mIMxdbFile1*, QThread*> mIOFileManager::getMxdbThreads()
 	{
@@ -63,126 +50,8 @@ namespace MIOFile
 		return _mxdbThreads.value(mxdb, nullptr);
 	}
 
-	void MIOFile::mIOFileManager::appendDataPost(PostData::mDataPost1 * datapost)
-	{
-		if (datapost == nullptr)
-			return;
-		for (PostData::mDataPost1* dp : _dataPosts)
-		{
-
-			if (dp != nullptr && dp->getModelName() == datapost->getModelName())
-			{
-				signal_updateHightTreeByRepeatName(dp->getModelName());
-				_dataPosts.replace(_dataPosts.indexOf(dp), datapost);
-				return;
-			}
-		}
-		_dataPosts.append(datapost);
-	}
-
-	PostData::mDataPost1 * MIOFile::mIOFileManager::getDataPostFromName(const QString & name)
-	{
-		for (PostData::mDataPost1* dp : _dataPosts)
-		{
-			if (dp != nullptr&&dp->getModelName() == name)
-				return dp;
-		}
-		return nullptr;
-	}
-
-	QStringList MIOFile::mIOFileManager::getPostDataNames()
-	{
-		QStringList names;
-		for (PostData::mDataPost1* dp : _dataPosts)
-		{
-			if (dp != nullptr)
-				names.append(dp->getModelName());
-		}
-		return names;
-	}
-
-	void MIOFile::mIOFileManager::deleteDataPost(const QString & name)
-	{
-		for (PostData::mDataPost1* dp : _dataPosts)
-		{
-			if (dp != nullptr && dp->getModelName() == name)
-			{
-				_dataPosts.removeOne(dp);
-				return;
-			}
-		}
-	}
-	bool MIOFile::mIOFileManager::isDatabaseEmpty()
-	{
-		if (_dataPosts.isEmpty())
-			return true;
-		return false;
-	}
-	bool MIOFile::mIOFileManager::isExist(const QString & postname)
-	{
-		for (auto iter : _dataPosts)
-		{
-			if (iter->getModelName() == postname)
-				return true;
-		}
-		return false;
-	}
-
-	PostData::mDataPost1 * MIOFile::mIOFileManager::getmDataPostByName(const QString & postname)
-	{
-		for (int i = 0; i < _dataPosts.size(); i++)
-		{
-			if (_dataPosts[i]->getModelName() == postname)
-			{
-				_dataPosts.removeOne(_dataPosts[i]);
-				return _dataPosts[i];
-			}
-		}
-		return nullptr;
-	}
-
-	void MIOFile::mIOFileManager::addmDataPost(PostData::mDataPost1 * postdata)
-	{
-		if (postdata != nullptr)
-			_dataPosts.append(postdata);
-	}
-
 	void MIOFile::mIOFileManager::inital()
 	{
-		//connect(mViewportManager::getInstance(), SIGNAL(DataPosttoTemp(const QString&)), this, SLOT(StorageMoveToTemporary(const QString&)));
-		//connect(mViewportManager::getInstance(), SIGNAL(TemptoDataPost(const QString&)), this, SLOT(TemporaryMoveToStorage(const QString&)));
-	}
-
-	void MIOFile::mIOFileManager::StorageMoveToTemporary(const QString & name)
-	{
-		for (int i = 0; i < _dataPosts.size(); i++)
-		{
-			if (_dataPosts[i]->getModelName() == name)
-			{
-				_tempList.append(_dataPosts[i]);
-				_dataPosts.removeOne(_dataPosts[i]);
-				return;
-			}
-		}
-	}
-
-	void MIOFile::mIOFileManager::TemporaryMoveToStorage(const QString & name)
-	{
-		for (int i = 0; i < _tempList.size(); i++)
-		{
-			if (_tempList[i]->getModelName() == name)
-			{
-				_dataPosts.append(_tempList[i]);
-				_tempList.removeOne(_tempList[i]);
-				return;
-			}
-		}
-
-	}
-
-	void MIOFile::mIOFileManager::deleteDataPost()
-	{
-		_dataPosts.clear();
 	}
 
 
@@ -212,7 +81,6 @@ namespace MIOFile
 	mIOFileManager::mIOFileManager()
 	{
 		inital();
-		_dataPosts.clear();
 	}
 
 	mIOFileManager::~mIOFileManager()

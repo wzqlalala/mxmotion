@@ -43,10 +43,10 @@ namespace PostWindow
 		//弹窗下次打开按此集合恢复勾选）
 		void setCheckedPartIds(const std::set<int>& ids) { _scopeCheckedIds = ids; }
 
-		//对象类型联动（0=单元 3 项范围；1=部件 5 项，缺省）。类型切换后越界范围
-		//回退到该类型末项并刷新字段文字/弹窗（弹窗高度随选项数收缩）
-		void setObjectType(int type);
-		int objectType() const { return _objectType; }
+	//对象类型联动（0=单元 3 项范围；1=部件 5 项，缺省；2=节点 3 项）。类型切换后越界范围
+	//回退到该类型末项并刷新字段文字/弹窗（弹窗高度随选项数收缩）
+	void setObjectType(int type);
+	int objectType() const { return _objectType; }
 
 		//按中文基准文本回定位（匹配当前类型表项，未命中回退"所有部件/所有单元"）；用于 guidata 回填
 		void setScopeByText(const QString& text);
@@ -57,8 +57,8 @@ namespace PostWindow
 		//字段文字/弹窗条目随语言刷新（弹窗每次打开前亦自动刷新）
 		void refreshLanguage(int lang);
 
-		//范围文本表（objectType 0=单元/1=部件；index 越界按类型回退末项；lang 0中文/1英文）
-		static QString scopeText(int objectType, int index, int lang);
+	//范围文本表（objectType 0=单元/1=部件/2=节点；index 越界按类型回退末项；lang 0中文/1英文）
+	static QString scopeText(int objectType, int index, int lang);
 
 		//V1.3：范围弹窗锚定部件（复合行形态下本按钮隐形、自身几何不可靠，弹窗改锚定
 		//外置锚点——对象选择复合行；缺省 nullptr=锚定自身，保持旧用法兼容）
@@ -105,7 +105,7 @@ namespace PostWindow
 		QWidget*			_scopeRowsWidget{};			//二级弹窗勾选列表容器
 		QVBoxLayout*		_scopeRowsLayout{};
 		QList<QCheckBox*>	_scopeRowChecks;
-		int					_objectType{ 1 };			//对象类型（0=单元/1=部件，缺省部件）
+		int					_objectType{ 1 };			//对象类型（0=单元/1=部件/2=节点，缺省部件）
 		int					_scope{ 1 };				//当前范围（1=所有部件/所有单元）
 		int					_scopeListScope{ -1 };		//二级弹窗当前范围（3=通过材料，-1未打开）
 		std::set<int>		_scopeCheckedIds;			//二级弹窗已勾选部件号（弹窗关闭后保留，再次打开恢复勾选）

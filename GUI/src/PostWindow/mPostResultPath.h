@@ -22,10 +22,11 @@
 #include "PosPickWidget1.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
 #include "mPostPathSolver.h"
 #include "PlotDataCache.h"
-#include "ZsTempRender.h"
+#include "ZsTempRender.h"
+using namespace PostData;
+
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -33,7 +34,6 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
-using namespace PostData;
 
 namespace PlotView
 {
@@ -112,9 +112,7 @@ namespace PostWindow
 
 		// ---------------- 拓扑最短路径（03-技术路线 §3.2） ----------------
 		// 遍历可见部件/可见单元提取棱边建图（含多面体 poly_face_* 面周长分支与空数据守卫）
-		void buildTopologyGraph(PostWindow::PathSolver& solver, mPostModelData* modeldata);
 		// FR-09：建立“路径边(连续 ID 对) → 关联单元”映射，棱边提取口径与 buildTopologyGraph 一致
-		void buildEdgeElementMap(mPostModelData* modeldata, QHash<qint64, QPair<int, int>>& edgeToElement);
 		// “计算中”状态切换：路径结果按钮置灰改文本，拾取/列表/曲线生成按钮禁用（02 §3.3）
 		void setComputingState(bool computing);
 		// singleShot 延迟执行：建图 + 求解 + 结果分发（列表/3D/消息/指纹）
@@ -126,7 +124,6 @@ namespace PostWindow
 		// 保留起终点高亮，清除其他拾取类型（原 drawTempLineAndHighlight 逻辑迁移；Q6=A 不再写 MeshElement 容器）
 		void keepEndPointHighlights();
 		// 依据 _paths 整体刷新列表控件（行号即路径下标；tooltip 为节点真实 ID 序列）；modeldata 供 ID 映射
-		void fillPathList(mPostModelData* modeldata);
 		// 清空路径结果：_paths/当前序号/列表/显隐指纹
 		void clearPathResults();
 		// R6 惰性显隐指纹重检：不一致则按当前显隐自动重算并整体刷新（FR-07 口径）
@@ -142,7 +139,7 @@ namespace PostWindow
 
 	private:
 		// 当前后处理数据库
-		QPointer<mPostDataBase> _db = nullptr;
+	// X1 件2：db 成员随库族退役删。
 		// 当前后处理渲染窗口(视口删除时随QObject析构自动置空)
 		QPointer<mxr::REBUILD_PostRend> _rWidget = nullptr;
 
@@ -181,7 +178,7 @@ namespace PostWindow
 		QLabel* _summaryLabel = nullptr;
 		// 最短路径列表：序号|节点数|路径长度，单选、不可编辑、无条目禁用；行号即 _paths 下标
 		QTableWidget* _pathList = nullptr;
-		// 本次计算的等长最短路径集合（节点为连续 ID，绘制时经 _nodedata.ids 映射真实 ID）
+		// 本次计算的等长最短路径集合（节点为连续 ID，绘制时经 q.realIdOf 映射真实 ID）
 		std::vector<PostWindow::PathEntry> _paths;
 		// 当前高亮的路径下标（-1 表示无）
 		int _currentPathIndex = -1;

@@ -15,6 +15,9 @@ class QPushButton;
 
 namespace MechMainWindow
 {
+    //模型颜色下拉钮（V1.4 原型 .pre-model-color-toggle：立方体槽+下箭头槽），合成图自画，定义在 cpp
+    class mModelColorButton;
+
     class mCenterMainWindow : public QMainWindow
     {
         Q_OBJECT
@@ -144,6 +147,7 @@ namespace MechMainWindow
          // allDisable: 是否全部禁用（无拾取对象时用）
          // extraDisableIndex: 额外禁用的映射项索引（当前模式/当前拾取类型对应项），-1表示无
         void updateMappingMenuState(bool allDisable = false, int extraDisableIndex = -1);
+
     private:
         //视图显示栏：页选择/翻页/视口布局/视口联动
         void initViewDisplayBar();
@@ -203,6 +207,11 @@ namespace MechMainWindow
 
         //显示网格action
         QAction* _actionShowMesh;
+
+        //模型颜色渲染（2026-11-23 视图工具栏下拉：按部件/按材料/按属性；
+        //功能体在 PostWindow，跨模块走 clickPostModelColorSig/postModelColorChangedSig 总线）
+        mModelColorButton* _modelColorBtn = nullptr;
+        QActionGroup* _modelColorActionGroup = nullptr;
 
         //拾取工具栏
         QList<QAction*> _actionPick;

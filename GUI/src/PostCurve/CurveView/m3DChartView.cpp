@@ -18,6 +18,8 @@
 
 //QT
 #include <QVBoxLayout>
+#include <QFontDatabase>
+#include <QCoreApplication>
 #include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
@@ -144,6 +146,56 @@ namespace PostCurve
                 p.setBrush(QColor(43, 125, 233));
                 p.drawEllipse(QPointF(8.0, 8.0), 2.0, 2.0);
             }
+        };
+
+        //截面切割线覆盖层（R53）：宿主视图子控件（非画布子控件——rebuild 重
+        //建画布不受影响，R32 图例/R42 注释/R47 寻点先例），鼠标穿透叠于 GL
+        //画布之上（相机旋转/缩放零影响）。内容=全部勾选截面的竖直切割折线
+        //分段集合（宿主 repositionSections 逐帧算好投影段后 setLines 重摆）；
+        //几何=宿主视图全幅矩形（与画布同矩形 0 边距，坐标系一致），paintEvent
+        //按**视图坐标**整幅自绘（全幅几何不存在局部平移——与寻点标记包围盒
+        //形态不同，无局部坐标换算）。线色=主题蓝单一色源（curveHighlightBlue
+        //，CurveDefine 单一色源），线宽 2px；隐藏由宿主控制（空段集合 hide）
+        class SectionCutOverlay : public QWidget
+        {
+        public:
+            explicit SectionCutOverlay(QWidget* host)
+                : QWidget(host)
+            {
+                //鼠标穿透：切割线区域下拖拽仍旋转视角（相机交互零影响）；
+                //背身透明不挡 GL 画布
+                setAttribute(Qt::WA_TransparentForMouseEvents);
+                setAttribute(Qt::WA_NoSystemBackground);
+                hide();
+            }
+            //重摆：segments=画布像素分段集合（同一截面列折线的相邻有限折点
+            //各成一段，非有限点/投影失败处自然断开）；hostRect=宿主视图矩形
+            void setLines(const QVector<QPair<QPointF, QPointF>>& segments,
+                const QRect& hostRect)
+            {
+                _segments = segments;
+                setGeometry(hostRect);
+                if (_segments.isEmpty())
+                {
+                    hide();   //无有效线段（无勾选截面/全部不可解析/投影失败）收场隐藏
+                    return;
+                }
+                show();
+                raise();   //叠画布与其他覆盖层之上（寻点标记在其后 raise 恒最上层）
+                update();
+            }
+        protected:
+            void paintEvent(QPaintEvent*) override
+            {
+                QPainter p(this);
+                p.setRenderHint(QPainter::Antialiasing, true);
+                QPen pen(curveHighlightBlue(), 2.0);
+                p.setPen(pen);
+                for (const auto& seg : _segments)
+                    p.drawLine(seg.first, seg.second);
+            }
+        private:
+            QVector<QPair<QPointF, QPointF>> _segments;   //画布像素分段集合
         };
 
         //QVector<double> -> std::vector<float>（Plot3D Series API 消费口径；
@@ -424,11 +476,12 @@ namespace PostCurve
             plot->scene()->axis()->setBackdropGridColor(d3.backdropGridColor);
         }
 
-        //三维曲线云图值域（R36）：取图内"云图开启的可见曲线"（plot3dType==1
-        //且 series.contour）按首条命中曲线 contourVar 分量的数据并集；变量
-        //不一致的云图曲线不并入（一条色带只能表达一个维度，混合变量为已知
-        //限制随 R36 备案）；无命中返回 false（调用方回落既有 z 并集口径）。
-        //色带图例与线体渐变共用该值域单一真源（引擎 bindColormap 同源消费）
+        //三维曲线云图值域（R36；R57 起并入曲面/瀑布）：取图内"云图开启的可见
+        //曲线"（plot3dType==1 曲线/==2 曲面/==0 瀑布且 series.contour）按首条
+        //命中曲线 contourVar 分量的数据并集；变量不一致的云图曲线不并入（一条
+        //色带只能表达一个维度，混合变量为已知限制随 R36 备案）；无命中返回
+        //false（调用方回落既有 z 并集口径）。色带图例与线体/曲面体/瀑布条带
+        //渐变共用该值域单一真源（引擎 bindColormap 同源消费）
         bool contourValueRange(const QList<CurveNode*>& curves, double& lo, double& hi)
         {
             bool any = false;
@@ -436,7 +489,9 @@ namespace PostCurve
             lo = hi = 0.0;
             for (CurveNode* c : curves)
             {
-                if (c->series.plot3dType != 1 || !c->series.contour)
+                if ((c->series.plot3dType != 0 && c->series.plot3dType != 1
+                    && c->series.plot3dType != 2)
+                    || !c->series.contour)
                     continue;
                 if (comp < 0)
                     comp = qBound(0, c->series.contourVar, 2);
@@ -646,11 +701,20 @@ namespace PostCurve
 
     bool m3DChartView::rebuildRelevant(int nodeId, const QString& prop) const
     {
-        //本图表自身（kChartVisible 由工厂管卡片显隐，不触发渲染重建）
+        //本图表自身（kChartVisible 由工厂管卡片显隐，不触发渲染重建）。
+        //R51 坐标轴长度四键（手动轴长度总开关+三长度乘子）：盒几何=全部渲染
+        //件与宿主投影链整体变化，须走全量 rebuild（尾段 fitToView 重取景），
+        //无保视角增量口径——直接进本白名单（R44 网格样式三键走前置增量分流
+        //不入表，与本四键口径不同）
         if (nodeId == _chartId)
             return prop == QLatin1String("data")
                 || prop == CurveProp::kChartType
-                || prop == CurveProp::kDatum3DVisible;   //基准面图表级总开关（R41：关=全隐走重建）
+                || prop == CurveProp::kDatum3DVisible   //基准面图表级总开关（R41：关=全隐走重建）
+                || prop == CurveProp::kColormapName     //三维图色板名（R62：图表级持久属性，改选即整图重建消费）
+                || prop == CurveProp::kChart3DManualAxisLen   //手动轴长度总开关（R51）
+                || prop == CurveProp::kChart3DAxisLenX        //X 轴长度乘子（R51）
+                || prop == CurveProp::kChart3DAxisLenY        //Y 轴长度乘子（R51）
+                || prop == CurveProp::kChart3DAxisLenZ;       //Z 轴长度乘子（R51）
         //本图表后代（曲线增删/数据直写/曲线可见性/轴壳属性/基准面键集）
         CurveDocument* doc = mCurveDocController::getInstance()->document();
         if (!doc)
@@ -695,7 +759,14 @@ namespace PostCurve
             || prop == CurveProp::kAxis3DTickCount
             || prop == CurveProp::kAxis3DGridVisible
             || prop == CurveProp::kAxis3DAutoFit
-            || prop == CurveProp::kAxis3DScaleType;   //刻度类型（R43：数据预变换重建）
+            || prop == CurveProp::kAxis3DScaleType   //刻度类型（R43：数据预变换重建）
+            || prop == CurveProp::kAxis3DTickMode    //刻度方式（R49：刻度序列几何换档）
+            || prop == CurveProp::kAxis3DTickIncrement //刻度增量数值（R49：同上）
+            || prop == CurveProp::kAxis3DLabelFormat //刻度格式（R49：标签格式化换档）
+            || prop == CurveProp::kAxis3DPrecision   //格式精度位数（R49：同上）
+            || prop == CurveProp::kAxis3DAxisColor   //轴线脊线色（R51：脊线重染）
+            || prop == CurveProp::kAxis3DMinorCount  //每刻度网格数（R51：网格几何重分）
+            || prop == CurveProp::kAxis3DFontSize;   //字体大小（R51：标签文字重排）
     }
 
     bool m3DChartView::legendPropRelevant(int nodeId, const QString& prop) const
@@ -707,11 +778,16 @@ namespace PostCurve
         //  ② Curve 节点 × kName（图例条目文本=曲线本名，改名必须同步覆盖层；
         //     仅刷覆盖层，3D 场景不消费名字不重建。评审 R1：此前节点类型守卫
         //     先于键判断致本分支死代码，改名后图例文本滞留旧名）
+        //  ③ Chart 节点 × kBackgroundColor（20261125：图例背景“默认”态取图表背景
+        //     色，改图表背景色须同步覆盖层；仅刷覆盖层——3D 场景不消费该键本就不
+        //     重建，覆盖层脏键含背景色，“用户自定义”态零变化免重绘）
         if (prop.isEmpty())
             return false;
         CurveDocument* doc = mCurveDocController::getInstance()->document();
         if (!doc || doc->chartNodeId(nodeId) != _chartId)
             return false;
+        if (nodeId == _chartId)
+            return prop == CurveProp::kBackgroundColor;
         if (doc->nodeType(nodeId) == CurveNodeType::Legend)
         {
             return prop == CurveProp::kVisible           //可见性（false=整框隐藏）
@@ -723,7 +799,7 @@ namespace PostCurve
                 || prop == CurveProp::kBorderColor       //边框颜色
                 || prop == CurveProp::kLegendFont        //图例字体（渲染加粗）
                 || prop == CurveProp::kLeaderPos         //引线位置（左/下）
-                || prop == CurveProp::kBgColor           //背景填充色（含 alpha）
+                || prop == CurveProp::kBgColor           //背景填充色（含 alpha；无效=默认取图表背景色）
                 || prop == CurveProp::kTextColorMode     //曲线文本色两态
                 || prop == CurveProp::kTextColor;        //统一自定义文本色
         }
@@ -737,17 +813,20 @@ namespace PostCurve
     bool m3DChartView::styleRefreshRelevant(int nodeId, const QString& prop) const
     {
         //曲线样式键分流（R33 两键；R36 扩至外观与着色全键集；R38 增 kDrawStyle
-        //色带类显示模式专享）：本图表 Curve 子节点 × {kColor, kLineWidth,
+        //色带类显示模式专享；R57 增 kBandOpacity 色带类不透明度[曲面/瀑布消费，
+        //柱状行集仅颜色一行不涉]）：本图表 Curve 子节点 × {kColor, kLineWidth,
         //kLineStyle, kSymbolStyle, kSymbolColor, kSymbolDensity, kSymbolSize,
-        //kAreaFill, kAreaFillOpacity, kContour, kContourVar, kDrawStyle}。
-        //rebuildRelevant 白名单不追加这些键（与本增量分支互斥，防双触发，
-        //R33 同款）；chartNodeId 失效（删除通知等）时 prop 非样式键本就不命中
+        //kAreaFill, kAreaFillOpacity, kContour, kContourVar, kDrawStyle,
+        //kBandOpacity}。rebuildRelevant 白名单不追加这些键（与本增量分支互斥，
+        //防双触发，R33 同款）；chartNodeId 失效（删除通知等）时 prop 非样式键
+        //本就不命中
         if (prop != CurveProp::kColor && prop != CurveProp::kLineWidth
             && prop != CurveProp::kLineStyle && prop != CurveProp::kSymbolStyle
             && prop != CurveProp::kSymbolColor && prop != CurveProp::kSymbolDensity
             && prop != CurveProp::kSymbolSize && prop != CurveProp::kAreaFill
             && prop != CurveProp::kAreaFillOpacity && prop != CurveProp::kContour
-            && prop != CurveProp::kContourVar && prop != CurveProp::kDrawStyle)
+            && prop != CurveProp::kContourVar && prop != CurveProp::kDrawStyle
+            && prop != CurveProp::kBandOpacity)
             return false;
         CurveDocument* doc = mCurveDocController::getInstance()->document();
         if (!doc || doc->chartNodeId(nodeId) != _chartId)
@@ -899,6 +978,26 @@ namespace PostCurve
         {
             _dispRangeMin[i] = effMin[i];
             _dispRangeMax[i] = effMax[i];
+        }
+        //盒长乘子缓存（R51）：与 rebuild 轴组段 setBoxLengths 下发同一取值口径
+        //（图表 axis3d 手动长度模型值；不勾=1.0 立方盒、勾选=逐轴乘子，≤0/
+        //非有限分量兜底 1.0=渲染归一化同一 true 源）。图表无效（已删）走缺省
+        //1.0——投影链降级立方盒口径，与 rebuild 空场景兜底同语义
+        for (int i = 0; i < 3; ++i)
+            _boxLen[i] = 1.0;
+        CurveDocument* docL = mCurveDocController::getInstance()
+            ? mCurveDocController::getInstance()->document() : nullptr;
+        const CurveNode* chartL = docL ? docL->node(_chartId) : nullptr;
+        if (chartL && chartL->type == CurveNodeType::Chart
+            && chartL->chart.chartType == 5)
+        {
+            const CurveChart3DData& d3 = chartL->chart.axis3d;
+            const double rawLen[3] = { d3.axisLen[0], d3.axisLen[1], d3.axisLen[2] };
+            for (int i = 0; i < 3; ++i)
+            {
+                _boxLen[i] = (d3.manualAxisLen && qIsFinite(rawLen[i]) && rawLen[i] > 0.0)
+                    ? rawLen[i] : 1.0;
+            }
         }
     }
 
@@ -1052,12 +1151,216 @@ namespace PostCurve
             overlay->hide();
             return;
         }
-        //坐标文本 'f',3 三位小数无空格键值（对齐用户截图 "X:-2.000 Y:-0.800 Z:1.370"）
+        //坐标文本 'f',3 三位小数无空格键值（对齐用户截图 "X:-2.000 Y:-0.800 Z:1.370"）。
+        //R58 读数轴刻度同步（HG 文档 §5"Sync Coordinate Data with Axis
+        //Format"对齐，20261119 用户拍板）：三值按所在轴刻度类型换算后格式化
+        //——复用 mCurveChartView::transformValue 单一变换源（与渲染预变换
+        //transformAxisCopy 同源同口径，禁止自写公式）；换算后非有限的分量
+        //（原始值 ≤0 经 log/dB 变换为 NaN）该段显示空占位 "-"（如
+        //"X:1.234 Y:- Z:5.678"）；投影仍用原始数据坐标（投影管线已有变换，
+        //勿动 projectDataToPixel——本处仅文本换算）；Linear（mode==0）恒等
+        //逐位不变
+        int st[3] = { 0, 0, 0 };
+        axis3dScaleTypes(_chartId, st);
+        QString scaled[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            const double tv = mCurveChartView::transformValue(xyz[i], st[i], 1.0);
+            scaled[i] = qIsFinite(tv) ? QString::number(tv, 'f', 3)
+                : QStringLiteral("-");
+        }
         const QString text = QStringLiteral("X:%1 Y:%2 Z:%3")
-            .arg(QString::number(xyz[0], 'f', 3),
-                QString::number(xyz[1], 'f', 3),
-                QString::number(xyz[2], 'f', 3));
+            .arg(scaled[0], scaled[1], scaled[2]);
         overlay->placeAt(px, text);
+    }
+
+    //--- 截面切割线（R53；视图态——不进命令栈、不写文档、不序列化、不触发 rebuild） ---
+
+    void m3DChartView::setSections(const QVector<mSectionEntry>& sections)
+    {
+        //同值守卫（幂等：工厂同值重复下发不重复重解析；mSectionEntry 逐字段
+        //精确比较——分桶与视图态一致即收敛）
+        if (_sections == sections)
+            return;
+        _sections = sections;
+        repositionSections();
+    }
+
+    void m3DChartView::setSectionsVisible(bool on)
+    {
+        //同值守卫（幂等）
+        if (_sectionsVisible == on)
+            return;
+        _sectionsVisible = on;
+        repositionSections();
+    }
+
+    void m3DChartView::setSectionPickMode(bool on)
+    {
+        if (_sectionPickMode == on)
+            return;
+        _sectionPickMode = on;
+        _secPickPressing = false;   //模式切换即弃用按下捕获（跨态残留无意义）
+        //互斥兜底：工厂已保证与三维注释模式互斥，此处防御双开态（注释模式
+        //优先保留，本模式弃按下捕获即可）
+        if (on && _annotation3DMode)
+            _annoPressing = false;
+        //画布十字光标反馈（模式内画布左键=拾取语义；rebuild 重建画布后由
+        //rebuild 尾按本标志重设）
+        if (_plot)
+            _plot->setCursor(on ? Qt::CrossCursor : Qt::ArrowCursor);
+    }
+
+    bool m3DChartView::pickGridPoint(const QPoint& canvasPos, double outData[3]) const
+    {
+        //最近网格顶点拾取（R55 截面拾取）：pickDataPoint 同式投影管线（刻度
+        //轴变换+盒归一化+proj*view+像素距离），候选=可用网格类曲线全部网格
+        //顶点（isUsableGrid 单一判据；仅顶点不含段中/单元中心——点列表口径=
+        //追加最近网格点）
+        outData[0] = outData[1] = outData[2] = 0.0;
+        if (!_plot || !isVisible())
+            return false;
+        const QSize cs = _plot->size();
+        if (cs.width() <= 0 || cs.height() <= 0)
+            return false;
+        CurveDocument* doc = mCurveDocController::getInstance()->document();
+        const CurveNode* chart = doc ? doc->node(_chartId) : nullptr;
+        if (!chart || chart->type != CurveNodeType::Chart || chart->chart.chartType != 5)
+            return false;
+        int st[3];
+        axis3dScaleTypes(_chartId, st);
+        const QMatrix4x4 mvp = _plot->camera()->getProjectionMatrix()
+            * _plot->camera()->getViewMatrix();
+        const QList<CurveNode*> curves = collectRenderCurves(doc, _chartId);
+        const double r2 = kAnno3DSnapPx * kAnno3DSnapPx;
+        double bestD2 = r2;
+        bool hit = false;
+        double bestData[3] = { 0.0, 0.0, 0.0 };
+        for (const CurveNode* c : curves)
+        {
+            const CurveSeriesData& series = c->series;
+            if (!mSectionQueryCore::isUsableGrid(series.plot3dType,
+                series.plot3dRows, series.plot3dCols,
+                series.xData, series.yData, series.zData))
+                continue;   //非网格类曲线不参与（点列表拾取口径）
+            const int nPts = qMin(series.xData.size(),
+                qMin(series.yData.size(), series.zData.size()));
+            for (int i = 0; i < nPts; ++i)
+            {
+                const double rx = series.xData.at(i);
+                const double ry = series.yData.at(i);
+                const double rz = series.zData.at(i);
+                const double t[3] = {
+                    mCurveChartView::transformValue(rx, st[0], 1.0),
+                    mCurveChartView::transformValue(ry, st[1], 1.0),
+                    mCurveChartView::transformValue(rz, st[2], 1.0) };
+                if (!qIsFinite(t[0]) || !qIsFinite(t[1]) || !qIsFinite(t[2]))
+                    continue;
+                const QVector4D clip = mvp * QVector4D(
+                    float(dataToNormalizedBox(t[0], _dispRangeMin[0], _dispRangeMax[0], _boxLen[0])),
+                    float(dataToNormalizedBox(t[1], _dispRangeMin[1], _dispRangeMax[1], _boxLen[1])),
+                    float(dataToNormalizedBox(t[2], _dispRangeMin[2], _dispRangeMax[2], _boxLen[2])),
+                    1.0f);
+                if (clip.w() <= 0.0f || qFuzzyIsNull(float(clip.w())))
+                    continue;
+                const QPointF px((clip.x() / clip.w() * 0.5f + 0.5f) * cs.width(),
+                    (0.5f - clip.y() / clip.w() * 0.5f) * cs.height());
+                const double dx = px.x() - canvasPos.x();
+                const double dy = px.y() - canvasPos.y();
+                const double d2 = dx * dx + dy * dy;
+                if (d2 <= bestD2)
+                {
+                    bestD2 = d2;
+                    hit = true;
+                    bestData[0] = rx;   //回传网格点原始数据坐标
+                    bestData[1] = ry;
+                    bestData[2] = rz;
+                }
+            }
+        }
+        if (hit)
+        {
+            outData[0] = bestData[0];
+            outData[1] = bestData[1];
+            outData[2] = bestData[2];
+        }
+        return hit;
+    }
+
+    void m3DChartView::repositionSections()
+    {
+        //开关关/无截面：覆盖层收场隐藏（未建不前滚——懒创建纪律，R47 先例）
+        if (!_sectionsVisible || _sections.isEmpty())
+        {
+            if (_sectionsOverlay)
+                _sectionsOverlay->hide();
+            return;
+        }
+        if (!_plot)
+        {
+            //画布未建（构造后首个 rebuild 前设入）：无处投影，收场等待 rebuild
+            //尾重放补齐（不建覆盖层）
+            if (_sectionsOverlay)
+                _sectionsOverlay->hide();
+            return;
+        }
+        mCurveDocController* controller = mCurveDocController::getInstance();
+        CurveDocument* doc = controller ? controller->document() : nullptr;
+        if (!doc || !doc->node(_chartId))
+        {
+            if (_sectionsOverlay)
+                _sectionsOverlay->hide();
+            return;
+        }
+        //网格曲线收集与 rebuild 渲染同一实现（collectRenderCurves 本 cpp 匿名
+        //命名空间单点：树序+可见性过滤——隐藏曲线不画切割线，所见即所得）。
+        //数据坐标**文档现读**（不缓存数据副本——数据改写/曲线删除后下一帧
+        //自然跟随新值/消线）；解析与装配经 mSectionQueryCore::assembleEntrySlice
+        //单一实现（R55 统一入口：阶次=解析列行序/方程=参数路径取样/点列表=
+        //折线补采样；任一曲线解析失败=该截面在该曲线上消线，不崩不闪）
+        const QList<CurveNode*> curves = collectRenderCurves(doc, _chartId);
+        QVector<QPair<QPointF, QPointF>> segments;
+        for (const mSectionEntry& s : _sections)
+        {
+            if (!s.active)
+                continue;   //勾选激活态=绘制参与判据（未勾选截面不画）
+            for (const CurveNode* c : curves)
+            {
+                const CurveSeriesData& series = c->series;
+                if (!mSectionQueryCore::isUsableGrid(series.plot3dType,
+                    series.plot3dRows, series.plot3dCols,
+                    series.xData, series.yData, series.zData))
+                    continue;   //非网格类（曲线类型 1/条带退化 rows=0）不画
+                QVector<double> slX, slY, slZ;
+                if (!mSectionQueryCore::assembleEntrySlice(s,
+                    series.plot3dRows, series.plot3dCols,
+                    series.xData, series.yData, series.zData,
+                    slX, slY, slZ))
+                    continue;   //解析失败（容差外无列/求值失败/路径不交叠）消线
+                //切片点序投影（阶次=行序、路径类=取样序；刻度轴经
+                //projectDataToPixel 内部变换；相机身后/投影失败=该点断开）。
+                //相邻两个成功折点成一段（非有限点断口+投影断点双重分段口径）
+                QPointF prev;
+                bool prevOk = false;
+                for (int i = 0; i < slX.size(); ++i)
+                {
+                    const double xyz[3] = { slX.at(i), slY.at(i), slZ.at(i) };
+                    QPointF px;
+                    const bool ok = qIsFinite(xyz[0]) && qIsFinite(xyz[1])
+                        && qIsFinite(xyz[2]) && projectDataToPixel(xyz, px);
+                    if (ok && prevOk)
+                        segments.append(qMakePair(prev, px));
+                    prev = px;
+                    prevOk = ok;
+                }
+            }
+        }
+        //覆盖层懒创建（首次有有效线段才建；宿主视图子控件随视图析构兜底）；
+        //几何=宿主视图全幅矩形（与画布同矩形 0 边距坐标系，resizeEvent 同步）
+        if (!_sectionsOverlay)
+            _sectionsOverlay = new SectionCutOverlay(this);
+        static_cast<SectionCutOverlay*>(_sectionsOverlay)
+            ->setLines(segments, rect());
     }
 
     bool m3DChartView::pickDataPoint(const QPoint& canvasPos, double outData[3]) const
@@ -1096,12 +1399,12 @@ namespace PostCurve
                 mCurveChartView::transformValue(rz, st[2], 1.0) };
             if (!qIsFinite(t[0]) || !qIsFinite(t[1]) || !qIsFinite(t[2]))
                 return;
-            //渲染空间→归一化盒→裁剪→NDC→像素（与 projectDataToPixel 同式；
-            //矩阵外提后逐点直乘，相机身后 w≤0 不可见跳过）
+            //渲染空间→归一化盒→裁剪→NDC→像素（与 projectDataToPixel 同式含
+            //盒长乘子；矩阵外提后逐点直乘，相机身后 w≤0 不可见跳过）
             const QVector4D clip = mvp * QVector4D(
-                float(dataToNormalizedBox(t[0], _dispRangeMin[0], _dispRangeMax[0])),
-                float(dataToNormalizedBox(t[1], _dispRangeMin[1], _dispRangeMax[1])),
-                float(dataToNormalizedBox(t[2], _dispRangeMin[2], _dispRangeMax[2])),
+                float(dataToNormalizedBox(t[0], _dispRangeMin[0], _dispRangeMax[0], _boxLen[0])),
+                float(dataToNormalizedBox(t[1], _dispRangeMin[1], _dispRangeMax[1], _boxLen[1])),
+                float(dataToNormalizedBox(t[2], _dispRangeMin[2], _dispRangeMax[2], _boxLen[2])),
                 1.0f);
             if (clip.w() <= 0.0f || qFuzzyIsNull(float(clip.w())))
                 return;
@@ -1251,7 +1554,7 @@ namespace PostCurve
         for (int i = 0; i < 3; ++i)
         {
             through[i] = mCurveChartView::inverseTransformValue(
-                normalizedBoxToData(0.0, _dispRangeMin[i], _dispRangeMax[i]),
+                normalizedBoxToData(0.0, _dispRangeMin[i], _dispRangeMax[i], _boxLen[i]),
                 st[i], 1.0);
         }
         double out[3] = { 0.0, 0.0, 0.0 };
@@ -1310,19 +1613,22 @@ namespace PostCurve
         static_cast<SnapMarkerOverlay*>(_snapOverlay)->placeAt(px);
     }
 
-    //--- 三维锚点投影/反投影（数学口径见 .h seam 注释；BOX_SIZE=10 归一化约定） ---
+    //--- 三维锚点投影/反投影（数学口径见 .h seam 注释；BOX_SIZE=10 归一化约定
+    //  + R51 盒长乘子 len：len=1 时与旧 ±10 立方盒逐位等效） ---
 
-    double m3DChartView::dataToNormalizedBox(double data, double axisMin, double axisMax)
+    double m3DChartView::dataToNormalizedBox(double data, double axisMin, double axisMax,
+        double len)
     {
-        //(v-min)/range*20-10（与引擎 Line3DSeries normalizedPoint 同式；range
+        //(v-min)/range*20*len-10*len（与引擎 Axis3D boxExtent 归一化同式；range
         //恒正——rebuild/queryAxis3DDisplayRange 退化轴兜底 max+=1 已保证）
-        return (data - axisMin) / (axisMax - axisMin) * 20.0 - 10.0;
+        return (data - axisMin) / (axisMax - axisMin) * 20.0 * len - 10.0 * len;
     }
 
-    double m3DChartView::normalizedBoxToData(double world, double axisMin, double axisMax)
+    double m3DChartView::normalizedBoxToData(double world, double axisMin, double axisMax,
+        double len)
     {
-        //(v-min)/range*20-10 反算：v = min + (w+10)/20*range
-        return axisMin + (world + 10.0) / 20.0 * (axisMax - axisMin);
+        //(v-min)/range*20*len-10*len 反算：v = min + (w+10*len)/(20*len)*range
+        return axisMin + (world + 10.0 * len) / (20.0 * len) * (axisMax - axisMin);
     }
 
     bool m3DChartView::projectDataToPixel(const double xyz[3], QPointF& outPx) const
@@ -1344,11 +1650,12 @@ namespace PostCurve
             mCurveChartView::transformValue(xyz[2], st[2], 1.0) };
         if (!qIsFinite(tx[0]) || !qIsFinite(tx[1]) || !qIsFinite(tx[2]))
             return false;
-        //数据坐标→归一化盒（三轴；缓存范围=渲染归一化同一 true 源）
+        //数据坐标→归一化盒（三轴；缓存范围=渲染归一化同一 true 源；盒长乘子
+        //缓存=引擎 boxExtent 同一约定，R51 可变盒）
         const QVector3D world(
-            float(dataToNormalizedBox(tx[0], _dispRangeMin[0], _dispRangeMax[0])),
-            float(dataToNormalizedBox(tx[1], _dispRangeMin[1], _dispRangeMax[1])),
-            float(dataToNormalizedBox(tx[2], _dispRangeMin[2], _dispRangeMax[2])));
+            float(dataToNormalizedBox(tx[0], _dispRangeMin[0], _dispRangeMax[0], _boxLen[0])),
+            float(dataToNormalizedBox(tx[1], _dispRangeMin[1], _dispRangeMax[1], _boxLen[1])),
+            float(dataToNormalizedBox(tx[2], _dispRangeMin[2], _dispRangeMax[2], _boxLen[2])));
         //盒坐标→裁剪坐标→NDC（正交 w=1 恒定；透视 w=视线深度，锚点在相机身后
         //w≤0 无意义返回 false）
         const QVector4D clip = _plot->camera()->getProjectionMatrix()
@@ -1401,18 +1708,18 @@ namespace PostCurve
         //"拖拽闪回"探针实证根因之一，禁用）
         const QVector4D deltaW = inv * QVector4D(dx, dy, 0.0f, 0.0f);
         const QVector3D through(
-            float(dataToNormalizedBox(throughT[0], _dispRangeMin[0], _dispRangeMax[0])),
-            float(dataToNormalizedBox(throughT[1], _dispRangeMin[1], _dispRangeMax[1])),
-            float(dataToNormalizedBox(throughT[2], _dispRangeMin[2], _dispRangeMax[2])));
+            float(dataToNormalizedBox(throughT[0], _dispRangeMin[0], _dispRangeMax[0], _boxLen[0])),
+            float(dataToNormalizedBox(throughT[1], _dispRangeMin[1], _dispRangeMax[1], _boxLen[1])),
+            float(dataToNormalizedBox(throughT[2], _dispRangeMin[2], _dispRangeMax[2], _boxLen[2])));
         const QVector3D hit = through + QVector3D(deltaW.x(), deltaW.y(), deltaW.z());
         //反算数据坐标（不设盒内约束——拖拽允许把锚点移到当前轴范围外，超出
         //范围由渲染侧越界收敛保证注释框可见），末端按轴刻度逆变换回**原始
         //数据空间**再落 kPosX/kPosY/kPosZ（正逆变换闭合；逆变换恒有限——
-        //幂运算对有限输入恒有限，无需 NaN 防御）
+        //幂运算对有限输入恒有限，无需 NaN 防御；盒长乘子与正向同一缓存=闭合）
         for (int i = 0; i < 3; ++i)
         {
             outData[i] = mCurveChartView::inverseTransformValue(
-                normalizedBoxToData(hit[i], _dispRangeMin[i], _dispRangeMax[i]),
+                normalizedBoxToData(hit[i], _dispRangeMin[i], _dispRangeMax[i], _boxLen[i]),
                 st[i], 1.0);
         }
         return true;
@@ -1420,24 +1727,136 @@ namespace PostCurve
 
     void m3DChartView::applyStyleIncremental(int nodeId, const QString& prop)
     {
-        //色带类显示模式（R38，plot3dType==2 专享）：查曲面映射下发
-        //setDrawStyle（引擎 setter=成员写+update，绘制期消费，等高线 VBO 在
-        //setData 时已建——无需手动 _plot->update()，处理完 return 不落曲线
-        //分支）。映射无该 id（隐藏曲面不建系列/曲线类·瀑布·柱状序列不入
-        //映射）安全短路；钳 0..2 与序列化读侧同口径
-        if (prop == CurveProp::kDrawStyle)
+        //色带值域跟随（R36 线体/R57 曲面·瀑布共用单一实现，禁止分支间分叉）：
+        //云图开启=分量值域（contourValueRange 单一真源，曲线/曲面/瀑布已并入
+        //其收集口径），全关回落 z 并集口径；值域刻度文字变化会影响色带矩形，
+        //图例避让随既定链路同步
+        auto updateColormapRangeForContour = [this]()
         {
-            const auto itS = _surfaceSeries.constFind(nodeId);
-            if (itS == _surfaceSeries.constEnd())
-                return;
+            const QList<CurveNode*> curves = collectRenderCurves(
+                mCurveDocController::getInstance()->document(), _chartId);
+            double cLo = 0.0, cHi = 0.0;
+            if (contourValueRange(curves, cLo, cHi))
+                _plot->getColormap()->setDataRange(
+                    static_cast<float>(cLo), static_cast<float>(cHi));
+            else
+            {
+                double ux0 = 0.0, ux1 = 0.0, uy0 = 0.0, uy1 = 0.0, uz0 = 0.0, uz1 = 0.0;
+                unionAxisRange(curves, ux0, ux1, uy0, uy1, uz0, uz1);
+                _plot->getColormap()->setDataRange(
+                    static_cast<float>(uz0), static_cast<float>(uz1));
+            }
+            if (_legendOverlay)
+                _legendOverlay->refreshLegend(_plot->getColormap()->getLegendRect());
+        };
+
+        //曲面序列键（R38 kDrawStyle + R57 kColor/kBandOpacity/kContour/
+        //kContourVar）：id 在曲面映射=曲面序列增量下发（引擎 setter=成员写，
+        //绘制期 uniform/混合分支消费，收口一次 _plot->update）后 return，不落
+        //瀑布/柱状/曲线分支。映射无该 id（隐藏曲面不建系列）安全短路；
+        //kColor/kContour/kContourVar/kBandOpacity 与瀑布（及曲线类）共用键靠
+        //映射单归属分流——三类序列 id 各不入他类映射（rebuild 互斥登记），查
+        //无即自然落下一分支
+        const auto itS = _surfaceSeries.constFind(nodeId);
+        if (itS != _surfaceSeries.constEnd())
+        {
             CurveDocument* docS = mCurveDocController::getInstance()->document();
             CurveNode* cS = docS ? docS->node(nodeId) : nullptr;
             if (!cS)
                 return;
-            itS.value()->setDrawStyle(static_cast<DrawStyle>(
-                qBound(0, cS->series.drawStyle, 2)));
+            if (prop == CurveProp::kDrawStyle)
+            {
+                itS.value()->setDrawStyle(static_cast<DrawStyle>(
+                    qBound(0, cS->series.drawStyle, 2)));
+            }
+            else if (prop == CurveProp::kColor)
+            {
+                itS.value()->setColor(cS->series.color);
+                //图例条目图标/文本色=series.color 现读（须同步）
+                if (_legendOverlay)
+                    _legendOverlay->refreshLegend(_plot->getColormap()->getLegendRect());
+            }
+            else if (prop == CurveProp::kBandOpacity)
+            {
+                itS.value()->setOpacity(qBound(0, cS->series.bandOpacity, 100));
+            }
+            else if (prop == CurveProp::kContour || prop == CurveProp::kContourVar)
+            {
+                //云图开关/变量：序列 setter + 色带值域跟随（单一实现共用）
+                itS.value()->setContour(cS->series.contour);
+                itS.value()->setContourComponent(qBound(0, cS->series.contourVar, 2));
+                updateColormapRangeForContour();
+            }
+            else
+            {
+                return;   //曲面不消费的样式键（如 kLineWidth 误提交）无视觉语义
+            }
+            _plot->update();
             return;
         }
+
+        //瀑布序列键（R57 瀑布三件：kColor/kBandOpacity/kContour/kContourVar
+        //——显示模式引擎无样式 API 不在键集）：曲面分支同款口径，映射查无
+        //（隐藏瀑布不建系列）安全短路
+        const auto itW = _waterfallSeries.constFind(nodeId);
+        if (itW != _waterfallSeries.constEnd())
+        {
+            CurveDocument* docW = mCurveDocController::getInstance()->document();
+            CurveNode* cW = docW ? docW->node(nodeId) : nullptr;
+            if (!cW)
+                return;
+            if (prop == CurveProp::kColor)
+            {
+                itW.value()->setColor(cW->series.color);
+                if (_legendOverlay)
+                    _legendOverlay->refreshLegend(_plot->getColormap()->getLegendRect());
+            }
+            else if (prop == CurveProp::kBandOpacity)
+            {
+                itW.value()->setOpacity(qBound(0, cW->series.bandOpacity, 100));
+            }
+            else if (prop == CurveProp::kContour || prop == CurveProp::kContourVar)
+            {
+                itW.value()->setContour(cW->series.contour);
+                itW.value()->setContourComponent(qBound(0, cW->series.contourVar, 2));
+                updateColormapRangeForContour();
+            }
+            else
+            {
+                return;   //瀑布不消费的样式键无视觉语义
+            }
+            _plot->update();
+            return;
+        }
+
+        //柱状序列键（R57 柱状行集仅颜色一行：仅 kColor）：同款口径，映射查无
+        //（隐藏柱状不建系列）安全短路
+        const auto itB = _barSeries.constFind(nodeId);
+        if (itB != _barSeries.constEnd())
+        {
+            CurveDocument* docB = mCurveDocController::getInstance()->document();
+            CurveNode* cB = docB ? docB->node(nodeId) : nullptr;
+            if (!cB)
+                return;
+            if (prop == CurveProp::kColor)
+            {
+                itB.value()->setColor(cB->series.color);
+                if (_legendOverlay)
+                    _legendOverlay->refreshLegend(_plot->getColormap()->getLegendRect());
+            }
+            else
+            {
+                return;   //柱状不消费的样式键无视觉语义
+            }
+            _plot->update();
+            return;
+        }
+
+        //曲面专享键且映射查无（隐藏曲面不建序列）：无处可去安全短路（不崩溃
+        //不重建，R38 短路口径；kBandOpacity 为曲面/瀑布共用键不走此短路——
+        //查无即落下方曲线分支）
+        if (prop == CurveProp::kDrawStyle)
+            return;
 
         //保视角增量样式刷新：映射无该 id（隐藏曲线 kVisible=false 不建系列/
         //色带类序列不入映射）安全短路——不崩溃、不重建、不刷图例（隐藏曲线
@@ -1499,27 +1918,11 @@ namespace PostCurve
         }
         else if (prop == CurveProp::kContour || prop == CurveProp::kContourVar)
         {
-            //云图开关/变量：序列 setter + 色带值域跟随（云图开启=分量值域，
-            //全关回落 z 并集口径；contourValueRange 与 rebuild 单一实现共用，
-            //禁止两处分叉）
+            //云图开关/变量：序列 setter + 色带值域跟随（updateColormapRange-
+            //ForContour 单一实现共用，禁止分支间分叉）
             series->setContour(c->series.contour);
             series->setContourComponent(c->series.contourVar);
-            const QList<CurveNode*> curves = collectRenderCurves(
-                mCurveDocController::getInstance()->document(), _chartId);
-            double cLo = 0.0, cHi = 0.0;
-            if (contourValueRange(curves, cLo, cHi))
-                _plot->getColormap()->setDataRange(
-                    static_cast<float>(cLo), static_cast<float>(cHi));
-            else
-            {
-                double ux0 = 0.0, ux1 = 0.0, uy0 = 0.0, uy1 = 0.0, uz0 = 0.0, uz1 = 0.0;
-                unionAxisRange(curves, ux0, ux1, uy0, uy1, uz0, uz1);
-                _plot->getColormap()->setDataRange(
-                    static_cast<float>(uz0), static_cast<float>(uz1));
-            }
-            //值域刻度文字变化会影响色带矩形，图例避让随既定链路同步
-            if (_legendOverlay)
-                _legendOverlay->refreshLegend(_plot->getColormap()->getLegendRect());
+            updateColormapRangeForContour();
         }
         _plot->update();
     }
@@ -1567,6 +1970,8 @@ namespace PostCurve
         layoutAnnotationItems();
         //寻点标记随画布尺寸重投影（R47）
         repositionSeekMarker();
+        //截面切割线随画布尺寸重投影（R53；覆盖层几何=宿主视图全幅矩形一并同步）
+        repositionSections();
     }
 
     //--- 基准面鼠标拖动（R48）：常态（注释模式外）画布左键=先拾取基准面、命中
@@ -1603,8 +2008,9 @@ namespace PostCurve
         const QMatrix4x4 mvp = _plot->camera()->getProjectionMatrix()
             * _plot->camera()->getViewMatrix();
         //树序迭代取最后命中（场景按插入次序绘制=后建在上，与半透明混合观感
-        //次序一致）；单面判定=法向轴位置四边形（另两轴盒空间满幅 [-10,10]，
-        //与 rebuild 基准段同一坐标约定）投影成画布凸四边形做点包含测试——
+        //次序一致）；单面判定=法向轴位置四边形（另两轴盒空间满幅 [-10×len,
+        //+10×len]——R51 可变盒，与 rebuild 基准段同一坐标约定）投影成画布凸
+        //四边形做点包含测试——
         //引擎 DatumPlane3D 非拾取图元（getDataCount=0/drawSelection 空实现），
         //宿主解析拾取零引擎改动（R46 pickDataPoint 同口径）
         for (int childId : doc->childNodeIds(_chartId))
@@ -1623,16 +2029,21 @@ namespace PostCurve
             if (!qIsFinite(posT))
                 continue;   //变换 NaN（位置 ≤0 于 log/dB 轴）=rebuild 跳过未建面
             //法向轴位置钳入盒（引擎 draw 前重建几何按当前盒钳制——拾取与观感
-            //同一位置，越界模型值不再放大命中区）
-            const double boxAxis = qBound(-10.0,
-                dataToNormalizedBox(posT, _dispRangeMin[axis], _dispRangeMax[axis]),
-                10.0);
+            //同一位置，越界模型值不再放大命中区；R51 可变盒=盒界 ±10×len_u/v
+            //，与引擎 DatumPlane3D 同一乘子约定）
+            const double boxAxis = qBound(-10.0 * _boxLen[axis],
+                dataToNormalizedBox(posT, _dispRangeMin[axis], _dispRangeMax[axis], _boxLen[axis]),
+                10.0 * _boxLen[axis]);
             //四角盒空间→像素（与 projectDataToPixel 同式；w≤0=面在相机身后，
-            //该面本帧不可拾取）；(u,v) 四点循环序即凸四边形环绕序
+            //该面本帧不可拾取）；(u,v) 四点循环序即凸四边形环绕序。R51 可变盒
+            //：面满幅=另两轴盒界 ±10×len
             const int u = (axis + 1) % 3;
             const int v = (axis + 2) % 3;
-            static const double kCorners[4][2] = {
-                { -10.0, -10.0 }, { 10.0, -10.0 }, { 10.0, 10.0 }, { -10.0, 10.0 } };
+            const double halfU = 10.0 * _boxLen[u];
+            const double halfV = 10.0 * _boxLen[v];
+            const double kCorners[4][2] = {
+                { -halfU, -halfV }, { halfU, -halfV },
+                { halfU, halfV }, { -halfU, halfV } };
             QPolygonF quad;
             bool visibleQuad = true;
             for (const auto& corner : kCorners)
@@ -1694,19 +2105,19 @@ namespace PostCurve
         double out[3] = { 0.0, 0.0, 0.0 };
         if (!unprojectPixelThroughData(canvasPos, through, out))
             return;   //反投影失败（画布未建/参考位投影失败）保持现位
-        //法向轴分量钳入显示范围（盒空间 [-10,10]；视觉=引擎钳制边界一致，模
-        //型提交值=屏上位置不再放大越界），换回渲染空间值下发预览（引擎 setter
-        //成员写+标脏，下一帧重建几何）
+        //法向轴分量钳入显示范围（盒空间 ±10×len=R51 可变盒界；视觉=引擎钳制
+        //边界一致，模型提交值=屏上位置不再放大越界），换回渲染空间值下发预览
+        //（引擎 setter 成员写+标脏，下一帧重建几何）
         int st[3];
         axis3dScaleTypes(_chartId, st);
         const double outT = mCurveChartView::transformValue(out[axis], st[axis], 1.0);
         if (!qIsFinite(outT))
             return;
-        const double box = qBound(-10.0,
-            dataToNormalizedBox(outT, _dispRangeMin[axis], _dispRangeMax[axis]),
-            10.0);
+        const double box = qBound(-10.0 * _boxLen[axis],
+            dataToNormalizedBox(outT, _dispRangeMin[axis], _dispRangeMax[axis], _boxLen[axis]),
+            10.0 * _boxLen[axis]);
         it.value()->setPosition(
-            normalizedBoxToData(box, _dispRangeMin[axis], _dispRangeMax[axis]));
+            normalizedBoxToData(box, _dispRangeMin[axis], _dispRangeMax[axis], _boxLen[axis]));
         _plot->update();
     }
 
@@ -1813,6 +2224,38 @@ namespace PostCurve
                 return false;              //离开事件照常传递（无引擎语义）
             }
         }
+        //截面拾取模式（R55）：画布左键按下/松开在本过滤器截获消费——不进引擎
+        //输入控制器（相机旋转不再触发），单击（≤4px）拾取最近网格顶点回传页
+        //面回填点列表（拾取失败静默——半径内无网格点不追加），拖拽不拾取（模
+        //式保持现状可连续拾取）。命中注释项框体的点击被项自身消费，不达画布
+        //=本分支不触发。其余键（右键/中键/滚轮）不截获=模式内仍可平移/缩放导
+        //航。工厂保证与三维注释模式互斥（一次只允许一种画布左键模式），注释
+        //分支在前=防御双开态时注释语义优先
+        if (obj == _plot && _sectionPickMode && !_annotation3DMode)
+        {
+            if (event->type() == QEvent::MouseButtonPress
+                && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+            {
+                _secPickPressing = true;
+                _secPickPressPos = static_cast<QMouseEvent*>(event)->pos();
+                return true;   //消费：引擎相机不进入旋转态
+            }
+            if (event->type() == QEvent::MouseButtonRelease
+                && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton
+                && _secPickPressing)
+            {
+                _secPickPressing = false;
+                //≤4px=单击拾取；拖拽静默放弃（视角未动——左键按下已被消费）
+                if ((static_cast<QMouseEvent*>(event)->pos() - _secPickPressPos)
+                    .manhattanLength() <= kAnno3DClickPx)
+                {
+                    double data[3] = { 0.0, 0.0, 0.0 };
+                    if (pickGridPoint(static_cast<QMouseEvent*>(event)->pos(), data))
+                        emit sig_sectionPointPicked(_chartId, data[0], data[1], data[2]);
+                }
+                return true;
+            }
+        }
         //基准面鼠标拖动（R48）：常态（注释模式外）画布左键按下先宿主解析拾取
         //基准面——命中即截获消费（引擎相机不进入旋转态，拖拽语义=移动基准面），
         //未命中照常放行引擎（旋转/平移/图例拖动交互零变化）。拖动期预览由
@@ -1823,7 +2266,7 @@ namespace PostCurve
         //失），未命中放行（引擎箭头光标+离屏拾取语义零变化，R46 模式外同款放
         //行口径）；带按键 move 非捕获态照常放行。捕获中左键丢失（move 无左键
         //态，Alt+Tab 等场景释放事件丢失兜底）按提交收场，不留悬挂捕获态
-        if (obj == _plot && !_annotation3DMode)
+        if (obj == _plot && !_annotation3DMode && !_sectionPickMode)
         {
             if (event->type() == QEvent::MouseButtonPress
                 && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton
@@ -1894,10 +2337,70 @@ namespace PostCurve
                         updateSnapMarker(true);
                     repositionSeekMarker();    //寻点标记随相机重投影（R47；同一
                                                //重摆通道，视角旋转/缩放随动）
+                    repositionSections();      //截面切割线随相机重投影（R53；同一
+                                               //重摆通道，视角旋转/缩放随动）
                 }
             }, Qt::QueuedConnection);
         }
         return QWidget::eventFilter(obj, event);
+    }
+
+    void m3DChartView::applyColormapLegendStyle()
+    {
+        //色带图例观感对齐后处理云图图例（R59/T59-1）：参数逐项=需求文档 R59
+        //对齐表（思源黑体 Regular 全行去 Bold/17px/色带 17x199/9 档/刻度净距
+        //25/无刻度线/Scientific 4 位）。全部为引擎幂等 setter,单一实现供
+        //rebuild 与未来增量路径共用（禁止散落分叉）。字号用 Qt 逻辑像素
+        //（setPixelSize）,高 DPI 由 Qt 缩放,不手乘 dpr
+        if (!_plot)
+            return;
+        Colormap* cmap = _plot->getColormap();
+        if (!cmap)
+            return;
+
+        //字体族进程内一次加载（static 缓存）：otf 随宿主部署于可执行文件目录
+        //（FontFileSearcher 同款"exe 目录优先"口径）；加载失败或族表为空兜底
+        //"Source Han Sans CN"（引擎缺省族名现状口径,不崩不错字）
+        static const QString legendFamily = []()
+        {
+            const int id = QFontDatabase::addApplicationFont(
+                QCoreApplication::applicationDirPath()
+                + QStringLiteral("/SourceHanSansSC-Regular.otf"));
+            if (id >= 0)
+            {
+                const QStringList families =
+                    QFontDatabase::applicationFontFamilies(id);
+                if (!families.isEmpty())
+                    return families.first();
+            }
+            return QStringLiteral("Source Han Sans CN");
+        }();
+
+        //三 QFont（标题/最大最小值/刻度）同族同号全行去 Bold——后处理图例
+        //标题不粗（引擎缺省标题+信息行 Bold,随本单统一 Regular）
+        QFont legendFont(legendFamily);
+        legendFont.setPixelSize(17);
+        legendFont.setBold(false);
+        cmap->setTitleFont(legendFont);
+        cmap->setInfoFont(legendFont);
+        cmap->setTickFont(legendFont);
+
+        //几何/档数/间距：色带宽 1.0x 字号、高=9 档 x1.3x 字号、档数 9
+        //（=10 个刻度值）、刻度文字净距 1.5x 色宽取整、刻度线长 0
+        //（无刻度线,对齐后处理口径;引擎缺省 6=旧观感,setter 化可逆）
+        cmap->setColorBarWidth(17);
+        cmap->setColorBarHeight(199);
+        cmap->setLegendDivisionCount(9);
+        cmap->setColorBarTextSpacing(25);
+        cmap->setTickLength(0);
+
+        //刻度值格式：科学计数 4 位小数（对齐后处理 setprecision(4) 的
+        //"X.0000E+00" 口径）
+        cmap->setValueFormat(ColormapValueFormat::Scientific, 4);
+
+        //文本色显式下发（与引擎缺省同值）——语义=该观感属 R59 对齐口径,
+        //不依赖引擎缺省漂移
+        cmap->setTextColor(Qt::black);
     }
 
     void m3DChartView::rebuild()
@@ -1915,9 +2418,12 @@ namespace PostCurve
 
         //曲线→序列映射随场景整体换代（画布销毁重建，旧映射条目全部失效，
         //rebuild 开头清空——悬挂防线靠换代而非逐条摘除；增量样式刷新只消费
-        //本代映射）。R38 曲面映射同口径一并清空；R41 基准面映射同口径
+        //本代映射）。R38 曲面映射同口径一并清空；R41 基准面映射同口径；
+        //R57 瀑布/柱状映射同口径
         _lineSeries.clear();
         _surfaceSeries.clear();
+        _waterfallSeries.clear();
+        _barSeries.clear();
         _datumPlanes.clear();
 
         mCurveDocController* controller = mCurveDocController::getInstance();
@@ -1951,16 +2457,18 @@ namespace PostCurve
         //亮拾取用；模式内该路径被消费不上送引擎，引擎语义零变化——见
         //eventFilter 注释），带按键 move 照常进引擎
         _plot->setMouseTracking(true);
-        //三维注释模式跨 rebuild 保持（画布换代重设十字光标；模式内左键截获在
-        //eventFilter，对新画布自动生效）
-        if (_annotation3DMode)
+        //三维注释/截面拾取模式跨 rebuild 保持（画布换代重设十字光标；模式内
+        //左键截获在 eventFilter，对新画布自动生效）
+        if (_annotation3DMode || _sectionPickMode)
             _plot->setCursor(Qt::CrossCursor);
 
         //逐曲线建序列（严格调用规范：先 addItem 借 GL context，再 setData）。
         //样式口径迁自 T2 弹窗实现：曲线=模型线色+模型线宽（R33 线宽接模，
         //原 1.5f 硬编码退役）；曲面=Cool 色带；
         //瀑布=Jet 色带+RibbonWidth 5；柱状=Rainbow 色带+柱底宽按唯一值点距
-        //0.85（退化兜底 0.5）。混合类型图表色带取首条曲线口径、范围=并集 z
+        //0.85（退化兜底 0.5）。色带名=R62 图表级持久属性（见下方 colormapName
+        //块：字段优先、空则首条可见曲线类型推导兜底——不再随首曲线增删切换）、
+        //范围=并集 z
         //可见曲线逐轴数据并集（autoFit 范围与色带 z 范围共用；隐藏曲线不
         //参与统计，与 2D fit 只统计可见曲线同口径）。
         //R43 刻度预变换（宿主侧，引擎零改动）：任一轴刻度非 0 时系列数据与
@@ -1988,8 +2496,19 @@ namespace PostCurve
             uy0 = uTMin[1]; uy1 = uTMax[1];
             uz0 = uTMin[2]; uz1 = uTMax[2];
         }
+        //色板名（R62 属性化）：图表级持久字段优先——首曲线入档时已写入统一
+        //初值 Jet 并冻结（20261120 二次拍板 T62-2：与导入顺序/曲线类型无关），
+        //rebuild 一律读字段（增删/隐藏/改类型不再换配色）。空字段=防御兜底
+        //定值 Jet（default3DColormapName 单一常量来源，不再按首条可见曲线
+        //类型推导；正常流字段已由入档接缝/载入归一定值）。**空图/全部隐藏
+        //保持无色带**（现状不变：curves 空即不下发 setColormap）
         QString colormapName;
-        bool firstSeries = true;
+        if (!curves.isEmpty())
+        {
+            colormapName = chart->chart.colormapName;
+            if (colormapName.isEmpty())
+                colormapName = default3DColormapName();
+        }
         try
         {
             const bool useVecs = !renderVecs.isEmpty();   //刻度轴=变换副本下发
@@ -2026,7 +2545,15 @@ namespace PostCurve
                         series->setData(xsF, ysF, zsF, rows, cols);
                         series->setRibbonWidth(5.0);
                         series->setFlat(false);
-                        if (firstSeries) colormapName = QStringLiteral("Jet");
+                        //外观下发（R57 瀑布三件）：颜色/不透明度/云图两件直传
+                        //模型值（setter 均成员写，draw 期 uniform/混合分支消费；
+                        //缺省 不透明 100/云图关=旧渲染逐位一致零回归；显示模式
+                        //引擎无样式 API 不下发——属性页该行瀑布保持置灰占位）
+                        series->setColor(c->series.color);
+                        series->setOpacity(qBound(0, c->series.bandOpacity, 100));
+                        series->setContour(c->series.contour);
+                        series->setContourComponent(qBound(0, c->series.contourVar, 2));
+                        _waterfallSeries.insert(c->id, series);
                     }
                     else
                     {
@@ -2041,8 +2568,16 @@ namespace PostCurve
                         //_lineSeries，shared_ptr 防悬挂）
                         series->setDrawStyle(static_cast<DrawStyle>(
                             qBound(0, c->series.drawStyle, 2)));
+                        //外观下发（R57 颜色/不透明度/云图两件）：模型值直传引擎
+                        //（setter 均成员写，draw 期 uniform/混合分支消费；缺省
+                        //不透明 100/云图关=旧渲染逐位一致零回归；云图开按所选
+                        //分量渐变，色带值域走下方 contourValueRange 云图优先
+                        //既有分支——曲面/瀑布已并入其收集口径）
+                        series->setColor(c->series.color);
+                        series->setOpacity(qBound(0, c->series.bandOpacity, 100));
+                        series->setContour(c->series.contour);
+                        series->setContourComponent(qBound(0, c->series.contourVar, 2));
                         _surfaceSeries.insert(c->id, series);
-                        if (firstSeries) colormapName = QStringLiteral("Cool");
                     }
                     break;
                 }
@@ -2055,7 +2590,12 @@ namespace PostCurve
                     auto series = std::make_shared<Bar3DSeries>();
                     _plot->addItem(series);
                     series->setData(xsF, ysF, zsF, barW, barH);
-                    if (firstSeries) colormapName = QStringLiteral("Rainbow");
+                    //颜色下发（R57 柱状行集仅颜色一行）：实心单色模式+模型色
+                    //（缺省关=色带渐变旧观感；行集无不透明度/云图行不下发——
+                    //20261113 勘正口径）。登记映射供 kColor 增量消费（同款口径）
+                    series->setUseSolidColor(true);
+                    series->setColor(c->series.color);
+                    _barSeries.insert(c->id, series);
                     break;
                 }
                 default:  //1 三维曲线（默认）
@@ -2083,11 +2623,9 @@ namespace PostCurve
                     //序列已入场景，后续 setData 异常也不影响映射条目有效性
                     //（setColor/setLineWidth 为纯成员写，无 GL 依赖）
                     _lineSeries.insert(c->id, series);
-                    if (firstSeries) colormapName = QStringLiteral("Jet");
                     break;
                 }
                 }
-                firstSeries = false;
             }
         }
         catch (const std::exception&)
@@ -2100,6 +2638,10 @@ namespace PostCurve
         if (!colormapName.isEmpty())
         {
             _plot->setColormap(colormapName, 256);
+            //色带观感下发（R59）：对齐后处理云图图例口径（单一实现见
+            //applyColormapLegendStyle）——rebuild 每次换代画布 colormap 均为
+            //新对象,必须逐次下发,不许只挂构造期
+            applyColormapLegendStyle();
             //云图值域优先（R36）：图内有云图开启的可见曲线时色带=其分量值域
             //（与线体渐变引擎端同一 u_MinZ/u_MaxZ 单一真源）；否则既有口径
             //=可见曲线 z 并集
@@ -2200,6 +2742,58 @@ namespace PostCurve
             static_cast<float>(z0), static_cast<float>(z1));
         _plot->scene()->axis()->setTickCounts(
             qMax(2, ax.tickCount), qMax(2, ay.tickCount), qMax(2, az.tickCount));
+        //R49 逐轴刻度增量与标签格式（T49-1 引擎 API 契约；刻度数字格式化=引擎
+        //做，宿主零换算——刻度值=变换空间值，R43 口径不变）：
+        //①增量——计数档（tickMode==0）下发 0（引擎回退 setTickCounts 均分=
+        //现状零回归）；增量档（tickMode==1）下发有效增量，≤0/非有限回退 0=
+        //计数兜底（页侧 (0,1e9] 保证+序列化读侧钳制的双保险第三层）。增量只
+        //影响引擎侧刻度序列几何，不进 axis3dRenderData 范围统计（该实现只读
+        //scaleType，核对属实）。
+        //②格式/精度——恒下发（tickMode 无关）；引擎缺省 ('f',1)=原 Text3DOverlay
+        //硬编码等效，宿主自动档下发 'g' 后默认观感由"0.0/2.0"变"0/2"无尾零
+        //（用户拍板对齐二维），旧文档读入 labelFormat=0 自动档即正确新观感
+        const float incs[3] = {
+            (ax.tickMode == 1 && qIsFinite(ax.tickIncrement) && ax.tickIncrement > 0.0)
+                ? static_cast<float>(ax.tickIncrement) : 0.0f,
+            (ay.tickMode == 1 && qIsFinite(ay.tickIncrement) && ay.tickIncrement > 0.0)
+                ? static_cast<float>(ay.tickIncrement) : 0.0f,
+            (az.tickMode == 1 && qIsFinite(az.tickIncrement) && az.tickIncrement > 0.0)
+                ? static_cast<float>(az.tickIncrement) : 0.0f };
+        _plot->scene()->axis()->setTickIncrements(incs[0], incs[1], incs[2]);
+        _plot->scene()->axis()->setTickLabelFormats(
+            qBound(0, ax.labelFormat, 2), qBound(0, ay.labelFormat, 2), qBound(0, az.labelFormat, 2),
+            qBound(0, ax.precision, 15), qBound(0, ay.precision, 15), qBound(0, az.precision, 15));
+        //R51 逐轴脊线色/每刻度网格数/字体大小（T51-1 引擎 API 契约）：
+        //①脊线色恒下发（缺省=引擎蓝 74,130,217 同值零回归；引擎只染脊线，
+        //数字/标题恒黑=宿主零换算）；②次网格细分段数恒下发——宿主 qBound(1,20)
+        //钳制+引擎侧 qBound 防御双保险；出厂模型值 2=主刻度间中线（默认出现
+        //次线=需求拍板观感变化，引擎缺省 1=无次线被宿主驱动覆盖，R44"缺省=
+        //旧硬编码等效"反向先例）；③字号恒下发（钳 6..72，缺省 12=引擎缺省
+        //同值；标题不随=引擎内保证）
+        _plot->scene()->axis()->setAxisSpineColors(ax.axisColor, ay.axisColor, az.axisColor);
+        _plot->scene()->axis()->setMinorGridCounts(
+            qBound(1, ax.minorCount, 20), qBound(1, ay.minorCount, 20),
+            qBound(1, az.minorCount, 20));
+        _plot->scene()->axis()->setTickLabelFontSizes(
+            qBound(6, ax.fontSize, 72), qBound(6, ay.fontSize, 72),
+            qBound(6, az.fontSize, 72));
+        //R51 可变盒长（图表级）：手动轴长度勾选=逐轴乘子下发（≤0/非有限分量
+        //兜底 1.0，引擎 setter 同兜底第三层防御），不勾=恒下发 (1,1,1)（休眠
+        //值不出场=逐位现状）。Qt3DPlotWidget::setBoxLengths=场景级广播（全部
+        //渲染件几何/归一化随盒变+相机盒对角半径重估），须先于尾段 fitToView
+        //（非立方盒首显/追加曲线后 fit 不裁切=引擎已保证，此处仅保调用序）
+        if (chart->chart.axis3d.manualAxisLen)
+        {
+            float lens[3];
+            const double rawLens[3] = { chart->chart.axis3d.axisLen[0],
+                chart->chart.axis3d.axisLen[1], chart->chart.axis3d.axisLen[2] };
+            for (int i = 0; i < 3; ++i)
+                lens[i] = (qIsFinite(rawLens[i]) && rawLens[i] > 0.0)
+                    ? static_cast<float>(rawLens[i]) : 1.0f;
+            _plot->setBoxLengths(lens[0], lens[1], lens[2]);
+        }
+        else
+            _plot->setBoxLengths(1.0f, 1.0f, 1.0f);
         //R44 网格样式/背景两色：有效旗标（线框=三轴全关复用引擎关断语义）+
         //恒下发两色——与 kChart3D* 增量分流同一实现（applyBackdropStyle 单一
         //真源）；缺省三维框+两色缺省=原引擎硬编码等效，缺省观感零变化
@@ -2232,6 +2826,10 @@ namespace PostCurve
         //rebuild 影响），覆盖层为视图子控件整画布换代不受影响；此处按刷新后
         //的显示范围缓存重投影一次（新建画布首显/场景重建后标记照常在）
         repositionSeekMarker();
+        //截面切割线重放（R53）：截面列表存值表（视图态，状态不受 rebuild 影响），
+        //覆盖层为视图子控件整画布换代不受影响；此处按刷新后的显示范围缓存
+        //重投影一次（新建画布首显/场景重建后切割线照常在）
+        repositionSections();
     }
 
     bool m3DChartView::queryAxis3DDisplayRange(int chartId, double outMin[3], double outMax[3])

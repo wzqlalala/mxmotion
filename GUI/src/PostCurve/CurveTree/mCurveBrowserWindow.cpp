@@ -26,7 +26,8 @@ namespace PostCurve
 		//R41 三维基准面处置备案：本表不新增"基准面"分组（本期最小改动）——
 		//DatumPlane3D 节点仅"全部"（空集合=完整树）视图可见；按曲线/注释/基准线/
 		//坐标轴等分类筛选时基准节点被隐藏（不在任何允许集内，rowAcceptedByType
-		//拒绝且非骨架类型），选中/交互不受影响（clearSelectionIfFilteredOut 兜底）。
+		//拒绝且非骨架类型），选中/交互不受影响（切筛选时原选中若被筛掉，
+		//applyTypeFilter 清选中兜底）。
 		//后续需要独立分组时在表尾追加即可（按钮行布局自适应）
 		struct CurveFilterDef
 		{
@@ -185,9 +186,21 @@ namespace PostCurve
 		if (index < 0 || !_pageCombo || !_treeView)
 			return;
 		const int pageId = _pageCombo->itemData(index).toInt();
+		if (pageId <= 0)
+			return;
+		//页节点属骨架：类型筛选下仅显示不可交互，显式切页先回到完整树
+		//（按钮行回"全部"），否则 selectNode 被数据隔离拦下、切页无效
+		if (_treeView->proxyModel() && _filterGroup
+			&& !_treeView->proxyModel()->isTypeInteractive(static_cast<int>(CurveNodeType::Page)))
+		{
+			//程序化回"全部"：屏蔽按钮组信号，筛选经 applyFilter 显式生效一次
+			_filterGroup->blockSignals(true);
+			_filterGroup->button(0)->setChecked(true);
+			_filterGroup->blockSignals(false);
+			applyFilter(0);
+		}
 		//树上选中该页节点：经选择中枢联动（工厂据此切换对应视图页，链路同树上点选页）
-		if (pageId > 0)
-			_treeView->selectNode(pageId);
+		_treeView->selectNode(pageId);
 	}
 
 	void mCurveBrowserWindow::refreshPageCombo()
@@ -224,10 +237,12 @@ namespace PostCurve
 
 	void mCurveBrowserWindow::slot_filterChanged(int buttonId)
 	{
+		applyFilter(buttonId);
+	}
+
+	void mCurveBrowserWindow::applyFilter(int buttonId)
+	{
 		if (!_treeView)
-			return;
-		mCurveTreeFilterProxy* proxy = _treeView->proxyModel();
-		if (!proxy)
 			return;
 
 		//筛选类型集合查表（curveFilterDefs；类型集合空 = 完整树，clearFilter）
@@ -238,15 +253,9 @@ namespace PostCurve
 			for (CurveNodeType t : defs.at(buttonId).types)
 				types.insert(static_cast<int>(t));
 		}
-		if (types.isEmpty())
-			proxy->clearFilter();
-		else
-			proxy->setAllowedTypes(types);
-
-		//筛选只影响可见性；切换后原选中节点若已被筛掉（不可见），
-		//清空树选中并写空选择中枢，参数栏/图上高亮随之复位；
-		//仍可见的节点（含骨架）选中保持
-		_treeView->clearSelectionIfFilteredOut();
+		//显示过滤 + 数据隔离（控制器交互允许集同步——图上点选与树共用同一隔离
+		//判定；原选中处置）交树统一应用
+		_treeView->applyTypeFilter(types);
 	}
 
 	void mCurveBrowserWindow::slot_searchChanged(const QString& text)

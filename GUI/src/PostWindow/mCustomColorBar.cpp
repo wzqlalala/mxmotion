@@ -1,3 +1,4 @@
+﻿#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mCustomColorBar.h"
 #include "ui_mCustomColorBar.h"
 
@@ -5,18 +6,16 @@
 #include "mGlobalSignals.h"
 #include "mAppConfiguration.h"
 //#include "mxr/data/mPostColorTableData.h"
-#include "mPostOneFrameRendData.h"
 //#include "mPostCloudPanel.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mxr/data/IPostRenderDataProxy.h"
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
 
 #include "mViewportModelManager.h"
-#include "mViewportModel.h"
-
+#include "mViewportModel.h"
 using namespace PostData;
+
+
 
 namespace PostWindow
 {
@@ -63,14 +62,8 @@ namespace PostWindow
         if (postRend == nullptr) return;
 
 		QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> postModelDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postModelDB == nullptr)
-            return;
-        colorBar_->setDefaultColorBar();
-        colorBarNum_ = colorBar_->getDefaultColorNum();
-        int height = (colorBarNum_ + 3) * 20;
-        colorBar_->setFixedSize(200, height);
-        emit setDiscrete(colorBarNum_);
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
 	}
 
 	void mCustomColorBar::slot_okButton()
@@ -94,22 +87,8 @@ namespace PostWindow
         if (postRender == nullptr) return;
 
 		QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> postModelDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postModelDB == nullptr)
-            return;
-
-        //获取单帧结果数据
-		auto* dataProxy = postRender->frameProxy(postRender->currentFrame());   // S5 门面直接替换：getCurFrameDataProxy→frameProxy(currentFrame())（F8：换帧/重装载后重取）
-		if (dataProxy == nullptr)
-			return;
-		// 查询数据代理
-		mxr::IPostRendQueryDataProxy* query_proxy = dynamic_cast<mxr::IPostRendQueryDataProxy*>(dataProxy->getRendQueryDataProxy());
-
-        //获取颜色条阶数
-        colorBarNum_ = postRender->getColorTableWindow()->GetColorCount();
-
-        int height = (colorBarNum_ + 3) * 20;
-        colorBar_->setFixedSize(200, height);
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
 }

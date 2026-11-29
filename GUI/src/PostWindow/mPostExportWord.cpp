@@ -1,3 +1,4 @@
+﻿#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostExportWord.h"
 
 #include <QFileDialog>
@@ -15,6 +16,9 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -31,7 +35,6 @@
 #include "mReportPictureDialog.h"
 #include "mOutputMessage.h"
 #include "mGlobalSignals.h"
-#include "mDataPost1.h"
 #include "mAppConfiguration.h"
 #include "mIMxdbFile1.h"
 #include "../IOFile/mIOFileManager.h"//前IOFile版（MechIOFile命名空间；与PostIOFile同名头区分）
@@ -49,7 +52,6 @@
 #include "mConnectorBase.h"
 #include "mConnectorManager.h"
 //#include "mDataList.h"
-#include "mOneFrameData1.h"
 #include "PreViewportWidget.h"
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mxr/view/REBUILD_PostRend.h"
@@ -57,31 +59,63 @@
 // 值类型经 mxr/view/REBUILD_PostRender.h（内含 REBUILD_PostRenderTypes.h）带入
 #include "mMechGlobalSignals.h"
 #include "mPostInfoHub.h"
+#include "mPost3DResult.h"              //cloudResultPanel：浮层实时动画帧域（录制范围源）
+#include "mPostRealtimeAnimWidget.h"    //AnimMode 形态判定（参数化档不支持 seekFrame 录制）
+
+// P4-b 中稳组 T4（2026-11-17）：导出 Word 面板"结果信息"四读点（总帧数/帧模型
+// 句柄/节点总数/单元总数）从旧数据结构 db（mPostDataBase/mPostModelData 直访）
+// 换源到查询接口 q（postbridge::PostCorpusQuery 薄壳，findPostCorpusQuery 发放
+// 面领取，全程只读）。q 无效（native/vtk 语料没走 mxdb 新链导入，无桥会话）时
+// 回落旧 db 读保行为，兜底读点行号入任务报告留守账。H3D 导出（exportAnimationH3D）
+// 已改走"结果库取数 → NativeReadersIO/mIONativeH3dExport 适配层 → MxNativeReaders
+// 流式写出"，不再经 db 与 AGA 老路线。换源点旁挂影子探针 PANEL_PROBE 比对新旧值
+//（MXPANEL_SHADOW 开关，收口批统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（帧族/部件族）
+
+// H3D 数据导出（动画格式 = H3D）：适配层两阶段接口 + 按码查表的文案；FR-14 的模态
+// 进度窗口与预检期输入屏蔽件在本文件匿名命名空间内
+#include "NativeReadersIO/mIONativeH3dExport.h"
+#include <QCloseEvent>
+#include <QDialog>
+#include <QEvent>
+#include <QMessageBox>
+#include <QPointer>
+#include <QProgressBar>
+#include <new>
 
 // B1b(M6/V-3)：录制驱动点帧就绪检查（R9 任务二清单项——渐进装载×录制竞态窗口
 // 整改）。过渡期录制链保留外壳 getAnimationWindow（G7 record 阶段一 stub，禁迁
 // 移），驱动点空判升级为就绪检查：范围内存在未就绪帧即拒绝录制（未就绪帧会截
 // 到上一帧陈旧画面——R8 实证）。返回 true=就绪可录（无会话/无装载能力时放行，
 // 维持 legacy 装载态现状）
-static bool checkRecordFramesReady(REBUILD_PostRend* postRend, int firstFrame, int lastFrame)
+static int firstNotReadyFrame(REBUILD_PostRend* postRend, int firstFrame, int lastFrame)
 {    // S5 门面直接替换：getSession()→getPostRender()（返回 shared_ptr 门面，恒在）；
     // FrameLoadState 改 mxr 作用域（REBUILD_PostRenderTypes.h）。录制链本体
-    //（getAnimationWindow 保留路径）按裁定零改动
+    //（getAnimationWindow 保留路径）按裁定零改动。返回首个未就绪帧号（-1=全部就绪）
     auto session = postRend->getPostRender();
     for (int f = qMax(1, firstFrame); f <= lastFrame; ++f)
     {
         if (session->frameLoadState(f) != mxr::FrameLoadState::Ready)
-        {            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
-                QString("帧 %1 数据未就绪（渐进装载中），请稍后重试录制").arg(f), true);
-            return false;
-        }
+            return f;
+    }
+    return -1;
+}
+
+static bool checkRecordFramesReady(REBUILD_PostRend* postRend, int firstFrame, int lastFrame)
+{
+    const int notReady = firstNotReadyFrame(postRend, firstFrame, lastFrame);
+    if (notReady > 0)
+    {
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+            QString("帧 %1 数据未就绪（渐进装载中），请稍后重试录制").arg(notReady), true);
+        return false;
     }
     return true;
 }
 //#include "mOutputDatabase.h"
 //#include "mPostDatabaseSingleton.h"
 #include "mPostExportWordData.h"
-#include "mPostModelData.h"
 #include "mDataList.h"
 #include "mPostReportContext.h"
 #include "mPostReportRenderer.h"
@@ -90,15 +124,611 @@ static bool checkRecordFramesReady(REBUILD_PostRend* postRend, int firstFrame, i
 using namespace MIOFile;
 using namespace MAppConfiguration;
 using namespace MechPreData;
-using namespace MechPropertyData;
-using namespace MechMaterialData;
+using namespace PropertyData;
+using namespace MaterialData;
 using namespace MxFunctions;
-using namespace MechCaseData;
-using namespace MechConnectorData;
-using namespace MechContactData;
+using namespace CaseData;
+using namespace ConnectorData;
+using namespace ContactData;
+
+// ===== H3D 数据导出（动画格式 = H3D）的界面侧件 =====
+// 口径：02-设计方案 §3.2~§3.8。失败/取消/提示文案一律经适配层按码查表
+//（NativeReadersIO/mIONativeH3dExport），本文件不拼接失败文案。
+//
+// FR-14 机制（进度窗口与取消，02 v0.7 / 复审 V-3）：结果库要求 GUI 线程访问，导出不能搬到
+// 工作线程，改为在适配层的检查点泵事件：
+//   - 进度窗口自预检的首个 stage=0 检查点（元数据级检查全部通过之后、任何读文件动作之前）
+//     创建并显示，第 1 行显示拟定文件名（时间戳此刻取定一次，ST-7 沿用），show() 后立即泵
+//     一次；窗口出现前没有泵点，元数据级检查瞬时完成；窗口出现后由其模态属性屏蔽主窗口
+//     输入（不再有应用级输入过滤，等待光标不再单独出现）；
+//   - 确定态进度总量 = 预检帧数 + 写出帧数（2N），全程只增不减；预检期文案"正在准备导出
+//     数据"，写出期"正在写出文件"，收尾"正在完成文件…"，成功出口先置 100% 再关窗；
+//   - 检查点细化：预检的位移行数核对每个轴分量查询之后、ST-4e 每次查询之后、写出前各一次；
+//     取消的三入口只置请求位，下一个检查点读到后经适配层以取消信号中止库写出，库的原子
+//     落盘删除临时文件、不动目标；
+//   - 确认框叠于进度窗口之上（模态层叠，S6 冒烟确认焦点与输入）；
+//   - 取数走 ST-2 快照（按登记的变量/分量/层/复部显式查询），泵事件派发的定时器即使推进了
+//     动画也不改变导出数据（04 S-8）；点击时在播的动画自 ST-2 起暂停、收尾恢复（N-29）。
+namespace
+{
+    using MIOFile::H3dExportCode;
+    using MIOFile::H3dExportFailure;
+
+    void h3dOutput(int level, const QString& text)
+    {
+        // 等级沿用视频导出：0 普通 / 1 提示 / 2 错误（02 §3）；调用方式与视频提示一致
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(level, text, true);
+    }
+
+    H3dExportFailure h3dFailureOf(H3dExportCode code)
+    {
+        H3dExportFailure failure;
+        failure.code = code;
+        return failure;
+    }
+
+    int h3dLevelOf(H3dExportCode code)
+    {
+        if (code == H3dExportCode::Cancelled)
+            return 0;   // 取消 = 用户主动，等级 0，文案不含"失败"
+        if (code == H3dExportCode::Busy)
+            return 1;
+        return 2;       // 失败恒为等级 2
+    }
+
+    // 检查点泵事件：先派发已投递事件，再处理一轮事件循环（重绘、定时器、进度窗口输入）
+    void h3dPumpEvents()
+    {
+        QCoreApplication::sendPostedEvents(nullptr, 0);
+        QCoreApplication::processEvents(QEventLoop::AllEvents);
+    }
+
+    // FR-14 进度窗口（02 v0.7 §3.8 / 复审 V-3）：模态对话框，居中于主窗口，只在 H3D 导出
+    // 期间存在——自预检的首个 stage=0 检查点（元数据级检查全部通过之后、任何读文件动作
+    // 之前）创建并显示，第 1 行随即显示拟定文件名（时间戳此刻取定一次，ST-7 沿用；仅在
+    // 同秒重名须追加序号时更新）。确定态进度总量 = 预检帧数 + 写出帧数（2N），全程只增
+    // 不减。取消的三入口（"取消"按钮 / Esc / 标题栏关闭）都只置取消请求并转入"正在取消…"，
+    // 窗口保持到导出函数收尾统一关闭；不二次确认（取消只是放弃本次导出，不破坏任何已有
+    // 数据）。主窗口的输入屏蔽由本窗口的模态属性承担，不另设应用级输入过滤，也不再出现
+    // 等待光标（02 v0.7，复审 V-3 第 2、3 点）。
+    class H3dProgressDialog : public QDialog
+    {
+    public:
+        H3dProgressDialog(const QString& fileName, QWidget* parent)
+            : QDialog(parent)
+        {
+            setObjectName(QStringLiteral("H3dProgressDialog"));
+            setWindowTitle(QStringLiteral("导出 H3D"));
+            setWindowModality(Qt::ApplicationModal);   // 主窗口输入被屏蔽；其他应用程序不受影响
+            auto* layout = new QVBoxLayout(this);
+            _fileLabel = new QLabel(this);
+            setFileName(fileName);                     // 第 1 行：拟定文件名（V-3 第 7 点）
+            _scopeLabel = new QLabel(this);
+            _stageLabel = new QLabel(this);
+            _bar = new QProgressBar(this);
+            _bar->setObjectName(QStringLiteral("progressBar_h3d"));
+            _cancel = new QPushButton(this);
+            _cancel->setObjectName(QStringLiteral("pushButton_h3dCancel"));
+            _cancel->setText(QStringLiteral("取消"));
+            auto* buttons = new QHBoxLayout;
+            buttons->addStretch(1);
+            buttons->addWidget(_cancel);
+            layout->addWidget(_fileLabel);
+            layout->addWidget(_scopeLabel);
+            layout->addSpacing(12);
+            layout->addWidget(_stageLabel);
+            layout->addWidget(_bar);
+            layout->addSpacing(12);
+            layout->addLayout(buttons);
+            _stageLabel->setText(QStringLiteral("正在准备导出数据…"));
+            connect(_cancel, &QPushButton::clicked, this, &H3dProgressDialog::requestCancel);
+        }
+
+        // 第 1 行：拟定/实际文件名（只显示文件名，完整路径在完成提示里）；ST-7 同秒重名
+        // 追加序号时更新为实际文件名
+        void setFileName(const QString& fileName)
+        {
+            _fileLabel->setText(QStringLiteral("正在导出: ") + fileName);
+        }
+
+        // 第 2 行：工况 【工况名】；帧 【a】~【b】（共 N 帧）——预检完成后回填
+        void setScopeText(const QString& scope)
+        {
+            _scopeLabel->setText(scope);
+        }
+
+        // 预检阶段（确定态，02 v0.7 RB-5）：正在准备导出数据: 帧 i / N（p%）——总量 2N 中
+        // 预检占 0~N，每完成一帧推进一格
+        void setPreflightProgress(int done, int total)
+        {
+            if (_cancelled)
+                return;
+            _totalFrames = qMax(_totalFrames, total);
+            _preDone = qMax(_preDone, qBound(0, done, _totalFrames));
+            updateStage(QStringLiteral("正在准备导出数据"), _preDone);
+        }
+
+        // 写出阶段（取数与写出按帧交替）：正在写出文件: 帧 i / N（p%）——占 N~2N；
+        // 取数若与写出分属两个先后阶段，文案由适配层按帧交替形态合并为本阶段
+        void setWriteProgress(int done, int total)
+        {
+            if (_cancelled)
+                return;
+            _totalFrames = qMax(_totalFrames, total);
+            _writeDone = qMax(_writeDone, qBound(0, done, _totalFrames));
+            updateStage(QStringLiteral("正在写出文件"), _writeDone);
+        }
+
+        // 收尾（02 v0.7 / 复审 SB-4）：成功出口先把进度置 100% 再关闭窗口
+        void setFinishing()
+        {
+            if (_cancelled)
+                return;
+            const int n = qMax(_totalFrames, 1);
+            _preDone = n;
+            _writeDone = n;
+            _bar->setRange(0, 100);
+            _bar->setValue(100);
+            _stageLabel->setText(QStringLiteral("正在完成文件…"));
+        }
+
+        // 点击后立即置灰按钮并把阶段文案改为"正在取消…"，进度条保持当前值，待导出收尾后窗口关闭
+        void requestCancel()
+        {
+            if (_cancelled)
+                return;
+            _cancelled = true;
+            _cancel->setEnabled(false);
+            _stageLabel->setText(QStringLiteral("正在取消…"));
+        }
+
+        bool isCancelRequested() const
+        {
+            return _cancelled;
+        }
+
+    public slots:
+        void reject() override   // Esc = 取消；窗口不关闭，待导出收尾
+        {
+            requestCancel();
+        }
+
+    protected:
+        void closeEvent(QCloseEvent* event) override   // 标题栏关闭 = 取消
+        {
+            event->ignore();
+            requestCancel();
+        }
+
+    private:
+        // 百分比 = (预检已完成 + 写出已完成) ÷ 2N，向下取整、只增不减；i = 正在处理的帧
+        // 序号（自 1 起），【i】/【N】是本阶段内的帧位置，【p】是全程进度
+        void updateStage(const QString& stage, int done)
+        {
+            const int n = qMax(_totalFrames, 1);
+            const int percent = (_preDone + _writeDone) * 100 / (2 * n);
+            _bar->setRange(0, 100);
+            _bar->setValue(qMax(_bar->value(), percent));
+            _stageLabel->setText(QStringLiteral("%1: 帧 %2 / %3（%4%）")
+                                     .arg(stage)
+                                     .arg(qMin(done + 1, n))
+                                     .arg(n)
+                                     .arg(percent));
+        }
+
+        QLabel* _fileLabel{};
+        QLabel* _scopeLabel{};
+        QLabel* _stageLabel{};
+        QProgressBar* _bar{};
+        QPushButton* _cancel{};
+        int _preDone{ 0 };
+        int _writeDone{ 0 };
+        int _totalFrames{ 0 };
+        bool _cancelled{ false };
+    };
+
+    // 进度窗口第 2 行：工况 【工况名】；帧 【a】~【b】（共 N 帧）；单帧写 帧 【a】（共 1 帧）
+    QString h3dScopeText(const MIOFile::H3dExportPreflight& preflight)
+    {
+        QString text = QStringLiteral("工况 ") + preflight.caseName + QStringLiteral("；帧 ") +
+                       QString::number(preflight.frames.front());
+        if (preflight.frames.size() > 1)
+            text += QStringLiteral("~") + QString::number(preflight.frames.back());
+        return text + QStringLiteral("（共 ") +
+               QString::number(static_cast<int>(preflight.frames.size())) + QStringLiteral(" 帧）");
+    }
+
+    // 02 §3.4 不支持单元确认框：标题"导出 H3D"、警告图标、模态、居中于主窗口；「继续导出」为
+    // 默认焦点（Enter = 继续），Esc / 关闭 = 取消（N-2）。返回 true = 继续导出。
+    bool h3dConfirmSkip(QWidget* parent, const MIOFile::H3dExportPreflight& preflight)
+    {
+        int total = 0;
+        for (const auto& row : preflight.skipped)
+            total += row.count;
+        QMessageBox box(parent);
+        box.setObjectName(QStringLiteral("H3dSkipConfirmBox"));
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(QStringLiteral("导出 H3D"));
+        box.setTextFormat(Qt::PlainText);
+        box.setText(QStringLiteral("当前模型含 H3D 导出不支持的单元，共 %1 个，将被跳过（不写出）：").arg(total));
+        // 一行一个具体类型：【单元类型显示名】（【类别】）  【数量】 个；最多 8 行，超出合并为
+        // "其他 K 类共 M 个"（行序由适配层按四类顺序、同类数量降序排好）
+        QStringList lines;
+        const int rowCount = static_cast<int>(preflight.skipped.size());
+        // 恰好 8 类也列满 8 行；超过 8 类列前 7 行、其余合并为"其他 K 类共 M 个"
+        //（02 v0.7 §3.4 / 复审 V-7：原实现恰好 8 类时第 8 行既不显示也不并入合并行）
+        const int listedRows = rowCount > 8 ? 7 : rowCount;
+        for (int i = 0; i < listedRows; ++i)
+        {
+            const MIOFile::H3dSkipTypeRow& row = preflight.skipped[i];
+            lines << QStringLiteral("%1（%2）  %3 个")
+                         .arg(row.displayName, MIOFile::h3dExportCategoryName(row.category))
+                         .arg(row.count);
+        }
+        if (rowCount > 8)
+        {
+            int kinds = 0;
+            int merged = 0;
+            for (int i = 7; i < rowCount; ++i)
+            {
+                ++kinds;
+                merged += preflight.skipped[i].count;
+            }
+            lines << QStringLiteral("其他 %1 类共 %2 个").arg(kinds).arg(merged);
+        }
+        box.setInformativeText(
+            lines.join(QLatin1Char('\n')) + QStringLiteral("\n\n") +
+            QStringLiteral("其余 %1 个单元正常写出，被跳过单元的节点仍保留。确认跳过以上单元并继续导出？")
+                .arg(preflight.writableCount));
+        QPushButton* cont = box.addButton(QStringLiteral("继续导出"), QMessageBox::AcceptRole);
+        cont->setObjectName(QStringLiteral("pushButton_h3dContinue"));
+        QPushButton* cancel = box.addButton(QStringLiteral("取消"), QMessageBox::RejectRole);
+        cancel->setObjectName(QStringLiteral("pushButton_h3dCancelConfirm"));
+        box.setDefaultButton(cont);
+        box.exec();   // Esc 与标题栏关闭都落在 RejectRole 的「取消」上
+        return box.clickedButton() == cont;
+    }
+
+    // 一次 H3D 导出的结果（成员函数在关闭进度窗口之后才输出——02 §3.8"失败时先关闭进度窗口"）
+    struct H3dRunOutcome
+    {
+        H3dExportCode code = H3dExportCode::Unexpected;
+        bool silent{ false };                       // 面板在泵事件期间已析构：不再输出
+        bool resumePlayback{ false };               // 点击时动画在播（02 N-29 / 复审 V-5）：收尾恢复
+        MIOFile::H3dExportRequest request;
+        MIOFile::H3dExportPreflight preflight;
+        MIOFile::H3dExportResult result;            // code == Ok 时有效
+        H3dExportFailure failure;                   // code != Ok 时有效
+    };
+
+    // ST-1 ~ ST-10 的编排。面板在泵事件期间可能被析构：每次泵之后都经 self 校验，失效即
+    // 以 silent 结束（适配层的检查点读到 false 会按取消收尾）。
+    H3dRunOutcome h3dRunExport(PostWindow::mPostExportWordPanel* panel,
+                               QPointer<PostWindow::mPostExportWordPanel>& self,
+                               QPointer<H3dProgressDialog>& progress)
+    {
+        H3dRunOutcome outcome;
+        MIOFile::H3dExportRequest& request = outcome.request;
+        const auto finish = [&outcome](H3dExportCode code)
+        {
+            outcome.code = code;
+            outcome.failure = h3dFailureOf(code);
+            return outcome;
+        };
+        // N-11（02 v0.7 / 复审 V-3 第 9 点）：耗时自点击导出起算、至文件写出完成止，含预检
+        // 与写出，扣除确认框等待
+        QElapsedTimer runTimer;
+        runTimer.start();
+        qint64 confirmWaitMs = 0;
+        QStringList emittedAnomalies;   // N-38 诊断去重（适配层按"变量 × 分量"去重后仍可能分批到达）
+        const auto emitAnomalies = [&emittedAnomalies](const QStringList& list)
+        {
+            for (const QString& text : list)
+                if (!emittedAnomalies.contains(text))
+                {
+                    emittedAnomalies.append(text);
+                    h3dOutput(1, text);
+                }
+        };
+
+        // ST-1：取当前后处理视口及其绑定的结果库（多视口 = 点击时激活的那个）
+        mxr::REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
+        const std::shared_ptr<postbridge::PostCorpusQuery> q =
+            postRend != nullptr ? MIOFile::findPostCorpusQuery(postRend->getPostDataName()) : nullptr;
+        if (postRend == nullptr || !q || !q->valid())
+            return finish(H3dExportCode::NoResult);
+        request.postName = postRend->getPostDataName();
+        request.modelName = request.postName;   // 模型名 = 结果条目名（FR-13）
+
+        // ST-2：点击时刻的快照。当前工况与云图开关取界面状态；云图登记选择（变量/分量/层/
+        // 复部/数据位/坐标系）由适配层从结果库的登记读回
+        const int currentFrame = postRend->getPostRender()->currentFrame();
+        request.currentFrame = currentFrame;
+        {
+            const mPostGUIData* guiData = getCVM->getGUIDataByPostRender(postRend);
+            request.includeCloud = guiData != nullptr && guiData->_cloudRenderApplied;
+            request.useCornerData = guiData != nullptr && guiData->_useCornerData;
+        }
+        // ST-2 快照（播放态，02 v0.6 R12 / N-29 / 复审 V-5）：动画正在播放 → 记录并立即暂停。
+        // 暂停必须早于任何事件泵（预检的泵、确认框的嵌套事件循环都会派发动画定时器），否则
+        // 定时器会推进播放。入口用公有口，不改 mPost3DResult.*；旧"动画"面板在播时同样停
+        //（两处驱动共用会话播放器，其单独覆盖是否必要由 S6 实测确认；hub 的转发口首次调用
+        // 会懒建面板对象、不挂载、不可见）
+        {
+            const std::shared_ptr<PostWindow::mPost3DResultPanel> cloudPanel =
+                PostWindow::mPostInfoHub::getInstance()->cloudResultPanel();
+            if (cloudPanel != nullptr && cloudPanel->isRealtimeAnimPlaying())
+            {
+                outcome.resumePlayback = true;
+                cloudPanel->stopRealtimeEngineIfActive();
+            }
+            PostWindow::mPostInfoHub::getInstance()->slot_PlayAnimation(false);
+        }
+        // 帧范围 = 当前工况的帧 ∩ 浮层动画有效帧域（同视频及既有界面规则：语料全帧域 →
+        // 浮层域覆盖）。帧集合按既有工况分组算好交给适配层，适配层只校验（04 S-6）
+        {
+            const std::vector<int> ids = q->frames().ids();
+            int first = 1;
+            int last = 1;
+            if (!ids.empty())
+            {
+                first = *std::min_element(ids.begin(), ids.end());
+                last = *std::max_element(ids.begin(), ids.end());
+            }
+            const std::shared_ptr<PostWindow::mPost3DResultPanel> cloudPanel =
+                PostWindow::mPostInfoHub::getInstance()->cloudResultPanel();
+            request.frameDomainSpecified =
+                cloudPanel != nullptr && cloudPanel->realtimeFrameIdDomain(first, last);
+            request.frameDomainFirst = first;
+            request.frameDomainLast = last;
+            const auto groups = PostWindow::qCaseGroups(*q);
+            for (const auto& group : groups)
+            {
+                const std::vector<int>& caseFrames = group.second;
+                if (std::find(caseFrames.begin(), caseFrames.end(), currentFrame) == caseFrames.end())
+                    continue;   // 不是当前工况
+                request.caseFrameIds = caseFrames;
+                for (int frame : caseFrames)
+                    if (frame >= first && frame <= last)
+                        request.frameIds.push_back(frame);
+                break;
+            }
+        }
+
+        // ST-3 / ST-4 / ST-6：预检（适配层）。进度窗口在首个 stage=0 检查点（元数据级检查
+        // 全部通过之后、任何读文件动作之前）创建并显示——时间戳与拟定文件名此刻取定一次
+        //（02 v0.7 §2.2 / 复审 V-3 第 7 点），show() 之后立即泵一次。窗口出现前没有任何
+        // 泵点（元数据级检查瞬时完成，无需输入屏蔽），窗口出现后模态屏蔽主窗口
+        MIOFile::H3dExportPreflight& preflight = outcome.preflight;
+        QString stamp;   // 窗口出现时取定的时间戳，ST-7 沿用（02 v0.7 §2.2）
+        {
+            stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd-HH-mm-ss");
+            const QString plannedName = QStringLiteral("报告动画%1.h3d").arg(stamp);
+            int preDone = -1;
+            const MIOFile::H3dExportTick preflightTick =
+                [&self, &progress, &panel, &plannedName, &preDone, &emitAnomalies](const MIOFile::H3dExportProgress& p)
+            {
+                if (progress.isNull() && !self.isNull() && panel != nullptr)
+                {
+                    // 首个 stage=0 检查点：创建并显示进度窗口（复审 V-3 第 1 点）
+                    progress = new H3dProgressDialog(plannedName, panel->window());
+                    progress->show();
+                }
+                if (p.stage == 0 && !progress.isNull())
+                {
+                    preDone = qMax(preDone, p.frameDone);
+                    progress->setPreflightProgress(preDone, p.frameCount);
+                }
+                emitAnomalies(p.newAnomalies);   // 值源异常诊断（N-38）：发生时即时输出
+                h3dPumpEvents();   // show() 后立即泵一次；此后每个检查点保持重绘、可取消
+                return !self.isNull() && !progress.isNull() && !progress->isCancelRequested();
+            };
+            preflight = MIOFile::h3dExportPreflight(request, preflightTick);
+        }
+        emitAnomalies(preflight.sourceAnomalies);   // 兜底：检查点间隙发生的诊断也输出
+        if (!self)
+        {
+            outcome.silent = true;
+            return outcome;
+        }
+        if (preflight.code != H3dExportCode::Ok)
+        {
+            outcome.code = preflight.code;
+            outcome.failure = preflight.failure;
+            return outcome;
+        }
+        if (!progress.isNull())
+        {
+            progress->setScopeText(h3dScopeText(preflight));
+            h3dPumpEvents();
+        }
+
+        // ST-6：结果库内有不支持单元 → 确认框，叠于进度窗口之上（复审 V-3 第 6 点：Qt 的
+        // 模态屏蔽以最近进入模态的窗口为准，层叠可行；焦点与输入由 S6 冒烟确认）。可写单元
+        // 为 0 时适配层已按 ST-6a 拒绝
+        qint64 skippedTotal = 0;
+        for (const MIOFile::H3dSkipTypeRow& row : preflight.skipped)
+            skippedTotal += row.count;
+        if (skippedTotal > 0)
+        {
+            QElapsedTimer confirmTimer;
+            confirmTimer.start();
+            const bool proceed = h3dConfirmSkip(progress.data(), preflight);
+            confirmWaitMs += confirmTimer.elapsed();   // N-11：扣除确认框等待
+            if (!proceed)
+                return finish(H3dExportCode::Cancelled);   // ST-6b：不产生文件、不建目录、不占文件名
+        }
+        if (!self)
+        {
+            outcome.silent = true;
+            return outcome;
+        }
+
+        // ST-7：工作目录（不存在则创建）与取名——报告动画<时间戳>.h3d，时间戳沿用窗口出现
+        // 时取定的那一个（02 v0.7 §2.2）；同秒重名依次 _2、_3…，取第一个不存在的名字，不覆盖
+        //（序号在真正写出前分配；预检期取消的那次不占文件名）
+        const QString workingDir = MAppConfiguration::mAppConfiguration::getInstance()->_workingDir;
+        if (!QDir().mkpath(workingDir))
+        {
+            H3dExportFailure failure = h3dFailureOf(H3dExportCode::DirCreateFailed);   // ST-7a
+            failure.path = workingDir;
+            outcome.code = failure.code;
+            outcome.failure = failure;
+            return outcome;
+        }
+        {
+            QString name = QStringLiteral("报告动画%1.h3d").arg(stamp);
+            for (int serial = 2; QFileInfo::exists(QDir(workingDir).filePath(name)); ++serial)
+                name = QStringLiteral("报告动画%1_%2.h3d").arg(stamp).arg(serial);
+            request.targetPath = QDir(workingDir).absoluteFilePath(name);
+            // 同秒重名须追加序号时，窗口第 1 行、开始提示与完成提示均写实际文件名（02 v0.7 §2.2）
+            if (!progress.isNull())
+                progress->setFileName(QFileInfo(request.targetPath).fileName());
+        }
+
+        // ST-8：开始提示即时上屏——只派发重绘请求（UpdateRequest），不跑事件泵（不派发定时器
+        // 与用户输入；04 S-8）。PostWindow 不依赖 MainWindow，取不到输出窗口控件，故走这条
+        h3dOutput(0, MIOFile::h3dExportStartText(request, preflight));
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+
+        // ST-9 / ST-10：取数与库写出。进度窗口自预检起已显示；适配层在每帧取数前与每个分量
+        // 取数后各回调一次：推进进度（只增不减）、泵事件、读取消请求
+        {
+            int writeDone = -1;
+            const MIOFile::H3dExportTick writeTick =
+                [&self, &progress, &writeDone, &emitAnomalies](const MIOFile::H3dExportProgress& p)
+            {
+                if (p.stage == 1 && !progress.isNull())
+                {
+                    writeDone = qMax(writeDone, p.frameDone);
+                    progress->setWriteProgress(writeDone, p.frameCount);
+                }
+                emitAnomalies(p.newAnomalies);
+                h3dPumpEvents();
+                return !self.isNull() && !progress.isNull() && !progress->isCancelRequested();
+            };
+            outcome.result = MIOFile::h3dExportWrite(request, preflight, writeTick);
+        }
+        emitAnomalies(outcome.result.sourceAnomalies);
+        if (!self)
+        {
+            outcome.silent = true;
+            return outcome;
+        }
+        // 成功出口先把进度置 100% 再关闭进度窗口（02 v0.7 / 复审 SB-4：末帧取数之后到达的
+        // 取消请求按成功处理）；失败与取消不到 100%
+        if (outcome.result.code == H3dExportCode::Ok && !progress.isNull())
+            progress->setFinishing();
+        // N-11：耗时自点击导出起算、至文件写出完成止，含预检与写出、扣除确认框等待
+        if (outcome.result.code == H3dExportCode::Ok)
+            outcome.result.elapsedMs = static_cast<double>(runTimer.elapsed() - confirmWaitMs);
+        // 取消请求在目标文件原子替换之后到达 = 导出已成功（02 §3.8），按成功报告
+        outcome.code = outcome.result.code;
+        outcome.failure = outcome.result.failure;
+        return outcome;
+    }
+
+    // ST-11 结果提示（进度窗口已关闭）
+    void h3dReport(const H3dRunOutcome& outcome, PostWindow::mPostExportWordPanel* panel)
+    {
+        if (outcome.silent)
+            return;
+        if (outcome.code != H3dExportCode::Ok)
+        {
+            h3dOutput(h3dLevelOf(outcome.code), MIOFile::h3dExportFailureText(outcome.failure));
+        }
+        else
+        {
+            // 成功：完成 → 详情 → 提示类（每类最多一条）
+            h3dOutput(0, QStringLiteral("H3D 导出完成: ") + outcome.request.targetPath);
+            h3dOutput(0, MIOFile::h3dExportDetailText(outcome.result));
+            const QStringList hints = MIOFile::h3dExportHintTexts(outcome.result);
+            for (const QString& hint : hints)
+                h3dOutput(1, hint);
+        }
+        if (outcome.code == H3dExportCode::Cancelled)
+        {
+            // 焦点回到"导出动画"按钮
+            if (QPushButton* button = panel->findChild<QPushButton*>(QStringLiteral("pushButton_exportVideo")))
+                button->setFocus(Qt::OtherFocusReason);
+        }
+    }
+}
 
 namespace PostWindow
 {
+    namespace
+    {
+        // 帧上屏探针（2026-11-20 逐帧截取用）：监视渲染控件 Paint 事件。OSG 帧
+        // 绘制在 Paint 组合完成——seek 后的首次 Paint 即新帧已上屏，比"单拍延迟
+        // 定时器"贴实渲染节拍（控件常驻刷新定时器下 Paint 频发，每次都是当期
+        // FBO 内容的组合）
+        class FramePaintProbe : public QObject
+        {
+        public:
+            std::function<void()> onPaint;
+            bool eventFilter(QObject* watched, QEvent* event) override
+            {
+                if (event->type() == QEvent::Paint && onPaint)
+                    onPaint();
+                return QObject::eventFilter(watched, event);
+            }
+        };
+
+        // 参数化（线性/模态）导出会话推进节拍（tick 速率，非视频帧率——视频帧率仍取
+        // 入口 fps 交 ffmpeg -framerate）。2 tick/s=500ms/档：单档截帧最坏约 200ms
+        //（探针 150 兜底+settle 16+截屏）≪ 500ms，事件串行无堆积；20 档约 10s ≪
+        // 30s 看门狗（R-05 对策：会话 setFrameRate 播放中即时生效，是现成旋钮）
+        constexpr int kParamCaptureTickFps = 2;
+
+        // 值预装载+渐进装载等待（帧域/参数化两分支共用；语句自
+        // exportAnimationFrames 原段逐字搬移——失败文案段内直出，消息时机与渠道
+        // 与现状一致）。返回 false=已向用户提示并取消。
+        static bool preloadAndAwaitFrameData(mxr::REBUILD_PostRend* postRend,
+            std::shared_ptr<mPost3DResultPanel> cloudPanel, int fNo, int sNo)
+        {
+            //GUI 侧逐帧预装载值数据：渲染层不读 mxdb 文件，未切过帧的值只在切帧链里
+            //readCloudData 入语料——录制前按当前变量身份对范围补读（-1=面板上下文不
+            //就绪，跳过预读走原就绪检查口径）；失败帧录出来是空值/陈旧画面，直接取消。
+            //诊断串随读数一并输出（读/跳/失败计数+语料登记核验——素模排障面）
+            if (cloudPanel != nullptr)
+            {
+                // 值预装载静默执行（免逐帧切换重读文件）；仅失败/跳过时提示
+                QString preloadDiag;
+                const int failed = cloudPanel->preloadFrameValues(fNo, sNo, &preloadDiag);
+                if (failed < 0)
+                {
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("帧值预装载跳过：%1").arg(preloadDiag), true);
+                }
+                else if (failed > 0)
+                {
+                    // 失败/跳过场景带排障诊断串（读/跳/登记核验计数），成功静默
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("帧值预读失败（%1 帧），已取消导出：%2").arg(failed).arg(preloadDiag), true);
+                    return false;
+                }
+            }
+            // 渐进装载静默等待（帧表分片构建，超时上限 15 秒；免手动二次点击）
+            postRend->getPostRender()->requestFrames(fNo, sNo);
+            {
+                QElapsedTimer loadWait;
+                loadWait.start();
+                int notReadyFrame = firstNotReadyFrame(postRend, fNo, sNo);
+                while (notReadyFrame > 0 && loadWait.elapsed() < 15000)
+                {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    notReadyFrame = firstNotReadyFrame(postRend, fNo, sNo);
+                }
+                if (notReadyFrame > 0)
+                {
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("帧 %1 数据装载超时，请稍后重试录制").arg(notReadyFrame), true);
+                    return false;
+                }
+            }
+            return true;
+        }
+
+    }
+
     mPostExportWordPanel::mPostExportWordPanel(QWidget* parent) : mPanelBase(parent)
     {
         setupUI();
@@ -143,7 +773,7 @@ namespace PostWindow
         connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(updateTranslator(int)), this, SLOT(slot_changeLanguage(int)));
         slot_changeLanguage(MAppConfiguration::mAppConfiguration::getInstance()->_language);
 
-        this->setMinimumWidth(300);
+        //（原 setMinimumWidth(300) 已删，2026-11-27 窄栏裁切排查：与"Info dock 最小宽 280"矛盾，下限回归内容最小宽）
 
         _grabInited = false;
     }
@@ -732,7 +1362,7 @@ namespace PostWindow
 
     //void mPostExportWordPanel::getModelDescription(QString dir)
     //{
-    //    MechModelData::mModelData* _modelData = getCVM->getModelData();
+    //    ModelData::mModelData* _modelData = getCVM->getModelData();
     //    // 整理部件数据  listPartInfo_
     //    QHash<int, mPartData*>& partList = _modelData->getMeshData()->GetAllParts();
     //    int PartCount = partList.size();
@@ -891,11 +1521,11 @@ namespace PostWindow
     //     }
 
     //     // 整理工况数据  listCaseInfo_
-    //     std::map<int, MechCaseData::mCaseBase*>& _allCases = _modelData->getManager<mCaseManager>(Physical_Case).GetAllCases();
+    //     std::map<int, CaseData::mCaseBase*>& _allCases = _modelData->getManager<mCaseManager>(Physical_Case).GetAllCases();
     //     int caseNum = _allCases.size();
     //     for (auto& id2Case : _allCases) {
     //         PartInfo caseinfo;
-    //         MechCaseData::mCaseBase* tempCase = id2Case.second;
+    //         CaseData::mCaseBase* tempCase = id2Case.second;
     //         if (tempCase != nullptr)
     //         {
     //             //分析工况名
@@ -946,12 +1576,12 @@ namespace PostWindow
     //     // 整理载荷数据  listLoadInfo_
     //     for (auto& id2Case : _allCases) {
     //         PartInfo caseinfo;
-    //         MechCaseData::mCaseBase* tempCase = id2Case.second;
+    //         CaseData::mCaseBase* tempCase = id2Case.second;
     //         if (tempCase != nullptr)
     //         {
-    //             std::unordered_map<int, std::shared_ptr<MechCaseData::mLoadBase>>& _allLoads = tempCase->GetAllLoads();
+    //             std::unordered_map<int, std::shared_ptr<CaseData::mLoadBase>>& _allLoads = tempCase->GetAllLoads();
     //             for (auto& id2Load : _allLoads) {
-    //                 std::shared_ptr<MechCaseData::mLoadBase> tepLoad = id2Load.second;
+    //                 std::shared_ptr<CaseData::mLoadBase> tepLoad = id2Load.second;
     //                 if (tepLoad != nullptr)
     //                 {
     //                     PartInfo load;
@@ -997,12 +1627,12 @@ namespace PostWindow
     //     // 整理边界数据    listBoundaryInfo_
     //     for (auto& id2Case : _allCases) {
     //         PartInfo caseinfo;
-    //         MechCaseData::mCaseBase* tempCase = id2Case.second;
+    //         CaseData::mCaseBase* tempCase = id2Case.second;
     //         if (tempCase != nullptr)
     //         {
-    //             std::unordered_map<int, std::shared_ptr<MechCaseData::mBoundaryBase>>& _allLoads = tempCase->GetAllBoundarys();
+    //             std::unordered_map<int, std::shared_ptr<CaseData::mBoundaryBase>>& _allLoads = tempCase->GetAllBoundarys();
     //             for (auto& id2Load : _allLoads) {
-    //                 std::shared_ptr<MechCaseData::mBoundaryBase> tepLoad = id2Load.second;
+    //                 std::shared_ptr<CaseData::mBoundaryBase> tepLoad = id2Load.second;
     //                 if (tepLoad != nullptr)
     //                 {
     //                     PartInfo load;
@@ -1046,11 +1676,11 @@ namespace PostWindow
     //     }
 
     //     // 整理连接条件数据    listConnectInfo_
-    //     std::map<int, std::shared_ptr<MechConnectorData::mConnectorBase>>& _allConnectors = _modelData->getManager<mConnectorManager>(Physical_Connector).GetAllConnectors();
+    //     std::map<int, std::shared_ptr<ConnectorData::mConnectorBase>>& _allConnectors = _modelData->getManager<mConnectorManager>(Physical_Connector).GetAllConnectors();
     //     int ConnectorNum = _allConnectors.size();
     //     for (auto& id2Case : _allConnectors) {
     //         PartInfo connectinfo;
-    //         std::shared_ptr < MechConnectorData::mConnectorBase> tempCase = id2Case.second;
+    //         std::shared_ptr < ConnectorData::mConnectorBase> tempCase = id2Case.second;
     //         if (tempCase != nullptr)
     //         {
     //             //连接集合名
@@ -1067,11 +1697,11 @@ namespace PostWindow
     //     }
 
     //     // 整理接触条件数据    listContactInfo_
-    //     std::map<int, MechContactData::mContactBase*>& _allContacts = _modelData->getManager<mContactManager>(Physical_Contact).GetAllContacts();
+    //     std::map<int, ContactData::mContactBase*>& _allContacts = _modelData->getManager<mContactManager>(Physical_Contact).GetAllContacts();
     //     int ContactNum = _allContacts.size();
     //     for (auto& id2Case : _allContacts) {
     //         PartInfo contact;
-    //         MechContactData::mContactBase* tempContact = id2Case.second;
+    //         ContactData::mContactBase* tempContact = id2Case.second;
     //         if (tempContact != nullptr)
     //         {
     //             //名称
@@ -1348,6 +1978,11 @@ namespace PostWindow
     //    //}
     //}
 
+    namespace
+    {
+
+    }
+
     void mPostExportWordPanel::getResultInfo()
     {
         REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
@@ -1359,62 +1994,8 @@ namespace PostWindow
 
         QString postname = postRend->getPostDataName();
 
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-        if (postDB == nullptr)
-            return;
-
-        //获取GUI数据
-        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-        if (guidata == nullptr)
-            return;
-
-        //当前帧
-        int framei = guidata->_cloudFrame;
-        resultInfo_.currentFrame = framei;
-
-        //总帧数
-        int totalframe = postDB->getTotalFrameCount();
-        resultInfo_.frameCount = totalframe;
-
-        //根据帧号获取对应的模型数据
-        mPostModelData* modeldata = postDB->getModelData(framei);
-        if (modeldata == nullptr)
-            return;
-
-        if (modeldata != nullptr)
-        {
-            //获取节点总数
-            int nodeamount = modeldata->_nodedata.nodeamount;
-            resultInfo_.nodeNum = nodeamount;
-
-            //获取单元总数
-            int eleamount = modeldata->getElementAmount();
-            resultInfo_.elementNum = eleamount;
-        }
-
-        //离散阶数
-        if (guidata->_cloudDiscrete)
-        {
-            resultInfo_.intDiscrete = guidata->_cloudDiscreteNum;
-        }
-        else
-        {
-            resultInfo_.strDiscrete = "连续";
-        }
-
-        //默认最大值和最小值
-        resultInfo_.defaultMax = guidata->_cloudDefualtMax;
-        resultInfo_.defaultMin = guidata->_cloudDefualtMin;
-
-        ////模态数据
-        //if (modeldata != nullptr)
-        //{
-        //    if (oneframe->isOneFrameModalValue())
-        //    {
-        //        resultInfo_.modalFrequency = oneframe->getOneFrameModalFrequency();
-        //        resultInfo_.modalEigen = oneframe->getOneFrameModalEigen();
-        //    }
-        //}
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostExportWordPanel::setHeadline(QString header)
@@ -2922,87 +3503,628 @@ namespace PostWindow
         }
     }
 
+    void mPostExportWordPanel::exportAnimationVideo()
+    {
+        //快捷键生成视频（Ctrl+Shift+V）入口：与"导出动画"按钮同链
+        slot_exportAnimation();
+    }
+
     void mPostExportWordPanel::slot_exportAnimation()
     {
-        //H3D 走数据导出链路（Generic ASCII + HvTrans），不走屏幕录制
+        //H3D 走数据导出链路（结果库 → mIONativeH3dExport 适配层 → MxNativeReaders 流式写出），不走屏幕录制
         if (_comboBox_videoFormat->currentText().compare("H3D", Qt::CaseInsensitive) == 0)
         {
             exportAnimationH3D();
             return;
         }
 
-        //检查视频编码依赖
-        //mInfoWindow::getInstance()->slot_aniExportVideo();
-        //return;
-
-        QString ffmpegDir = QCoreApplication::applicationDirPath() + "/ffmpeg";
-        if (!QDir(ffmpegDir).exists())
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("缺少视频依赖文件，请在安装目录下检查ffmpeg文件夹！"), true);
-            return;
-        }
-
-        //当前报告视口的渲染器
-        mxr::REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();//getCVM->getPostRenderByViewName(_curViewName);
-        if (postRend == nullptr || postRend->getAnimationWindow() == nullptr)
+        //当前报告视口的渲染器（帧域解析需语料名）
+        mxr::REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
+        if (postRend == nullptr)
             return;
 
-        QWidget* msWindow = getCVM->activatePostViewport();//getCVM->getViewport(_curViewName);
-        if (msWindow == nullptr)
-            return;
-
-        //录制结束提示
-        disconnect(postRend->getAnimationWindow(), SIGNAL(signal_EndAnimation()), this, SLOT(slot_animationFinished()));
-        connect(postRend->getAnimationWindow(), SIGNAL(signal_EndAnimation()), this, SLOT(slot_animationFinished()));
-
-        //分辨率宽高需为 2 的倍数；缓冲放大 2 倍提高清晰度（上限 8192）
-        QSize size = postRend->size();
-        int width = size.width();// -(size.width() % 2);
-        int height = size.height();// -(size.height() % 2);
-        if (width % 2 != 0)//确保值是2的倍数
+        //帧范围以浮层实时动画（mPostRealtimeAnimWidget）有效帧域为准（W2 指定范围/
+        //全帧表映射）；浮层未挂载/域无效回落语料全表帧号域——语料元数据导入完成即有，
+        //不依赖渐进装载（渲染侧 frameCount 只数已登记帧，刚导入时可能仅首帧登记，
+        //拿它当总数会把范围错塌成 1 帧）
+        int fNo = 1;
+        int sNo = 1;
         {
-            width -= 1;
+            const auto q = MIOFile::findPostCorpusQuery(postRend->getPostDataName());
+            if (q && q->valid())
+            {
+                const std::vector<int> ids = q->frames().ids();
+                if (!ids.empty())
+                {
+                    fNo = *std::min_element(ids.begin(), ids.end());
+                    sNo = *std::max_element(ids.begin(), ids.end());
+                }
+            }
         }
-        if (height % 2 != 0)//确保值是2的倍数
-        {
-            height -= 1;
-        }
-        float resScale = 1.0f;
-        /*if (width * resScale > 8192 || height * resScale > 8192)
-            resScale = 1.0f;*/
-        postRend->getAnimationWindow()->setAnimationSize(width, height, resScale);
-        postRend->getAnimationWindow()->setAnimationFrameRate(10);
-
-        //离线缓冲即整个视口内容，裁剪区域取全帧；偏移量会导致画面错位/宽高比不对
-        int x = msWindow->pos().x();
-        int y = msWindow->pos().y();
-        postRend->getAnimationWindow()->setAnimationRect(x, y, width, height);
-
-        //帧范围取当前动画设置
-        int fNo = mPostInfoHub::getInstance()->slot_aniStartFrame();
-        int sNo = mPostInfoHub::getInstance()->slot_aniEndFrame();
-
-        //录制前先把视口定位到起始帧：引擎首帧记录的是开始录制时视口正在显示的帧，
-        //若动画停在其他位置（如上次播放结束处），序列起始位置会不对
-        //postRend->getPostRender()->toAnimation(fNo);
-        //postRend->update();
+        auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel();
+        if (cloudPanel != nullptr)
+            cloudPanel->realtimeFrameIdDomain(fNo, sNo);   //浮层域命中则覆盖回落值
+        if (sNo < fNo)
+            sNo = fNo;
 
         //输出到工作目录,文件名带时间戳避免重名
         QString path = MAppConfiguration::mAppConfiguration::getInstance()->_workingDir;
-        QDir dir(path);
-        if (!dir.exists())
-            dir.mkpath(path);
         QString fileName = QString("报告动画%1").arg(QDateTime::currentDateTime().toString("yyyy-MM-dd-HH-mm-ss"));
 
         //动画格式:当前视口正在播放的动画(云图/变形/模态/瞬态/多体动力学等)由引擎逐帧录制编码
         QString suffix = "." + _comboBox_videoFormat->currentText().toLower();
-        // B1b(M6/V-3)：驱动点就绪检查（帧范围）
-        if (!checkRecordFramesReady(postRend, fNo, sNo)) return;
-        postRend->getAnimationWindow()->RecordAnimation(fNo, sNo,
-            { 255.0f, 255.0f, 255.0f }, fileName.toStdString(), path.toStdString(), suffix.toStdString());
 
-        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("开始动画录制: %1%2").arg(fileName).arg(suffix), true);
-        postRend->update();
+        //守卫（无帧/线性动画/单帧）与截帧+串帧主体在共用链（2026-11-24 抽出为
+        //exportAnimationFrames：结果页"视频导出"面板/动画页"导出视频"同链复用）
+        exportAnimationFrames(path, fileName, suffix, fNo, sNo, 10);
+    }
+
+    bool mPostExportWordPanel::exportAnimationFrames(const QString& dirPath, const QString& baseName,
+        const QString& suffix, int fNo, int sNo, int fps)
+    {
+        //检查视频编码依赖
+        QString ffmpegDir = QCoreApplication::applicationDirPath() + "/ffmpeg";
+        if (!QDir(ffmpegDir).exists())
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("缺少视频依赖文件，请在安装目录下检查ffmpeg文件夹！"), true);
+            return false;
+        }
+
+        //截帧链作用对象=当前激活后处理视口：屏幕裁剪只能抓可见视口，activatePostViewport
+        //保证其置前（报告链原行为；视频面板侧 resolvePostRend 收养的也是激活视口名）
+        mxr::REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
+        if (postRend == nullptr)
+            return false;
+
+        QWidget* msWindow = getCVM->activatePostViewport();
+        if (msWindow == nullptr)
+            return false;
+
+        if (fNo <= 0 && postRend->getPostRender()->frameCount() <= 0)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("当前视口无帧数据，无法导出动画"), true);
+            return false;
+        }
+        auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel();
+        mPostRealtimeAnimWidget* rtAnim = cloudPanel ? cloudPanel->realtimeAnimWidget() : nullptr;
+        if (rtAnim != nullptr && rtAnim->mode() != mPostRealtimeAnimWidget::AnimMode::Frame)
+        {
+            //参数化形态（线性/模态）插值推进不落帧表，seekFrame 驱动的录制链取不到
+            //插值帧——改道档位域导出分支（interpolationAdvanced 事件驱动截帧，恒正向
+            //完整一轮 1..20 档；2026-11-24 起替代原"线性/正弦动画暂不支持"拦截报错）。
+            //其后帧域序列对 Frame 形态行为零变化（FR-07：仅预装载/装载等待与 ffmpeg
+            //串帧两段逐字搬移为共用助手，其余语句不动）
+            return exportParametricAnimationFrames(postRend, rtAnim, dirPath, baseName, suffix, fps);
+        }
+        if (sNo < fNo)
+            sNo = fNo;
+        if (fNo == sNo)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("当前结果仅有单帧有效帧（或帧数据仍在渐进装载），无法导出动画"), true);
+            return false;
+        }
+
+        //输出目录与命名（调用方给定；body 沿用 path/fileName 局部名最小改动）
+        QString path = dirPath;
+        QDir dir(path);
+        if (!dir.exists())
+            dir.mkpath(path);
+        QString fileName = baseName;
+        //值预装载+渐进装载静默等待（FR-08；2026-11-24 抽出为文件局部静态助手
+        //preloadAndAwaitFrameData——帧域/参数化两分支共用，语句自本函数原段逐字
+        //搬移，失败文案段内直出，消息时机与渠道与现状一致）
+        if (!preloadAndAwaitFrameData(postRend, cloudPanel, fNo, sNo))
+            return false;
+        //注意：不走 notifyRecordingStarted 录制互斥——那会让实时浮层自停，与
+        //"正常实时播放+逐帧截取"相抵触；播放期间浮层 tick 照常推帧
+
+        // ===== 主视口逐帧显示+屏幕裁剪截帧（2026-11-20 改道） =====
+        // 离线录制链的独立 GL 上下文里帧 2+ 值纹理未能生效（真机实证：直录帧 2+
+        // 素模；主视口显示/播放着色正常，先逐帧显示一遍再录也有色）。改道：主
+        // 视口逐帧 seek 显示、屏幕裁剪截帧落 PNG，再 ffmpeg 串帧编码（口径同
+        // AnimationSystem::FastCaptureVideo）。抓取基准同 slot_savePictureButton：
+        // 渲染控件全局几何+DPR（activatePostViewport 容器几何不代表可见视口）
+        QWidget* grabHost = postRend;
+        QScreen* screen = QGuiApplication::screenAt(grabHost->mapToGlobal(QPoint(0, 0)));
+        if (screen == nullptr)
+            screen = QGuiApplication::primaryScreen();
+        if (screen == nullptr)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("未找到屏幕设备，无法截取视口帧"), true);
+            return false;
+        }
+        QString framesDir = path + "/" + fileName;
+        QDir().mkpath(framesDir);
+        const int captureFps = fps;   // 帧率由调用方给定（报告链传 10，视频面板取帧速率框）
+        const auto savedFrame = postRend->getPostRender()->currentFrame();
+
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("开始导出动画: %1%2（帧 %3~%4）")
+            .arg(fileName).arg(suffix).arg(fNo).arg(sNo), true);
+
+        // 截帧状态自持（shared_ptr，2026-11-20 悬空引用崩溃修复）：延迟截帧
+        // lambda 可能在外层函数返回后才触发（ffmpeg 编码阻塞期间遗留定时器迟到
+        // 派发）——状态与字符串由 lambda 自持，不借用外层栈引用
+        struct FrameCaptureState
+        {
+            QString framesDir;
+            QString fileName;
+            QMap<int, int> index;   // 帧号 → 序列号（密集分配）
+            int fNo = 0;
+            int sNo = 0;
+        };
+        auto cap = std::make_shared<FrameCaptureState>();
+        cap->framesDir = path + "/" + fileName;
+        cap->fileName = fileName;
+        cap->fNo = fNo;
+        cap->sNo = sNo;
+
+        QEventLoop captureLoop;
+        auto pr = postRend->getPostRender();
+
+        // 定位起点（播放从当前绑定帧续播）并等首帧上屏（渲染控件首次 Paint=
+        // OSG 帧绘制组合完成，150ms 超时兜底）
+        pr->seekFrame(fNo, mxr::FrameChangeSource::UserSeek, true);
+        {
+            FramePaintProbe firstFrameProbe;
+            QEventLoop firstFrameWait;
+            firstFrameProbe.onPaint = [&firstFrameWait]() { firstFrameWait.quit(); };
+            grabHost->installEventFilter(&firstFrameProbe);
+            QTimer::singleShot(150, &firstFrameWait, &QEventLoop::quit);
+            firstFrameWait.exec();
+            grabHost->removeEventFilter(&firstFrameProbe);
+        }
+
+        // 起始帧即视频首帧画面（idx 0）：播放前先行截取——播放推进只补帧 2 起
+        // （2026-11-20 真机实证：起点不截、Loop 回绕会把帧 1 补成末帧，时序错位）
+        QPoint startTopLeft = grabHost->mapToGlobal(QPoint(0, 0));
+        const qreal startDpr = screen->devicePixelRatio();
+        QRect startPixelRect(static_cast<int>(startTopLeft.x() * startDpr), static_cast<int>(startTopLeft.y() * startDpr),
+                             static_cast<int>(grabHost->width() * startDpr), static_cast<int>(grabHost->height() * startDpr));
+        screen->grabWindow(0).copy(startPixelRect).save(cap->framesDir + "/" + cap->fileName + "_" +
+            QString("%1").arg(0, 8, 10, QChar('0')) + ".png", "PNG");
+        cap->index.insert(fNo, 0);
+
+        // 逐帧截取：播放 tick 的 frameChanged（PlayAdvance 源=真实播放推进）→ 等
+        // 主视口完成本次渲染 → 屏幕裁剪截帧；[fNo,sNo] 集齐即退出截取循环
+        QMetaObject::Connection capConn = connect(pr.get(), &mxr::REBUILD_PostRender::frameChanged,
+            this, [this, pr, rtAnim, cap, grabHost, screen, &captureLoop](int f, mxr::FrameChangeSource source)
+        {
+            if (source != mxr::FrameChangeSource::PlayAdvance) return;
+            if (f < cap->fNo || f > cap->sNo || cap->index.contains(f)) return;
+            const int idx = cap->index.size();
+            cap->index.insert(f, idx);
+            // 末帧即停：浮层播放可能配置为 Loop，帧 10 之后回绕帧 1 会被当成
+            // 缺的最后一片截进来（时序错位实证——旧序列 [2..10,1] 末帧=帧 1）
+            if (f == cap->sNo)
+            {
+                pr->pause();
+                if (rtAnim != nullptr && rtAnim->isPlaying())
+                    rtAnim->pausePlayback();
+            }
+            // 等本帧上屏：bind 已完成，渲染控件下一次 Paint 即新帧组合完成
+            // （150ms 超时兜底），Paint 后一个刷新周期 settle 再抓
+            QTimer::singleShot(0, this, [this, cap, grabHost, screen, idx, &captureLoop]()
+            {
+                FramePaintProbe frameProbe;
+                QEventLoop framePaintWait;
+                frameProbe.onPaint = [&framePaintWait]() { framePaintWait.quit(); };
+                grabHost->installEventFilter(&frameProbe);
+                QTimer::singleShot(150, &framePaintWait, &QEventLoop::quit);
+                framePaintWait.exec();
+                grabHost->removeEventFilter(&frameProbe);
+                QElapsedTimer frameSettle;
+                frameSettle.start();
+                while (frameSettle.elapsed() < 16)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+
+                QPoint topLeft = grabHost->mapToGlobal(QPoint(0, 0));
+                const qreal dpr = screen->devicePixelRatio();
+                QRect pixelRect(static_cast<int>(topLeft.x() * dpr), static_cast<int>(topLeft.y() * dpr),
+                                static_cast<int>(grabHost->width() * dpr), static_cast<int>(grabHost->height() * dpr));
+                QPixmap picture = screen->grabWindow(0).copy(pixelRect);
+                picture.save(cap->framesDir + "/" + cap->fileName + "_" + QString("%1").arg(idx, 8, 10, QChar('0')) + ".png", "PNG");
+                // 集齐退出：quit 投递锚定 captureLoop（导出函数返回后上下文销毁=
+                // 迟到投递自动取消，悬空安全）
+                if (cap->index.size() == cap->sNo - cap->fNo + 1)
+                    QTimer::singleShot(0, &captureLoop, [&captureLoop]() { captureLoop.quit(); });
+            });
+        });
+        // 看门狗：播放异常停摆时不无限等待
+        QTimer captureWatchdog;
+        captureWatchdog.setSingleShot(true);
+        QObject::connect(&captureWatchdog, &QTimer::timeout, &captureLoop, &QEventLoop::quit);
+        captureWatchdog.start(30000);
+
+        // 调用实时动画播放接口正常播放（浮层播放钮真实链：toggled→面板闸→会话 play；
+        // 浮层链未拉起会话时直接驱动会话播放兜底）
+        if (rtAnim != nullptr)
+            rtAnim->setPlayForShot(true);
+        if (pr->playbackState() != mxr::PlaybackState::Playing)
+            pr->play();
+
+        captureLoop.exec();
+        disconnect(capConn);
+        captureWatchdog.stop();
+        // 停播（会话暂停；浮层在播走停机链复位按钮态）
+        pr->pause();
+        if (rtAnim != nullptr && rtAnim->isPlaying())
+            rtAnim->pausePlayback();
+        const int capturedFrames = cap->index.size();
+
+        if (capturedFrames == 0)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("播放截帧未取到任何帧画面，已取消导出"), true);
+            return false;
+        }
+        if (capturedFrames < sNo - fNo + 1)
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("播放截帧不完整（%1/%2 帧），仍按已取帧串帧").arg(capturedFrames).arg(sNo - fNo + 1), true);
+
+        // 还原录制前帧（同离线链"输出动画,还原初始帧"口径）
+        pr->seekFrame(savedFrame, mxr::FrameChangeSource::UserSeek, true);
+
+        // ===== ffmpeg 串帧（口径同 AnimationSystem::FastCaptureVideo；共用件已抽出，
+        // Python 批量命令 API_Cloud_ExportModal 逐档截帧链同链复用。2026-11-25 合并
+        // origin/dev_base：上游同期把同一段编码抽出为文件局部 encodeFrameSequenceWithFfmpeg，
+        // 两份实现收口到本共用件，上游帧域/参数化两分支调用点一并改走） =====
+        QString encodeError;
+        if (!encodeFramesToVideo(framesDir, fileName, path + "/" + fileName + suffix,
+            suffix.mid(1), captureFps, &encodeError))
+            return false;
+        return true;
+    }
+
+    bool mPostExportWordPanel::encodeFramesToVideo(const QString& framesDir, const QString& seqBaseName,
+        const QString& outFile, const QString& videoFormat, int fps, QString* error)
+    {
+        const QString videoPath = outFile;
+        const QString ffmpegExe = QCoreApplication::applicationDirPath() + "/ffmpeg/ffmpeg.exe";
+        const QString seqPattern = framesDir + "/" + seqBaseName + "_%8d.png";
+        const QString fmt = videoFormat;
+
+        auto fail = [error, &framesDir](const QString& msg) {
+            if (error != nullptr)
+                *error = msg;
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
+                QString("%1，帧序列在: %2").arg(msg).arg(framesDir), true);
+            return false;
+        };
+
+        if (fmt == "gif")
+        {
+            // gif 先生成 256 色全局调色盘，再用调色盘输出（两趟，同 FastCaptureVideo）
+            const QString palette = QDir::temp().filePath("palette.png");
+            QProcess gen;
+            gen.setProcessChannelMode(QProcess::ForwardedChannels);
+            gen.start(ffmpegExe, { "-framerate", QString::number(fps),
+                                   "-i", seqPattern,
+                                   "-vf", "palettegen=stats_mode=full",
+                                   "-y", palette });
+            if (!gen.waitForFinished(-1) || gen.exitCode() != 0)
+                return fail(QString("动画串帧失败（ffmpeg 调色盘生成，exit=%1）").arg(gen.exitCode()));
+            QProcess use;
+            use.setProcessChannelMode(QProcess::ForwardedChannels);
+            use.start(ffmpegExe, { "-framerate", QString::number(fps),
+                                   "-i", seqPattern,
+                                   "-i", palette,
+                                   "-lavfi", "paletteuse=dither=bayer",
+                                   "-y", videoPath });
+            if (!use.waitForFinished(-1) || use.exitCode() != 0)
+                return fail(QString("动画串帧失败（ffmpeg gif 编码，exit=%1）").arg(use.exitCode()));
+            QFile::remove(palette);
+        }
+        else
+        {
+            QStringList encodeArgs;
+            encodeArgs << "-framerate" << QString::number(fps)
+                       << "-i" << seqPattern;
+            //截帧尺寸=视口物理像素（随 DPR 缩放），可能出现奇数边：h264/mpeg2 的
+            //yuv420p 要求偶数尺寸，统一截掉不足 1 像素的奇数边（setsar=1 防裁边后
+            //被标成非方形像素）；avi/mpeg4 实测容忍奇数（1850x859 可播），不动
+            const QString evenScale = "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1";
+            if (fmt == "avi")
+            {
+                encodeArgs << "-pix_fmt" << "yuv420p"
+                           << "-q:v" << "2"
+                           << "-c:v" << "mpeg4";
+            }
+            else if (fmt == "mpeg")
+            {
+                encodeArgs << "-f" << "mpegts"
+                           << "-vf" << evenScale;
+            }
+            else
+            {
+                encodeArgs << "-pix_fmt" << "yuv420p";
+            }
+            if (fmt == "mp4")
+            {
+                //mp4 必须走 H.264（h264_mf，随包 ffmpeg 未编 libx264）：mpeg4(mp4v)
+                //装进 mp4 文件本身合法（VLC 可播），但 Windows 自带播放器（电影和
+                //电视/WMP）的 MP4 解码管线只认 H.264/HEVC，实测打不开——AVI 容器
+                //同编码可播属另一条老解码路（2026-11-24 用户真机实证）。h264_mf 输出
+                //Constrained Baseline 通用可播；默认码率偏低，固定 8M 保云图渐变色质量
+                encodeArgs << "-vf" << evenScale
+                           << "-c:v" << "h264_mf"
+                           << "-b:v" << "8000k";
+            }
+            else if (fmt == "mpeg")
+                encodeArgs << "-c:v" << "mpeg2video";
+
+            encodeArgs << "-y" << videoPath;
+
+            QProcess encodeProc;
+            encodeProc.setProcessChannelMode(QProcess::ForwardedChannels);
+            encodeProc.start(ffmpegExe, encodeArgs);
+            //退出码一并检查：waitForFinished 只保证进程结束，ffmpeg 编码失败（非零
+            //退出）会留下残缺文件，此前误报"动画导出完成"
+            if (!encodeProc.waitForFinished(-1) || encodeProc.exitCode() != 0)
+                return fail(QString("动画串帧失败（ffmpeg 编码，exit=%1）").arg(encodeProc.exitCode()));
+        }
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("动画导出完成: %1").arg(videoPath), true);
+        return true;
+    }
+
+    bool mPostExportWordPanel::exportParametricAnimationFrames(mxr::REBUILD_PostRend* postRend,
+        mPostRealtimeAnimWidget* rtAnim, const QString& path, const QString& fileName,
+        const QString& suffix, int fps)
+    {
+        //① 帧域单源重解析（Q4：入口传入范围值不参与导出——域仅用于单帧守卫与值
+        //预读范围；语句复用 slot_exportAnimation 同式：语料全表 min/max 起底→浮层
+        //有效域命中覆盖→修正。语料元数据导入完成即有，不依赖渐进装载）
+        int fNo = 1;
+        int sNo = 1;
+        {
+            const auto q = MIOFile::findPostCorpusQuery(postRend->getPostDataName());
+            if (q && q->valid())
+            {
+                const std::vector<int> ids = q->frames().ids();
+                if (!ids.empty())
+                {
+                    fNo = *std::min_element(ids.begin(), ids.end());
+                    sNo = *std::max_element(ids.begin(), ids.end());
+                }
+            }
+        }
+        auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel();
+        if (cloudPanel != nullptr)
+            cloudPanel->realtimeFrameIdDomain(fNo, sNo);   //浮层域命中则覆盖回落值
+        if (sNo < fNo)
+            sNo = fNo;
+        if (fNo == sNo)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("当前结果仅有单帧有效帧（或帧数据仍在渐进装载），无法导出动画"), true);
+            return false;
+        }
+
+        auto pr = postRend->getPostRender();
+
+        //② 状态快照（FR-06 帧+档双还原用；R1 定位前快照——savedFrame=导出前绑定帧，
+        //savedStep/savedDirection=导出前档位/方向，导出结束还原到该"帧+档"画面）
+        const auto savedFrame = pr->currentFrame();
+        const int savedStep = rtAnim->step();
+        const int savedDirection = rtAnim->direction();
+
+        //③ 定位语料域第一帧（R1：导出内容恒为第一帧形变的插值轮，对齐帧域导出
+        //"先定位域首帧再截帧"现状；先于值保障——FR-08 保障对象=定位后的第一帧。
+        //帧未装载时 seekFrame 走 bind-first 语义：账本已定位+后台装载入队返回 false，
+        //待④装载等待就绪后由下方收口）
+        pr->seekFrame(fNo, mxr::FrameChangeSource::UserSeek, true);
+
+        //④ 值保障（FR-08：全域预读+渐进装载等待，帧域链同款共用助手——预读失败/
+        //装载超时按现有文案取消，不产出文件；R1 装载等待随之覆盖定位后首帧的就绪需要）
+        if (!preloadAndAwaitFrameData(postRend, cloudPanel, fNo, sNo))
+            return false;
+
+        //定位首帧收口（无条件补绑：③未装载时 bind 败于未就绪——仅入账+入队，就绪后
+        //需重入 bind 才换装上屏；且④装载等待 processEvents 期间用户切帧会漂移绑定，
+        //统一重定位保证承载/截帧前绑定恒为语料首帧，帧域链"预读就绪后 seekFrame"同式）
+        pr->seekFrame(fNo, mxr::FrameChangeSource::UserSeek, true);
+
+        //⑤ 起始消息（形态名按浮层形态映射：Linear=线性 / Sine=模态，一轮 20 档口径）
+        const QString modeName = (rtAnim->mode() == mPostRealtimeAnimWidget::AnimMode::Sine) ?
+            QString("模态") : QString("线性");
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("开始导出动画: %1%2（%3 一轮 %4 档）")
+            .arg(fileName).arg(suffix).arg(modeName).arg(mPostRealtimeAnimWidget::kParamStepCount), true);
+
+        //截帧落盘目录与抓取基准（帧域链同款：渲染控件全局几何+DPR，activatePostViewport
+        //容器几何不代表可见视口）
+        QWidget* grabHost = postRend;
+        QScreen* screen = QGuiApplication::screenAt(grabHost->mapToGlobal(QPoint(0, 0)));
+        if (screen == nullptr)
+            screen = QGuiApplication::primaryScreen();
+        if (screen == nullptr)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("未找到屏幕设备，无法截取视口帧"), true);
+            pr->seekFrame(savedFrame, mxr::FrameChangeSource::UserSeek, true);   //R1：定位后早退，绑定帧回导出前帧（FR-06 失败路径还原，仅帧口径）
+            return false;
+        }
+        //等定位后首帧上屏（R1：渲染控件首次 Paint=新绑定帧组合完成，150ms 超时兜底
+        //——帧域链 seekFrame 后探针同式；补绑至探针间无事件循环重入，不漏捕换装 Paint）
+        {
+            FramePaintProbe firstFrameProbe;
+            QEventLoop firstFrameWait;
+            firstFrameProbe.onPaint = [&firstFrameWait]() { firstFrameWait.quit(); };
+            grabHost->installEventFilter(&firstFrameProbe);
+            QTimer::singleShot(150, &firstFrameWait, &QEventLoop::quit);
+            firstFrameWait.exec();
+            grabHost->removeEventFilter(&firstFrameProbe);
+        }
+        QString framesDir = path + "/" + fileName;   //目录创建推迟到承载双断言通过后（F-01：断言失败取消不留空帧序列目录）
+
+        //截帧状态自持（shared_ptr，同帧域链悬空防护口径：延迟截帧 lambda 可能在外层
+        //函数返回后才触发——状态与字符串由 lambda 自持，不借用外层栈引用）
+        struct StepCaptureState
+        {
+            QString framesDir;
+            QString fileName;
+            QMap<int, int> index;   // 档位号(1..20) → 序列号（密集分配；恒正向一轮下键唯一）
+        };
+        auto cap = std::make_shared<StepCaptureState>();
+        cap->framesDir = framesDir;
+        cap->fileName = fileName;
+
+        QEventLoop captureLoop;
+
+        //⑥ 起播承载（浮层播放钮真实链：setPlayForShot→面板闸懒生成+待生效应用+
+        //重着色+参数下发+定位+play，云图面板零改）
+        rtAnim->setPlayForShot(true);
+        //承载后双断言（评审 C-02，两个假通过漏洞的封堵）：
+        //  a) displayMode 断言——承载链 boundProxy 门拒绝（无云图）时已出
+        //     "当前无云图数据，无法生成参数化动画！"文案并复位播放钮，静默兜底；
+        //  b) playbackState==Playing 断言——displayMode 残留 ParametricAnimation
+        //    （此前手动播过）而承载经面板闸 _curViewName 落到另一视口会话（多视口
+        //    归属异常），或录制互斥拒启闸先于形态分诊吞掉 setPlayForShot 时，单看
+        //    displayMode 假通过 → 30s 断流 → 看门狗超时产 1 帧坏视频。此两类承载
+        //    链无文案，显式提示后取消，不产出文件。
+        if (pr->displayMode() != mxr::DisplayMode::ParametricAnimation)
+        {
+            //R1：定位已改写绑定帧，断言早退前回跳导出前帧（FR-06 失败路径还原，仅帧
+            //口径——断言先于⑦参数覆盖，档位/播放参数与首轮评审口径一致无本分支新增泄漏面）
+            pr->seekFrame(savedFrame, mxr::FrameChangeSource::UserSeek, true);
+            return false;
+        }
+        if (pr->playbackState() != mxr::PlaybackState::Playing)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("参数化动画未能在当前视口起播，已取消导出"), true);
+            pr->seekFrame(savedFrame, mxr::FrameChangeSource::UserSeek, true);   //同上：先文案后回跳（FR-06 失败路径还原）
+            return false;
+        }
+        //起播已成立，此后至截起始档（idx 0）间无取消出口——帧序列目录此刻才创建，
+        //不产生新的空目录失败路径（F-01）
+        QDir().mkpath(framesDir);
+
+        //⑦ 导出专用会话参数覆盖（Q1 锁恒正向完整一轮 1..20、Once 不回绕；全部幂等
+        //setter；导出后不回写——面板闸每次点播放整体重下发消化残留，R-03）。
+        //2 tick/s=500ms/档：单档截帧最坏约 200ms ≪ tick，事件串行无堆积（R-05，
+        //setFrameRate 播放中即时生效）
+        auto reassertExportPlayback = [pr]()
+        {
+            pr->setLoop(false);
+            pr->setPingPong(false);
+            pr->setPlaybackDirection(1);
+            pr->setFrameInterval(1);
+            pr->setPlayRange(1, mPostRealtimeAnimWidget::kParamStepCount);
+            pr->setFrameRate(kParamCaptureTickFps);
+        };
+        reassertExportPlayback();
+
+        //⑧ 定位三连到档 1（先例 slot_realtimeInterpolationChanged：positionInterpolation
+        //带 Playing 拒绝门故必在 pause 之后），Paint 探针等上屏（150ms 兜底）+16ms
+        //settle 后截起始档画面（idx 0——档 1 不依赖事件，首档不吞没；帧域链"起始帧
+        //先截"同式）
+        pr->pause();
+        pr->positionInterpolation(1);
+        {
+            FramePaintProbe firstStepProbe;
+            QEventLoop firstStepWait;
+            firstStepProbe.onPaint = [&firstStepWait]() { firstStepWait.quit(); };
+            grabHost->installEventFilter(&firstStepProbe);
+            QTimer::singleShot(150, &firstStepWait, &QEventLoop::quit);
+            firstStepWait.exec();
+            grabHost->removeEventFilter(&firstStepProbe);
+            QElapsedTimer firstStepSettle;
+            firstStepSettle.start();
+            while (firstStepSettle.elapsed() < 16)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        QPoint startTopLeft = grabHost->mapToGlobal(QPoint(0, 0));
+        const qreal startDpr = screen->devicePixelRatio();
+        QRect startPixelRect(static_cast<int>(startTopLeft.x() * startDpr), static_cast<int>(startTopLeft.y() * startDpr),
+                             static_cast<int>(grabHost->width() * startDpr), static_cast<int>(grabHost->height() * startDpr));
+        screen->grabWindow(0).copy(startPixelRect).save(cap->framesDir + "/" + cap->fileName + "_" +
+            QString("%1").arg(0, 8, 10, QChar('0')) + ".png", "PNG");
+        cap->index.insert(1, 0);
+
+        //⑨ 逐档截取：playTick 的 interpolationAdvanced（档位域事件，与帧号域
+        //frameChanged 物理隔离不混用）→ 等本档上屏 → 屏幕裁剪截帧；恒正向+步进 1+
+        //域[1,20]+Once 下从档 1 起播恰好发射 19 次事件（档 2..20，末档事件先于 Once
+        //停机拍），加起始档手工截取共 20 帧
+        pr->play();
+        QMetaObject::Connection capConn = connect(pr.get(), &mxr::REBUILD_PostRender::interpolationAdvanced,
+            this, [this, pr, cap, grabHost, screen, &captureLoop, reassertExportPlayback](int step, int direction)
+        {
+            //方向/域守卫+去重：非恒正向事件（导出中用户切反向的重下发先达一条
+            //direction=-1 事件，评审建议-4）与重复档位只重断言导出参数不截帧——
+            //"恒正向"口径由截帧侧也兜住
+            if (direction != 1 || step < 1 || step > mPostRealtimeAnimWidget::kParamStepCount
+                || cap->index.contains(step))
+            {
+                reassertExportPlayback();
+                return;
+            }
+            const int idx = cap->index.size();
+            cap->index.insert(step, idx);
+            // 等本档上屏：setInterpolationParam 为纯状态写（实例 setDeformationScale
+            // 扇出），渲染控件下一次 Paint 即新形变组合完成（150ms 超时兜底），Paint
+            // 后一个刷新周期 settle 再抓
+            QTimer::singleShot(0, this, [cap, grabHost, screen, idx, &captureLoop]()
+            {
+                FramePaintProbe stepProbe;
+                QEventLoop stepPaintWait;
+                stepProbe.onPaint = [&stepPaintWait]() { stepPaintWait.quit(); };
+                grabHost->installEventFilter(&stepProbe);
+                QTimer::singleShot(150, &stepPaintWait, &QEventLoop::quit);
+                stepPaintWait.exec();
+                grabHost->removeEventFilter(&stepProbe);
+                QElapsedTimer stepSettle;
+                stepSettle.start();
+                while (stepSettle.elapsed() < 16)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+
+                QPoint topLeft = grabHost->mapToGlobal(QPoint(0, 0));
+                const qreal dpr = screen->devicePixelRatio();
+                QRect pixelRect(static_cast<int>(topLeft.x() * dpr), static_cast<int>(topLeft.y() * dpr),
+                                static_cast<int>(grabHost->width() * dpr), static_cast<int>(grabHost->height() * dpr));
+                QPixmap picture = screen->grabWindow(0).copy(pixelRect);
+                picture.save(cap->framesDir + "/" + cap->fileName + "_" + QString("%1").arg(idx, 8, 10, QChar('0')) + ".png", "PNG");
+                // 集齐退出：quit 投递锚定 captureLoop（导出函数返回后上下文销毁=
+                // 迟到投递自动取消，悬空安全）
+                if (cap->index.size() == mPostRealtimeAnimWidget::kParamStepCount)
+                    QTimer::singleShot(0, &captureLoop, [&captureLoop]() { captureLoop.quit(); });
+            });
+        });
+        // 看门狗：播放异常停摆（用户拖滑条停役会话/切形态停会话致事件断流等）时
+        // 不无限等待，按已取档位降级
+        QTimer captureWatchdog;
+        captureWatchdog.setSingleShot(true);
+        QObject::connect(&captureWatchdog, &QTimer::timeout, &captureLoop, &QEventLoop::quit);
+        captureWatchdog.start(30000);
+
+        captureLoop.exec();
+        disconnect(capConn);
+        captureWatchdog.stop();
+
+        //⑩ 还原（FR-06 帧+档双还原，R1）：停播（会话暂停；浮层在播走停机链复位按钮态
+        //——镜像通道自然停机收口通常已复位，此处幂等兜底）；帧还原（seekFrame 回导出前
+        //绑定帧——R1 导出前已定位语料域第一帧，帧域链"还原录制前帧"同款口径；先帧后档：
+        //bind 换装落定后 positionInterpolation 的档位形变恰落在新绑定实例上，复现导出前
+        //"帧+档"画面，先档后帧则会把形变写在导出承载帧实例上）+档位还原
+        //（positionInterpolation 仅写档位账本，Paused/Stopped 均放行）+上屏+浮层镜像
+        //同步（滑条/读数/方向基线，applyStep emit=false 防环）；会话播放参数不回写
+        //（整体重下发机制消化，R-03）
+        pr->pause();
+        if (rtAnim->isPlaying())
+            rtAnim->pausePlayback();
+        pr->seekFrame(savedFrame, mxr::FrameChangeSource::UserSeek, true);
+        pr->positionInterpolation(savedStep);
+        postRend->updatePaint();
+        rtAnim->mirrorEngineStep(savedStep, savedDirection);
+        const int capturedSteps = cap->index.size();
+
+        //⑪ 收尾判定（帧域链同款口径）
+        if (capturedSteps == 0)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("播放截帧未取到任何帧画面，已取消导出"), true);
+            return false;
+        }
+        if (capturedSteps < mPostRealtimeAnimWidget::kParamStepCount)
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("播放截帧不完整（%1/%2 档），仍按已取帧串帧").arg(capturedSteps).arg(mPostRealtimeAnimWidget::kParamStepCount), true);
+
+        //⑫ ffmpeg 串帧（共用件 encodeFramesToVideo，完成消息由它输出；视频帧率仍取入口 fps）
+        const QString videoPath = path + "/" + fileName + suffix;
+        if (!encodeFramesToVideo(framesDir, fileName, videoPath, suffix.mid(1), fps))
+            return false;
+        return true;
     }
 
     void mPostExportWordPanel::slot_animationFinished()
@@ -3012,91 +4134,61 @@ namespace PostWindow
 
     void mPostExportWordPanel::exportAnimationH3D()
     {
-        // 1) 后处理数据库
-        PostData::mPostDataBase* postDB = nullptr;
-        if (getCVM->getModelData() != nullptr)
-            postDB = getCVM->getModelData()->getManager<PostData::mPostDataManager>(Physical_Post).getPostDatabase();
-        if (postDB == nullptr)
+        // H3D 数据导出：结果库取数 → 导出适配层（NativeReadersIO/mIONativeH3dExport）→
+        // MxNativeReaders 流式写出，不走屏幕录制。步骤与失败分支见 02-设计方案 §3.2/§3.3：
+        // ST-0 忙碌判定 → ST-1 取视口 → ST-2 快照 → ST-3/ST-4 预检 → ST-6 单元预检与确认框 →
+        // ST-7 目录与取名 → ST-8 开始 → ST-9/10 取数与写出（进度窗口、可取消）→ ST-11 结果
+        // 提示 → ST-12 收尾。全程 GUI 线程（结果库要求 GUI 线程访问），在适配层的检查点
+        // 泵事件保持重绘（FR-14 机制见文件头「H3D 数据导出」件）。
+        if (_h3dExportBusy)
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("后处理数据库为空，请先加载结果"), true);
+            const H3dExportFailure busy = h3dFailureOf(H3dExportCode::Busy);
+            h3dOutput(h3dLevelOf(busy.code), MIOFile::h3dExportFailureText(busy));
             return;
         }
+        _h3dExportBusy = true;
 
-        // 2) 帧范围：动画面板当前起止帧 → 数据库帧号。
-        // 注意：getFrameIds() 基于 QHash，键顺序不确定，必须按帧号升序排序后
-        // 再用下标截取，否则选错帧且 H3D 帧顺序错乱
-        QList<int> allFrameIds = postDB->getFrameIds();
-        std::sort(allFrameIds.begin(), allFrameIds.end());
-        const int fNo = mPostInfoHub::getInstance()->slot_aniStartFrame();
-        const int sNo = mPostInfoHub::getInstance()->slot_aniEndFrame();
-        QList<int> frameIds;
-        for (int i = 0; i < allFrameIds.size(); ++i)
+        QPointer<mPostExportWordPanel> self(this);   // 泵事件期间面板可能被析构
+        QPointer<H3dProgressDialog> progress;
+        H3dRunOutcome outcome;
+        try
         {
-            if (i >= fNo && i <= sNo)
-                frameIds.append(allFrameIds[i]);
+            outcome = h3dRunExport(this, self, progress);
         }
-        if (frameIds.isEmpty())
+        catch (const std::bad_alloc&)
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("帧范围无效，请先在动画面板设置帧范围"), true);
-            return;
+            outcome = H3dRunOutcome();   // ST-10e
+            outcome.code = H3dExportCode::OutOfMemory;
+            outcome.failure = h3dFailureOf(outcome.code);
         }
-
-        // 3) 抽数据构建 Generic ASCII 数据模型
-        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("正在抽取网格与帧数据..."), true);
-        altairresultio::AgaModel model;
-        QString error;
-        QString skipped;
-        if (!MxPost::buildAgaModelFromPost(postDB, frameIds, model, error, &skipped))
+        catch (...)
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("H3D 导出失败: %1").arg(error), true);
-            return;
+            outcome = H3dRunOutcome();   // ST-12 兜底
+            outcome.code = H3dExportCode::Unexpected;
+            outcome.failure = h3dFailureOf(outcome.code);
         }
-        if (!skipped.isEmpty())
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QString("以下单元暂不支持导出，已跳过: %1").arg(skipped), true);
-
-        // 4) 写出 Generic ASCII
-        const QString workDir = MAppConfiguration::mAppConfiguration::getInstance()->_workingDir;
-        QDir(workDir).mkpath(".");
-        const QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd-HH-mm-ss");
-        const QString asciiPath = QDir(workDir).absoluteFilePath(QString("报告动画%1.ascii").arg(stamp));
-        altairresultio::AgaWriteOptions opt;
-        std::string writeError;
-        if (!altairresultio::AgaWriter::write(model, asciiPath.toStdString(), opt, writeError))
+        // ST-12 收尾：关闭进度窗口（成功出口已在关窗前置 100%）；清忙碌标记；不改视口当前
+        // 帧与云图。恢复播放（02 v0.6 N-29 / 复审 V-5）在窗口关闭之后、只恢复"点击时在播"
+        // 的情形；走播放钮真实链，面板闸拒绝重启时保持暂停、不强推。面板已析构的出口不恢复
+        //（播放停在点击帧——已知限制 01 6.1 K-6）
+        if (!progress.isNull())
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
-                QString("H3D 导出失败: %1").arg(QString::fromStdString(writeError)), true);
-            return;
+            progress->hide();
+            progress->deleteLater();
         }
-        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("Generic ASCII 已写出: %1").arg(asciiPath), true);
-
-        // 5) HvTrans 转换（QProcess，同步等待）
-        const QString hvtrans = MxPost::findHvTransExe();
-        if (hvtrans.isEmpty())
+        if (self.isNull())
+            return;   // 面板已析构：忙碌标记随对象消亡
+        _h3dExportBusy = false;
+        if (outcome.resumePlayback)
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
-                QString("未找到 hvtrans.exe，请安装 HyperWorks 或设置 ALTAIR_HOME 环境变量。"
-                        "Generic ASCII 文件已生成，可稍后手动转换: %1").arg(asciiPath), true);
-            return;
+            const std::shared_ptr<PostWindow::mPost3DResultPanel> cloudPanel =
+                PostWindow::mPostInfoHub::getInstance()->cloudResultPanel();
+            PostWindow::mPostRealtimeAnimWidget* animWidget =
+                cloudPanel != nullptr ? cloudPanel->realtimeAnimWidget() : nullptr;
+            if (animWidget != nullptr)
+                animWidget->setPlayForShot(true);
         }
-
-        const QString h3dPath = QDir(workDir).absoluteFilePath(QString("报告动画%1.h3d").arg(stamp));
-        QProcess process;
-        process.start(hvtrans, QStringList() << "-ascii" << asciiPath << "-h3d" << h3dPath);
-        if (!process.waitForStarted(5000) || !process.waitForFinished(10 * 60 * 1000))
-        {
-            process.kill();
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("HvTrans 转换超时或启动失败"), true);
-            return;
-        }
-        if (process.exitCode() != 0 || !QFile::exists(h3dPath))
-        {
-            const QString log = QString::fromLocal8Bit(process.readAllStandardError());
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2,
-                QString("HvTrans 转换失败(退出码 %1): %2").arg(process.exitCode()).arg(log.left(500)), true);
-            return;
-        }
-
-        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("H3D 导出完成: %1").arg(h3dPath), true);
+        h3dReport(outcome, this);
     }
 
     QStringList mPostExportWordPanel::findAllAnimationVideos()

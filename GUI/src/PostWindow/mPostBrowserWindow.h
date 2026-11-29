@@ -5,7 +5,7 @@
 #include <QWidget>
 #include <QTreeView>
 #include <QSortFilterProxyModel>
-#include <QComboBox>
+#include "mCheckComboBox.h"
 #include <QLineEdit>
 #include <QStackedWidget>
 #include <QMenu>
@@ -123,6 +123,20 @@ namespace PostWindow
         */
         void rebuildDerivedCaseTree(int modelID);
 
+        /*
+        * 坐标系三轴符号显隐（显隐态驱动，2026-11-26；hub setCoordinateVisible 路由的
+        * 渲染端，参考前处理 createGlobalCoordinate 的 upsert 语义，键空间
+        * coordinate_<id> 三类共用）：
+        * applyCoordinateSymbolVisible=单坐标系即时应用（全局 upsert/文件系按 hub 目录
+        *   定义 upsert；隐藏只置已有符号标志；fitCamera=true 时显示附带相机对准原点
+        *   ——仅用户"显示当前"动作，回放/批量不动相机）。
+        * replayAllCoordinateSymbols=整视口回放：遍历 hub allCoordinateIds 按显隐态
+        *   重放/清理三轴符号（用户系段经面板 applyAllVisibilityToViewport），视口
+        *   切换回放与选中驱动解绑后的状态兜底共用
+        */
+        void applyCoordinateSymbolVisible(int coordinatePhyId, bool visible, bool fitCamera);
+        void replayAllCoordinateSymbols();
+
     private slots:
         //单击派发：后处理节点类型 → 参数面板 + ribbon 切换 + 渲染联动
         void slot_singleClickItem();
@@ -205,6 +219,9 @@ namespace PostWindow
         void slot_createPath();
         void slot_menu3DResultDelete();
         void slot_menu3DResultUpdate();
+        //右键"切换到结果最大帧"：先按单击同款链路绑定右键云图节点视口到云图面板，
+        //再经 mPostInfoHub 跳转全帧结果最大帧（工况/帧下拉选中，应用云图后生效）
+        void slot_switchToMaxFrame();
         //slot_menuCurveDelete/slot_menuExportWordDelete/slot_menuPathDelete 随 2D 类
         //去节点化移除（删除入口在各参数面板"已建列表"旁）；
         //slot_menuAnimationDelete/LinearDelete/ScalarOperationDelete/SectionDelete/IsoDelete/
@@ -215,6 +232,9 @@ namespace PostWindow
         //树"测量"分支高亮同步：高亮永远跟随面板编辑对象（V1.3"延迟切换后高亮
         //与编辑对象一致"）；recordId<0 清测量分支选中
         void syncMeasureHighlight(int recordId);
+        //树"标签"分支高亮同步（同款口径）：高亮跟随标签面板当前编辑记录；
+        //recordId<0 清标签分支选中
+        void syncTagHighlight(int recordId);
         //store 定义集变更承接（防抖定时器超时 → rebuildDerivedCaseTree；批次A0）
         void slot_derivedStoreChanged();
         //右键"编辑"：派生工况定义节点单击回编（经 hub editDerivedCase 按 kind 路由）
@@ -225,6 +245,8 @@ namespace PostWindow
         void slot_updateMeasureTree();
         //面板编辑对象变化（measureEditingChangedSig）：测量分支高亮跟随
         void slot_measureEditingChanged(int recordId);
+        //标签编辑对象变化（tagEditingChangedSig）："标签"分支高亮跟随
+        void slot_tagEditingChanged(int recordId);
         //右键"编辑"：测量记录节点回编（hub editMeasure 打开面板并定位记录进编辑）
         void slot_editMeasureRecord();
         //右键"显示/隐藏/删除"：作用于全部选中测量记录节点（经面板公开接口，树不
@@ -243,7 +265,7 @@ namespace PostWindow
         //标签记录变更（postTagRecordsChangedSig，标签面板记录结构变化后发射）：
         //同步当前模型"标签"分支子节点
         void slot_updateTagTree();
-        //坐标系分支子节点重建（"坐标系"根 ← MechCoordinateData 管理器；全局坐标系节点
+        //坐标系分支子节点重建（"坐标系"根 ← CoordinateData 管理器；全局坐标系节点
         //恒为首位随根重建，用户坐标系按管理器 id 序追加）
         void rebuildCoordinateTree(int modelID);
         //坐标系数据变更（createUpdateCoordinateSig，面板/树侧菜单创建·删除·复制·
@@ -259,6 +281,18 @@ namespace PostWindow
         void slot_menuCoordinateNew();
         //右键"删除所有坐标系"：清空用户坐标系（管理器保全局），分支重建
         void slot_menuCoordinateDeleteAll();
+        //右键"显示/隐藏当前/隐藏其他"：作用于全部选中坐标系节点（全局/文件/用户
+        //三类混收；hub setCoordinateVisible 单入口，显隐态驱动，参考部件 2026-11-26）
+        void slot_menuShowCurrentCoordinate();
+        void slot_menuHideCurrentCoordinate();
+        void slot_menuHideOtherCoordinate();
+        //右键"显示全部/隐藏全部坐标系"：遍历 hub allCoordinateIds 三类全集
+        void slot_menuShowAllCoordinate();
+        void slot_menuHideAllCoordinate();
+        //用户切换视口包络结束（viewportUserSwitchActivated）：按显隐态回放当前视口
+        //全部坐标系三轴符号（含不在显隐态内的遗留符号清理，补齐"切回视口只回放
+        //正编辑坐标系"的缺口）
+        void slot_replayCoordinateSymbols(int viewportID);
         void slot_updatePostBrowserTreeStatus(MxFunctions::BrowserTreeType type, int phyID, int caseID, MxFunctions::BrowserTreeStatus statu);
         //slot_updatePostCurveTree/slot_updatePostExportWordTree/slot_updatePostPathTree 随
         //去节点化移除（面板自登记实例，见 mPostCurve/mPostExportWord/mPostPath）
@@ -275,6 +309,9 @@ namespace PostWindow
         void slot_updateVectorTree();
         void slot_updateStreamLineTree();
         void slot_updatePostSetTree();
+        //slot_viewportModelAboutToChange 已随坐标系显隐态驱动退役（2026-11-26）：
+        //原"跨模型切换前隐藏全局符号"由视口切换回放（slot_replayCoordinateSymbols）
+        //接管——符号本就 per-viewport，切走不清理，切回按显隐态重放/清理
 
     private:
         //选中同步到当前视口（渲染拾取联动）
@@ -441,7 +478,7 @@ namespace PostWindow
         //会话保存采集用：指定后处理模型当初导入的结果文件全量清单。优先结果跳转
         //注册表记录的原始选择（旧格式 mxdb 导入须 mxdb0+帧文件完整组合，数据层
         //_dbFile 只记初始构型文件，单独回放会因缺帧文件被过滤器拒绝）；无登记时
-        //回退 getAllDatabaseFile（native 单文件格式即为完整选择，回放可用）
+        //无登记时返回空清单（原 getAllDatabaseFile 回退已随 db 库族退役，X1）
         QStringList importedResultFilesOfModel(int modelDataID) const;
 
         /*
@@ -458,8 +495,9 @@ namespace PostWindow
 
         //会话恢复的重导入登记：恢复链经 mPostInfoHub::import3DResult 直导，不经
         //createAndRegisterResult，须由此补登记完整文件清单——否则从恢复态再保存时
-        //importedResultFilesOfModel 查无登记而回退 getAllDatabaseFile（旧格式仅记
-        //mxdb0），二代会话缺帧文件，再恢复会被导入过滤器拒绝。同key重复登记幂等覆盖
+        //importedResultFilesOfModel 查无登记只能拿到空清单（原 getAllDatabaseFile
+        //回退已随 db 库族退役），二代会话缺结果文件，再恢复会被导入过滤器拒绝。
+        //同key重复登记幂等覆盖
         void registerSessionRestoredResult(int postModelID, const QStringList& filePaths);
 
         //移除指定后处理模型的结果跳转登记（模型删除路径调用，见 _resultRegistry）
@@ -520,11 +558,11 @@ namespace PostWindow
         mPostResultRegistry _resultRegistry;
 
         //过滤/排序工具条（与前处理树窗口一致）
-        QComboBox* _nameComboBox = nullptr;
+        MxFunctions::mCheckComboBox* _nameComboBox = nullptr;
         QStackedWidget* _stackedWidget = nullptr;
         QLineEdit* _findLineEdit = nullptr;
-        QComboBox* _statusComboBox = nullptr;
-        QComboBox* _sortTypeComboBox = nullptr;
+        MxFunctions::mCheckComboBox* _statusComboBox = nullptr;
+        MxFunctions::mCheckComboBox* _sortTypeComboBox = nullptr;
         QToolBar* _sortTool = nullptr;      // 排序工具条（图标/条高随档位重发）
         QLabel* _filterLabel = nullptr;
         QLabel* _sortLabel = nullptr;

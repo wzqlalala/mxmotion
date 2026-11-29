@@ -68,7 +68,38 @@ namespace PostCurve
 		//读侧版本门控——V13 及更早快照无此段读入保持缺省 NaN，旧 .mxses 读取零
 		//损伤兼容红线；共享 operator<<（Annotation 整结构体）字段序冻结不追加，
 		//模板路径不含新字段，模板读入保持缺省 NaN）
-		const quint32 CURVE_DOC_SNAPSHOT_VERSION = 14;
+		//V15：Chart 三维图轴组逐轴追加刻度四值 tickMode/tickIncrement/
+		//labelFormat/precision（R49 三维轴参数栏刻度与文字翻活：0 每轴刻度数/
+		//1 刻度增量+出厂增量 2.0+0 自动格式'g'/1 小数'f'/2 科学计数'e'+精度
+		//0..15 缺省 3；写侧 writeChart3DAxis 逐轴 scaleType 之后恒追写，读侧
+		//在同一门控机制内再套阈值——V14 及更早快照无此段读入保持四字段出厂
+		//缺省（计数模式/增量 2.0/自动格式/精度 3）零回归，旧 .mxses 读取零损伤
+		//兼容红线；模板路径 V6 同款门控，V5 及更早模板读入保持缺省）
+		//V16：Chart 三维图轴组逐轴追加三值 axisColor/minorCount/fontSize（R51
+		//三维轴参数栏轴颜色/每刻度网格数/字体大小翻活：QColor 脊线色[出厂=
+		//引擎蓝 74,130,217 同值]+细分段数 1..20[出厂 2=主刻度间中线，默认观感
+		//出现次线=需求拍板已确认]+数字字号 6..72[出厂 12=拍板口径]；写侧
+		//writeChart3DAxis 逐轴刻度四值之后恒追写，读侧同一门控机制再套阈值
+		//tickExtSince——V15 及更早快照无此段读入保持三字段出厂缺省[引擎蓝/
+		//无次线缺省 1 由引擎侧承担、模型出厂 minorCount=2 由渲染恒下发驱动，
+		//旧文档读入观感=出厂口径]零回归，旧 .mxses 读取零损伤兼容红线）+
+		//图表级追加四值 manualAxisLen/axisLenX/axisLenY/axisLenZ（R51 坐标轴
+		//长度翻活：bool 总开关+三乘子出厂 1.0，写侧在 R44 三元组之后恒追写，
+		//同阈值门控——不达标保持四字段出厂缺省 false/(1,1,1)=立方盒零回归；
+		//模板路径 V7 同款门控，V6 及更早模板读入保持缺省）
+		//V17：Curve 追加色带类不透明度 bandOpacity（R57，plot3dType==2 曲面与
+		//==0 瀑布被引擎序列消费；0..100 缺省 100=完全不透明与旧渲染逐位
+		//一致；写侧在 V13 溯源段之后恒追写 qint32，读侧版本门控——V16 及更早
+		//快照无此段读入保持缺省 100，旧 .mxses 读取零损伤兼容红线，越界值钳
+		//0..100 防脏数据进模型；模板路径（V2 字段序冻结）不含新字段，模板读入
+		//保持缺省）
+		//V18：Chart 追加三维图色板名 colormapName（R62 20261120，图表级持久
+		//属性；QString 预设名，空串=未初始化）。写侧恒写（V7 datum3DVisible
+		//先例：新档恒写当前值，未初始化写空串占位保持格式一致），读侧版本
+		//门控——V17 及更早快照无此段读入保持空串，交由 restoreCurveDocument
+		//载入归一（按首条可见曲线类型推法定值）；模板路径（V2 字段序冻结）
+		//不含新字段，模板读入保持空串（rebuild 推导兜底=现行观感）
+		const quint32 CURVE_DOC_SNAPSHOT_VERSION = 18;
 
 		//三维图轴组落串/读取（会话快照 V3 起追加、模板 V2 起追加；写侧恒当前
 		//版本，读侧按版本门控——V2 及更早快照无此段，保持缺省轴状态）。
@@ -77,7 +108,15 @@ namespace PostCurve
 		//version 达标才读 scaleType，否则保持缺省 0（旧文件缺省线性零回归）。
 		//backdropSince=图表级三元组追写段（R44 gridStyle+背景两色）的门控
 		//阈值（会话 V10/模板 V4 起）——同一双参门控机制内再套一层阈值，
-		//不达标保持三字段默认值（旧文件缺省=现观感零回归）
+		//不达标保持三字段默认值（旧文件缺省=现观感零回归）。
+		//tickFmtSince=逐轴刻度四值追写段（R49 tickMode/tickIncrement/
+		//labelFormat/precision）的门控阈值（会话 V15/模板 V6 起）——同机制
+		//再套一层阈值，不达标保持四字段出厂缺省（计数模式/增量 2.0/自动格式/
+		//精度 3=升版前观感零回归）
+		//tickExtSince=逐轴三值追写段（R51 axisColor/minorCount/fontSize）+
+		//图表级四值追写段（R51 manualAxisLen/axisLen 三乘子）共用的门控阈值
+		//（会话 V16/模板 V7 起，两段同版本引入）——不达标两段整段跳过，七字段
+		//保持出厂缺省（引擎蓝/细分 2/字号 12+false/(1,1,1)=旧文件观感零回归）
 		void writeChart3DAxis(QDataStream& out, const CurveChart3DData& d)
 		{
 			for (int i = 0; i < 3; ++i)
@@ -87,14 +126,27 @@ namespace PostCurve
 					<< qint32(ax.tickCount) << ax.gridVisible << ax.autoFit;
 				//V9/模板 V3：刻度类型（R43；写侧恒追写占位保持格式一致）
 				out << qint32(ax.scaleType);
+				//V15/模板 V6：刻度四值（R49；写侧恒追写占位保持格式一致——
+				//模式/格式/精度 qint32+增量 double，紧跟本轴 scaleType 之后）
+				out << qint32(ax.tickMode) << ax.tickIncrement
+					<< qint32(ax.labelFormat) << qint32(ax.precision);
+				//V16/模板 V7：三值（R51；写侧恒追写占位保持格式一致——脊线色
+				//QColor 经 QDataStream 原生序列化（与 R44 backdropColor 同款）+
+				//细分段数/字号 qint32，紧跟本轴刻度四值之后）
+				out << ax.axisColor << qint32(ax.minorCount) << qint32(ax.fontSize);
 			}
 			//V10/模板 V4：图表级三元组（R44；写侧恒追写占位保持格式一致；
 			//图表级一次非逐轴——gridStyle+背景两色作用全图）
 			out << qint32(d.gridStyle) << d.backdropColor << d.backdropGridColor;
+			//V16/模板 V7：图表级四值（R51 坐标轴长度；写侧恒追写占位保持格式
+			//一致——总开关 quint8 bool+三长度 double，紧跟三元组之后）
+			out << quint8(d.manualAxisLen)
+				<< d.axisLen[0] << d.axisLen[1] << d.axisLen[2];
 		}
 
 		bool readChart3DAxis(QDataStream& in, CurveChart3DData& d,
-			quint32 version, quint32 scaleTypeSince, quint32 backdropSince)
+			quint32 version, quint32 scaleTypeSince, quint32 backdropSince,
+			quint32 tickFmtSince, quint32 tickExtSince)
 		{
 			for (int i = 0; i < 3; ++i)
 			{
@@ -111,6 +163,35 @@ namespace PostCurve
 					in >> scaleType;
 					ax.scaleType = qBound(0, scaleType, 3);
 				}
+				//V15/模板 V6 追写段（R49 刻度四值）：阈值不达标（旧文件）整段
+				//跳过，四字段保持出厂缺省（计数模式/增量 2.0/自动格式/精度 3
+				//=升版前观感零回归）；达标读入并钳制防脏数据——mode 0..1/
+				//format 0..2/precision 0..15（引擎 qBound 同口径）、tickIncrement
+				//≤0 或非有限回退缺省 2.0（与渲染消费侧兜底双保险同口径）
+				if (version >= tickFmtSince)
+				{
+					qint32 tickMode = 0, labelFormat = 0, precision = 0;
+					double tickIncrement = 0.0;
+					in >> tickMode >> tickIncrement >> labelFormat >> precision;
+					ax.tickMode = qBound(0, tickMode, 1);
+					ax.tickIncrement = (qIsFinite(tickIncrement) && tickIncrement > 0.0)
+						? tickIncrement : 2.0;
+					ax.labelFormat = qBound(0, labelFormat, 2);
+					ax.precision = qBound(0, precision, 15);
+				}
+				//V16/模板 V7 追写段（R51 三值）：阈值不达标整段跳过，三字段保持
+				//出厂缺省（引擎蓝/细分 2/字号 12）；达标读入并钳制——minorCount
+				//qBound(1,20)/fontSize qBound(6,72)（引擎 qBound 同口径）、
+				//axisColor 无效色回退缺省蓝（引擎 setter 兜底同口径）
+				if (version >= tickExtSince)
+				{
+					qint32 minorCount = 0, fontSize = 0;
+					QColor axisColor;
+					in >> axisColor >> minorCount >> fontSize;
+					ax.axisColor = axisColor.isValid() ? axisColor : QColor(74, 130, 217);
+					ax.minorCount = qBound(1, minorCount, 20);
+					ax.fontSize = qBound(6, fontSize, 72);
+				}
 			}
 			//V10/模板 V4 追写段（R44 图表级三元组）：阈值不达标（旧文件）整段
 			//跳过，三字段保持默认（0/(240,240,240)/(191,191,191)=现观感零回归）；
@@ -121,6 +202,19 @@ namespace PostCurve
 				qint32 gridStyle = 0;
 				in >> gridStyle >> d.backdropColor >> d.backdropGridColor;
 				d.gridStyle = qBound(0, gridStyle, 1);
+			}
+			//V16/模板 V7 追写段（R51 图表级四值）：阈值不达标整段跳过，四字段
+			//保持出厂缺省（false/(1,1,1)=立方盒现状零回归）；达标读入并钳制——
+			//axisLen ≤0 或非有限回退 1.0（与渲染消费侧兜底同口径）
+			if (version >= tickExtSince)
+			{
+				quint8 manualLen = 0;
+				double lenX = 0.0, lenY = 0.0, lenZ = 0.0;
+				in >> manualLen >> lenX >> lenY >> lenZ;
+				d.manualAxisLen = (manualLen != 0);
+				const double lens[3] = { lenX, lenY, lenZ };
+				for (int i = 0; i < 3; ++i)
+					d.axisLen[i] = (qIsFinite(lens[i]) && lens[i] > 0.0) ? lens[i] : 1.0;
 			}
 			return in.status() == QDataStream::Ok;
 		}
@@ -147,6 +241,9 @@ namespace PostCurve
 				//drawStyle 相撞，本并档挪 V11；写侧恒写占位保持格式一致）
 				out << qint32(n->header.emphLine);
 				out << qint32(n->footer.emphLine);
+				//V18：三维图色板名（R62；写侧恒写——未初始化写空串占位保持格式
+				//一致，非空值随文档持久化）
+				out << n->chart.colormapName;
 				break;
 			case CurveNodeType::Curve:
 				out << n->series;
@@ -166,6 +263,9 @@ namespace PostCurve
 				out << n->series.z3DExpression
 					<< qint32(n->series.x3DComponent) << qint32(n->series.y3DComponent)
 					<< qint32(n->series.z3DComponent);
+				//V17：色带类不透明度（R57，曲面/瀑布消费；非色带曲线写出厂默认值
+				//占位保持格式一致）
+				out << qint32(n->series.bandOpacity);
 				break;
 			case CurveNodeType::XAxis:
 			case CurveNodeType::YAxis:
@@ -244,8 +344,11 @@ namespace PostCurve
 				in >> n->chart >> n->header >> n->footer;
 				//V3 追加字段：三维图轴组（V2 及更早快照无此段，保持缺省轴状态）；
 				//刻度类型段门控阈值=9（R43 V9 起，V8 及更早快照无此段缺省 0）；
-				//图表级三元组段门控阈值=10（R44 V10 起，V9 及更早快照三字段缺省）
-				if (snapshotVersion >= 3 && !readChart3DAxis(in, n->chart.axis3d, snapshotVersion, 9, 10))
+				//图表级三元组段门控阈值=10（R44 V10 起，V9 及更早快照三字段缺省）；
+				//刻度四值段门控阈值=15（R49 V15 起，V14 及更早快照四字段缺省）；
+				//三值/图表级四值段门控阈值=16（R51 V16 起，V15 及更早快照七字段缺省）
+				if (snapshotVersion >= 3 && !readChart3DAxis(in, n->chart.axis3d,
+					snapshotVersion, 9, 10, 15, 16))
 					return nullptr;
 				//V6 追加字段：注释图表级总开关（R42；V5 及更早快照无此段保持
 				//缺省 true 零行为变化）
@@ -273,6 +376,11 @@ namespace PostCurve
 					n->header.emphLine = eh;
 					n->footer.emphLine = ef;
 				}
+				//V18 追加字段：三维图色板名（R62；V17 及更早快照无此段保持空串
+				//=未初始化，交由 restoreCurveDocument 载入归一定值；QString 流算
+				//子原样回读，未知名由引擎回落 Jet、rebuild 推导兜底双防脏）
+				if (snapshotVersion >= 18)
+					in >> n->chart.colormapName;
 				break;
 			case CurveNodeType::Curve:
 				in >> n->series;
@@ -326,6 +434,15 @@ namespace PostCurve
 					n->series.x3DComponent = qMax(xComp, -1);
 					n->series.y3DComponent = qMax(yComp, -1);
 					n->series.z3DComponent = qMax(zComp, -1);
+				}
+				//V17 追加字段：色带类不透明度（R57，曲面/瀑布消费；V16 及更早快照
+				//无此段保持缺省 100=完全不透明零行为变化；越界值钳 0..100 防脏数据
+				//进模型）
+				if (snapshotVersion >= 17)
+				{
+					qint32 bandOpacity = 100;
+					in >> bandOpacity;
+					n->series.bandOpacity = qBound(0, bandOpacity, 100);
 				}
 				break;
 			case CurveNodeType::XAxis:
@@ -421,7 +538,14 @@ namespace PostCurve
 		//D25/L14；V4 及更早模板无此段，读入保持缺省 0=水平）。并档注记：
 		//dev_base 侧原占模板 V3 槽位，与本侧 scaleType 的模板 V3 槽位相撞，
 		//本并档挪 V5——旧口径模板仅涉开发机本地会话
-		const quint32 TEMPLATE_SUBTREE_VERSION = 5;
+		//V6：Chart 三维图轴组逐轴追加刻度四值 tickMode/tickIncrement/
+		//labelFormat/precision（R49，对齐会话快照 V15；读侧版本门控——V5 及
+		//更早模板无此段读入保持四字段出厂缺省，旧模板读取零损伤兼容红线）
+		//V7：Chart 三维图轴组逐轴追加三值 axisColor/minorCount/fontSize+图表级
+		//追加四值 manualAxisLen/axisLen 三乘子（R51，对齐会话快照 V16；读侧
+		//版本门控——V6 及更早模板无此两段读入保持七字段出厂缺省，旧模板读取
+		//零损伤兼容红线）
+		const quint32 TEMPLATE_SUBTREE_VERSION = 7;
 		//sourceFile 参数化占位符前缀（真实路径含此前缀的概率可忽略）
 		const char TEMPLATE_PARAM_PREFIX[] = "@param{";
 
@@ -552,8 +676,10 @@ namespace PostCurve
 				in >> n->chart >> n->header >> n->footer;
 				//V2 模板扩展：三维图轴组（V1 模板无此段保持缺省）；
 				//刻度类型段门控阈值=3（R43 模板 V3 起，V2 及更早模板缺省 0）；
-				//图表级三元组段门控阈值=4（R44 模板 V4 起，V3 及更早模板三字段缺省）
-				if (version >= 2 && !readChart3DAxis(in, n->chart.axis3d, version, 3, 4))
+				//图表级三元组段门控阈值=4（R44 模板 V4 起，V3 及更早模板三字段缺省）；
+				//刻度四值段门控阈值=6（R49 模板 V6 起，V5 及更早模板四字段缺省）；
+				//三值/图表级四值段门控阈值=7（R51 模板 V7 起，V6 及更早模板七字段缺省）
+				if (version >= 2 && !readChart3DAxis(in, n->chart.axis3d, version, 3, 4, 6, 7))
 					return nullptr;
 				break;
 			case CurveNodeType::Curve:
@@ -720,6 +846,44 @@ namespace PostCurve
 				heal3DFossilChart(doc, n);
 			for (CurveNode* c : n->children)
 				heal3DFossilCharts(doc, c);
+		}
+
+		//--- R62 旧档色板归一（restoreCurveDocument 恢复后执行；restore 本为
+		//    直写路径，归一直写不进命令栈） ---
+
+		//单个 chartType=5 Chart 节点的色板归一：字段为空（V17 及更早快照缺省/
+		//异常写端漏写）且存在可见 Curve 子节点 → 定值统一 Jet（20261120 二次
+		//拍板 T62-2：初始色板统一 Jet 与类型无关，不再按首条可见曲线类型推导；
+		//可见曲线扫描仅作"存在可用首曲线"门控，default3DColormapName 单一
+		//常量来源）——归一后即冻结，与新建文档同口径；无 Curve 子节点保持
+		//空串（空图无色带现状不变，后续首曲线入档时由 set3DSeriesData 接缝
+		//初始化）。Curve 全隐藏时跳过（保持空=交由 rebuild 兜底/后续入档
+		//初始化，不伪造首曲线）
+		void normalize3DChartColormap(CurveNode* chart)
+		{
+			if (!chart || chart->type != CurveNodeType::Chart
+				|| chart->chart.chartType != 5
+				|| !chart->chart.colormapName.isEmpty())
+				return;
+			for (const CurveNode* c : chart->children)
+			{
+				if (c->type == CurveNodeType::Curve && c->series.visible)
+				{
+					chart->chart.colormapName = default3DColormapName();
+					break;
+				}
+			}
+		}
+
+		//遍历恢复子树逐图表归一（幂等：非空字段直接跳过）
+		void normalize3DChartColormaps(CurveNode* n)
+		{
+			if (!n)
+				return;
+			if (n->type == CurveNodeType::Chart)
+				normalize3DChartColormap(n);
+			for (CurveNode* c : n->children)
+				normalize3DChartColormaps(c);
 		}
 	}
 
@@ -1059,6 +1223,12 @@ namespace PostCurve
 		//正常三维图零变化（幂等），仅 R28 中间版化石树被修正
 		for (CurveNode* page : pages)
 			heal3DFossilCharts(doc, page);
+		//R62 旧档色板归一：V17 及更早快照的三维图 colormapName 读入为空串，
+		//按首条可见曲线类型归一定值（此后冻结，与新建文档同口径）。直写不进
+		//命令栈；文档保存为全量状态落盘，下次 .mxses 保存自然持久化（无独立
+		//脏标记机制，全量保存口径下归一值必进下份快照）
+		for (CurveNode* page : pages)
+			normalize3DChartColormaps(page);
 		return true;
 	}
 

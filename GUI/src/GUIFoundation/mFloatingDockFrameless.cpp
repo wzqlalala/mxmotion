@@ -107,8 +107,20 @@ namespace MechMainWindow
 
 	void mFloatingDockFrameless::applyTo(ads::CFloatingDockContainer* floating)
 	{
-		if (!floating || _windows.contains(floating))
+		if (!floating)
 			return;
+#ifdef Q_OS_WIN
+		// 先落柄取 HWND 作为登记键：floatingWidgetCreated 在 show 之前发出，
+		// QWidget::find 此时查不到句柄（Qt 映射未登记），若靠 find 反查会让
+		// CreateWindowEx 期间同步发出的首个 WM_NCCALCSIZE 落空——原生标题栏
+		// 残留，与自绘标题栏并存成"双标题栏"。登记 HWND 后 filter 精确命中。
+		const HWND hwnd = reinterpret_cast<HWND>(floating->winId());
+		if (_hwnds.contains(hwnd))
+			return;
+#else
+		if (_hwnds.contains(floating))
+			return;
+#endif
 
 		// 保留原生框架（WS_THICKFRAME/WS_CAPTION），非客户区由 native filter 清零
 		FramelessWindowHelper::installFrameless(floating);
@@ -125,15 +137,17 @@ namespace MechMainWindow
 		bar->setDragDelegate(delegate);
 
 		// 标题/图标/激活态同步：浮动容器是 qtads 的类，changeEvent 不会调
-		// updateWindowState，这里经事件过滤器代发；show 时标题栏也会自检主题
+		// updateWindowState，这里经事件过滤器代发；show 时标题栏也会自检主题。
+		// destroyed 在事件过滤器里同步清理 HWND（不等 QObject::destroyed 信号，
+		// 避免 deleteLater 期间句柄已被系统销毁后仍留在集合里）
 		floating->installEventFilter(this);
 		bar->updateWindowState();
 
-		_windows.insert(floating);
-		QObject::connect(floating, &QObject::destroyed, this, [this, floating]()
-		{
-			_windows.remove(floating);
-		});
+#ifdef Q_OS_WIN
+		_hwnds.insert(hwnd);
+#else
+		_hwnds.insert(floating);
+#endif
 	}
 
 	bool mFloatingDockFrameless::nativeEventFilter(const QByteArray& eventType, void* message, long* result)
@@ -141,7 +155,7 @@ namespace MechMainWindow
 #ifdef Q_OS_WIN
 		if (eventType != QByteArrayLiteral("windows_generic_MSG"))
 			return false;
-		if (_windows.isEmpty())
+		if (_hwnds.isEmpty())
 			return false;
 
 		// 只转发框架相关消息；qtads 自身依赖的 WM_NCLBUTTONDOWN/WM_MOVING/
@@ -159,9 +173,16 @@ namespace MechMainWindow
 			return false;
 		}
 
-		QWidget* wnd = QWidget::find(reinterpret_cast<WId>(msg->hwnd));
-		if (!wnd || !_windows.contains(wnd))
+		// 按 HWND 精确匹配（登记时 winId() 已落柄），不依赖 QWidget::find
+		// 反查——CreateWindowEx 期间同步发出的首个 WM_NCCALCSIZE 也能命中
+		if (!_hwnds.contains(msg->hwnd))
 			return false;
+
+		// 取回 QWidget 传给 helper（其 WM_NCCALCSIZE 最大化分支需 isMaximized()）；
+		// 查不到（CreateWindowEx 早期）时传 nullptr——helper 内纯 Win32 判定，
+		// wnd 为空时退化为"清零非客户区但不按最大化内缩"，首个 NCCALCSIZE
+		// 一定生效（否则原生标题栏残留成双标题栏），后续消息窗口已就绪
+		QWidget* wnd = QWidget::find(reinterpret_cast<WId>(msg->hwnd));
 		return FramelessWindowHelper::handleNativeEvent(wnd, message, result);
 #else
 		Q_UNUSED(eventType)
@@ -174,7 +195,11 @@ namespace MechMainWindow
 	bool mFloatingDockFrameless::eventFilter(QObject* watched, QEvent* event)
 	{
 		auto* wnd = qobject_cast<QWidget*>(watched);
-		if (wnd && _windows.contains(wnd))
+#ifdef Q_OS_WIN
+		if (wnd && _hwnds.contains(reinterpret_cast<HWND>(wnd->winId())))
+#else
+		if (wnd && _hwnds.contains(wnd))
+#endif
 		{
 			switch (event->type())
 			{
@@ -185,6 +210,14 @@ namespace MechMainWindow
 			case QEvent::Show:
 				if (mWindowTitleBar* bar = wnd->findChild<mWindowTitleBar*>())
 					bar->updateWindowState();
+				break;
+			case QEvent::Destroy:
+				// 句柄随销毁失效，从集合摘除
+#ifdef Q_OS_WIN
+				_hwnds.remove(reinterpret_cast<HWND>(wnd->winId()));
+#else
+				_hwnds.remove(wnd);
+#endif
 				break;
 			default:
 				break;

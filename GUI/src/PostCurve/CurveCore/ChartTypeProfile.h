@@ -110,9 +110,11 @@ namespace PostCurve
 		enum class RenderKind { XYLike, Bar, Complex, Polar, Plot3D };
 		RenderKind renderKind = RenderKind::XYLike;
 
-		//(f) 零线样式：Cross=十字(x=0/y=0，双Linear现状)；BaselineOnly=仅水平基线"一"
+		//(f) 零线样式：Cross=十字(x=0/y=0)；BaselineOnly=仅水平基线"一"
 		//    （柱状目标形态，配合引擎 barBaseValue=0）；None=不画。
-		//    消费点：mCurveChartView::addZeroCrossLines（已接线，柱状注册 BaselineOnly）
+		//    消费点：mCurveChartView::addZeroCrossLines（已接线，柱状注册 BaselineOnly）；
+	//    画不画另由轴刻度档门控（zeroHLineAllowed/zeroVLineAllowed，2026-11-25
+	//    用户裁定放宽到 dB 档）
 		enum class ZeroLineStyle { Cross, BaselineOnly, None };
 		ZeroLineStyle zeroLineStyle = ZeroLineStyle::Cross;
 
@@ -148,5 +150,39 @@ namespace PostCurve
 		ChartTypeProfile::RibbonAction action)
 	{
 		return profile.hiddenRibbonActions.contains(action);
+	}
+
+	//零线绘制门控（消费点 mCurveChartView::addZeroCrossLines）。入参=轴节点
+	//axis.scaleMode 原值（CurveDefine.h：0=Linear 1=Logarithmic 2=dB20 3=dB10，
+	//与 axisScaleModeOf 同口径）。零线值 0.0 取变换后绘图空间——Linear 档=数值 0、
+	//dB 档=0 dB（值等于参考值处）、Log 档=原值 1（无零线语义）。
+	//2026-11-25 用户裁定放宽：原"X/Y 双 Linear"只在 Linear 档出线，dB 档一律被挡。
+	//横向零线 y=0：Y 为 dB10/dB20 即画，不看 X 刻度；Y 为 Linear 维持 X 亦
+	//Linear 的既有前置；Y 为 Log 或未知档不画
+	inline bool zeroHLineAllowed(int xScaleMode, int yScaleMode)
+	{
+		if (yScaleMode == 2 || yScaleMode == 3)
+			return true;
+		return xScaleMode == 0 && yScaleMode == 0;
+	}
+
+	//竖向零线 x=0：X 为 Linear 才有定义（对数轴无 0），且与横向零线同图出现；
+	//是否真画另由 ZeroLineStyle==Cross 决定（柱状 BaselineOnly 不画竖线）
+	inline bool zeroVLineAllowed(int xScaleMode, int yScaleMode)
+	{
+		return xScaleMode == 0 && (yScaleMode == 0 || yScaleMode == 2 || yScaleMode == 3);
+	}
+
+	//极坐标链成员名称判定（消费点 mCurveChartView::applyPolarDecor）：首尾相接
+	//形态下链成员按序相连，Response/Others 恒为自极点出发的独立射线（2026-11-12
+	//裁定）。两套产出链名称契约并存——纯名字 Response/Others（面板壳，2026-11-24
+	//需求大图：图例/树节点只显示名字）与"<值> :Response"/"<值> :Others"（模态壳）。
+	//名恰为 Response/Others 或含 ":Response"/":Others" =独立射线，其余=链成员
+	inline bool polarChainMemberName(const QString& name)
+	{
+		if (name == QLatin1String("Response") || name == QLatin1String("Others"))
+			return false;
+		return !name.contains(QStringLiteral(":Response"))
+			&& !name.contains(QStringLiteral(":Others"));
 	}
 }

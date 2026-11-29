@@ -57,6 +57,13 @@ namespace MechMainWindow
 
         _mainLayout->addStretch();
 
+        //【单位同步】注册进基类单位表：单位系统切换时标签与输入值随
+        // slot_unitSystemResponse 同步（与特征/拼接等面板同款；提交侧
+        // 均已 getDefaultValue 换算）。
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(shareToleranceUnit, shareTolerance));
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(unshareToleranceUnit, unshareTolerance));
+        m_LengthLabels.append(QPair<QLabel*, mCalcLineEdit*>(forceShareToleranceUnit, forceShareTolerance));
+
         //全局信号（拾取/视口切换）统一改由 mInfoWindow 进入面板后 connectGeoSignals 连接
     }
 
@@ -75,6 +82,9 @@ namespace MechMainWindow
         } else {
             conn_viewportChanged = connect(MechPreData::mViewportModelManager::getInstance(), &MechPreData::mViewportModelManager::currentViewportChanged, this, [this](int) { slot_subWindowActivated(); });
         }
+
+        //单位制信号（三个重合公差随单位系统同步）
+        connectUnitSystemResponse();
     }
 
     void mGeoSharedTopologyPanel::disconnectGeoSignals()
@@ -89,6 +99,7 @@ namespace MechMainWindow
             disconnect(conn_viewportChanged);
             conn_viewportChanged = QMetaObject::Connection();
         }
+        disconnectUnitSystemResponse();
     }
 
     mGeoSharedTopologyPanel::~mGeoSharedTopologyPanel()

@@ -3,8 +3,12 @@
 #pragma execution_character_set("utf-8")
 
 #include <memory>
+#include <set>
+#include <functional>
 #include <QWidget>
 #include <QObject>
+#include <QHash>
+#include <QStringList>
 
 #include "mpostwindow_global.h"
 
@@ -14,6 +18,8 @@ namespace MechMainWindow { class mFramelessDialog; }
 using namespace MechMainWindow;
 
 
+class QComboBox;
+
 namespace PostWindow
 {
 	class mPostCurvePanel;
@@ -21,7 +27,6 @@ namespace PostWindow
 	class mPostParrayMimagePanel;
 	class mPostCompVideoPanel;
 	class mPostResultPath;
-	class mPostPanelParticipation;
 	class mPostTransferPathAnalysis;
 
 	class mPost3DResultPanel;
@@ -101,12 +106,44 @@ class mPostLinearSuperpositionPanel;
 	void editExportWord(const QString& viewname);
 
 	/*
+	* 编辑态重开族（2026-11-26 视口上下文恢复 D9）：与既有 editXxx 同构——只激活
+	* Info dock、重挂面板、刷新绑定，不 unEditInfoWindow 整体复位、不新建对象。
+	* 接收端=slot_restorePanelForViewport（按目标视口记忆重开）；与对应 createXxx
+	* 语义独立（create 将来补重置逻辑时不得被恢复误触发，见 editCompVideo 先例）
+	*/
+	void editVectorPlot();
+	void editParrayMimage();
+	void editExplode();
+	void editSectionCut();
+	void editSectionForce();
+	void editTag();
+	void editQuery();
+	void editAdvancedQuery();
+	void editCurveExtract();
+
+	/*
 	* 重挂已有对比视频面板（不重置状态，无树节点/视图名，区别于 createCompVideo
 	* 的新建语义）：叠加到视口勾选后云图激活联动把 Info 挂成云图面板，由此拉回
 	* （newCompVideoPanel 现为空实现，但 createXxx 语义上属新建入口，将来补实现
 	* 重置逻辑时不应被形态切换误触发）
 	*/
 	void editCompVideo();
+
+		/*
+		* 生成视频（快捷键 Ctrl+Shift+V 接收端转发目标，clickExportVideoSig 接线）：
+		* 懒创建报告面板（不挂载不动 Info dock——导出动画走当前激活视口，无需面板
+		* 可见）后直触"导出动画"链（mPostExportWordPanel::slot_exportAnimation）
+		*/
+		void exportAnimationVideo();
+
+		/*
+		* 通用动画导出链转发（2026-11-24 视频导出改道）：主视口截帧+ffmpeg 串帧
+		* 共用入口，消费方=自定义视频面板"导出"/动画页"导出视频"。实现见
+		* mPostExportWordPanel::exportAnimationFrames（懒创建报告面板不挂载，
+		* 同 exportAnimationVideo 惯例——截帧链只依赖激活视口与云图面板）
+		*/
+		bool exportAnimationFrames(const QString& dir, const QString& baseName, const QString& suffix,
+			int fNo, int sNo, int fps);
 
 		/*
 		* 曲线显示刷新/表格数据（clickUpdateCurveDisplaySig/clickShowTableDataSig
@@ -116,11 +153,10 @@ class mPostLinearSuperpositionPanel;
 		void showTableData();
 
 		/*
-		* 路径结果/贡献量族（自 mInfoWindow::createResultPath/panelContributionAmount/
-		* pathContributionAmount 迁入；模态贡献量旧链下线 openspec §8.1）
+		* 路径结果/贡献量族（自 mInfoWindow::createResultPath/
+		* pathContributionAmount 迁入）
 		*/
 		void createResultPath(int caseid);
-		void panelContributionAmount();
 		void pathContributionAmount();
 
 		/*
@@ -129,6 +165,20 @@ class mPostLinearSuperpositionPanel;
 		* 不经 ensurePanel，mountToHost 后宿主接管父子关系，切走再切回状态保留
 		*/
 		void createModalContribution();
+
+		/*
+		* 面板贡献量分析入口（曲线页诊断组，openspec add-panel-contribution-analysis
+		* 6.1）：NVHToolSet 宿主切面板外壳页（页懒建）后唤醒 dock——与模态入口共用
+		* 同一 dock 位（design D1），切换语义=每次入口点击按入口置页
+		*/
+		void createPanelContribution();
+
+		/*
+		* 节点贡献量分析入口（曲线页诊断组，openspec add-node-contribution-analysis
+		* D2 / D10）：NVHToolSet 宿主切节点外壳页（页懒建）后唤醒 dock——与模态 /
+		* 面板入口共用同一 dock 位，切换语义=每次入口点击按入口置页
+		*/
+		void createNodeContribution();
 
 		//-------------- 第2批（自 mInfoWindow 迁入） --------------
 
@@ -193,7 +243,7 @@ class mPostLinearSuperpositionPanel;
 
 		/*
 		* 坐标系（模型页 直角/柱/球 三入口，clickPostCoordinateCreateSig 经树侧槽路由）：
-		* createCoordinate=按类型新建（数据入 MechCoordinateData 管理器+面板预设+树分支重建）；
+		* createCoordinate=按类型新建（数据入 CoordinateData 管理器+面板预设+树分支重建）；
 		* editCoordinate=树"坐标系"子节点单击/右键"编辑"路由（面板回填该坐标系进编辑）
 		*/
 		void createCoordinate(int coordType);
@@ -208,6 +258,59 @@ class mPostLinearSuperpositionPanel;
 		mPostCoordinatePanel* existingCoordinatePanel() const;
 		void notifyCoordinateRenamed(int coordinateId, const QString& newName);
 		QVector<QPair<int, QString>> coordinateTreeRecords() const;
+		int coordinateRecordType(int coordinateId) const;   //树侧按类型分图查询（面板未创建回落 0=直角）
+		QStringList coordinateCandidateNames() const;   //用户坐标系名列表（云图/向量图/变形坐标系下拉候选源；面板未创建返回空）
+		//按名取归一化坐标系定义（P3 登记链：origin/axes 行主序列=局部轴；面板未创建/无效=false）
+		bool coordinateDefinitionByName(const QString& name, double origin[3], double axes[9], int& typeIdx) const;
+		//按名取文件坐标系的定义（结果文件带来的求解器坐标系，只读；面板记录不参与）
+		bool fileCoordinateDefinitionByName(const QString& name, double origin[3], double axes[9], int& typeIdx) const;
+		//结果文件带来的求解器坐标系（2026-11-24）：读当前模型绑定结果的模型坐标目录
+		//（q->coordinateSystems(1)，与部件分支同口径；按当前模型的结果名查，多模型
+		//会话下各模型读各自结果的坐标系）。
+		//phyId = 树节点编号（mPostTreeModel 的 PostFileCoordinatePhyIdBase 起按目录序）；
+		//typeIdx 0直角/1柱/2球；axes 行主序、第 k 列=局部 k 轴。未导入=空
+		struct PostFileCoordinate
+		{
+			int phyId = 0;
+			QString name;
+			int typeIdx = 0;
+			double origin[3] = { 0, 0, 0 };
+			double axes[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+		};
+		QVector<PostFileCoordinate> fileCoordinateSystems() const;
+		//名字是否是当前模型的文件坐标系名（面板查重钩子用；静态便于面板侧注入）
+		static bool isFileCoordinateName(const QString& name);
+		//面板创建口内部使用：面板懒创建后注入文件坐标系名查重钩子（D7）
+		void attachCoordinateNameHook();
+		//消费端坐标系选择同步桥登记层（全局/未命中=清除活跃定义；命中=定义随行）
+		void syncActiveCoordinateToBridge(const QString& csName);
+		//T7（2026-11-21 云图"使用跟踪坐标"向量图批起共享）：坐标系名是否为可跟踪的
+		//自定义直角系（面板记录在场且 typeIdx==0）——云图/向量图可用性门与向量场
+		//读链旋转门共用（全局系无跟踪意义；柱/球逐节点基取参考构形位置，随动轴系
+		//下会算错）
+		bool trackCoordApplicable(const QString& csName) const;
+		//T7：部件号集→拟合锚点连续节点号集（q 部件目录 nodeIds 为真实号，值层
+		//trackNodeIds 要连续号，经 node().continuousId() 逆映射；帧 1 初始目录
+		//取数，变拓扑帧越界号由值层防御丢弃）。云图/向量图面板拾取收割后共用；
+		//节点集缓存（键=postName+部件号集）由各面板自持，本口纯转换
+		static QList<int> trackAnchorNodeIdsOfParts(const QString& postName, const std::set<int>& partIds);
+		/*
+		* A2→显隐态驱动（2026-11-26 坐标系显隐，参考部件显隐）：三类坐标系统一入口。
+		* 用户系(id≥1)=面板会话记录 rec.visible 权威（树勾选框与右键菜单同此态）；
+		* 全局(-1)/文件系(≤-1001)=覆盖仓 _coordinateVisibleOverride（会话级，无覆盖
+		* 回落 mCoordinateVisibilityPolicy::defaultCoordinateVisible：全局显/文件隐），
+		* 写入后经树 applyCoordinateSymbolVisible 直应用三轴符号。fitCamera 仅用户
+		* "显示当前"动作置真（显示时相机对准原点，保留原全局系选中显示的观感；
+		* 回放/批量显隐一律不动相机）
+		*/
+		void setCoordinateVisible(int coordinateId, bool visible, bool fitCamera = false);
+		bool coordinateVisible(int coordinateId) const;
+		//三类坐标系 id 全集（显隐批量菜单/视口符号回放遍历用）：全局(-1)+文件系
+		//目录序 phyId+用户记录 id；面板未创建时用户段为空
+		QList<int> allCoordinateIds() const;
+		//坐标系下拉候选统一口径（云图/向量图/变形共用）：候选=全局坐标系+用户坐标系记录名（单一源=坐标系面板记录）；
+		//persisted=持久化选中（非空且在候选内则优先；否则保持当前选中；再否则回全局）。返回最终选中名（调用方自行写 guidata）
+		static QString fillCoordSystemCombo(QComboBox* combo, const QString& persisted = QString());
 		bool deleteCoordinateRecords(const QList<int>& ids);
 		int copyCoordinateRecord(int id);
 		void clearCoordinateRecords();
@@ -266,10 +369,11 @@ class mPostLinearSuperpositionPanel;
 		/*
 		* 录制×实时动画互斥（实时动画 v1.1）
 		* - notifyRecordingStarted：录制发起广播。录制面板在引擎链
-		*   RecordAnimation/RecordScreen 调用之前发射（同步直连）——实时动画面板收到后
+		*   RecordScreen 调用之前发射（同步直连）——实时动画面板收到后
 		*   按 v1 停止语义停掉播放中的浮层，画面与逐帧控制权让给录制走查；
-		* - isRecordingActive：录制进行中权威查询。聚合录制面板 _isStart 簿记
-		*   （引擎链发起成功处置位、signal_EndAnimation/CaptureFinished 回执复位）。
+		* - isRecordingActive：录制进行中权威查询。自定义截屏 _isStart 簿记
+		*   （引擎链发起成功处置位、CaptureFinished 回执复位）。视频导出
+		*   2026-11-24 改道屏幕截帧链后无引擎录制簿记（同报告链不走互斥）。
 		*   判定点说明：引擎侧 ZsEngine_AnimationWindow::isRecording() 为 protected
 		*   不可达，GUI 侧录制簿记为唯一可及权威态（离线录制引擎链与 v1 走帧共用
 		*   同一门面 seekFrame，录制期间 playbackState 保持 Stopped，须独立判定）
@@ -364,9 +468,32 @@ class mPostLinearSuperpositionPanel;
 		void editText(QString viewname);
 		void createLog(int caseid);
 		void editLog(QString viewname);
-		void createPath(int caseid);
-		void editPath(QString viewname);
-		void uneditPath();
+	void createPath(int caseid);
+	void editPath(QString viewname);
+	void uneditPath();
+
+public slots:
+	/*
+	* 切走前记录当前挂载面板键（viewportModelAboutToChange 接收端，D2）：把当前挂载
+	* 面板的目录表键写进旧当前视口（本信号发出时当前视口尚未切换）；仅后处理3D视口
+	* 写（D1）。对一切激活路径生效，恢复只在包络结束时做
+	*/
+	void slot_recordPanelKeyForLeavingViewport(int newViewportID);
+
+	/*
+	* 用户切换视口包络结束（viewportUserSwitchActivated 接收端，D6）：激活链已跑完、
+	* 树的选中恢复不动；按目标视口记忆的面板键做编辑态重开——只重新挂载并绑定当前
+	* 视口，不走 createXxx、不整体复位、不新建。落点判定收口在
+	* mViewportContextPolicy::panelRestoreForUserSwitch（记忆为空/目标非后处理3D/
+	* 键不可恢复/当前已挂同键 → 不动）
+	*/
+	void slot_restorePanelForViewport(int viewportID);
+
+public:
+	/*
+	* 当前挂载面板的目录表键（E2E C3/C5/C6/C8 断言用；无面板/键不在登记表=空串）
+	*/
+	QString currentMountedPanelKey() const { return mountedPanelKey(); }
 
 	private:
 		/*
@@ -395,21 +522,39 @@ class mPostLinearSuperpositionPanel;
 		*/
 		void connectMenuSignals();
 
-		/*
-		* 面板懒加载（与mInfoWindow::ensurePanel同模式：首次使用时才创建）
-		*
-		* 所有权归 Qt 父对象：setMainWidget 会把面板 setParent 进 Info dock 容器，
-		* 关窗时 Qt 按对象指针 delete 面板。若用 make_shared，对象嵌在控制块内
-		* （偏移16字节），Qt 释放的是块内偏移指针 → 调试堆断言崩溃，故必须裸 new
-		* 配空删除器（shared_ptr 仅作非占有式引用）。
-		*/
-		template<typename PanelT>
-		std::shared_ptr<PanelT>& ensurePanel(std::shared_ptr<PanelT>& panel)
-		{
-			if (!panel)
-				panel = std::shared_ptr<PanelT>(new PanelT, [](PanelT*) {});
-			return panel;
-		}
+	/*
+	* 面板懒加载（与mInfoWindow::ensurePanel同模式：首次使用时才创建）
+	*
+	* 所有权归 Qt 父对象：setMainWidget 会把面板 setParent 进 Info dock 容器，
+	* 关窗时 Qt 按对象指针 delete 面板。若用 make_shared，对象嵌在控制块内
+	* （偏移16字节），Qt 释放的是块内偏移指针 → 调试堆断言崩溃，故必须裸 new
+	* 配空删除器（shared_ptr 仅作非占有式引用）。
+	*/
+	template<typename PanelT>
+	std::shared_ptr<PanelT>& ensurePanel(std::shared_ptr<PanelT>& panel)
+	{
+		if (!panel)
+			panel = std::shared_ptr<PanelT>(new PanelT, [](PanelT*) {});
+		return panel;
+	}
+
+	/*
+	* 面板登记表（2026-11-26 视口上下文恢复 D7，目录表=mPostPanelCatalog.h）：
+	* 构造期填充，覆盖全部 37 个面板成员。
+	* _panelByKey：键 → 面板实例访问（不懒创建，未创建返回 nullptr）；
+	*   mountedPanelKey 据此把当前挂载部件反查成键（记录与恢复共用），
+	*   mountToHost 挂载自检也走它（查不到键=登记表漏行，调试输出提示）。
+	* _restoreByKey：可恢复键（21）→ 编辑态重开动作（D6/D8/D9，一一对应
+	*   PostWindow.md §9.1 表）。
+	*/
+	void buildPanelRegistry();
+	QString mountedPanelKey() const;
+	QHash<QString, std::function<QWidget*()>> _panelByKey;
+	QHash<QString, std::function<void()>> _restoreByKey;
+	//坐标系显隐覆盖仓（2026-11-26 显隐态驱动）：仅存 全局(-1)/文件系(≤-1001) 的
+	//显隐覆盖值（用户系权威态在面板会话记录，不在此）；会话级不持久化；跨模型
+	//切换清文件段（phyId 是当前结果目录序，跨结果必错位）
+	QHash<int, bool> _coordinateVisibleOverride;
 
 	private:
 		std::shared_ptr<mPostCurvePanel> _postCurvePanel;
@@ -417,7 +562,6 @@ class mPostLinearSuperpositionPanel;
 		std::shared_ptr<mPostParrayMimagePanel> _postParrayMimagePanel;
 		std::shared_ptr<mPostCompVideoPanel> _postCompVideoPanel;
 			std::shared_ptr<mPostResultPath> _postResultPathPanel;
-		std::shared_ptr<mPostPanelParticipation> _postPanelContributionAmount;
 		std::shared_ptr<mPostTransferPathAnalysis> _postPathContributionAmount;
 
 		std::shared_ptr<mPost3DResultPanel> _3DResultPanel;

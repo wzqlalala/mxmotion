@@ -1,12 +1,14 @@
 #include "mShortcutActionList.h"
 #include "mGeoNeutralQuery.h" //【OCC摘除·S9】GN 查询
 #include <cmath> //【OCC迁移·S9 恢复】std::hypot / M_PI（拖拽向量模长与角度换算）
+#include "mGeoHistoryViewBridge.h" //【撤消重做视角随步】undo/redo 后回放该步视角
 
 #include "PreViewportWidget.h"
 #include "InteractionCore/Tool/MoveGeometrySolidTool.h"
 #include <mMeshData.h>
 #include "mBrowserWindow.h"
 #include "mInfoWindow.h" //【直模退出机制】ESC 清拾取退出直模（exitGeoDirectModeling）
+#include "mGeoEditPanel.h" //Esc 清除干涉检查结果渲染（getGeoEditPanel）
 #include "mTreeView.h"
 
 namespace
@@ -179,6 +181,11 @@ namespace MechMainWindow
             if (anySucceeded)
             {
                 getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
+                //【选中高亮随动】ReplaceOnePart 渲染链只重建部件本体，不重画选中高亮
+                //（PartAABB 是选中时刻的静态快照，编辑后会滞留在旧位置）；编辑落地后
+                //按选中容器重画一次。WithoutRTRC：选中集未变，无需唤醒拾取控件回读。
+                UpdatePreWidgetHighlightWithoutRTRC(getCVM->getPreRenderWidget());
+                getCVM->updateRender();
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功！"));
             }
             else if (anyFailed)
@@ -262,6 +269,10 @@ namespace MechMainWindow
             if (anySucceeded)
             {
                 getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
+                //【选中高亮随动】同 slot_GeometryMoveAction：旋转落地后按选中容器
+                //重画 PartAABB，避免高亮框滞留在旋转前位置。
+                UpdatePreWidgetHighlightWithoutRTRC(getCVM->getPreRenderWidget());
+                getCVM->updateRender();
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("几何编辑成功！"));
             }
             else if (anyFailed)
@@ -283,6 +294,9 @@ namespace MechMainWindow
    
     std::set<int> ShortcutActionList::getCurrentPickType(PickDataType &type)
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return {};
+
         std::set<int> ids;
         type = PickDataType::None;
 
@@ -381,6 +395,9 @@ namespace MechMainWindow
     // ─────────────────────────────────────────
     void ShortcutActionList::geometryDeleteFeature()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         //【OCC迁移·S9 恢复】旧 mGeoCommandFactory 命令链下线时本函数被整体注释，
         // F 键「特征去除」失效；现接回引擎编辑族 geoEdit().editOfDefeature
         //（移除所选面组并重建实体，语义与旧链一致）。原体见 git 历史。
@@ -434,6 +451,9 @@ namespace MechMainWindow
 
     void ShortcutActionList::geometryDelete()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         //【OCC迁移·S9 恢复】旧命令链下线时本函数被整体注释，Delete 键「删除几何体」
         // 失效；现按当前拾取类型接回 geoEdit().editOfDeleteFaces / editOfDeleteSolids
         //（参数与旧链一致：删面不连带删体；删体不保留面/网格）。原体见 git 历史。
@@ -583,6 +603,9 @@ namespace MechMainWindow
     // ─────────────────────────────────────────
     void ShortcutActionList::save()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         bool hasThread = MechIOFile::mIOFileManager::getInstance()->hasRunningThread();
         if (hasThread)
         {
@@ -619,6 +642,16 @@ namespace MechMainWindow
 
     void ShortcutActionList::clearPick()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
+        //Esc 与参数面板"取消"同语义：移除干涉检查结果渲染
+        //（面板未创建或无干涉结果时为空操作）
+        if (auto* geoEditPanel = mInfoWindow::getInstance()->getGeoEditPanel())
+        {
+            geoEditPanel->clearInterferenceDisplay();
+        }
+
         //取消移动状态
         //在某些特殊情况下可能会获取到空，导致报错，所以添加一下判断
         if (getCVM->getPreViewportWidget() &&
@@ -664,6 +697,9 @@ namespace MechMainWindow
 
     void ShortcutActionList::pickAllEqualGeo()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         PickDataType pickType;
         std::set<int> ids = getCurrentPickType(pickType);
 
@@ -709,6 +745,9 @@ namespace MechMainWindow
 
     void ShortcutActionList::geometryUndo()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         try
         {
             auto& history = getGEOServer.history();
@@ -723,6 +762,8 @@ namespace MechMainWindow
             {
                 getCVM->clearPick();
                 refreshAfterHistoryRestore();
+                //【撤消重做视角随步】恢复被撤一步发起时刻的视角（无效快照时保持当前视角）
+                MechPreData::GeoHistoryViewBridge::applyRestoredView(result.restoredView);
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("已撤消：%1").arg(label));
             }
             else
@@ -739,6 +780,9 @@ namespace MechMainWindow
 
     void ShortcutActionList::geometryRedo()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         try
         {
             auto& history = getGEOServer.history();
@@ -753,6 +797,8 @@ namespace MechMainWindow
             {
                 getCVM->clearPick();
                 refreshAfterHistoryRestore();
+                //【撤消重做视角随步】恢复重做目标状态（操作后）的视角（无效快照时保持当前视角）
+                MechPreData::GeoHistoryViewBridge::applyRestoredView(result.restoredView);
                 MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, tr("已重做：%1").arg(label));
             }
             else
@@ -769,6 +815,9 @@ namespace MechMainWindow
 
     void ShortcutActionList::refreshAfterHistoryRestore()
     {
+        if (getCVM->getPreRenderWidget() == nullptr)
+            return;
+
         // 快照恢复是整树替换：几何树、视口渲染、网格侧部件镜像数据全部按
         // 当前 PartManager 重建。镜像数据（树节点、渲染部件表、mMeshData::_partdata）
         // 必须先删后建，否则已撤消部件的残留会继续显示且占用颜色/显隐数据。

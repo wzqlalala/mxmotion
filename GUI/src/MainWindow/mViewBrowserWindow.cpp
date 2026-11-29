@@ -13,6 +13,7 @@
 #include "mFramelessMessageBox.h"	//删除模型确认框（自绘标题栏，与模型树一致）
 #include "CurveView/mCurveViewportFactory.h"   //布局应用后物化本页图表卡片（懒加载，对齐 HyperViewer"切到才渲染"）
 #include "CurveCore/mCurveDocController.h"   //视图树删除/改名曲线图表卡片：走曲线文档命令（撤销栈管理）
+#include "CurveCore/CurveDocument.h"   //删除页：按绑定关系查找与本视图页配对的曲线页（childNodeIds/nodeType/parentNodeId）
 #include "mUiMenu.h"
 #include "ThemeManager.h"
 
@@ -22,11 +23,77 @@
 #include <QVBoxLayout>
 #include <QCursor>
 #include <QFont>
+#include <QUndoStack>
 
 using namespace MxFunctions;
 using namespace MechPreData;
 namespace MechMainWindow
 {
+    //////////////////////////////////////////////////////////////////////////
+    // 视口布局表与条带几何
+    //////////////////////////////////////////////////////////////////////////
+    const QVector<mViewLayoutDef>& viewLayoutTable()
+    {
+        //verticalBands: true=条带纵向堆叠(行)；false=条带横向排列(列)
+        static const QVector<mViewLayoutDef> table = {
+            { "1.svg",           "单视口",          true,  {1}, 1 },
+            { "2@横分.svg",      "2视口-横分",      true,  {1,1}, 2 },
+            { "2@纵分.svg",      "2视口-纵分",      false, {1,1}, 2 },
+            { "3@上1下2.svg",    "3视口-上1下2",    true,  {1,2}, 2 },
+            { "3@上2下1.svg",    "3视口-上2下1",    true,  {2,1}, 2 },
+            { "3@左1右2.svg",    "3视口-左1右2",    false, {1,2}, 2 },
+            { "3@左2右1.svg",    "3视口-左2右1",    false, {2,1}, 2 },
+            { "3@横分.svg",      "3视口-横分",      true,  {1,1,1}, 3 },
+            { "3@纵分.svg",      "3视口-纵分",      false, {1,1,1}, 3 },
+            { "4@均分.svg",      "4视口-均分",      true,  {2,2}, 2 },
+            { "4@横分.svg",      "4视口-横分",      true,  {1,1,1,1}, 4 },
+            { "4@纵分.svg",      "4视口-纵分",      false, {1,1,1,1}, 4 },
+            { "6@上3下3.svg",    "6视口-上3下3",    true,  {3,3}, 2 },
+            { "6@左3右3.svg",    "6视口-左3右3",    false, {3,3}, 2 },
+            { "8@上4下4.svg",    "8视口-上4下4",    true,  {4,4}, 2 },
+            { "8@左4右4.svg",    "8视口-左4右4",    false, {4,4}, 2 },
+            { "9@均分.svg",      "9视口-均分",      true,  {3,3,3}, 3 },
+            { "12@上4中4下4.svg","12视口-上4中4下4",true,  {4,4,4}, 3 },
+            { "12@左4中4右4.svg","12视口-左4中4右4",false, {4,4,4}, 3 },
+            { "16@均分.svg",     "16视口-均分",     true,  {4,4,4,4}, 4 },
+        };
+        return table;
+    }
+
+    int viewLayoutSlotCount(const mViewLayoutDef& def)
+    {
+        int n = 0;
+        for (int b = 0; b < def.bandCount; ++b) n += def.bands[b];
+        return n;
+    }
+
+    QRect viewLayoutCellRect(const mViewLayoutDef& def, int cellIndex, const QSize& area)
+    {
+        //定位条带与带内序号
+        int before = 0, band = 0, inBand = 0;
+        for (int b = 0; b < def.bandCount; ++b)
+        {
+            if (cellIndex < before + def.bands[b])
+            {
+                band = b;
+                inBand = cellIndex - before;
+                break;
+            }
+            before += def.bands[b];
+        }
+        if (def.verticalBands)
+        {
+            //行条带：等分高度；带内格子等分宽度横向排列
+            const int bh = area.height() / def.bandCount;
+            const int cw = area.width() / def.bands[band];
+            return QRect(inBand * cw, band * bh, cw, bh);
+        }
+        //列条带：等分宽度；带内格子等分高度纵向堆叠
+        const int bw = area.width() / def.bandCount;
+        const int ch = area.height() / def.bands[band];
+        return QRect(band * bw, inBand * ch, bw, ch);
+    }
+
     //////////////////////////////////////////////////////////////////////////
     // mViewTreeModel
     //////////////////////////////////////////////////////////////////////////
@@ -697,13 +764,16 @@ border:none;
             return;
         }
 
-        activateViewportNode(viewportID, modelID);
+        //视图页双击走统一入口（2026-11-26 视口上下文恢复 D3）：fromViewPage=true
+        //发切换包络，菜单栏/面板调度中心按目标视口记忆恢复（前处理视口只保页签，
+        //不恢复面板——D11）。旧的"视图树自有包络信号+主窗口直连菜单栏"接线已删
+        activateViewportNode(viewportID, modelID, true);
 
         //双击视口节点：跳转到该视口类型对应的树窗口标签（模型/云图/曲线）
         mDockLayoutManager::getInstance()->showTreeDockForType(priv->getViewportType());
     }
 
-    void mViewTreeView::activateViewportNode(int viewportID, int modelDataID)
+    void mViewTreeView::activateViewportNode(int viewportID, int modelDataID, bool byViewPage)
     {
         auto priv = VMManager->getViewportPrivateByID(viewportID);
         if (!priv) return;
@@ -712,8 +782,9 @@ border:none;
         {
             VMManager->setCurrentViewportModel(modelDataID);
         }
-        //激活交由容器完成（sig_activeViewportChanged 驱动管理器恢复当前模型/视口）
-        VMManager->activateViewportByID(viewportID);
+        //统一入口激活（点击视口与视图页双击同一套逻辑）：容器 sig_activeViewportChanged
+        //驱动管理器恢复当前模型/视口
+        VMManager->activateViewportByUser(viewportID, byViewPage);
     }
 
     int mViewTreeView::currentPageID()
@@ -1177,18 +1248,34 @@ border:none;
             //删除页：遍历页内视口——
             //前处理视口按模型分组判断：该模型在其他页还有视口则页内这些全删；
             //该模型所有视口都在这一页时保留最后一个（避免模型变空）。
-            //非前处理视口（后处理/曲线等）连同所属模型一并删除。
+            //非前处理视口（后处理等）连同所属模型一并删除。
+            //曲线图表卡片连同与本页配对的曲线页一并删除（卡片不在视口管理器登记，
+            //走曲线文档删除命令）。
             //最后判断页内是否还有视口：有则保留该页，无则删除该页
             action = menu.addAction(QIcon(":/mMainWidgets/Icon/BrowserTree/shanchu.png"), QString("删除页"));
             connect(action, &QAction::triggered, this, [this, idx]() {
                 const int pageID = _model->data(idx, Roles::PhyidRole).toInt();
                 const QList<int> pageViewports = _model->pageViewportIDs(pageID);
 
+                //删除前的容器激活视口：卡片删除不经管理器移除信号链（无激活转移），
+                //删后容器无激活时在末尾按既有口径补转移
+                auto* container = VMManager->getViewportContainer();
+                const int activeBefore = container ? container->activeViewportID() : -1;
+
                 //第一遍：按模型分组页内前处理视口；非前处理视口所属模型直接进级联删除集合
                 QHash<int, QList<int>> preModelToViewports;  //前处理 modelID -> 页内该模型的视口列表
                 QSet<int> toDeleteModels;                     //非前处理视口所属模型（级联删除）
+                QList<int> pageChartIds;                      //页内曲线图表卡片的图表id
                 for (int viewportID : pageViewports)
                 {
+                    //曲线图表卡片：视口管理器无登记，经工厂 cardId->chartId 反查
+                    const int chartId = PostCurve::mCurveViewportFactory::getInstance()->chartIdForCard(viewportID);
+                    if (chartId >= 0)
+                    {
+                        pageChartIds.append(chartId);
+                        continue;
+                    }
+
                     int modelID = -1;
                     auto* priv = VMManager->getViewportPrivateByID(viewportID, &modelID);
                     if (!priv || modelID == -1) continue;
@@ -1229,7 +1316,40 @@ border:none;
                     }
                 }
 
-                //执行删除：先删前处理视口（走 sig_viewportRemoved 流程），再级联删模型
+                //与本视图页配对的曲线页（绑定到本页，见 setPageViewPageId）整页删除，页内
+                //图表卡片随文档信号联动关闭；页内图表所属曲线页配对的是其他视图页
+                //（会话恢复兜底重绑等异常态）时只删图表，不动那张曲线页
+                auto* curveController = PostCurve::mCurveDocController::getInstance();
+                auto* curveDoc = curveController->document();
+                QList<int> toDeleteCurvePages;
+                for (int curvePageId : curveDoc->childNodeIds(curveDoc->rootNodeId()))
+                {
+                    if (curveDoc->nodeType(curvePageId) == PostCurve::CurveNodeType::Page
+                        && curveController->pageViewPageId(curvePageId) == pageID)
+                    {
+                        toDeleteCurvePages.append(curvePageId);
+                    }
+                }
+                QList<int> toDeleteCharts;
+                for (int chartId : pageChartIds)
+                {
+                    if (!toDeleteCurvePages.contains(curveDoc->parentNodeId(chartId)))
+                        toDeleteCharts.append(chartId);
+                }
+
+                //执行删除：先删曲线页/图表（单个撤销宏，Ctrl+Z 整体恢复）——卡片先于
+                //前处理视口消失，后续删除激活视口的激活转移才不会选中本页待删卡片；
+                //再删前处理视口（走 sig_viewportRemoved 流程），最后级联删模型
+                const bool chartsDeleted = !toDeleteCurvePages.isEmpty() || !toDeleteCharts.isEmpty();
+                if (chartsDeleted)
+                {
+                    curveController->undoStack()->beginMacro(QString("删除视图页"));
+                    for (int curvePageId : toDeleteCurvePages)
+                        curveController->removeNode(curvePageId);
+                    for (int chartId : toDeleteCharts)
+                        curveController->removeNode(chartId);
+                    curveController->undoStack()->endMacro();
+                }
                 for (int viewportID : toDeleteViewports)
                 {
                     mViewTreeFunction::deleteViewport(viewportID);
@@ -1241,13 +1361,15 @@ border:none;
                     mViewTreeFunction::deleteViewportModel(modelID);
                 }
 
-                //最后判断页内是否还有视口（有保留的"最后一个前处理视口"时页保留）
+                //最后判断页内是否还有视口：有保留的"最后一个前处理视口"时页保留
+                //（不执行 removePage），无则删除该页
                 if (_model->rowCount(idx) == 0)
                 {
                     //页内无视口了：删除该页（至少保留一页的约束仍生效）
                     if (_model->pageIDs().size() > 1)
                     {
-                        if (_lastPageID == pageID)
+                        const bool wasCurrentPage = (_lastPageID == pageID);
+                        if (wasCurrentPage)
                         {
                             //被删页是最近使用页时，回退到其他页
                             QList<int> ids = _model->pageIDs();
@@ -1261,9 +1383,26 @@ border:none;
                             }
                         }
                         _model->removePage(idx);
+                        //中央区还停在已删页的布局上：按回退页重排
+                        if (wasCurrentPage)
+                        {
+                            applyPageLayout(_lastPageID);
+                        }
                     }
                 }
-                //页内还有保留的视口：该页保留，不执行 removePage
+                else if (chartsDeleted && pageID == _lastPageID)
+                {
+                    //卡片删除不经 slot_viewportRemoved（无管理器信号），当前页不会
+                    //自动重排：按剩余节点补排，清掉已删卡片占着的布局记录
+                    applyPageLayout(pageID);
+                }
+
+                //被删内容含激活视口而没有激活转移可依赖时（激活的是图表卡片），
+                //按既有口径补转移
+                if (container && activeBefore != -1 && container->activeViewportID() == -1)
+                {
+                    activateFirstAvailableViewport(_lastPageID);
+                }
                 });
 
             action = menu.addAction(QIcon(":/mMainWidgets/Icon/BrowserTree/chongminmin.png"), QString("重命名"));
@@ -1285,7 +1424,7 @@ border:none;
             const int nodeId = _model->data(idx, Roles::PhyidRole).toInt();
             const int chartIdOfNode = PostCurve::mCurveViewportFactory::getInstance()
                 ->chartIdForCard(nodeId);
-            QAction* action = menu.addAction(QIcon(":/mMainWidgets/Icon/BrowserTree/shanchu.png"),
+            QAction* action = menu.addAction(QIcon(":/mMainWidgets/Icon/删除视口.svg"),
                 chartIdOfNode >= 0 ? QString("删除图表") : QString("删除视口"));
             connect(action, &QAction::triggered, this, [this, idx, chartIdOfNode]() {
                 if (chartIdOfNode >= 0)
@@ -1304,7 +1443,7 @@ border:none;
                 });
 
             //布局：多选同页视口按该页布局类型排列（选中数须与布局格数一致）
-            action = menu.addAction(QString("布局"));
+            action = menu.addAction(QIcon(":/mMainWidgets/Icon/布局.svg"), QString("布局"));
             connect(action, &QAction::triggered, this, [this]() {
                 layoutSelectedViewports();
                 });
@@ -1315,12 +1454,14 @@ border:none;
             //曲线图表卡片项无所属模型（modelID=-1），不提供本项（原实现点击空操作）
             if (_model->data(idx, Roles::ModelRole).toInt() >= 0)
             {
-                action = menu.addAction(QIcon(":/mMainWidgets/Icon/BrowserTree/shanchu.png"), QString("删除模型"));
+                action = menu.addAction(QIcon(":/mMainWidgets/Icon/删除模型.svg"), QString("删除模型"));
                 connect(action, &QAction::triggered, this, [this, idx]() {
                     const int modelID = _model->data(idx, Roles::ModelRole).toInt();
                     if (modelID == -1) return;
+                    //✕/Esc=取消=1：escape 序号必须传取消位（2026-11-24 修正，
+                    //原传 0="确定" 导致点 ✕ 即删除模型）
                     const int r = MechMainWindow::mFramelessMessageBox::warning(this, "警告",
-                        "确定要删除当前模型吗？", "确定", "取消", QString(), 1, 0);
+                        "确定要删除当前模型吗？", "确定", "取消", QString(), 1, 1);
                     if (r != 0) return;
                     mBrowserWindow::getInstance()->getBrowserTree()->removeModelRootItem(modelID);
                     mViewTreeFunction::deleteViewportModel(modelID);

@@ -1,6 +1,9 @@
 #include "mStrengthReportAutoPreview.h"
 #include "mStrengthReportConfig.h"
 #include "mStrengthReportCollector.h"    //PA-05/PB-02：finishReserve 材料名集与发射面同源
+#include "mPostCorpusUiHelpers.h"    // qRegisteredResultVarName（G1 登记态读侧）
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 完整类型（valid/parts）
 
 #include <QAbstractButton>
 #include <QBrush>
@@ -26,16 +29,16 @@
 #include "mViewportModelManager.h"       //getCVM（只读调用——Collector::currentPostDb 同源链）
 #include "mViewportModel.h"
 #include "mxr/view/REBUILD_PostRend.h"   //REBUILD_PostRend::getPostDataName（FR-301 主通道）
-#include "mPostDataBase.h"               //批次 B（FR-321/322）：帧/工况枚举+出参只读重载宿主
-#include "mPostDataManager.h"            //Physical_Post 管理器→getPostDatabase（只读）
+#include "mPostDataManager.h"            //Physical_Post 管理器头（db 取数链已随 X1 库族退役；现无直接调用，防传递依赖缺口暂留）
 #include "mPostGUIData.h"                //guidata->_cloudFrame（单元类型帧号同源）
-#include "mModelData.h"                  //MechModelData::mModelData::getManager
+#include "mModelData.h"                  //ModelData::mModelData::getManager
 #include "mPhysicalFieldEnum.h"          //Physical_Post/ElementType/NoneElement
 #include "mElementFunction.h"            //elementMetaCount/getElementString（FR-311）
 #include "mMxdbThread.h"                 //T3-1 只读读文件通道（出参重载；零写面实证 t31 8/8）
+using namespace PostData;
+
 
 using namespace MechPreData;
-using namespace PostData;
 using namespace MxFunctions;
 using namespace MIOFile;                 //批次 B：mMxdbThread（T3-1 只读读文件通道宿主）
 
@@ -43,6 +46,30 @@ namespace StrengthReport
 {
 	namespace
 	{
+		//——文本表高度自伸缩（用户需求 2026-11-19）：高度=表头+数据行总高+边框（随行数
+		//自适应）；上限 280 封顶出垂直滚动条（Qt::ScrollBarAsNeeded）；少行收缩贴合
+		//不小于表头+1 行。Tab0 一键导出预览表 _table 专用（与 Dlg 侧两表同款算法）
+		//（替代 WO-3 的 setMinimumHeight(120) 硬下限——自伸缩后无需整页预算硬限）
+		const int kTextTableMaxHeight = 280;   //高度上限常量（便于调整）
+
+		void fitTextTableHeight(QTableWidget* table)
+		{
+			if (table == nullptr)
+				return;
+			table->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+			table->resizeRowsToContents();   //行高按当前字体+内容实际行高取
+			const int frame = 2 * table->frameWidth();
+			const int head = table->horizontalHeader()->height();
+			int rowsHeight = 0;
+			const int n = table->rowCount();
+			for (int i = 0; i < n; ++i)
+				rowsHeight += table->rowHeight(i);
+			const int rowRef = n > 0 ? table->rowHeight(0)
+				: table->verticalHeader()->defaultSectionSize();
+			const int minH = head + rowRef + frame + 2;   //最低可用高=表头+1 行
+			table->setFixedHeight(qBound(minH, head + rowsHeight + frame + 2, kTextTableMaxHeight));
+		}
+
 		//六态局部子状态机取值（13 §2.1；与既有 LoadState 五态/probe 异步/_exporting 正交组合）
 		enum Phase
 		{
@@ -92,17 +119,6 @@ namespace StrengthReport
 		const QColor kFailColor(0xC0, 0x00, 0x00);
 		const QColor kNullColor(0x80, 0x80, 0x80);
 
-		//批次 B 通道面（只读：Collector::currentPostDb 同源链的文件内副本——Collector 匿名
-		//空间实现不导出，既有类零修改纪律下的等价取链）
-		QPointer<mPostDataBase> scanPostDb()
-		{
-			REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-			if (postRend == nullptr)
-				return nullptr;
-			const QString postname = postRend->getPostDataName();
-			return getCVM->getModelData()
-				->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-		}
 
 		//容器内最大有限值（T3-1 实测发现：真实文件 Stress(E) 可含 NaN/Inf——reardoorsum/
 		//grave 样例实证；峰值统计必须过滤非有限值，全无效=false 由调用方按 null+告警出）
@@ -145,28 +161,6 @@ namespace StrengthReport
 			return QStringLiteral("undefined");
 		}
 
-		//缓存旁证双容器探测（E3-3/13 §2.4 第 3/4 条；T3-3①② 落字）
-		//①同源旁证 gate：getResultVarNameByFrameID==复合格式"变量名 分量名"（单分量裸名
-		//  特例同构）——该帧"当前装载变量"对照旁证，不作主校验（读文件路径来源=实参本身）
-		//②回退门判据：getFrameResultType(frame)>=0 且结果容器非空（空 pair=={0,0} 与合法
-		//  全零不可区分，禁作判据——T3-3②/B-5）
-		//③主容器=getResultDataByFrameID（_resultDatas）。（备容器 getResultNodeDataByFrameID
-		//  电机 partNode 值转存已废弃——全工作区零生产者，GUI 侧消费 2026-11-18 移除）
-		bool cacheProbePeak(const QPointer<mPostDataBase>& postDB, int frameId,
-			const QString& var, const QString& compo, double& out)
-		{
-			if (postDB == nullptr)
-				return false;
-			if (postDB->getResultVarNameByFrameID(frameId)
-				!= AutoAssembler::compositeResultName(var, compo))
-				return false;
-			if (postDB->getFrameResultType(frameId) < 0)
-				return false;
-			const QHash<int, double> main = postDB->getResultDataByFrameID(frameId);
-			if (!main.isEmpty())
-				return maxFiniteValue(main, out);
-			return std::isfinite(out);
-		}
 
 		//运行最大值并入 CaseScan（峰值帧号副产品：ties 保留首帧——FR-333 同源建议依据）
 		void mergeFramePeak(AutoValue& target, int& peakFrameId, QString& peakFrameName,
@@ -213,7 +207,7 @@ namespace StrengthReport
 			{
 				cfg.invalidKeys.append(QStringLiteral("default_sentences"));
 				cfg.typeWarns.append(QStringLiteral(
-					"模板自动化配置有误：default_sentences 应为对象（实际 %1），该键按缺项策略留空")
+					"模板自动化配置有误：default_sentences 应为对象（实际 %1），该键留空，导出时显示“-”并在汇总中提醒")
 					.arg(jsonTypeName(sentencesVal)));
 			}
 			else
@@ -232,7 +226,7 @@ namespace StrengthReport
 							QStringLiteral("default_sentences.%1").arg(it.key()));
 						cfg.typeWarns.append(QStringLiteral(
 							"模板自动化配置有误：default_sentences.%1 应为非空字符串"
-							"（实际 %2），该键按缺项策略留空").arg(it.key(),
+							"（实际 %2），该键留空，导出时显示“-”并在汇总中提醒").arg(it.key(),
 							it.value().isString()
 								? QStringLiteral("空白字符串") : jsonTypeName(it.value())));
 					}
@@ -252,7 +246,7 @@ namespace StrengthReport
 			{
 				cfg.invalidKeys.append(key);
 				cfg.typeWarns.append(QStringLiteral(
-					"模板自动化配置有误：%1 应为对象（实际 %2），该键按缺项策略留空")
+					"模板自动化配置有误：%1 应为对象（实际 %2），该键留空，导出时显示“-”并在汇总中提醒")
 					.arg(key, jsonTypeName(v)));
 				return false;
 			}
@@ -287,7 +281,7 @@ namespace StrengthReport
 				cfg.invalidKeys.append(key);
 				cfg.typeWarns.append(QStringLiteral(
 					"模板自动化配置有误：%1.names 应为非空字符串数组且 %1.compo 应为字符串，"
-					"该键按缺项策略留空").arg(key));
+					"该键留空，导出时显示“-”并在汇总中提醒").arg(key));
 				return false;
 			}
 			if (magnitude != nullptr)
@@ -340,7 +334,7 @@ namespace StrengthReport
 			{
 				cfg.invalidKeys.append(QStringLiteral("buckling_case_map"));
 				cfg.typeWarns.append(QStringLiteral(
-					"模板自动化配置有误：buckling_case_map 应为对象（实际 %1），该键按缺项策略留空")
+					"模板自动化配置有误：buckling_case_map 应为对象（实际 %1），该键留空，导出时显示“-”并在汇总中提醒")
 					.arg(jsonTypeName(buckVal)));
 			}
 			else
@@ -357,7 +351,7 @@ namespace StrengthReport
 							QStringLiteral("buckling_case_map.%1").arg(it.key()));
 						cfg.typeWarns.append(QStringLiteral(
 							"模板自动化配置有误：buckling_case_map.%1 应为正整数（实际 %2），"
-							"该条目按缺项策略留空").arg(it.key(), jsonTypeName(it.value())));
+							"该条目留空，导出时显示“-”并在汇总中提醒").arg(it.key(), jsonTypeName(it.value())));
 					}
 				}
 			}
@@ -372,7 +366,7 @@ namespace StrengthReport
 			{
 				cfg.invalidKeys.append(QStringLiteral("material_library"));
 				cfg.typeWarns.append(QStringLiteral(
-					"模板自动化配置有误：material_library 应为数组（实际 %1），该键按缺项策略留空")
+					"模板自动化配置有误：material_library 应为数组（实际 %1），该键留空，导出时显示“-”并在汇总中提醒")
 					.arg(jsonTypeName(matVal)));
 			}
 			else
@@ -388,7 +382,7 @@ namespace StrengthReport
 						cfg.invalidKeys.append(QStringLiteral("material_library[%1]").arg(i));
 						cfg.typeWarns.append(QStringLiteral(
 							"模板自动化配置有误：material_library[%1] 应含 name（非空字符串）+"
-							"limit_stress（正数），该条目按缺项策略留空").arg(i));
+							"limit_stress（正数），该条目留空，导出时显示“-”并在汇总中提醒").arg(i));
 						continue;
 					}
 					//PB-03：同名多极限非静默——QMap::insert 覆盖语义（末条胜出）加告警定位，
@@ -408,7 +402,7 @@ namespace StrengthReport
 		return cfg;
 	}
 
-	//同源注册名复合格式（T3-3①/B-4：mPostDataBase.cpp:1939-1955 resultName 拼接语义镜像）
+	//同源注册名复合格式（T3-3①/B-4：拼接语义承自已退役的 mPostDataBase.cpp:1939-1955，此处即正本）
 	QString AutoAssembler::compositeResultName(const QString& var, const QString& compo)
 	{
 		if (!var.isEmpty() && !compo.isEmpty()
@@ -418,6 +412,8 @@ namespace StrengthReport
 	}
 
 	//单元类型自动采集（FR-311/E3-1；framei 取法=collectModelStats 同源，13 §3 批次 B）
+	//单元类型自动采集（FR-311/E3-1）——X1 件2：db 逐型计数源随库族退役断供（q 为
+	//V2CellType 域无 ElementType 映射口）；录入通道保留，自动采集按缺项策略 fail。
 	AutoValue AutoAssembler::collectElementType(const mStrengthReportProjectConfig* cfg)
 	{
 		AutoValue v;
@@ -429,57 +425,8 @@ namespace StrengthReport
 			v.confidence = QStringLiteral("high");
 			return v;   //录入＞自动（E3-7）
 		}
-		QPointer<mPostDataBase> postDB = scanPostDb();
-		if (postDB == nullptr)
-		{
-			v.confidence = QStringLiteral("fail");
-			v.warn = QStringLiteral("单元类型不可得（无激活后处理视口或后处理数据，按缺项策略留空）");
-			return v;
-		}
-		//帧号取法同 collectModelStats（guidata->_cloudFrame fallback 1——单元计数与帧无关；
-		//与节点/单元总数同一帧模型数据=13 §3"单元类型计数同源"）
-		REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-		int framei = 1;
-		if (postRend != nullptr)
-		{
-			if (mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend))
-				framei = guidata->_cloudFrame;
-		}
-		if (framei <= 0)
-			framei = 1;
-		mPostModelData* modeldata = postDB->getModelData(framei);
-		if (modeldata == nullptr)
-		{
-			v.confidence = QStringLiteral("fail");
-			v.warn = QStringLiteral("单元类型不可得（帧模型数据未就绪，按缺项策略留空）");
-			return v;
-		}
-		//逐型计数（0..elementMetaCount() 整型遍历；NoneElement 跳过；并列取枚举序首个）
-		ElementType best = NoneElement;
-		long long bestCount = 0;
-		const int metaCount = elementMetaCount();
-		for (int t = 0; t < metaCount; ++t)
-		{
-			const ElementType type = static_cast<ElementType>(t);
-			if (type == NoneElement)
-				continue;
-			const long long count = modeldata->getNumByEleType(type);
-			if (count > bestCount)
-			{
-				bestCount = count;
-				best = type;
-			}
-		}
-		if (best == NoneElement || bestCount <= 0)
-		{
-			//E3-1：全零计数=聚合告警+null（绝不猜型）
-			v.confidence = QStringLiteral("fail");
-			v.warn = QStringLiteral("单元类型不可得（全部单元类型计数为零，按缺项策略留空）");
-			return v;
-		}
-		v.value = QJsonValue(mElementFunction::getElementString(best));
-		v.source = QStringLiteral("自动·单元计数");
-		v.confidence = QStringLiteral("high");
+		v.confidence = QStringLiteral("fail");
+		v.warn = QStringLiteral("单元类型不可得（无激活后处理视口或后处理数据，按缺项策略留空）");
 		return v;
 	}
 
@@ -490,24 +437,24 @@ namespace StrengthReport
 		if (!(limit > 0.0) || !std::isfinite(limit))
 		{
 			v.confidence = QStringLiteral("warn");
-			v.warn = QStringLiteral("材料极限不可得（材料库配置缺失或非法），剩余系数按缺项策略留空");
+			v.warn = QStringLiteral("材料极限不可得（材料库配置缺失或非法），剩余系数留空，导出时显示“-”并在汇总中提醒");
 			return v;
 		}
 		if (!(peak > 0.0) || !std::isfinite(peak))
 		{
 			v.confidence = QStringLiteral("warn");
-			v.warn = QStringLiteral("应力峰值不可得（扫描无值），剩余系数按缺项策略留空");
+			v.warn = QStringLiteral("应力峰值不可得（扫描无值），剩余系数留空，导出时显示“-”并在汇总中提醒");
 			return v;
 		}
 		const double rf = limit / peak;
 		if (!std::isfinite(rf))
 		{
 			v.confidence = QStringLiteral("warn");
-			v.warn = QStringLiteral("剩余系数计算结果非法（除零/溢出），按缺项策略留空");
+			v.warn = QStringLiteral("剩余系数计算结果非法（除零/溢出），留空，导出时显示“-”并在汇总中提醒");
 			return v;
 		}
 		v.value = QJsonValue(rf);
-		v.source = QStringLiteral("自动·自动计算");
+		v.source = QStringLiteral("自动计算");
 		v.confidence = QStringLiteral("high");
 		return v;
 	}
@@ -559,7 +506,7 @@ namespace StrengthReport
 		else
 		{
 			subject.confidence = QStringLiteral("fail");
-			subject.warn = QStringLiteral("对象名不可得（无激活后处理视口或计算文件名，按缺项策略留空）");
+			subject.warn = QStringLiteral("对象名不可得（无激活后处理视口或计算文件名，留空，导出时显示“-”并在汇总中提醒）");
 		}
 		_result.items.insert(QStringLiteral("manual_fields.project_subject"), subject);
 		_result.items.insert(QStringLiteral("meta.title"), subject);
@@ -576,7 +523,7 @@ namespace StrengthReport
 		else
 		{
 			calcFile.confidence = QStringLiteral("fail");
-			calcFile.warn = QStringLiteral("计算文件名不可得（无激活后处理视口，按缺项策略留空）");
+			calcFile.warn = QStringLiteral("计算文件名不可得（无激活后处理视口，留空，导出时显示“-”并在汇总中提醒）");
 		}
 		_result.items.insert(QStringLiteral("meta.calc_file"), calcFile);
 
@@ -592,14 +539,14 @@ namespace StrengthReport
 		else
 		{
 			author.confidence = QStringLiteral("fail");
-			author.warn = QStringLiteral("系统登录名不可得（环境变量 USERNAME 为空，按缺项策略留空）");
+			author.warn = QStringLiteral("系统登录名不可得（环境变量 USERNAME 为空，留空，导出时显示“-”并在汇总中提醒）");
 		}
 		_result.items.insert(QStringLiteral("meta.author"), author);
 
 		//日期（meta.date）：当天（与 buildDataset 既有发射同源同格式 yyyy-MM-dd）
 		AutoValue date;
 		date.value = QJsonValue(QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd")));
-		date.source = QStringLiteral("自动·自动计算");
+		date.source = QStringLiteral("自动计算");
 		date.confidence = QStringLiteral("high");
 		_result.items.insert(QStringLiteral("meta.date"), date);
 
@@ -609,7 +556,7 @@ namespace StrengthReport
 		software.value = QJsonValue(enteredSoftware.isEmpty()
 			? QStringLiteral("迈曦CAE") : enteredSoftware);
 		software.source = enteredSoftware.isEmpty()
-			? QStringLiteral("自动·自动计算") : QStringLiteral("录入");
+			? QStringLiteral("自动计算") : QStringLiteral("录入");
 		software.confidence = QStringLiteral("high");
 		_result.items.insert(QStringLiteral("model_stats.software_name"), software);
 
@@ -677,16 +624,16 @@ namespace StrengthReport
 		{
 			AutoValue missing;
 			missing.value = QJsonValue(rulesLoaded
-				? QStringLiteral("模板未配置自动化内容（无默认句/对应关系/材料库——按缺项策略导出）")
-				: QStringLiteral("规则模板未加载——加载规则模板后自动读取自动化配置（相关键当前按缺项策略导出）"));
+				? QStringLiteral("模板未配置自动化内容（无默认句/对应关系/材料库——导出时留空并在汇总中提醒）")
+				: QStringLiteral("规则模板未加载——加载规则模板后自动读取自动化配置（相关键当前导出时留空并在汇总中提醒）"));
 			missing.source = QStringLiteral("规则层未配置");
 			missing.confidence = QStringLiteral("info");
 			_result.items.insert(QStringLiteral("__automation__"), missing);
 			_result.warns.append(rulesLoaded ? QStringLiteral(
 				"模板未配置自动化内容——默认句/变量对应/失稳对应/材料库不可用，"
-				"相关键按缺项策略导出（兼容旧版容器）") : QStringLiteral(
+				"相关键导出时留空并在汇总中提醒（兼容旧版容器）") : QStringLiteral(
 				"规则模板未加载——加载规则模板后自动读取自动化配置"
-				"（默认句/变量对应/失稳对应/材料库相关键当前按缺项策略导出）"));
+				"（默认句/变量对应/失稳对应/材料库相关键当前导出时留空并在汇总中提醒）"));
 		}
 		//错型守卫告警聚合（T3-4③/R3-11：逐键定位，不静默）
 		_result.warns.append(_automation.typeWarns);
@@ -697,7 +644,7 @@ namespace StrengthReport
 		{
 			const QString shapeWarn = QStringLiteral(
 				"模板自动化配置无法识别：stress_variable_map 格式非法"
-				"——应力峰值/位移最大值按缺项策略留空（请核对规则模板的自动化配置）");
+				"——应力峰值/位移最大值留空，导出时显示“-”并在汇总中提醒（请核对规则模板的自动化配置）");
 			AutoValue shape;
 			shape.source = QStringLiteral("规则层未配置");
 			shape.confidence = QStringLiteral("warn");
@@ -710,17 +657,36 @@ namespace StrengthReport
 		if (_automation.present && !_automation.stressPeak.valid)
 			_result.warns.append(QStringLiteral(
 				"模板自动化配置缺少有效的 stress_variable_map.stress_peak（names/compo）——"
-				"应力峰值按缺项策略留空"));
+				"应力峰值留空，导出时显示“-”并在汇总中提醒"));
 		if (_automation.present && !_automation.displacement.valid)
 			_result.warns.append(QStringLiteral(
 				"模板自动化配置缺少有效的 stress_variable_map.displacement（names/compo）——"
-				"位移最大值按缺项策略留空"));
+				"位移最大值留空，导出时显示“-”并在汇总中提醒"));
 		if (_automation.present && _automation.bucklingMap.isEmpty())
 			_result.warns.append(QStringLiteral(
-				"模板自动化配置缺少 buckling_case_map——失稳模态阶次按缺项策略留空"));
+				"模板自动化配置缺少 buckling_case_map——失稳模态阶次留空，导出时显示“-”并在汇总中提醒"));
 		if (_automation.present && _automation.materialLimits.isEmpty())
-			_result.warns.append(QStringLiteral(
-				"模板自动化配置缺少 material_library——剩余系数按缺项策略留空"));
+		{
+			//【G4 修复】告警条件与兜底链同源：全局录入表已有 max_stress=剩余系数分子
+			//有源（finishReserve 兜底+披露产出），不再误报"剩余系数留空"
+			bool enteredLimitAvailable = false;
+			if (_input.config != nullptr)
+			{
+				for (auto it = _input.config->materialValues.constBegin();
+					it != _input.config->materialValues.constEnd(); ++it)
+				{
+					const QJsonValue ms = it.value().value(QStringLiteral("max_stress"));
+					if (ms.isDouble() && ms.toDouble() > 0)
+					{
+						enteredLimitAvailable = true;
+						break;
+					}
+				}
+			}
+			if (!enteredLimitAvailable)
+				_result.warns.append(QStringLiteral(
+					"模板自动化配置缺少 material_library——剩余系数留空，导出时显示“-”并在汇总中提醒"));
+		}
 
 		++_done;   //元信息步完成
 	}
@@ -729,21 +695,34 @@ namespace StrengthReport
 	{
 		//扫描计划（13 §3 scanCaseResults：逐工况（getAllCaseNames）→逐帧
 		//（getCaseFrameNamesAndIDs）；仅映射涉及变量读=T3-1③/B-8 降级口径）
-		QPointer<mPostDataBase> postDB = scanPostDb();
+		// X1 件2：扫描计划元数据源换 q/帧表（名键=当前视口名；工况=q 分组键，
+		//文件路径=帧表首帧文件，读文件通道实参同源）
 		QStringList caseNames;
 		QString resultFile;
-		if (postDB != nullptr)
 		{
-			caseNames = postDB->getAllCaseNames();
-			resultFile = postDB->getFile();   //slot_showCloud :4673 同源（文件路径=读文件通道实参）
+			REBUILD_PostRend* planRend = getCVM->getPostRenderWidget();
+			const auto q = MIOFile::findPostCorpusQuery(
+				(planRend != nullptr) ? planRend->getPostDataName() : QString());
+			if (q && q->valid())
+				for (const auto& g : PostWindow::qCaseGroups(*q))
+					caseNames << g.first;
+			QVector<MIOFile::MxFrameEntryInfo> table;
+			if (MIOFile::findPostFrameTable(
+				(planRend != nullptr) ? planRend->getPostDataName() : QString(), table))
+				for (const auto& e : table)
+					if (!e.file.isEmpty())
+					{
+						resultFile = e.file;
+						break;
+					}
 		}
 		const bool hasStressTask = _automation.stressPeak.valid;
 		const bool hasDispTask = _automation.displacement.valid;
-		if (postDB == nullptr)
+		if (caseNames.isEmpty())
 		{
-			//无 postDB：E3 退化（扫描通道全 null）——预览逐键 fail 标注已含
+			//X1 件2：无在册会话（q 空表）——E3 退化（扫描通道全 null），预览逐键 fail 标注已含
 			_result.warns.append(QStringLiteral(
-				"结果扫描不可用（无激活后处理视口或后处理数据）——工况结果按缺项策略留空"));
+				"结果扫描不可用（无激活后处理视口或后处理数据）——工况结果留空，导出时显示“-”并在汇总中提醒"));
 			_done += 0;
 			return;
 		}
@@ -760,7 +739,14 @@ namespace StrengthReport
 			if (_automation.bucklingMap.contains(caseName))
 			{
 				const int order = _automation.bucklingMap.value(caseName);
-				const QStringList shortNames = postDB->getCaseFrameShortNames(caseName);
+				// X1 件2：帧短名通道换帧表（该工况帧序号序列，1..n 与阶数语义同构）
+				QStringList shortNames;
+				QVector<MIOFile::MxFrameEntryInfo> nameTable;
+				if (MIOFile::findPostFrameTable(getCVM->getPostRenderWidget() != nullptr
+					? getCVM->getPostRenderWidget()->getPostDataName() : QString(), nameTable))
+					for (const auto& e : nameTable)
+						if (e.caseName == caseName && e.frameNum > 0)
+							shortNames << QString::number(e.frameNum);
 				if (order >= 1 && order <= shortNames.size())
 				{
 					scan.buckling.value = QJsonValue(shortNames.at(order - 1));
@@ -770,7 +756,7 @@ namespace StrengthReport
 				else
 				{
 					scan.buckling.warn = QStringLiteral(
-						"失稳阶次 %1 超出工况帧范围（帧短名数 %2），按缺项策略留空")
+						"失稳阶次 %1 超出工况帧范围（帧短名数 %2），留空，导出时显示“-”并在汇总中提醒")
 						.arg(order).arg(shortNames.size());
 					scan.buckling.confidence = QStringLiteral("warn");
 				}
@@ -779,8 +765,14 @@ namespace StrengthReport
 
 			if (hasStressTask || hasDispTask)
 			{
+				// X1 件2：帧任务枚举换帧表（caseName 过滤→frameNum）
 				std::vector<QPair<QString, int>> frames;
-				postDB->getCaseFrameNamesAndIDs(caseName, frames);
+				QVector<MIOFile::MxFrameEntryInfo> taskTable;
+				if (MIOFile::findPostFrameTable(getCVM->getPostRenderWidget() != nullptr
+					? getCVM->getPostRenderWidget()->getPostDataName() : QString(), taskTable))
+					for (const auto& e : taskTable)
+						if (e.caseName == caseName && e.frameNum > 0)
+							frames.push_back(qMakePair(e.file, e.frameNum));
 				for (const QPair<QString, int>& fr : frames)
 				{
 					FrameTask task;
@@ -811,160 +803,11 @@ namespace StrengthReport
 		const FrameTask task = _tasks.at(_taskIdx++);
 		++_done;
 		AssemblyResult::CaseScan& scan = _result.cases[task.caseIndex];
-		QPointer<mPostDataBase> postDB = scanPostDb();
-		if (postDB == nullptr)
-			return;   //扫描中途视口丢失：该帧静默跳过（收尾按无值出 null+告警）
-		const QString resultFile = postDB->getFile();
-		//T3-1 只读出参重载宿主（构造含 openFileStatus=文件句柄惰性打开；不触发分发链）。
-		//A 观察项7 锁死：reader=QThread 子类栈构造，禁 start()——出参只读重载零写面，
-		//finished→slot_readVarValue 分发连接存在但永不触发（t31 运行时快照+静态 grep 双证）
-		mMxdbThread reader(resultFile, postDB);
-		const bool readChannelReachable = !resultFile.isEmpty()
-			&& resultFile.endsWith(QStringLiteral(".mxdb"), Qt::CaseInsensitive);
-		const bool frameHasResult = postDB->getFrameResultType(task.frameId) >= 0;
-		//PA-08：分量成员性预检（读文件通道前置闸）——错配 compo 名直入 reader 时，
-		//calcuComponeValues 家族（分量数∉{0,14}）对 indexOf 失败=-1 越界读，读出的内存
-		//垃圾会被 maxFiniteValue 采纳为有限值静默入报告（C7"绝不静默填错值"击穿）。
-		//分量表=postDB 注册面 getVariableCompos（与导入期同源）；表空=变量未注册，
-		//读通道自会失败走既有 null+告警路径（不误伤）；位移链三分量表+未命中=Q3-5
-		//模长语义放行（reader 对 componeNums==3 有安全模长分支）
-		auto compoReadAllowed = [&postDB](const QString& varName, const QString& compo,
-			bool magnitudeAllowed) -> bool
-		{
-			const QStringList regCompos = postDB->getVariableCompos(varName);
-			if (regCompos.isEmpty())
-				return true;   //变量未注册/无分量表：既有失败语义兜底，不在此误伤
-			if (regCompos.contains(compo, Qt::CaseInsensitive))
-				return true;
-			return magnitudeAllowed && regCompos.size() == 3;
-		};
-
-		//应力峰值（FR-321）：主通道=T3-1 只读读文件通道（来源=实参本身，无猜测面）；
-		//失败回退=缓存旁证双容器探测（T3-3①复合名比对+T3-3②回退门判据）
-		if (_automation.stressPeak.valid)
-		{
-			for (const QString& varName : _automation.stressPeak.names)
-			{
-				//PA-08：应力链无模长语义——错配 compo 不入读文件通道，判读失败走告警
-				//（模长回退仅位移链 Q3-5 冻结口径）
-				if (!compoReadAllowed(varName, _automation.stressPeak.compo, false))
-				{
-					if (scan.stressPeak.warn.isEmpty())
-					{
-						scan.stressPeak.warn = QStringLiteral(
-							"应力分量名 \"%1\" 不在变量 %2 的可用分量列表内，"
-							"按缺项策略留空，请核对自动取值配置")
-							.arg(_automation.stressPeak.compo, varName);
-						scan.stressPeak.confidence = QStringLiteral("fail");
-					}
-					continue;
-				}
-				const QStringList compos{ _automation.stressPeak.compo };
-				QHash<QString, QHash<int, double>> allVals;
-				int flag = -1;
-				double peak = 0.0;
-				//T3-1 只读出参重载（mMxdbThread.h:70；禁用分发变体与 mIMxdbFile1 读链）
-				if (readChannelReachable
-					&& reader.readVarDatas(resultFile, task.frameId, varName, compos,
-						QString(), QString(), QVector<double>(), allVals, flag)
-					&& maxFiniteValue(allVals.value(_automation.stressPeak.compo), peak))
-				{
-					mergeFramePeak(scan.stressPeak, scan.stressPeakFrameId,
-						scan.stressPeakFrameName,
-						task.frameId, task.frameName, peak, false, QString());
-					break;
-				}
-				//缓存旁证回退（自算+双容器探测；E3-3——warn 标注缓存口径来源）
-				if (cacheProbePeak(postDB, task.frameId, varName,
-					_automation.stressPeak.compo, peak))
-				{
-					mergeFramePeak(scan.stressPeak, scan.stressPeakFrameId,
-						scan.stressPeakFrameName,
-						task.frameId, task.frameName, peak, true,
-						QStringLiteral("未能直接读取结果文件（格式或变量名不匹配），改用当前已加载的结果数据取值"
-							"（两者比对一致）"));
-					break;
-				}
-			}
-			if (scan.stressPeak.value.isNull() && frameHasResult
-				&& scan.stressPeak.warn.isEmpty())
-			{
-				//变量在帧不命中：逐工况聚合一次候选清单告警（E3-2——绝不猜源）
-				scan.stressPeak.warn = QStringLiteral(
-					"应力峰值取值失败（候选变量 %1 在本工况帧不命中或读取失败）")
-					.arg(_automation.stressPeak.names.join(QStringLiteral("/")));
-				scan.stressPeak.confidence = QStringLiteral("fail");
-			}
-		}
-
-		//位移最大值（FR-322/T3-5 格式分治）：同通道；compo 不在三分量变量分量表内时读文件
-		//通道返回模长（Q3-5 冻结=模长口径）；缓存回退=位移容器模长 max（native 导入期逐帧
-		//填充可达；mxdb 第 1 帧导入期有值——懒填充帧由读文件通道承载）
-		if (_automation.displacement.valid)
-		{
-			for (const QString& varName : _automation.displacement.names)
-			{
-				//PA-08：位移链三分量族放行模长语义（Q3-5）；其余错配 compo 拒入读通道
-				if (!compoReadAllowed(varName, _automation.displacement.compo, true))
-				{
-					if (scan.dispMax.warn.isEmpty())
-					{
-						scan.dispMax.warn = QStringLiteral(
-							"位移分量名 \"%1\" 不在变量 %2 的可用分量列表内——"
-							"按缺项策略留空，请核对自动取值配置").arg(_automation.displacement.compo, varName);
-						scan.dispMax.confidence = QStringLiteral("fail");
-					}
-					continue;
-				}
-				const QStringList compos{ _automation.displacement.compo };
-				QHash<QString, QHash<int, double>> allVals;
-				int flag = -1;
-				double peak = 0.0;
-				if (readChannelReachable
-					&& reader.readVarDatas(resultFile, task.frameId, varName, compos,
-						QString(), QString(), QVector<double>(), allVals, flag)
-					&& maxFiniteValue(allVals.value(_automation.displacement.compo), peak))
-				{
-					mergeFramePeak(scan.dispMax, scan.dispMaxFrameId,
-						scan.dispMaxFrameName,
-						task.frameId, task.frameName, peak, false, QString());
-					break;
-				}
-				//缓存回退：位移容器（T3-5——native 导入期逐帧填充路径）
-				const QHash<int, QVector3D> disp =
-					postDB->getDisplacementDataByFrameID(task.frameId);
-				if (!disp.isEmpty())
-				{
-					double mag = 0.0;
-					bool has = false;
-					for (auto it = disp.constBegin(); it != disp.constEnd(); ++it)
-					{
-						const double len = it.value().length();
-						if (std::isfinite(len) && (!has || len > mag))
-						{
-							mag = len;
-							has = true;
-						}
-					}
-					if (has)
-					{
-						mergeFramePeak(scan.dispMax, scan.dispMaxFrameId,
-							scan.dispMaxFrameName,
-							task.frameId, task.frameName, mag, true,
-							QStringLiteral("未能直接读取结果文件，取值=当前已加载位移数据的模长最大值"));
-						break;
-					}
-				}
-			}
-			if (scan.dispMax.value.isNull() && frameHasResult
-				&& scan.dispMax.warn.isEmpty())
-			{
-				scan.dispMax.warn = QStringLiteral(
-					"位移最大值取值失败（候选变量 %1 在本工况帧不命中或读取失败）")
-					.arg(_automation.displacement.names.join(QStringLiteral("/")));
-				scan.dispMax.confidence = QStringLiteral("fail");
-			}
-		}
+    // X1 件2：扫描取值链（postDB 注册面+只读出参 reader）随 db 库族退役坍缩早退——
+    // 帧/值扫描恒跳过（1d-D 折回坍缩以来的既成行为），收尾按无值出 null+告警
+    //（自动装配值列断供=既批中间态，X2 手测清单）。
+    return;
+    
 	}
 
 	void AutoAssemblySession::finishReserve()
@@ -986,7 +829,7 @@ namespace StrengthReport
 		{
 			_result.warns.append(QStringLiteral(
 				"材料数据不可得（结果文件无材料信息且模型侧无材料清单）——"
-				"材料剩余系数按缺项策略留空"));
+				"材料剩余系数留空，导出时显示“-”并在汇总中提醒"));
 		}
 		//全工况扫描最大应力峰值（保守侧分母）
 		double globalPeak = 0.0;
@@ -1003,20 +846,47 @@ namespace StrengthReport
 				}
 			}
 		}
-		if (_automation.present && !_automation.materialLimits.isEmpty() && !hasPeak)
+		//【G4 修复 2026-11-20（tdr-export-audit A 线 G6/表8 双分子口径）】剩余系数分子
+		//口径与编辑器同源（口径=规则层 material_library 优先、全局录入表 max_stress 兜底
+		//——与页签②编辑器灰字 caseTableMaterialLimit 同一兜底序，02 设计一致）。此前
+		//发射仅认规则层材料库：规则层未配（或某材料缺 limit_stress）而全局录入表有值时，
+		//界面灰字算得出"极限÷峰值"、交付件标"-"——同一数值两个真源链分裂
+		QMap<QString, double> effLimits = _automation.materialLimits;
+		QStringList fallbackLimitMats;
+		if (_input.config != nullptr)
+		{
+			for (auto it = _input.config->materialValues.constBegin();
+				it != _input.config->materialValues.constEnd(); ++it)
+			{
+				const QJsonValue ms = it.value().value(QStringLiteral("max_stress"));
+				if (ms.isDouble() && ms.toDouble() > 0 && !effLimits.contains(it.key()))
+				{
+					effLimits.insert(it.key(), ms.toDouble());
+					fallbackLimitMats.append(it.key());
+				}
+			}
+		}
+		if (!fallbackLimitMats.isEmpty())
 		{
 			_result.warns.append(QStringLiteral(
-				"剩余系数未计算（材料库已配置但应力峰值扫描无值）——按缺项策略留空"));
+				"规则层 material_library 未配置以下材料的极限强度，已取「材料强度极限录入"
+				"（全局数据源）」表兜底（与编辑器灰字同口径）：%1").arg(fallbackLimitMats.join(QStringLiteral("、"))));
+		}
+		if (_automation.present && !effLimits.isEmpty() && !hasPeak)
+		{
+			_result.warns.append(QStringLiteral(
+				"剩余系数未计算（材料库已配置但应力峰值扫描无值）——留空，导出时显示“-”并在汇总中提醒"));
 		}
 		QStringList unmatchedMaterials;
 		for (const QString& matName : materialNames)
 		{
-			if (!_automation.materialLimits.contains(matName))
+			//【G4 修复】分子取有效材料库（规则层∪全局录入表兜底，上方同源构建）
+			if (!effLimits.contains(matName))
 			{
 				unmatchedMaterials.append(matName);
 				continue;
 			}
-			const double limit = _automation.materialLimits.value(matName);
+			const double limit = effLimits.value(matName);
 			//材料级保守侧（发射口径=全工况最大峰值）
 			AutoValue rf = AutoAssembler::computeReserveFactor(limit, hasPeak ? globalPeak : 0.0);
 			if (rf.value.isNull())
@@ -1026,15 +896,16 @@ namespace StrengthReport
 		if (!unmatchedMaterials.isEmpty())
 		{
 			_result.warns.append(QStringLiteral(
-				"材料库未配置以下材料极限强度（material_library）： %1——"
-				"对应剩余系数按缺项策略留空").arg(unmatchedMaterials.join(QStringLiteral("、"))));
+				"材料库与全局录入表均未配置以下材料极限强度（material_library/最大应力）： %1——"
+				"对应剩余系数留空，导出时显示“-”并在汇总中提醒").arg(unmatchedMaterials.join(QStringLiteral("、"))));
 		}
 		//逐工况关联峰值口径的参考剩余系数（预览呈现；发射口径恒为保守侧全局值——12 §2.3）。
 		//分子取首条材料库条目（多材料歧义场景=材料级保守侧发射值已覆盖，参考值标首材料口径）
-		if (!_automation.materialLimits.isEmpty())
+		//【G4 修复】首条目取有效材料库（兜底链同源）
+		if (!effLimits.isEmpty())
 		{
-			const double firstLimit = _automation.materialLimits.first();
-			const QString firstMaterial = _automation.materialLimits.firstKey();
+			const double firstLimit = effLimits.first();
+			const QString firstMaterial = effLimits.firstKey();
 			for (AssemblyResult::CaseScan& scan : _result.cases)
 			{
 				if (!scan.stressPeak.value.isDouble())
@@ -1075,7 +946,7 @@ namespace StrengthReport
 				++failN;   //值=null（无论来源——null 走缺项策略标缺=红字依据）
 				failKeysRef.append(keyLabel
 					+ (item.warn.isEmpty()
-						? QStringLiteral("——按缺项策略留空（配置缺失/自动取值失败）")
+						? QStringLiteral("——留空，导出时显示“-”并在汇总中提醒（配置缺失/自动取值失败）")
 						: QStringLiteral("——%1").arg(item.warn)));
 				return;
 			}
@@ -1260,7 +1131,8 @@ namespace StrengthReport
 		_table->setColumnWidth(4, qMax(80, opBtnW));
 		_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
 		_table->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
-		_table->setMinimumHeight(120);   //WO-3 改法③：整页硬下限 -30px，装载+展开态预算 436<456~474，不再挤压无 minH 的 _captureTable
+		//WO-3 的 setMinimumHeight(120) 硬下限已移除（用户需求 2026-11-19：改高度
+		//自伸缩 fitTextTableHeight——装载+展开高级面板不再依赖整页预算硬限）
 		layout->addWidget(_table, 1);
 
 		//汇总行（FR-343 三态告警分级落主视图：黄字需注意/红字失败，不阻断导出）
@@ -1405,7 +1277,7 @@ namespace StrengthReport
 			break;
 		case PhaseEngine:
 			_phaseLabel->setText(QStringLiteral(
-				"<span style='color:#606060;'>引擎导出中：%1</span>").arg(_lastHeadline));
+				"<span style='color:#606060;'>正在生成报告：%1</span>").arg(_lastHeadline));
 			break;
 		case PhaseDone:
 			_phaseLabel->setText(_lastHeadline);
@@ -1467,7 +1339,7 @@ namespace StrengthReport
 			if (QTableWidgetItem* valueItem = _table->item(row, 1))
 			{
 				valueItem->setText(value.isEmpty()
-					? QStringLiteral("—（按缺项策略留空）") : value);
+					? QStringLiteral("—（留空，导出时显示“-”并在汇总中提醒）") : value);
 				valueItem->setForeground(QBrush(QColor(0x20, 0x20, 0x20)));
 			}
 			if (QTableWidgetItem* sourceItem = _table->item(row, 2))
@@ -1628,7 +1500,7 @@ namespace StrengthReport
 			else if (item.value.isDouble())
 				display = scanNumberText(item.value.toDouble());
 			QTableWidgetItem* valueItem = readOnlyItem(item.value.isNull()
-				? QStringLiteral("—（按缺项策略留空）") : display);
+				? QStringLiteral("—（留空，导出时显示“-”并在汇总中提醒）") : display);
 			if (item.value.isNull())
 				valueItem->setForeground(QBrush(kNullColor));
 			if (!item.warn.isEmpty())
@@ -1708,7 +1580,7 @@ namespace StrengthReport
 				AutoValue shown = item;
 				if (!shown.value.isString())
 					shown.value = QJsonValue(QStringLiteral(
-						"模板未配置自动化内容（无默认句/对应关系/材料库——按缺项策略导出）"));
+						"模板未配置自动化内容（无默认句/对应关系/材料库——导出时留空并在汇总中提醒）"));
 				appendRow(QStringLiteral("自动化配置"), shown, -1, false);
 				continue;
 			}
@@ -1794,6 +1666,8 @@ namespace StrengthReport
 		{
 			appendRow(QStringLiteral("剩余系数·%1").arg(it.key()), it.value(), -1, false);
 		}
+
+		fitTextTableHeight(_table);   //文本表高度自伸缩（随行数收缩/280 封顶出滚动条）
 	}
 
 	void mStrengthReportAutoPreview::updateSummary()
@@ -1830,14 +1704,17 @@ namespace StrengthReport
 		if (!_result.failKeys.isEmpty())
 		{
 			const int fkTotal = _result.failKeys.size();
-			html += QStringLiteral("<br><span style='color:#C00000;'>失败键明细 %1 项"
-				"（悬停查看逐键）</span>").arg(fkTotal);
+			//【R1-F11/H19】"失败键"→"失败项"；【R1-F11/H12】tooltip 补键形读法
+			//（键=导出数据路径，形如 materials[材料名].键 / 工况名.键，中段即材料名）
+			html += QStringLiteral("<br><span style='color:#C00000;'>失败项明细 %1 项"
+				"（悬停查看逐项）</span>").arg(fkTotal);
 			QStringList fkShown = _result.failKeys.mid(0, qMin(fkTotal, 10));
 			if (fkTotal > 10)
 				fkShown.append(QStringLiteral("…等 %1 项").arg(fkTotal));
 			if (!tip.isEmpty())
 				tip += QStringLiteral("\n\n");
-			tip += QStringLiteral("失败键 %1 项明细（与\"失败 %2\"计数一致）：\n%3")
+			tip += QStringLiteral("失败项 %1 项明细（与\"失败 %2\"计数一致；键形=导出数据"
+				"路径，materials[材料名].键 的中段即材料名）：\n%3")
 				.arg(fkTotal).arg(_result.failCount)
 				.arg(fkShown.join(QStringLiteral("\n")));
 		}

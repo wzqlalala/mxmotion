@@ -11,25 +11,36 @@
 // 两组：
 //   ▾寻点与坐标：曲线下拉（当前激活三维图全部 Curve 子节点树序，R23 重名允许，
 //     itemData=节点 id 按 id 键定；无激活三维图/无曲线=下拉空+整页禁用）+
-//     极值/X轴/Y轴三列导航按钮（对齐 HyperGraph"完整语义"，20261117 用户拍板：
-//     首行 ◄►=各列步进序前后步进[极值=极值点集切换——局部峰∪谷间跳转，T47-2
-//     20261117 对齐修正/X=曲线类型按序号·其余类型升序稳定序，T47-3/Y 同]，
-//     止于端点不环绕；∩ 行[极值 ∩ 全局
-//     最高 | X ◄∩ ►∩ 局部峰导航 | Y ◄∩ ►∩]；U 行[极值 U 全局最低 | X ◄U ►U
-//     局部谷导航 | Y ◄U ►U]；列启停按类型分流——曲线类型（plot3dType==1 三维
+//     极值/X轴/Y轴三列导航按钮（对齐 HyperGraph"完整语义"，20261117 用户拍板；
+//     R58 网格感知新口径 20261119 用户拍板【推翻 T47-3 峰谷语义】：
+//     首行 ◄►=各列步进序前后步进[极值=极值点集切换——局部峰∪谷间跳转，
+//     T47-2/X=曲线类型按序号·网格类本行内沿 X 逐点（行界止步）/Y=网格类本列
+//     内沿 Y 逐点（列界止步）——T47-1 坐标升序步进序退役]，止于端点不环绕；
+//     ∩ 行[极值 ∩ 全局最高 | X ◄∩ ►∩ 局部峰导航 | Y ◄∩ ►∩]；U 行[极值 U
+//     全局最低 | X ◄U ►U 局部谷导航 | Y ◄U ►U]——局部峰/谷=R58 新口径高度
+//     Z 按方向行/列内判定（X 列=DirX 本行内/Y 列=DirY 本列内，方向耗尽原地
+//     不动）；列启停按类型分流——曲线类型（plot3dType==1 三维
 //     曲线）Y 列固定整列灰+其余列恒值兜底，灰含 ∩/U 组，20261117 用户拍板）
-//     ——算法口径见 CurveCore/mPointSeekCore（单一实现）。
-//   ▾坐标数据表：选中曲线全部点四列只读表[序号/横坐标/纵坐标/高度，'f',4；
-//     行序=下标序（网格类 rows*cols==N 行主序摊平口径，与定义曲线弹窗数值
-//     网格态一致）]；导出表格钮**T47-4 接线**（选中曲线且数据非空启用——
-//     保存框默认名=曲线名.csv 非法字符清洗，取消无副作用；CSV=表头
-//     "横坐标,纵坐标,高度"+三列数据无序号列，'f',4 同表格显示/非有限空串/
-//     UTF-8 BOM+CRLF，装配=mPointSeekCore::exportTableCsv 单一实现，写出
-//     对齐 mDynStiffnessMapping 先例，失败警告框不崩溃）；其余三钮（添加行/
-//     删除末行/清空）保持置灰不动（20261117 用户拍板：行编辑留待后续单）。
-//     寻点滚动联动（T47-4）：任一寻点动作更新当前点后 scrollToItem 当前行
-//     （EnsureVisible 最小滚动）；刷新/换曲线无当前点滚回顶部；高亮机制
-//     不变。
+//     ——算法口径见 CurveCore/mPointSeekCore（单一实现）。网格样式（R50 对齐
+//     设计稿）：QGridLayout 六等列——按钮分六列、列头每标签跨两列居中、极值
+//     ∩/U 首钮跨两列（=两列宽+列距，三行列缘严格对齐）；导航钮类型为
+//     QPushButton（两级 QSS 对 QToolButton 钉死 width 且应用级规则无法被控件
+//     级覆盖，QPushButton 只钉高不钉宽自由拉伸），启用态字形钢蓝 #42617D。
+//   ▾坐标数据表：选中曲线全部点四列只读表[序号/横坐标/纵坐标/高度；行序=
+//     下标序（网格类 rows*cols==N 行主序摊平口径，与定义曲线弹窗数值
+//     网格态一致）；R58 读数轴格式同步：三列数值按所在轴刻度类型换算显示
+//     （'f',4——单一变换源 mCurveChartView::transformValue，0 原值/1 log10/
+//     2 dB20/3 dB10，dbRef=1.0；原始值 ≤0 经 log/dB 变换为 NaN→空串；
+//     Linear 逐位不变；HG 文档 §5 对齐 20261119 用户拍板）]；导出表格钮
+//     **T47-4 接线**（选中曲线且数据非空启用——保存框默认名=曲线名.csv 非法
+//     字符清洗，取消无副作用；CSV=表头"横坐标,纵坐标,高度"+三列数据无序号
+//     列，'f',4 同表格显示/换算后非有限空串/UTF-8 BOM+CRLF，R58 起 CSV 随
+//     表格换算口径——页面侧先按轴刻度换算副本再入 mPointSeekCore::
+//     exportTableCsv 装配单一实现，写出对齐 mDynStiffnessMapping 先例，失败
+//     警告框不崩溃）；其余三钮（添加行/删除末行/清空）保持置灰不动
+//     （20261117 用户拍板：行编辑留待后续单）。寻点滚动联动（T47-4）：任一
+//     寻点动作更新当前点后 scrollToItem 当前行（EnsureVisible 最小滚动）；
+//     刷新/换曲线无当前点滚回顶部；高亮机制不变。
 //
 // 寻点动作收口 seekTo：更新当前点 {curveId, pointIndex} → 工厂
 // setPointSeekMarker 转发画布橙点标记（视图态：不进命令栈、不写文档、不序列
@@ -52,8 +63,8 @@
 #include <QList>
 
 class QComboBox;
+class QPushButton;
 class QTableWidget;
-class QToolButton;
 
 namespace PostCurve
 {
@@ -75,8 +86,9 @@ namespace PostCurve
 		//曲线下拉重建（当前图表 Curve 子节点树序，itemData=节点 id；保持当前
 		//选择按 id 重定位，落空自动选首条/清空）
 		void refreshCombo();
-		//坐标数据表重填（选中曲线全部点四列 'f',4 只读；行序=下标序；无当前
-		//点滚回顶部——T47-4 滚动联动）
+		//坐标数据表重填（选中曲线全部点四列只读；行序=下标序；三列数值按
+		//所在轴刻度类型换算后 'f',4——R58 读数轴格式同步；无当前点滚回顶部
+		//——T47-4 滚动联动）
 		void refreshTable();
 		//三列导航按钮启停（选中曲线按 mPointSeekCore::columnEnabled：曲线类型
 		//plot3dType==1 三维曲线 Y 列固定整列灰，其余列恒值兜底——20261117
@@ -105,11 +117,11 @@ namespace PostCurve
 
 		mCurveFoldSection* _seekFold = nullptr;    //▾寻点与坐标
 		QComboBox* _curveCombo = nullptr;          //曲线下拉（激活三维图全部 Curve 子节点）
-		QList<QToolButton*> _stepBtns;             //首行 6 步进钮 [极值◄ 极值► X◄ X► Y◄ Y►]
-		QToolButton* _peakBtn = nullptr;           //极值 ∩（全局最高点）
-		QToolButton* _valleyBtn = nullptr;         //极值 U（全局最低点）
-		QList<QToolButton*> _peakStepBtns;         //[X◄∩ X►∩ Y◄∩ Y►∩]（X/Y 局部峰导航）
-		QList<QToolButton*> _valleyStepBtns;       //[X◄U X►U Y◄U Y►U]（X/Y 局部谷导航）
+		QList<QPushButton*> _stepBtns;             //首行 6 步进钮 [极值◄ 极值► X◄ X► Y◄ Y►]
+		QPushButton* _peakBtn = nullptr;           //极值 ∩（全局最高点）
+		QPushButton* _valleyBtn = nullptr;         //极值 U（全局最低点）
+		QList<QPushButton*> _peakStepBtns;         //[X◄∩ X►∩ Y◄∩ Y►∩]（X/Y 局部峰导航）
+		QList<QPushButton*> _valleyStepBtns;       //[X◄U X►U Y◄U Y►U]（X/Y 局部谷导航）
 		QPushButton* _exportBtn = nullptr;         //导出表格钮（T47-4 接线：选中曲线且数据非空启用）
 		mCurveFoldSection* _tableFold = nullptr;   //▾坐标数据表
 		QTableWidget* _table = nullptr;            //四列只读数据表（序号/横坐标/纵坐标/高度）

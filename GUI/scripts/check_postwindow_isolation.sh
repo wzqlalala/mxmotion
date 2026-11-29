@@ -42,15 +42,18 @@ if grep -qE '\$\{CurrentModel\}MainWindow|MechMainWindow|\.\./MainWindow' src/Po
     fail=1
 fi
 
-# ---- 检查3：修改记录同步（PostWindow 有改动须同步更新 README.md 修改记录） ----
-# 任一源文件比 README.md 新 → 视为未记录，拦截（更新 README 后自然通过）
-readme=src/PostWindow/README.md
-if [ -f "$readme" ]; then
+# ---- 检查3：修改记录同步（PostWindow 有改动须同步当月日志卷的修改记录） ----
+# 2026-11-21 起修改记录按月分卷于 src/PostWindow/PostWindow-log/YYYY-MM.md（此前比对的
+# README.md 已不存在，本检查曾长期空转）。任一源文件比当月卷新 → 视为未记录，拦截；
+# 当月卷不存在时本检查必然拦截，照抄上月卷表头新建并登记即通过
+logdir=src/PostWindow/PostWindow-log
+curlog="$logdir/$(date +%Y-%m).md"
+if [ -d "$logdir" ]; then
     changed=$(find src/PostWindow -name '*.cpp' -o -name '*.h' -o -name '*.ui' -o -name 'CMakeLists.txt' 2>/dev/null | while read -r f; do
-        [ "$f" -nt "$readme" ] && echo "$f"
+        [ "$f" -nt "$curlog" ] && echo "$f"
     done)
     if [ -n "$changed" ]; then
-        echo "[违规] 以下 PostWindow 文件晚于 README.md 修改（须在 src/PostWindow/README.md 文末《修改记录》登记本次改动）："
+        echo "[违规] 以下 PostWindow 文件晚于当月日志卷 $curlog 修改（须在当月卷文末表格追加一行修改记录；当月卷不存在则照抄上月卷格式新建）："
         echo "$changed" | sed 's/^/       /'
         fail=1
     fi

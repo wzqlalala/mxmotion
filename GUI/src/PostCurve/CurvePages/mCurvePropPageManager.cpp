@@ -8,6 +8,7 @@
 #include "mPropertyEditorPopup.h"
 #include "../CurveCore/CurveDocument.h"
 #include "../CurveCore/mCurveDocController.h"
+#include "../mDlgHost.h"
 
 #include <QCoreApplication>
 #include <QApplication>
@@ -206,11 +207,12 @@ namespace PostCurve
 
 		if (!_popup)
 		{
-			//以当前激活窗口（通常为主窗口）为父：有父的窗口不算"主窗口"，
-			//不参与 quitOnLastWindowClosed——关闭主窗口程序即退出、弹窗随父
-			//销毁；无父时主窗口关闭后弹窗会作为独立窗口滞留，进程不退出。
-			//无激活窗口时退化为无父顶层窗口（✕ 走 close 仍能正确退出）
-			_popup = new mPropertyEditorPopup(QApplication::activeWindow());
+			//父窗口须为顶层主窗口：有父的窗口不算"主窗口"，不参与
+			//quitOnLastWindowClosed——关闭主窗口程序即退出、弹窗随父销毁；无父时
+			//主窗口关闭后弹窗会作为独立窗口滞留，进程不退出。弹窗不置顶，点击曲线
+			//页面后仍盖在主窗口上全靠这层所有者关系，无父即被主窗口盖住。沿激活
+			//窗口（通常为主窗口）父链走到顶层，无激活窗口时兜底取应用主窗口
+			_popup = new mPropertyEditorPopup(dlgHostWindow(QApplication::activeWindow()));
 		}
 
 		//页面类型变化时重建（同类型换节点只重绑id）

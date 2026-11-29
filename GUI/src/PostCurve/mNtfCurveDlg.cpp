@@ -8,14 +8,13 @@
 #include "mFramelessMessageBox.h"
 #include <QMessageBox>
 #include <QFileInfo>
-#include <QApplication>
 #include <QMouseEvent>
-#include <QMainWindow>
 #include <QUndoStack>
 #include <exception>
 
 #include "mImageGridComboBox.h"
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 #include "mCurveDataSourceStore.h"
 #include "mCurveImportCoordinator.h"
 #include <memory>
@@ -76,23 +75,7 @@ namespace PostCurve
     {
         //父窗口沿父链走到顶层主窗口（同 mOpenCurveDlg::showInstance：调用方传的
         //window() 在停靠/MDI 环境里可能是小面板，直接作父会居中到面板上）
-        QWidget* host = parent;
-        while (host && host->parentWidget())
-            host = host->parentWidget();
-        if (!qobject_cast<QMainWindow*>(host))
-        {
-            const QWidgetList tops = QApplication::topLevelWidgets();
-            for (QWidget* w : tops)
-            {
-                if (qobject_cast<QMainWindow*>(w))
-                {
-                    host = w;
-                    break;
-                }
-            }
-        }
-        if (!host)
-            host = parent;
+        QWidget* host = dlgHostWindow(parent);
         mNtfCurveDlg* dlg = getInstance(host);
         //本次运行首开居中于父窗口（有会话几何则 bind 已恢复位置，不再居中）
         if (dlg->_needCenter)
@@ -110,8 +93,9 @@ namespace PostCurve
     }
 
     mNtfCurveDlg::mNtfCurveDlg(QWidget* parent)
-        //与曲线页面并行操作：置顶避免点击页面后被原生视口覆盖（同 mOpenCurveDlg）
-        : QDialog(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //与曲线页面并行操作，须盖在软件窗口之上但不得压到其他程序上：靠挂主窗口为父
+        //的所有者关系（取父见 showInstance，同 mOpenCurveDlg），不做全桌面置顶
+        : QDialog(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         //自样式弹窗：豁免 ThemeManager 整窗重发，保留自带设计稿 QSS
         setProperty(MechMainWindow::ThemeManager::kSelfStyledProp, true);

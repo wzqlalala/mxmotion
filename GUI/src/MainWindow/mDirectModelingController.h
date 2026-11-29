@@ -51,7 +51,7 @@ namespace MGeoData
     class GeoDataBase;
     class GeoDataModelSet;
 }
-namespace MechModelData
+namespace ModelData
 {
     class mModelData;
 }
@@ -670,7 +670,7 @@ namespace MechMainWindow
         /**
          * @brief 获取当前模型数据
          */
-        MechModelData::mModelData* currentModelData() const;
+        ModelData::mModelData* currentModelData() const;
 
         /**
          * @brief 获取几何数据

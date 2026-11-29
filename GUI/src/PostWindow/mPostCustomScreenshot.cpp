@@ -52,16 +52,16 @@ static bool checkRecordFramesReady(REBUILD_PostRend* postRend, int firstFrame, i
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 
 //窗口
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mModelData.h"
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 
 namespace PostWindow
@@ -89,9 +89,8 @@ namespace PostWindow
 		_spinResolution->setMinimum(1);
 		_spinResolution->setMaximum(8);
 		_spinResolution->setValue(1);
-		_btnBackground = new QPushButton();
-		_btnBackground->setFixedSize(24,24);
-		_btnBackground->setStyleSheet(QString("QPushButton{background-color:rgb(%1,%2,%3);}").arg(_color.red()).arg(_color.green()).arg(_color.blue()));
+		_btnBackground = new mColorButton(_color, this);
+		_btnBackground->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		
 		//分辨率
 		controlFold->addRow(new QLabel("分辨率"), _spinResolution);
@@ -102,7 +101,7 @@ namespace PostWindow
 		_mainLayout->addWidget(controlFold);
 
 		connect(_spinResolution, SIGNAL(valueChanged(int)), this, SLOT(slot_setResolution(int)));
-		connect(_btnBackground, &QPushButton::clicked, this, &mPostCustomScreenshotPanel::slot_setBackGroundColor);
+		connect(_btnBackground, &QToolButton::clicked, this, &mPostCustomScreenshotPanel::slot_setBackGroundColor);
 
 		/********************范围********************/
 		FoldSection* rangeFold = new FoldSection("范围", this);
@@ -477,8 +476,6 @@ namespace PostWindow
 
 	void mPostCustomScreenshotPanel::slot_setBackGroundColor()
 	{
-		QPushButton* senderButton = qobject_cast<QPushButton*>(sender());
-
 		QString str;
 		if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 0)
 		{
@@ -489,10 +486,10 @@ namespace PostWindow
 			str = "Choose Color";
 		}
 		// 显示颜色选择对话框，并获取用户选择的颜色
-		QColor color = QColorDialog::getColor(Qt::white, this, str);
+		QColor color = QColorDialog::getColor(_btnBackground->getColor(), this, str);
 
 		if (color.isValid()) {
-			senderButton->setStyleSheet(QString("QPushButton{background-color:rgb(%1,%2,%3);}").arg(color.red()).arg(color.green()).arg(color.blue()));
+			_btnBackground->setColor(color);
 			_color = color;
 		}
 	}

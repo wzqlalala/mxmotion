@@ -2,13 +2,12 @@
 #include "CurveCore/CurveDocument.h"
 #include "CurveCore/mCurveDocController.h"
 #include "mDlgGeometry.h"
+#include "mDlgHost.h"
 #include "mTreeDelegate.h"   //曲线树同款虚线分支绘制（PaintDashBranches）
 
 #include <QAbstractItemView>
 #include <QApplication>
-#include <QBrush>
 #include <QCheckBox>
-#include <QColor>
 #include <QComboBox>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -67,8 +66,8 @@ namespace PostCurve
         const char* const kKeyCurveSymColor = "curve.symbolColor";
         const char* const kKeyCurveAreaFill = "curve.areaFill";
 
-        //--- 复选树通用操作（QTreeWidget 无内置父子联动；勾选仅向下级联、
-        //不向上回算，点任一复选框只影响自身与后代） ---
+        //--- 复选树通用操作（QTreeWidget 无内置父子联动，自实现双向联动：
+        //点任一复选框=后代跟随 + 祖先逐级回算三态，见 applyUserCheck） ---
         Qt::ItemFlags checkableItemFlags()
         {
             return Qt::ItemIsEnabled | Qt::ItemIsUserCheckable;
@@ -193,17 +192,49 @@ namespace PostCurve
             using QTreeWidget::QTreeWidget;
             //缩进与 PaintDashBranches 箭头口径配套（箭头对齐父行符号列且贴近自身内容）
             explicit DashBranchTreeWidget(QWidget* parent = nullptr) : QTreeWidget(parent) { setIndentation(14); }
+            //本次按下点处项按下前是否为半勾：复选框翻转后旧态已读不到，itemChanged
+            //据此识别"半勾父项被点选"
+            bool pressedAsPartial(QTreeWidgetItem* item) const
+            {
+                return item && item == _pressedItem && _pressedState == Qt::PartiallyChecked;
+            }
         protected:
             void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
             {
                 MechMainWindow::PaintDashBranches(this, painter, rect, index,
                     [this](QPainter* p, const QRect& r, const QModelIndex& i) { QTreeWidget::drawBranches(p, r, i); });
             }
+            void mousePressEvent(QMouseEvent* event) override
+            {
+                //复选框在按下或松开时翻转（随平台），按下态须先于基类处理记下
+                _pressedItem = itemAt(event->pos());
+                _pressedState = _pressedItem ? _pressedItem->checkState(0) : Qt::Unchecked;
+                QTreeWidget::mousePressEvent(event);
+            }
+        private:
+            QTreeWidgetItem* _pressedItem = nullptr;   //按下点处项（分支区/空白处为空）
+            Qt::CheckState _pressedState = Qt::Unchecked;   //该项按下前的勾选态
         };
+
+        //用户点击复选框后的联动整理：半勾父项点选按"全勾"处理（Qt 默认把非勾选态
+        //一律翻成不勾，半勾父项要连点两次才能全选）；随后后代跟随、祖先逐级回算
+        void applyUserCheck(DashBranchTreeWidget* tree, QTreeWidgetItem* item)
+        {
+            tree->blockSignals(true);
+            if (item->childCount() > 0 && item->checkState(0) == Qt::Unchecked
+                && tree->pressedAsPartial(item))
+                item->setCheckState(0, Qt::Checked);
+            cascadeCheckToChildren(item);
+            for (QTreeWidgetItem* ancestor = item->parent(); ancestor; ancestor = ancestor->parent())
+                recomputeOwnCheckState(ancestor);
+            tree->blockSignals(false);
+        }
     }
 
     mApplyStyleDlg::mApplyStyleDlg(QWidget* parent)
-        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint)
+        //不置顶：盖在软件窗口之上靠挂主窗口为父的所有者关系（取父见 showForChart）；
+        //WindowStaysOnTopHint 是全桌面置顶，会压到其他程序上
+        : QWidget(parent, Qt::Window | Qt::FramelessWindowHint)
     {
         buildUi();
         resize(720, 668);   //UI设计图09：中等体量双栏对话框
@@ -233,11 +264,7 @@ namespace PostCurve
     {
         //父窗口须为顶层主窗口：QMdiSubWindow 也带 Window 标志，直接作父会把
         //对话框卷进 MDI 管理——沿 parentWidget 链走到真正的顶层
-        QWidget* host = parent;
-        while (host && host->parentWidget())
-            host = host->parentWidget();
-        if (!host)
-            host = parent;
+        QWidget* host = dlgHostWindow(parent);
 
         if (!_instance)
             _instance = new mApplyStyleDlg(host);
@@ -271,17 +298,20 @@ namespace PostCurve
         outer->setContentsMargins(1, 1, 1, 1);
         outer->setSpacing(0);
 
-        //标题栏（可拖动）：白底 + M徽标 + 深灰标题 + 深色关闭按钮（照 mPropertyEditorPopup）
+        //标题栏（可拖动）：白底 + M徽标 + 深灰标题 + 深色关闭按钮 + 底部分隔线
+        //（20261125 拍板恢复原样式：标题栏底部 1px #E5E7EB 横线、关闭按钮 14px
+        //小叉——821c81e8d 曾随批量样式调整一并删改，非设计意图）
         _titleBar = new QWidget(this);
         _titleBar->setObjectName("applyStyleTitleBar");
         _titleBar->setFixedHeight(52);
         _titleBar->setStyleSheet(R"(
             QWidget#applyStyleTitleBar{
                 background:#FFFFFF;
+                border-bottom:1px solid #E5E7EB;
             }
         )");
         QHBoxLayout* titleLayout = new QHBoxLayout(_titleBar);
-        titleLayout->setContentsMargins(20, 20, 20, 10);
+        titleLayout->setContentsMargins(20, 20, 10, 10);
         titleLayout->setSpacing(3);
         QLabel* logoLabel = new QLabel(_titleBar);
         logoLabel->setPixmap(QPixmap(":/mMainWidgets/Icon/logo.png")
@@ -291,7 +321,7 @@ namespace PostCurve
             "QLabel{color:#333333; font-size:13px; font-weight:600; background:transparent;}");
         QToolButton* closeBtn = new QToolButton(_titleBar);
         closeBtn->setIcon(QIcon(QStringLiteral(":/mMainWidgets/Icon/close3x.png")));
-        closeBtn->setIconSize(QSize(24, 24));
+        closeBtn->setIconSize(QSize(14, 14));
         closeBtn->setToolTip(QStringLiteral("关闭"));
         closeBtn->setStyleSheet(R"(
             QToolButton{
@@ -416,16 +446,13 @@ namespace PostCurve
         scopeRow->addWidget(invertBtn);
         scopeRow->addStretch(1);
 
-        //树：工程->页->图表（两列：名称/类型），组勾选向下级联；
+        //树：工程->页->图表（单列：类型图标+名称），勾选父子双向联动；
         //分支绘制用曲线树同款（虚线导引+可收缩）
         _targetTree = new DashBranchTreeWidget(card);
-        _targetTree->setColumnCount(2);
         _targetTree->setHeaderHidden(true);
         _targetTree->setSelectionMode(QAbstractItemView::NoSelection);
         _targetTree->setFocusPolicy(Qt::NoFocus);
         _targetTree->setUniformRowHeights(true);
-        _targetTree->setColumnWidth(0, 220);
-        _targetTree->setColumnWidth(1, 64);
         _targetTree->setStyleSheet(kTreeQss);
         connect(_targetTree, &QTreeWidget::itemChanged, this, &mApplyStyleDlg::onTargetItemChanged);
 
@@ -500,7 +527,8 @@ namespace PostCurve
     void mApplyStyleDlg::buildOptionTree()
     {
         //通用建项：parent 为空=顶层组；key 非空=属性叶子（UserRole 存键）。
-        //默认全勾（曲线组除外，见下）；选项树只建一次，勾选状态随实例保留
+        //默认全勾（曲线组除外，见下）；选项树只建一次，勾选状态随实例保留。
+        //组节点与叶子同字重（20261124 拍板：文字不加粗）
         auto makeItem = [](QTreeWidgetItem* parent, const QString& text, const char* key) -> QTreeWidgetItem*
             {
                 QTreeWidgetItem* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem();
@@ -511,13 +539,9 @@ namespace PostCurve
                     item->setData(0, Qt::UserRole, QString::fromLatin1(key));
                 return item;
             };
-        auto makeGroup = [&makeItem](const QString& text) -> QTreeWidgetItem*
+        auto makeGroup = [&makeItem](const QString& text)
             {
-                QTreeWidgetItem* g = makeItem(nullptr, text, nullptr);
-                QFont f = g->font(0);
-                f.setBold(true);
-                g->setFont(0, f);
-                return g;
+                return makeItem(nullptr, text, nullptr);
             };
 
         //Plot属性（挂图表节点）
@@ -608,7 +632,7 @@ namespace PostCurve
         _targetTree->blockSignals(true);
         _targetTree->clear();
 
-        //建行：名称+类型图标+类型列（灰字），UserRole=id / UserRole+1=类型
+        //建行：类型图标+名称（单列，不带类型文字列），UserRole=id / UserRole+1=类型
         auto makeNodeItem = [doc](int nodeId, CurveNodeType type) -> QTreeWidgetItem*
             {
                 QTreeWidgetItem* item = new QTreeWidgetItem();
@@ -621,8 +645,6 @@ namespace PostCurve
                 default:                     iconRes = ":/mMainWidgets/Icon/Curve/结构树/图表.svg"; break;
                 }
                 item->setIcon(0, QIcon(iconRes));
-                item->setText(1, curveNodeTypeDisplayName(type));
-                item->setForeground(1, QBrush(QColor(150, 155, 160)));
                 item->setFlags(checkableItemFlags());
                 item->setCheckState(0, Qt::Unchecked);
                 item->setData(0, Qt::UserRole, nodeId);
@@ -687,9 +709,7 @@ namespace PostCurve
     {
         if (column != 0)
             return;
-        _targetTree->blockSignals(true);
-        cascadeCheckToChildren(item);   //仅向下级联，父节点不回算
-        _targetTree->blockSignals(false);
+        applyUserCheck(static_cast<DashBranchTreeWidget*>(_targetTree), item);
         _checkedChartIds = collectCheckedCharts();
     }
 
@@ -697,9 +717,7 @@ namespace PostCurve
     {
         if (column != 0)
             return;
-        _optionTree->blockSignals(true);
-        cascadeCheckToChildren(item);   //仅向下级联，父节点不回算
-        _optionTree->blockSignals(false);
+        applyUserCheck(static_cast<DashBranchTreeWidget*>(_optionTree), item);
     }
 
     void mApplyStyleDlg::setTreeChecked(QTreeWidget* tree, Qt::CheckState state)

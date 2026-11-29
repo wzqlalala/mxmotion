@@ -1,7 +1,11 @@
 #pragma once
 
-//自绘标题栏对话框基类：标题栏/阴影/边框缩放/最大化动画由基类提供
-#include "mFramelessDialog.h"
+//解决中文乱码
+#pragma execution_character_set("utf-8")
+
+//白卡弹窗族（对齐 mApplyStyleDlg/mLayerManageDlg）：Qt::Window+无边框窗体，
+//自绘标题带（去横线、留白 20/20/20/10）+ 手动拖动 + 右下角 QSizeGrip 缩放
+#include <QDialog>
 #include <QApplication>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -13,6 +17,8 @@
 #include <QSpinBox>
 #include <QLabel>
 #include <QDialogButtonBox>
+#include <QMouseEvent>
+#include <QPoint>
 #include <QPushButton>
 #include <QColorDialog>
 #include <QDebug>
@@ -20,6 +26,9 @@
 #include <QFontDialog>
 #include <QFontDatabase>
 #include "mMultiSelectComboBox.h"
+#include "mColorButton.h"
+
+class QSizeGrip;
 
 // =============================================================================
 // 绘图选项（pch 出图样式配置）
@@ -28,8 +37,10 @@
 //                      （标题/字体/刻度/加权）、线条（统一线色、线型/线宽方案）、符号；
 // CoordinateAxisTitle：轴标题拼装的来源信息（文件/工况/结果类型/对象/分量），
 //                      spliceTitle 按用户勾选拼出 xTitle/yTitle；
-// ColorPickButton    ：颜色选择按钮（色块图标 + QColorDialog）；
-// mDrawingOptions    ：绘图选项对话框（mOpenCurveDlg 的子弹窗）。
+// 线色/符号色色块    ：库控件 mColorButton + attachColorPick 取色接线
+//                      （PostCurve/CurveWidgets/mCurveEditorWidgets.h）；
+// mDrawingOptions    ：绘图选项对话框（mOpenCurveDlg 的子弹窗）。不置顶；以
+//                     mOpenCurveDlg 为父（被其拥有，盖在其上）。
 //
 // 曲线模块框架落地后的映射关系（见 mOpenCurveDlg::createChartFromData）：
 //   header           -> 图表 kHeaderVisible
@@ -87,43 +98,11 @@ struct CoordinateAxisTitle
     QString yRequest;
     QString yComponent;
 };
-
-//颜色选择按钮 
-class ColorPickButton : public QPushButton {
-public:
-    ColorPickButton(QColor color, QWidget* parent = nullptr) : QPushButton(parent), m_color(color) {
-        setObjectName("colorPickButton");
-        setFixedSize(24, 24);
-        setCursor(Qt::PointingHandCursor);
-        updateStyle();
-        connect(this, &QPushButton::clicked, this, [this]() {
-            QColor color = QColorDialog::getColor(m_color, this, "选择颜色");
-            if (color.isValid()) {
-                m_color = color;
-                updateStyle();
-            }
-            });
-    }
-    QColor color() const { return m_color; }
-
-    void setColor(QColor color) {
-        m_color = color;
-        updateStyle();
-    }
-private:
-    void updateStyle() {
-        setStyleSheet(QString(
-            "QPushButton#colorPickButton { background-color: %1; border: 1px solid #cccccc; border-radius: 2px; }"
-        ).arg(m_color.name()));
-    }
-
-    QColor m_color;
-};
 }
 
 namespace PostCurve
 {
-    class mDrawingOptions : public MechMainWindow::mFramelessDialog
+    class mDrawingOptions : public QDialog
     {
         Q_OBJECT
 
@@ -152,6 +131,15 @@ namespace PostCurve
         void openFontDlg();
 
         QString spliceTitle(QList<int>& list);
+
+    protected:
+        //拖动/缩放（对齐 mApplyStyleDlg）：仅标题带热区可拖，阈值起算防双击微动
+        void mousePressEvent(QMouseEvent* event) override;
+        void mouseMoveEvent(QMouseEvent* event) override;
+        void mouseReleaseEvent(QMouseEvent* event) override;
+        void mouseDoubleClickEvent(QMouseEvent* event) override;
+        void resizeEvent(QResizeEvent* event) override;
+
     private:
         // 页眉控件
         QLabel* headerFontLabel;
@@ -189,19 +177,26 @@ namespace PostCurve
         QLabel* symbolColorLabel;
 
         QComboBox* colorSchemeCombo;
-        ColorPickButton* lineColorBtn;
+        MxFunctions::mColorButton* lineColorBtn;
         QComboBox* lineStyleSchemeCombo;
         QComboBox* lineStyleCombo;
         QComboBox* lineWidthSchemeCombo;
         QComboBox* lineWidthCombo;
         QComboBox* symbolSchemeCombo;
         QComboBox* symbolCombo;
-        ColorPickButton* symbolColorBtn;
+        MxFunctions::mColorButton* symbolColorBtn;
 
         DrawingOptionsStr drawoption;
         CoordinateAxisTitle title;
 
         QList<int> xSelected;
         QList<int> ySelected;
+
+        //白卡窗体骨架：标题带（拖动热区）与右下角缩放手柄
+        QWidget* _titleBar = nullptr;
+        QPoint _pressPos;               //标题带按下点（拖动阈值起算，防双击微动挪窗）
+        QPoint _dragOffset;             //拖动起始偏移
+        bool _dragging = false;         //拖动中标志
+        QSizeGrip* _grip = nullptr;     //右下角缩放手柄（覆盖贴角，不占布局行）
     };
 }

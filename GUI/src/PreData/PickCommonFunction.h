@@ -39,10 +39,6 @@ namespace MechPreData
     //清空符号的拾取
     MPREDATA_EXPORT void ClearPreWidgetSymbolPick(mxr::CCSMRendWidget*);
 
-    //仅清空前处理视口的拾取高亮显示（几何+网格高亮渲染层），不改动选择容器中的拾取数据
-    //供云图面板等需要"数据保留、高亮隐藏"的场景使用
-    MPREDATA_EXPORT void ClearPreWidgetPickHighlightKeepData(mxr::CCSMRendWidget*);
-
     //获取拾取部件(几何和网格统一)
     MPREDATA_EXPORT std::vector<int> getPreWidgetSelectPartID(mxr::CCSMRendWidget*);
 

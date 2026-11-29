@@ -76,9 +76,56 @@ namespace MechPreData
 		std::string str = cmd.toStdString();
 		const char* ch = str.c_str();
 
-		//判断Python命令是否执行成功
-		int flag = PyRun_SimpleStringFlags(ch, NULL);
- 		if (flag == -1)
+		//先按表达式求值（Py_eval_input）：带返回值的命令（callAPI/查询族）把非 None
+		//结果回显到信息窗——交互命令行此前只回显命令文本，PyRun_SimpleString 丢弃
+		//返回值，API 失败也"无任何反应"（2026-11-26 用户真机反馈）；SyntaxError 回退
+		//整段执行（语句/多行粘贴同旧行为），非语法异常走下方统一异常回显
+		QString resultEcho;
+		int flag = -1;
+		bool evaluated = false;
+		{
+			PyGILState_STATE gstate = PyGILState_Ensure();
+			PyObject* mainModule = PyImport_AddModule("__main__");
+			PyObject* globals = mainModule ? PyModule_GetDict(mainModule) : nullptr;
+			if (globals != nullptr)
+			{
+				PyObject* result = PyRun_String(ch, Py_eval_input, globals, globals);
+				if (result != nullptr)
+				{
+					flag = 0;
+					evaluated = true;
+					if (result != Py_None)
+					{
+						PyObject* repr = PyObject_Repr(result);
+						if (repr != nullptr)
+						{
+							const char* reprCStr = PyUnicode_AsUTF8(repr);
+							if (reprCStr != nullptr)
+							{
+								resultEcho = QString::fromUtf8(reprCStr);
+								if (resultEcho.size() > 2000)
+									resultEcho = resultEcho.left(2000) + QStringLiteral(" ...");
+							}
+							Py_XDECREF(repr);
+						}
+						PyErr_Clear();   //Repr 次生异常不掩盖命令本身成功
+					}
+					Py_XDECREF(result);
+				}
+				else if (PyErr_ExceptionMatches(PyExc_SyntaxError))
+				{
+					PyErr_Clear();
+					flag = PyRun_SimpleStringFlags(ch, NULL);
+				}
+				//非语法异常：保留 PyErr，落入下方统一取错回显
+			}
+			else
+			{
+				flag = PyRun_SimpleStringFlags(ch, NULL);
+			}
+			PyGILState_Release(gstate);
+		}
+		if (flag == -1 && !evaluated)
 		{
 			// 取 Python 真实异常信息输出到信息窗口（PyErr_Print 只打 stderr，VS 调试时看不到）
 			QString pyErr;
@@ -120,6 +167,12 @@ namespace MechPreData
 		if (!agent->isScriptFileRunning() && !agent->_initializing)
 		{
 			mGlobalSignals::getInstance()->outputMessageSig(PythonCommand, cmd);
+			//表达式命令的返回值回显（">= "前缀区分命令行；失败信封一眼可见，长文本截断）
+			if (!resultEcho.isEmpty())
+			{
+				mGlobalSignals::getInstance()->outputMessageSig(PythonCommand,
+					QStringLiteral(">= ") + resultEcho);
+			}
 		}
 		return true;
 	}

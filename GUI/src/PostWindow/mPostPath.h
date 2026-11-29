@@ -19,8 +19,9 @@
 #include "mCalcLineEdit.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
-#include "mGlobalSignals.h"
+#include "mGlobalSignals.h"
+using namespace PostData;
+
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -28,7 +29,6 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
-using namespace PostData;
 
 namespace PostWindow
 {
@@ -110,7 +110,6 @@ namespace PostWindow
 
 	private:
 		QVBoxLayout*							_mainLayout;
-        QPointer<mPostDataBase>					_postDB{};
 		QMetaObject::Connection                 _conn;                      //拾取信号连接
 		QString									_curViewName;				//当前路径节点
 

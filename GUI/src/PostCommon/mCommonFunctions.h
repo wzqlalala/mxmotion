@@ -193,11 +193,6 @@ namespace PostCommon
 		static QString transformQStringListToQString(const QStringList& strlist);
 
 		/*
-		* 通过三点计算角度，p3为角点
-		*/
-		static double getThreePointAngle(const QVector3D p1, const QVector3D p2, const QVector3D p3);
-
-		/*
 		* 获取两点的中点坐标
 		*/
 		static QVector3D getCenterPointCoord(const QVector3D p1, const QVector3D p2);
@@ -431,10 +426,11 @@ namespace PostCommon
 	// ——旧 deleteCuttingPlane(num)/setIsShowCuttingPlane(num,b)/setPlaneData(num,...)
 	// 的 num 槽位寻址承接
 	POSTCOMMON_EXPORT int cuttingPlaneIdByIndex(mxr::REBUILD_PostRender* facade, int externalIndex);
-	// 单实例型 ensure-or-update 一步式（unify-addobject-arch）：台账无该型→addObject
-	// 建账（params 全量语义），有→updateObject(id, params) 改参。适用新六族单实例型
-	//（MinMaxLabel/ExplodedView/FullCycle/PartArray/ColorLegend）；多条目型
-	//（MeasureAnnotation）按 id 逐条寻址不走本助手（C3）
+	// 单实例场景对象 ensure-or-update 一步式：台账中无该类型对象时 addObject 建账
+	//（params 为全量语义），已有则 updateObject(id, params) 改参。适用于全会话只需
+	// 一个对象、重复调用即更新参数的类型（MinMaxLabel/ExplodedView/FullCycle/
+	// PartArray/ColorLegend）；MeasureAnnotation 这类每条标注一个独立对象的类型
+	// 按 id 逐条寻址，不走本助手
 	POSTCOMMON_EXPORT void ensureUpdateSceneObject(mxr::REBUILD_PostRender* facade,
 		const mxr::ISceneObjectParams& params);
 }

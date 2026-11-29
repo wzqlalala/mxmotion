@@ -8,6 +8,7 @@
 #include <QShowEvent>
 
 #include "CommonWidgets_global.h"
+#include "UiMetrics.h"
 
 namespace MechMainWindow
 {
@@ -41,6 +42,6 @@ namespace MechMainWindow
     private:
         void updateMask();
 
-        int _borderRadius = 6;
+        int _borderRadius = MxFunctions::UiMetrics::zoneRadius();
     };
 }

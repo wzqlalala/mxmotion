@@ -163,7 +163,7 @@ namespace MechMainWindow
         if (_meshOptPanelData->getPickType() == "全部")
         {
             MeshIDs.clear();
-            MechModelData::mModelData* modelData = getCVM->getModelData();
+            ModelData::mModelData* modelData = getCVM->getModelData();
             mMeshData* meshdata = modelData->getMeshData();
             std::vector<RenderPickResultData> allElements = meshdata->getAllElements();
             MeshIDs = allElements;

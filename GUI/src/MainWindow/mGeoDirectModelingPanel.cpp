@@ -12,7 +12,6 @@
 #include "mGlobalSignals.h"
 #include "mDirectModelingController.h"
 #include <mMeshData.h>
-#include "mGeoDevPreviewGate.h" //【GUI 门控】直模 V2
 #include "mGeoManager.h" //【GUI适配】GeoManager 完整类型（getGeoModelBase）
 //#include <mGeoDataModelSet.h> //【OCC摘除·S10/P0-1 终局2】死 include（零使用）
 #include "mAPIServer.h"

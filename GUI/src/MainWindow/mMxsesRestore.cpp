@@ -16,10 +16,12 @@
 
 //Common
 #include "mPostSessionProvider.h"
+#include "mWorkbenchExtensionProvider.h"
 
 //PreData
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
+#include "mPostGUIData.h"
 
 //GUIFoundation
 #include "mViewTreeFunction.h"
@@ -296,6 +298,21 @@ namespace MechMainWindow
 			for (const auto& vp : viewportPrivs)
 			{
 				entry.viewports.append(collectViewportState(vp.second));
+
+				//后处理云图视口：每视口GUI状态白名单快照（工况/帧/变量/图例/磨平/
+				//向量图/截面剖切/云图缓存等）。mPostGUIData 在 PreData，编排方直接
+				//采集，不经参与者接口；视口名全局唯一，文件级单表按名引用。
+				//getGUIDataByViewName 对非后处理视口私有数据不判空，须先限定云图类型
+				if (entry.isPost && vp.second->getViewportType() == MxFunctions::ViewportPost3D)
+				{
+					if (auto* guiData = viewportModel->getGUIDataByViewName(vp.second->getViewportName()))
+					{
+						MxsesGuiDataEntry guiEntry;
+						guiEntry.viewportName = vp.second->getViewportName();
+						guiEntry.guiDataChunk = guiData->serializeSessionState();
+						data.viewportGuiData.append(guiEntry);
+					}
+				}
 			}
 
 			//模型数据chunk（与 mxcae 相同的序列化方式）
@@ -306,6 +323,7 @@ namespace MechMainWindow
 			chunkStream.setVersion(QDataStream::Qt_5_12);
 #endif
 			chunkStream << *viewportModel->getModelData();
+			MechCommon::writeModelExtensionStream(chunkStream, modelID);
 
 			//后处理模型：结果文件路径 + 后处理树云图条目（经参与者采集）
 			if (entry.isPost && postParticipant != nullptr)
@@ -464,7 +482,7 @@ namespace MechMainWindow
 		}
 
 		//全部模型/视口已删除，重置全局ID计数，避免ID无限累加
-		MechModelData::mModelData::resetModelGlobalID();
+		ModelData::mModelData::resetModelGlobalID();
 		mViewportModel::resetViewportGlobalID();
 
 		//视口名 -> 恢复后实际新视口ID 的映射。
@@ -475,6 +493,16 @@ namespace MechMainWindow
 		QList<int> newModelIDs;
 		//后处理模型排队重导入的条目数
 		int queuedPostImports = 0;
+		//每视口后处理GUI状态快照（视口名→chunk；视口名全局唯一，文件级单表
+		//对全部模型通用，协调器按各模型自己的视口名取用）。旧版文件无此块=空表。
+		//不在视口重建时预填：导入收尾链的多条路径靠"新建 guidata 帧号为0→
+		//守卫早退"保护，预填会使它们走到更深处；落回时机由协调器在结果应用的
+		//默认级联之后统一掌握
+		QHash<QString, QByteArray> guiChunks;
+		for (const MxsesGuiDataEntry& guiEntry : data.viewportGuiData)
+		{
+			guiChunks.insert(guiEntry.viewportName, guiEntry.guiDataChunk);
+		}
 
 		//2. 逐模型重建
 		for (const MxsesModelEntry& modelEntry : data.models)
@@ -497,6 +525,7 @@ namespace MechMainWindow
 #endif
 			try {
 				chunkStream >> *viewportModel->getModelData();
+				MechCommon::readModelExtensionStream(chunkStream, newModelID);
 			}
 			catch (...) {
 				mGlobalSignals::getInstance()->outputMessageSig(QString("模型数据反序列化失败： %1").arg(modelEntry.modelName));
@@ -574,7 +603,7 @@ namespace MechMainWindow
 					if (!modelEntry.resultFiles.isEmpty())
 					{
 						postParticipant->queuePostResultImport(newModelID,
-							modelEntry.resultFiles, modelEntry.postItemsChunk);
+							modelEntry.resultFiles, modelEntry.postItemsChunk, guiChunks);
 						++queuedPostImports;
 					}
 				}

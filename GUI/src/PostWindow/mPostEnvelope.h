@@ -10,6 +10,8 @@
 #include <QList>
 #include <QPointer>
 #include <QString>
+using namespace PostData;
+
 
 class QComboBox;
 class QHideEvent;
@@ -27,7 +29,6 @@ using namespace MechMainWindow;
 
 namespace PostData
 {
-	class mPostDataBase;
 }
 
 namespace PostWindow
@@ -90,15 +91,15 @@ namespace PostWindow
 		/** 包络类型选项文案（中英；index 与 DerivedCaseDefinition::envelopeType 对应） */
 		QString trEnvelopeOption(int index) const;
 
-		/** 禁用原因/派生行帧文案（中英，rebuildSources 与错误反馈同源） */
+		/** 禁用原因文案（中英，rebuildSources 与错误反馈同源） */
 		QString trSelfSourceDenied() const;
 		QString trUnconfiguredDenied() const;
-		QString trEnvelopeFrame() const;
+		QString trNotReferenceable() const;
 
 		/** 解析激活后处理视口的结果库（无结果数据保持空来源表） */
 		void resolveContext();
 
-		/** 来源行显示态重建：原生 工况×帧 + 派生定义展开 + 当前定义自身"当前"行 */
+		/** 来源行显示态重建：原生 工况×帧 + 全部派生工况成行 + 当前定义自身"当前"行 */
 		void rebuildSources();
 
 		/*
@@ -143,6 +144,12 @@ namespace PostWindow
 		*/
 		void slot_generateEnvelope();
 
+	/** ui-shot 走查钩子：跑跨类型引用的端到端检查后刷新来源表（检查本体见步序列面板） */
+	void slot_debugDerivedReferenceE2E();
+
+	/** ui-shot 走查钩子：跑全变量物化的端到端检查后刷新来源表（检查本体见步序列面板） */
+	void slot_debugAllVariableE2E();
+
 		/** 全选/取消（原型 lowerAll：可见可选行全切换） */
 		void slot_toggleAll();
 
@@ -162,22 +169,24 @@ namespace PostWindow
 		//来源行显示态（renderTable 的数据源，勾选/系数编辑直写本表）
 		struct SourceRow
 		{
-			QString id;					//原生 "工况|帧"；派生 "derived:<定义id>|0|current"
+			QString id;					//原生 "工况|帧"；派生 "derived:<定义id>|<子行id>"（store::makeDerivedRowId）
 			QString name;				//工况显示名（缺失来源带"（来源不可用）"后缀）
-			QString frame;				//帧文本（派生来源为"0：包络"/"—"）
+			QString frame;				//帧文本（派生来源为"0：包络"/"第 N 步"/"—"）
 			QString scale = QStringLiteral("1");	//缩放系数（保持输入文本）
 			bool enabled = false;		//参与勾选
 			bool isDerived = false;		//派生工况来源（行尾带编辑钮）
 			int derivedId = -1;			//派生来源定义 id
-			bool isCurrent = false;		//当前编辑定义自身行（禁勾）
+			bool isCurrent = false;		//当前编辑定义自身行（禁勾，显示"当前"）
 			bool unconfigured = false;	//未配置派生定义占位行（禁勾，显示"待配置"）
+			bool notReferenceable = false;	//标量运算定义行（禁勾，显示"禁用"）
 			bool missing = false;		//来源已不存在（原 saved 行无当前来源）
-			QString disabledReason;		//禁用原因（当前/待配置/循环或超层）
+			QString disabledReason;		//禁用原因（当前/待配置/禁用/循环或超层）
 		};
 
 	//定义存储：mPostDerivedCaseStore（进程级，按后处理模型实例分桶，批次A0 收敛；
-	//本面板仅消费 kind=Envelope 的定义集，名称域/引用校验/序列化由 store 单一实现）
-	QList<DerivedCaseDefinition> kindDefinitions() const;
+	//来源表列出全部类型的定义，编辑入口 editDefinition 只装载 kind=Envelope；
+	//名称域/引用校验/序列化由 store 单一实现）
+	QList<DerivedCaseDefinition> allDefinitions() const;
 
 	QVBoxLayout*						_mainLayout = nullptr;
 		FoldSection*						_definitionFold = nullptr;	//包络定义
@@ -200,9 +209,10 @@ namespace PostWindow
 		int									_editingId = -1;			//当前编辑定义
 		QList<SourceRow>					_rows;						//当前编辑来源行
 		QString								_nativeQuery;				//搜索词（跨定义保持）
-		int									_storeKey = -1;				//store 桶键（modelDataID；_postDB 有效时随上下文更新）
+		QString								_postName;					//当前结果数据名（corpus 独立桥：q 会话名键；空=无有效上下文）
+		int									_storeKey = -1;				//store 桶键（modelDataID；随上下文更新）
 
-		QPointer<PostData::mPostDataBase>	_postDB;					//当前结果库上下文
+	// X1 件2：db 成员随库族退役删。
 		bool								_rebuilding = false;		//renderTable 信号阻塞标记
 		bool								_langEn = false;
 	};

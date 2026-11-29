@@ -207,7 +207,7 @@ namespace MechMainWindow
                 return;
             QString partName = _geoComboBox->currentText();
 
-            MechModelData::mModelData* modelData = getCVM->getModelData();
+            ModelData::mModelData* modelData = getCVM->getModelData();
             if (!modelData)
             {
                 _geoComboBox->setCurrentIndex(0);
@@ -382,8 +382,9 @@ namespace MechMainWindow
                 delete _listAssignPart->takeItem(_listAssignPart->row(items[i]));
             
             syncListToMeshPanelData(_listAssignPart, _meshPanelData->_list);
-            
-            MechModelData::mModelData* modelData = getCVM->getModelData();            if (!modelData) return;
+
+            auto* modelData = getCVM->getModelData();
+            if (!modelData) return;
 
             mMeshData* meshdata = modelData->getMeshData();
             if (!meshdata) return;
@@ -570,7 +571,7 @@ namespace MechMainWindow
         _geoComboBox->addItem(oldTip.isEmpty() ? QStringLiteral("请选择剖分部件") : oldTip);
         _geoComboBox->setItemData(0, 0, Qt::UserRole - 1); // 禁止选中
 
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData)
         {
             _geoComboBox->setCurrentIndex(0);
@@ -631,7 +632,7 @@ namespace MechMainWindow
         //实体集合
         _listAssignPart->clear();
         {
-            MechModelData::mModelData* modelData = getCVM->getModelData();
+            ModelData::mModelData* modelData = getCVM->getModelData();
             if (modelData)
             {
                 MGeoData::GeoDataBase* geoDatabase = modelData->getGeoData();
@@ -659,7 +660,7 @@ namespace MechMainWindow
     }
     void mSolidMeshPanel::setMeshSize()
     {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData) return;
 
         mMeshData* meshdata = modelData->getMeshData();
@@ -705,5 +706,4 @@ namespace MechMainWindow
     {
         _meshSizeButton->click();
     }
-
 }

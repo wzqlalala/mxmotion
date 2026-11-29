@@ -738,19 +738,6 @@ namespace MechPreData
         widget_ptr->getSelectionContainer()->getSymbolSelectData()->UpdatePickData(SelectionOperate::CLEAR, SymbolSelectionInfoType::Symbol_All, {});
     }
 
-    void ClearPreWidgetPickHighlightKeepData(mxr::CCSMRendWidget* widget_ptr)
-    {
-        if (nullptr == widget_ptr)
-            return;
-        auto highlight_controller = widget_ptr->getHighlightController();
-        if (nullptr == highlight_controller)
-            return;
-        //仅清高亮渲染层（几何+网格），选择容器中的拾取数据保持不变
-        highlight_controller->clearHighlightGeoModel();
-        highlight_controller->clearHighlightMesh();
-        widget_ptr->updatePaint();
-    }
-
     std::vector<int> getPreWidgetSelectPartID(mxr::CCSMRendWidget* w)
     {
 		std::set<int> rel;
@@ -1024,6 +1011,88 @@ namespace MechPreData
         if (!datas.empty())  dst[MxFunctions::PickDataType::Element] = datas;
 
     }
+
+
+	MPREDATA_EXPORT void SaveSelectMemoryData(mxr::CCSMRendWidget* rend, MxFunctions::PickDataType pickFilter, std::unordered_map<MxFunctions::SetType, std::vector<RenderPickResultData>>& dst)
+	{
+		//存储拾取结果
+		std::vector<int>res;
+		std::vector<mxr::MeshSelectInfoData> res2;
+		MxFunctions::SetType settype;
+		switch (pickFilter)
+		{
+		case MxFunctions::PickDataType::None:
+			return;
+		case MxFunctions::PickDataType::GeoPoint:
+		{
+			res = rend->getSelectionContainer()->getGeoSelectData()->getSelectDataByType(mxr::SelectionInfoType::GeoPoint);
+			settype = MxFunctions::SetType::GeoPoint;
+		}
+		break;
+		case MxFunctions::PickDataType::GeoEdge:
+		{
+			res = rend->getSelectionContainer()->getGeoSelectData()->getSelectDataByType(mxr::SelectionInfoType::GeoEdge);
+			settype = MxFunctions::SetType::GeoEdge;
+		}
+		break;
+		case MxFunctions::PickDataType::GeoFace:
+		{
+			res = rend->getSelectionContainer()->getGeoSelectData()->getSelectDataByType(mxr::SelectionInfoType::GeoFace);
+			settype = MxFunctions::SetType::GeoFace;
+		}
+		break;
+		case MxFunctions::PickDataType::GeoSolid:
+		{
+			res = rend->getSelectionContainer()->getGeoSelectData()->getSelectDataByType(mxr::SelectionInfoType::GeoSolid);
+			settype = MxFunctions::SetType::GeoSolid;
+		}
+		break;
+		case MxFunctions::PickDataType::Node:
+		{
+			res2 = rend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshNode);
+			settype = MxFunctions::SetType::Node;
+		}
+		break;
+		case MxFunctions::PickDataType::ElementEdge:
+		{
+			res2 = rend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshLine);
+			settype = MxFunctions::SetType::ElementEdge;
+		}
+		break;
+		case MxFunctions::PickDataType::ElementFace:
+		{
+			res2 = rend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshFace);
+			settype = MxFunctions::SetType::ElementSurface;
+		}
+		break;
+		case MxFunctions::PickDataType::Element:
+		{
+			res2 = rend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshElement);
+			settype = MxFunctions::SetType::Element;
+		}
+		break;
+		case MxFunctions::PickDataType::Part:
+		{
+			res2 = rend->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(mxr::SelectionInfoType::MeshElement);
+			settype = MxFunctions::SetType::Element;
+		}
+		break;
+		default:
+			break;
+		}
+		std::vector<RenderPickResultData> datas;
+		for (auto id : res)
+		{
+			RenderPickResultData data;
+			data.result_id = id;
+			datas.push_back(data);
+		}
+		for (auto meshelem : res2)
+		{
+			datas.push_back(SelectData2ResultData(pickFilter, meshelem));
+		}
+		dst[settype] = datas;
+	}
 
 	MeshSelectInfoData PickData2SelectData(mxr::SelectionInfoType type, const RenderPickResultData& rel)
 	{

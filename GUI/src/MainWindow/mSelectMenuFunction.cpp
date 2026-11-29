@@ -276,9 +276,7 @@ namespace MechMainWindow
 			nodes.push_back(n);
 		}
 		clearHighlight();
-		getCVM->getPreRenderWidget()->getSelectionContainer()
-            ->getMeshSelectData()
-            ->UpdateSelectDataByType(SelectionOperate::ADD, SelectionInfoType::MeshNode, nodes);
+		getCVM->getPreRenderWidget()->getSelectionContainer()->getMeshSelectData()->UpdateSelectDataByType(SelectionOperate::ADD, SelectionInfoType::MeshNode, nodes);
 
 		MechPreData::UpdatePreWidgetHighlight(getCVM->getPreRenderWidget());
 

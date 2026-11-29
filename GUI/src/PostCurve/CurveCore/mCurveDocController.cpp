@@ -577,10 +577,12 @@ namespace PostCurve
 		if (prop == CurveProp::kChartType && value.toInt() == 5
 			&& _document->nodeType(nodeId) == CurveNodeType::Chart)
 			return;
-		//切换图表类型恒成宏：类型属性 + 清理该图表下全部注释（注释按旧图表形态
-		//标注的位置在新形态（如 XY↔复数图双面板）下无意义）+ 骨架协调（固定子
-		//补删/尾部顺序对齐设计图/默认名随类型，见 reconcileChartSkeleton；无可做
-		//项时协调为空）。一次撤销同时恢复类型/注释/骨架/名称
+		//切换图表类型恒成宏：类型属性 + 清理该图表下全部注释与基准线（注释按旧
+		//图表形态标注的位置、基准线的固定 X/Y 值在新形态（如 XY↔复数图双面板/
+		//柱状类目轴）下均无意义，20261124 用户裁定基准线随类型切换一并清理）
+		//+ 骨架协调（固定子补删/尾部顺序对齐设计图/默认名随类型，见
+		//reconcileChartSkeleton；无可做项时协调为空）。一次撤销同时恢复类型/
+		//注释/基准线/骨架/名称
 		if (prop == CurveProp::kChartType
 			&& _document->nodeType(nodeId) == CurveNodeType::Chart)
 		{
@@ -590,7 +592,8 @@ namespace PostCurve
 			const QList<int> annoIds = _document->childNodeIds(nodeId);
 			for (int childId : annoIds)
 			{
-				if (_document->nodeType(childId) == CurveNodeType::Annotation)
+				const CurveNodeType t = _document->nodeType(childId);
+				if (t == CurveNodeType::Annotation || t == CurveNodeType::Baseline)
 					_undoStack->push(new CurveRemoveNodeCommand(_document, childId));
 			}
 			reconcileChartSkeleton(nodeId, oldValue.toInt(), value.toInt());
@@ -611,8 +614,8 @@ namespace PostCurve
 	}
 
 	//图表类型切换的骨架协调（kChartType 宏内调用，结构变更全走命令栈）：
-	//1) 旧声明有而新声明无的固定子类型 → 全部删除（如退出复数删 Phase/YAxis2，
-	//   用户手加的同类型副轴一并删——类型切换本就清空曲线/注释，语义一致）；
+//1) 旧声明有而新声明无的固定子类型 → 全部删除（如退出复数删 Phase/YAxis2，
+//   用户手加的同类型副轴一并删——类型切换本就清空曲线/注释/基准线，语义一致）；
 	//2) 新声明有而图表缺失的固定子类型 → 补建（进入复数补 YAxis2"Phase"，初值
 	//   复制同侧主轴同 addAxisNode；已存在同类型副轴时跳过）；
 	//3) 尾部区（轴/页眉页脚）相对顺序对齐新声明（设计图：复数=Magnitude、Phase、X1）；
@@ -834,6 +837,33 @@ namespace PostCurve
 			n->series.plot3dCols = 0;
 		}
 		emit sig_nodePropertyChanged(curveId, QStringLiteral("data"));
+
+		//三维图色板初始化冻结（R62，**单一接缝**）：plot3dType 只经本函数落模，
+		//全部三维曲线入档路径（新建三维图对话框/定义曲线应用新建并存与绑定
+		//原位更新/瀑布页 Apply 无则新建）都收敛于此——字段为空的 chartType=5
+		//所属图表写入统一初值 Jet（20261120 二次拍板 T62-2：初始色板统一 Jet
+		//与导入顺序/曲线类型无关，第一拍板按类型推导同日退役；
+		//default3DColormapName 单一常量来源）。走 setNodeProperty 命令栈提交，
+		//宏时机按调用方三分（20261120 评审勘误备案：原"瀑布/定义曲线并入宏"
+		//表述失真——仅瀑布真在宏内）：①瀑布页 Apply=接缝在调用方
+		//beginMacro/endMacro 之间→初值并入「新建瀑布曲线」宏一次撤销整体
+		//还原；②定义曲线应用=数据直写在其 endMacro 之后（宏外既有先例）；
+		//③新建三维图对话框=宏先闭合后接缝。②③均宏外自成一条命令，撤销=
+		//字段回到空、重做=初值复位（CurveSetPropertyCommand 存旧新值，redo
+		//直取存量不再按当前曲线类型重推导），行为无损害（rebuild 兜底同观感
+		//+冻结语义完好）。粘贴旁路备案：pasteNode 的 Curve 节点不经本接缝，
+		//字段空时由 rebuild 兜底+载入归一自愈，"入档即冻结"延后，观感始终
+		//正确。字段非空（已初始化/用户改选过）一律短路——此后增删/隐藏/改
+		//类型/撤销重做不再改写（冻结），仅样式页 kColormapName 用户改选才变。
+		//同值短路（空图重复装配等）由 setNodeProperty 自带口径兜底。2D 图表/
+		//非 Chart 父节点静默返回
+		CurveNode* chart = _document->node(_document->parentNodeId(curveId));
+		if (!chart || chart->type != CurveNodeType::Chart
+			|| chart->chart.chartType != 5
+			|| !chart->chart.colormapName.isEmpty())
+			return;
+		setNodeProperty(chart->id, CurveProp::kColormapName,
+			default3DColormapName());
 	}
 
 	void mCurveDocController::set3DCurveProvenance(int curveId, const QString& sourceFile,
@@ -1070,6 +1100,7 @@ namespace PostCurve
 		//静默落图：批量建卡只登记不切页/不激活/不物化（用户当前视图页不动），
 		//结束后恢复常规模式——经信号由视口工厂响应（未连接时空操作，无头安全）
 		emit sig_requestDeferCardActivation(true);
+		const int macroIndexBefore = _undoStack->index();
 		_undoStack->beginMacro(QStringLiteral("添加曲线"));
 
 		int resultPageId = -1;
@@ -1193,7 +1224,12 @@ namespace PostCurve
 		//全部失败：整宏回滚，不留空页/空图残
 		if (created == 0)
 		{
-			_undoStack->undo();
+			//仅当宏确实入栈（栈 index 前进）才回滚自身：宏未入栈（栈实现差异/
+			//禁用态）时盲 undo 回滚的是用户的上一条命令——如刚执行的删除曲线，
+			//被删节点经命令快照重插原地复活（表现为"删除后再导入，已删曲线
+			//重现于树/图例"）。回滚后栈内若残留已撤销宏，由下一次 push 收尾
+			if (_undoStack->index() > macroIndexBefore)
+				_undoStack->undo();
 			return -1;
 		}
 		return resultPageId;

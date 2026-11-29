@@ -1,4 +1,4 @@
-#include "mPostCurveExtract.h"
+﻿#include "mPostCurveExtract.h"
 
 #include <QComboBox>
 #include <QTableWidget>
@@ -25,15 +25,13 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mPhysicalFieldEnum.h"
-#include "mPostDataBase.h"
 #include "mPostDataManager.h"
-#include "mPostModelData.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 #include "mMechGlobalSignals.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "PickCommonFunction.h"
-#include "mPostGeneralPickUp.h"
+#include "mPostGeneralPickUp.h"      //对象选择拾取条工厂（createPickWidget）
 #include "CurveCore/mCurveDocController.h"
 #include "CurveCore/CurveDocument.h"
 #include "CurveView/mCurveViewportFactory.h"
@@ -42,14 +40,24 @@
 #include "PostCurveStruct.h"
 #include "mPostInfoHub.h"
 #include "mPost3DResult.h"
-#include "NativeReadersIO/mIONativeFile.h"
-#include "VtkIO/mIOVtkFile.h"
+
+// P4-b 中稳组 T2（2026-11-17）：曲线提取面板后处理数据读点从旧数据结构
+//（mPostDataBase/mPostModelData 直访）换源到查询接口 q（postbridge::
+// PostCorpusQuery 薄壳，findPostCorpusQuery 发放面领取，全程只读）；工况/
+// 变量/分量/层元数据族与 mxdb 读链主体（时间历程）换 q 即席读（帧循环×
+// valueAt，位移族分流件共享自 mPostCorpusUiHelpers）；native/vtk 与旧格式
+// mxdb 分支留守旧链（该语料无桥会话，q 恒空）。每处换源点旁挂一行影子
+// 探针 PANEL_PROBE 比对新旧值（MXPANEL_SHADOW 开关，收口批统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（值/节点/帧族）
+#include "mPostCorpusUiHelpers.h"        // qCaseGroups/五口帧锚/位移族分流件
 
 #include <algorithm>
+using namespace PostData;
+
 
 using namespace MxFunctions;
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 
 namespace
@@ -178,6 +186,14 @@ namespace
 	mxr::PickFilter pickFilterOf(bool isElement)
 	{
 		return isElement ? mxr::PickFilter::PickMeshElement : mxr::PickFilter::PickMeshNode;
+	}
+
+	//结果在场判定（X1 件 2 db 门退役：旧 _postDB 守卫的 q 接续）——q 会话
+	//有效=已有新链导入结果；拾取启停/空态文案/绘制门等"有库"口径统一走此口
+	bool qResultReady()
+	{
+		const auto q = MIOFile::findPostCorpusQuery(QString());
+		return q && q->valid();
 	}
 }
 
@@ -310,16 +326,16 @@ namespace PostWindow
 		connect(_btnDraw, &QPushButton::clicked, this, &mPostCurveExtractPanel::slot_drawClicked);
 		//拾取条激活/失活收口（云图 slot_objectPickActiveChanged 同口径；勿用
 		//activePickSig——该信号只同步前处理工具栏按钮组，对后处理视口不生效）：
-		//激活=校验后处理上下文（无效立即失活回退）+视口按变量对象类型设节点/单元
-		//拾取过滤器；失活=清过滤器与拾取高亮+恢复工具栏全部拾取类型。收割
-		//（ReadyToReadContainer 连接）、高亮与重入回显（激活时历史数据写回选择容器）
-		//由拾取栈控制器自管
+		//激活=校验后处理上下文（无效立即失活回退；X1 件2：历史版守卫 _postDB 换
+		//qResultReady 结果在场门）+视口按变量对象类型设节点/单元拾取过滤器；失活=
+		//清过滤器与拾取高亮+恢复工具栏全部拾取类型。收割（ReadyToReadContainer
+		//连接）、高亮与重入回显（激活时历史数据写回选择容器）由拾取栈控制器自管
 		connect(_pickController, &mPostPickWidgetController::pickActiveChanged, this,
 			[this](bool active) {
 				REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
 				if (active)
 				{
-					if (postRend == nullptr || postRend->getPostRender() == nullptr || !_postDB)
+					if (postRend == nullptr || postRend->getPostRender() == nullptr || !qResultReady())
 					{
 						_pickController->setPickActive(false);
 						return;
@@ -342,7 +358,7 @@ namespace PostWindow
 		connect(_comboLayout, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index)
 			{
 				setStatus(QString());
-				//目标树仅"现有曲线图"显示；切换先退出拾取态（原型互斥模式），
+				//目标树仅"现有曲线图"显示；切换先退出拾取武装态（原型互斥模式），
 				//进入该选项时刷新曲线模块图表列表（卡片随时增删）
 				_pickController->setPickActive(false);
 				if (index == LayoutExistingXy)
@@ -548,9 +564,10 @@ namespace PostWindow
 		//拾取条可用态/空态文案（云图 slot_chooseObjectType 的失活+displayData+setDefultTip
 		//收口；旧 refreshPickButton/refreshPickCaption 两函数收敛于此）：无变量=退出拾取态
 		//+置灰+清拾取数据（对象类型未定义不可拾取）；有变量=恢复可用+按对象类型设默认
-		//文案（有数据时条内自显计数，tip 仅空态呈现）
+		//文案（有数据时条内自显计数，tip 仅空态呈现）。（X1 件2：历史版 hasVariable 的
+		//_postDB 判定换 qResultReady 结果在场门）
 		if (_pickController == nullptr) return;
-		const bool hasVariable = _postDB && !_curVariable.isEmpty();
+		const bool hasVariable = qResultReady() && !_curVariable.isEmpty();
 		if (!hasVariable)
 		{
 			if (_pickController->isPickActive())
@@ -638,30 +655,27 @@ namespace PostWindow
 		_statusLabel->setVisible(!text.isEmpty());
 	}
 
-	PostData::mPostDataBase* mPostCurveExtractPanel::currentPostDB() const
-	{
-		REBUILD_PostRend* rebuildPostRend = getCVM->getPostRenderWidget();
-		if (rebuildPostRend == nullptr || rebuildPostRend->getPostRender() == nullptr)
-			return nullptr;
-		const QString postname = rebuildPostRend->getPostDataName();
-		if (postname.isEmpty())
-			return nullptr;
-		return getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-	}
+		// X1 件 2：currentPostDB 随 db 库族退役删（调用面已在前批坍缩）。
 
 	void mPostCurveExtractPanel::updateCurveExtractPanel()
 	{
-		_postDB = currentPostDB();
-		//视口拾取数据收割/高亮/重入回显由拾取栈控制器自管（激活时连接视口信号）
+		//视口拾取数据收割/高亮/重入回显由拾取栈控制器自管（原 ReadyToReadContainer
+		//直连随拾取条替换撤除）
 		refreshFromResultData();
 	}
 
-	void mPostCurveExtractPanel::refreshFromResultData()
+void mPostCurveExtractPanel::refreshFromResultData()
+{
+	//目标树取自曲线模块卡片状态（与结果库无关），开面板即刷新一次
+	rebuildTargetTree();
+	//兜底缓存随结果库失效（P4-b T2：合成分量名锚定旧库条目，换库/重导入
+	//后旧合成名不作数，清空待按新库元数据重判）
+	_synthCompoNames.clear();
+	//结果在场门（X1 件 2 db 门退役：旧 !(_postDB) 守卫的 q 接续——q 无会话/
+	//无效=旧"无库清空"空态同口径）
+	const auto q = MIOFile::findPostCorpusQuery(QString());
+	if (!(q && q->valid()))
 	{
-		//目标树取自曲线模块卡片状态（与结果库无关），开面板即刷新一次
-		rebuildTargetTree();
-		if (!_postDB)
-		{
 			_comboCase->blockSignals(true);
 			_comboCase->clear();
 			_comboCase->blockSignals(false);
@@ -676,10 +690,15 @@ namespace PostWindow
 			return;
 		}
 
-		//工况（保持当前选择若仍存在）
-		const QString keepCase = _comboCase->currentText();
-		const QStringList cases = _postDB->getAllCaseNames();
-		_comboCase->blockSignals(true);
+	//工况（保持当前选择若仍存在）
+	// P4-b 中稳组 T2 换源：工况下拉改 qCaseGroups 键表（文件帧聚合、组间
+	// 首见序，与旧 getAllCaseNames 去重顺序一致；派生帧不进分组=旧口过滤
+	// _derived 同口径）。
+	const QString keepCase = _comboCase->currentText();
+	QStringList cases;
+	for (const auto& g : qCaseGroups(*q))
+		cases << g.first;
+	_comboCase->blockSignals(true);
 		_comboCase->clear();
 		_comboCase->addItems(cases);
 		if (cases.contains(keepCase))
@@ -693,7 +712,7 @@ namespace PostWindow
 	void mPostCurveExtractPanel::slot_chooseCase(const QString& text)
 	{
 		setStatus(QString());
-		if (!_postDB || text.isEmpty())
+		if (text.isEmpty())
 		{
 			_comboVariable->blockSignals(true);
 			_comboVariable->clear();
@@ -705,13 +724,29 @@ namespace PostWindow
 			return;
 		}
 
-		//该工况首帧的变量表（曲线提取无帧选择，取首帧代表）
-		QHash<QString, QPair<int, int>> frames;
-		_postDB->getCaseFrameNamesAndIDs(text, frames);
-		int frameId = -1;
-		if (!frames.isEmpty())
-			frameId = frames.constBegin().value().second;
-		const QStringList vars = frameId > 0 ? _postDB->getVariableByFrameID(frameId) : QStringList();
+	//该工况首帧的变量表（曲线提取无帧选择，取首帧代表）
+	// P4-b 中稳组 T2 换源：工况→首帧改 qCaseGroups 组内首帧（组内帧号升序，
+	// 首帧=最小帧号；旧口 getCaseFrameNamesAndIDs 取 QHash 首项、迭代序不定
+	//——组内各帧变量表通常一致，消费差见报告 known-diff）。首帧变量名表改
+	// metadata(f)->variables[].name 直读（旧 getVariableByFrameID 同源镜像）。
+	int frameId = -1;
+	QStringList vars;
+	const auto q = MIOFile::findPostCorpusQuery(QString());
+	if (q && q->valid())
+	{
+		QList<int> frameIds;
+		for (const auto& g : qCaseGroups(*q))
+			if (g.first == text)
+				for (int f : g.second)
+					frameIds.append(f);
+		if (!frameIds.isEmpty())
+		{
+			frameId = frameIds.front();
+			if (const postbridge::FrameMetadata* md = q->frames().metadata(frameId))
+				for (const auto& v : md->variables)
+					vars << QString::fromStdString(v.name);
+		}
+	}
 
 		const QString keepVar = _comboVariable->currentText();
 		_comboVariable->blockSignals(true);
@@ -725,38 +760,66 @@ namespace PostWindow
 		slot_chooseVariable(_comboVariable->currentText());
 	}
 
-	QStringList mPostCurveExtractPanel::composOfVariable(const QString& var)
-	{
-		QStringList compos = _postDB ? _postDB->getVariableCompos(var) : QStringList();
-		if (!compos.isEmpty() || var.isEmpty() || !_postDB)
-			return compos;
+QStringList mPostCurveExtractPanel::composOfVariable(const QString& var)
+{
+	// P4-b 中稳组 T2 换源：查序=metadata 优先→GUI 缓存兜底。metadata 侧取
+	//首个含该变量的活跃帧条目（qFirstVariableEntry，旧五口"全帧扫描首帧
+	//命中"同口径），分量表=条目 compoNames+GUI 侧追加规则（qCompoNamesOf，
+	//与旧 getVariableCompos 逐字同规则：isMag 生效补 Mag、声学三变量补
+	//Pressure、ElementNodalForce 原样）。
+	const auto q = MIOFile::findPostCorpusQuery(QString());
+	const bool qReady = (q && q->valid());
+	const postbridge::FrameVariableMetadata* entry =
+		(qReady && !var.isEmpty()) ? qFirstVariableEntry(*q, var) : nullptr;
+	QStringList compos = (entry != nullptr) ? qCompoNamesOf(*entry) : QStringList();
 
-		//兜底：遍历库内帧信息，同名变量 _compoNames 空且 _nCompo>0 的合成索引名
-		//写回（新链 convertFrameVariables 同款 C0 起；云图/查询等按名读取随之恢复）
-		const QHash<int, QPointer<PostData::mPostModelData>> frames = _postDB->getAllFrameData();
-		for (auto it = frames.constBegin(); it != frames.constEnd(); ++it)
+	if (compos.isEmpty() && !var.isEmpty() && entry != nullptr && entry->compoNames.empty())
+	{
+		//兜底写改道（旧链：把合成 C0..Cn 直接写回 db _frameVars 再重读——GUI
+		//改库数据的写路径，新链不再改库）：旧版 mxdb0 导入链个别变量分量名
+		//空而 nCompo>0（按名索引的一切读取落空），此况按分量数合成 C0..Cn
+		//（convertFrameVariables 新链同款兜底名）落面板缓存 _synthCompoNames，
+		//后续同变量直接命中缓存。锚定首帧命中条目：旧链兜底后重读也是首帧
+		//命中（首帧命中条目分量名空才会走到这里；isMag 生效时上方规则已把
+		//表补成非空、到不了兜底，与旧链 getVariableCompos 先追加后判空同序）。
+		if (_synthCompoNames.contains(var))
 		{
-			PostData::mPostModelData* modelData = it.value();
-			if (modelData == nullptr)
-				continue;
-			QList<PostData::PostVariableInfo>& vars = modelData->_frameInfo._frameVars;
-			for (PostData::PostVariableInfo& vinfo : vars)
+			compos = _synthCompoNames.value(var);
+		}
+		else if (entry->nCompo > 0)
+		{
+			QStringList synth;
+			for (int c = 0; c < entry->nCompo; ++c)
+				synth << QString("C%1").arg(c);
+			compos = qCompoNamesWithGuiRules(var, synth, qMagEffective(*entry));
+			if (!compos.isEmpty())
 			{
-				if (vinfo._varName != var || !vinfo._compoNames.isEmpty() || vinfo._nCompo <= 0)
-					continue;
-				for (int c = 0; c < vinfo._nCompo; ++c)
-					vinfo._compoNames.append(QString("C%1").arg(c));
+				_synthCompoNames.insert(var, compos);
+				MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
+					QString("[曲线提取] 变量 %1 无分量名记录，已按分量数合成 C0..C%2 兜底")
+						.arg(var).arg(compos.size() - 1), false);
 			}
 		}
-		QStringList patched = _postDB->getVariableCompos(var);
-		if (!patched.isEmpty())
-		{
-			MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,
-				QString("[曲线提取] 变量 %1 无分量名记录，已按分量数合成 C0..C%2 兜底")
-					.arg(var).arg(patched.size() - 1), false);
-		}
-		return patched;
 	}
+	return compos;
+}
+
+QStringList mPostCurveExtractPanel::layersOfVariable(const QString& var)
+{
+	// P4-b 中稳组 T2 换源：层表改 q 条目 layerNames 摊平（首见去重）。旧口
+	// getVariableLayer 是首帧命中条目两段层名表拼接后 toSet().toList()（Qt
+	// 集合序不定）——两侧内容一致、顺序可能不同（known-diff：仅序差；调用方
+	// 对表内容消费，slot_chooseVariable/applyLanguageTexts 随后还有 sort）。
+	// q 无会话/未命中=空表。
+	QStringList layers;
+	const auto q = MIOFile::findPostCorpusQuery(QString());
+	const bool qReady = (q && q->valid());
+	const postbridge::FrameVariableMetadata* entry =
+		(qReady && !var.isEmpty()) ? qFirstVariableEntry(*q, var) : nullptr;
+	if (entry != nullptr)
+		layers = qLayerNamesOf(*entry);
+	return layers;
+}
 
 	void mPostCurveExtractPanel::slot_chooseVariable(const QString& text)
 	{
@@ -773,117 +836,40 @@ namespace PostWindow
 			}
 			_pickIds.clear();
 		}
-		_curVariable = text;
-		QStringList components;
-		QStringList layers;
-		if (_postDB && !text.isEmpty())
-		{
-			components = composOfVariable(text);
-			layers = _postDB->getVariableLayer(text);
-			layers.sort();	//云图面板同口径（lnames.sort）
-			_curVarElement = (_postDB->getVariableType(text) == 1);
-		}
+	_curVariable = text;
+	QStringList components;
+	QStringList layers;
+	if (!text.isEmpty())
+	{
+		// P4-b 中稳组 T2 换源：分量表走 composOfVariable（metadata 优先→
+		//缓存兜底）、层表走 layersOfVariable（两函数内部各挂探针）；节点/
+		//单元类型判定改 q 条目 varType 字段（帧锚=首个含该变量的活跃帧，
+		//旧 getVariableType"全帧扫描首帧命中"同口径；未命中取 0=旧口缺省
+		//返回值，节点分支判定与旧口相同）。
+		components = composOfVariable(text);
+		layers = layersOfVariable(text);
+		layers.sort();	//云图面板同口径（lnames.sort）
+		const auto q = MIOFile::findPostCorpusQuery(QString());
+		const bool qReady = (q && q->valid());
+		const postbridge::FrameVariableMetadata* entry =
+			qReady ? qFirstVariableEntry(*q, text) : nullptr;
+		_curVarElement = ((entry != nullptr) ? entry->varType : 0) == 1;
+	}
 		refreshCheckTable(_tableComponent, components, _checkedCompoByVar);
 		refreshCheckTable(_tableLayer, layers, _checkedLayerByVar);
 		refreshPickBar();
 	}
-
-	bool mPostCurveExtractPanel::extractCurvesByFrame(const QString& var,
-		const QList<MIOFile::CurveKey>& keys,
-		MIOFile::mIONativeFile* nativeReader, MIOFile::mIOVtkFile* vtkReader,
-		QStringList& cnames, QHash<QString, QPair<QVector<double>, QVector<double>>>& curves)
-	{
-		//帧序遍历（getAllFrameData 全帧口径同 readTimeVarCurve；X=帧时间）
-		const QHash<int, QPointer<PostData::mPostModelData>> frames = _postDB->getAllFrameData();
-		QList<int> frameNos = frames.keys();
-		std::sort(frameNos.begin(), frameNos.end());
-		if (frameNos.isEmpty())
-			return false;
-
-		//单帧单 key 读取：readVarDatas（层命中取层切片/空跨层平均）→ getComponeValues
-		//→ 实体/壳两层逐 id 平均摊平（查询面板 flattenCompones 同口径）
-		auto flatValuesOf = [&](int frameNo, const MIOFile::CurveKey& key)
-		{
-			QHash<int, double> flat;
-			const bool ok = nativeReader != nullptr
-				? nativeReader->readVarDatas(frameNo, var, key.component, QString(), key.layer)
-				: vtkReader->readVarDatas(frameNo, var, key.component, QString(), key.layer);
-			if (!ok)
-				return flat;
-			PostData::Compones& comp = _postDB->getComponeValues();
-			auto absorb = [&flat](const auto& twoLevel)
-			{
-				for (auto it = twoLevel.cbegin(); it != twoLevel.cend(); ++it)
-				{
-					const auto vals = it.value().values();
-					if (vals.isEmpty())
-						continue;
-					double sum = 0.0;
-					for (double v : vals)
-						sum += v;
-					flat.insert(it.key(), sum / vals.size());
-				}
-			};
-			if (comp.isD)
-			{
-				absorb(comp.dRValue);
-				absorb(comp.dQValue);
-			}
-			else
-			{
-				absorb(comp.fRValue);
-				absorb(comp.fQValue);
-			}
-			return flat;
-		};
-
-		//帧×key 循环收集（cname 同构命名 "Time-{var}_{分量[-层]}-ID{id}" 与 mxdb
-		//分支一致；某帧某 id 缺值不占位，各曲线点数独立）
-		for (int frameNo : frameNos)
-		{
-			PostData::mPostModelData* modelData = frames.value(frameNo);
-			if (modelData == nullptr)
-				continue;
-			const double frameTime = modelData->_frameInfo._frameTime;
-			for (const MIOFile::CurveKey& key : keys)
-			{
-				const QHash<int, double> flat = flatValuesOf(frameNo, key);
-				if (flat.isEmpty())
-					continue;
-				for (int id : _pickIds)
-				{
-					if (!flat.contains(id))
-						continue;
-					const QString cname = QString::fromUtf8("Time-%1_%2-ID%3")
-						.arg(var).arg(key.toString()).arg(id);
-					QPair<QVector<double>, QVector<double>>& c = curves[cname];
-					c.first.append(frameTime);
-					c.second.append(flat.value(id));
-				}
-			}
-		}
-
-		//生成序（id 外层 key 内层，同 mxdb 分支）
-		for (int id : _pickIds)
-			for (const MIOFile::CurveKey& key : keys)
-			{
-				const QString cname = QString::fromUtf8("Time-%1_%2-ID%3")
-					.arg(var).arg(key.toString()).arg(id);
-				if (curves.contains(cname))
-					cnames.append(cname);
-			}
-		return !curves.isEmpty();
-	}
-
 	void mPostCurveExtractPanel::slot_drawClicked()
 	{
 		//校验序与文案按原型 draw click 分支。判定依据取数据侧（变量是否有分量/
 		//层）而非表侧行数：面板打开早于导入收尾时表可能仍空态；此况现场补表
 		//供勾选；变量确无分量（标量）放行——空分量占位生成一条曲线（旧面板口径）
-		const QStringList components = checkedValues(_tableComponent);
-		const QStringList layers = checkedValues(_tableLayer);
-		const QStringList varCompos = _postDB ? composOfVariable(_curVariable) : QStringList();
-		const QStringList varLayers = _postDB ? _postDB->getVariableLayer(_curVariable) : QStringList();
+	const QStringList components = checkedValues(_tableComponent);
+	const QStringList layers = checkedValues(_tableLayer);
+	// P4-b 中稳组 T2 换源：数据侧校验两表改 q（composOfVariable/layersOfVariable，
+	// 各自内部挂探针）
+	const QStringList varCompos = composOfVariable(_curVariable);
+	const QStringList varLayers = layersOfVariable(_curVariable);
 		if (checkableRowCount(_tableComponent) == 0 && !varCompos.isEmpty())
 			refreshCheckTable(_tableComponent, varCompos, _checkedCompoByVar);
 		if (checkableRowCount(_tableLayer) == 0 && !varLayers.isEmpty())
@@ -908,7 +894,8 @@ namespace PostWindow
 				: QString::fromUtf8("请选择已有曲线图视口。"));
 			return;
 		}
-		if (!_postDB)
+		//结果在场门（X1 件 2 db 门退役：旧 _postDB 守卫的 q 接续）
+		if (!qResultReady())
 		{
 			setStatus(_langEn ? QString("No result data in the current post viewport.")
 				: QString::fromUtf8("当前后处理视口无结果数据。"));
@@ -922,86 +909,94 @@ namespace PostWindow
 			return;
 		}
 
-		//提取时间历程数据（全部帧，X=帧时间；无复数选项，cplxForms 传空；
-		//标量变量补空分量占位）。读取分支照查询面板四分支协议（native→vtk→
-		//mxdb 旧→mxdb 新）：native/vtk 数据无 mxdb 变量块（_varByte），readTimeVarCurve
-		//读不出，须逐帧走常驻 reader 的 readVarDatas
-		QStringList compos = components;
-		if (compos.isEmpty())
-			compos << QString();
-		const QString var = _curVariable;
-		const QString pname = _postDB->getFile();
+	//提取时间历程数据（全部帧，X=帧时间；无复数选项，cplxForms 传空；
+	//标量变量补空分量占位）。读取分支照查询面板四分支协议（native→vtk→
+	//mxdb 旧→mxdb 新）：native/vtk 数据无 mxdb 变量块（_varByte），readTimeVarCurve
+	//读不出，须逐帧走常驻 reader 的 readVarDatas
+	QStringList compos = components;
+	if (compos.isEmpty())
+		compos << QString();
+	const QString var = _curVariable;
+	// P4-b 中稳组 T2 留守读点：getFile（结果文件路径）——下方 native/vtk
+	// 常驻 reader 分派、mMxdbThread 旧格式回退与 item.sourceFile 仍消费它
+	//（同 T1 处置：mxdb 新链读值已改 q 即席读，路径只喂留守分支）。
+	const QString pname = QString()   /* X1 件2: db 文件口退役 */;
 
-		MIOFile::CurveKey curveKey;
-		const QList<MIOFile::CurveKey> keys = curveKey.generateCurveKeys(compos, layers, QStringList());
+	MIOFile::CurveKey curveKey;
+	const QList<MIOFile::CurveKey> keys = curveKey.generateCurveKeys(compos, layers, QStringList());
 
 		//曲线名→(X 序列, Y 序列)（native/vtk 分支按曲线独立收集，帧缺失不占位）
 		QStringList cnames;
 		QHash<QString, QPair<QVector<double>, QVector<double>>> curves;
-
-		auto cloudPanel = mPostInfoHub::getInstance()->cloudResultPanel();
-		MIOFile::mIONativeFile* nativeReader = cloudPanel ? cloudPanel->nativeReaderFor(pname) : nullptr;
-		MIOFile::mIOVtkFile* vtkReader = (nativeReader == nullptr && cloudPanel)
-			? cloudPanel->vtkReaderFor(pname) : nullptr;
-		if (nativeReader != nullptr || vtkReader != nullptr)
+		if (true   /* X1 件2: 新格式恒真 */)
 		{
-			if (!extractCurvesByFrame(var, keys, nativeReader, vtkReader, cnames, curves))
+			// P4-b 中稳组 T2 留守读点：getDataFlag（mxdb 新旧格式分派）——真分支
+			//读值已换 q，开关本身仍须旧口判（mMxdbThread 旧格式回退的分派依据）。
+			//
+			// mxdb 新链时间历程：q 即席读主体已抽共享件 extractTimeHistoryCurves
+			//（mPostCorpusUiHelpers；Python 批量命令 API_Curve_ExtractBatch 与本
+			//面板共用同一条读值链）。曲线名 "Time-<变量>_<分量[-层]>-ID<号>" 与
+			//名序（拾取号×组合首见序）逐字保留；X=帧时间（metadata()->
+			// timeOrFreqValue），帧锚定"该帧变量在场"；值键：节点域=连续号（真实号
+			//经 node().continuousId() 换算）、单元域=真实单元号直用；位移族例外
+			//（文档钉死）：valueAt 对 Displacement 族恒空，分流走 node(真实号)
+			// displacement(f) 取 R 部 Vec3 按分量名查槽（共享件 displacementCurveValue，
+			// known-diff H：V 部无口按 0 折算）——口径详注见共享件。
+			const auto q = MIOFile::findPostCorpusQuery(QString());
+			if (q && q->valid())
 			{
-				setStatus(_langEn ? QString("Curve extraction failed.")
-					: QString::fromUtf8("曲线生成失败。"));
-				return;
+				const TimeHistoryResult hist = extractTimeHistoryCurves(
+					*q, var, _pickIds.toList(), keys);
+				cnames = hist.names;
+				for (const QString& cname : cnames)
+					curves.insert(cname, qMakePair(hist.xValues, hist.yValues.value(cname)));
 			}
+			// q 空（无桥会话；新链导入恒登记，理论不可达）：读不到值，curves 空
+			// ——下方 items.isEmpty 分支按"曲线生成失败"提示
+		}
+	else
+	{
+		//mxdb 旧格式（201/202）留守分支：mMxdbThread 旧链原样（该路径无会话
+		//登记，q 恒空——T1b known-gap，先补登记才可迁）
+		QStringList names;
+		QVector<double> xvalues;
+		QHash<QString, QVector<double>> yvaluesD;
+		QHash<QString, QVector<float>> yvaluesF;
+		MIOFile::mMxdbThread reader(pname, this);
+		reader.readTimeVarCurve(pname, var, keys, _pickIds, names, xvalues, yvaluesD, yvaluesF);
+
+		//float→double 归一（getCurveDatas 口径）
+		QHash<QString, QVector<double>> yval;
+		if (!yvaluesD.isEmpty())
+		{
+			yval = yvaluesD;
 		}
 		else
 		{
-			//mxdb 链路（旧"时间-变量曲线"双分流，一次读全部帧）
-			QStringList names;
-			QVector<double> xvalues;
-			QHash<QString, QVector<double>> yvaluesD;
-			QHash<QString, QVector<float>> yvaluesF;
-			if (_postDB->getDataFlag())
+			for (auto it = yvaluesF.constBegin(); it != yvaluesF.constEnd(); ++it)
 			{
-				MIOFile::mIMxdbFile1 reader;
-				reader.readTimeVarCurve(pname, var, keys, _pickIds, names, xvalues, yvaluesD);
-			}
-			else
-			{
-				MIOFile::mMxdbThread reader(pname, _postDB, this);
-				reader.readTimeVarCurve(pname, var, keys, _pickIds, names, xvalues, yvaluesD, yvaluesF);
-			}
-
-			//float→double 归一（getCurveDatas 口径）
-			QHash<QString, QVector<double>> yval;
-			if (!yvaluesD.isEmpty())
-			{
-				yval = yvaluesD;
-			}
-			else
-			{
-				for (auto it = yvaluesF.constBegin(); it != yvaluesF.constEnd(); ++it)
-				{
-					QVector<double> dv;
-					dv.reserve(it.value().size());
-					for (float v : it.value())
-						dv.append(static_cast<double>(v));
-					yval.insert(it.key(), dv);
-				}
-			}
-
-			//mxdb 两条实现 cname 同格式，按同构构造映射（X 为全帧共享序列）
-			for (int id : _pickIds)
-			{
-				for (const MIOFile::CurveKey& key : keys)
-				{
-					const QString cname = QString::fromUtf8("Time-%1_%2-ID%3")
-						.arg(var).arg(key.toString()).arg(id);
-					if (!yval.contains(cname))
-						continue;
-					cnames.append(cname);
-					curves.insert(cname, qMakePair(xvalues, yval.value(cname)));
-				}
+				QVector<double> dv;
+				dv.reserve(it.value().size());
+				for (float v : it.value())
+					dv.append(static_cast<double>(v));
+				yval.insert(it.key(), dv);
 			}
 		}
+
+		//mxdb 两条实现 cname 同格式，按同构构造映射（X 为全帧共享序列）
+		for (int id : _pickIds)
+		{
+			for (const MIOFile::CurveKey& key : keys)
+			{
+				const QString cname = QString::fromUtf8("Time-%1_%2-ID%3")
+					.arg(var).arg(key.toString()).arg(id);
+				if (!yval.contains(cname))
+					continue;
+				cnames.append(cname);
+				curves.insert(cname, qMakePair(xvalues, yval.value(cname)));
+			}
+		}
+	}
 
 		//组装（两分支共用；分组键=分量、对象=节点/单元号、来源五元组）
 		QList<PostCurve::CurveBatchItem> items;
@@ -1129,15 +1124,17 @@ namespace PostWindow
 
 		_btnDraw->setText(_langEn ? QString("Draw") : QString::fromUtf8("绘制"));
 
-		//表格/拾取/目标树按当前上下文重刷（空态与对象类型文案随语言）
-		QStringList components;
-		QStringList layers;
-		if (_postDB && !_curVariable.isEmpty())
-		{
-			components = composOfVariable(_curVariable);
-			layers = _postDB->getVariableLayer(_curVariable);
-			layers.sort();
-		}
+	//表格/拾取/目标树按当前上下文重刷（空态与对象类型文案随语言）
+	// P4-b 中稳组 T2 换源：分量/层表改 q（composOfVariable/layersOfVariable，
+	// 内部各挂探针；语言切换刷新语义不变）
+	QStringList components;
+	QStringList layers;
+	if (!_curVariable.isEmpty())
+	{
+		components = composOfVariable(_curVariable);
+		layers = layersOfVariable(_curVariable);
+		layers.sort();
+	}
 		refreshCheckTable(_tableComponent, components, _checkedCompoByVar);
 		refreshCheckTable(_tableLayer, layers, _checkedLayerByVar);
 		refreshPickBar();

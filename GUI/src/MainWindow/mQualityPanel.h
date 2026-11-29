@@ -1062,6 +1062,12 @@ namespace MechMainWindow
         void chooseAllCheckBox();
         //清空选择
         void clearAllCheckBox();
+        //单表全选/清空（各选项表表尾按钮用）
+        void setTableChecked(QTableWidget* table, bool checked);
+        //对检查出的不合格单元执行网格光滑优化，优化后重新检查并刷新高亮
+        void optimize();
+        //Sliver 专项优化（removeSliver 调度语义：最差优先 + 提交即重排 + Perturb/Flip/Exude）
+        void optimizeSliver();
 
 		//更新面板
 		void editMeshPanel(int meshId);
@@ -1073,6 +1079,8 @@ namespace MechMainWindow
         void setTableEnable();
         //计算最大最小、平均值
         void setTableMaxMin();
+        //按面板阈值筛选不合格单元并在视口中高亮
+        void highlightBadElements();
 
         void setWedge(MechMainWindow::QualityMaxMin& qualityMaxMin);
 
@@ -1091,7 +1099,7 @@ namespace MechMainWindow
 	private:
 		//全局尺寸
 
-        QualityCheckContext* ctx;
+        QualityCheckContext* ctx = nullptr;
 		vector<RenderPickResultData> MeshIDs;
         QComboBox* shapeBox;
         QComboBox* standardBox;
@@ -1103,6 +1111,20 @@ namespace MechMainWindow
         QCheckBox* hex;
         QCheckBox* wedge;
         QCheckBox* pyramid;
+
+        // 优化仅对四面体（sliver 优化器）有意义，勾选"四面体"时才显示
+        QPushButton* optimizeBtn = nullptr;
+        QPushButton* applyBtn = nullptr;
+        QWidget* optimizeGap = nullptr;  // 优化隐藏时顶左半格的占位，保检查按钮位置不动
+
+        // 优化按钮槽位显隐：显示时优化占左半格，隐藏时占位顶位，
+        // 检查按钮恒在右半格，位置不随显隐变化
+        void syncOptimizeSlot(bool showOptimize);
+
+        // 隐藏优化按钮时检查按钮保持"优化+检查并排"时的宽度不变：
+        // 首次布局后采样并排态检查按钮实际宽度并锁死（以勾选四面体时为准）
+        void updateApplyBtnWidth();
+        bool m_applyBtnWidthLocked = false;  // 并排态宽度采样完成标志
 
         std::vector<QString> sizeMap =
         { {"边长比"},{"长度"},{"纵横比"}, {"Frobenius纵横比"},{"半径比"},

@@ -1,4 +1,5 @@
 ﻿#include "mOtherFunction.h"
+#include "mPostCorpusUiHelpers.h"   // qDbByName 过渡折回（X1 1c；1d 末随 db 消亡）
 //#include "mPostProbe.h"
 //
 //#include <QFormLayout>
@@ -105,7 +106,7 @@
 //    void mPostProbePanel::updateProbePanel(int caseid)
 //    {
 //        // 更新变量数据
-//        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
+//        _postDB = qDbByName(caseid);
 //        if (_postDB == nullptr)
 //            return;
 //
@@ -179,7 +180,7 @@
 //        }
 //        QString postname1 = _postRend->getPostDataName();
 //        //mDataPost1* _postData = mIOFileManager::getInstance()->getDataPostFromName(postname1);
-//        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname1);
+//        _postDB = qDbByName(postname1);
 //
 //        if (_postRend == nullptr || _postDB == nullptr)
 //        {
@@ -355,7 +356,7 @@
 //        if (lis.size() != 2)
 //            return;
 //
-//        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(lis[0]);
+//        _postDB = qDbByName(lis[0]);
 //        if (_postDB == nullptr)
 //        {
 //            return;
@@ -386,7 +387,7 @@
 //        //}
 //        QString postName = _postRend->getPostDataName();
 //        //mDataPost1* _postData = mIOFileManager::getInstance()->getDataPostFromName(postName);
-//        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
+//        _postDB = qDbByName(postName);
 //        QStringList cNames = _postDB->getVariableCompos(varName);
 //        //获取该变量的层
 //        QStringList lNames = _postDB->getVariableLayer(varName);
@@ -428,7 +429,7 @@
 //        //{
 //        //	return;
 //        //}
-//        _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
+//        _postDB = qDbByName(postname);
 //        if (_postDB == nullptr)
 //        {
 //            return;
@@ -698,7 +699,7 @@
 //            QString postName = postRend->getPostDataName();
 //            if (_curViewName != viewName)
 //            {
-//                _postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
+//                _postDB = qDbByName(postName);
 //                if (_postDB == nullptr)
 //                {
 //                    return;

@@ -10,9 +10,9 @@ using PostWindow::mPostDerivedCaseStore;
 /*
 * mPostDerivedCaseStore 无头回归（批次A0 新增；纯数据类无 QObject/UI 依赖）：
 * 覆盖 定义CRUD与id发号 / 名称空间（查重递增、跨kind共用） / 引用校验
-* （环/两层上限/引用缺失/草稿模拟） / 展开（顺序保留、比例乘积、不合并同帧、
-* 深度与系数防御） / 序列化往返（id计数器抬升） / 删除引用拦截 / 模型桶回收 /
-* 变更通知。
+* （环/两层上限/引用缺失/草稿模拟/标量禁引用） / 派生来源行枚举（四种类型的
+* 行数、行号、帧文本、状态） / 派生行号拼装与解析往返 / 序列化往返
+* （id计数器抬升） / 删除引用拦截 / 模型桶回收 / 变更通知。
 */
 class tst_mPostDerivedCaseStore : public QObject
 {
@@ -25,10 +25,12 @@ private slots:
 	void crudAndIdIssuing();
 	//——名称空间：默认命名查重递增 / 跨 kind 共用一名域——
 	void nameSpace();
-	//——引用校验：环 / 两层上限 / 引用缺失 / 草稿模拟——
+	//——引用校验：环 / 两层上限 / 引用缺失 / 草稿模拟 / 标量禁引用——
 	void referenceChecks();
-	//——展开：顺序与比例 / 同帧不合并 / 防御路径——
-	void expansion();
+	//——派生来源行枚举：四种类型的行数、行号、帧文本、状态——
+	void derivedSourceItems();
+	//——派生行号拼装与解析往返——
+	void derivedRowIdRoundTrip();
 	//——序列化往返 + 恢复后发号不撞——
 	void serializeRoundTrip();
 	//——删除引用拦截 / 模型桶回收 / 变更通知——
@@ -185,57 +187,161 @@ void tst_mPostDerivedCaseStore::referenceChecks()
 	defY = store.definitions(3).at(1);  defY.rows << yRefX;
 	QList<DerivedCaseDefinition> cycleDefs = { defX, defY };
 	QCOMPARE(mPostDerivedCaseStore::checkReferences(cycleDefs, -1, {}), RefErr::Cycle);
+
+	//标量运算不允许被引用：存量引用、草稿引用、候选引用三个入口都拒绝
+	DerivedCaseDefinition defS = makeDef(DerivedCaseKind::Scalar, QStringLiteral("S"));
+	defS.rows << nativeRow(QStringLiteral("CaseA"), QStringLiteral("f1"));
+	defS.configured = true;
+	const int idS = store.appendDefinition(12, defS);
+	const int idT = store.appendDefinition(12, makeDef(DerivedCaseKind::Steps, QStringLiteral("T")));
+	DerivedSourceRow refS;
+	refS.isDerived = true;
+	refS.derivedId = idS;
+	DerivedCaseDefinition defU = makeDef(DerivedCaseKind::Envelope, QStringLiteral("U"));
+	defU.rows << refS;   //存量集里带标量引用（旧会话或手工载荷）
+	store.appendDefinition(12, defU);
+	QList<DerivedCaseDefinition> scalarDefs = store.definitions(12);
+	QCOMPARE(mPostDerivedCaseStore::checkReferences(scalarDefs, -1, {}), RefErr::ScalarNotReferenceable);
+	QCOMPARE(mPostDerivedCaseStore::checkReferences(scalarDefs, idT, { idS }), RefErr::ScalarNotReferenceable);
+	QCOMPARE(mPostDerivedCaseStore::checkReferences(scalarDefs, idT, {}, idS), RefErr::ScalarNotReferenceable);
+	//编辑中定义不在集合里时，候选目标同样要判
+	QCOMPARE(mPostDerivedCaseStore::checkReferences(scalarDefs, -1, {}, idS), RefErr::ScalarNotReferenceable);
 }
 
-void tst_mPostDerivedCaseStore::expansion()
+void tst_mPostDerivedCaseStore::derivedSourceItems()
 {
 	mPostDerivedCaseStore& store = mPostDerivedCaseStore::instance();
-	typedef mPostDerivedCaseStore::ReferenceError RefErr;
+	typedef mPostDerivedCaseStore::DerivedSourceItem Item;
+	typedef Item::State State;
 
-	//A：两原生行（同帧重复出现=两个独立步骤，禁止合并）×系数
+	//A：步序列两行
 	DerivedCaseDefinition defA = makeDef(DerivedCaseKind::Steps, QStringLiteral("A"));
 	defA.rows << nativeRow(QStringLiteral("CaseA"), QStringLiteral("f1"), QStringLiteral("2"));
-	defA.rows << nativeRow(QStringLiteral("CaseA"), QStringLiteral("f1"), QStringLiteral("0.5"));
-	defA.rows << nativeRow(QStringLiteral("CaseB"), QStringLiteral("f0"));
-	const int idA = store.appendDefinition(4, defA);
+	defA.rows << nativeRow(QStringLiteral("CaseB"), QStringLiteral("f3"));
+	defA.configured = true;
+	const int idA = store.appendDefinition(20, defA);
+	//B：线性叠加
+	DerivedCaseDefinition defB = makeDef(DerivedCaseKind::Superposition, QStringLiteral("B"));
+	DerivedSourceRow b1 = nativeRow(QStringLiteral("CaseA"), QStringLiteral("1"));
+	b1.id = QStringLiteral("7");
+	b1.frameId = 7;
+	defB.rows << b1;
+	defB.configured = true;
+	const int idB = store.appendDefinition(20, defB);
+	//C：包络
+	DerivedCaseDefinition defC = makeDef(DerivedCaseKind::Envelope, QStringLiteral("C"));
+	defC.rows << nativeRow(QStringLiteral("CaseA"), QStringLiteral("f2"));
+	defC.configured = true;
+	const int idC = store.appendDefinition(20, defC);
+	//D：未配置步序列；E：未配置包络
+	const int idD = store.appendDefinition(20, makeDef(DerivedCaseKind::Steps, QStringLiteral("D")));
+	const int idE = store.appendDefinition(20, makeDef(DerivedCaseKind::Envelope, QStringLiteral("E")));
+	//S：标量运算
+	DerivedCaseDefinition defS = makeDef(DerivedCaseKind::Scalar, QStringLiteral("S"));
+	defS.rows << nativeRow(QStringLiteral("CaseA"), QStringLiteral("f1"));
+	defS.configured = true;
+	const int idS = store.appendDefinition(20, defS);
 
-	//B：引用 A ×3 + 自有原生行 ×1
-	DerivedCaseDefinition defB = makeDef(DerivedCaseKind::Steps, QStringLiteral("B"));
-	DerivedSourceRow refA;
-	refA.isDerived = true;
-	refA.derivedId = idA;
-	refA.scale = QStringLiteral("3");
-	DerivedSourceRow own = nativeRow(QStringLiteral("CaseC"), QStringLiteral("f9"), QStringLiteral("-1"));
-	defB.rows << refA << own;
-	const int idB = store.appendDefinition(4, defB);
+	const QList<DerivedCaseDefinition> defs = store.definitions(20);
+	QCOMPARE(defs.size(), 6);
 
-	QList<mPostDerivedCaseStore::ExpandedSource> out;
-	RefErr err = RefErr::None;
-	QVERIFY(mPostDerivedCaseStore::expandDefinition(store.definitions(4), idB, &out, &err));
-	QCOMPARE(err, RefErr::None);
-	//顺序保留 + 比例乘积 + 同帧不合并（A 的两行 f1 分别为 2×3 与 0.5×3）
-	QCOMPARE(out.size(), 4);
-	QCOMPARE(out.at(0).caseName, QStringLiteral("CaseA"));
-	QCOMPARE(out.at(0).frameName, QStringLiteral("f1"));
-	QCOMPARE(out.at(0).scale, 6.0);
-	QCOMPARE(out.at(1).frameName, QStringLiteral("f1"));
-	QCOMPARE(out.at(1).scale, 1.5);
-	QCOMPARE(out.at(2).caseName, QStringLiteral("CaseB"));
-	QCOMPARE(out.at(2).scale, 3.0);
-	QCOMPARE(out.at(3).caseName, QStringLiteral("CaseC"));
-	QCOMPARE(out.at(3).scale, -1.0);
+	//无编辑中定义：按定义序成行，步序列每步一行
+	const QList<Item> items = mPostDerivedCaseStore::derivedSourceItems(defs, -1, false);
+	QCOMPARE(items.size(), 7);
+	QCOMPARE(items.at(0).defId, idA);
+	QCOMPARE(items.at(0).name, QStringLiteral("A"));
+	QCOMPARE(items.at(0).rowId, mPostDerivedCaseStore::makeDerivedRowId(idA, QStringLiteral("CaseA|f1")));
+	QCOMPARE(items.at(0).frame, QString::fromUtf8("第 1 步"));
+	QCOMPARE(items.at(0).state, State::Normal);
+	QCOMPARE(items.at(1).defId, idA);
+	QCOMPARE(items.at(1).rowId, mPostDerivedCaseStore::makeDerivedRowId(idA, QStringLiteral("CaseB|f3")));
+	QCOMPARE(items.at(1).frame, QString::fromUtf8("第 2 步"));
+	QCOMPARE(items.at(2).defId, idB);
+	QCOMPARE(items.at(2).rowId, mPostDerivedCaseStore::makeDerivedRowId(idB, QStringLiteral("0")));
+	QCOMPARE(items.at(2).frame, QString::fromUtf8("0：线性叠加"));
+	QCOMPARE(items.at(2).state, State::Normal);
+	QCOMPARE(items.at(3).defId, idC);
+	QCOMPARE(items.at(3).frame, QString::fromUtf8("0：包络"));
+	QCOMPARE(items.at(3).state, State::Normal);
+	QCOMPARE(items.at(4).defId, idD);
+	QCOMPARE(items.at(4).rowId, mPostDerivedCaseStore::makeDerivedRowId(idD, QStringLiteral("0")));
+	QCOMPARE(items.at(4).frame, QString::fromUtf8("—"));
+	QCOMPARE(items.at(4).state, State::Unconfigured);
+	QCOMPARE(items.at(5).defId, idE);
+	QCOMPARE(items.at(5).frame, QString::fromUtf8("0：包络"));
+	QCOMPARE(items.at(5).state, State::Unconfigured);
+	QCOMPARE(items.at(6).defId, idS);
+	QCOMPARE(items.at(6).rowId, mPostDerivedCaseStore::makeDerivedRowId(idS, QStringLiteral("0")));
+	QCOMPARE(items.at(6).frame, QString::fromUtf8("0：标量运算"));
+	QCOMPARE(items.at(6).state, State::NotReferenceable);
 
-	//引用缺失
-	QVERIFY(!mPostDerivedCaseStore::expandDefinition(store.definitions(4), 999, &out, &err));
-	QCOMPARE(err, RefErr::MissingTarget);
-	QVERIFY(out.isEmpty());   //失败清空
+	//英文帧文本
+	const QList<Item> itemsEn = mPostDerivedCaseStore::derivedSourceItems(defs, -1, true);
+	QCOMPARE(itemsEn.size(), 7);
+	QCOMPARE(itemsEn.at(0).frame, QStringLiteral("Step 1"));
+	QCOMPARE(itemsEn.at(2).frame, QStringLiteral("0：Superposition"));
+	QCOMPARE(itemsEn.at(3).frame, QStringLiteral("0：Envelope"));
+	QCOMPARE(itemsEn.at(4).frame, QString::fromUtf8("—"));
+	QCOMPARE(itemsEn.at(6).frame, QStringLiteral("0：Scalar"));
 
-	//系数非法（非有限数值文本）
-	DerivedCaseDefinition defBad = makeDef(DerivedCaseKind::Steps, QStringLiteral("Bad"));
-	defBad.rows << nativeRow(QStringLiteral("CaseA"), QStringLiteral("f1"), QStringLiteral("abc"));
-	const int idBad = store.appendDefinition(4, defBad);
-	QVERIFY(!mPostDerivedCaseStore::expandDefinition(store.definitions(4), idBad, &out, &err));
-	QCOMPARE(err, RefErr::InvalidScale);
+	//编辑中的已配置定义：自身收成一行"当前"，其余行不变
+	const QList<Item> editA = mPostDerivedCaseStore::derivedSourceItems(defs, idA, false);
+	QCOMPARE(editA.size(), 6);
+	QCOMPARE(editA.at(0).defId, idA);
+	QCOMPARE(editA.at(0).rowId, mPostDerivedCaseStore::makeDerivedRowId(idA, QStringLiteral("current")));
+	QCOMPARE(editA.at(0).frame, QString::fromUtf8("—"));
+	QCOMPARE(editA.at(0).state, State::Current);
+	QCOMPARE(editA.at(1).defId, idB);
+	QCOMPARE(editA.at(5).state, State::NotReferenceable);
+
+	//编辑中的未配置定义同理
+	const QList<Item> editD = mPostDerivedCaseStore::derivedSourceItems(defs, idD, false);
+	QCOMPARE(editD.size(), 7);
+	QCOMPARE(editD.at(4).defId, idD);
+	QCOMPARE(editD.at(4).state, State::Current);
+
+	//编辑中的标量定义：同样显示为"当前"
+	const QList<Item> editS = mPostDerivedCaseStore::derivedSourceItems(defs, idS, false);
+	QCOMPARE(editS.at(6).state, State::Current);
+
+	QVERIFY(mPostDerivedCaseStore::derivedSourceItems({}, -1, false).isEmpty());
+}
+
+void tst_mPostDerivedCaseStore::derivedRowIdRoundTrip()
+{
+	//子行 id 含 '|'（原生行 "工况|帧"、嵌套的派生行）原样往返
+	const QString nested = QStringLiteral("CaseA|f3");
+	const QString rowId = mPostDerivedCaseStore::makeDerivedRowId(42, nested);
+	QCOMPARE(rowId, QStringLiteral("derived:42|CaseA|f3"));
+	int defId = 0;
+	QString refRowId;
+	QVERIFY(mPostDerivedCaseStore::parseDerivedRowId(rowId, &defId, &refRowId));
+	QCOMPARE(defId, 42);
+	QCOMPARE(refRowId, nested);
+
+	const QString inner = mPostDerivedCaseStore::makeDerivedRowId(7, QStringLiteral("derived:5|CaseB|f0"));
+	QVERIFY(mPostDerivedCaseStore::parseDerivedRowId(inner, &defId, &refRowId));
+	QCOMPARE(defId, 7);
+	QCOMPARE(refRowId, QStringLiteral("derived:5|CaseB|f0"));
+
+	QVERIFY(mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:7|0"), &defId, &refRowId));
+	QCOMPARE(defId, 7);
+	QCOMPARE(refRowId, QStringLiteral("0"));
+	QVERIFY(mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:7|current"), &defId, &refRowId));
+	QCOMPARE(refRowId, QStringLiteral("current"));
+
+	//原生行号、残缺行号、非法 id 都拒绝，且不改动出参
+	defId = 99;
+	refRowId = QStringLiteral("keep");
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("CaseA|f1"), &defId, &refRowId));
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:abc|0"), &defId, &refRowId));
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:0|0"), &defId, &refRowId));
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:5"), &defId, &refRowId));
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:5|"), &defId, &refRowId));
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QStringLiteral("derived:"), &defId, &refRowId));
+	QVERIFY(!mPostDerivedCaseStore::parseDerivedRowId(QString(), &defId, &refRowId));
+	QCOMPARE(defId, 99);
+	QCOMPARE(refRowId, QStringLiteral("keep"));
 }
 
 void tst_mPostDerivedCaseStore::serializeRoundTrip()

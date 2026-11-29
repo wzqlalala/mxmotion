@@ -11,8 +11,6 @@
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mPostDataManager.h"
-#include "mPostDataBase.h"
-#include "mPostModelData.h"
 #include "mPhysicalFieldEnum.h"
 
 //样式常量同 mPostExplodePanel"选择部件"字段（kCtrlBorder/kMuted），两处保持同款
@@ -29,22 +27,8 @@ namespace
         auto* model = vm->getCurrentViewportModel();
         if (model == nullptr) return {};
         auto* data = model->getModelData();
-        if (data == nullptr) return {};
-        auto db = data->getManager<PostData::mPostDataManager>(MxFunctions::Physical_Post).getPostDatabase();
-        if (db.isNull()) return {};
-
-        QPointer<PostData::mPostModelData> modelData = db->getModelData(1);
-        QVector<QPair<int, QString>> parts;
-        const QVector<int> partIds = db->getAllPartId();
-        parts.reserve(partIds.size());
-        for (int id : partIds)
-        {
-            QString name = modelData ? modelData->getPartNameByPartId(id) : QString();
-            if (name.isEmpty())
-                name = QString("Part_%1").arg(id);
-            parts.append({ id, name });
-        }
-        return parts;
+        // X1 件2：部件作用域场读数源（db）随库族退役断供，本函数坍缩空表（X2 手测）。
+        return {};
     }
 }
 
@@ -87,10 +71,15 @@ namespace PostWindow
 		static const char* enPart[] = { "Currently Displayed", "All Parts", "By Set", "By Material", "By Property" };
 		static const char* cnUnit[] = { "当前显示", "所有单元", "单元集合" };
 		static const char* enUnit[] = { "Currently Displayed", "All Elements", "By Element Set" };
-		const bool unit = (objectType == 0);
-		const int last = unit ? 2 : 4;
+		//2026-11-20 向量图对象选择加节点项：节点三档同单元结构（仅"所有节点"差异）
+		static const char* cnNode[] = { "当前显示", "所有节点", "节点集合" };
+		static const char* enNode[] = { "Currently Displayed", "All Nodes", "By Node Set" };
+		const bool part = (objectType == 1);
+		const int last = part ? 4 : 2;
+		const char* const* cn = part ? cnPart : (objectType == 0 ? cnUnit : cnNode);
+		const char* const* en = part ? enPart : (objectType == 0 ? enUnit : enNode);
 		if (index < 0 || index > last) index = last;
-		return QString((lang == 0 ? (unit ? cnUnit : cnPart) : (unit ? enUnit : enPart))[index]);
+		return QString((lang == 0 ? cn : en)[index]);
 	}
 
 	QString mPostPartScopeField::scopeText() const
@@ -111,11 +100,12 @@ namespace PostWindow
 
 	void mPostPartScopeField::setObjectType(int type)
 	{
-		if (type != 0 && type != 1) type = 1;
+		//2=节点（2026-11-20 向量图加节点项；三档范围同单元）；非法值回部件
+		if (type < 0 || type > 2) type = 1;
 		if (type == _objectType) return;
 		_objectType = type;
 
-		//越界范围回退到该类型末项（部件的通过材料/通过属性在单元下无对应）
+		//越界范围回退到该类型末项（部件的通过材料/通过属性在单元/节点下无对应）
 		if (_scope >= optionCount())
 			_scope = optionCount() - 1;
 

@@ -1,26 +1,66 @@
 #include "mDatum3DPage.h"
 #include "../CurveCore/CurveDocument.h"
 #include "../CurveCore/mCurveDocController.h"
+#include "../CurveCore/mDatumSectionCore.h"   //R60 平面切割核心（T60-1 产出：三维曲线交点/网格切片）
 #include "../CurveView/mCurveViewportFactory.h"   //currentChartId/sig_currentChartChanged（宿主挂载链零改动口径下页面自刷上下文）
+#include "../CurveView/m3DChartView.h"   //queryAxis3DDisplayRange：法向轴当前生效显示范围（滑条上下限）
 #include "../CurveWidgets/mCurveEditorWidgets.h"   //mCurveColorButton/mCurveCheckBox/createCurveDoubleSpin 行工厂
 
 //QT
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QHideEvent>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QPushButton>
 #include <QUndoStack>
 #include <QVBoxLayout>
 
+#include <cmath>
+
 namespace PostCurve
 {
 	namespace
 	{
+		//滑条格位落点去二进制累计噪声（下限+k×格距 的浮点误差型）：取 9 位
+		//小数，远细于坐标框 4 位显示精度
+		double roundStepValue(double v)
+		{
+			return std::round(v * 1e9) / 1e9;
+		}
+
+		//滑条格数封顶：QSlider 取值为 int，范围/增量过大时防溢出（封顶后每格
+		//距离变粗为 范围/封顶格数）
+		const qint64 kStepCap = 10000000;
+
+		//移动增量值框：4 位小数精度（可填 0.0001 细步），回显去尾随 0——设计稿
+		//口径"0.1"而非"0.1000"（仅显示层裁剪，解析仍按 decimals）
+		class StepSpin : public QDoubleSpinBox
+		{
+		public:
+			explicit StepSpin(QWidget* parent = nullptr) : QDoubleSpinBox(parent) {}
+
+		protected:
+			QString textFromValue(double value) const override
+			{
+				QString text = QDoubleSpinBox::textFromValue(value);
+				const QChar dot = locale().decimalPoint();
+				if (!text.contains(dot))
+					return text;
+				while (text.endsWith(QLatin1Char('0')))
+					text.chop(1);
+				if (text.endsWith(dot))
+					text.chop(1);
+				return text;
+			}
+		};
+
 		QVBoxLayout* pageLayout(QWidget* host)
 		{
 			QVBoxLayout* layout = new QVBoxLayout(host);
@@ -49,28 +89,6 @@ namespace PostCurve
 		{
 			btn->setMinimumWidth(1);
 			btn->setStyleSheet(QStringLiteral("QPushButton { padding-left: 2px; padding-right: 2px; }"));
-		}
-
-		//置灰占位按钮（构造即禁用，不连 commit/信号、不进回填；R31/R37 同款，
-		//自身样式表兜底置灰观感）
-		QPushButton* frozenButton(const QString& text, QWidget* parent)
-		{
-			QPushButton* btn = new QPushButton(text, parent);
-			btn->setEnabled(false);
-			btn->setStyleSheet(QStringLiteral(
-				"QPushButton { padding-left: 2px; padding-right: 2px; }"
-				"QPushButton:disabled { background-color:#F5F7FA; color:#A8ABB2; border-color:#E4E7ED; }"));
-			btn->setMinimumWidth(1);
-			return btn;
-		}
-
-		//置灰占位下拉（构造即禁用固定值，不进回填）
-		QComboBox* frozenCombo(const QString& text, QWidget* parent)
-		{
-			QComboBox* combo = new QComboBox(parent);
-			combo->addItem(text);
-			combo->setEnabled(false);
-			return combo;
 		}
 
 		//一行双控件容器（mAnnotation3DPropPage::pairRow 同款：第二控件占满余宽）
@@ -102,6 +120,21 @@ namespace PostCurve
 		: QWidget(parent)
 	{
 		buildUi();
+
+		//滑条刻度的范围脏标记（先于下方刷新连接登记，刷新到达时已置位）：曲线
+		//数据/可见性、轴范围等非基准面节点的属性变化与一切结构增删都可能改变
+		//法向轴显示范围；基准面自身属性写入不影响范围，不置脏（见文件头）
+		connect(mCurveDocController::getInstance(), &mCurveDocController::sig_nodePropertyChanged,
+			this, [this](int nodeId, const QString&)
+			{
+				if (mCurveDocController::getInstance()->document()->nodeType(nodeId)
+					!= CurveNodeType::DatumPlane3D)
+					_stepRangeDirty = true;
+			});
+		connect(mCurveDocController::getInstance(), &mCurveDocController::sig_nodeAdded,
+			this, [this](int) { _stepRangeDirty = true; });
+		connect(mCurveDocController::getInstance(), &mCurveDocController::sig_nodeRemoved,
+			this, [this](int) { _stepRangeDirty = true; });
 
 		//上下文维护（全局监听三信号，mCurveStyle3DPage 先例）：本图表节点及其
 		//后代增删/属性变化即重载列表与回显。本页自身提交触发的通知同样进入
@@ -147,6 +180,14 @@ namespace PostCurve
 		refreshAll();
 	}
 
+	mDatum3DPage::~mDatum3DPage()
+	{
+		//拖拽途中页面被销毁的兜底（hideEvent 收口覆盖不到销毁路径）：滞留未闭合
+		//的宏会让撤销栈此后拒绝 undo/redo，他人的命令也会并入本宏
+		if (_stepDragMacro)
+			endStepDrag();
+	}
+
 	void mDatum3DPage::buildUi()
 	{
 		QVBoxLayout* layout = pageLayout(this);
@@ -174,7 +215,7 @@ namespace PostCurve
 		{
 			if (_syncing)
 				return;
-			const int datumId = currentDatumId();
+			const int datumId = checkedDatumId();
 			if (datumId <= 0)
 				return;
 			CurveDocument* doc = mCurveDocController::getInstance()->document();
@@ -186,25 +227,25 @@ namespace PostCurve
 		});
 
 		//基准列表（生效）：条目=本图表全部 DatumPlane3D 子节点树序（UserRole
-		//携带节点 id，禁行号隐式约定）；条目勾选=该基准 kVisible 即时单键提交；
-		//单击条目=选中→属性行回显
+		//携带节点 id，禁行号隐式约定）；R60 单选语义——条目勾选=kVisible 提交
+		//且勾选即选中（互斥由 applyCheckState 页面层强制），名称框/属性行/复制/
+		//删除全部跟随勾选项（不再有"选中行"独立状态）
 		_datumList = new QListWidget(this);
 		_datumList->setMinimumHeight(90);
 		_manageFold->addRow(_datumList);
 		connect(_datumList, &QListWidget::itemChanged, this, [this](QListWidgetItem* item)
 		{
 			//条目文本不可编辑，itemChanged 仅勾选态变化可达；回填期间信号已阻塞，
-			//_syncing 双保险
+			//_syncing 双保险。注意：提交经全局监听同步触发 refreshAll→列表 clear
+			//重建，item 指针随之失效——先取 id/勾选态再提交，提交后不再触碰 item
 			if (!item || _syncing)
 				return;
 			const int datumId = item->data(Qt::UserRole).toInt();
+			const bool checked = (item->checkState() == Qt::Checked);
 			if (datumId <= 0)
 				return;
-			mCurveDocController::getInstance()->setNodeProperty(datumId,
-				CurveProp::kVisible, item->checkState() == Qt::Checked);
+			applyCheckState(datumId, checked);
 		});
-		connect(_datumList, &QListWidget::itemSelectionChanged,
-			this, [this]() { refreshProps(); });
 
 		//新增/复制/删除（生效钮，B02 可收缩化；启停随选中态/列表空态见
 		//refreshList/refreshProps）
@@ -257,20 +298,33 @@ namespace PostCurve
 		_posXSpin = coordSpins[0];
 		_posYSpin = coordSpins[1];
 		_posZSpin = coordSpins[2];
-		//移动增量值框+横向滑条（占位纪律 R31/R37：构造即禁用、不连 commit/信号、
-		//不进回填；值=设计稿截图值静态成型）
-		_stepSpin = new QDoubleSpinBox(this);
-		_stepSpin->setDecimals(1);
-		_stepSpin->setRange(0.0, 999999.0);
+		//移动增量值框+横向滑条（翻活，绝对刻度口径见文件头）：滑条=勾选基准法向
+		//轴当前显示范围上的位置刻度（两端=上下限，拖到哪基准面就在哪），格距=
+		//移动增量（页面级步长，不入模、不进撤销栈）
+		_stepSpin = new StepSpin(this);
+		_stepSpin->setDecimals(4);
+		_stepSpin->setRange(0.0001, 999999.0);
+		_stepSpin->setSingleStep(0.1);
 		_stepSpin->setValue(0.1);
-		_stepSpin->setEnabled(false);
+		_stepSpin->setToolTip(QStringLiteral("滑条每格移动的距离（滑条范围 = 法向轴当前显示范围；改增量只重刻滑条，基准面位置不动）"));
 		_propFold->addRow(QStringLiteral("移动增量"), _stepSpin);
-		_propFold->setRowEnabled(_stepSpin, false);
+		connect(_stepSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double)
+			{
+				if (!_syncing)
+					rebuildStepScale();
+			});
+		//刻度范围与滑块位置由 rebuildStepScale 按显示范围与基准面现位下发（此处
+		//仅占位，构造末尾 refreshAll 收敛）
 		_stepSlider = new QSlider(Qt::Horizontal, this);
-		_stepSlider->setRange(0, 100);
-		_stepSlider->setValue(10);
-		_stepSlider->setEnabled(false);
+		_stepSlider->setRange(0, 1);
 		_propFold->addRow(_stepSlider);
+		connect(_stepSlider, &QSlider::valueChanged, this, &mDatum3DPage::onStepSliderMoved);
+		connect(_stepSlider, &QSlider::sliderPressed, this, [this]()
+		{
+			_stepDragging = true;
+		});
+		connect(_stepSlider, &QSlider::sliderReleased, this, [this]() { endStepDrag(); });
 		//文字（kText 生效）：单行编辑，失焦（editingFinished=失焦/回车）且变更
 		//才一次提交（防逐键压撤回栈，对齐 mAnnotation3DPropPage 文本编辑区纪律；
 		//空=渲染取基准本名）
@@ -280,7 +334,7 @@ namespace PostCurve
 		{
 			if (_syncing)
 				return;
-			const int datumId = currentDatumId();
+			const int datumId = checkedDatumId();
 			if (datumId <= 0)
 				return;
 			CurveDocument* doc = mCurveDocController::getInstance()->document();
@@ -326,18 +380,29 @@ namespace PostCurve
 		_reverseClipCheck->setEnabled(false);
 		_propFold->addRow(_reverseClipCheck);
 
-		//▾ 创建截面曲线（3 下拉+主钮=四控件整组占位，纪律同上）
+		//▾ 创建截面曲线（R60 翻活：3 下拉+主钮；启停=勾选基准∧可用曲线，见
+		//refreshCreateGroup；下拉变更即生效无确认钮——创建时读取现值，不连
+		//currentIndexChanged，R53 数据查询页同款）
 		_createFold = new mCurveFoldSection(QStringLiteral("创建截面曲线"), this);
-		QComboBox* xAxisCombo = frozenCombo(QStringLiteral("X"), this);
-		_createFold->addRow(QStringLiteral("曲线横坐标"), xAxisCombo);
-		_createFold->setRowEnabled(xAxisCombo, false);
-		QComboBox* yAxisCombo = frozenCombo(QStringLiteral("Z"), this);
-		_createFold->addRow(QStringLiteral("曲线纵坐标"), yAxisCombo);
-		_createFold->setRowEnabled(yAxisCombo, false);
-		QComboBox* windowCombo = frozenCombo(QStringLiteral("当前窗口"), this);
-		_createFold->addRow(QStringLiteral("创建窗口"), windowCombo);
-		_createFold->setRowEnabled(windowCombo, false);
-		_createFold->addRow(buttonRow({ frozenButton(QStringLiteral("创建截面曲线"), this) }, this));
+		//曲线横坐标（默认 X=设计稿口径）
+		_xAxisCombo = new QComboBox(this);
+		_xAxisCombo->addItems({ QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z") });
+		_xAxisCombo->setCurrentIndex(0);
+		_createFold->addRow(QStringLiteral("曲线横坐标"), _xAxisCombo);
+		//曲线纵坐标（默认 Z=设计稿口径）
+		_yAxisCombo = new QComboBox(this);
+		_yAxisCombo->addItems({ QStringLiteral("X"), QStringLiteral("Y"), QStringLiteral("Z") });
+		_yAxisCombo->setCurrentIndex(2);
+		_createFold->addRow(QStringLiteral("曲线纵坐标"), _yAxisCombo);
+		//创建窗口（当前窗口=当前图父页新开 2D 视口 / 新建窗口=工程新页再开视口）
+		_windowCombo = new QComboBox(this);
+		_windowCombo->addItems({ QStringLiteral("当前窗口"), QStringLiteral("新建窗口") });
+		_windowCombo->setCurrentIndex(0);
+		_createFold->addRow(QStringLiteral("创建窗口"), _windowCombo);
+		_createBtn = new QPushButton(QStringLiteral("创建截面曲线"), this);
+		makeShrinkable(_createBtn);
+		_createFold->addRow(buttonRow({ _createBtn }, this));
+		connect(_createBtn, &QPushButton::clicked, this, [this]() { createSectionCurves(); });
 
 		layout->addWidget(_manageFold);
 		layout->addWidget(_propFold);
@@ -369,22 +434,193 @@ namespace PostCurve
 		setChart(mCurveViewportFactory::getInstance()->currentChartId());
 	}
 
-	int mDatum3DPage::currentDatumId() const
+	void mDatum3DPage::hideEvent(QHideEvent* event)
 	{
-		const int row = _datumList->currentRow();
-		if (row < 0 || row >= _datumIds.size())
-			return -1;
-		return _datumIds.at(row);
+		QWidget::hideEvent(event);
+		//拖拽途中被隐藏（工具页切换/所在窗口隐藏）=鼠标抓取失效、松手信号不再
+		//到达，在此收口免得宏滞留（滞留期间撤销栈拒绝 undo/redo）
+		endStepDrag();
+	}
+
+	int mDatum3DPage::checkedDatumId() const
+	{
+		//文档扫描"最后一个 kVisible=true"为锚（R60 单选互斥仅页面层强制：撤销/
+		//重做中途态可能短暂多勾选，回显与提交以此锚点收敛，不崩不误提交）
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		int found = -1;
+		for (int id : _datumIds)
+		{
+			const CurveNode* c = doc->node(id);
+			if (c && c->type == CurveNodeType::DatumPlane3D && c->datumPlane3D.visible)
+				found = id;
+		}
+		return found;
+	}
+
+	void mDatum3DPage::applyCheckState(int datumId, bool checked)
+	{
+		//R60 单选互斥（页面层强制，模型 kVisible 仍逐节点存真——渲染链
+		//rebuildRelevant 基准键集零改动）：
+		//  勾选=已有旧勾选基准→宏「切换基准面」包两写（取消旧勾+勾选新项），
+		//  一次 Ctrl+Z 整体回退；无旧勾选/重勾自身=单写；
+		//  取消勾选=单写 kVisible=false（全不勾=全部隐藏，属组随刷新禁用）
+		mCurveDocController* controller = mCurveDocController::getInstance();
+		if (checked)
+		{
+			const int prevId = checkedDatumId();
+			if (prevId > 0 && prevId != datumId)
+			{
+				controller->undoStack()->beginMacro(QStringLiteral("切换基准面"));
+				controller->setNodeProperty(prevId, CurveProp::kVisible, false);
+				controller->setNodeProperty(datumId, CurveProp::kVisible, true);
+				controller->undoStack()->endMacro();
+			}
+			else
+			{
+				controller->setNodeProperty(datumId, CurveProp::kVisible, true);
+			}
+		}
+		else
+		{
+			controller->setNodeProperty(datumId, CurveProp::kVisible, false);
+		}
 	}
 
 	void mDatum3DPage::commitCurrent(const QString& prop, const QVariant& value)
 	{
 		if (_syncing)
 			return;
-		const int datumId = currentDatumId();
+		const int datumId = checkedDatumId();
 		if (datumId <= 0)
 			return;
 		mCurveDocController::getInstance()->setNodeProperty(datumId, prop, value);
+	}
+
+	void mDatum3DPage::rebuildStepScale()
+	{
+		//全程阻塞信号：刻度范围与滑块位置是"显示范围+基准面现位"的回显，不得
+		//触发提交
+		const QSignalBlocker blocker(_stepSlider);
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		const int datumId = checkedDatumId();
+		const CurveNode* n = (datumId > 0) ? doc->node(datumId) : nullptr;
+		const bool hasDatum = n && n->type == CurveNodeType::DatumPlane3D;
+		const int axis = hasDatum ? qBound(0, n->datumPlane3D.normalAxis, 2) : 0;
+		const double reqInc = _stepSpin->value();
+		//范围只在输入变化时重查（脏标记=曲线数据/可见性/轴范围/结构增删；另比对
+		//图表/勾选基准/法向轴/增量缓存）——基准面自身属性写入不进此分支，拖动
+		//与撤销重做的逐格刷新只重摆滑块，不逐格重扫全部曲线
+		if (_stepRangeDirty || _stepScaleChart != _chartId || _stepScaleDatum != datumId
+			|| _stepScaleAxis != axis || _stepScaleInc != reqInc)
+		{
+			_stepRangeDirty = false;
+			_stepScaleChart = _chartId;
+			_stepScaleDatum = datumId;
+			_stepScaleAxis = axis;
+			_stepScaleInc = reqInc;
+			_stepRangeOk = false;
+			//上下限=法向轴当前生效显示范围（与三维视图所示一致：自动适配=可见
+			//曲线数据并集统计、手动=轴最小/最大值）
+			double lo[3] = { 0.0, 0.0, 0.0 };
+			double hi[3] = { 1.0, 1.0, 1.0 };
+			if (hasDatum && _chartId > 0
+				&& m3DChartView::queryAxis3DDisplayRange(_chartId, lo, hi)
+				&& qIsFinite(lo[axis]) && qIsFinite(hi[axis]) && hi[axis] > lo[axis])
+			{
+				_stepLo = lo[axis];
+				_stepHi = hi[axis];
+				//格数=范围/增量向上取整（相对容差吸收除法噪声，如 10/0.1）：末格不足
+				//一格时位置钳在上限，保证滑条两端恰为上下限；超出封顶则每格距离变
+				//粗为 范围/封顶格数
+				const double ratio = (_stepHi - _stepLo) / reqInc;
+				qint64 steps = 0;
+				if (ratio > double(kStepCap))
+				{
+					steps = kStepCap;
+					_stepInc = (_stepHi - _stepLo) / double(kStepCap);
+				}
+				else
+				{
+					steps = qMax<qint64>(1, static_cast<qint64>(std::ceil(ratio * (1.0 - 1e-9))));
+					_stepInc = reqInc;
+				}
+				_stepSlider->setRange(0, static_cast<int>(steps));
+				_stepRangeOk = true;
+			}
+			else
+			{
+				_stepSlider->setRange(0, 1);
+				_stepSlider->setToolTip(hasDatum
+					? QStringLiteral("无可用数据范围：当前三维图没有可见的曲线数据，无法统计基准面移动的上下限（坐标仍可在上方坐标框手填）")
+					: QStringLiteral("勾选一个基准面后，可拖动滑条沿其法向方向移动"));
+			}
+		}
+		if (!_stepRangeOk)
+		{
+			_stepSlider->setValue(0);
+			return;
+		}
+		//滑块摆到基准面现位最近格（越界钳到端点格，位置本身不动）
+		const double coords[3] = { n->datumPlane3D.posX, n->datumPlane3D.posY,
+			n->datumPlane3D.posZ };
+		const double pos = qIsFinite(coords[axis]) ? coords[axis] : 0.0;
+		//（恰在上下限的现位直接落端点格，不因取整差一格）
+		qint64 index = 0;
+		if (pos >= _stepHi)
+			index = qint64(_stepSlider->maximum());
+		else if (pos > _stepLo)
+			index = qBound<qint64>(0, qRound64((pos - _stepLo) / _stepInc),
+				qint64(_stepSlider->maximum()));
+		_stepSlider->setValue(static_cast<int>(index));
+		//tooltip 实时报位置与刻度（越界注明）
+		QString tip = QStringLiteral(
+			"拖动沿法向方向移动基准面（方向键单格步进）\n位置：%1 = %2\n范围 %3 ~ %4，每格 %5")
+			.arg(QChar('X' + axis)).arg(pos, 0, 'g', 8).arg(_stepLo, 0, 'g', 8)
+			.arg(_stepHi, 0, 'g', 8).arg(_stepInc, 0, 'g', 8);
+		if (pos < _stepLo || pos > _stepHi)
+			tip += QStringLiteral("\n当前位置超出滑条范围，滑块停在最近的端点");
+		_stepSlider->setToolTip(tip);
+	}
+
+	void mDatum3DPage::onStepSliderMoved(int value)
+	{
+		//绝对刻度：第 value 格=下限+value×格距（rebuildStepScale 回显的互逆）
+		if (_syncing || !_stepRangeOk)
+			return;
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		const int datumId = checkedDatumId();
+		const CurveNode* n = (datumId > 0) ? doc->node(datumId) : nullptr;
+		if (!n || n->type != CurveNodeType::DatumPlane3D)
+			return;
+		//只写法向轴对应坐标（参考平面渲染只消费该坐标，另两轴字段不动）
+		static const char* const posKeys[3] = {
+			CurveProp::kPosX, CurveProp::kPosY, CurveProp::kPosZ };
+		const int axis = qBound(0, n->datumPlane3D.normalAxis, 2);
+		const double coords[3] = { n->datumPlane3D.posX, n->datumPlane3D.posY,
+			n->datumPlane3D.posZ };
+		const double cur = qIsFinite(coords[axis]) ? coords[axis] : 0.0;
+		const double next = qBound(_stepLo,
+			roundStepValue(_stepLo + value * _stepInc), _stepHi);
+		if (next == cur)
+			return;   //端点处继续步进/现位已在该格=无位移零提交
+		//拖拽中的首格实际提交才开宏：原地点击/全程无位移的拖拽不留空宏
+		if (_stepDragging && !_stepDragMacro)
+		{
+			_stepDragMacro = true;
+			mCurveDocController::getInstance()->undoStack()->beginMacro(QStringLiteral("移动基准面"));
+		}
+		mCurveDocController::getInstance()->setNodeProperty(datumId, posKeys[axis], next);
+	}
+
+	void mDatum3DPage::endStepDrag()
+	{
+		_stepDragging = false;
+		//拖拽宏收口（首格实际提交才开过宏，见 onStepSliderMoved）
+		if (_stepDragMacro)
+		{
+			_stepDragMacro = false;
+			mCurveDocController::getInstance()->undoStack()->endMacro();
+		}
 	}
 
 	void mDatum3DPage::addDatum()
@@ -392,23 +628,34 @@ namespace PostCurve
 		if (_syncing || _chartId <= 0)
 			return;
 		mCurveDocController* controller = mCurveDocController::getInstance();
-		//addDatumPlane3D=宏"新建基准面"（出厂默认值入档，一次 Ctrl+Z 整体撤销；
-		//守卫拒绝 -1 时静默返回）。nodeAdded 信号已触发全局监听 refreshAll
-		//（保持旧选中），此处显式选中新项→属性行回显
+		//R60 单选口径：宏内含"取消旧勾+勾选新项"两写（addDatumPlane3D 内层宏
+		//"新建基准面"并入顶层，一次 Ctrl+Z 整体撤销）。旧勾选锚先取（宏内
+		//addDatumPlane3D 落新节点后勾选锚即漂移，不能再用 checkedDatumId 找旧项）
+		const int prevId = checkedDatumId();
+		controller->undoStack()->beginMacro(QStringLiteral("新建基准面"));
 		const int newId = controller->addDatumPlane3D(_chartId);
+		if (newId > 0)
+		{
+			if (prevId > 0 && prevId != newId)
+				controller->setNodeProperty(prevId, CurveProp::kVisible, false);
+			controller->setNodeProperty(newId, CurveProp::kVisible, true);
+		}
+		controller->undoStack()->endMacro();
 		if (newId <= 0)
 			return;
+		//宏期间的全局监听刷新按勾选锚收敛（新项勾选=末个 kVisible=true），
+		//此处显式选中新项兜底（refreshList 已锚定 currentRow，幂等）
 		refreshList();
 		const int row = _datumIds.indexOf(newId);
 		if (row >= 0)
-			_datumList->setCurrentRow(row);   //itemSelectionChanged → refreshProps
+			_datumList->setCurrentRow(row);
 	}
 
 	void mDatum3DPage::copyCurrent()
 	{
 		if (_syncing)
 			return;
-		const int srcId = currentDatumId();
+		const int srcId = checkedDatumId();
 		if (srcId <= 0 || _chartId <= 0)
 			return;
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
@@ -416,9 +663,9 @@ namespace PostCurve
 		if (!src || src->type != CurveNodeType::DatumPlane3D)
 			return;   //绑定异常形态防御
 		mCurveDocController* controller = mCurveDocController::getInstance();
-		//宏"复制基准面"包 新节点+逐键克隆（嵌套宏并入顶层，一次 Ctrl+Z 整体
-		//撤销）；名不克隆——新节点默认名按计数器续"基准 N"（addDatumPlane3D
-		//内已按 nextDefaultNumber 命名，kName 零提交）
+		//R60 单选口径：宏"复制基准面"包 新节点+逐键克隆+取消旧勾+勾选新项
+		//（嵌套宏并入顶层，一次 Ctrl+Z 整体撤销）；旧勾选锚先取（同 addDatum）
+		const int prevId = checkedDatumId();
 		controller->undoStack()->beginMacro(QStringLiteral("复制基准面"));
 		const int newId = controller->addDatumPlane3D(_chartId);
 		if (newId > 0)
@@ -434,11 +681,16 @@ namespace PostCurve
 			controller->setNodeProperty(newId, CurveProp::kNormalAxis, src->datumPlane3D.normalAxis);
 			controller->setNodeProperty(newId, CurveProp::kDatumOpacity, src->datumPlane3D.opacity);
 			controller->setNodeProperty(newId, CurveProp::kReverseClip, src->datumPlane3D.reverseClip);
+			//取消旧勾+勾选新项（克隆可见态随源后显式改判：源未勾选时此两写
+			//照常成立，复制后勾选新项）
+			if (prevId > 0 && prevId != newId)
+				controller->setNodeProperty(prevId, CurveProp::kVisible, false);
+			controller->setNodeProperty(newId, CurveProp::kVisible, true);
 		}
 		controller->undoStack()->endMacro();
 		if (newId > 0)
 		{
-			//插后选中（选中新项+属性行回显；宏期间的全局监听刷新保持旧选中）
+			//插后选中（选中新项+属性行回显；宏期间的全局监听刷新按勾选锚收敛）
 			refreshList();
 			const int row = _datumIds.indexOf(newId);
 			if (row >= 0)
@@ -450,11 +702,12 @@ namespace PostCurve
 	{
 		if (_syncing)
 			return;
-		const int datumId = currentDatumId();
+		//删除对象=当前勾选基准（R60 口径）；removeNode=命令栈单命令可撤销
+		//（树右键"删除基准面"同 API）。删勾选项后无 kVisible=true 节点→全不勾
+		//（属组禁用/创建组启停经全局监听 refreshAll 收敛）
+		const int datumId = checkedDatumId();
 		if (datumId <= 0)
 			return;
-		//removeNode=命令栈单命令可撤销（树右键"删除基准面"同 API）；节点删除
-		//信号经全局监听 refreshAll 收敛（列表换代/属性行禁用/按钮启停）
 		mCurveDocController::getInstance()->removeNode(datumId);
 	}
 
@@ -463,16 +716,16 @@ namespace PostCurve
 		_syncing = true;
 		refreshList();
 		refreshProps();
+		refreshCreateGroup();
 		_syncing = false;
 	}
 
 	void mDatum3DPage::refreshList()
 	{
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
-		const int keepId = currentDatumId();
 
-		//树序全部 DatumPlane3D 子节点重建（全程阻塞信号：itemChanged/
-		//itemSelectionChanged 在回填期间不得触发提交或属性行重载）
+		//树序全部 DatumPlane3D 子节点重建（全程阻塞信号：itemChanged 在回填
+		//期间不得触发提交）
 		_datumIds.clear();
 		if (_chartId > 0)
 		{
@@ -483,9 +736,19 @@ namespace PostCurve
 					_datumIds.append(childId);
 			}
 		}
+		//单选回显锚=文档"最后一个 kVisible=true"（R60：勾选互斥仅页面层强制，
+		//手工改出多勾选中途态时只回显一个勾，不崩不误提交）
+		int checkedId = -1;
+		for (int id : _datumIds)
+		{
+			const CurveNode* c = doc->node(id);
+			if (c && c->type == CurveNodeType::DatumPlane3D && c->datumPlane3D.visible)
+				checkedId = id;
+		}
 		{
 			const QSignalBlocker blocker(_datumList);
 			_datumList->clear();
+			int checkedRow = -1;
 			for (int id : _datumIds)
 			{
 				const CurveNode* c = doc->node(id);
@@ -494,25 +757,22 @@ namespace PostCurve
 				QListWidgetItem* item = new QListWidgetItem(c->name, _datumList);
 				item->setData(Qt::UserRole, id);
 				item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-				item->setCheckState(c->datumPlane3D.visible ? Qt::Checked : Qt::Unchecked);
+				item->setCheckState(id == checkedId ? Qt::Checked : Qt::Unchecked);
+				if (id == checkedId)
+					checkedRow = _datumList->count() - 1;
 			}
-			//保持当前选中基准（重绑/外部变化后属性行不跳目标）；无选中选首项
-			int restore = -1;
-			if (keepId > 0)
-				restore = _datumIds.indexOf(keepId);
-			else if (!_datumIds.isEmpty())
-				restore = 0;
-			if (restore >= 0)
-				_datumList->setCurrentRow(restore);
+			//勾选即选中：选中行无条件跟随勾选项（全不勾=清空选中，属组禁用见
+			//refreshProps；不再保留"上次选中行"独立状态）
+			_datumList->setCurrentRow(checkedRow);
 		}
 		//列表启停随绑定图表（无绑定=禁用；有图表无基准=可用空列表合法）
 
 		//按钮启停：新增=有绑定图表（addDatumPlane3D 内再守卫 chartType）；复制/
-		//删除=有选中基准；图表无效全禁用（删除兜底不崩溃）
+		//删除=有勾选基准；图表无效全禁用（删除兜底不崩溃）
 		const bool hasChart = _chartId > 0 && doc->node(_chartId) != nullptr;
 		_datumList->setEnabled(hasChart);
 		_addBtn->setEnabled(hasChart);
-		const bool hasDatum = currentDatumId() > 0 && doc->node(currentDatumId()) != nullptr;
+		const bool hasDatum = checkedId > 0 && doc->node(checkedId) != nullptr;
 		_copyBtn->setEnabled(hasDatum);
 		_delBtn->setEnabled(hasDatum);
 	}
@@ -520,14 +780,17 @@ namespace PostCurve
 	void mDatum3DPage::refreshProps()
 	{
 		CurveDocument* doc = mCurveDocController::getInstance()->document();
-		const int datumId = currentDatumId();
+		//回显目标=当前勾选基准（R60 勾选即选中；无勾选整组禁用）
+		const int datumId = checkedDatumId();
 		const CurveNode* n = (datumId > 0) ? doc->node(datumId) : nullptr;
 		const bool hasDatum = n != nullptr && n->type == CurveNodeType::DatumPlane3D;
 
 		//生效行回显全程阻塞信号（R30 教训：回显触发提交=毒化模型）。所有属性行
-		//先查选中节点 nodeProperty（节点属性变化——非本页提交来源也一致——经
-		//全局监听进入本路径重载）。占位行（移动增量值框+滑条/反向裁剪/创建截面
-		//曲线组）不在回填路径——构造时静态值一次成型，永不回写
+		//先查勾选节点 nodeProperty（节点属性变化——非本页提交来源也一致——经
+		//全局监听进入本路径重载）。移动增量值框无模型值可回填；滑条经紧随其后
+		//的 rebuildStepScale 按显示范围与基准面现位重摆（阻塞信号，拖拽提交后
+		//滑块仍在用户所放的那一格）；反向裁剪占位行不在回填路径；创建截面曲线
+		//组启停另见 refreshCreateGroup（R60 翻活，有动态回填路径外的独立启停逻辑）
 		const CurveNode* chart = (_chartId > 0) ? doc->node(_chartId) : nullptr;
 		const bool hasChart = chart != nullptr && chart->type == CurveNodeType::Chart;
 		_showCheck->setEnabled(hasChart);   //无绑定图表=总开关禁用（无消费目标）
@@ -564,8 +827,9 @@ namespace PostCurve
 				_opacitySpin->setValue(qIsFinite(op) ? qBound(0.0, op, 1.0) : 0.25);
 			}
 		}
+		rebuildStepScale();   //滑条刻度与滑块位置（阻塞信号零提交）
 
-		//名称框/属性行启停：无选中基准整组禁用（名称框随选中态）；类型下拉恒
+		//名称框/属性行启停：无勾选基准整组禁用（名称框随勾选态）；类型下拉恒
 		//可用（可用但变更零提交口径，不参与整组启停）
 		const bool rowOk = hasDatum;
 		_nameEdit->setEnabled(rowOk);
@@ -577,5 +841,206 @@ namespace PostCurve
 		_propFold->setRowEnabled(_labelPosCombo, rowOk);
 		_propFold->setRowEnabled(_colorBtn, rowOk);
 		_propFold->setRowEnabled(_opacitySpin, rowOk);
+		//移动增量值框+滑条：另需可用数据范围（三维图无可见曲线数据=统计不出
+		//上下限，两行禁用，坐标框照常可手填）
+		const bool stepOk = rowOk && _stepRangeOk;
+		_propFold->setRowEnabled(_stepSpin, stepOk);
+		_propFold->setRowEnabled(_stepSlider, stepOk);
+	}
+
+	bool mDatum3DPage::hasUsableSourceCurve() const
+	{
+		//创建组启用判据的可用曲线检查：本图表 kVisible=true 的 Curve 子节点
+		//（树序）中——三维曲线（plot3dType=1）任意条（任意法向可求交）或网格
+		//类（0 瀑布/2 曲面/3 柱状）任意条（R61 起网格法向 Z 等值线提取补齐，
+		//三法向均可解析，判据退回类型级不再随法向分流——平面与数据无交/等值
+		//线为空等数据级原因留创建时逐条警告，不在判据层预判）。隐藏曲线不参
+		//与（需求拍板②）
+		if (_chartId <= 0)
+			return false;
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		for (int childId : doc->childNodeIds(_chartId))
+		{
+			const CurveNode* c = doc->node(childId);
+			if (!c || c->type != CurveNodeType::Curve || !c->series.visible)
+				continue;
+			const int t = c->series.plot3dType;
+			if (t == 1)
+				return true;
+			if (t == 0 || t == 2 || t == 3)
+				return true;   //R61：法向 Z 等值线补齐，网格类三法向均计入可用
+		}
+		return false;
+	}
+
+	void mDatum3DPage::refreshCreateGroup()
+	{
+		//创建截面曲线组启停（R60 建、R61 判据放宽）：存在勾选基准 ∧ 存在可用
+		//曲线（类型级判据见 hasUsableSourceCurve，R61 起不再随法向分流）——
+		//否则整组禁用（含主钮）；图表删除兜底=禁用不崩（R41 列表兜底同款）。
+		//下拉现值创建时读取，本函数只管启停（法向方向等属性变化经全局监听
+		//refreshAll→本函数重判）
+		CurveDocument* doc = mCurveDocController::getInstance()->document();
+		const int datumId = checkedDatumId();
+		const CurveNode* d = (datumId > 0) ? doc->node(datumId) : nullptr;
+		const bool groupOn = d != nullptr && d->type == CurveNodeType::DatumPlane3D
+			&& hasUsableSourceCurve();
+		_xAxisCombo->setEnabled(groupOn);
+		_yAxisCombo->setEnabled(groupOn);
+		_windowCombo->setEnabled(groupOn);
+		_createBtn->setEnabled(groupOn);
+		_createFold->setRowEnabled(_xAxisCombo, groupOn);
+		_createFold->setRowEnabled(_yAxisCombo, groupOn);
+		_createFold->setRowEnabled(_windowCombo, groupOn);
+	}
+
+	void mDatum3DPage::createSectionCurves()
+	{
+		if (_syncing || _chartId <= 0)
+			return;
+		mCurveDocController* controller = mCurveDocController::getInstance();
+		CurveDocument* doc = controller->document();
+		//勾选基准（钮可用即有勾选，防御形态照查）→平面=法向轴+该轴坐标
+		const int datumId = checkedDatumId();
+		const CurveNode* datum = (datumId > 0) ? doc->node(datumId) : nullptr;
+		if (!datum || datum->type != CurveNodeType::DatumPlane3D)
+			return;
+		const int normalAxis = qBound(0, datum->datumPlane3D.normalAxis, 2);
+		const double pos = (normalAxis == 0) ? datum->datumPlane3D.posX
+			: (normalAxis == 1) ? datum->datumPlane3D.posY : datum->datumPlane3D.posZ;
+		//轴映射（0=X/1=Y/2=Z；默认 X/Z=设计稿口径）与窗口模式（0=当前窗口/
+		//1=新建窗口），变更即生效——创建时读取现值
+		const int xAxis = qBound(0, _xAxisCombo->currentIndex(), 2);
+		const int yAxis = qBound(0, _yAxisCombo->currentIndex(), 2);
+		const int windowMode = qBound(0, _windowCombo->currentIndex(), 1);
+		//逐源曲线预解析（不写文档）：kVisible=true 的 Curve 子节点树序——
+		//三维曲线（plot3dType=1）→intersectCurvePlane 逐段线性插值求交（任意
+		//法向），网格类（0/2/3）→法向 X/Y assembleGridSlice 最近列/行切片
+		//（装配后末段已接贪心链，T61-1 口径）／法向 Z extractContourPoints
+		//等值线散点+chainPointsByColumnScan X 主序链（R64，R61 贪心链在本路径退役，T60-1"法向 Z 跳过"
+		//分支退役，不可用记因不阻断他条）
+		struct PendingCurve
+		{
+			int sourceCurveId = -1;      //源曲线节点 id（截面曲线同名，R23 重名允许）
+			QVector<double> axis[3];     //截面三数组（0=X/1=Y/2=Z，按横/纵下拉取分量）
+		};
+		QVector<PendingCurve> pending;
+		QStringList unavail;   //不可用条目"名:原因"（全不可用警告框注明原因）
+		for (int childId : doc->childNodeIds(_chartId))
+		{
+			const CurveNode* c = doc->node(childId);
+			if (!c || c->type != CurveNodeType::Curve || !c->series.visible)
+				continue;   //隐藏曲线不参与（需求拍板②）
+			PendingCurve pc;
+			pc.sourceCurveId = childId;
+			bool ok = false;
+			QString reason;
+			if (c->series.plot3dType == 1)
+			{
+				//可用判据=交点数≥1（mDatumSectionCore 口径；NaN 断口段跳过）
+				mDatumSectionCore::intersectCurvePlane(c->series.xData, c->series.yData,
+					c->series.zData, normalAxis, pos,
+					pc.axis[0], pc.axis[1], pc.axis[2]);
+				ok = !pc.axis[0].isEmpty();
+				if (!ok)
+					reason = QStringLiteral("与基准面无交点");
+			}
+			else if (normalAxis == 2)
+			{
+				//网格法向 Z（水平面）等值线切割（R61 补齐，对齐 HG：峰顶下方
+				//切出完整菱形环、靠近峰顶/网格边缘切出不完整弧，marching
+				//squares 散点口径）：extractContourPoints 产散点（完整环与
+				//边界弧同为散点，z=pos 恒基准面上）→chainPointsByColumnScan
+				//X 主序链完（R64：X 升序为主键、同 X 内 Y 升序，对标 HG Y-X
+				//图逐列竖线；R61 贪心链在本路径退役）。可用判据=散点数≥1
+				//（交点口径同款）；空=等值线为空（平面高于峰顶/低于谷底/全
+				//NaN 断口）记真实原因不阻断他条。注意链 API 入出参禁别名
+				//（clear 语义），经临时数组中转
+				mDatumSectionCore::extractContourPoints(c->series.plot3dType,
+					c->series.plot3dRows, c->series.plot3dCols,
+					c->series.xData, c->series.yData, c->series.zData, pos,
+					pc.axis[0], pc.axis[1], pc.axis[2]);
+				if (pc.axis[0].isEmpty())
+				{
+					ok = false;
+					reason = QStringLiteral("等值线为空");
+				}
+				else
+				{
+					QVector<double> chX, chY, chZ;
+					mDatumSectionCore::chainPointsByColumnScan(pc.axis[0],
+						pc.axis[1], pc.axis[2], chX, chY, chZ);
+					pc.axis[0] = chX;
+					pc.axis[1] = chY;
+					pc.axis[2] = chZ;
+					ok = true;
+				}
+			}
+			else
+			{
+				//网格类切片（法向 X/Y 最近列/行装配，装配后末段已接贪心链
+				//——T61-1 口径；失败=网格数据无效/无可用列行，中文 errMsg）
+				ok = mDatumSectionCore::assembleGridSlice(c->series.plot3dType,
+					normalAxis, pos, c->series.plot3dRows, c->series.plot3dCols,
+					c->series.xData, c->series.yData, c->series.zData,
+					pc.axis[0], pc.axis[1], pc.axis[2], &reason);
+			}
+			if (!ok)
+			{
+				unavail.append(QStringLiteral("%1：%2").arg(c->name, reason));
+				continue;   //不可用条目跳过
+			}
+			pending.append(pc);
+		}
+		if (pending.isEmpty())
+		{
+			//全部源曲线均不可用→警告框零副作用（不建任何图表/曲线）
+			QString msg = QStringLiteral("基准面（%1=%2）无法从任何可见曲线解析出截面数据，未创建任何曲线。")
+				.arg(QChar('X' + normalAxis))
+				.arg(pos, 0, 'f', 4);
+			if (!unavail.isEmpty())
+				msg += QStringLiteral("\n%1").arg(unavail.join(QStringLiteral("\n")));
+			QMessageBox::warning(this, QStringLiteral("创建截面曲线"), msg);
+			return;
+		}
+		//落点页守卫（当前窗口=当前图父页；异常形态零副作用返回）
+		const int pageId = doc->parentNodeId(_chartId);
+		if (!doc->node(pageId) || doc->nodeType(pageId) != CurveNodeType::Page)
+			return;
+		//视口图表名「截面 <法向轴>=<值>」'f',4（kName 命令入栈，工厂 kName
+		//分支联动卡片重标题）
+		const QString chartName = QStringLiteral("截面 %1=%2")
+			.arg(QChar('X' + normalAxis))
+			.arg(pos, 0, 'f', 4);
+		//宏「创建截面曲线」包整批：addChart/addCurve 各自入栈，一次 Ctrl+Z
+		//整体撤销；截面数据 setSeriesData 直写不进命令栈——随节点存亡（撤销
+		//删节点数据随亡，与 pch 导入同口径）
+		controller->undoStack()->beginMacro(QStringLiteral("创建截面曲线"));
+		//当前窗口=当前图父页 addChart 一次；新建窗口=addPage 新页后 addChart
+		//一次（先例 mCreate3DPlotDlg）；均整批并入一个视口（需求拍板④）
+		int targetPageId = pageId;
+		if (windowMode == 1)
+			targetPageId = controller->addPage();
+		const int newChartId = (targetPageId > 0) ? controller->addChart(targetPageId) : -1;
+		if (newChartId > 0)
+		{
+			controller->setNodeProperty(newChartId, CurveProp::kName, chartName);
+			for (const PendingCurve& pc : pending)
+			{
+				const CurveNode* src = doc->node(pc.sourceCurveId);
+				if (!src)
+					continue;   //源曲线异常防御（宏内不崩溃）
+				//截面曲线名=源曲线名（R23 重名允许）；数据=按横/纵下拉取截面
+				//三数组对应分量（三维曲线交点按源曲线出现序连线、逐源曲线各自
+				//连线不互连——R60 拍板③维持；网格点序=贪心最近邻链单链链完
+				//——R61 拍板③，链在预解析段已接）
+				const int curveId = controller->addCurve(newChartId, src->name);
+				if (curveId <= 0)
+					continue;
+				controller->setSeriesData(curveId, pc.axis[xAxis], pc.axis[yAxis]);
+			}
+		}
+		controller->undoStack()->endMacro();
+		//创建后无 setCurrentNodeId（导航归页面，R41 新增基准面同款）
 	}
 }

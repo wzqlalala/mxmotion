@@ -95,6 +95,7 @@ namespace PostWindow
 		AnimMode mode() const { return _mode; }
 		bool isPlaying() const { return _enginePlayback || (_playTimer != nullptr && _playTimer->isActive()); }
 		bool enginePlayback() const { return _enginePlayback; }	//引擎合一：会话播放器驱动态（真值=自驱表停，推进由面板配置的会话承担）
+		bool playButtonChecked() const { return _btnPlay != nullptr && _btnPlay->isChecked(); }	//播放钮显示态读数（用户缺陷修复轮：幽灵收养判据——旗已清而钮仍呈播放态）
 		void enterEnginePlayback();					//引擎合一：自驱表静默停+引擎态落账（面板配置会话后调用）
 		void exitEnginePlayback() { _enginePlayback = false; }	//引擎态清除（兜底口；常规停走 pausePlayback/quietStop）
 		int  direction() const { return _direction; }			//播放方向（+1/-1，面板配置会话用）
@@ -114,6 +115,8 @@ namespace PostWindow
 		void setFrameTimes(const QVector<double>& times);	//帧时间轴下发（FR-09/11/14 真接入数据源，随 setFrameCount
 															//同步刷新；全<=0=无帧时间数据→时间档回退帧序显示）
 		bool timeAxisValid() const { return _timeAxisValid; }
+		//【2026-11-23 用户口径回退】模态频率轴标识接口（setFrequencyAxis/frequencyAxis）
+		//随 Hz 直显读数退役整体删除：时间档读数恒归一化时间样式
 		const AnimSettings& settings() const { return _session; }	//会话只读（面板 params.loop 映射消费，04 T-1）
 
 		//FR-11 帧形态有效帧域（原型 bounds() 语义，引擎合一 2026-11-16 转公开：面板

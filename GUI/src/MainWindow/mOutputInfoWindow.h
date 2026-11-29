@@ -37,6 +37,7 @@
 #include <QDebug>
 #include "mChineseTextEdit.h"
 #include "UiPalette.h" //可折叠分割条随主题（规则 0.2）
+#include "UiMetrics.h"
 class HoverFilter : public QObject
 {
 	Q_OBJECT
@@ -165,16 +166,17 @@ public:
                 collapsed = sizes[1] <= 50;
         }
         // 收起态按钮在线左侧：右边贴线不留边；展开态按钮在线右侧：左边贴线不留边
-        const QString edge = collapsed
-            ? QStringLiteral("border-right:none; border-left:1px solid %2;")
-            : QStringLiteral("border-left:none; border-right:1px solid %2;");
+        const QString edge = (collapsed
+            ? QStringLiteral("border-right:none; border-left:1px solid %1;")
+            : QStringLiteral("border-left:none; border-right:1px solid %1;")
+        ).arg(UiPalette::border().name());
         m_btn->setStyleSheet(QStringLiteral(
             "QToolButton {"
             "  background-color: %1;"
             "  border-top: 1px solid %2;"
             "  border-bottom: 1px solid %2;"
             "  %4"
-            "  border-radius: 3px;"
+            "  border-radius:%7px;"
             "  color: %3;"
             "  font-weight: bold;"
             "}"
@@ -185,7 +187,8 @@ public:
          .arg(UiPalette::text().name())
          .arg(edge)
          .arg(UiPalette::hover().name())
-         .arg(UiPalette::selected().name()));
+         .arg(UiPalette::selected().name())
+         .arg(UiMetrics::zoneRadius()));
         update();
     }
 
@@ -369,7 +372,7 @@ namespace MechMainWindow
 		*/
 		void slot_clearNormalInfo();
 
-public slots:
+	public slots:
 		/*
 		* 信息显示
 		*/

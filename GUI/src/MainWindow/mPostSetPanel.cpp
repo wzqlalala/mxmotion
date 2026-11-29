@@ -1,32 +1,26 @@
-#include "mPostSetPanel.h"
+﻿#include "mPostSetPanel.h"
 
 #include "mOutputMessage.h"
 #include "mGlobalSignals.h"
 
 #include "mAppConfiguration.h"
-#include "mDataPost1.h"
 
-#include "mPostSetBase.h"
 
 #include "mCommonFunctions.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 
-#include "mOneFrameData1.h"
-#include "mPostOneFrameRendData.h"
 //#include "mPostMeshPickData.h"
 #include "mPostGUIData.h"
 
 
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mxr/view/REBUILD_PostRend.h"
-#include "mPostOneFrameRendData.h"
 #include <mIOFileManager.h>
 #include "mxr/view/REBUILD_PostOneFrameRender.h"
 #include "mxr/view/REBUILD_PostModelRender.h"
 //#include "IMeshPickResultBase.h"
 //#include "mPostDatabaseSingleton.h"
-#include "mPostModelData.h"
 #include <mMechGlobalSignals.h>
 //#include "mOutputDatabase.h"
 #include "mInfoWindow.h"
@@ -207,9 +201,8 @@ namespace MechMainWindow
     }
     void mPostSetPanel::newSetPanel(int caseid)
     {
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-        if (postDB == nullptr) return;
-        _db = postDB;
+        // X1 件2：caseid→db 库定位随库族退役坍缩早退（集合面板既有断供中间态，X2 手测）。
+        return;
         //创建集合节点
         MechCommon::mMechGlobalSignals::getInstance()->createPostSetSig();
 
@@ -257,8 +250,7 @@ namespace MechMainWindow
         if (_rWidget != nullptr)
         {
             QString postName = _rWidget->getPostDataName();
-            if (!postName.isEmpty())
-                _db = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
+            Q_UNUSED(postName);
         }
     }
 
@@ -448,71 +440,20 @@ namespace MechMainWindow
             if (guidata == nullptr) return;
 
             int fi = guidata->_cloudFrame;
-            QPointer<mPostModelData> model = _db->getModelData(fi);
-            if (!model) return;
-
-            std::vector<mxr::MeshSelectInfoData> information;
-            mxr::SelectionInfoType selType;
-
-            if (_t == "节点") {
-                selType = mxr::SelectionInfoType::MeshNode;
-                std::set<int> ids = model->getAllNodeIDs();
-                for (int id : ids) {
-                    mxr::MeshSelectInfoData info;
-                    info.data_id.node_id = id;
-                    info.data_id.element_id = id;
-                    information.push_back(info);
-                }
-            }
-            else if (_t == "单元") {
-                selType = mxr::SelectionInfoType::MeshElement;
-                std::set<int> ids = model->getAllNodeIDs();
-                for (int id : ids) {
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = 0;
-                    info.data_id.node_id = id;
-                    info.data_id.element_id = id;
-                    info.dim = 2;
-                    information.push_back(info);
-                }
-
-            }
-            else if (_t == "单元表面") {
-                selType = mxr::SelectionInfoType::MeshFace;
-                QList<QPair<int,int>>  ids = model->getAllSurface();
-                
-                for (const auto& s : ids) {
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = 0;
-                    info.data_id.element_id = s.first;
-                    info.data_id.node_id = s.first;
-                    info.data_index.line_index= s.first;
-                    info.data_index.face_index = s.first;
-                    information.push_back(info);
-                }
-            }
-            else
-            {
-                selType = mxr::SelectionInfoType::MeshPart;
-
-                mxr::MeshSelectInfoData info;
-                info.part_id = 0;
-                information.push_back(info);
-            }
-
-            _rWidget->getSelectionContainer()->getMeshSelectData()->UpdateSelectDataByType(mxr::SelectionOperate::ADD, selType, information);
-            MechPreData::UpdatePostWidgetHighlight(_rWidget);
+            //分账（T3c）：getModelData+getAllNodeIDs 是整包选择的网格枚举读
+            //（节点/单元全 ID 表）——q 无全节点表口，非集合五族也非面表中间商，
+            //留守 db；本文件另两处同族读点（ID 选择/部件名双击）同此分账
+            // X1 件2：整包选择的网格枚举读源（db getModelData/getAllNodeIDs）随库族退役，本槽坍缩早退（X2 手测）。
+            return;
         }
         else if (type == "通过零件")
         {
             _functionStackedWidget->setCurrentIndex(1);
 
-            QStringList PartName = _db->getAllPartName();
-            //列表中添加信息
-            QListWidgetItem* item = new QListWidgetItem(PartName[0]);
-            _partNameListWidget->clear();
-            _partNameListWidget->addItem(item);
-
+            //known-gap（T3c）：部件名族——q 冻结面无部件名口（PartDirectory.name
+            // 不在 PostCorpusQuery 上），留守 db 直读；待 PSB 出部件名口后随收口批迁
+            // X1 件2：部件名族（q 冻结面 known-gap）随 db 库族退役断供，本块坍缩早退（X2 手测）。
+            return;
         }
         else if (type == "ID")
         {
@@ -574,100 +515,9 @@ namespace MechMainWindow
         if (guidata == nullptr) return;
 
         int fi = guidata->_cloudFrame;
-        QPointer<mPostModelData> model = _db->getModelData(fi);
-        if (!model) return;
-
-        std::vector<mxr::MeshSelectInfoData> information;
-        mxr::SelectionInfoType selType;
-
-        bool selection = _idCheck->isChecked();
-        if (!selection)
-        {
-            QString id_list = _idTextEt->toPlainText();
-            QStringList idArr = id_list.split(",", QString::SkipEmptyParts);
-
-            QList<int> idIntList; // 存储int类型ID
-
-            for (QString strId : idArr)
-            {
-                strId = strId.trimmed(); // 清除前后空格
-                bool ok;
-                int numId = strId.toInt(&ok);
-                if (ok) // 转换成功才加入列表
-                    idIntList.append(numId);
-                //【日志清理】else 分支原为无效 ID 的 qDebug 提示，随集成期日志一并移除
-            }
-            if (_t == "节点") {
-                selType = mxr::SelectionInfoType::MeshNode;
-                for (int i:idIntList)
-                {
-                    mxr::MeshSelectInfoData info;
-                    info.data_id.node_id = i;
-                    info.data_id.element_id = i;
-                    information.push_back(info);
-                }
-            }
-            else
-            {
-                selType = mxr::SelectionInfoType::MeshElement;
-                for (int i : idIntList)
-                {
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = 0;
-                    info.data_id.node_id = i;
-                    info.data_id.element_id = i;
-                    info.dim = 2;
-                    information.push_back(info);
-                }
-            }
-        }
-        else{
-            int start_id,interval, terminate_id;
-            if (_idStartLine->text().isEmpty())
-                start_id = 0;
-            else
-                start_id = _idStartLine->text().toInt();
-           
-            if (_idSpaceLine->text().isEmpty())
-                interval = 1;
-            else
-                interval= _idSpaceLine->text().toInt();
-            if (_idEndLine->text().isEmpty())
-            { 
-                std::set<int> ids = model->getAllNodeIDs();
-                terminate_id = ids.size();
-            }
-            else
-                terminate_id = _idEndLine->text().toInt();
-
-            if (_t == "节点") {
-                selType = mxr::SelectionInfoType::MeshNode;
-                for (int i = start_id; i <= terminate_id; i += interval)
-                {
-                    mxr::MeshSelectInfoData info;
-                    info.data_id.node_id = i;
-                    info.data_id.element_id = i;
-                    information.push_back(info);
-                }
-            }
-            else
-            {
-                selType = mxr::SelectionInfoType::MeshElement;
-                for (int i = start_id; i <= terminate_id; i += interval)
-                {
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = 0;
-                    info.data_id.node_id = i;
-                    info.data_id.element_id = i;
-                    info.dim = 2;
-                    information.push_back(info);
-                }
-            }
-        }
-        _rWidget->getSelectionContainer()->getMeshSelectData()->UpdateSelectDataByType(mxr::SelectionOperate::ADD, selType, information);
-        MechPreData::UpdatePostWidgetHighlight(_rWidget);
-
-        rebuildPostRend->updatePaint();
+        //分账（T3c）：整包选择的网格枚举读，同上 :454 分账（留守 db）
+        // X1 件2：同上——整包选择网格枚举读随库族退役坍缩早退。
+        return;
     }
 
     void mPostSetPanel::table_updata(int row, int column)
@@ -700,61 +550,9 @@ namespace MechMainWindow
         if (guidata == nullptr) return;
 
         int fi = guidata->_cloudFrame;
-        QPointer<mPostModelData> model = _db->getModelData(fi);
-        if (!model) return;
-
-        std::vector<mxr::MeshSelectInfoData> information;
-        mxr::SelectionInfoType selType;
-
-        if (_t == "节点") {
-            selType = mxr::SelectionInfoType::MeshNode;
-            std::set<int> ids = model->getAllNodeIDs();
-            for (int id : ids) {
-                mxr::MeshSelectInfoData info;
-                info.data_id.node_id = id;
-                info.data_id.element_id = id;
-                information.push_back(info);
-            }
-        }
-        else if (_t == "单元") {
-            selType = mxr::SelectionInfoType::MeshElement;
-            std::set<int> ids = model->getAllNodeIDs();
-            for (int id : ids) {
-                mxr::MeshSelectInfoData info;
-                info.part_id = 0;
-                info.data_id.node_id = id;
-                info.data_id.element_id = id;
-                info.dim = 2;
-                information.push_back(info);
-            }
-
-        }
-        else if (_t == "单元表面") {
-            selType = mxr::SelectionInfoType::MeshFace;
-            QList<QPair<int, int>>  ids = model->getAllSurface();
-
-            for (const auto& s : ids) {
-                mxr::MeshSelectInfoData info;
-                info.part_id = 0;
-                info.data_id.element_id = s.first;
-                info.data_id.node_id = s.first;
-                info.data_index.line_index = s.first;
-                info.data_index.face_index = s.first;
-                information.push_back(info);
-            }
-        }
-        else
-        {
-            selType = mxr::SelectionInfoType::MeshPart;
-
-            mxr::MeshSelectInfoData info;
-            info.part_id = 0;
-            information.push_back(info);
-        }
-        _rWidget->getSelectionContainer()->getMeshSelectData()->UpdateSelectDataByType(mxr::SelectionOperate::ADD, selType, information);
-        MechPreData::UpdatePostWidgetHighlight(_rWidget);
-
-        rebuildPostRend->updatePaint();
+        //分账（T3c）：整包选择的网格枚举读，同上 :454 分账（留守 db）
+        // X1 件2：同上——整包选择网格枚举读随库族退役坍缩早退。
+        return;
     }
 
     void mPostSetPanel::slot_linepart(const QString& text)

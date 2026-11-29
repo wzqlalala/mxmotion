@@ -153,7 +153,7 @@ namespace MechMainWindow
 				edit->setTextMargins(0, 0, 0, 0);
 				edit->setFixedHeight(UiMetrics::smallButtonHeight());
 				setQss(edit, QStringLiteral(
-					"QLineEdit { font-family:'%8'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:2px; padding:0px; }"
+					"QLineEdit { font-family:'%9'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:%10px; padding:0px; }"
 					"QLineEdit:hover { border-color:%5; }"
 					"QLineEdit:focus { border-color:%5; }"
 					"QLineEdit:disabled { color:%6; background:%7; }"
@@ -161,7 +161,8 @@ namespace MechMainWindow
 				 .arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex())
 				 .arg(UiPalette::focusHex())
 				 .arg(UiPalette::disabledHex(), UiPalette::panelHex())
-				 .arg(UiMetrics::uiFontFamily()));
+				 .arg(UiMetrics::uiFontFamily())
+				 .arg(UiMetrics::zoneRadius()));
 				edit->ensurePolished();
 			}
 
@@ -171,7 +172,7 @@ namespace MechMainWindow
 				spin->setFixedHeight(UiMetrics::smallButtonHeight());
 				// 完整声明上下按钮的位置/尺寸，避免 Qt 默认子控件矩形挤压编辑区。
 				setQss(spin, QStringLiteral(
-					"QDoubleSpinBox { font-family:'%8'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:2px; padding:0px; }"
+					"QDoubleSpinBox { font-family:'%9'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:%10px; padding:0px; }"
 					"QDoubleSpinBox:hover { border-color:%5; }"
 					"QDoubleSpinBox:focus { border-color:%5; }"
 					"QDoubleSpinBox:disabled { color:%6; background:%7; }"
@@ -182,16 +183,17 @@ namespace MechMainWindow
 				 .arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex())
 				 .arg(UiPalette::focusHex())
 				 .arg(UiPalette::disabledHex(), UiPalette::panelHex())
-				 .arg(UiMetrics::uiFontFamily()));
+				 .arg(UiMetrics::uiFontFamily())
+				 .arg(UiMetrics::zoneRadius()));
 				if (auto* edit = spin->findChild<QLineEdit*>())
 				{
 					// 外框只画一次；完整覆盖全局裸 QLineEdit 的字体、高度和边框，
 					// 防止内部编辑器再次继承一套内容矩形。
 					setQss(edit, QStringLiteral(
-						"QLineEdit { font-family:'%4'; font-size:%1px; height:auto; color:%2; border:none; background:transparent; padding:0px; margin:0px; }"
+						"QLineEdit { font-family:'%5'; font-size:%1px; height:auto; color:%2; border:none; background:transparent; padding:0px; margin:0px; }"
 						"QLineEdit:disabled { color:%3; background:transparent; }"
-					).arg(UiMetrics::buttonFontSize()).arg(UiPalette::textHex(), UiPalette::disabledHex())
-					 .arg(UiMetrics::uiFontFamily()));
+						).arg(UiMetrics::buttonFontSize()).arg(UiPalette::textHex(), UiPalette::disabledHex())
+						 .arg(UiMetrics::uiFontFamily()));
 					edit->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 					edit->setTextMargins(0, 0, 0, 0);
 					edit->ensurePolished();
@@ -302,17 +304,6 @@ namespace MechMainWindow
 		// QSS 多数同时嵌字号与颜色（任一维度变化串都会变），
 		// 相等跳过保证未变化的串零成本
 		applyPalette(root);
-
-		// 保持应用级默认字体始终跟随规范字体族（覆盖未走 QSS 的自绘控件、Qwt 坐标轴等）
-		if (qApp)
-		{
-			QFont appFont = qApp->font();
-			if (appFont.family() != UiMetrics::uiFontFamily())
-			{
-				appFont.setFamily(UiMetrics::uiFontFamily());
-				qApp->setFont(appFont);
-			}
-		}
 
 		// 全局基础控件样式（原静态 qss）：按当前令牌填空后全局重发，
 		// 与菜单栏树同代数生效——不再出现"启动后全局串压顶令牌"的时序
@@ -610,13 +601,11 @@ namespace MechMainWindow
 		// Show 事件过滤器按代数差懒补发
 		dialog->setProperty("mxThemeGen", s_themeGeneration);
 
-		// 对话框本体与所有容器底：surface（内容底色），统一绑定规范字体族与正文字号
-		const QString fontFam = UiMetrics::uiFontFamily();
-		const int bodyPx = UiMetrics::bodyFontSize();
+		// 对话框本体与所有容器底：surface（内容底色）
 		setQss(dialog, QStringLiteral(
-			"QDialog, QWidget { background-color:%1; color:%2; font-family:'%3'; font-size:%4px; }"
-		).arg(UiPalette::surfaceHex(), UiPalette::textHex(), fontFam)
-		 .arg(bodyPx));
+			"QDialog, QWidget { background-color:%1; color:%2; font-family:'%3'; }"
+		).arg(UiPalette::surfaceHex(), UiPalette::textHex())
+		 .arg(UiMetrics::uiFontFamily()));
 
 		const auto children = dialog->findChildren<QWidget*>();
 		for (QWidget* w : children)
@@ -637,13 +626,12 @@ namespace MechMainWindow
 				if (tree->property("mxTreeNoTheme").toBool())
 					continue;
 				setQss(tree, QStringLiteral(
-					"QTreeWidget { font-family:'%7'; font-size:%8px; background:%1; color:%2; border:1px solid %3; }"
+					"QTreeWidget { background:%1; color:%2; border:1px solid %3; }"
 					"QTreeWidget::item { height:26px; background:transparent; color:%2; }"
 					"QTreeWidget::item:hover { background:%4; }"
 					"QTreeWidget::item:selected { background:%5; color:%6; }"
 				).arg(UiPalette::surfaceHex(), UiPalette::textHex(), UiPalette::borderHex(),
-					  UiPalette::hoverHex(), UiPalette::selectedHex(), UiPalette::selectedTextHex(),
-					  fontFam).arg(bodyPx));
+					  UiPalette::hoverHex(), UiPalette::selectedHex(), UiPalette::selectedTextHex()));
 				continue;
 			}
 			// 下拉框及其弹出列表
@@ -655,15 +643,16 @@ namespace MechMainWindow
 				if (combo->property("mxComboNoTheme").toBool())
 					continue;
 				setQss(combo, QStringLiteral(
-					"QComboBox { font-family:'%9'; font-size:%10px; color:%1; background:%2; border:1px solid %3; border-radius:2px; padding:1px 4px; }"
+					"QComboBox { color:%1; background:%2; border:1px solid %3; border-radius:%9px; padding:1px 4px; }"
 					"QComboBox:hover { border-color:%4; }"
 					"QComboBox:focus { border-color:%4; }"
 					"QComboBox:disabled { color:%5; background:%6; }"
-					"QComboBox QAbstractItemView { font-family:'%9'; font-size:%10px; background:%2; color:%1; border:1px solid %3;"
+					"QComboBox QAbstractItemView { background:%2; color:%1; border:1px solid %3;"
 					" selection-background-color:%7; selection-color:%8; }"
-				).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
-					  UiPalette::focusHex(), UiPalette::disabledHex(), UiPalette::panelHex(),
-					  UiPalette::selectedHex(), UiPalette::selectedTextHex(), fontFam).arg(bodyPx));
+					).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
+						  UiPalette::focusHex(), UiPalette::disabledHex(), UiPalette::panelHex(),
+						  UiPalette::selectedHex(), UiPalette::selectedTextHex())
+					 .arg(UiMetrics::zoneRadius()));
 				continue;
 			}
 			// 输入框 / 计算输入框
@@ -675,13 +664,13 @@ namespace MechMainWindow
 					|| qobject_cast<QAbstractSpinBox*>(edit->parentWidget()))
 					continue;
 				setQss(edit, QStringLiteral(
-					"QLineEdit { font-family:'%7'; font-size:%8px; color:%1; background:%2; border:1px solid %3; border-radius:2px; padding:1px 4px; }"
+					"QLineEdit { color:%1; background:%2; border:1px solid %3; border-radius:%7px; padding:1px 4px; }"
 					"QLineEdit:hover { border-color:%4; }"
 					"QLineEdit:focus { border-color:%4; }"
 					"QLineEdit:disabled { color:%5; background:%6; }"
-				).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
-					  UiPalette::focusHex(), UiPalette::disabledHex(), UiPalette::panelHex(),
-					  fontFam).arg(bodyPx));
+					).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
+						  UiPalette::focusHex(), UiPalette::disabledHex(), UiPalette::panelHex())
+					 .arg(UiMetrics::zoneRadius()));
 				continue;
 			}
 			// 数字输入框
@@ -690,12 +679,13 @@ namespace MechMainWindow
 				// 文字贴左：默认右对齐，且被样式表接管后上下箭头 subcontrol 回退
 				// 默认宽度会挤压左侧文本，这里把文字钉在左缘、上下按钮收窄到 16px
 				setQss(spin, QStringLiteral(
-					"QDoubleSpinBox { font-family:'%6'; font-size:%7px; color:%1; background:%2; border:1px solid %3; border-radius:2px; padding:1px 4px; text-align:left; }"
+					"QDoubleSpinBox { color:%1; background:%2; border:1px solid %3; border-radius:%6px; padding:1px 4px; text-align:left; }"
 					"QDoubleSpinBox:disabled { color:%4; background:%5; }"
 					"QDoubleSpinBox::up-button { width:16px; border:none; }"
 					"QDoubleSpinBox::down-button { width:16px; border:none; }"
-				).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
-					  UiPalette::disabledHex(), UiPalette::panelHex(), fontFam).arg(bodyPx));
+					).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
+						  UiPalette::disabledHex(), UiPalette::panelHex())
+					 .arg(UiMetrics::zoneRadius()));
 				if (auto* le = spin->findChild<QLineEdit*>())
 					le->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 				continue;
@@ -704,13 +694,12 @@ namespace MechMainWindow
 			if (auto* table = qobject_cast<QTableWidget*>(w))
 			{
 				setQss(table, QStringLiteral(
-					"QTableWidget { font-family:'%7'; font-size:%8px; background:%1; color:%2; border:1px solid %3; gridline-color:%3; }"
+					"QTableWidget { background:%1; color:%2; border:1px solid %3; gridline-color:%3; }"
 					"QTableWidget::item:selected { background:%4; color:%5; }"
-					"QHeaderView::section { font-family:'%7'; font-size:%8px; background:%6; color:%2; border:1px solid %3; font-weight:normal; }"
+					"QHeaderView::section { background:%6; color:%2; border:1px solid %3; font-weight:normal; }"
 					"QTableCornerButton::section { background:%6; border:1px solid %3; }"
 				).arg(UiPalette::surfaceHex(), UiPalette::textHex(), UiPalette::borderHex(),
-					  UiPalette::selectedHex(), UiPalette::selectedTextHex(), UiPalette::headerHex(),
-					  fontFam).arg(bodyPx));
+					  UiPalette::selectedHex(), UiPalette::selectedTextHex(), UiPalette::headerHex()));
 				continue;
 			}
 			// 按钮
@@ -721,8 +710,8 @@ namespace MechMainWindow
 				if (pbtn->property("mxBtnNoTheme").toBool())
 					continue;
 				setQss(pbtn, QStringLiteral(
-				"QPushButton { font-family:'%9'; font-size:%10px; color:%1;"
-				" background:%2; border:1px solid %3; border-radius:3px; padding:3px 10px; }"
+				"QPushButton { font-family:'%9'; color:%1;"
+				" background:%2; border:1px solid %3; border-radius:%10px; padding:3px 10px; }"
 				"QPushButton:hover { background:%4; }"
 				"QPushButton:pressed, QPushButton:checked { background:%5; color:%6; }"
 				"QPushButton:disabled { color:%7; background:%8; }"
@@ -733,47 +722,46 @@ namespace MechMainWindow
 			 .arg(UiPalette::selectedHex())
 			 .arg(UiPalette::selectedTextHex())
 			 .arg(UiPalette::disabledHex())
-			 .arg(UiPalette::panelHex())
-			 .arg(fontFam)
-			 .arg(bodyPx));
+				 .arg(UiPalette::panelHex())
+				 .arg(UiMetrics::uiFontFamily())
+				 .arg(UiMetrics::zoneRadius()));
 				continue;
 			}
 			if (auto* tbtn = qobject_cast<QToolButton*>(w))
 			{
 				setQss(tbtn, QStringLiteral(
-					"QToolButton { font-family:'%8'; font-size:%9px; color:%1; background:%2; border:1px solid %3; border-radius:3px; padding:1px 4px; }"
+					"QToolButton { color:%1; background:%2; border:1px solid %3; border-radius:%8px; padding:1px 4px; }"
 					"QToolButton:hover { background:%4; }"
 					"QToolButton:pressed, QToolButton:checked { background:%5; }"
 					"QToolButton:disabled { color:%6; background:%7; }"
-				).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
-					  UiPalette::hoverHex(), UiPalette::selectedHex(),
-					  UiPalette::disabledHex(), UiPalette::panelHex(), fontFam).arg(bodyPx));
+					).arg(UiPalette::textHex(), UiPalette::surfaceHex(), UiPalette::borderHex(),
+						  UiPalette::hoverHex(), UiPalette::selectedHex(),
+						  UiPalette::disabledHex(), UiPalette::panelHex())
+					 .arg(UiMetrics::zoneRadius()));
 				continue;
 			}
 			// 标签
 			if (auto* lbl = qobject_cast<QLabel*>(w))
 			{
-				if (lbl->property("mxLblNoTheme").toBool())
-					continue;
 				setQss(lbl, QStringLiteral(
-					"QLabel { font-family:'%2'; font-size:%3px; color:%1; background:transparent; border:none; }"
-				).arg(UiPalette::textHex(), fontFam).arg(bodyPx));
+					"QLabel { color:%1; background:transparent; border:none; }"
+				).arg(UiPalette::textHex()));
 				continue;
 			}
 			if (auto* chk = qobject_cast<QCheckBox*>(w))
 			{
 				setQss(chk, QStringLiteral(
-					"QCheckBox { font-family:'%3'; font-size:%4px; color:%1; background:transparent; }"
+					"QCheckBox { color:%1; background:transparent; }"
 					"QCheckBox:disabled { color:%2; }"
-				).arg(UiPalette::textHex(), UiPalette::disabledHex(), fontFam).arg(bodyPx));
+				).arg(UiPalette::textHex(), UiPalette::disabledHex()));
 				continue;
 			}
 			if (auto* radio = qobject_cast<QRadioButton*>(w))
 			{
 				setQss(radio, QStringLiteral(
-					"QRadioButton { font-family:'%3'; font-size:%4px; color:%1; background:transparent; }"
+					"QRadioButton { color:%1; background:transparent; }"
 					"QRadioButton:disabled { color:%2; }"
-				).arg(UiPalette::textHex(), UiPalette::disabledHex(), fontFam).arg(bodyPx));
+				).arg(UiPalette::textHex(), UiPalette::disabledHex()));
 				continue;
 			}
 			// 分割条
@@ -816,16 +804,17 @@ namespace MechMainWindow
 				const int scrollerW = qMax(14, UiMetrics::tabBarHeight() / 2);
 				setQss(tabBar, QStringLiteral(
 					"QTabBar { qproperty-drawBase:false; border:0px; background:%1; }"
-					"QTabBar QToolButton { background:%2; border:none; border-radius:3px; width:%3px; }"
+					"QTabBar QToolButton { background:%2; border:none; border-radius:%7px; width:%3px; }"
 					"QTabBar QToolButton:hover { background:%4; border:none; }"
 					"QTabBar QToolButton:pressed { background:%5; border:none; }"
 					"QTabBar QToolButton:disabled { background:%6; border:none; }"
 				).arg(UiPalette::surfaceHex())
 				 .arg(UiPalette::borderHex())
 				 .arg(scrollerW)
-				 .arg(UiPalette::hoverHex())
-				 .arg(UiPalette::selectedHex())
-				 .arg(UiPalette::panelHex()));
+					 .arg(UiPalette::hoverHex())
+					 .arg(UiPalette::selectedHex())
+					 .arg(UiPalette::panelHex())
+					 .arg(UiMetrics::zoneRadius()));
 				tabBar->update();
 				continue;
 			}
@@ -1364,8 +1353,8 @@ namespace MechMainWindow
 			{ "@{size.header}", QString::number(UiMetrics::windowHeaderHeight()) + "px" },
 			{ "@{size.radius}", QString::number(UiMetrics::zoneRadius()) + "px" },
 			{ "@{size.choice}", QString::number(UiMetrics::choiceSize()) + "px" },
-			// 原生输入框内建左衬约 2px，补 G−1 后与下拉框 inset(G+1) 对齐
-			{ "@{size.inset}", QString::number(UiMetrics::menuItemInset() - 2) + "px" },
+			// 输入框 QSS 与自绘曲线入口共用输入文字边距令牌
+			{ "@{size.inset}", QString::number(UiMetrics::inputTextPadding()) + "px" },
 		};
 		for (auto it = tokens.constBegin(); it != tokens.constEnd(); ++it)
 			qss.replace(it.key(), it.value());
@@ -1401,9 +1390,8 @@ namespace MechMainWindow
 		// 树结构本身（行高/缩进/字号/箭头/选中样式）按最新规则不随档位，保持 Qt 原生/委托现状。
 		// 只走 QSS：style sheet 规则优先于 QPalette，同时 setPalette 属于被覆盖的死设置
 		setQss(tv, QStringLiteral(
-			"QTreeView { font-family:'%3'; font-size:%4px; background-color:%1; color:%2; border:none; }"
-		).arg(UiPalette::surfaceHex(), UiPalette::textHex(), UiMetrics::uiFontFamily())
-		 .arg(UiMetrics::bodyFontSize()));
+			"QTreeView { background-color:%1; color:%2; border:none; }"
+		).arg(UiPalette::surfaceHex(), UiPalette::textHex()));
 		tv->update();
 	}
 
@@ -1414,35 +1402,25 @@ namespace MechMainWindow
 		// 两处窗口各持有同构控件组，统一下发避免两份 QSS 手写漂移。幂等。
 		if (!bar.paletteHost)
 			return;
-		const QString fontFam = UiMetrics::uiFontFamily();
-		const QString comboBoxQss = QStringLiteral(
-			"QComboBox { border:1px solid %1; border-radius:4px; height:%2px;"
-			" font-family:'%8'; font-size:%3px; color:%4; background:%5; padding-left:6px; }"
-			"QComboBox QAbstractItemView { font-family:'%8'; font-size:%3px; background:%5; color:%4; border:1px solid %1;"
-			" selection-background-color:%6; selection-color:%7; outline:none; }"
-		).arg(UiPalette::borderHex())
-		 .arg(UiMetrics::controlHeight())
-		 .arg(UiMetrics::bodyFontSize())
-		 .arg(UiPalette::textHex())
-		 .arg(UiPalette::surfaceHex())
-		 .arg(UiPalette::selectedHex())
-		 .arg(UiPalette::selectedTextHex())
-		 .arg(fontFam);
 		const QString lineEditQss = QStringLiteral(
-			"QLineEdit { border:1px solid %1; border-radius:4px; height:%2px;"
-			" font-family:'%6'; font-size:%3px; color:%4; background:%5; padding-left:6px; }"
-		).arg(UiPalette::borderHex())
-		 .arg(UiMetrics::controlHeight())
-		 .arg(UiMetrics::bodyFontSize())
-		 .arg(UiPalette::textHex())
-		 .arg(UiPalette::surfaceHex())
-		 .arg(fontFam);
-		const QString labelQss = QStringLiteral("font-family:'%3'; color:%1; font-size:%2px;")
-			.arg(UiPalette::labelHex()).arg(UiMetrics::bodyFontSize()).arg(fontFam);
+			"QLineEdit { border:1px solid %1; border-radius:%6px; height:%2px;"
+			" font-size:%3px; color:%4; background:%5; padding-left:6px; }"
+			).arg(UiPalette::borderHex())
+			 .arg(UiMetrics::controlHeight() - 2)
+			 .arg(UiMetrics::bodyFontSize())
+			 .arg(UiPalette::textHex())
+			 .arg(UiPalette::surfaceHex())
+			 .arg(UiMetrics::zoneRadius());
+		const QString labelQss = QStringLiteral("color:%1; font-size:%2px;")
+			.arg(UiPalette::labelHex()).arg(UiMetrics::bodyFontSize());
 
-		if (bar.nameCombo) setQss(bar.nameCombo, comboBoxQss);
-		if (bar.statusCombo) setQss(bar.statusCombo, comboBoxQss);
-		if (bar.sortTypeCombo) setQss(bar.sortTypeCombo, comboBoxQss);
+		for (auto* combo : { bar.nameCombo, bar.statusCombo, bar.sortTypeCombo })
+		{
+			if (!combo)
+				continue;
+			combo->updateGeometry();
+			combo->update();
+		}
 		if (bar.findEdit) setQss(bar.findEdit, lineEditQss);
 		if (bar.filterLabel) setQss(bar.filterLabel, labelQss);
 		if (bar.sortLabel) setQss(bar.sortLabel, labelQss);
@@ -1453,8 +1431,9 @@ namespace MechMainWindow
 			setQss(bar.sortTool, QStringLiteral(
 				"QToolBar { background:%1; border:none; }"
 				"QToolButton { background:transparent; border:none; }"
-				"QToolButton:hover { background:%2; border-radius:4px; }"
-			).arg(UiPalette::surfaceHex(), UiPalette::hoverHex()));
+				"QToolButton:hover { background:%2; border-radius:%3px; }"
+			).arg(UiPalette::surfaceHex(), UiPalette::hoverHex())
+			 .arg(UiMetrics::zoneRadius()));
 		}
 		// 窗口本体底色随主题（构造期 palette 只在创建时取色）
 		QPalette pal = bar.paletteHost->palette();
@@ -1512,7 +1491,7 @@ namespace MechMainWindow
 				{
 					setQss(pbtn, QStringLiteral(
 						"QPushButton { font-family:'%8'; font-size:%1px; color:%2;"
-						" background:%3; border:1px solid %4; border-radius:3px; padding:1px 6px; }"
+							" background:%3; border:1px solid %4; border-radius:%9px; padding:1px 6px; }"
 						"QPushButton:hover { background:%5; }"
 						"QPushButton:pressed, QPushButton:checked { background:%6; }"
 						"QPushButton:disabled { color:%7; }"
@@ -1523,7 +1502,8 @@ namespace MechMainWindow
 						 .arg(UiPalette::hoverHex())
 						 .arg(UiPalette::selectedHex())
 						 .arg(UiPalette::disabledHex())
-						 .arg(UiMetrics::uiFontFamily()));
+						 .arg(UiMetrics::uiFontFamily())
+						 .arg(UiMetrics::zoneRadius()));
 					continue;
 				}
 				// 组内普通 Ribbon 按钮（QToolButton）刷新主题样式表：
@@ -1542,10 +1522,11 @@ namespace MechMainWindow
 					if (tbtn->toolButtonStyle() == Qt::ToolButtonIconOnly)
 					{
 						setQss(tbtn, QStringLiteral(
-							"QToolButton { background:transparent; border:none; border-radius:3px; }"
+							"QToolButton { background:transparent; border:none; border-radius:%3px; }"
 							"QToolButton:hover { background:%1; }"
 							"QToolButton:pressed, QToolButton:checked { background:%2; }"
-						).arg(UiPalette::hoverHex(), UiPalette::selectedHex()));
+						).arg(UiPalette::hoverHex(), UiPalette::selectedHex())
+						 .arg(UiMetrics::zoneRadius()));
 						continue;
 					}
 					// 其余（含 toolbtnFilter 等"开关"按钮）统一走自绘主题：
@@ -1585,7 +1566,7 @@ namespace MechMainWindow
 				// 下拉按钮宽度过宽（全局 QSS 30px）会吃掉窄下拉的可见文字，这里收到 18px；
 				// 箭头/背景/列表项选中全部走色板
 				setQss(combo, QStringLiteral(
-					"QComboBox { font-family:'%10'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:2px; padding:1px 4px; }"
+					"QComboBox { font-family:'%11'; font-size:%1px; color:%2; background:%3; border:1px solid %4; border-radius:%12px; padding:1px 4px; }"
 					"QComboBox:hover { border-color:%5; }"
 					"QComboBox:focus { border-color:%5; }"
 					"QComboBox:disabled { color:%6; background:%7; }"
@@ -1597,7 +1578,8 @@ namespace MechMainWindow
 				 .arg(UiPalette::focusHex())
 				 .arg(UiPalette::disabledHex(), UiPalette::panelHex())
 				 .arg(UiPalette::selectedHex(), UiPalette::selectedTextHex())
-				 .arg(UiMetrics::uiFontFamily()));
+				 .arg(UiMetrics::uiFontFamily())
+				 .arg(UiMetrics::zoneRadius()));
 				continue;
 			}
 			if (auto* spin = qobject_cast<QDoubleSpinBox*>(sub))

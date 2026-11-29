@@ -5,7 +5,6 @@
 
 //QT
 #include <QThread>
-#include <vector>
 
 namespace MechIOFile
 {
@@ -21,6 +20,11 @@ namespace MechIOFile
 		mOThirdFile(const QString& filename);
 
 		/*
+		* 重载构造函数
+		*/
+		mOThirdFile(const QString& filename, const QString& jobname);
+
+		/*
 		* 析构函数
 		*/
 		~mOThirdFile();
@@ -34,12 +38,6 @@ namespace MechIOFile
 		* 获取文件名
 		*/
 		QString getOutFilePath();
-
-		/*
-		* 设置工况过滤列表（只写这些工况；为空=写全部工况），
-		* 必须在start()之前调用（写文件在子线程中进行）
-		*/
-		void setCaseFilter(const std::vector<int>& caseIDs);
 
 	private:
 		/*
@@ -62,14 +60,14 @@ namespace MechIOFile
 		//写入的文件名
 		QString _fileName;
 
+		//任务名
+		QString _jobName;
+
 		//是否导出成功
 		bool _isSuccessWrite;
 
 		//场的名称
 		QString _fieldName;
-
-		//工况过滤列表（空=写全部工况）
-		std::vector<int> _caseFilter;
 
 		//写入mx文件(隐式模块)
 		mOMxFile* _mxFile;

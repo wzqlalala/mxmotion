@@ -2,7 +2,9 @@
 //解决中文乱码
 #pragma execution_character_set("utf-8")
 
-#include "mpostwindow_global.h"
+#include "mpostwindow_global.h"
+#include "mPostCurveData.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
 
 //QT
 #include <QWidget>
@@ -16,7 +18,6 @@
 #include "mCalcLineEdit.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "PostCurveStruct.h"
 #include "mTableDataWindow.h"
@@ -154,8 +155,7 @@ namespace PostWindow
 		QVBoxLayout*							_mainLayout;
 		//_curViewName 用基类 mPanelBase 的同名成员（提升基类后随视口改名注册表自动跟随，
 		//勿在派生类重新声明遮蔽，否则 onViewportRenamed 更新的基类副本面板读不到）
-		QPointer<mPostDataBase>					_postDB{};
-		QVector<int>							_pickIds; 
+		QVector<int>								_pickIds; 
 		int										_varType = 0;				//0:节点 1：单元
 		bool									_isComplex{};				//是否为复数
 		QList<QCheckBox*>						_boxList;

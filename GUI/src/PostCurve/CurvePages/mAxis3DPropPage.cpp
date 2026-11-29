@@ -2,7 +2,7 @@
 #include "../CurveCore/CurveDocument.h"
 #include "../CurveCore/mCurveDocController.h"
 #include "../CurveView/m3DChartView.h"
-#include "../CurveWidgets/mCurveEditorWidgets.h"   //createCurveDoubleSpin/createCurveSpinBox/mCurveCheckBox/mCurveColorButton 行工厂
+#include "../CurveWidgets/mCurveEditorWidgets.h"   //createCurveDoubleSpin/createCurveSpinBox/mCurveCheckBox 行工厂 + mColorButton（颜色拾取统一）
 
 //QT
 #include <QVBoxLayout>
@@ -17,7 +17,8 @@ namespace PostCurve
 	{
 		//「应用到」档位（R43）：会话级 UI 态**不进模型不序列化**——文件局部
 		//静态，三实例（参数栏按壳类型各缓存一页，同时存活）共享同一作用范围。
-		//0=所选坐标轴（单轴提交）1=全部轴（"范围与刻度类"五键宏提交扇出三壳）
+		//0=所选坐标轴（单轴提交）1=全部轴（"范围与刻度类"等十三键宏提交扇出
+		//三壳——R43 五键→R49 九键→R51 十二键→R52 纳入显示网格共十三键）
 		int g_applyScope = 0;
 		//页面公共骨架：纵向堆叠 FoldSection 的外层布局（同 mCurvePropPages.cpp
 		//行工厂口径：边距/间距用布局默认值，与前处理参数面板同一骨架规格）
@@ -38,34 +39,9 @@ namespace PostCurve
 		//--- T7b 置灰占位行工厂（20261111 二次拍板"全填入+占位不实现"；对齐
 		//"极坐标图置灰占位"先例：构造即禁用固定、不连 commit/信号、不进回填，
 		//静态值一次性构造，后续迭代接活 Plot3D API 时再翻活） ---
-
-		//置灰占位下拉（单选项固定文案）
-		QComboBox* frozenCombo(std::initializer_list<QString> items, QWidget* parent)
-		{
-			QComboBox* combo = new QComboBox(parent);
-			for (const QString& item : items)
-				combo->addItem(item);
-			combo->setEnabled(false);
-			return combo;
-		}
-
-		//置灰占位数字框
-		QSpinBox* frozenSpin(int value, int min, int max, QWidget* parent)
-		{
-			QSpinBox* spin = createCurveSpinBox(min, max, parent);
-			spin->setValue(value);
-			spin->setEnabled(false);
-			return spin;
-		}
-
-		//置灰占位浮点数字框（4 位小数，同生效行规格）
-		QDoubleSpinBox* frozenDoubleSpin(double value, double min, double max, QWidget* parent)
-		{
-			QDoubleSpinBox* spin = createCurveDoubleSpin(4, min, max, 1.0, parent);
-			spin->setValue(value);
-			spin->setEnabled(false);
-			return spin;
-		}
+		//（frozenCombo 已随 R49 刻度方式/刻度格式两行翻活退役；frozenSpin/
+		//frozenDoubleSpin/frozenColorButton 已随 R51 三行+一组翻活退役——
+		//本页剩余占位仅「适配范围」勾选行，占位工厂仅存 frozenRowCheck）
 
 		//置灰占位勾选框
 		QCheckBox* frozenRowCheck(const QString& text, bool checked, QWidget* parent)
@@ -74,14 +50,6 @@ namespace PostCurve
 			check->setChecked(checked);
 			check->setEnabled(false);
 			return check;
-		}
-
-		//置灰占位色块按钮（构造即带展示色，禁用后取色交互不触发+不连信号双保险）
-		mCurveColorButton* frozenColorButton(const QColor& color, QWidget* parent)
-		{
-			mCurveColorButton* btn = new mCurveColorButton(color, parent);
-			btn->setEnabled(false);
-			return btn;
 		}
 
 		//一行双控件容器（参考截图并排形态；边距归零不改 FoldSection 行高，
@@ -252,13 +220,25 @@ namespace PostCurve
 			commitManualRange();
 		});
 
-		//▾ 刻度与文字（组名/行序=截图；生效行=主刻度数）
+		//▾ 刻度与文字（组名/行序=截图；生效行=刻度方式/主刻度数/刻度增量数值/
+		//刻度格式（R49 翻活），其余置灰占位）
 		_tickTextFold = new mCurveFoldSection(QStringLiteral("刻度与文字"), this);
-		//刻度方式：置灰占位
-		_scaleModeCombo = frozenCombo({ QStringLiteral("每轴刻度数") }, this);
+		//刻度方式（R49 翻活）：两选项 每轴刻度数/刻度增量（用户拍板文案）。
+		//提交 kAxis3DTickMode 经 commitScoped（全部轴档扇出三壳宏提交）；行
+		//切换（主刻度数↔刻度增量数值两行显隐）不在本回调做——提交后由命令栈
+		//回环的 loadFromModel 统一回显显隐（防 _loading 回环，二维轴页
+		//updateRowStates 行切换先例的防回环等价口径）
+		_scaleModeCombo = new QComboBox(this);
+		_scaleModeCombo->addItems({ QStringLiteral("每轴刻度数"), QStringLiteral("刻度增量") });
 		_tickTextFold->addRow(QStringLiteral("刻度方式"), _scaleModeCombo);
-		_tickTextFold->setRowEnabled(_scaleModeCombo, false);
-		//主刻度数（kAxis3DTickCount，下限 2 与渲染端 qMax(2,值) 同口径）
+		connect(_scaleModeCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this, [this](int idx)
+		{
+			if (idx >= 0)
+				commitScoped(CurveProp::kAxis3DTickMode, idx);
+		});
+		//主刻度数（kAxis3DTickCount，下限 2 与渲染端 qMax(2,值) 同口径）：
+		//刻度方式=每轴刻度数档显示
 		_tickCountSpin = createCurveSpinBox(2, 100, this);
 		_tickTextFold->addRow(QStringLiteral("主刻度数"), _tickCountSpin);
 		connect(_tickCountSpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged),
@@ -266,24 +246,76 @@ namespace PostCurve
 		{
 			commitScoped(CurveProp::kAxis3DTickCount, v);
 		});
-		//刻度格式：置灰占位一行双控件（"自动格式"+位数 3）
+		//刻度增量数值（R49 翻活）：4 位小数 (0,1e9]、单步 0.1、出厂 2.0（用户
+		//拍板）；提交 kAxis3DTickIncrement 经 commitScoped。与主刻度数两行按
+		//tickMode 显隐其一（构造期默认计数档=增量行隐藏，loadFromModel 统一
+		//回显）；两键各自入模互不清零（休眠值语义，同 autoFit 下 min/max 先例
+		//——切档不覆盖对方值，切回原样回显）
+		_tickIncrementSpin = createCurveDoubleSpin(4, 0.0001, 1e9, 0.1, this);
+		_tickIncrementSpin->setValue(2.0);
+		_tickTextFold->addRow(QStringLiteral("刻度增量数值"), _tickIncrementSpin);
+		_tickTextFold->setRowVisible(_tickIncrementSpin, false);
+		connect(_tickIncrementSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double v)
 		{
-			_fmtCombo = frozenCombo({ QStringLiteral("自动格式") }, this);
-			_fmtSpin = frozenSpin(3, 0, 15, this);
+			commitScoped(CurveProp::kAxis3DTickIncrement, v);
+		});
+		//刻度格式（R49 翻活）：一行双控件——格式三选项 自动格式/小数/科学计数
+		//（顺序=用户口述，值表 0/1/2，语义对齐二维曲线[用户拍板]：自动='g'+精度
+		//位有效数字无尾零/小数='f'/科学计数='e'）+位数 0..15 缺省 3；分别提交
+		//kAxis3DLabelFormat/kAxis3DPrecision 经 commitScoped
+		{
+			_fmtCombo = new QComboBox(this);
+			_fmtCombo->addItems({ QStringLiteral("自动格式"), QStringLiteral("小数"),
+				QStringLiteral("科学计数") });
+			_fmtSpin = createCurveSpinBox(0, 15, this);
+			_fmtSpin->setValue(3);
 			_tickTextFold->addRow(pairRow(_fmtCombo, _fmtSpin, this));
 		}
-		//轴颜色：置灰占位（展示色取截图蓝条观感深蓝；Plot3D 无轴颜色 API）
-		_axisColorBtn = frozenColorButton(QColor(31, 78, 121), this);
+		connect(_fmtCombo, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged),
+			this, [this](int idx)
+		{
+			if (idx >= 0)
+				commitScoped(CurveProp::kAxis3DLabelFormat, idx);
+		});
+		connect(_fmtSpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged),
+			this, [this](int v)
+		{
+			commitScoped(CurveProp::kAxis3DPrecision, v);
+		});
+		//轴颜色（R51 翻活）：实心色块形态（非 bar 通栏——轴色行=截图实心块
+		//口径，与 R44 两色行的 bar 通栏形态区分）；展示色出厂=引擎缺省蓝
+		//74,130,217（=模型出厂同值）。提交 kAxis3DAxisColor 经 commitScoped
+		//（全部轴档扇出三壳宏提交）
+		_axisColorBtn = new MxFunctions::mColorButton(QColor(74, 130, 217), this);
+		_axisColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_tickTextFold->addRow(QStringLiteral("轴颜色"), _axisColorBtn);
-		_tickTextFold->setRowEnabled(_axisColorBtn, false);
-		//每刻度网格数：置灰占位
-		_minorPerTickSpin = frozenSpin(2, 0, 100, this);
+		attachColorPick(_axisColorBtn, [this](const QColor& c)
+		{
+			commitScoped(CurveProp::kAxis3DAxisColor, c);
+		});
+		//每刻度网格数（R51 翻活）：QSpinBox 1..20、出厂 2=主刻度间 1 条中线
+		//（语义=二维「每主刻度网格数」细分段数同款，出厂观感变化=需求拍板）；
+		//提交 kAxis3DMinorCount 经 commitScoped（引擎侧 qBound(1,20) 防御+
+		//序列化读侧钳制双保险）
+		_minorPerTickSpin = createCurveSpinBox(1, 20, this);
+		_minorPerTickSpin->setValue(2);
 		_tickTextFold->addRow(QStringLiteral("每刻度网格数"), _minorPerTickSpin);
-		_tickTextFold->setRowEnabled(_minorPerTickSpin, false);
-		//字体大小：置灰占位
-		_fontSpin = frozenSpin(12, 6, 72, this);
+		connect(_minorPerTickSpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged),
+			this, [this](int v)
+		{
+			commitScoped(CurveProp::kAxis3DMinorCount, v);
+		});
+		//字体大小（R51 翻活）：QSpinBox 6..72、出厂 12（截图口径，用户拍板；
+		//只管本轴刻度数字，轴标题不随）；提交 kAxis3DFontSize 经 commitScoped
+		_fontSpin = createCurveSpinBox(6, 72, this);
+		_fontSpin->setValue(12);
 		_tickTextFold->addRow(QStringLiteral("字体大小"), _fontSpin);
-		_tickTextFold->setRowEnabled(_fontSpin, false);
+		connect(_fontSpin, static_cast<void (QSpinBox::*)(int)>(&QSpinBox::valueChanged),
+			this, [this](int v)
+		{
+			commitScoped(CurveProp::kAxis3DFontSize, v);
+		});
 
 		//▾ 网格与外观（组名/行序=截图；生效行=网格样式/网格线颜色/背景颜色
 		//（R44 翻活，全图表级经 commitToChart）+显示网格，自原"坐标轴刻度设置"
@@ -302,50 +334,77 @@ namespace PostCurve
 			if (idx >= 0)
 				commitToChart(CurveProp::kChart3DGridStyle, idx);
 		});
-		//网格线颜色（R44 翻活）：bar 通栏色条形态（R34 先例=截图形态）；图表级
+		//网格线颜色（R44 翻活）：实心色块（颜色拾取统一：mColorButton + attachColorPick）；图表级
 		//kChart3DBackdropGridColor。线框期保持可用（休眠状态——值继续提交入模，
 		//切回三维框恢复消费，不做置灰）
-		_gridColorBtn = new mCurveColorButton(QColor(191, 191, 191), this);
-		_gridColorBtn->setBarMode(true);
+		_gridColorBtn = new MxFunctions::mColorButton(QColor(191, 191, 191), this);
+		_gridColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_gridAppearFold->addRow(QStringLiteral("网格线颜色"), _gridColorBtn);
-		connect(_gridColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_gridColorBtn, [this](const QColor& c)
 		{
 			commitToChart(CurveProp::kChart3DBackdropGridColor, c);
 		});
-		//背景颜色（R44 翻活）：口径同网格线颜色，图表级 kChart3DBackdropColor
-		//（驱动引擎 Axis3D::setBackdropFillColor）
-		_bgColorBtn = new mCurveColorButton(QColor(240, 240, 240), this);
-		_bgColorBtn->setBarMode(true);
+		//背景颜色（R44 翻活）：口径同网格线颜色，
+		//图表级 kChart3DBackdropColor（驱动引擎 Axis3D::setBackdropFillColor）
+		_bgColorBtn = new MxFunctions::mColorButton(QColor(240, 240, 240), this);
+		_bgColorBtn->setFixedSize(MxFunctions::UiMetrics::controlHeight(), MxFunctions::UiMetrics::controlHeight());
 		_gridAppearFold->addRow(QStringLiteral("背景颜色"), _bgColorBtn);
-		connect(_bgColorBtn, &mCurveColorButton::colorChanged, this, [this](const QColor& c)
+		attachColorPick(_bgColorBtn, [this](const QColor& c)
 		{
 			commitToChart(CurveProp::kChart3DBackdropColor, c);
 		});
-		//显示网格（kAxis3DGridVisible，本壳对应轴的网格显隐；恒单轴不扇出。
-		//线框模式下整行置灰由 loadFromModel 按 gridStyle 联动——防假编辑）
+		//显示网格（kAxis3DGridVisible，本壳对应轴的网格显隐；R52 拍板修订：
+		//R43"恒单轴不扇出"→随「应用到」联动经 commitScoped——全部轴档扇出
+		//三壳宏提交，一次撤销整组还原。线框模式下整行置灰由 loadFromModel
+		//按 gridStyle 联动——防假编辑）
 		_gridCheck = createRowCheck(QStringLiteral("显示网格"), this);
 		_gridAppearFold->addRow(_gridCheck);
 		connect(_gridCheck, &QCheckBox::toggled, this, [this](bool on)
 		{
-			commit(CurveProp::kAxis3DGridVisible, on);
+			commitScoped(CurveProp::kAxis3DGridVisible, on);
 		});
 
-		//▾ 坐标轴长度（图表级占位组，三壳页同构恒显三行，不绑定任何键；
-		//Plot3D 无坐标轴长度 API）
+		//▾ 坐标轴长度（R51 翻活，图表级经 commitToChart 不进「应用到」扇出集；
+		//三壳页同构恒显三行。Plot3D 引擎 Qt3DPlotWidget::setBoxLengths 场景级
+		//广播可变盒，T51-1 已交付）
 		_lenFold = new mCurveFoldSection(QStringLiteral("坐标轴长度"), this);
-		//手动轴长度：置灰占位（不勾）
-		_manualLenCheck = frozenRowCheck(QStringLiteral("手动轴长度"), false, this);
+		//手动轴长度：生效勾选（kChart3DManualAxisLen；不勾=自动=±10 立方盒
+		//现状，axisLen 休眠值留模不出场）
+		_manualLenCheck = createRowCheck(QStringLiteral("手动轴长度"), this);
 		_lenFold->addRow(_manualLenCheck);
-		//X/Y/Z 轴长度：三行置灰占位（无论本页是哪根轴，截图三行恒显）
-		_lenXSpin = frozenDoubleSpin(1.0, 0.0, 10.0, this);
+		connect(_manualLenCheck, &QCheckBox::toggled, this, [this](bool on)
+		{
+			commitToChart(CurveProp::kChart3DManualAxisLen, on);
+		});
+		//X/Y/Z 轴长度：三行生效（QDoubleSpinBox 4 位小数 (0,10]、单步 0.1、
+		//出厂 1.0=立方盒逐位等效；kChart3DAxisLenX/Y/Z 各自成键各自提交——
+		//与二维 min/max 同款逐键可撤；无论本页是哪根轴，截图三行恒显）。
+		//置灰联动不在本回调做——提交后由命令栈回环的 loadFromModel 按
+		//manualAxisLen 统一回显启停（R44 显示网格行联动同口径，防 _loading 回环）
+		_lenXSpin = createCurveDoubleSpin(4, 0.0001, 10.0, 0.1, this);
+		_lenXSpin->setValue(1.0);
 		_lenFold->addRow(QStringLiteral("X轴长度"), _lenXSpin);
-		_lenFold->setRowEnabled(_lenXSpin, false);
-		_lenYSpin = frozenDoubleSpin(1.0, 0.0, 10.0, this);
+		connect(_lenXSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double v)
+		{
+			commitToChart(CurveProp::kChart3DAxisLenX, v);
+		});
+		_lenYSpin = createCurveDoubleSpin(4, 0.0001, 10.0, 0.1, this);
+		_lenYSpin->setValue(1.0);
 		_lenFold->addRow(QStringLiteral("Y轴长度"), _lenYSpin);
-		_lenFold->setRowEnabled(_lenYSpin, false);
-		_lenZSpin = frozenDoubleSpin(1.0, 0.0, 10.0, this);
+		connect(_lenYSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double v)
+		{
+			commitToChart(CurveProp::kChart3DAxisLenY, v);
+		});
+		_lenZSpin = createCurveDoubleSpin(4, 0.0001, 10.0, 0.1, this);
+		_lenZSpin->setValue(1.0);
 		_lenFold->addRow(QStringLiteral("Z轴长度"), _lenZSpin);
-		_lenFold->setRowEnabled(_lenZSpin, false);
+		connect(_lenZSpin, static_cast<void (QDoubleSpinBox::*)(double)>(&QDoubleSpinBox::valueChanged),
+			this, [this](double v)
+		{
+			commitToChart(CurveProp::kChart3DAxisLenZ, v);
+		});
 
 		layout->addWidget(_axisRangeFold);
 		layout->addWidget(_tickTextFold);
@@ -388,13 +447,23 @@ namespace PostCurve
 		//守卫与基类 commit 一致（回填期/未绑定静默丢弃）
 		if (_loading || _nodeId < 0)
 			return;
-		//生效键范围（R43 用户拍板：仅"范围与刻度类"五键扇出）——kAxis3DLabel/
-		//kAxis3DGridVisible 恒单轴（轴名称/显示网格不扇出）
+		//生效键范围（R43 用户拍板"仅范围与刻度类"五键，R49 追加四键共九键，
+		//R51 追加三键共十二键，R52 追加 kAxis3DGridVisible 共十三键：用户
+		//20261118 拍板修订"显示网格随「应用到」联动"，推翻 R43"显示网格恒
+		//单轴"）——kAxis3DLabel 恒单轴（轴名称不扇出，R52 未涉及仍恒单轴）
 		const bool scoped = prop == CurveProp::kAxis3DScaleType
 			|| prop == CurveProp::kAxis3DMin
 			|| prop == CurveProp::kAxis3DMax
 			|| prop == CurveProp::kAxis3DAutoFit
-			|| prop == CurveProp::kAxis3DTickCount;
+			|| prop == CurveProp::kAxis3DTickCount
+			|| prop == CurveProp::kAxis3DTickMode
+			|| prop == CurveProp::kAxis3DTickIncrement
+			|| prop == CurveProp::kAxis3DLabelFormat
+			|| prop == CurveProp::kAxis3DPrecision
+			|| prop == CurveProp::kAxis3DAxisColor
+			|| prop == CurveProp::kAxis3DMinorCount
+			|| prop == CurveProp::kAxis3DFontSize
+			|| prop == CurveProp::kAxis3DGridVisible;
 		if (g_applyScope != 1 || !scoped)
 		{
 			commit(prop, value);   //所选坐标轴（或恒单轴键）：基类原样
@@ -498,11 +567,12 @@ namespace PostCurve
 
 		//全程阻塞信号回显（R30 教训：回显触发提交=毒化模型）。autoFit 勾选时
 		//模型 min/max 是休眠值，回显当前生效范围（=数据并集现算；查询失败
-		//回退休眠值）；取消时回显休眠值本身。置灰口径随勾选态。
-		//置灰占位控件（适配范围/刻度格式/轴颜色/每刻度网格数/字体大小/手动轴
-		//长度/X·Y·Z轴长度）不在回填路径——构造时静态值一次成型，永不回写
-		//（R43 翻活的坐标轴/应用到/刻度类型三行与 R44 翻活的网格样式/网格线
-		//颜色/背景颜色三行已进回填，见上方各阻塞段）
+		//回退休眠值）；取消时回显休眠值本身。置灰占位控件（适配范围）不在
+		//回填路径——构造时静态值一次成型，永不回写
+		//（R43 翻活的坐标轴/应用到/刻度类型三行、R44 翻活的网格样式/网格线
+		//颜色/背景颜色三行、R49 翻活的刻度方式/刻度增量数值/刻度格式行与
+		//R51 翻活的轴颜色/每刻度网格数/字体大小三行+坐标轴长度组四键已进
+		//回填，见下方各阻塞段）
 		const bool autoFit = doc->nodeProperty(_nodeId, CurveProp::kAxis3DAutoFit).toBool();
 		double rangeMin = doc->nodeProperty(_nodeId, CurveProp::kAxis3DMin).toDouble();
 		double rangeMax = doc->nodeProperty(_nodeId, CurveProp::kAxis3DMax).toDouble();
@@ -538,6 +608,52 @@ namespace PostCurve
 			const QSignalBlocker blokTick(_tickCountSpin);
 			_tickCountSpin->setValue(qBound(2,
 				doc->nodeProperty(_nodeId, CurveProp::kAxis3DTickCount).toInt(), 100));
+		}
+		//刻度方式/刻度增量数值（R49 翻活）：阻塞信号回显（mode 钳 0..1；增量
+		//≤0 或非有限回退缺省 2.0——序列化读侧同口径双保险）+行切换显隐（
+		//主刻度数↔刻度增量数值两行按 tickMode 显隐其一，二维轴页行切换先例）。
+		//切档提交经命令栈回环本函数统一回显显隐（防 _loading 回环）；两键各自
+		//入模互不清零——本函数恒回显两键模型休眠值，切档只动 tickMode 不触碰
+		//对方（同 autoFit 下 min/max 休眠值先例）
+		{
+			const int tickMode = qBound(0,
+				doc->nodeProperty(_nodeId, CurveProp::kAxis3DTickMode).toInt(), 1);
+			double inc = doc->nodeProperty(_nodeId, CurveProp::kAxis3DTickIncrement).toDouble();
+			if (!qIsFinite(inc) || inc <= 0.0)
+				inc = 2.0;
+			const QSignalBlocker blokMode(_scaleModeCombo);
+			_scaleModeCombo->setCurrentIndex(tickMode);
+			const QSignalBlocker blokInc(_tickIncrementSpin);
+			_tickIncrementSpin->setValue(inc);
+			_tickTextFold->setRowVisible(_tickCountSpin, tickMode == 0);
+			_tickTextFold->setRowVisible(_tickIncrementSpin, tickMode == 1);
+		}
+		//刻度格式·格式+位数（R49 翻活）：阻塞信号回显（format 钳 0..2、
+		//precision 钳 0..15，与序列化读侧同口径）
+		{
+			const QSignalBlocker blokFmt(_fmtCombo);
+			_fmtCombo->setCurrentIndex(qBound(0,
+				doc->nodeProperty(_nodeId, CurveProp::kAxis3DLabelFormat).toInt(), 2));
+			const QSignalBlocker blokPrec(_fmtSpin);
+			_fmtSpin->setValue(qBound(0,
+				doc->nodeProperty(_nodeId, CurveProp::kAxis3DPrecision).toInt(), 15));
+		}
+		//轴颜色/每刻度网格数/字体大小（R51 翻活）：阻塞信号回显（色无效回退
+		//缺省蓝=引擎 setter 兜底同口径；计数钳 1..20/字号钳 6..72 与序列化
+		//读侧同口径）
+		{
+			QColor axisColor = doc->nodeProperty(_nodeId, CurveProp::kAxis3DAxisColor)
+				.value<QColor>();
+			if (!axisColor.isValid())
+				axisColor = QColor(74, 130, 217);
+			const QSignalBlocker blokColor(_axisColorBtn);
+			_axisColorBtn->setColor(axisColor);
+			const QSignalBlocker blokMinor(_minorPerTickSpin);
+			_minorPerTickSpin->setValue(qBound(1,
+				doc->nodeProperty(_nodeId, CurveProp::kAxis3DMinorCount).toInt(), 20));
+			const QSignalBlocker blokFont(_fontSpin);
+			_fontSpin->setValue(qBound(6,
+				doc->nodeProperty(_nodeId, CurveProp::kAxis3DFontSize).toInt(), 72));
 		}
 		//网格样式/两色（R44 翻活）：阻塞信号回显图表级模型值（本壳所属图表；
 		//读不到图表=骨架异常，保持控件构造缺省=模型出厂缺省同值）。样式钳 0..1
@@ -581,5 +697,38 @@ namespace PostCurve
 		//照常回显模型 kAxis3DGridVisible（线框期休眠值，切回三维框按各轴模型值
 		//生效）
 		_gridAppearFold->setRowEnabled(_gridCheck, gridStyle != 1);
+		//坐标轴长度组（R51 翻活，图表级）：阻塞信号回显本壳所属图表的
+		//kChart3DManualAxisLen+三长度（读不到图表=骨架异常，保持构造缺省=
+		//模型出厂缺省同值 false/(1,1,1)）；长度 ≤0 或非有限回退 1.0（序列化
+		//读侧/渲染消费侧同口径兜底）。置灰联动：不勾=三长度行置灰防假编辑
+		//（R44 显示网格行先例——休眠值编辑无视觉效果），勾选恢复可用；
+		//不勾时长度值照常回显模型休眠值（留模不删，同 autoFit 下 min/max）
+		{
+			bool manualLen = false;
+			double lens[3] = { 1.0, 1.0, 1.0 };
+			if (styleChartId > 0 && doc->node(styleChartId))
+			{
+				manualLen = doc->nodeProperty(styleChartId,
+					CurveProp::kChart3DManualAxisLen).toBool();
+				const char* const lenKeys[3] = { CurveProp::kChart3DAxisLenX,
+					CurveProp::kChart3DAxisLenY, CurveProp::kChart3DAxisLenZ };
+				for (int i = 0; i < 3; ++i)
+				{
+					const double v = doc->nodeProperty(styleChartId, lenKeys[i]).toDouble();
+					lens[i] = (qIsFinite(v) && v > 0.0) ? v : 1.0;
+				}
+			}
+			const QSignalBlocker blokManual(_manualLenCheck);
+			const QSignalBlocker blokLenX(_lenXSpin);
+			const QSignalBlocker blokLenY(_lenYSpin);
+			const QSignalBlocker blokLenZ(_lenZSpin);
+			_manualLenCheck->setChecked(manualLen);
+			_lenXSpin->setValue(lens[0]);
+			_lenYSpin->setValue(lens[1]);
+			_lenZSpin->setValue(lens[2]);
+			_lenFold->setRowEnabled(_lenXSpin, manualLen);
+			_lenFold->setRowEnabled(_lenYSpin, manualLen);
+			_lenFold->setRowEnabled(_lenZSpin, manualLen);
+		}
 	}
 }

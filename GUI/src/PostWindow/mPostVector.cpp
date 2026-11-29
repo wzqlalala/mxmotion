@@ -1,3 +1,7 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mBasicGUIEnum.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+#include "mPostGuiData.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
 #include "mPostVector.h"
 
 #include <QFormLayout>
@@ -16,7 +20,6 @@
 #include "mPhysicalFieldEnum.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -183,13 +186,7 @@ namespace PostWindow
         if (guidata == nullptr) return false;
 
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return false;
-
-        QString varName = guidata->_cloudVarName;
-        int count = postDB->getVariableCompoCount(varName);
-        if (count == 3) return true;
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
         return false;
     }
 
@@ -342,58 +339,8 @@ namespace PostWindow
         if (postRender == nullptr) return;
 
         QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)	return;
-
-        PostCommon::removeAllSceneObjects(postRender.get(), mxr::SceneObjectType::VectorGraph);   // S5 G5：deleteVectorGraph→台账家族摘除（内部承担家族渲染删除+清台账）
-
-        QString postPathName = postDB->getFile();
-        //获取云图视口存储的信息
-        QString cloudview = getCloudViewName(_curViewName);
-        mPostGUIData* cloudGuidata = getCVM->getGUIDataByViewName(cloudview);
-        if (cloudGuidata == nullptr) return;
-
-        if (postDB->getDataFlag())
-        {
-            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-            mxdbReader->readDisplacementData(postPathName, cloudGuidata->_cloudFrame, cloudGuidata->_cloudVarName);
-            delete mxdbReader;
-            mxdbReader = nullptr;
-        }
-        else
-        {
-            mMxdbThread* mxdbReader = new mMxdbThread(postPathName, postDB, this);
-            mxdbReader->readVectorData(postPathName, cloudGuidata->_cloudFrame, cloudGuidata->_cloudVarName);
-            delete mxdbReader;
-            mxdbReader = nullptr;
-        }
-#ifdef DEBUGQHASH
-        QHash<int, QVector3D> hashmp = postDB->getVectorDataByFrameID(cloudGuidata->_cloudFrame);
-        QList<int> keys = getQHashKeys(hashmp);
-        QList<QVector3D> values = getQHashValues(hashmp);
-#endif // DEBUGQHASH
-
-        QVector<QPair<QString, QVector3D>> type_color;
-        QPair<QString, QVector3D> tmp;
-        tmp.first = "XYZ";
-        tmp.second = QVector3D(0, 0, 0);
-        type_color.append(tmp);
-
-        double arrowsize = 0;
-        arrowsize = _sliderSize->value();
-        arrowsize = arrowsize / 10.0;
-
-        //生成全部矢量图
-        addVectorGraphObject(postRender.get(), type_color, arrowsize, nullptr);   // S5 G5：addObject(VectorGraph,{labels,size,type,isShowText})
-        postRend->updatePaint();
-
-        vecData->_vectorArrowMethod = _comboSize->currentText();
-        vecData->_vectorArrowNodeType = "全部";
-        vecData->_vectorArrowTypeColor = type_color;
-        vecData->_vectorArrowSize = _sliderSize->value();
-
-        _labelSelectStatu->setText("默认为全部");
-        _labelSelectStatu->setStyleSheet("color: red; font-style: italic;");
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostVectorPanel::slot_isRealTimeGenerate()

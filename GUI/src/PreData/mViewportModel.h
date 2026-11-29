@@ -21,7 +21,7 @@
 #include "mModelData.h"
 
 
-namespace MechModelData
+namespace ModelData
 {
 	class mModelData;
 }
@@ -113,6 +113,18 @@ namespace MechPreData
 
 		void removeSelectItem(mItemKey item);
 
+		/*
+		* 视口界面上下文记忆（视口切换按视口恢复，2026-11-26 计划 D1/D12）：
+		* 上次显示的菜单页签文本 / 上次显示的参数面板键（mPostPanelCatalog 键）。
+		* 切走前由 mMenuWidget / mPostInfoHub 挂 viewportModelAboutToChange 写入
+		* （仅后处理3D视口写）；切回后包络结束按记忆恢复。与 m_SelectedKey 同处
+		* 同生命周期（视口析构即消失），不写会话文件（D12）
+		*/
+		QString getLastMenuTab() const { return _lastMenuTab; }
+		void setLastMenuTab(const QString& tab) { _lastMenuTab = tab; }
+		QString getLastPanelKey() const { return _lastPanelKey; }
+		void setLastPanelKey(const QString& key) { _lastPanelKey = key; }
+
 		virtual void function() = 0;
 
 		template<typename T>
@@ -168,6 +180,10 @@ namespace MechPreData
 
 		//模型树选中
 		QList<mItemKey> m_SelectedKey;
+
+		//视口界面上下文记忆（见 getLastMenuTab/getLastPanelKey 注释）
+		QString _lastMenuTab;
+		QString _lastPanelKey;
 	};
 	class MPREDATA_EXPORT mPreViewportPrivate :public mViewportPrivate
 	{
@@ -280,7 +296,7 @@ namespace MechPreData
 
 
 		//获取模型数据指针
-		MechModelData::mModelData* getModelData();
+		ModelData::mModelData* getModelData();
 
 	signals:
 		/*
@@ -517,12 +533,12 @@ namespace MechPreData
 
 		void deleteSubWindowAndRend(QWidget* subWindow, mViewportPrivate* view);
 
-        void setAxisIntersectPlaneFunc(mxr::SelectService* select_service, mxr::mBaseRend* base_rend, MechModelData::mModelData*);
+        void setAxisIntersectPlaneFunc(mxr::SelectService* select_service, mxr::mBaseRend* base_rend, ModelData::mModelData*);
 
 
 	private:
 		//模型数据
-		MechModelData::mModelData *_modelData;
+		ModelData::mModelData *_modelData;
 
 		//模型内当前视口句柄（由管理器激活时经 setPreRenderWidget 设置；
 		//前/后处理类型化指针均由该句柄从 _viewports 派生，不再缓存）

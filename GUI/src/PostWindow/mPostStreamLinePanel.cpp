@@ -1,3 +1,7 @@
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mBasicGUIEnum.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+#include "mPostGuiData.h"   // X1 件2：PostData 命名空间头自足（原 mPostDataBase.h 传递链退役）
+
 #include "mPostStreamLinePanel.h"
 
 #include <QFormLayout>
@@ -13,7 +17,6 @@
 #include "mGlobalSignals.h"
 
 //Post
-#include "mPostDataBase.h"
 #include "mCommonFunctions.h"   // S5：G5 台账寻址助手（PostCommon）
 #include "mIMxdbFile1.h"
 #include "mMxdbThread.h"
@@ -144,16 +147,7 @@ namespace PostWindow
         if (guidata == nullptr) return false;
 
         QString postName = postRend->getPostDataName();
-        mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)
-            return false;
-
-        QString varName = guidata->_cloudVarName;
-        if ("Velocity" == varName)//判断是否为速度分量
-        {
-            return true;
-        }
-        
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
         return false;
     }
 
@@ -186,87 +180,8 @@ namespace PostWindow
 
 
             QString postName = postRend->getPostDataName();
-            QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-            if (postDB == nullptr)	return;
-
-
-            QString postPathName = postDB->getFile();
-            //获取云图视口存储的信息
-            QString cloudview = getCloudViewName(_curViewName);
-            MechPreData::mPostGUIData* cloudGuidata = getCVM->getGUIDataByViewName(cloudview);
-            if (cloudGuidata == nullptr) return;
-
-
-            QString varName = cloudGuidata->_cloudVarName;
-            if ("Velocity" != varName)//判断是否为速度分量
-            {
-                return;
-            }
-
-            //读取速度数据，为流线计算提供速度场：旧格式 mxdb 走 readDisplacementData（内写矢量哈希）；
-            //native/vtk/新格式 mxdb 经共用读场 readNodeVectorField 组装后写矢量哈希（键域=连续节点id，同域）
-            if (postDB->getDataFlag())
-            {
-                mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-                mxdbReader->readDisplacementData(postPathName, cloudGuidata->_cloudFrame, cloudGuidata->_cloudVarName);
-                delete mxdbReader;
-            }
-            else
-            {
-                const QHash<int, QVector3D> field = readNodeVectorField(postDB, postName,
-                    cloudGuidata->_cloudVarName, cloudGuidata->_cloudFrame, cloudGuidata);
-                if (!field.isEmpty())
-                    postDB->setVectorDataByFrameID(cloudGuidata->_cloudFrame, field);
-            }
-
-            QVector3D p = { 0,0,0 };
-            if (getCVM->getPostRenderWidget() == nullptr)return;
-            auto postRenderFacade = getCVM->getPostRenderWidget()->getPostRender();   // S5 门面直接替换：shared_ptr 门面
-            auto mrdproxy = postRenderFacade->frameProxy(postRenderFacade->currentFrame())->getModelRenderDataProxy();   // F8：换帧/重装载后重取
-            if (mrdproxy == nullptr)
-                return;
-            auto dp = dynamic_cast<mxr::IPostModelRenderDataProxy*>(mrdproxy)->postDataView();
-            if (dp == nullptr)
-                return;
-
-            std::set<int> num; std::vector<QVector3D>Lp;
-            for (const auto& id : ids)
-            {
-                if (!_allOldPickEleData.count(id))
-                    continue;
-                auto& ele = _allOldPickEleData[id];
-
-                auto nids = dp->nodeIdsByElement(ele.part_id, ele.data_id.element_id);
-                for (int i : nids)
-                {
-                    num.insert(i);
-                }
-            }
-            for (int i : num)
-            {
-                QVector3D p0{ 0,0,0 }; { const auto v = dp->nodePosition(i); p0 = { v.x, v.y, v.z }; }
-                p += p0;
-                Lp.push_back(p0);
-            }
-            if (num.size() == 0)return;
-            p /= (float)(num.size());
-            // S5 门面直接替换：旧 getOneFrameRender→getPostStreamLineRender 实例级下钻
-            // 通道随门面移除集消亡——流线积分球=G5 StreamlineSphere 单实例改参替换
-            // （重复 addObject=改参替换；隐除球+清流线=removeObject(id)）；
-            // setIntergrateDirection/drawPostStreamLine 暂无 G 通道等价物，流线
-            // 绘制挂起待渲染批次补通道（移交项登记，05 实施记录"新发现调用点"章）
-            mxr::StreamlineSphereParams sphere;
-            sphere.center = p;
-            sphere.radius = 1.f * (Lp[0] - Lp[1]).length();
-            sphere.isShow = true;   // 旧 setSphereData 即创建即显示；isShow 承载旧 setIsShowSphere
-            postRenderFacade->addObject(sphere);
-            // S5 移交项（引擎缺通道）：SL->setIntergrateDirection(StreamLineIntergrateDir::forward);
-            // S5 移交项（引擎缺通道）：SL->drawPostStreamLine();
-
-            slData->_hasStreamLineView = true;
-
-            postRend->updatePaint();
-
+            // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+            return;
         }
         else
         {
@@ -404,103 +319,8 @@ namespace PostWindow
         }
 
         QString postName = postRend->getPostDataName();
-        QPointer<mPostDataBase> postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postName);
-        if (postDB == nullptr)	return;
-
-
-        QString postPathName = postDB->getFile();
-        //获取云图视口存储的信息
-        QString cloudview = getCloudViewName(_curViewName);
-        MechPreData::mPostGUIData* cloudGuidata = getCVM->getGUIDataByViewName(cloudview);
-        if (cloudGuidata == nullptr) return;
-
-
-        QString varName = cloudGuidata->_cloudVarName;
-        if ("Velocity" != varName)//判断是否为速度分量
-        {
-            return;
-        }
-
-        //读速度数据，为流线计算提供速度场：旧格式 mxdb 走 readDisplacementData（内写矢量哈希）；
-        //native/vtk/新格式 mxdb 经共用读场 readNodeVectorField 组装后写矢量哈希（键域=连续节点id，同域）
-        if (postDB->getDataFlag())
-        {
-            mIMxdbFile1* mxdbReader = new mIMxdbFile1;
-            mxdbReader->readDisplacementData(postPathName, cloudGuidata->_cloudFrame, cloudGuidata->_cloudVarName);
-            delete mxdbReader;
-        }
-        else
-        {
-            const QHash<int, QVector3D> field = readNodeVectorField(postDB, postName,
-                cloudGuidata->_cloudVarName, cloudGuidata->_cloudFrame, cloudGuidata);
-            if (!field.isEmpty())
-                postDB->setVectorDataByFrameID(cloudGuidata->_cloudFrame, field);
-        }
-
-        std::set<int> ids(slData->_streamLineElementIDs.begin(), slData->_streamLineElementIDs.end());
-
-        if (ids.empty())
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("无选中的单元，流线生成结束"));
-            return;
-        }
-        // 流线生成只需要一个单元，防止旧数据残留多个
-        if (ids.size() > 1)
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("流线生成仅需一个单元，已自动选择第一个单元。"));
-            int firstId = *ids.begin();
-            ids.clear();
-            ids.insert(firstId);
-            slData->_streamLineElementIDs = ids;
-        }
-
-        QVector3D p = { 0,0,0 };
-        if (getCVM->getPostRenderWidget() == nullptr)return;
-        //auto res = getCVM->getPostRenderWidget()->getSelectionContainer()->getMeshSelectData()->getSelectDataByType(SelectionInfoType::MeshElement);
-        auto postRenderFacade = getCVM->getPostRenderWidget()->getPostRender();   // S5 门面直接替换：shared_ptr 门面
-        auto mrdproxy = postRenderFacade->frameProxy(postRenderFacade->currentFrame())->getModelRenderDataProxy();   // F8：换帧/重装载后重取
-        if (mrdproxy == nullptr)
-            return;
-        auto dp = dynamic_cast<mxr::IPostModelRenderDataProxy*>(mrdproxy)->postDataView();
-        if (dp == nullptr)
-            return;
-
-        std::set<int> num; std::vector<QVector3D>Lp;
-        for (const auto& id : ids)
-        {
-            if (!_allOldPickEleData.count(id))
-                continue;
-            auto& ele = _allOldPickEleData[id];
-
-            auto nids = dp->nodeIdsByElement(ele.part_id, ele.data_id.element_id);
-            for (int i : nids)
-            {
-                num.insert(i);
-            }
-        }
-        for (int i : num)
-        {
-            QVector3D p0{ 0,0,0 }; { const auto v = dp->nodePosition(i); p0 = { v.x, v.y, v.z }; }
-            p += p0;
-            Lp.push_back(p0);
-        }
-        if (num.size() == 0)return;
-        p /= (float)(num.size());
-        // S5 门面直接替换：实例级流线下钻通道消亡——流线积分球=G5 StreamlineSphere
-        // 单实例改参替换（重复 addObject=改参替换；隐除球+清流线=removeObject(id)）；
-        // drawPostStreamLine 暂无 G 通道等价物，绘制挂起待渲染批次补通道（移交项）
-        mxr::StreamlineSphereParams sphere;
-        sphere.center = p;
-        sphere.radius = 1.f * (Lp[0] - Lp[1]).length();
-        sphere.isShow = true;   // 旧 setSphereData 即创建即显示；isShow 承载旧 setIsShowSphere
-        postRenderFacade->addObject(sphere);
-        // S5 移交项（引擎缺通道）：SL->setIntergrateDirection(StreamLineIntergrateDir::forward);
-        // S5 移交项（引擎缺通道）：SL->drawPostStreamLine();
-
-        slData->_hasStreamLineView = true;
-
-        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, QString("流线生成成功"));
-       
+        // X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostStreamLinePanel::hideEvent(QHideEvent* event)

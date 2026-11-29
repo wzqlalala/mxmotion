@@ -104,6 +104,8 @@ namespace PostWindow
 				reg.insert("query", [hub] { hub->createQuery(); });
 				//对比视频面板（2026-11-16 动画同步重构补录，createCompVideo 无默认参显式传 -1）
 				reg.insert("compvideo", [hub] { hub->createCompVideo(-1); });
+			//导出报告面板（2026-11-24 V-9 冒烟补录，createExportWord 无默认参显式传 -1）
+			reg.insert("export", [hub] { hub->createExportWord(-1); });
 			reg.insert("sectioncut", [hub] { hub->createSectionCut(); });
 			//坐标系面板（2026-11-18 界面搭建补录；直角档，三类型经面板"类型"下拉切换）
 			reg.insert("coordinate", [hub] { hub->createCoordinate(0); });
@@ -125,8 +127,9 @@ namespace PostWindow
 		*/
 		QHash<QString, const char*> dialogSlots()
 		{
-			return { { "mLabelPopup", "slot_labelButtonClicked" },
-				     { "mReviewPopup", "slot_showReviewPopup" },
+			//v13：mLabelPopup→slot_labelButtonClicked 登记随标签弹窗外移删除
+			//（测量面板标签弹窗已改为面板内联"显示样式"框，03 §3.4）
+			return { { "mReviewPopup", "slot_showReviewPopup" },
 
 				     { "mAnimSettingsPopup", "slot_openAnimSettingsForShot" },
 				     { "animTypeMenu", "slot_openAnimTypeMenuForShot" },
@@ -187,16 +190,18 @@ namespace PostWindow
 			return QModelIndex();
 		}
 
-		void invokeChildSlot(QWidget* root, const QString& spec)
+		/*
+		* 槽名+参数串 → 元对象调用（BUG-01 修复：自 invokeChildSlot 抽出调用段，
+		* 供面板通用路径"槽名(参数)"解析复用）。参数支持 bool 与整数（整数用于
+		* QComboBox::setCurrentIndex(int) 等轴切换驱动）；同一次调用内必须同类型。
+		* 返回 false＝参数解析失败（未知参数/非 bool/int），调用方负责告警跳过；
+		* 返回 true 不保证槽必然命中（invokeMethod 按名失败仍静默，坑 39 告警惯例）
+		*/
+		bool invokeSlotOnTarget(QObject* target, const QString& slot, const QString& args)
 		{
-			const int open = spec.indexOf('(');
-			const int dot = spec.lastIndexOf(QLatin1Char('.'), open);
-			const QString objName = spec.left(dot);
-			const QString slot = spec.mid(dot + 1, open - dot - 1);
-			const QString args = spec.mid(open + 1, spec.size() - open - 2);
+			if (target == nullptr || slot.isEmpty())
+				return false;
 
-			//参数支持 bool 与整数（整数用于 QComboBox::setCurrentIndex(int) 等
-			//轴切换驱动）；同一次调用内必须同类型
 			QStringList toks;
 			const QString trimmed = args.trimmed();
 			if (!trimmed.isEmpty())
@@ -214,28 +219,7 @@ namespace PostWindow
 					allInt = false;
 			}
 			if (!toks.isEmpty() && !allBool && !allInt)
-			{
-				qWarning().noquote() << QString::fromUtf8(
-					"UI_SHOT_WARN 点分调用仅支持 bool/int 参数，已跳过: %1").arg(spec);
-				return;
-			}
-
-
-			QObject* target = root->findChild<QObject*>(objName);
-			//TC-28 测试槽补齐：目标=弹窗自身（如 mAnimSettingsPopup.setDisplayStyleForShot(0)
-			//——findChild 只搜子树不含 self，弹窗级 Q_INVOKABLE 注入槽按 objectName 兜底匹配根）
-			if (target == nullptr && root->objectName() == objName)
-				target = root;
-			//TC 状态矩阵：工具栏子树目标（animRealtimeContent/mAnimSettingsPopup 等，
-			//挂在主窗口工具栏区，不在面板/dlg 子树）——allWidgets 全局兜底
-			if (target == nullptr)
-				target = findWidgetByNameGlobally(objName);
-			if (target == nullptr)
-			{
-				qWarning().noquote() << QString::fromUtf8(
-					"UI_SHOT_WARN 点分调用目标未找到: %1").arg(objName);
-				return;
-			}
+				return false;	//未知参数（非 bool/int）：解析失败，调用方告警
 
 			const QByteArray slotName = slot.toLatin1();
 			if (allInt && !toks.isEmpty())
@@ -246,7 +230,7 @@ namespace PostWindow
 						Q_ARG(int, v0), Q_ARG(int, toks.at(1).trimmed().toInt()));
 				else
 					QMetaObject::invokeMethod(target, slotName.constData(), Q_ARG(int, v0));
-				return;
+				return true;
 			}
 
 			QStringList flags;
@@ -267,6 +251,39 @@ namespace PostWindow
 					Q_ARG(bool, flags.at(0) == QLatin1String("1")));
 			else
 				QMetaObject::invokeMethod(target, slotName.constData());
+			return true;
+		}
+
+		void invokeChildSlot(QWidget* root, const QString& spec)
+		{
+			const int open = spec.indexOf('(');
+			const int dot = spec.lastIndexOf(QLatin1Char('.'), open);
+			const QString objName = spec.left(dot);
+			const QString slot = spec.mid(dot + 1, open - dot - 1);
+			const QString args = spec.mid(open + 1, spec.size() - open - 2);
+
+			QObject* target = root->findChild<QObject*>(objName);
+			//TC-28 测试槽补齐：目标=弹窗自身（如 mAnimSettingsPopup.setDisplayStyleForShot(0)
+			//——findChild 只搜子树不含 self，弹窗级 Q_INVOKABLE 注入槽按 objectName 兜底匹配根）
+			if (target == nullptr && root->objectName() == objName)
+				target = root;
+			//TC 状态矩阵：工具栏子树目标（animRealtimeContent/mAnimSettingsPopup 等，
+			//挂在主窗口工具栏区，不在面板/dlg 子树）——allWidgets 全局兜底
+			if (target == nullptr)
+				target = findWidgetByNameGlobally(objName);
+			if (target == nullptr)
+			{
+				qWarning().noquote() << QString::fromUtf8(
+					"UI_SHOT_WARN 点分调用目标未找到: %1").arg(objName);
+				return;
+			}
+
+			if (!invokeSlotOnTarget(target, slot, args))
+			{
+				qWarning().noquote() << QString::fromUtf8(
+					"UI_SHOT_WARN 点分调用仅支持 bool/int 参数，已跳过: %1").arg(spec);
+				return;
+			}
 		}
 
 		bool parseArguments(const QStringList& arguments, mUiShotController::Config& config, QString& err)
@@ -406,6 +423,12 @@ namespace PostWindow
 					//R3 盲区闭合：enabled 入 dump（禁用矩阵机检依据——dump 原无该字段，
 					//禁用态只能靠截图灰度目测）
 					o.insert("enabled", cw->isEnabled());
+					//布局诊断：minimumSizeHint/显式最小宽——窄参数栏"行最小宽超字段列
+					//被折叠块右缘裁切"类缺陷的量测依据（行最小宽=表单边距+标签列+列距
+					//+字段列各控件最小宽取大，谁把最小宽顶过 dock 宽此处一看便知）
+					const QSize msh = cw->minimumSizeHint();
+					o.insert("minHint", QJsonArray{ msh.width(), msh.height() });
+					o.insert("minW", cw->minimumWidth());
 					//R4 字号证据（anim-tab-v13 用户否决项①取证）：QFontInfo 解析后的实际
 					//渲染字体（像素字号/字重/字族首段）——与原型 getComputedStyle 的
 					//font-size/font-weight/font-family 对表；QFontInfo 走字体匹配后的真值，
@@ -601,6 +624,22 @@ namespace PostWindow
 					sleepInLoop(300);
 					continue;
 				}
+				//BUG-01 修复：无点分的"槽名(参数)"括号形式（states.json 里
+				//slot_debugSelectType(2) 等带参调试槽）在 invokeMethod 前解析，
+				//目标=面板自身，参数解析复用 invokeSlotOnTarget 的 bool/int 逻辑；
+				//不再把整串"名字(参数)"当槽名按名调用而静默失败
+				const int open = slot.indexOf('(');
+				if (open > 0 && slot.endsWith(QLatin1Char(')')))
+				{
+					if (!invokeSlotOnTarget(panel, slot.left(open),
+						slot.mid(open + 1, slot.size() - open - 2)))
+					{
+						qWarning().noquote() << QString::fromUtf8(
+							"UI_SHOT_WARN invoke 参数解析失败（未知参数/仅支持 bool/int）: %1").arg(slot);
+					}
+					sleepInLoop(300);
+					continue;
+				}
 				//invokeMethod 失败静默会浪费一轮排查（Q_INVOKABLE 缺失等），必须告警
 				if (!QMetaObject::invokeMethod(panel, slot.toLatin1().constData()))
 					qWarning().noquote() << QString::fromUtf8(
@@ -644,6 +683,10 @@ namespace PostWindow
 							if (ok && nth > 0 && tagRoot.isValid())
 								idx = tree->model()->index(nth - 1, 0, tagRoot);
 						}
+						//globalcs＝"全局坐标系"子节点：其轴符号选中驱动显隐链的 ASCII
+						//驱动别名（显示名全树唯一，同上代码页规避理由）
+						else if (spec == QLatin1String("globalcs"))
+							idx = matchTreeIndex(tree, QModelIndex(), QString::fromUtf8("全局坐标系"));
 						else
 						{
 							idx = matchTreeIndex(tree, QModelIndex(), spec);
@@ -691,6 +734,20 @@ namespace PostWindow
 						if (isChildSlotSpec(spec))
 						{
 							invokeChildSlot(panel, spec);
+							sleepInLoop(300);
+							continue;
+						}
+						//BUG-01 修复：同面板阶段通用路径——"槽名(参数)"括号形式先解析
+						//（目标=面板自身），解析失败告警，不再整串按名调用静默失败
+						const int open = spec.indexOf('(');
+						if (open > 0 && spec.endsWith(QLatin1Char(')')))
+						{
+							if (!invokeSlotOnTarget(panel, spec.left(open),
+								spec.mid(open + 1, spec.size() - open - 2)))
+							{
+								qWarning().noquote() << QString::fromUtf8(
+									"UI_SHOT_WARN invoke 参数解析失败（未知参数/仅支持 bool/int）: %1").arg(spec);
+							}
 							sleepInLoop(300);
 							continue;
 						}

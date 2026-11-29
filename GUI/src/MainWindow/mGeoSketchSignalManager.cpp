@@ -41,6 +41,14 @@ namespace MechMainWindow
     // 全局单例指针
     static mGeoSketchSignalManager* g_signalManager = nullptr;
 
+    //CGM 后端超出内核曲线长度上限时，失败 message 会携带中性层稳定标记
+    //（EventDispatcher::kCgmCurveLimitTag，仅 CGM 携带；OCC 大坐标可用、
+    //永不携带）。据此识别"超范围"失败并转中文提示，其余失败原因不区分。
+    static bool isCgmCurveLimitError(const std::string& message)
+    {
+        return message.find(EventDispatcher::kCgmCurveLimitTag) != std::string::npos;
+    }
+
     //解析"x,y,z"格式的点坐标文本，格式错误返回false
     static bool parsePointText(const QString& text, QVector3D& point)
     {
@@ -105,6 +113,10 @@ namespace MechMainWindow
         /************************************************************************** */
         isSketch = true;
         hasCompound = false;
+        //【草图会话·一步撤消】进入草图即开启宏：会话内惰性建部件、逐个图元创建、
+        // 约束求解、退出成面/空部件清理全部并入同一条撤消记录，中途操作不单独
+        // 入栈（exitSketch 收口；宏进行中 undo/redo 被库侧拒绝）。
+        getGEOServer.history().beginMacro(QStringLiteral("Sketch"));
         mBrowserWindow::getInstance()->getBrowserTree()->setSketch(true);
         /*m_SketchOCC = mGeoCommandFactory::create2DGeoSketch();
         m_SketchOCC->setGeoDataBase(getCVM->getModelData()->getGeoData());*/
@@ -308,15 +320,28 @@ namespace MechMainWindow
                 req.name = "createSketchFaces";
 
                 EventDispatcher::mGeoOperationResult res = getGEOServer.sketches().createFaces(req);
+                if (!res.succeeded())
+                {
+                    // 成面失败此前被静默吞掉（界面上只表现为"没有生成面"），
+                    // 大坐标等场景无法定位原因；这里把引擎侧错误透出。
+                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                        tr("草图成面失败：") + QString::fromStdString(res.message));
+                }
                 if (res.succeeded())
                 {
                     int modelDataID = getCVM->getModelData()->getModelDataID();
                     //将编辑成功的partID记录
+                    std::set<int> editIds;
                     for (auto editpart : res.modifiedObjectIds)
                     {
                         getGEOServer.context().PartManager()._editPart.insert(editpart.id);
+                        editIds.insert(editpart.id);
                     }
                     getCVM->getModelData()->getGeoManager()->syncAfterShapeEdit();
+                    // 草图结束成面（线框→面体替换）后主动重铺几何渲染：
+                    // 信号链 ReplaceOnePart 只经 updateGeoDataSig 发一次，
+                    // 草图刚退出/视口未挂载代理的场景会漏刷，界面残留旧线框。
+                    getCVM->updateAllGeoModelOperate(mxr::ModelOperateEnum::ReplaceOnePart, editIds);
                 }
             }
             curPartID = 0;
@@ -327,6 +352,11 @@ namespace MechMainWindow
             curPlanePoint[1] = 0.0;
             curPlanePoint[2] = 0.0;
         }
+
+        //【草图会话·一步撤消】收口宏：整个草图会话（含退出成面/空部件清理）
+        // 压入一条撤消记录；空会话（未产生任何操作）不入栈。
+        // 幂等：非宏状态（文档重置 clear 已重置宏）时为空操作。
+        getGEOServer.history().endMacro();
 
         //if (m_SketchOCC)
                 //{
@@ -1257,7 +1287,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("线段创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("线段创建失败！"));
+            }
         }
         /*m_SketchOCC->setGeoDataBase(getCVM->getModelData()->getGeoData());
         if (m_SketchOCC->Create2DGeometryLine(NVec, linePnte))
@@ -1308,7 +1346,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("点创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("点创建失败！"));
+            }
         }
         /*m_SketchOCC->setGeoDataBase(getCVM->getModelData()->getGeoData());
         if (m_SketchOCC->Create2DGeometryPoint(pointPnt))
@@ -1359,7 +1405,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("圆创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("圆创建失败！"));
+            }
         }
         /*m_SketchOCC->setGeoDataBase(getCVM->getModelData()->getGeoData());
         if (m_SketchOCC->Create2DGeometryCircle(NVec, circlePnt, radius))
@@ -1418,7 +1472,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("矩形创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("矩形创建失败！"));
+            }
         }
     }
 
@@ -1457,7 +1519,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("样条曲线创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("样条曲线创建失败！"));
+            }
         }
     }
 
@@ -1496,7 +1566,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("三点圆弧创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("三点圆弧创建失败！"));
+            }
         }
     }
 
@@ -1540,7 +1618,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("椭圆创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("椭圆创建失败！"));
+            }
         }
     }
 
@@ -1582,7 +1668,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("正多边形创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("正多边形创建失败！"));
+            }
         }
     }
 
@@ -1629,7 +1723,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("平行四边形创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("平行四边形创建失败！"));
+            }
         }
     }
 
@@ -1674,7 +1776,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("椭圆弧创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("椭圆弧创建失败！"));
+            }
         }
     }
 
@@ -1719,7 +1829,15 @@ namespace MechMainWindow
         }
         else
         {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("扫掠弧创建失败！"));
+            if (isCgmCurveLimitError(res.message))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    tr("边长超出CGM安全建模范围！建议调整模型尺度。"));
+            }
+            else
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(tr("扫掠弧创建失败！"));
+            }
         }
     }
 }

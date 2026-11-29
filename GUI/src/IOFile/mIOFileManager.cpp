@@ -1,7 +1,5 @@
 #include "mIOFileManager.h"
 
-#include <QCoreApplication>
-#include <QEventLoop>
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QTextStream>
@@ -16,16 +14,8 @@
 #include "mOMxsesFile.h"
 #include "mIThirdFile.h"
 #include "mOThirdFile.h"
-#include "mIMotionJsonFile.h"
-#include "mOMotionJsonFile.h"
-#include "mMechGlobalSignals.h"
 #include "mIMeshIOFile.h"
 #include "mIMxFile.h"
-#include "mOMxFile.h"
-#include "mModelInOutSteam.h"
-#include "mIOMfFile.h"
-
-#include <QDataStream>
 //MechPreData
 #include "mElementFunction.h"
 //MechCommon
@@ -38,6 +28,7 @@
 #include "mViewportModel.h"
 //BasicData
 #include "mModelInOutSteam.h"
+#include "mWorkbenchExtensionProvider.h"
 
 
 using namespace MAppConfiguration;
@@ -46,43 +37,43 @@ using namespace MechPreData;
 using namespace MechCommon;
 namespace MechIOFile
 {
-    mIOFileManager* mIOFileManager::_instance = nullptr;
+	mIOFileManager* mIOFileManager::_instance = nullptr;
 
-    mIOFileManager* mIOFileManager::getInstance()
-    {
-        if (_instance == nullptr)
-        {
-            _instance = new mIOFileManager;
-        }
-        return _instance;
-    }
-    bool mIOFileManager::hasRunningWrtiteMxcaeThread()
-    {
-        if (_omxcaeThread != nullptr)
-        {
-            return true;
-        }
-        return false;
-    }
+	mIOFileManager* mIOFileManager::getInstance()
+	{
+		if (_instance == nullptr)
+		{
+			_instance = new mIOFileManager;
+		}
+		return _instance;
+	}
+	bool mIOFileManager::hasRunningWrtiteMxcaeThread()
+	{
+		if (_omxcaeThread != nullptr)
+		{
+			return true;
+		}
+		return false;
+	}
 
-    bool mIOFileManager::hasRunningThread()
-    {
-        if (_imxcaeThread != nullptr && _imxcaeThread->isRunning())
-        {
-            return true;
-        }
-        if (_omxcaeThread != nullptr && _omxcaeThread->isRunning())
-        {
-            return true;
-        }
-        if (_ithirdThread != nullptr && _ithirdThread->isRunning())
-        {
-            return true;
-        }
-        if (_othirdThread != nullptr && _othirdThread->isRunning())
-        {
-            return true;
-        }
+	bool mIOFileManager::hasRunningThread()
+	{
+		if (_imxcaeThread != nullptr&&_imxcaeThread->isRunning())
+		{
+			return true;
+		}
+		if (_omxcaeThread != nullptr&&_omxcaeThread->isRunning())
+		{
+			return true;
+		}
+		if (_ithirdThread != nullptr&&_ithirdThread->isRunning())
+		{
+			return true;
+		}
+		if (_othirdThread != nullptr&&_othirdThread->isRunning())
+		{
+			return true;
+		}
         if (_imeshThread != nullptr && _imeshThread->isRunning())
         {
             return true;
@@ -95,19 +86,11 @@ namespace MechIOFile
         {
             return true;
         }
-        if (_oMfThread != nullptr && _oMfThread->isRunning())
-        {
-            return true;
-        }
-        if (_iMfThread != nullptr && _iMfThread->isRunning())
-        {
-            return true;
-        }
-        return false;
-    }
+		return false;
+	}
 
-    void mIOFileManager::killFileThread()
-    {
+	void mIOFileManager::killFileThread()
+	{
         //取消并等待线程结束。两点说明：
         //1）等待前先断开该线程到管理器的全部连接，防止等待期间分派事件时
         //   完成槽（release*Thread/slot_*Finished）重入删除线程对象；
@@ -167,34 +150,18 @@ namespace MechIOFile
             delete _othirdThread;
             _othirdThread = nullptr;
         }
-        if (_oMfThread != nullptr)
-        {
-            MAppConfiguration::mAppConfiguration::getInstance()->threadFlag = false;
-            threadFlagSet = true;
-            cancelAndWait(_oMfThread);
-            delete _oMfThread;
-            _oMfThread = nullptr;
-        }
         if (_imeshThread != nullptr)
         {
             _imeshThread->quit();
             _imeshThread->wait();
             _imeshThread = nullptr;
         }
-        if (_iMfThread != nullptr)
-        {
-            MAppConfiguration::mAppConfiguration::getInstance()->threadFlag = false;
-            threadFlagSet = true;
-            cancelAndWait(_iMfThread);
-            delete _iMfThread;
-            _iMfThread = nullptr;
-        }
         //threadFlag置false后必须复位，否则后续读写线程一进入循环就判为已取消
         if (threadFlagSet)
         {
             MAppConfiguration::mAppConfiguration::getInstance()->threadFlag = true;
         }
-    }
+	}
 
     void mIOFileManager::readMxcaeFile(const QString& filename)
     {
@@ -211,35 +178,23 @@ namespace MechIOFile
         _imxcaeThread->start();
     }
 
-    void mIOFileManager::writeCustomMaterialFile(const QString& filename, std::shared_ptr<MechMaterialData::mMaterialBase> mat)
-    {
-        mOMxFile* writer = new mOMxFile(filename);
-        writer->writeMaterialToMatFile(filename, mat);
-    }
+	bool mIOFileManager::isSuccessReadMxcae()
+	{
+		if (_imxcaeThread != nullptr)
+		{
+			return _imxcaeThread->isSuccessReadFile();
+		}
+		return false;
+	}
 
-    void mIOFileManager::readCustomMaterialFile(const QString& filename, std::shared_ptr<MechMaterialData::mMaterialBase>& mat)
-    {
-        mIMxFile* reader = new mIMxFile();
-        mat = reader->ReadCustomMaterialData(filename);
-    }
-
-    bool mIOFileManager::isSuccessReadMxcae()
-    {
-        if (_imxcaeThread != nullptr)
-        {
-            return _imxcaeThread->isSuccessReadFile();
-        }
-        return false;
-    }
-
-    QString mIOFileManager::getReadMxcaeFileName()
-    {
-        if (_imxcaeThread != nullptr)
-        {
-            return _imxcaeThread->getFileName();
-        }
-        return QString();
-    }
+	QString mIOFileManager::getReadMxcaeFileName()
+	{
+		if (_imxcaeThread != nullptr)
+		{
+			return _imxcaeThread->getFileName();
+		}
+		return QString();
+	}
 
     void mIOFileManager::writeMxcaeFile(const QString& filename, int compressLevel)
     {
@@ -251,36 +206,36 @@ namespace MechIOFile
         _omxcaeThread->start();
     }
 
-    QString mIOFileManager::getWriteMxcaeFileName()
-    {
-        if (_omxcaeThread != nullptr)
-        {
-            return _omxcaeThread->getFileName();
-        }
-        return QString();
-    }
+	QString mIOFileManager::getWriteMxcaeFileName()
+	{
+		if (_omxcaeThread != nullptr)
+		{
+			return _omxcaeThread->getFileName();
+		}
+		return QString();
+	}
 
-    void mIOFileManager::releaseReadMxcaeThread()
-    {
-        if (_imxcaeThread != nullptr)
-        {
-            disconnect(_imxcaeThread);
-            _imxcaeThread->quit();
-            delete _imxcaeThread;
-            _imxcaeThread = nullptr;
-        }
-    }
+	void mIOFileManager::releaseReadMxcaeThread()
+	{
+		if (_imxcaeThread != nullptr)
+		{
+			disconnect(_imxcaeThread);
+			_imxcaeThread->quit();
+			delete _imxcaeThread;
+			_imxcaeThread = nullptr;
+		}
+	}
 
-    void mIOFileManager::releaseWriteMxcaeThread()
-    {
-        if (_omxcaeThread != nullptr)
-        {
-            disconnect(_omxcaeThread);
-            _omxcaeThread->quit();
-            delete _omxcaeThread;
-            _omxcaeThread = nullptr;
-        }
-    }
+	void mIOFileManager::releaseWriteMxcaeThread()
+	{
+		if (_omxcaeThread != nullptr)
+		{
+			disconnect(_omxcaeThread);
+			_omxcaeThread->quit();
+			delete _omxcaeThread;
+			_omxcaeThread = nullptr;
+		}
+	}
 
     void mIOFileManager::readMxsesFile(const QString& filename)
     {
@@ -385,78 +340,76 @@ namespace MechIOFile
 		return _lastReadSolveFileName;
 	}
 
-    void mIOFileManager::releaseReadSolveThread()
-    {
-        if (_ithirdThread != nullptr)
-        {
-            disconnect(_ithirdThread);
-            _ithirdThread->quit();
-            delete _ithirdThread;
-            _ithirdThread = nullptr;
-        }
-    }
+	void mIOFileManager::releaseReadSolveThread()
+	{
+		if (_ithirdThread != nullptr)
+		{
+			disconnect(_ithirdThread);
+			_ithirdThread->quit();
+			delete _ithirdThread;
+			_ithirdThread = nullptr;
+		}
+	}
 
-    bool mIOFileManager::isSuccessWriteSolve()
-    {
-        if (_othirdThread != nullptr)
-        {
-            return _othirdThread->isWriteSuccess();
-        }
-        return false;
-    }
+	bool mIOFileManager::isSuccessWriteSolve()
+	{
+		if (_othirdThread != nullptr)
+		{
+			return _othirdThread->isWriteSuccess();
+		}
+		return false;
+	}
 
-    QString mIOFileManager::getWriteSolveFileName()
-    {
-        if (_othirdThread != nullptr)
-        {
-            return _othirdThread->getOutFilePath();
-        }
-        return QString();
-    }
-
-
-    void mIOFileManager::releaseWriteSolveThread()
-    {
-        if (_othirdThread != nullptr)
-        {
-            disconnect(_othirdThread);
-            _othirdThread->quit();
-            delete _othirdThread;
-            _othirdThread = nullptr;
-        }
-    }
+	QString mIOFileManager::getWriteSolveFileName()
+	{
+		if (_othirdThread != nullptr)
+		{
+			return _othirdThread->getOutFilePath();
+		}
+		return QString();
+	}
 
 
-    mIOFileManager::mIOFileManager()
-    {
-        _imxcaeThread = nullptr;
-        _omxcaeThread = nullptr;
-        _ithirdThread = nullptr;
-        _othirdThread = nullptr;
+	void mIOFileManager::releaseWriteSolveThread()
+	{
+		if (_othirdThread != nullptr)
+		{
+			disconnect(_othirdThread);
+			_othirdThread->quit();
+			delete _othirdThread;
+			_othirdThread = nullptr;
+		}
+	}
+
+
+	mIOFileManager::mIOFileManager()
+	{
+		_imxcaeThread = nullptr;
+		_omxcaeThread = nullptr;
+		_ithirdThread = nullptr;
+		_othirdThread = nullptr;
         _imeshThread = nullptr;
-        _oMfThread = nullptr;
-        _iMfThread = nullptr;
-        //获取几何装配树，用于写二进制文件
-        connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(AddGeoTreeItemSig(QTreeWidgetItem*)), this, SLOT(slot_AddGeoTreeItem(QTreeWidgetItem*)));
-    }
+		//获取几何装配树，用于写二进制文件
+		connect(MxFunctions::mGlobalSignals::getInstance(), SIGNAL(AddGeoTreeItemSig(QTreeWidgetItem*)), this, SLOT(slot_AddGeoTreeItem(QTreeWidgetItem*)));
+	}
 
-    mIOFileManager::~mIOFileManager()
-    {
-        this->killFileThread();
-    }
+	mIOFileManager::~mIOFileManager()
+	{
+		this->killFileThread();
+	}
 
-    void mIOFileManager::importFile(const QString& fname, bool isMeshFile)
-    {
-        //判断当前是否有读文件线程
-        if (_ithirdThread != nullptr)
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "当前读文件线程未结束");
-            return;
-        }
-        else
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "正在读取文件......");
-        }
+	void mIOFileManager::importFile(const QString& fname, bool isMeshFile)
+	{
+		//判断当前是否有读文件线程
+		if (_ithirdThread != nullptr)
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "当前读文件线程未结束");
+			return;
+		}
+		else
+		{
+			mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "正在读取文件......");
+		}
 
 		//持久记录导入的计算文件名（读取线程释放后仍可查询）
 		_lastReadSolveFileName = fname;
@@ -466,132 +419,41 @@ namespace MechIOFile
 		connect(_ithirdThread, SIGNAL(readSolveErrorSig(IOFileErrorType)), this, SIGNAL(ioFileErrorManagerSig(IOFileErrorType)));
 		connect(_ithirdThread, SIGNAL(finished()), this, SIGNAL(readSolveFinishedSig()));
 
-        //判断文件类型和当前分析类型是否一致
-        AnalysisModule filetype = _ithirdThread->getMxFileType();
-        if (filetype == ImplicitAnalysis)
-        {
+		//判断文件类型和当前分析类型是否一致
+		AnalysisModule filetype = _ithirdThread->getMxFileType();
+		if (filetype == ImplicitAnalysis)
+		{
             mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
-            //开始读文件
-            _ithirdThread->start();
-        }
-        else
-        {
-            if (filetype == UnknownAnalysis)
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, "文件格式不符合规范");
-                delete _ithirdThread;
-                _ithirdThread = nullptr;
-            }
-            else
-            {
-                mGlobalSignals::getInstance()->outputMessageSig(2, "该文件格式与当前分析类型不匹配！");
-                delete _ithirdThread;
-                _ithirdThread = nullptr;
-            }
+			//开始读文件
+			_ithirdThread->start();
+		}
+		else
+		{
+			if (filetype == UnknownAnalysis)
+			{
+				mGlobalSignals::getInstance()->outputMessageSig(2, "文件格式不符合规范");
+				delete _ithirdThread;
+				_ithirdThread = nullptr;
+			}
+			else
+			{
+				mGlobalSignals::getInstance()->outputMessageSig(2, "该文件格式与当前分析类型不匹配！");
+				delete _ithirdThread;
+				_ithirdThread = nullptr;
+			}
 
-        }
-    }
+		}
+	}
 
-    void mIOFileManager::slot_exportMfFile(const QString& fname, const QString& modelName)
-    {
-        _oMfThread = new mOMfFile(fname);
-        if (!modelName.isEmpty())
-            _oMfThread->setExportModelName(modelName);
-        connect(_oMfThread, SIGNAL(writeFileErrorSig(IOFileErrorType)), this, SLOT(slot_ioFileError(IOFileErrorType)));
-        connect(_oMfThread, SIGNAL(finished()), this, SIGNAL(writeMfFinishedSig()));
-        mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
-        _oMfThread->start();
-        emit exportFileNameSig(fname);
-    }
+	void mIOFileManager::slot_importSolveFile(const QString& fname)
+	{
+		importFile(fname);
+	}
 
-    bool mIOFileManager::isSuccessWriteMf()
-    {
-        if (_oMfThread != nullptr)
-        {
-            return _oMfThread->isSuccessWrite();
-        }
-        return false;
-    }
-
-    QString mIOFileManager::getWriteMfFileName()
-    {
-        if (_oMfThread != nullptr)
-        {
-            return _oMfThread->getOutFilePath();
-        }
-        return QString();
-    }
-
-    void mIOFileManager::releaseWriteMfThread()
-    {
-        if (_oMfThread != nullptr)
-        {
-            disconnect(_oMfThread);
-            _oMfThread->quit();
-            delete _oMfThread;
-            _oMfThread = nullptr;
-        }
-    }
-
-    bool mIOFileManager::isSuccessReadMf()
-    {
-        if (_iMfThread != nullptr)
-        {
-            return _iMfThread->isSuccessRead();
-        }
-        return false;
-    }
-
-    QString mIOFileManager::getReadMfFileName()
-    {
-        if (_iMfThread != nullptr)
-        {
-            return _iMfThread->getInFilePath();
-        }
-        return QString();
-    }
-
-    void mIOFileManager::releaseReadMfThread()
-    {
-        if (_iMfThread != nullptr)
-        {
-            disconnect(_iMfThread);
-            _iMfThread->quit();
-            delete _iMfThread;
-            _iMfThread = nullptr;
-        }
-    }
-
-    void mIOFileManager::slot_importMfFile(const QString& fname)
-    {
-        //判断当前是否有读文件线程
-        if (_iMfThread != nullptr)
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "当前读文件线程未结束");
-            return;
-        }
-        else
-        {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "正在读取文件......");
-        }
-
-        //读取文件
-        _iMfThread = new mIMfFile(fname);
-        connect(_iMfThread, SIGNAL(readFileErrorSig(IOFileErrorType)), this, SIGNAL(ioFileErrorManagerSig(IOFileErrorType)));
-        connect(_iMfThread, SIGNAL(finished()), this, SIGNAL(readMfFinishedSig()));
-        mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
-        _iMfThread->start();
-    }
-
-    void mIOFileManager::slot_importSolveFile(const QString& fname)
-    {
-        importFile(fname);
-    }
-
-    void mIOFileManager::slot_importMeshFile(const QString& fname)
-    {
+	void mIOFileManager::slot_importMeshFile(const QString& fname)
+	{
 		importFile(fname,true);
-    }
+	}
 
     void mIOFileManager::readMeshIOFile(const QString& filename)
     {
@@ -649,103 +511,38 @@ namespace MechIOFile
 
 
 	void mIOFileManager::slot_exportSolveFile(const QString & fname)
-    {
-        _othirdThread = new mOThirdFile(fname);
-        connect(_othirdThread, SIGNAL(writeFileErrorSig(IOFileErrorType)), this, SLOT(slot_ioFileError(IOFileErrorType)));
-        connect(_othirdThread, SIGNAL(finished()), this, SIGNAL(writeSolveFinishedSig()));
+	{
+		_othirdThread = new mOThirdFile(fname);
+		connect(_othirdThread, SIGNAL(writeFileErrorSig(IOFileErrorType)), this, SLOT(slot_ioFileError(IOFileErrorType)));
+		connect(_othirdThread, SIGNAL(finished()), this, SIGNAL(writeSolveFinishedSig()));
         mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
-        _othirdThread->start();
-        emit exportFileNameSig(fname);
-    }
+		_othirdThread->start();
+		emit exportFileNameSig(fname);
+	}
 
-    void mIOFileManager::slot_AddGeoTreeItem(QTreeWidgetItem* item)
-    {
-        _modelItem = item;
-    }
+	void mIOFileManager::slot_AddGeoTreeItem(QTreeWidgetItem* item)
+	{
+		_modelItem = item;
+	}
 
-    void mIOFileManager::slot_importMotionJsonFile(const QString& fname, bool fromPlatform)
-    {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
-        if (!modelData) {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "模型数据为空，无法导入运动数据");
-            return;
-        }
-        _motionJsonPath = fname;
-        _motionJsonFromPlatform = fromPlatform;
-        _imotionJsonThread = new mIMotionJsonFile(fname, modelData);
-        connect(_imotionJsonThread, SIGNAL(importFinished(bool, QString)), this, SLOT(slot_motionJsonImportFinished(bool, QString)));
-        connect(_imotionJsonThread, SIGNAL(finished()), this, SIGNAL(readMotionJsonFinishedSig()));
-        connect(_imotionJsonThread, &QThread::finished, _imotionJsonThread, &QObject::deleteLater);
-        _imotionJsonThread->start();
-    }
-
-    void mIOFileManager::slot_exportMotionJsonFile(const QString& fname, bool autoSave)
-    {
-        MechModelData::mModelData* modelData = getCVM->getModelData();
-        if (!modelData) {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, "模型数据为空，无法导出运动数据");
-            return;
-        }
-        _motionJsonExportPath = fname;
-        _omotionJsonThread = new mOMotionJsonFile(fname, modelData);
-        connect(_omotionJsonThread, SIGNAL(exportFinished(bool, QString)), this, SLOT(slot_motionJsonExportFinished(bool, QString)));
-        connect(_omotionJsonThread, SIGNAL(finished()), this, SIGNAL(readMotionJsonFinishedSig()));
-        connect(_omotionJsonThread, &QThread::finished, _omotionJsonThread, &QObject::deleteLater);
-        _omotionJsonThread->start();
-        emit exportFileNameSig(fname);
-    }
-
-    void mIOFileManager::slot_motionJsonImportFinished(bool success, const QString& msg)
-    {
-        if (success) {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, msg);
-            mGlobalSignals::getInstance()->updateModelTree();
-        }
-        else {
-            mGlobalSignals::getInstance()->outputMessageSig(ErrorMessage, msg);
-        }
-
-        // mpcomm 平台会话中，运动数据导入完成回传 committed(mesh+setup)。
-        // fromPlatform 标记本次是否平台触发，桥接据此前置不回传（防回声）。
-        auto* sigs = MechCommon::mMechGlobalSignals::getInstance();
-        const QString path = _motionJsonPath;
-        const bool fromPlatform = _motionJsonFromPlatform;
-        QMetaObject::invokeMethod(sigs, [sigs, success, path, fromPlatform]() {
-            emit sigs->mpcommImportMotionDataFinished(success, path, fromPlatform);
-            }, Qt::QueuedConnection);
-    }
-
-    void mIOFileManager::slot_motionJsonExportFinished(bool success, const QString& msg)
-    {
-        if (success) {
-            mGlobalSignals::getInstance()->outputMessageSig(NormalMessage, msg);
-        }
-        else {
-            mGlobalSignals::getInstance()->outputMessageSig(ErrorMessage, msg);
-        }
-
-        // 导出（手动或求解前自动）完成后，回传 committed(mesh+setup)：
-        // 导出的 json 就是当前的网格+设置输入。
-        if (success && !_motionJsonExportPath.isEmpty()) {
-            auto* sigs = MechCommon::mMechGlobalSignals::getInstance();
-            const QString path = _motionJsonExportPath;
-            QMetaObject::invokeMethod(sigs, [sigs, path]() {
-                emit sigs->mpcommImportMotionDataFinished(true, path, false);
-                }, Qt::QueuedConnection);
-        }
-    }
-
-    void mIOFileManager::copyModelData(MechModelData::mModelData*& oldModel, MechModelData::mModelData*& newModel) {
-        QByteArray dataBuffer;
-        QDataStream dataStream(&dataBuffer, QIODevice::WriteOnly);
+	void mIOFileManager::copyModelData(ModelData::mModelData*& oldModel, ModelData::mModelData*& newModel)
+	{
+		QByteArray dataBuffer;
+		QDataStream dataStream(&dataBuffer, QIODevice::WriteOnly);
 #if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
-        dataStream.setVersion(QDataStream::Qt_5_13);
+		dataStream.setVersion(QDataStream::Qt_5_13);
 #else
-        dataStream.setVersion(QDataStream::Qt_5_12);
+		dataStream.setVersion(QDataStream::Qt_5_12);
 #endif
-        dataStream << *oldModel;
-        QDataStream outdataStream(&dataBuffer, QIODevice::ReadOnly);
-        outdataStream >> *newModel;
-
-    }
+		dataStream << *oldModel;
+		MechCommon::writeModelExtensionStream(dataStream, oldModel->getModelDataID());
+		QDataStream outdataStream(&dataBuffer, QIODevice::ReadOnly);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
+		outdataStream.setVersion(QDataStream::Qt_5_13);
+#else
+		outdataStream.setVersion(QDataStream::Qt_5_12);
+#endif
+		outdataStream >> *newModel;
+		MechCommon::readModelExtensionStream(outdataStream, newModel->getModelDataID());
+	}
 }

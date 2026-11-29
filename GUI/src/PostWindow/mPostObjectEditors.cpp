@@ -288,6 +288,8 @@ namespace PostWindow
 		const bool immediate = _immediateCheck->isChecked();
 		const QString sig = _editing ? snapshot() : QString();
 		_dirty = _editing && sig != _baseline;
+		if (!_dirty)
+			_autoSaveFailed = false;
 
 		_immediateCheck->setEnabled(_editing);
 		_buttonRow->setVisible(!immediate);
@@ -319,7 +321,10 @@ namespace PostWindow
 					if (ok)
 						markSaved();
 					else
+					{
+						_autoSaveFailed = true;
 						refresh();
+					}
 				});
 		}
 	}
@@ -328,8 +333,9 @@ namespace PostWindow
 	{
 		if (!_statusLabel)
 			return;
-		//原型：即时保存开启且仍有未保存修改（自动保存未通过校验）时提示
-		const QString text = (_immediateCheck->isChecked() && _dirty)
+		//只在即时保存已尝试且未通过校验后提示。编辑刚变更、自动保存尚在途的间隙不提示
+		//（那时先显后隐，状态行每改一次闪一下）；连续失败之间保持显示
+		const QString text = (_immediateCheck->isChecked() && _dirty && _autoSaveFailed)
 			? (_langEn ? QString("Changes not saved: complete valid parameters first.")
 				: QString::fromUtf8("修改尚未保存，请完善有效参数。"))
 			: QString();

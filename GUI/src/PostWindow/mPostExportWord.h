@@ -54,9 +54,12 @@ class QPushButton;
 class QTextEdit;
 class QVBoxLayout;
 
+namespace mxr { class REBUILD_PostRend; }   //渲染门面（exportParametricAnimationFrames 入参；完整定义 mxr/view/REBUILD_PostRend.h）
+
 namespace PostWindow
 {
     class mReportPictureDialog;
+    class mPostRealtimeAnimWidget;   //浮层实时动画控件条（参数化档位域导出分支入参；完整定义 mPostRealtimeAnimWidget.h）
     class MPOSTWINDOW_EXPORT mPostExportWordPanel : public mPanelBase
     {
         Q_OBJECT
@@ -78,6 +81,37 @@ namespace PostWindow
         void updateUserImages(QString image);
 
         void setCurViewName(const QString& viewName);
+
+        /** 快捷键生成视频入口（Ctrl+Shift+V，经 mPostInfoHub::exportAnimationVideo
+         * 转发）：与"导出动画"按钮同链（slot_exportAnimation） */
+        void exportAnimationVideo();
+
+        /** 通用动画导出链（2026-11-24 视频导出面板改道抽出）：主视口逐帧播放 +
+         * 屏幕截帧落 PNG + ffmpeg 串帧。报告"导出动画"/结果页"视频导出"/动画页
+         * "导出视频"共用（经 mPostInfoHub::exportAnimationFrames 转发）。
+         * dir/baseName/suffix：输出目录、文件基名（不含扩展名）、含点后缀；
+         * fNo/sNo：帧域（调用方解析）；fps：串帧帧率。
+         * 返回 true=导出完成（含"截帧不完整仍串帧"的告警场景），false=已向用户提示并取消 */
+        bool exportAnimationFrames(const QString& dir, const QString& baseName, const QString& suffix,
+            int fNo, int sNo, int fps);
+
+        /** ffmpeg 串帧编码共用件（自 exportAnimationFrames 尾段抽出，口径同
+         * AnimationSystem::FastCaptureVideo）：把 framesDir 下 "<seqBaseName>_%8d.png"
+         * 序列编码为 outFile。videoFormat=mp4/avi/gif/mpeg（不带点）；gif 走两趟
+         * palettegen/paletteuse，mp4 走 h264_mf 偶数边裁剪。
+         * 失败经 outputMessageSig 提示并写 error（可空）；true=完成（含完成提示） */
+        static bool encodeFramesToVideo(const QString& framesDir, const QString& seqBaseName,
+            const QString& outFile, const QString& videoFormat, int fps, QString* error = nullptr);
+
+    private:
+        // 参数化（线性/模态）档位域导出分支：恒正向完整一轮 1..20 档截帧+串帧
+        // （Q1 口径；帧范围值不参与——域按语料/浮层有效域单源重解析，Q4）。
+        // 起播复用浮层播放钮真实链（面板闸懒生成+承载+起播），随后导出专用会话参数
+        // 覆盖；截帧推进挂 interpolationAdvanced 档位域事件（与帧号域物理隔离，不混用）。
+        // postRend 须为共用链已激活的当前视口渲染器；rtAnim 为非 Frame 形态的浮层。
+        bool exportParametricAnimationFrames(mxr::REBUILD_PostRend* postRend,
+            mPostRealtimeAnimWidget* rtAnim, const QString& path, const QString& fileName,
+            const QString& suffix, int fps);
 
     private:
         // 获取当前视图的导出 Word 数据
@@ -233,7 +267,9 @@ namespace PostWindow
         /** 动画录制结束回调 */
         void slot_animationFinished();
 
-        /** H3D 导出：抽取网格与帧数据 → Generic ASCII → HvTrans 转 H3D */
+        /** H3D 导出（动画格式 = H3D）：结果库取数 → 导出适配层
+         *  （NativeReadersIO/mIONativeH3dExport）→ MxNativeReaders 流式写出，不走屏幕录制。
+         *  预检 → 不支持单元确认框 → 模态进度窗口按帧推进、可取消 */
         void exportAnimationH3D();
 
         /** 编辑截图按钮 */
@@ -354,5 +390,6 @@ namespace PostWindow
         QStringList									_resultPics{};				    //结果
 
         bool                                        _grabInited;
+        bool                                        _h3dExportBusy{ false };		// H3D 导出在途（防御性拦截；模态进度窗口已屏蔽主窗口输入）
     };
 }

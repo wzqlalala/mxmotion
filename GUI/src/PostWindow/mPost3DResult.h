@@ -8,6 +8,7 @@
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
 #include "mCustomColorBar.h"
+#include "mPostLegendRange.h"   // 图例值域决策表（模式 × 图例范围）
 
 #include <memory>
 #include <set>
@@ -54,18 +55,15 @@ using namespace MechMainWindow;
 
 namespace PostData
 {
-	class mPostDataBase;
 	class mPostDataManager;
-	class mPostModelData;
 	struct oneCaseInfo;
 }
 
 namespace MIOFile
 {
-    class mIONativeFile;
-    class mIOVtkFile;
     class mMxdbThread;
     class mIMxdbFile1;
+    class mIONativeFile;
 }
 
 //ads（qtadvanceddocking）前向声明已随 v1.4 退役：原"动画播放"停靠页签（v1.3 停靠化）
@@ -80,38 +78,13 @@ namespace MechPreData
 
 	namespace PostWindow
 {
-	/*
-	* 处理失效单元：切帧时对比上/当前帧失效集合，增量设置单元显隐。
-	* modeldb-后处理数据库  rebuildPostRend-当前渲染  fi-当前帧  lastFi-上一帧
-	* 返回值：本帧是否存在失效单元显隐变化（用于决定是否重建渲染索引）
-	*/
-	bool processFailedElements(QPointer<PostData::mPostDataBase> modeldb, mxr::REBUILD_PostRend* rebuildPostRend, int fi, int lastFi);
+	//浮层实时动画控件条前置声明（realtimeAnimWidget 访问口返回类型用；
+	//完整定义见 mPostRealtimeAnimWidget.h）
+	class mPostRealtimeAnimWidget;
 
-	/*
-	* 隐藏当前帧失效单元：以“全显示”为基准，仅隐藏当前帧失效单元。
-	* 主要用于动画生成阶段，每帧独立处理，不依赖上一帧。
-	* 返回值：本帧是否存在失效单元显隐变化。
-	*/
-	bool hideFailedElementsForFrame(QPointer<PostData::mPostDataBase> modeldb, mxr::REBUILD_PostRend* rebuildPostRend, int fi);
-
-	/*
-	* 带面缓存复用的隐藏当前帧失效单元：在 hideFailedElementsForFrame 基础上，
-	* 通过 mesh signature 判断网格拓扑是否变化，复用上一帧的面拓扑数据。
-	* lastLoseEles 为上一帧失效单元真实ID集合，用于失效集合增量更新。
-	* 返回值：操作是否成功。
-	*/
-	bool hideFailedElementsForFrameWithCache(
-		QPointer<PostData::mPostDataBase> modeldb,
-		mxr::REBUILD_PostRend* rebuildPostRend,
-		int fi,
-		const std::set<int>& lastLoseEles);
-
-	/*
-	* 恢复当前帧失效单元显示：将当前帧所有失效单元恢复为可见。
-	* 主要用于关闭失效单元隐藏开关时，恢复动画每一帧的显示状态。
-	* 返回值：本帧是否存在失效单元显隐变化。
-	*/
-	bool restoreFailedElementsForFrame(QPointer<PostData::mPostDataBase> modeldb, mxr::REBUILD_PostRend* rebuildPostRend, int fi);
+	// X1 件2：失效单元面分类链四件（processFailedElements/hideFailedElementsForFrame/
+	// hideFailedElementsForFrameWithCache/restoreFailedElementsForFrame）随 db 模型族
+	// 退役销账（X0 concern 2/4 既裁；单元级显隐由 V2 渲染编辑口承载）。
 
 	class mPostPartScopeField;
 	class MPOSTWINDOW_EXPORT mPost3DResultPanel : public mPanelBase
@@ -130,6 +103,27 @@ namespace MechPreData
 		//动画面板 slot_PlayAnimation 经 cloudResultPanel 调用）
 		void stopRealtimeEngineIfActive();
 
+		//浮层实时动画控件条（未挂载=nullptr）。录制发起方（报告动画导出等）取播放形态用
+		//（QPointer::data 需完整类型，实现收在 cpp——本头仅前置声明）
+		mPostRealtimeAnimWidget* realtimeAnimWidget();
+
+		//浮层有效帧域→真实帧号域（录制范围源）：frameDomain 为帧下拉序 0 基 [lo,hi]，
+		//边界序号按"帧名:"前缀解析映射回帧号（FR-05 跳帧桥同口径）。浮层未挂载/域无效/
+		//边界帧号解析失败=false（调用方回落全帧表）
+		bool realtimeFrameIdDomain(int& firstFrameId, int& lastFrameId);
+
+		//报告动画导出预装载：按当前云图变量身份对 [firstFrameId,lastFrameId] 逐帧读值
+		//入语料（渲染层不读 mxdb 文件，工厂 modelFor 为空即 nullptr——从未切过的帧渲染
+		//层无米下锅）。读数段/身份登记与 slot_showCloud 同款（后续真实切帧命中读数缓存
+		//不重读）；纯色/派生帧跳过。返回=读数失败帧数（0=全部就绪；<0=面板上下文不就绪，
+		//调用方自行回落）。diag 非空带回读数/跳过计数+语料登记核验（素模排障面）。
+		//身份覆盖四参（2026-11-23 起播预物化）：空=面板实时选择（报告导出既有口径）；
+		//起播承载传"已应用身份"（guidata 账面）——面板实时选择可能含待生效改动，按其
+		//读入会使预物化身份与播放渲染身份失配
+		int preloadFrameValues(int firstFrameId, int lastFrameId, QString* diag = nullptr,
+			const QString& varOverride = QString(), const QString& compoOverride = QString(),
+			const QString& layerOverride = QString(), const QString& complexOverride = QString());
+
 		//新建三维结果
 		bool new3DResultPanel(bool isRead, int caseId, QStringList paths = QStringList(),
 			const QString& modelFilePath = QString(),   //modelFilePath：op2显式伴随网格（直导分支透传，空=自动探测）
@@ -146,11 +140,53 @@ namespace MechPreData
 		void update3DResultPanel(QString viewname);
 
 		/*
+		* P3：坐标系下拉候选刷新（候选=全局+用户坐标系记录，hub 单一源）。
+		* restoreFromGuidata=true 按持久值恢复选中（面板激活/视口切换）；
+		* false 保持当前选中（记录增删改名/类型切换联动）。候选快照与选中
+		* 同步写 guidata（_cloudCoordinateNames/_renderCoordSystem）
+		*/
+		void refreshCoordSystemCandidates(bool restoreFromGuidata);
+
+		/*
+		* A1 分量显示名映射：柱/球用户系下分量下拉显示 R/T/Z（球 R/T/P）、应力
+		* RR/TT/ZZ/RT/TZ/RZ（球 …TP/RP）；查询名（文件分量名）不变——登记链/值层
+		* gate 集合仍收 X/Y/Z|XX..XZ。currentCoordinateType 按当前渲染坐标系解析
+		* （全局/未定义/直角=0 不映射）。
+		*/
+		QString componentDisplayText(const QString& queryName) const;
+		QString componentQueryText(const QString& displayName) const;   // 反查（非映射名原样返回）
+		int currentCoordinateType() const;                              // 0直角/1柱/2球
+
+		/*
 		* 派生工况生成收尾（批次A1）：重灌目标视口工况下拉（分析+派生拼接口径同
 		* update3DResultPanel）并级联切换到指定工况（blockSignals 重灌 + 手动
 		* slot_chooseCase，帧表/变量/绘制走标准链）。caseName 不在列表内时不动作。
 		*/
 		void selectCaseByName(const QString& viewname, const QString& caseName);
+
+		/*
+		* 色表标题统一出口（2026-11-25 向量图色表跟随）：按云图/向量图状态仲裁写
+		* 色表 Title——向量图激活且数值着色（arrowType==1，MinMax 色表采样档，
+		* 与引擎色条接管条件同口径）时写向量变量（"变量 - Mag"），否则写云图
+		* "变量 - 分量[: 层]"。云图三条绘制链与向量图 apply/clear 共用此口，
+		* 切帧/播放/清除后标题恒与当前接管色条的图一致。
+		*/
+		void applyColorTableTitle(mxr::REBUILD_PostRender* postRender, MechPreData::mPostGUIData* guidata);
+
+		/*
+		* Python 批量命令程序化切口（mPostBatchAPIRegistrar 消费）：一次性把面板驱动到
+		* "指定视口/工况/帧/变量/分量/层"并整幅应用渲染，语义=用户逐项选择后点"应用渲染"
+		* （内部走 selectCaseByName/各 choose 槽真实链，非绕过面板的旁路渲染）。
+		* frameName 传帧显示名（"N:Time = ..."或裸工况内序号 N，按":"前缀匹配）；
+		* varName/compoName/layerName/complexName 传空=该项不驱动保持面板现状
+		*（compoName/layerName/complexName 查无时保持默认，不算失败）；
+		* markMaxMin=图例最大/最小值标注开关（MinMaxLabelParams 双掩码一次下发）。
+		* 返回 false=视口/工况/帧/变量无效（失败点经 outputMessageSig 提示）。
+		*/
+		bool applyCloudSelection(const QString& viewname, const QString& caseName,
+			const QString& frameName, const QString& varName,
+			const QString& compoName = QString(), const QString& layerName = QString(),
+			const QString& complexName = QString(), bool markMaxMin = false);
 
 		//读取mxdb文件
 		bool readPostResultFile();
@@ -172,44 +208,10 @@ namespace MechPreData
                               const QString& explicitBdfFile = QString());
 
         /*
-        * 导入 VTK 后处理文件组（.vtk/.vtp/.vtu/.vtm/.pvtp/.pvtu，走 VTKFileReader/vfr）：
-        * 多选自动成组为帧序列（文件名自然排序 = 帧序，要求各帧拓扑一致），单文件即单帧
+        * VTK 结果导入入口（X1 断供窗口：native/vtk 导入链随 mPostDataBase 退役下线，
+        * 按钮与文件选择保留、函数体改为报错；W3/W4 恢复点，见 x1-report.md §四）
         */
         bool importVtkFile(const QStringList& filenames);
-
-        /*
-        * 获取指定后处理文件对应的 VTK 懒加载读取器；未注册时返回空指针。
-        * 公有供面板外逻辑按路径查（与 nativeReaderFor 同口径）
-        */
-        MIOFile::mIOVtkFile* vtkReaderFor(const QString& postFile) const;
-
-        /*
-        * 获取指定后处理文件对应的懒加载读取器；未注册时返回空指针。
-        * 公有供面板外逻辑按路径查（如变形控制读变量分量场），与云图显示链路（slot_showCloud）同口径；
-        * 不能靠 qApp->findChildren 找 reader：其父链止于顶层主窗口，不在 QApplication 的 QObject 子树内
-        */
-        MIOFile::mIONativeFile* nativeReaderFor(const QString& postFile) const;
-
-        /*
-        * 获取指定后处理数据库对应的初始帧文件（.mxdb0）：老格式 mxdb 按需读取
-        * （mIMxdbFile1::setInitFileName）依赖它探测产品线/精度，未注册时返回空串
-        */
-        QString initFileFor(const QString& postName) const;
-
-        /*
-        * 获取指定老格式 mxdb 结果的按需读取 reader（未注册时创建并缓存）。
-        * key=getFile()，老格式该项即 .mxdb0 初始帧文件（兼作 setInitFileName 入参）。
-        * 结果删除后旧 reader 因库查找落空读取失败（不崩溃），重导时由
-        * openPostFileNames 入口按 key 摘除换新
-        */
-        MIOFile::mIMxdbFile1* mxdbOldReaderFor(const QString& postFile);
-
-        /*
-        * 获取指定新格式 mxdb 结果的按需读取 reader（未注册时创建并缓存）。
-        * 601/602 的 open 为全文件扫描建帧索引，池化复用后仅首次扫描
-        * （mMxdbThread::ensureReaderOpen 同文件短路）。重导时由 importNewFile 摘除换新
-        */
-        MIOFile::mMxdbThread* mxdbNewReaderFor(const QString& postFile, QPointer<PostData::mPostDataBase> modeldb);
 
 		//导入老格式文件
 		bool importOldFile(const QStringList& filenames);
@@ -232,6 +234,15 @@ namespace MechPreData
 		* viewName-目标视口（写入面板 _curViewName 后以 guidata 为单一数据源重绘）
 		*/
 		void reloadCloudFromGUIData(const QString& viewName);
+
+		/*
+		* 丢弃面板的"待生效"云图选择（会话恢复用，随后紧接 reloadCloudFromGUIData）。
+		* 工况级联（selectCaseByName→slot_chooseVariable 完整路径）的收尾只记脏不绘制，
+		* 分量/层/复数停在各列表默认项；导入级联遇帧未就绪（渐进装载兜底早退）时同样
+		* 停在此态。此态下回填按"面板待生效优先"保留下拉现状，会顶掉 guidata 里的值
+		* ——会话恢复已把 guidata 落成保存态，须先清脏再重载，回填才严格取 guidata
+		*/
+		void discardPendingCloudSelection();
 		//R2 Q-LIFE-1 审计修复：跨视口浮层守卫公共助手——_curViewName 全部异名写点
 		//（setCurViewName/reloadCloudFromGUIData/update3DResultPanel/slot_create3DResultViewport）
 		//统一调用；异名且动画页签存活→先停播放再程序性隐藏 dock（v1.3 停靠化：
@@ -298,7 +309,7 @@ namespace MechPreData
 		* 开销命中；SolidColor 与 native/VTK 懒加载（逐帧真读代价被明确规避，见
 		* switchToMaxFrame 同款注释）返回 false，调用方回退逐帧值域。动画生成/播放链经
 		* mPostInfoHub 复用同一缓存 */
-		bool allFrameRange(const QString& postName, QPointer<PostData::mPostDataBase> modeldb,
+		bool allFrameRange(const QString& postName,
 			const QString& varstr, const QString& compostr, const QString& layerstr,
 			const QString& complexstr, QPair<double, double>& out);
 
@@ -312,6 +323,17 @@ namespace MechPreData
 		//绘制云图
 		void drawCloudMap();
 
+		//程序性重绘统一入口（2026-11-23 模型颜色工具栏批）：无条件转调 drawCloudMap。
+		//云图未应用（_cloudRenderApplied=false）=模型颜色显示态，分流在 slot_showCloud
+		//内的 plainModelColor 判据——走完整绑帧链（attachPostModelDispatch+seekFrame
+		//是该链独有的"渲染会话绑模型/绑帧"入口，几何上屏全靠它）仅不读值/不着云图
+		//色，着色按 guidata._modelColorMode 下发。SolidColor 伪变量退役前默认变量=
+		//SolidColor，程序性 drawCloudMap 天然等价"按部件基色显示"；退役后由本入口
+		//承接同语义。**勿做"未应用就跳过"的短路**：跳过=几何永不上屏（导入后视口
+		//空的根因）。导入首显/切帧/视口切换/装载补绘等程序性调用点一律走本入口；
+		//用户显式路径（应用渲染/变量重选即时绘制）语义上等价，直调 drawCloudMap 亦可
+		void drawCloudMapIfApplied();
+
 		/*
 		* 云图延迟应用：面板参数改动只记脏不重绘，点"应用渲染"（或帧切换等整幅重绘）才生效。
 		* setCloudDirty 置/清脏并联动"应用渲染"按钮高亮提示（cloudPending 动态属性）；
@@ -321,6 +343,54 @@ namespace MechPreData
 
 		/** 参数槽统一入口：记脏并点亮"应用渲染"按钮 */
 		void markCloudDirty();
+
+		/*
+		* 播放会话活跃判据（2026-11-23 播放中延迟应用）：会话播放/暂停态或浮层自驱在播。
+		* 暂停态同判——恢复续推后逐 tick bind 会撞选择期纪元墙（逐帧后台重建纯浪费），
+		* 且 frameReady 补绘重入会按待生效选择提前应用（延迟应用被 tick 链后门击穿）
+		*/
+		bool cloudPlaybackSessionActive() const;
+
+		/*
+		* 值身份选择纪元 bump 统一口（2026-11-23 播放中延迟应用）：非播放会话=选择即 bump
+		* （既有语义：应用链 seekFrame 撞墙→reloadFrame 同步重验→着色尾段同步完成，§13
+	* 依赖此前置）；播放会话中=只置 _pendingDataEpochBump 旗，由应用链头部
+	* consumePendingDataEpochBump 消费（应用时序与静态链一致）。调用点=slot_chooseVariable/
+	* Compo/Layer/Complex
+		*/
+		void bumpDataEpochForSelection();
+
+		/*
+		* 延迟纪元旗消费（bumpDataEpochForSelection 的对偶）：两条整幅应用链
+		* slot_showCloud / slot_changedFrame 各自在 seekFrame 之前调用——两条链都读面板
+		* 当前选择去绑定帧，漏消费即"新变量身份复用旧实例"
+		*/
+		void consumePendingDataEpochBump(mxr::REBUILD_PostRender* postRender);
+
+
+		/*
+		* 角点数据复选可用性门（2026-11-21"使用角点数据"接入）：仅角点变量
+		* （Stress(N)/Strain(N)）可勾；非角点变量禁用并程序性撤勾（经 toggled
+		* 槽清 guidata+标脏）。调用点=slot_chooseVariable/updateResultInfoGUI 收尾
+		*/
+		void refreshCornerDataGate();
+
+		/*
+		* 跟踪坐标复选可用性门（2026-11-21"使用跟踪坐标"接入）：仅坐标系下拉
+		* 选中自定义直角系时可勾（全局系无跟踪意义；柱/球逐节点基取参考构形
+		* 位置，随动轴系下会算错——值层第二道守卫同口径）。调用点=坐标系下拉
+		* 切换/坐标系记录增删改联动/视口恢复回填
+		*/
+		void refreshTrackingCoordGate();
+
+		/*
+		* 跟踪拟合锚点集（2026-11-21"使用跟踪坐标"）：对象选择拾取条已拾部件
+		* （类型=部件）→ 连续节点号集（q 部件目录 nodeIds 为真实号，值层
+		* trackNodeIds 要连续号，经 node().continuousId() 逆映射）；类型=单元或
+		* 无拾取=空集（全模型拟合语义）。单键缓存（键=postName+部件号集，目录
+		* 数据帧间稳定，切帧不重建；变拓扑帧的越界号由值层防御丢弃）
+		*/
+		QList<int> trackAnchorNodeIds(const QString& postName);
 
 		/*
 		* 从 guidata 重放离散三件套（离散开关/阶数/等差等比）到渲染会话。
@@ -335,14 +405,41 @@ namespace MechPreData
 		*/
 		void dispatchCloudFilter();
 
-		/** 范围模式"全部"档值域解析，按图例范围三模式（HyperView Fixed/Dynamic Scale 对应）：
-		* 手动=guidata 锁定值域（用户改上下限后跨帧保持）；全程=全帧统一值域（缓存，
-		* 图例/配色跨帧稳定、颜色可跨帧比较）；逐帧=当前帧原始值域。值不可得均回退
-		* 当前帧原始值域（queryProxy 的 original 最值） */
-		void resolveFullRange(float& maxval, float& minval, const QString& postName,
-			QPointer<PostData::mPostDataBase> modeldb, const QString& varstr, const QString& compostr,
-			const QString& layerstr, const QString& complexstr,
-			mxr::IPostRendQueryDataProxy* queryProxy, MechPreData::mPostGUIData* guidata);
+		/** 全程值域的缓存键与登记参数（坐标系、跟踪口径与显示同源）。allFrameRange 与
+		* 它的显示部件变体共用 */
+		struct AllFrameContext
+		{
+			QString key;                  //结果名|变量|分量|层|复数|坐标系|跟踪口径|磨平
+			QString coordinateName;
+			bool trackActive = false;
+			QList<int> trackNodes;
+			bool planish = false;         //磨平态（值域随磨平变化：入键并随逐帧登记）
+		};
+		AllFrameContext allFrameContext(const QString& postName, const QString& varstr,
+			const QString& compostr, const QString& layerstr, const QString& complexstr);
+		/** 逐帧登记值选择（只写登记表，不读文件；各帧的值随后惰性装载一次）。
+		* 带等待光标 */
+		void registerAllFrameValueSelections(const QString& postName, const QString& varstr,
+			const QString& compostr, const QString& layerstr, const QString& complexstr,
+			const AllFrameContext& ctx);
+		/** 全程值域，只统计显示的部件（out.first=min，out.second=max）。逐帧逐部件
+		* 最值按（缓存键 + 隐藏单元账本修订号）缓存，每次调用只按当前隐藏部件求并集，
+		* 隐藏/显示部件不触发重扫。期望帧集里有帧拿不到逐部件最值时返回 false（调用方
+		* 回退逐帧值域） */
+		bool allFrameRangeVisibleParts(const QString& postName, const QString& varstr,
+			const QString& compostr, const QString& layerstr, const QString& complexstr,
+			mxr::REBUILD_PostRender* postRender, QPair<double, double>& out);
+		/** 把图例"模式"下发给渲染会话：最值族统计全部件还是只统计显示的部件。
+		* 会话里已经是这个值时什么也不做 */
+		void pushRangeModeToSession(mxr::REBUILD_PostRender* postRender);
+		/** 按决策表 resolveLegendRange 解析当前该显示的图例值域（模式 × 图例范围），
+		* 取值之前先把模式下发给渲染会话。rangeGui 提供图例范围档与手动锁值，为空时
+		* 按全程试一次。值取不到时的回退见决策表 */
+		LegendRangeResult resolveDisplayRange(const QString& postName,
+			const QString& varstr, const QString& compostr,
+			const QString& layerstr, const QString& complexstr, mxr::IPostRendQueryDataProxy* queryProxy,
+			mxr::IPostModelRenderDataProxy* modelProxy, mxr::REBUILD_PostRender* postRender,
+			const MechPreData::mPostGUIData* rangeGui);
 
 		//查找满足条件的字符串
 		bool isContainStr(const QStringList& names, QString str, QString& name);
@@ -401,12 +498,11 @@ namespace MechPreData
 		/** 导入后处理新文件完成 */
 		void slot_mxdbThreadFinished();
 
+		/** 导入商软原生结果完成（2026-11 native 重启：corpus 会话登记形态） */
+		void slot_nativeImportFinished();
+
 		/** 导入后处理旧文件完成 */
 		void slot_mxdbOldThreadFinished();
-
-        void slot_nativeThreadFinished(const QString& postname);
-
-        void slot_vtkThreadFinished(const QString& postname);
 
 		/** 读取后处理文件完成 */
 		void slot_finishedImportFiles(const QString& postname);
@@ -598,16 +694,6 @@ namespace MechPreData
 
 	private:
         /*
-        * 判断指定后处理文件是否为按帧懒加载的原生读取结果（OP2/RST·RTH/d3plot/H3D/ODB）
-        */
-        bool isLazyNativeResult(const QString& postFile) const;
-
-        /*
-        * 判断指定后处理文件是否为按帧懒加载的 VTK 读取结果（.vtk/.vtp/.vtu/.vtm/.pvtp/.pvtu）
-        */
-        bool isLazyVtkResult(const QString& postFile) const;
-
-        /*
         * FR-08 渐进装载兜底统一入口（补绘挂起集合版，2026-11-16）：seek 失败帧登记
         * 挂起集合并武装 frameReady/loadError 常驻连接——frameReady 命中集合才消费，
         * 补绘时临时把下拉指向挂起帧（blockSignals+恢复冻结显示），集合清空拆线；
@@ -616,12 +702,27 @@ namespace MechPreData
         void armFrameLoadFallback(int fi, mxr::REBUILD_PostRender* postRender);
 
         /*
-        * 播放推进轻量镜像（引擎合一 2026-11-16）：脚标/图例值域（手动/全程/逐帧三模式）/
-        * 点大小，代理现取零重绘——浮层快路径（自驱 seek 后）与会话播放器镜像单通道
-        *（playTick 补发 PlayAdvance frameChanged）共用
+        * 播放推进轻量镜像（引擎合一 2026-11-16）：脚标/图例值域/点大小，代理现取零重绘
+        * ——浮层快路径（自驱 seek 后）与会话播放器镜像单通道（playTick 补发 PlayAdvance
+        * frameChanged）共用。值域按"模式 × 图例范围"决策表取（resolveDisplayRange），
+        * 并写进本帧代理的当前值域，切面、等值面、最值标注的颜色随之跟随
         */
         void mirrorFrameValueDisplay(REBUILD_PostRend* postRend, mxr::REBUILD_PostRender* postRender,
-            MechPreData::mPostGUIData* frameGui, const QPointer<PostData::mPostDataBase>& frameDb, int fi);
+            MechPreData::mPostGUIData* frameGui, int fi);
+
+        /*
+        * 预写未来帧图例值域条目（Mask_ValueRangeWindowOnly@targetFrame 2026-11-24）：
+        * bind-first 原子切换上屏时，绘制链 setTextureArgument 经 SetFrameID→updateValue
+        * 用色标卡按帧 min/max 条目生成阶梯值数组并同拍上传 u_value——条目缺失按 0/0
+        * 插值出全 0 阶梯（素模+色标阶梯 0.0000，首播未物化帧必现）。条目历来仅在
+        * frameChanged 轻刷补写（晚于首拍一拍），本函数把写入前移到读数物化点：前瞻读/
+        * 起播预读/失配补读每物化一帧顺手落条目，bind 首拍即正确。三模式取值口径同
+        * mirrorFrameValueDisplay（手动=锁值、全程=全帧统一、逐帧=该帧语料实际极值，
+        * 语料空=未就绪跳过，由该帧 bind 后轻刷补权威值）；只发 WindowOnly（不碰实例——
+        * Mask_ValueRange 的 setMinMaxData 恒作用当前帧，误发污染在播实例着色值域）
+        */
+        void preloadLegendRangeEntry(REBUILD_PostRend* postRend, mxr::REBUILD_PostRender* postRender,
+            MechPreData::mPostGUIData* frameGui, int targetFrame);
 
         /*
         * 引擎档播放中设置即时下发（引擎合一 2026-11-16）：浮层 engineSettingsChanged
@@ -643,6 +744,17 @@ namespace MechPreData
         void rebindRealtimeEngineMirrorConns(const QString& viewName);
 
         /*
+        * 镜像单通道门判据（用户缺陷修复轮·幽灵播放兜底 2026-11-20）：enginePlayback 在账
+        * =放行；旗已清而当前视口会话真实态 Playing 且浮层播放钮仍呈播放态=旗-会话脱钩
+        * （幽灵播放：收口路径清旗未停会话的历史窗口）→重新收养（enterEnginePlayback+
+        * _realtimeEngineActive 置位）后放行，镜像滑条/停机回写/按钮联动即刻恢复。
+        * 判据安全面：预生成会话在播时浮层播放钮必呈未按下态（B-03 守卫/反向互斥同步
+        * 复位链保证）→永不误收养预生成事件；收养后旗-会话重新配对，后续停机事件照常
+        * 走既有收口链
+        */
+        bool realtimeEngineMirrorGateOpen();
+
+        /*
         * 参数化形态（线性/正弦）引擎档承载（unify-anim-playback，恒引擎档无混合档）：
         * 懒生成（无数据门保留）→参数下发（setFrameRate/setLoop/setPingPong/
         * setPlaybackDirection/setFrameInterval/setPlayRange(1,kParamStepCount)）→档位域
@@ -650,6 +762,22 @@ namespace MechPreData
         * （生成即就绪，首播延迟不劣于现状）
         */
         void ensureParametricEnginePlayback(mxr::REBUILD_PostRender* postRender);
+
+        /*
+        * 形态进入统一重着色断言（用户缺陷修复轮六·机制级 2026-11-20；轮七 §17 修订）：
+        * 取渲染会话绑定帧 live minMax 单源校色——值身份失配先补登记+值面失效重读（物化
+        * 未就绪的统一"重试到就绪"面）；值着色模式重断言（ShowNodeColor/ShowElementColor）
+        * 恒执行不依赖身份/值域结果（A-8R01：→Frame 三向健康态可达，治愈 changedFrame 链
+        * ShowSolidColor 泄漏族）；退化值域（0~0/哨兵倒挂）先取查询侧守卫对兜底（派生帧极
+        * 值/0-1 塌缩默认档，B-8R01 封堵 0/0 滞留），守卫对仍退化=值面未就绪零写入；
+        * forceBoundFrameRange=参数化入口（线性/正弦/模态同链）无条件写范围面（插值不改值
+        * 面，帧聚合概念对参数化无意义）；false=帧形态入口仅治愈面（身份失配或退化兜底发
+        * 生才写范围面，健康态零触碰图例范围三模式语义）。范围写面带手动锁门（A-8R02）：
+        * 图例范围=手动且锁值有效→以手动锁为界写入且账本不覆写（决策表的手动锁语义
+        * 保持）。两入口覆盖全部形态切换方向（切走瞬间只停播放不着色，重着色恒经点播放入
+        * 口）
+        */
+        void reassertAnimEntryColoring(mxr::REBUILD_PostRender* postRender, bool forceBoundFrameRange);
 
         /*
         * 播放推进轻量镜像（引擎合一 2026-11-16）：脚标/图例值域（手动/全程/逐帧三模式）/
@@ -676,7 +804,10 @@ namespace MechPreData
 		QStringList								_updateViewNames;			//需要更新的视图名称
 		bool									_isDrawCloudMap = true;     //是否允许绘制云图
 		bool									_cloudParamDirty = false;   //云图-参数待应用（点"应用渲染"或整幅重绘后清零）
-		bool									_frameNavGuard = false;     //帧导航/最大帧跳转期间屏蔽 slot_chooseFrame 信号放绘（由导航尾部统一补绘一次）
+		bool									_pendingDataEpochBump = false; //播放会话中延迟的值身份纪元 bump（变量/分量/层/复数选择置位，slot_showCloud/slot_changedFrame 两条应用链 seekFrame 前消费——播放 tick 链不撞纪元墙、待生效选择不被 frameReady 补绘后门提前应用）
+		bool									_frameNavGuard = false;     //帧导航/最大帧跳转期间屏蔽 slot_chooseFrame 信号放绘（级联只记账，由尾部统一收口：非播放延迟应用/播放中补绘）
+		bool									_framePickDeferred = false; //切帧延迟应用：面板帧下拉手选期间置位（括住 slot_chooseFrame 变量派发段），抑制 slot_chooseVariable 快速路径散绘，点"应用渲染"统一生效
+		bool									_toolbarFrameGuard = false; //切帧延迟豁免：实时动画工具栏步进/滑条经 _comboFrame->setCurrentIndex 触发全链（sender 同为 _comboFrame），置位保持立即应用
 		bool									_rangeEditPending = false;  //云图-上下限/范围类修改待提交（应用时经 slot_setMostValue 落库）
 		bool									_discreteEditPending = false; //云图-离散三件套待下发（用户改动/回填恢复时置位，应用时按位重放，防 guidata 默认值覆盖渲染会话默认态）
 		QPointer<MIOFile::mPostSTLExportThread>	_stlExportThread{};         //云图-过滤 导出STL后台线程
@@ -689,17 +820,22 @@ namespace MechPreData
 		//全帧统一值域缓存：key=结果名|变量|分量|层|复数 → (min,max)；帧数守卫配套（结果重载帧数变化失效）
 		QHash<QString, QPair<double, double>>	_allFrameRanges{};
 		QHash<QString, int>						_allFrameRangeFrameCounts{};
-        QHash<QString, MIOFile::mIONativeFile*> _nativeReaders{};
-        //VTK 读取链路（key=组内首文件规范化路径，与 mPostDataBase::getFile 对齐）
-        QHash<QString, MIOFile::mIOVtkFile*> _vtkReaders{};
-        //异步导入失败回滚的归属捕获（VTK 链路，语义同 _nativeReaderOwner）
-        QHash<MIOFile::mIOVtkFile*, int> _vtkReaderOwner{};
-        //异步导入失败回滚的归属捕获：读线程/reader → 导入启动时的宿主后处理模型ID。
+		//"全程值域只统计显示的部件"的逐帧逐部件最值缓存：key=allFrameRange 的缓存键 + 视口名；
+		//值=取缓存时的隐藏单元账本修订号 + 逐帧值域（帧号 → 下标为部件号的 (min,max)）。
+		//账本修订号变了整份作废重算；部件显隐不入键，求并集时才剔除隐藏部件
+		struct AllFramePartRanges
+		{
+			quint64 cellHiddenRevision = 0;
+			QHash<int, QVector<QPair<float, float>>> byFrame;
+		};
+		QHash<QString, AllFramePartRanges>		_allFramePartRanges{};
+        //异步导入失败回滚的归属捕获：读线程 → 导入启动时的宿主后处理模型ID。
         //失败发生在读取线程完成之后（import3DResult 已返回），期间用户切换模型会使
         //getCVM 指向别的模型——删结果库/发失败通知必须按捕获ID操作才不误伤
-        QHash<MIOFile::mIONativeFile*, int> _nativeReaderOwner{};
         QHash<MIOFile::mMxdbThread*, int>   _mxdbThreadOwner{};
         QHash<MIOFile::mIMxdbFile1*, int>   _mxdbOldThreadOwner{};
+        //native 商软导入（2026-11 重启）的归属捕获：口径同 _mxdbThreadOwner
+        QHash<MIOFile::mIONativeFile*, int> _nativeImportOwner{};
         //mxdb 按需读取 reader 池（key=结果文件路径=getFile()）：池化复用避免每次切变量/
         //逐帧动画重复构造 reader 与重开文件（601/602 重开=全文件扫描建帧索引）。
         //mMxdbThread 池对象 parent=this 随面板回收；mIMxdbFile1 默认构造无 parent 形参，
@@ -785,7 +921,7 @@ namespace MechPreData
 		QPushButton*							_btnApplyRendering{};		//应用渲染
 
 		//--------- 云图变量（原"切换"折叠组扩展） ---------
-		QCheckBox*								_checkCornerData{};			//使用角点数据（渲染TODO）
+		QCheckBox*								_checkCornerData{};			//使用角点数据（2026-11-21 接入：仅角点变量可勾，refreshCornerDataGate 门控）
 		QLineEdit*								_editInlineDeformCoef{};	//变形系数（内联快捷输入）
 		QToolButton*							_btnOpenDeformation{};		//变形控制齿轮入口
 		QWidget*								_deformCoefRow{};			//变形系数半区（等值面接管共享组时隐藏，同原型；随尾部双列区右列）
@@ -799,9 +935,11 @@ namespace MechPreData
 		mPostPartScopeField*					_btnObjectScope{};			//范围状态控制器（隐形；弹窗已不可达，仅提供类型联动默认文案"所有X"+guidata 持久化口径）
 		QComboBox*								_comboCoordSystem{};		//坐标系
 		QToolButton*							_btnCoordAdd{};				//快速新建坐标系（V1.3 已启用；无可接链路时提示待接入）
-		QCheckBox*								_checkTrackingCoord{};		//使用跟踪坐标（与边中点值双列）
+		QCheckBox*								_checkTrackingCoord{};		//使用跟踪坐标（2026-11-21 接入：随部件刚体运动逐帧更新所选直角系，refreshTrackingCoordGate 门控；与边中点值双列）
 		QCheckBox*								_checkMidsideValues{};		//边中点值
 		QWidget*								_coordTailRow{};			//组尾双列区（跟踪坐标|边中点值，两等分通栏）
+		QList<int>								_trackAnchorCache{};		//跟踪拟合锚点缓存（连续节点号；trackAnchorNodeIds 单键缓存）
+		QString									_trackAnchorKey{};			//锚点缓存键（postName+部件号集；键空=无缓存）
 
 		//--------- 数据处理 ---------
 		QComboBox*								_comboSmoothMethod{};		//数据磨平（9项，与跨部件同行；替代原 _comboPlanish）

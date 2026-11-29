@@ -1233,6 +1233,8 @@ namespace PostWindow
 			const double tEnd = timeAxisEnd();
 			if (_session.display == DisplayStyle::Time && _timeAxisValid && tEnd > 0.0)
 			{
+				//时间档读数=D-22 归一化样式（2026-11-23 用户口径回退：模态频率轴 Hz
+				//直显退役，恒走原展示形式——归一化域 0~1×倍率）
 				setFrameLabelText(QString("%1 / %2")
 					.arg(formatAnimTime(normalizedTime(frameTimeAt(_frameIndex))),
 						 formatAnimTime(normalizedTime(tEnd))));
@@ -1310,9 +1312,11 @@ namespace PostWindow
 		//引擎合一：引擎态下变更即时下发会话。【unify-anim-playback】原"改往返自动暂停
 		//降档"分支随 Q2=B 移除——setPingPong 参数下发即时生效（不暂停不降档无提示，
 		//推进至端点即换向 FR-05 验收③）；非引擎态零动作（自驱 advance 直读
-		//_session.playStyle，混合档 PingPong 即时生效由此承担，现状已成立）
-		if (_enginePlayback)
-			emit engineSettingsChanged();
+		//_session.playStyle，混合档 PingPong 即时生效由此承担，现状已成立）。
+		//【用户缺陷修复轮二·FR-05】发射改无条件：旗陈旧窗口（幽灵播放，§11 同族）下
+		//条件发射会静默丢弃设置改动（"重播才生效"旁证）——是否下发由宿主
+		//reconfigureRealtimeEngine 门判据裁决（引擎=重发/混合停机=no-op/幽灵=收养后重发）
+		emit engineSettingsChanged();
 	}
 
 	void mPostRealtimeAnimWidget::applyReverse(bool on)
@@ -1326,8 +1330,9 @@ namespace PostWindow
 		}
 		else
 			_direction = 1;
-		if (_enginePlayback)
-			emit engineSettingsChanged();	//引擎合一：方向即时下发会话（playTick 按 _aniDirection 推进）
+		//【用户缺陷修复轮二·FR-05】发射改无条件（幽灵旗陈旧窗口不丢设置，宿主门裁决——
+		//applyPlayStyle 同款口径）；引擎合一：方向即时下发会话（playTick 按 _aniDirection 推进）
+		emit engineSettingsChanged();
 	}
 
 	void mPostRealtimeAnimWidget::applyDisplayStyle(int style)
@@ -1342,8 +1347,8 @@ namespace PostWindow
 		_session.stepSize = qMax<long long>(1, step);	//步进钮与自动播放 tick 共用步长（FR-10）；
 		//D-16：long long 承载（对齐原型 safe-integer 2^53-1 域；validate 侧已限 ≤2^53-1），
 		//advance 推进本就以 long long 过渡，超大步长越界由边界分支钳位
-		if (_enginePlayback)
-			emit engineSettingsChanged();	//引擎合一：步长即时下发会话（playTick 步进粒度）
+		//【用户缺陷修复轮二·FR-05】发射改无条件（幽灵旗陈旧窗口不丢设置，宿主门裁决）
+		emit engineSettingsChanged();	//引擎合一：步长即时下发会话（playTick 步进粒度）
 	}
 
 	void mPostRealtimeAnimWidget::applyRange(bool enabled, double start, double end)
@@ -1369,17 +1374,17 @@ namespace PostWindow
 				applyIndex(start < end ? qBound(dom.lo, _frameIndex, dom.hi) : dom.lo, true);
 		}
 		Q_UNUSED(changed);
-		if (_enginePlayback)
-			emit engineSettingsChanged();	//引擎合一：范围即时下发会话（playTick 回绕按新域）
+		//【用户缺陷修复轮二·FR-05】发射改无条件（幽灵旗陈旧窗口不丢设置，宿主门裁决）
+		emit engineSettingsChanged();	//引擎合一：范围即时下发会话（playTick 回绕按新域）
 	}
 
 	void mPostRealtimeAnimWidget::applyFps(int fps)
 	{
 		_session.fps = qBound(2, fps, 20);
 		if (_playTimer != nullptr)
-			_playTimer->setInterval(1000 / _session.fps);	//播放中调整即时生效（FR-12）
-		if (_enginePlayback)
-			emit engineSettingsChanged();	//引擎合一：速度即时下发会话（setFrameRate 播放中重启定时器）
+			_playTimer->setInterval(1000 / _session.fps);	//播放中调整即时生效（FR-12；混合档自驱表直接消费）
+		//【用户缺陷修复轮二·FR-05】发射改无条件（幽灵旗陈旧窗口不丢设置，宿主门裁决）
+		emit engineSettingsChanged();	//引擎合一：速度即时下发会话（setFrameRate 播放中重启定时器）
 	}
 
 	void mPostRealtimeAnimWidget::applyShape(int mode)

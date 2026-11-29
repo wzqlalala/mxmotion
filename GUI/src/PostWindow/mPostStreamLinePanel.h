@@ -11,9 +11,10 @@
 #include <QPointer>
 
 #include "mPanelBase.h"
-#include "mPostDataBase.h"
 #include "mxr/view/REBUILD_PostRend.h"
-#include "mxr/view/REBUILD_PostRender.h"
+#include "mxr/view/REBUILD_PostRender.h"
+using namespace PostData;
+
 
 //兼容：本库代码引用库外 MechMainWindow 命名空间符号（mPanelBase/FoldSection 等）；
 //空定义保证未包含MechMainWindow头文件的编译单元中该命名空间亦已声明（命名空间定义可合并）
@@ -21,7 +22,6 @@ namespace MechMainWindow { }
 using namespace MechMainWindow;
 
 
-using namespace PostData;
 
 namespace PostWindow
 {

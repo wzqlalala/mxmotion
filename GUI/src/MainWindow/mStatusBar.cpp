@@ -488,10 +488,11 @@ namespace MechMainWindow
 				"QToolButton#statusUnitButton::menu-indicator { image:none; }"
                 "QToolButton#statusUnitButton { color:%1; background:transparent; border:none; height:19px;"
 				" font-family:'%4'; text-align:left; padding-right:5px; }"
-				"QToolButton#statusUnitButton:hover { background:%2; border-radius:3px; }"
-				"QToolButton#statusUnitButton:pressed { background:%3; border-radius:3px; }"
+				"QToolButton#statusUnitButton:hover { background:%2; border-radius:%5px; }"
+				"QToolButton#statusUnitButton:pressed { background:%3; border-radius:%5px; }"
 			).arg(MxFunctions::UiPalette::label().name(), MxFunctions::UiPalette::hover().name(),
-				  MxFunctions::UiPalette::selected().name(), UiMetrics::uiFontFamily());
+				  MxFunctions::UiPalette::selected().name(), UiMetrics::uiFontFamily())
+			 .arg(UiMetrics::zoneRadius());
 			unitButton->setStyleSheet(unitQss);
 			repolish(unitButton); // 否则样式缓存不刷新，表现为"点击后颜色才变"
 		}

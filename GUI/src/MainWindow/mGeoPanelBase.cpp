@@ -226,7 +226,7 @@ namespace MechMainWindow
 				getCVM->getPreRenderWidget()->getSelectionContainer()->getGeoSelectData()->UpdatePickData(SelectionOperate::CLEAR, SelectionInfoType::GeoSolid, Ids);
 				getCVM->getPreRenderWidget()->getSelectionContainer()->getGeoSelectData()->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoSolid, Ids);
 			}
-			MechPreData::UpdatePreWidgetHighlightWithoutRTRC(getCVM->getPreRenderWidget());
+			MechPreData::UpdatePreWidgetHighlight(getCVM->getPreRenderWidget());
 			getCVM->getPreRenderWidget()->updatePaint();
 		}
 
@@ -490,6 +490,25 @@ namespace MechMainWindow
         getCVM->getPreRenderWidget()->updatePaint();
     }
 
+    void mGeoPanelBase::disHighlightSymbolDeferred(SymbolSelectInfoData data)
+    {
+        QMetaObject::invokeMethod(this, [this, data]() {
+            if (!getCVM || !getCVM->getPreRenderWidget())
+            {
+                return;
+            }
+            auto widget = getCVM->getPreRenderWidget();
+            std::vector<SymbolSelectInfoData> symbolDatas;
+            symbolDatas.push_back(data);
+            widget->getSelectionContainer()->getSymbolSelectData()->UpdatePickData(
+                SelectionOperate::REDUCE, SymbolSelectionInfoType::Symbol_All, symbolDatas);
+            // 空选集下此调用只清 _highlightState 不重编译；紧随的 UpdateAllSymbol 才是生效重建
+            MechPreData::UpdatePreWidgetHighlightWithoutRTRC(widget);
+            widget->GetSymbolController()->UpdateAllSymbol();
+            widget->updatePaint();
+        }, Qt::QueuedConnection);
+    }
+
 	//高亮
 	void mGeoPanelBase::Highlight(int id, QString type)
 	{
@@ -542,6 +561,11 @@ namespace MechMainWindow
     {
         connect(getCVM->getModelData()->getUnitSystemManager(), &mUnitSystemManager::sg_unitChanged, this, &mGeoPanelBase::slot_unitSystemResponse,Qt::UniqueConnection);
         //connect(getCVM->getModelData()->getUnitSystemManager(), &mUnitSystemManager::sg_AngleUnitChanged, this, &mGeoPanelBase::slot_angleUnitChanged, Qt::UniqueConnection);
+        //【懒加载初始同步】面板可能创建/激活于单位系统切换之后（面板懒加
+        // 载，或面板隐藏断连期间发生切换，信号未送达）——进入面板时把单位
+        // 标签与输入值同步到当前系统单位（已同步则无事发生）。
+        updateLengthUnitWidget();
+        updateAngleUnitWidget();
         isConnectedUnit = true;
     }
 
@@ -572,11 +596,11 @@ namespace MechMainWindow
         double ratio;
         if (unit == Unit::Length)
         {
-            ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(unit, unitIndex, { 3,0,0,0 });
+            ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(unit, unitIndex, { 2,0,0,0 });
         }
         else if (unit == Unit::Angle)
         {
-            ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(unit, unitIndex, { 3,0,0,0 });
+            ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(unit, unitIndex, { 2,0,0,0 });
         }
 
         return val * ratio;
@@ -653,23 +677,39 @@ namespace MechMainWindow
         //获取当前单位进行转换
         QVector<int> unitIndex = getCVM->getModelData()->getUnitSystemManager()->getCurUnitsIndex();
         QString unit = UnitSystems[unitIndex[0]][0];
+        const QString oldUnit = m_LengthLabels[0].first->text();
 
-        if (m_LengthLabels[0].first->text() == unit)
+        if (oldUnit == unit)
         {
             return;
         }
 
-        //double ratio = getCVM->getModelData()->getUnitSystemManager()->getUnitSystemFromToRatio(Unit::Length, { 2,0,0,0 }, unitIndex);
+        // 输入值按标签所示旧单位 → 当前系统单位换算（懒加载/断连期间单位
+        // 已切换的场景）；旧单位名不在单位表内（自定义标签）仅改标签文本。
+        double ratio = 1.0;
+        for (int index = 0; index < 8; ++index)
+        {
+            if (UnitSystems[index][0] == oldUnit)
+            {
+                ratio = getCVM->getModelData()->getUnitSystemManager()
+                    ->getUnitSystemFromToRatio(Unit::Length,
+                        { index, 0, 0, 0 }, unitIndex);
+                break;
+            }
+        }
         for (auto& unitLabel : m_LengthLabels)
         {
-            unitLabel.first->setText(unit);
-            /*QString valuestr = unitLabel.second->text().trimmed();
-            if (!valuestr.isEmpty())
+            if (ratio != 1.0)
             {
-                double value = valuestr.toDouble();
-                value *= ratio;
-                unitLabel.second->setText(MxFunctions::mNumberToString(value));
-            }*/
+                const QString valuestr = unitLabel.second->text().trimmed();
+                if (!valuestr.isEmpty())
+                {
+                    const double value = valuestr.toDouble();
+                    unitLabel.second->setExpression(
+                        MxFunctions::mNumberToString(value * ratio));
+                }
+            }
+            unitLabel.first->setText(unit);
         }
     }
 
@@ -680,23 +720,43 @@ namespace MechMainWindow
             return;
         }
 
-        //获取当前单位进行转换
+        //获取当前单位进行转换（degree 显示为 "°"）
         QVector<int> unitIndex = getCVM->getModelData()->getUnitSystemManager()->getCurUnitsIndex();
         QString unit = AngleSystem[unitIndex[1]];
-
-        if (m_AngleLabels[0].first->text() == unit)
-        {
-            return;
-        }
-
         if (unit == "degree")
         {
             unit = "°";
         }
+        const QString oldUnit = m_AngleLabels[0].first->text();
 
+        if (oldUnit == unit)
+        {
+            return;
+        }
 
+        // 输入值按标签所示旧单位 → 当前系统角度单位换算（懒加载/断连期间
+        // 单位已切换的场景）；旧单位名不在角度表内仅改标签文本。
+        double ratio = 1.0;
+        const int oldIndex = (oldUnit == "°" || oldUnit == "degree") ? 0
+            : (oldUnit == "rad" ? 1 : -1);
+        if (oldIndex >= 0)
+        {
+            ratio = getCVM->getModelData()->getUnitSystemManager()
+                ->getUnitSystemFromToRatio(Unit::Angle,
+                    { 0, oldIndex, 0, 0 }, unitIndex);
+        }
         for (auto& unitLabel : m_AngleLabels)
         {
+            if (ratio != 1.0)
+            {
+                const QString valuestr = unitLabel.second->text().trimmed();
+                if (!valuestr.isEmpty())
+                {
+                    const double value = valuestr.toDouble();
+                    unitLabel.second->setExpression(
+                        MxFunctions::mNumberToString(value * ratio));
+                }
+            }
             unitLabel.first->setText(unit);
         }
     }

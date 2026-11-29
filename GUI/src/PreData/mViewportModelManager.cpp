@@ -1,4 +1,4 @@
-#include <Windows.h> //【OCC迁移·头链卫生配套】前置避免 byte 歧义（mGlobalSignals 全局 using namespace std 与 rpcndr 的 byte；原经 OCC 头链提前解析，MechModelData 门面瘦身后暴露）
+#include <Windows.h> //【OCC迁移·头链卫生配套】前置避免 byte 歧义（mGlobalSignals 全局 using namespace std 与 rpcndr 的 byte；原经 OCC 头链提前解析，ModelData 门面瘦身后暴露）
 #include <QFile>
 //【关闭挂起探针·临时】追加写关闭链路日志（定位完成后整体删除）
 static void shutdownTrace(const QString& tag) {
@@ -29,12 +29,13 @@ static void shutdownTrace(const QString& tag) {
 #include "PreViewportWidget.h"
 #include "PostViewportWidget.h"
 #include "mModelData.h"
+#include "mGeoHistoryViewBridge.h" //【撤消重做视角随步】模型创建时给引擎注册视角提供者
 
 #include <QTimer>
 #include <QDebug>
 
 using namespace MechCommon;
-using namespace MechModelData;
+using namespace ModelData;
 using namespace mxr;
 
 namespace MechPreData
@@ -100,6 +101,10 @@ namespace MechPreData
         });
 		_currentViewportModel = new mViewportModel;
 		_viewportModel.insert(_currentViewportModel->getModelData()->getModelDataID(), _currentViewportModel);
+		//【撤消重做视角随步】引擎随模型就绪，注册"取当前视角"提供者（几何操作
+		//发起/撤消时刻回调取值，随撤消条目保存）
+		GeoHistoryViewBridge::registerProviderForEngine(
+			&_currentViewportModel->getModelData()->getGeoEngineDataMgr()->engine());
 		//模型数据创建后立即命名（模型树与视口命名的唯一来源）
 		_currentViewportModel->getModelData()->setModelDataName(makeModelName(false));
 		QObject::connect(_currentViewportModel, &mViewportModel::sig_viewportRenamed, this, [this](int id, const QString& oldName, const QString& n) {
@@ -383,6 +388,9 @@ namespace MechPreData
 		emit mMechGlobalSignals::getInstance()->viewportModelAboutToChange(-1);
 		_currentViewportModel = new mViewportModel;
 		_viewportModel.insert(_currentViewportModel->getModelData()->getModelDataID(), _currentViewportModel);
+		//【撤消重做视角随步】新模型引擎注册视角提供者（同构造函数路径）
+		GeoHistoryViewBridge::registerProviderForEngine(
+			&_currentViewportModel->getModelData()->getGeoEngineDataMgr()->engine());
 		//模型数据创建后立即命名（模型树与视口命名的唯一来源）
 		_currentViewportModel->getModelData()->setModelDataName(makeModelName(false));
 		QObject::connect(_currentViewportModel, &mViewportModel::sig_viewportRenamed, this, [this](int id, const QString& oldName, const QString& n) {
@@ -399,6 +407,9 @@ namespace MechPreData
 		emit mMechGlobalSignals::getInstance()->viewportModelAboutToChange(-1);
 		_currentViewportModel = new mViewportModel(true);
 		_viewportModel.insert(_currentViewportModel->getModelData()->getModelDataID(), _currentViewportModel);
+		//【撤消重做视角随步】新模型引擎注册视角提供者（同构造函数路径）
+		GeoHistoryViewBridge::registerProviderForEngine(
+			&_currentViewportModel->getModelData()->getGeoEngineDataMgr()->engine());
 		//模型数据创建后立即命名（模型树与视口命名的唯一来源）
 		_currentViewportModel->getModelData()->setModelDataName(makeModelName(true));
 		QObject::connect(_currentViewportModel, &mViewportModel::sig_viewportRenamed, this, [this](int id, const QString& oldName, const QString& n) {
@@ -431,6 +442,9 @@ namespace MechPreData
 		emit mMechGlobalSignals::getInstance()->viewportModelAboutToChange(-1);
 		_currentViewportModel = new mViewportModel;
 		_viewportModel.insert(_currentViewportModel->getModelData()->getModelDataID(), _currentViewportModel);
+		//【撤消重做视角随步】重建模型引擎注册视角提供者（同构造函数路径）
+		GeoHistoryViewBridge::registerProviderForEngine(
+			&_currentViewportModel->getModelData()->getGeoEngineDataMgr()->engine());
 		_currentViewportModel->getModelData()->setModelDataName(modelName);
 		QObject::connect(_currentViewportModel, &mViewportModel::sig_viewportRenamed, this, [this](int id, const QString& oldName, const QString& n) {
 					emit sig_viewportRenamed(id, oldName, n);
@@ -492,9 +506,6 @@ namespace MechPreData
         {
             return;
         }
-
-        //持有该模型内数据指针的模块（如求解任务中心）先行清理
-        emit mMechGlobalSignals::getInstance()->viewportModelAboutToBeDeleted(viewportModelId);
 
         //是否删除当前模型：决定删除完成后是否需要重新激活
         const bool wasCurrentModel = _currentViewportModel
@@ -697,6 +708,82 @@ namespace MechPreData
 				activateViewportByID(priv->getViewportID());
 			}
 		}
+	}
+
+	//【前处理视口截图支持·跨模型激活 2026-11-19】既有 activatePreViewport 仅作用于
+	//当前模型——后处理上下文中 _currentViewportModel 是后处理模型（ViewportPost3D），
+	//activateViewport() 扫不到 Viewport3D → 恒空操作；getPreRenderWidget 等按当前模型
+	//派生同因返空=强度报告"来源=前处理"抓取链实测不通（2026-11-19 用户实测）的根因。
+	//前处理视口实况：装载结果只新建后处理模型（newPostViewportModel），前处理模型
+	//仍在 _viewportModel 表、其视口仍由 ViewportContainer 托管（仅被结果页布局隐藏）
+	//→跨模型扫描+按视口ID激活即与用户运行时切视口同链可达
+	bool mViewportModelManager::activatePreViewportGlobal()
+	{
+		//1) 当前模型有前处理视口：既有单模型链（零行为变化）
+		if (_currentViewportModel)
+		{
+			auto subWindow = _currentViewportModel->activateViewport();
+			if (subWindow)
+			{
+				auto priv = _currentViewportModel->getViewportPrivate(subWindow);
+				if (priv)
+				{
+					activateViewportByID(priv->getViewportID());
+					return true;
+				}
+			}
+		}
+		//2) 跨模型：找首个存活前处理视口（渲染控件 QPointer 失效=退出序列残壳，跳过）
+		QHashIterator<int, mViewportModel*> iter(_viewportModel);
+		while (iter.hasNext())
+		{
+			iter.next();
+			auto* model = iter.value();
+			if (!model || model == _currentViewportModel)
+			{
+				continue;
+			}
+			auto subWindow = model->activateViewport();
+			if (!subWindow)
+			{
+				continue;
+			}
+			auto priv = model->getViewportPrivate(subWindow);
+			if (!priv || priv->getRendWidget() == nullptr)
+			{
+				continue;
+			}
+			//按视口ID激活：容器换入（setActiveViewport）→sig_activeViewportChanged→
+			//slot_viewportActivated 恢复当前模型/当前视口到前处理侧（直接连接同步完成）
+			activateViewportByID(priv->getViewportID());
+			return true;
+		}
+		return false;
+	}
+
+	bool mViewportModelManager::hasPreViewportGlobal() const
+	{
+		QHashIterator<int, mViewportModel*> iter(_viewportModel);
+		while (iter.hasNext())
+		{
+			iter.next();
+			auto* model = iter.value();
+			if (!model)
+			{
+				continue;
+			}
+			auto subWindow = model->activateViewport();   //非空=该模型含 Viewport3D 视口
+			if (!subWindow)
+			{
+				continue;
+			}
+			auto* priv = model->getViewportPrivate(subWindow);
+			if (priv && priv->getRendWidget() != nullptr)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	void mViewportModelManager::activatePostViewport(QString name)
@@ -927,7 +1014,7 @@ namespace MechPreData
 		if (viewportID != prevViewportID)
 		{
 			emit currentViewportChanged(viewportID);
-        }
+		}
 	}
 
 	void mViewportModelManager::slot_syncViewportAxisActive()
@@ -1074,6 +1161,32 @@ namespace MechPreData
 		{
 			//容器未初始化时直接走激活逻辑（headless 兜底）
 			slot_viewportActivated(viewportID);
+		}
+	}
+
+	QList<int> mViewportModelManager::allViewportIDs() const
+	{
+		QList<int> ids;
+		for (auto it = _viewportModel.constBegin(); it != _viewportModel.constEnd(); ++it)
+			ids += it.value()->getAllViewportIDs();
+		return ids;
+	}
+
+	void mViewportModelManager::activateViewportByUser(int viewportID, bool fromViewPage)
+	{		//发包络判据（D3/D11）：同视口（点击已激活视口/双击当前节点）没有切换，不发；
+		//跨视口时 fromViewPage || 目标是后处理3D视口 才发——前处理视口点击维持原样
+		auto* targetPriv = getViewportPrivateByID(viewportID);
+		const bool targetIsPost3D = targetPriv && targetPriv->getViewportType() == ViewportPost3D;
+		const bool envelope = viewportID != _currentViewportID
+			&& (fromViewPage || targetIsPost3D);
+		if (envelope)
+		{
+			emit mMechGlobalSignals::getInstance()->viewportUserSwitchAboutToActivate(viewportID);
+		}
+		activateViewportByID(viewportID);
+		if (envelope)
+		{
+			emit mMechGlobalSignals::getInstance()->viewportUserSwitchActivated(viewportID);
 		}
 	}
 

@@ -16,6 +16,11 @@
 #include "mPostNVHDisplayOptions.h"     //显示选项状态（三页签共享 struct）
 #include "mNVHDisplayOptionsDlg.h"      //§6.1 显示选项对话框（模态 exec 回写）
 #include "mNVHContributorPickDlg.h"     //§7.2 贡献项对话框（部分和排除集合确认）
+#include "mPostNVHCurveDecor.h"         //产出曲线图例钉名+线宽统一（2026-11-23 第一批，两壳共享）
+#include "mPostNVHReuseClear.h"         //复用清空副轴（2026-11-26 副轴累积修复，两壳共享）
+#include "mPostNVHTickList.h"           //2D 横轴列表标注法抽稀（2026-11-26 回归图核对③）
+#include "mPostNVHSliderBubble.h"       //特定频率滑条气泡（2026-11-26 用户裁定，两壳共享）
+#include "mPostNVHResultTypeCombo.h"    //「结果类型」下拉：显示分析类型原文、键挂 userData（2026-11-26 裁定甲）
 #include "mFoldSection.h"               //MechMainWindow::FoldSection（共享折叠分组）
 #include "UiPalette.h"                  //MxFunctions::UiPalette 语义槽（图标钮选中/悬停取色）
 #include "mFramelessMessageBox.h"       //覆盖确认/加载失败提示框（全工程统一自绘）
@@ -32,6 +37,7 @@
 #include "CurveWidgets/mCurveEditorWidgets.h"  //PostCurve::mCurveCheckBox（通用勾选框）
 #include "mpostwindow_global.h"
 
+#include <QAbstractSpinBox>             //窄栏弹性：跳过组合框/微调框内部输入框
 #include <QCheckBox>
 #include <QComboBox>
 #include <QApplication>                 //表头三级字体（行 3/4 显式可读字号）
@@ -100,7 +106,9 @@ mPostNVHContributionPanel::mPostNVHContributionPanel(QWidget* parent)
     , _model(new ModalContributionModel)
 {
     //语境缩放起步档（context-display-options-state D2 规格表：Load/Show2D
-    //缺省 Log 已随 NVHContextScale 缺省值成立，此处置三处非缺省）
+    //缺省 Log 已随 NVHContextScale 缺省值成立，此处置三处非缺省）；ShowBar
+    //初始=投影态默认 %Plot（design D5 双态初始态；切复数分量经 D4 重置规则
+    //联动——接线在 createResultDisplayPage 复数分量双向联动接法之后）
     _ctxScale[NVHCtx_ShowBar].scale = NVHScale_PercentPlot;
     _ctxScale[NVHCtx_ShowPolar].scale = NVHScale_Linear;
     _ctxScale[NVHCtx_Research].scale = NVHScale_PercentPlot;
@@ -126,6 +134,33 @@ mPostNVHContributionPanel::mPostNVHContributionPanel(QWidget* parent)
     //三页构建完成后首次设色（图标行/滑条/模态列表/右轨四处 UiPalette QSS；
     //此后切主题经 applyTheme 覆写重发）
     refreshPaletteStyles();
+
+    //窄 dock 弹性布局（mPost3DResultPanel 同款先例，2026-11-27）：QComboBox 默认
+    //minimumSizeHint 取最长条目文字宽（Qt5.13 非可编辑组合框在
+    //AdjustToContentsOnFirstShow 缺省档下最小宽=最长条目宽，不可压缩），研究页
+    //差值模式下拉 "% of Response / Scale same as Response" minHint 177，加上
+    //加载后回填的长工况名，把面板 minimumSizeHint 顶到 316——窄栏（NVHToolSet
+    //dock 最小宽 280）下字段列右缘被裁切（浏览钮/下拉右框线不可见）。改最小
+    //内容长度策略后可压缩到省略显示，宽度仍随布局伸展，宽栏外观不变
+    const QList<QComboBox*> shrinkableCombos = findChildren<QComboBox*>();
+    for (QComboBox* combo : shrinkableCombos)
+    {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(4);
+    }
+    //QLineEdit 水平 Ignored 可压缩（minimumSizeHint 不再计入行最小宽）；微调框/
+    //下拉的内部输入框由父控件自管几何，跳过；显式定宽框（频率范围起止框
+    //min=max 钉 70）跳过——Ignored 会把 sizeHint 清零，qGeomCalc 溢出分配路径
+    //按 0 宽摊派、控件再按 min 撑回，起始/终止两框实证与相邻控件重叠
+    for (QLineEdit* edit : findChildren<QLineEdit*>())
+    {
+        QWidget* pw = edit->parentWidget();
+        if (qobject_cast<QAbstractSpinBox*>(pw) != nullptr || qobject_cast<QComboBox*>(pw) != nullptr)
+            continue;
+        if (edit->minimumWidth() > 0 && edit->minimumWidth() == edit->maximumWidth())
+            continue;
+        edit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
 }
 
 QWidget* mPostNVHContributionPanel::createLoadPage()
@@ -162,6 +197,12 @@ QWidget* mPostNVHContributionPanel::createLoadPage()
     auto* resultFold = new MechMainWindow::FoldSection(tr("结果选择"), page);
     _subcaseCombo = new QComboBox(page);
     _resultTypeCombo = new QComboBox(page);
+    //窄参数栏自适应（同 mPost3DResult / mDefine3DCurveDlg 手法）：下拉默认最小宽取
+    //最长条目文字宽，显示文本换成分析类型原文（32 字符，约 372px）后会把结果选择
+    //组最小宽度顶高约 128px——改为最小内容长度策略，窄栏下收起态文字省略显示，
+    //宽度仍随布局伸展（弹出列表仍按条目全文宽展开）
+    _resultTypeCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    _resultTypeCombo->setMinimumContentsLength(4);
     _pointIdCombo = new QComboBox(page);
     _pointNameEdit = new QLineEdit(page);       //可编辑，默认空（design D2：不自动回显）
     _componentCombo = new QComboBox(page);
@@ -280,6 +321,25 @@ QWidget* mPostNVHContributionPanel::createResultDisplayPage()
         _freqSlider->setFixedHeight(26);
         fileFold->addRow(_freqSlider);
 
+        //滑条气泡（2026-11-26 用户裁定，面板、模态两壳一起做）：拖动/点击轨道/
+        //键盘调节期间滑块上方显示两位小数频率；位置→频率查模型（未加载/越界不显示）
+        _freqBubble = new mPostNVHSliderBubble(this);
+        _freqBubble->attach(_freqSlider, [this](int index, double* freqOut) -> bool {
+            if (_model == nullptr || !_model->isLoaded()) {
+                return false;
+            }
+            const auto freqs = _model->frequencies(currentSubcaseId(),
+                resultTypeKey(_resultTypeCombo).toStdString(),
+                _pointIdCombo->currentText().toInt(),
+                _componentCombo->currentText().toStdString());
+            if (freqOut == nullptr || index < 0
+                || index >= static_cast<int>(freqs.size())) {
+                return false;
+            }
+            *freqOut = freqs[static_cast<std::size_t>(index)];
+            return true;
+        });
+
         //—— 频率范围两行（2D线图档显示，与特定频率/滑条行互斥；权威大图 08：
         //提示行在上 + 起始/终止行内联标签、行尾 Hz，默认回显文件全范围——行
         //结构与结果研究页范围两行同族）——
@@ -372,6 +432,19 @@ QWidget* mPostNVHContributionPanel::createResultDisplayPage()
         _complexSortCombo, QOverload<int>::of(&QComboBox::setCurrentIndex));
     connect(_complexSortCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
         _complexCombo, QOverload<int>::of(&QComboBox::setCurrentIndex));
+    //切复数分量联动（design D4 细则，add-panel-contribution-analysis R4）：
+    //ShowBar 存量档不在新态可用集 → 重置为新态默认（投影→%Plot、幅值→
+    //Linear），在集内保留（resolveBarScaleOnComplexSwitch）。类型切换 refill
+    //在 QSignalBlocker 下不发信号（slot_chartTypeChanged），本槽仅用户切换
+    //触达；三类型复数分量选项集均两档（index 0=投影族恒成立）
+    connect(_complexCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+        this, [this](int)
+        {
+            _ctxScale[NVHCtx_ShowBar].scale =
+                PostWindow::resolveBarScaleOnComplexSwitch(
+                    _ctxScale[NVHCtx_ShowBar].scale,
+                    _complexCombo->currentIndex() == 0);
+        });
     connect(_freqSlider, &QSlider::valueChanged, this, [this](int index)
         {
             //滑条步进：索引→频率值进三联动漏斗（§4 输入侧）
@@ -437,7 +510,6 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
         rangeLayout->addWidget(_rFreqStartEdit);
         rangeLayout->addWidget(new QLabel(tr("终止"), rangeRow));
         rangeLayout->addWidget(_rFreqEndEdit);
-        rangeLayout->addStretch();
         rangeLayout->addWidget(new QLabel(QStringLiteral("Hz"), rangeRow));
         researchFold->addRow(rangeRow);   //跨列行（行距随表单令牌）
     }
@@ -462,7 +534,9 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
     //均只被部分和产出链消费（producePartialSumChart）；"选择操作"与第 4 钮不入簇
     //（用户 AskUserQuestion 钉死：前者叠加档保持可用，后者维持 D2 柱状成柱启用逻辑，
     //与计算类型正交）；部分和档对称恢复；默认档=部分和（addItems 先于 connect，
-    //构造期不触发，四控件构造默认可用即正确初态）
+    //构造期不触发）。2026-11-20 勘误：「…」钮判据并入选中集维度（空选置灰不
+    //使能非警退，用户裁定），经 updateSelContribBtnGating 统一计算——初态不再
+    //是"构造默认可用"（见钮创建处置 false）
     connect(_calcTypeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
         this, [this](int idx)
     {
@@ -470,9 +544,7 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
         if (_excludePctSpin != nullptr) {
             _excludePctSpin->setEnabled(partialSum);
         }
-        if (_selContribBtn != nullptr) {
-            _selContribBtn->setEnabled(partialSum);
-        }
+        updateSelContribBtnGating();   //「…」钮：档位×选中集双维度统一判
         if (_diffCheck != nullptr) {
             _diffCheck->setEnabled(partialSum);
         }
@@ -525,10 +597,13 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
         _selInvBtn = railBtn(":/mMainWidgets/Icon/post/nvh_mode_invert.svg", tr("反选"));
         //第 4 钮（需求图 03）：2026-11-17 D2 裁定翻活——柱状图成柱后记录成柱模态集
         //并启用本钮；点击=清当前列表选择→按集合选中命中行（spec 图三语义：点第 4 钮
-        //把柱状图正在显示的模态行选中，供后续研究操作）。图标仍挂资源库现成件
-        //zhuzhuangtu.png（黑轴灰柱单蓝柱，与原型彩色三柱形态有差、待供图——禁自绘
-        //约定维持，供图后另轮替换）；构造期 disabled 维持（未成柱时明示不可用）
-        _selBarBtn = railBtn(":/mMainWidgets/Icon/post/zhuzhuangtu.png",
+        //把柱状图正在显示的模态行选中，供后续研究操作）。图标=需求供图入库
+        //Icon/post/nvh_mode_bar.png（原件=模态袋 reference/icon/jie.png 54×54 @3x，
+        //原型图样=深色轴双箭头+绿/蓝/红三根实心柱；2026-11-24 用户纠错：旧挂
+        //zhuzhuangtu.png 系 90×90 粗描边体，缩 18 成黑团与原型不符——当日先换
+        //资源库同形态件 nvh_chart_bar.svg 顶替，供图到位后换本定稿件）；
+        //构造期 disabled 维持（未成柱时明示不可用）
+        _selBarBtn = railBtn(":/mMainWidgets/Icon/post/nvh_mode_bar.png",
             tr("选中柱状图显示模态"));
         _selBarBtn->setEnabled(false);
         connect(_selBarBtn, &QToolButton::clicked, this, [this]()
@@ -544,14 +619,17 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
         });
         //第 5 钮"…"：图标禁自绘约定（2026-11-11 用户裁定：今后所有图标禁止自绘）
         //且资源库无省略号件、QStyle 无对应标准图标——三点是文本字符，走文字钮；
-        //动作语义无权威源，按面板内最近实体接"选择贡献项"编辑入口（exec 结果
-        //不驱动产出，产出仍走"显示"漏斗），待需求补充后调整。2026-11-18 升成员
-        //_selContribBtn：叠加档随计算类型联动置灰（openspec change
-        //research-overlay-gating，局部变量联动 lambda 够不着）
+        //角色=确认集编辑入口（exec 结果不驱动产出，产出仍走"显示"漏斗），
+        //表内容语义已由 2026-11-17 Q1/D1 裁定接管（见下方过滤块，2026-11-20
+        //补接）。2026-11-18 升成员 _selContribBtn：叠加档随计算类型联动置灰
+        //(openspec change research-overlay-gating，局部变量联动 lambda 够不着)
         _selContribBtn = new QToolButton(_modeRail);
         _selContribBtn->setFixedSize(24, 24);
         _selContribBtn->setText(QStringLiteral("…"));
         _selContribBtn->setToolTip(tr("更多"));
+        //初态=禁用（2026-11-20 裁定：空选置灰不使能——加载回填默认全不选，
+        //可用性随选中集/计算类型经 updateSelContribBtnGating 驱动）
+        _selContribBtn->setEnabled(false);
         connect(_selContribBtn, &QToolButton::clicked, this, [this]()
             {
                 if (_model == nullptr || !_model->isLoaded()) {
@@ -567,12 +645,28 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
                 if (modeTable.empty()) {
                     return;
                 }
-                //页内模态列表选中集回显预选（行选中语义，spec「选中 Mode N」）
-                std::vector<int> preselectModes;
+                //表内容=模态列表当前多选集（2026-11-17 Q1/D1 裁定对齐——2026-11-20
+                //补接本「…」编辑入口：旧「全集入表+选中行仅预选高亮」口径作废）；
+                //空选处置=钮置灰不使能（2026-11-20 用户裁定勘误：非警退，同第 4 钮
+                //置灰交互语言，门控经 updateSelContribBtnGating），此处空表=门控
+                //兜底静默返回；exec 结果仍不驱动产出（产出走"显示"漏斗）
+                std::map<int, double> pickedMap;
                 for (auto* item : _modeList->selectedItems()) {
-                    preselectModes.push_back(item->data(Qt::UserRole).toInt());
+                    const int modeId = item->data(Qt::UserRole).toInt();
+                    const auto it = modeTable.find(modeId);
+                    if (it != modeTable.end()) {
+                        pickedMap.emplace(modeId, it->second);
+                    }
                 }
-                mNVHContributorPickDlg dlg(modeTable, _excludePctSpin->value(),
+                if (pickedMap.empty()) {
+                    return;     //门控兜底（正常不可达：钮可用即选中集非空）
+                }
+                std::vector<int> preselectModes;
+                preselectModes.reserve(pickedMap.size());
+                for (const auto& entry : pickedMap) {
+                    preselectModes.push_back(entry.first);
+                }
+                mNVHContributorPickDlg dlg(pickedMap, _excludePctSpin->value(),
                     preselectModes, this);
                 dlg.exec();
             });
@@ -599,6 +693,12 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
                 it->setSelected(!it->isSelected());
             }
         });
+        //「…」钮门控随选中集驱动（2026-11-20 空选置灰裁定）：用户点选与
+        //全选/清空/反选/第 4 钮的程序化选中均经 itemSelectionChanged 到达；
+        //列表重建走 QSignalBlocker（信号不到达），refreshResearchFreqRange
+        //回填后显式刷新
+        connect(_modeList, &QListWidget::itemSelectionChanged, this,
+            &mPostNVHContributionPanel::updateSelContribBtnGating);
         //内容块走 addBlock（挂 FoldSection 内容布局）：contentLayout() 访问器
         //实为基类 m_mainLayout（标题头+内容区的顶层布局，mFoldSection.h:100-102），
         //经它 addWidget 会把块加成 fold 本体的兄弟项——pageLayout 撑 fold 多少
@@ -626,7 +726,6 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
         _diffModeCombo->setFixedHeight(26);   //行控件统一高 26（家族令牌 H）
         _diffModeCombo->addItems({ tr("% of Response"), tr("Scale same as Response") });
         diffLayout->addWidget(_diffModeCombo);
-        diffLayout->addStretch();
     }
 
     //—— 钮行：显示选项/显示（原型 07 同结果显示页钮行形态：两钮等宽铺满内容
@@ -639,6 +738,7 @@ QWidget* mPostNVHContributionPanel::createResearchPage()
     _rShowBtn = new QPushButton(tr("显示"));
     _rShowBtn->setFixedHeight(26);
     _rShowBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    _rShowBtn->setEnabled(false);   //初态禁用=空选置灰（2026-11-23 显示链裁定），经 updateSelContribBtnGating 驱动
     connect(_rShowBtn, &QPushButton::clicked, this,
         &mPostNVHContributionPanel::onResearchShow);   //§7.2 研究页"显示"漏斗
     auto* rBtnRow = new QHBoxLayout();
@@ -814,7 +914,7 @@ mPostNVHContributionPanel::PointSelection mPostNVHContributionPanel::currentSele
         return sel;
     }
     sel.subcaseId = currentSubcaseId();
-    sel.resultType = _resultTypeCombo->currentText().toStdString();
+    sel.resultType = resultTypeKey(_resultTypeCombo).toStdString();   //级联键（$ITEM 类型名，2026-11-26 裁定甲）
     sel.gridId = _pointIdCombo->currentText().toInt();
     sel.component = _componentCombo->currentText().toStdString();
     return sel;
@@ -856,8 +956,9 @@ void mPostNVHContributionPanel::slot_loadFile()
         //用户真机指正）——调用形态照抄本面板覆盖确认框 L1040-1043 先例；不区分
         //错误类别、不展示明细（error 仍作出参接住，仅不上屏）；范围仅本按钮——
         //模型层与其他面板不动（用户明裁勿扩大范围）
+        //2026-11-24 用户勘误：供图文案里的「面板」系复制带入（本壳是模态贡献量），改「模态」
         MechMainWindow::mFramelessMessageBox::warning(this, tr("提示"),
-            tr("加载失败，当前选择文件不是面板贡献量结果文件，请替换文件后，再尝试重新加载。"),
+            tr("加载失败，当前选择文件不是模态贡献量结果文件，请替换文件后，再尝试重新加载。"),
             tr("知道了"), QString(), QString(), 0, 0, true);
         return;
     }
@@ -885,15 +986,17 @@ void mPostNVHContributionPanel::slot_loadFile()
         _subcaseCombo->setCurrentIndex(0);
     }
 
+    //结果类型：下拉显示文本=块头分析类型原文（模态文件 "STRUCTURE PARTICIPATION
+    //FACTORS"，2026-11-26 用户裁定甲），$ITEM 类型名挂 item userData 作级联键
     QStringList typeNames;
     const int subcaseId = _model->subcaseIds().empty() ? -1 : _model->subcaseIds().front();
     for (const auto& name : _model->resultTypeNames(subcaseId)) {
         typeNames << QString::fromStdString(name);
     }
-    fillCombo(_resultTypeCombo, typeNames);
+    fillResultTypeCombo(_resultTypeCombo, typeNames, *file);
 
     QStringList pointIds;
-    const auto& type = _resultTypeCombo->currentText().toStdString();
+    const auto& type = resultTypeKey(_resultTypeCombo).toStdString();
     for (int id : _model->responsePointIds(subcaseId, type)) {
         pointIds << QString::number(id);
     }
@@ -913,7 +1016,7 @@ void mPostNVHContributionPanel::slot_loadFile()
 
     //特定频率滑条量程随文件频率集刷新（页签 1，§4 红线联动的输入侧基座）
     const auto freqsForSlider = _model->frequencies(subcaseId,
-        _resultTypeCombo->currentText().toStdString(),
+        resultTypeKey(_resultTypeCombo).toStdString(),
         _pointIdCombo->currentText().toInt(),
         _componentCombo->currentText().toStdString());
     _freqSlider->setRange(0, static_cast<int>(freqsForSlider.size()) - 1);
@@ -927,6 +1030,11 @@ void mPostNVHContributionPanel::slot_loadFile()
     if (_selBarBtn != nullptr) {
         _selBarBtn->setEnabled(false);
     }
+
+    //换文件重置红线联动作用域（_linkageChartIds 累计的是旧文件的产出图；新
+    //文件频率集/响应点已换，随加载重置与 _barChartBarModes 同款失效语义，
+    //2026-11-19 裁定）
+    _linkageChartIds.clear();
 
     //研究页随加载刷新：范围回显 + 模态列表回填（§7.1，spec 回显文件实际范围）
     refreshResearchFreqRange();
@@ -991,8 +1099,11 @@ QString formatPctTrim(double value)
     return text;
 }
 
-//复用布局清空重建（§3.2 布局二）：删除图表下全部曲线/基准线/注释子树（轴/
-//图例/页眉页脚固定子节点与图表本体保留；须处于 beginMacro 宏内随整组撤销）
+//复用布局清空重建（§3.2 布局二）：删除图表下全部曲线/基准线/注释子树 + 副轴
+//（XAxis2/YAxis2——部分和图每生成一次新建一枚右轴，不清则同窗反复生成右轴逐枚
+//累积、新差值曲线恒绑第一枚旧轴；2026-11-26 用户裁定修，面板壳同修）；主轴/
+//图例/页眉页脚固定子节点与图表本体保留（复数图 Phase 副轴为固定骨架成员亦
+//保留）；须处于 beginMacro 宏内随整组撤销
 void clearChartContent(PostCurve::mCurveDocController* controller, int chartId)
 {
     auto* doc = controller->document();
@@ -1005,6 +1116,7 @@ void clearChartContent(PostCurve::mCurveDocController* controller, int chartId)
             controller->removeNode(childId);
         }
     }
+    removeSecondaryAxesOnReuse(controller, chartId);
 }
 
 //布局0（当前视图页打开新窗口）落点解析（A0 修复）：落点=当前视图页绑定的
@@ -1059,6 +1171,22 @@ bool resolveResearchPlacement(QWidget* parent, int layout, int* pageId, int* reu
         *pageId = resolveCurrentViewPageTarget(factory, controller, QObject::tr("模态贡献量分析"));
     }
     return *pageId >= 0;
+}
+
+//§4 红线联动作用域准入（2026-11-19 真机 bug 裁定）：仅频域图参与——柱状
+//(chartType=1) X=类目索引 0..N-1、极坐标(3) 角域相位，均非频率轴；曾因无
+//准入判定，柱状画布点击的类目索引经 nearestFrequency 归一混入频率态、红线
+//被下发画进柱丛。节点已删/非图节点一律 false（联动集合只收活图）
+bool frequencyDomainChart(int chartId)
+{
+    auto* controller = PostCurve::mCurveDocController::getInstance();
+    const auto* doc = controller ? controller->document() : nullptr;
+    const auto* node = doc ? doc->node(chartId) : nullptr;
+    if (node == nullptr) {
+        return false;
+    }
+    const int t = node->chart.chartType;
+    return t != 1 && t != 3;
 }
 
 } // namespace
@@ -1128,6 +1256,14 @@ QList<int> mPostNVHContributionPanel::produceCharts(bool showChain)
             //不清节点属性）
             if (reuseChartId >= 0) {
                 clearChartContent(controller, reuseChartId);
+                //显示链复用窗口自此为柱状/极坐标/2D（均非红线联动对象）：出累计
+                //联动集合并摘视图游标（2026-11-27 用户裁定模态壳同面板壳口径，
+                //2026-11-23「2D 图不画红线」）；视图未物化=无可摘，再物化时新
+                //视图游标本就关闭
+                _linkageChartIds.removeAll(reuseChartId);
+                if (auto* view = factory->chartView(reuseChartId)) {
+                    view->setFrequencyCursor(-1.0);
+                }
             }
             switch (currentChartType()) {
             case 1: {
@@ -1171,6 +1307,21 @@ QList<int> mPostNVHContributionPanel::produceCharts(bool showChain)
     factory->clearPlacementOverride();
     factory->setDeferCardActivation(false);
 
+    //§4 联动作用域累计（2026-11-19 裁定，替原"仅最近一次产出"）：产出的频域
+    //图进恒久集合（去重），此后任一轮产出的图（含更早轮的响应曲线）点击拾取/
+    //红线下发保持有效——原"仅最近一次"使早轮图点击被静默吞掉（切回旧图红线
+    //点不动 bug）；柱状/极坐标不收（类目/角域轴无频率语义）。显示链产出
+    //（柱状/极坐标/2D 线图）一律不入集（2026-11-27 用户裁定：模态壳同面板壳
+    //口径，2026-11-23「2D 图不画红线」）——只有「应用」产的响应曲线联动
+    if (produced && !showChain) {
+        for (int chartId : _producedChartIds) {
+            if (chartId > 0 && frequencyDomainChart(chartId)
+                && !_linkageChartIds.contains(chartId)) {
+                _linkageChartIds << chartId;
+            }
+        }
+    }
+
     if (produced && pageId >= 0) {
         if (!_producedChartIds.isEmpty()) {
             //落位收口（chart-viewport-placement 单写者）：先按本次产出集合平铺
@@ -1192,9 +1343,10 @@ QList<int> mPostNVHContributionPanel::produceCharts(bool showChain)
 }
 
 //§4 特定频率红线三联动漏斗（spec：任一路变化，输入框/滑条/红线一致更新，
-//跨产出视口同频状态）：最近频率点归一 → 三路状态回写 → 红线下发产出集合内
-//全部视口。图表内容不随频率重绘（2026-11-11 用户需求澄清：新增视口/替换/
-//增加只在"显示"链；辅助图内容随下一次"显示"按当期频率再产出）
+//跨**频域**产出视口同频状态——2026-11-19 裁定收窄，柱状/极坐标不下发）：
+//最近频率点归一 → 三路状态回写 → 红线下发累计联动集合。图表内容不随频率
+//重绘（2026-11-11 用户需求澄清：新增视口/替换/增加只在"显示"链；辅助图
+//内容随下一次"显示"按当期频率再产出）
 void mPostNVHContributionPanel::applyFrequencyState(double freq)
 {
     if (_model == nullptr || !_model->isLoaded()) {
@@ -1226,11 +1378,12 @@ void mPostNVHContributionPanel::applyFrequencyState(double freq)
         }
     }
 
-    //三路回写③：红线视图态下发（不进命令栈，design D4）——本功能产出集合
-    //内全部视口同频；视图未物化时 chartView 返回空跳过（卡片激活物化后由
-    //rebuild 重放/下次下发补齐）
+    //三路回写③：红线视图态下发（不进命令栈，design D4）——本功能累计产出的
+    //频域图同频（_linkageChartIds，2026-11-19 裁定；柱状/极坐标类目/角域轴无
+    //频率语义不下发，柱状图红线=真机裁定 bug）；视图未物化时 chartView 返回
+    //空跳过（卡片激活物化后由 rebuild 重放/下次下发补齐）
     auto* factory = PostCurve::mCurveViewportFactory::getInstance();
-    for (int chartId : _producedChartIds) {
+    for (int chartId : _linkageChartIds) {
         auto* view = factory->chartView(chartId);
         if (view != nullptr) {
             view->setFrequencyCursor(target);
@@ -1244,10 +1397,12 @@ void mPostNVHContributionPanel::applyFrequencyState(double freq)
 }
 
 //§4.3 视图→面板（design D4）：画布左键频率拾取（工厂中继带 chartId，X 已在
-//视图侧吸附首条可见曲线最近数据点=文件频率点）；仅处理本功能产出集合内事件
+//视图侧吸附首条可见曲线最近数据点=文件频率点）；仅处理本功能累计产出的频域
+//图事件（2026-11-19 裁定：作用域改累计——原"仅最近一次产出"过滤使早轮图点击
+//被静默吞掉=切回旧图红线点不动 bug；柱状/极坐标本就不入集合）
 void mPostNVHContributionPanel::onCanvasFrequencyPicked(int chartId, double xValue)
 {
-    if (!_producedChartIds.contains(chartId)) {
+    if (!_linkageChartIds.contains(chartId)) {
         return;
     }
     applyFrequencyState(xValue);
@@ -1269,15 +1424,18 @@ void mPostNVHContributionPanel::onDisplayOptions()
     } else if (sender() == _rOptionsBtn) {
         ctx = NVHCtx_Research;
     }
-    mNVHDisplayOptionsDlg dlg(ctx, _ctxScale[ctx], _commonOpts, this);
+    //柱状语境传当档复数分量态（design D4 参数化：对话框缩放档集两态化）；
+    //polar 特征归属本批模态静态（false 预留），面板外壳接线属后续批次
+    mNVHDisplayOptionsDlg dlg(ctx, _ctxScale[ctx], _commonOpts,
+        _complexCombo->currentIndex() == 0, false, this);
     if (dlg.exec() == QDialog::Accepted) {
         _ctxScale[ctx] = dlg.ctxScaleResult();
         _commonOpts = dlg.commonResult();
-        //极坐标已产出且显示行=首尾相接态变化时即时补发（视图态不进命令栈，
-        //同 applyPolarChainForm 通道；其余选项按 spec 应用到后续生成）
-        if (_producedAuxChartType == 1 && _producedAuxChartId >= 0) {
-            applyPolarChainForm(_producedAuxChartId);
-        }
+        //确定后一律只存档，已产出的图不动（2026-11-26 用户裁定重申：结果显示
+        //页只有点"显示"才画图；spec=确定应用到后续生成）。此处原有"已产极坐标
+        //图'显示'行变化即时补发链形态"的例外通道（2026-11-12 加入），按确定即
+        //重画已产极坐标图，与裁定相抵已撤——链形态改由产出链收尾下发
+        //（produceCharts 尾部 applyPolarChainForm）
     }
 }
 
@@ -1331,6 +1489,7 @@ int mPostNVHContributionPanel::produceResponseCurve(int pageId, int reuseChartId
     if (_commonOpts.displayPhase) {
         //Phase+Magnitude 双面板复数图（上面板幅值/下面板相位，X 共用）
         const int curveId = controller->addComplexCurve(chartId, curveName);
+        applyNvhLineCurveDecor(controller, curveId, curveName);   //图例钉曲线名+线宽 2
         controller->setComplexSeriesData(curveId, xData, magData, phaseData);
         controller->setComplexSeriesSource(curveId, _filePathEdit->text(),
             QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -1340,6 +1499,7 @@ int mPostNVHContributionPanel::produceResponseCurve(int pageId, int reuseChartId
     } else {
         //单幅值 XY 曲线（spec：显示相位关闭时）
         const int curveId = controller->addCurve(chartId, curveName);
+        applyNvhLineCurveDecor(controller, curveId, curveName);   //图例钉曲线名+线宽 2
         controller->setSeriesData(curveId, xData, magData);
         controller->setSeriesSource(curveId, _filePathEdit->text(),
             QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -1356,6 +1516,11 @@ int mPostNVHContributionPanel::produceResponseCurve(int pageId, int reuseChartId
             //自动档）+ 定点 2 位小数 + 标题 "Frequency"（去 (Hz) 后缀）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kTitle, tr("Frequency"));
             controller->setNodeProperty(childId, PostCurve::CurveProp::kTickCount, 0.0);
+            //复用窗口可能残留 2D 线图的列表标注法（tickGenMode 2 + 值列表：横轴
+            //显示 1.00/101.00…1000.00 那套刻度），显式复位回自动档
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kTickGenMode, 0);
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kTickValues,
+                QVariant::fromValue(QVector<double>()));
             controller->setNodeProperty(childId, PostCurve::CurveProp::kLabelFormat, 2);
             controller->setNodeProperty(childId, PostCurve::CurveProp::kPrecision, 2);
         } else if (type == PostCurve::CurveNodeType::YAxis) {
@@ -1366,6 +1531,13 @@ int mPostNVHContributionPanel::produceResponseCurve(int pageId, int reuseChartId
             //Y 对数档每十倍刻度数 1（2026-11-16 裁定②：原型每十倍程 1 主刻度；
             //全局默认 5 不动，极坐标/柱状图 D25 口径不受扰）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kDecadeTickCount, 1);
+        } else if (type == PostCurve::CurveNodeType::YAxis2) {
+            //Phase 轴钉线性、不计权（2026-11-27）：Phase 副轴由类型切换的骨架协调
+            //补建，刻度档/计权抄的是幅值轴切换瞬间的值——复用自 2D 线图（对数档）
+            //的窗口会把角度当对数画（相位跨约 7.6 个十倍程：38 个数字叠成一团、
+            //80 余条网格）；相位是角度，不随幅值档位取对数
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kScaleMode, 0);
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kWeightMode, 0);
         }
     }
 
@@ -1380,7 +1552,11 @@ int mPostNVHContributionPanel::produceResponseCurve(int pageId, int reuseChartId
         ? tr("Subcase %1 - System Structure Modal Participation to Structure Grid (Global)")
             .arg(QString::number(sel.subcaseId))
         : QStringLiteral("Subcase %1").arg(sel.subcaseId);
-    const QString headerText = QStringLiteral("\n%1\nResponse @ %2 (Structure Mode)"
+    //四行直排（行 1=Subcase）——曾有前导空行版本（行 1 空占位把 Subcase 顶到
+    //物理行 2 吃加粗强调，同图其余行下坠一行），与其他五处产出图的四行直排并存，
+    //造成图间加粗行漂移（2026-11-18 用户判定根因）——统一四行直排=行 2 Response
+    //行加粗（需求原型 w2_header_rows 实证：行 1/3/4 常规、行 2 加粗）
+    const QString headerText = QStringLiteral("%1\nResponse @ %2 (Structure Mode)"
         "\nNode %3/%4Structure Mode Participation\n%5")
         .arg(subcaseLine, pointHeaderToken(sel), pointHeaderToken(sel), compName,
             _filePathEdit->text());
@@ -1389,9 +1565,15 @@ int mPostNVHContributionPanel::produceResponseCurve(int pageId, int reuseChartId
     //QFont() 判据坑，修法同柱状图 1577）
     QFont headerL3Font = QApplication::font();
     headerL3Font.setPointSizeF(qBound(7.0, headerL3Font.pointSizeF() - 1.0, 12.0));
+    //行 1 一级字体显式钉应用默认字体（非粗体）：NVH 产出图行 1 应常规，堵
+    //通用建图/复用链残留的 headerDefaultFont 28px 粗体一级字体（行 3/4 显式
+    //三级字体 fix 6.1 同通道收口；2026-11-23 表头行 1 加粗残留修复）
+    controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont,
+        QApplication::font());
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont3, headerL3Font);
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderVisible, true);
-    //需求02表头形态：左对齐 + 第 2 行强调（加粗+放大）
+    //需求02表头形态：居中 + 第 2 行强调（kHeaderAlign 0=居中，与柱状图 05 轮
+    //已验收口径同族；kHeaderEmphLine 1=行 2 Response 行加粗放大）
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderAlign, 0);
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderEmphLine, 1);
     return chartId;
@@ -1475,9 +1657,10 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
         }
         const double modeFreq = modeTable.count(pair.first) > 0
             ? modeTable.at(pair.first) : 0.0;
-        const int curveId = controller->addCurve(chartId,
-            tr("Mode %1 : %2 Hz").arg(QString::number(pair.first),
-                QString::number(modeFreq, 'f', 2)));
+        const QString curveName = tr("Mode %1 : %2 Hz").arg(QString::number(pair.first),
+            QString::number(modeFreq, 'f', 2));
+        const int curveId = controller->addCurve(chartId, curveName);
+        applyNvhLineCurveDecor(controller, curveId, curveName);   //图例钉模态名+线宽 2
         controller->setSeriesData(curveId, xData, yData);
         controller->setSeriesSource(curveId, _filePathEdit->text(),
             QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -1503,18 +1686,22 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
             }
         }
         const int curveId = controller->addCurve(chartId, tr("Others"));
+        applyNvhLineCurveDecor(controller, curveId, tr("Others"));   //图例钉名+线宽 2
         controller->setSeriesData(curveId, xData, yData);
         controller->setNodeProperty(curveId, PostCurve::CurveProp::kColor, QColor(255, 0, 0));
         controller->setNodeProperty(curveId, PostCurve::CurveProp::kLineStyle, 1);   //虚线
     }
 
     //X 轴列表标注法值列表（2026-11-17 第六批③/C2：贡献族 X 轴主刻度=频率点
-    //全集界内成员——tickGenMode 2 + tickValues 下发，替换 11-16 裁定③自动档）
+    //列表界内成员——tickGenMode 2 + tickValues 下发，替换 11-16 裁定③自动档；
+    //2026-11-26 裁定：全频点集（ALLFREQ 约 1000 点）逐点画竖线并成整片灰底，
+    //下发前抽稀到约 11 个均匀频率点——thinFrequencyTicks 单源）
     QVector<double> freqTickList;
     freqTickList.reserve(static_cast<int>(series->frequencies.size()));
     for (double f : series->frequencies) {
         freqTickList << f;
     }
+    freqTickList = thinFrequencyTicks(freqTickList, kNvh2DFreqTickMax);
 
     //轴标题/刻度（X=频率 Hz；Y=参与量随显示选项）
     const auto children = controller->document()->childNodeIds(chartId);
@@ -1536,6 +1723,13 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
             controller->setNodeProperty(childId, PostCurve::CurveProp::kWeightMode, _commonOpts.axisWeightMode());
             //Y 对数档每十倍刻度数 1（2026-11-16 裁定②；全局默认 5 不动）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kDecadeTickCount, 1);
+        } else if (type == PostCurve::CurveNodeType::Legend) {
+            //图例白底不透明（2026-11-26 裁定：引擎缺省底色半透明白 alpha 200，
+            //曲线从图例底下透出，原型白底实心；色相取引擎缺省值只提不透明度，
+            //边框沿用引擎缺省墨色不另钉）
+            QColor legendBg = PostCurve::CurveLegendData().bgColor;
+            legendBg.setAlpha(255);
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kBgColor, legendBg);
         }
     }
 
@@ -1552,7 +1746,8 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
     controller->setNodeProperty(noteId, PostCurve::CurveProp::kAutoAnchor, 4);
 
     //图表头四行（标题行无频率后缀，随复数分量两形态——spec 3.4；响应点名称框
-    //非空时行内 ID 令牌以名称替换——2026-11-16 用户裁定，pointHeaderToken）
+    //非空时行内 ID 令牌以名称替换——2026-11-16 用户裁定，pointHeaderToken；
+    //行 1=Subcase 全句，2026-11-26 裁定与柱状/极坐标表头同句，原仅 "Subcase N"）
     //分量 pch 原名（2026-11-16 裁定④：图表头行 3 不再经 componentDisplayName
     //映射 X/Z/RX 显示名；函数保留给选择树显示）
     const QString compName = QString::fromStdString(sel.component);
@@ -1560,7 +1755,7 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
     const QString titleLine = projected
         ? tr("Projected Participation @ %1 (Structure Mode)").arg(pointTok)
         : tr("Participation Magnitude @ %1 (Structure Mode)").arg(pointTok);
-    const QString headerText = QStringLiteral("Subcase %1\n%2"
+    const QString headerText = tr("Subcase %1 - System Structure Modal Participation to Structure Grid (Global)\n%2"
         "\nNode %3/%4Structure Mode Participation\n%5")
         .arg(QString::number(sel.subcaseId), titleLine, pointTok, compName,
             _filePathEdit->text());
@@ -1568,6 +1763,11 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
     //行 3/4 显式三级字体（fix 6.1 同通道收口，修法同柱状图 1577）
     QFont headerL3Font = QApplication::font();
     headerL3Font.setPointSizeF(qBound(7.0, headerL3Font.pointSizeF() - 1.0, 12.0));
+    //行 1 一级字体显式钉应用默认字体（非粗体）：NVH 产出图行 1 应常规，堵
+    //通用建图/复用链残留的 headerDefaultFont 28px 粗体一级字体（行 3/4 显式
+    //三级字体 fix 6.1 同通道收口；2026-11-23 表头行 1 加粗残留修复）
+    controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont,
+        QApplication::font());
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont3, headerL3Font);
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderVisible, true);
     //需求02表头形态：居中 + 第 2 行强调（加粗+放大——kHeaderAlign 0=居中，
@@ -1580,16 +1780,21 @@ int mPostNVHContributionPanel::produce2DLineChart(int pageId, int reuseChartId)
 //§3.5/3.6 柱状图：单柱曲线 M+2 柱（Response+前 N+Others；引擎口径一侧一曲线
 //多柱，类目签挂曲线 setSeriesTickLabels——裁定见台账）+ 投影组合附加物（4 条
 //Datum 树节点（隐藏不画线）+ In-Phase 顶部红字注解 + Note 贡献列表粉框注释）。
-//缩放档集 {Linear,%Plot}（2026-11-11 需求 02/05 裁定+design D12）：%Plot=数据级
-//归一化（y=贡献/总响应×100，响应恒 100，轴 Linear——design D6）
+//缩放双态（add-panel-contribution-analysis design D4/D5，模态柱状 R4 改齐）：
+//投影态档集 {Linear,%Plot}——%Plot=数据级归一化（y=贡献/总响应×100，响应恒
+//100，轴 Linear——design D6）；幅值态档集 {Linear,Log,dB10,dB20}——走轴刻度
+//档下发（kScaleMode/kDbRef/kWeightMode 照响应曲线现成模式），%Plot 仅投影态
+//可达
 int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
 {
     auto* controller = PostCurve::mCurveDocController::getInstance();
     const PointSelection sel = currentSelection();
     const bool projected = _complexCombo->currentIndex() == 0;   //投影 / 幅值
-    //有效档：柱状图档集仅 {Linear,%Plot}（语境存量恒在域内——折算删除，
-    //context-display-options-state；design D12 档集语义不变）
-    const bool percentPlot = _ctxScale[NVHCtx_ShowBar].scale != NVHScale_Linear;
+    //有效档（design D5 拆双态）：percentPlot 判定改「当档==%Plot」——仅投影态
+    //可达（档集随复数分量两态，D4；面板构造初始 %Plot/切分量重置规则/对话框
+    //两态使能集三道保证存量档恒域内）；幅值态 Log/dB 档走轴刻度下发非数据折算
+    const int barScale = _ctxScale[NVHCtx_ShowBar].scale;
+    const bool percentPlot = barScale == NVHScale_PercentPlot;
 
     const auto freqs = _model->frequencies(sel.subcaseId, sel.resultType,
         sel.gridId, sel.component);
@@ -1645,6 +1850,7 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
 
     //单柱曲线（类目 Response+前 N+Others；x=0 基索引约定，类目签挂曲线）
     const int curveId = controller->addBarCurve(chartId, titleLine);
+    applyNvhCurveLegend(controller, curveId, titleLine);   //图例钉名（柱即数据形态，不设线宽）
     QStringList tickLabels;
     QVector<double> xData;
     QVector<double> yData;
@@ -1662,11 +1868,25 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
         xData << static_cast<double>(xData.size());
         yData << valueOf(metricOf(point->totalResponse, point->modeContributions.at(pair.first)));
     }
+    //Others 聚合分档（change bar-magnitude-others-note，2026-11-18）：幅值=
+    //残差复向量 |total − ΣtopN 原始复数|——48Hz 样张 5.7802e-09 逐字命中商软
+    //5.78e-09（|Σ余项复数| 5.836e-09 出局→商软锚 total 非余项和）；与极坐标
+    //幅值档同式（下方 2027 行先例，others-formula-probe.md），旧 Σ|m| 直和
+    //1.5512e-08 偏大 2.68 倍出局；投影=其余模态带符号投影直和不动（%Plot 档
+    //"模态+Others 投影占比求和恰 100"恒等式依赖）
     double othersValue = 0.0;
-    for (const auto& entry : point->modeContributions) {
-        if (!topModes.contains(entry.first)) {
-            othersValue += metricOf(point->totalResponse, entry.second);
+    if (projected) {
+        for (const auto& entry : point->modeContributions) {
+            if (!topModes.contains(entry.first)) {
+                othersValue += metricOf(point->totalResponse, entry.second);
+            }
         }
+    } else {
+        std::complex<double> residual = point->totalResponse;
+        for (int modeId : topModes) {
+            residual -= point->modeContributions.at(modeId);
+        }
+        othersValue = std::abs(residual);
     }
     tickLabels << tr("Others");
     xData << static_cast<double>(xData.size());
@@ -1681,7 +1901,8 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
         QString::fromStdString(sel.component));
 
     //Y 自动域（design D2，2026-11-17 裁定商软口径）：柱值全域恰域 + 固定步长
-    //主刻度，Datum 线位与域边重合的视觉基准（两档共用；幅值档零基线）
+    //主刻度，Datum 线位与域边重合的视觉基准（域下发仅投影两档+幅值 Linear 档
+    //消费——design D5 分叉，Log/dB 档交引擎自动缩放不用此域；幅值档零基线）
     const auto yDomain = ModalContributionModel::barYAutoDomain(yData, projected);
 
     //轴标题/刻度（X="Contributors"，spec；Y=参与量随显示选项）
@@ -1694,19 +1915,39 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
             //渲染端 applyAxis 下轴消费该档，其余图表/轴自动回退水平）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kCategoryLabelAlign, 3);
         } else if (type == PostCurve::CurveNodeType::YAxis) {
-            //柱状图两档均线性轴（design D6）；轴标题按折算后的有效档——不走
-            //participationAxisTitle()（其读面板存量档，Log/dB 折算后语义不符）
+            //轴标题按档（design D5）：%Plot="% Participation"，其余经
+            //participationAxisTitle() 出 "Participation (Scale=…)"（Linear/
+            //Log/dB 按语境档+公共行计权——旧硬编码两态文案撤销，%Plot 之外
+            //后缀由 NVHContextScale::axisScaleSuffix 统一供给）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kTitle,
-                percentPlot ? tr("% Participation")
-                            : tr("Participation (Scale=linear)"));
-            controller->setNodeProperty(childId, PostCurve::CurveProp::kScaleMode, 0);
-            //Y 自动域下发（design D2）：轴自动缩放关、域恰为 barYAutoDomain 结果、
-            //主刻度固定步长（tickGenMode 1）——Datum 域边线与刻度端点重合
-            controller->setNodeProperty(childId, PostCurve::CurveProp::kAutoScale, false);
-            controller->setNodeProperty(childId, PostCurve::CurveProp::kMin, yDomain.min);
-            controller->setNodeProperty(childId, PostCurve::CurveProp::kMax, yDomain.max);
-            controller->setNodeProperty(childId, PostCurve::CurveProp::kTickGenMode, 1);
-            controller->setNodeProperty(childId, PostCurve::CurveProp::kMajorStep, yDomain.step);
+                participationAxisTitle(NVHCtx_ShowBar));
+            //缩放三行按档下发（design D5 幅值档照响应曲线现成模式）：%Plot/
+            //Linear 经 axisScaleMode() 落 0（数据级换算档轴恒 Linear，投影态
+            //语义不变）；Log/dB10/dB20 落 1/3/2，kDbRef 按当次档取值
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kScaleMode,
+                _ctxScale[NVHCtx_ShowBar].axisScaleMode());
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kDbRef,
+                _ctxScale[NVHCtx_ShowBar].axisDbRef());
+            controller->setNodeProperty(childId, PostCurve::CurveProp::kWeightMode,
+                _commonOpts.axisWeightMode());
+            if (barScale == NVHScale_Log || barScale == NVHScale_dB10
+                || barScale == NVHScale_dB20) {
+                //幅值 Log/dB 档（design D5 新行为）：Y 域交引擎自动缩放——
+                //barYAutoDomain 数据级线性域对数/dB 轴语义不成立（min=0 对数
+                //无定义）；复用窗口清内容不清节点属性，kAutoScale 显式回真压掉
+                //投影档残留钉域（kMin/kMax/kTickGenMode/kMajorStep 残值在
+                //autoscale 下被引擎忽略）
+                controller->setNodeProperty(childId, PostCurve::CurveProp::kAutoScale, true);
+            } else {
+                //投影两档+幅值 Linear 档（现状维持）：Y 自动域下发（design D2）：
+                //轴自动缩放关、域恰为 barYAutoDomain 结果、主刻度固定步长
+                //（tickGenMode 1）——Datum 域边线与刻度端点重合
+                controller->setNodeProperty(childId, PostCurve::CurveProp::kAutoScale, false);
+                controller->setNodeProperty(childId, PostCurve::CurveProp::kMin, yDomain.min);
+                controller->setNodeProperty(childId, PostCurve::CurveProp::kMax, yDomain.max);
+                controller->setNodeProperty(childId, PostCurve::CurveProp::kTickGenMode, 1);
+                controller->setNodeProperty(childId, PostCurve::CurveProp::kMajorStep, yDomain.step);
+            }
         } else if (type == PostCurve::CurveNodeType::Legend) {
             //需求 05 权威图柱状图绘图区无图例（树节点保留；2026-11-11 用户裁定）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kVisible, false);
@@ -1714,12 +1955,13 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
     }
 
     if (projected) {
-        //—— 投影组合附加物（§3.6，spec：投影时早于本段生成；幅值组合无）——
+        //—— Datum 基准线（投影专属，if (projected) 守卫维持）——
         //4 条 Datum 基准树节点（Datum 1~4 自顶向下）。2026-11-17 第六批②A 裁定：
         //四线可见渲染，红/灰/蓝/灰；Datum1/2=域顶、Datum3/4=域底（Position 绑
         //域边，随域缩放联动）；仅 Datum1/3 带标签（In-Phase/Out-of-Phase，需求 03
         //批注"定位到基准线下方"→ kLabelPos 7=Lower Center），中间两条无标签。
-        //幅值组合不生成（if (projected) 守卫维持，2026-11-11 裁定不变）
+        //幅值组合不生成（守卫维持；2026-11-18 勘误：仅 Note 部分解禁两组合生成，
+        //Datum 不随扩展——商软幅值档同样无基准线，图二实锤）
         const struct DatumSpec { double value; QColor color; const char* label; } datums[4] = {
             { yDomain.max, QColor(255, 0, 0),   "In-Phase" },
             { yDomain.max, QColor(128, 128, 128), "" },
@@ -1728,9 +1970,12 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
         };
         for (const auto& datum : datums) {
             const int baseId = controller->addBaseline(chartId);
+            //标签逐条显式下发：引擎新建基准线的标签初值=节点名（"Datum 2/4"），
+            //不下发则中间两条恒显灰字（2026-11-26 回归图核对②修复；引擎空标签
+            //不画）
+            controller->setNodeProperty(baseId, PostCurve::CurveProp::kLabel,
+                tr(datum.label));
             if (datum.label[0] != '\0') {
-                controller->setNodeProperty(baseId, PostCurve::CurveProp::kLabel,
-                    tr(datum.label));
                 controller->setNodeProperty(baseId, PostCurve::CurveProp::kLabelPos, 7);
             }
             controller->setNodeProperty(baseId, PostCurve::CurveProp::kOrientation, 0);   //横向
@@ -1738,13 +1983,21 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
             controller->setNodeProperty(baseId, PostCurve::CurveProp::kColor, datum.color);
             controller->setNodeProperty(baseId, PostCurve::CurveProp::kVisible, true);
         }
+    }
 
-        //Note 贡献列表注释（粉框；行 "<±值> : <名称>[ : <频率 Hz>][ : [<±占比%>]]"——
-        //值列=与柱同源显示口径（%Plot=归一化百分比/Linear=原始值，valueOf 同源）；
-        //占比段带符号仅 %Plot 两位小数（需求 05：[-1245.43 %]）、Response/Others
-        //无频率段、模态行含频率段、末行 Ranked By 英文名）
-        //（旧 In-Phase 独立注解已删——2026-11-17 第六批②A：In-Phase 改走 Datum1
-        //标签通道 kLabelPos 7，见上方 Datum 表）
+    //Note 贡献列表注释（粉框；两组合生成——2026-11-18 勘误 change
+    //bar-magnitude-others-note：商软幅值档带同款粉框（标题 Participation
+    //Magnitude+图例 Ranked By - Magnitude+柱值全非负三重实证，audits/
+    //bar-magnitude-vs-prototype-audit-2026-11-18.md），2026-11-11"幅值组合无"
+    //裁定仅 Note 部分作废；Datum 维持投影专属见上）。行 "<±值> : <名称>
+    //[ : <频率 Hz>][ : [<±占比%>]]"——值列=与柱同源显示口径（%Plot=归一化
+    //百分比/Linear=原始值，valueOf 同源）；占比段带符号仅 %Plot 两位小数
+    //（需求 05：[-1245.43 %]）、Response/Others 无频率段、模态行含频率段、
+    //末行 Ranked By 英文名（幅值档经既有映射出 "Ranked By - Magnitude"，
+    //图二逐字）
+    //（旧 In-Phase 独立注解已删——2026-11-17 第六批②A：In-Phase 改走 Datum1
+    //标签通道 kLabelPos 7，见上方 Datum 表）
+    {
         auto pctSeg = [percentPlot, totalAbs](double rawValue) -> QString
         {
             if (!percentPlot || totalAbs == 0.0) {
@@ -1810,6 +2063,11 @@ int mPostNVHContributionPanel::produceBarChart(int pageId, int reuseChartId)
     //呈可读小字（需求 05 形态）
     QFont headerL3Font = QApplication::font();
     headerL3Font.setPointSizeF(qBound(7.0, headerL3Font.pointSizeF() - 1.0, 12.0));
+    //行 1 一级字体显式钉应用默认字体（非粗体）：NVH 产出图行 1 应常规，堵
+    //通用建图/复用链残留的 headerDefaultFont 28px 粗体一级字体（行 3/4 显式
+    //三级字体 fix 6.1 同通道收口；2026-11-23 表头行 1 加粗残留修复）
+    controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont,
+        QApplication::font());
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont3, headerL3Font);
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderVisible, true);
     //需求 05 表头形态：居中 + 第 2 行强调（kHeaderAlign 0=居中，2026-11-11 晚
@@ -1900,7 +2158,7 @@ int mPostNVHContributionPanel::producePolarChart(int pageId, int reuseChartId)
         controller->setComplexSeriesData(curveId, xData, magData, phaseData);
         controller->setComplexSeriesSource(curveId, _filePathEdit->text(),
             QStringLiteral("Subcase %1").arg(currentSubcaseId()),
-            _resultTypeCombo->currentText(),
+            resultTypeKey(_resultTypeCombo),   //来源五元组记 $ITEM 类型名（级联键）
             QStringLiteral("Node %1").arg(_pointIdCombo->currentText().toInt()),
             _componentCombo->currentText(), _componentCombo->currentText(), 0);
         return curveId;
@@ -2054,7 +2312,7 @@ int mPostNVHContributionPanel::producePolarChart(int pageId, int reuseChartId)
             controller->setNodeProperty(childId, PostCurve::CurveProp::kTickCount, 8.0);
         } else if (type == PostCurve::CurveNodeType::YAxis) {
             controller->setNodeProperty(childId, PostCurve::CurveProp::kTitle,
-                tr("Participation (Scale=linear)"));
+                tr("Participation (Scale=linear)"));   //字面 "Scale="（2026-11-26 裁定，对齐需求图 04；原 "Scale: linear" 2026-11-23 第一批）
             controller->setNodeProperty(childId, PostCurve::CurveProp::kScaleMode, 0);
             controller->setNodeProperty(childId, PostCurve::CurveProp::kDbRef,
                 _ctxScale[NVHCtx_ShowPolar].axisDbRef());
@@ -2097,6 +2355,11 @@ int mPostNVHContributionPanel::producePolarChart(int pageId, int reuseChartId)
     //"未选"判据恒真 → 缩至不可读；显式 8pt 判据成立呈可读小字）
     QFont headerL3Font = QApplication::font();
     headerL3Font.setPointSizeF(qBound(7.0, headerL3Font.pointSizeF() - 1.0, 12.0));
+    //行 1 一级字体显式钉应用默认字体（非粗体）：NVH 产出图行 1 应常规，堵
+    //通用建图/复用链残留的 headerDefaultFont 28px 粗体一级字体（行 3/4 显式
+    //三级字体 fix 6.1 同通道收口；2026-11-23 表头行 1 加粗残留修复）
+    controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont,
+        QApplication::font());
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont3, headerL3Font);
     controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderVisible, true);
     //需求 04 表头形态：居中 + 第 2 行强调（kHeaderAlign 0=居中，kHeaderEmphLine
@@ -2106,10 +2369,12 @@ int mPostNVHContributionPanel::producePolarChart(int pageId, int reuseChartId)
     return chartId;
 }
 
-//§5.3 极坐标"首尾相接"形态下发（视图态不进命令栈，design D5）：随显示选项
-//"显示"行（displayPhase）应用到本图视口；视图默认值与面板默认对齐（首尾相接
-//=true，2026-11-12：旧视图默认散开+产出链补发时序落空致首渲染形态错——探针
-//箭头实证），未物化空跳过后由默认值兜底
+//§5.3 极坐标"首尾相接"形态下发（视图态不进命令栈，design D5）：把显示选项
+//"显示"行（displayPhase）当前态应用到本图视口——仅产出链收尾调用
+//（produceCharts；2026-11-26 用户裁定：显示选项确定后已产出的图不动，原
+//onDisplayOptions 即时补发通道已撤）；视图默认值与面板默认对齐（首尾相接
+//=false，2026-11-13 D29 同步翻默认；11-12 首版 true，旧视图默认散开+产出链
+//补发时序落空曾致首渲染形态错——探针箭头实证），未物化空跳过后由默认值兜底
 void mPostNVHContributionPanel::applyPolarChainForm(int chartId)
 {
     if (chartId < 0) {
@@ -2160,6 +2425,29 @@ void mPostNVHContributionPanel::refreshResearchFreqRange()
                     QString::number(pair.second, 'f', 2)), _modeList);
             item->setData(Qt::UserRole, pair.first);
         }
+        //列表在 QSignalBlocker 下重建（itemSelectionChanged 不到达）且回填
+        //默认全不选——重建后显式刷新「…」钮门控（2026-11-20 空选置灰裁定）
+        updateSelContribBtnGating();
+    }
+}
+
+//「…」钮（选择贡献项编辑入口）门控：可用=部分和档 && 模态列表选中集非空
+//（2026-11-20 用户裁定勘误：空选置灰不使能非警退，同右轨第 4 钮置灰交互
+//语言）；叠加档置灰簇判据（research-overlay-gating 2026-11-18）并入统一
+//计算。触发点=计算类型切换/选中变化（含程序化选中）/列表重建回填后
+//研究页「显示」钮同函数驱动（2026-11-23 用户显式裁定：显示链空选也改置灰，
+//取代 2026-11-17 第六批 D1 空选警退——两计算档同判=选中集非空，无档位维度）
+void mPostNVHContributionPanel::updateSelContribBtnGating()
+{
+    if (_selContribBtn == nullptr) {
+        return;
+    }
+    const bool partialSum = (_calcTypeCombo != nullptr
+        && _calcTypeCombo->currentIndex() == 0);
+    _selContribBtn->setEnabled(partialSum
+        && !_modeList->selectedItems().isEmpty());
+    if (_rShowBtn != nullptr) {
+        _rShowBtn->setEnabled(!_modeList->selectedItems().isEmpty());
     }
 }
 
@@ -2196,9 +2484,7 @@ void mPostNVHContributionPanel::onResearchShow()
             }
         }
         if (pickedMap.empty()) {
-            MechMainWindow::mFramelessMessageBox::warning(this, tr("提示"),
-                tr("请在模态列表中选择至少一个模态"));
-            return;
+            return;     //空选静默返回（2026-11-23 显示链置灰裁定：门控兜底，正常不可达）
         }
         std::vector<int> preselectModes;
         preselectModes.reserve(pickedMap.size());
@@ -2223,9 +2509,7 @@ void mPostNVHContributionPanel::onResearchShow()
             selectedModes.push_back(item->data(Qt::UserRole).toInt());
         }
         if (selectedModes.empty()) {
-            MechMainWindow::mFramelessMessageBox::warning(this, tr("提示"),
-                tr("请在模态列表中选择至少一个模态"));
-            return;
+            return;     //空选静默返回（2026-11-23 显示链置灰裁定：门控兜底，正常不可达）
         }
         produceOverlayChart(selectedModes);
     }
@@ -2299,9 +2583,10 @@ int mPostNVHContributionPanel::producePartialSumChart(
         //裁片逐字——gridId+分量名无空格拼接，@ 后同 ID；曲线树节点名同源随名）
         {
             QVector<double> yData(xData.size(), 100.0);
-            const int curveId = controller->addCurve(chartId,
-                tr("Node %1/%2Structure Mode - Response @ %1")
-                    .arg(gridText, compDisp));
+            const QString curveName = tr("Node %1/%2Structure Mode - Response @ %1")
+                .arg(gridText, compDisp);
+            const int curveId = controller->addCurve(chartId, curveName);
+            applyNvhLineCurveDecor(controller, curveId, curveName);   //图例钉名+线宽 2
             controller->setSeriesData(curveId, xData, yData);
             controller->setSeriesSource(curveId, _filePathEdit->text(),
                 QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -2323,8 +2608,9 @@ int mPostNVHContributionPanel::producePartialSumChart(
             }
             //曲线名=Partial sum Response @ <ID>（第六批 D5：小写 sum——商软
             //标题大写/图例小写并存，裁定书§六.3；图表标题/页眉大写 Sum 不动）
-            const int curveId = controller->addCurve(chartId,
-                tr("Partial sum Response @ %1").arg(gridText));
+            const QString curveName = tr("Partial sum Response @ %1").arg(gridText);
+            const int curveId = controller->addCurve(chartId, curveName);
+            applyNvhLineCurveDecor(controller, curveId, curveName);   //图例钉名+线宽 2
             controller->setSeriesData(curveId, xData, yData);
             controller->setSeriesSource(curveId, _filePathEdit->text(),
                 QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -2379,6 +2665,7 @@ int mPostNVHContributionPanel::producePartialSumChart(
             controller->setNodeProperty(y2Id, PostCurve::CurveProp::kLabelFormat, 2);
             controller->setNodeProperty(y2Id, PostCurve::CurveProp::kPrecision, 5);
             const int curveId = controller->addCurve(chartId, tr("Difference"));
+            applyNvhLineCurveDecor(controller, curveId, tr("Difference"));   //图例钉名+线宽 2
             controller->setSeriesData(curveId, xData, yData);
             controller->setSeriesSource(curveId, _filePathEdit->text(),
                 QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -2438,6 +2725,10 @@ int mPostNVHContributionPanel::producePartialSumChart(
         //行 3/4 显式三级字体（fix 6.1 同通道收口，修法同柱状图 1577）
         QFont headerL3Font = QApplication::font();
         headerL3Font.setPointSizeF(qBound(7.0, headerL3Font.pointSizeF() - 1.0, 12.0));
+        //行 1 一级字体显式钉应用默认字体（非粗体），堵复用/样式拷贝残留的
+        //headerDefaultFont 28px 粗体（行 3/4 显式三级同通道，2026-11-23 修复）
+        controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont,
+            QApplication::font());
         controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont3, headerL3Font);
         controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderVisible, true);
         //需求02表头形态：左对齐 + 第 2 行强调（加粗+放大）
@@ -2534,6 +2825,7 @@ int mPostNVHContributionPanel::produceOverlayChart(const std::vector<int>& selec
                 yData << std::abs(value);
             }
             const int curveId = controller->addCurve(chartId, tr("Response"));
+            applyNvhLineCurveDecor(controller, curveId, tr("Response"));   //图例钉名+线宽 2
             controller->setSeriesData(curveId, xData, yData);
             controller->setSeriesSource(curveId, _filePathEdit->text(),
                 QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -2541,7 +2833,6 @@ int mPostNVHContributionPanel::produceOverlayChart(const std::vector<int>& selec
                 QStringLiteral("Node %1").arg(sel.gridId), compDisp);
             controller->setNodeProperty(curveId, PostCurve::CurveProp::kColor,
                 QColor(0, 0, 255));
-            controller->setNodeProperty(curveId, PostCurve::CurveProp::kLineWidth, 2);
         }
         //逐选中模态曲线（图例即曲线名 "Mode N : <频率> Hz"，spec 7.4）
         int colorIdx = 0;
@@ -2557,9 +2848,10 @@ int mPostNVHContributionPanel::produceOverlayChart(const std::vector<int>& selec
             }
             const double modeFreq = modeTable.count(mode) > 0
                 ? modeTable.at(mode) : 0.0;
-            const int curveId = controller->addCurve(chartId,
-                tr("Mode %1 : %2 Hz").arg(QString::number(mode),
-                    QString::number(modeFreq, 'f', 2)));
+            const QString curveName = tr("Mode %1 : %2 Hz").arg(QString::number(mode),
+                QString::number(modeFreq, 'f', 2));
+            const int curveId = controller->addCurve(chartId, curveName);
+            applyNvhLineCurveDecor(controller, curveId, curveName);   //图例钉模态名+线宽 2
             controller->setSeriesData(curveId, xData, yData);
             controller->setSeriesSource(curveId, _filePathEdit->text(),
                 QStringLiteral("Subcase %1").arg(sel.subcaseId),
@@ -2602,6 +2894,10 @@ int mPostNVHContributionPanel::produceOverlayChart(const std::vector<int>& selec
         //行 3/4 表头三级字体（fix 6.1 同通道收口，修法同柱状图 1577）
         QFont headerL3Font = QApplication::font();
         headerL3Font.setPointSizeF(qBound(7.0, headerL3Font.pointSizeF() - 1.0, 12.0));
+        //行 1 一级字体显式钉应用默认字体（非粗体），堵复用/样式拷贝残留的
+        //headerDefaultFont 28px 粗体（行 3/4 显式三级同通道，2026-11-23 修复）
+        controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont,
+            QApplication::font());
         controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderFont3, headerL3Font);
         controller->setNodeProperty(chartId, PostCurve::CurveProp::kHeaderVisible, true);
         //需求02表头形态：左对齐 + 第 2 行强调（加粗+放大）
@@ -2630,7 +2926,8 @@ int mPostNVHContributionPanel::produceOverlayChart(const std::vector<int>& selec
 }
 
 //响应曲线 Y 轴标题："Structural Response" + 缩放后缀（随显示选项联动，spec 3.3：
-//Linear "(Scale=linear)" / Log "(Scale=log)" / dB "(Scale=dB20(A) Ref=1.0)"）
+//Linear "(Scale: linear)" / Log "(Scale: log)" / dB "(Scale: dB20(A) (Ref=1.0))"
+//——字面对齐商软，2026-11-23 第一批裁定）
 QString mPostNVHContributionPanel::responseAxisTitle() const
 {
     return tr("Structural Response ")
@@ -2638,14 +2935,16 @@ QString mPostNVHContributionPanel::responseAxisTitle() const
 }
 
 //参与量轴标题：%Plot="% Participation"（数据级换算档，轴 Linear——design D6），
-//其余 "Participation (Scale=…)"
+//其余 "Participation (Scale=…)"——分隔符字面 "Scale="（2026-11-26 裁定，对齐
+//需求图 02/04/08）；冒号空格写法仅响应曲线族保留（axisScaleSuffix 单源不动）
 QString mPostNVHContributionPanel::participationAxisTitle(int ctx) const
 {
     if (_ctxScale[ctx].scale == NVHScale_PercentPlot) {
         return tr("% Participation");
     }
-    return tr("Participation ")
-        + _ctxScale[ctx].axisScaleSuffix(_commonOpts);
+    QString suffix = _ctxScale[ctx].axisScaleSuffix(_commonOpts);
+    suffix.replace(QStringLiteral("(Scale: "), QStringLiteral("(Scale="));
+    return tr("Participation ") + suffix;
 }
 
 //排序依据英文名（Note 末行/Ranked By 标签，spec：投影绝对值→Abs of Projected、
@@ -2670,11 +2969,15 @@ QString mPostNVHContributionPanel::sortMetricEnglishText(bool rss, bool projecte
 //MechCommon::nvhToolSetDockProvider 间接获取本面板，PostWindow 隔离不破——
 //模式先例 mPostBrowserWindow/mVideoWindow；落点=底部条「函数与曲线」标签组右侧
 //并排分栏，入口=曲线页诊断组按钮，见 openspec add-nvh-toolset-window-page）
+//宿主化（openspec add-panel-contribution-analysis 6.1，design D1）：provider 改
+//交 NVHToolSet 宿主（QStackedWidget 两页=本模态外壳/面板贡献量外壳），dock key
+//与主窗注册零改动，切换语义=入口置页——本文件其余部分零漂移（6.1 批动刀纪律）
+#include "mPostNVHToolSetHost.h"        //宿主（本块改交宿主实例；页 0=本面板）
 static const bool s_registerNvhToolSetDockProvider = []()
 {
     MechCommon::nvhToolSetDockProvider() = []() -> QWidget*
     {
-        return PostWindow::mPostNVHContributionPanel::getInstance();
+        return PostWindow::mPostNVHToolSetHost::getInstance();
     };
     return true;
 }();

@@ -1,10 +1,6 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 
-#ifdef MX_MOTION_OCC_COMPAT
-#include "picking/OccPickController.h"
-#else
-
 #include <QObject>
 #include <QString>
 #include <QColor>
@@ -41,8 +37,5 @@ namespace MechMainWindow
 
         // 重写：清空临时高亮 + 共享选中态
         void clearAllHighlight() override;
-
-        QColor _color;
     };
 }
-#endif // MX_MOTION_OCC_COMPAT

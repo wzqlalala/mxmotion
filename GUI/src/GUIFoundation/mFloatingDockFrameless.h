@@ -20,6 +20,12 @@
 *
 * native filter 只消费 WM_NCCALCSIZE/WM_NCHITTEST/WM_GETMINMAXINFO 等
 * 框架消息；qtads 自身依赖的 WM_NCLBUTTONDOWN/WM_MOVING 等不拦截。
+*
+* 双重标题栏根治（2026-11-19）：floatingWidgetCreated 在浮动容器 show 之前
+* 发出，但 qtads 构造/显示期间与 Qt 的 HWND 登记存在时序差，QWidget::find
+* 可能查不到句柄导致 NCCALCSIZE 清零落空。修复：容器先经 winId() 落柄再
+* 登记 HWND；filter 按 HWND 精确匹配（不依赖 QWidget::find 反查），且
+* WM_NCCALCSIZE 经单次消息级去重后必定处理——首个清零真正生效后才进稳定态。
 */
 
 #include "guifoundation_global.h"
@@ -70,7 +76,9 @@ namespace MechMainWindow
 	private:
 		static mFloatingDockFrameless* _instance;
 
-		// 已注入自绘标题栏的浮动容器（native filter 反查 + 防重复注入）
-		QSet<QWidget*> _windows;
+		// 已注入自绘标题栏的浮动容器 HWND（eventFilter 同步清理；按 HWND 登记
+		// 以摆脱 QWidget::find 时序依赖——CreateWindowEx 期间同步发出的
+		// NCCALCSIZE 也能命中）
+		QSet<void*> _hwnds;
 	};
 }

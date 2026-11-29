@@ -55,11 +55,26 @@ namespace PostWindow
 		enum class SourceKind { Native, Vtk, MxdbLegacy, MxdbNew };
 		virtual SourceKind sourceKind() const = 0;
 
+		/*
+		* fetch 键域选项（键域归一出口）：fetch 出参节点位（flag==0）键域现状——
+		* native/vtk/老格式 mxdb=连续节点id、新格式 mxdb=真实id（readNewFormatScalarValues
+		* 以 val.entityId 入键），单元位（flag!=0）四链路均为真实单元id。适配器只在
+		* "源键域≠目标域"时换算节点位键（防对已是目标域的键二次映射——真实id 与连续id
+		* 数值重叠时会错换），映射缺失的键保留原值；非 AsIs 时同时按位形回填
+		* isNodeFace=（flag==0），消费方不再需要 per-格式补丁：
+		*  - AsIs：默认，各链路现行键域原样出参，既有调用零变化；
+		*  - RealId：节点位键归一真实节点id（连续id 源经帧模型 ids 表换算）；
+		*  - ContinuousId：节点位键归一连续节点id（真实id 源经 nodeidmap 反查），
+		*    与位移哈希/矢量哈希同域（变形/矢量图按变量取场）。
+		*/
+		enum class KeyDomain { AsIs, RealId, ContinuousId };
+
 		//发布式：读数写库+登记最值（失败返回 false，不产生部分写入保证由各 reader 自带）
 		virtual bool publish(const ValueRequest& req) = 0;
 
-		//出参式：只填 out 不改云图当前显示态（键域沿用各链路现行口径，归一为后续增强）
-		virtual bool fetch(const ValueRequest& req, PostData::Compones& out) = 0;
+		//出参式：只填 out 不改云图当前显示态；keys 选节点位键域（默认 AsIs=现行口径）
+		virtual bool fetch(const ValueRequest& req, PostData::Compones& out,
+			KeyDomain keys = KeyDomain::AsIs) = 0;
 	};
 
 	/*

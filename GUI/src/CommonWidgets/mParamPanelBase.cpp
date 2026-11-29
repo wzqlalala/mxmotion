@@ -82,21 +82,6 @@ namespace MechMainWindow
         return nullptr;
     }
 
-    void mPanelBase::clearFoldWidgets()
-    {
-        for (auto foldWidget : m_foldWidgets)
-        {
-            if (foldWidget == nullptr)
-            {
-                continue;
-            }
-            //先清空行再删除控件（QWidget 析构会自动从父布局移除自身）
-            foldWidget->removeAll();
-            delete foldWidget;
-        }
-        m_foldWidgets.clear();
-    }
-
     void mPanelBase::showWidget()
     {
         show();

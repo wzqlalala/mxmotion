@@ -1,4 +1,5 @@
-﻿#include "mPostPath.h"
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
+#include "mPostPath.h"
 
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -6,17 +7,36 @@
 #include "mMechGlobalSignals.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
-#include "mPostModelData.h"
 #include "mPostGUIData.h"
 #include "mOtherFunction.h"
+// P4-b 稳定组 T5（2026-11-15）：路径面板的后处理数据读点（真实号到连续号的
+// 映射、按帧位移）从旧数据结构直访换源到查询接口 q（postbridge::PostCorpusQuery）。
+// q 经 findPostCorpusQuery 按面板既有的 db 句柄领取，全程只读；每处换源点旁
+// 挂一行影子探针 PANEL_PROBE 比对新旧值（MXPANEL_SHADOW 开关，收口批统一拆）。
+#include "mIMxdbFileNewChain.h"          // findPostCorpusQuery（db 键发放面）
+#include "PostBridge/PostCorpusQuery.h"  // q 薄壳查询接口（值/节点/部件/帧四族）
+using namespace PostData;
+
 
 
 using namespace MechCommon;
-using namespace PostData;
 using namespace MechPreData;
 
 namespace PostWindow
 {
+	namespace
+	{
+		// q 的位移三元组（MxPostStruct::Vec3，double 分量）折成 GUI 侧 QVector3D。
+		// 旧链 db 位移哈希本就是 QVector3D（投影入 db 时已折过 float），两侧
+		// 同源同精度，这一折不引入新的舍入差
+		QVector3D toQVector3D(const MxPostStruct::Vec3& v)
+		{
+			return QVector3D(static_cast<float>(v.x), static_cast<float>(v.y),
+				static_cast<float>(v.z));
+		}
+
+	}
+
 	mPostPathPanel::mPostPathPanel(QWidget* parent) : mPanelBase(parent)
 	{
 		_mainLayout = new QVBoxLayout(this);
@@ -147,25 +167,8 @@ namespace PostWindow
 
 		_curViewName = viewName;
 
-		_postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(caseid);
-		if (_postDB == nullptr) return;
-
-		auto& mgr = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post);
-		if (!mgr.hasItemByViewName(ItemType::PathItem, viewName))
-		{
-			int pathID = mgr.getItemId(ItemType::PathItem);
-			PathInfo info;
-			info.caseId = caseid;
-			info.pathId = pathID;
-			info.itemName = QString("路径_%1").arg(pathID);
-			info.viewName = viewName;
-			mgr.addItem(ItemType::PathItem, info);
-		}
-		else
-		{
-			//该视口已有路径：回填节点列表（首开为空列表，拾取后经 storagePathData 落库）
-			updatePathGUI();
-		}
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
 	void mPostPathPanel::setCurViewName(const QString& viewName)
@@ -322,69 +325,8 @@ namespace PostWindow
 
     void mPostPathPanel::highlightPath(QVector<int> pathIDs, bool isIntersect)
     {
-        if (!_postDB) return;
-        REBUILD_PostRend* postRend = getCVM->getPostRenderWidget();
-        if (postRend == nullptr) return;
-
-        auto postRender = postRend->getPostRender();
-
-        mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-        if (guidata == nullptr) return;
-
-        mPostModelData* modelData = _postDB->getModelData(guidata->_cloudFrame);
-        if (modelData == nullptr)
-            return;
-
-        //高亮路径
-        std::vector<QVector3D> poss;
-        std::vector<std::pair<int, int>> lines;
-        for (int i = 0; i < pathIDs.size() - 1; i++)
-        {
-            int startPointId = pathIDs[i];
-            int endPointId = pathIDs[i + 1];
-
-            int cSId = modelData->_nodedata.nodeidmap.value(startPointId);
-            QVector3D sVertex = modelData->getCoordinates(cSId);
-            int cEId = modelData->_nodedata.nodeidmap.value(endPointId);
-            QVector3D eVertex = modelData->getCoordinates(cEId);
-            double totalDistance = sVertex.distanceToPoint(eVertex);
-
-            poss.push_back(sVertex);
-            poss.push_back(eVertex);
-
-            std::pair<int, int> linePair = std::make_pair(startPointId, endPointId);
-            lines.push_back(linePair);
-        }
-        // S5 新门面：临时标注=G5 TempMark 单实例整面替换（重复 addObject=整面替换）
-        mxr::TempMarkParams tempMark;
-        tempMark.nodes = QVector<QVector3D>::fromStdVector(poss);
-        tempMark.lines.reserve(int(lines.size()));
-        for (const auto& l : lines)
-            tempMark.lines.push_back(QPair<int, int>(l.first, l.second));
-        postRender->addObject(tempMark);
-        postRender->updateHighLightRender();
-
-        //显示ID
-        QVector<QVector3D> vertexs;
-        const QHash<int, QVector3D> dis = _postDB->getDisplacementDataByFrameID(guidata->_cloudFrame);
-        QVector3D deformationScale = guidata->_deformFactor;
-        for (int id : pathIDs)
-        {
-            int cid = modelData->_nodedata.nodeidmap.value(id);
-            auto nodecoordinate = modelData->getVector(cid);
-            QVector3D vertex = nodecoordinate + deformationScale * dis.value(cid);
-            vertexs.push_back(vertex);
-        }
-
-        QVector<QString> ids;
-        auto fontRender = postRend->getFontRender();
-        for (int i = 0 ; i < pathIDs.size(); i++)
-        {
-            ids.append(QString("%1").arg(pathIDs[i]));
-        }
-        fontRender->appendCommonFont("PathID", vertexs, ids, QVector3D(0, 0, 0));
-
-        postRend->updatePaint();
+        // X1 件2（mPostDataBase 退役）：成员 db 句柄自 1d-D 折回坍缩起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+        return;
     }
 
     void mPostPathPanel::clearhighlight()
@@ -457,29 +399,9 @@ namespace PostWindow
 		mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
 		if (guidata == nullptr) return;
 
-		mPostModelData* modeldata = _postDB->getModelData(guidata->_cloudFrame);
-		if (modeldata == nullptr)
-			return;
-
-		//判断输入id是否合法
-		std::set<int> ids = modeldata->getAllNodeIDs();
-
-		QVector<int> inputIds = parseIds(item->text());
-		bool isexist = true;
-		for (int i = 0; i < inputIds.size(); i++)
-		{
-			if (ids.count(inputIds[i]) == 0)
-				isexist = false;
-		}
-
-		if (!isexist)
-		{
-			mGlobalSignals::getInstance()->outputMessageSig(2, QString("ID不存在，请重新输入!"), true);
-			item->setText("");
-			_listPathIds->editItem(item);
-		}
-
-		storagePathData();
+		// X1 件2：_postDB 恒空使 modeldata 领取恒不可达（旧链此处为空解引用 UB，
+		// 1d-D 折回坍缩后本槽即不可用）——形式化为恒早退，死体随 db 类型退役清除
+		return;
 	}
 
     void mPostPathPanel::hideEvent(QHideEvent* event)

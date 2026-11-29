@@ -2,11 +2,9 @@
 
 #include <QDataStream>
 #include <QPair>
-#include <QSet>
 #include <QStack>
 
 #include <algorithm>
-#include <functional>
 
 namespace PostWindow
 {
@@ -157,8 +155,10 @@ namespace PostWindow
 		* 纯原生来源 depth=1，> 2 → DepthExceeded；引用目标不在图内 → MissingTarget。
 		*/
 		QHash<int, QList<int>> graph;
+		QHash<int, DerivedCaseKind> kindOf;
 		for (const DerivedCaseDefinition& def : defs)
 		{
+			kindOf.insert(def.id, def.kind);
 			QList<int> refs;
 			if (def.id != editingId)
 			{
@@ -174,6 +174,23 @@ namespace PostWindow
 			if (candidateDerivedId > 0)
 				refs << candidateDerivedId;
 			graph.insert(editingId, refs);
+		}
+
+		//标量运算不允许被引用：存量引用、草稿引用、候选引用在此一并拒绝。
+		//候选目标单独判一次——编辑中定义不在集合里时它不进图
+		const auto isScalar = [&kindOf](int ref)
+		{
+			return kindOf.value(ref, DerivedCaseKind::Steps) == DerivedCaseKind::Scalar;
+		};
+		if (candidateDerivedId > 0 && isScalar(candidateDerivedId))
+			return ReferenceError::ScalarNotReferenceable;
+		for (auto it = graph.cbegin(); it != graph.cend(); ++it)
+		{
+			for (int ref : it.value())
+			{
+				if (isScalar(ref))
+					return ReferenceError::ScalarNotReferenceable;
+			}
 		}
 
 		//引用目标不存在（防御：存量集被外部改坏时的兜底口径）
@@ -228,83 +245,106 @@ namespace PostWindow
 		return ReferenceError::None;
 	}
 
-	bool mPostDerivedCaseStore::expandDefinition(const QList<DerivedCaseDefinition>& defs,
-		int definitionId, QList<ExpandedSource>* out, ReferenceError* errorKind)
+	namespace
 	{
-		/*
-		* 展开为"按定义行序的原生来源列表"，不合并同帧——线性叠加的"同帧比例
-		* 相加"语义由消费方按 frameId/rowId 自行归并（步序列同帧可重复出现为
-		* 独立步骤，禁止在此合并）。
-		*/
-		if (out == nullptr)
-			return false;
-		out->clear();
-		QHash<int, int> indexOf;
-		for (int i = 0; i < defs.size(); ++i)
-			indexOf.insert(defs.at(i).id, i);
-
-		ReferenceError fail = ReferenceError::None;
-		QSet<int> onPath;
-		std::function<void(int, double, int)> walk = [&](int defId, double multiplier, int depth)
+		//单帧派生工况的来源行帧文本："0：<类型名>"
+		QString derivedKindFrameText(DerivedCaseKind kind, bool langEn)
 		{
-			if (fail != ReferenceError::None)
-				return;
-			if (depth > 2)
+			switch (kind)
 			{
-				fail = ReferenceError::DepthExceeded;
-				return;
+			case DerivedCaseKind::Superposition:
+				return langEn ? QStringLiteral("0：Superposition") : QString::fromUtf8("0：线性叠加");
+			case DerivedCaseKind::Envelope:
+				return langEn ? QStringLiteral("0：Envelope") : QString::fromUtf8("0：包络");
+			case DerivedCaseKind::Scalar:
+				return langEn ? QStringLiteral("0：Scalar") : QString::fromUtf8("0：标量运算");
+			default:
+				return QString();
 			}
-			const int index = indexOf.value(defId, -1);
-			if (index < 0)
-			{
-				fail = ReferenceError::MissingTarget;
-				return;
-			}
-			if (onPath.contains(defId))
-			{
-				fail = ReferenceError::Cycle;
-				return;
-			}
-			onPath.insert(defId);
-			const DerivedCaseDefinition& def = defs.at(index);
-			for (const DerivedSourceRow& row : def.rows)
-			{
-				bool ok = false;
-				const double scale = row.scale.trimmed().toDouble(&ok);
-				if (!ok || !qIsFinite(scale))
-				{
-					fail = ReferenceError::InvalidScale;
-					break;
-				}
-				if (row.isDerived)
-				{
-					walk(row.derivedId, scale * multiplier, depth + 1);
-					if (fail != ReferenceError::None)
-						break;
-				}
-				else
-				{
-					ExpandedSource source;
-					source.caseName = row.name;
-					source.frameName = row.frame;
-					source.rowId = row.id;
-					source.frameId = row.frameId;
-					source.scale = scale * multiplier;
-					out->append(source);
-				}
-			}
-			onPath.remove(defId);
-		};
-		walk(definitionId, 1.0, 1);
-
-		if (fail != ReferenceError::None)
-		{
-			out->clear();
-			if (errorKind != nullptr)
-				*errorKind = fail;
-			return false;
 		}
+	}
+
+	QString mPostDerivedCaseStore::makeDerivedRowId(int defId, const QString& refRowId)
+	{
+		return QStringLiteral("derived:%1|%2").arg(defId).arg(refRowId);
+	}
+
+	bool mPostDerivedCaseStore::parseDerivedRowId(const QString& rowId, int* defId, QString* refRowId)
+	{
+		static const QString kPrefix = QStringLiteral("derived:");
+		if (!rowId.startsWith(kPrefix))
+			return false;
+		const int bar = rowId.indexOf(QLatin1Char('|'), kPrefix.size());
+		if (bar < 0 || bar + 1 >= rowId.size())
+			return false;
+		bool ok = false;
+		const int parsed = rowId.mid(kPrefix.size(), bar - kPrefix.size()).toInt(&ok);
+		if (!ok || parsed <= 0)
+			return false;
+		if (defId != nullptr)
+			*defId = parsed;
+		if (refRowId != nullptr)
+			*refRowId = rowId.mid(bar + 1);
 		return true;
+	}
+
+	QList<mPostDerivedCaseStore::DerivedSourceItem> mPostDerivedCaseStore::derivedSourceItems(
+		const QList<DerivedCaseDefinition>& defs, int editingId, bool langEn)
+	{
+		QList<DerivedSourceItem> items;
+		for (const DerivedCaseDefinition& def : defs)
+		{
+			DerivedSourceItem base;
+			base.defId = def.id;
+			base.name = def.name;
+
+			if (def.id == editingId)
+			{
+				DerivedSourceItem item = base;
+				item.rowId = makeDerivedRowId(def.id, QStringLiteral("current"));
+				item.frame = QString::fromUtf8("—");
+				item.state = DerivedSourceItem::State::Current;
+				items.append(item);
+				continue;
+			}
+			if (def.kind == DerivedCaseKind::Scalar)
+			{
+				DerivedSourceItem item = base;
+				item.rowId = makeDerivedRowId(def.id, QStringLiteral("0"));
+				item.frame = derivedKindFrameText(def.kind, langEn);
+				item.state = DerivedSourceItem::State::NotReferenceable;
+				items.append(item);
+				continue;
+			}
+			if (!def.configured || def.rows.isEmpty())
+			{
+				DerivedSourceItem item = base;
+				item.rowId = makeDerivedRowId(def.id, QStringLiteral("0"));
+				item.frame = (def.kind == DerivedCaseKind::Steps)
+					? QString::fromUtf8("—") : derivedKindFrameText(def.kind, langEn);
+				item.state = DerivedSourceItem::State::Unconfigured;
+				items.append(item);
+				continue;
+			}
+			if (def.kind == DerivedCaseKind::Steps)
+			{
+				const QString stepText = langEn ? QStringLiteral("Step %1") : QString::fromUtf8("第 %1 步");
+				int step = 0;
+				for (const DerivedSourceRow& row : def.rows)
+				{
+					DerivedSourceItem item = base;
+					item.rowId = makeDerivedRowId(def.id, row.id);
+					item.frame = stepText.arg(++step);
+					items.append(item);
+				}
+				continue;
+			}
+			DerivedSourceItem item = base;
+			item.rowId = makeDerivedRowId(def.id, QStringLiteral("0"));
+			item.frame = derivedKindFrameText(def.kind, langEn);
+			items.append(item);
+		}
+		return items;
 	}
 
 	QByteArray mPostDerivedCaseStore::serialize(int modelKey) const
@@ -328,6 +368,10 @@ namespace PostWindow
 				out << row.id << row.name << row.frame << row.scale
 					<< row.isDerived << qint32(row.derivedId) << qint32(row.frameId);
 			}
+			//Scalar 尾字段（kind 条件追加，2026-11-19）：老载荷无 kind=3 定义、
+			//自然不含尾字段，读写两侧条件对称，旧会话载荷往返不受影响
+			if (def.kind == DerivedCaseKind::Scalar)
+				out << qint32(def.scalarOp) << def.scalarValue;
 		}
 		return buffer;
 	}
@@ -361,6 +405,13 @@ namespace PostWindow
 				row.derivedId = derivedId;
 				row.frameId = frameId;
 				def.rows.append(row);
+			}
+			//Scalar 尾字段（与 serialize 的条件追加对称）
+			if (def.kind == DerivedCaseKind::Scalar)
+			{
+				qint32 scalarOp = 0;
+				in >> scalarOp >> def.scalarValue;
+				def.scalarOp = scalarOp;
 			}
 			parsed.append(def);
 		}

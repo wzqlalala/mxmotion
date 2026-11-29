@@ -39,6 +39,15 @@ namespace PostWindow
     inline constexpr int PostGlobalCoordinatePhyID = -1;
 
     //////////////////////////////////////////////////////////////////////////
+    // 文件坐标系节点 phyID（"坐标系"根下由结果文件带来的求解器坐标系，只读；2026-11-24）：
+    // 第 k 个 = PostFileCoordinatePhyIdBase - k（-1001、-1002 …），与全局节点的 -1、
+    // 用户系的面板记录 id（≥1）都不冲突。只读：不可编辑、不可改名、不可删除、无勾选框、
+    // 无右键菜单——各守卫按编号区间单点识别（isFileCoordinatePhyId）
+    //////////////////////////////////////////////////////////////////////////
+    inline constexpr int PostFileCoordinatePhyIdBase = -1001;
+    inline bool isFileCoordinatePhyId(int phyID) { return phyID <= PostFileCoordinatePhyIdBase; }
+
+    //////////////////////////////////////////////////////////////////////////
     // 父容器根 phyID → 工况ID 归一（单一收口点）：云图根（PostCloudRootPhyID）为纯容器
     // 非工况，结果数据注册在 -1 下。所有"从节点/父节点取工况"的消费点一律经此归一，
     // 不得各自手写 if——历史上漏归一已造成两批缺陷（合并漏改 11 处按钮失效、
@@ -64,6 +73,9 @@ namespace PostWindow
 
         mPostTreeItem* getParentItem() { return parent; }
 
+        // A2：勾选态写入（树重建回填用；交互态变更走 model setData）
+        void setCheckState(int state) { _checkState = state; }
+
         friend class mPostTreeModel;
     private:
         QString getBrowserTreePic(MxFunctions::BrowserTreeType type);
@@ -80,6 +92,8 @@ namespace PostWindow
         QString _text;
         int _status;
         QString _iconString;
+        // A2：勾选态（2=Qt::Checked；坐标系子节点轴符号显隐用，其余类型不消费）
+        int _checkState = 2;
 
         // 业务字段
         mItemKey key;
@@ -131,6 +145,10 @@ namespace PostWindow
         // 移除自身及其子节点
         bool removeTreeItem(mPostTreeItem* item);
         bool removeTreeChildrenItem(mPostTreeItem* parentItem);
+        // 移除自身及其子节点，绕过 removeRows 的保护节点守卫——仅限分支重建内部使用
+        // （文件坐标系节点随"坐标系"分支每次重建先移除再按模型目录重建）；对外的
+        // 删除路径一律走 removeTreeItem（文件系节点在其中被守卫拒绝）
+        bool removeTreeItemUnchecked(mPostTreeItem* item);
 
         // 后处理模型分组相关（非持久化，重建时按名称恢复）
         mPostTreeItem* addPostModelGroup(mPostTreeItem* groupRootItem, const QString& name, const QVector<int>& partIds, const QVector<QString>& partNames = QVector<QString>());
@@ -178,6 +196,7 @@ namespace PostWindow
         int m_nextSetItemId = 1;
         int _currentModelID = -1;
         bool _isSelectRenames = false;
+        bool _bypassRemoveGuard = false;   // removeTreeItemUnchecked 执行期间置位（见 cpp）
         int m_nextGroupID = 1;
     };
 }

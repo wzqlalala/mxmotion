@@ -25,13 +25,6 @@ class QFrame;
 
 namespace PostData
 {
-	class mPostDataBase;
-}
-
-namespace MIOFile
-{
-	class mIONativeFile;
-	class mIOVtkFile;
 }
 
 namespace PostWindow
@@ -54,12 +47,13 @@ namespace PostWindow
 	*
 	* 数据：工况/变量/分量/层取自当前后处理视口结果库（与云图面板同源）；
 	* 勾选按变量独立保存（原型 selectedByVariable 语义）。
- * 引擎链路：绘制=readTimeVarCurve 提取全部帧时间历程，经曲线模块对外门面
- * mCurveDocController::addCurveBatch 落图（枚举序同绘制选项下拉）。落点页
- * （"新视图页/现有曲线图"布局除外）=当前视图页绑定的曲线页（无则新建并绑定
- * +页名对齐——绑定使卡片登记挂到当前视图页）；绘制后经工厂 registerChartsOnPage
- * 静默登记（用户终态裁定：不自动显示——不占空格、不浮出、不动页布局，呈现集
- * 冻结不含新卡），显示时机完全由用户自行调整页面布局决定。
+ * 引擎链路：绘制=readTimeVarCurve
+ * 提取全部帧时间历程，经曲线模块对外门面 mCurveDocController::addCurveBatch
+ * 落图（枚举序同绘制选项下拉）。落点页（"新视图页/现有曲线图"布局除外）=当前
+ * 视图页绑定的曲线页（无则新建并绑定+页名对齐——绑定使卡片登记挂到当前
+ * 视图页）；绘制后经工厂 registerChartsOnPage 静默登记（用户终态裁定：不自动
+ * 显示——不占空格、不浮出、不动页布局，呈现集冻结不含新卡），显示时机完全
+ * 由用户自行调整页面布局决定。
 	*/
 	class MPOSTWINDOW_EXPORT mPostCurveExtractPanel : public mPanelBase
 	{
@@ -116,29 +110,25 @@ protected:
 	    _pickIds，绘制前调用；拾取条激活期间数据已逐次入库，getAllData 即全集） */
 	void harvestPickedIds();
 
-	/** 重建绘制目标树（仅"现有曲线图"绘制选项下可见；无页显示空态） */
-	void rebuildTargetTree();
+		/** 重建绘制目标树（仅"现有曲线图"绘制选项下可见；无页显示空态） */
+		void rebuildTargetTree();
 
 		/** 状态行（空文案整行收起） */
 		void setStatus(const QString& text);
 
-	/** 当前结果库（无后处理视口/数据时返回 nullptr） */
-	PostData::mPostDataBase* currentPostDB() const;
-
-	/** native/vtk 数据逐帧提取时间历程（查询面板四分支协议前置两支）：帧×key
-	    readVarDatas→getComponeValues 层平均摊平，按拾取 id 组装 cname→(X=帧时间,Y)；
-	    某帧缺值不占位（各曲线点数独立）；至少产出一条曲线返回 true */
-	bool extractCurvesByFrame(const QString& var, const QList<MIOFile::CurveKey>& keys,
-		MIOFile::mIONativeFile* nativeReader, MIOFile::mIOVtkFile* vtkReader,
-		QStringList& cnames, QHash<QString, QPair<QVector<double>, QVector<double>>>& curves);
-
-	/** 结果库变化（导入/切视口）后的全量刷新：工况→变量→表→拾取 */
+		/** 结果库变化（导入/切视口）后的全量刷新：工况→变量→表→拾取 */
 	void refreshFromResultData();
 
-	/** 取变量分量表；旧版 mxdb0 导入链个别变量 _compoNames 空而 _nCompo>0（按名
-	    索引的一切读取落空——分量表空/取值被拦），此况合成 C0..Cn 写回库内帧信息
-	    后重取（convertFrameVariables 新链同款兜底名） */
+	/** 取变量分量表；查序=metadata 优先→GUI 缓存兜底（P4-b T2 换源改道）：
+	    旧版 mxdb0 导入链个别变量 _compoNames 空而 _nCompo>0（按名索引的一切
+	    读取落空——分量表空/取值被拦），旧链此况把合成 C0..Cn 写回库内帧信息
+	    后重取（convertFrameVariables 新链同款兜底名）；新链不再改库，合成名
+	    落面板缓存 _synthCompoNames，后续同变量直接命中 */
 	QStringList composOfVariable(const QString& var);
+
+	/** 取变量层表（q 条目 layerNames 摊平首见去重；帧锚=首个含该变量的
+	    活跃帧，与旧 getVariableLayer"全帧扫描首帧命中"同口径） */
+	QStringList layersOfVariable(const QString& var);
 
 	/** 绘制落点页（"当前页"）保障：当前视图页已绑定的曲线页（页对齐反查）；
 	    无绑定页时新建曲线页并绑定到当前视图页+页名对齐视图页名（NVH
@@ -176,12 +166,17 @@ private slots:
 		QLabel*								_statusLabel = nullptr;
 
 		//当前结果库与变量上下文
-		QPointer<PostData::mPostDataBase>	_postDB;
 		QString								_curVariable;
 
-		//勾选状态按变量独立保存（原型 selectedByVariable 语义）
-		QHash<QString, QSet<QString>>		_checkedCompoByVar;
-		QHash<QString, QSet<QString>>		_checkedLayerByVar;
+	//勾选状态按变量独立保存（原型 selectedByVariable 语义）
+	QHash<QString, QSet<QString>>		_checkedCompoByVar;
+	QHash<QString, QSet<QString>>		_checkedLayerByVar;
+
+	//分量名兜底缓存（P4-b T2 兜底写改道落点）：变量名→合成分量名表
+	//（C0..Cn[+Mag 规则]）。旧链此况直接写回 db _frameVars；新链 q 元数据是
+	//搬运快照、写回无落点，改存面板内，结果库切换/重导入时随 _postDB 刷新
+	//作废（refreshFromResultData 清空）
+	QHash<QString, QStringList>			_synthCompoNames;
 
 	//变量对象类型（getVariableType：1=单元，其余=节点）
 	bool								_curVarElement = false;

@@ -3,15 +3,15 @@
 //BasicData
 #include "mMeshData.h"
 //Mesh
-#include <MeSurfaceWrap/Foundation/Mesh/FaceIndexedMesh.h>
-#include <MeSurfaceWrap/Foundation/Mesh/RadialHalfedgeMesh.h>
-#include <MeSurfaceWrap/Foundation/Surface/SurfaceModel.h>
-#include <MeSurfaceWrap/Foundation/Surface/SurfaceFeatureState.h>
-#include <MeSurfaceWrap/PostProcess/Remeshing/DenseRemesher.h>
-#include <MeSurfaceWrap/PostProcess/Remeshing/SurfaceRemesher.h>
-#include <MeSurfaceWrap/PreProcess/Build/SurfaceBuild.h>
-#include <MeSurfaceWrap/PreProcess/Repair/SurfaceRepair.h>
-#include <MeSurfaceWrap/PreProcess/Repair/SurfaceRepairOptions.h>
+#include <MeMeshModel/FaceIndexedMesh.h>
+#include <MeMeshTopology/RadialHalfedgeMesh.h>
+#include <MeSurfaceProcess/Model/SurfaceModel.h>
+#include <MeSurfaceProcess/Model/SurfaceFeatureState.h>
+#include <MeSurfaceProcess/Model/Remeshing/SurfaceRemeshAdapter.h>
+#include <MeReMesh/Incremental/SurfaceRemesher.h>
+#include <MeSurfaceProcess/Model/Build/SurfaceBuild.h>
+#include <MeSurfaceProcess/Repair/SurfaceRepair.h>
+#include <MeSurfaceProcess/Repair/SurfaceRepairOptions.h>
 //Mech
 #include "mMeshPanel.h"
 #include "mSTLRemeshPanel.h"
@@ -27,7 +27,31 @@
 #include <QSlider>
 #include <QSpinBox>
 
-using namespace me::surface;
+//【MeGrid dev】me::surface 命名空间已扁平化进 me::。本文件只引入实际使用的名字，不做整命名空间展开，
+//避免 me:: 下 generate / build 等常见名与本仓同名符号冲突。
+using me::DenseRemeshDisposition;
+using me::FaceIndexedMesh;
+using me::RadialHalfedgeMesh;
+using me::RemeshOptions;
+using me::SurfaceDeterministicCleanupRepairOptions;
+using me::SurfaceDiagnostics;
+using me::SurfaceFeatureState;
+using me::SurfaceIssueSeverity;
+using me::SurfaceModel;
+using me::SurfaceModelBatchRemeshResult;
+using me::SurfaceModelRemeshCandidate;
+using me::SurfaceModelRemeshFeatureRequest;
+using me::SurfaceModelRemesher;
+using me::SurfaceRemesher;
+using me::SurfaceDetectionReport;
+using me::SurfaceRepairContext;
+using me::SurfaceRepairState;
+using me::SurfaceStatus;
+using me::TopologyDiagnostics;
+using me::TopologyEdgeId;
+using me::TopologyStatus;
+using me::build_surface_mesh;
+using me::repair_deterministic_cleanup;
 using namespace MechPreData;
 using namespace MeshPanelData;
 
@@ -262,7 +286,7 @@ namespace MechMainWindow
         // 创建预处理工作区（MxMech 直接读入的 STL 常含重复顶点、退化面、非流形边等缺陷，
         // 而 DenseRemesher 要求输入为"可信流形三角网格"。先经过 build_surface_mesh + 确定性清理，
         // 把脏输入修复到满足 Dense 前置条件，与 MeGrid 的加载流程保持一致。）
-        SurfacePreprocessWorkspace model;
+        SurfaceModel model;
         SurfaceDiagnostics diagnostics;
         SurfaceStatus status;
 
@@ -296,7 +320,12 @@ namespace MechMainWindow
             cleanupOpts.remove_zero_area_faces   = true;
             cleanupOpts.remove_duplicate_faces   = true;
             cleanupOpts.remove_isolated_vertices = true;
-            repair_deterministic_cleanup(model, cleanupOpts, &diagnostics);
+            // dev：修复函数借用 SurfaceRepairContext（模型 + 持续修复状态 + 检测证据），
+            // 后两者为本次调用持有的局部对象（构造时自动绑定模型身份）。
+            SurfaceRepairState repairState;
+            SurfaceDetectionReport repairReport;
+            SurfaceRepairContext repairContext(model, repairState, repairReport);
+            repair_deterministic_cleanup(repairContext, cleanupOpts, &diagnostics);
         }
 
         // 重剖分参数：目标边长取界面输入的网格尺寸
@@ -321,10 +350,10 @@ namespace MechMainWindow
         options.constraints.preserve_constrained = true;
         options.constraints.reject_non_manifold  = true;
 
-        DenseBatchFeatureRequest features;
+        SurfaceModelRemeshFeatureRequest features;
         features.dihedral_threshold_degrees = m_dihedralAngle;     // 二面角阈值（面板滑块输入）
 
-        DenseBatchRemeshResult result = DenseRemesher{}.remesh_batch(model, options, features); // 进行重剖分
+        SurfaceModelBatchRemeshResult result = SurfaceModelRemesher{}.remesh_batch(model, options, features); // 进行重剖分
 
         // 失败时回退到 SurfaceRemesher（普通 PMP 风格重网格），对脏输入更宽容
         if (!result.ok())
@@ -343,7 +372,7 @@ namespace MechMainWindow
             cleanupOpts.remove_isolated_vertices = true;
 
             // SurfaceRemesher 直接操作拓扑，需要重新构建工作模型
-            SurfacePreprocessWorkspace fallbackModel;
+            SurfaceModel fallbackModel;
             SurfaceDiagnostics fallbackDiag;
             SurfaceStatus fallbackStatus;
             if (!build_surface_mesh(indexedMesh, fallbackModel, &fallbackDiag, &fallbackStatus) || !fallbackStatus.ok())
@@ -352,7 +381,12 @@ namespace MechMainWindow
                 mGlobalSignals::getInstance()->outputMessageSig(MxFunctions::ErrorMessage, QString("网格拓扑构建失败：%1").arg(reason), true);
                 return;
             }
-            repair_deterministic_cleanup(fallbackModel, cleanupOpts, &fallbackDiag);
+            // dev：修复函数借用 SurfaceRepairContext（模型 + 持续修复状态 + 检测证据），
+            // 后两者为本次调用持有的局部对象（构造时自动绑定模型身份）。
+            SurfaceRepairState repairState;
+            SurfaceDetectionReport repairReport;
+            SurfaceRepairContext repairContext(fallbackModel, repairState, repairReport);
+            repair_deterministic_cleanup(repairContext, cleanupOpts, &fallbackDiag);
 
             // 普通重网格使用相同的参数，但不强制 allow_feature_rediscretization
             RemeshOptions fallbackOptions = options;
@@ -373,10 +407,10 @@ namespace MechMainWindow
 
             // 将结果写入与 Dense 路径一致的输出结构
             result.disposition = DenseRemeshDisposition::CandidateReady;
-            result.algorithm   = std::move(fallbackResult);
-            DenseRemeshCandidate candidate;
-            candidate.topology      = std::move(fallbackModel.topology);
-            candidate.features      = std::move(fallbackModel.features);
+            result.execution   = std::move(fallbackResult);
+            SurfaceModelRemeshCandidate candidate;
+            // dev：topology 与 features 同属 SurfaceModel，整体移入候选（SurfaceModel 不可拷贝）
+            candidate.model         = std::move(fallbackModel);
             candidate.feature_state = SurfaceFeatureState{};
             result.output           = std::move(candidate);
         }
@@ -384,7 +418,7 @@ namespace MechMainWindow
         // 失败原因检测（Dense 和回退路径共用）
         if (!result.ok())
         {
-            QString reason = QString::fromStdString(result.algorithm.status.message);
+            QString reason = QString::fromStdString(result.execution.status.message);
             if (reason.isEmpty())
             {
                 reason = QStringLiteral("未知原因");
@@ -399,11 +433,11 @@ namespace MechMainWindow
         }
 
         // 获取结果网格
-        const RadialHalfedgeMesh& result_mesh = result.output->topology;
+const RadialHalfedgeMesh& result_mesh = result.output->model.topology;
 
         // 将结果网格转换为一个新部件
         FaceIndexedMesh out;
-        SurfaceStatus outStatus;
+        TopologyStatus outStatus;
         if (!result_mesh.to_mesh(out, nullptr, &outStatus) || !outStatus.ok())
         {
             QString reason = QString::fromStdString(outStatus.message);
@@ -518,9 +552,10 @@ namespace MechMainWindow
         }
 
         // 半边拓扑 + 二面角特征检测
+        // dev：RadialHalfedgeMesh::from_mesh 为拓扑层接口，诊断/状态类型为 TopologyDiagnostics / TopologyStatus。
         SurfaceModel model;
-        SurfaceDiagnostics diagnostics;
-        SurfaceStatus status;
+        TopologyDiagnostics diagnostics;
+        TopologyStatus status;
         if (!RadialHalfedgeMesh::from_mesh(indexedMesh, model.topology, &diagnostics, &status) || !status.ok())
         {
             QString reason = QString::fromStdString(status.message);
@@ -540,7 +575,7 @@ namespace MechMainWindow
         // 特征边（局部顶点索引对）-> 真实节点ID对
         const auto& edges = model.topology.edges();
         std::vector<MeshSelectInfoData> selectData;
-        for (SurfaceEdgeId edgeId : model.features.feature_edges)
+        for (TopologyEdgeId edgeId : model.features.feature_edges)
         {
             const auto& edge = edges[edgeId];
             if (!edge.alive)

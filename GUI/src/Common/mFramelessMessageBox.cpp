@@ -1,5 +1,6 @@
 #include "mFramelessMessageBox.h"
 
+#include "mFramelessWindowHelper.h"
 #include "ThemeManager.h"
 #include "UiMetrics.h"
 #include "UiPalette.h"
@@ -145,19 +146,23 @@ namespace MechMainWindow
 		, _prototypeStyle(prototypeStyle)
 		, _convertInputStyle(convertInputStyle)
 	{
-		setWindowFlags(windowFlags() | Qt::WindowStaysOnTopHint);
+		// 不带 WindowStaysOnTopHint（2026-11-24 用户裁定）：全局置顶会压住
+		// 其它软件的窗口；层级=父窗归属+存活期摘本应用置顶窗（见 execute）
 		setWindowTitle(title);
 		// 提示/警告窗不画标题栏下分隔线（普通弹窗保留）——三形态一致
 		setTitleBarSeparatorVisible(false);
+		// 三形态一致只留关闭键（2026-11-26 用户裁定：提示/警告小窗无最大化，
+		// 通用形态此前随窗口头默认档留最大化键，与固定小窗定位不符）；
+		// 双击标题栏最大化与拖顶吸附由 setCloseOnly 一并禁掉
+		setTitleBarCloseOnly(true);
 		if (_prototypeStyle || _convertInputStyle)
 		{
-			// 原型形态（当前仅曲线切换确认框启用）：标题栏 M 标 + 只留关闭键 +
+			// 原型形态（当前仅曲线切换确认框启用）：标题栏 M 标 +
 			// 高 34（原型标题带 51÷1.5——供图系 1.5× 放大稿，真机目标 400×156，
 			// 用户 2026-11-04 确认）+ 白卡家族常数（logo 14×16 防满盒巨标、
 			// 标题 13px/600）。转换设置形态（getConvertCount）同族常数、标题带
 			// 自带档 62（2026-11-06 新原型实测，见 kConvert* 常数组注）。
 			setWindowIcon(QIcon(QStringLiteral(":/mMainWidgets/Icon/logo.png")));
-			setTitleBarCloseOnly(true);
 			setTitleBarHeight(_convertInputStyle ? kConvertTitleBarHeight : 34);
 			setTitleBarIconSize(QSize(14, 16));
 			setTitleBarFont(13, 600);
@@ -171,8 +176,8 @@ namespace MechMainWindow
 				setTitleBarLayoutCompact(kBannerPadL, 5);
 			setTitleBarDialogFlatClose(true);
 		}
-		// 通用形态（默认，全工程调用点）：标题栏随窗口头默认档（高 28、三键、
-		// 无窗口图标）＝改造前样貌
+		// 通用形态（默认，全工程调用点）：标题栏随窗口头默认档（高 28、
+		// 只留关闭键——2026-11-26 起三形态一致、无窗口图标）
 		if (_convertInputStyle)
 			buildConvertContent(text, buttons, defaultButton);
 		else if (_prototypeStyle)
@@ -469,29 +474,53 @@ namespace MechMainWindow
 		{
 			// 原型/转换设置形态固定尺寸：宽=各自外框（确认框 400、转换设置 482，
 			// 各随自家原型 2026-11-04/2026-11-06 供图），高按最终内容 sizeHint
-			// （getInt/转换设置 的输入框在构造后才接入或设值，统一在此定死）；
-			// 配合 Helper 的固定窗判定，窗口边缘无缩放热区。通用形态不定死尺寸
-			// （沿用改造前由布局自然撑出的大小）
+			// （getInt/转换设置 的输入框在构造后才接入或设值，统一在此定死）
 			const int outerW = (_convertInputStyle ? kConvertContentWidth : kContentWidth) + 2;
 			setFixedSize(QSize(outerW, sizeHint().height()));
 		}
-		// 模态期间置顶（两形态共用）：PostCurve 弹窗族（打开曲线/模板曲线/
-		// 图层管理等）统一带 WindowStaysOnTopHint 常驻置顶，而应用模态只禁
-		// 输入不改层级——提示框会被其覆盖成"盖着点不了"的假死（2026-11-05
-		// 用户实报：切换确认框被打开曲线弹窗盖住）。置顶仅本框存活期（静态
-		// 接口栈上构造，exec 返回即析构，无需复原）；show 前置 flag，免句柄重建
-		setWindowFlag(Qt::WindowStaysOnTopHint, true);
-		// 相对父窗居中；父窗不可见（如临时 new 的孤儿 parent）时按鼠标所在屏居中
+		else
+		{
+			// 通用形态固定尺寸（2026-11-26 用户裁定：提示/警告小窗不可拖缘
+			// 拉伸）：锁自然 sizeHint——与改造前 show 时由布局撑出的尺寸一致，
+			// 仅去掉用户缩放；配合 Helper 的固定窗判定（min==max），窗口边缘
+			// 无缩放热区
+			setFixedSize(sizeHint());
+		}
+		// 模态（2026-11-24 用户裁定显式模态）：exec 自身即模态循环，这里再
+		// 显式声明应用模态——全应用禁输入，不依赖 QDialog::exec 对未声明
+		// 模态的内部升级口径
+		setWindowModality(Qt::ApplicationModal);
+		// 层级（2026-11-24 用户裁定，取代 2026-11-05 的全局置顶档）：不再
+		// WindowStaysOnTopHint——全局置顶会压住其它软件的窗口（软件 a/提示框
+		// b/其它软件 c 时 b 浮在 c 之上）。改走原生模态形态：窗口归父窗所有，
+		// 仅高于父窗、可被其它软件盖住；本应用自己的置顶窗族（PostCurve 打开
+		// 曲线/模板曲线/图层管理等）存活期摘置顶防"盖住模态框点不了"假死
+		// （11-05 实报场景由 TopmostSuspension 接管，exec 返回即恢复——静态
+		// 接口栈上构造，无需手动复原）
+		// 定位（弹窗中心=宿主窗中心）：优先父窗链顶窗；孤儿 parent（如临时
+		// new 的 QWidget）改挂当前激活窗（主窗）名下——顺带补上原生窗口
+		// 归属，主窗盖不住本框；仍不可见时按鼠标所在屏居中
 		QWidget* host = parentWidget() ? parentWidget()->window() : nullptr;
+		if (!host || !host->isVisible())
+		{
+			if (QWidget* active = QApplication::activeWindow())
+			{
+				setParent(active, windowFlags());
+				host = active;
+			}
+		}
 		if (host && host->isVisible())
 			move(host->geometry().center() - QPoint(width() / 2, height() / 2));
 		else if (QScreen* scr = QGuiApplication::screenAt(QCursor::pos()))
 			move(scr->availableGeometry().center() - QPoint(width() / 2, height() / 2));
 
-		show();
-		raise();
-		activateWindow();
-		exec();
+		{
+			FramelessWindowHelper::TopmostSuspension suspension(this);
+			show();
+			raise();
+			activateWindow();
+			exec();
+		}
 		return _result;
 	}
 
@@ -552,7 +581,8 @@ namespace MechMainWindow
 			QMessageBox::NoButton, prototypeStyle);
 		const int count = applyStringButtons(box._buttonBox, button0Text, button1Text, button2Text,
 			defaultButtonNumber, prototypeStyle);
-		// Esc 未点任何按钮即退出：返回值取 escape 序号（与 QMessageBox 语义一致）
+		// Esc/✕ 未点任何按钮即退出：返回值取 escape 序号（须传取消/安全位，
+		// 见头文件注；对应 QMessageBox "Esc 激活 escape 按钮"语义）
 		box._result = static_cast<QMessageBox::StandardButton>(escapeButtonNumber);
 		return static_cast<int>(box.execute(count));
 	}
@@ -570,7 +600,8 @@ namespace MechMainWindow
 			QMessageBox::NoButton, prototypeStyle);
 		const int count = applyStringButtons(box._buttonBox, button0Text, button1Text, button2Text,
 			defaultButtonNumber, prototypeStyle);
-		// Esc 未点任何按钮即退出：返回值取 escape 序号（与 QMessageBox 语义一致）
+		// Esc/✕ 未点任何按钮即退出：返回值取 escape 序号（须传取消/安全位，
+		// 见头文件注；对应 QMessageBox "Esc 激活 escape 按钮"语义）
 		box._result = static_cast<QMessageBox::StandardButton>(escapeButtonNumber);
 		return static_cast<int>(box.execute(count));
 	}
@@ -588,7 +619,8 @@ namespace MechMainWindow
 			QMessageBox::NoButton, prototypeStyle);
 		const int count = applyStringButtons(box._buttonBox, button0Text, button1Text, button2Text,
 			defaultButtonNumber, prototypeStyle);
-		// Esc 未点任何按钮即退出：返回值取 escape 序号（与 QMessageBox 语义一致）
+		// Esc/✕ 未点任何按钮即退出：返回值取 escape 序号（须传取消/安全位，
+		// 见头文件注；对应 QMessageBox "Esc 激活 escape 按钮"语义）
 		box._result = static_cast<QMessageBox::StandardButton>(escapeButtonNumber);
 		return static_cast<int>(box.execute(count));
 	}

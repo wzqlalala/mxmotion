@@ -66,6 +66,7 @@
 #include <QDebug>
 
 //#include"MeshMessage.h"
+#include "mViewportManager.h"
 #include "mGeoManager.h"
 //#include "mGeometricFeatureAttribute.h" //【OCC迁移·链A续清配套】命名空间级 CalculateGeometricAttr 显式自含（原经 mGeoManager.h 传递） //【OCC摘除·S10/P0-1】调用已切 engine().geoCalculate() 同语法视图
 //Render
@@ -85,8 +86,8 @@
 //using namespace MMeshView;
 using namespace MBasicFunction;
 using namespace MeshPanelData;
-using namespace MechElementData;
-using namespace MechModelData;
+using namespace ElementData;
+using namespace ModelData;
 using namespace MechMainWindow;
 
 namespace
@@ -129,10 +130,7 @@ namespace MGUIMesh
 	}
 	void mMeshThread::slot_createMeshAuto()
 	{
-		if (getCVM->getPreRenderWidget() == nullptr)
-			return;
-
-		MechModelData::mModelData* modelData = getCVM->getModelData();
+		ModelData::mModelData* modelData = getCVM->getModelData();
 		if (!modelData)
 		{
 			mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(false);
@@ -321,7 +319,7 @@ namespace MGUIMesh
 	void mMeshThread::slot_createMeshByPartId(vector<int> partIds)
 	{
 		/* 3. 同步剖分：保证实体被装进 _meshEntity */
-		MechModelData::mModelData* modelData = getCVM->getModelData();
+		ModelData::mModelData* modelData = getCVM->getModelData();
 		mMeshData* meshdata = modelData->getMeshData();
 
 		auto geoDatabase = getCVM->getModelData()->getGeoData();
@@ -491,7 +489,7 @@ namespace MGUIMesh
         QString order = getCVM->getModelData()->getManager<mMeshPanelManager>(Physical_MeshPanel).getMeshPanelData(id)->getMeshOrder();
 
 		// 获取modeldata和meshdata
-		MechModelData::mModelData* modelData = getCVM->getModelData();
+		ModelData::mModelData* modelData = getCVM->getModelData();
 		mMeshData* meshdata = modelData->getMeshData();
 		MGeoData::GeoDataBase* geoDatabase = modelData->getGeoData();
 
@@ -686,12 +684,41 @@ namespace MGUIMesh
 		}
 		else if (dim == 3)
 		{
-			for (auto id : geoIds)
-			{
+            for (auto id : geoIds)
+            {
                 //【OCC摘除·S9】旧栈 set 反查退役（恒 null 解引用崩溃隐患），改 GN 部件名
                 auto name = MGeoNeutralQuery::partNameByGeoId((getCVM ? getCVM->getModelData()->getGeoManager() : nullptr), 3, id);
-				meshdata->deleteMeshPart(name);
-			}
+                //meshdata->deleteMeshPart(name);
+            //
+            }
+
+            // 收集 geoIds 下每个实体包含的几何面、几何边编号
+            std::set<int> solidFaceIds;
+            std::set<int> solidEdgeIds;
+            for (auto id : geoIds)
+            {
+                auto itSolid = meshdata->getMeshEntity()->m_idToGSolid.find(id);
+                if (itSolid == meshdata->getMeshEntity()->m_idToGSolid.end() || !itSolid->second)
+                {
+                    continue;
+                }
+                for (auto face : itSolid->second->getface())
+                {
+                    if (!face)
+                    {
+                        continue;
+                    }
+                    solidFaceIds.insert(face->getGeoTag());
+                    for (auto edge : face->getEdgesOfGeoFaces())
+                    {
+                        if (edge)
+                        {
+                            solidEdgeIds.insert(edge->getGeoTag());
+                        }
+                    }
+                }
+            }
+            meshdata->deleteElementByGeoSolid(geoIds, solidFaceIds, solidEdgeIds);
 		}
 		else if (dim == 1)
 		{
@@ -850,7 +877,7 @@ namespace MGUIMesh
         //获取所有子节点参数表
         getAllMeshParamMap();
 		//判断三维实体与面的MeshShapeType是否冲突
-		MechModelData::mModelData* modelData = getCVM->getModelData();
+		ModelData::mModelData* modelData = getCVM->getModelData();
 		mMeshData* meshdata = modelData->getMeshData();
 		MeshEntity* mesh_entity = meshdata->getMeshEntity();
 		mesh_entity->buildGeoIdMap();
@@ -1021,28 +1048,8 @@ namespace MGUIMesh
             getAndSplitMeshIDsByDimTest(3, meshGeoId_solid);
         }
 
-        // 收集所有被剖分影响的部件ID
-        set<int> partSet;
-        for (auto id : meshGeoId_line)
-        {
-            partSet.insert(meshdata->getPartIdByGeoEdge(id));
-        }
-        for (auto id : meshGeoId_face)
-        {
-            partSet.insert(meshdata->getPartIdByGeoFace(id));
-        }
-        for (auto id : meshGeoId_solid)
-        {
-            partSet.insert(meshdata->getPartIdByGeoSolid(id));
-        }
-        vector<int> partIds;
-        for (auto id : partSet)
-        {
-            partIds.push_back(id);
-        }
-
         //mBrowserWindow::getInstance()->getBrowserTree()->updateMeshStatus();
-  emit done("OK", partIds);
+		emit done("OK");
 	}
 
 	void mMeshThread::slot_createMesh1()
@@ -1050,7 +1057,7 @@ namespace MGUIMesh
 		//生成网格
 		double size = getCVM->getModelData()->getManager<mMeshPanelManager>(Physical_MeshPanel)._globalSize;
 		/* 3. 同步剖分：保证实体被装进 _meshEntity */
-		MechModelData::mModelData* modelData = getCVM->getModelData();
+		ModelData::mModelData* modelData = getCVM->getModelData();
 		mMeshData* meshdata = modelData->getMeshData();
 
 		auto geoDatabase = getCVM->getModelData()->getGeoData();
@@ -1099,8 +1106,6 @@ namespace MGUIMesh
 
 	void mMeshThread::slot_createMeshAutoAdapt(int dim, const std::set<int>& geo_ids, MeshParam mesh_param)
 	{
-		if (geo_ids.size() == 0)
-		return;
 		
 		if (geo_ids.size() == 0)
 			return;
@@ -3250,7 +3255,7 @@ namespace MGUIMesh
 
 
         // 获取modeldata和meshdata
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         mMeshData* meshdata = modelData->getMeshData();
 
         // 获取之前一键剖分完成的几何ID
@@ -4556,7 +4561,7 @@ namespace MGUIMesh
     {
         // 所有异常分支都必须 emit done，否则批处理 worker 永远收不到终态信号，
         // 后续任务（t2 等）将一直滞留待派发队列，表现为批量流程卡死
-        MechModelData::mModelData* modelData = getCVM->getModelData();
+        ModelData::mModelData* modelData = getCVM->getModelData();
         if (!modelData)
         {
             emit done("NoModelData");

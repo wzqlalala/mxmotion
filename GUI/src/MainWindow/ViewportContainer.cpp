@@ -1,7 +1,8 @@
 #include "ViewportContainer.h"
 #include "ViewportWidget.h"
 #include "ViewportLayoutEngine.h"
-#include "ViewportLayouts.h"
+#include "mViewBrowserWindow.h"
+#include "mViewportModelManager.h"
 #include <QPainter>
 #include <QMouseEvent>
 #include <QDebug>
@@ -346,9 +347,8 @@ void ViewportContainer::resizeEvent(QResizeEvent* event)
     QList<int> visibleIDs;
     for (int id : _laidOutViewportIDs) {
         //防御性过滤：布局后若有视口被删除（树会立即驱动新布局刷新，此处仅兜底）
-        // The layout still owns this slot when an ancestor is hidden, for
-        // example while sizing a newly opened page or an inactive project.
-        if (_viewports.contains(id) && _layoutShownViewportIDs.contains(id)) {
+        auto* viewport = _viewports.value(id);
+        if (viewport && viewport->isVisible()) {
             visibleIDs.append(id);
         }
     }
@@ -378,9 +378,11 @@ void ViewportContainer::mousePressEvent(QMouseEvent* event)
 
 void ViewportContainer::onViewportFocusIn(int viewportID)
 {
-    //先走正常激活（变化时全链联动）；随后总是广播用户聚焦——同ID早退的
-    //点击没有激活信号，菜单模式等上下文消费方靠它显式跟随（同模式下幂等）
-    setActiveViewport(viewportID);
+    //点击视口走统一入口（2026-11-26 视口上下文恢复 D3/D11）：与视图页双击同一套
+    //上下文恢复逻辑；同ID（点击已激活视口）不发切换包络，激活早退语义不变。
+    //随后总是广播用户聚焦——同ID点击没有激活信号，菜单模式等上下文消费方靠它
+    //显式跟随（同模式下幂等）
+    VMManager->activateViewportByUser(viewportID, false);
     emit sig_viewportUserFocused(viewportID);
 }
 

@@ -1,9 +1,8 @@
 ﻿#include "mPostAnimationMenuWidget.h"
 
 //Post
-#include "mPostDataBase.h"
+#include "mPostCorpusUiHelpers.h"   // qDbByName/qCurrentPostDb 过渡折回（X1 1c；1d 末随 db 消亡）
 #include "mPostDataManager.h"
-#include "mPostOneFrameRendData.h"
 
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/data/IPostRenderDataProxy.h"
@@ -11,7 +10,6 @@
 #include "mxr/data/IPostRenderDataProxy.h"
 #include "mxr/view/REBUILD_PostRend.h"
 #include "mxr/view/REBUILD_PostRender.h"
-#include "mPostRigidWallData.h"
 #include "mxr/view/REBUILD_PostModelRender.h"
 
 //PreData
@@ -23,10 +21,11 @@
 
 //CustomTooltip
 #include "mCustomTooltip.h"
-#include "mOtherFunction.h"
+#include "mOtherFunction.h"
+using namespace PostData;
+
 
 using namespace MechPreData;
-using namespace PostData;
 using namespace MechCommon;
 
 namespace PostWindow
@@ -78,108 +77,8 @@ namespace PostWindow
 		if (postRender == nullptr) return;
 
 		QString postname = postRend->getPostDataName();
-		mPostDataBase* postDB = getCVM->getModelData()->getManager<mPostDataManager>(Physical_Post).getPostDatabase(postname);
-		if (postDB == nullptr)
-			return;
-
-		mPostGUIData* guidata = getCVM->getGUIDataByPostRender(postRend);
-		if (guidata == nullptr)
-			return;
-
-		_btnPlay->blockSignals(true);
-		_btnFirst->blockSignals(true);
-		_btnPrevious->blockSignals(true);
-		_btnNext->blockSignals(true);
-		_btnLast->blockSignals(true);
-		_comboRange->blockSignals(true);
-		_checkLoopPlay->blockSignals(true);
-		_sliderRate->blockSignals(true);
-		_lineEditRate->blockSignals(true);
-		if (_checkHideFailedElement != nullptr)
-			_checkHideFailedElement->blockSignals(true);
-
-		if (guidata->_generateAnimate)
-		{
-			if (guidata->_aniIsStart)
-			{
-				_btnPlay->setChecked(true);
-				_btnPlay->setIcon(QIcon(":/mMainWidgets/Icon/post/zanting.png"));
-				_btnPlay->setText(QString("暂停"));
-				_btnPlay->installEventFilter(new TooltipInstaller("暂停",
-					QPixmap(":/mMainWidgets/Icon/post/zanting.png"),
-					"暂停播放动画。", 200, _btnPlay));
-				_btnFirst->setEnabled(false);
-				_btnPrevious->setEnabled(false);
-				_btnNext->setEnabled(false);
-				_btnLast->setEnabled(false);
-				_btnPlay->setEnabled(true);
-				_comboRange->setEnabled(false);
-				_checkLoopPlay->setEnabled(false);
-				_sliderRate->setEnabled(false);
-				_lineEditRate->setEnabled(false);
-				if (_checkHideFailedElement != nullptr)
-					_checkHideFailedElement->setEnabled(false);
-			}
-			else
-			{
-				_btnPlay->setChecked(false);
-				_btnPlay->setIcon(QIcon(":/mMainWidgets/Icon/post/kaishi.png"));
-				_btnPlay->setText(QString("开始"));
-				_btnPlay->installEventFilter(new TooltipInstaller("开始",
-					QPixmap(":/mMainWidgets/Icon/post/zanting.png"),
-					"开始播放动画。", 200, _btnPlay));
-				_btnFirst->setEnabled(true);
-				_btnPrevious->setEnabled(true);
-				_btnNext->setEnabled(true);
-				_btnLast->setEnabled(true);
-				_btnPlay->setEnabled(true);
-				_comboRange->setEnabled(true);
-				_checkLoopPlay->setEnabled(true);
-				_sliderRate->setEnabled(true);
-				_lineEditRate->setEnabled(true);
-				if (_checkHideFailedElement != nullptr)
-					_checkHideFailedElement->setEnabled(true);
-			}
-			_btnExportVideo->setEnabled(true);
-			_btnCustomVideo->setEnabled(true);
-		}
-		else
-		{
-			_btnFirst->setEnabled(false);
-			_btnPrevious->setEnabled(false);
-			_btnNext->setEnabled(false);
-			_btnLast->setEnabled(false);
-			_btnPlay->setEnabled(false);
-			_comboRange->setEnabled(false);
-			_checkLoopPlay->setEnabled(false);
-			_sliderRate->setEnabled(false);
-			_lineEditRate->setEnabled(false);
-			_btnExportVideo->setEnabled(false);
-			_btnCustomVideo->setEnabled(false);
-			if (_checkHideFailedElement != nullptr)
-				_checkHideFailedElement->setEnabled(false);
-		}
-
-
-		_comboRange->setCurrentText(guidata->_aniEveryRange);
-		_checkLoopPlay->setChecked(guidata->_aniLoopPlay);
-		_sliderRate->setValue(guidata->_aniFrameRate);
-		_lineEditRate->setText(MxFunctions::mNumberToString(guidata->_aniFrameRate));
-
-		_btnPlay->blockSignals(false);
-		_btnFirst->blockSignals(false);
-		_btnPrevious->blockSignals(false);
-		_btnNext->blockSignals(false);
-		_btnLast->blockSignals(false);
-		_comboRange->blockSignals(false);
-		_checkLoopPlay->blockSignals(false);
-		_sliderRate->blockSignals(false);
-		_lineEditRate->blockSignals(false);
-		if (_checkHideFailedElement != nullptr)
-		{
-			_checkHideFailedElement->setChecked(guidata->_aniHideFailedElement);
-			_checkHideFailedElement->blockSignals(false);
-		}
+		// X1 件2（mPostDataBase 退役）：db 折回 qDbByName 自 1d-D 笔2 起恒空，本函数实际恒走下方早退；早退后的旧链死体随类型退役清除，行为与清理前逐位一致。
+		return;
 	}
 
 	void mPostAnimationMenuWidget::pauseAnimation()

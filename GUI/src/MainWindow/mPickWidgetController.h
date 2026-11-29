@@ -1,10 +1,6 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 
-#ifdef MX_MOTION_OCC_COMPAT
-#include "picking/OccPickController.h"
-#else
-
 #include <QObject>
 #include <QEvent>
 #include <QPointer>
@@ -48,8 +44,6 @@ namespace MechMainWindow
         Q_OBJECT
 
     public:
-        friend class mSetPickWidgetConntroller;
-
         explicit mPickWidgetController(
             std::shared_ptr<mPickWidgetHighlightServiceBase> highlightService, mPickWidgetViewBase* view,
             QWidget* parent = nullptr);
@@ -107,20 +101,11 @@ namespace MechMainWindow
         void setKeepHighlightOnDeactivate(bool keep) { _keepHighlightOnDeactivate = keep; }
         bool keepHighlightOnDeactivate() const { return _keepHighlightOnDeactivate; }
 
-        // 云图模式：供带云图的面板使用。开启后清空拾取高亮显示并持续抑制高亮渲染，
-        // 拾取数据（共享选中容器+本控件模型）完整保留、拾取交互照常；
-        // 关闭后按当前激活态恢复高亮显示
-        void setCloudChartMode(bool enable);
-        bool isCloudChartMode() const { return _cloudChartMode; }
-
         // 设置允许的拾取类型
         void setAllowedTypes(std::function<QSet<MxFunctions::PickDataType>()> getSetype);
 
         // 设置拾取数据过滤器（按维度二次过滤）
         void setPickFilter(QSet<int> filter);
-
-        // 设置边载荷拾取过滤：几何线仅保留位于几何面上的线，单元线仅保留属于二维单元的边
-        void setEdgeLoadPickFilter(bool enable);
 
         // 全部置灰/恢复拾取工具栏按钮
         void setAllPickTypesDisabled(bool disabled);
@@ -145,9 +130,6 @@ namespace MechMainWindow
 
         //提交当前激活拾取控件的数据（导出/计算前调用，指针为空则跳过）
         static void commitActivePickWidget();
-
-        //全局是否存在激活中的拾取控件（跨面板查询，激活态全局互斥至多一个）
-        static bool hasActivePickController() { return s_activeController != nullptr; }
 
         //过滤激活的拾取方式
         void setPickType();
@@ -219,7 +201,7 @@ namespace MechMainWindow
             const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& source);
 
         // 最终提交：去重合并 + 持久化 + 高亮刷新
-        virtual void commit();
+        void commit();
 
         // 解析单个集合
         std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>
@@ -255,12 +237,6 @@ namespace MechMainWindow
         //可使用单元维度
         QSet<int> _elementFilter;
 
-        //边载荷拾取过滤：几何线须位于几何面上，单元线须属于二维单元
-        bool _edgeLoadFilter = false;
-
-        //云图模式：清空并抑制拾取高亮显示，拾取数据保留
-        bool _cloudChartMode = false;
-
     private:
         // 全局互斥：同一时刻仅一个激活（QPointer：控制器销毁自动置空，
         // 互斥失活与静态提交不依赖析构函数手动清理）
@@ -275,16 +251,4 @@ namespace MechMainWindow
         // 失活/摘除共用的机械收尾：断视口连接+按惯例清高亮（不提交、不发信号）
         void deactivateMechanical();
     };
-
-    class MMAINWINDOW_EXPORT mSetPickWidgetConntroller : public mPickWidgetController {
-    public:
-        explicit mSetPickWidgetConntroller(
-            std::shared_ptr<mPickWidgetHighlightServiceBase> highlightService, mPickWidgetViewBase* view,
-            QWidget* parent = nullptr);
-        ~mSetPickWidgetConntroller() override;
-    protected:
-
-        virtual void commit() override;
-    };
 }
-#endif // MX_MOTION_OCC_COMPAT

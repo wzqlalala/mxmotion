@@ -1,0 +1,106 @@
+#ifndef MOTION_TRACK_SHOE_BAND_BUSHING_H
+#define MOTION_TRACK_SHOE_BAND_BUSHING_H
+
+#include "motion/vehicle/tracked_vehicle/track_shoe/TrackShoeBand.h"
+#include "motion/physics/LoadsBody.h"
+#include "motion/physics/LoadContainer.h"
+
+namespace motion {
+namespace vehicle {
+
+/// @addtogroup vehicle_tracked_shoe
+/// @{
+
+/// 基类 for a continuous band track shoe using a bushing-based web.
+/// (template definition)
+class MOTION_VEHICLE_API MotionTrackShoeBandBushing : public MotionTrackShoeBand {
+  public:
+    MotionTrackShoeBandBushing(const std::string& name  ///< [in] name of the subsystem
+    );
+
+    virtual ~MotionTrackShoeBandBushing();
+
+    /// 获取 name of the vehicle subsystem template.
+    virtual std::string GetTemplateName() const override { return "TrackShoeBandBushing"; }
+
+    /// Get track tension at this track shoe.
+    /// Return is the force due to the connections of this track shoe, expressed in the track shoe reference frame.
+    virtual MotionVector<> GetTension() const override;
+
+    /// Initialize this track shoe subsystem.
+    /// The track shoe is created within the specified system and initialized
+    /// at the specified location and orientation (expressed in the global frame).
+    /// This version initializes the bodies of a CB rigid-link track shoe such that
+    /// the center of the track shoe subsystem is at the specified location and all
+    /// bodies have the specified orientation.
+    virtual void Initialize(std::shared_ptr<MotionBodyAuxRef> 底盘,  ///< [in] 底盘 body
+                            const MotionVector<>& location,             ///< [in] location relative to the 底盘 frame
+                            const MotionQuaternion<>& rotation          ///< [in] orientation relative to the 底盘 frame
+                            ) override;
+
+    /// Add visualization assets for the track shoe subsystem.
+    virtual void AddVisualizationAssets(VisualizationType vis) override;
+
+    /// Remove visualization assets for the track shoe subsystem.
+    virtual void RemoveVisualizationAssets() override final;
+
+  protected:
+    virtual void InitializeInertiaProperties() override;
+    virtual void UpdateInertiaProperties() override;
+
+    /// 返回 number of segments that the web section is broken up into.
+    virtual int GetNumWebSegments() const = 0;
+
+    /// 返回 length of just one of the web sections (in the X direction).
+    double GetWebSegmentLength() { return m_seg_length; }
+
+    /// 返回一个 pointer to the web segment body with the provided index.
+    std::shared_ptr<MotionBody> GetWebSegment(size_t index) { return m_web_segments[index]; }
+
+    /// Return bushing stiffness and damping data.
+    virtual std::shared_ptr<MotionVehicleBushingData> GetBushingData() const = 0;
+
+    /// Add contact geometry for a web segment body.
+    virtual void AddWebContact(std::shared_ptr<MotionBody> segment, std::shared_ptr<MotionMaterialSurface> web_mat);
+
+  private:
+    /// Connect this track shoe to the specified neighbor.
+    /// This function must be called only after both track shoes have been initialized.
+    virtual void Connect(std::shared_ptr<MotionTrackShoe> next,  ///< [in] neighbor track shoe
+                         MotionTrackAssembly* assembly,          ///< [in] containing track assembly
+                         MotionChassis* 底盘,                 ///< [in] associated 底盘
+                         bool ccw                            ///< [in] track assembled in counter clockwise direction
+                         ) override final;
+
+    /// Add visualization of a web segment, body based on primitives corresponding to the contact shapes.
+    void AddWebVisualization(std::shared_ptr<MotionBody> segment);
+
+    /// Initialize this track shoe system.
+    /// This version specifies the locations and orientations of the tread body and of
+    /// the web link bodies (relative to the 底盘 frame).
+    void Initialize(std::shared_ptr<MotionBodyAuxRef> 底盘,          ///< [in] 底盘 body
+                    const std::vector<MotionCoordsys<>>& component_pos  ///< [in] location & orientation of the shoe bodies
+    );
+
+    virtual void ExportComponentList(rapidjson::Document& jsonDocument) const override;
+
+    virtual void Output(MotionVehicleOutput& database) const override;
+
+    std::vector<std::shared_ptr<MotionBody>> m_web_segments;          ///< web segment bodies
+    std::vector<std::shared_ptr<MotionLoadBodyBody>> m_web_bushings;  ///< bushings
+    double m_seg_length;                                          ///< length of a web segment
+    double m_seg_mass;                                            ///< mass of a web segment
+    MotionVector<> m_seg_inertia;                                     ///< moments of inertia of a web segment
+
+    friend class MotionTrackAssemblyBandBushing;
+};
+
+/// Vector of continuous band bushing-based track shoe subsystems.
+typedef std::vector<std::shared_ptr<MotionTrackShoeBandBushing>> MotionTrackShoeBandBushingList;
+
+/// @} vehicle_tracked_shoe
+
+}  // end namespace vehicle
+}  // end namespace motion
+
+#endif
