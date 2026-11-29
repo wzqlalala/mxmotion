@@ -29,6 +29,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <map>
 #include <limits>
 #include <optional>
@@ -290,7 +294,42 @@ motion::SimulationConfig configuration(const QJsonObject& o)
 
 class EquilibratedMotionQr final : public motion::MotionSolverSparseQR {
 public:
-    explicit EquilibratedMotionQr(const NativeMotionSystem* sys = nullptr) : m_system(sys) {}
+    explicit EquilibratedMotionQr(const NativeMotionSystem* sys = nullptr) : m_system(sys)
+    {
+        UseSparsityPatternLearner(true);
+        LockSparsityPattern(false);
+    }
+
+    bool Setup(motion::MotionSystemDescriptor& sysd) override
+    {
+        const int dim = sysd.CountActiveVariables() + sysd.CountActiveConstraints();
+        const std::size_t nK = sysd.GetKblocksList().size();
+        if (dim != m_setupDim || nK != m_setupKBlocks) {
+            m_setupDim = dim;
+            m_setupKBlocks = nK;
+            m_sameConfigCalls = 0;
+            m_patternLocked = false;
+            UseSparsityPatternLearner(true);
+            LockSparsityPattern(false);
+        }
+        ++m_sameConfigCalls;
+        if (dim >= 64) {
+            if (m_sameConfigCalls < 4) {
+                // 前 3 次（含 t=0 轴对齐与首批小转角步）关闭红黑树学习器直接组装，避免零三角函数位漏锁
+                UseSparsityPatternLearner(false);
+                SetSparsityEstimate(0.95);
+                LockSparsityPattern(false);
+            } else if (!m_patternLocked) {
+                // 第 4 次已进入一般旋转姿态（sinθ≠0, cosθ≠0），用精确学习器一次性锁定压缩稀疏结构，
+                // 后续数千步直接原位清零累加，彻底消除每步堆分配与重压缩开销
+                UseSparsityPatternLearner(true);
+                LockSparsityPattern(true);
+                ForceSparsityPatternUpdate();
+                m_patternLocked = true;
+            }
+        }
+        return motion::MotionSolverSparseQR::Setup(sysd);
+    }
 
 protected:
     bool FactorizeMatrix() override
@@ -386,8 +425,9 @@ protected:
                 const Eigen::VectorXd x2 = m_schurQr.solve(b2 - m_C * g);
                 const Eigen::VectorXd x1 = g - m_U * x2;
                 if (x2.allFinite() && x1.allFinite()) {
-                    const double bx2Norm = (m_B * x2).norm();
-                    const double momErr = (m_H * x1 + m_B * x2 - b1).norm();
+                    const Eigen::VectorXd bx2 = m_denseB * x2;
+                    const double bx2Norm = bx2.norm();
+                    const double momErr = (m_H * x1 + bx2 - b1).norm();
                     if (momErr <= 1e-6 * std::max({1.0, b1.norm(), bx2Norm})) {
                         x().resize(n1 + n2);
                         for (Eigen::Index k = 0; k < n1; ++k) x()[m_idx1[static_cast<std::size_t>(k)]] = x1[k];
@@ -431,108 +471,202 @@ private:
         inner.assign(mat.innerIndexPtr(), mat.innerIndexPtr() + mat.nonZeros());
     }
 
+    struct DestSlot {
+        uint8_t block = 0;
+        int offset = 0;
+    };
+
+    static bool sameRowMajorPattern(const motion::MotionSparseMatrix& mat,
+                                    const std::vector<int>& outer,
+                                    const std::vector<int>& inner)
+    {
+        if (!mat.isCompressed())
+            return false;
+        if (static_cast<Eigen::Index>(outer.size()) != mat.outerSize() + 1 ||
+            static_cast<Eigen::Index>(inner.size()) != mat.nonZeros())
+            return false;
+        return std::memcmp(outer.data(), mat.outerIndexPtr(), outer.size() * sizeof(int)) == 0 &&
+               std::memcmp(inner.data(), mat.innerIndexPtr(), inner.size() * sizeof(int)) == 0;
+    }
+
     bool tryFactorizeSchur(Eigen::Index nv, Eigen::Index nc)
     {
         const Eigen::Index total = nv + nc;
         if (A().rows() != total || A().cols() != total) return false;
+        if (!A().isCompressed())
+            A().makeCompressed();
 
-        const Eigen::VectorXd diag = A().diagonal();
-        m_idx1.clear();
-        m_idx2.clear();
-        m_idx1.reserve(static_cast<std::size_t>(nv));
-        m_idx2.reserve(static_cast<std::size_t>(nc + 16));
-        std::vector<uint8_t> inBlock1(static_cast<std::size_t>(total), 0);
-        std::vector<Eigen::Index> localIdx(static_cast<std::size_t>(total), 0);
+        if (nv == m_cachedNv && nc == m_cachedNc && !m_aDest.empty() && sameRowMajorPattern(A(), m_aOuter, m_aInner)) {
+            const Eigen::Index n1 = static_cast<Eigen::Index>(m_idx1.size());
+            const Eigen::Index n2 = static_cast<Eigen::Index>(m_idx2.size());
+            std::fill_n(m_H.valuePtr(), m_H.nonZeros(), 0.0);
+            m_denseB.setZero(n1, n2);
+            std::fill_n(m_C.valuePtr(), m_C.nonZeros(), 0.0);
+            m_D.setZero(n2, n2);
 
-        // 将所有具有严格正对角元的动力学/有限元自由度归入主稀疏正定块 H11；
-        // 零对角的占位置换槽位（如全有限元模式下未启用的模态槽）与拉格朗日乘子一并归入小维列主元 QR 舒尔补块。
-        for (Eigen::Index i = 0; i < total; ++i) {
-            if (i < nv && std::isfinite(diag[i]) && diag[i] > 1e-14) {
-                inBlock1[static_cast<std::size_t>(i)] = 1;
-                localIdx[static_cast<std::size_t>(i)] = static_cast<Eigen::Index>(m_idx1.size());
-                m_idx1.push_back(i);
-            } else {
-                inBlock1[static_cast<std::size_t>(i)] = 0;
-                localIdx[static_cast<std::size_t>(i)] = static_cast<Eigen::Index>(m_idx2.size());
-                m_idx2.push_back(i);
-            }
-        }
-
-        const Eigen::Index n1 = static_cast<Eigen::Index>(m_idx1.size());
-        const Eigen::Index n2 = static_cast<Eigen::Index>(m_idx2.size());
-        if (n1 < 64 || n2 <= 0 || n2 > 512) return false;
-
-        std::vector<Eigen::Triplet<double>> hTrips, bTrips, cTrips;
-        hTrips.reserve(static_cast<std::size_t>(A().nonZeros()));
-        bTrips.reserve(static_cast<std::size_t>(n2 * 24));
-        cTrips.reserve(static_cast<std::size_t>(n2 * 24));
-        Eigen::MatrixXd D = Eigen::MatrixXd::Zero(n2, n2);
-
-        for (int outer = 0; outer < A().outerSize(); ++outer) {
-            for (motion::MotionSparseMatrix::InnerIterator it(A(), outer); it; ++it) {
-                const double val = it.value();
+            const double* aVals = A().valuePtr();
+            double* hVals = m_H.valuePtr();
+            double* bVals = m_denseB.data();
+            double* cVals = m_C.valuePtr();
+            double* dVals = m_D.data();
+            const std::size_t nnz = m_aDest.size();
+            for (std::size_t k = 0; k < nnz; ++k) {
+                const double val = aVals[k];
                 if (!std::isfinite(val)) return false;
-                const Eigen::Index r = it.row(), c = it.col();
-                const bool r1 = inBlock1[static_cast<std::size_t>(r)] != 0;
-                const bool c1 = inBlock1[static_cast<std::size_t>(c)] != 0;
-                const Eigen::Index lr = localIdx[static_cast<std::size_t>(r)];
-                const Eigen::Index lc = localIdx[static_cast<std::size_t>(c)];
-                if (r1 && c1) {
-                    hTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
-                } else if (r1 && !c1) {
-                    bTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
-                } else if (!r1 && c1) {
-                    cTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
-                } else {
-                    D(lr, lc) += val;
+                const DestSlot s = m_aDest[k];
+                switch (s.block) {
+                case 0: hVals[s.offset] += val; break;
+                case 1: bVals[s.offset] += val; break;
+                case 2: cVals[s.offset] += val; break;
+                default: dVals[s.offset] += val; break;
                 }
             }
-        }
+        } else {
+            const Eigen::VectorXd diag = A().diagonal();
+            m_idx1.clear();
+            m_idx2.clear();
+            m_idx1.reserve(static_cast<std::size_t>(nv));
+            m_idx2.reserve(static_cast<std::size_t>(nc + 16));
+            std::vector<uint8_t> inBlock1(static_cast<std::size_t>(total), 0);
+            std::vector<Eigen::Index> localIdx(static_cast<std::size_t>(total), 0);
 
-        m_H.resize(n1, n1);
-        m_H.setFromTriplets(hTrips.begin(), hTrips.end());
-        m_H.makeCompressed();
+            for (Eigen::Index i = 0; i < total; ++i) {
+                if (i < nv && std::isfinite(diag[i]) && diag[i] > 1e-14) {
+                    inBlock1[static_cast<std::size_t>(i)] = 1;
+                    localIdx[static_cast<std::size_t>(i)] = static_cast<Eigen::Index>(m_idx1.size());
+                    m_idx1.push_back(i);
+                } else {
+                    inBlock1[static_cast<std::size_t>(i)] = 0;
+                    localIdx[static_cast<std::size_t>(i)] = static_cast<Eigen::Index>(m_idx2.size());
+                    m_idx2.push_back(i);
+                }
+            }
 
-        m_B.resize(n1, n2);
-        m_B.setFromTriplets(bTrips.begin(), bTrips.end());
-        m_C.resize(n2, n1);
-        m_C.setFromTriplets(cTrips.begin(), cTrips.end());
-        const Eigen::MatrixXd denseB(m_B);
+            const Eigen::Index n1 = static_cast<Eigen::Index>(m_idx1.size());
+            const Eigen::Index n2 = static_cast<Eigen::Index>(m_idx2.size());
+            if (n1 < 64 || n2 <= 0 || n2 > 512) {
+                m_aDest.clear();
+                return false;
+            }
 
-        m_schurUseLu = false;
-        bool hFactored = false;
-        if (!samePattern(m_H, m_ldltOuter, m_ldltInner)) {
+            std::vector<Eigen::Triplet<double>> hTrips, cTrips;
+            hTrips.reserve(static_cast<std::size_t>(A().nonZeros()));
+            cTrips.reserve(static_cast<std::size_t>(n2 * 24));
+            m_denseB.setZero(n1, n2);
+            m_D.setZero(n2, n2);
+
+            for (int outer = 0; outer < A().outerSize(); ++outer) {
+                for (motion::MotionSparseMatrix::InnerIterator it(A(), outer); it; ++it) {
+                    const double val = it.value();
+                    if (!std::isfinite(val)) { m_aDest.clear(); return false; }
+                    const Eigen::Index r = it.row(), c = it.col();
+                    const bool r1 = inBlock1[static_cast<std::size_t>(r)] != 0;
+                    const bool c1 = inBlock1[static_cast<std::size_t>(c)] != 0;
+                    const Eigen::Index lr = localIdx[static_cast<std::size_t>(r)];
+                    const Eigen::Index lc = localIdx[static_cast<std::size_t>(c)];
+                    if (r1 && c1) {
+                        hTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
+                    } else if (r1 && !c1) {
+                        m_denseB(lr, lc) += val;
+                    } else if (!r1 && c1) {
+                        cTrips.emplace_back(static_cast<int>(lr), static_cast<int>(lc), val);
+                    } else {
+                        m_D(lr, lc) += val;
+                    }
+                }
+            }
+
+            m_H.resize(n1, n1);
+            m_H.setFromTriplets(hTrips.begin(), hTrips.end());
+            m_H.makeCompressed();
+
+            m_C.resize(n2, n1);
+            m_C.setFromTriplets(cTrips.begin(), cTrips.end());
+            m_C.makeCompressed();
+
+            // 构建压缩稀疏值直映表，后续同稀疏拓扑步直接 O(nnz) 散射写入无需重建 Triplet
+            const int* hOuter = m_H.outerIndexPtr();
+            const int* hInner = m_H.innerIndexPtr();
+            const int* cOuter = m_C.outerIndexPtr();
+            const int* cInner = m_C.innerIndexPtr();
+            m_aDest.clear();
+            m_aDest.reserve(static_cast<std::size_t>(A().nonZeros()));
+            for (int outer = 0; outer < A().outerSize(); ++outer) {
+                for (motion::MotionSparseMatrix::InnerIterator it(A(), outer); it; ++it) {
+                    const Eigen::Index r = it.row(), c = it.col();
+                    const bool r1 = inBlock1[static_cast<std::size_t>(r)] != 0;
+                    const bool c1 = inBlock1[static_cast<std::size_t>(c)] != 0;
+                    const int lr = static_cast<int>(localIdx[static_cast<std::size_t>(r)]);
+                    const int lc = static_cast<int>(localIdx[static_cast<std::size_t>(c)]);
+                    if (r1 && c1) {
+                        const int* beg = hInner + hOuter[lc];
+                        const int* end = hInner + hOuter[lc + 1];
+                        const int pos = static_cast<int>(std::lower_bound(beg, end, lr) - hInner);
+                        m_aDest.push_back({0, pos});
+                    } else if (r1 && !c1) {
+                        m_aDest.push_back({1, static_cast<int>(lr + lc * n1)});
+                    } else if (!r1 && c1) {
+                        const int* beg = cInner + cOuter[lc];
+                        const int* end = cInner + cOuter[lc + 1];
+                        const int pos = static_cast<int>(std::lower_bound(beg, end, lr) - cInner);
+                        m_aDest.push_back({2, pos});
+                    } else {
+                        m_aDest.push_back({3, static_cast<int>(lr + lc * n2)});
+                    }
+                }
+            }
+            m_aOuter.assign(A().outerIndexPtr(), A().outerIndexPtr() + A().outerSize() + 1);
+            m_aInner.assign(A().innerIndexPtr(), A().innerIndexPtr() + A().nonZeros());
+            m_cachedNv = nv;
+            m_cachedNc = nc;
+
             const Eigen::SparseMatrix<double> hDiff = m_H - Eigen::SparseMatrix<double>(m_H.transpose());
             m_ldltPatternSymmetric = (hDiff.norm() <= 1e-7 * std::max(1.0, m_H.norm()));
             if (m_ldltPatternSymmetric)
                 m_ldlt.analyzePattern(m_H);
-            savePattern(m_H, m_ldltOuter, m_ldltInner);
+            else
+                m_hLu.analyzePattern(m_H);
+            m_luAnalyzed = !m_ldltPatternSymmetric;
         }
+
+        const Eigen::Index n1 = static_cast<Eigen::Index>(m_idx1.size());
+        const Eigen::Index n2 = static_cast<Eigen::Index>(m_idx2.size());
+
+        m_schurUseLu = false;
+        bool hFactored = false;
         if (m_ldltPatternSymmetric) {
             m_ldlt.factorize(m_H);
             if (m_ldlt.info() == Eigen::Success) {
                 const auto& diagD = m_ldlt.vectorD();
                 if (diagD.allFinite() && (diagD.array() > 0.0).all()) {
-                    m_U = m_ldlt.solve(denseB);
-                    if (m_ldlt.info() == Eigen::Success && m_U.allFinite())
+                    m_U.resize(n1, n2);
+                    const int cols = static_cast<int>(n2);
+                    #pragma omp parallel for schedule(static) if (cols >= 16)
+                    for (int col = 0; col < cols; ++col) {
+                        if (m_denseB.col(col).squaredNorm() == 0.0)
+                            m_U.col(col).setZero();
+                        else
+                            m_U.col(col) = m_ldlt.solve(m_denseB.col(col));
+                    }
+                    if (m_U.allFinite())
                         hFactored = true;
                 }
             }
         }
         if (!hFactored) {
-            if (!samePattern(m_H, m_luOuter, m_luInner)) {
+            if (!m_luAnalyzed) {
                 m_hLu.analyzePattern(m_H);
-                savePattern(m_H, m_luOuter, m_luInner);
+                m_luAnalyzed = true;
             }
             m_hLu.factorize(m_H);
             if (m_hLu.info() != Eigen::Success) return false;
-            m_U = m_hLu.solve(denseB);
+            m_U = m_hLu.solve(m_denseB);
             if (m_hLu.info() != Eigen::Success || !m_U.allFinite())
                 return false;
             m_schurUseLu = true;
         }
 
-        const Eigen::MatrixXd S = D - m_C * m_U;
+        const Eigen::MatrixXd S = m_D - m_C * m_U;
         if (!S.allFinite()) return false;
         m_schurQr.compute(S);
         if (m_schurQr.info() != Eigen::Success) return false;
@@ -552,18 +686,24 @@ private:
     }
 
     const NativeMotionSystem* m_system = nullptr;
+    int m_setupDim = -1;
+    std::size_t m_setupKBlocks = 0;
+    int m_sameConfigCalls = 0;
+    bool m_patternLocked = false;
     int m_diagPrints = 0;
     bool m_useSchur = false;
     bool m_schurUseLu = false;
     bool m_ldltPatternSymmetric = true;
+    bool m_luAnalyzed = false;
     Eigen::Index m_nv = 0, m_nc = 0;
+    Eigen::Index m_cachedNv = -1, m_cachedNc = -1;
     std::vector<Eigen::Index> m_idx1, m_idx2;
-    Eigen::SparseMatrix<double> m_H, m_B, m_C;
-    Eigen::MatrixXd m_U;
+    std::vector<int> m_aOuter, m_aInner;
+    std::vector<DestSlot> m_aDest;
+    Eigen::SparseMatrix<double> m_H, m_C;
+    Eigen::MatrixXd m_denseB, m_D, m_U;
     Eigen::SimplicialLDLT<Eigen::SparseMatrix<double>> m_ldlt;
-    std::vector<int> m_ldltOuter, m_ldltInner;
     Eigen::SparseLU<Eigen::SparseMatrix<double>> m_hLu;
-    std::vector<int> m_luOuter, m_luInner;
     Eigen::ColPivHouseholderQR<Eigen::MatrixXd> m_schurQr;
 
     Eigen::VectorXd m_scale;
@@ -1123,7 +1263,10 @@ void recordNestedBodies(NativeMotionSystem& system)
 
 void assembleInitialState(NativeMotionSystem& system)
 {
-    system.DoAssembly(motion::AssemblyLevel::POSITION);
+    if (system.GetNcoords_v() >= 64 && system.rigidInterfaceFlex.empty())
+        system.projectAcceptedPositions(false);
+    else
+        system.DoAssembly(motion::AssemblyLevel::POSITION);
     motion::MotionState position;
     motion::MotionStateDelta compatible;
     double time=0;

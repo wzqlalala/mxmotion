@@ -673,7 +673,7 @@ namespace MxMotionExt
             auto* md2 = vm2 ? vm2->getModelData() : nullptr;
             auto& storeRec2 = MotionModelStore::instance().ensure(md2->getModelDataID());
 
-            // 2) 打开导入的自动柔性体面板展示无穿透体网格预览
+            // 2) 打开导入的自动柔性体面板展示无穿透、严格外法向体网格预览
             const int af2Id = storeRec2.autoFlexes.getAllIDs().empty() ? -1 : storeRec2.autoFlexes.getAllIDs().front();
             if (af2Id >= 0)
             {
@@ -699,11 +699,16 @@ namespace MxMotionExt
 
                 QElapsedTimer solveTimer2A;
                 solveTimer2A.start();
+                qint64 lastCap2A = -500;
                 MotionSolverController::instance()->startSolve(scen2Id, mainWindow);
                 while (MotionSolverController::instance()->isBusy() && solveTimer2A.elapsed() < 120000)
                 {
-                    pumpEventsMs(50);
-                    rec2.captureFrame(mainWindow);
+                    pumpEventsMs(30);
+                    if (solveTimer2A.elapsed() - lastCap2A >= 250)
+                    {
+                        rec2.captureFrame(mainWindow);
+                        lastCap2A = solveTimer2A.elapsed();
+                    }
                 }
                 const double solveSec2A = solveTimer2A.elapsed() / 1000.0;
                 std::cout << "[REC-2A] 0.095s/0.5ms solve finished in " << solveSec2A << " s" << std::endl;
@@ -736,12 +741,12 @@ namespace MxMotionExt
                     rec2.hold(mainWindow, 0.7);
                 }
 
-                // 4) 阶段 B：延长求解时间至 1.0 s（步长 0.002 s），求解并播放完整 1.0 s 逐帧自适应弹性云图动画
+                // 4) 阶段 B：保持 0.0005 s 细步长直接延长求解时间至 1.0 s（2000 帧），验证秒级高速求解与完整 1.0 s 弹性云图动画
                 ribbonHost->switchToPage(QStringLiteral("求解"));
                 if (auto* sc2 = storeRec2.scenarios.getData(scen2Id))
                 {
                     sc2->setEndTime(1.0);
-                    sc2->setStepSize(0.002);
+                    sc2->setStepSize(0.0005);
                     emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(false, scen2Id);
                 }
                 hub->openEditScenario(scen2Id);
@@ -750,14 +755,19 @@ namespace MxMotionExt
 
                 QElapsedTimer solveTimer2B;
                 solveTimer2B.start();
+                qint64 lastCapMs = -500;
                 MotionSolverController::instance()->startSolve(scen2Id, mainWindow);
                 while (MotionSolverController::instance()->isBusy() && solveTimer2B.elapsed() < 120000)
                 {
-                    pumpEventsMs(60);
-                    rec2.captureFrame(mainWindow);
+                    pumpEventsMs(40);
+                    if (solveTimer2B.elapsed() - lastCapMs >= 250)
+                    {
+                        rec2.captureFrame(mainWindow);
+                        lastCapMs = solveTimer2B.elapsed();
+                    }
                 }
                 const double solveSec2B = solveTimer2B.elapsed() / 1000.0;
-                std::cout << "[REC-2B] 1.0s/2ms solve finished in " << solveSec2B << " s" << std::endl;
+                std::cout << "[REC-2B] 1.0s/0.5ms (2000 steps) solve finished in " << solveSec2B << " s" << std::endl;
                 pumpEventsMs(200);
                 treeView->expandAll();
                 rec2.hold(mainWindow, 0.7);

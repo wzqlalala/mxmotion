@@ -293,6 +293,44 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         const auto initialOrigin=body->GetPos(),initialVelocity=body->GetPos_dt(),initialAngularVelocity=body->GetWvel_par();
         runtime.result=motion::modal::BuildFlexBody(system,p);
         if(!runtime.result.assembly||(!source.independentInterfaces&&runtime.result.n_modes<=0))throw std::runtime_error("柔性体模态缩减没有生成有效模态。");
+        if (!source.tetrahedra.empty() && runtime.result.node_x0.size() >= 12) {
+            struct OutwardFace { int count = 0; std::array<int, 3> tri{0, 0, 0}; };
+            std::map<std::array<int, 3>, OutwardFace> bndFaces;
+            const int nN = static_cast<int>(runtime.result.node_x0.size() / 3);
+            const auto pt = [&](int i) {
+                return motion::MotionVector<>(runtime.result.node_x0[3 * i], runtime.result.node_x0[3 * i + 1], runtime.result.node_x0[3 * i + 2]);
+            };
+            auto pushFace = [&](int a, int b, int c, int opp) {
+                const auto pa = pt(a), pb = pt(b), pc = pt(c), po = pt(opp);
+                if (((pb - pa) % (pc - pa)).Dot(pa - po) < 0.0)
+                    std::swap(b, c);
+                std::array<int, 3> key{a, b, c};
+                std::sort(key.begin(), key.end());
+                auto& rec = bndFaces[key];
+                ++rec.count;
+                rec.tri = {a, b, c};
+            };
+            for (std::size_t t = 0; t + 3 < source.tetrahedra.size(); t += 4) {
+                const int n0 = source.tetrahedra[t], n1 = source.tetrahedra[t + 1], n2 = source.tetrahedra[t + 2], n3 = source.tetrahedra[t + 3];
+                if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0 || n0 >= nN || n1 >= nN || n2 >= nN || n3 >= nN)
+                    continue;
+                pushFace(n0, n1, n2, n3);
+                pushFace(n0, n1, n3, n2);
+                pushFace(n0, n2, n3, n1);
+                pushFace(n1, n2, n3, n0);
+            }
+            std::vector<int> orientedTris;
+            orientedTris.reserve(bndFaces.size() * 3);
+            for (const auto& kv : bndFaces) {
+                if (kv.second.count == 1) {
+                    orientedTris.push_back(kv.second.tri[0]);
+                    orientedTris.push_back(kv.second.tri[1]);
+                    orientedTris.push_back(kv.second.tri[2]);
+                }
+            }
+            if (!orientedTris.empty())
+                runtime.result.surface_tris = std::move(orientedTris);
+        }
         runtime.reducedDynamics=runtime.result.reduced_dynamics;
         runtime.modalBasis.requestedCount=p.n_modes;
         runtime.modalBasis.kind=p.attach_groups.empty()?"FreeBody":"FixedInterface";

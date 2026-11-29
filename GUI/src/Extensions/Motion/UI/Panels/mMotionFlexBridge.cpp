@@ -805,33 +805,57 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
             getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
     }
 
-    // 表面三角
-    std::map<std::array<int, 3>, int> faceCount;
-    auto addFace = [&faceCount](int a, int b, int c) {
-        std::array<int, 3> f{ a, b, c };
-        std::sort(f.begin(), f.end());
-        ++faceCount[f];
+    // 提取边界外表面三角片，并按相对四面体对侧内顶点的外法向校正逆时针绕序，
+    // 同时展开为独立角点顶点以消除背面剔除穿孔与 90° 棱边法向平滑伪黑影
+    struct BoundaryFaceRecord {
+        int count = 0;
+        std::array<int, 3> oriented{ 0, 0, 0 };
     };
-    for (size_t t = 0; t * 4 + 3 < tets.size(); ++t) {
-        addFace(tets[4 * t], tets[4 * t + 1], tets[4 * t + 2]);
-        addFace(tets[4 * t], tets[4 * t + 1], tets[4 * t + 3]);
-        addFace(tets[4 * t], tets[4 * t + 2], tets[4 * t + 3]);
-        addFace(tets[4 * t + 1], tets[4 * t + 2], tets[4 * t + 3]);
-    }
+    std::map<std::array<int, 3>, BoundaryFaceRecord> faceCount;
+    const auto nodeAt = [&coords](int idx) -> QVector3D {
+        return QVector3D(float(coords[3 * idx]), float(coords[3 * idx + 1]), float(coords[3 * idx + 2]));
+    };
+    auto addFace = [&faceCount, &nodeAt](int a, int b, int c, int opp) {
+        const QVector3D pa = nodeAt(a);
+        const QVector3D pb = nodeAt(b);
+        const QVector3D pc = nodeAt(c);
+        const QVector3D popp = nodeAt(opp);
+        const QVector3D n = QVector3D::crossProduct(pb - pa, pc - pa);
+        if (QVector3D::dotProduct(n, pa - popp) < 0.0f)
+            std::swap(b, c);
+        std::array<int, 3> key{ a, b, c };
+        std::sort(key.begin(), key.end());
+        auto& rec = faceCount[key];
+        ++rec.count;
+        rec.oriented = { a, b, c };
+    };
     const int nNodes = (int)(coords.size() / 3);
-    QVector<QVector3D> nodes;
-    nodes.reserve(nNodes);
-    for (int i = 0; i < nNodes; ++i)
-        nodes.push_back(QVector3D(coords[3 * i], coords[3 * i + 1], coords[3 * i + 2]));
+    for (size_t t = 0; t * 4 + 3 < tets.size(); ++t) {
+        const int n0 = tets[4 * t], n1 = tets[4 * t + 1], n2 = tets[4 * t + 2], n3 = tets[4 * t + 3];
+        if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0 || n0 >= nNodes || n1 >= nNodes || n2 >= nNodes || n3 >= nNodes)
+            continue;
+        addFace(n0, n1, n2, n3);
+        addFace(n0, n1, n3, n2);
+        addFace(n0, n2, n3, n1);
+        addFace(n1, n2, n3, n0);
+    }
+    QVector<QVector3D> flatNodes;
     QVector<uint32_t> tris;
-    for (const auto& kv : faceCount)
-        if (kv.second == 1) {
-            tris.push_back((uint32_t)kv.first[0]);
-            tris.push_back((uint32_t)kv.first[1]);
-            tris.push_back((uint32_t)kv.first[2]);
+    flatNodes.reserve((int)faceCount.size() * 3);
+    tris.reserve((int)faceCount.size() * 3);
+    for (const auto& kv : faceCount) {
+        if (kv.second.count == 1) {
+            const uint32_t base = (uint32_t)flatNodes.size();
+            flatNodes.push_back(nodeAt(kv.second.oriented[0]));
+            flatNodes.push_back(nodeAt(kv.second.oriented[1]));
+            flatNodes.push_back(nodeAt(kv.second.oriented[2]));
+            tris.push_back(base);
+            tris.push_back(base + 1);
+            tris.push_back(base + 2);
         }
-    // 不透明干净青色网格示意（底层 CAD 表面已临时隐藏，无深度穿插闪烁）
-    rend->appendFlexBody(message, nodes, tris, QVector4D(0.32f, 0.80f, 0.82f, 1.0f));
+    }
+    // 不透明干净青色网格示意（严格外法向 + 独立面法向，底层 CAD 表面已临时隐藏，无背面剔除穿孔与深度闪烁）
+    rend->appendFlexBody(message, flatNodes, tris, QVector4D(0.32f, 0.80f, 0.82f, 1.0f));
     return true;
 }
 

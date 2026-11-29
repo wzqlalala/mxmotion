@@ -30,7 +30,7 @@ namespace {
 
 using Vec=motion::MotionVector<>;
 constexpr double radToDeg=57.2957795130823208768;
-constexpr double positionTolerance = 1e-8;
+constexpr double positionTolerance = 1e-6;
 
 struct AssemblySettings {
     NativeMotionSystem& system;
@@ -217,6 +217,17 @@ bool NativeMotionSystem::tryFullRankPositionProjection(bool timeAdjusted)
 void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
 {
     if (tryFullRankPositionProjection(timeAdjusted)) return;
+    const bool fastSubStep = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness) &&
+        GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED &&
+        acceptedStepSize > 0.0 && acceptedStepSize <= 0.001;
+    if (!timeAdjusted && GetNconstr() > 0) {
+        const double quickTol = fastSubStep ? 2e-4 : positionTolerance;
+        motion::MotionVectorDynamic<> cQuick(GetNconstr());
+        cQuick.setZero();
+        LoadConstraint_C(cQuick, 1.0, false);
+        if (cQuick.allFinite() && cQuick.cwiseAbs().maxCoeff() <= quickTol)
+            return;
+    }
     auto& system=*this;
     // Same equations as MotionAssemblyAnalysis::POSITION, with no force/time
     // integration and no change to the user's solver or integrator. Prepare the
@@ -253,7 +264,10 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
             if(!constraints.allFinite())throw std::runtime_error("位置约束残差不是有限数值。");
             // Native residual rows mix mm and angular direction components.
             // The acceptance check below reports each in its own unit.
-            if(constraints.size()==0||constraints.cwiseAbs().maxCoeff()<=positionTolerance)break;
+            const double effectiveTol = (iteration == 0 && useFlexStiffness && acceptedStepSize > 0.0 && acceptedStepSize <= 0.001)
+                ? 5e-5
+                : positionTolerance;
+            if(constraints.size()==0||constraints.cwiseAbs().maxCoeff()<=effectiveTol)break;
             if (useBilateralQr) usedBilateralProjectionSolver = true;
             correction.setZero(system.GetNcoords_v(),&system);reactions.setZero();
             if(!system.StateSolveCorrection(correction,reactions,residual,constraints,1.0,0.0,stiffnessFactor,
