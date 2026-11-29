@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionExeSelfTest.h"
+#include "MotionFullQaSuite.h"
 #include "MotionFeatureVisibilityConfig.h"
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
@@ -843,6 +844,21 @@ namespace MxMotionExt
         std::function<void(bool)> setHideDisabledCallback)
     {
         const QStringList args = QCoreApplication::arguments();
+        const int qaIdx = args.indexOf(QStringLiteral("--motion-full-qa"));
+        if (qaIdx >= 0)
+        {
+            QString qaDir = (qaIdx + 1 < args.size() && !args[qaIdx + 1].startsWith(QLatin1String("--")))
+                ? args[qaIdx + 1]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/full_qa_out"));
+            qaDir = QDir(qaDir).absolutePath();
+            QDir().mkpath(qaDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, qaDir]() {
+                runMotionFullQaSuite(mainWindow, ribbonHost, setHideDisabledCallback, qaDir);
+            });
+            return;
+        }
+
         const int recIdx = args.indexOf(QStringLiteral("--record-fourbar-demos"));
         if (recIdx >= 0)
         {

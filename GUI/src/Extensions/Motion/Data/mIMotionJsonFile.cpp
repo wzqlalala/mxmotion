@@ -533,14 +533,31 @@ namespace MechIOFile
             }
         }
 
-        // ForceElements
+        // ForceElements（跨 5 个力/力矩数组去重 ID，避免共享 Physical_MotionVectorForce 映射键冲突）
         auto& feMgr = MxMotionExt::mxMotionModel(_modelData)->getManager<mMotionForceElementManager>(Physical_MotionVectorForce);
+        QSet<int> usedFeIds;
+        int maxFeId = 0;
+        for (const char* fCol : {"vectorForces", "scalarTorques", "scalarForces", "threePointForces", "threePointTorques"}) {
+            for (const auto& val : motionData.value(QLatin1String(fCol)).toArray())
+                maxFeId = std::max(maxFeId, val.toObject().value("id").toInt(0));
+        }
+        auto ensureUniqueFeObj = [&](QJsonObject obj) -> QJsonObject {
+            int fid = obj.value("id").toInt(-1);
+            if (fid >= 0) {
+                if (usedFeIds.contains(fid)) {
+                    fid = ++maxFeId;
+                    obj.insert("id", fid);
+                }
+                usedFeIds.insert(fid);
+            }
+            return obj;
+        };
 
         // VectorForces
         QJsonArray vectorForcesArr = motionData.value("vectorForces").toArray();
         for (const auto& val : vectorForcesArr) {
             try {
-                if (auto* vf = jsonToVectorForce(val.toObject())) {
+                if (auto* vf = jsonToVectorForce(ensureUniqueFeObj(val.toObject()))) {
                     feMgr.addData(vf);
                 }
             } catch (...) {
@@ -552,8 +569,8 @@ namespace MechIOFile
         QJsonArray scalarTorquesArr = motionData.value("scalarTorques").toArray();
         for (const auto& val : scalarTorquesArr) {
             try {
-                if (auto* st = jsonToScalarTorque(val.toObject())) {
-                    MxMotionExt::mxMotionModel(_modelData)->getManager<mMotionForceElementManager>(Physical_MotionVectorForce).addData(st);
+                if (auto* st = jsonToScalarTorque(ensureUniqueFeObj(val.toObject()))) {
+                    feMgr.addData(st);
                 }
             } catch (...) {
                 // 跳过损坏的scalarTorque条目
@@ -564,7 +581,7 @@ namespace MechIOFile
         QJsonArray scalarForcesArr = motionData.value("scalarForces").toArray();
         for (const auto& val : scalarForcesArr) {
             try {
-                if (auto* sf = jsonToScalarForce(val.toObject())) {
+                if (auto* sf = jsonToScalarForce(ensureUniqueFeObj(val.toObject()))) {
                     feMgr.addData(sf);
                 }
             } catch (...) {
@@ -576,7 +593,7 @@ namespace MechIOFile
         QJsonArray threePointForcesArr = motionData.value("threePointForces").toArray();
         for (const auto& val : threePointForcesArr) {
             try {
-                if (auto* tpf = jsonToThreePointForce(val.toObject())) {
+                if (auto* tpf = jsonToThreePointForce(ensureUniqueFeObj(val.toObject()))) {
                     feMgr.addData(tpf);
                 }
             } catch (...) {
@@ -588,7 +605,7 @@ namespace MechIOFile
         QJsonArray threePointTorquesArr = motionData.value("threePointTorques").toArray();
         for (const auto& val : threePointTorquesArr) {
             try {
-                if (auto* tpt = jsonToThreePointTorque(val.toObject())) {
+                if (auto* tpt = jsonToThreePointTorque(ensureUniqueFeObj(val.toObject()))) {
                     feMgr.addData(tpt);
                 }
             } catch (...) {

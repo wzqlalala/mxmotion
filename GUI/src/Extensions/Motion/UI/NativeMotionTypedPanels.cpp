@@ -285,67 +285,70 @@ QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection
         const auto variable = row.value("variable").toString(type == "Angle" || type == "Distance" ? type : QString{});
         const bool legacyBodyVariable = type.startsWith("Body") && QStringList{"Position", "Velocity", "Acceleration", "Rotation", "AngularVelocity", "AngularAcceleration"}.contains(variable);
         if (type != "Angle" && !legacyBodyVariable && !sensorVariablesFor(type, row, document).contains(variable))
-            return QStringLiteral("当前传感器类型不支持所选变量。请选择列表中的测量变量；力 / 力矩执行器没有给定位移、速度或加速度。旧字段会保留，不能作为有效测量量保存。");
+            return QStringLiteral("测量变量与传感器类型不匹配");
     } else if (collection == "controllers" && row.value("enabled").toBool(true)) {
-        const auto drive = document.entity("drives", row.value("targetDriveId").toInt(-1));
-        const auto mode = drive.value("controlMode").toString();
-        if (drive.isEmpty() || (mode != "Velocity" && mode != "Force" && mode != "Torque"))
-            return QStringLiteral("PID 目标必须是速度驱动，或力 / 力矩执行器。请先修改目标驱动的控制模式。");
-        for (const auto& value : document.collection("controllers")) {
-            const auto other = value.toObject();
-            if (other.value("id") != row.value("id") && other.value("enabled").toBool(true)
-                && other.value("targetDriveId") == row.value("targetDriveId"))
-                return QStringLiteral("目标驱动已被控制器 %1 接管；同一驱动不能同时启用两个 PID。").arg(other.value("id").toInt());
+        const int targetDriveId = row.value("targetDriveId").toInt(-1);
+        if (targetDriveId >= 0) {
+            const auto drive = document.entity("drives", targetDriveId);
+            const auto mode = drive.value("controlMode").toString();
+            if (drive.isEmpty() || (mode != "Velocity" && mode != "Force" && mode != "Torque"))
+                return QStringLiteral("目标驱动须为速度或力/力矩模式");
+            for (const auto& value : document.collection("controllers")) {
+                const auto other = value.toObject();
+                if (other.value("id") != row.value("id") && other.value("enabled").toBool(true)
+                    && other.value("targetDriveId") == targetDriveId)
+                    return QStringLiteral("目标驱动已被控制器 %1 占用").arg(other.value("id").toInt());
+            }
         }
         if (row.value("feedbackSource").toString() == "Sensor") {
             const auto sensor = document.entity("sensors", row.value("feedbackSensorId").toInt(-1));
             if (sensor.isEmpty() || !sensor.value("enabled").toBool(true))
-                return QStringLiteral("请选择一个已启用的反馈传感器。");
+                return QStringLiteral("请选择已启用的反馈传感器");
             const auto type = sensor.value("sensorType").toString();
             if (type == "JointReaction" || type == "DriveActuation")
-                return QStringLiteral("关节反力 / 驱动传感器暂未接入 PID 的同步采样，可用于求解后的曲线。控制反馈请选择体、距离或角度传感器。");
+                return QStringLiteral("反馈请选用体、距离或角度传感器");
             if (sensor.value("componentMode").toString() == "All" && type != "Distance" && type != "Angle")
-                return QStringLiteral("PID 需要一个标量反馈。请把该传感器的输出分量设为 X、Y、Z 或幅值，不能选“所有分量”。");
+                return QStringLiteral("反馈分量请选 X/Y/Z 或幅值");
             const auto issue = nativeTypedRecordIssue(sensor, "sensors", document);
             if (!issue.isEmpty()) return issue;
         }
         if (row.value("targetInputId").toInt(-1) >= 0 && document.entity("controlInputs", row.value("targetInputId").toInt()).isEmpty())
-            return QStringLiteral("所选目标控制输入不存在，请重新选择。");
-        if (row.value("outputLimit").toDouble() < 0) return QStringLiteral("输出限幅必须大于或等于 0；0 表示不设置控制器限幅。");
+            return QStringLiteral("所选目标控制输入不存在");
+        if (row.value("outputLimit").toDouble() < 0) return QStringLiteral("输出限幅不得小于 0");
     } else if (collection == "drives") {
         const auto mode = row.value("controlMode").toString();
         const bool angular = row.value("motionType").toString() == "Rotation";
         const auto targetType = document.entity("joints",row.value("targetJointId").toInt(-1)).value("jointType").toString();
         if ((targetType == "Revolute" && !angular) || (targetType == "Translational" && angular))
-            return QStringLiteral("目标运动副的自由度与驱动类型不一致：旋转副需转动驱动，移动副需平动驱动。");
+            return QStringLiteral("驱动自由度与目标运动副不匹配");
         if ((mode == "Force" && angular) || (mode == "Torque" && !angular))
-            return QStringLiteral("平动执行器请选择“力”，转动执行器请选择“力矩”。");
-        if (mode == "Acceleration") return QStringLiteral("当前原生驱动未接通加速度给定，请选择位移、速度、力或力矩模式。");
+            return QStringLiteral("平动请选力，转动请选力矩");
+        if (mode == "Acceleration") return QStringLiteral("请选择位移、速度或力/力矩模式");
         if (effortDrive(row)) {
             if (row.value("effortLimit").toDouble() < 0 || row.value("powerLimit").toDouble() < 0 || row.value("noLoadSpeed").toDouble() < 0)
-                return QStringLiteral("执行器的额定力 / 力矩、功率与空载速度不得为负；0 表示不启用该限制。");
+                return QStringLiteral("额定输出、功率与空载速度不得为负");
             if (row.value("noLoadSpeed").toDouble() > 0 && row.value("effortLimit").toDouble() <= 0)
-                return QStringLiteral("使用力—速度 / 力矩—转速包络时，额定力 / 力矩必须为正。");
+                return QStringLiteral("启用速度包络时额定输出须大于 0");
         }
     } else if (collection == "scenarios") {
         if (row.value("analysisType").toString() == "Static")
             for (const auto& value : document.collection("controllers"))
                 if (value.toObject().value("enabled").toBool(true))
-                    return QStringLiteral("静力平衡不能运行离散 PID。请停用控制器，或选择“静力预载后动力学”以在平衡后启动控制器。");
+                    return QStringLiteral("静力平衡请停用 PID 或选预载动力学");
         if (row.value("usePreset").toBool(true) && row.value("presetMode").toString("FAST") == "CONTACT") {
             const auto flex = document.collection("autoFlexBodies");
             const bool hasFlex = std::any_of(flex.begin(),flex.end(),[](const QJsonValue& v){return v.toObject().value("enabled").toBool(true);});
             if (!hasFlex) for (const auto& value : document.collection("joints"))
                 if (value.toObject().value("jointType").toString() == "CurveOnCurve")
-                    return QStringLiteral("CONTACT 预设不支持曲线在曲线上约束，请选 ROBUST 或自定义直接求解器。");
+                    return QStringLiteral("线在线上副请选 ROBUST 或直接求解器");
         }
         if (row.value("analysisType").toString("Dynamic") != "Dynamic") {
             const double iterations=row.value("staticMaxIterations").toDouble(100), damping=row.value("staticStepDamping").toDouble(1);
             if (iterations<1 || iterations>1000 || std::trunc(iterations)!=iterations)
-                return QStringLiteral("静力最大迭代数须为 1…1000 的整数。");
-            if (!(damping>0 && damping<=1)) return QStringLiteral("Newton 步长系数须满足 0 < 值 ≤ 1。");
+                return QStringLiteral("最大迭代数须为 1~1000 的整数");
+            if (!(damping>0 && damping<=1)) return QStringLiteral("步长系数须满足 0 < 值 ≤ 1");
             if (!(row.value("staticTolerance").toDouble(1e-8)>0) || !(row.value("staticConstraintTolerance").toDouble(1e-7)>0))
-                return QStringLiteral("静力平衡残差和约束残差的容差必须为正。");
+                return QStringLiteral("平衡与约束容差必须大于 0");
         }
     }
     return {};

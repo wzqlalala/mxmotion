@@ -9,6 +9,7 @@
 | V1.1 | 2026-11-29 | `MxSim.Motion V1.0` (`MxMotion.exe`) | 多体交互修复与全界面规范统一：统一持久面板即时生效（移除冗余保存/取消按钮）与一次性/重计算面板（批量建体、自动柔性体）“确定/取消”范式；自动柔性体取消零残留与三维节点拾取；关节驱动开放力/力矩控制模式及执行器包络限制；两列采样/查表支持 `Ctrl+C/V` 粘贴与 CSV 导入导出；输入框支持数学表达式求值与右侧单位槽；统一无边框弹窗、`UiPalette` 主题取色、纯中文枚举及功能区跨页签去重；强化多模型树交互与异步求解隔离。 |
 | V1.2 | 2026-11-29 | `MxSim.Motion V1.0` (`MxMotion.exe`) | 刚柔耦合稳定性、性能与后处理云图专项优化：补齐插件内置双向反向图标资源；新增高维共回转全有限元 2×2 块舒尔补（`SimplicialLDLT` + `ColPivHouseholderQR`）鞍点快速分解器，使独立接口全有限元求解提速约 30~50 倍；消除自动柔性体预览与底层 CAD/FEA 面片叠加的深度穿透闪烁；修复重剖网格最新连通分量筛选与 JSON 内嵌网格兼容；重构动画面板微变形 `[0, 100]` 归一化 GPU 云图渲染、多接口质量加权刚体剥离与 `SetValuesNoCheck` 科学计数色标逐帧自适应刷新；建立 `base` 分支零侵入同步机制。 |
 | V1.3 | 2026-11-29 | `MxSim.Motion V1.0` (`MxMotion.exe`) | 修复点击柔性体子节点时三维网格背面剔除破孔与正侧面头灯光照反相现象（严格按四面体体内参考点重构朝外表面绕序，并将预览网格统一切换至 `CFDMeshFace_Cap` 标准 Phong 相机头灯与线框偏移管线，与 CAD 部件头灯明暗完全一致）；进一步优化多帧细步长（如 `1.0 s / 0.0005 s` 共 2000 帧）独立接口全有限元刚柔耦合求解性能（稀疏结构锁定 + 缓存散射 + OpenMP 并行回代 + 亚微米约束容差快速放行），补充时间步长选型建议。 |
+| V1.4 | 2026-11-29 | `MxSim.Motion V1.0` (`MxMotion.exe`) | 完成 10 大模块 60 项核心功能全覆盖实机验证（新增 `--motion-full-qa` 命令行套件与《全功能实机测试报告》）；自动柔性体新建默认采用“共用参考体 (Craig-Bampton)”高速降阶，三维动画回放默认开启“云图色标逐帧自适应”与“变形参照: 弹性变形”；全量面板内联说明精简收敛至控件悬浮提示（Tooltip）；增强多类型集中力同模型导入 ID 去重与 STEP `NAUO` 部件交换表自动匹配兼容性。 |
 
 ---
 
@@ -508,6 +509,15 @@ cd E:\codex\UG\mxmotion\dist\bin
 ```
 
 进程返回码为 `0` 且 `self_test_report.txt` 末尾输出 `=== MXMOTION EXE SELF-TEST SUMMARY: pass=28 fail=0 ===` 即代表全量验收通过。
+
+如需执行覆盖全部 10 大模块 **60 项**多体与多物理场功能的逐项物理求解与解析解对标测试（自动输出 `qa_results.json`、`qa_summary.md` 与 `screenshots/`），可运行：
+
+```powershell
+cd E:\codex\UG\mxmotion\dist\bin
+.\MxMotion.exe --motion-full-qa E:\codex\UG\mxmotion\dist\WorkingDir\full_qa_out
+```
+
+进程返回码为 `0` 且输出 `=== MXMOTION FULL QA SUITE SUMMARY: total=60 pass=60 fail=0 ===` 即代表全部 60 项功能实测通过。
 
 ### 13.2 常见问题排查（FAQ）
 

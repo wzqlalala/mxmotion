@@ -10,6 +10,7 @@
 | V1.1 | 2026-11-29 | `RebuildGUI` (`d79e8f3`) | 全面修复 P0/P1 交互与多模型缺陷并落地统一界面设计规范：新增 `MotionUiHelpers.h` 统一公式求值、无边框弹窗按钮与窄停靠栏双行剪贴板/CSV 采样表工具；统一持久实体面板即时生效范式（移除冗余保存/取消）与一次性/重计算面板（`mMotionBodyBatchPanel`、`mMotionAutoFlexPanel`）`确定/取消` 范式；消除自动柔性体新建取消残留节点并接通三维节点拾取；开放关节驱动力/力矩模式与包络限制；修复多模型视口联动、异步求解按 `modelId` 隔离回写及复制/删除实体级联引用清理；扩展至 28 项实机自动化回归断言。 |
 | V1.2 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 建立 `base` 纯净基座分支并合并入 `lite-occ`；在 `MotionResources.qrc` 挂载 `/mMainWidgets` 反向图标实现零侵入图标补齐；在 `EquilibratedMotionQr` 中实现面向共回转全有限元的 2×2 块舒尔补（复用消去树 `SimplicialLDLT` + 小维约束 `ColPivHouseholderQR`）快速鞍点分解器，独立接口全有限元求解提速 30~50 倍；消除 `mMotionFlexBridge` 网格预览与 CAD/FEA 层同深度叠加的 Z-fighting 闪烁，改为按最大单元 ID 筛选最新重剖网格分量并避免连接半径二次膨胀；重构 `mMotionAnimationPanel` 帧间插值、多接口 Umeyama 质量加权刚体剥离、`[0, 100]` 归一化 GPU 云图送值与 `SetValuesNoCheck` 色标精确刻度更新；新增 `--record-fourbar-demos` 实机双流程视频录制入口。 |
 | V1.3 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 修复自动柔性体表面网格外法向与相机头灯漫反射明暗渲染（`mMotionFlexBridge::previewFlexBodyMesh` 与 `NativeMotionFlex::buildNativeFlex` 按四面体第 4 内点严格校验外法向，且预览网格由旧 `appendFlexBody`（底层 `CommonFaceOrLine_Lit.frag` 未对相机前向光线 `u_lightDir` 取反导致正面变暗、侧面过曝）切换至现代 `appendFlexBodyValue`（`CFDMeshFace_Cap` 标准 Phong 头灯 + 视线法向对齐 + `PolygonOffset(1.5)` 线框偏移）管线）；针对细步长多帧（如 `1.0 s / 0.5 ms` 2000 帧）刚柔求解新增 `EquilibratedMotionQr` 一般旋转姿态稀疏结构一次性锁定、`O(nnz)` 缓存散射索引表、OpenMP 多右端项并行回代及微步长亚微米级位置投影前置跳过，再提速约 4~5 倍。 |
+| V1.4 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 新增 `--motion-full-qa` 全功能实机自动化验证套件（`MotionFullQaSuite.h/.cpp`，覆盖 10 大模块共 60 项多体与多物理场核心功能及理论解析解对标）；自动柔性体新建默认采用 `SharedBody`（Craig-Bampton），动画面板默认开启逐帧色标自适应与弹性变形；清理全部面板冗余长段内联文字至 `setToolTip` 并精简 `NativeMotionTypedPanels` 告警文案；修复 `MotionJsonBridge` / `mIMotionJsonFile` 跨 5 类集中力集合共享映射键的 ID 冲突自动去重，以及 STEP `NAUO` 装配实例号交换表的 1-based 顺序槽位自动匹配兜底。 |
 
 ---
 
@@ -379,6 +380,8 @@ sequenceDiagram
   - `[9]` 手测交互回归：导入 STEP -> 一键建运动体 -> 点击运动体三维部件整面高亮像素差断言 -> 建运动副选第 1/2 运动体面板存活不白屏断言 -> 二次进入运动副子节点三维符号像素差断言 -> 点击“运动副”父节点清除体高亮并保留子运动副三维符号像素差断言（4 项）；
   - `[10]` 大型装配与多模型刚柔耦合回归：五缸星形发动机 `.motion.json` 整包同步导入自适应视图（`FitView`）与第 3 缸副连杆部件精确映射断言 -> 全机 0.9 透明度与不透明下外部 MNF 柔性连杆彩虹云图真实像素渲染断言 -> 同进程新建多模型导入闭环四杆（避免空装配根节点与全局 `PartID` 偏移错绑）并在 `0.084 s` 核验刚体隐藏与右摇杆正常运动断言（3 项）；
   - `[11]` UI/UX 规范统一与 P0/P1 修复闭环回归：功能区跨页签去重（体定义/求解/传动无重复按钮）断言 -> 持久实体面板无保存/取消按钮且即时入库、关节驱动开放力/力矩控制模式及窄停靠栏宽度零溢出断言 -> 自动柔性体与批量建体统一“确定/取消”且新建自动柔性体取消零空节点残留断言 -> 两列采样表剪贴板批量粘贴与 CSV 工具栏及数学表达式求值断言（4 项）。
+- **全功能实机解析对标套件（`MotionFullQaSuite.cpp`，命令行 `--motion-full-qa <outDir>`）**：
+  - 逐一覆盖工作台与文件交换（`F01`～`F05`）、刚体与标记点（`F06`～`F10`）、全部 11 种基本运动副 + 6 种几何/姿态约束 + 3 种耦合副（`F11`～`F30`）、3 类关节驱动与 5 类运动体驱动（`F31`～`F38`）、弹簧/衬套/止挡/只拉绳索/6 类集中力与三维接触（`F39`～`F44`）、7 类传感器与 PID 闭环控制（`F45`～`F46`）、自动柔性体 CB/独立接口/模态检查器/MNF（`F47`～`F50`）、液压回路/伺服电机/EHA/EMA/二维原理图（`F51`～`F53`）、静力预载/雅可比诊断/云图曲线/BDF 与结构工况闭环（`F54`～`F58`）以及两级太阳翼折展板与五缸星形发动机综合算例（`F59`～`F60`），自动生成 `qa_results.json`、`qa_summary.md` 及各模块实机截图。
 
 ---
 

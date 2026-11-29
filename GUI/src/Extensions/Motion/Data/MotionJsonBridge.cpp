@@ -698,6 +698,12 @@ namespace MxMotionExt
                         int matched = -1;
                         if (exchangePartNames.contains(bindId)) {
                             matched = matchPartByNames(exchangePartNames.value(bindId));
+                            // 若交换表记录的是 STEP NAUO 实例号而 OCC 导入以 PRODUCT 命名（部件总数严格一致），按 1-based 顺序槽位兜底绑定
+                            if (matched < 0 && bindId >= 1 && bindId <= leafPartIds.size()
+                                && exchangePartNames.size() == leafPartIds.size()
+                                && !claimedLeafParts.contains(leafPartIds[bindId - 1])) {
+                                matched = leafPartIds[bindId - 1];
+                            }
                         } else if (!hasGeometryExchange && !hasMxPartMeta && leafPartSet.contains(bindId)) {
                             matched = bindId;
                         }
@@ -839,6 +845,42 @@ namespace MxMotionExt
 
         for (const auto& v : data.value("scenarios").toArray())
             if (auto* p = codec.jsonToScenario(v.toObject())) rec.scenarios.addData(p);
+
+        // 5类集中力/力矩在 JSON 中分属独立数组，但内存统一共享 rec.forceElements 与 Physical_MotionVectorForce 映射键；
+        // 若不同数组间存在相同 ID（如 vectorForces[1] 与 scalarTorques[1] 同为 id=1），自动重分配无冲突正整数 ID 并回写文档。
+        {
+            QSet<int> usedForceIds;
+            int maxForceId = 0;
+            const char* forceCols[] = {"vectorForces", "scalarForces", "scalarTorques", "threePointForces", "threePointTorques"};
+            for (const char* col : forceCols) {
+                for (const auto& v : data.value(QLatin1String(col)).toArray())
+                    maxForceId = std::max(maxForceId, v.toObject().value("id").toInt(0));
+            }
+            bool anyForceIdReassigned = false;
+            for (const char* col : forceCols) {
+                const QString colKey = QString::fromLatin1(col);
+                QJsonArray arr = data.value(colKey).toArray();
+                bool colChanged = false;
+                for (int i = 0; i < arr.size(); ++i) {
+                    QJsonObject fObj = arr[i].toObject();
+                    int fid = fObj.value("id").toInt(-1);
+                    if (fid < 0) continue;
+                    if (usedForceIds.contains(fid)) {
+                        fid = ++maxForceId;
+                        fObj.insert("id", fid);
+                        arr[i] = fObj;
+                        colChanged = true;
+                        anyForceIdReassigned = true;
+                    }
+                    usedForceIds.insert(fid);
+                }
+                if (colChanged)
+                    data.insert(colKey, arr);
+            }
+            if (anyForceIdReassigned)
+                rec.extDoc.root.insert("motionData", data);
+        }
+
         for (const auto& v : data.value("vectorForces").toArray())
             if (auto* p = codec.jsonToVectorForce(v.toObject())) rec.forceElements.addData(p);
         for (const auto& v : data.value("scalarForces").toArray())
