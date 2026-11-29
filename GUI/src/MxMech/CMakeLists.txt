@@ -246,6 +246,9 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 # ⑨ 依赖 & 运行时拷贝（保持你原来）
 # ---------------------------------------------------------------------------
 add_dependencies(${CMAKE_PROJECT_NAME} ${_depend_library})
+if(MX_WORKBENCH_EXTENSION_TARGETS)
+    add_dependencies(${CMAKE_PROJECT_NAME} ${MX_WORKBENCH_EXTENSION_TARGETS})
+endif()
 
 list(APPEND MxPre_Runtimes_Libraries ${_runtimes_libraries})
 set(MxPre_Runtimes_Libraries ${MxPre_Runtimes_Libraries} PARENT_SCOPE)

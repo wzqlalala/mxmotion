@@ -1,5 +1,6 @@
 #include "mInfoWindow.h"
 #include "mGlobalSignals.h"
+#include "mWorkbenchExtensionProvider.h"
 #include "UiPalette.h"
 #include "mTitleBar.h"
 #include "mDockLayoutManager.h"
@@ -318,6 +319,11 @@ namespace MechMainWindow
 		setMainWidget(panel);
 	}
 
+	void mInfoWindow::activatePanelDock()
+	{
+		mDockLayoutManager::getInstance()->activateDock("Info");
+	}
+
 	void mInfoWindow::unEditInfoWindow(bool clearPicked)
 	{
 		this->setMainWidget(nullptr);
@@ -326,6 +332,7 @@ namespace MechMainWindow
         //后处理面板复位执行体已迁PostWindow::mPostInfoHub，经总线解耦（直连同步）
         emit MechCommon::mMechGlobalSignals::getInstance()->requestUneditPostPanelsSig();
 	    uneditGeoInfo();
+	    MechCommon::notifyPanelUneditCallbacks(clearPicked);
 	    if (getCVM && clearPicked)
 		{
 			getCVM->clearPick();

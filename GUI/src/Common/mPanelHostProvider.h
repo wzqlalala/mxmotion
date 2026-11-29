@@ -37,6 +37,11 @@ namespace MechCommon
 		* 参数面板总复位（清除全部已编辑面板状态；后处理侧路径拾取复位经总线连带）
 		*/
 		virtual void unEditInfoWindow() = 0;
+
+		/*
+		* 激活参数面板所在的 Info 停靠容器并置前
+		*/
+		virtual void activatePanelDock() {}
 	};
 
 	//全局宿主实例（mInfoWindow构造时注册；未注册时为nullptr）

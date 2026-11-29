@@ -171,6 +171,7 @@ namespace MechMainWindow
         virtual void unEditInfoWindow() override { unEditInfoWindow(true); }
         virtual void setMainWidget(QWidget* w) override;
         virtual QWidget* mainWidget() const override { return currentMainWidget(); }
+        virtual void activatePanelDock() override;
 
         /*
         * 参数栏当前主部件（无内容返回 nullptr）：图表卡片激活补齐路径据此判断

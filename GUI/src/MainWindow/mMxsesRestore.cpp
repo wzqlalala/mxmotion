@@ -16,6 +16,7 @@
 
 //Common
 #include "mPostSessionProvider.h"
+#include "mWorkbenchExtensionProvider.h"
 
 //PreData
 #include "mViewportModelManager.h"
@@ -322,6 +323,7 @@ namespace MechMainWindow
 			chunkStream.setVersion(QDataStream::Qt_5_12);
 #endif
 			chunkStream << *viewportModel->getModelData();
+			MechCommon::writeModelExtensionStream(chunkStream, modelID);
 
 			//后处理模型：结果文件路径 + 后处理树云图条目（经参与者采集）
 			if (entry.isPost && postParticipant != nullptr)
@@ -523,6 +525,7 @@ namespace MechMainWindow
 #endif
 			try {
 				chunkStream >> *viewportModel->getModelData();
+				MechCommon::readModelExtensionStream(chunkStream, newModelID);
 			}
 			catch (...) {
 				mGlobalSignals::getInstance()->outputMessageSig(QString("模型数据反序列化失败： %1").arg(modelEntry.modelName));

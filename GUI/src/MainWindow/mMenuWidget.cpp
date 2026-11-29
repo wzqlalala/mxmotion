@@ -962,6 +962,7 @@ namespace MechMainWindow
             aboutcontentLabels.append(label);
             aboutInfoTextLayout->addWidget(label);
         }
+        m_aboutContentLabels_ = aboutcontentLabels;
 
         QToolButton* thanksInfoBtn = new QToolButton;
         thanksInfoBtn->setText("致谢信息 ▼");
@@ -1415,6 +1416,7 @@ namespace MechMainWindow
 		fileButton_->setProperty("mxNoArrow", true);
 
 		QMenu* menu = new mUiMenu(this);
+		m_fileMenu_ = menu;
 		// 菜单圆角由 mUiStyle 的 PE_PanelMenu 自绘统一保证（规则 1.0 radius=4），
 		// 不再单独设 FramelessWindowHint/WA_TranslucentBackground（系统窗口在圆角外会露直角）
 
@@ -1538,6 +1540,7 @@ namespace MechMainWindow
 		menu->addSeparator();
         //menu->addAction("更新产品及组件", this, [=]() {});
         QMenu* importMenu = new mUiMenu("导入", menu);   // 子菜单标题
+        m_importMenu_ = importMenu;
         importMenu->setIcon(QIcon(":/mMainWidgets/Icon/homepage/daoru3x.png"));
         importMenu->addAction("几何模型", this,&mMenuWidget::slot_importGeoFile);
         importMenu->addAction("网格模型", this,&mMenuWidget::slot_importMeshFile);
@@ -1545,6 +1548,7 @@ namespace MechMainWindow
         menu->addMenu(importMenu);
         applyMenuTheme(importMenu);
         QMenu* exportMenu = new mUiMenu("导出", menu);   // 子菜单标题
+        m_exportMenu_ = exportMenu;
         exportMenu->setIcon(QIcon(":/mMainWidgets/Icon/homepage/daochu3x.png"));
         exportMenu->addAction("几何模型", this,&mMenuWidget::slot_exportGeoFile);
         exportMenu->addAction("网格模型", this,&mMenuWidget::slot_exportMeshFile);
@@ -1580,7 +1584,7 @@ namespace MechMainWindow
   //      updateMenu->addAction("更新材料库");
 		//menu->addMenu(updateMenu);
 		//applyMenuTheme(updateMenu);
-		menu->addAction(QIcon(":/mMainWidgets/Icon/homepage/guanyu.png"), "关于MxSim.Mechanical", this, [=]() {
+		m_aboutAction_ = menu->addAction(QIcon(":/mMainWidgets/Icon/homepage/guanyu.png"), "关于MxSim.Mechanical", this, [=]() {
                 // 相对主窗居中后上移 60px，避免弹窗中心偏低
                 if (QWidget* main = window())
                 {
@@ -1814,7 +1818,7 @@ namespace MechMainWindow
         // QAction 走持久激活路径），可连续勾选；勾选控制对应模式的固定页签显隐，
         // 非当前模式时仅记录意图，切到该模式时按意图重建
         auto buildResidentSubMenu = [this, applySubMenuTheme](const QString& title, MenuWorkMode mode,
-            const QStringList& names, QMap<QString, QAction*>& menuActions, const QStringList& defaultChecked) {
+            const QStringList& names, QMap<QString, QAction*>& menuActions, const QStringList& defaultChecked) -> QMenu* {
             QMenu* subMenu = new mUiMenu(title, m_viewMenu_);
             applySubMenuTheme(subMenu);
             for (const QString& name : names)
@@ -1828,8 +1832,9 @@ namespace MechMainWindow
                     });
             }
             m_viewMenu_->addMenu(subMenu);
+            return subMenu;
         };
-        buildResidentSubMenu("前处理常驻菜单栏", MenuWorkMode::Pre, _residentMenuNames, _residentMenuActions, _residentMenuNames);
+        m_preResidentSubMenu_ = buildResidentSubMenu("前处理常驻菜单栏", MenuWorkMode::Pre, _residentMenuNames, _residentMenuActions, _residentMenuNames);
         buildResidentSubMenu("后处理常驻菜单栏", MenuWorkMode::Post, _postMenuCandidates, _postMenuActions, _postModeTabs);
         buildResidentSubMenu("曲线常驻菜单栏", MenuWorkMode::Curve, _curveMenuCandidates, _curveMenuActions, _curveModeTabs);
         m_viewMenu_->addSeparator();
@@ -2161,7 +2166,7 @@ namespace MechMainWindow
 
         //落到模式默认页（默认页被取消勾选时落到该模式第一个可见页签）
         QString landing = (mode == MenuWorkMode::Post) ? "结果"
-            : (mode == MenuWorkMode::Curve) ? "曲线" : "主页";
+            : (mode == MenuWorkMode::Curve) ? "曲线" : _preDefaultLandingTab;
         if (!targetTabs.contains(landing) && !targetTabs.isEmpty())
             landing = targetTabs.first();
         const int idx = findTabByText(landing);
@@ -5573,6 +5578,77 @@ namespace MechMainWindow
         for (int i = 0; i < m_menuTabBar_->count(); ++i)
             texts << m_menuTabBar_->tabText(i);
         return texts;
+    }
+
+    void mMenuWidget::setPreResidentTabNames(const QStringList& names, const QString& defaultLandingTab)
+    {
+        if (names.isEmpty())
+            return;
+
+        _residentMenuNames = names;
+        if (!defaultLandingTab.isEmpty())
+            _preDefaultLandingTab = defaultLandingTab;
+
+        // 读取用户已隐藏的前处理常驻页签列表（未记录过的新增扩展页签默认勾选显示）
+        const auto cfgPath = QCoreApplication::applicationDirPath() + "/../Setting/Settings.ini";
+        QSettings settings(cfgPath, QSettings::IniFormat);
+        const QStringList hidden = settings.value("menubar/hiddenResidentMenus").toStringList();
+
+        _residentMenuActions.clear();
+        if (m_preResidentSubMenu_)
+        {
+            m_preResidentSubMenu_->clear();
+            for (const QString& name : _residentMenuNames)
+            {
+                QAction* act = m_preResidentSubMenu_->addAction(name);
+                act->setCheckable(true);
+                act->setChecked(!hidden.contains(name));
+                _residentMenuActions.insert(name, act);
+                connect(act, &QAction::toggled, this, [this, name](bool checked) {
+                    setModeMenuVisible(MenuWorkMode::Pre, name, checked);
+                    });
+            }
+        }
+
+        if (_workMode == MenuWorkMode::Pre && m_menuTabBar_)
+        {
+            const QStringList targetTabs = visibleTabsForMode(MenuWorkMode::Pre);
+            while (m_menuTabBar_->count() > 0)
+                m_menuTabBar_->removeTab(0);
+            for (const QString& tab : targetTabs)
+                m_menuTabBar_->addTab(tab);
+            m_menuTabBar_->setResidentTabNames(_residentMenuNames);
+
+            QString landing = _preDefaultLandingTab;
+            if (!targetTabs.contains(landing) && !targetTabs.isEmpty())
+                landing = targetTabs.first();
+            const int idx = findTabByText(landing);
+            if (idx >= 0)
+            {
+                m_menuTabBar_->setCurrentIndex(idx);
+                slot_CurrentTabChanged(idx);
+            }
+        }
+    }
+
+    mGroupWidget* mMenuWidget::homeGroup(int index) const
+    {
+        if (index < 0 || index >= _homeGW.size())
+            return nullptr;
+        return _homeGW.at(index).get();
+    }
+
+    void mMenuWidget::setAboutBranding(const QString& actionText, const QString& dialogTitle,
+        const QString& summaryText, const QString& detailText)
+    {
+        if (m_aboutAction_ && !actionText.isEmpty())
+            m_aboutAction_->setText(actionText);
+        if (aboutMechanicalDialog && !dialogTitle.isEmpty())
+            aboutMechanicalDialog->setWindowTitle(dialogTitle);
+        if (m_aboutContentLabels_.size() >= 1 && !summaryText.isEmpty())
+            m_aboutContentLabels_[0]->setText(summaryText);
+        if (m_aboutContentLabels_.size() >= 2 && !detailText.isEmpty())
+            m_aboutContentLabels_[1]->setText(detailText);
     }
 
     void mMenuWidget::installTooltip(QWidget* target, const QString& name, const QString& image,

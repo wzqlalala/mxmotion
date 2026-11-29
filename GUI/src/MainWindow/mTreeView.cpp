@@ -2,6 +2,7 @@
 #include "mUiMenu.h"
 #include "mTreeDelegate.h"
 #include "mTreeModel.h"
+#include "mWorkbenchExtensionProvider.h"
 #include "mDockLayoutManager.h"
 #include <QRegularExpression>
 #include <QRegularExpressionMatch>
@@ -757,12 +758,32 @@ namespace MechMainWindow
       
             }
             default:
+            {
+                const int curModelID = getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+                const int curType = static_cast<int>(getTreeTypeByModelIndex(idx));
+                const int curPhyID = getPhyIdByModelIndex(idx);
+                for (auto* contributor : MechCommon::preTreeContributors())
+                {
+                    if (contributor)
+                        contributor->collectVisibleSymbols(curModelID, curType, curPhyID, showSymbol);
+                }
                 break;
+            }
             }
         }
 
         symbolController->setSymbolShowState(showSymbol, true);
         symbolController->UpdateAllSymbol();
+        if (getCVM->getModelData())
+        {
+            const int curModelID = getCVM->getModelData()->getModelDataID();
+            const QList<mItemKey> selKeys = getItemKeyByIndex(modelIndexs);
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->onTreeSelectionUpdated(curModelID, selKeys);
+            }
+        }
         getCVM->getPreRenderWidget()->updatePaint();
     }
 
@@ -900,6 +921,11 @@ namespace MechMainWindow
         }
         auto item = _treeModel->getChildrenItem(ModelRootItem, 0, 0, modelID);
         _treeModel->clearModelTree(item, newModelID);
+        for (auto* contributor : MechCommon::preTreeContributors())
+        {
+            if (contributor)
+                contributor->onModelCleared(modelID, newModelID);
+        }
         createGlobalCoordinate();
         //模型树"仅显示当前模型"用视图级行隐藏实现：节点换绑新模型ID后，
         //旧的行隐藏状态不会自动复位，需按新当前模型重新刷新显隐
@@ -1127,7 +1153,19 @@ namespace MechMainWindow
                 }
                 break;
             default:
+            {
+                const int curModelID = getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+                const int rawType = static_cast<int>(type);
+                for (auto* contributor : MechCommon::preTreeContributors())
+                {
+                    if (contributor && contributor->isCustomTreeType(rawType))
+                    {
+                        if (contributor->handleSingleClick(this, _treeModel, curModelID, rawType, phyID, name))
+                            break;
+                    }
+                }
                 break;
+            }
             }
             // 如果上次选中的是分区显示节点，而当前节点不是分区显示，则取消分区显示颜色覆盖
             static BrowserTreeType lastTreeType = MxFunctions::ModelRootItem;
@@ -1171,6 +1209,20 @@ namespace MechMainWindow
             case MxFunctions::MeshChildItem:
                 mInfoWindow::getInstance()->createMeshPanelMultiSelect(partIds);
                 break;
+            default:
+            {
+                const int curModelID = getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+                const int rawType = static_cast<int>(type);
+                for (auto* contributor : MechCommon::preTreeContributors())
+                {
+                    if (contributor && contributor->isCustomTreeType(rawType))
+                    {
+                        if (contributor->handleMultiSelectClick(this, _treeModel, curModelID, rawType, partIds))
+                            break;
+                    }
+                }
+                break;
+            }
             }
         }
         updateItemSelected();
@@ -1455,6 +1507,15 @@ namespace MechMainWindow
             selectedItem(_treeModel->getParentItem(ModelRootItem));
             });
 
+        {
+            const int curModelID = getCVM && getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+            std::vector<int> rootPhyIDs;
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->extendBuiltInContextMenu(this, _treeModel, m_Menu, curModelID, ModelRootItem, rootPhyIDs);
+            }
+        }
         m_Menu->exec(QCursor::pos());
     }
 
@@ -1575,6 +1636,15 @@ namespace MechMainWindow
         {
             action_matColor->setChecked(true);
         }
+        {
+            const int curModelID = getCVM && getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+            std::vector<int> partPhyIDs;
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->extendBuiltInContextMenu(this, _treeModel, m_Menu, curModelID, ModelParentItem, partPhyIDs);
+            }
+        }
         m_Menu->exec(QCursor::pos());
     }
 
@@ -1613,6 +1683,17 @@ namespace MechMainWindow
         action = m_Menu->addAction(QIcon(":/mMainWidgets/Icon/homepage/daochu3x.png"), "导出");
         connect(action, SIGNAL(triggered()), this, SLOT(slot_exportGeoFileSelected()));
 
+        {
+            const int curModelID = getCVM && getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+            std::vector<int> selPartIDs;
+            for (auto& idx : getSelectIndex())
+                selPartIDs.push_back(getPhyIdByModelIndex(idx));
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->extendBuiltInContextMenu(this, _treeModel, m_Menu, curModelID, ModelChildItem, selPartIDs);
+            }
+        }
         m_Menu->exec(QCursor::pos());
     }
 
@@ -2427,7 +2508,27 @@ namespace MechMainWindow
                 }
                 break;
             default:
+            {
+                const int curModelID = getCVM && getCVM->getModelData() ? getCVM->getModelData()->getModelDataID() : -1;
+                const int rawType = static_cast<int>(type);
+                std::vector<int> selPhyIDs;
+                selPhyIDs.reserve(modelIndexs.size());
+                for (auto& idx : modelIndexs)
+                    selPhyIDs.push_back(getPhyIdByModelIndex(idx));
+                for (auto* contributor : MechCommon::preTreeContributors())
+                {
+                    if (contributor && contributor->isCustomTreeType(rawType))
+                    {
+                        if (contributor->buildContextMenu(this, _treeModel, m_Menu, curModelID, rawType, selPhyIDs))
+                        {
+                            if (!m_Menu->isEmpty())
+                                m_Menu->exec(QCursor::pos());
+                            break;
+                        }
+                    }
+                }
                 break;
+            }
             }
 
         }
@@ -2635,6 +2736,13 @@ namespace MechMainWindow
                 childItems.push_back(childitem);
             }
             _treeModel->appendChildren(partItem, std::move(childItems));
+        }
+
+        // 扩展工作台填充模型树子节点（无注册贡献者时为空操作）
+        for (auto* contributor : MechCommon::preTreeContributors())
+        {
+            if (contributor)
+                contributor->populateModelTree(this, _treeModel, modelData, modelID);
         }
 
         connect(selectionModel(), &QItemSelectionModel::selectionChanged, this, &mTreeView::slot_itemSelectionChanged);
@@ -2904,6 +3012,14 @@ namespace MechMainWindow
         geoMap[1] = diffLine;
         emit MechCommon::mMechGlobalSignals::getInstance()->updateMeshList(geoMap);
         getCVM->getDataStatusManager()->deleteDynamicInfoData(Physical_Part, deleteItems);
+        {
+            const int curModelID = getCVM->getModelData()->getModelDataID();
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->onPartsDeleted(curModelID, deletePartIDs);
+            }
+        }
         if (idxs.size() == deleteIndexs.size())
         {
             selectedItem(_treeModel->getParentItem(ModelParentItem));
@@ -2981,6 +3097,14 @@ namespace MechMainWindow
         geoMap[1] = diffLine;
         emit MechCommon::mMechGlobalSignals::getInstance()->updateMeshList(geoMap);
         getCVM->getDataStatusManager()->deleteDynamicInfoData(Physical_Part, deleteItems);
+        {
+            const int curModelID = getCVM->getModelData()->getModelDataID();
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->onPartsDeleted(curModelID, deletePartIDs);
+            }
+        }
         slot_singleClickItem();
         // 撤消收口（删除完成）。
         getGEOServer.historyOperationSucceeded(
@@ -3440,6 +3564,15 @@ namespace MechMainWindow
     //部件删除后清理装配引用：被删部件从所有装配下摘除，装配树相应刷新
     static void removeDeletedPartAssemblyRefs(const std::set<int>& partID)
     {
+        if (getCVM && getCVM->getModelData())
+        {
+            const int curModelID = getCVM->getModelData()->getModelDataID();
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor)
+                    contributor->onPartsDeleted(curModelID, partID);
+            }
+        }
         AssemblyData::mAssemblyManager& asmMgr = getCVM->getModelData()->getAssemblyManager();
         bool removedAny = false;
         for (int id : partID)
@@ -4370,6 +4503,11 @@ namespace MechMainWindow
         {
             removeTreeItem(rootItem);
         }
+        for (auto* contributor : MechCommon::preTreeContributors())
+        {
+            if (contributor)
+                contributor->onModelRemoved(modelDataID);
+        }
         //后处理模型在前处理树也有同名根（slot_updateModelTree 按当前模型无条件
         //AddModelTree 建过），移除后不得提前返回：仍须通知后处理树移除其后处理根，
         //否则二次导入会话（清空重建）时旧后处理根残留，与新根并列成双根
@@ -4466,6 +4604,32 @@ namespace MechMainWindow
             }
         }
         QTreeView::mousePressEvent(event);
+    }
+
+    void mTreeView::mouseDoubleClickEvent(QMouseEvent* event)
+    {
+        if (event && event->button() == Qt::LeftButton && getCVM && getCVM->getModelData())
+        {
+            const QModelIndex proxyIdx = indexAt(event->pos());
+            if (proxyIdx.isValid())
+            {
+                const int rawType = static_cast<int>(getTreeTypeByModelIndex(proxyIdx));
+                const int phyID = getPhyIdByModelIndex(proxyIdx);
+                const int curModelID = getCVM->getModelData()->getModelDataID();
+                for (auto* contributor : MechCommon::preTreeContributors())
+                {
+                    if (contributor && contributor->isCustomTreeType(rawType))
+                    {
+                        if (contributor->handleDoubleClick(this, _treeModel, curModelID, rawType, phyID))
+                        {
+                            event->accept();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        QTreeView::mouseDoubleClickEvent(event);
     }
 
     void mTreeView::leaveEvent(QEvent* event)

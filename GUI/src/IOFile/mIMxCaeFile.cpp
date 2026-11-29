@@ -26,6 +26,7 @@
 #include "mPhysicalFieldEnum.h"
 #include "mModelStruct.h"
 #include "mModelInOutSteam.h"
+#include "mWorkbenchExtensionProvider.h"
 
 //PreData
 #include "mViewportModelManager.h"
@@ -149,6 +150,7 @@ namespace MechIOFile
                 //（模型ID不参与序列化，构造时分配后不会改变）
                 const QString curModelDataName = _modelData->getModelDataName();
                 chunkStream >> *_modelData;
+                MechCommon::readModelExtensionStream(chunkStream, _modelData->getModelDataID());
                 _modelData->setModelDataName(curModelDataName);
             }
         }

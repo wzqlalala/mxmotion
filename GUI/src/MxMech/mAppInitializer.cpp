@@ -8,6 +8,7 @@
 #include "mDirectModelingController.h"
 //PostWindow模块装配（组合根）：后处理菜单页经IRibbonHost注册到宿主菜单栏
 #include "IRibbonHost.h"
+#include "mWorkbenchExtensionProvider.h"
 #include "mPostMenuContributor.h"
 #include "mPostAutoTestAPIRegistrar.h"
 #include "mPostBatchAPIRegistrar.h"
@@ -131,6 +132,14 @@ namespace MxMech
         //结果/云图等Post页签查无页面对象，点击页签下方Ribbon不切换
         PostWindow::mPostMenuContributor::getInstance()->registerMenus(_mainWindow->getRibbonHost());
 
+        // 通用工作台扩展模块动态发现与装配（无扩展库时为空操作）
+        MechCommon::loadWorkbenchExtensions();
+        for (auto* mod : MechCommon::workbenchModules())
+        {
+            if (mod)
+                mod->onMainWindowCreated(_mainWindow, _mainWindow->getRibbonHost());
+        }
+
         // 后注册页也必须走同一套 Ribbon 输入框/按钮主题几何规则。
         if (auto* host = dynamic_cast<QWidget*>(_mainWindow->getRibbonHost()))
             MechMainWindow::ThemeManager::instance()->applyAll(host);
@@ -237,6 +246,12 @@ namespace MxMech
         else if (!_fileNames.isEmpty())
         {
             // Base 没有 Mech 的命令行批量求解入口，保留原有行为：只解析参数。
+        }
+
+        for (auto* mod : MechCommon::workbenchModules())
+        {
+            if (mod)
+                mod->onStartupFinished(_fileNames, py);
         }
     }
 

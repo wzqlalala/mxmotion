@@ -10,6 +10,7 @@
 #include "mDataStatusManager.h"
 #include "mContainerOperation.h"
 #include "mMechGlobalSignals.h"
+#include "mWorkbenchExtensionProvider.h"
 
 using namespace MxFunctions;
 using namespace MechCommon;
@@ -279,6 +280,13 @@ namespace MechPreData
         childrens.push_back(children);
         children = new mTreeItem(modelDataID, GlobalParamParentItem, "全局参数设置");
         childrens.push_back(children);
+
+        // 扩展工作台定制模型根下分组节点（无注册贡献者时为空操作）
+        for (auto* contributor : MechCommon::preTreeContributors())
+        {
+            if (contributor)
+                contributor->customizeModelGroupItems(modelDataID, childrens);
+        }
         return childrens;
     }
 
@@ -479,6 +487,22 @@ namespace MechPreData
             if (ViewTreeTypes::isLocalTreeType(it->key._treeType))
             {
                 return false;
+            }
+
+            // 扩展工作台自定义节点重命名路由（无需修改 MxFunctions::BrowserTreeType 枚举）
+            for (auto* contributor : MechCommon::preTreeContributors())
+            {
+                if (contributor && contributor->isCustomTreeType(it->key._treeType))
+                {
+                    if (!contributor->handleRename(this, it, it->key._modelID, it->key._treeType,
+                        it->key._phyID, it->_text, newName))
+                    {
+                        return false;
+                    }
+                    it->_text = newName;
+                    emit dataChanged(idx, idx, { Qt::DisplayRole });
+                    return true;
+                }
             }
 
             MxFunctions::PhysicalFieldType renameType = mContainerOperation::mapPhyTypeForTreeType((BrowserTreeType)it->key._treeType);

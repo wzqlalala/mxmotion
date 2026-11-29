@@ -28,6 +28,7 @@
 #include "mViewportModel.h"
 //BasicData
 #include "mModelInOutSteam.h"
+#include "mWorkbenchExtensionProvider.h"
 
 
 using namespace MAppConfiguration;
@@ -534,7 +535,14 @@ namespace MechIOFile
 		dataStream.setVersion(QDataStream::Qt_5_12);
 #endif
 		dataStream << *oldModel;
+		MechCommon::writeModelExtensionStream(dataStream, oldModel->getModelDataID());
 		QDataStream outdataStream(&dataBuffer, QIODevice::ReadOnly);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
+		outdataStream.setVersion(QDataStream::Qt_5_13);
+#else
+		outdataStream.setVersion(QDataStream::Qt_5_12);
+#endif
 		outdataStream >> *newModel;
+		MechCommon::readModelExtensionStream(outdataStream, newModel->getModelDataID());
 	}
 }

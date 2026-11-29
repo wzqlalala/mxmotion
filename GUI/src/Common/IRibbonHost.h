@@ -9,6 +9,8 @@
 
 #include "mCommon_global.h"
 
+class QMenu;
+
 namespace MechMainWindow
 {
 	class mGroupWidget;
@@ -74,6 +76,44 @@ namespace MechMainWindow
 		* 只读查询：当前页签栏全部文本（按页签顺序）
 		*/
 		virtual QStringList tabTexts() const { return QStringList(); }
+
+		/*
+		* 扩展工作台接入：定制前处理常驻页签顺序名单及默认激活页签
+		*/
+		virtual void setPreResidentTabNames(const QStringList& names,
+			const QString& defaultLandingTab = QString())
+		{
+			Q_UNUSED(names);
+			Q_UNUSED(defaultLandingTab);
+		}
+
+		/*
+		* 扩展工作台接入：获取顶部“文件”主菜单及其“导入”/“导出”子菜单以追加专属文件入口
+		*/
+		virtual QMenu* fileMenu() const { return nullptr; }
+		virtual QMenu* fileImportMenu() const { return nullptr; }
+		virtual QMenu* fileExportMenu() const { return nullptr; }
+
+		/*
+		* 扩展工作台接入：获取“主页”指定序号分组（0=文件, 1=创建, 2=布局, 3=工具）
+		*/
+		virtual mGroupWidget* homeGroup(int index) const
+		{
+			Q_UNUSED(index);
+			return nullptr;
+		}
+
+		/*
+		* 扩展工作台接入：定制“关于”菜单项与弹窗产品文案
+		*/
+		virtual void setAboutBranding(const QString& actionText, const QString& dialogTitle,
+			const QString& summaryText, const QString& detailText)
+		{
+			Q_UNUSED(actionText);
+			Q_UNUSED(dialogTitle);
+			Q_UNUSED(summaryText);
+			Q_UNUSED(detailText);
+		}
 	};
 
 	//Ribbon宿主接口实例持有（mMenuWidget构造时注册，与 panelHostRef 同一做法）

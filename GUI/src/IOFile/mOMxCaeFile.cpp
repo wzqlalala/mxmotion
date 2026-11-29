@@ -24,6 +24,7 @@
 #include "mPartDataStruct.h"
 #include "mParseMeshData.h"
 #include "mModelInOutSteam.h"
+#include "mWorkbenchExtensionProvider.h"
 
 using namespace MxFunctions;
 using namespace MechPreData;
@@ -105,6 +106,7 @@ namespace MechIOFile
 #endif
 
         chunkStream << *modelData;
+        MechCommon::writeModelExtensionStream(chunkStream, modelData->getModelDataID());
         dataStream << chunk;
 
         //压缩数据（自动保存时压缩级别为0，即不压缩的zlib存储模式，格式与读取端兼容）

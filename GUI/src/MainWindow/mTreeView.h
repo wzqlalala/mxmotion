@@ -1,6 +1,7 @@
 #pragma once
 #pragma execution_character_set("utf-8")
 
+#include "mmainwindow_global.h"
 #include <QMouseEvent>
 #include <QTreeView>
 #include <QObject>
@@ -30,7 +31,7 @@ namespace ModelData
 
 namespace MechMainWindow
 {
-    class mTreeView : public QTreeView {
+    class MMAINWINDOW_EXPORT mTreeView : public QTreeView {
         Q_OBJECT
     public:
         explicit mTreeView(QWidget* parent = nullptr);
@@ -549,6 +550,7 @@ namespace MechMainWindow
         void deSelectItem(MechPreData::mTreeItem* item);
         void deSelectItem(QVector<MechPreData::mTreeItem*>& items);
         bool isItemSelect(MechPreData::mTreeItem* item);
+    public:
         void expandItem(MechPreData::mTreeItem* item);
         void expandItem(QModelIndex proxyIdx);
         /*
@@ -558,6 +560,18 @@ namespace MechMainWindow
         void selectedItem(QVector<MechPreData::mTreeItem*>& items);
         void selectedItem(QModelIndexList proxyIdx);
 
+        void setTreeItemStatus(MechPreData::mTreeItem* item, MxFunctions::BrowserTreeStatus stauts);
+        void setTreeItemPic(MechPreData::mTreeItem* item, QString picString);
+        void setTreeItemText(MechPreData::mTreeItem* item, QString text);
+        void setTreeItemHidden(MechPreData::mTreeItem* item, bool hidden);
+
+        /*
+        * 移除自身及其子节点（自动断开/重连 selectionChanged，安全移除节点）
+        */
+        void removeTreeItem(MechPreData::mTreeItem* item);
+        void removeTreeChildrenItem(MechPreData::mTreeItem* item);
+
+    private:
         /*
         * 通过索引获取数据-该索引为_treeProxyModel索引
         */
@@ -577,19 +591,8 @@ namespace MechMainWindow
         bool getHiddenByItem(MechPreData::mTreeItem* item);
         MechPreData::mTreeItem* getTreeItemByIndex(QModelIndex proxyIdx);
 
-        void setTreeItemStatus(MechPreData::mTreeItem* item, MxFunctions::BrowserTreeStatus stauts);
-        void setTreeItemPic(MechPreData::mTreeItem* item, QString picString);
-        void setTreeItemText(MechPreData::mTreeItem* item, QString text);
-        void setTreeItemHidden(MechPreData::mTreeItem* item, bool hidden); 
-
         //移除节点
         void removeProxyIndexs(QModelIndexList proxyIndexs);
-
-        /*
-        * 移除自身及其子节点
-        */
-        void removeTreeItem(MechPreData::mTreeItem* item);
-        void removeTreeChildrenItem(MechPreData::mTreeItem* item);
 
 
         /*
@@ -606,6 +609,11 @@ namespace MechMainWindow
         * 部件子节点的几何/网格图标点击切换显隐（不改变选中状态）
         */
         void mousePressEvent(QMouseEvent* event) override;
+
+        /*
+        * 扩展模块自定义节点双击分发
+        */
+        void mouseDoubleClickEvent(QMouseEvent* event) override;
 
         /*
         * 离开视图时恢复默认光标

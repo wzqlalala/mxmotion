@@ -109,13 +109,8 @@ namespace MechPreData
         pyPath = QDir::cleanPath(pyPath);
 
 #ifdef Q_OS_WIN32
-        char* ch;
-        QByteArray ba = pyPath.toLocal8Bit();
-        ch = ba.data();
-        wchar_t* wc;
-        USES_CONVERSION;
-        wc = A2W(ch);
-        Py_SetPythonHome(wc);
+        std::wstring ws = pyPath.toStdWString();
+        Py_SetPythonHome(const_cast<wchar_t*>(ws.c_str()));
 #else
 // 与链接的 libpython3.9 一致：优先使用包内的 python 环境（与 bin 同级目录），回退到 /usr/local/python3.9
 pyPath = qApp->applicationDirPath() + "/python";

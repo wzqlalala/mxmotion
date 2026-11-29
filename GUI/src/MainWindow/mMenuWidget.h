@@ -400,6 +400,18 @@ namespace MechMainWindow
         QStringList tabTexts() const override;
 
         /*
+        * IRibbonHost：扩展工作台接入接口实现
+        */
+        void setPreResidentTabNames(const QStringList& names,
+            const QString& defaultLandingTab = QString()) override;
+        QMenu* fileMenu() const override { return m_fileMenu_; }
+        QMenu* fileImportMenu() const override { return m_importMenu_; }
+        QMenu* fileExportMenu() const override { return m_exportMenu_; }
+        mGroupWidget* homeGroup(int index) const override;
+        void setAboutBranding(const QString& actionText, const QString& dialogTitle,
+            const QString& summaryText, const QString& detailText) override;
+
+        /*
         * 关闭主窗口时的退出确认流程（由mMechMainWindow::closeEvent调用）
         * 0 继续退出
         * 1 中止退出（用户取消或保存流程未完成）
@@ -795,6 +807,13 @@ namespace MechMainWindow
         // “视图”下拉按钮与其下拉菜单
         QToolButton* m_viewButton_ = nullptr;
         QMenu* m_viewMenu_ = nullptr;
+        QMenu* m_preResidentSubMenu_ = nullptr;
+        QMenu* m_fileMenu_ = nullptr;
+        QMenu* m_importMenu_ = nullptr;
+        QMenu* m_exportMenu_ = nullptr;
+        QAction* m_aboutAction_ = nullptr;
+        QList<QLabel*> m_aboutContentLabels_;
+        QString _preDefaultLandingTab = QStringLiteral("主页");
 
 		// 快捷图标按钮：新建/保存/打开
 		QToolButton* m_quickNewBtn_ = nullptr;
