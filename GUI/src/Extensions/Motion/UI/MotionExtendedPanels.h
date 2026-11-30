@@ -28,6 +28,9 @@ namespace MxMotionExt
     // 关节黏性摩擦、弹簧非线性查表、解析球/盒接触、执行器限幅、独立接口全有限元与真实模态检查等）
     MX_EXT_MOTION_EXPORT void appendMotionEngineExtensions(QWidget* panel, const QString& collection, int id);
 
+    // 打开自动柔性体独立接口运动副分组配置对话框
+    MX_EXT_MOTION_EXPORT void editAutoFlexInterfaceGroupsDialog(QWidget* parent, int flexId);
+
     // 创建扩展实体默认 JSON 记录（供 Ribbon、模型树及机电液原理图共用）
     MX_EXT_MOTION_EXPORT QJsonObject createDefaultExtendedEntity(const MotionOcc::NativeMotionDocument& doc,
                                             const QString& collection,

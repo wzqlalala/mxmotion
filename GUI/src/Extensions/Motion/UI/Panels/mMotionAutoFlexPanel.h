@@ -14,6 +14,7 @@
 #include <QToolButton>
 #include <QMdiSubWindow>
 #include <QVBoxLayout>
+#include <functional>
 #include <set>
 #include <vector>
 
@@ -56,7 +57,8 @@ namespace MechMainWindow {
         void updateUIFromData();
         void refreshBodyList(int keepBodyId = -1);
         void refreshMaterialList();
-        void launchMnfSolver(const QString& mxPath, const QJsonObject& definition);   //【MNF 一键】mx→结构求解器→mnf
+        void saveAsync(std::function<void(bool ok, int savedId)> onFinished = {}, bool suppressAutoReenable = false);
+        void startMnfExportAsync(int flexId);
         //【附着节点】拾取控件读写：控件中全局节点 ID 集合 / ID 列表回显控件
         std::set<int> attachNodeIdsFromWidget() const;
         void showAttachNodesInWidget(const std::vector<int>& globalIds);
@@ -72,10 +74,14 @@ namespace MechMainWindow {
         void connectSig();
         void disconnectSig();
 
-    private slots:
+    public slots:
         void slot_save();
+        void slot_saveAndEditInterfaceGroups();
+        void slot_saveAndInspectModes();
         void slot_cancel();
-        void slot_exportMx();   //【MNF 离线缩减】当前条目 → .mx + 一键调结构求解器出 mnf
+        void slot_exportMx();   //【MNF 离线缩减】当前条目 → .mx + 后台调结构求解器出 mnf
+
+    private slots:
         void slot_subWindowActivated(QMdiSubWindow* subWindow);
         void slot_finishedPick();
         void slot_dampingTypeChanged(int index);
@@ -151,8 +157,10 @@ namespace MechMainWindow {
         bool m_userToggledEnabled = false;
         bool m_suppressAutoReenableOnSave = false;
         bool m_inAttachNodePickMode = false;
+        bool m_mnfExportBusy = false;
         std::set<int> m_tempHiddenGeoParts;
         std::set<int> m_tempShownMeshParts;
+        std::set<int> m_newModeTempMeshedParts;
     };
 
 }

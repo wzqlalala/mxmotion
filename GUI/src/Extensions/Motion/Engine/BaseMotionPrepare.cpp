@@ -2,6 +2,7 @@
 #include "MotionJsonBridge.h"
 #include "FemMesh.h"
 #include "NativeMotionGeometry.h"
+#include "mMotionFlexBridge.h"
 
 #include "motion/core/Frame.h"
 #include "motion/utils/Parsermnf.h"
@@ -743,185 +744,16 @@ namespace MxMotionExt
         {
             if (!model || partIds.isEmpty())
                 return false;
-            mMeshData* meshData = model->getMeshData();
-            if (!meshData)
+            std::set<int> partSet;
+            for (int pid : partIds)
+                if (pid > 0) partSet.insert(pid);
+            if (partSet.empty())
                 return false;
-
-            const auto readExisting = [&]() -> bool {
-                coords.clear();
-                tets.clear();
-                globalToLocal.clear();
-                const auto allElems = meshData->getAllElements();
-                for (int pid : partIds) {
-                    mPartData* partData = meshData->getPartData(static_cast<uint64_t>(pid));
-                    if (!partData)
-                        continue;
-                    std::vector<double> pCoords;
-                    std::vector<int> pTets;
-                    std::vector<int> pGlobalIds;
-                    std::map<int, int> pG2L;
-                    std::vector<int> tetElemIds;
-                    for (const auto& e : allElems) {
-                        const int eid = e.result_id;
-                        if (partData->getMeshTypeByElement(eid) != MeshType::MeshTet)
-                            continue;
-                        const auto ns = partData->getNodesByElementId(eid);
-                        if (ns.size() != 4)
-                            continue;
-                        int local[4] = {-1, -1, -1, -1};
-                        bool ok = true;
-                        for (int k = 0; k < 4; ++k) {
-                            auto found = pG2L.find(ns[k]);
-                            if (found == pG2L.end()) {
-                                const QVector3D p = meshData->getVectorById(ns[k]);
-                                if (std::isnan(p.x()) || std::isnan(p.y()) || std::isnan(p.z())) {
-                                    ok = false;
-                                    break;
-                                }
-                                const int idx = static_cast<int>(pCoords.size() / 3);
-                                pCoords.push_back(p.x());
-                                pCoords.push_back(p.y());
-                                pCoords.push_back(p.z());
-                                pGlobalIds.push_back(ns[k]);
-                                pG2L[ns[k]] = idx;
-                                local[k] = idx;
-                            } else {
-                                local[k] = found->second;
-                            }
-                        }
-                        if (!ok)
-                            continue;
-                        {
-                            const double ux = pCoords[3 * local[1]] - pCoords[3 * local[0]];
-                            const double uy = pCoords[3 * local[1] + 1] - pCoords[3 * local[0] + 1];
-                            const double uz = pCoords[3 * local[1] + 2] - pCoords[3 * local[0] + 2];
-                            const double vx = pCoords[3 * local[2]] - pCoords[3 * local[0]];
-                            const double vy = pCoords[3 * local[2] + 1] - pCoords[3 * local[0] + 1];
-                            const double vz = pCoords[3 * local[2] + 2] - pCoords[3 * local[0] + 2];
-                            const double wx = pCoords[3 * local[3]] - pCoords[3 * local[0]];
-                            const double wy = pCoords[3 * local[3] + 1] - pCoords[3 * local[0] + 1];
-                            const double wz = pCoords[3 * local[3] + 2] - pCoords[3 * local[0] + 2];
-                            const double det = (uy * vz - uz * vy) * wx + (uz * vx - ux * vz) * wy + (ux * vy - uy * vx) * wz;
-                            if (det < 0.0)
-                                std::swap(local[1], local[2]);
-                        }
-                        pTets.insert(pTets.end(), {local[0], local[1], local[2], local[3]});
-                        tetElemIds.push_back(eid);
-                    }
-                    if (pTets.empty())
-                        continue;
-
-                    // 单部件内部保留最新生成的连通四面体分量（按最大单元 ID 优先），剔除历史重剖碎片且不误删多部件
-                    const int nT = static_cast<int>(pTets.size() / 4);
-                    std::vector<int> comp(nT, -1);
-                    std::vector<std::vector<int>> nodeTets(pCoords.size() / 3);
-                    for (int t = 0; t < nT; ++t)
-                        for (int k = 0; k < 4; ++k)
-                            nodeTets[pTets[4 * t + k]].push_back(t);
-                    int bestComp = -1, bestSize = 0, bestMaxEid = -1, nComp = 0;
-                    for (int t = 0; t < nT; ++t) {
-                        if (comp[t] != -1) continue;
-                        std::vector<int> stack{t};
-                        comp[t] = nComp;
-                        int size = 0;
-                        int maxEid = -1;
-                        while (!stack.empty()) {
-                            const int cur = stack.back();
-                            stack.pop_back();
-                            ++size;
-                            maxEid = std::max(maxEid, tetElemIds[cur]);
-                            for (int k = 0; k < 4; ++k)
-                                for (int nb : nodeTets[pTets[4 * cur + k]])
-                                    if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
-                        }
-                        if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
-                            bestMaxEid = maxEid;
-                            bestSize = size;
-                            bestComp = nComp;
-                        }
-                        ++nComp;
-                    }
-                    for (int t = 0; t < nT; ++t) {
-                        if (nComp > 1 && comp[t] != bestComp)
-                            continue;
-                        int mergedLocal[4] = {-1, -1, -1, -1};
-                        for (int k = 0; k < 4; ++k) {
-                            const int pIdx = pTets[4 * t + k];
-                            const int gid = pGlobalIds[pIdx];
-                            auto found = globalToLocal.find(gid);
-                            if (found == globalToLocal.end()) {
-                                const int idx = static_cast<int>(coords.size() / 3);
-                                coords.push_back(pCoords[3 * pIdx]);
-                                coords.push_back(pCoords[3 * pIdx + 1]);
-                                coords.push_back(pCoords[3 * pIdx + 2]);
-                                globalToLocal[gid] = idx;
-                                mergedLocal[k] = idx;
-                            } else {
-                                mergedLocal[k] = found->second;
-                            }
-                        }
-                        tets.insert(tets.end(), {mergedLocal[0], mergedLocal[1], mergedLocal[2], mergedLocal[3]});
-                    }
-                }
-                return !tets.empty();
-            };
-
-            if (readExisting())
+            if (mMotionFlexBridge::collectExistingPartTetraMesh(model, partSet, coords, tets, globalToLocal))
                 return true;
-
-            auto* geoEngine = engineOf(model);
-            MeshEntity* entity = meshData->getMeshEntity();
-            if (!geoEngine || !entity)
+            if (!mMotionFlexBridge::ensureTetraMesh(model, partSet, elementSize, log, /*forceRemesh=*/false))
                 return false;
-
-            std::set<int> solidGeoIds;
-            for (int pid : partIds) {
-                const auto ids3D = geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3);
-                solidGeoIds.insert(ids3D.begin(), ids3D.end());
-            }
-            if (solidGeoIds.empty())
-                return false;
-
-            if (log)
-                log(QStringLiteral("  [自动柔性体] 自动生成四面体网格（目标尺寸 %1 mm，几何体 %2 个）...")
-                        .arg(elementSize).arg(solidGeoIds.size()));
-            {
-                std::set<int> solidFaceIds, solidEdgeIds;
-                for (int sid : solidGeoIds) {
-                    auto itSolid = entity->m_idToGSolid.find(sid);
-                    if (itSolid == entity->m_idToGSolid.end() || !itSolid->second)
-                        continue;
-                    for (auto* face : itSolid->second->getface()) {
-                        if (!face) continue;
-                        solidFaceIds.insert(face->getGeoTag());
-                        for (auto* edge : face->getEdgesOfGeoFaces()) {
-                            if (edge) solidEdgeIds.insert(edge->getGeoTag());
-                        }
-                    }
-                }
-                meshData->deleteElementByGeoSolid(solidGeoIds, solidFaceIds, solidEdgeIds);
-
-                std::unordered_map<uint, MeshShapeType> meshShapeMap;
-                for (int sid : solidGeoIds)
-                    meshShapeMap[static_cast<uint>(sid)] = MeshShapeType::TET_MESH;
-
-                entity->resetPreMeshSize(3, MAX_LC);
-                if (elementSize > 0.0 && elementSize <= 45.0) {
-                    entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
-                    entity->setPreMeshSize(3, elementSize);
-                } else {
-                    entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
-                }
-
-                auto mesher = std::make_shared<MXMesh>();
-                mesher->saveMeshShape(3, meshShapeMap);
-                mesher->setMeshData(meshData);
-                mesher->MXMeshInterface(3, entity, solidGeoIds, {});
-                meshData->ensureMesh();
-                for (int pid : partIds)
-                    meshData->setMeshPartMask(pid, true);
-            }
-            return readExisting();
+            return mMotionFlexBridge::collectExistingPartTetraMesh(model, partSet, coords, tets, globalToLocal, log);
         }
 
         NativeFlexGeometry prepareBaseFlex(ModelData::mModelData* model,

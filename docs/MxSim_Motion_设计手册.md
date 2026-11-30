@@ -16,6 +16,7 @@
 | V1.7 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 统一运动体与柔性体视口包围盒高亮（移除 `PartALLFeatures` 整面覆色，恢复 `addPreWidgetSelectPartID` 原生包围盒高亮）及机电液面板运动副符号实时高亮（`MotionExtendedEntityPanel::updateViewportReferenceHighlight` + `collectVisibleSymbols`）；在 `MotionPanelHub` 与 `MotionTreeContributor` 打通二维原理图 `selectEntityInTreeRequestedSig` 静默定位模型树选区；在 `mMotionAutoFlexPanel` 实现 `enterAttachNodePickMode / exitAttachNodePickMode` 附着节点拾取自动剖分与网格/几何掩码切换并隐藏冗余材料下拉行；移除 `MotionExtendedPanels` / `mMotionCouplingPanel` / `mMotionControlInputPanel` 面板内名称行并统一 `mCalcLineEdit::setUnit` 行尾单位槽与 `mMotionExprBuilderWidget` 底部防裁剪边距；新增 `computeMotionEntityTreeState` + `refreshAllMotionTreeStates` 全集合配置完备性状态机（未配齐标 `Tree_Failure` 冒泡至分组）；在 `BaseMotionPrepare`（最小二乘球心拟合 + 无向凸体积与六边界平面校验识别标准 `Sphere`/`Box`）与 `NativeMotionSolver`（默认参数自动升级解析 `AddSphere`/`AddBox`、`ContactAdaptiveTimestepper` 防隧穿与 10 μs 着地回滚二阶 Newmark 积分、子步峰值法向力采样、默认弹性碰撞阻尼校准）根治宽地面小球默认接触穿透/不弹/自旋横漂；全功能实机套件扩展至 `65 / 65` 全通过（`F01`～`F65`）。 |
 | V1.7 | 2026-11-30 | MxSim.Motion V1.0 | 四杆柔性体确认和导出复用同一网格，写出 D3T4 单元时统一为正雅可比。补充逐帧色标、MNF 浮动坐标系对标和微小位移的双精度处理。 |
 | V1.8 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 完成窄停靠栏宽度自适应与刚柔耦合全手工路径加固：① 重写 `ParameterPageLayout::sizeHint / minimumSize` 仅度量当前活动页，新增 `makeComboCompactShrinkable` 并在 `mMotionDrivePanel::syncExcitationRowPlacement` 实现表达式/模板/表格激励通栏布局，消除 `245~250 px` 停靠栏水平滚动条与右侧按钮溢出；② 在 `mMotionAutoFlexPanel` 实现前置落库合法性校验（零孤儿树节点）、按实体独占 `mMaterialBase`（及模型树复制深拷贝材质）、改单元尺寸强制重剖与多部件体网格汇聚（`mMotionFlexBridge`）、自动附着空集与手选节点空间最近邻重映射 + `清空` 按钮、`slot_exportMx` 先保存后导出及防重入锁；③ 合并 `MotionExtendedPanels` 新建态（`id < 0`）与编辑态自动柔性体扩展区以支持未存直查振型/接口分组，打通 `NativeReducedAutoFlex` 独立接口 CMS 缓存缩减与瑞利阻尼（`SetModalRayleighDamping`），并在 `NativeMotionSolver` 支持同机构 `MNF + AutoFlex` 混合线性化隐式欧拉联算及 `BaseMotionPrepare` 内嵌 MNF 按需恢复；全功能实机套件扩展至 `69 / 69` 全通过（`F01`～`F69`）。 |
+| V1.9 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 完成刚柔耦合网格生命周期清理、后台多线程剖分/导出与树节点零卡顿切换重构：① 在 `mMotionFlexBridge` 新增 `prepareCleanMeshEntityForParts` / `cleanBodyTetraMeshIfUnused`，严格对齐底座 `mMeshThread` 生命周期（`meshData->deleteMeshPart` + `MXGeoSolid/Face/Edge` 重置 `NoMesh` + `MXMeshParameters::_nodeNum/_elementNum` 水位线同步，主线程提交 `meshData->ensureMesh()`），并在 `MotionExtensionPlugin` 删除树实体、清空运动数据、删部件与新建面板取消时级联回收，彻底消除残留网格状态导致的二次剖分 `tet=0` 失败；② 实现 `ensureTetraMeshAsync`（`TetraMeshWorkerThread` 后台调用 `MXMeshInterface`）、`mMotionAutoFlexPanel::saveAsync`（先异步剖分成功再创建树实体，失败零孤儿残留）、`MnfExportWorkerThread`（移除 `QJsonArray` 大网格拷贝，在后台线程串行执行 `snprintf` 预分配缓冲 `.mx` 写出、`MxSim.exe` 多核模态求解、150 ms 节流日志刷新、`readMnfModePreview` 解析与字节预加载）及 `ModeInspectThread` 异步模态检查；③ 建立按部件 `_parteledata` 直读、`std::sort` 快速外表面提取缓存（`s_autoFlexSurfaceCache` / `s_mnfSurfaceCache`）与 `s_previewActive` 增量掩码比对，消除模型树刚柔节点与普通节点切换时的重复磁盘解析及无差别全量网格 VBO 重建。 |
 
 ---
 
@@ -339,9 +340,11 @@ sequenceDiagram
 
 ### 7.2 刚柔耦合双路径实现逻辑
 
-求解方案扩展字段 `mnfMaxInternalStep` 以秒保存，缺省值为 0.002。MNF 的 HHT 积分器在每个结果间隔内均分子步，并在收敛困难时继续自适应缩步。输出时刻由 `stepSize` 决定。该字段经方案扩展数据同时随运动 JSON 和二进制工程保存。
+求解方案扩展字段 `mnfIntegratorType` 和 `mnfMaxInternalStep` 分别保存柔体积分器与内部步长上限（秒），同时随运动 JSON 和二进制工程保存。结果采样间隔由 `stepSize` 决定。HHT 缺省上限为 0.002 s，Radau IIA 五阶缺省上限为 0.000016 s。用户已填写的上限对所选积分器有效。
 
-独立接口自动缩减和导入 MNF 的小步长 HHT 可在相邻子步复用完整数值力切线。这个分支用于具有标准双边运动副的机械系统。每步重新计算质量、约束雅可比、残差和 QR 分解。步长改变、迭代收敛变慢或复用满 24 个子步时，重新计算力切线。HHT 的误差容限和收敛检查继续生效。
+独立接口自动缩减和导入 MNF 的小步长 HHT 可在相邻子步复用完整数值力切线。这个分支用于具有标准双边运动副的机械系统。每步重新计算质量、约束雅可比、残差和 QR 分解。步长改变、收敛变慢、力切线间隔达到 0.5 ms 或达到 128 个子步时重新计算力切线。HHT 预测和校正均使用同一组 Newmark 运动学关系。
+
+显式选择 `RADAU_IIA5` 时，独立接口自动柔性体与导入 MNF 共用三阶段五阶 Radau IIA。三个配点联立求解刚体加速度、模态加速度和双边约束反力，各级分别核对动力学残差、位置约束和修正量。局部转角过大或非线性迭代未收敛时，恢复试算前状态并减半内部步长。该实现使用稠密列主元 QR，工作矩阵估算上限为 64 MiB。含接触、单边限位、控制器或机电液状态的工况沿用原有积分器。F69 核验面板切换、步长及积分器的 JSON 和二进制工程持久化。
 
 自动柔性体求解和对应的 MNF 导出应从同一份物理节点、四面体及附着组生成输入。单个共用刚性参考与两个独立销孔表示不同的运动边界，验证时分别记录每个销孔的节点组。
 

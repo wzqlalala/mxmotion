@@ -3,51 +3,40 @@
 #include "MotionWorkbenchSignals.h"
 #include "mMotionFlexBridge.h"
 
+#include <QByteArray>
 #include <QFile>
-#include <QTextStream>
 #include <QVector>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <limits>
-#include <map>
 #include <set>
+#include <vector>
 
 namespace mMotionFlexMxExport {
 
 namespace {
 
-//样例数字风格：节点 7 位小数、材料 8 位、密度科学计数
-QString fmtNode(double v)
+inline void appendIntList(QByteArray& buf, const std::vector<int>& vals, int perLine)
 {
-    return QString::number(v, 'f', 7);
-}
-QString fmtMat(double v)
-{
-    return QString::number(v, 'f', 8);
-}
-QString fmtSci(double v)
-{
-    return QString::number(v, 'e', 8);   // 7.8900000e-09 同款
-}
-
-//逗号列表折行（样例 slavenodes 每行 8 个左右；每行 8 项，缩进对齐）
-void writeIntList(QTextStream& out, const std::vector<int>& vals, int perLine)
-{
+    char tmp[32];
     for (size_t i = 0; i < vals.size(); ++i) {
-        out << vals[i];
+        const int len = std::snprintf(tmp, sizeof(tmp), "%d", vals[i]);
+        if (len > 0)
+            buf.append(tmp, len);
         if (i + 1 < vals.size()) {
-            out << (",");
-            if ((i + 1) % perLine == 0)
-                out << "\r\n";
+            buf.append(',');
+            if ((i + 1) % static_cast<size_t>(perLine) == 0)
+                buf.append("\r\n", 2);
             else
-                out << " ";
+                buf.append(' ');
         }
     }
-    out << "\r\n";
+    buf.append("\r\n", 2);
 }
 
-// MxSim 的 D3T4 要求正雅可比。旧工程和重新剖分的网格可能使用相反的节点绕序。
+// MxSim 的 D3T4 要求正雅可比。按实际写出的七位小数快速数值舍入检查，避免逐节点 QString 构造开销。
 bool orderedTetrahedra(const mMotionFlexBridge::FlexInput& in,
                        std::vector<std::array<int, 4>>& result, QString* err)
 {
@@ -59,8 +48,7 @@ bool orderedTetrahedra(const mMotionFlexBridge::FlexInput& in,
                 if (err) *err = QStringLiteral("节点 %1 的坐标不是有限值。").arg(i + 1);
                 return false;
             }
-            // 按实际写出的七位小数检查，避免原始坐标不同的点舍入后重合。
-            nodes[i][axis] = fmtNode(value).toDouble();
+            nodes[i][axis] = std::round(value * 1.0e7) * 1.0e-7;
         }
     }
 
@@ -128,21 +116,16 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         return false;
 
     QFile file(mxPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         if (err) *err = QString::fromUtf8("无法写入文件：%1").arg(mxPath);
         return false;
     }
-    QTextStream out(&file);
-    out.setCodec("UTF-8");
 
-    //节点 ID 口径：优先模型网格全局 ID（与界面拾取一致）；未提供时回退局部 1..N
     const bool useGlobalIds = (int)in.nodeGlobalIds.size() == nNodes;
     auto nodeId = [&](int localIdx) -> int {
         return useGlobalIds ? in.nodeGlobalIds[localIdx] : (localIdx + 1);
     };
 
-    // ---- 接口 master 先算（每组质心/关联铰点 + id 从全局最大之后顺排）----
-    //master 必须写进 *node（求解器校验"主节点不存在"；参考样例的 master 同样来自 fem GRID）
     struct MasterRec { int id; double x = 0, y = 0, z = 0; std::vector<int> slaves; };
     std::vector<MasterRec> masters;
     masters.reserve(in.attachGroups.size());
@@ -183,8 +166,6 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
             const double dz = in.nodeCoords[3 * local + 2] - m.z;
             maxSpan2 = std::max(maxSpan2, dx * dx + dy * dy + dz * dz);
         }
-        // 若该接口组关联了尚未被占用的运动副铰点，将 RBE2 主节点精确对齐至运动副铰点中心，
-        // 避免耳片单侧偏心节点簇将主节点拉离销孔轴线；同时保证每个运动副至多对应唯一主节点
         double bestJointD2 = std::max(4.0 * maxSpan2, 30.0 * 30.0);
         size_t bestJointK = nJointPos;
         for (size_t k = 0; k < nJointPos; ++k) {
@@ -205,8 +186,6 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
             m.y = in.autoAttachPositions[3 * bestJointK + 1];
             m.z = in.autoAttachPositions[3 * bestJointK + 2];
         }
-        // 护栏：D3T4 实体节点仅有 3 个平动自由度，RBE2 约束 6 自由度至少需要 4 个不共面从节点；
-        // 粗网格下若组内节点不足 4 个，自动补齐距主节点最近的未占用网格节点，杜绝 CMS 奇异产生 NaN
         if (supplementSmallGroups && group.size() < 4 && nNodes >= 4) {
             std::vector<std::pair<double, int>> cands;
             cands.reserve(nNodes);
@@ -230,94 +209,111 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         masters.push_back(std::move(m));
     }
 
-    // ---- 工况头（与样例逐卡同构）----
-    out << "*implicit_analysis\r\n";
-    out << "*subcase, name = \"cms\"\r\n";
-    out << "*analysis, type = generic\r\n";
-    out << "*cms\r\n";
-    out << "\"cms\"\r\n\r\n";
-    out << "*globaloutput, type = mnf\r\n";
-    out << "disp\r\n\r\n";
+    // 预分配连续字节缓冲高速格式化写出，避免 QTextStream + std::map 红黑树逐行分配
+    QByteArray outBuf;
+    outBuf.reserve(static_cast<int>(nNodes * 52 + nTets * 36 + 4096));
+    char lineBuf[256];
 
-    // ---- 节点（单卡一次写完，按 id 升序——同 mOMxFile::writeNodeData 的 map 有序口径；
-    //      网格节点 + master 虚拟节点合并排序）----
+    outBuf.append("*implicit_analysis\r\n"
+                  "*subcase, name = \"cms\"\r\n"
+                  "*analysis, type = generic\r\n"
+                  "*cms\r\n"
+                  "\"cms\"\r\n\r\n"
+                  "*globaloutput, type = mnf\r\n"
+                  "disp\r\n\r\n");
+
     {
-        std::map<int, std::array<double, 3>> table;
+        struct NodeRow {
+            int id;
+            double x, y, z;
+            bool operator<(const NodeRow& o) const { return id < o.id; }
+        };
+        std::vector<NodeRow> rows;
+        rows.reserve(static_cast<size_t>(nNodes) + masters.size());
         for (int i = 0; i < nNodes; ++i)
-            table[nodeId(i)] = { in.nodeCoords[3 * i], in.nodeCoords[3 * i + 1], in.nodeCoords[3 * i + 2] };
+            rows.push_back({ nodeId(i), in.nodeCoords[3 * i], in.nodeCoords[3 * i + 1], in.nodeCoords[3 * i + 2] });
         for (const auto& m : masters)
-            table[m.id] = { m.x, m.y, m.z };
-        out << "*node\r\n";
-        for (const auto& kv : table) {
-            out << kv.first << ", "
-                << fmtNode(kv.second[0]) << ", "
-                << fmtNode(kv.second[1]) << ", "
-                << fmtNode(kv.second[2]) << "\r\n";
+            rows.push_back({ m.id, m.x, m.y, m.z });
+        std::sort(rows.begin(), rows.end());
+
+        outBuf.append("*node\r\n", 7);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (i + 1 < rows.size() && rows[i].id == rows[i + 1].id)
+                continue;
+            const int n = std::snprintf(lineBuf, sizeof(lineBuf), "%d, %.7f, %.7f, %.7f\r\n",
+                                        rows[i].id, rows[i].x, rows[i].y, rows[i].z);
+            if (n > 0)
+                outBuf.append(lineBuf, n);
         }
-        out << "\r\n";
+        outBuf.append("\r\n", 2);
     }
 
-    // ---- 单元（D3T4 一阶四面体；id 1..T）----
-    out << "*element, type = D3T4, part = \"part1\", section = \"Property1\"\r\n";
+    outBuf.append("*element, type = D3T4, part = \"part1\", section = \"Property1\"\r\n");
     for (int t = 0; t < nTets; ++t) {
-        out << (t + 1) << ", "
-            << nodeId(exportTets[t][0]) << ", "
-            << nodeId(exportTets[t][1]) << ", "
-            << nodeId(exportTets[t][2]) << ", "
-            << nodeId(exportTets[t][3]) << "\r\n";
+        const int n = std::snprintf(lineBuf, sizeof(lineBuf), "%d, %d, %d, %d, %d\r\n",
+                                    t + 1,
+                                    nodeId(exportTets[t][0]),
+                                    nodeId(exportTets[t][1]),
+                                    nodeId(exportTets[t][2]),
+                                    nodeId(exportTets[t][3]));
+        if (n > 0)
+            outBuf.append(lineBuf, n);
     }
-    out << "\r\n";
+    outBuf.append("\r\n", 2);
 
-    // ---- 接口 RBE2：每组一个 connector ----
     for (size_t g = 0; g < masters.size(); ++g) {
         const MasterRec& m = masters[g];
-        out << "*connector_part, name = \"rbe2\"\r\n";
-        out << "*connector, type = rigid, n = " << (500000 + (int)g) << "\r\n";
-        out << "*masternodes\r\n" << m.id << "\r\n";
-        out << "*slavenodes\r\n";
+        const int nHdr = std::snprintf(lineBuf, sizeof(lineBuf),
+                                       "*connector_part, name = \"rbe2\"\r\n"
+                                       "*connector, type = rigid, n = %d\r\n"
+                                       "*masternodes\r\n%d\r\n"
+                                       "*slavenodes\r\n",
+                                       500000 + static_cast<int>(g), m.id);
+        if (nHdr > 0)
+            outBuf.append(lineBuf, nHdr);
         std::vector<int> slaves;
         slaves.reserve(m.slaves.size());
         for (int local : m.slaves)
             slaves.push_back(nodeId(local));
         std::sort(slaves.begin(), slaves.end());
-        writeIntList(out, slaves, 8);
-        out << "*slavedofs\r\n";
-        writeIntList(out, { 1, 2, 3, 4, 5, 6 }, 6);
-        out << "\r\n";
+        appendIntList(outBuf, slaves, 8);
+        outBuf.append("*slavedofs\r\n1, 2, 3, 4, 5, 6\r\n\r\n");
     }
 
-    // ---- 材料/截面 ----
-    out << "*material, type = isolinearelastic, name = \"Material1\"\r\n";
-    out << fmtMat(in.E) << ", " << fmtMat(in.nu) << "\r\n";
-    out << "*density\r\n" << fmtSci(in.rho) << "\r\n\r\n";
-    out << "*section, type = structural, name = \"Property1\", mat = \"Material1\"\r\n";
-    out << "*solidsection\r\n\r\n";
+    {
+        const int nMat = std::snprintf(lineBuf, sizeof(lineBuf),
+                                       "*material, type = isolinearelastic, name = \"Material1\"\r\n"
+                                       "%.8f, %.8f\r\n"
+                                       "*density\r\n%.8e\r\n\r\n"
+                                       "*section, type = structural, name = \"Property1\", mat = \"Material1\"\r\n"
+                                       "*solidsection\r\n\r\n"
+                                       "*constraint, type = ASET, name = \"CONSTRAINTS_UID_1\", set = \"set1\"\r\n"
+                                       "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\r\n",
+                                       in.E, in.nu, in.rho);
+        if (nMat > 0)
+            outBuf.append(lineBuf, nMat);
+    }
 
-    // ---- 界面约束：ASET 引 set1（全部 master），DOF 1-6 ----
-    out << "*constraint, type = ASET, name = \"CONSTRAINTS_UID_1\", set = \"set1\"\r\n";
-    for (int d = 1; d <= 6; ++d)
-        out << d << "\r\n";
-    out << "\r\n";
-
-    // ---- 缩减方法：CB + 阶数（首字段上截止频率留空，同样例 ", 10"）----
     const int order = in.modeCount > 0 ? in.modeCount : 6;
-    out << "*CMSMethod, method = CB, name = \"cms\"\r\n";
-    if (in.freqCutoff > 0) out << QString::number(in.freqCutoff, 'g', 15);
-    out << ", " << order << "\r\n\r\n";
+    outBuf.append("*CMSMethod, method = CB, name = \"cms\"\r\n");
+    if (in.freqCutoff > 0) {
+        const int nFc = std::snprintf(lineBuf, sizeof(lineBuf), "%.15g", in.freqCutoff);
+        if (nFc > 0)
+            outBuf.append(lineBuf, nFc);
+    }
+    {
+        const int nOrd = std::snprintf(lineBuf, sizeof(lineBuf), ", %d\r\n\r\n*set, type = node, name = \"set1\"\r\n", order);
+        if (nOrd > 0)
+            outBuf.append(lineBuf, nOrd);
+    }
+    for (const auto& m : masters) {
+        const int nM = std::snprintf(lineBuf, sizeof(lineBuf), "%d\r\n", m.id);
+        if (nM > 0)
+            outBuf.append(lineBuf, nM);
+    }
+    outBuf.append("\r\n*end*\r\n");
 
-    //注：不写 *unit 卡——本机 MxSim 3.0.2.0-dev(10-21) 不识别该关键字（M-INPUT-001
-    // 直接失败）；求解器内部固定 tonne-N-mm-s 口径，与我们导出的 E(MPa)/ρ(tonne/mm³)
-    // 自洽。新版求解器若要求显式单位卡再恢复（参考样例为 *unit + MGG, N, MM, S）。
-
-    // ---- 接口节点集 ----
-    out << "*set, type = node, name = \"set1\"\r\n";
-    for (const auto& m : masters)
-        out << m.id << "\r\n";
-    out << "\r\n";
-
-    out << "*end*\r\n";
-    out.flush();
-    if (out.status() != QTextStream::Ok || !file.flush()) {
+    if (file.write(outBuf) != outBuf.size() || !file.flush()) {
         if (err) *err = QStringLiteral("写入结构缩减输入文件失败。");
         return false;
     }

@@ -282,97 +282,100 @@ namespace MxMotionExt
             });
             return combo;
         }
+    } // namespace
 
-        void editAutoFlexInterfaceGroupsDialog(QWidget* parent, int flexId)
+    void editAutoFlexInterfaceGroupsDialog(QWidget* parent, int flexId)
+    {
+        ModelData::mModelData* md = nullptr;
+        auto* rec = currentSyncedRecord(&md);
+        if (!rec)
+            return;
+        const auto flex = rec->extDoc.entity("autoFlexBodies", flexId);
+        const int bodyId = flex.value("targetBodyId").toInt(-1);
+
+        MechMainWindow::mFramelessDialog dialog(motionDialogParent(parent));
+        dialog.setWindowTitle(QStringLiteral("独立接口的运动副分组"));
+        dialog.resize(480, 360);
+        auto* layout = new QVBoxLayout();
+        const QString groupTip = QStringLiteral("为连接此柔性体的运动副指定接口组（正整数）。同组运动副共用同一刚性接口片；不同组之间通过共回转四面体网格真实传递弹性变形。留空或取消保持自动按作用点分组。");
+
+        auto* autoChk = new QCheckBox(QStringLiteral("按各运动副作用点自动建立独立接口组"), &dialog);
+        autoChk->setToolTip(groupTip);
+        const auto existing = flex.value("interfaceJointGroups").toArray();
+        autoChk->setChecked(existing.isEmpty());
+        layout->addWidget(autoChk);
+
+        auto* table = new QTableWidget(0, 2, &dialog);
+        table->setToolTip(groupTip);
+        table->setHorizontalHeaderLabels({QStringLiteral("关联运动副"), QStringLiteral("接口组编号")});
+        table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        layout->addWidget(table, 1);
+
+        QMap<int, int> groups;
+        for (int i = 0; i < existing.size(); ++i)
+            for (const auto& v : existing[i].toArray())
+                groups[v.toInt()] = i + 1;
+
+        for (const auto& v : rec->extDoc.collection("joints"))
         {
-            ModelData::mModelData* md = nullptr;
-            auto* rec = currentSyncedRecord(&md);
-            if (!rec)
-                return;
-            const auto flex = rec->extDoc.entity("autoFlexBodies", flexId);
-            const int bodyId = flex.value("targetBodyId").toInt(-1);
+            const auto j = v.toObject();
+            if (j.value("actionBodyId").toInt(-1) != bodyId && j.value("baseBodyId").toInt(-1) != bodyId)
+                continue;
+            const int r = table->rowCount();
+            const int jid = j.value("id").toInt();
+            table->insertRow(r);
+            auto* nameItem = new QTableWidgetItem(j.value("name").toString());
+            nameItem->setData(Qt::UserRole, jid);
+            nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
+            table->setItem(r, 0, nameItem);
+            table->setItem(r, 1, new QTableWidgetItem(QString::number(groups.value(jid, r + 1))));
+        }
+        table->setEnabled(!autoChk->isChecked());
+        QObject::connect(autoChk, &QCheckBox::toggled, table, [table](bool checked) { table->setEnabled(!checked); });
 
-            MechMainWindow::mFramelessDialog dialog(motionDialogParent(parent));
-            dialog.setWindowTitle(QStringLiteral("独立接口的运动副分组"));
-            dialog.resize(480, 360);
-            auto* layout = new QVBoxLayout();
-            const QString groupTip = QStringLiteral("为连接此柔性体的运动副指定接口组（正整数）。同组运动副共用同一刚性接口片；不同组之间通过共回转四面体网格真实传递弹性变形。留空或取消保持自动按作用点分组。");
-
-            auto* autoChk = new QCheckBox(QStringLiteral("按各运动副作用点自动建立独立接口组"), &dialog);
-            autoChk->setToolTip(groupTip);
-            const auto existing = flex.value("interfaceJointGroups").toArray();
-            autoChk->setChecked(existing.isEmpty());
-            layout->addWidget(autoChk);
-
-            auto* table = new QTableWidget(0, 2, &dialog);
-            table->setToolTip(groupTip);
-            table->setHorizontalHeaderLabels({QStringLiteral("关联运动副"), QStringLiteral("接口组编号")});
-            table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-            layout->addWidget(table, 1);
-
-            QMap<int, int> groups;
-            for (int i = 0; i < existing.size(); ++i)
-                for (const auto& v : existing[i].toArray())
-                    groups[v.toInt()] = i + 1;
-
-            for (const auto& v : rec->extDoc.collection("joints"))
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        localizeDialogButtonBox(buttons);
+        layout->addWidget(buttons);
+        dialog.setExternalLayout(layout, true);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            QJsonArray result;
+            if (!autoChk->isChecked())
             {
-                const auto j = v.toObject();
-                if (j.value("actionBodyId").toInt(-1) != bodyId && j.value("baseBodyId").toInt(-1) != bodyId)
-                    continue;
-                const int r = table->rowCount();
-                const int jid = j.value("id").toInt();
-                table->insertRow(r);
-                auto* nameItem = new QTableWidgetItem(j.value("name").toString());
-                nameItem->setData(Qt::UserRole, jid);
-                nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
-                table->setItem(r, 0, nameItem);
-                table->setItem(r, 1, new QTableWidgetItem(QString::number(groups.value(jid, r + 1))));
-            }
-            table->setEnabled(!autoChk->isChecked());
-            QObject::connect(autoChk, &QCheckBox::toggled, table, [table](bool checked) { table->setEnabled(!checked); });
-
-            auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-            localizeDialogButtonBox(buttons);
-            layout->addWidget(buttons);
-            dialog.setExternalLayout(layout, true);
-            QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-            QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-                QJsonArray result;
-                if (!autoChk->isChecked())
+                QMap<int, QJsonArray> grouped;
+                for (int r = 0; r < table->rowCount(); ++r)
                 {
-                    QMap<int, QJsonArray> grouped;
-                    for (int r = 0; r < table->rowCount(); ++r)
+                    bool ok = false;
+                    const int g = table->item(r, 1) ? table->item(r, 1)->text().toInt(&ok) : 0;
+                    if (!ok || g <= 0)
                     {
-                        bool ok = false;
-                        const int g = table->item(r, 1) ? table->item(r, 1)->text().toInt(&ok) : 0;
-                        if (!ok || g <= 0)
-                        {
-                            MechMainWindow::mFramelessMessageBox::warning(&dialog, QStringLiteral("接口分组"), QStringLiteral("接口组编号需为正整数。"));
-                            return;
-                        }
-                        grouped[g].append(table->item(r, 0)->data(Qt::UserRole).toInt());
-                    }
-                    if (grouped.size() < 2)
-                    {
-                        MechMainWindow::mFramelessMessageBox::warning(&dialog, QStringLiteral("接口分组"), QStringLiteral("独立接口至少需要 2 个不同接口组，或勾选自动分组。"));
+                        MechMainWindow::mFramelessMessageBox::warning(&dialog, QStringLiteral("接口分组"), QStringLiteral("接口组编号需为正整数。"));
                         return;
                     }
-                    for (const auto& ids : grouped)
-                        result.append(ids);
+                    grouped[g].append(table->item(r, 0)->data(Qt::UserRole).toInt());
                 }
-                ModelData::mModelData* liveMd = nullptr;
-                if (auto* liveRec = currentSyncedRecord(&liveMd))
+                if (grouped.size() < 2)
                 {
-                    setRecordExtensionFields(liveMd, *liveRec, QStringLiteral("autoFlexBodies"), flexId,
-                                             QJsonObject{{"interfaceJointGroups", result}});
-                    emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
+                    MechMainWindow::mFramelessMessageBox::warning(&dialog, QStringLiteral("接口分组"), QStringLiteral("独立接口至少需要 2 个不同接口组，或勾选自动分组。"));
+                    return;
                 }
-                dialog.accept();
-            });
-            dialog.exec();
-        }
+                for (const auto& ids : grouped)
+                    result.append(ids);
+            }
+            ModelData::mModelData* liveMd = nullptr;
+            if (auto* liveRec = currentSyncedRecord(&liveMd))
+            {
+                setRecordExtensionFields(liveMd, *liveRec, QStringLiteral("autoFlexBodies"), flexId,
+                                         QJsonObject{{"interfaceJointGroups", result}});
+                emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
+            }
+            dialog.accept();
+        });
+        dialog.exec();
+    }
 
+    namespace
+    {
         void editSpringLookupTableDialog(QWidget* parent, int springId)
         {
             ModelData::mModelData* md = nullptr;
@@ -1212,13 +1215,19 @@ namespace MxMotionExt
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"positionAssemblyIterations", v}});
             });
             auto* mnfIntCmb = addExtChoice(projFold, collection, id, QStringLiteral("mnfIntegratorType"), QStringLiteral("柔体积分器:"),
-                                           {{"HHT 自适应积分", "HHT"}, {"线性化隐式欧拉", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
-            mnfIntCmb->setToolTip(QStringLiteral("外部 MNF 柔性体积分器：HHT 自适应二阶积分或闭环稳健的线性化隐式欧拉积分。"));
+                                           {{"HHT 自适应积分", "HHT"}, {"Radau IIA 五阶", "RADAU_IIA5"}, {"线性化隐式欧拉", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
+            mnfIntCmb->setToolTip(QStringLiteral("独立接口自动柔性体和导入 MNF 可选用 Radau IIA 五阶，计算光滑双边约束机构的柔性瞬态。"));
             auto* mnfStep = addExtNumber(projFold, collection, id, QStringLiteral("mnfMaxInternalStep"),
                                          QStringLiteral("最大内部步长:"), 0.002, true, QStringLiteral("s"));
-            mnfStep->setToolTip(QStringLiteral("每个结果输出间隔内采用此步长上限进行 HHT 积分。"));
-            const auto updateMnfStep = [mnfIntCmb, mnfStep] {
-                mnfStep->setEnabled(mnfIntCmb->currentData().toString() == QLatin1String("HHT"));
+            mnfStep->setToolTip(QStringLiteral("每个结果输出间隔内的积分步长上限。高频响应可用步长减半复核同一节点的幅值和相位。"));
+            const auto updateMnfStep = [mnfIntCmb, mnfStep, collection, id] {
+                const auto method = mnfIntCmb->currentData().toString();
+                mnfStep->setEnabled(method != QLatin1String("EULER_IMPLICIT_LINEARIZED"));
+                if (const auto* rec = currentSyncedRecord(nullptr)) {
+                    if (!rec->extDoc.entity(collection, id).contains("mnfMaxInternalStep"))
+                        mnfStep->setText(QString::number(method == QLatin1String("RADAU_IIA5") ?
+                            MotionOcc::NativeModalRadauDefaultStep : 0.002, 'g', 15));
+                }
             };
             QObject::connect(mnfIntCmb, qOverload<int>(&QComboBox::currentIndexChanged), mnfStep, updateMnfStep);
             updateMnfStep();
@@ -1595,24 +1604,14 @@ namespace MxMotionExt
                 QTimer::singleShot(0, panelGuard, [panelGuard] {
                     if (!panelGuard)
                         return;
-                    QMetaObject::invokeMethod(panelGuard.data(), "slot_save");
-                    if (!panelGuard || !panelGuard->property("mxLastSaveOk").toBool())
-                        return;
-                    const int savedId = panelGuard->property("mxSavedAutoFlexId").toInt();
-                    if (savedId >= 0)
-                        editAutoFlexInterfaceGroupsDialog(panelGuard.data(), savedId);
+                    QMetaObject::invokeMethod(panelGuard.data(), "slot_saveAndEditInterfaceGroups");
                 });
             });
             QObject::connect(inspectBtn, &QPushButton::clicked, container, [panelGuard] {
                 QTimer::singleShot(0, panelGuard, [panelGuard] {
                     if (!panelGuard)
                         return;
-                    QMetaObject::invokeMethod(panelGuard.data(), "slot_save");
-                    const bool saveOk = panelGuard && panelGuard->property("mxLastSaveOk").toBool();
-                    const int savedId = panelGuard ? panelGuard->property("mxSavedAutoFlexId").toInt() : -1;
-                    if (!saveOk || savedId < 0)
-                        return;
-                    inspectAutoFlexModesInteractive(panelGuard.data(), savedId);
+                    QMetaObject::invokeMethod(panelGuard.data(), "slot_saveAndInspectModes");
                 });
             });
 

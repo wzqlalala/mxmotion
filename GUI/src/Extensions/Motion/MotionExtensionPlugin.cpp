@@ -20,6 +20,7 @@
 #include "mMotionCouplingGearRack.h"
 #include "mMotionDistanceSensor.h"
 #include "mMotionDriveBase.h"
+#include "mMotionFlexBridge.h"
 #include "mMotionForceElement.h"
 #include "mMotionJointBasic.h"
 #include "mMotionJointSymbolHelper.h"
@@ -1639,6 +1640,26 @@ namespace MxMotionExt
                     {
                         if (auto* host = MechCommon::panelHostRef())
                             host->unEditInfoWindow();
+                        if (auto* md = lookupModelById(resolvedModelID))
+                        {
+                            auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
+                            std::set<int> flexPartIds;
+                            for (int fid : rec.autoFlexes.getAllIDs())
+                            {
+                                const int bid = MechMainWindow::mMotionRefMap::get(
+                                    MxFunctions::Physical_MotionAutoFlex, fid, MxFunctions::Physical_MotionBody);
+                                if (bid >= 0)
+                                {
+                                    const auto pSet = MechMainWindow::mMotionRefMap::getSet(
+                                        MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part);
+                                    flexPartIds.insert(pSet.begin(), pSet.end());
+                                }
+                            }
+                            if (!flexPartIds.empty())
+                                mMotionFlexBridge::cleanPartsTetraMesh(md, flexPartIds, true);
+                        }
+                        mMotionFlexBridge::invalidateFlexPreviewCache(resolvedModelID, -1);
+                        mMotionFlexBridge::invalidateMnfSurfacePreview(resolvedModelID, -1);
                         MotionModelStore::instance().clearModel(resolvedModelID);
                         queueSubtreeRefresh();
                     }
@@ -2295,6 +2316,7 @@ namespace MxMotionExt
                     rec.extDoc.bodyPartBindings[bid].removeAll(pid);
                 }
             }
+            mMotionFlexBridge::invalidateFlexPreviewCache(modelID, -1);
             syncRecordToDocument(md, rec);
             queueSubtreeRefresh();
         }
@@ -2302,6 +2324,8 @@ namespace MxMotionExt
         void onModelCleared(int oldModelID, int newModelID) override
         {
             MotionPanelHub::instance()->uneditAll(false);
+            mMotionFlexBridge::invalidateFlexPreviewCache(oldModelID, -1);
+            mMotionFlexBridge::invalidateMnfSurfacePreview(oldModelID, -1);
             MotionModelStore::instance().clearModel(oldModelID);
             MechMainWindow::mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport();
             if (newModelID >= 0)
@@ -2316,6 +2340,8 @@ namespace MxMotionExt
         void onModelRemoved(int modelID) override
         {
             MotionPanelHub::instance()->uneditAll(false);
+            mMotionFlexBridge::invalidateFlexPreviewCache(modelID, -1);
+            mMotionFlexBridge::invalidateMnfSurfacePreview(modelID, -1);
             MotionModelStore::instance().removeModel(modelID);
         }
 
@@ -3726,12 +3752,36 @@ namespace MxMotionExt
                     cleanDanglingExtendedReferences(rec.extDoc, QStringLiteral("sensors"), id);
                 }
 
+                int autoFlexDeletedBodyId = -1;
+                if (physType == MxFunctions::Physical_MotionAutoFlex)
+                {
+                    autoFlexDeletedBodyId = MechMainWindow::mMotionRefMap::get(
+                        MxFunctions::Physical_MotionAutoFlex, id, MxFunctions::Physical_MotionBody);
+                }
+
                 if (physType != MxFunctions::Physical_Error)
                     proxy->deleteByPhysicalType(physType, id);
                 else
                 {
+                    if (actualCol == QLatin1String("importedMnfBodies"))
+                        mMotionFlexBridge::invalidateMnfSurfacePreview(modelID, id);
                     removeExtendedEntity(md, rec, actualCol, id);
                     cleanDanglingExtendedReferences(rec.extDoc, actualCol, id);
+                }
+
+                if (physType == MxFunctions::Physical_MotionAutoFlex)
+                {
+                    // 删除自动柔性体后同步清理对应运动体不再被引用的底层体网格与剖分状态，防止残留导致后续剖分失败
+                    mMotionFlexBridge::cleanBodyTetraMeshIfUnused(md, autoFlexDeletedBodyId);
+                    QJsonObject mdObj = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+                    QJsonArray afArr = mdObj.value(QStringLiteral("autoFlexBodies")).toArray();
+                    for (int ai = afArr.size() - 1; ai >= 0; --ai)
+                    {
+                        if (afArr[ai].toObject().value(QStringLiteral("id")).toInt(-1) == id)
+                            afArr.removeAt(ai);
+                    }
+                    mdObj.insert(QStringLiteral("autoFlexBodies"), afArr);
+                    rec.extDoc.root.insert(QStringLiteral("motionData"), mdObj);
                 }
 
                 if (physType == MxFunctions::Physical_MotionScenario)

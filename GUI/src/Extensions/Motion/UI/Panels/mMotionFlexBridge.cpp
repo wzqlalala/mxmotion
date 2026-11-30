@@ -32,9 +32,13 @@
 
 #include "MeshEntity.h"
 #include "MXGeoSolid.h"
+#include "MXMeshParameters.h"
 #include "MXMeshTetrahedron.h"
 #include "MXMeshVertex.h"
 #include "MXMesh.h"
+#include "MotionUiHelpers.h"
+#include "mFramelessDialog.h"
+#include "mGlobalSignals.h"
 #include "mViewportModelManager.h"
 
 #include "motion/modal/FlexBodyBuilder.h"
@@ -45,12 +49,21 @@
 #include "motion/fea/Mesh.h"
 #include "motion/fea/NodeFEAxyz.h"
 #include "mMotionResultData.h"
-#include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mxr/view/CCSMRendWidget.h"
 #include "mxr/view/CCSMPreRender.h"
 #include "mxr/view/mFlexBodyRender.h"
 #include <Eigen/Dense>
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPointer>
+#include <QProgressBar>
+#include <QThread>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -58,12 +71,7 @@
 #include <fstream>
 #include <cmath>
 #include <iostream>
-
 #include <map>
-#include <set>
-#include <fstream>
-#include <cmath>
-#include <iostream>
 
 using namespace MxFunctions;
 
@@ -103,35 +111,50 @@ static bool getMaterialProps(MechModelData::mModelData* modelData, int materialI
     return true;
 }
 
-// ---------- 网格收集：按 partIds 过滤 MeshEntity 的体网格 solid，抽节点/四面体 ----------
-static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
-                                 std::vector<double>& coords, std::vector<int>& tets,
-                                 std::map<int, int>& globalToLocal,
-                                 const std::function<void(const QString&)>& log)
+// ---------- 网格收集：直接按 mPartData::_parteledata 读取目标部件四面体（避免 getAllElements 扫描全模型） ----------
+bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
+                                  std::vector<double>& coords, std::vector<int>& tets,
+                                  std::map<int, int>& globalToLocal,
+                                  const std::function<void(const QString&)>& log)
 {
-    auto meshData = MxMotionExt::mxMotionModel(modelData)->getMeshData();
+    const auto emitLog = [&](const QString& msg) {
+        if (log)
+            log(msg);
+    };
+    auto meshData = modelData ? MxMotionExt::mxMotionModel(modelData)->getMeshData() : nullptr;
     if (!meshData || partIds.empty())
         return false;
-    auto elems = meshData->getAllElements();
     coords.clear();
     tets.clear();
     globalToLocal.clear();
 
     bool anyPartFound = false;
+    int totalPartElems = 0;
     for (int pid : partIds) {
         mPartData* partData = meshData->getPartData((uint64_t)pid);
         if (!partData)
             continue;
         anyPartFound = true;
 
+        const int nPartElems = partData->_parteledata.currentelenum;
+        const int* realIds = partData->_parteledata.realids;
+        totalPartElems += std::max(0, nPartElems);
+        if (nPartElems <= 0 || !realIds)
+            continue;
+
         std::vector<double> pCoords;
         std::vector<int> pTets;
         std::vector<int> pGlobalIds;
-        std::map<int, int> pG2L;
+        std::unordered_map<int, int> pG2L;
         std::vector<int> tetElemIds;
+        pCoords.reserve(static_cast<size_t>(nPartElems) * 3);
+        pTets.reserve(static_cast<size_t>(nPartElems) * 4);
+        pGlobalIds.reserve(static_cast<size_t>(nPartElems));
+        pG2L.reserve(static_cast<size_t>(nPartElems));
+        tetElemIds.reserve(static_cast<size_t>(nPartElems));
 
-        for (const auto& e : elems) {
-            const int eid = e.result_id;
+        for (int ei = 0; ei < nPartElems; ++ei) {
+            const int eid = realIds[ei];
             if (partData->getMeshTypeByElement(eid) != MxFunctions::MeshType::MeshTet)
                 continue;
             auto ns = partData->getNodesByElementId(eid);
@@ -148,7 +171,7 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
                     const int idx = (int)(pCoords.size() / 3);
                     pCoords.push_back(p.x()); pCoords.push_back(p.y()); pCoords.push_back(p.z());
                     pGlobalIds.push_back(ns[k]);
-                    pG2L[ns[k]] = idx;
+                    pG2L.emplace(ns[k], idx);
                     local[k] = idx;
                 } else {
                     local[k] = found->second;
@@ -210,7 +233,7 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
             ++nComp;
         }
         if (nComp > 1) {
-            log(QString("  [柔性体] 部件 %1 检测到 %2 个不连通网格片段：保留最新网格 %3 单元，剔除 %4 个残留单元")
+            emitLog(QString("  [柔性体] 部件 %1 检测到 %2 个不连通网格片段：保留最新网格 %3 单元，剔除 %4 个残留单元")
                     .arg(pid).arg(nComp).arg(bestSize).arg(nT - bestSize));
         }
 
@@ -239,22 +262,138 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
     }
 
     if (!anyPartFound) {
-        log(QString::fromUtf8("  [柔性体] 未找到部件数据（partId=%1）").arg(*partIds.begin()));
+        emitLog(QString::fromUtf8("  [柔性体] 未找到部件数据（partId=%1）").arg(*partIds.begin()));
         return false;
     }
     if (tets.empty()) {
-        log(QString("  [柔性体] 部件 %1 未读取到四面体（单元表 tet=0，总单元 %2）")
-                .arg(*partIds.begin()).arg((int)elems.size()));
+        emitLog(QString("  [柔性体] 部件 %1 未读取到四面体（单元表 tet=0，部件总单元 %2）")
+                .arg(*partIds.begin()).arg(totalPartElems));
         return false;
     }
     return true;
+}
 
+static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
+                                 std::vector<double>& coords, std::vector<int>& tets,
+                                 std::map<int, int>& globalToLocal,
+                                 const std::function<void(const QString&)>& log)
+{
+    return collectExistingPartTetraMesh(modelData, partIds, coords, tets, globalToLocal, log);
 }
 
 namespace {
     std::map<std::pair<int, int>, double> s_lastMeshedElemSize;
     int s_previewModelId = -1;
+    bool s_previewActive = false;
     std::map<int, std::pair<bool, bool>> s_previewSavedPartMasks;
+
+    struct CachedAutoFlexSurface {
+        std::set<int> partIds;
+        int totalElemCount = -1;
+        int maxElemId = -1;
+        QVector<QVector3D> nodes;
+        QVector<uint32_t> tris;
+        QVector<double> halfValues;
+    };
+    std::map<std::pair<int, int>, CachedAutoFlexSurface> s_autoFlexSurfaceCache;
+
+    struct CachedMnfSurface {
+        QString mnfPath;
+        qint64 fileSize = -1;
+        qint64 mtimeMs = -1;
+        std::vector<double> localNodes;
+        QVector<uint32_t> tris;
+        QVector<double> halfValues;
+    };
+    std::map<std::pair<int, int>, CachedMnfSurface> s_mnfSurfaceCache;
+
+    void extractOuterSurfaceFast(const std::vector<double>& coords,
+                                 const std::vector<int>& tets,
+                                 QVector<QVector3D>& outNodes,
+                                 QVector<uint32_t>& outTris)
+    {
+        const int nNodes = static_cast<int>(coords.size() / 3);
+        const size_t nTets = tets.size() / 4;
+        outNodes.clear();
+        outTris.clear();
+        if (nNodes < 4 || nTets == 0)
+            return;
+
+        outNodes.reserve(nNodes);
+        for (int i = 0; i < nNodes; ++i)
+            outNodes.push_back(QVector3D(float(coords[3 * i]), float(coords[3 * i + 1]), float(coords[3 * i + 2])));
+
+        struct FaceEntry {
+            int k0, k1, k2;
+            int o0, o1, o2;
+            bool operator<(const FaceEntry& rhs) const {
+                if (k0 != rhs.k0) return k0 < rhs.k0;
+                if (k1 != rhs.k1) return k1 < rhs.k1;
+                return k2 < rhs.k2;
+            }
+            bool sameKey(const FaceEntry& rhs) const {
+                return k0 == rhs.k0 && k1 == rhs.k1 && k2 == rhs.k2;
+            }
+        };
+
+        std::vector<FaceEntry> faces;
+        faces.reserve(nTets * 4);
+        const auto pushFace = [&](int a, int b, int c, int opp) {
+            const QVector3D& pa = outNodes[a];
+            const QVector3D& pb = outNodes[b];
+            const QVector3D& pc = outNodes[c];
+            const QVector3D& popp = outNodes[opp];
+            const QVector3D n = QVector3D::crossProduct(pb - pa, pc - pa);
+            if (QVector3D::dotProduct(n, pa - popp) < 0.0f)
+                std::swap(b, c);
+            int key[3] = { a, b, c };
+            if (key[0] > key[1]) std::swap(key[0], key[1]);
+            if (key[1] > key[2]) std::swap(key[1], key[2]);
+            if (key[0] > key[1]) std::swap(key[0], key[1]);
+            faces.push_back({ key[0], key[1], key[2], a, b, c });
+        };
+
+        for (size_t t = 0; t < nTets; ++t) {
+            const int n0 = tets[4 * t], n1 = tets[4 * t + 1], n2 = tets[4 * t + 2], n3 = tets[4 * t + 3];
+            if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0 || n0 >= nNodes || n1 >= nNodes || n2 >= nNodes || n3 >= nNodes)
+                continue;
+            pushFace(n0, n1, n2, n3);
+            pushFace(n0, n1, n3, n2);
+            pushFace(n0, n2, n3, n1);
+            pushFace(n1, n2, n3, n0);
+        }
+
+        std::sort(faces.begin(), faces.end());
+        outTris.reserve(static_cast<int>(faces.size() / 2));
+        for (size_t i = 0; i < faces.size(); ) {
+            size_t j = i + 1;
+            while (j < faces.size() && faces[i].sameKey(faces[j]))
+                ++j;
+            if (j - i == 1) {
+                outTris.push_back(static_cast<uint32_t>(faces[i].o0));
+                outTris.push_back(static_cast<uint32_t>(faces[i].o1));
+                outTris.push_back(static_cast<uint32_t>(faces[i].o2));
+            }
+            i = j;
+        }
+    }
+
+    void computePartElemSignature(mMeshData* meshData, const std::set<int>& partIds, int& outTotalCount, int& outMaxEid)
+    {
+        outTotalCount = 0;
+        outMaxEid = -1;
+        if (!meshData)
+            return;
+        for (int pid : partIds) {
+            mPartData* pd = meshData->getPartData((uint64_t)pid);
+            if (!pd || pd->_parteledata.currentelenum <= 0 || !pd->_parteledata.realids)
+                continue;
+            const int n = pd->_parteledata.currentelenum;
+            outTotalCount += n;
+            outMaxEid = std::max(outMaxEid, pd->_parteledata.realids[n - 1]);
+            outMaxEid = std::max(outMaxEid, pd->_parteledata.realids[0]);
+        }
+    }
 
     void restorePreviewGeoParts()
     {
@@ -268,26 +407,352 @@ namespace {
         if (targetVm && targetVm->getModelData() && targetVm->getModelData()->getMeshData()) {
             auto* meshData = targetVm->getModelData()->getMeshData();
             std::set<int> showGeoPids;
+            bool meshMaskChanged = false;
             for (const auto& kv : s_previewSavedPartMasks) {
-                meshData->setGeoPartMask(kv.first, kv.second.first);
-                meshData->setMeshPartMask(kv.first, kv.second.second);
-                if (!kv.second.first)
-                    showGeoPids.insert(kv.first);
+                const int pid = kv.first;
+                const bool origGeoMask = kv.second.first;
+                const bool origMeshMask = kv.second.second;
+                if (meshData->getGeoPartMask(pid) != origGeoMask) {
+                    meshData->setGeoPartMask(pid, origGeoMask);
+                    if (!origGeoMask)
+                        showGeoPids.insert(pid);
+                }
+                if (meshData->getMeshPartMask(pid) != origMeshMask) {
+                    meshData->setMeshPartMask(pid, origMeshMask);
+                    meshMaskChanged = true;
+                }
             }
             if (!showGeoPids.empty())
                 targetVm->updateAllGeoModelOperate(mxr::ShowOnePart, showGeoPids);
-            targetVm->updateAllMeshModelOperate(mxr::ShowOnePart);
+            if (meshMaskChanged)
+                targetVm->updateAllMeshModelOperate(mxr::ShowOnePart);
         }
         s_previewSavedPartMasks.clear();
         s_previewModelId = -1;
     }
+
+    // 增量切换预览隐藏掩码：同一刚体或同模型部件未变时跳过全量 Geo/Mesh VBO 显隐刷新，消除树节点切换卡顿
+    void applyPreviewPartMasks(MechModelData::mModelData* modelData, const std::set<int>& targetPartIds)
+    {
+        if (!modelData || !modelData->getMeshData() || !getCVM)
+            return;
+        const int modelId = modelData->getModelDataID();
+        if (s_previewModelId != -1 && s_previewModelId != modelId)
+            restorePreviewGeoParts();
+
+        auto* meshData = modelData->getMeshData();
+        std::set<int> showGeoPids;
+        std::set<int> hideGeoPids;
+        bool meshShowChanged = false;
+        bool meshHideChanged = false;
+
+        // 1. 恢复不再处于本次预览目标集合内的旧部件掩码
+        for (auto it = s_previewSavedPartMasks.begin(); it != s_previewSavedPartMasks.end(); ) {
+            const int pid = it->first;
+            if (targetPartIds.count(pid) == 0) {
+                const bool origGeo = it->second.first;
+                const bool origMesh = it->second.second;
+                if (meshData->getGeoPartMask(pid) != origGeo) {
+                    meshData->setGeoPartMask(pid, origGeo);
+                    if (!origGeo)
+                        showGeoPids.insert(pid);
+                }
+                if (meshData->getMeshPartMask(pid) != origMesh) {
+                    meshData->setMeshPartMask(pid, origMesh);
+                    meshShowChanged = true;
+                }
+                it = s_previewSavedPartMasks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        // 2. 隐藏本次新增进入预览的部件几何与底层 FEA 网格层
+        for (int pid : targetPartIds) {
+            if (s_previewSavedPartMasks.find(pid) == s_previewSavedPartMasks.end())
+                s_previewSavedPartMasks[pid] = { meshData->getGeoPartMask(pid), meshData->getMeshPartMask(pid) };
+            if (!meshData->getGeoPartMask(pid)) {
+                meshData->setGeoPartMask(pid, true);
+                hideGeoPids.insert(pid);
+            }
+            if (!meshData->getMeshPartMask(pid)) {
+                meshData->setMeshPartMask(pid, true);
+                meshHideChanged = true;
+            }
+        }
+
+        s_previewModelId = s_previewSavedPartMasks.empty() ? -1 : modelId;
+
+        if (!showGeoPids.empty())
+            getCVM->updateAllGeoModelOperate(mxr::ShowOnePart, showGeoPids);
+        if (!hideGeoPids.empty())
+            getCVM->updateAllGeoModelOperate(mxr::HideOnePart, hideGeoPids);
+        if (meshShowChanged)
+            getCVM->updateAllMeshModelOperate(mxr::ShowOnePart);
+        else if (meshHideChanged)
+            getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
+    }
+
+    // 对齐底座 mMeshThread::slot_createMeshByPartId：彻底删除目标部件旧网格并复位几何体/面/边 NoMesh 状态与全局编号水位线
+    void prepareCleanMeshEntityForParts(MechModelData::mModelData* modelData,
+                                        mMeshData* meshData,
+                                        const std::set<int>& partIds,
+                                        const std::set<int>& solidGeoIds)
+    {
+        if (!meshData)
+            return;
+        MeshEntity* entity = meshData->getMeshEntity();
+        for (int pid : partIds) {
+            const QString partName = meshData->getPartNameByPartId(pid);
+            if (!partName.isEmpty())
+                meshData->deleteMeshPart(partName);
+        }
+        if (entity && !solidGeoIds.empty()) {
+            std::set<int> solidFaceIds, solidEdgeIds;
+            for (int sid : solidGeoIds) {
+                auto itSolid = entity->m_idToGSolid.find(sid);
+                if (itSolid == entity->m_idToGSolid.end() || !itSolid->second)
+                    continue;
+                MXGeoSolid* solid = itSolid->second;
+                solid->reset_nomesh_status();
+                solid->setMeshStatic(NoMesh);
+                for (auto* face : solid->getface()) {
+                    if (!face) continue;
+                    solidFaceIds.insert(face->getGeoTag());
+                    face->setMeshStatic(NoMesh);
+                    for (auto* edge : face->getEdgesOfGeoFaces()) {
+                        if (!edge) continue;
+                        solidEdgeIds.insert(edge->getGeoTag());
+                        edge->setMeshStatic(NoMesh);
+                    }
+                }
+            }
+            if (!solidFaceIds.empty() || !solidEdgeIds.empty())
+                meshData->deleteElementByGeoSolid(solidGeoIds, solidFaceIds, solidEdgeIds);
+        }
+        // 同步全局节点/单元编号水位线（对齐 mMeshThread.cpp 全部剖分入口，防止删网格后重剖节点号撞车）
+        MXMeshParameters* params = MXMeshParameters::getInstance();
+        params->_meshOrder = 1;
+        const int maxN = std::max(0, meshData->getMaxNodeId());
+        const int maxE = std::max(0, meshData->getMaxEleId());
+        if (maxN == 0)
+            params->_nodeNum = 0;
+        else if (maxN > params->_nodeNum)
+            params->_nodeNum = maxN;
+        params->_elementNum = maxE;
+
+        if (modelData) {
+            const int modelId = modelData->getModelDataID();
+            for (int pid : partIds)
+                s_lastMeshedElemSize.erase({ modelId, pid });
+            invalidateFlexPreviewCache(modelId, -1);
+        }
+    }
+
+    std::set<int> collectSolidGeoIdsForParts(MechModelData::mModelData* modelData, const std::set<int>& partIds)
+    {
+        std::set<int> solidGeoIds;
+        GeoServer::mGeoEngineHandle* geoEngine =
+            (modelData && modelData->getGeoEngineDataMgr()) ? &modelData->getGeoEngineDataMgr()->engine() : nullptr;
+        for (int partId : partIds) {
+            std::vector<int> ids3D = geoEngine
+                ? geoEngine->geoCalculate().getAllGeoIDByPart(partId, 3)
+                : getGEOServer.geoCalculate().getAllGeoIDByPart(partId, 3);
+            for (int g : ids3D)
+                solidGeoIds.insert(g);
+        }
+        return solidGeoIds;
+    }
+
+    class TetraMeshWorkerThread final : public QThread
+    {
+    public:
+        TetraMeshWorkerThread(mMeshData* meshData,
+                              MeshEntity* entity,
+                              std::set<int> solidGeoIds,
+                              std::unordered_map<uint, MeshShapeType> shapeMap,
+                              QObject* parent = nullptr)
+            : QThread(parent)
+            , m_meshData(meshData)
+            , m_entity(entity)
+            , m_solidGeoIds(std::move(solidGeoIds))
+            , m_shapeMap(std::move(shapeMap))
+        {}
+
+        QString errorText;
+
+    protected:
+        void run() override
+        {
+            try {
+                auto mesh = std::make_shared<MXMesh>();
+                mesh->saveMeshShape(3, m_shapeMap);
+                mesh->setMeshData(m_meshData);
+                mesh->MXMeshInterface(3, m_entity, m_solidGeoIds, {});
+            } catch (const std::exception& e) {
+                errorText = QString::fromUtf8(e.what());
+            } catch (...) {
+                errorText = QStringLiteral("四面体网格剖分引擎内部异常");
+            }
+        }
+
+    private:
+        mMeshData* m_meshData = nullptr;
+        MeshEntity* m_entity = nullptr;
+        std::set<int> m_solidGeoIds;
+        std::unordered_map<uint, MeshShapeType> m_shapeMap;
+    };
+}
+
+void invalidateFlexPreviewCache(int modelId, int bodyId)
+{
+    if (modelId < 0) {
+        s_autoFlexSurfaceCache.clear();
+        return;
+    }
+    if (bodyId < 0) {
+        for (auto it = s_autoFlexSurfaceCache.begin(); it != s_autoFlexSurfaceCache.end(); ) {
+            if (it->first.first == modelId)
+                it = s_autoFlexSurfaceCache.erase(it);
+            else
+                ++it;
+        }
+    } else {
+        s_autoFlexSurfaceCache.erase({ modelId, bodyId });
+    }
+}
+
+void cacheMnfSurfacePreview(int modelId, int mnfEntityId, const QString& resolvedMnfPath,
+                            const std::vector<double>& localRefNodes, const std::vector<int>& surfaceTris)
+{
+    if (modelId < 0 || mnfEntityId < 0 || localRefNodes.size() < 9 || surfaceTris.size() < 3)
+        return;
+    const int nNodes = static_cast<int>(localRefNodes.size() / 3);
+    CachedMnfSurface entry;
+    entry.mnfPath = resolvedMnfPath;
+    if (!resolvedMnfPath.isEmpty()) {
+        const QFileInfo fi(resolvedMnfPath);
+        if (fi.exists()) {
+            entry.fileSize = fi.size();
+            entry.mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+        }
+    }
+    entry.localNodes = localRefNodes;
+    entry.tris.reserve(static_cast<int>(surfaceTris.size()));
+    for (int idx : surfaceTris) {
+        if (idx >= 0 && idx < nNodes)
+            entry.tris.push_back(static_cast<uint32_t>(idx));
+    }
+    if (entry.tris.size() < 3)
+        return;
+    entry.halfValues.fill(0.5, nNodes);
+    s_mnfSurfaceCache[{ modelId, mnfEntityId }] = std::move(entry);
+}
+
+void invalidateMnfSurfacePreview(int modelId, int mnfEntityId)
+{
+    if (modelId < 0) {
+        s_mnfSurfaceCache.clear();
+        return;
+    }
+    if (mnfEntityId < 0) {
+        for (auto it = s_mnfSurfaceCache.begin(); it != s_mnfSurfaceCache.end(); ) {
+            if (it->first.first == modelId)
+                it = s_mnfSurfaceCache.erase(it);
+            else
+                ++it;
+        }
+    } else {
+        s_mnfSurfaceCache.erase({ modelId, mnfEntityId });
+    }
+}
+
+void cleanPartsTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds, bool updateViewport)
+{
+    if (!modelData || partIds.empty())
+        return;
+    auto* meshData = MxMotionExt::mxMotionModel(modelData)->getMeshData();
+    if (!meshData)
+        return;
+
+    const int modelId = modelData->getModelDataID();
+    if (s_previewModelId == modelId) {
+        for (int pid : partIds) {
+            if (s_previewSavedPartMasks.count(pid) > 0) {
+                clearFlexBodyPreview();
+                break;
+            }
+        }
+    }
+
+    const std::set<int> solidGeoIds = collectSolidGeoIdsForParts(modelData, partIds);
+    prepareCleanMeshEntityForParts(modelData, meshData, partIds, solidGeoIds);
+
+    std::set<int> showGeoPids;
+    for (int pid : partIds) {
+        if (meshData->getGeoPartMask(pid)) {
+            meshData->setGeoPartMask(pid, false);
+            showGeoPids.insert(pid);
+        }
+    }
+
+    if (updateViewport) {
+        MechPreData::mViewportModel* targetVm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId);
+        if (!targetVm && getCVM && getCVM->getModelData() == modelData)
+            targetVm = getCVM;
+        if (targetVm) {
+            targetVm->clearPick();
+            if (!showGeoPids.empty())
+                targetVm->updateAllGeoModelOperate(mxr::ShowOnePart, showGeoPids);
+            targetVm->updateAllMeshModelOperate(mxr::DeleteOnePart);
+        }
+    }
+}
+
+void cleanBodyTetraMeshIfUnused(MechModelData::mModelData* modelData, int bodyId, int ignoreFlexId)
+{
+    if (!modelData || bodyId < 0)
+        return;
+    auto proxy = MxMotionExt::mxMotionModel(modelData);
+    auto& relMgr = proxy->getMapRelationManager();
+    std::set<int> candidateParts = relMgr.getMapRelation<std::set<int>>(
+        { Physical_MotionBody, bodyId }, Physical_Part, MapRelation_None);
+    if (candidateParts.empty()) {
+        const auto& rec = MxMotionExt::mxMotionRecord(modelData);
+        for (int pid : rec.extDoc.bodyPartBindings.value(bodyId))
+            if (pid > 0) candidateParts.insert(pid);
+    }
+    if (candidateParts.empty())
+        return;
+
+    // 排除仍被同一模型中其他自动柔性体引用的部件
+    auto& flexMgr = proxy->getManager<MechMotionData::mMotionAutoFlexManager>(Physical_MotionAutoFlex);
+    for (int fid : flexMgr.getAllIDs()) {
+        if (fid == ignoreFlexId)
+            continue;
+        const int otherBodyId = relMgr.getMapRelation<int>(
+            { Physical_MotionAutoFlex, fid }, Physical_MotionBody, MapRelation_None);
+        if (otherBodyId < 0)
+            continue;
+        const std::set<int> otherParts = relMgr.getMapRelation<std::set<int>>(
+            { Physical_MotionBody, otherBodyId }, Physical_Part, MapRelation_None);
+        for (int op : otherParts)
+            candidateParts.erase(op);
+    }
+    invalidateFlexPreviewCache(modelData->getModelDataID(), bodyId);
+    if (!candidateParts.empty())
+        cleanPartsTetraMesh(modelData, candidateParts, true);
 }
 
 bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
                      double elementSize, const std::function<void(const QString&)>& log,
                      bool forceRemesh)
 {
-    if (!modelData)
+    const auto emitLog = [&](const QString& msg) {
+        if (log)
+            log(msg);
+    };
+    if (!modelData || partIds.empty())
         return false;
     auto meshData = MxMotionExt::mxMotionModel(modelData)->getMeshData();
     if (!meshData || !meshData->getMeshEntity())
@@ -306,8 +771,7 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
     // 已有体网格且未要求按新尺寸重剖时直接复用
     if (!forceRemesh && !sizeChanged) {
         std::vector<double> coords; std::vector<int> tets; std::map<int, int> g2l;
-        std::function<void(const QString&)> noop = [](const QString&) {};
-        if (collectPartTetraMesh(modelData, partIds, coords, tets, g2l, noop)) {
+        if (collectExistingPartTetraMesh(modelData, partIds, coords, tets, g2l)) {
             if (elementSize > 0.0) {
                 for (int pid : partIds)
                     s_lastMeshedElemSize[{ modelId, pid }] = elementSize;
@@ -316,36 +780,17 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
         }
     }
 
-    // 自动剖分：收集部件的 3D 几何 ID（多体形态无网格模块入口，AutoFlex 自行网格化）
-    std::set<int> solidGeoIds;
-    for (int partId : partIds) {
-        std::vector<int> ids3D = getGEOServer.geoCalculate().getAllGeoIDByPart(partId, 3);
-        for (int g : ids3D)
-            solidGeoIds.insert(g);
-    }
+    const std::set<int> solidGeoIds = collectSolidGeoIdsForParts(modelData, partIds);
     if (solidGeoIds.empty()) {
-        log(QString("  [柔性体] 部件 %1 无 3D 几何，无法自动生成体网格")
+        emitLog(QString("  [柔性体] 部件 %1 无 3D 几何，无法自动生成体网格")
                 .arg(partIds.empty() ? -1 : *partIds.begin()));
         return false;
     }
 
     MeshEntity* entity = meshData->getMeshEntity();
-    log(QString("  [柔性体] 自动生成体网格（目标尺寸 %1，体 %2 个）...").arg(elementSize).arg(solidGeoIds.size()));
+    emitLog(QString("  [柔性体] 自动生成体网格（目标尺寸 %1，体 %2 个）...").arg(elementSize).arg(solidGeoIds.size()));
     {
-        std::set<int> solidFaceIds, solidEdgeIds;
-        for (int sid : solidGeoIds) {
-            auto itSolid = entity->m_idToGSolid.find(sid);
-            if (itSolid == entity->m_idToGSolid.end() || !itSolid->second)
-                continue;
-            for (auto* face : itSolid->second->getface()) {
-                if (!face) continue;
-                solidFaceIds.insert(face->getGeoTag());
-                for (auto* edge : face->getEdgesOfGeoFaces()) {
-                    if (edge) solidEdgeIds.insert(edge->getGeoTag());
-                }
-            }
-        }
-        meshData->deleteElementByGeoSolid(solidGeoIds, solidFaceIds, solidEdgeIds);
+        prepareCleanMeshEntityForParts(modelData, meshData, partIds, solidGeoIds);
 
         std::unordered_map<uint, MeshShapeType> meshShapeMap;
         for (int sid : solidGeoIds)
@@ -364,26 +809,204 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
         mesh->setMeshData(meshData);
         mesh->MXMeshInterface(3, entity, solidGeoIds, {});
         meshData->ensureMesh();
-        // 多体工作台默认以 CAD 实体显示部件，后台生成的有限元体网格通道默认置隐藏（mask=true），
-        // 避免有限元网格面片与 CAD 面片或 __flex_preview__ 预览同深度叠加引起穿透闪烁
-        for (int pid : partIds)
-            meshData->setMeshPartMask(pid, true);
-        if (getCVM)
+
+        bool hidAnyMesh = false;
+        for (int pid : partIds) {
+            if (!meshData->getMeshPartMask(pid)) {
+                meshData->setMeshPartMask(pid, true);
+                hidAnyMesh = true;
+            }
+        }
+        if (hidAnyMesh && getCVM)
             getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
     }
-    // 复验
+
     std::vector<double> coords; std::vector<int> tets; std::map<int, int> g2l;
-    if (!collectPartTetraMesh(modelData, partIds, coords, tets, g2l, log)) {
-        log("  [柔性体] 自动体网格生成失败（无四面体产出）——见上方诊断");
+    if (!collectExistingPartTetraMesh(modelData, partIds, coords, tets, g2l, emitLog)) {
+        emitLog("  [柔性体] 自动体网格生成失败（无四面体产出）——见上方诊断");
         return false;
     }
-    log(QString("  [柔性体] 体网格生成完成：节点 %1 / 四面体 %2")
+    emitLog(QString("  [柔性体] 体网格生成完成：节点 %1 / 四面体 %2")
             .arg(coords.size() / 3).arg(tets.size() / 4));
     if (elementSize > 0.0) {
         for (int pid : partIds)
             s_lastMeshedElemSize[{ modelId, pid }] = elementSize;
     }
+    invalidateFlexPreviewCache(modelId, -1);
     return true;
+}
+
+void ensureTetraMeshAsync(MechModelData::mModelData* modelData,
+                          const std::set<int>& partIds,
+                          double elementSize,
+                          QWidget* parentWidget,
+                          const QString& progressTitle,
+                          const std::function<void(const QString&)>& log,
+                          std::function<void(bool ok)> onFinished,
+                          bool forceRemesh)
+{
+    const auto emitLog = [log](const QString& msg) {
+        if (log)
+            log(msg);
+    };
+    const auto finishImmediate = [&onFinished](bool ok) {
+        if (onFinished)
+            onFinished(ok);
+    };
+
+    if (!modelData || partIds.empty()) {
+        finishImmediate(false);
+        return;
+    }
+    auto* meshData = MxMotionExt::mxMotionModel(modelData)->getMeshData();
+    if (!meshData || !meshData->getMeshEntity()) {
+        finishImmediate(false);
+        return;
+    }
+
+    const int modelId = modelData->getModelDataID();
+    bool sizeChanged = false;
+    if (elementSize > 0.0) {
+        for (int pid : partIds) {
+            auto it = s_lastMeshedElemSize.find({ modelId, pid });
+            if (it != s_lastMeshedElemSize.end() && std::abs(it->second - elementSize) > 1e-6)
+                sizeChanged = true;
+        }
+    }
+
+    // 已有匹配尺寸的体网格时零延迟直接回调，不弹进度窗、不启动子线程
+    if (!forceRemesh && !sizeChanged) {
+        std::vector<double> coords; std::vector<int> tets; std::map<int, int> g2l;
+        if (collectExistingPartTetraMesh(modelData, partIds, coords, tets, g2l)) {
+            if (elementSize > 0.0) {
+                for (int pid : partIds)
+                    s_lastMeshedElemSize[{ modelId, pid }] = elementSize;
+            }
+            finishImmediate(true);
+            return;
+        }
+    }
+
+    const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+    if (silentUi) {
+        finishImmediate(ensureTetraMesh(modelData, partIds, elementSize, log, forceRemesh));
+        return;
+    }
+
+    const std::set<int> solidGeoIds = collectSolidGeoIdsForParts(modelData, partIds);
+    if (solidGeoIds.empty()) {
+        emitLog(QString("  [柔性体] 部件 %1 无 3D 几何，无法自动生成体网格")
+                .arg(partIds.empty() ? -1 : *partIds.begin()));
+        finishImmediate(false);
+        return;
+    }
+
+    // 主线程预处理：清旧预览与旧部件网格、复位 NoMesh 状态机与全局编号水位线、配置尺寸参数
+    if (s_previewModelId == modelId) {
+        for (int pid : partIds) {
+            if (s_previewSavedPartMasks.count(pid) > 0) {
+                clearFlexBodyPreview();
+                break;
+            }
+        }
+    }
+    MeshEntity* entity = meshData->getMeshEntity();
+    emitLog(QString("  [柔性体] 后台多线程生成体网格（目标尺寸 %1 mm，几何体 %2 个）...")
+                .arg(elementSize).arg(solidGeoIds.size()));
+    prepareCleanMeshEntityForParts(modelData, meshData, partIds, solidGeoIds);
+
+    std::unordered_map<uint, MeshShapeType> meshShapeMap;
+    for (int sid : solidGeoIds)
+        meshShapeMap[static_cast<uint>(sid)] = MeshShapeType::TET_MESH;
+
+    entity->resetPreMeshSize(3, MAX_LC);
+    if (elementSize > 0.0 && elementSize <= 45.0) {
+        entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
+        entity->setPreMeshSize(3, elementSize);
+    } else {
+        entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
+    }
+
+    QWidget* hostWin = MxMotionExt::motionDialogParent(parentWidget);
+    auto* progressDlg = new MechMainWindow::mFramelessDialog(hostWin);
+    progressDlg->setTitleBarCloseOnly(true);
+    progressDlg->setWindowTitle(progressTitle.isEmpty() ? QStringLiteral("柔性体网格剖分") : progressTitle);
+    progressDlg->setWindowModality(Qt::WindowModal);
+    auto* pLay = new QVBoxLayout();
+    const int inset = MxFunctions::UiMetrics::windowInset() * 2;
+    pLay->setContentsMargins(inset, MxFunctions::UiMetrics::rowGap() * 2, inset, MxFunctions::UiMetrics::rowGap() * 2);
+    pLay->setSpacing(MxFunctions::UiMetrics::rowGap() + 2);
+    auto* lbl = new QLabel(QStringLiteral("正在后台剖分四面体网格（目标尺寸 %1 mm）...").arg(elementSize, 0, 'g', 6));
+    pLay->addWidget(lbl);
+    auto* bar = new QProgressBar();
+    bar->setRange(0, 0);
+    bar->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
+    pLay->addWidget(bar);
+    progressDlg->setExternalLayout(pLay, true);
+    progressDlg->resize(400, 132);
+    progressDlg->show();
+
+    emit MxFunctions::mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
+
+    QPointer<MechMainWindow::mFramelessDialog> dlgGuard(progressDlg);
+    auto* worker = new TetraMeshWorkerThread(meshData, entity, solidGeoIds, std::move(meshShapeMap), qApp);
+    QObject::connect(worker, &QThread::finished, qApp,
+        [worker, dlgGuard, modelId, partIds, elementSize, emitLog, onFinished = std::move(onFinished)]() mutable {
+            emit MxFunctions::mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(false);
+            const QString workerErr = worker->errorText;
+            worker->deleteLater();
+
+            if (dlgGuard) {
+                dlgGuard->blockSignals(true);
+                dlgGuard->close();
+                dlgGuard->deleteLater();
+            }
+
+            MechModelData::mModelData* liveMd = nullptr;
+            MechPreData::mViewportModel* targetVm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId);
+            if (targetVm)
+                liveMd = targetVm->getModelData();
+            if (!liveMd && getCVM && getCVM->getModelData() && getCVM->getModelData()->getModelDataID() == modelId) {
+                targetVm = getCVM;
+                liveMd = getCVM->getModelData();
+            }
+
+            bool ok = false;
+            if (workerErr.isEmpty() && liveMd && liveMd->getMeshData()) {
+                auto* liveMesh = liveMd->getMeshData();
+                // 对齐底座 mMeshPanel::done：回到主线程提交 ensureMesh() 与默认隐藏掩码
+                liveMesh->ensureMesh();
+                bool hidAnyMesh = false;
+                for (int pid : partIds) {
+                    if (!liveMesh->getMeshPartMask(pid)) {
+                        liveMesh->setMeshPartMask(pid, true);
+                        hidAnyMesh = true;
+                    }
+                }
+                if (hidAnyMesh && targetVm)
+                    targetVm->updateAllMeshModelOperate(mxr::HideOnePart);
+
+                std::vector<double> coords; std::vector<int> tets; std::map<int, int> g2l;
+                ok = collectExistingPartTetraMesh(liveMd, partIds, coords, tets, g2l, emitLog);
+                if (ok) {
+                    emitLog(QString("  [柔性体] 体网格生成完成：节点 %1 / 四面体 %2")
+                                .arg(coords.size() / 3).arg(tets.size() / 4));
+                    if (elementSize > 0.0) {
+                        for (int pid : partIds)
+                            s_lastMeshedElemSize[{ modelId, pid }] = elementSize;
+                    }
+                    invalidateFlexPreviewCache(modelId, -1);
+                } else {
+                    emitLog("  [柔性体] 自动体网格生成失败（无四面体产出）——见上方诊断");
+                }
+            } else if (!workerErr.isEmpty()) {
+                emitLog(QString("  [柔性体] 后台剖分异常：%1").arg(workerErr));
+            }
+
+            if (onFinished)
+                onFinished(ok);
+        });
+    worker->start();
 }
 
 std::vector<double> collectJointAttachPointsGui(MechModelData::mModelData* modelData, int bodyId)
@@ -903,27 +1526,42 @@ FlexOutput buildOne(motion::MotionSystem& sys, const FlexInput& in)
 
 bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const QString& message)
 {
-    // 渲染入口：当前视口的前处理渲染器
     if (!getCVM || !getCVM->getPreRenderWidget())
         return false;
     mxr::mFlexBodyRender* rend = getCVM->getPreRenderWidget()->getPreRender()->getFlexBodyRender();
-    if (!rend)
-        return false;
-    if (!modelData || bodyId < 0)
+    if (!rend || !modelData || bodyId < 0)
         return false;
 
+    const int modelId = modelData->getModelDataID();
     auto& relMgr = MxMotionExt::mxMotionModel(modelData)->getMapRelationManager();
     std::set<int> partIds = relMgr.getMapRelation<std::set<int>>({ Physical_MotionBody, bodyId }, Physical_Part, MapRelation_None);
-
-    std::vector<double> coords;
-    std::vector<int> tets;
-    std::map<int, int> g2l;
-    std::function<void(const QString&)> noop = [](const QString&) {};
-    bool hasMesh = collectPartTetraMesh(modelData, partIds, coords, tets, g2l, noop);
-    if (!hasMesh && modelData) {
-        // 兜底：若为 JSON 导入的内嵌体网格（保存在 extDoc.autoFlexBodies[*].mesh 中），直接提取用于预览
+    if (partIds.empty()) {
         const auto& rec = MxMotionExt::mxMotionRecord(modelData);
-        for (const auto& val : rec.extDoc.collection(QStringLiteral("autoFlexBodies"))) {
+        for (int pid : rec.extDoc.bodyPartBindings.value(bodyId))
+            if (pid > 0) partIds.insert(pid);
+    }
+
+    auto* meshData = modelData->getMeshData();
+    int curTotalElems = 0, curMaxEid = -1;
+    computePartElemSignature(meshData, partIds, curTotalElems, curMaxEid);
+
+    const std::pair<int, int> cacheKey{ modelId, bodyId };
+    auto cacheIt = s_autoFlexSurfaceCache.find(cacheKey);
+    const bool cacheHit = (cacheIt != s_autoFlexSurfaceCache.end()
+                           && cacheIt->second.partIds == partIds
+                           && cacheIt->second.totalElemCount == curTotalElems
+                           && cacheIt->second.maxElemId == curMaxEid
+                           && !cacheIt->second.nodes.isEmpty()
+                           && !cacheIt->second.tris.isEmpty());
+
+    if (!cacheHit) {
+        std::vector<double> coords;
+        std::vector<int> tets;
+        std::map<int, int> g2l;
+        bool hasMesh = collectExistingPartTetraMesh(modelData, partIds, coords, tets, g2l);
+        if (!hasMesh) {
+            const auto& rec = MxMotionExt::mxMotionRecord(modelData);
+            for (const auto& val : rec.extDoc.collection(QStringLiteral("autoFlexBodies"))) {
                 const QJsonObject obj = val.toObject();
                 if (obj.value(QStringLiteral("targetBodyId")).toInt(-1) != bodyId)
                     continue;
@@ -952,93 +1590,42 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
                     if (hasMesh)
                         break;
                 }
-        }
-    }
-    if (!hasMesh) {
-        rend->deleteFlexBody(message);  // 无网格：清旧预览并恢复 CAD 部件显示
-        restorePreviewGeoParts();
-        return false;
-    }
-
-    // 预览新刚体网格前先恢复上一次预览隐藏的部件，再同时隐藏当前刚体的 CAD 外壳与底层 FEA 网格层，
-    // 消除预览网格与原 CAD / FEA 三角面同深度叠加引起的 Z-fighting（穿透闪烁）
-    restorePreviewGeoParts();
-    if (auto* meshData = modelData->getMeshData()) {
-        s_previewModelId = modelData->getModelDataID();
-        std::set<int> hidePids;
-        bool hidMesh = false;
-        for (int pid : partIds) {
-            s_previewSavedPartMasks[pid] = { meshData->getGeoPartMask(pid), meshData->getMeshPartMask(pid) };
-            if (!meshData->getGeoPartMask(pid)) {
-                meshData->setGeoPartMask(pid, true);
-                hidePids.insert(pid);
-            }
-            if (!meshData->getMeshPartMask(pid)) {
-                meshData->setMeshPartMask(pid, true);
-                hidMesh = true;
             }
         }
-        if (!hidePids.empty())
-            getCVM->updateAllGeoModelOperate(mxr::HideOnePart, hidePids);
-        if (hidMesh)
-            getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
-    }
-
-    // 提取边界外表面三角片，并按相对四面体对侧内顶点的外法向校正逆时针绕序，
-    // 同时展开为独立角点顶点以消除背面剔除穿孔与 90° 棱边法向平滑伪黑影
-    struct BoundaryFaceRecord {
-        int count = 0;
-        std::array<int, 3> oriented{ 0, 0, 0 };
-    };
-    std::map<std::array<int, 3>, BoundaryFaceRecord> faceCount;
-    const auto nodeAt = [&coords](int idx) -> QVector3D {
-        return QVector3D(float(coords[3 * idx]), float(coords[3 * idx + 1]), float(coords[3 * idx + 2]));
-    };
-    auto addFace = [&faceCount, &nodeAt](int a, int b, int c, int opp) {
-        const QVector3D pa = nodeAt(a);
-        const QVector3D pb = nodeAt(b);
-        const QVector3D pc = nodeAt(c);
-        const QVector3D popp = nodeAt(opp);
-        const QVector3D n = QVector3D::crossProduct(pb - pa, pc - pa);
-        if (QVector3D::dotProduct(n, pa - popp) < 0.0f)
-            std::swap(b, c);
-        std::array<int, 3> key{ a, b, c };
-        std::sort(key.begin(), key.end());
-        auto& rec = faceCount[key];
-        ++rec.count;
-        rec.oriented = { a, b, c };
-    };
-    const int nNodes = (int)(coords.size() / 3);
-    for (size_t t = 0; t * 4 + 3 < tets.size(); ++t) {
-        const int n0 = tets[4 * t], n1 = tets[4 * t + 1], n2 = tets[4 * t + 2], n3 = tets[4 * t + 3];
-        if (n0 < 0 || n1 < 0 || n2 < 0 || n3 < 0 || n0 >= nNodes || n1 >= nNodes || n2 >= nNodes || n3 >= nNodes)
-            continue;
-        addFace(n0, n1, n2, n3);
-        addFace(n0, n1, n3, n2);
-        addFace(n0, n2, n3, n1);
-        addFace(n1, n2, n3, n0);
-    }
-    QVector<QVector3D> nodes;
-    nodes.reserve(nNodes);
-    for (int i = 0; i < nNodes; ++i)
-        nodes.push_back(nodeAt(i));
-
-    QVector<uint32_t> tris;
-    tris.reserve((int)faceCount.size() * 3);
-    for (const auto& kv : faceCount) {
-        if (kv.second.count == 1) {
-            tris.push_back((uint32_t)kv.second.oriented[0]);
-            tris.push_back((uint32_t)kv.second.oriented[1]);
-            tris.push_back((uint32_t)kv.second.oriented[2]);
+        if (!hasMesh) {
+            if (s_previewActive) {
+                rend->deleteFlexBody(message);
+                s_previewActive = false;
+            }
+            restorePreviewGeoParts();
+            return false;
         }
+
+        CachedAutoFlexSurface built;
+        built.partIds = partIds;
+        built.totalElemCount = curTotalElems;
+        built.maxElemId = curMaxEid;
+        extractOuterSurfaceFast(coords, tets, built.nodes, built.tris);
+        if (built.nodes.isEmpty() || built.tris.isEmpty()) {
+            if (s_previewActive) {
+                rend->deleteFlexBody(message);
+                s_previewActive = false;
+            }
+            restorePreviewGeoParts();
+            return false;
+        }
+        built.halfValues.fill(0.5, built.nodes.size());
+        cacheIt = s_autoFlexSurfaceCache.insert_or_assign(cacheKey, std::move(built)).first;
     }
-    // 走 CFDMeshFace_Cap 现代 Phong 相机头灯管线（appendFlexBodyValue + 双档同色表），
-    // 规避旧 appendFlexBody(CommonFaceOrLine_Lit.frag) 中 dot(n, u_lightDir) 未对视线方向取反导致的正面变暗/侧面过曝反向光照假象
+
+    applyPreviewPartMasks(modelData, partIds);
+
     static const unsigned char kPreviewCyanRgb[6] = { 82, 204, 209, 82, 204, 209 };
     rend->deleteFlexBody(message);
-    rend->appendFlexBodyValue(message, nodes, tris, kPreviewCyanRgb, 2);
+    rend->appendFlexBodyValue(message, cacheIt->second.nodes, cacheIt->second.tris, kPreviewCyanRgb, 2);
     rend->setFlexValueRange(message, 0.0, 1.0);
-    rend->updateFlexValues(message, nodes, QVector<double>(nodes.size(), 0.5));
+    rend->updateFlexValues(message, cacheIt->second.nodes, cacheIt->second.halfValues);
+    s_previewActive = true;
     return true;
 }
 
@@ -1050,58 +1637,61 @@ bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, c
     if (!rend)
         return false;
 
+    const int modelId = modelData->getModelDataID();
     auto& rec = MxMotionExt::mxMotionRecord(modelData);
     const QJsonObject def = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), mnfEntityId);
     if (def.isEmpty())
         return false;
     const QString mnfPath = MxMotionExt::resolveMnfAssetOnDisk(rec, def.value(QStringLiteral("mnfFile")).toString());
-    MotionOcc::RigidFlexResult preview;
-    QString err;
-    if (!MotionOcc::readMnfModePreview(mnfPath, preview, err))
-        return false;
+    const QFileInfo fi(mnfPath);
+    const qint64 curSize = fi.exists() ? fi.size() : -1;
+    const qint64 curMtime = fi.exists() ? fi.lastModified().toMSecsSinceEpoch() : -1;
 
-    std::vector<int> srcTris = preview.surfaceTriangles;
-    if (srcTris.empty() && def.contains(QStringLiteral("fallbackSurfaceTriangles"))) {
-        for (const auto& tv : def.value(QStringLiteral("fallbackSurfaceTriangles")).toArray())
-            srcTris.push_back(tv.toInt(-1));
-        MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, srcTris);
-    }
-    const int nNodes = static_cast<int>(preview.referenceNodes.size() / 3);
-    if (nNodes < 3 || srcTris.size() < 3) {
-        rend->deleteFlexBody(message);
-        restorePreviewGeoParts();
-        return false;
+    const std::pair<int, int> cacheKey{ modelId, mnfEntityId };
+    auto cacheIt = s_mnfSurfaceCache.find(cacheKey);
+    const bool cacheHit = (cacheIt != s_mnfSurfaceCache.end()
+                           && cacheIt->second.mnfPath == mnfPath
+                           && cacheIt->second.fileSize == curSize
+                           && cacheIt->second.mtimeMs == curMtime
+                           && !cacheIt->second.localNodes.empty()
+                           && cacheIt->second.tris.size() >= 3);
+
+    if (!cacheHit) {
+        MotionOcc::RigidFlexResult preview;
+        QString err;
+        if (!MotionOcc::readMnfModePreview(mnfPath, preview, err))
+            return false;
+
+        std::vector<int> srcTris = preview.surfaceTriangles;
+        if (srcTris.empty() && def.contains(QStringLiteral("fallbackSurfaceTriangles"))) {
+            for (const auto& tv : def.value(QStringLiteral("fallbackSurfaceTriangles")).toArray())
+                srcTris.push_back(tv.toInt(-1));
+            MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, srcTris);
+        }
+        cacheMnfSurfacePreview(modelId, mnfEntityId, mnfPath, preview.referenceNodes, srcTris);
+        cacheIt = s_mnfSurfaceCache.find(cacheKey);
+        if (cacheIt == s_mnfSurfaceCache.end()) {
+            if (s_previewActive) {
+                rend->deleteFlexBody(message);
+                s_previewActive = false;
+            }
+            restorePreviewGeoParts();
+            return false;
+        }
     }
 
     const int bodyId = def.value(QStringLiteral("targetBodyId")).toInt(-1);
-    restorePreviewGeoParts();
+    std::set<int> partIds;
     if (bodyId >= 0) {
         auto& relMgr = MxMotionExt::mxMotionModel(modelData)->getMapRelationManager();
-        const std::set<int> partIds = relMgr.getMapRelation<std::set<int>>(
+        partIds = relMgr.getMapRelation<std::set<int>>(
             { Physical_MotionBody, bodyId }, Physical_Part, MxFunctions::MapRelation_None);
-        if (!partIds.empty()) {
-            if (auto* meshData = modelData->getMeshData()) {
-                s_previewModelId = modelData->getModelDataID();
-                std::set<int> hidePids;
-                bool hidMesh = false;
-                for (int pid : partIds) {
-                    s_previewSavedPartMasks[pid] = { meshData->getGeoPartMask(pid), meshData->getMeshPartMask(pid) };
-                    if (!meshData->getGeoPartMask(pid)) {
-                        meshData->setGeoPartMask(pid, true);
-                        hidePids.insert(pid);
-                    }
-                    if (!meshData->getMeshPartMask(pid)) {
-                        meshData->setMeshPartMask(pid, true);
-                        hidMesh = true;
-                    }
-                }
-                if (!hidePids.empty())
-                    getCVM->updateAllGeoModelOperate(mxr::HideOnePart, hidePids);
-                if (hidMesh)
-                    getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
-            }
+        if (partIds.empty()) {
+            for (int pid : rec.extDoc.bodyPartBindings.value(bodyId))
+                if (pid > 0) partIds.insert(pid);
         }
     }
+    applyPreviewPartMasks(modelData, partIds);
 
     const auto trArr = def.value(QStringLiteral("referenceTranslationMm")).toArray();
     const auto euArr = def.value(QStringLiteral("referenceEuler321Deg")).toArray();
@@ -1111,38 +1701,45 @@ bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, c
     const double rx = euArr.size() > 0 ? euArr[0].toDouble() : 0.0;
     const double ry = euArr.size() > 1 ? euArr[1].toDouble() : 0.0;
     const double rz = euArr.size() > 2 ? euArr[2].toDouble() : 0.0;
-    constexpr double d2r = 3.14159265358979323846 / 180.0;
-    const auto rot = motion::Q_from_AngZ(rz * d2r) * motion::Q_from_AngY(ry * d2r) * motion::Q_from_AngX(rx * d2r);
-    const motion::MotionFrame<> refPose(motion::MotionVector<>(tx, ty, tz), rot);
+    const bool identityPose = (std::abs(tx) < 1e-12 && std::abs(ty) < 1e-12 && std::abs(tz) < 1e-12
+                               && std::abs(rx) < 1e-12 && std::abs(ry) < 1e-12 && std::abs(rz) < 1e-12);
 
+    const auto& localNodes = cacheIt->second.localNodes;
+    const int nNodes = static_cast<int>(localNodes.size() / 3);
     QVector<QVector3D> nodes;
     nodes.reserve(nNodes);
-    for (int i = 0; i < nNodes; ++i) {
-        const auto w = refPose.TransformPointLocalToParent(motion::MotionVector<>(
-            preview.referenceNodes[3 * i], preview.referenceNodes[3 * i + 1], preview.referenceNodes[3 * i + 2]));
-        nodes.push_back(QVector3D(float(w.x()), float(w.y()), float(w.z())));
-    }
-    QVector<uint32_t> tris;
-    tris.reserve(static_cast<int>(srcTris.size()));
-    for (int idx : srcTris) {
-        if (idx >= 0 && idx < nNodes)
-            tris.push_back(static_cast<uint32_t>(idx));
+    if (identityPose) {
+        for (int i = 0; i < nNodes; ++i)
+            nodes.push_back(QVector3D(float(localNodes[3 * i]), float(localNodes[3 * i + 1]), float(localNodes[3 * i + 2])));
+    } else {
+        constexpr double d2r = 3.14159265358979323846 / 180.0;
+        const auto rot = motion::Q_from_AngZ(rz * d2r) * motion::Q_from_AngY(ry * d2r) * motion::Q_from_AngX(rx * d2r);
+        const motion::MotionFrame<> refPose(motion::MotionVector<>(tx, ty, tz), rot);
+        for (int i = 0; i < nNodes; ++i) {
+            const auto w = refPose.TransformPointLocalToParent(motion::MotionVector<>(
+                localNodes[3 * i], localNodes[3 * i + 1], localNodes[3 * i + 2]));
+            nodes.push_back(QVector3D(float(w.x()), float(w.y()), float(w.z())));
+        }
     }
 
     static const unsigned char kPreviewMnfRgb[6] = { 96, 178, 232, 96, 178, 232 };
     rend->deleteFlexBody(message);
-    rend->appendFlexBodyValue(message, nodes, tris, kPreviewMnfRgb, 2);
+    rend->appendFlexBodyValue(message, nodes, cacheIt->second.tris, kPreviewMnfRgb, 2);
     rend->setFlexValueRange(message, 0.0, 1.0);
-    rend->updateFlexValues(message, nodes, QVector<double>(nodes.size(), 0.5));
+    rend->updateFlexValues(message, nodes, cacheIt->second.halfValues);
+    s_previewActive = true;
     return true;
 }
 
 void clearFlexBodyPreview()
 {
-    if (getCVM && getCVM->getPreRenderWidget()) {
+    if (!s_previewActive && s_previewSavedPartMasks.empty())
+        return;
+    if (s_previewActive && getCVM && getCVM->getPreRenderWidget()) {
         if (auto* rend = getCVM->getPreRenderWidget()->getPreRender()->getFlexBodyRender())
             rend->deleteFlexBody(QStringLiteral("__flex_preview__"));
     }
+    s_previewActive = false;
     restorePreviewGeoParts();
 }
 

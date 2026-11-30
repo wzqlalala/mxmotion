@@ -2,6 +2,7 @@
 #include "mMotionAutoFlexPanel.h"
 #include "MotionExtendedPanels.h"
 #include "BaseMotionPrepare.h"
+#include "NativeMnfPreview.h"
 #include "NativeMotionGeometry.h"
 #include <QJsonArray>
 #include "MotionJsonBridge.h"
@@ -12,6 +13,7 @@
 #include "MotionWorkbenchSignals.h"
 #include "mMotionRefMap.h"
 #include "mAppConfiguration.h"
+#include "mFramelessDialog.h"
 #include "mGlobalSignals.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
@@ -24,10 +26,17 @@
 #include "mGeneralPickUp.h"
 #include "mPickWidgetController.h"
 #include "PickCommonFunction.h"
+#include <QApplication>
 #include <QHBoxLayout>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPointer>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSet>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <QProcess>
 #include <QThread>
@@ -36,6 +45,7 @@
 #include <QTextCodec>
 #include <QTimer>
 #include <algorithm>
+#include <atomic>
 #include <set>
 
 #include "mModelData.h"
@@ -355,6 +365,7 @@ namespace MechMainWindow {
         setEditing(true);
         m_userToggledEnabled = false;
         m_suppressAutoReenableOnSave = false;
+        m_newModeTempMeshedParts.clear();
         setProperty("mxFlexAttachmentSelectionEdited", false);
         setProperty("mxPendingInterfaceMode", QStringLiteral("Independent"));
         setProperty("mxLastSaveOk", false);
@@ -453,6 +464,7 @@ namespace MechMainWindow {
         setEditing(true);
         m_userToggledEnabled = false;
         m_suppressAutoReenableOnSave = false;
+        m_newModeTempMeshedParts.clear();
         setProperty("mxFlexAttachmentSelectionEdited", false);
         setProperty("mxLastSaveOk", false);
         setProperty("mxSavedAutoFlexId", id);
@@ -826,301 +838,527 @@ namespace MechMainWindow {
         return true;
     }
 
-    //【MNF 离线缩减】当前条目 → .mx → 自动调结构求解器出 .mnf。
-    // 导出取面板实时值（不要求先保存）：目标刚体/材料/模态数/网格参数先同步进数据对象；
-    // 附着点手选优先，留空时按运动副作用点自动分组（与求解期自动附着同语义）
+    namespace {
+        QString decodeMxSimOutputText(const QByteArray& raw)
+        {
+            if (raw.isEmpty())
+                return {};
+            QTextCodec::ConverterState state;
+            if (auto* utf8 = QTextCodec::codecForName("UTF-8")) {
+                QString text = utf8->toUnicode(raw.constData(), raw.size(), &state);
+                if (state.invalidChars == 0)
+                    return text;
+            }
+            if (auto* gbk = QTextCodec::codecForName("GBK"))
+                return gbk->toUnicode(raw);
+            return QString::fromLocal8Bit(raw);
+        }
+
+        class MnfExportWorkerThread final : public QThread
+        {
+        public:
+            enum class ResultCode { Ok, Cancelled, Failed };
+
+            mMotionFlexBridge::FlexInput flexInput;
+            QString mxPath;
+            QString solverExe;
+            int threadCores = 4;
+
+            std::atomic<bool> cancelRequested{ false };
+            ResultCode resultCode = ResultCode::Failed;
+            QString errorMsg;
+            QString mnfPath;
+            std::vector<int> masterIds;
+            MotionOcc::RigidFlexResult parsedPreview;
+            QByteArray mnfBytes;
+
+            explicit MnfExportWorkerThread(QObject* parent = nullptr)
+                : QThread(parent)
+            {}
+
+            void setStageText(const QString& s)
+            {
+                QMutexLocker lk(&m_mutex);
+                m_stageText = s;
+            }
+            QString stageText() const
+            {
+                QMutexLocker lk(&m_mutex);
+                return m_stageText;
+            }
+            void appendLog(const QString& s)
+            {
+                if (s.isEmpty())
+                    return;
+                QMutexLocker lk(&m_mutex);
+                m_pendingLog.append(s);
+            }
+            QString takePendingLog()
+            {
+                QMutexLocker lk(&m_mutex);
+                QString out = std::move(m_pendingLog);
+                m_pendingLog.clear();
+                return out;
+            }
+
+            void executePipeline()
+            {
+                if (cancelRequested.load(std::memory_order_relaxed)) {
+                    resultCode = ResultCode::Cancelled;
+                    return;
+                }
+
+                // 阶段 1：后台高速流式写出 .mx 文件
+                setStageText(QStringLiteral("正在后台生成结构缩减输入文件 (.mx)..."));
+                QString mxErr;
+                if (!mMotionFlexMxExport::exportPreparedMxForMnf(flexInput, mxPath, &mxErr, &masterIds)) {
+                    errorMsg = QStringLiteral("mx 生成失败：%1").arg(mxErr);
+                    resultCode = ResultCode::Failed;
+                    return;
+                }
+                appendLog(QStringLiteral("[MNF] mx 已生成：%1（节点 %2 / 单元 %3 / 接口组 %4 / CB %5 阶），启动结构求解器...\n")
+                              .arg(mxPath)
+                              .arg(static_cast<int>(flexInput.nodeCoords.size() / 3))
+                              .arg(static_cast<int>(flexInput.tetIds.size() / 4))
+                              .arg(static_cast<int>(flexInput.attachGroups.size()))
+                              .arg(flexInput.modeCount));
+
+                if (cancelRequested.load(std::memory_order_relaxed)) {
+                    resultCode = ResultCode::Cancelled;
+                    return;
+                }
+
+                // 阶段 2：在工作线程内驱动 MxSim.exe 多核求解并批量缓冲日志
+                setStageText(QStringLiteral("正在运行结构模态求解器 MxSim (%1 核)...").arg(threadCores));
+                const QDateTime startedAt = QDateTime::currentDateTime();
+                const QFileInfo mxFi(mxPath);
+                const QString dir = mxFi.absolutePath();
+
+                QProcess proc;
+                proc.setWorkingDirectory(dir);
+                proc.start(solverExe, { QStringLiteral("-i"), QDir::toNativeSeparators(mxPath),
+                                        QStringLiteral("-t"), QString::number(threadCores),
+                                        QStringLiteral("-nosplash") });
+                if (!proc.waitForStarted(8000)) {
+                    errorMsg = QStringLiteral("结构求解器启动失败：%1").arg(proc.errorString());
+                    resultCode = ResultCode::Failed;
+                    return;
+                }
+
+                auto drainProcOutput = [&]() {
+                    const QByteArray outBytes = proc.readAllStandardOutput();
+                    const QByteArray errBytes = proc.readAllStandardError();
+                    if (!outBytes.isEmpty())
+                        appendLog(QStringLiteral("[MNF] ") + decodeMxSimOutputText(outBytes));
+                    if (!errBytes.isEmpty())
+                        appendLog(QStringLiteral("[MNF] ") + decodeMxSimOutputText(errBytes));
+                };
+
+                while (!proc.waitForFinished(80)) {
+                    drainProcOutput();
+                    if (cancelRequested.load(std::memory_order_relaxed)) {
+                        proc.kill();
+                        proc.waitForFinished(2000);
+                        resultCode = ResultCode::Cancelled;
+                        return;
+                    }
+                }
+                drainProcOutput();
+
+                if (cancelRequested.load(std::memory_order_relaxed)) {
+                    resultCode = ResultCode::Cancelled;
+                    return;
+                }
+                if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+                    errorMsg = QStringLiteral("结构求解器异常退出（exit=%1），mnf 未生成").arg(proc.exitCode());
+                    resultCode = ResultCode::Failed;
+                    return;
+                }
+
+                // 阶段 3：定位并在后台线程直接解析 .mnf + 预读字节流（消除主线程完成瞬间的大文件读盘与法向计算卡顿）
+                setStageText(QStringLiteral("正在后台解析 MNF 模态振型与外表面网格..."));
+                const QString base = mxFi.completeBaseName();
+                for (const QString& cand : { base + QStringLiteral(".mnf"), base + QStringLiteral("_mx.mnf"), base + QStringLiteral(".mx.mnf") }) {
+                    const QString p = QDir(dir).filePath(cand);
+                    if (QFile::exists(p) && QFileInfo(p).lastModified() >= startedAt.addSecs(-2)) {
+                        mnfPath = p;
+                        break;
+                    }
+                }
+                if (mnfPath.isEmpty()) {
+                    const auto entries = QDir(dir).entryInfoList({ QStringLiteral("*.mnf") }, QDir::Files, QDir::Time);
+                    for (const auto& e : entries) {
+                        if (e.lastModified() >= startedAt.addSecs(-2)) {
+                            mnfPath = e.absoluteFilePath();
+                            break;
+                        }
+                    }
+                }
+                if (mnfPath.isEmpty()) {
+                    errorMsg = QStringLiteral("求解器正常退出，但在 %1 未找到新生成的 .mnf").arg(dir);
+                    resultCode = ResultCode::Failed;
+                    return;
+                }
+
+                QString parseErr;
+                if (!MotionOcc::readMnfModePreview(mnfPath, parsedPreview, parseErr)) {
+                    errorMsg = QStringLiteral("读取生成的 MNF 失败：%1").arg(parseErr);
+                    resultCode = ResultCode::Failed;
+                    return;
+                }
+                QFile f(mnfPath);
+                if (f.open(QIODevice::ReadOnly)) {
+                    mnfBytes = f.readAll();
+                    f.close();
+                }
+                resultCode = ResultCode::Ok;
+            }
+
+        protected:
+            void run() override { executePipeline(); }
+
+        private:
+            mutable QMutex m_mutex;
+            QString m_stageText = QStringLiteral("正在准备导出 MNF...");
+            QString m_pendingLog;
+        };
+    }
+
     void mMotionAutoFlexPanel::slot_exportMx()
     {
         if (!getCVM || !getCVM->getModelData())
             return;
-        if (m_mnfProc) {
+        if (m_mnfExportBusy || m_mnfProc) {
             mGlobalSignals::getInstance()->outputMessageSig(QStringLiteral("[MNF] 结构求解器正在运行，请等待当前导出完成。"), true);
             return;
         }
 
-        // 先走统一校验、网格重剖与参数落库，确保刚修改的单元尺寸/材料/模态数/附着节点完全生效且零残留脏状态
-        m_suppressAutoReenableOnSave = (m_flexData != nullptr && !m_chkEnabled->isChecked());
-        slot_save();
-        m_suppressAutoReenableOnSave = false;
-        if (!property("mxLastSaveOk").toBool() || !m_flexData)
+        const bool suppressReenable = (m_flexData != nullptr && !m_chkEnabled->isChecked());
+        QPointer<mMotionAutoFlexPanel> selfGuard(this);
+        saveAsync([selfGuard](bool ok, int savedId) {
+            if (!selfGuard || !ok || savedId < 0)
+                return;
+            selfGuard->startMnfExportAsync(savedId);
+        }, suppressReenable);
+    }
+
+    void mMotionAutoFlexPanel::startMnfExportAsync(int flexId)
+    {
+        if (!getCVM || !getCVM->getModelData() || flexId < 0)
+            return;
+        if (m_mnfExportBusy)
             return;
 
         auto* modelData = getCVM->getModelData();
-        const int bodyId = m_cmbTargetBody->currentData().toInt();
-        const auto log = [](const QString& message) { mGlobalSignals::getInstance()->outputMessageSig(0, message, true); };
+        const int modelId = modelData->getModelDataID();
         auto& rec = MxMotionExt::mxMotionRecord(modelData);
+        auto* flexEntity = rec.autoFlexes.getData(flexId);
+        if (!flexEntity)
+            return;
+
+        const QString solver = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/mxlibi/MxSim.exe")).absoluteFilePath(QString());
+        if (!QFile::exists(solver)) {
+            mGlobalSignals::getInstance()->outputMessageSig(
+                QStringLiteral("[MNF] 未找到结构求解器：%1").arg(solver), true);
+            if (!(qApp && qApp->property("mxmotion_silent_ui").toBool()))
+                mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this), QStringLiteral("导出 MNF 失败"),
+                                              QStringLiteral("未找到结构求解器：%1").arg(solver));
+            return;
+        }
+
+        const int bodyId = mMotionRefMap::get(Physical_MotionAutoFlex, flexId, Physical_MotionBody);
+        const auto log = [](const QString& message) { mGlobalSignals::getInstance()->outputMessageSig(0, message, true); };
         MxMotionExt::syncRecordToDocument(modelData, rec);
-        const int flexId = m_flexData->getId();
-        auto definition = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), flexId);
+        QJsonObject definition = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), flexId);
         definition["targetBodyId"] = bodyId;
-        definition["modeCount"] = m_spbModeCount->value();
-        definition["materialId"] = m_flexData->getMaterialId();
+        definition["modeCount"] = flexEntity->getModeCount();
+        definition["materialId"] = flexEntity->getMaterialId();
         definition["material"] = QJsonObject{
             {"youngModulus", MxMotionExt::evalMotionCalcOrDefault(m_spbMatE, 2.1e5)},
             {"poissonRatio", MxMotionExt::evalMotionCalcOrDefault(m_spbMatNu, 0.3)},
             {"density", MxMotionExt::evalMotionCalcOrDefault(m_spbMatRho, 7.85e-6)}};
 
-        auto mesh = definition.value("mesh").toObject();
-        const bool hasMesh = !mesh.value("nodes").toArray().isEmpty() || !definition.value("meshFile").toString().isEmpty();
-        if (!hasMesh) {
-            const auto partIds = mMotionRefMap::getSet(Physical_MotionBody, bodyId, Physical_Part);
-            std::vector<double> coords;
-            std::vector<int> tets;
-            std::map<int, int> nodeIndex;
-            if (partIds.empty() ||
-                !mMotionFlexBridge::collectBodyTetraMesh(modelData, partIds, m_flexData->getElementSize(), coords, tets, nodeIndex, log)) {
-                log(QStringLiteral("[MNF] 未能取得目标体网格。"));
-                return;
-            }
-            QJsonArray nodes, elements, ids;
-            std::vector<int> globalIds(coords.size() / 3);
-            for (const auto& entry : nodeIndex) globalIds.at(entry.second) = entry.first;
-            for (size_t i = 0; i < globalIds.size(); ++i) {
-                nodes.append(QJsonArray{coords[3 * i], coords[3 * i + 1], coords[3 * i + 2]});
-                ids.append(globalIds[i]);
-            }
-            for (size_t i = 0; i < tets.size(); i += 4)
-                elements.append(QJsonArray{tets[i], tets[i + 1], tets[i + 2], tets[i + 3]});
-            mesh = QJsonObject{{"nodes", nodes}, {"tetrahedra", elements}, {"nodeIds", ids}};
-            definition["mesh"] = mesh;
-        }
-
+        // 直接由 prepareAutoFlexDefinition 从 mPartData 体网格内存块高速提取，不再构造数万个 QJsonArray 中转
         MotionOcc::NativeMotionInput prepared;
         QString prepareError;
-        if (!MxMotionExt::prepareAutoFlexDefinition(modelData, rec.extDoc, definition, prepared, prepareError, log)) {
+        if (!MxMotionExt::prepareAutoFlexDefinition(modelData, rec.extDoc, definition, prepared, prepareError, log)
+            || prepared.geometry->flexBodies.empty()) {
             log(QStringLiteral("[MNF] %1").arg(prepareError));
-            if (!qApp->property("mxmotion_silent_ui").toBool())
+            if (!(qApp && qApp->property("mxmotion_silent_ui").toBool()))
                 mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this), QStringLiteral("导出 MNF 失败"), prepareError);
             return;
         }
-        const auto& geometry = prepared.geometry->flexBodies.front();
+        const MotionOcc::NativeFlexGeometry geometry = prepared.geometry->flexBodies.front();
         mMotionFlexBridge::FlexInput flex;
         try {
             flex = MotionOcc::makeAutoFlexCmsInput(geometry, rec.extDoc);
         } catch (const std::exception& e) {
-            log(QStringLiteral("[MNF] %1").arg(QString::fromUtf8(e.what())));
+            const QString msg = QString::fromUtf8(e.what());
+            log(QStringLiteral("[MNF] %1").arg(msg));
+            if (!(qApp && qApp->property("mxmotion_silent_ui").toBool()))
+                mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this), QStringLiteral("导出 MNF 失败"), msg);
             return;
         }
 
-        //文件名 <条目名>.mx（路径非法字符替换），落模型工作目录
-        QString name = m_flexData->getName();
-        name.replace(QRegularExpression(QString::fromUtf8("[\\\\/:*?\"<>|\\s]")), "_");
-        const QString fileName = name.isEmpty()
-            ? QString("flex_%1.mx").arg(m_flexData->getId())
-            : name + ".mx";
+        QString cleanName = flexEntity->getName();
+        cleanName.replace(QRegularExpression(QString::fromUtf8("[\\\\/:*?\"<>|\\s]")), QStringLiteral("_"));
+        const QString fileName = cleanName.isEmpty()
+            ? QStringLiteral("flex_%1.mx").arg(flexId)
+            : (cleanName + QStringLiteral(".mx"));
         QString workDir = MAppConfiguration::mAppConfiguration::getInstance()->_workingDir.trimmed();
         if (workDir.isEmpty())
             workDir = QDir::temp().filePath(QStringLiteral("MxMotion_MnfExport"));
         QDir().mkpath(workDir);
-        const QString path = QDir(workDir).filePath(fileName);
+        const QString mxPath = QDir(workDir).filePath(fileName);
 
-        QString err;
-        std::vector<int> masterIds;
-        if (mMotionFlexMxExport::exportPreparedMxForMnf(flex, path, &err, &masterIds)) {
+        const double modalDamp = (flexEntity->getDampingType() == FlexDampingType::Modal)
+                                     ? flexEntity->getModalDampingRatio()
+                                     : 0.0;
+        QJsonObject dampingObj{{"modalDampingRatio", modalDamp}};
+        if (flexEntity->getDampingType() == FlexDampingType::Rayleigh) {
+            dampingObj["rayleighMass"] = flexEntity->getRayleighMass();
+            dampingObj["rayleighStiffness"] = flexEntity->getRayleighStiffness();
+        }
+        const QString preferredMnfName = flexEntity->getName().trimmed().isEmpty()
+            ? QStringLiteral("MNF柔性体")
+            : (flexEntity->getName().trimmed() + QStringLiteral("_MNF"));
+
+        const int cores = qBound(1, QThread::idealThreadCount(), 8);
+        const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+
+        QPointer<mMotionAutoFlexPanel> selfGuard(this);
+        auto commitFinishedExport = [selfGuard, modelId, flexId, bodyId, geometry, dampingObj, preferredMnfName, silentUi](MnfExportWorkerThread* w) {
+            const QString restLog = w->takePendingLog();
+            if (!restLog.isEmpty())
+                mGlobalSignals::getInstance()->outputMessageSig(restLog);
+
+            if (w->resultCode == MnfExportWorkerThread::ResultCode::Cancelled) {
+                mGlobalSignals::getInstance()->outputMessageSig(QStringLiteral("[MNF] 用户已中止导出 MNF。"), true);
+                return;
+            }
+            if (w->resultCode != MnfExportWorkerThread::ResultCode::Ok) {
+                mGlobalSignals::getInstance()->outputMessageSig(QStringLiteral("[MNF] %1").arg(w->errorMsg), true);
+                if (!silentUi)
+                    mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(selfGuard.data()),
+                                                  QStringLiteral("导出 MNF 失败"), w->errorMsg);
+                return;
+            }
+
+            QJsonObject exportedBindings;
             if (MotionOcc::usesIndependentReduction(geometry)) {
                 try {
-                    definition["exportedJointBindings"] = MotionOcc::autoFlexJointBindings(geometry, masterIds);
+                    exportedBindings = MotionOcc::autoFlexJointBindings(geometry, w->masterIds);
                 } catch (const std::exception& e) {
-                    log(QStringLiteral("[MNF] %1").arg(QString::fromUtf8(e.what())));
+                    const QString msg = QString::fromUtf8(e.what());
+                    mGlobalSignals::getInstance()->outputMessageSig(QStringLiteral("[MNF] %1").arg(msg), true);
+                    if (!silentUi)
+                        mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(selfGuard.data()),
+                                                      QStringLiteral("导出 MNF 失败"), msg);
                     return;
                 }
             }
-            m_mnfModelId = modelData->getModelDataID();
-            m_mnfTargetBodyId = bodyId;
-            m_mnfModalDampingRatio = (m_cmbDampingType->currentData().toInt() == static_cast<int>(FlexDampingType::Modal))
-                                         ? m_spbModalDampingRatio->value()
-                                         : 0.;
-            m_mnfPreferredName = m_flexData->getName().trimmed().isEmpty()
-                                     ? QStringLiteral("MNF柔性体")
-                                     : (m_flexData->getName().trimmed() + QStringLiteral("_MNF"));
-            mGlobalSignals::getInstance()->outputMessageSig(
-                QString::fromUtf8("[MNF] mx 已生成：%1（节点 %2 / 单元 %3 / 接口组 %4 / CB %5 阶），启动结构求解器...")
-                    .arg(path).arg((int)flex.nodeCoords.size() / 3).arg((int)flex.tetIds.size() / 4)
-                    .arg((int)flex.attachGroups.size()).arg(flex.modeCount));
-            launchMnfSolver(path, definition);
-        } else {
-            mGlobalSignals::getInstance()->outputMessageSig(
-                QString::fromUtf8("[MNF] mx 生成失败：%1").arg(err), true);
-        }
-    }
 
-    //【MNF 一键】拉起结构求解器（与结构求解任务中心同款调用：
-    //mxlibi/MxSim.exe -i <mx> -t <核数> -nosplash）。stdout/stderr 逐段回显信息窗，
-    //结束后在 mx 同目录按 <基名>.mnf / <基名>_mx.mnf / 目录最新 .mnf 定位结果并报告
-    void mMotionAutoFlexPanel::launchMnfSolver(const QString& mxPath, const QJsonObject& definition)
-    {
-        if (m_mnfProc) {
-            mGlobalSignals::getInstance()->outputMessageSig(
-                QString::fromUtf8("[MNF] 求解器已在运行（mx：%1），完成后才能再次启动").arg(m_mnfMxPath), true);
+            ModelData::mModelData* targetMd = nullptr;
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId))
+                targetMd = vm->getModelData();
+            if (!targetMd && getCVM && getCVM->getModelData() && getCVM->getModelData()->getModelDataID() == modelId)
+                targetMd = getCVM->getModelData();
+            if (!targetMd)
+                return;
+
+            auto& targetRec = MxMotionExt::mxMotionRecord(targetMd);
+            if (!targetRec.bodies.getData(bodyId))
+                return;
+            MxMotionExt::syncRecordToDocument(targetMd, targetRec);
+
+            QString actErr;
+            const int mnfId = MxMotionExt::activateExportedMnfWithDamping(
+                targetMd, bodyId, w->mnfPath, dampingObj, preferredMnfName, &actErr, exportedBindings,
+                &w->parsedPreview, &w->mnfBytes);
+            if (mnfId >= 0) {
+                if (auto* savedAf = targetRec.autoFlexes.getData(flexId)) {
+                    savedAf->setEnabled(false);
+                    MxMotionExt::syncRecordToDocument(targetMd, targetRec);
+                    emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, flexId);
+                    if (selfGuard && selfGuard->m_flexData == savedAf && selfGuard->m_chkEnabled) {
+                        const QSignalBlocker blk(selfGuard->m_chkEnabled);
+                        selfGuard->m_chkEnabled->setChecked(false);
+                    }
+                }
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("[MNF] mnf 生成完成并已切换为引用该 MNF 柔性体：%1（原自动柔性体已自动停用）").arg(w->mnfPath));
+                MxMotionExt::MotionPanelHub::instance()->openEditExtendedEntity(QStringLiteral("importedMnfBodies"), mnfId);
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->selectEntityInTreeRequestedSig(
+                    QStringLiteral("importedMnfBodies"), mnfId);
+            } else {
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("[MNF] mnf 生成完成：%1%2")
+                        .arg(w->mnfPath, actErr.isEmpty() ? QString() : QStringLiteral("（自动挂载提示：%1）").arg(actErr)),
+                    !actErr.isEmpty());
+            }
+        };
+
+        if (silentUi) {
+            MnfExportWorkerThread syncWorker;
+            syncWorker.flexInput = std::move(flex);
+            syncWorker.mxPath = mxPath;
+            syncWorker.solverExe = solver;
+            syncWorker.threadCores = cores;
+            syncWorker.executePipeline();
+            commitFinishedExport(&syncWorker);
             return;
         }
-        const QString solver = QDir(QCoreApplication::applicationDirPath() + "/mxlibi/MxSim.exe").absoluteFilePath(QString());
-        if (!QFile::exists(solver)) {
-            mGlobalSignals::getInstance()->outputMessageSig(
-                QString::fromUtf8("[MNF] 未找到结构求解器：%1（mx 已生成，可手动求解生成 mnf）").arg(solver), true);
-            return;
-        }
 
+        m_mnfExportBusy = true;
         if (m_btnExportMx) {
             m_btnExportMx->setEnabled(false);
             m_btnExportMx->setText(QStringLiteral("正在导出…"));
         }
-        m_mnfProc = new QProcess(this);
-        m_mnfMxPath = mxPath;
-        const QDateTime startedAt = QDateTime::currentDateTime();
 
-        auto decodeSolverText = [](const QByteArray& raw) {
-            QTextCodec::ConverterState state;
-            QString text = QTextCodec::codecForName("UTF-8")->toUnicode(raw.constData(), raw.size(), &state);
-            if (state.invalidChars > 0)
-                text = QTextCodec::codecForName("GBK")->toUnicode(raw);
-            return text;
+        QWidget* hostWin = MxMotionExt::motionDialogParent(this);
+        auto* progressDlg = new MechMainWindow::mFramelessDialog(hostWin);
+        progressDlg->setTitleBarCloseOnly(true);
+        progressDlg->setWindowTitle(QStringLiteral("导出 MNF"));
+        progressDlg->setWindowModality(Qt::WindowModal);
+        auto* pLay = new QVBoxLayout();
+        const int inset = MxFunctions::UiMetrics::windowInset() * 2;
+        pLay->setContentsMargins(inset, MxFunctions::UiMetrics::rowGap() * 2, inset, MxFunctions::UiMetrics::rowGap() * 2);
+        pLay->setSpacing(MxFunctions::UiMetrics::rowGap() + 2);
+        auto* stageLbl = new QLabel(QStringLiteral("正在后台生成结构缩减输入文件 (.mx)..."));
+        pLay->addWidget(stageLbl);
+        auto* bar = new QProgressBar();
+        bar->setRange(0, 0);
+        bar->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
+        pLay->addWidget(bar);
+        auto* bRow = new QHBoxLayout();
+        bRow->addStretch();
+        auto* cancelBtn = new QPushButton(QStringLiteral("中止"));
+        MxMotionExt::styleMotionSecondaryButton(cancelBtn);
+        bRow->addWidget(cancelBtn);
+        pLay->addLayout(bRow);
+        progressDlg->setExternalLayout(pLay, true);
+        progressDlg->resize(420, 156);
+        progressDlg->show();
+
+        auto* worker = new MnfExportWorkerThread(qApp);
+        worker->flexInput = std::move(flex);
+        worker->mxPath = mxPath;
+        worker->solverExe = solver;
+        worker->threadCores = cores;
+
+        QPointer<MechMainWindow::mFramelessDialog> dlgGuard(progressDlg);
+        QPointer<QLabel> stageGuard(stageLbl);
+        QPointer<QPushButton> cancelGuard(cancelBtn);
+
+        auto requestCancel = [worker, stageGuard, cancelGuard]() {
+            worker->cancelRequested.store(true, std::memory_order_relaxed);
+            if (stageGuard)
+                stageGuard->setText(QStringLiteral("正在安全中止结构求解器..."));
+            if (cancelGuard)
+                cancelGuard->setEnabled(false);
         };
-        connect(m_mnfProc, &QProcess::readyReadStandardOutput, this, [this, decodeSolverText]() {
-            mGlobalSignals::getInstance()->outputMessageSig(
-                QString::fromUtf8("[MNF] ") + decodeSolverText(m_mnfProc->readAllStandardOutput()));
+        connect(cancelBtn, &QPushButton::clicked, progressDlg, requestCancel);
+        connect(progressDlg, &QDialog::rejected, worker, requestCancel);
+
+        auto* pollTimer = new QTimer(worker);
+        connect(pollTimer, &QTimer::timeout, qApp, [worker, stageGuard]() {
+            if (stageGuard) {
+                const QString st = worker->stageText();
+                if (!st.isEmpty() && stageGuard->text() != st)
+                    stageGuard->setText(st);
+            }
+            const QString chunk = worker->takePendingLog();
+            if (!chunk.isEmpty())
+                mGlobalSignals::getInstance()->outputMessageSig(chunk);
         });
-        connect(m_mnfProc, &QProcess::readyReadStandardError, this, [this, decodeSolverText]() {
-            mGlobalSignals::getInstance()->outputMessageSig(
-                QString::fromUtf8("[MNF] ") + decodeSolverText(m_mnfProc->readAllStandardError()));
-        });
-        connect(m_mnfProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, startedAt, definition](int exitCode, QProcess::ExitStatus status) {
-                const QString mxPathDone = m_mnfMxPath;
-                m_mnfProc->deleteLater();
-                m_mnfProc = nullptr;
-                m_mnfMxPath.clear();
-                if (m_btnExportMx) {
-                    m_btnExportMx->setEnabled(true);
-                    m_btnExportMx->setText(QStringLiteral("导出 MNF"));
-                }
-                if (exitCode != 0 || status != QProcess::NormalExit) {
-                    mGlobalSignals::getInstance()->outputMessageSig(
-                        QString::fromUtf8("[MNF] 结构求解器异常退出（exit=%1），mnf 未生成").arg(exitCode), true);
-                    return;
-                }
-                //定位 mnf：优先基名约定，兜底目录内启动后新生成的最新 .mnf
-                const QFileInfo fi(mxPathDone);
-                const QString dir = fi.absolutePath();
-                const QString base = fi.completeBaseName();
-                QString mnf;
-                for (const QString& cand : { base + ".mnf", base + "_mx.mnf", base + ".mx.mnf" }) {
-                    const QString p = QDir(dir).filePath(cand);
-                    if (QFile::exists(p) && QFileInfo(p).lastModified() >= startedAt.addSecs(-2)) {
-                        mnf = p;
-                        break;
-                    }
-                }
-                if (mnf.isEmpty()) {
-                    QDir d(dir);
-                    const auto entries = d.entryInfoList({ "*.mnf" }, QDir::Files, QDir::Time);
-                    for (const auto& e : entries) {
-                        if (e.lastModified() >= startedAt.addSecs(-2)) { mnf = e.absoluteFilePath(); break; }
-                    }
-                }
-                if (!mnf.isEmpty()) {
-                    ModelData::mModelData* targetMd = nullptr;
-                    if (m_mnfModelId >= 0) {
-                        if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(m_mnfModelId))
-                            targetMd = vm->getModelData();
-                    }
-                    if (!targetMd) return;
-                    auto& rec = MxMotionExt::mxMotionRecord(targetMd);
-                    const int id = definition.value("id").toInt();
-                    auto* saved = rec.autoFlexes.getData(id);
-                    if (!rec.bodies.getData(m_mnfTargetBodyId))
-                        return;
-                    MxMotionExt::syncRecordToDocument(targetMd, rec);
-                    QString actErr;
-                    QJsonObject damping{{"modalDampingRatio", m_mnfModalDampingRatio}};
-                    if (definition.value("dampingType").toInt(2) == 2) {
-                        damping["rayleighMass"] = definition.value("rayleighMass").toDouble(10.);
-                        damping["rayleighStiffness"] = definition.value("rayleighStiffness").toDouble(.0002);
-                    }
-                    const int mnfId = MxMotionExt::activateExportedMnfWithDamping(
-                        targetMd, m_mnfTargetBodyId, mnf, damping, m_mnfPreferredName, &actErr, definition.value("exportedJointBindings").toObject());
-                    if (mnfId >= 0) {
-                        if (saved) {
-                            saved->setEnabled(false);
-                            MxMotionExt::syncRecordToDocument(targetMd, rec);
-                            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, id);
-                            if (m_flexData == saved && m_chkEnabled) {
-                                const QSignalBlocker blk(m_chkEnabled);
-                                m_chkEnabled->setChecked(false);
-                            }
-                        }
-                        mMotionFlexBridge::clearFlexBodyPreview();
-                        if (getCVM && getCVM->getPreRenderWidget())
-                            getCVM->getPreRenderWidget()->updatePaint();
-                        mGlobalSignals::getInstance()->outputMessageSig(
-                            QString::fromUtf8("[MNF] mnf 生成完成并已切换为引用该 MNF 柔性体：%1（原自动柔性体已自动停用）").arg(mnf));
-                        MxMotionExt::MotionPanelHub::instance()->openEditExtendedEntity(QStringLiteral("importedMnfBodies"), mnfId);
-                        emit MxMotionExt::MotionWorkbenchSignals::instance()->selectEntityInTreeRequestedSig(
-                            QStringLiteral("importedMnfBodies"), mnfId);
-                    } else {
-                        mGlobalSignals::getInstance()->outputMessageSig(
-                            QString::fromUtf8("[MNF] mnf 生成完成：%1%2")
-                                .arg(mnf, actErr.isEmpty() ? QString() : QStringLiteral("（自动挂载提示：%1）").arg(actErr)),
-                            !actErr.isEmpty());
-                    }
-                } else {
-                    mGlobalSignals::getInstance()->outputMessageSig(
-                        QString::fromUtf8("[MNF] 求解器正常退出，但在 %1 未找到新生成的 .mnf（检查求解器输出日志）").arg(dir), true);
-                }
-            });
-        connect(m_mnfProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart) {
-                mGlobalSignals::getInstance()->outputMessageSig(
-                    QString::fromUtf8("[MNF] 结构求解器启动失败"), true);
-                m_mnfProc->deleteLater();
-                m_mnfProc = nullptr;
-                m_mnfMxPath.clear();
-                if (m_btnExportMx) {
-                    m_btnExportMx->setEnabled(true);
-                    m_btnExportMx->setText(QStringLiteral("导出 MNF"));
+        pollTimer->start(150);
+
+        connect(worker, &QThread::finished, qApp, [worker, pollTimer, dlgGuard, selfGuard, commitFinishedExport]() mutable {
+            pollTimer->stop();
+            if (dlgGuard) {
+                dlgGuard->blockSignals(true);
+                dlgGuard->close();
+                dlgGuard->deleteLater();
+            }
+            if (selfGuard) {
+                selfGuard->m_mnfExportBusy = false;
+                if (selfGuard->m_btnExportMx) {
+                    selfGuard->m_btnExportMx->setEnabled(true);
+                    selfGuard->m_btnExportMx->setText(QStringLiteral("导出 MNF"));
                 }
             }
+            commitFinishedExport(worker);
+            worker->deleteLater();
         });
 
-        m_mnfProc->setWorkingDirectory(QFileInfo(mxPath).absolutePath());
-        const int cores = qBound(1, QThread::idealThreadCount(), 8);
-        m_mnfProc->start(solver, { "-i", QDir::toNativeSeparators(mxPath),
-                                   "-t", QString::number(cores), "-nosplash" });
-        mGlobalSignals::getInstance()->outputMessageSig(
-            QString::fromUtf8("[MNF] 结构求解器已启动（%1 核）：%2").arg(cores).arg(mxPath));
+        worker->start();
     }
 
     void mMotionAutoFlexPanel::slot_save()
     {
+        saveAsync({}, m_suppressAutoReenableOnSave);
+    }
+
+    void mMotionAutoFlexPanel::slot_saveAndEditInterfaceGroups()
+    {
+        QPointer<mMotionAutoFlexPanel> selfGuard(this);
+        saveAsync([selfGuard](bool ok, int savedId) {
+            if (selfGuard && ok && savedId >= 0)
+                MxMotionExt::editAutoFlexInterfaceGroupsDialog(selfGuard.data(), savedId);
+        });
+    }
+
+    void mMotionAutoFlexPanel::slot_saveAndInspectModes()
+    {
+        QPointer<mMotionAutoFlexPanel> selfGuard(this);
+        saveAsync([selfGuard](bool ok, int savedId) {
+            if (selfGuard && ok && savedId >= 0)
+                MxMotionExt::inspectAutoFlexModesInteractive(selfGuard.data(), savedId);
+        });
+    }
+
+    void mMotionAutoFlexPanel::saveAsync(std::function<void(bool ok, int savedId)> onFinished, bool suppressAutoReenable)
+    {
         setProperty("mxLastSaveOk", false);
-        if (!getCVM || !getCVM->getModelData()) return;
+        const auto finishWith = [&](bool ok, int sid) {
+            if (onFinished)
+                onFinished(ok, sid);
+        };
+        if (!getCVM || !getCVM->getModelData()) {
+            finishWith(false, -1);
+            return;
+        }
 
         if (m_attachPickWidget && m_attachPickWidget->isPickActive())
             m_attachPickWidget->setPickActive(false);
         exitAttachNodePickMode(false);
 
         auto* rawModel = getCVM->getModelData();
+        const int modelId = rawModel->getModelDataID();
         auto& rec = MxMotionExt::mxMotionRecord(rawModel);
         const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
-        auto warnFail = [&](const QString& msg) {
+        auto warnFail = [this, silentUi](const QString& msg) {
             mGlobalSignals::getInstance()->outputMessageSig(QStringLiteral("[自动柔性体] ") + msg, true);
             if (!silentUi)
                 mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this), QStringLiteral("自动柔性体参数检查"), msg);
         };
 
-        // 1. 前置完整合法性校验（严禁在校验通过前新建空残留节点）
+        // 1. 前置完整合法性校验（严禁在校验或剖分通过前新建空残留节点）
         const int savedBodyId = m_cmbTargetBody ? m_cmbTargetBody->currentData().toInt() : -1;
         if (!m_cmbTargetBody || m_cmbTargetBody->currentIndex() <= 0 || savedBodyId < 0) {
             warnFail(QStringLiteral("请先选择目标可动运动体。"));
+            finishWith(false, -1);
             return;
         }
         auto* targetBody = rec.bodies.getData(savedBodyId);
         if (!targetBody) {
             warnFail(QStringLiteral("所选目标运动体不存在。"));
+            finishWith(false, -1);
             return;
         }
         if (targetBody->getIsFixed()) {
             warnFail(QStringLiteral("固定运动体不能转换为柔性体，请选择可动运动体。"));
+            finishWith(false, -1);
             return;
         }
 
@@ -1130,12 +1368,14 @@ namespace MechMainWindow {
         const bool okRho = MxMotionExt::evalMotionCalcEdit(m_spbMatRho, valRho, true);
         if (!okE || !okNu || !okRho || !(valE > 0.0) || !(valRho > 0.0) || valNu <= -1.0 || valNu >= 0.4999) {
             warnFail(QStringLiteral("材料参数无效：弹性模量 E 与密度 ρ 须大于 0，泊松比 ν 须在 (-1, 0.5) 之间。"));
+            finishWith(false, -1);
             return;
         }
 
         double curElemSize = 5.0;
         if (!MxMotionExt::evalMotionCalcEdit(m_spbElementSize, curElemSize, true) || !(curElemSize > 0.0)) {
             warnFail(QStringLiteral("单元尺寸必须为正数。"));
+            finishWith(false, -1);
             return;
         }
         curElemSize = std::max(0.01, curElemSize);
@@ -1143,9 +1383,10 @@ namespace MechMainWindow {
         const double curConnRad = std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbConnectionRadius, 0.0));
 
         const bool isNew = (m_flexData == nullptr);
+        const int existingId = isNew ? -1 : m_flexData->getId();
         bool hasEmbeddedMesh = false;
         if (!isNew) {
-            const QJsonObject curObj = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), m_flexData->getId());
+            const QJsonObject curObj = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), existingId);
             const QJsonObject meshObj = curObj.value(QStringLiteral("mesh")).toObject();
             hasEmbeddedMesh = !curObj.value(QStringLiteral("meshFile")).toString().isEmpty()
                 || (!meshObj.value(QStringLiteral("nodes")).toArray().isEmpty()
@@ -1158,33 +1399,17 @@ namespace MechMainWindow {
         }
         if (savedPartIds.empty() && !hasEmbeddedMesh) {
             warnFail(QStringLiteral("目标运动体未关联三维几何部件或体网格，无法生成自动柔性体。"));
+            finishWith(false, -1);
             return;
         }
 
-        // 2. 创建或复用自动柔性体实体
-        int id = -1;
-        QString name;
-        auto& autoFlexMgr = MxMotionExt::mxMotionModel(rawModel)->getManager<mMotionAutoFlexManager>(Physical_MotionAutoFlex);
-        if (isNew) {
-            id = autoFlexMgr.createID();
-            name = QStringLiteral("自动柔性体_%1").arg(id);
-            int suffix = 1;
-            while (MxMotionExt::mxMotionModel(rawModel)->isExistName(Physical_MotionAutoFlex, name))
-                name = QStringLiteral("自动柔性体_%1_%2").arg(id).arg(suffix++);
-            m_flexData = new mMotionAutoFlex(id, name);
-            autoFlexMgr.addData(m_flexData);
-        } else {
-            id = m_flexData->getId();
-            name = m_flexData->getName();
-        }
-
-        const int prevBodyId = isNew ? -1 : mMotionRefMap::get(Physical_MotionAutoFlex, id, Physical_MotionBody);
+        const int prevBodyId = isNew ? -1 : mMotionRefMap::get(Physical_MotionAutoFlex, existingId, Physical_MotionBody);
         const double prevElemSize = isNew ? -1.0 : m_flexData->getElementSize();
         const bool sizeChanged = (!isNew && std::abs(curElemSize - prevElemSize) > 1e-6);
         const bool bodyChanged = (!isNew && prevBodyId != savedBodyId);
         const bool editsAttachments = property("mxFlexAttachmentSelectionEdited").toBool();
 
-        // 若单元尺寸改变且存在明确手选附着节点，先在旧网格上采样手选节点的空间坐标以便重剖后就近映射
+        // 若单元尺寸改变且存在明确手选附着节点，先在重剖前采样手选节点空间坐标以便重剖后就近映射
         std::vector<QVector3D> manualAttachCoords;
         const std::set<int> currentWidgetIds = attachNodeIdsFromWidget();
         if (!bodyChanged && !currentWidgetIds.empty() && sizeChanged) {
@@ -1196,7 +1421,7 @@ namespace MechMainWindow {
                 }
             }
             if (manualAttachCoords.empty() && hasEmbeddedMesh) {
-                const QJsonObject meshObj = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), id).value(QStringLiteral("mesh")).toObject();
+                const QJsonObject meshObj = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), existingId).value(QStringLiteral("mesh")).toObject();
                 const QJsonArray nodesArr = meshObj.value(QStringLiteral("nodes")).toArray();
                 const QJsonArray nidsArr = meshObj.value(QStringLiteral("nodeIds")).toArray();
                 for (int i = 0; i < std::min(nodesArr.size(), nidsArr.size()); ++i) {
@@ -1208,201 +1433,284 @@ namespace MechMainWindow {
                 }
             }
         }
+        if (!isNew && (sizeChanged || bodyChanged))
+            hasEmbeddedMesh = false;
 
-        if (!isNew && (sizeChanged || bodyChanged || editsAttachments)) {
-            QJsonObject mdObj = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
-            QJsonArray arr = mdObj.value(QStringLiteral("autoFlexBodies")).toArray();
-            for (int i = 0; i < arr.size(); ++i) {
-                QJsonObject row = arr[i].toObject();
-                if (row.value(QStringLiteral("id")).toInt(-1) == id) {
-                    if (sizeChanged || bodyChanged) {
-                        row.remove(QStringLiteral("mesh"));
-                        row.remove(QStringLiteral("meshFile"));
-                    }
-                    row.remove(QStringLiteral("attachGroups"));
-                    row.remove(QStringLiteral("attachPointPositions"));
-                    row.remove(QStringLiteral("attachmentMeshChanged"));
-                    arr[i] = row;
-                }
-            }
-            mdObj.insert(QStringLiteral("autoFlexBodies"), arr);
-            rec.extDoc.root.insert(QStringLiteral("motionData"), mdObj);
-            if (sizeChanged || bodyChanged)
-                hasEmbeddedMesh = false;
-        }
-
-        // 3. 基础信息与专属独立材料分配（防止多个自动柔性体共用默认材料 ID 互相覆盖 E/ν/ρ）
-        mMotionRefMap::set(Physical_MotionAutoFlex, id, Physical_MotionBody, MapRelation_None, savedBodyId);
-        {
-            auto& matMgr = MxMotionExt::mxMotionModel(rawModel)->getManager<MechMaterialData::mMaterialManager>(Physical_Material);
-            int matId = isNew ? -1 : m_flexData->getMaterialId();
-            bool sharedWithOtherFlex = false;
-            if (matId >= 0) {
-                for (int otherFid : autoFlexMgr.getAllIDs()) {
-                    if (otherFid == id) continue;
-                    if (auto* otherAf = autoFlexMgr.getData(otherFid); otherAf && otherAf->getMaterialId() == matId) {
-                        sharedWithOtherFlex = true;
-                        break;
-                    }
-                }
-            }
-            if (matId < 0 || !matMgr.getMaterialData(matId) || sharedWithOtherFlex) {
-                matId = matMgr.createID();
-                auto dedicatedMat = std::make_shared<MechMaterialData::mMaterialBase>(
-                    matId, MxFunctions::LinearElastic_Isotropic, QStringLiteral("%1_材料").arg(name));
-                MxMotionExt::mxMotionModel(rawModel)->addPhysicalFieldP(dedicatedMat);
-                emit MechCommon::mMechGlobalSignals::getInstance()->createUpdateMaterialSig(true, matId);
-                refreshMaterialList();
-                const int mIdx = m_cmbMaterial->findData(matId);
-                if (mIdx >= 0) {
-                    const QSignalBlocker bMat(m_cmbMaterial);
-                    m_cmbMaterial->setCurrentIndex(mIdx);
-                }
-            }
-            m_flexData->setMaterialId(matId);
-            if (auto mat = matMgr.getMaterialData(matId)) {
-                mat->addProperty(MxFunctions::LinearElastic_Isotropic, MxFunctions::MatProp_YoungsModulus, valE);
-                mat->addProperty(MxFunctions::LinearElastic_Isotropic, MxFunctions::MatProp_Botson, valNu);
-                mat->addProperty(MxFunctions::LinearElastic_Isotropic, MxFunctions::MatProp_Density, valRho);
-            }
-        }
-
-        // “点谁就用谁”：若此前因导出/绑定 MNF 被自动停用，用户回到自动柔性体面板直接点击“确定”且未主动取消勾选“启用”，则自动恢复启用
-        if (!m_suppressAutoReenableOnSave && !m_chkEnabled->isChecked() && !m_userToggledEnabled) {
-            const QSignalBlocker blk(m_chkEnabled);
-            m_chkEnabled->setChecked(true);
-        }
-        m_flexData->setEnabled(m_chkEnabled->isChecked());
-        m_userToggledEnabled = false;
-
-        // 网格与模态参数
-        m_flexData->setElementSize(curElemSize);
-        m_flexData->setMeshType(static_cast<FlexMeshType>(m_cmbMeshType->currentData().toInt()));
-        m_flexData->setMinElementSize(m_spbMinElementSize->value());
-        m_flexData->setCurvatureRefinement(m_chkCurvatureRefinement->isChecked());
-        m_flexData->setModeCount(m_spbModeCount->value());
-        m_flexData->setFreqCutoff(curFreqCutoff);
-        m_flexData->setSolverType(static_cast<FlexSolverType>(m_cmbSolverType->currentData().toInt()));
-        m_flexData->setFreqLower(m_spbFreqLower->value());
-        m_flexData->setFreqUpper(m_spbFreqUpper->value());
-        m_flexData->setRigidBodyModeFilter(m_chkRigidBodyModeFilter->isChecked());
-        m_flexData->setConnectionType(static_cast<FlexConnectionType>(m_cmbConnectionType->currentData().toInt()));
-
-        QString dofStr = m_edtInterfaceDofs->text().trimmed().toUpper();
-        int dofs = 0;
-        if (dofStr.contains("X")) dofs |= 0x01;
-        if (dofStr.contains("Y")) dofs |= 0x02;
-        if (dofStr.contains("Z")) dofs |= 0x04;
-        if (dofStr.contains("RX")) dofs |= 0x08;
-        if (dofStr.contains("RY")) dofs |= 0x10;
-        if (dofStr.contains("RZ")) dofs |= 0x20;
-        m_flexData->setInterfaceDofs(dofs);
-        m_flexData->setConnectionRadius(curConnRad);
-
-        m_flexData->setOutputModeShapes(m_chkOutputModeShapes->isChecked());
-        m_flexData->setOutputStressStrain(m_chkOutputStressStrain->isChecked());
-        m_flexData->setOutputFormat(static_cast<FlexOutputFormat>(m_cmbOutputFormat->currentData().toInt()));
-
-        // 确定时提交接口方式，保留用户选择的阻尼及其单位。
-        QString curInterfaceMode = property("mxPendingInterfaceMode").toString();
+        // 快照当前面板参数值，以便后台剖分完成后安全提交
+        const int snapMeshType = m_cmbMeshType->currentData().toInt();
+        const double snapMinElem = m_spbMinElementSize->value();
+        const bool snapCurvRef = m_chkCurvatureRefinement->isChecked();
+        const int snapModeCount = m_spbModeCount->value();
+        const int snapSolverType = m_cmbSolverType->currentData().toInt();
+        const double snapFreqLower = m_spbFreqLower->value();
+        const double snapFreqUpper = m_spbFreqUpper->value();
+        const bool snapRigidFilter = m_chkRigidBodyModeFilter->isChecked();
+        const int snapConnType = m_cmbConnectionType->currentData().toInt();
+        const QString snapDofStr = m_edtInterfaceDofs->text().trimmed().toUpper();
+        const bool snapOutModes = m_chkOutputModeShapes->isChecked();
+        const bool snapOutStress = m_chkOutputStressStrain->isChecked();
+        const int snapOutFmt = m_cmbOutputFormat->currentData().toInt();
+        const int snapDampType = m_cmbDampingType->currentData().toInt();
+        const double snapModalRatio = m_spbModalDampingRatio->value();
+        const double snapRayMass = m_spbRayleighMass->value();
+        const double snapRayStiff = m_spbRayleighStiffness->value();
+        QString snapInterfaceMode = property("mxPendingInterfaceMode").toString();
         if (auto* modeCombo = findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo")))
-            curInterfaceMode = modeCombo->currentData().toString();
+            snapInterfaceMode = modeCombo->currentData().toString();
         else if (!isNew)
-            curInterfaceMode = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), id).value(QStringLiteral("interfaceMode")).toString(QStringLiteral("SharedBody"));
-        m_flexData->setDampingType(static_cast<FlexDampingType>(m_cmbDampingType->currentData().toInt()));
-        m_flexData->setModalDampingRatio(m_spbModalDampingRatio->value());
-        m_flexData->setRayleighMass(m_spbRayleighMass->value());
-        m_flexData->setRayleighStiffness(m_spbRayleighStiffness->value());
+            snapInterfaceMode = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), existingId).value(QStringLiteral("interfaceMode")).toString(QStringLiteral("SharedBody"));
 
-        // 4. 网格剖分（单元尺寸修改时强制重剖）与手选附着节点维护（未手选则保持空列表，按关联运动副动态收组）
-        bool previewReady = hasEmbeddedMesh;
-        if (!hasEmbeddedMesh) {
-            const bool meshed = mMotionFlexBridge::ensureTetraMesh(
-                rawModel, savedPartIds, curElemSize,
-                [](const QString& m) {
-                    mGlobalSignals::getInstance()->outputMessageSig(0, m, true);
-                },
-                /*forceRemesh=*/sizeChanged);
-            previewReady = meshed;
+        QPointer<mMotionAutoFlexPanel> selfGuard(this);
+        auto commitAfterMesh = [selfGuard, modelId, isNew, existingId, savedBodyId, prevBodyId, sizeChanged, bodyChanged,
+                                editsAttachments, hasEmbeddedMesh, savedPartIds, currentWidgetIds, manualAttachCoords,
+                                valE, valNu, valRho, curElemSize, curFreqCutoff, curConnRad,
+                                snapMeshType, snapMinElem, snapCurvRef, snapModeCount, snapSolverType,
+                                snapFreqLower, snapFreqUpper, snapRigidFilter, snapConnType, snapDofStr,
+                                snapOutModes, snapOutStress, snapOutFmt, snapDampType, snapModalRatio,
+                                snapRayMass, snapRayStiff, snapInterfaceMode, suppressAutoReenable, silentUi,
+                                onFinished = std::move(onFinished)](bool meshed) mutable {
+            const auto done = [&](bool ok, int sid) {
+                if (onFinished)
+                    onFinished(ok, sid);
+            };
+            ModelData::mModelData* liveModel = nullptr;
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId))
+                liveModel = vm->getModelData();
+            if (!liveModel && getCVM && getCVM->getModelData() && getCVM->getModelData()->getModelDataID() == modelId)
+                liveModel = getCVM->getModelData();
+            if (!liveModel || !selfGuard) {
+                done(false, -1);
+                return;
+            }
+            if (!meshed) {
+                const QString msg = QStringLiteral("四面体网格生成失败，请检查几何模型或调整目标单元尺寸后重试。");
+                mGlobalSignals::getInstance()->outputMessageSig(QStringLiteral("[自动柔性体] ") + msg, true);
+                if (!silentUi)
+                    mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(selfGuard.data()),
+                                                  QStringLiteral("自动柔性体网格剖分失败"), msg);
+                done(false, -1);
+                return;
+            }
 
-            QVector<int> finalAttachPts;
-            if (!bodyChanged && !currentWidgetIds.empty()) {
-                if (sizeChanged && !manualAttachCoords.empty()) {
-                    std::vector<double> newCoords;
-                    std::vector<int> newTets;
-                    std::map<int, int> newG2L;
-                    if (mMotionFlexBridge::collectBodyTetraMesh(rawModel, savedPartIds, curElemSize, newCoords, newTets, newG2L, [](const QString&) {})) {
-                        std::vector<int> l2g(newCoords.size() / 3, -1);
-                        for (const auto& kv : newG2L)
-                            if (kv.second >= 0 && kv.second < static_cast<int>(l2g.size()))
-                                l2g[kv.second] = kv.first;
-                        std::set<int> remappedSet;
-                        for (const QVector3D& targetPt : manualAttachCoords) {
-                            int bestL = -1;
-                            double bestD2 = 1e300;
-                            for (size_t i = 0; i < l2g.size(); ++i) {
-                                const double dx = newCoords[3 * i] - targetPt.x();
-                                const double dy = newCoords[3 * i + 1] - targetPt.y();
-                                const double dz = newCoords[3 * i + 2] - targetPt.z();
-                                const double d2 = dx * dx + dy * dy + dz * dz;
-                                if (d2 < bestD2) { bestD2 = d2; bestL = static_cast<int>(i); }
-                            }
-                            if (bestL >= 0 && l2g[bestL] > 0)
-                                remappedSet.insert(l2g[bestL]);
+            // 新建面板中曾临时剖分用于节点拾取的网格此刻已正式归属该自动柔性体，清除回滚标记
+            selfGuard->m_newModeTempMeshedParts.clear();
+
+            auto& liveRec = MxMotionExt::mxMotionRecord(liveModel);
+            auto& autoFlexMgr = MxMotionExt::mxMotionModel(liveModel)->getManager<mMotionAutoFlexManager>(Physical_MotionAutoFlex);
+
+            int id = existingId;
+            QString name;
+            mMotionAutoFlex* flexObj = isNew ? nullptr : autoFlexMgr.getData(existingId);
+            const bool actualNew = (flexObj == nullptr);
+            if (actualNew) {
+                id = autoFlexMgr.createID();
+                name = QStringLiteral("自动柔性体_%1").arg(id);
+                int suffix = 1;
+                while (MxMotionExt::mxMotionModel(liveModel)->isExistName(Physical_MotionAutoFlex, name))
+                    name = QStringLiteral("自动柔性体_%1_%2").arg(id).arg(suffix++);
+                flexObj = new mMotionAutoFlex(id, name);
+                autoFlexMgr.addData(flexObj);
+                selfGuard->m_flexData = flexObj;
+            } else {
+                id = flexObj->getId();
+                name = flexObj->getName();
+                selfGuard->m_flexData = flexObj;
+            }
+
+            if (!actualNew && (sizeChanged || bodyChanged || editsAttachments)) {
+                QJsonObject mdObj = liveRec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+                QJsonArray arr = mdObj.value(QStringLiteral("autoFlexBodies")).toArray();
+                for (int i = 0; i < arr.size(); ++i) {
+                    QJsonObject row = arr[i].toObject();
+                    if (row.value(QStringLiteral("id")).toInt(-1) == id) {
+                        if (sizeChanged || bodyChanged) {
+                            row.remove(QStringLiteral("mesh"));
+                            row.remove(QStringLiteral("meshFile"));
                         }
-                        std::vector<int> remappedVec(remappedSet.begin(), remappedSet.end());
-                        showAttachNodesInWidget(remappedVec);
-                        for (int nid : remappedVec)
+                        row.remove(QStringLiteral("attachGroups"));
+                        row.remove(QStringLiteral("attachPointPositions"));
+                        row.remove(QStringLiteral("attachmentMeshChanged"));
+                        arr[i] = row;
+                    }
+                }
+                mdObj.insert(QStringLiteral("autoFlexBodies"), arr);
+                liveRec.extDoc.root.insert(QStringLiteral("motionData"), mdObj);
+            }
+
+            mMotionRefMap::set(Physical_MotionAutoFlex, id, Physical_MotionBody, MapRelation_None, savedBodyId);
+            if (!actualNew && bodyChanged && prevBodyId >= 0) {
+                // 切换目标刚体后，清理原刚体上不再被引用的旧有限元网格
+                mMotionFlexBridge::cleanBodyTetraMeshIfUnused(liveModel, prevBodyId, id);
+            }
+
+            // 专属独立材料分配（防止多个自动柔性体共用默认材料互相覆盖 E/ν/ρ）
+            {
+                auto& matMgr = MxMotionExt::mxMotionModel(liveModel)->getManager<MechMaterialData::mMaterialManager>(Physical_Material);
+                int matId = actualNew ? -1 : flexObj->getMaterialId();
+                bool sharedWithOtherFlex = false;
+                if (matId >= 0) {
+                    for (int otherFid : autoFlexMgr.getAllIDs()) {
+                        if (otherFid == id) continue;
+                        if (auto* otherAf = autoFlexMgr.getData(otherFid); otherAf && otherAf->getMaterialId() == matId) {
+                            sharedWithOtherFlex = true;
+                            break;
+                        }
+                    }
+                }
+                if (matId < 0 || !matMgr.getMaterialData(matId) || sharedWithOtherFlex) {
+                    matId = matMgr.createID();
+                    auto dedicatedMat = std::make_shared<MechMaterialData::mMaterialBase>(
+                        matId, MxFunctions::LinearElastic_Isotropic, QStringLiteral("%1_材料").arg(name));
+                    MxMotionExt::mxMotionModel(liveModel)->addPhysicalFieldP(dedicatedMat);
+                    emit MechCommon::mMechGlobalSignals::getInstance()->createUpdateMaterialSig(true, matId);
+                    selfGuard->refreshMaterialList();
+                    const int mIdx = selfGuard->m_cmbMaterial->findData(matId);
+                    if (mIdx >= 0) {
+                        const QSignalBlocker bMat(selfGuard->m_cmbMaterial);
+                        selfGuard->m_cmbMaterial->setCurrentIndex(mIdx);
+                    }
+                }
+                flexObj->setMaterialId(matId);
+                if (auto mat = matMgr.getMaterialData(matId)) {
+                    mat->addProperty(MxFunctions::LinearElastic_Isotropic, MxFunctions::MatProp_YoungsModulus, valE);
+                    mat->addProperty(MxFunctions::LinearElastic_Isotropic, MxFunctions::MatProp_Botson, valNu);
+                    mat->addProperty(MxFunctions::LinearElastic_Isotropic, MxFunctions::MatProp_Density, valRho);
+                }
+            }
+
+            if (!suppressAutoReenable && !selfGuard->m_chkEnabled->isChecked() && !selfGuard->m_userToggledEnabled) {
+                const QSignalBlocker blk(selfGuard->m_chkEnabled);
+                selfGuard->m_chkEnabled->setChecked(true);
+            }
+            flexObj->setEnabled(selfGuard->m_chkEnabled->isChecked());
+            selfGuard->m_userToggledEnabled = false;
+
+            flexObj->setElementSize(curElemSize);
+            flexObj->setMeshType(static_cast<FlexMeshType>(snapMeshType));
+            flexObj->setMinElementSize(snapMinElem);
+            flexObj->setCurvatureRefinement(snapCurvRef);
+            flexObj->setModeCount(snapModeCount);
+            flexObj->setFreqCutoff(curFreqCutoff);
+            flexObj->setSolverType(static_cast<FlexSolverType>(snapSolverType));
+            flexObj->setFreqLower(snapFreqLower);
+            flexObj->setFreqUpper(snapFreqUpper);
+            flexObj->setRigidBodyModeFilter(snapRigidFilter);
+            flexObj->setConnectionType(static_cast<FlexConnectionType>(snapConnType));
+
+            int dofs = 0;
+            if (snapDofStr.contains("X")) dofs |= 0x01;
+            if (snapDofStr.contains("Y")) dofs |= 0x02;
+            if (snapDofStr.contains("Z")) dofs |= 0x04;
+            if (snapDofStr.contains("RX")) dofs |= 0x08;
+            if (snapDofStr.contains("RY")) dofs |= 0x10;
+            if (snapDofStr.contains("RZ")) dofs |= 0x20;
+            flexObj->setInterfaceDofs(dofs);
+            flexObj->setConnectionRadius(curConnRad);
+
+            flexObj->setOutputModeShapes(snapOutModes);
+            flexObj->setOutputStressStrain(snapOutStress);
+            flexObj->setOutputFormat(static_cast<FlexOutputFormat>(snapOutFmt));
+            flexObj->setDampingType(static_cast<FlexDampingType>(snapDampType));
+            flexObj->setModalDampingRatio(snapModalRatio);
+            flexObj->setRayleighMass(snapRayMass);
+            flexObj->setRayleighStiffness(snapRayStiff);
+
+            if (!hasEmbeddedMesh) {
+                QVector<int> finalAttachPts;
+                if (!bodyChanged && !currentWidgetIds.empty()) {
+                    if (sizeChanged && !manualAttachCoords.empty()) {
+                        std::vector<double> newCoords;
+                        std::vector<int> newTets;
+                        std::map<int, int> newG2L;
+                        if (mMotionFlexBridge::collectExistingPartTetraMesh(liveModel, savedPartIds, newCoords, newTets, newG2L)) {
+                            std::vector<int> l2g(newCoords.size() / 3, -1);
+                            for (const auto& kv : newG2L)
+                                if (kv.second >= 0 && kv.second < static_cast<int>(l2g.size()))
+                                    l2g[kv.second] = kv.first;
+                            std::set<int> remappedSet;
+                            for (const QVector3D& targetPt : manualAttachCoords) {
+                                int bestL = -1;
+                                double bestD2 = 1e300;
+                                for (size_t i = 0; i < l2g.size(); ++i) {
+                                    const double dx = newCoords[3 * i] - targetPt.x();
+                                    const double dy = newCoords[3 * i + 1] - targetPt.y();
+                                    const double dz = newCoords[3 * i + 2] - targetPt.z();
+                                    const double d2 = dx * dx + dy * dy + dz * dz;
+                                    if (d2 < bestD2) { bestD2 = d2; bestL = static_cast<int>(i); }
+                                }
+                                if (bestL >= 0 && l2g[bestL] > 0)
+                                    remappedSet.insert(l2g[bestL]);
+                            }
+                            std::vector<int> remappedVec(remappedSet.begin(), remappedSet.end());
+                            selfGuard->showAttachNodesInWidget(remappedVec);
+                            for (int nid : remappedVec)
+                                finalAttachPts.push_back(nid);
+                        }
+                    } else {
+                        for (int nid : currentWidgetIds)
                             finalAttachPts.push_back(nid);
                     }
-                } else {
-                    for (int nid : currentWidgetIds)
-                        finalAttachPts.push_back(nid);
+                }
+                flexObj->setAttachPoints(finalAttachPts);
+            } else if (editsAttachments) {
+                QVector<int> pts;
+                for (int v : currentWidgetIds)
+                    pts.push_back(v);
+                flexObj->setAttachPoints(pts);
+            }
+
+            selfGuard->setProperty("mxFlexAttachmentSelectionEdited", false);
+            liveRec.inspectedModes.erase(id);
+
+            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(actualNew, id);
+            if (!snapInterfaceMode.isEmpty()) {
+                const QJsonObject fields{{QStringLiteral("interfaceMode"), snapInterfaceMode}};
+                MxMotionExt::setRecordExtensionFields(liveModel, liveRec, QStringLiteral("autoFlexBodies"), id, fields);
+            }
+            if (flexObj->isEnabled() && savedBodyId >= 0) {
+                MxMotionExt::enforceBodyFlexMutualExclusion(
+                    liveModel, liveRec, savedBodyId, /*useImportedMnf=*/false, id);
+            }
+            MxMotionExt::appendMotionEngineExtensions(selfGuard.data(), QStringLiteral("autoFlexBodies"), id);
+            if (!snapInterfaceMode.isEmpty()) {
+                if (auto* modeCombo = selfGuard->findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo"))) {
+                    const int idx = modeCombo->findData(snapInterfaceMode);
+                    if (idx >= 0 && modeCombo->currentIndex() != idx) {
+                        const QSignalBlocker bm(modeCombo);
+                        modeCombo->setCurrentIndex(idx);
+                    }
                 }
             }
-            m_flexData->setAttachPoints(finalAttachPts);
-        } else if (editsAttachments) {
-            QVector<int> pts;
-            for (int v : currentWidgetIds)
-                pts.push_back(v);
-            m_flexData->setAttachPoints(pts);
-        }
+            if (savedBodyId >= 0)
+                mMotionFlexBridge::previewFlexBodyMesh(liveModel, savedBodyId, QStringLiteral("__flex_preview__"));
+            selfGuard->updateTargetBodyHighlight(savedBodyId);
+            if (getCVM && getCVM->getPreRenderWidget())
+                getCVM->getPreRenderWidget()->updatePaint();
 
-        setProperty("mxFlexAttachmentSelectionEdited", false);
-        rec.inspectedModes.erase(id);
+            selfGuard->setProperty("mxLastSaveOk", true);
+            selfGuard->setProperty("mxSavedAutoFlexId", id);
+            done(true, id);
+        };
 
-        emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(isNew, id);
-        if (!curInterfaceMode.isEmpty()) {
-            const QJsonObject fields{{QStringLiteral("interfaceMode"), curInterfaceMode}};
-            MxMotionExt::setRecordExtensionFields(rawModel, rec, QStringLiteral("autoFlexBodies"), id, fields);
+        if (hasEmbeddedMesh) {
+            commitAfterMesh(true);
+        } else {
+            mMotionFlexBridge::ensureTetraMeshAsync(
+                rawModel, savedPartIds, curElemSize, this,
+                QStringLiteral("柔性体网格剖分"),
+                [](const QString& m) { mGlobalSignals::getInstance()->outputMessageSig(0, m, true); },
+                std::move(commitAfterMesh),
+                /*forceRemesh=*/sizeChanged);
         }
-        if (m_flexData->isEnabled() && savedBodyId >= 0) {
-            MxMotionExt::enforceBodyFlexMutualExclusion(
-                rawModel, rec, savedBodyId, /*useImportedMnf=*/false, id);
-        }
-        MxMotionExt::appendMotionEngineExtensions(this, QStringLiteral("autoFlexBodies"), id);
-        if (!curInterfaceMode.isEmpty()) {
-            if (auto* modeCombo = findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo"))) {
-                const int idx = modeCombo->findData(curInterfaceMode);
-                if (idx >= 0 && modeCombo->currentIndex() != idx) {
-                    const QSignalBlocker bm(modeCombo);
-                    modeCombo->setCurrentIndex(idx);
-                }
-            }
-        }
-        if (previewReady && savedBodyId >= 0) {
-            mMotionFlexBridge::previewFlexBodyMesh(rawModel, savedBodyId, QStringLiteral("__flex_preview__"));
-        }
-        updateTargetBodyHighlight(savedBodyId);
-        if (getCVM && getCVM->getPreRenderWidget())
-            getCVM->getPreRenderWidget()->updatePaint();
-        // 建树信号会同步重开面板，完成刷新后再把本次保存结果交给导出和模态检查入口。
-        setProperty("mxLastSaveOk", true);
-        setProperty("mxSavedAutoFlexId", id);
     }
 
     void mMotionAutoFlexPanel::slot_cancel()
     {
+        if (m_flexData == nullptr && !m_newModeTempMeshedParts.empty() && getCVM && getCVM->getModelData()) {
+            const std::set<int> toClean = std::move(m_newModeTempMeshedParts);
+            m_newModeTempMeshedParts.clear();
+            mMotionFlexBridge::cleanPartsTetraMesh(getCVM->getModelData(), toClean, true);
+        }
         uneditMotionAutoFlexPanel();
         if (auto* host = MechCommon::panelHostRef())
             host->unEditInfoWindow();
@@ -1595,49 +1903,72 @@ namespace MechMainWindow {
         }
 
         std::set<int> newlyMeshedOrHiddenParts;
+        std::set<int> unmeshedParts;
         for (int pid : partIds)
         {
             const QString pName = meshData->getPartNameByPartId(pid);
             const bool hasExistingMesh = !pName.isEmpty() && !meshData->getAllMeshIDsInPart(pName).empty();
+            if (!hasExistingMesh)
+                unmeshedParts.insert(pid);
             if (!hasExistingMesh || meshData->getMeshPartMask(pid))
                 newlyMeshedOrHiddenParts.insert(pid);
         }
 
+        const int modelId = md->getModelDataID();
+        const bool isNewUnsaved = (m_flexData == nullptr);
         const double elemSize = std::max(0.01, MxMotionExt::evalMotionCalcOrDefault(m_spbElementSize, 5.0));
-        mMotionFlexBridge::ensureTetraMesh(
-            md, partIds, elemSize,
+        QPointer<mMotionAutoFlexPanel> selfGuard(this);
+
+        mMotionFlexBridge::ensureTetraMeshAsync(
+            md, partIds, elemSize, this,
+            QStringLiteral("附着节点网格准备"),
             [](const QString& m) { mGlobalSignals::getInstance()->outputMessageSig(0, m, true); },
+            [selfGuard, modelId, partIds, newlyMeshedOrHiddenParts, unmeshedParts, isNewUnsaved](bool ok) {
+                if (!selfGuard || !selfGuard->isEditing())
+                    return;
+                if (!ok || !getCVM || !getCVM->getModelData() || getCVM->getModelData()->getModelDataID() != modelId || !getCVM->getPreRenderWidget()) {
+                    if (selfGuard->m_attachPickWidget && selfGuard->m_attachPickWidget->isPickActive())
+                        selfGuard->m_attachPickWidget->setPickActive(false);
+                    return;
+                }
+                if (isNewUnsaved && !unmeshedParts.empty())
+                    selfGuard->m_newModeTempMeshedParts.insert(unmeshedParts.begin(), unmeshedParts.end());
+
+                auto* liveMesh = getCVM->getModelData()->getMeshData();
+                if (!liveMesh)
+                    return;
+
+                mMotionFlexBridge::clearFlexBodyPreview();
+                selfGuard->clearTargetBodyHighlight();
+
+                selfGuard->m_tempHiddenGeoParts.clear();
+                selfGuard->m_tempShownMeshParts.clear();
+                for (int pid : partIds)
+                {
+                    if (!liveMesh->getGeoPartMask(pid))
+                    {
+                        liveMesh->setGeoPartMask(pid, true);
+                        selfGuard->m_tempHiddenGeoParts.insert(pid);
+                    }
+                    if (newlyMeshedOrHiddenParts.count(pid) || liveMesh->getMeshPartMask(pid))
+                    {
+                        liveMesh->setMeshPartMask(pid, false);
+                        selfGuard->m_tempShownMeshParts.insert(pid);
+                    }
+                }
+                if (!selfGuard->m_tempHiddenGeoParts.empty())
+                    getCVM->updateAllGeoModelOperate(mxr::HideOnePart, selfGuard->m_tempHiddenGeoParts);
+                if (!selfGuard->m_tempShownMeshParts.empty())
+                    getCVM->updateAllMeshModelOperate(mxr::ShowOnePart);
+
+                selfGuard->m_inAttachNodePickMode = true;
+                emit MechCommon::mMechGlobalSignals::getInstance()->activePickSig(5);
+                const auto curNodes = selfGuard->attachNodeIdsFromWidget();
+                if (!curNodes.empty())
+                    selfGuard->showAttachNodesInWidget(std::vector<int>(curNodes.begin(), curNodes.end()));
+                getCVM->getPreRenderWidget()->updatePaint();
+            },
             /*forceRemesh=*/false);
-
-        mMotionFlexBridge::clearFlexBodyPreview();
-        clearTargetBodyHighlight();
-
-        m_tempHiddenGeoParts.clear();
-        m_tempShownMeshParts.clear();
-        for (int pid : partIds)
-        {
-            if (!meshData->getGeoPartMask(pid))
-            {
-                meshData->setGeoPartMask(pid, true);
-                m_tempHiddenGeoParts.insert(pid);
-            }
-            if (newlyMeshedOrHiddenParts.count(pid) || meshData->getMeshPartMask(pid))
-            {
-                meshData->setMeshPartMask(pid, false);
-                m_tempShownMeshParts.insert(pid);
-            }
-        }
-        if (!m_tempHiddenGeoParts.empty())
-            getCVM->updateAllGeoModelOperate(mxr::HideOnePart, m_tempHiddenGeoParts);
-        if (!m_tempShownMeshParts.empty())
-            getCVM->updateAllMeshModelOperate(mxr::ShowOnePart);
-
-        m_inAttachNodePickMode = true;
-        emit MechCommon::mMechGlobalSignals::getInstance()->activePickSig(5);
-        const auto curNodes = attachNodeIdsFromWidget();
-        if (!curNodes.empty())
-            showAttachNodesInWidget(std::vector<int>(curNodes.begin(), curNodes.end()));
-        getCVM->getPreRenderWidget()->updatePaint();
     }
 
     void mMotionAutoFlexPanel::exitAttachNodePickMode(bool restorePreview)

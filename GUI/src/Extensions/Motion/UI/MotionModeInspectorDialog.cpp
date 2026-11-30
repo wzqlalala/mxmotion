@@ -43,11 +43,13 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProgressDialog>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
+#include <QThread>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -600,6 +602,7 @@ namespace MxMotionExt
         if (!getCVM || !getCVM->getModelData())
             return;
         ModelData::mModelData* model = getCVM->getModelData();
+        const int modelId = model->getModelDataID();
         auto& rec = mxMotionRecord(model);
         syncRecordToDocument(model, rec);
 
@@ -610,14 +613,27 @@ namespace MxMotionExt
             for (int id : rec.autoFlexes.getAllIDs())
                 targetIds.push_back(id);
         }
-        std::vector<MotionOcc::RigidFlexResult> computed;
+
+        struct PendingFlexJob {
+            int id = -1;
+            MotionOcc::NativeMotionInput input;
+        };
+        struct PendingMnfJob {
+            int id = -1;
+            int bodyId = -1;
+            QString mnfPath;
+            std::vector<int> fallbackTris;
+        };
+
+        std::vector<PendingFlexJob> flexJobs;
         for (int id : targetIds) {
             auto* af = rec.autoFlexes.getData(id);
             if (flexId < 0 && af && !af->isEnabled() && !rec.extDoc.collection("importedMnfBodies").isEmpty())
                 continue;
-            MotionOcc::NativeMotionInput input;
+            PendingFlexJob job;
+            job.id = id;
             QString err;
-            if (!prepareSingleAutoFlexInput(model, rec, id, input, err, [](const QString& m) {
+            if (!prepareSingleAutoFlexInput(model, rec, id, job.input, err, [](const QString& m) {
                     emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(m, false);
                 })) {
                 if (flexId >= 0) {
@@ -629,49 +645,157 @@ namespace MxMotionExt
                 }
                 continue;
             }
-            MotionOcc::RigidFlexResult modeRes;
-            if (MotionOcc::inspectNativeFlexModes(input, id, modeRes, err) != MotionOcc::SolveStatus::Completed) {
-                if (flexId >= 0) {
-                    emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                        QStringLiteral("[模态检查] %1").arg(err), true);
-                    if (!qApp->property("mxmotion_silent_ui").toBool())
-                        MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(parent), QStringLiteral("模态求解失败"), err);
-                    return;
-                }
-                continue;
-            }
-            rec.inspectedModes[id] = modeRes;
-            computed.push_back(std::move(modeRes));
+            flexJobs.push_back(std::move(job));
         }
 
+        std::vector<PendingMnfJob> mnfJobs;
         if (flexId < 0) {
             for (const auto& entry : rec.extDoc.collection("importedMnfBodies")) {
                 const auto def = entry.toObject();
                 if (!def.value("enabled").toBool(true))
                     continue;
-                const QString mnfPath = resolveMnfAssetOnDisk(rec, def.value("mnfFile").toString());
-                MotionOcc::RigidFlexResult mnfPreview;
-                QString mnfErr;
-                if (MotionOcc::readMnfModePreview(mnfPath, mnfPreview, mnfErr)) {
-                    mnfPreview.flexId = def.value("id").toInt(-1);
-                    mnfPreview.bodyId = def.value("targetBodyId").toInt(-1);
-                    if (mnfPreview.surfaceTriangles.empty() && def.contains("fallbackSurfaceTriangles")) {
-                        for (const auto& tv : def.value("fallbackSurfaceTriangles").toArray())
-                            mnfPreview.surfaceTriangles.push_back(tv.toInt());
-                    }
-                    computed.push_back(std::move(mnfPreview));
+                PendingMnfJob mj;
+                mj.id = def.value("id").toInt(-1);
+                mj.bodyId = def.value("targetBodyId").toInt(-1);
+                mj.mnfPath = resolveMnfAssetOnDisk(rec, def.value("mnfFile").toString());
+                if (def.contains("fallbackSurfaceTriangles")) {
+                    for (const auto& tv : def.value("fallbackSurfaceTriangles").toArray())
+                        mj.fallbackTris.push_back(tv.toInt());
                 }
+                mnfJobs.push_back(std::move(mj));
             }
         }
 
-        if (computed.empty()) {
-            MechMainWindow::mFramelessMessageBox::information(motionDialogParent(parent),
-                                                              QStringLiteral("模态检查"),
-                                                              QStringLiteral("当前模型尚未启用可用的自动柔性体或 MNF 柔性体。"));
+        if (flexJobs.empty() && mnfJobs.empty()) {
+            if (!qApp->property("mxmotion_silent_ui").toBool()) {
+                MechMainWindow::mFramelessMessageBox::information(motionDialogParent(parent),
+                                                                  QStringLiteral("模态检查"),
+                                                                  QStringLiteral("当前模型尚未启用可用的自动柔性体或 MNF 柔性体。"));
+            }
             return;
         }
 
-        openMotionModeInspector(parent, rec.extDoc, computed);
+        auto runCompute = [flexJobs, mnfJobs, flexId](std::vector<MotionOcc::RigidFlexResult>& outComputed, QString& outFatalErr) -> bool {
+            outComputed.clear();
+            outFatalErr.clear();
+            for (const auto& job : flexJobs) {
+                MotionOcc::RigidFlexResult modeRes;
+                QString err;
+                if (MotionOcc::inspectNativeFlexModes(job.input, job.id, modeRes, err) != MotionOcc::SolveStatus::Completed) {
+                    if (flexId >= 0) {
+                        outFatalErr = err;
+                        return false;
+                    }
+                    continue;
+                }
+                outComputed.push_back(std::move(modeRes));
+            }
+            for (const auto& mj : mnfJobs) {
+                MotionOcc::RigidFlexResult mnfPreview;
+                QString mnfErr;
+                if (MotionOcc::readMnfModePreview(mj.mnfPath, mnfPreview, mnfErr)) {
+                    mnfPreview.flexId = mj.id;
+                    mnfPreview.bodyId = mj.bodyId;
+                    if (mnfPreview.surfaceTriangles.empty() && !mj.fallbackTris.empty())
+                        mnfPreview.surfaceTriangles = mj.fallbackTris;
+                    outComputed.push_back(std::move(mnfPreview));
+                }
+            }
+            return true;
+        };
+
+        const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+        if (silentUi) {
+            std::vector<MotionOcc::RigidFlexResult> computed;
+            QString fatalErr;
+            if (!runCompute(computed, fatalErr)) {
+                emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("[模态检查] %1").arg(fatalErr), true);
+                return;
+            }
+            for (const auto& r : computed) {
+                if (r.modalBasis.kind != QLatin1String("MNF") && r.flexId >= 0)
+                    rec.inspectedModes[r.flexId] = r;
+            }
+            if (!computed.empty())
+                openMotionModeInspector(parent, rec.extDoc, computed);
+            return;
+        }
+
+        // 交互式 GUI 模式：在后台工作线程执行特征值求解 / MxSim 模态缩减与 MNF 解析，避免阻塞主窗口
+        QWidget* hostWin = motionDialogParent(parent);
+        auto* progressDlg = new MechMainWindow::mFramelessDialog(hostWin);
+        progressDlg->setTitleBarCloseOnly(true);
+        progressDlg->setWindowTitle(QStringLiteral("模态检查"));
+        progressDlg->setWindowModality(Qt::WindowModal);
+        auto* pLay = new QVBoxLayout();
+        const int inset = MxFunctions::UiMetrics::windowInset() * 2;
+        pLay->setContentsMargins(inset, MxFunctions::UiMetrics::rowGap() * 2, inset, MxFunctions::UiMetrics::rowGap() * 2);
+        pLay->setSpacing(MxFunctions::UiMetrics::rowGap() + 2);
+        pLay->addWidget(new QLabel(QStringLiteral("正在后台计算模态频率与三维振型...")));
+        auto* bar = new QProgressBar();
+        bar->setRange(0, 0);
+        bar->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
+        pLay->addWidget(bar);
+        progressDlg->setExternalLayout(pLay, true);
+        progressDlg->resize(400, 132);
+        progressDlg->show();
+
+        class ModeInspectThread final : public QThread
+        {
+        public:
+            std::function<bool(std::vector<MotionOcc::RigidFlexResult>&, QString&)> fn;
+            std::vector<MotionOcc::RigidFlexResult> computed;
+            QString fatalErr;
+            bool ok = false;
+            explicit ModeInspectThread(QObject* p = nullptr) : QThread(p) {}
+        protected:
+            void run() override { ok = fn(computed, fatalErr); }
+        };
+
+        QPointer<QWidget> parentGuard(parent);
+        QPointer<MechMainWindow::mFramelessDialog> dlgGuard(progressDlg);
+        auto* worker = new ModeInspectThread(qApp);
+        worker->fn = std::move(runCompute);
+        QObject::connect(worker, &QThread::finished, qApp, [worker, dlgGuard, parentGuard, modelId]() {
+            const bool ok = worker->ok;
+            const QString fatalErr = worker->fatalErr;
+            auto computed = std::move(worker->computed);
+            worker->deleteLater();
+
+            if (dlgGuard) {
+                dlgGuard->blockSignals(true);
+                dlgGuard->close();
+                dlgGuard->deleteLater();
+            }
+
+            QWidget* host = motionDialogParent(parentGuard.data());
+            if (!ok) {
+                emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("[模态检查] %1").arg(fatalErr), true);
+                MechMainWindow::mFramelessMessageBox::warning(host, QStringLiteral("模态求解失败"), fatalErr);
+                return;
+            }
+            if (computed.empty()) {
+                MechMainWindow::mFramelessMessageBox::information(host, QStringLiteral("模态检查"),
+                                                                  QStringLiteral("当前模型尚未启用可用的自动柔性体或 MNF 柔性体。"));
+                return;
+            }
+            ModelData::mModelData* liveMd = nullptr;
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId))
+                liveMd = vm->getModelData();
+            if (!liveMd && getCVM && getCVM->getModelData() && getCVM->getModelData()->getModelDataID() == modelId)
+                liveMd = getCVM->getModelData();
+            if (!liveMd)
+                return;
+            auto& liveRec = mxMotionRecord(liveMd);
+            for (const auto& r : computed) {
+                if (r.modalBasis.kind != QLatin1String("MNF") && r.flexId >= 0)
+                    liveRec.inspectedModes[r.flexId] = r;
+            }
+            openMotionModeInspector(parentGuard ? parentGuard.data() : host, liveRec.extDoc, computed);
+        });
+        worker->start();
     }
 
     namespace
@@ -844,21 +968,31 @@ namespace MxMotionExt
             return false;
         }
 
-        QString embedMnfAsset(MotionModelRecord& record, int id, const QString& absPath)
+        QString embedMnfAsset(MotionModelRecord& record, int id, const QString& absPath, const QByteArray* preloadedBytes = nullptr)
         {
-            QFile mnfFile(absPath);
+            QByteArray payload;
+            bool hasPayload = false;
+            if (preloadedBytes && !preloadedBytes->isEmpty()) {
+                payload = *preloadedBytes;
+                hasPayload = true;
+            } else {
+                QFile mnfFile(absPath);
+                if (mnfFile.open(QIODevice::ReadOnly)) {
+                    payload = mnfFile.readAll();
+                    mnfFile.close();
+                    hasPayload = !payload.isEmpty();
+                }
+            }
             QString storedFileRef = absPath;
-            if (mnfFile.open(QIODevice::ReadOnly)) {
-                // 统一使用纯 ASCII 临时资产文件名，彻底规避含中文条目名在 Windows 原生文件流中的编码歧义
+            if (hasPayload) {
                 const QString assetName = QStringLiteral("mnf_asset_%1.mnf").arg(id);
-                record.embeddedAssets.insert(assetName, mnfFile.readAll());
-                mnfFile.close();
+                record.embeddedAssets.insert(assetName, payload);
                 if (!record.extDoc.projectAssetDirectory)
                     record.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
                 if (record.extDoc.projectAssetDirectory->isValid()) {
                     QFile outAsset(QDir(record.extDoc.projectAssetDirectory->path()).filePath(assetName));
                     if (outAsset.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                        outAsset.write(record.embeddedAssets.value(assetName));
+                        outAsset.write(payload);
                         outAsset.close();
                         record.extDoc.projectAssetNames.insert(assetName);
                         storedFileRef = assetName;
@@ -984,19 +1118,26 @@ namespace MxMotionExt
 
     int activateExportedMnfWithDamping(ModelData::mModelData* model, int targetBodyId,
                                       const QString& mnfPath, const QJsonObject& damping,
-                                      const QString& preferredName, QString* outError, const QJsonObject& exportedBindings)
+                                      const QString& preferredName, QString* outError, const QJsonObject& exportedBindings,
+                                      const MotionOcc::RigidFlexResult* preParsedPreview,
+                                      const QByteArray* preloadedMnfBytes)
     {
         if (!model || targetBodyId < 0) {
             if (outError) *outError = QStringLiteral("目标模型或运动体无效");
             return -1;
         }
         const QString absPath = QFileInfo(mnfPath).absoluteFilePath();
-        MotionOcc::RigidFlexResult preview;
-        QString err;
-        if (!MotionOcc::readMnfModePreview(absPath, preview, err)) {
-            if (outError) *outError = err;
-            return -1;
+        MotionOcc::RigidFlexResult localPreview;
+        const MotionOcc::RigidFlexResult* previewPtr = preParsedPreview;
+        if (!previewPtr) {
+            QString err;
+            if (!MotionOcc::readMnfModePreview(absPath, localPreview, err)) {
+                if (outError) *outError = err;
+                return -1;
+            }
+            previewPtr = &localPreview;
         }
+        const MotionOcc::RigidFlexResult& preview = *previewPtr;
 
         auto& record = mxMotionRecord(model);
         syncRecordToDocument(model, record);
@@ -1038,7 +1179,7 @@ namespace MxMotionExt
                 bindings.insert(QString::number(jid), match.candidates.front().nodeId);
         }
 
-        const QString storedFileRef = embedMnfAsset(record, id, absPath);
+        const QString storedFileRef = embedMnfAsset(record, id, absPath, preloadedMnfBytes);
         QString baseName = previous.value("name").toString().trimmed();
         if (baseName.isEmpty())
             baseName = preferredName.trimmed().isEmpty() ? QFileInfo(absPath).completeBaseName() : preferredName.trimmed();
@@ -1073,6 +1214,20 @@ namespace MxMotionExt
         const QJsonArray fallbackTris = buildFallbackMnfSurfaceTriangles(model, targetBodyId, preview, tr, eu);
         if (!fallbackTris.isEmpty())
             row["fallbackSurfaceTriangles"] = fallbackTris;
+
+        // 直接用已解析好的表面网格填充预览内存缓存，随后打开 MNF 面板切换树节点时零磁盘 I/O 秒开
+        {
+            std::vector<int> cachedTris = preview.surfaceTriangles;
+            if (cachedTris.empty() && !fallbackTris.isEmpty()) {
+                cachedTris.reserve(fallbackTris.size());
+                for (const auto& tv : fallbackTris)
+                    cachedTris.push_back(tv.toInt(-1));
+                MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, cachedTris);
+            }
+            const QString resolvedAsset = resolveMnfAssetOnDisk(record, storedFileRef);
+            mMotionFlexBridge::cacheMnfSurfacePreview(
+                model->getModelDataID(), id, resolvedAsset, preview.referenceNodes, cachedTris);
+        }
 
         upsertExtendedEntity(model, record, QStringLiteral("importedMnfBodies"), row);
         enforceBodyFlexMutualExclusion(model, record, targetBodyId, /*useImportedMnf=*/true, id);
@@ -1346,6 +1501,19 @@ namespace MxMotionExt
                 const QJsonArray fallbackTris = buildFallbackMnfSurfaceTriangles(model, targetBodyId, preview, tr, eu);
                 if (!fallbackTris.isEmpty())
                     row["fallbackSurfaceTriangles"] = fallbackTris;
+
+                {
+                    std::vector<int> cachedTris = preview.surfaceTriangles;
+                    if (cachedTris.empty() && !fallbackTris.isEmpty()) {
+                        cachedTris.reserve(fallbackTris.size());
+                        for (const auto& tv : fallbackTris)
+                            cachedTris.push_back(tv.toInt(-1));
+                        MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, cachedTris);
+                    }
+                    const QString resolvedAsset = resolveMnfAssetOnDisk(record, storedFileRef);
+                    mMotionFlexBridge::cacheMnfSurfacePreview(
+                        model->getModelDataID(), id, resolvedAsset, preview.referenceNodes, cachedTris);
+                }
 
                 upsertExtendedEntity(model, record, QStringLiteral("importedMnfBodies"), row);
                 enforceBodyFlexMutualExclusion(model, record, targetBodyId, /*useImportedMnf=*/true, id);

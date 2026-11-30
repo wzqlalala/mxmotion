@@ -21,6 +21,7 @@ namespace modal { class MotionModalAssembly; }
 namespace ModelData {
 class mModelData;
 }
+class QWidget;
 
 namespace mMotionFlexBridge {
 
@@ -70,6 +71,12 @@ struct FlexCaptureFrameData {
 void exportFlexResult(const FlexInput& in, const FlexOutput& out, const FlexCaptureFrameData& cap,
                       MechMotionData::mMotionFlexBodyData& dest);
 
+// 仅读取部件已存在的四面体网格（绝不触发剖分，按部件单元数组直接读取，不扫描全模型单元表）
+bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
+                                  std::vector<double>& coords, std::vector<int>& tets,
+                                  std::map<int, int>& globalToLocal,
+                                  const std::function<void(const QString&)>& log = {});
+
 // 确保目标部件存在四面体体网格：无则自动调用 MXMesh 剖分（多体形态无网格模块入口，
 // "自动柔性体"语义 = 自动网格化）。elementSize 为 AutoFlex 面板的目标单元尺寸（0=引擎默认）。
 // 返回 false = 无几何或剖分失败（log 说明原因）。
@@ -77,11 +84,30 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
                      double elementSize, const std::function<void(const QString&)>& log,
                      bool forceRemesh = false);
 
-// 面板预览：在当前视口把目标刚体的体网格表面画出来（半透明示意色），
-// 让用户在建 AutoFlex 时看到网格（无网格则提示返回 false）
+// 后台多线程异步体网格剖分（已有匹配网格时零开销即时回调；需剖分时在独立 QThread 运行 MXMesh，主界面保持响应）
+void ensureTetraMeshAsync(MechModelData::mModelData* modelData,
+                          const std::set<int>& partIds,
+                          double elementSize,
+                          QWidget* parentWidget,
+                          const QString& progressTitle,
+                          const std::function<void(const QString&)>& log,
+                          std::function<void(bool ok)> onFinished,
+                          bool forceRemesh = false);
+
+// 彻底清理指定几何部件上的有限元体网格与几何剖分状态（对齐网格模块 deleteMeshPart + NoMesh 状态复位）
+void cleanPartsTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds, bool updateViewport = true);
+
+// 当指定运动体的部件不再被其他自动柔性体引用时，自动清理其残留体网格数据
+void cleanBodyTetraMeshIfUnused(MechModelData::mModelData* modelData, int bodyId, int ignoreFlexId = -1);
+
+// 面板预览与表面网格缓存控制
 bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const QString& message);
 bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, const QString& message);
 void clearFlexBodyPreview();
+void invalidateFlexPreviewCache(int modelId = -1, int bodyId = -1);
+void cacheMnfSurfacePreview(int modelId, int mnfEntityId, const QString& resolvedMnfPath,
+                            const std::vector<double>& localRefNodes, const std::vector<int>& surfaceTris);
+void invalidateMnfSurfacePreview(int modelId = -1, int mnfEntityId = -1);
 
 //【云图参照系·NX 口径】质量加权最优刚体拟合后逐节点偏差：
 // 值 = |x(t) − (R·x0 + t)|。knownRot 传入时用已知平滑旋转（接口体姿态）替代 SVD
