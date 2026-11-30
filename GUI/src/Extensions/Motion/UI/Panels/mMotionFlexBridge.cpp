@@ -1,5 +1,6 @@
 #include "mMotionFlexBridge.h"
 #include "FemMesh.h"
+#include "MotionModeInspectorDialog.h"
 #include "MotionModelStore.h"
 #include "MotionWorkbenchSignals.h"
 #include "NativeMnfPreview.h"
@@ -108,81 +109,82 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
                                  std::map<int, int>& globalToLocal,
                                  const std::function<void(const QString&)>& log)
 {
-    // 读取路径：mMeshData 全局单元表（剖分产出经 ensureMesh 固化于此；
-    // MXGeoSolid::_mTetrahedrons 对引擎化剖分为空——实测确认）。
-    // TODO 多部件：按 part 过滤单元（当前收集全部 MeshTet，单柔体部件场景正确）。
     auto meshData = MxMotionExt::mxMotionModel(modelData)->getMeshData();
-    if (!meshData)
+    if (!meshData || partIds.empty())
         return false;
-    // 单元类型/连接查询在 mPartData 上（mMeshData::getPartData(partID)，头文件 :47/:988）
-    mPartData* partData = partIds.empty() ? nullptr : meshData->getPartData((uint64_t)*partIds.begin());
-    if (!partData) {
-        log(QString::fromUtf8("  [柔性体] 未找到部件数据（partId=%1）").arg(partIds.empty() ? -1 : *partIds.begin()));
-        return false;
-    }
     auto elems = meshData->getAllElements();
-    int nTet = 0;
-    std::vector<int> tetElemIds;
-    for (const auto& e : elems) {
-        const int eid = e.result_id;
-        if (partData->getMeshTypeByElement(eid) != MxFunctions::MeshType::MeshTet)
-            continue;
-        auto ns = partData->getNodesByElementId(eid);
-        if (ns.size() != 4)
-            continue;
-        int local[4] = { -1, -1, -1, -1 };
-        bool ok = true;
-        for (int k = 0; k < 4; ++k) {
-            auto found = globalToLocal.find(ns[k]);
-            if (found == globalToLocal.end()) {
-                const QVector3D p = meshData->getVectorById(ns[k]);
-                if (std::isnan(p.x()) && std::isnan(p.y()))
-                    { ok = false; break; }
-                const int idx = (int)(coords.size() / 3);
-                coords.push_back(p.x()); coords.push_back(p.y()); coords.push_back(p.z());
-                globalToLocal[ns[k]] = idx;
-                local[k] = idx;
-            } else {
-                local[k] = found->second;
-            }
-        }
-        if (!ok)
-            continue;
-        // 统一校正四面体为右手正雅可比体积 ((p1-p0) x (p2-p0)) . (p3-p0) > 0，确保下游求解与导出面绕序一致
-        {
-            const double ux = coords[3 * local[1]] - coords[3 * local[0]];
-            const double uy = coords[3 * local[1] + 1] - coords[3 * local[0] + 1];
-            const double uz = coords[3 * local[1] + 2] - coords[3 * local[0] + 2];
-            const double vx = coords[3 * local[2]] - coords[3 * local[0]];
-            const double vy = coords[3 * local[2] + 1] - coords[3 * local[0] + 1];
-            const double vz = coords[3 * local[2] + 2] - coords[3 * local[0] + 2];
-            const double wx = coords[3 * local[3]] - coords[3 * local[0]];
-            const double wy = coords[3 * local[3] + 1] - coords[3 * local[0] + 1];
-            const double wz = coords[3 * local[3] + 2] - coords[3 * local[0] + 2];
-            const double det = (uy * vz - uz * vy) * wx + (uz * vx - ux * vz) * wy + (ux * vy - uy * vx) * wz;
-            if (det < 0.0)
-                std::swap(local[1], local[2]);
-        }
-        tets.push_back(local[0]); tets.push_back(local[1]);
-        tets.push_back(local[2]); tets.push_back(local[3]);
-        tetElemIds.push_back(eid);
-        ++nTet;
-    }
-    if (tets.empty()) {
-        log(QString("  [柔性体] 部件 %1 未读取到四面体（单元表 tet=0，总单元 %2）")
-                .arg(partIds.empty() ? -1 : *partIds.begin()).arg((int)elems.size()));
-        return false;
-    }
+    coords.clear();
+    tets.clear();
+    globalToLocal.clear();
 
-    //【旧网格碎片自愈】elementidmap 跨多次剖分累积不清旧单元：重剖后新旧 tet 混收。
-    // 按最大单元号（最新剖分连通分量）筛选，并将节点数组同步重编号压缩，杜绝孤立自由节点。
-    {
-        const int nT = (int)tets.size() / 4;
+    bool anyPartFound = false;
+    for (int pid : partIds) {
+        mPartData* partData = meshData->getPartData((uint64_t)pid);
+        if (!partData)
+            continue;
+        anyPartFound = true;
+
+        std::vector<double> pCoords;
+        std::vector<int> pTets;
+        std::vector<int> pGlobalIds;
+        std::map<int, int> pG2L;
+        std::vector<int> tetElemIds;
+
+        for (const auto& e : elems) {
+            const int eid = e.result_id;
+            if (partData->getMeshTypeByElement(eid) != MxFunctions::MeshType::MeshTet)
+                continue;
+            auto ns = partData->getNodesByElementId(eid);
+            if (ns.size() != 4)
+                continue;
+            int local[4] = { -1, -1, -1, -1 };
+            bool ok = true;
+            for (int k = 0; k < 4; ++k) {
+                auto found = pG2L.find(ns[k]);
+                if (found == pG2L.end()) {
+                    const QVector3D p = meshData->getVectorById(ns[k]);
+                    if (std::isnan(p.x()) || std::isnan(p.y()) || std::isnan(p.z()))
+                        { ok = false; break; }
+                    const int idx = (int)(pCoords.size() / 3);
+                    pCoords.push_back(p.x()); pCoords.push_back(p.y()); pCoords.push_back(p.z());
+                    pGlobalIds.push_back(ns[k]);
+                    pG2L[ns[k]] = idx;
+                    local[k] = idx;
+                } else {
+                    local[k] = found->second;
+                }
+            }
+            if (!ok)
+                continue;
+            // 统一校正四面体为右手正雅可比体积 ((p1-p0) x (p2-p0)) . (p3-p0) > 0，确保下游求解与导出面绕序一致
+            {
+                const double ux = pCoords[3 * local[1]] - pCoords[3 * local[0]];
+                const double uy = pCoords[3 * local[1] + 1] - pCoords[3 * local[0] + 1];
+                const double uz = pCoords[3 * local[1] + 2] - pCoords[3 * local[0] + 2];
+                const double vx = pCoords[3 * local[2]] - pCoords[3 * local[0]];
+                const double vy = pCoords[3 * local[2] + 1] - pCoords[3 * local[0] + 1];
+                const double vz = pCoords[3 * local[2] + 2] - pCoords[3 * local[0] + 2];
+                const double wx = pCoords[3 * local[3]] - pCoords[3 * local[0]];
+                const double wy = pCoords[3 * local[3] + 1] - pCoords[3 * local[0] + 1];
+                const double wz = pCoords[3 * local[3] + 2] - pCoords[3 * local[0] + 2];
+                const double det = (uy * vz - uz * vy) * wx + (uz * vx - ux * vz) * wy + (ux * vy - uy * vx) * wz;
+                if (det < 0.0)
+                    std::swap(local[1], local[2]);
+            }
+            pTets.push_back(local[0]); pTets.push_back(local[1]);
+            pTets.push_back(local[2]); pTets.push_back(local[3]);
+            tetElemIds.push_back(eid);
+        }
+        if (pTets.empty())
+            continue;
+
+        // 单个部件内部历史重剖残留碎片自愈（保留最新最大单元 ID 连通分量，同时不影响多部件合并）
+        const int nT = (int)pTets.size() / 4;
         std::vector<int> comp(nT, -1);
-        std::vector<std::vector<int>> nodeTets((int)coords.size() / 3);
+        std::vector<std::vector<int>> nodeTets((int)pCoords.size() / 3);
         for (int t = 0; t < nT; ++t)
             for (int k = 0; k < 4; ++k)
-                nodeTets[tets[4 * t + k]].push_back(t);
+                nodeTets[pTets[4 * t + k]].push_back(t);
         int bestComp = -1, bestMaxEid = -1, bestSize = 0, nComp = 0;
         for (int t = 0; t < nT; ++t) {
             if (comp[t] != -1)
@@ -197,7 +199,7 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
                 ++size;
                 maxEid = std::max(maxEid, tetElemIds[cur]);
                 for (int k = 0; k < 4; ++k)
-                    for (int nb : nodeTets[tets[4 * cur + k]])
+                    for (int nb : nodeTets[pTets[4 * cur + k]])
                         if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
             }
             if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
@@ -208,37 +210,42 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
             ++nComp;
         }
         if (nComp > 1) {
-            const int oldNodes = (int)coords.size() / 3;
-            std::vector<int> oldToNew(oldNodes, -1);
-            std::vector<double> newCoords;
-            newCoords.reserve(coords.size());
-            std::vector<int> kept;
-            kept.reserve(bestSize * 4);
-            for (int t = 0; t < nT; ++t) {
-                if (comp[t] != bestComp)
-                    continue;
-                for (int k = 0; k < 4; ++k) {
-                    const int oldIdx = tets[4 * t + k];
-                    if (oldToNew[oldIdx] < 0) {
-                        oldToNew[oldIdx] = (int)(newCoords.size() / 3);
-                        newCoords.push_back(coords[3 * oldIdx]);
-                        newCoords.push_back(coords[3 * oldIdx + 1]);
-                        newCoords.push_back(coords[3 * oldIdx + 2]);
-                    }
-                    kept.push_back(oldToNew[oldIdx]);
+            log(QString("  [柔性体] 部件 %1 检测到 %2 个不连通网格片段：保留最新网格 %3 单元，剔除 %4 个残留单元")
+                    .arg(pid).arg(nComp).arg(bestSize).arg(nT - bestSize));
+        }
+
+        for (int t = 0; t < nT; ++t) {
+            if (nComp > 1 && comp[t] != bestComp)
+                continue;
+            int mergedLocal[4] = { -1, -1, -1, -1 };
+            for (int k = 0; k < 4; ++k) {
+                const int pIdx = pTets[4 * t + k];
+                const int gid = pGlobalIds[pIdx];
+                auto found = globalToLocal.find(gid);
+                if (found == globalToLocal.end()) {
+                    const int idx = (int)(coords.size() / 3);
+                    coords.push_back(pCoords[3 * pIdx]);
+                    coords.push_back(pCoords[3 * pIdx + 1]);
+                    coords.push_back(pCoords[3 * pIdx + 2]);
+                    globalToLocal[gid] = idx;
+                    mergedLocal[k] = idx;
+                } else {
+                    mergedLocal[k] = found->second;
                 }
             }
-            std::map<int, int> newG2L;
-            for (const auto& kv : globalToLocal) {
-                if (kv.second >= 0 && kv.second < oldNodes && oldToNew[kv.second] >= 0)
-                    newG2L[kv.first] = oldToNew[kv.second];
-            }
-            log(QString("  [柔性体] 检测到 %1 个不连通网格片段（历史剖分残留）：保留最新网格 %2 单元，剔除 %3 个残留单元")
-                    .arg(nComp).arg(bestSize).arg(nT - bestSize));
-            coords = std::move(newCoords);
-            tets = std::move(kept);
-            globalToLocal = std::move(newG2L);
+            tets.push_back(mergedLocal[0]); tets.push_back(mergedLocal[1]);
+            tets.push_back(mergedLocal[2]); tets.push_back(mergedLocal[3]);
         }
+    }
+
+    if (!anyPartFound) {
+        log(QString::fromUtf8("  [柔性体] 未找到部件数据（partId=%1）").arg(*partIds.begin()));
+        return false;
+    }
+    if (tets.empty()) {
+        log(QString("  [柔性体] 部件 %1 未读取到四面体（单元表 tet=0，总单元 %2）")
+                .arg(*partIds.begin()).arg((int)elems.size()));
+        return false;
     }
     return true;
 
@@ -1047,7 +1054,7 @@ bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, c
     const QJsonObject def = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), mnfEntityId);
     if (def.isEmpty())
         return false;
-    const QString mnfPath = rec.extDoc.assetPath(def.value(QStringLiteral("mnfFile")).toString());
+    const QString mnfPath = MxMotionExt::resolveMnfAssetOnDisk(rec, def.value(QStringLiteral("mnfFile")).toString());
     MotionOcc::RigidFlexResult preview;
     QString err;
     if (!MotionOcc::readMnfModePreview(mnfPath, preview, err))

@@ -533,13 +533,15 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         output.initialInterfacePoses=runtime.referenceInterfacePoses.empty()?runtime.interfacePoses.front():runtime.referenceInterfacePoses;
         if(output.reducedDynamics && output.psiInternal.size()!=output.referenceNodes.size()*static_cast<std::size_t>(6*output.interfaceCount+output.modeCount))
             throw std::runtime_error("柔性体模态矩阵尺寸与节点/接口/模态数不一致。");
+        const auto autoSource = input.document.entity("autoFlexBodies",runtime.id);
+        const bool ownAuto = autoSource.value("enabled").toBool(true) && autoSource.value("targetBodyId").toInt(-1) == runtime.bodyId;
         for(const auto& frame:result.frames){
             const auto found=std::lower_bound(runtime.times.begin(),runtime.times.end(),frame.seconds-1e-9);
             if(found==runtime.times.end()||std::abs(*found-frame.seconds)>1e-8)throw std::runtime_error("柔性体采样与刚体结果时间轴不一致。");
             const std::size_t index=static_cast<std::size_t>(found-runtime.times.begin());output.nodePositions.push_back(runtime.nodePositions[index]);
             output.interfacePoses.push_back(runtime.interfacePoses.at(index));
             output.modalCoordinates.push_back(runtime.modalCoordinates.at(index));
-            if(output.modeCount>0)channels.add(runtime.importedBody ? QStringLiteral("importedMnfBodies") : QStringLiteral("autoFlexBodies"),runtime.id,QStringLiteral("ModalCoordinates"),QStringLiteral(""),runtime.modalCoordinates[index]);
+            if(output.modeCount>0)channels.add(runtime.importedBody && !ownAuto ? QStringLiteral("importedMnfBodies") : QStringLiteral("autoFlexBodies"),runtime.id,QStringLiteral("ModalCoordinates"),QStringLiteral(""),runtime.modalCoordinates[index]);
         }
         result.flexBodies.push_back(std::move(output));
     }

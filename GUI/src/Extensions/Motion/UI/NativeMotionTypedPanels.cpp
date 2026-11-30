@@ -406,8 +406,11 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             const bool automatic = use->isChecked(); const auto p = presetChoice->currentData().toString();
             const auto flexDefinitions = document.collection("autoFlexBodies");
             const bool flex = std::any_of(flexDefinitions.begin(), flexDefinitions.end(), [](const QJsonValue& v) { return v.toObject().value("enabled").toBool(true); });
-            const bool independent = std::any_of(flexDefinitions.begin(),flexDefinitions.end(),[](const QJsonValue& v) {
+            const bool hasReducedPorts = std::any_of(flexDefinitions.begin(),flexDefinitions.end(),[](const QJsonValue& v) {
                 const auto body=v.toObject();return body.value("enabled").toBool(true)&&body.value("interfaceMode").toString()=="Independent";
+            });
+            const bool hasNativeFlex = std::any_of(flexDefinitions.begin(),flexDefinitions.end(),[](const QJsonValue& v) {
+                const auto body=v.toObject();return body.value("enabled").toBool(true)&&body.value("interfaceMode").toString()!="Independent";
             });
             const auto anyActive = [&](const QString& collection) {
                 const auto values=document.collection(collection);return std::any_of(values.begin(),values.end(),[](const QJsonValue& v){return v.toObject().value("enabled").toBool(true);});
@@ -423,7 +426,13 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
                 else{actualSolver="SPARSE_LU";actualIntegrator="NEWMARK";}
             }
             if(curve&&actualSolver!="SPARSE_LU"&&actualSolver!="SPARSE_QR")actualSolver="SPARSE_QR";
-            if(flex){actualSolver=independent?"SPARSE_QR":"MINRES";actualIntegrator="EULER_IMPLICIT_LINEARIZED";}
+            const bool mnf = hasReducedPorts || anyActive("importedMnfBodies");
+            if(mnf){
+                const auto preference = original.value("mnfIntegratorType").toString();
+                actualSolver="SPARSE_QR";
+                actualIntegrator=(hasNativeFlex ? preference!="HHT" : preference=="EULER_IMPLICIT_LINEARIZED") ? "EULER_IMPLICIT_LINEARIZED" : "HHT";
+            }
+            else if(flex){actualSolver="MINRES";actualIntegrator="EULER_IMPLICIT_LINEARIZED";}
             const bool iterativeSolver=actualSolver!="SPARSE_QR"&&actualSolver!="SPARSE_LU";
             const bool iterativeIntegration=QStringList{"EULER_IMPLICIT","TRAPEZOIDAL","TRAPEZOIDAL_LINEARIZED","HHT","NEWMARK"}.contains(actualIntegrator);
             rows.value("presetMode").enabled(automatic);
@@ -437,9 +446,8 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             rows.value("integratorBeta").enabled(false);
             rows.value("integratorBeta").title(QStringLiteral("β"));
             QString text;
-            if (flex) text=independent
-                ? QStringLiteral("独立接口全有限元：SPARSE_QR + 线性化隐式 Euler，保留全部节点自由度并逐步检查约束。")
-                : QStringLiteral("共用参考体模态缩减：MINRES + 线性化隐式 Euler，线性迭代上限至少 500。");
+            if (mnf) text=QStringLiteral("模态缩减动力学：%1 + %2。").arg(actualSolver,actualIntegrator);
+            else if (flex) text=QStringLiteral("共用参考体模态缩减：MINRES + 线性化隐式 Euler，线性迭代上限至少 500。");
             else if (!automatic) text=QStringLiteral("实际采用 %1 + %2。").arg(actualSolver,actualIntegrator);
             else if(p=="FAST")text=QStringLiteral("FAST 实际采用 %1 + 隐式 Euler，非线性 %2 次 / 相对容差 1e-4、绝对容差 1e-8。")
                 .arg(actualSolver).arg(curve?30:stiff?20:4);

@@ -1,9 +1,11 @@
 
 
 #include "mMotionBodyPanel.h"
+#include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
+#include "mMotionAutoFlex.h"
 #include "mMotionRefMap.h"
 #include "mMotionPickerActivate.h"
 #include "mCalcLineEdit.h"
@@ -184,12 +186,48 @@ namespace MechMainWindow
 
 
         //连接信号
-        // 2. 固定选项修改
+        // 2. 固定选项修改（若切换为固定体，自动停用挂载在该运动体上的柔性体以避免前处理校验冲突）
         connect(m_chkIsFixed, &QCheckBox::toggled, this, [this](bool checked) {
-            if (m_motionBodyData)
-                m_motionBodyData->setIsFixed(checked);
+            if (!m_motionBodyData)
+                return;
+            m_motionBodyData->setIsFixed(checked);
+            const int bodyId = m_motionBodyData->getId();
 
-            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionBodySig(false, m_motionBodyData->getId());
+            if (checked && getCVM && getCVM->getModelData()) {
+                ModelData::mModelData* md = getCVM->getModelData();
+                auto& rec = MxMotionExt::mxMotionRecord(md);
+                bool disabledAnyFlex = false;
+                for (int fid : rec.autoFlexes.getAllIDs()) {
+                    auto* af = rec.autoFlexes.getData(fid);
+                    if (!af || !af->isEnabled())
+                        continue;
+                    if (mMotionRefMap::get(Physical_MotionAutoFlex, fid, Physical_MotionBody) == bodyId) {
+                        af->setEnabled(false);
+                        disabledAnyFlex = true;
+                        emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, fid);
+                    }
+                }
+                MxMotionExt::syncRecordToDocument(md, rec);
+                const auto mnfArr = rec.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                for (const auto& v : mnfArr) {
+                    QJsonObject row = v.toObject();
+                    if (row.value(QStringLiteral("targetBodyId")).toInt(-1) == bodyId
+                        && row.value(QStringLiteral("enabled")).toBool(true)) {
+                        const int mid = row.value(QStringLiteral("id")).toInt(-1);
+                        row.insert(QStringLiteral("enabled"), false);
+                        MxMotionExt::upsertExtendedEntity(md, rec, QStringLiteral("importedMnfBodies"), row);
+                        disabledAnyFlex = true;
+                        emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
+                            QStringLiteral("importedMnfBodies"), mid, false);
+                    }
+                }
+                if (disabledAnyFlex) {
+                    mGlobalSignals::getInstance()->outputMessageSig(
+                        QStringLiteral("运动体“%1”已设为固定体，关联的柔性体已自动停用。").arg(m_motionBodyData->getName()));
+                }
+            }
+
+            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionBodySig(false, bodyId);
             });
 
         // 2.5 初始线速度（editingFinished 写回）

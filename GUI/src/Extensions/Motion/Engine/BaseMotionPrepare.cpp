@@ -22,10 +22,13 @@
 #include <Eigen/Eigenvalues>
 
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QMatrix4x4>
 #include <QQuaternion>
 #include <QSet>
+#include <QTemporaryDir>
 
 #include <algorithm>
 #include <array>
@@ -748,12 +751,17 @@ namespace MxMotionExt
                 coords.clear();
                 tets.clear();
                 globalToLocal.clear();
-                std::vector<int> tetElemIds;
+                const auto allElems = meshData->getAllElements();
                 for (int pid : partIds) {
                     mPartData* partData = meshData->getPartData(static_cast<uint64_t>(pid));
                     if (!partData)
                         continue;
-                    for (const auto& e : meshData->getAllElements()) {
+                    std::vector<double> pCoords;
+                    std::vector<int> pTets;
+                    std::vector<int> pGlobalIds;
+                    std::map<int, int> pG2L;
+                    std::vector<int> tetElemIds;
+                    for (const auto& e : allElems) {
                         const int eid = e.result_id;
                         if (partData->getMeshTypeByElement(eid) != MeshType::MeshTet)
                             continue;
@@ -763,18 +771,19 @@ namespace MxMotionExt
                         int local[4] = {-1, -1, -1, -1};
                         bool ok = true;
                         for (int k = 0; k < 4; ++k) {
-                            auto found = globalToLocal.find(ns[k]);
-                            if (found == globalToLocal.end()) {
+                            auto found = pG2L.find(ns[k]);
+                            if (found == pG2L.end()) {
                                 const QVector3D p = meshData->getVectorById(ns[k]);
                                 if (std::isnan(p.x()) || std::isnan(p.y()) || std::isnan(p.z())) {
                                     ok = false;
                                     break;
                                 }
-                                const int idx = static_cast<int>(coords.size() / 3);
-                                coords.push_back(p.x());
-                                coords.push_back(p.y());
-                                coords.push_back(p.z());
-                                globalToLocal[ns[k]] = idx;
+                                const int idx = static_cast<int>(pCoords.size() / 3);
+                                pCoords.push_back(p.x());
+                                pCoords.push_back(p.y());
+                                pCoords.push_back(p.z());
+                                pGlobalIds.push_back(ns[k]);
+                                pG2L[ns[k]] = idx;
                                 local[k] = idx;
                             } else {
                                 local[k] = found->second;
@@ -782,72 +791,77 @@ namespace MxMotionExt
                         }
                         if (!ok)
                             continue;
-                        tets.insert(tets.end(), {local[0], local[1], local[2], local[3]});
+                        {
+                            const double ux = pCoords[3 * local[1]] - pCoords[3 * local[0]];
+                            const double uy = pCoords[3 * local[1] + 1] - pCoords[3 * local[0] + 1];
+                            const double uz = pCoords[3 * local[1] + 2] - pCoords[3 * local[0] + 2];
+                            const double vx = pCoords[3 * local[2]] - pCoords[3 * local[0]];
+                            const double vy = pCoords[3 * local[2] + 1] - pCoords[3 * local[0] + 1];
+                            const double vz = pCoords[3 * local[2] + 2] - pCoords[3 * local[0] + 2];
+                            const double wx = pCoords[3 * local[3]] - pCoords[3 * local[0]];
+                            const double wy = pCoords[3 * local[3] + 1] - pCoords[3 * local[0] + 1];
+                            const double wz = pCoords[3 * local[3] + 2] - pCoords[3 * local[0] + 2];
+                            const double det = (uy * vz - uz * vy) * wx + (uz * vx - ux * vz) * wy + (ux * vy - uy * vx) * wz;
+                            if (det < 0.0)
+                                std::swap(local[1], local[2]);
+                        }
+                        pTets.insert(pTets.end(), {local[0], local[1], local[2], local[3]});
                         tetElemIds.push_back(eid);
                     }
-                }
-                if (tets.empty())
-                    return false;
+                    if (pTets.empty())
+                        continue;
 
-                // 保留最新生成的连通四面体分量（按最大单元 ID 优先，同批按规模），剔除历史重剖残留碎片并紧凑节点索引
-                const int nT = static_cast<int>(tets.size() / 4);
-                std::vector<int> comp(nT, -1);
-                std::vector<std::vector<int>> nodeTets(coords.size() / 3);
-                for (int t = 0; t < nT; ++t)
-                    for (int k = 0; k < 4; ++k)
-                        nodeTets[tets[4 * t + k]].push_back(t);
-                int bestComp = -1, bestSize = 0, bestMaxEid = -1, nComp = 0;
-                for (int t = 0; t < nT; ++t) {
-                    if (comp[t] != -1) continue;
-                    std::vector<int> stack{t};
-                    comp[t] = nComp;
-                    int size = 0;
-                    int maxEid = -1;
-                    while (!stack.empty()) {
-                        const int cur = stack.back();
-                        stack.pop_back();
-                        ++size;
-                        maxEid = std::max(maxEid, tetElemIds[cur]);
+                    // 单部件内部保留最新生成的连通四面体分量（按最大单元 ID 优先），剔除历史重剖碎片且不误删多部件
+                    const int nT = static_cast<int>(pTets.size() / 4);
+                    std::vector<int> comp(nT, -1);
+                    std::vector<std::vector<int>> nodeTets(pCoords.size() / 3);
+                    for (int t = 0; t < nT; ++t)
                         for (int k = 0; k < 4; ++k)
-                            for (int nb : nodeTets[tets[4 * cur + k]])
-                                if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
-                    }
-                    if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
-                        bestMaxEid = maxEid;
-                        bestSize = size;
-                        bestComp = nComp;
-                    }
-                    ++nComp;
-                }
-                if (nComp > 1) {
-                    const int oldNodes = static_cast<int>(coords.size() / 3);
-                    std::vector<int> oldToNew(oldNodes, -1);
-                    std::vector<double> newCoords;
-                    newCoords.reserve(coords.size());
-                    std::vector<int> kept;
-                    kept.reserve(bestSize * 4);
+                            nodeTets[pTets[4 * t + k]].push_back(t);
+                    int bestComp = -1, bestSize = 0, bestMaxEid = -1, nComp = 0;
                     for (int t = 0; t < nT; ++t) {
-                        if (comp[t] != bestComp)
-                            continue;
-                        for (int k = 0; k < 4; ++k) {
-                            const int oldIdx = tets[4 * t + k];
-                            if (oldToNew[oldIdx] < 0) {
-                                oldToNew[oldIdx] = static_cast<int>(newCoords.size() / 3);
-                                newCoords.push_back(coords[3 * oldIdx]);
-                                newCoords.push_back(coords[3 * oldIdx + 1]);
-                                newCoords.push_back(coords[3 * oldIdx + 2]);
-                            }
-                            kept.push_back(oldToNew[oldIdx]);
+                        if (comp[t] != -1) continue;
+                        std::vector<int> stack{t};
+                        comp[t] = nComp;
+                        int size = 0;
+                        int maxEid = -1;
+                        while (!stack.empty()) {
+                            const int cur = stack.back();
+                            stack.pop_back();
+                            ++size;
+                            maxEid = std::max(maxEid, tetElemIds[cur]);
+                            for (int k = 0; k < 4; ++k)
+                                for (int nb : nodeTets[pTets[4 * cur + k]])
+                                    if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
                         }
+                        if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
+                            bestMaxEid = maxEid;
+                            bestSize = size;
+                            bestComp = nComp;
+                        }
+                        ++nComp;
                     }
-                    std::map<int, int> newG2L;
-                    for (const auto& kv : globalToLocal) {
-                        if (kv.second >= 0 && kv.second < oldNodes && oldToNew[kv.second] >= 0)
-                            newG2L[kv.first] = oldToNew[kv.second];
+                    for (int t = 0; t < nT; ++t) {
+                        if (nComp > 1 && comp[t] != bestComp)
+                            continue;
+                        int mergedLocal[4] = {-1, -1, -1, -1};
+                        for (int k = 0; k < 4; ++k) {
+                            const int pIdx = pTets[4 * t + k];
+                            const int gid = pGlobalIds[pIdx];
+                            auto found = globalToLocal.find(gid);
+                            if (found == globalToLocal.end()) {
+                                const int idx = static_cast<int>(coords.size() / 3);
+                                coords.push_back(pCoords[3 * pIdx]);
+                                coords.push_back(pCoords[3 * pIdx + 1]);
+                                coords.push_back(pCoords[3 * pIdx + 2]);
+                                globalToLocal[gid] = idx;
+                                mergedLocal[k] = idx;
+                            } else {
+                                mergedLocal[k] = found->second;
+                            }
+                        }
+                        tets.insert(tets.end(), {mergedLocal[0], mergedLocal[1], mergedLocal[2], mergedLocal[3]});
                     }
-                    coords = std::move(newCoords);
-                    tets = std::move(kept);
-                    globalToLocal = std::move(newG2L);
                 }
                 return !tets.empty();
             };
@@ -981,6 +995,14 @@ namespace MxMotionExt
             }
 
             const int nNodes = static_cast<int>(out.nodes.size() / 3);
+            if (mesh.isEmpty() && globalToLocal.size() == static_cast<size_t>(nNodes)) {
+                // 保留项目网格的真实编号，在线缩减与显式导出按同一节点顺序生成接口。
+                std::vector<int> ids(nNodes);
+                for (const auto& entry : globalToLocal) ids.at(entry.second) = entry.first;
+                QJsonArray ordered;
+                for (int id : ids) ordered.append(id);
+                out.definition["mesh"] = QJsonObject{{"nodeIds", ordered}};
+            }
             for (int idx : out.tetrahedra)
                 if (idx < 0 || idx >= nNodes)
                     fail(QStringLiteral("自动柔性体 %1 的体网格节点索引越界。").arg(out.id));
@@ -1145,19 +1167,10 @@ namespace MxMotionExt
             return out;
         }
 
-        void prepareIndependentInterfaces(NativeMotionInput& input, NativeMotionGeometry& geometry)
+        void prepareIndependentInterfaces(const NativeMotionInput& input, NativeMotionGeometry& geometry)
         {
-            auto data = input.document.root.value("motionData").toObject();
-            int nextBodyId = 0;
-            for (const auto& body : input.bodies) {
-                if (body.body.id >= std::numeric_limits<int>::max() - 10000)
-                    fail(QStringLiteral("运动体 ID 过大，无法分配独立柔性接口 ID。"));
-                nextBodyId = std::max(nextBodyId, body.body.id + 1);
-            }
+            const auto data = input.document.root.value("motionData").toObject();
             std::set<int> targets;
-            const auto pointObject = [](const Vector3d& p) {
-                return QJsonObject{{"x", p[0]}, {"y", p[1]}, {"z", p[2]}};
-            };
             const auto distance = [](const Vector3d& a, const Vector3d& b) {
                 return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
             };
@@ -1176,8 +1189,6 @@ namespace MxMotionExt
                     [&](const PreparedBody& b) { return b.body.id == flex.bodyId; });
                 if (originalIt == input.bodies.end())
                     fail(QStringLiteral("独立接口的原运动体不存在。"));
-                const PreparedBody original = *originalIt;
-                const auto originalDefinition = input.document.entity("bodies", flex.bodyId);
                 auto joints = data.value("joints").toArray();
                 std::map<int, QJsonObject> bodyJoints;
                 for (const auto& value : joints) {
@@ -1196,7 +1207,7 @@ namespace MxMotionExt
                     if (contact.value("enabled").toBool(true) &&
                         (contact.value("actionBodyId").toInt(-1) == flex.bodyId ||
                          contact.value("baseBodyId").toInt(-1) == flex.bodyId)) {
-                        fail(QStringLiteral("柔性体 %1 的独立接口全有限元目前不支持刚体接触壳。").arg(flex.id));
+                        fail(QStringLiteral("柔性体 %1 的独立柔性接口目前不支持刚体接触壳。").arg(flex.id));
                     }
                 }
 
@@ -1252,8 +1263,8 @@ namespace MxMotionExt
                         flex.attachPositions.insert(flex.attachPositions.end(), p.begin(), p.end());
                 }
 
-                if (centers.size() < 2)
-                    fail(QStringLiteral("自动柔性体 %1 的独立接口模式至少需要两个不同接口。").arg(flex.id));
+                // 无附着时仍能检查自由模态，运动求解会在生成缩减输入时报告缺少接口。
+                if (centers.empty()) continue;
 
                 const auto nearest = [&](const Vector3d& p, const QJsonObject& object, const QString& field) {
                     const QString overrideKey = field + "InterfaceIndex";
@@ -1282,121 +1293,6 @@ namespace MxMotionExt
                     }
                 }
 
-                auto bodyDefinitions = data.value("bodies").toArray();
-                const auto velocity = parseVec3(originalDefinition.value("initialVelocity"));
-                const auto angular = parseVec3(originalDefinition.value("initialAngularVelocity"));
-                const Eigen::Vector3d omega(angular[0] * 3.14159265358979323846 / 180.0,
-                                            angular[1] * 3.14159265358979323846 / 180.0,
-                                            angular[2] * 3.14159265358979323846 / 180.0);
-                for (std::size_t i = 0; i < centers.size(); ++i) {
-                    if (i == 0) {
-                        flex.interfaceBodyIds.push_back(flex.bodyId);
-                        continue;
-                    }
-                    PreparedBody port = original;
-                    port.body.id = nextBodyId++;
-                    port.body.fixed = false;
-                    port.body.partId = -1;
-                    port.body.name = QStringLiteral("%1 / 接口 %2").arg(original.body.name).arg(i + 1);
-                    port.properties.centerMm = centers[i];
-                    input.bodies.push_back(port);
-                    flex.interfaceBodyIds.push_back(port.body.id);
-
-                    auto source = originalDefinition;
-                    source["id"] = port.body.id;
-                    source["name"] = port.body.name;
-                    source["isFixed"] = false;
-                    source["geoEntityIds"] = QJsonArray{};
-                    source["geoEntityNames"] = QJsonArray{};
-                    source["centerOfMass"] = pointObject(centers[i]);
-                    const Eigen::Vector3d r(centers[i][0] - original.properties.centerMm[0],
-                                            centers[i][1] - original.properties.centerMm[1],
-                                            centers[i][2] - original.properties.centerMm[2]);
-                    const auto induced = omega.cross(r);
-                    source["initialVelocity"] = pointObject({velocity[0] + induced[0], velocity[1] + induced[1], velocity[2] + induced[2]});
-                    source["internalFlexPortOf"] = flex.id;
-                    source["internalFlexPortIndex"] = static_cast<int>(i);
-                    bodyDefinitions.append(source);
-                }
-                data["bodies"] = bodyDefinitions;
-
-                for (int i = 0; i < joints.size(); ++i) {
-                    auto o = joints[i].toObject();
-                    const auto found = jointPort.find(o.value("id").toInt(-1));
-                    if (found == jointPort.end()) continue;
-                    for (const auto* key : {"actionBodyId", "baseBodyId"})
-                        if (o.value(key).toInt(-1) == flex.bodyId)
-                            o[key] = flex.interfaceBodyIds[found->second];
-                    joints[i] = o;
-                }
-                data["joints"] = joints;
-
-                const std::map<QString, std::vector<std::pair<QString, QString>>> endpoints{
-                    {"markers", {{"bodyId", "localPosition"}}},
-                    {"vectorForces", {{"bodyId", "actionPoint"}, {"baseBodyId", "actionPoint"}}},
-                    {"springs", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
-                    {"scalarForces", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
-                    {"scalarTorques", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
-                    {"tensionCables", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
-                    {"softStops", {{"bodyIId", "localI"}, {"bodyJId", "localJ"}}},
-                    {"threePointForces", {{"bodyIId", "localI"}, {"originBodyId", "localOrigin"}, {"targetBodyId", "localTarget"}}},
-                    {"threePointTorques", {{"bodyIId", "localI"}, {"originBodyId", "localOrigin"}, {"targetBodyId", "localTarget"}}}
-                };
-                for (const auto& collection : endpoints) {
-                    auto values = data.value(collection.first).toArray();
-                    for (int i = 0; i < values.size(); ++i) {
-                        auto o = values[i].toObject();
-                        if (!o.value("enabled").toBool(true)) continue;
-                        for (const auto& field : collection.second) {
-                            if (o.value(field.first).toInt(-1) == flex.bodyId) {
-                                const int port = nearest(parseVec3(o.value(field.second)), o, field.first);
-                                o[field.first] = flex.interfaceBodyIds[port];
-                            }
-                        }
-                        values[i] = o;
-                    }
-                    if (data.contains(collection.first))
-                        data[collection.first] = values;
-                }
-
-                auto sensors = data.value("sensors").toArray();
-                for (int i = 0; i < sensors.size(); ++i) {
-                    auto sensor = sensors[i].toObject();
-                    const auto routePoint = [&](QJsonObject& object, const QString& bodyField, const QString& pointField) {
-                        if (object.value(bodyField).toInt(-1) != flex.bodyId) return;
-                        auto p = parseVec3(object.value(pointField));
-                        for (int d = 0; d < 3; ++d) p[d] += original.properties.centerMm[d];
-                        const int port = nearest(p, object, bodyField);
-                        object[bodyField] = flex.interfaceBodyIds[port];
-                        const auto& center = port == 0 ? original.properties.centerMm : centers[port];
-                        for (int d = 0; d < 3; ++d) p[d] -= center[d];
-                        object[pointField] = pointObject(p);
-                    };
-                    const auto type = sensor.value("sensorType").toString();
-                    if (type == "Distance") {
-                        for (const auto* key : {"pointA", "pointB"}) {
-                            auto point = sensor.value(key).toObject();
-                            routePoint(point, "bodyId", "localPos");
-                            sensor[key] = point;
-                        }
-                    }
-                    if (type == "BodyDisplacement" || type == "BodyVelocity" || type == "BodyAcceleration")
-                        routePoint(sensor, "targetBodyId", "referencePoint");
-                    for (const auto* field : {"referenceBodyId", "bodyAId", "bodyBId", "axisBodyId"}) {
-                        if (sensor.value(field).toInt(-1) == flex.bodyId) {
-                            const int port = sensor.value(QString::fromLatin1(field) + "InterfaceIndex").toInt(0);
-                            if (port >= 0 && port < static_cast<int>(centers.size()))
-                                sensor[field] = flex.interfaceBodyIds[port];
-                        }
-                    }
-                    sensors[i] = sensor;
-                }
-                if (data.contains("sensors"))
-                    data["sensors"] = sensors;
-
-                geometry.diagnostics.append(QStringLiteral("自动柔性体 %1 使用 %2 个独立接口和共回转 tetra4 全有限元求解。")
-                                                .arg(flex.id).arg(centers.size()));
-                input.document.root["motionData"] = data;
             }
         }
     } // namespace
@@ -1410,6 +1306,25 @@ namespace MxMotionExt
     {
         try {
             syncRecordToDocument(model, rec);
+            // 按需将内存内嵌资产释放到临时资产目录，确保外部清理临时目录或加载 .mxmotion 后求解零丢失
+            if (!rec.embeddedAssets.isEmpty()) {
+                if (!rec.extDoc.projectAssetDirectory || !rec.extDoc.projectAssetDirectory->isValid())
+                    rec.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
+                if (rec.extDoc.projectAssetDirectory->isValid()) {
+                    for (auto it = rec.embeddedAssets.constBegin(); it != rec.embeddedAssets.constEnd(); ++it) {
+                        const QString existingPath = rec.extDoc.assetPath(it.key());
+                        if (!existingPath.isEmpty() && QFileInfo::exists(existingPath))
+                            continue;
+                        const QString target = QDir(rec.extDoc.projectAssetDirectory->path()).filePath(QFileInfo(it.key()).fileName());
+                        QFile out(target);
+                        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                            out.write(it.value());
+                            out.close();
+                            rec.extDoc.projectAssetNames.insert(QFileInfo(it.key()).fileName());
+                        }
+                    }
+                }
+            }
             const auto& document = rec.extDoc;
 
             QStringList issues;
@@ -1755,7 +1670,10 @@ namespace MxMotionExt
         }
 
         for (const auto& source : result.flexBodies) {
-            const QString col = source.modalBasis.kind == "MNF" ? "importedMnfBodies" : "autoFlexBodies";
+            const auto autoSource = rec.extDoc.entity("autoFlexBodies", source.flexId);
+            const bool ownAuto = autoSource.value("enabled").toBool(true)
+                && autoSource.value("targetBodyId").toInt(-1) == source.bodyId;
+            const QString col = source.modalBasis.kind == "MNF" && !ownAuto ? "importedMnfBodies" : "autoFlexBodies";
             mMotionFlexBodyData f;
             f.m_bodyId = source.bodyId;
             f.m_name = rec.extDoc.entity(col, source.flexId).value("name").toString();

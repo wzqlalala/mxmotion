@@ -76,6 +76,8 @@ public:
 
     // CRATIO 为各阶阻尼比；未指定时按 Adams 的频率分段默认值计算。
     void SetModalDampingRatio(double ratio);
+    // 弹性坐标的瑞利阻尼 C = alpha*M + beta*K，系数分别使用模型时间的倒数和模型时间。
+    void SetModalRayleighDamping(double alpha, double beta);
     // time_unit_seconds 表示一个模型时间单位对应的秒数，默认阻尼阈值按 Hz 判断。
     void UseAdamsDefaultModalDamping(double time_unit_seconds = 1.0);
 

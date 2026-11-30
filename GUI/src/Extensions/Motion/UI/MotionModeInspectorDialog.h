@@ -40,4 +40,12 @@ namespace MxMotionExt
                                                         double modalDampingRatio = 0.02,
                                                         const QString& preferredName = {},
                                                         QString* outError = nullptr);
+
+    int activateExportedMnfWithDamping(ModelData::mModelData* model, int targetBodyId,
+                                      const QString& mnfPath, const QJsonObject& damping,
+                                      const QString& preferredName, QString* outError,
+                                      const QJsonObject& exportedBindings = {});
+
+    // 解析 MNF 资产磁盘路径（支持相对资产路径及 .mxmotion 内嵌二进制资产按需释放恢复）
+    MX_EXT_MOTION_EXPORT QString resolveMnfAssetOnDisk(MotionModelRecord& rec, const QString& rawRef);
 }

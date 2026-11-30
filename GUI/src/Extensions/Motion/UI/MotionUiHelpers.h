@@ -11,6 +11,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QEvent>
 #include <QFile>
@@ -94,6 +95,15 @@ namespace MxMotionExt
     {
         double v = fallback;
         return evalMotionCalcEdit(edit, v, false) ? v : fallback;
+    }
+
+    inline void makeComboCompactShrinkable(QComboBox* cmb, int minChars = 4)
+    {
+        if (!cmb)
+            return;
+        cmb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        cmb->setMinimumContentsLength(std::max(1, minChars));
+        cmb->setMinimumWidth(56);
     }
 
     inline void styleMotionPrimaryButton(QPushButton* btn, bool sizeToText = false)
@@ -361,6 +371,9 @@ namespace MxMotionExt
         styleMotionSecondaryButton(addBtn);
         styleMotionSecondaryButton(delBtn);
         styleMotionSecondaryButton(pasteBtn);
+        addBtn->setMinimumWidth(42);
+        delBtn->setMinimumWidth(42);
+        pasteBtn->setMinimumWidth(42);
         row1->addWidget(addBtn, 1);
         row1->addWidget(delBtn, 1);
         row1->addWidget(pasteBtn, 1);
@@ -417,6 +430,8 @@ namespace MxMotionExt
             auto* expBtn = new QPushButton(QStringLiteral("导出CSV…"), owner);
             styleMotionSecondaryButton(impBtn);
             styleMotionSecondaryButton(expBtn);
+            impBtn->setMinimumWidth(52);
+            expBtn->setMinimumWidth(52);
             row2->addWidget(impBtn, 1);
             row2->addWidget(expBtn, 1);
             wrap->addLayout(row2);

@@ -3,6 +3,7 @@
 #pragma execution_character_set("utf-8")
 
 #include <QString>
+#include <vector>
 
 namespace mMotionFlexBridge {
 struct FlexInput;
@@ -28,6 +29,7 @@ namespace mMotionFlexMxExport {
 bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err);
 
 // 保持已准备的接口连接，供导出与多体求解使用同一选区。
-bool exportPreparedMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err);
+bool exportPreparedMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err,
+                            std::vector<int>* writtenMasterIds = nullptr);
 
 }  // namespace mMotionFlexMxExport

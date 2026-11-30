@@ -76,6 +76,9 @@ namespace MechMainWindow
             auto refreshNow = [w = QPointer<QWidget>(self)]() {
                 if (!w)
                     return;
+                if (w->layout())
+                    w->layout()->activate();
+                w->updateGeometry();
                 for (QWidget* p = w->parentWidget(); p != nullptr; p = p->parentWidget())
                 {
                     if (auto* fold = qobject_cast<FoldSection*>(p))
@@ -90,25 +93,29 @@ namespace MechMainWindow
     mMotionExprBuilderWidget::mMotionExprBuilderWidget(QWidget* parent)
         : QWidget(parent)
     {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
         QVBoxLayout* mainLay = new QVBoxLayout(this);
-        mainLay->setContentsMargins(0, 0, 0, 4);
-        mainLay->setSpacing(3);
+        mainLay->setContentsMargins(0, 2, 0, 6);
+        mainLay->setSpacing(4);
 
         // ---- 表达式编辑区 ----
         m_edit = new QPlainTextEdit();
         m_edit->setPlaceholderText(QStringLiteral("例如: 10*sin(2*pi*t)"));
         m_edit->setToolTip(QStringLiteral("支持 + - * / ^ ( ) 与内置函数组合，自变量 t 为时间（s）"));
         m_edit->setFixedHeight(64);
-        m_edit->setMinimumWidth(80);
+        m_edit->setMinimumWidth(60);
         mainLay->addWidget(m_edit);
 
         // ---- 校验状态 ----
         m_lblStatus = new QLabel(QStringLiteral(""));
         m_lblStatus->setWordWrap(true);
+        m_lblStatus->setMinimumWidth(0);
+        m_lblStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
         mainLay->addWidget(m_lblStatus);
 
         // ---- 函数目录行（两行紧凑排布，适配窄参数停靠栏） ----
         m_cmbCategory = new QComboBox();
+        MxMotionExt::makeComboCompactShrinkable(m_cmbCategory, 4);
         for (const auto& cat : Catalog())
             m_cmbCategory->addItem(QString::fromUtf8(cat.name));
         mainLay->addWidget(m_cmbCategory);
@@ -117,7 +124,7 @@ namespace MechMainWindow
         catLay->setContentsMargins(0, 0, 0, 0);
         catLay->setSpacing(4);
         m_cmbFunction = new QComboBox();
-        m_cmbFunction->setMinimumWidth(60);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbFunction, 4);
         m_btnInsert = new QPushButton(QStringLiteral("插入"));
         MxMotionExt::styleMotionSecondaryButton(m_btnInsert);
         m_btnInsert->setFixedWidth(48);
@@ -134,6 +141,8 @@ namespace MechMainWindow
             const QString op = ops[i];
             QPushButton* btn = new QPushButton(op);
             MxMotionExt::styleMotionSecondaryButton(btn);
+            btn->setMinimumWidth(26);
+            btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
             connect(btn, &QPushButton::clicked, this, [this, op]() {
                 insertAtCursor(op, 0);
                 });
@@ -144,6 +153,7 @@ namespace MechMainWindow
         // ---- 预览 ----
         m_btnPreview = new QPushButton(QStringLiteral("预览曲线"));
         MxMotionExt::styleMotionSecondaryButton(m_btnPreview);
+        m_btnPreview->setMinimumWidth(64);
         mainLay->addWidget(m_btnPreview);
 
         // ---- 信号 ----

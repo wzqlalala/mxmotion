@@ -161,7 +161,7 @@ class MotionStateDelta : public MotionVectorDynamic<double> {
 
     /// Scale this state by the given value.
     MotionStateDelta& operator *=(double factor) {
-        MotionVectorDynamic<>::operator*(factor);
+        MotionVectorDynamic<>::operator*=(factor);
         return *this;
     }
 

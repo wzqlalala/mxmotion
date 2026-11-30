@@ -58,6 +58,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTableWidget>
 #include <QTextStream>
 #include <QToolButton>
@@ -231,6 +232,7 @@ namespace MxMotionExt
                          : MxFunctions::mCalcLineEdit::CalcMode::Standard,
                 fold);
             edit->setObjectName(QStringLiteral("engine_") + key);
+            edit->setMinimumWidth(56);
             if (!unit.isEmpty())
                 edit->setUnit(unit);
             fold->addRow(label, edit);
@@ -258,14 +260,19 @@ namespace MxMotionExt
         {
             ModelData::mModelData* md = nullptr;
             MotionModelRecord* rec = currentSyncedRecord(&md);
-            const QString currentVal = rec ? rec->extDoc.entity(collection, id).value(key).toString(fallback) : fallback;
+            const QString currentVal = (rec && id >= 0)
+                                           ? rec->extDoc.entity(collection, id).value(key).toString(fallback)
+                                           : fallback;
             auto* combo = new QComboBox(fold);
             combo->setObjectName(QStringLiteral("engine_") + key);
+            makeComboCompactShrinkable(combo, 4);
             for (const auto& item : items)
                 combo->addItem(QString::fromUtf8(item.first), QLatin1String(item.second));
             combo->setCurrentIndex(std::max(0, combo->findData(currentVal)));
             fold->addRow(title, combo);
             QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), fold, [=] {
+                if (id < 0 || (collection == "autoFlexBodies" && key == "interfaceMode"))
+                    return;
                 ModelData::mModelData* liveMd = nullptr;
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                 {
@@ -1161,38 +1168,6 @@ namespace MxMotionExt
         }
         panelLayout->insertWidget(insertPos, container);
 
-        if (id < 0 && collection == QLatin1String("autoFlexBodies"))
-        {
-            auto* fold = addExtensionSection(container, QStringLiteral("接口耦合与模态检查"));
-            auto* mode = new QComboBox(fold);
-            mode->setObjectName(QStringLiteral("mxAutoFlexInterfaceModeCombo"));
-            mode->addItem(QStringLiteral("共用参考体 (Craig-Bampton)"), QStringLiteral("SharedBody"));
-            mode->addItem(QStringLiteral("独立接口 (共回转全有限元)"), QStringLiteral("Independent"));
-            const QString pendingMode = panel->property("mxPendingInterfaceMode").toString();
-            const int initIdx = mode->findData(pendingMode.isEmpty() ? QStringLiteral("SharedBody") : pendingMode);
-            mode->setCurrentIndex(initIdx >= 0 ? initIdx : 0);
-            panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
-            fold->addRow(QStringLiteral("接口方式:"), mode);
-            const auto updatePendingHelp = [=] {
-                const bool independent = mode->currentData().toString() == QLatin1String("Independent");
-                panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
-                mode->setToolTip(independent
-                    ? QStringLiteral("独立接口采用共回转全有限元网格，各接口之间可真实弹性变形；点击“确定”生成网格后可配置分组。")
-                    : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减；点击“确定”生成网格后可三维预览模态振型。"));
-            };
-            QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
-                if (mode->currentData().toString() != QLatin1String("Independent")) {
-                    if (auto* modeSpin = panel->findChild<QSpinBox*>(QStringLiteral("mxAutoFlexModeCount"))) {
-                        if (modeSpin->value() < 8)
-                            modeSpin->setValue(10);
-                    }
-                }
-                updatePendingHelp();
-            });
-            updatePendingHelp();
-            return;
-        }
-
         auto* bus = MotionWorkbenchSignals::instance();
 
         if (collection == QLatin1String("scenarios"))
@@ -1239,6 +1214,14 @@ namespace MxMotionExt
             auto* mnfIntCmb = addExtChoice(projFold, collection, id, QStringLiteral("mnfIntegratorType"), QStringLiteral("柔体积分器:"),
                                            {{"HHT 自适应积分", "HHT"}, {"线性化隐式欧拉", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
             mnfIntCmb->setToolTip(QStringLiteral("外部 MNF 柔性体积分器：HHT 自适应二阶积分或闭环稳健的线性化隐式欧拉积分。"));
+            auto* mnfStep = addExtNumber(projFold, collection, id, QStringLiteral("mnfMaxInternalStep"),
+                                         QStringLiteral("最大内部步长:"), 0.002, true, QStringLiteral("s"));
+            mnfStep->setToolTip(QStringLiteral("每个结果输出间隔内采用此步长上限进行 HHT 积分。"));
+            const auto updateMnfStep = [mnfIntCmb, mnfStep] {
+                mnfStep->setEnabled(mnfIntCmb->currentData().toString() == QLatin1String("HHT"));
+            };
+            QObject::connect(mnfIntCmb, qOverload<int>(&QComboBox::currentIndexChanged), mnfStep, updateMnfStep);
+            updateMnfStep();
             addExtChoice(projFold, collection, id, QStringLiteral("independentPositionProjection"), QStringLiteral("接口投影权重:"),
                          {{"质量加权", "MASS"}, {"质量 + 刚度加权", "MASS_STIFFNESS"}}, QStringLiteral("MASS"));
 
@@ -1577,10 +1560,26 @@ namespace MxMotionExt
         else if (collection == QLatin1String("autoFlexBodies"))
         {
             auto* fold = addExtensionSection(container, QStringLiteral("接口耦合与模态检查"));
+            const QString initModeFallback = (id < 0 && !panel->property("mxPendingInterfaceMode").toString().isEmpty())
+                                                 ? panel->property("mxPendingInterfaceMode").toString()
+                                                 : QStringLiteral("SharedBody");
             auto* mode = addExtChoice(fold, collection, id, QStringLiteral("interfaceMode"), QStringLiteral("接口方式:"),
-                                      {{"共用参考体 (Craig-Bampton)", "SharedBody"}, {"独立接口 (共回转全有限元)", "Independent"}},
-                                      QStringLiteral("SharedBody"));
+                                      {{"共用参考体 (Craig-Bampton)", "SharedBody"}, {"独立接口 (Craig-Bampton)", "Independent"}},
+                                      initModeFallback);
             mode->setObjectName(QStringLiteral("mxAutoFlexInterfaceModeCombo"));
+            if (id < 0)
+            {
+                const QString pend = panel->property("mxPendingInterfaceMode").toString();
+                if (!pend.isEmpty())
+                {
+                    const int pIdx = mode->findData(pend);
+                    if (pIdx >= 0)
+                    {
+                        const QSignalBlocker bm(mode);
+                        mode->setCurrentIndex(pIdx);
+                    }
+                }
+            }
             auto* groupsBtn = new QPushButton(QStringLiteral("设置运动副接口分组…"), fold);
             groupsBtn->setToolTip(QStringLiteral("为连接此柔性体的运动副手动划分独立接口组；留空自动按各副点分组。"));
             styleMotionSecondaryButton(groupsBtn);
@@ -1591,30 +1590,48 @@ namespace MxMotionExt
             styleMotionSecondaryButton(inspectBtn);
             fold->addRow(inspectBtn);
 
-            QObject::connect(groupsBtn, &QPushButton::clicked, container, [=] { editAutoFlexInterfaceGroupsDialog(panel, id); });
-            QObject::connect(inspectBtn, &QPushButton::clicked, container, [=] { inspectAutoFlexModesInteractive(panel, id); });
+            QPointer<QWidget> panelGuard(panel);
+            QObject::connect(groupsBtn, &QPushButton::clicked, container, [panelGuard] {
+                QTimer::singleShot(0, panelGuard, [panelGuard] {
+                    if (!panelGuard)
+                        return;
+                    QMetaObject::invokeMethod(panelGuard.data(), "slot_save");
+                    if (!panelGuard || !panelGuard->property("mxLastSaveOk").toBool())
+                        return;
+                    const int savedId = panelGuard->property("mxSavedAutoFlexId").toInt();
+                    if (savedId >= 0)
+                        editAutoFlexInterfaceGroupsDialog(panelGuard.data(), savedId);
+                });
+            });
+            QObject::connect(inspectBtn, &QPushButton::clicked, container, [panelGuard] {
+                QTimer::singleShot(0, panelGuard, [panelGuard] {
+                    if (!panelGuard)
+                        return;
+                    QMetaObject::invokeMethod(panelGuard.data(), "slot_save");
+                    const bool saveOk = panelGuard && panelGuard->property("mxLastSaveOk").toBool();
+                    const int savedId = panelGuard ? panelGuard->property("mxSavedAutoFlexId").toInt() : -1;
+                    if (!saveOk || savedId < 0)
+                        return;
+                    inspectAutoFlexModesInteractive(panelGuard.data(), savedId);
+                });
+            });
 
             const auto updateFlexExt = [=] {
                 const bool independent = mode->currentData().toString() == QLatin1String("Independent");
+                panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
                 groupsBtn->setVisible(independent);
                 mode->setToolTip(independent
-                    ? QStringLiteral("独立接口采用共回转全有限元网格，各接口之间可真实弹性变形；每片至少需 3 个不共线节点。")
-                    : QStringLiteral("共用参考体采用 Craig-Bampton 固定接口模态缩减（6 + M 自由度高速求解）。"));
+                    ? QStringLiteral("每个接口保留独立的运动与受力。使用与导出 MNF 相同的网格、附着和模态缩减。")
+                    : QStringLiteral("所有附着区连接同一个刚性参考体，使用固定接口模态缩减。"));
                 fold->refreshLayout();
             };
             QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
-                if (mode->currentData().toString() != QLatin1String("Independent")) {
-                    if (auto* modeSpin = panel->findChild<QSpinBox*>(QStringLiteral("mxAutoFlexModeCount"))) {
-                        if (modeSpin->value() < 8)
-                            modeSpin->setValue(10);
-                    }
-                }
                 updateFlexExt();
             });
             updateFlexExt();
         }
 
-        if (QStringList{"scenarios", "drives", "sensors", "controllers", "autoFlexBodies"}.contains(collection))
+        if (id >= 0 && QStringList{"scenarios", "drives", "sensors", "controllers", "autoFlexBodies"}.contains(collection))
         {
             auto* fold = addExtensionSection(container, QStringLiteral("参数告警"));
             auto* status = new QLabel(fold);
@@ -1628,8 +1645,6 @@ namespace MxMotionExt
                     return;
                 const auto row = liveRec->extDoc.entity(collection, id);
                 QString issue = MotionOcc::nativeTypedRecordIssue(row, collection, liveRec->extDoc);
-                if (collection == QLatin1String("autoFlexBodies") && row.value("interfaceMode").toString() == QLatin1String("Independent") && row.value("dampingType").toInt() == 1)
-                    issue = QStringLiteral("独立接口全有限元不支持模态阻尼比，请改选无阻尼或瑞利阻尼。");
                 const bool hasIssue = !issue.isEmpty();
                 fold->setVisible(hasIssue);
                 if (hasIssue && status->text() != issue)
@@ -1976,6 +1991,7 @@ namespace MxMotionExt
             auto* baseSec = new FoldSection(QStringLiteral("基础信息"), m_bodyContainer);
 
             auto* bodyCombo = new QComboBox(baseSec);
+            makeComboCompactShrinkable(bodyCombo, 4);
             bodyCombo->setToolTip(QStringLiteral("选择承载该 MNF 柔性体的可动运动体；启用时同运动体的自动柔性体自动停用\n") + mnfTip);
             bodyCombo->addItem(QStringLiteral("未选择"), -1);
             for (const auto& bv : doc.collection("bodies")) {
@@ -2000,7 +2016,23 @@ namespace MxMotionExt
             dampSpin->setRange(0.0, 2.0);
             dampSpin->setValue(row.value("modalDampingRatio").toDouble(0.02));
             dampSpin->setToolTip(QStringLiteral("各阶模态常数临界阻尼比 ζ（默认 0.02）"));
-            modalSec->addRow(new PanelLabel(QStringLiteral("模态阻尼比:")), dampSpin);
+            const bool rayleigh = row.contains("rayleighMass") || row.contains("rayleighStiffness");
+            std::array<QDoubleSpinBox*, 2> rayFields{};
+            if (rayleigh) {
+                dampSpin->hide();
+                for (int i=0; i<2; ++i) {
+                    auto* field = new QDoubleSpinBox(modalSec);
+                    field->setButtonSymbols(QAbstractSpinBox::NoButtons);
+                    field->setDecimals(12);
+                    field->setRange(0.0, 1e12);
+                    field->setKeyboardTracking(false);
+                    field->setValue(row.value(i == 0 ? "rayleighMass" : "rayleighStiffness").toDouble());
+                    modalSec->addRow(new PanelLabel(i == 0 ? QStringLiteral("质量系数 α (s⁻¹):") : QStringLiteral("刚度系数 β (s):")), field);
+                    rayFields[i] = field;
+                }
+            } else {
+                modalSec->addRow(new PanelLabel(QStringLiteral("模态阻尼比:")), dampSpin);
+            }
 
             auto* quadChk = new QCheckBox(QStringLiteral("启用二阶不变量 (INVAR5/9)"), modalSec);
             quadChk->setChecked(row.value("quadraticInvariants").toBool(false));
@@ -2020,6 +2052,7 @@ namespace MxMotionExt
                     sp[i]->setButtonSymbols(QAbstractSpinBox::NoButtons);
                     sp[i]->setDecimals(3);
                     sp[i]->setRange(-lim, lim);
+                    sp[i]->setMinimumWidth(40);
                     sp[i]->setKeyboardTracking(false);
                     sp[i]->setValue(i < arr.size() ? arr[i].toDouble() : 0.0);
                     sp[i]->setToolTip(unitTip);
@@ -2051,7 +2084,7 @@ namespace MxMotionExt
                 }
             };
 
-            auto commitMnfFields = [this, bindId, bodyCombo, enChk, dampSpin, quadChk, trRow, euRow, refreshPreview](bool bodyChanged) {
+            auto commitMnfFields = [this, bindId, bodyCombo, enChk, dampSpin, rayFields, quadChk, trRow, euRow, refreshPreview](bool bodyChanged) {
                 ModelData::mModelData* liveMd = nullptr;
                 auto* liveRec = currentSyncedRecord(&liveMd);
                 if (!liveRec || !liveMd)
@@ -2067,7 +2100,12 @@ namespace MxMotionExt
                 next["targetBodyId"] = selBody;
                 next["enabled"] = enabledNow;
                 next["useCustomModalDamping"] = true;
-                next["modalDampingRatio"] = dampSpin->value();
+                if (rayFields[0]) {
+                    next["rayleighMass"] = rayFields[0]->value();
+                    next["rayleighStiffness"] = rayFields[1]->value();
+                } else {
+                    next["modalDampingRatio"] = dampSpin->value();
+                }
                 next["quadraticInvariants"] = quadChk->isChecked();
                 next["referenceTranslationMm"] = QJsonArray{tr[0], tr[1], tr[2]};
                 next["referenceEuler321Deg"] = QJsonArray{eu[0], eu[1], eu[2]};
@@ -2075,7 +2113,7 @@ namespace MxMotionExt
                 if (bodyChanged && selBody >= 0) {
                     MotionOcc::RigidFlexResult preview;
                     QString pErr;
-                    const QString pPath = liveRec->extDoc.assetPath(next.value("mnfFile").toString());
+                    const QString pPath = resolveMnfAssetOnDisk(*liveRec, next.value("mnfFile").toString());
                     if (MotionOcc::readMnfModePreview(pPath, preview, pErr)) {
                         QJsonObject autoBind;
                         for (const auto& jv : liveRec->extDoc.collection("joints")) {
@@ -2103,6 +2141,8 @@ namespace MxMotionExt
 
             connect(bodyCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitMnfFields](int) { commitMnfFields(true); });
             connect(enChk, &QCheckBox::toggled, m_bodyContainer, [commitMnfFields](bool) { commitMnfFields(false); });
+            for (auto* field : rayFields)
+                if (field) connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [commitMnfFields](double) { commitMnfFields(false); });
             connect(dampSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [commitMnfFields](double) { commitMnfFields(false); });
             connect(quadChk, &QCheckBox::toggled, m_bodyContainer, [commitMnfFields](bool) { commitMnfFields(false); });
             for (int i = 0; i < 3; ++i) {
@@ -2172,6 +2212,7 @@ namespace MxMotionExt
                          : MxFunctions::mCalcLineEdit::CalcMode::Standard,
                 m_bodyContainer);
             edit->setObjectName(QStringLiteral("native_") + key);
+            edit->setMinimumWidth(56);
             if (!unit.isEmpty())
                 edit->setUnit(unit);
             target->addRow(new PanelLabel(label), edit);
@@ -2195,6 +2236,7 @@ namespace MxMotionExt
         const auto addRefCombo = [&](QFormLayout* target, const QString& key, const QString& refCollection, const QString& label, const QString& emptyLabel = QStringLiteral("大地")) {
             auto* combo = new QComboBox(m_bodyContainer);
             combo->setObjectName(QStringLiteral("native_") + key);
+            makeComboCompactShrinkable(combo, 4);
             combo->addItem(emptyLabel, -1);
             for (const auto& v : doc.collection(refCollection))
             {
@@ -2221,6 +2263,7 @@ namespace MxMotionExt
         const auto addEnumCombo = [&](QFormLayout* target, const QString& key, const QString& label, bool readOnlyType = false) {
             auto* combo = new QComboBox(m_bodyContainer);
             combo->setObjectName(QStringLiteral("native_") + key);
+            makeComboCompactShrinkable(combo, 4);
             for (const auto& opt : enumChoicesForKey(key))
                 combo->addItem(extendedEnumLabel(opt), opt);
             const QString cur = row.value(key).toString();

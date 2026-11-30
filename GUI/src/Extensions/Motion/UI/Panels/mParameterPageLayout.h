@@ -20,18 +20,16 @@ namespace MechMainWindow
 
         QSize sizeHint() const override
         {
-            auto hint = QStackedLayout::sizeHint();
             if (const auto* page = itemAt(currentIndex()))
-                hint.setHeight(page->sizeHint().height());
-            return hint;
+                return page->sizeHint();
+            return QStackedLayout::sizeHint();
         }
 
         QSize minimumSize() const override
         {
-            auto minimum = QStackedLayout::minimumSize();
             if (const auto* page = itemAt(currentIndex()))
-                minimum.setHeight(page->minimumSize().height());
-            return minimum;
+                return page->minimumSize();
+            return QStackedLayout::minimumSize();
         }
 
         bool hasHeightForWidth() const override

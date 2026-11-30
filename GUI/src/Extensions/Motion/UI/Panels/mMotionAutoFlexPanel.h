@@ -41,7 +41,7 @@ namespace MechMainWindow {
         mMotionAutoFlexPanel(QWidget* parent = Q_NULLPTR);
         ~mMotionAutoFlexPanel();
 
-        void newMotionAutoFlexPanel();
+        void newMotionAutoFlexPanel(int preferredBodyId = -1);
         void editMotionAutoFlexPanel(int id);
         void uneditMotionAutoFlexPanel();
         /*
@@ -54,9 +54,9 @@ namespace MechMainWindow {
 
     private:
         void updateUIFromData();
-        void refreshBodyList();
+        void refreshBodyList(int keepBodyId = -1);
         void refreshMaterialList();
-        void launchMnfSolver(const QString& mxPath, const QJsonObject& original, const QJsonObject& definition);   //【MNF 一键】mx→结构求解器→mnf
+        void launchMnfSolver(const QString& mxPath, const QJsonObject& definition);   //【MNF 一键】mx→结构求解器→mnf
         //【附着节点】拾取控件读写：控件中全局节点 ID 集合 / ID 列表回显控件
         std::set<int> attachNodeIdsFromWidget() const;
         void showAttachNodesInWidget(const std::vector<int>& globalIds);
@@ -140,6 +140,8 @@ namespace MechMainWindow {
         QMetaObject::Connection conn_geo;
 
         //【MNF 一键】结构求解器进程（mx→mnf；空=空闲。面板为常驻单例，进程随面板析构）
+        QPushButton* m_btnExportMx = nullptr;
+        QToolButton* m_btnClearAttach = nullptr;
         QProcess* m_mnfProc = nullptr;
         QString m_mnfMxPath;   //当前求解对应的 mx 全路径（完成后在其目录找 mnf）
         int m_mnfModelId = -1;
@@ -147,6 +149,7 @@ namespace MechMainWindow {
         double m_mnfModalDampingRatio = 0.02;
         QString m_mnfPreferredName;
         bool m_userToggledEnabled = false;
+        bool m_suppressAutoReenableOnSave = false;
         bool m_inAttachNodePickMode = false;
         std::set<int> m_tempHiddenGeoParts;
         std::set<int> m_tempShownMeshParts;

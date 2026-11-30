@@ -31,6 +31,8 @@
 #include "mAppConfiguration.h"
 #include "mFramelessMessageBox.h"
 #include "mGlobalSignals.h"
+#include "mMaterialBase.h"
+#include "mMaterialManager.h"
 #include "mMechGlobalSignals.h"
 #include "mMechMainWindow.h"
 #include "mRibbonButton.h"
@@ -2026,11 +2028,36 @@ namespace MxMotionExt
                             hub->openEditBody(boundBodyId);
                             emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("体定义"));
                         });
-                        QAction* actFlex = menu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("创建自动柔性体…"));
-                        QObject::connect(actFlex, &QAction::triggered, menu, [hub] {
-                            hub->openNewAutoFlex();
-                            emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("柔性体"));
-                        });
+                        auto* boundBody = rec.bodies.getData(boundBodyId);
+                        if (boundBody && !boundBody->getIsFixed())
+                        {
+                            int existingFlexId = -1;
+                            for (int fid : rec.autoFlexes.getAllIDs())
+                            {
+                                if (MechMainWindow::mMotionRefMap::get(
+                                        MxFunctions::Physical_MotionAutoFlex, fid, MxFunctions::Physical_MotionBody) == boundBodyId)
+                                {
+                                    existingFlexId = fid;
+                                    break;
+                                }
+                            }
+                            if (existingFlexId >= 0)
+                            {
+                                QAction* actFlex = menu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("编辑自动柔性体…"));
+                                QObject::connect(actFlex, &QAction::triggered, menu, [hub, existingFlexId] {
+                                    hub->openEditAutoFlex(existingFlexId);
+                                    emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("柔性体"));
+                                });
+                            }
+                            else
+                            {
+                                QAction* actFlex = menu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("创建自动柔性体…"));
+                                QObject::connect(actFlex, &QAction::triggered, menu, [hub, boundBodyId] {
+                                    hub->openNewAutoFlex(boundBodyId);
+                                    emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("柔性体"));
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -3059,6 +3086,8 @@ namespace MxMotionExt
                         if (row.value(k).toInt(-1) == deletedId)
                         {
                             row.insert(k, -1);
+                            if (targetCol == QLatin1String("importedMnfBodies") && k == QLatin1String("targetBodyId"))
+                                row.insert("enabled", false);
                             rowChanged = true;
                         }
                     }
@@ -3545,11 +3574,31 @@ namespace MxMotionExt
                         proxy->getMapRelationManager().clearMotionRole(
                             MxFunctions::Physical_MotionAutoFlex, newId, MxFunctions::Physical_MotionBody, MxFunctions::MapRelation_None);
                         extFields.remove("targetBodyId");
+                        extFields.remove("attachPoints");
+                        extFields.remove("attachGroups");
+                        extFields.remove("attachPointPositions");
+                        extFields.insert("enabled", false);
+                        if (auto* copiedAf = rec.autoFlexes.getData(newId))
+                        {
+                            copiedAf->setEnabled(false);
+                            copiedAf->setAttachPoints({});
+                            auto& matMgr = md->getManager<MaterialData::mMaterialManager>(MxFunctions::Physical_Material);
+                            if (auto oldMat = matMgr.getMaterialData(copiedAf->getMaterialId()))
+                            {
+                                const int newMatId = matMgr.createID();
+                                matMgr.AddMaterialData(readBaseMaterial(writeBaseMaterial(*oldMat), newMatId));
+                                copiedAf->setMaterialId(newMatId);
+                                extFields.insert("materialId", newMatId);
+                            }
+                        }
                     }
                     syncRecordToDocument(md, rec);
                     setRecordExtensionFields(md, rec, actualCol, newId, extFields);
                     populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
-                    mItemKey newKey{modelID, treeType, newId};
+                    mItemKey newKey;
+                    newKey._modelID = modelID;
+                    newKey._treeType = treeType;
+                    newKey._phyID = newId;
                     if (m_lastTreeModel)
                     {
                         if (auto* copiedItem = m_lastTreeModel->treeItemFromKey(newKey))
@@ -3569,11 +3618,15 @@ namespace MxMotionExt
                 if (actualCol == QLatin1String("importedMnfBodies"))
                 {
                     copyRow.insert("targetBodyId", -1);
+                    copyRow.insert("enabled", false);
                     copyRow.insert("jointBindings", QJsonObject{});
                 }
                 upsertExtendedEntity(md, rec, actualCol, copyRow);
                 populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
-                mItemKey newKey{modelID, treeType, newId};
+                mItemKey newKey;
+                newKey._modelID = modelID;
+                newKey._treeType = treeType;
+                newKey._phyID = newId;
                 if (m_lastTreeModel)
                 {
                     if (auto* copiedItem = m_lastTreeModel->treeItemFromKey(newKey))
@@ -3627,6 +3680,18 @@ namespace MxMotionExt
                 if (physType == MxFunctions::Physical_MotionBody)
                 {
                     rec.extDoc.bodyPartBindings.remove(id);
+                    // 清理自动柔性体对已删除运动体的绑定与启用状态
+                    for (int fid : rec.autoFlexes.getAllIDs())
+                    {
+                        if (MechMainWindow::mMotionRefMap::get(
+                                MxFunctions::Physical_MotionAutoFlex, fid, MxFunctions::Physical_MotionBody) == id)
+                        {
+                            MechMainWindow::mMotionRefMap::set(
+                                MxFunctions::Physical_MotionAutoFlex, fid, MxFunctions::Physical_MotionBody, MxFunctions::MapRelation_None, -1);
+                            if (auto* af = rec.autoFlexes.getData(fid))
+                                af->setEnabled(false);
+                        }
+                    }
                     // 清理距离传感器直接持有的 bodyId 成员引用
                     for (int sid : rec.sensors.getAllIDs())
                     {

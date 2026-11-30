@@ -91,7 +91,9 @@ namespace MechMainWindow
 
     MxFunctions::mCalcLineEdit* mMotionVectorForcePanel::makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode mode)
     {
-        return new MxFunctions::mCalcLineEdit(mode, this);
+        auto* le = new MxFunctions::mCalcLineEdit(mode, this);
+        le->setMinimumWidth(56);
+        return le;
     }
 
     void mMotionVectorForcePanel::buildUI()
@@ -107,6 +109,16 @@ namespace MechMainWindow
         buildScalarForceSection();
         buildScalarTorqueSection();
         buildThreePointForceSection();
+
+        for (QComboBox* cmb : { m_cmbLoadType, m_cmbBody, m_cmbDirectionMode, m_cmbBaseBody, m_cmbBaseOffset,
+                                m_cmbMagnitudeMode, m_cmbBodyJ, m_cmbScalarDirectionMode, m_cmbScalarInputMode,
+                                m_cmbTorqueAxisMode, m_cmbTorqueInputMode, m_cmbOriginBody, m_cmbTargetBody,
+                                m_cmbThreePointInputMode })
+        {
+            MxMotionExt::makeComboCompactShrinkable(cmb, 4);
+        }
+        if (m_spbTorqueMagnitude)
+            m_spbTorqueMagnitude->setMinimumWidth(56);
     }
 
     void mMotionVectorForcePanel::buildBasicSection()

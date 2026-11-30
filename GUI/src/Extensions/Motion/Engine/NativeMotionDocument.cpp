@@ -497,6 +497,7 @@ public:
             enumeration(object, "integratorType", {"EULER_IMPLICIT_LINEARIZED", "EULER_IMPLICIT_PROJECTED", "EULER_IMPLICIT",
                 "TRAPEZOIDAL", "TRAPEZOIDAL_LINEARIZED", "HHT", "HEUN", "RUNGEKUTTA45", "EULER_EXPLICIT", "LEAPFROG", "NEWMARK", "CUSTOM_INTEGRATOR"}, where);
             enumeration(object, "mnfIntegratorType", {"HHT", "EULER_IMPLICIT_LINEARIZED"}, where);
+            positive(object, "mnfMaxInternalStep", where);
             enumeration(object, "independentPositionProjection", {"MASS", "MASS_STIFFNESS"}, where);
             if (object.contains("positionAssemblyIterations")
                 && (!integer(object.value("positionAssemblyIterations"), 1) || object.value("positionAssemblyIterations").toInt() > 50))

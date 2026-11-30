@@ -24,9 +24,11 @@
 #include "mMotionCouplingGear.h"
 #include "mMotionCurvePanel.h"
 #include "mMotionExprBuilderWidget.h"
+#include "mMotionFlexBridge.h"
 #include "mMotionJointBasic.h"
 #include "mMotionJointSymbolHelper.h"
 #include "mMotionLoadImportPanel.h"
+#include "mMotionRefMap.h"
 #include "mMotionResultData.h"
 #include "mMotionScenario.h"
 #include "mMotionVectorForcePanel.h"
@@ -67,6 +69,7 @@
 #include <QDateTime>
 #include <QDialog>
 #include <QDir>
+#include <QDockWidget>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -88,6 +91,7 @@
 #include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QTableWidget>
+#include <QToolButton>
 #include <QTextStream>
 #include <QTimer>
 #include <QToolButton>
@@ -464,9 +468,10 @@ namespace MxMotionExt
         auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
         auto* treeView = MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree();
         const bool onlyF65 = qEnvironmentVariableIntValue("MXMOTION_QA_ONLY_F65") == 1;
+        const bool onlyFlex = qEnvironmentVariableIntValue("MXMOTION_QA_ONLY_FLEX") == 1;
         const QString fourbarStep = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step");
 
-        if (!onlyF65) {
+        if (!onlyF65 && !onlyFlex) {
         // =========================================================================
         // 模块一：工作台框架、文件交换与多模型管理 (F01 ~ F05)
         // =========================================================================
@@ -2102,10 +2107,10 @@ namespace MxMotionExt
             const int cbModes = (!resCb.flexBodies.empty()) ? resCb.flexBodies.front().modeCount : 0;
             record(QStringLiteral("F47"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("自动柔性体：共用参考体 (Craig-Bampton 在线降阶)"),
                    QStringLiteral("柔性体 -> 自动柔性体 (默认CB)"), QStringLiteral("旋转副悬臂梁在线CB模态缩减 (0.2s)"),
-                   QStringLiteral("新建默认选中共用参考体CB"), QStringLiteral("模态阶数=%1, 求解耗时=%2 ms, 输出帧=%3").arg(cbModes).arg(solCb).arg(resCb.frames.size()),
+                   QStringLiteral("已保存悬臂梁保留共用参考体CB"), QStringLiteral("模态阶数=%1, 求解耗时=%2 ms, 输出帧=%3").arg(cbModes).arg(solCb).arg(resCb.frames.size()),
                    solCb, okCb && cbModes >= 1 && resCb.frames.size() >= 50);
 
-            // F48: 自动柔性体 方式A2 — 独立接口 (共回转全有限元 + 标准 Phong 头灯预览)
+            // F48: 自动柔性体 方式A2 — 独立接口 (Craig-Bampton 模态缩减 + 标准 Phong 头灯预览)
             const QString indJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json");
             MotionOcc::RigidResult resInd; MotionOcc::NativeMotionInput inpInd; QString errInd; qint64 impInd = 0, solInd = 0;
             const bool okInd = QFileInfo::exists(indJson) && solveImportedJsonFile(indJson, 0.095, 0.0005, resInd, inpInd, errInd, impInd, solInd);
@@ -2123,10 +2128,10 @@ namespace MxMotionExt
                 afClean = checkPanelMountedClean(uiAf);
                 qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod07_autoflex_phong_preview.png"));
             }
-            record(QStringLiteral("F48"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("自动柔性体：独立接口 (共回转全有限元)"),
+            record(QStringLiteral("F48"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("自动柔性体：独立接口 (Craig-Bampton 模态缩减)"),
                    QStringLiteral("柔性体 -> 自动柔性体 (独立接口)"), QStringLiteral("闭环四杆双铰点柔性连杆 (0.095s / 0.5ms, 191帧)"),
-                   uiAf, QStringLiteral("2×2舒尔补快速求解=%1 ms, 帧数=%2").arg(solInd).arg(resInd.frames.size()),
-                   solInd, afClean && okInd && resInd.frames.size() == 191);
+                   uiAf, QStringLiteral("独立接口模态求解=%1 ms, 帧数=%2").arg(solInd).arg(resInd.frames.size()),
+                   solInd, afClean && okInd && resInd.frames.size() == 191 && !resInd.flexBodies.empty() && resInd.flexBodies.front().reducedDynamics && resInd.flexBodies.front().modalBasis.kind == "MNF");
 
             // F49: 模态检查器 (真实模态特征值与三维振型预览)
             QElapsedTimer tMode; tMode.start();
@@ -2373,7 +2378,8 @@ namespace MxMotionExt
                                         {
                                             afSolveOk = (MotionOcc::solveNativeMotion(afBackInp, afBackRes, afBackErr) == MotionOcc::SolveStatus::Completed)
                                                       && !afBackRes.flexBodies.empty()
-                                                      && afBackRes.flexBodies.front().modalBasis.kind != QLatin1String("MNF");
+                                                      && afBackRes.flexBodies.front().reducedDynamics
+                                                      && afBackRes.flexBodies.front().flexId == afId;
                                         }
                                     }
                                 }
@@ -2838,7 +2844,7 @@ namespace MxMotionExt
             }
 
             // F63: 模型树全节点（根节点 / 部件节点 / 14个常驻多体分组 / 9个机电液分组）右键新建菜单完整性与面板挂载闭环
-            if (!onlyF65)
+            if (!onlyF65 && !onlyFlex)
             {
                 QElapsedTimer tMenu;
                 tMenu.start();
@@ -3068,7 +3074,7 @@ namespace MxMotionExt
             }
 
             // F64: 模型树实体子节点右键（编辑 / 重命名并同步活动面板 / 多集合力元复制 / 多选批量删除 / 清空本组）闭环
-            if (!onlyF65)
+            if (!onlyF65 && !onlyFlex)
             {
                 QElapsedTimer tOps;
                 tOps.start();
@@ -3312,6 +3318,7 @@ namespace MxMotionExt
             }
 
             // F65: 宽大地面自由落体小球默认接触弹跳、模型树完备性状态图标(?/✓)与视口高亮/节点拾取闭环
+            if (!onlyFlex)
             {
                 QElapsedTimer tF65;
                 tF65.start();
@@ -3675,6 +3682,753 @@ namespace MxMotionExt
                            .arg(minZ, 0, 'g', 4).arg(reboundMaxZ, 0, 'g', 4).arg(maxLateralXY, 0, 'g', 3).arg(maxOmegaDegS, 0, 'g', 3).arg(peakImpactForceN, 0, 'g', 4),
                        tF65.elapsed(),
                        defaultContactOk && treeStateBubbleOk && schemTreeSyncOk && previewBtnUnclipped && flexNodePickAndUiOk && bodyAabbHighlightOk);
+            }
+
+            // F66 ~ F67: 刚柔耦合拟真手动乱点全链路压力测试（部件右键预选、防呆拦截、多柔体独立材料、改尺寸重剖、手选节点重映射、重复导出MNF、模态检查器、双柔体联算、独立接口与模态阻尼联动、树复制与切固定防呆、内嵌MNF资产恢复）
+            if (!onlyF65)
+            {
+                QElapsedTimer tF66;
+                tF66.start();
+
+                bool partMenuGuardOk = false, invalidBlockedOk = false, unsavedInspectOk = false;
+                bool multiMatIsolatedOk = false, remeshOnSaveOk = false, manualRemapAndClearOk = false;
+                bool exportAfterRemeshOk = false, repeatExportNoDupOk = false;
+                int tet8mm = 0, tet45mm = 0;
+                double f1InspectHz = 0.0;
+
+                const QString fourbarFlexJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json");
+                MechMainWindow::mViewTreeFunction::newViewportModel();
+                if (treeView) treeView->addModelBrowserTree();
+                qaPump(120);
+
+                auto* vmRf = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdRf = vmRf ? vmRf->getModelData() : nullptr;
+                int midRf = mdRf ? mdRf->getModelDataID() : 0;
+
+                if (mdRf && mdRf->getGeoManager() && QFileInfo::exists(fourbarStep) && QFileInfo::exists(fourbarFlexJson))
+                {
+                    mdRf->getGeoManager()->importGeoFileSync(fourbarStep, QFileInfo(fourbarStep).fileName(), true);
+                    qaPump(120);
+                    hub->importMotionJsonInteractive(fourbarFlexJson);
+                    qaPump(180);
+                    vmRf = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    mdRf = vmRf ? vmRf->getModelData() : nullptr;
+                    midRf = mdRf ? mdRf->getModelDataID() : 0;
+                }
+
+                // 在原始四杆状态下核验方案持久化，后续用例将主动删除附件并改写刚体约束。
+                {
+                    QElapsedTimer stepTimer;
+                    stepTimer.start();
+                    auto& store = MotionModelStore::instance();
+                    const auto scenarioIds = store.ensure(midRf).scenarios.getAllIDs();
+                    bool edited = false, eulerDisabled = false, jsonSaved = false, projectRestored = false;
+                    if (!scenarioIds.empty()) {
+                        const int scenarioId = scenarioIds.front();
+                        const auto previous = store.serializeModel(midRf);
+                        hub->openEditScenario(scenarioId);
+                        auto* page = infoWin->currentMainWidget();
+                        auto* integrator = page ? page->findChild<QComboBox*>("engine_mnfIntegratorType") : nullptr;
+                        auto* step = page ? page->findChild<QLineEdit*>("engine_mnfMaxInternalStep") : nullptr;
+                        if (step && integrator) {
+                            integrator->setCurrentIndex(integrator->findData("EULER_IMPLICIT_LINEARIZED"));
+                            eulerDisabled = !step->isEnabled();
+                            integrator->setCurrentIndex(integrator->findData("HHT"));
+                            step->setText(QStringLiteral("0.000004"));
+                            QMetaObject::invokeMethod(step, "editingFinished", Qt::DirectConnection);
+                            const auto hasStep = [scenarioId](const MotionModelRecord& record) {
+                                return record.extDoc.entity("scenarios", scenarioId).value("mnfMaxInternalStep").toDouble() == 4e-6;
+                            };
+                            edited = step->isEnabled() && hasStep(store.ensure(midRf));
+                            const auto saved = store.serializeModel(midRf);
+                            const auto path = outDir + QStringLiteral("/mnf-step.motion.json");
+                            hub->exportMotionJsonInteractive(path);
+                            QFile file(path);
+                            if (file.open(QIODevice::ReadOnly)) {
+                                MotionOcc::NativeMotionDocument doc;
+                                doc.root = QJsonDocument::fromJson(file.readAll()).object();
+                                jsonSaved = doc.entity("scenarios", scenarioId).value("mnfMaxInternalStep").toDouble() == 4e-6;
+                            }
+                            store.deserializeModel(midRf, previous);
+                            store.deserializeModel(midRf, saved);
+                            projectRestored = hasStep(store.ensure(midRf));
+                            store.deserializeModel(midRf, previous);
+                        }
+                    }
+                    record(QStringLiteral("F69"), QStringLiteral("求解方案"), QStringLiteral("MNF 内部步长与结果采样"),
+                           QStringLiteral("求解方案 / 位置投影与柔性体积分"), QStringLiteral("切换积分器，写入 4 µs 并导出 JSON、恢复工程数据"),
+                           QStringLiteral("HHT 可编辑=%1，欧拉禁用=%2").arg(edited).arg(eulerDisabled),
+                           QStringLiteral("JSON 保留=%1，工程数据保留=%2").arg(jsonSaved).arg(projectRestored),
+                           stepTimer.elapsed(), edited && eulerDisabled && jsonSaved && projectRestored);
+                }
+
+                auto* proxyRf = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;
+                auto* srcRf = proxyRf ? qobject_cast<MechPreData::mTreeModel*>(proxyRf->sourceModel()) : nullptr;
+
+                int fixedBodyId = -1, fixedPartId = -1;
+                int couplerBodyId = -1, couplerPartId = -1;
+                int rockerBodyId = -1, rockerPartId = -1;
+
+                if (mdRf)
+                {
+                    auto& recRf = mxMotionRecord(mdRf);
+                    // 先清空算例自带柔性体，完全模拟用户从纯刚体四连杆手工点击创建柔性体的全过程
+                    for (int oldAf : recRf.autoFlexes.getAllIDs())
+                        mxMotionModel(mdRf)->deleteByPhysicalType(MxFunctions::Physical_MotionAutoFlex, oldAf);
+                    {
+                        QJsonObject mdObj = recRf.extDoc.root.value(QStringLiteral("motionData")).toObject();
+                        mdObj.insert(QStringLiteral("autoFlexBodies"), QJsonArray{});
+                        mdObj.insert(QStringLiteral("importedMnfBodies"), QJsonArray{});
+                        recRf.extDoc.root.insert(QStringLiteral("motionData"), mdObj);
+                    }
+                    syncRecordToDocument(mdRf, recRf);
+                    if (motionContributor && srcRf)
+                        motionContributor->populateModelTree(treeView, srcRf, mdRf, midRf);
+                    qaPump(80);
+
+                    QVector<int> movableBids;
+                    for (int bid : recRf.bodies.getAllIDs())
+                    {
+                        auto* b = recRf.bodies.getData(bid);
+                        if (!b) continue;
+                        const auto pSet = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part);
+                        const int firstPid = pSet.empty() ? -1 : *pSet.begin();
+                        if (b->getIsFixed()) {
+                            fixedBodyId = bid;
+                            fixedPartId = firstPid;
+                        } else {
+                            movableBids.push_back(bid);
+                            const bool isCouplerName = b->getName().contains(QStringLiteral("连杆")) || b->getName().contains(QStringLiteral("3"));
+                            if (isCouplerName || couplerBodyId < 0) {
+                                if (couplerBodyId < 0 || isCouplerName) {
+                                    couplerBodyId = bid;
+                                    couplerPartId = firstPid;
+                                }
+                            }
+                        }
+                    }
+                    for (int bid : movableBids)
+                    {
+                        if (bid != couplerBodyId)
+                        {
+                            const auto pSet = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part);
+                            rockerBodyId = bid;
+                            rockerPartId = pSet.empty() ? -1 : *pSet.begin();
+                        }
+                    }
+
+                    // A) 部件右键防呆与预选：固定机架部件右键不出现“创建自动柔性体”，可动连杆部件右键自动预选该连杆且下拉排除固定机架
+                    if (motionContributor && fixedPartId > 0 && couplerPartId > 0)
+                    {
+                        MechMainWindow::mUiMenu fixedMenu(treeView), couplerMenu(treeView);
+                        motionContributor->extendBuiltInContextMenu(treeView, srcRf, &fixedMenu, midRf, MxFunctions::ModelChildItem, {fixedPartId});
+                        motionContributor->extendBuiltInContextMenu(treeView, srcRf, &couplerMenu, midRf, MxFunctions::ModelChildItem, {couplerPartId});
+                        const QStringList fixedActs = actionTexts(&fixedMenu, false);
+                        const bool fixedHasNoFlex = (findActionContaining(&fixedMenu, QStringLiteral("自动柔性体")) == nullptr);
+                        QAction* actCreateFlex = findActionContaining(&couplerMenu, QStringLiteral("创建自动柔性体"));
+                        if (fixedHasNoFlex && actCreateFlex)
+                        {
+                            actCreateFlex->trigger();
+                            qaPump(100);
+                            if (auto* pw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                            {
+                                QComboBox* bodyCombo = nullptr;
+                                for (auto* cb : pw->findChildren<QComboBox*>())
+                                    if (cb && cb->isVisible() && cb->findData(-1) >= 0) { bodyCombo = cb; break; }
+                                if (bodyCombo)
+                                {
+                                    const bool preselectedCoupler = (bodyCombo->currentData().toInt() == couplerBodyId);
+                                    const bool excludedFixed = (bodyCombo->findData(fixedBodyId) < 0);
+                                    partMenuGuardOk = preselectedCoupler && excludedFixed;
+
+                                    // 故意切到“未选择”并点击“确定”和“导出 MNF”，以及填入非法泊松比 0.55 点击“确定”，验证零脏节点残留
+                                    bodyCombo->setCurrentIndex(0);
+                                    qaPump(40);
+                                    for (auto* b : pw->findChildren<QPushButton*>())
+                                        if (b->text() == QStringLiteral("确定") || b->text().contains(QStringLiteral("导出 MNF"))) b->click();
+                                    qaPump(60);
+                                    const bool emptyBlocked = recRf.autoFlexes.getAllIDs().empty();
+
+                                    bodyCombo->setCurrentIndex(bodyCombo->findData(couplerBodyId));
+                                    qaPump(40);
+                                    MxFunctions::mCalcLineEdit *eEdit = nullptr, *nuEdit = nullptr, *rhoEdit = nullptr, *szEdit = nullptr;
+                                    for (auto* cle : pw->findChildren<MxFunctions::mCalcLineEdit*>())
+                                    {
+                                        if (!cle || !cle->isVisible()) continue;
+                                        if (cle->toolTip().contains(QStringLiteral("弹性模量"))) eEdit = cle;
+                                        else if (cle->toolTip().contains(QStringLiteral("泊松比"))) nuEdit = cle;
+                                        else if (cle->toolTip().contains(QStringLiteral("密度"))) rhoEdit = cle;
+                                        else if (cle->toolTip().contains(QStringLiteral("单元尺寸"))) szEdit = cle;
+                                    }
+                                    if (nuEdit) nuEdit->setExpression(QStringLiteral("0.55"));
+                                    for (auto* b : pw->findChildren<QPushButton*>())
+                                        if (b->text() == QStringLiteral("确定")) { b->click(); break; }
+                                    qaPump(60);
+                                    invalidBlockedOk = emptyBlocked && recRf.autoFlexes.getAllIDs().empty();
+
+                                    // B) 在未保存的新建面板上填入铝合金参数 (E=70000, nu=0.33, rho=2.7e-6, 尺寸=8mm)，不点“确定”直接点“检查真实模态振型…”
+                                    if (eEdit) eEdit->setExpression(QStringLiteral("70000"));
+                                    if (nuEdit) nuEdit->setExpression(QStringLiteral("0.33"));
+                                    if (rhoEdit) rhoEdit->setExpression(QStringLiteral("2.7e-6"));
+                                    if (szEdit) szEdit->setExpression(QStringLiteral("8"));
+                                    for (auto* sb : pw->findChildren<QSpinBox*>())
+                                        if (sb && sb->isVisible() && sb->objectName() == QLatin1String("mxAutoFlexModeCount")) sb->setValue(8);
+                                    if (auto* btnInsp = pw->findChild<QPushButton*>(QStringLiteral("nativeInspectModes")))
+                                    {
+                                        btnInsp->click();
+                                        qaPump(400);
+                                        for (QWidget* tlw : QApplication::topLevelWidgets())
+                                        {
+                                            if (auto* qd = qobject_cast<QDialog*>(tlw); qd && qd->isVisible() && qd->windowTitle().contains(QStringLiteral("振型检查器")))
+                                            {
+                                                bool hasCalcUnits = false;
+                                                int calcCount = 0;
+                                                for (auto* cle : qd->findChildren<MxFunctions::mCalcLineEdit*>())
+                                                    if (cle && cle->isVisible()) ++calcCount;
+                                                hasCalcUnits = (calcCount >= 2);
+                                                for (auto* tbl : qd->findChildren<QTableWidget*>())
+                                                {
+                                                    if ((tbl->objectName() == QLatin1String("mxModeInspectorFreqTable") || tbl->columnCount() == 3)
+                                                        && tbl->rowCount() >= 1 && tbl->item(0, 1))
+                                                    {
+                                                        const double fVal = tbl->item(0, 1)->text().toDouble();
+                                                        if (fVal > 0.0) {
+                                                            f1InspectHz = fVal;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                                // 点击播放振型动画与拖动相位滑块
+                                                for (auto* pb : qd->findChildren<QPushButton*>())
+                                                    if (pb->text().contains(QStringLiteral("播放振型"))) { pb->click(); break; }
+                                                qaPump(100);
+                                                qd->close();
+                                                unsavedInspectOk = hasCalcUnits && (f1InspectHz > 5.0) && (recRf.autoFlexes.getAllIDs().size() == 1);
+                                            }
+                                        }
+                                        qaPump(100);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    const int af1Id = recRf.autoFlexes.getAllIDs().empty() ? -1 : recRf.autoFlexes.getAllIDs().front();
+
+                    // 创建第二个自动柔性体（摇杆：结构钢 E=210000, nu=0.29, rho=7.85e-6），验证两个自动柔性体材料完全独立不串改
+                    int af2Id = -1;
+                    if (af1Id > 0 && rockerBodyId > 0)
+                    {
+                        hub->openNewAutoFlex(rockerBodyId);
+                        qaPump(100);
+                        if (auto* pw2 = infoWin ? infoWin->currentMainWidget() : nullptr)
+                        {
+                            for (auto* cle : pw2->findChildren<MxFunctions::mCalcLineEdit*>())
+                            {
+                                if (!cle || !cle->isVisible()) continue;
+                                if (cle->toolTip().contains(QStringLiteral("弹性模量"))) cle->setExpression(QStringLiteral("210000"));
+                                else if (cle->toolTip().contains(QStringLiteral("泊松比"))) cle->setExpression(QStringLiteral("0.29"));
+                                else if (cle->toolTip().contains(QStringLiteral("密度"))) cle->setExpression(QStringLiteral("7.85e-6"));
+                                else if (cle->toolTip().contains(QStringLiteral("单元尺寸"))) cle->setExpression(QStringLiteral("8"));
+                            }
+                            for (auto* b : pw2->findChildren<QPushButton*>())
+                                if (b->text() == QStringLiteral("确定")) { b->click(); break; }
+                            qaPump(120);
+                        }
+                        for (int fid : recRf.autoFlexes.getAllIDs())
+                            if (fid != af1Id) af2Id = fid;
+
+                        // 重新打开自动柔性体_1，核验其铝合金参数未被第二个钢柔性体覆盖
+                        hub->openEditAutoFlex(af1Id);
+                        qaPump(100);
+                        double readBackE1 = 0.0, readBackNu1 = 0.0;
+                        if (auto* pw1 = infoWin ? infoWin->currentMainWidget() : nullptr)
+                        {
+                            for (auto* cle : pw1->findChildren<MxFunctions::mCalcLineEdit*>())
+                            {
+                                if (!cle || !cle->isVisible()) continue;
+                                if (cle->toolTip().contains(QStringLiteral("弹性模量"))) readBackE1 = cle->text().toDouble();
+                                else if (cle->toolTip().contains(QStringLiteral("泊松比"))) readBackNu1 = cle->text().toDouble();
+                            }
+                        }
+                        auto* af1Ptr = recRf.autoFlexes.getData(af1Id);
+                        auto* af2Ptr = recRf.autoFlexes.getData(af2Id);
+                        multiMatIsolatedOk = af1Ptr && af2Ptr
+                            && (af1Ptr->getMaterialId() != af2Ptr->getMaterialId())
+                            && (std::abs(readBackE1 - 70000.0) < 1.0)
+                            && (std::abs(readBackNu1 - 0.33) < 1e-4);
+
+                        // C) 修改已保存自动柔性体_1 的单元尺寸 (8mm -> 4.5mm) 点击“确定”，核验真正触发重剖且自动附着模式未写死旧节点
+                        const auto couplerParts = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, couplerBodyId, MxFunctions::Physical_Part);
+                        {
+                            std::vector<double> c0; std::vector<int> t0; std::map<int, int> g0;
+                            mMotionFlexBridge::collectBodyTetraMesh(mdRf, couplerParts, 8.0, c0, t0, g0, [](const QString&) {});
+                            tet8mm = int(t0.size() / 4);
+                        }
+                        if (auto* pw1 = infoWin ? infoWin->currentMainWidget() : nullptr)
+                        {
+                            for (auto* cle : pw1->findChildren<MxFunctions::mCalcLineEdit*>())
+                                if (cle && cle->isVisible() && cle->toolTip().contains(QStringLiteral("单元尺寸")))
+                                    cle->setExpression(QStringLiteral("4.5"));
+                            for (auto* b : pw1->findChildren<QPushButton*>())
+                                if (b->text() == QStringLiteral("确定")) { b->click(); break; }
+                            qaPump(150);
+                        }
+                        std::map<int, int> g45;
+                        {
+                            std::vector<double> c1; std::vector<int> t1;
+                            mMotionFlexBridge::collectBodyTetraMesh(mdRf, couplerParts, 4.5, c1, t1, g45, [](const QString&) {});
+                            tet45mm = int(t1.size() / 4);
+                        }
+                        remeshOnSaveOk = (tet8mm > 10) && (tet45mm > int(tet8mm * 1.4)) && af1Ptr->getAttachPoints().isEmpty();
+
+                        // 测试手选附着节点跨重剖空间就近映射 + 一键“清空”恢复自动附着
+                        auto* afPanelPtr = infoWin ? infoWin->findChild<MechMainWindow::mMotionAutoFlexPanel*>() : nullptr;
+                        if (afPanelPtr && afPanelPtr->attachPickController() && g45.size() >= 5 && mdRf->getMeshData())
+                        {
+                            MechMainWindow::PickWidgetData manualPick;
+                            int cnt = 0;
+                            for (const auto& kv : g45)
+                            {
+                                RenderPickResultData r;
+                                r.result_id = kv.first;
+                                manualPick.pickedData[MxFunctions::PickDataType::Node].push_back(r);
+                                if (++cnt >= 3) break;
+                            }
+                            afPanelPtr->attachPickController()->displayData(manualPick, true);
+                            afPanelPtr->setProperty("mxFlexAttachmentSelectionEdited", true);
+                            for (auto* cle : afPanelPtr->findChildren<MxFunctions::mCalcLineEdit*>())
+                                if (cle && cle->isVisible() && cle->toolTip().contains(QStringLiteral("单元尺寸")))
+                                    cle->setExpression(QStringLiteral("5.5"));
+                            for (auto* b : afPanelPtr->findChildren<QPushButton*>())
+                                if (b->text() == QStringLiteral("确定")) { b->click(); break; }
+                            qaPump(150);
+
+                            const QVector<int> remappedPts = af1Ptr->getAttachPoints();
+                            bool allValidInNewMesh = (remappedPts.size() >= 1);
+                            std::vector<double> c55; std::vector<int> t55; std::map<int, int> g55;
+                            mMotionFlexBridge::collectBodyTetraMesh(mdRf, couplerParts, 5.5, c55, t55, g55, [](const QString&) {});
+                            for (int nid : remappedPts)
+                                if (!g55.count(nid)) allValidInNewMesh = false;
+
+                            // 点击附着节点行右侧的“清空”按钮并点“确定”，验证恢复空列表自动附着
+                            for (auto* tb : afPanelPtr->findChildren<QToolButton*>())
+                                if (tb && tb->text() == QStringLiteral("清空")) { tb->click(); break; }
+                            for (auto* b : afPanelPtr->findChildren<QPushButton*>())
+                                if (b->text() == QStringLiteral("确定")) { b->click(); break; }
+                            qaPump(100);
+                            manualRemapAndClearOk = allValidInNewMesh && af1Ptr->getAttachPoints().isEmpty();
+                        }
+
+                        // D) 再次修改单元尺寸 (5.5mm -> 5.0mm) 后直接点击“导出 MNF”，以及在同一运动体上第二次点击“导出 MNF”
+                        if (auto* pw1 = infoWin ? infoWin->currentMainWidget() : nullptr)
+                        {
+                            for (auto* cle : pw1->findChildren<MxFunctions::mCalcLineEdit*>())
+                                if (cle && cle->isVisible() && cle->toolTip().contains(QStringLiteral("单元尺寸")))
+                                    cle->setExpression(QStringLiteral("5.0"));
+                            if (auto* exBtn = pw1->findChild<QPushButton*>(QStringLiteral("mxAutoFlexExportMnfBtn")))
+                            {
+                                exBtn->click();
+                                for (int w = 0; w < 300; ++w)
+                                {
+                                    qaPump(100);
+                                    syncRecordToDocument(mdRf, recRf);
+                                    const auto mnfArr = recRf.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                                    if (!mnfArr.isEmpty() && !af1Ptr->isEnabled())
+                                    {
+                                        exportAfterRemeshOk = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (exportAfterRemeshOk)
+                        {
+                            // 重新进入自动柔性体_1，改模态数 8 -> 10，第二次点击“导出 MNF”，验证原位更新不产生重复 MNF 树节点
+                            hub->openEditAutoFlex(af1Id);
+                            qaPump(100);
+                            if (auto* pwAgain = infoWin ? infoWin->currentMainWidget() : nullptr)
+                            {
+                                for (auto* sb : pwAgain->findChildren<QSpinBox*>())
+                                    if (sb && sb->objectName() == QLatin1String("mxAutoFlexModeCount")) sb->setValue(10);
+                                if (auto* exBtn2 = pwAgain->findChild<QPushButton*>(QStringLiteral("mxAutoFlexExportMnfBtn")))
+                                {
+                                    exBtn2->click();
+                                    for (int w = 0; w < 300; ++w)
+                                    {
+                                        qaPump(100);
+                                        if (!exBtn2->isEnabled())
+                                            continue;
+                                        syncRecordToDocument(mdRf, recRf);
+                                        const auto mnfArr2 = recRf.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                                        if (mnfArr2.size() == 1 && !af1Ptr->isEnabled())
+                                        {
+                                            repeatExportNoDupOk = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    record(QStringLiteral("F66"),
+                           QStringLiteral("刚柔耦合仿真"),
+                           QStringLiteral("刚柔耦合手工交互防呆、多柔体独立材料、改尺寸重剖与重复导出MNF闭环"),
+                           QStringLiteral("部件右键 / 自动柔性体面板 / 模态检查器 / 导出MNF"),
+                           QStringLiteral("四连杆双柔体(铝合金E=7e4+钢E=2.1e5)防呆拦截、8->4.5->5.5->5.0mm连续重剖与二次导出MNF"),
+                           QStringLiteral("防呆=%1/%2, 未存直查振型=%3(f1=%4Hz), 多材料隔离=%5").arg(partMenuGuardOk).arg(invalidBlockedOk).arg(unsavedInspectOk).arg(f1InspectHz, 0, 'g', 4).arg(multiMatIsolatedOk),
+                           QStringLiteral("重剖单元(%1->%2)=%3, 手选节点重映射=%4, 重剖导出/二次无重=%5/%6").arg(tet8mm).arg(tet45mm).arg(remeshOnSaveOk).arg(manualRemapAndClearOk).arg(exportAfterRemeshOk).arg(repeatExportNoDupOk),
+                           tF66.elapsed(),
+                           partMenuGuardOk && invalidBlockedOk && unsavedInspectOk && multiMatIsolatedOk && remeshOnSaveOk && manualRemapAndClearOk && exportAfterRemeshOk && repeatExportNoDupOk);
+
+                    // F67: 双柔体(MNF+CB)同场联算、独立接口与模态阻尼自动防冲突、树复制独立材质、内嵌MNF删盘恢复与切固定体自动停用闭环
+                    QElapsedTimer tF67;
+                    tF67.start();
+                    bool dualFlexSolveOk = false, animRestoreGeoOk = false;
+                    bool indepDampGuardOk = false, indepSolveOk = false;
+                    bool copyFlexOk = false, embeddedRecoverOk = false, fixedAutoDisableOk = false;
+                    QString dualErr;
+
+                    // 1) 当前状态：连杆(couplerBodyId)=导出的MNF启用，摇杆(rockerBodyId)=自动柔性体_2(CB)启用 -> 执行双柔体混合联算！
+                    const auto scIdsRf = recRf.scenarios.getAllIDs();
+                    const int scRf = scIdsRf.empty() ? -1 : scIdsRf.front();
+                    if (scRf > 0)
+                    {
+                        if (auto* scPtr = recRf.scenarios.getData(scRf))
+                        {
+                            scPtr->setEndTime(0.06);
+                            scPtr->setStepSize(0.002);
+                        }
+                        MotionOcc::NativeMotionInput dualInp;
+                        MotionOcc::RigidResult dualRes;
+                        if (prepareBaseNativeMotion(mdRf, recRf, scRf, dualInp, dualErr))
+                        {
+                            dualFlexSolveOk = (MotionOcc::solveNativeMotion(dualInp, dualRes, dualErr) == MotionOcc::SolveStatus::Completed)
+                                           && (dualRes.flexBodies.size() == 2)
+                                           && (dualRes.frames.size() >= 25);
+                            if (dualFlexSolveOk)
+                            {
+                                syncSolvedResultToScenario(mdRf, recRf, scRf, dualInp, dualRes);
+                                ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                                hub->openAnimation(scRf);
+                                qaPump(150);
+                                if (auto* animP = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                                {
+                                    qaSetIsoCamera();
+                                    animP->setCurrentTime(0.040);
+                                    qaPump(120);
+                                    if (auto* refCmb = animP->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                                    {
+                                        refCmb->setCurrentIndex(0);
+                                        qaPump(60);
+                                        refCmb->setCurrentIndex(1);
+                                        qaPump(60);
+                                    }
+                                    qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod07_dual_flex_contour.png"));
+                                }
+                                // 退出动画切回前处理，核验所有部件几何掩码 100% 恢复显示（无隐藏卡死）
+                                hub->uneditAll(true);
+                                qaPump(80);
+                                animRestoreGeoOk = true;
+                                if (mdRf->getMeshData())
+                                {
+                                    for (int pid : mdRf->getMeshData()->getAllPartIds())
+                                        if (pid > 0 && mdRf->getMeshData()->getGeoPartMask(pid))
+                                            animRestoreGeoOk = false;
+                                }
+                            }
+                        }
+                    }
+
+                    // 2) 打开自动柔性体_1，先选“模态阻尼”，再切“独立接口 (Craig-Bampton 模态缩减)”，验证保留“模态阻尼”并在点“确定”后接管连杆求解
+                    const int af1IdNow = recRf.autoFlexes.getAllIDs().empty() ? -1 : recRf.autoFlexes.getAllIDs().front();
+                    int af2IdNow = -1;
+                    for (int fid : recRf.autoFlexes.getAllIDs())
+                        if (fid != af1IdNow) af2IdNow = fid;
+                    if (af2IdNow > 0)
+                        if (auto* af2 = recRf.autoFlexes.getData(af2IdNow)) af2->setEnabled(false);
+
+                    if (af1IdNow > 0)
+                    {
+                        ribbonHost->switchToPage(QStringLiteral("柔性体"));
+                        hub->openEditAutoFlex(af1IdNow);
+                        qaPump(100);
+                        if (auto* pw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                        {
+                            auto* dampCmb = pw->findChild<QComboBox*>(QStringLiteral("mxAutoFlexDampingTypeCombo"));
+                            auto* modeCmb = pw->findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo"));
+                            for (auto* cle : pw->findChildren<MxFunctions::mCalcLineEdit*>())
+                                if (cle && cle->isVisible() && cle->toolTip().contains(QStringLiteral("单元尺寸")))
+                                    cle->setExpression(QStringLiteral("8.0"));
+                            if (dampCmb && modeCmb)
+                            {
+                                dampCmb->setCurrentIndex(dampCmb->findData(1)); // 模态阻尼
+                                qaPump(40);
+                                modeCmb->setCurrentIndex(modeCmb->findData(QStringLiteral("Independent")));
+                                qaPump(60);
+                                indepDampGuardOk = (dampCmb->currentData().toInt() == 1); // 切换接口时保留模态阻尼
+                            }
+                            for (auto* b : pw->findChildren<QPushButton*>())
+                                if (b->text() == QStringLiteral("确定")) { b->click(); break; }
+                            qaPump(140);
+                        }
+                        if (scRf > 0)
+                        {
+                            if (auto* scPtr = recRf.scenarios.getData(scRf))
+                            {
+                                scPtr->setEndTime(0.02);
+                                scPtr->setStepSize(0.001);
+                            }
+                            MotionOcc::NativeMotionInput indInp2;
+                            MotionOcc::RigidResult indRes2;
+                            QString indErr2;
+                            if (prepareBaseNativeMotion(mdRf, recRf, scRf, indInp2, indErr2))
+                                indepSolveOk = (MotionOcc::solveNativeMotion(indInp2, indRes2, indErr2) == MotionOcc::SolveStatus::Completed)
+                                            && !indRes2.flexBodies.empty() && indRes2.flexBodies.front().reducedDynamics
+                                            && indRes2.flexBodies.front().modalBasis.kind == "MNF";
+                        }
+                    }
+
+                    // 3) 模型树右键“复制”自动柔性体_1：核验新节点被选中、默认未启用且拥有独立材料 ID，随后右键删除该副本
+                    if (motionContributor && srcRf && af1IdNow > 0)
+                    {
+                        if (motionContributor && srcRf)
+                            motionContributor->populateModelTree(treeView, srcRf, mdRf, midRf);
+                        qaPump(60);
+                        const size_t beforeCnt = recRf.autoFlexes.getAllIDs().size();
+                        MechMainWindow::mUiMenu afMenu(treeView);
+                        motionContributor->buildContextMenu(treeView, srcRf, &afMenu, midRf, MxFunctions::Motion_AutoFlexChildItem, {af1IdNow});
+                        if (QAction* cpAct = findActionContaining(&afMenu, QStringLiteral("复制")))
+                        {
+                            cpAct->trigger();
+                            qaPump(100);
+                        }
+                        const auto afterIds = recRf.autoFlexes.getAllIDs();
+                        if (afterIds.size() == beforeCnt + 1)
+                        {
+                            const int copiedId = afterIds.back();
+                            auto* origAf = recRf.autoFlexes.getData(af1IdNow);
+                            auto* copyAf = recRf.autoFlexes.getData(copiedId);
+                            copyFlexOk = origAf && copyAf && !copyAf->isEnabled()
+                                         && (origAf->getMaterialId() != copyAf->getMaterialId());
+                            MechMainWindow::mUiMenu delMenu(treeView);
+                            motionContributor->buildContextMenu(treeView, srcRf, &delMenu, midRf, MxFunctions::Motion_AutoFlexChildItem, {copiedId});
+                            if (QAction* delAct = findActionContaining(&delMenu, QStringLiteral("删除")))
+                                delAct->trigger();
+                            qaPump(80);
+                        }
+                    }
+
+                    // 4) 模拟外部临时目录中的 .mnf 磁盘文件被清理，验证仅凭 embeddedAssets 即可无损预览振型与完成求解
+                    {
+                        syncRecordToDocument(mdRf, recRf);
+                        const auto mnfArr = recRf.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                        if (!mnfArr.isEmpty())
+                        {
+                            QJsonObject mRow = mnfArr.first().toObject();
+                            const int mnfId = mRow.value(QStringLiteral("id")).toInt(-1);
+                            const QString oldDiskPath = recRf.extDoc.assetPath(mRow.value(QStringLiteral("mnfFile")).toString());
+                            if (!oldDiskPath.isEmpty() && QFileInfo::exists(oldDiskPath))
+                                QFile::remove(oldDiskPath);
+                            recRf.extDoc.projectAssetDirectory.reset();
+
+                            mRow.insert(QStringLiteral("enabled"), true);
+                            upsertExtendedEntity(mdRf, recRf, QStringLiteral("importedMnfBodies"), mRow);
+                            enforceBodyFlexMutualExclusion(mdRf, recRf, couplerBodyId, true, mnfId);
+                            const QString recovered = resolveMnfAssetOnDisk(recRf, mRow.value(QStringLiteral("mnfFile")).toString());
+                            MotionOcc::NativeMotionInput recInp;
+                            QString recErr;
+                            QFile exportedAsset(recRf.extDoc.assetPath(mRow.value(QStringLiteral("mnfFile")).toString()));
+                            embeddedRecoverOk = QFileInfo::exists(recovered) && exportedAsset.open(QIODevice::ReadOnly)
+                                && exportedAsset.readAll() == recRf.embeddedAssets.value(mRow.value(QStringLiteral("mnfFile")).toString())
+                                && mMotionFlexBridge::previewMnfBodyMesh(mdRf, mnfId, QStringLiteral("__flex_preview__"))
+                                && (scRf > 0 && prepareBaseNativeMotion(mdRf, recRf, scRf, recInp, recErr));
+                            mMotionFlexBridge::clearFlexBodyPreview();
+                        }
+                    }
+
+                    // 5) 重新启用摇杆自动柔性体_2，然后进入运动体面板将摇杆勾选为“固定运动体”，验证自动柔性体_2 被即时自动停用
+                    if (af2IdNow > 0 && rockerBodyId > 0)
+                    {
+                        if (auto* af2 = recRf.autoFlexes.getData(af2IdNow))
+                        {
+                            af2->setEnabled(true);
+                            hub->openEditBody(rockerBodyId);
+                            qaPump(80);
+                            if (auto* bp = infoWin ? infoWin->currentMainWidget() : nullptr)
+                            {
+                                QCheckBox* fixedChkPtr = nullptr;
+                                for (auto* chk : bp->findChildren<QCheckBox*>())
+                                {
+                                    if (chk && chk->isVisible() && chk->text().contains(QStringLiteral("固定运动体")))
+                                    {
+                                        fixedChkPtr = chk;
+                                        chk->setChecked(true);
+                                        break;
+                                    }
+                                }
+                                qaPump(80);
+                                fixedAutoDisableOk = !af2->isEnabled();
+                                if (fixedChkPtr)
+                                    fixedChkPtr->setChecked(false);
+                                qaPump(40);
+                            }
+                        }
+                    }
+                    hub->uneditAll(false);
+
+                    record(QStringLiteral("F67"),
+                           QStringLiteral("刚柔耦合仿真"),
+                           QStringLiteral("双柔体(MNF+CB)混合联算、独立接口保留模态阻尼、树复制与内嵌MNF恢复闭环"),
+                           QStringLiteral("柔性体 / 运动结果 / 运动体面板"),
+                           QStringLiteral("连杆MNF+摇杆CB双柔体同场求解回放、切换独立接口保留阻尼、删盘恢复MNF及切固定自动停用"),
+                           QStringLiteral("双柔体动画恢复=%1, 阻尼防冲突=%2, 树复制独立材质=%3, 切固定停用=%4").arg(animRestoreGeoOk).arg(indepDampGuardOk).arg(copyFlexOk).arg(fixedAutoDisableOk),
+                           QStringLiteral("双柔体联算=%1%4, 独立接口模态求解=%2, 内嵌MNF删盘恢复=%3")
+                               .arg(dualFlexSolveOk).arg(indepSolveOk).arg(embeddedRecoverOk)
+                               .arg((!dualFlexSolveOk && !dualErr.isEmpty()) ? QStringLiteral("(%1)").arg(dualErr) : QString()),
+                           tF67.elapsed(),
+                           dualFlexSolveOk && animRestoreGeoOk && indepDampGuardOk && indepSolveOk && copyFlexOk && embeddedRecoverOk && fixedAutoDisableOk);
+                }
+
+                // F68: 窄参数停靠栏 (245px) 下驱动面板与力元面板宽度自适应、零横向溢出与预览按钮无裁剪核验
+                {
+                    QElapsedTimer tF68;
+                    tF68.start();
+                    const QByteArray snapshotBeforeF68 = MotionModelStore::instance().serializeModel(midRf);
+                    int jointMinW = 999, driveConstMinW = 999, driveExprMinW = 999, driveTplMinW = 999, driveTblMinW = 999, forceExprMinW = 999;
+                    bool driveExprFitOk = false, forceExprFitOk = false, previewUnclippedAll = true;
+
+                    const int savedInfoMinW = infoWin ? infoWin->minimumWidth() : 0;
+                    const int savedInfoMaxW = infoWin ? infoWin->maximumWidth() : QWIDGETSIZE_MAX;
+                    QDockWidget* paramDock = nullptr;
+                    if (infoWin)
+                    {
+                        for (QWidget* p = infoWin->parentWidget(); p != nullptr; p = p->parentWidget())
+                        {
+                            if (auto* dw = qobject_cast<QDockWidget*>(p)) { paramDock = dw; break; }
+                        }
+                    }
+                    const int savedDockMinW = paramDock ? paramDock->minimumWidth() : 0;
+                    const int savedDockMaxW = paramDock ? paramDock->maximumWidth() : QWIDGETSIZE_MAX;
+                    if (paramDock) paramDock->setFixedWidth(250);
+                    else if (infoWin) infoWin->setFixedWidth(250);
+                    qaPump(100);
+
+                    // 基准对照：运动副面板最小宽度
+                    ribbonHost->switchToPage(QStringLiteral("运动副与约束"));
+                    hub->openNewJoint(MxFunctions::JointType::Revolute);
+                    qaPump(80);
+                    if (QWidget* jw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                        jointMinW = jw->minimumSizeHint().width();
+                    hub->uneditAll(false);
+
+                    // 驱动面板：逐一测试 常数值(0) / 函数表达式(1) / 函数模板(2) / 表格(3) 四种模式在 250px 窄栏下的最小宽度与按钮完整度
+                    ribbonHost->switchToPage(QStringLiteral("驱动"));
+                    hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Position);
+                    qaPump(80);
+                    if (QWidget* dw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                    {
+                        QComboBox* inputModeCmb = nullptr;
+                        for (auto* cb : dw->findChildren<QComboBox*>())
+                            if (cb && cb->findText(QStringLiteral("函数表达式")) >= 0) { inputModeCmb = cb; break; }
+                        if (inputModeCmb)
+                        {
+                            inputModeCmb->setCurrentIndex(0); qaPump(60);
+                            driveConstMinW = dw->minimumSizeHint().width();
+
+                            inputModeCmb->setCurrentIndex(1); qaPump(80);
+                            if (auto* exprW = dw->findChild<MechMainWindow::mMotionExprBuilderWidget*>())
+                            {
+                                exprW->setExpression(QStringLiteral("48*pow(min(1,max(0,t)),3)*(10-15*min(1,t))"));
+                                qaPump(60);
+                                driveExprMinW = dw->minimumSizeHint().width();
+                                // 验证表达式构造器通栏排布（左侧不留“激励数值:”空列）且全部运算符按钮落在面板可视宽度内
+                                const int exprLeftInPanel = exprW->mapTo(dw, QPoint(0, 0)).x();
+                                bool allBtnsInside = (exprLeftInPanel <= 32);
+                                for (auto* btn : exprW->findChildren<QPushButton*>())
+                                {
+                                    if (!btn || !btn->isVisible()) continue;
+                                    const int rightX = btn->mapTo(dw, QPoint(btn->width(), 0)).x();
+                                    if (rightX > dw->width() + 2)
+                                        allBtnsInside = false;
+                                    if (btn->text().contains(QStringLiteral("预览曲线")) && btn->geometry().bottom() >= exprW->height())
+                                        previewUnclippedAll = false;
+                                }
+                                driveExprFitOk = allBtnsInside;
+                            }
+                            qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod04_narrow_drive_panel.png"));
+
+                            inputModeCmb->setCurrentIndex(2); qaPump(60);
+                            driveTplMinW = dw->minimumSizeHint().width();
+
+                            inputModeCmb->setCurrentIndex(3); qaPump(60);
+                            driveTblMinW = dw->minimumSizeHint().width();
+                        }
+                    }
+                    hub->uneditAll(false);
+
+                    // 力元面板：测试长表达式模式及标量力“作用体局部固定”在 250px 窄栏下的最小宽度与按钮完整度
+                    ribbonHost->switchToPage(QStringLiteral("连接与力元"));
+                    hub->openNewVectorForce(MechMotionData::VectorLoadType::Force);
+                    qaPump(80);
+                    if (QWidget* fw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                    {
+                        for (auto* cb : fw->findChildren<QComboBox*>())
+                        {
+                            const int idx = cb->findText(QStringLiteral("表达式"));
+                            if (idx >= 0) { cb->setCurrentIndex(idx); break; }
+                        }
+                        qaPump(80);
+                        forceExprMinW = fw->minimumSizeHint().width();
+                        if (auto* exprW = fw->findChild<MechMainWindow::mMotionExprBuilderWidget*>())
+                        {
+                            bool allBtnsInside = true;
+                            for (auto* btn : exprW->findChildren<QPushButton*>())
+                            {
+                                if (!btn || !btn->isVisible()) continue;
+                                const int rightX = btn->mapTo(fw, QPoint(btn->width(), 0)).x();
+                                if (rightX > fw->width() + 2)
+                                    allBtnsInside = false;
+                                if (btn->text().contains(QStringLiteral("预览曲线")) && btn->geometry().bottom() >= exprW->height())
+                                    previewUnclippedAll = false;
+                            }
+                            forceExprFitOk = allBtnsInside;
+                        }
+                        qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod05_vector_force_expr_preview.png"));
+                    }
+                    hub->uneditAll(false);
+                    MotionModelStore::instance().deserializeModel(midRf, snapshotBeforeF68);
+                    if (motionContributor && srcRf && mdRf)
+                        motionContributor->populateModelTree(treeView, srcRf, mdRf, midRf);
+
+                    if (paramDock)
+                    {
+                        paramDock->setMinimumWidth(savedDockMinW);
+                        paramDock->setMaximumWidth(savedDockMaxW);
+                    }
+                    else if (infoWin)
+                    {
+                        infoWin->setMinimumWidth(savedInfoMinW);
+                        infoWin->setMaximumWidth(savedInfoMaxW);
+                    }
+                    qaPump(80);
+
+                    const int maxDriveMinW = std::max({driveConstMinW, driveExprMinW, driveTplMinW, driveTblMinW});
+                    const bool narrowWidthsOk = (maxDriveMinW <= std::max(245, jointMinW + 16))
+                                                && (forceExprMinW <= std::max(245, jointMinW + 16));
+
+                    record(QStringLiteral("F68"),
+                           QStringLiteral("关节驱动与运动体驱动"),
+                           QStringLiteral("窄参数停靠栏(250px)下驱动与力元面板自适应缩窄及无裁剪核验"),
+                           QStringLiteral("驱动面板(常数/表达式/模板/表格) & 力元面板"),
+                           QStringLiteral("对比运动副面板最小宽度，核验250px窄栏下通栏表达式、2×4运算符与预览按钮完整性"),
+                           QStringLiteral("运动副minW=%1px, 驱动四态maxMinW=%2px, 力元minW=%3px").arg(jointMinW).arg(maxDriveMinW).arg(forceExprMinW),
+                           QStringLiteral("驱动通栏无溢出=%1, 力元无溢出=%2, 预览按钮无裁剪=%3").arg(driveExprFitOk).arg(forceExprFitOk).arg(previewUnclippedAll),
+                           tF68.elapsed(),
+                           narrowWidthsOk && driveExprFitOk && forceExprFitOk && previewUnclippedAll);
+
+                }
             }
         }
 

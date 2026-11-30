@@ -44,6 +44,7 @@
 #include <QPainter>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
@@ -336,8 +337,8 @@ namespace MxMotionExt
             QLabel* descLbl = nullptr;
             QTableWidget* freqTable = nullptr;
             QTableWidget* patchTable = nullptr;
-            QDoubleSpinBox* ampSpin = nullptr;
-            QDoubleSpinBox* speedSpin = nullptr;
+            MxFunctions::mCalcLineEdit* ampEdit = nullptr;
+            MxFunctions::mCalcLineEdit* speedEdit = nullptr;
             QSlider* phaseSlider = nullptr;
             QCheckBox* showAttachChk = nullptr;
             QPushButton* playBtn = nullptr;
@@ -380,6 +381,7 @@ namespace MxMotionExt
         leftLayout->addWidget(state->descLbl);
 
         state->freqTable = new QTableWidget(0, 3, leftPane);
+        state->freqTable->setObjectName(QStringLiteral("mxModeInspectorFreqTable"));
         state->freqTable->setHorizontalHeaderLabels({
             !importedTitle.isEmpty() ? QStringLiteral("MNF 模态号") : QStringLiteral("阶次"),
             QStringLiteral("固有频率 (Hz)"),
@@ -393,19 +395,13 @@ namespace MxMotionExt
         leftLayout->addWidget(state->freqTable, 2);
 
         auto* form = new QFormLayout();
-        state->ampSpin = new QDoubleSpinBox(leftPane);
-        state->ampSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        state->ampSpin->setDecimals(4);
-        state->ampSpin->setRange(0.0, 1e6);
-        state->ampSpin->setSuffix(QStringLiteral(" mm"));
-        form->addRow(new PanelLabel(QStringLiteral("峰值幅值:")), state->ampSpin);
+        state->ampEdit = new MxFunctions::mCalcLineEdit(QStringLiteral("1"), MxFunctions::mCalcLineEdit::CalcMode::NonNegative, leftPane);
+        state->ampEdit->setUnit(QStringLiteral("mm"));
+        form->addRow(new PanelLabel(QStringLiteral("峰值幅值:")), state->ampEdit);
 
-        state->speedSpin = new QDoubleSpinBox(leftPane);
-        state->speedSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        state->speedSpin->setRange(0.05, 5.0);
-        state->speedSpin->setValue(0.6);
-        state->speedSpin->setSuffix(QStringLiteral(" Hz"));
-        form->addRow(new PanelLabel(QStringLiteral("动画频率:")), state->speedSpin);
+        state->speedEdit = new MxFunctions::mCalcLineEdit(QStringLiteral("0.6"), MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive, leftPane);
+        state->speedEdit->setUnit(QStringLiteral("Hz"));
+        form->addRow(new PanelLabel(QStringLiteral("动画频率:")), state->speedEdit);
 
         state->phaseSlider = new QSlider(Qt::Horizontal, leftPane);
         state->phaseSlider->setRange(-1000, 1000);
@@ -463,7 +459,8 @@ namespace MxMotionExt
             MotionOcc::FlexModeSample sample;
             QString err;
             const int modeRow = std::max(0, state->freqTable->currentRow());
-            if (!MotionOcc::sampleFlexMode(*res, modeRow, state->ampSpin->value(),
+            const double ampVal = std::max(0.0, evalMotionCalcOrDefault(state->ampEdit, 1.0));
+            if (!MotionOcc::sampleFlexMode(*res, modeRow, ampVal,
                                            state->phaseSlider->value() / 1000.0, sample, err)) {
                 state->statusLbl->setText(err);
                 return;
@@ -484,7 +481,7 @@ namespace MxMotionExt
             const auto& srcIds = res->modalBasis.sourceModeIds;
             const int dispMode = (modeRow >= 0 && std::size_t(modeRow) < srcIds.size()) ? srcIds[std::size_t(modeRow)] : (modeRow + 1);
             state->statusLbl->setText(QStringLiteral("第 %1 阶 · 固有频率 %2 Hz · 显示峰值 %3 mm")
-                                          .arg(dispMode).arg(sample.frequencyHz, 0, 'g', 8).arg(state->ampSpin->value(), 0, 'g', 5));
+                                          .arg(dispMode).arg(sample.frequencyHz, 0, 'g', 8).arg(ampVal, 0, 'g', 5));
         };
 
         const auto reloadBody = [state, redraw]() {
@@ -513,9 +510,8 @@ namespace MxMotionExt
                 }
             }
             {
-                const QSignalBlocker b1(state->ampSpin);
-                state->ampSpin->setMaximum(std::max(10.0, span * 2.0));
-                state->ampSpin->setValue(std::max(1e-4, span * 0.06));
+                const QSignalBlocker b1(state->ampEdit);
+                state->ampEdit->setExpression(QString::number(std::max(1e-4, span * 0.06), 'g', 5));
             }
 
             const auto& basis = res->modalBasis;
@@ -561,7 +557,7 @@ namespace MxMotionExt
 
         QObject::connect(state->bodyCombo, qOverload<int>(&QComboBox::currentIndexChanged), dialog, [reloadBody](int) { reloadBody(); });
         QObject::connect(state->freqTable, &QTableWidget::currentCellChanged, dialog, [redraw](int, int, int, int) { redraw(); });
-        QObject::connect(state->ampSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), dialog, [redraw](double) { redraw(); });
+        QObject::connect(state->ampEdit, &QLineEdit::editingFinished, dialog, [redraw]() { redraw(); });
         QObject::connect(state->phaseSlider, &QSlider::valueChanged, dialog, [redraw](int) { redraw(); });
         QObject::connect(state->showAttachChk, &QCheckBox::toggled, dialog, [redraw](bool) { redraw(); });
         QObject::connect(fitBtn, &QPushButton::clicked, dialog, [state]() { state->canvas->fitView(); });
@@ -577,7 +573,8 @@ namespace MxMotionExt
         });
         QObject::connect(state->timer, &QTimer::timeout, dialog, [state]() {
             constexpr double pi = 3.14159265358979323846;
-            state->phaseSlider->setValue(int(1000.0 * std::cos(2.0 * pi * state->speedSpin->value() * state->clock.elapsed() / 1000.0)));
+            const double spd = std::clamp(evalMotionCalcOrDefault(state->speedEdit, 0.6), 0.05, 10.0);
+            state->phaseSlider->setValue(int(1000.0 * std::cos(2.0 * pi * spd * state->clock.elapsed() / 1000.0)));
         });
         QObject::connect(exportCsvBtn, &QPushButton::clicked, dialog, [state, dialog]() {
             const auto* res = state->current();
@@ -624,7 +621,10 @@ namespace MxMotionExt
                     emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(m, false);
                 })) {
                 if (flexId >= 0) {
-                    MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(parent), QStringLiteral("模态检查失败"), err);
+                    emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                        QStringLiteral("[模态检查] %1").arg(err), true);
+                    if (!qApp->property("mxmotion_silent_ui").toBool())
+                        MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(parent), QStringLiteral("模态检查失败"), err);
                     return;
                 }
                 continue;
@@ -632,7 +632,10 @@ namespace MxMotionExt
             MotionOcc::RigidFlexResult modeRes;
             if (MotionOcc::inspectNativeFlexModes(input, id, modeRes, err) != MotionOcc::SolveStatus::Completed) {
                 if (flexId >= 0) {
-                    MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(parent), QStringLiteral("模态求解失败"), err);
+                    emit MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                        QStringLiteral("[模态检查] %1").arg(err), true);
+                    if (!qApp->property("mxmotion_silent_ui").toBool())
+                        MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(parent), QStringLiteral("模态求解失败"), err);
                     return;
                 }
                 continue;
@@ -646,7 +649,7 @@ namespace MxMotionExt
                 const auto def = entry.toObject();
                 if (!def.value("enabled").toBool(true))
                     continue;
-                const QString mnfPath = rec.extDoc.assetPath(def.value("mnfFile").toString());
+                const QString mnfPath = resolveMnfAssetOnDisk(rec, def.value("mnfFile").toString());
                 MotionOcc::RigidFlexResult mnfPreview;
                 QString mnfErr;
                 if (MotionOcc::readMnfModePreview(mnfPath, mnfPreview, mnfErr)) {
@@ -865,37 +868,41 @@ namespace MxMotionExt
             return storedFileRef;
         }
 
-        QString resolveMnfAssetOnDisk(MotionModelRecord& rec, const QString& rawRef)
-        {
-            const QString trimmed = rawRef.trimmed();
-            if (trimmed.isEmpty())
-                return {};
-            if (QFileInfo::exists(trimmed))
-                return QFileInfo(trimmed).absoluteFilePath();
+    } // namespace
 
-            const QString fromDoc = rec.extDoc.assetPath(trimmed);
-            if (QFileInfo::exists(fromDoc))
-                return QFileInfo(fromDoc).absoluteFilePath();
+    QString resolveMnfAssetOnDisk(MotionModelRecord& rec, const QString& rawRef)
+    {
+        const QString trimmed = rawRef.trimmed();
+        if (trimmed.isEmpty())
+            return {};
+        if (QFileInfo::exists(trimmed))
+            return QFileInfo(trimmed).absoluteFilePath();
 
-            if (rec.embeddedAssets.contains(trimmed)) {
-                if (!rec.extDoc.projectAssetDirectory || !rec.extDoc.projectAssetDirectory->isValid())
-                    rec.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
-                if (rec.extDoc.projectAssetDirectory->isValid()) {
-                    const QString safeName = QStringLiteral("mnf_recovered_%1.mnf")
-                                                 .arg(qHash(trimmed) & 0x7fffffffU);
-                    const QString target = QDir(rec.extDoc.projectAssetDirectory->path()).filePath(safeName);
-                    QFile out(target);
-                    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                        out.write(rec.embeddedAssets.value(trimmed));
-                        out.close();
+        const QString fromDoc = rec.extDoc.assetPath(trimmed);
+        if (QFileInfo::exists(fromDoc))
+            return QFileInfo(fromDoc).absoluteFilePath();
+
+        if (rec.embeddedAssets.contains(trimmed)) {
+            if (!rec.extDoc.projectAssetDirectory || !rec.extDoc.projectAssetDirectory->isValid())
+                rec.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
+            if (rec.extDoc.projectAssetDirectory->isValid()) {
+                // 正式工程中的扁平附件名同时用于预览、求解和 JSON 导出。
+                const bool projectName = QFileInfo(trimmed).fileName() == trimmed
+                    && !trimmed.contains(':') && trimmed.endsWith(".mnf", Qt::CaseInsensitive);
+                const QString safeName = projectName ? trimmed
+                    : QStringLiteral("mnf_recovered_%1.mnf").arg(qHash(trimmed) & 0x7fffffffU);
+                const QString target = QDir(rec.extDoc.projectAssetDirectory->path()).filePath(safeName);
+                const auto& data = rec.embeddedAssets.constFind(trimmed).value();
+                QSaveFile out(target);
+                if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size() && out.commit()) {
+                    if (projectName)
                         rec.extDoc.projectAssetNames.insert(trimmed);
-                        return QFileInfo(target).absoluteFilePath();
-                    }
+                    return QFileInfo(target).absoluteFilePath();
                 }
             }
-            return fromDoc;
         }
-    } // namespace
+        return fromDoc;
+    }
 
     void enforceBodyFlexMutualExclusion(ModelData::mModelData* model,
                                         MotionModelRecord& rec,
@@ -971,6 +978,14 @@ namespace MxMotionExt
                                    const QString& preferredName,
                                    QString* outError)
     {
+        return activateExportedMnfWithDamping(model, targetBodyId, mnfPath,
+            QJsonObject{{"modalDampingRatio", modalDampingRatio}}, preferredName, outError);
+    }
+
+    int activateExportedMnfWithDamping(ModelData::mModelData* model, int targetBodyId,
+                                      const QString& mnfPath, const QJsonObject& damping,
+                                      const QString& preferredName, QString* outError, const QJsonObject& exportedBindings)
+    {
         if (!model || targetBodyId < 0) {
             if (outError) *outError = QStringLiteral("目标模型或运动体无效");
             return -1;
@@ -1007,6 +1022,15 @@ namespace MxMotionExt
             if (j.value("actionBodyId").toInt(-1) != targetBodyId && j.value("baseBodyId").toInt(-1) != targetBodyId)
                 continue;
             const int jid = j.value("id").toInt(-1);
+            const auto exported = exportedBindings.value(QString::number(jid));
+            if (!exported.isUndefined()) {
+                if (std::find(preview.sourceNodeIds.begin(), preview.sourceNodeIds.end(), exported.toInt(-1)) == preview.sourceNodeIds.end()) {
+                    if (outError) *outError = QStringLiteral("生成的 MNF 中缺少运动副 %1 的实际主节点。").arg(jid);
+                    return -1;
+                }
+                bindings.insert(QString::number(jid), exported);
+                continue;
+            }
             const auto orig = j.value("origin").toObject();
             const std::array<double, 3> pivot{orig.value("x").toDouble(), orig.value("y").toDouble(), orig.value("z").toDouble()};
             const auto match = MotionOcc::matchMnfInterfaceNodes(preview, tr, eu, pivot);
@@ -1041,7 +1065,10 @@ namespace MxMotionExt
         row["referenceEuler321Deg"] = QJsonArray{0.0, 0.0, 0.0};
         row["quadraticInvariants"] = previous.value("quadraticInvariants").toBool(false);
         row["useCustomModalDamping"] = true;
-        row["modalDampingRatio"] = std::max(0.0, modalDampingRatio);
+        row.remove("rayleighMass");
+        row.remove("rayleighStiffness");
+        for (auto it = damping.begin(); it != damping.end(); ++it)
+            row[it.key()] = it.value();
 
         const QJsonArray fallbackTris = buildFallbackMnfSurfaceTriangles(model, targetBodyId, preview, tr, eu);
         if (!fallbackTris.isEmpty())
@@ -1156,7 +1183,14 @@ namespace MxMotionExt
             dampSpin->setDecimals(4);
             dampSpin->setRange(0.0, 2.0);
             dampSpin->setValue(previous.value("modalDampingRatio").toDouble(0.02));
-            form->addRow(new PanelLabel(QStringLiteral("模态阻尼比:")), dampSpin);
+            const bool rayleigh = previous.contains("rayleighMass") || previous.contains("rayleighStiffness");
+            if (rayleigh) {
+                dampSpin->hide();
+                form->addRow(new PanelLabel(QStringLiteral("瑞利阻尼:")), new QLabel(
+                    QStringLiteral("α = %1 s⁻¹，β = %2 s").arg(previous.value("rayleighMass").toDouble()).arg(previous.value("rayleighStiffness").toDouble()), &dlg));
+            } else {
+                form->addRow(new PanelLabel(QStringLiteral("模态阻尼比:")), dampSpin);
+            }
             root->addLayout(form);
 
             auto* table = new QTableWidget(0, 3, &dlg);

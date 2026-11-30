@@ -15,6 +15,7 @@
 | V1.6 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 重构 `MotionTreeContributor` 全节点右键菜单体系（`appendAllJointActions/Coupling/Drive/Spring/ForceAndConn/Sensor/HydraulicComponent` 共享构建器 + `populateRootCreationActions` + `appendGroupClearAction` + `resolveActualEntityCollection` 跨 5 类力元集合重命名/复制/清空闭环 + `MotionModelStore::serializeModel` 前置 `syncRecordToDocument`）；在 `NativeMnfPreview::orientSurfaceTrianglesOutward` 实现流形半边 BFS 绕序传播 + 散度定理有向体积（$6V > 0$）外法向统一校正，彻底消除 `MxSim.exe` 导出 MNF `FACES` 混合顺逆时针绕序在 `CFDMeshFaceTrans_Cap` 单面光照下的明暗棋盘格伪影；修复 `MotionExtendedPanels`“查看振型 / 调整接口…”误传裸资产键为相对路径的缺陷并统一纯 ASCII 内嵌资产键（`mnf_asset_%1.mnf`）与 `resolveMnfAssetOnDisk` 按需恢复；在 `mMotionFlexBridge` 与 `mMotionFlexMxExport` 中取消自动附着节点二次半径膨胀、按运动副铰点归并 U 型叉头双耳片从节点并精确对齐唯一 RBE2 主节点至铰点中心；在 `NativeMotionFlex`、`FlexResultScalars` 与 `mMotionAnimationPanel` 中记录绑定接口节点帧位姿并以双精度弦线支撑参考系剥离刚体运动；全功能实机套件扩展至 `64 / 64` 全通过（`F01`～`F64`）。 |
 | V1.7 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 统一运动体与柔性体视口包围盒高亮（移除 `PartALLFeatures` 整面覆色，恢复 `addPreWidgetSelectPartID` 原生包围盒高亮）及机电液面板运动副符号实时高亮（`MotionExtendedEntityPanel::updateViewportReferenceHighlight` + `collectVisibleSymbols`）；在 `MotionPanelHub` 与 `MotionTreeContributor` 打通二维原理图 `selectEntityInTreeRequestedSig` 静默定位模型树选区；在 `mMotionAutoFlexPanel` 实现 `enterAttachNodePickMode / exitAttachNodePickMode` 附着节点拾取自动剖分与网格/几何掩码切换并隐藏冗余材料下拉行；移除 `MotionExtendedPanels` / `mMotionCouplingPanel` / `mMotionControlInputPanel` 面板内名称行并统一 `mCalcLineEdit::setUnit` 行尾单位槽与 `mMotionExprBuilderWidget` 底部防裁剪边距；新增 `computeMotionEntityTreeState` + `refreshAllMotionTreeStates` 全集合配置完备性状态机（未配齐标 `Tree_Failure` 冒泡至分组）；在 `BaseMotionPrepare`（最小二乘球心拟合 + 无向凸体积与六边界平面校验识别标准 `Sphere`/`Box`）与 `NativeMotionSolver`（默认参数自动升级解析 `AddSphere`/`AddBox`、`ContactAdaptiveTimestepper` 防隧穿与 10 μs 着地回滚二阶 Newmark 积分、子步峰值法向力采样、默认弹性碰撞阻尼校准）根治宽地面小球默认接触穿透/不弹/自旋横漂；全功能实机套件扩展至 `65 / 65` 全通过（`F01`～`F65`）。 |
 | V1.7 | 2026-11-30 | MxSim.Motion V1.0 | 四杆柔性体确认和导出复用同一网格，写出 D3T4 单元时统一为正雅可比。补充逐帧色标、MNF 浮动坐标系对标和微小位移的双精度处理。 |
+| V1.8 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 完成窄停靠栏宽度自适应与刚柔耦合全手工路径加固：① 重写 `ParameterPageLayout::sizeHint / minimumSize` 仅度量当前活动页，新增 `makeComboCompactShrinkable` 并在 `mMotionDrivePanel::syncExcitationRowPlacement` 实现表达式/模板/表格激励通栏布局，消除 `245~250 px` 停靠栏水平滚动条与右侧按钮溢出；② 在 `mMotionAutoFlexPanel` 实现前置落库合法性校验（零孤儿树节点）、按实体独占 `mMaterialBase`（及模型树复制深拷贝材质）、改单元尺寸强制重剖与多部件体网格汇聚（`mMotionFlexBridge`）、自动附着空集与手选节点空间最近邻重映射 + `清空` 按钮、`slot_exportMx` 先保存后导出及防重入锁；③ 合并 `MotionExtendedPanels` 新建态（`id < 0`）与编辑态自动柔性体扩展区以支持未存直查振型/接口分组，打通 `NativeReducedAutoFlex` 独立接口 CMS 缓存缩减与瑞利阻尼（`SetModalRayleighDamping`），并在 `NativeMotionSolver` 支持同机构 `MNF + AutoFlex` 混合线性化隐式欧拉联算及 `BaseMotionPrepare` 内嵌 MNF 按需恢复；全功能实机套件扩展至 `69 / 69` 全通过（`F01`～`F69`）。 |
 
 ---
 
@@ -234,7 +235,7 @@ flowchart TB
 - 为 `couplings` 齿轮副注入螺旋角、法向压力角与啮合相位保持；
 - 为 `springs` 注入支持 `Ctrl+C/V` 与 CSV 读写的非线性刚度查表编辑器；
 - 为 `contacts` 注入解析球/盒碰撞几何代理参数；
-- 为 `autoFlexBodies` 注入独立接口共回转 `tet4` 开关与“检查真实模态振型”入口；
+- `autoFlexBodies` 支持独立接口和共用参考体两种模态边界。模态检查和动力学复用同一份结构输入。
 - 为 `scenarios` 注入动力学前初始静载液压腔压平衡与广义 $\alpha$ / 柔体积分器参数。
 
 ### 5.3 参数面板提交范式与 `MxSimMechanical` UI 规范不变量
@@ -338,13 +339,17 @@ sequenceDiagram
 
 ### 7.2 刚柔耦合双路径实现逻辑
 
+求解方案扩展字段 `mnfMaxInternalStep` 以秒保存，缺省值为 0.002。MNF 的 HHT 积分器在每个结果间隔内均分子步，并在收敛困难时继续自适应缩步。输出时刻由 `stepSize` 决定。该字段经方案扩展数据同时随运动 JSON 和二进制工程保存。
+
+独立接口自动缩减和导入 MNF 的小步长 HHT 可在相邻子步复用完整数值力切线。这个分支用于具有标准双边运动副的机械系统。每步重新计算质量、约束雅可比、残差和 QR 分解。步长改变、迭代收敛变慢或复用满 24 个子步时，重新计算力切线。HHT 的误差容限和收敛检查继续生效。
+
 自动柔性体求解和对应的 MNF 导出应从同一份物理节点、四面体及附着组生成输入。单个共用刚性参考与两个独立销孔表示不同的运动边界，验证时分别记录每个销孔的节点组。
 
 1. **路径 A：内置自动柔性体（`Engine/NativeMotionFlex.cpp` + `BaseMotionPrepare.cpp` + `NativeMotionSolver.cpp` + `mMotionFlexBridge.cpp`）**
    - 对目标部件几何生成协调四面体有限元网格（先按 `deleteElementByGeoSolid` 清理目标实体旧面/边/体单元，通过 `STANDRAD_MESHING` + `setPreMeshSize(3, elementSize)` + `TET_MESH` 精确响应用户单元尺寸设置；多次重剖时按单元最大 ID `maxEid` 精选最新连通分量并重紧凑节点索引；后台生成的 `MeshPart` 默认置隐藏掩码，预览时同步隐藏 `GeoPart` 与 `MeshPart` 彻底消除同深度 Z-fighting 闪烁；`mMotionFlexBridge::previewFlexBodyMesh` 与 `NativeMotionFlex::buildNativeFlex` 均按四面体第 4 个内部节点严格校验外法向绕序 `(pb - pa) x (pc - pa) · (pa - popp) > 0`，并统一通过 `mFlexBodyRender::appendFlexBodyValue`（`CFDMeshFace_Cap` 标准 Phong 相机头灯着色器 + `PolygonOffset(1.5)`）渲染，规避旧 `appendFlexBody`（`CommonFaceOrLine_Lit.frag`）未对视线方向光线取反造成的正面发暗与侧面过曝假象；若未改尺寸编辑 JSON 内嵌网格则无损保留原网格）；
    - 根据连接在该体上的运动副铰点自动搜索邻域节点建立多点约束接口集（存在多个空间分离运动副作用点时按最近副点执行 Voronoi 分区归组并保证每组非共线节点完备，避免圆孔周边节点被边连通性误拆为孤立碎片组；对已自动收组的节点片不再重复膨胀影响半径，避免过度锁死跨中单元）；
-   - 调用 `MotionEngine_modal.dll` 执行 Craig-Bampton 固定界面模态综合（提取约束模态 + 主振动模态基 $\Phi$、模态刚度 $K_m$ 与模态质量 $M_m$），或对多铰点传力构件启用独立接口共回转 `tet4` 全有限元计算（全有限元动力学自动仅提取单阶检验模态并默认开启 `MASS_STIFFNESS` 刚度加权位置投影）；
-   - **高维共回转全有限元四级加速管线（`NativeMnfSystem::StateScatter` + `StateSolveCorrection` + `EquilibratedMotionQr::Setup/tryFactorizeSchur` + `NativeMotionSystem::projectAcceptedPositions`）**：① 在 `StateScatter` 末尾对所有独立接口全有限元系统同步重算顶层运动副坐标，消除嵌套装配接口体位姿滞后一拍引发的 50 次位置投影震荡；② 在 `StateSolveCorrection` 中对 `EULER_IMPLICIT_LINEARIZED` 直接复用共回转四面体与模态装配已注入的解析稀疏 `M/R/K` 块，关闭 `O(N²)` 全状态中心差分稠密块（`implicit_tangent_enabled = false`）；③ 在 `EquilibratedMotionQr::Setup` 中待机构离开初始零角进入一般旋转姿态后一次性调用精确稀疏结构学习器并锁定压缩稀疏结构（`LockSparsityPattern(true)` + `ForceSparsityPatternUpdate()`），在 `tryFactorizeSchur` 中通过缓存 `O(nnz)` 直接散射映射表 `m_aDest` 跳过数千步重复的 `Triplet` 排序重压缩，复用消去树执行亚毫秒级 `Eigen::SimplicialLDLT` 分解，并通过 OpenMP 多线程并行求解 $U = H_{11}^{-1} B_{12}$ 后以 `Eigen::ColPivHouseholderQR` 闭合低维冗余约束；④ 对细步长（$\Delta t \le 1\text{ ms}$）线性化隐式欧拉步先做无组装 `LoadConstraint_C` 亚微米（$0.2\ \mu\text{m}$）残差快检，避免在无漂移步上重复执行全网格共回转 SVD 更新，使 2000 帧三维共回转全有限元刚柔耦合求解稳定在秒至十余秒级。
+   - 共用参考体使用 MotionEngine 的固定界面模态综合。对独立接口，求解快照按实体保存的网格、材料、接口分组、阶数和截止频率生成与导出 MNF 相同的缩减输入。结构求解生成模态基和惯量不变量，多体求解和模态检查复用该资产。
+   - 两销孔保留各自的接口主节点及约束模态；求解结果仍归属自动柔性体实体。结构模型缓存在本机，工程的可重算输入为结构源数据。缩减失败时反馈错误。历史全阶四面体结果仅用于数值研究。
 2. **路径 B：外部 MNF 导出与导入、外表面法向统一、自动互斥接管及全耦合扩展（`mMotionFlexMxExport.cpp` + `NativeMnfPreview.cpp` + `MotionModeInspectorDialog.cpp` + `NativeMotionSolver.cpp`）**
    - **流形半边绕序传播与散度定理外法向统一校正（`NativeMnfPreview::orientSurfaceTrianglesOutward`）**：由于结构求解器写出的 `.mnf` `FACES` 表不保证三角面片顺逆时针绕序一致，而 `MxRenderLib` 的 `CFDMeshFace_Cap.vert` / `CFDMeshFaceTrans_Cap.frag` 直接按顶点叉积 `cross(p1 - p0, p2 - p1)` 计算单面漫反射法向，`makeMnfModePreview` 在读取 MNF 表面拓扑（及 `fallbackSurfaceTriangles`）后对每个流形连通壳执行共享半边 BFS 绕序对齐，再按散度定理有向体积 $6V = \sum p_0 \cdot (p_1 \times p_2) > 0$（开放薄壳回退质心径向通量检验）统一翻转为严格朝外法向；同时 `collectPartTetraMesh` 强制四面体雅可比行列式为正，从源头杜绝预览与云图中的明暗交错棋盘格阴影；
    - 写出 D3T4 时按实际导出精度检查四个节点的有向体积。负向单元交换两个局部节点，保留节点编号、接口组及运动副绑定。退化单元在启动结构求解器前按单元号报错。
@@ -362,7 +367,7 @@ sequenceDiagram
    - 被柔性体替换的原始静态刚体部件通过 `hideFlexReplacedParts` 记录原显隐掩码并隐藏，同时将其几何变换矩阵微缩至质心微点 `glm::mat4(1e-6f)`；若检测到模型其余可见部件设置了半透明（`_alpha < 255`），自动调用 `PreRender::setTransparent(true, 1.0f)` 激活几何透明渲染管线；
    - **CMS 约束模态柔性体（`K = m_nInterfaces > 0 && m_nModes > 0`）**：对模态坐标 $q(t)$ 与接口位姿（位置线性插值 + 四元数球面插值 `slerp`）做帧间平滑插值，实时展开顶点位置与模态弹性变形；
    - 默认的 MNF 弹性云图使用绑定接口位姿定义参考，单接口锚定约束端，多接口使用最大跨度的接口连线。动画面板的“柔体局部变形”使用结果中保存的初始和当前柔体浮动位姿，将节点还原到该局部坐标系。相邻输出帧的局部位移向量插值后取模，可与 Adams 的模态弹性位移比较。Base 工作台仅在所有柔性体结果均含有效的 MNF 浮动位姿时提供该项。
-   - 自动独立接口的刚体拟合在求解器保存的双精度世界坐标上计算，四面体为其节点分摊质量权重。渲染顶点可以转换为单精度，色标、表面极值及位移计算使用双精度。外表面三角形定义参与显示的材料节点，孔心辅助主节点排除在色标统计之外。
+   - 独立接口自动缩减与外部 MNF 使用同一浮动位姿和节点场恢复路径。外表面三角形定义参与显示的材料节点，孔心辅助节点排除在色标统计之外。
    - **`[0, 100]` 线性归一化 GPU 值通道与 `SetValuesNoCheck` 精确色标**：动画面板默认选中 **`变形参照: 弹性变形`** 且默认勾选 **`云图色标逐帧自适应`**；CPU 端按逐帧自适应区间 `[frameMin, frameMax]`（或取消勾选时的统一峰值 `[0, fullMax]`）将物理变形标量线性映射至 `[0, 100]` 后送入 `mFlexBodyRender::updateFlexValues`（配合固定值域 `setFlexValueRange(key, 0.0, 100.0)`），彻底规避底层着色器对 `<1e-6` 微小物理值的截断阈值；图例窗口通过 `ZsEngine_NephogramWindow::GetFrameID()` 与 `SetValuesNoCheck` 直接写入 9 档严格线性等差刻度并动态切换科学计数法/定点格式，杜绝微米级变形下出现连续 `0.000E+00` 重复刻度；
 4. **多模型视口状态隔离（`m_activeAnimViewport`）**：`mMotionAnimationPanel` 通过 `QPointer<mViewportModel> m_activeAnimViewport` 锁定当前回放所属视口；当用户在 `多体动力学-1` 与 `多体动力学-2` 之间切换模型或退出动画时，始终对原归属视口精确恢复部件掩码、清空 `mFlexBodyRender` 并重置刚体单位矩阵，绝不污染新活动模型；
 5. **弹簧动态跟随**：根据当前帧两端运动体的世界变换矩阵实时重算弹簧两端挂点世界坐标，调用 `mMotionSpringPanel::createOrUpdateSpringSymbolByBodyTransforms` -> `syncVisibleMotionSymbolsToViewport` 实时更新视口中的三维弹簧伸缩形态。
@@ -391,8 +396,8 @@ sequenceDiagram
   - `[9]` 手测交互回归：导入 STEP -> 一键建运动体 -> 点击运动体三维部件整面高亮像素差断言 -> 建运动副选第 1/2 运动体面板存活不白屏断言 -> 二次进入运动副子节点三维符号像素差断言 -> 点击“运动副”父节点清除体高亮并保留子运动副三维符号像素差断言（4 项）；
   - `[10]` 大型装配与多模型刚柔耦合回归：五缸星形发动机 `.motion.json` 整包同步导入自适应视图（`FitView`）与第 3 缸副连杆部件精确映射断言 -> 全机 0.9 透明度与不透明下外部 MNF 柔性连杆彩虹云图真实像素渲染断言 -> 同进程新建多模型导入闭环四杆（避免空装配根节点与全局 `PartID` 偏移错绑）并在 `0.084 s` 核验刚体隐藏与右摇杆正常运动断言（3 项）；
   - `[11]` UI/UX 规范统一与 P0/P1 修复闭环回归：功能区跨页签去重（体定义/求解/传动无重复按钮）断言 -> 持久实体面板无保存/取消按钮且即时入库、关节驱动开放力/力矩控制模式及窄停靠栏宽度零溢出断言 -> 自动柔性体与批量建体统一“确定/取消”且新建自动柔性体取消零空节点残留断言 -> 两列采样表剪贴板批量粘贴与 CSV 工具栏及数学表达式求值断言（4 项）。
-- **全功能实机解析对标套件（`MotionFullQaSuite.cpp`，命令行 `--motion-full-qa <outDir>`）**：
-  - 逐一覆盖工作台与文件交换（`F01`～`F05`）、刚体与标记点（`F06`～`F10`）、全部 11 种基本运动副 + 6 种几何/姿态约束 + 3 种耦合副（`F11`～`F30`）、3 类关节驱动与 5 类运动体驱动（`F31`～`F38`）、弹簧/衬套/止挡/只拉绳索/6 类集中力与三维接触（`F39`～`F44`）、7 类传感器与 PID 闭环控制（`F45`～`F46`）、自动柔性体 CB/独立接口/模态检查器/MNF（`F47`～`F50`）、液压回路/伺服电机/EHA/EMA/二维原理图（`F51`～`F53`）、静力预载/雅可比诊断/云图曲线/BDF 与结构工况闭环（`F54`～`F58`）以及两级太阳翼折展板与五缸星形发动机综合算例（`F59`～`F60`），自动生成 `qa_results.json`、`qa_summary.md` 及各模块实机截图。
+- **全功能实机解析对标套件（`MotionFullQaSuite.cpp`，命令行 `--motion-full-qa <outDir>`，共 69 项 `F01`～`F69`）**：
+  - 逐一覆盖工作台与文件交换及全节点右键菜单（`F01`～`F05`、`F63`～`F64`）、刚体与标记点（`F06`～`F10`）、全部 11 种基本运动副 + 6 种几何/姿态约束 + 3 种耦合副（`F11`～`F30`）、3 类关节驱动与 5 类运动体驱动及 `250 px` 窄停靠栏自适应核验（`F31`～`F38`、`F68`）、弹簧/衬套/止挡/只拉绳索/6 类集中力与三维默认球地接触弹跳（`F39`～`F44`、`F65`）、7 类传感器与 PID 闭环控制（`F45`～`F46`）、自动柔性体共用参考体/独立接口 CB 缩减/模态检查器/导出与免 CAD 外部 MNF/手工防呆多材质重剖/双柔体（`MNF+CB`）混合联算与内嵌资产恢复（`F47`～`F50`、`F61`～`F62`、`F66`～`F67`）、液压回路/伺服电机/EHA/EMA/二维原理图（`F51`～`F53`）、静力预载/雅可比诊断/云图曲线/BDF 与结构工况闭环及 MNF 内部步长控制（`F54`～`F58`、`F69`）以及两级太阳翼折展板与五缸星形发动机综合算例（`F59`～`F60`），自动生成 `qa_results.json`、`qa_summary.md` 及各模块实机截图。
 
 ---
 

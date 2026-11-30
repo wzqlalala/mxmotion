@@ -100,9 +100,11 @@ namespace MechMainWindow
         m_cmbTargetType = new QComboBox();
         m_cmbTargetType->addItems({ "运动副" });
         m_cmbTargetType->setEnabled(false);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbTargetType, 4);
         foldTarget->addRow(new PanelLabel("目标类型:"), m_cmbTargetType);
 
         m_cmbTargetObject = new QComboBox();
+        MxMotionExt::makeComboCompactShrinkable(m_cmbTargetObject, 4);
         foldTarget->addRow(new PanelLabel("选择目标:"), m_cmbTargetObject);
         m_mainLayout->addWidget(foldTarget);
 
@@ -111,6 +113,7 @@ namespace MechMainWindow
 
         m_cmbMotionType = new QComboBox();
         m_cmbMotionType->addItems({ "平动", "转动" });
+        MxMotionExt::makeComboCompactShrinkable(m_cmbMotionType, 4);
         foldSemantics->addRow(new PanelLabel("运动方向:"), m_cmbMotionType);
 
         m_cmbControlMode = new QComboBox();
@@ -118,37 +121,46 @@ namespace MechMainWindow
         m_cmbControlMode->addItem(QStringLiteral("速度"), int(DriveControlMode::Velocity));
         m_cmbControlMode->addItem(QStringLiteral("力"), int(DriveControlMode::Force));
         m_cmbControlMode->addItem(QStringLiteral("力矩"), int(DriveControlMode::Torque));
+        MxMotionExt::makeComboCompactShrinkable(m_cmbControlMode, 4);
         foldSemantics->addRow(new PanelLabel("控制模式:"), m_cmbControlMode);
         m_mainLayout->addWidget(foldSemantics);
 
-        FoldSection* foldExcitation = new FoldSection("驱动激励", this);
+        m_foldExcitation = new FoldSection("驱动激励", this);
+        FoldSection* foldExcitation = m_foldExcitation;
 
         m_cmbInputType = new QComboBox();
         m_cmbInputType->addItems({ "常数值", "函数表达式", "函数模板", "表格" });
+        MxMotionExt::makeComboCompactShrinkable(m_cmbInputType, 4);
         foldExcitation->addRow(new PanelLabel("输入模式:"), m_cmbInputType);
 
-        auto* excitationInput = new QWidget(this);
-        m_stkInputMode = new ParameterPageLayout(excitationInput);
-
-        // --- 页 0：常数 ---
         m_spbConstant = new MxFunctions::mCalcLineEdit(
             MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbConstant->setExpression("0");
-        m_stkInputMode->addWidget(m_spbConstant); // Index 0
+        m_spbConstant->setMinimumWidth(56);
+        m_spbConstant->setParent(nullptr);
 
-        // --- 页 1：函数表达式（公用构造器控件：目录点选 + 运算符 + 校验 + 预览） ---
+        m_lblExcitationUnit = new PanelLabel("激励数值:", this);
+        m_lblExcitationUnit->setParent(nullptr);
+
+        m_excitationInput = new QWidget(this);
+        m_excitationInput->setMinimumWidth(0);
+        m_excitationInput->setParent(nullptr);
+        m_stkInputMode = new ParameterPageLayout(m_excitationInput);
+
+        // --- 页 0：函数表达式（公用构造器控件：目录点选 + 运算符 + 校验 + 预览） ---
         m_exprBuilder = new mMotionExprBuilderWidget(this);
-        m_stkInputMode->addWidget(m_exprBuilder); // Index 1
+        m_stkInputMode->addWidget(m_exprBuilder); // Stack Index 0 -> 输入模式 1
 
-        // --- 页 2：函数模板（参数化生成表达式） ---
+        // --- 页 1：函数模板（参数化生成表达式） ---
         {
             QWidget* pageTpl = new QWidget();
             QVBoxLayout* layTpl = new QVBoxLayout(pageTpl);
-            layTpl->setContentsMargins(0, 0, 0, 0);
+            layTpl->setContentsMargins(0, 2, 0, 6);
             layTpl->setSpacing(MxFunctions::UiMetrics::rowGap());
 
             m_cmbTemplate = new QComboBox();
             m_cmbTemplate->addItems({ "正弦", "余弦", "斜坡", "阶跃", "多项式" });
+            MxMotionExt::makeComboCompactShrinkable(m_cmbTemplate, 4);
             layTpl->addWidget(m_cmbTemplate);
 
             for (int i = 0; i < 4; ++i) {
@@ -156,31 +168,35 @@ namespace MechMainWindow
                 m_tplParam[i] = new MxFunctions::mCalcLineEdit(
                     MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
                 m_tplParam[i]->setExpression("0");
+                m_tplParam[i]->setMinimumWidth(56);
                 QHBoxLayout* row = new QHBoxLayout();
                 row->setContentsMargins(0, 0, 0, 0);
                 row->setSpacing(MxFunctions::UiMetrics::columnGap());
                 row->addWidget(m_lblTplParam[i]);
-                row->addWidget(m_tplParam[i]);
+                row->addWidget(m_tplParam[i], 1);
                 layTpl->addLayout(row);
             }
 
             m_lblTemplateExpr = new QLabel("");
             m_lblTemplateExpr->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::labelHex()));
             m_lblTemplateExpr->setWordWrap(true);
+            m_lblTemplateExpr->setMinimumWidth(0);
+            m_lblTemplateExpr->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
             layTpl->addWidget(m_lblTemplateExpr);
 
             m_btnPreviewTpl = new QPushButton("预览曲线");
             MxMotionExt::styleMotionSecondaryButton(m_btnPreviewTpl);
+            m_btnPreviewTpl->setMinimumWidth(64);
             layTpl->addWidget(m_btnPreviewTpl);
 
-            m_stkInputMode->addWidget(pageTpl); // Index 2
+            m_stkInputMode->addWidget(pageTpl); // Stack Index 1 -> 输入模式 2
         }
 
-        // --- 页 3：表格驱动（时间-值两列编辑 + Ctrl+C/V 粘贴 + CSV 导入导出 + 预览） ---
+        // --- 页 2：表格驱动（时间-值两列编辑 + Ctrl+C/V 粘贴 + CSV 导入导出 + 预览） ---
         {
             QWidget* pageTbl = new QWidget();
             QVBoxLayout* layTbl = new QVBoxLayout(pageTbl);
-            layTbl->setContentsMargins(0, 0, 0, 0);
+            layTbl->setContentsMargins(0, 2, 0, 6);
             layTbl->setSpacing(MxFunctions::UiMetrics::rowGap());
 
             m_tblDrive = new QTableWidget(0, 2);
@@ -200,20 +216,22 @@ namespace MechMainWindow
 
             m_btnTblPreview = new QPushButton("预览曲线");
             MxMotionExt::styleMotionSecondaryButton(m_btnTblPreview);
+            m_btnTblPreview->setMinimumWidth(64);
             layTbl->addWidget(m_btnTblPreview);
 
             m_lblTblHint = new QLabel("");
             m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::labelHex()));
             m_lblTblHint->setWordWrap(true);
+            m_lblTblHint->setMinimumWidth(0);
+            m_lblTblHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
             layTbl->addWidget(m_lblTblHint);
 
-            m_stkInputMode->addWidget(pageTbl); // Index 3
+            m_stkInputMode->addWidget(pageTbl); // Stack Index 2 -> 输入模式 3
         }
 
-        m_lblExcitationUnit = new PanelLabel("激励数值:");
-        foldExcitation->addRow(m_lblExcitationUnit, excitationInput);
         connect(m_stkInputMode, &QStackedLayout::currentChanged, foldExcitation, &FoldSection::refreshLayout);
         m_mainLayout->addWidget(foldExcitation);
+        syncExcitationRowPlacement(0);
 
         // 2. 构造函数中直接绑定 Lambda 信号 (纯即时生效逻辑)
             // ==================== Lambda 信号绑定 ====================
@@ -259,9 +277,9 @@ namespace MechMainWindow
             refreshExcitationUnitLabel();
             });
 
-        // 4. 激励模式切换 (常数 / 表达式 / 模板)
+        // 4. 激励模式切换 (常数 / 表达式 / 模板 / 表格)
         connect(m_cmbInputType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-            m_stkInputMode->setCurrentIndex(index);
+            syncExcitationRowPlacement(index);
 
             // 切换时，主动把当前显示框里的值写入底层数据
             if (index == 0) {
@@ -459,6 +477,37 @@ namespace MechMainWindow
             m_tblDrive->setHorizontalHeaderLabels({QStringLiteral("时间 t (s)"), QStringLiteral("激励值 (%1)").arg(unitStr)});
     }
 
+    void mMotionDrivePanel::syncExcitationRowPlacement(int modeIdx)
+    {
+        if (!m_foldExcitation || !m_lblExcitationUnit || !m_spbConstant || !m_excitationInput)
+            return;
+
+        m_lblExcitationUnit->setParent(nullptr);
+        m_spbConstant->setParent(nullptr);
+        m_excitationInput->setParent(nullptr);
+
+        int row = -1;
+        QFormLayout::ItemRole role;
+        m_foldExcitation->layout()->getWidgetPosition(m_cmbInputType, &row, &role);
+        if (row >= 0)
+        {
+            if (modeIdx == 0)
+            {
+                m_foldExcitation->insertRow(row + 1, m_lblExcitationUnit, m_spbConstant);
+            }
+            else
+            {
+                m_stkInputMode->setCurrentIndex(std::clamp(modeIdx - 1, 0, m_stkInputMode->count() - 1));
+                m_foldExcitation->insertRow(row + 1, m_excitationInput);
+            }
+        }
+        m_foldExcitation->refreshLayout();
+        QTimer::singleShot(0, m_foldExcitation, [this]() {
+            if (m_foldExcitation)
+                m_foldExcitation->refreshLayout();
+        });
+    }
+
     void mMotionDrivePanel::updateUIFromData()
     {
         if (!getCVM)
@@ -507,7 +556,7 @@ namespace MechMainWindow
         const QSignalBlocker bInputType(m_cmbInputType);
         if (m_motionDriveData->hasDriveTable()) {
             m_cmbInputType->setCurrentIndex(3);
-            m_stkInputMode->setCurrentIndex(3);
+            syncExcitationRowPlacement(3);
             restoreTableWidget();
         }
         else {
@@ -517,13 +566,13 @@ namespace MechMainWindow
 
         if (isNumeric || expr.isEmpty()) {
             m_cmbInputType->setCurrentIndex(0);
-            m_stkInputMode->setCurrentIndex(0);
+            syncExcitationRowPlacement(0);
             const QSignalBlocker bConst(m_spbConstant);
             m_spbConstant->setExpression(QString::number(isNumeric ? constVal : 0.0));
         }
         else {
             m_cmbInputType->setCurrentIndex(1);
-            m_stkInputMode->setCurrentIndex(1);
+            syncExcitationRowPlacement(1);
             m_exprBuilder->setExpression(expr);
         }
         }

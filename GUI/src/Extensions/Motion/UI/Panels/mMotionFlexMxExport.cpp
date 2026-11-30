@@ -105,7 +105,8 @@ bool orderedTetrahedra(const mMotionFlexBridge::FlexInput& in,
 
 }  // namespace
 
-static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err, bool supplementSmallGroups)
+static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err, bool supplementSmallGroups,
+                    std::vector<int>* writtenMasterIds = nullptr)
 {
     const int nNodes = (int)(in.nodeCoords.size() / 3);
     const int nTets = (int)(in.tetIds.size() / 4);
@@ -301,6 +302,7 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
     // ---- 缩减方法：CB + 阶数（首字段上截止频率留空，同样例 ", 10"）----
     const int order = in.modeCount > 0 ? in.modeCount : 6;
     out << "*CMSMethod, method = CB, name = \"cms\"\r\n";
+    if (in.freqCutoff > 0) out << QString::number(in.freqCutoff, 'g', 15);
     out << ", " << order << "\r\n\r\n";
 
     //注：不写 *unit 卡——本机 MxSim 3.0.2.0-dev(10-21) 不识别该关键字（M-INPUT-001
@@ -314,7 +316,16 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
     out << "\r\n";
 
     out << "*end*\r\n";
+    out.flush();
+    if (out.status() != QTextStream::Ok || !file.flush()) {
+        if (err) *err = QStringLiteral("写入结构缩减输入文件失败。");
+        return false;
+    }
     file.close();
+    if (writtenMasterIds) {
+        writtenMasterIds->clear();
+        for (const auto& master : masters) writtenMasterIds->push_back(master.id);
+    }
     return true;
 }
 
@@ -323,9 +334,10 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
     return writeMx(in, mxPath, err, true);
 }
 
-bool exportPreparedMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err)
+bool exportPreparedMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err,
+                            std::vector<int>* writtenMasterIds)
 {
-    return writeMx(in, mxPath, err, false);
+    return writeMx(in, mxPath, err, false, writtenMasterIds);
 }
 
 }  // namespace mMotionFlexMxExport

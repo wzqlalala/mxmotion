@@ -525,13 +525,13 @@ namespace MxMotionExt
         }
     }
 
-    void MotionPanelHub::openNewAutoFlex()
+    void MotionPanelHub::openNewAutoFlex(int preferredBodyId)
     {
         if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
         auto* p = ensurePanelPtr(m_autoFlexPanel);
         mountPanel(p);
+        p->newMotionAutoFlexPanel(preferredBodyId);
         appendMotionEngineExtensions(p, QStringLiteral("autoFlexBodies"), -1);
-        p->newMotionAutoFlexPanel();
     }
 
     void MotionPanelHub::openEditAutoFlex(int id)

@@ -102,6 +102,7 @@ namespace MechMainWindow
 
         void updateUIFromData();
         void refreshExcitationUnitLabel();   ///< 激励数值单位标签（°/°每秒/mm 系）随方向与控制模式刷新
+        void syncExcitationRowPlacement(int modeIdx); ///< 常数双列行，表达式/模板/表格通栏行（适配窄停靠栏）
 
         void autoLockMotionType(int targetId);
 
@@ -150,6 +151,8 @@ namespace MechMainWindow
         QComboBox* m_cmbControlMode;    ///< [位置 / 速度 / 加速度]
 
         // 3. 驱动激励层
+        FoldSection* m_foldExcitation = nullptr;
+        QWidget* m_excitationInput = nullptr;
         QComboBox* m_cmbInputType;      ///< [常数值 / 函数表达式 / 函数模板]
         QStackedLayout* m_stkInputMode; ///< 切换激励输入
         MxFunctions::mCalcLineEdit* m_spbConstant; ///< 常数表达式输入框

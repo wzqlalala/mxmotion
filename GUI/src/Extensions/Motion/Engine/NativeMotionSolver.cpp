@@ -1,3 +1,4 @@
+#include "NativeReducedAutoFlex.h"
 #include "NativeMotionRuntime.h"
 #include "NativeMotionStatics.h"
 #include "NativeMnfPreview.h"
@@ -846,10 +847,54 @@ bool useEquilibratedMotionQr(const NativeMotionInput& input, const NativeMotionS
         isRigidPositionDriven(input, system);
 }
 
+// 保留完整数值力切线。每个 HHT 子步仍以当前质量和当前约束雅可比重新分解。
+class ModalTangentQr final : public motion::MotionSolverSparseQR {
+public:
+    explicit ModalTangentQr(motion::MotionKblockGeneric& block) : tangent(block) {}
+    enum class Action { None, Save, Reuse };
+
+    bool Setup(motion::MotionSystemDescriptor& descriptor) override
+    {
+        if (action == Action::Reuse)
+            tangent.Get_K() = saved;
+        if (!motion::MotionSolverSparseQR::Setup(descriptor)) return false;
+        if (action == Action::Save)
+            saved = tangent.Get_K();
+        return true;
+    }
+
+    motion::MotionKblockGeneric& tangent;
+    Eigen::MatrixXd saved;
+    Action action = Action::None;
+};
+
+bool supportsModalTangentReuse(const NativeMotionInput& input, const NativeMotionSystem& system)
+{
+    for (const auto* field : {"bodyDrives", "springs", "couplings", "contacts", "controllers", "vectorForces",
+                              "scalarForces", "scalarTorques", "threePointForces", "threePointTorques",
+                              "tensionCables", "softStops", "hydraulicCylinders", "hydraulicMotors",
+                              "hydraulicNodes", "hydraulicComponents", "electricMotors", "inverters",
+                              "powerSupplies", "ehaActuators", "emaActuators"}) {
+        if (!input.document.collection(QLatin1String(field)).isEmpty()) return false;
+    }
+    return std::all_of(system.joints_map.begin(), system.joints_map.end(), [](const auto& entry) {
+        const auto& joint = *entry.second;
+        return !joint.has_limit && !joint.has_friction && !joint.use_stiction_constraint &&
+            (joint.type == "FIXED" || joint.type == "REVOLUTE" || joint.type == "CYLINDRICAL" || joint.type == "TRANSLATIONAL");
+    });
+}
+
 class NativeMnfSystem final : public NativeMotionSystem {
 public:
     bool linearizedMnf = false;
     bool syncNestedInterfaceLinks = false;
+
+    void enableModalTangentReuse(bool verbose)
+    {
+        modalQr = std::make_shared<ModalTangentQr>(implicit_tangent_block);
+        modalQr->SetVerbose(verbose);
+        SetSolver(modalQr);
+    }
 
     void StateScatter(const motion::MotionState& position, const motion::MotionStateDelta& velocity,
                       double time, bool updateAssets) override
@@ -876,6 +921,39 @@ public:
             return NativeMotionSystem::StateSolveCorrection(correction, multipliers, residual, constraints,
                 mass, damping, stiffness, position, velocity, time, scatter, update, setup);
         };
+        if (modalQr) {
+            const bool fineHht = damping != 0 && std::abs(damping) <= 1e-4 && stiffness != 0 &&
+                                 GetTimestepper()->GetType() == motion::MotionTimestepper::Type::HHT;
+            if (fineHht) {
+                if (time != lastCorrectionTime || damping != lastDamping) {
+                    ++tangentAge;
+                    if (time <= lastCorrectionTime || damping != lastDamping || stiffness != lastStiffness)
+                        tangentAge = refreshInterval;
+                    iteration = 0;
+                }
+                lastCorrectionTime = time;
+                lastDamping = damping;
+                lastStiffness = stiffness;
+                ++iteration;
+                const bool reuse = tangentAge < refreshInterval && iteration < 4 &&
+                                   modalQr->saved.rows() == velocity.size();
+                if (reuse) {
+                    // 本轮只重新装配质量；QR 在分解前叠加完整力切线。非线性残差始终逐次重算。
+                    damping = 0;
+                    stiffness = 0;
+                } else if (iteration >= 4) {
+                    // 慢收敛时使用当前迭代点的完整数值切线。
+                    setup = true;
+                }
+                QScopedValueRollback<ModalTangentQr::Action> scope(modalQr->action,
+                    reuse ? ModalTangentQr::Action::Reuse : ModalTangentQr::Action::Save);
+                const bool ok = solve();
+                if (!ok) tangentAge = refreshInterval;
+                else if (!reuse && setup) tangentAge = 0;
+                return ok;
+            }
+            tangentAge = refreshInterval;
+        }
         const bool useAnalyticalLinearizedBlocks = linearizedMnf ||
             (GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED);
         if (!useAnalyticalLinearizedBlocks)
@@ -885,25 +963,38 @@ public:
         QScopedValueRollback<bool> tangent(implicit_tangent_enabled, false);
         return solve();
     }
+private:
+    static constexpr int refreshInterval = 24;
+    std::shared_ptr<ModalTangentQr> modalQr;
+    double lastCorrectionTime = -1;
+    double lastDamping = 0;
+    double lastStiffness = 0;
+    int tangentAge = refreshInterval;
+    int iteration = 0;
 };
 
 class ImportedMnfTimestepper final : public motion::MotionTimestepperHHT {
 public:
-    static constexpr double maxStepSeconds = 0.002;
+    static constexpr double defaultMaxStep = 0.002;
 
-    explicit ImportedMnfTimestepper(const motion::MotionTimestepperHHT& configured)
-        : motion::MotionTimestepperHHT(configured) {}
+    ImportedMnfTimestepper(const motion::MotionTimestepperHHT& configured, double maxStepSeconds)
+        : motion::MotionTimestepperHHT(configured), m_maxStep(maxStepSeconds) {}
 
     void Advance(double outputInterval) override
     {
-        // A coarse step can produce spurious interface deformation even when
-        // Newton converges. Bound the integration step without adding output
-        // frames. The engine can still subdivide each step on nonconvergence.
-        const double count = std::ceil(outputInterval / maxStepSeconds);
+        // 将一个结果间隔均分为 HHT 内步。HHT 自身仍可在收敛困难时缩步。
+        const double ratio = outputInterval / m_maxStep;
+        const double count = std::max(1.0, std::ceil(std::nextafter(ratio, 0.0)));
+        if (!std::isfinite(ratio) || count >= static_cast<double>(std::numeric_limits<qint64>::max()))
+            fail(QStringLiteral("MNF 内部步长过小，无法表示所需的积分步数。"));
         const double step = outputInterval / count;
-        for (double index = 0; index < count; ++index)
+        const auto steps = static_cast<qint64>(count);
+        for (qint64 index = 0; index < steps; ++index)
             motion::MotionTimestepperHHT::Advance(step);
     }
+
+private:
+    double m_maxStep;
 };
 
 class ContactAdaptiveTimestepper final : public motion::MotionTimestepperNewmark {
@@ -1328,6 +1419,14 @@ private:
             importedFlex.push_back(buildImportedMnfFlex(
                 s, prepared, cat.definition, cat.path, cat.referencePose,
                 cat.initVel, cat.initOmegaRad, cat.requiredNodeIds));
+            // 资产编号只在本次求解有效；模态曲线和云图始终归原自动柔性体实体。
+            for (const auto& value : in.document.collection("autoFlexBodies")) {
+                const auto automatic = value.toObject();
+                if (active(automatic) && automatic.value("targetBodyId").toInt(-1) == prepared.body.id) {
+                    importedFlex.back().id = automatic.value("id").toInt();
+                    break;
+                }
+            }
             s.importedMnfBodyIds.insert(prepared.body.id);
         }
     }
@@ -1811,10 +1910,13 @@ void rejectNativeGeometryBoundary(const NativeMotionSystem& system)
     }
 }
 
-SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result,QString& error,const SolverCallbacks& callbacks)
+SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& result,QString& error,const SolverCallbacks& callbacks)
 {
     try{
-        if(!input.geometry)fail("原生模型尚未准备几何输入。");
+        if(!source.geometry)fail("原生模型尚未准备几何输入。");
+        NativeMotionInput reduced;
+        if (!prepareReducedAutoFlexInput(source, reduced, callbacks)) { error.clear(); return SolveStatus::Stopped; }
+        const auto& input = reduced.geometry ? reduced : source;
         if(callbacks.stopRequested&&callbacks.stopRequested()){error.clear();return SolveStatus::Stopped;}
         NativeMnfSystem system;
         system.sourceInput=&input;
@@ -1823,7 +1925,10 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         Assembly assembly(system,input,config);
         auto importedFlex=assembly.build();
         const bool hasMnf=!importedFlex.empty();
-        system.linearizedMnf=hasMnf&&scenario.value("mnfIntegratorType").toString()=="EULER_IMPLICIT_LINEARIZED";
+        const bool hasAutoFlex=!input.geometry->flexBodies.empty();
+        const QString mnfIntPref = scenario.value("mnfIntegratorType").toString();
+        system.linearizedMnf = hasMnf && (hasAutoFlex ? (mnfIntPref != QLatin1String("HHT"))
+                                                      : (mnfIntPref == QLatin1String("EULER_IMPLICIT_LINEARIZED")));
         const auto analysisType=scenario.value("analysisType").toString("Dynamic");
         motion::utils::MotionParserAdams parser;parser.SetVisualizationType(motion::utils::MotionParserAdams::NONE);
 #if defined(MX_HAS_BODY_DRIVES)
@@ -1872,19 +1977,25 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
                                      || !assembly.upgradedContactIds().empty()
                                      || hasExplicitAnalyticContacts;
 
+        const bool hasIndependentFlex = hasAutoFlex &&
+            std::any_of(input.geometry->flexBodies.begin(), input.geometry->flexBodies.end(),
+                        [](const NativeFlexGeometry& body) { return body.independentInterfaces; });
+        if (hasAutoFlex) {
+            const QString projMode = scenario.value("independentPositionProjection").toString();
+            system.weightIndependentFlexProjectionWithStiffness = hasIndependentFlex &&
+                (projMode.isEmpty() || projMode == QStringLiteral("MASS_STIFFNESS"));
+        }
+
         if (hasMnf) {
-            // 旧工程继续使用 HHT。运动方案可以显式选用面向闭环机构的线性化积分。
+            // 旧工程继续使用 HHT；当同场混含自动柔性体或方案显式选用时自动切换至线性化隐式欧拉 + 平衡缩放稀疏 QR。
             config.use_preset=false;
             config.integrator.type=system.linearizedMnf ? motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED
                                                        : motion::MotionTimestepper::Type::HHT;
             config.solver.type=motion::MotionSolver::Type::SPARSE_QR;
-        } else if(!input.geometry->flexBodies.empty()){
+            if (hasAutoFlex) config.solver.max_iters=std::max(500,config.solver.max_iters);
+        } else if(hasAutoFlex){
             config.use_preset=false;config.integrator.type=motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
-            const bool independent=std::any_of(input.geometry->flexBodies.begin(),input.geometry->flexBodies.end(),[](const NativeFlexGeometry& body){return body.independentInterfaces;});
-            const QString projMode = scenario.value("independentPositionProjection").toString();
-            system.weightIndependentFlexProjectionWithStiffness = independent &&
-                (projMode.isEmpty() || projMode == QStringLiteral("MASS_STIFFNESS"));
-            config.solver.type=independent?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
+            config.solver.type=hasIndependentFlex?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
             config.solver.max_iters=std::max(500,config.solver.max_iters);system.SetPositionAssemblyPerStep(true);
         } else if (system.hasNativeHydraulics()) {
             if (config.use_preset) {
@@ -1918,9 +2029,6 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         if (analyticContacts) system.GetCollisionSystem()->RegisterBroadphaseCallback(contactHistory);
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
-        const bool hasIndependentFlex = !hasMnf && !input.geometry->flexBodies.empty() &&
-            std::any_of(input.geometry->flexBodies.begin(), input.geometry->flexBodies.end(),
-                        [](const NativeFlexGeometry& body) { return body.independentInterfaces; });
         system.syncNestedInterfaceLinks = hasIndependentFlex;
         const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static") &&
             (system.linearizedMnf || assembly.hasMnfHubs() || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
@@ -1931,10 +2039,16 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
             solver->SetVerbose(config.solver.verbose);
             system.SetSolver(solver);
         }
+        const double mnfMaxStep = scenario.value("mnfMaxInternalStep").toDouble(ImportedMnfTimestepper::defaultMaxStep);
         if (hasMnf && !system.linearizedMnf) {
+            if (!std::isfinite(mnfMaxStep) || mnfMaxStep <= 0)
+                fail(QStringLiteral("MNF 最大内部步长必须为正的有限秒数。"));
             const auto hht = std::dynamic_pointer_cast<motion::MotionTimestepperHHT>(system.GetTimestepper());
             if (!hht) fail("MNF 动力学需要 HHT 积分器。");
-            system.SetTimestepper(std::make_shared<ImportedMnfTimestepper>(*hht));
+            system.SetTimestepper(std::make_shared<ImportedMnfTimestepper>(*hht, mnfMaxStep));
+            if (!equilibratedQr && !hasAutoFlex && analysisType == "Dynamic" &&
+                supportsModalTangentReuse(input, system))
+                system.enableModalTangentReuse(config.solver.verbose);
         } else if (hasAny3DContact && !hasMnf) {
             if (const auto nm = std::dynamic_pointer_cast<motion::MotionTimestepperNewmark>(system.GetTimestepper()))
                 system.SetTimestepper(std::make_shared<ContactAdaptiveTimestepper>(&system, *nm, assembly.minContactHalfThickness(), analyticContacts, analyticContacts ? contactHistory : nullptr));
@@ -1970,11 +2084,9 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         system.allowFullRankPositionProjection = projectPositions && analysisType == "Dynamic" &&
             flex.empty() && config.use_preset && config.preset == motion::SimulationConfig::Preset::FAST &&
             input.document.collection(QStringLiteral("bodyDrives")).isEmpty() && isRigidPositionDriven(input, system);
-        if (!hasMnf) {
-            for (const auto& body : flex) {
-                if (body.reducedDynamics && body.result.assembly && body.result.interface_bodies.size() == 1)
-                    system.rigidInterfaceFlex.push_back(body.result.assembly.get());
-            }
+        for (const auto& body : flex) {
+            if (body.reducedDynamics && body.result.assembly && body.result.interface_bodies.size() == 1)
+                system.rigidInterfaceFlex.push_back(body.result.assembly.get());
         }
         system.positionIterations=std::clamp(scenario.value("positionAssemblyIterations").toInt(50),1,50);
         validateNativeAcceptedConstraints(system);
@@ -2016,8 +2128,8 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         if(system.usedBilateralProjectionSolver)
             next.diagnostics.append(QStringLiteral("双边约束的位置投影使用平衡缩放稀疏 QR，动力学沿用方案指定算法。"));
         if (system.linearizedMnf) next.diagnostics.append(QStringLiteral("MNF 动力学使用线性化隐式欧拉、模态刚度加权位置投影和平衡缩放稀疏 QR。"));
-        else if (hasMnf) next.diagnostics.append(QStringLiteral("MNF 动力学使用 HHT 自适应积分（内部步长上限 %1 ms）和稀疏 QR 求解。")
-            .arg(1000 * ImportedMnfTimestepper::maxStepSeconds));
+        else if (hasMnf) next.diagnostics.append(QStringLiteral("MNF 动力学使用 HHT 自适应积分和稀疏 QR 求解。内部步长上限 %1 ms，结果输出间隔 %2 ms。")
+            .arg(1000 * mnfMaxStep, 0, 'g', 12).arg(1000 * config.step_size, 0, 'g', 12));
         if(staticReport)next.diagnostics.append(staticReport->description());
         if(!hydraulicSteadyReport.isEmpty())next.diagnostics.append(hydraulicSteadyReport);
         if(staticOnly){next.termination=ResultTermination::StaticEquilibrium;if(callbacks.progress)callbacks.progress(1);}
@@ -2045,13 +2157,16 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
     return SolveStatus::Failed;
 }
 
-bool evaluateNativeConstraintSystem(const NativeMotionInput& input,
+bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
                                     NativeConstraintSummary& summary,
                                     QString& error)
 {
     summary = {};
     try {
-        if (!input.geometry) fail(QStringLiteral("原生模型尚未准备几何输入。"));
+        if (!source.geometry) fail(QStringLiteral("原生模型尚未准备几何输入。"));
+        NativeMotionInput reduced;
+        if (!prepareReducedAutoFlexInput(source, reduced, {})) return false;
+        const auto& input = reduced.geometry ? reduced : source;
         NativeMnfSystem system;
         system.sourceInput = &input;
         const auto scenario = input.document.entity("scenarios", input.scenario.id);

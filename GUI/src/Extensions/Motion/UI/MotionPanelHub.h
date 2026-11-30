@@ -61,7 +61,7 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openEditBody(int id);
         MX_EXT_MOTION_EXPORT void openBodyBatch();
         MX_EXT_MOTION_EXPORT void createBodiesOneKey(bool isFixed = false, const std::vector<int>& partIds = {});
-        MX_EXT_MOTION_EXPORT void openNewAutoFlex();
+        MX_EXT_MOTION_EXPORT void openNewAutoFlex(int preferredBodyId = -1);
         MX_EXT_MOTION_EXPORT void openEditAutoFlex(int id);
         MX_EXT_MOTION_EXPORT void importMnf(const QString& requestedPath = {}, int existingBindingId = -1);
         MX_EXT_MOTION_EXPORT void openNewMarker();

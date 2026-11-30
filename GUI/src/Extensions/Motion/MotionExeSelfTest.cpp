@@ -510,7 +510,7 @@ namespace MxMotionExt
             pumpEventsMs(150);
             rec1.hold(mainWindow, 1.0);
 
-            // 5) 柔性体：新建自动柔性体，目标刚体=上跨柔性连杆，单元尺寸=10mm，独立接口全有限元，点击“确定”生成无穿透体网格
+            // 5) 柔性体：新建自动柔性体，目标刚体=上跨柔性连杆，单元尺寸=10mm，独立接口模态缩减，点击“确定”生成无穿透体网格
             ribbonHost->switchToPage(QStringLiteral("柔性体"));
             pumpEventsMs(120);
             hub->openNewAutoFlex();
@@ -683,7 +683,7 @@ namespace MxMotionExt
                 rec2.hold(mainWindow, 1.5);
             }
 
-            // 3) 阶段 A：复现用户反馈的 0.095 s / 0.0005 s 默认独立接口全有限元工况，验证秒级快速求解与动画
+            // 3) 阶段 A：复现用户反馈的 0.095 s / 0.0005 s 默认独立接口模态缩减工况，验证秒级快速求解与动画
             const int scen2Id = storeRec2.scenarios.getAllIDs().empty() ? -1 : storeRec2.scenarios.getAllIDs().front();
             if (scen2Id >= 0)
             {
@@ -2041,7 +2041,7 @@ namespace MxMotionExt
                 {
                     if (auto* cbMode = afNewW->findChild<QComboBox*>(QStringLiteral("mxAutoFlexInterfaceModeCombo")))
                     {
-                        afDefaultCb = (cbMode->currentData().toString() == QLatin1String("SharedBody"));
+                        afDefaultCb = (cbMode->currentData().toString() == QLatin1String("Independent"));
                         afComboHasTooltip = !cbMode->toolTip().trimmed().isEmpty();
                     }
                     for (auto* lbl : afNewW->findChildren<QLabel*>())
@@ -2088,11 +2088,10 @@ namespace MxMotionExt
                                 && flexDuringDraft == flexBeforeCancel && flexAfterCancel == flexBeforeCancel
                                 && batchButtonsUnified,
                             QStringLiteral("11.确定取消统一与草稿零残留"),
-                            QStringLiteral("自动柔性体确定/取消齐全无旧保存文案=%1, 取消后柔体数=%2/%3, 批量建体确定/取消齐全=%4")
+                            QStringLiteral("自动柔性体确定/取消齐全无旧保存文案=%1, 草稿/取消后/初始柔体数=%2/%3/%4, 批量按钮=%5, 默认独立接口=%6, 有提示=%7, 无冗长段落=%8")
                                 .arg(afOkBtn != nullptr && afCancelBtn != nullptr && !afHasLegacySaveText)
-                                .arg(flexAfterCancel)
-                                .arg(flexBeforeCancel)
-                                .arg(batchButtonsUnified));
+                                .arg(flexDuringDraft).arg(flexAfterCancel).arg(flexBeforeCancel)
+                                .arg(batchButtonsUnified).arg(afDefaultCb).arg(afComboHasTooltip).arg(!afHasVerboseProse));
 
                 // 11d) 采样表/查表粘贴与CSV工具栏 + 数学表达式输入求值核验
                 hub->openNewControlInput();

@@ -1,3 +1,4 @@
+#include "NativeReducedAutoFlex.h"
 #include "NativeMotionRuntime.h"
 #include "FemMesh.h"
 #include "NativeMnfPreview.h"
@@ -123,7 +124,10 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
         flex->set_matrix(matrix.first, matrix.second);
     const bool customDamping = definition.value("useCustomModalDamping").toBool(definition.contains("modalDampingRatio"));
     const double customRatio = definition.value("modalDampingRatio").toDouble(0.02);
-    if (customDamping)
+    const bool rayleigh = definition.contains("rayleighMass") || definition.contains("rayleighStiffness");
+    if (rayleigh)
+        flex->SetModalRayleighDamping(definition.value("rayleighMass").toDouble(), definition.value("rayleighStiffness").toDouble());
+    else if (customDamping)
         flex->SetModalDampingRatio(customRatio);
     else
         flex->UseAdamsDefaultModalDamping();
@@ -180,7 +184,8 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     runtime.modalBasis = std::move(preview.modalBasis);
     runtime.modalBasis.diagnostics.append(QStringLiteral("动力学使用%1与%2。")
         .arg(quadraticInvariants ? QStringLiteral("完整二阶惯性耦合 (INVAR1-9)") : QStringLiteral("部分惯性耦合"))
-        .arg(customDamping ? QStringLiteral("常数模态阻尼比 %1").arg(customRatio, 0, 'g', 5)
+        .arg(rayleigh ? QStringLiteral("瑞利阻尼 α=%1 s⁻¹、β=%2 s").arg(definition.value("rayleighMass").toDouble()).arg(definition.value("rayleighStiffness").toDouble())
+             : customDamping ? QStringLiteral("常数模态阻尼比 %1").arg(customRatio, 0, 'g', 5)
                            : QStringLiteral("MotionEngine 默认模态阻尼")));
     runtime.result.n_modes = static_cast<int>(modeCount);
     const auto modes = static_cast<std::size_t>(modeCount);
@@ -290,8 +295,10 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         p.node_coords=source.nodes;p.tet_node_ids=source.tetrahedra;
         p.young_modulus=source.youngModulus;p.poisson_ratio=source.poissonRatio;p.density=source.density;
         const int requestedModes=source.definition.value("modeCount").toInt(6);
-        p.n_modes=(source.independentInterfaces&&!inspectionOnly)?1:requestedModes;
-        p.full_fem_dynamics=source.independentInterfaces;
+        if (source.independentInterfaces && !inspectionOnly)
+            throw std::runtime_error("独立接口自动柔性体尚未完成模态缩减，无法进入动力学求解。");
+        p.n_modes=requestedModes;
+        p.full_fem_dynamics=false;
         p.inspection_only=inspectionOnly;
         p.damping_type=source.definition.value("dampingType").toInt(2);
         p.modal_damping_ratio=source.definition.value("modalDampingRatio").toDouble(.02);
@@ -335,7 +342,6 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         }
         NativeFlexRuntime runtime;runtime.id=source.id;runtime.bodyId=source.bodyId;
         runtime.tetrahedra=source.tetrahedra;runtime.densityKgMm3=source.density;
-        const auto initialOrigin=body->GetPos(),initialVelocity=body->GetPos_dt(),initialAngularVelocity=body->GetWvel_par();
         runtime.result=motion::modal::BuildFlexBody(system,p);
         if(!runtime.result.assembly||(!source.independentInterfaces&&runtime.result.n_modes<=0))throw std::runtime_error("柔性体模态缩减没有生成有效模态。");
         if (!source.tetrahedra.empty() && runtime.result.node_x0.size() >= 12) {
@@ -399,17 +405,9 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         }
         if(modes<p.n_modes)runtime.modalBasis.diagnostics.append(QStringLiteral("请求 %1 阶，当前附着条件/频率截断后实际保留 %2 阶。").arg(p.n_modes).arg(modes));
         if(!runtime.reducedDynamics){
-            runtime.modalBasis.diagnostics.append(p.attach_groups.empty()
-                ?QStringLiteral("自由-自由基只用于模态检查；没有实际附着接口时，不支持把该网格替代运动体进行动力学求解。")
-                :QStringLiteral("独立接口动力学使用全部 tetra4 节点自由度；本夹持模态基仅供检查，不是动态模态坐标。"));
-            if(modes==0)runtime.modalBasis.diagnostics.append(QStringLiteral("所有内部坐标已夹持或全部检查频率高于截断值，当前没有可显示的内部模态；全有限元动力学仍保留各接口之间的弹性自由度。"));
-            // Full FEM carries its own node velocities. Start with the same
-            // physical rigid velocity field as the original body, then let
-            // initial assembly project only the actual joint constraints.
-            for(const auto& mesh:runtime.result.assembly->Get_internal_meshlist())for(const auto& node:mesh->GetNodes()){
-                const auto xyz=std::dynamic_pointer_cast<motion::fea::MotionNodeFEAxyz>(node);
-                if(xyz)xyz->SetPos_dt(initialVelocity+initialAngularVelocity%(xyz->GetPos()-initialOrigin));
-            }
+            if (!inspectionOnly)
+                throw std::runtime_error("自动柔性体没有生成可用于动力学求解的缩减基。");
+            runtime.modalBasis.diagnostics.append(QStringLiteral("自由-自由模态仅用于检查。"));
             runtime.result.n_modes=0;
             runtime.result.psi_internal.clear();
         }
@@ -535,6 +533,22 @@ SolveStatus inspectNativeFlexModes(const NativeMotionInput& input,int flexId,Rig
         if(callbacks.stopRequested&&callbacks.stopRequested()){error.clear();return SolveStatus::Stopped;}
         NativeMotionInput selected=input;
         auto geometry=std::make_shared<NativeMotionGeometry>();geometry->flexBodies.push_back(*found);selected.geometry=geometry;
+        const bool freeModes = found->attachGroups.empty() && found->attachPositions.empty();
+        if (freeModes) geometry->flexBodies.front().independentInterfaces = false;
+        if (usesIndependentReduction(*found) && !freeModes) {
+            NativeMotionInput reduced;
+            if (!prepareReducedAutoFlexInput(selected, reduced, callbacks)) { error.clear(); return SolveStatus::Stopped; }
+            const auto imported = reduced.document.collection("importedMnfBodies").last().toObject();
+            RigidFlexResult preview;
+            if (!readMnfModePreview(imported.value("mnfFile").toString(), preview, error)) return SolveStatus::Failed;
+            preview.flexId = found->id;
+            preview.bodyId = found->bodyId;
+            preview.reducedDynamics = true;
+            result = std::move(preview);
+            if (callbacks.progress) callbacks.progress(1);
+            error.clear();
+            return SolveStatus::Completed;
+        }
         NativeMotionSystem system;system.sourceInput=&selected;
         // Only the selected mesh and its actual interface frames are needed.
         // No joint parser, controller, transient integration or preload runs.
