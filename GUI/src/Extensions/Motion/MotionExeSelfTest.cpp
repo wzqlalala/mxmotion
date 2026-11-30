@@ -43,6 +43,8 @@
 #include "mViewportModelManager.h"
 #include "mxr/label/mSymbolController.h"
 #include "mxr/view/CCSMPreRender.h"
+#include <QPlainTextEdit>
+#include <QTextEdit>
 #include "mxr/view/CCSMRendWidget.h"
 #include "mxr/view/mFlexBodyRender.h"
 
@@ -61,6 +63,7 @@
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QListWidget>
@@ -836,6 +839,312 @@ namespace MxMotionExt
 
             std::_Exit((okStart1 && okFin1 && flex1Ok && okStart2 && okFin2 && flex2Ok) ? 0 : 1);
         }
+
+        void runSingleExampleAudit(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            std::function<void(bool)> setHideDisabledCallback,
+            const QString& outDir,
+            const QString& jsonPath,
+            int timeoutSec)
+        {
+            if (mainWindow)
+            {
+                mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                mainWindow->resize(1680, 980);
+                mainWindow->showNormal();
+                mainWindow->lower();
+                pumpEventsMs(300);
+            }
+            if (setHideDisabledCallback)
+                setHideDisabledCallback(false);
+
+            auto* modalGuard = new QTimer(qApp);
+            QString lastModalText;
+            auto dumpInfoLog = [mainWindow](const char* tag) -> QString {
+                QString best;
+                if (!mainWindow)
+                    return best;
+                for (auto* te : mainWindow->findChildren<QTextEdit*>())
+                {
+                    const QString txt = te->toPlainText().trimmed();
+                    if (txt.contains(QStringLiteral(">>")) || txt.size() > best.size())
+                        best = txt;
+                }
+                for (auto* pte : mainWindow->findChildren<QPlainTextEdit*>())
+                {
+                    const QString txt = pte->toPlainText().trimmed();
+                    if (txt.contains(QStringLiteral(">>")) || txt.size() > best.size())
+                        best = txt;
+                }
+                if (!best.isEmpty())
+                {
+                    std::cout << "[INFO-LOG:" << tag << "]\n" << best.toUtf8().constData() << "\n[/INFO-LOG]" << std::endl;
+                    std::cout.flush();
+                }
+                return best;
+            };
+            QObject::connect(modalGuard, &QTimer::timeout, qApp, [&lastModalText]() {
+                QWidget* activeModal = QApplication::activeModalWidget();
+                if (auto* fmb = qobject_cast<MechMainWindow::mFramelessMessageBox*>(activeModal))
+                {
+                    for (auto* lbl : fmb->findChildren<QLabel*>())
+                        if (!lbl->text().trimmed().isEmpty())
+                            lastModalText = lbl->text().trimmed();
+                    fmb->accept();
+                }
+                else if (auto* mb = qobject_cast<QMessageBox*>(activeModal))
+                {
+                    lastModalText = mb->text().trimmed();
+                    mb->accept();
+                }
+            });
+            modalGuard->start(80);
+
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+
+            std::cout << "[STAGE] BEFORE_IMPORT " << jsonPath.toUtf8().constData() << std::endl;
+            std::cout.flush();
+            QElapsedTimer tImp;
+            tImp.start();
+            hub->importMotionJsonInteractive(jsonPath);
+            pumpEventsMs(250);
+            const qint64 importMs = tImp.elapsed();
+            std::cout << "[STAGE] AFTER_IMPORT ms=" << importMs << std::endl;
+            std::cout.flush();
+            dumpInfoLog("AFTER_IMPORT");
+
+            auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* md = vm ? vm->getModelData() : nullptr;
+            const int modelId = md ? md->getModelDataID() : 0;
+            auto& rec = MotionModelStore::instance().ensure(modelId);
+            const int partCount = (md && md->getMeshData()) ? static_cast<int>(md->getMeshData()->getAllPartIds().size()) : 0;
+            const auto scenIds = rec.scenarios.getAllIDs();
+            const int scenId = scenIds.empty() ? -1 : scenIds.front();
+
+            QJsonObject report;
+            report.insert(QStringLiteral("jsonPath"), jsonPath);
+            report.insert(QStringLiteral("importMs"), importMs);
+            report.insert(QStringLiteral("partCount"), partCount);
+            report.insert(QStringLiteral("bodyCount"), static_cast<int>(rec.bodies.getAllIDs().size()));
+
+            if (scenId < 0)
+            {
+                report.insert(QStringLiteral("status"), QStringLiteral("NO_SCENARIO"));
+                report.insert(QStringLiteral("modalWarning"), lastModalText);
+                QFile rf(outDir + QStringLiteral("/audit.json"));
+                if (rf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                {
+                    rf.write(QJsonDocument(report).toJson(QJsonDocument::Indented));
+                    rf.flush();
+                    rf.close();
+                }
+                std::cout << "[AUDIT] " << jsonPath.toUtf8().constData()
+                          << " | status=NO_SCENARIO | import=" << importMs << "ms"
+                          << " | warn=" << lastModalText.toUtf8().constData() << std::endl;
+                std::cout.flush();
+                std::_Exit(2);
+            }
+
+            auto* scen = rec.scenarios.getData(scenId);
+            report.insert(QStringLiteral("endTime"), scen ? scen->getEndTime() : 0.0);
+            report.insert(QStringLiteral("stepSize"), scen ? scen->getStepSize() : 0.0);
+
+            std::cout << "[STAGE] BEFORE_SOLVE scenId=" << scenId << std::endl;
+            std::cout.flush();
+            QElapsedTimer tSolve;
+            tSolve.start();
+            MotionSolverController::instance()->startSolve(scenId, mainWindow);
+            const qint64 limitMs = static_cast<qint64>(std::max(5, timeoutSec)) * 1000LL;
+            bool timedOut = false;
+            while (MotionSolverController::instance()->isBusy())
+            {
+                pumpEventsMs(50);
+                if (tSolve.elapsed() > limitMs)
+                {
+                    timedOut = true;
+                    MotionSolverController::instance()->stopSolve();
+                    QElapsedTimer waitStop;
+                    waitStop.start();
+                    while (MotionSolverController::instance()->isBusy() && waitStop.elapsed() < 8000)
+                        pumpEventsMs(50);
+                    break;
+                }
+            }
+            const qint64 solveMs = tSolve.elapsed();
+            pumpEventsMs(200);
+            std::cout << "[STAGE] AFTER_SOLVE ms=" << solveMs << " timedOut=" << timedOut << std::endl;
+            std::cout.flush();
+            const QString infoLogText = dumpInfoLog("AFTER_SOLVE");
+
+            scen = rec.scenarios.getData(scenId);
+            auto* res = (scen && scen->hasResult()) ? scen->getResult() : nullptr;
+            const int frameCount = res ? res->getFrameCount() : 0;
+            const int flexCount = res ? res->m_flexBodies.size() : 0;
+
+            report.insert(QStringLiteral("solveMs"), solveMs);
+            report.insert(QStringLiteral("timedOut"), timedOut);
+            report.insert(QStringLiteral("frameCount"), frameCount);
+            report.insert(QStringLiteral("flexBodyCount"), flexCount);
+            report.insert(QStringLiteral("modalWarning"), lastModalText);
+            report.insert(QStringLiteral("infoLog"), infoLogText);
+            report.insert(QStringLiteral("status"), timedOut ? QStringLiteral("TIMEOUT") : (frameCount > 0 ? QStringLiteral("OK") : QStringLiteral("SOLVE_FAILED")));
+
+            if (res && frameCount > 0 && flexCount > 0)
+            {
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                hub->openAnimation(scenId);
+                pumpEventsMs(250);
+                setIsoFitViewport(true);
+
+                auto* anim = infoWin ? qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()) : nullptr;
+                // Find peak deformation frame across solved RigidResult if available
+                double peakTime = (scen ? scen->getEndTime() * 0.5 : 0.0);
+                double quietTime = 0.0;
+                double maxElasticAll = 0.0;
+                double quietElastic = 0.0;
+                auto solvedIt = rec.solvedResults.find(scenId);
+                if (solvedIt != rec.solvedResults.end() && solvedIt->second && !solvedIt->second->flexBodies.empty())
+                {
+                    const auto& rf = solvedIt->second->flexBodies.front();
+                    const std::size_t nF = solvedIt->second->frames.size();
+                    double minFramePeak = 1e300;
+                    std::size_t peakFi = 0;
+                    for (std::size_t fi = 0; fi < nF; ++fi)
+                    {
+                        std::vector<double> vals;
+                        QString sErr;
+                        if (MotionOcc::flexNodeScalars(rf, fi, MotionOcc::FlexContourKind::ElasticDisplacement, vals, sErr) && !vals.empty())
+                        {
+                            const double fMax = *std::max_element(vals.begin(), vals.end());
+                            if (fMax > maxElasticAll)
+                            {
+                                maxElasticAll = fMax;
+                                peakTime = solvedIt->second->frames[fi].seconds;
+                                peakFi = fi;
+                            }
+                            if (fi > 0 && fMax < minFramePeak)
+                            {
+                                minFramePeak = fMax;
+                                quietTime = solvedIt->second->frames[fi].seconds;
+                                quietElastic = fMax;
+                            }
+                        }
+                    }
+                    std::vector<double> pVals;
+                    QString pErr;
+                    if (MotionOcc::flexNodeScalars(rf, peakFi, MotionOcc::FlexContourKind::ElasticDisplacement, pVals, pErr) && pVals.size() >= 3)
+                    {
+                        std::cout << "[CONTOUR-DIAG] nNodes=" << pVals.size()
+                                  << " pose0Len=" << rf.initialInterfacePoses.size()
+                                  << " psiLen=" << rf.psiInternal.size()
+                                  << " nModes=" << rf.modeCount
+                                  << " peakFi=" << peakFi << " t=" << peakTime
+                                  << " v0=" << pVals[0]
+                                  << " vMid=" << pVals[pVals.size() / 2]
+                                  << " vLast2=" << pVals[pVals.size() - 2]
+                                  << " vLast1=" << pVals[pVals.size() - 1]
+                                  << std::endl;
+                        std::cout.flush();
+                    }
+                }
+                report.insert(QStringLiteral("maxElasticMm"), maxElasticAll);
+                report.insert(QStringLiteral("peakTimeSec"), peakTime);
+                report.insert(QStringLiteral("quietTimeSec"), quietTime);
+                report.insert(QStringLiteral("quietMaxElasticMm"), quietElastic);
+
+                if (anim)
+                {
+                    if (auto* contourCmb = anim->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                        contourCmb->setCurrentIndex(1);
+                    if (auto* adaptChk = anim->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                        adaptChk->setChecked(true);
+
+                    anim->setCurrentTime(peakTime);
+                    pumpEventsMs(250);
+                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/full_peak.png"));
+
+                    anim->setCurrentTime(quietTime);
+                    pumpEventsMs(250);
+                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/full_quiet.png"));
+
+                    // Isolate flexible body + immediate neighbor joint bodies so FitView zooms tightly onto the flex body
+                    if (md && md->getMeshData() && vm && vm->getPreRenderWidget())
+                    {
+                        for (auto* dw : mainWindow->findChildren<QWidget*>())
+                        {
+                            if (dw->windowTitle().contains(QStringLiteral("信息输出")) || dw->windowTitle().contains(QStringLiteral("表格数据")))
+                                if (auto* p = dw->parentWidget()) p->setMaximumHeight(40);
+                        }
+                        auto* meshData = md->getMeshData();
+                        std::set<int> focusBodies;
+                        for (const auto& fb : res->m_flexBodies)
+                        {
+                            focusBodies.insert(fb.m_bodyId);
+                            for (const auto& jv : rec.extDoc.collection(QStringLiteral("joints")))
+                            {
+                                const auto jo = jv.toObject();
+                                const int ba = jo.value(QStringLiteral("actionBodyId")).toInt(-1);
+                                const int bb = jo.value(QStringLiteral("baseBodyId")).toInt(-1);
+                                if (ba == fb.m_bodyId && bb > 0) focusBodies.insert(bb);
+                                if (bb == fb.m_bodyId && ba > 0) focusBodies.insert(ba);
+                            }
+                        }
+                        std::set<int> keepParts;
+                        for (int bid : focusBodies)
+                        {
+                            for (int pid : MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part))
+                                keepParts.insert(pid);
+                        }
+                        std::set<int> hideParts;
+                        for (int pid : meshData->getAllPartIds())
+                        {
+                            if (!keepParts.count(pid))
+                            {
+                                meshData->setGeoPartMask(pid, true);
+                                hideParts.insert(pid);
+                            }
+                        }
+                        if (!hideParts.empty())
+                            vm->updateAllGeoModelOperate(mxr::HideOnePart, hideParts);
+
+                        anim->setCurrentTime(peakTime);
+                        pumpEventsMs(150);
+                        vm->getPreRenderWidget()->FitView();
+                        if (auto cam = vm->getPreRenderWidget()->getCameraController())
+                            cam->immediateToTargetState();
+                        vm->getPreRenderWidget()->updatePaint();
+                        pumpEventsMs(200);
+                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/iso_peak.png"));
+
+                        anim->setCurrentTime(quietTime);
+                        pumpEventsMs(200);
+                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/iso_quiet.png"));
+                    }
+                }
+            }
+
+            QFile rf(outDir + QStringLiteral("/audit.json"));
+            if (rf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            {
+                rf.write(QJsonDocument(report).toJson(QJsonDocument::Indented));
+                rf.flush();
+                rf.close();
+            }
+
+            std::cout << "[AUDIT] " << jsonPath.toUtf8().constData()
+                      << " | status=" << report.value("status").toString().toUtf8().constData()
+                      << " | import=" << importMs << "ms"
+                      << " | solve=" << solveMs << "ms"
+                      << " | frames=" << frameCount
+                      << " | flex=" << flexCount
+                      << " | maxE=" << report.value("maxElasticMm").toDouble(0.0)
+                      << " | warn=" << lastModalText.toUtf8().constData() << std::endl;
+            std::cout.flush();
+            std::_Exit(timedOut ? 3 : (frameCount > 0 ? 0 : 1));
+        }
     } // namespace
 
     void scheduleMotionExeSelfTestIfRequested(
@@ -844,6 +1153,20 @@ namespace MxMotionExt
         std::function<void(bool)> setHideDisabledCallback)
     {
         const QStringList args = QCoreApplication::arguments();
+        const int auditIdx = args.indexOf(QStringLiteral("--audit-example"));
+        if (auditIdx >= 0 && auditIdx + 2 < args.size())
+        {
+            const QString auditOutDir = QDir(args[auditIdx + 1]).absolutePath();
+            const QString auditJson = QFileInfo(args[auditIdx + 2]).absoluteFilePath();
+            const int timeoutSec = (auditIdx + 3 < args.size()) ? args[auditIdx + 3].toInt() : 45;
+            QDir().mkpath(auditOutDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, auditOutDir, auditJson, timeoutSec]() {
+                runSingleExampleAudit(mainWindow, ribbonHost, setHideDisabledCallback, auditOutDir, auditJson, timeoutSec);
+            });
+            return;
+        }
+
         const int qaIdx = args.indexOf(QStringLiteral("--motion-full-qa"));
         if (qaIdx >= 0)
         {

@@ -470,7 +470,7 @@ protected:
                     nc = A().rows() - split;
                 }
             }
-            if (nv >= 64 && nc > 0 && nc <= 512 && nv + nc == A().rows()) {
+            if (nv >= 64 && nc > 0 && (nc <= 256 || nv >= 2 * nc) && nc <= 512 && nv + nc == A().rows()) {
                 if (tryFactorizeSchur(nv, nc)) {
                     m_useSchur = true;
                     return true;
@@ -2014,8 +2014,8 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                     && config.solver.type != motion::MotionSolver::Type::GMRES)
                     config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
             }
-        } else if (hasAny3DContact && config.use_preset) {
-            // 三维接触默认采用二阶低数值耗散 Newmark(γ=0.52, β=0.27) + 刚性接触切线块 + 稀疏 QR，避免一阶隐式欧拉抹平反弹能量及自适应 HHT 在单边折点处缩步卡死
+        } else if (hasAnalytic3DContact && config.use_preset) {
+            // 解析球/盒三维冲击接触默认采用二阶低数值耗散 Newmark(γ=0.52, β=0.27) + 刚性接触切线块 + 稀疏 QR，避免一阶隐式欧拉抹平反弹能量及自适应 HHT 在单边折点处缩步卡死
             system.SetStiffContact(true);
             config.use_preset = false;
             config.integrator.type = motion::MotionTimestepper::Type::NEWMARK;
@@ -2049,7 +2049,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             if (!equilibratedQr && !hasAutoFlex && analysisType == "Dynamic" &&
                 supportsModalTangentReuse(input, system))
                 system.enableModalTangentReuse(config.solver.verbose);
-        } else if (hasAny3DContact && !hasMnf) {
+        } else if (hasAnalytic3DContact && !hasMnf) {
             if (const auto nm = std::dynamic_pointer_cast<motion::MotionTimestepperNewmark>(system.GetTimestepper()))
                 system.SetTimestepper(std::make_shared<ContactAdaptiveTimestepper>(&system, *nm, assembly.minContactHalfThickness(), analyticContacts, analyticContacts ? contactHistory : nullptr));
         }
@@ -2082,7 +2082,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         system.SetPositionAssemblyPerStep(false);
         system.projectPositions=projectPositions;
         system.allowFullRankPositionProjection = projectPositions && analysisType == "Dynamic" &&
-            flex.empty() && config.use_preset && config.preset == motion::SimulationConfig::Preset::FAST &&
+            flex.empty() &&
             input.document.collection(QStringLiteral("bodyDrives")).isEmpty() && isRigidPositionDriven(input, system);
         for (const auto& body : flex) {
             if (body.reducedDynamics && body.result.assembly && body.result.interface_bodies.size() == 1)

@@ -212,7 +212,12 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
     // 预分配连续字节缓冲高速格式化写出，避免 QTextStream + std::map 红黑树逐行分配
     QByteArray outBuf;
     outBuf.reserve(static_cast<int>(nNodes * 52 + nTets * 36 + 4096));
-    char lineBuf[256];
+    char lineBuf[1024];
+    auto appendFormatted = [&](const char* fmt, auto... args) {
+        const int n = std::snprintf(lineBuf, sizeof(lineBuf), fmt, args...);
+        if (n > 0)
+            outBuf.append(lineBuf, std::min<int>(n, static_cast<int>(sizeof(lineBuf)) - 1));
+    };
 
     outBuf.append("*implicit_analysis\r\n"
                   "*subcase, name = \"cms\"\r\n"
@@ -280,19 +285,12 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         outBuf.append("*slavedofs\r\n1, 2, 3, 4, 5, 6\r\n\r\n");
     }
 
-    {
-        const int nMat = std::snprintf(lineBuf, sizeof(lineBuf),
-                                       "*material, type = isolinearelastic, name = \"Material1\"\r\n"
-                                       "%.8f, %.8f\r\n"
-                                       "*density\r\n%.8e\r\n\r\n"
-                                       "*section, type = structural, name = \"Property1\", mat = \"Material1\"\r\n"
-                                       "*solidsection\r\n\r\n"
-                                       "*constraint, type = ASET, name = \"CONSTRAINTS_UID_1\", set = \"set1\"\r\n"
-                                       "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\r\n",
-                                       in.E, in.nu, in.rho);
-        if (nMat > 0)
-            outBuf.append(lineBuf, nMat);
-    }
+    outBuf.append("*material, type = isolinearelastic, name = \"Material1\"\r\n");
+    appendFormatted("%.8f, %.8f\r\n*density\r\n%.8e\r\n\r\n", in.E, in.nu, in.rho);
+    outBuf.append("*section, type = structural, name = \"Property1\", mat = \"Material1\"\r\n"
+                  "*solidsection\r\n\r\n"
+                  "*constraint, type = ASET, name = \"CONSTRAINTS_UID_1\", set = \"set1\"\r\n"
+                  "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n\r\n");
 
     const int order = in.modeCount > 0 ? in.modeCount : 6;
     outBuf.append("*CMSMethod, method = CB, name = \"cms\"\r\n");

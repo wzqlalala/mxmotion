@@ -1155,6 +1155,7 @@ QString initializeSteadyNativeHydraulics(NativeMotionSystem& system, const QJson
     }
     system.Setup();
     system.Update(0.0, true);
+    system.prepareStaticDescriptor();
     return QStringLiteral("液压稳态初始化已完成：按 t=0 静载平衡 %1 个机电液执行器初始腔压/电流。")
         .arg(kTot);
 }

@@ -1371,6 +1371,83 @@ namespace MxMotionExt
             const auto it = channels.find({source, id, var});
             return it == channels.end() ? nullptr : it->second;
         };
+        struct BoundChan {
+            const double* data = nullptr;
+            int comps = 1;
+            QString keyText;
+        };
+        const auto bindChan = [&](const QString& source, int id, const QString& var,
+                                  int comps = 1, const QString& unit = {}) -> BoundChan {
+            BoundChan bc;
+            bc.comps = comps;
+            bc.keyText = QStringLiteral("%1/%2/%3").arg(source).arg(id).arg(var);
+            const auto* c = findChannel(source, id, var);
+            if (!c || comps <= 0 || c->components != comps ||
+                c->values.size() != frameCount * std::size_t(comps) ||
+                (!unit.isEmpty() && c->unit != unit)) {
+                if (frameCount > 0)
+                    unavailable.insert(bc.keyText);
+                return bc;
+            }
+            bc.data = c->values.data();
+            return bc;
+        };
+        const auto evalScalar = [&](const BoundChan& bc, std::size_t frame, int comp = 0) -> double {
+            if (!bc.data)
+                return std::numeric_limits<double>::quiet_NaN();
+            const double val = bc.data[frame * std::size_t(bc.comps) + comp];
+            if (!std::isfinite(val)) {
+                unavailable.insert(bc.keyText);
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            return val;
+        };
+        const auto evalVec3 = [&](const BoundChan& bc, std::size_t frame) -> QVector3D {
+            if (!bc.data) {
+                const float nanF = std::numeric_limits<float>::quiet_NaN();
+                return QVector3D(nanF, nanF, nanF);
+            }
+            const std::size_t base = frame * 3;
+            const double x = bc.data[base], y = bc.data[base + 1], z = bc.data[base + 2];
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+                unavailable.insert(bc.keyText);
+                return QVector3D(std::isfinite(x) ? float(x) : std::numeric_limits<float>::quiet_NaN(),
+                                 std::isfinite(y) ? float(y) : std::numeric_limits<float>::quiet_NaN(),
+                                 std::isfinite(z) ? float(z) : std::numeric_limits<float>::quiet_NaN());
+            }
+            return QVector3D(float(x), float(y), float(z));
+        };
+        const QString uDeg = QString::fromUtf8("\xC2\xB0");
+        const QString uDegS = QString::fromUtf8("\xC2\xB0/s");
+        const QString uDegS2 = QString::fromUtf8("\xC2\xB0/s\xC2\xB2");
+        const QString uMmS2 = QString::fromUtf8("mm/s\xC2\xB2");
+        const QString uNmm = QString::fromUtf8("N\xC2\xB7mm");
+        struct BoundMarkerChans {
+            int id = -1;
+            BoundChan pos, rot, vel, acc, angVel, angAcc;
+        };
+        const auto bindMarker = [&](const QString& source, int id, const QString& suffix = {}) -> BoundMarkerChans {
+            BoundMarkerChans bm;
+            bm.id = id;
+            bm.pos = bindChan(source, id, QStringLiteral("Position") + suffix, 3, QStringLiteral("mm"));
+            bm.rot = bindChan(source, id, QStringLiteral("Rotation") + suffix, 3, uDeg);
+            bm.vel = bindChan(source, id, QStringLiteral("Velocity") + suffix, 3, QStringLiteral("mm/s"));
+            bm.acc = bindChan(source, id, QStringLiteral("Acceleration") + suffix, 3, uMmS2);
+            bm.angVel = bindChan(source, id, QStringLiteral("AngularVelocity") + suffix, 3, uDegS);
+            bm.angAcc = bindChan(source, id, QStringLiteral("AngularAcceleration") + suffix, 3, uDegS2);
+            return bm;
+        };
+        const auto evalMarker = [&](const BoundMarkerChans& bm, std::size_t frame) -> mMotionMarkerFrame {
+            mMotionMarkerFrame m;
+            m.m_markerId = bm.id;
+            m.m_worldPosition = evalVec3(bm.pos, frame);
+            m.m_worldRotation = QQuaternion::fromEulerAngles(evalVec3(bm.rot, frame));
+            m.m_linearVelocity = evalVec3(bm.vel, frame);
+            m.m_linearAcceleration = evalVec3(bm.acc, frame);
+            m.m_angularVelocity = evalVec3(bm.angVel, frame) * float(kDegToRad);
+            m.m_angularAcceleration = evalVec3(bm.angAcc, frame) * float(kDegToRad);
+            return m;
+        };
         const auto readScalar = [&](const QString& source, int id, const QString& var,
                                     std::size_t frame, int comp = 0, int comps = 1, const QString& unit = {}) -> double {
             const auto* c = findChannel(source, id, var);
@@ -1413,12 +1490,81 @@ namespace MxMotionExt
         };
 
         auto typed = std::make_unique<mMotionResultData>();
-        std::map<int, QVector3D> initialCenters;
-        for (const auto& prepared : input.bodies)
-            initialCenters.emplace(prepared.body.id, qvec3(prepared.properties.centerMm));
+        struct BoundBodyChans {
+            bool hasInitial = false;
+            QVector3D initial;
+            BoundChan acc, angAcc, pe, ke;
+        };
+        std::map<int, BoundBodyChans> bodyChans;
+        for (const auto& prepared : input.bodies) {
+            BoundBodyChans bbc;
+            bbc.hasInitial = true;
+            bbc.initial = qvec3(prepared.properties.centerMm);
+            bbc.acc = bindChan(QStringLiteral("bodies"), prepared.body.id, QStringLiteral("Acceleration"), 3, uMmS2);
+            bbc.angAcc = bindChan(QStringLiteral("bodies"), prepared.body.id, QStringLiteral("AngularAcceleration"), 3, uDegS2);
+            bbc.pe = bindChan(QStringLiteral("bodies"), prepared.body.id, QStringLiteral("PotentialEnergy"), 1, QStringLiteral("J"));
+            bbc.ke = bindChan(QStringLiteral("bodies"), prepared.body.id, QStringLiteral("KineticEnergy"), 1, QStringLiteral("J"));
+            bodyChans.emplace(prepared.body.id, std::move(bbc));
+        }
 
         const auto markerIds = idsOf("markers"), jointIds = idsOf("joints"),
                    couplingIds = idsOf("couplings"), driveIds = idsOf("drives");
+        std::vector<BoundMarkerChans> boundMarkers;
+        boundMarkers.reserve(markerIds.size());
+        for (int id : markerIds)
+            boundMarkers.push_back(bindMarker(QStringLiteral("markers"), id));
+
+        struct BoundJointChans {
+            int id = -1;
+            BoundMarkerChans nodeI, nodeJ;
+            BoundChan reactF, reactT;
+        };
+        const auto bindJointSet = [&](const QString& col, const std::set<int>& ids) {
+            std::vector<BoundJointChans> out;
+            out.reserve(ids.size());
+            for (int id : ids) {
+                BoundJointChans bjc;
+                bjc.id = id;
+                bjc.nodeI = bindMarker(col, id);
+                bjc.nodeJ = bindMarker(col, id, QStringLiteral("J"));
+                bjc.reactF = bindChan(col, id, QStringLiteral("ReactionForce"), 3, QStringLiteral("N"));
+                bjc.reactT = bindChan(col, id, QStringLiteral("ReactionTorque"), 3, uNmm);
+                out.push_back(std::move(bjc));
+            }
+            return out;
+        };
+        const auto boundJoints = bindJointSet(QStringLiteral("joints"), jointIds);
+        const auto boundCouplings = bindJointSet(QStringLiteral("couplings"), couplingIds);
+
+        struct BoundDriveChans {
+            int id = -1;
+            bool isRot = false;
+            BoundMarkerChans absCoord;
+            BoundChan val, spd, acc, actF, actT, reactF, reactT;
+        };
+        std::vector<BoundDriveChans> boundDrives;
+        boundDrives.reserve(driveIds.size());
+        for (int id : driveIds) {
+            BoundDriveChans bdc;
+            bdc.id = id;
+            bdc.isRot = input.document.entity("drives", id).value("motionType").toString() == QLatin1String("Rotation");
+            bdc.absCoord = bindMarker(QStringLiteral("drives"), id);
+            bdc.val = bindChan(QStringLiteral("drives"), id,
+                               findChannel("drives", id, "ImposedValue") ? QStringLiteral("ImposedValue") : QStringLiteral("Coordinate"),
+                               1, bdc.isRot ? uDeg : QStringLiteral("mm"));
+            bdc.spd = bindChan(QStringLiteral("drives"), id,
+                               findChannel("drives", id, "ImposedSpeed") ? QStringLiteral("ImposedSpeed") : QStringLiteral("Rate"),
+                               1, bdc.isRot ? uDegS : QStringLiteral("mm/s"));
+            bdc.acc = bindChan(QStringLiteral("drives"), id,
+                               findChannel("drives", id, "ImposedAcc") ? QStringLiteral("ImposedAcc") : QStringLiteral("CoordinateAcceleration"),
+                               1, bdc.isRot ? uDegS2 : uMmS2);
+            bdc.actF = bindChan(QStringLiteral("drives"), id, QStringLiteral("ActuationForce"), 3, QStringLiteral("N"));
+            bdc.actT = bindChan(QStringLiteral("drives"), id, QStringLiteral("ActuationTorque"), 3, uNmm);
+            bdc.reactF = bindChan(QStringLiteral("drives"), id, QStringLiteral("ReactionForce"), 3, QStringLiteral("N"));
+            bdc.reactT = bindChan(QStringLiteral("drives"), id, QStringLiteral("ReactionTorque"), 3, uNmm);
+            boundDrives.push_back(std::move(bdc));
+        }
+
         typed->m_frames.reserve(frameCount);
 
         for (std::size_t idx = 0; idx < frameCount; ++idx) {
@@ -1428,62 +1574,70 @@ namespace MxMotionExt
 
             for (const auto& body : srcFrame.bodies) {
                 const int id = body.bodyId;
-                const auto centerIt = initialCenters.find(id);
-                const float nanF = std::numeric_limits<float>::quiet_NaN();
-                const QVector3D initial = centerIt != initialCenters.end() ? centerIt->second : QVector3D(nanF, nanF, nanF);
+                auto bcIt = bodyChans.find(id);
+                if (bcIt == bodyChans.end()) {
+                    BoundBodyChans bbc;
+                    const float nanF = std::numeric_limits<float>::quiet_NaN();
+                    bbc.initial = QVector3D(nanF, nanF, nanF);
+                    bbc.acc = bindChan(QStringLiteral("bodies"), id, QStringLiteral("Acceleration"), 3, uMmS2);
+                    bbc.angAcc = bindChan(QStringLiteral("bodies"), id, QStringLiteral("AngularAcceleration"), 3, uDegS2);
+                    bbc.pe = bindChan(QStringLiteral("bodies"), id, QStringLiteral("PotentialEnergy"), 1, QStringLiteral("J"));
+                    bbc.ke = bindChan(QStringLiteral("bodies"), id, QStringLiteral("KineticEnergy"), 1, QStringLiteral("J"));
+                    bcIt = bodyChans.emplace(id, std::move(bbc)).first;
+                }
+                const auto& bbc = bcIt->second;
+                const QVector3D initial = bbc.initial;
                 const auto q = body.rotation;
                 const QQuaternion rot(q[0], q[1], q[2], q[3]);
-                QMatrix4x4 xf;
-                xf.translate(qvec3(body.positionMm));
-                xf.rotate(rot);
-                xf.translate(-initial);
-                if (centerIt != initialCenters.end())
-                    frame.m_bodyTransforms[id] = xf;
+                if (bbc.hasInitial) {
+                    QMatrix4x4 xf;
+                    xf.translate(qvec3(body.positionMm));
+                    xf.rotate(rot);
+                    xf.translate(-initial);
+                    frame.m_bodyTransforms.emplace_hint(frame.m_bodyTransforms.end(), id, xf);
+                }
 
                 mMotionBodyFrame bf;
                 bf.m_position = qvec3(body.positionMm);
                 bf.m_rotation = rot;
                 bf.m_velocity = qvec3(body.velocityMmS);
-                bf.m_acceleration = readVec3("bodies", id, "Acceleration", idx, QStringLiteral("mm/s²"));
+                bf.m_acceleration = evalVec3(bbc.acc, idx);
                 bf.m_displacement = bf.m_position - initial;
-                bf.m_angularVelocity = qvec3(body.angularVelocityDegS) * kDegToRad;
-                bf.m_angularAcceleration = readVec3("bodies", id, "AngularAcceleration", idx, QStringLiteral("°/s²")) * kDegToRad;
-                bf.m_potentialEnergy = readScalar("bodies", id, "PotentialEnergy", idx, 0, 1, "J");
-                bf.m_kineticEnergy = readScalar("bodies", id, "KineticEnergy", idx, 0, 1, "J");
-                frame.m_bodyFrames[id] = bf;
+                bf.m_angularVelocity = qvec3(body.angularVelocityDegS) * float(kDegToRad);
+                bf.m_angularAcceleration = evalVec3(bbc.angAcc, idx) * float(kDegToRad);
+                bf.m_potentialEnergy = evalScalar(bbc.pe, idx);
+                bf.m_kineticEnergy = evalScalar(bbc.ke, idx);
+                frame.m_bodyFrames.emplace_hint(frame.m_bodyFrames.end(), id, bf);
             }
 
-            for (int id : markerIds)
-                frame.m_markerFrames[id] = readMarker("markers", id, idx);
+            for (const auto& bm : boundMarkers)
+                frame.m_markerFrames.emplace_hint(frame.m_markerFrames.end(), bm.id, evalMarker(bm, idx));
 
-            const auto fillJointFrames = [&](const QString& col, const std::set<int>& ids, std::map<int, mMotionJointFrame>& dst) {
-                for (int id : ids) {
+            const auto fillJointFrames = [&](const std::vector<BoundJointChans>& src, std::map<int, mMotionJointFrame>& dst) {
+                for (const auto& bjc : src) {
                     mMotionJointFrame jf;
-                    jf.m_nodeI = readMarker(col, id, idx);
-                    jf.m_nodeJ = readMarker(col, id, idx, "J");
-                    jf.m_reactionForce = readVec3(col, id, "ReactionForce", idx, "N");
-                    jf.m_reactionTorque = readVec3(col, id, "ReactionTorque", idx, QStringLiteral("N·mm"));
-                    dst[id] = jf;
+                    jf.m_nodeI = evalMarker(bjc.nodeI, idx);
+                    jf.m_nodeJ = evalMarker(bjc.nodeJ, idx);
+                    jf.m_reactionForce = evalVec3(bjc.reactF, idx);
+                    jf.m_reactionTorque = evalVec3(bjc.reactT, idx);
+                    dst.emplace_hint(dst.end(), bjc.id, jf);
                 }
             };
-            fillJointFrames("joints", jointIds, frame.m_jointFrames);
-            fillJointFrames("couplings", couplingIds, frame.m_couplingFrames);
+            fillJointFrames(boundJoints, frame.m_jointFrames);
+            fillJointFrames(boundCouplings, frame.m_couplingFrames);
 
-            for (int id : driveIds) {
+            for (const auto& bdc : boundDrives) {
                 mMotionDriveFrame df;
-                df.m_absCoord = readMarker("drives", id, idx);
-                df.m_isRotation = input.document.entity("drives", id).value("motionType").toString() == "Rotation";
-                df.m_imposedValue = readScalar("drives", id, findChannel("drives", id, "ImposedValue") ? "ImposedValue" : "Coordinate",
-                                               idx, 0, 1, df.m_isRotation ? QStringLiteral("°") : QStringLiteral("mm"));
-                df.m_imposedSpeed = readScalar("drives", id, findChannel("drives", id, "ImposedSpeed") ? "ImposedSpeed" : "Rate",
-                                               idx, 0, 1, df.m_isRotation ? QStringLiteral("°/s") : QStringLiteral("mm/s"));
-                df.m_imposedAcc = readScalar("drives", id, findChannel("drives", id, "ImposedAcc") ? "ImposedAcc" : "CoordinateAcceleration",
-                                             idx, 0, 1, df.m_isRotation ? QStringLiteral("°/s²") : QStringLiteral("mm/s²"));
-                df.m_actuationForce = readVec3("drives", id, "ActuationForce", idx, "N");
-                df.m_actuationTorque = readVec3("drives", id, "ActuationTorque", idx, QStringLiteral("N·mm"));
-                df.m_reactionForce = readVec3("drives", id, "ReactionForce", idx, "N");
-                df.m_reactionTorque = readVec3("drives", id, "ReactionTorque", idx, QStringLiteral("N·mm"));
-                frame.m_driveFrames[id] = df;
+                df.m_absCoord = evalMarker(bdc.absCoord, idx);
+                df.m_isRotation = bdc.isRot;
+                df.m_imposedValue = evalScalar(bdc.val, idx);
+                df.m_imposedSpeed = evalScalar(bdc.spd, idx);
+                df.m_imposedAcc = evalScalar(bdc.acc, idx);
+                df.m_actuationForce = evalVec3(bdc.actF, idx);
+                df.m_actuationTorque = evalVec3(bdc.actT, idx);
+                df.m_reactionForce = evalVec3(bdc.reactF, idx);
+                df.m_reactionTorque = evalVec3(bdc.reactT, idx);
+                frame.m_driveFrames.emplace_hint(frame.m_driveFrames.end(), bdc.id, df);
             }
 
             typed->m_frames.push_back(std::move(frame));

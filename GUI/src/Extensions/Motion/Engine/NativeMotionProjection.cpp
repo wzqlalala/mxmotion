@@ -164,7 +164,11 @@ void NativeMotionSystem::projectConstraintVelocity(motion::MotionState& position
 
 bool NativeMotionSystem::tryFullRankPositionProjection(bool timeAdjusted)
 {
-    if (!allowFullRankPositionProjection || GetSolver()->GetType() != motion::MotionSolver::Type::PSOR)
+    if (!allowFullRankPositionProjection
+        || (GetSolver()->GetType() != motion::MotionSolver::Type::PSOR
+            && GetSolver()->GetType() != motion::MotionSolver::Type::SPARSE_QR)
+        || GetNconstr() < GetNcoords_v()
+        || GetNcoords_v() == 0)
         return false;
     auto& descriptor = *GetSystemDescriptor();
     const auto& rows = descriptor.GetConstraintsList();
@@ -220,7 +224,9 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
     const bool fastSubStep = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness) &&
         GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED &&
         acceptedStepSize > 0.0 && acceptedStepSize <= 0.001;
-    if (!timeAdjusted && GetNconstr() > 0) {
+    if (GetNconstr() > 0) {
+        if (timeAdjusted)
+            Update();
         const double quickTol = fastSubStep ? 2e-4 : positionTolerance;
         motion::MotionVectorDynamic<> cQuick(GetNconstr());
         cQuick.setZero();
@@ -233,7 +239,9 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
     // integration and no change to the user's solver or integrator. Prepare the
     // descriptor once, not by repeating DoAssembly's complete setup per Newton
     // iteration. The cap remains explicitly configurable in the scenario.
-    system.Setup();system.Update();
+    system.Setup();
+    if (!timeAdjusted || GetNconstr() == 0)
+        system.Update();
     motion::MotionState position;
     motion::MotionStateDelta velocity,correction;
     position.setZero(system.GetNcoords_x(),&system);
