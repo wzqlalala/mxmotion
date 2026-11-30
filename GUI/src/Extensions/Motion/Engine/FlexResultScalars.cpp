@@ -132,6 +132,77 @@ std::vector<double> legacyProjection(const RigidFlexResult& result,const std::ve
     return output;
 }
 
+void importedMnfElasticFrameScalars(const std::vector<double>& rest,
+                                    const std::vector<double>& pose0,
+                                    const std::vector<double>& poseT,
+                                    const std::vector<double>& current,
+                                    std::vector<double>& out)
+{
+    const std::size_t n = rest.size() / 3;
+    out.assign(n, 0.0);
+    if (n == 0 || current.size() != 3 * n || pose0.size() < 7 || poseT.size() < 7)
+        return;
+
+    const Eigen::Vector3d ffrPos0(pose0[0], pose0[1], pose0[2]);
+    Eigen::Quaterniond ffrQuat0(pose0[3], pose0[4], pose0[5], pose0[6]);
+    ffrQuat0 = (ffrQuat0.squaredNorm() > 1e-24) ? ffrQuat0.normalized() : Eigen::Quaterniond::Identity();
+
+    const Eigen::Vector3d ffrPosT(poseT[0], poseT[1], poseT[2]);
+    Eigen::Quaterniond ffrQuatT(poseT[3], poseT[4], poseT[5], poseT[6]);
+    ffrQuatT = (ffrQuatT.squaredNorm() > 1e-24) ? ffrQuatT.normalized() : Eigen::Quaterniond::Identity();
+
+    const Eigen::Quaterniond ffrDq = (ffrQuatT * ffrQuat0.conjugate()).normalized();
+    const int boundCount = static_cast<int>(std::min(pose0.size(), poseT.size()) / 7) - 1;
+    Eigen::Vector3d anchorPos0 = ffrPos0;
+    Eigen::Vector3d anchorPosT = ffrPosT;
+    Eigen::Quaterniond dq = ffrDq;
+
+    if (boundCount == 1) {
+        anchorPos0 = Eigen::Vector3d(pose0[7], pose0[8], pose0[9]);
+        anchorPosT = Eigen::Vector3d(poseT[7], poseT[8], poseT[9]);
+        Eigen::Quaterniond q0(pose0[10], pose0[11], pose0[12], pose0[13]);
+        Eigen::Quaterniond qT(poseT[10], poseT[11], poseT[12], poseT[13]);
+        if (q0.squaredNorm() > 1e-24 && qT.squaredNorm() > 1e-24)
+            dq = (qT.normalized() * q0.normalized().conjugate()).normalized();
+    } else if (boundCount >= 2) {
+        Eigen::Vector3d sum0 = Eigen::Vector3d::Zero();
+        Eigen::Vector3d sumT = Eigen::Vector3d::Zero();
+        for (int k = 1; k <= boundCount; ++k) {
+            const std::size_t base = static_cast<std::size_t>(7 * k);
+            sum0 += Eigen::Vector3d(pose0[base], pose0[base + 1], pose0[base + 2]);
+            sumT += Eigen::Vector3d(poseT[base], poseT[base + 1], poseT[base + 2]);
+        }
+        anchorPos0 = sum0 / static_cast<double>(boundCount);
+        anchorPosT = sumT / static_cast<double>(boundCount);
+
+        int bestA = 1, bestB = 2;
+        double bestChord2 = -1.0;
+        for (int a = 1; a <= boundCount; ++a) {
+            const Eigen::Vector3d pa0(pose0[7 * a], pose0[7 * a + 1], pose0[7 * a + 2]);
+            for (int b = a + 1; b <= boundCount; ++b) {
+                const Eigen::Vector3d pb0(pose0[7 * b], pose0[7 * b + 1], pose0[7 * b + 2]);
+                const double d2 = (pb0 - pa0).squaredNorm();
+                if (d2 > bestChord2) { bestChord2 = d2; bestA = a; bestB = b; }
+            }
+        }
+        if (bestChord2 > 1e-12) {
+            const Eigen::Vector3d c0 = (Eigen::Vector3d(pose0[7 * bestB], pose0[7 * bestB + 1], pose0[7 * bestB + 2])
+                                        - Eigen::Vector3d(pose0[7 * bestA], pose0[7 * bestA + 1], pose0[7 * bestA + 2])).normalized();
+            const Eigen::Vector3d cTVec = Eigen::Vector3d(poseT[7 * bestB], poseT[7 * bestB + 1], poseT[7 * bestB + 2])
+                                          - Eigen::Vector3d(poseT[7 * bestA], poseT[7 * bestA + 1], poseT[7 * bestA + 2]);
+            if (cTVec.squaredNorm() > 1e-12) {
+                const Eigen::Vector3d rotatedChord = ffrDq * c0;
+                const Eigen::Quaterniond swing = Eigen::Quaterniond::FromTwoVectors(rotatedChord, cTVec.normalized());
+                dq = (swing * ffrDq).normalized();
+            }
+        }
+    }
+
+    const Eigen::Matrix3d rot = dq.toRotationMatrix();
+    for (std::size_t i = 0; i < n; ++i)
+        out[i] = (point(current, i) - (rot * (point(rest, i) - anchorPos0) + anchorPosT)).norm();
+}
+
 } // namespace
 
 void prepareAutoFlexContour(RigidFlexResult& result)
@@ -163,6 +234,23 @@ bool flexNodeScalarsAt(const RigidFlexResult& result,std::size_t left,std::size_
             }
         }else if(kind==FlexContourKind::ElasticDisplacement && result.modalBasis.kind!=QLatin1String("MNF")){
             autoFlexElasticScalars(result,left,right,fraction,next);
+        }else if(kind==FlexContourKind::ElasticDisplacement
+                 && result.modalBasis.kind==QLatin1String("MNF")
+                 && result.initialInterfacePoses.size()>=14
+                 && left<result.interfacePoses.size() && right<result.interfacePoses.size()
+                 && result.interfacePoses[left].size()>=14 && result.interfacePoses[right].size()>=14
+                 && finite(result.initialInterfacePoses)
+                 && finite(result.interfacePoses[left]) && finite(result.interfacePoses[right])){
+            const bool blend=left!=right && fraction>0 && fraction<1;
+            const std::size_t singleIdx=(fraction==1?right:left);
+            if(blend){
+                std::vector<double> c1,c2;
+                importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[left],result.nodePositions[left],c1);
+                importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[right],result.nodePositions[right],c2);
+                for(std::size_t i=0;i<next.size();++i)next[i]=(1-fraction)*c1[i]+fraction*c2[i];
+            }else{
+                importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[singleIdx],result.nodePositions[singleIdx],next);
+            }
         }else if(!result.reducedDynamics){
             // The legacy projection uses the first interface's original
             // material frame, including the deformation from any preload.

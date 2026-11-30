@@ -11,6 +11,8 @@ namespace motion { namespace utils { struct MnfData; } }
 
 namespace MotionOcc {
 
+MX_EXT_MOTION_EXPORT void orientSurfaceTrianglesOutward(const std::vector<double>& referenceNodes,
+                                                        std::vector<int>& surfaceTriangles);
 MX_EXT_MOTION_EXPORT RigidFlexResult makeMnfModePreview(const motion::utils::MnfData& data);
 MX_EXT_MOTION_EXPORT bool readMnfModePreview(const QString& path, RigidFlexResult& result, QString& error);
 

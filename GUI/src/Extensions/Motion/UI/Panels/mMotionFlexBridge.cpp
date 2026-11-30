@@ -147,6 +147,21 @@ static bool collectPartTetraMesh(MechModelData::mModelData* modelData, const std
         }
         if (!ok)
             continue;
+        // 统一校正四面体为右手正雅可比体积 ((p1-p0) x (p2-p0)) . (p3-p0) > 0，确保下游求解与导出面绕序一致
+        {
+            const double ux = coords[3 * local[1]] - coords[3 * local[0]];
+            const double uy = coords[3 * local[1] + 1] - coords[3 * local[0] + 1];
+            const double uz = coords[3 * local[1] + 2] - coords[3 * local[0] + 2];
+            const double vx = coords[3 * local[2]] - coords[3 * local[0]];
+            const double vy = coords[3 * local[2] + 1] - coords[3 * local[0] + 1];
+            const double vz = coords[3 * local[2] + 2] - coords[3 * local[0] + 2];
+            const double wx = coords[3 * local[3]] - coords[3 * local[0]];
+            const double wy = coords[3 * local[3] + 1] - coords[3 * local[0] + 1];
+            const double wz = coords[3 * local[3] + 2] - coords[3 * local[0] + 2];
+            const double det = (uy * vz - uz * vy) * wx + (uz * vx - ux * vz) * wy + (ux * vy - uy * vx) * wz;
+            if (det < 0.0)
+                std::swap(local[1], local[2]);
+        }
         tets.push_back(local[0]); tets.push_back(local[1]);
         tets.push_back(local[2]); tets.push_back(local[3]);
         tetElemIds.push_back(eid);
@@ -629,8 +644,9 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
                 if (local >= 0)
                     selected.insert(local);
             }
-            // 半径>0：围绕每个选中节点收球内节点并入集合
-            if (in.connectionRadius > 0) {
+            // 仅当用户仅拾取了少量种子节点（<= 4 个）时才按半径做球域扩展；
+            // 若 attachPoints 已由 autoAttachFromJoints 或端面批量拾取展开为节点簇，禁止二次叠加半径扩张（避免将半根连杆焊死为刚性块）
+            if (in.connectionRadius > 0 && selected.size() <= 4) {
                 std::set<int> expanded = selected;
                 for (int c : selected) {
                     const double cx = in.nodeCoords[3 * c], cy = in.nodeCoords[3 * c + 1], cz = in.nodeCoords[3 * c + 2];
@@ -642,7 +658,43 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
                 }
                 selected = std::move(expanded);
             }
-            // 体网格面连通分量分组（共享四面体面且都在集合内的节点连通）
+            // 优先按该刚体关联的运动副铰点就近归组，确保双耳片叉头（U型耳座两侧不连通耳片）归入同一个接口主节点；
+            // 远离所有运动副的孤立手选端面再按体网格面连通分量分组
+            const std::vector<double> guiJointPts = collectJointAttachPointsGui(modelData, in.bodyId);
+            if (!selected.empty() && !guiJointPts.empty()) {
+                const size_t nJoints = guiJointPts.size() / 3;
+                std::vector<std::vector<int>> perJoint(nJoints);
+                const double catchR = std::max(in.connectionRadius * 2.5, 30.0);
+                const double catchR2 = catchR * catchR;
+                std::set<int> remaining;
+                for (int v : selected) {
+                    const double vx = in.nodeCoords[3 * v], vy = in.nodeCoords[3 * v + 1], vz = in.nodeCoords[3 * v + 2];
+                    double bestD2 = catchR2;
+                    size_t bestJ = nJoints;
+                    for (size_t j = 0; j < nJoints; ++j) {
+                        const double dx = vx - guiJointPts[3 * j];
+                        const double dy = vy - guiJointPts[3 * j + 1];
+                        const double dz = vz - guiJointPts[3 * j + 2];
+                        const double d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 <= bestD2) {
+                            bestD2 = d2;
+                            bestJ = j;
+                        }
+                    }
+                    if (bestJ < nJoints)
+                        perJoint[bestJ].push_back(v);
+                    else
+                        remaining.insert(v);
+                }
+                for (auto& g : perJoint) {
+                    if (!g.empty()) {
+                        std::sort(g.begin(), g.end());
+                        in.attachGroups.push_back(std::move(g));
+                    }
+                }
+                selected = std::move(remaining);
+            }
+            // 剩余未匹配运动副的手选节点按体网格面连通分量分组（共享四面体面且都在集合内的节点连通）
             if (!selected.empty()) {
                 std::map<std::array<int, 3>, int> faceCount;
                 for (size_t t = 0; t + 3 < in.tetIds.size(); t += 4) {
@@ -704,6 +756,9 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
                     }
                 }
             }
+        } else if (!sys) {
+            // GUI 离线导出 .mx / .mnf 时同步携带该刚体上的运动副精确铰点坐标，使 RBE2 主节点精确落于运动副原点
+            in.autoAttachPositions = collectJointAttachPointsGui(modelData, in.bodyId);
         }
 
         in.valid = true;
@@ -1001,6 +1056,7 @@ bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, c
     if (srcTris.empty() && def.contains(QStringLiteral("fallbackSurfaceTriangles"))) {
         for (const auto& tv : def.value(QStringLiteral("fallbackSurfaceTriangles")).toArray())
             srcTris.push_back(tv.toInt(-1));
+        MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, srcTris);
     }
     const int nNodes = static_cast<int>(preview.referenceNodes.size() / 3);
     if (nNodes < 3 || srcTris.size() < 3) {

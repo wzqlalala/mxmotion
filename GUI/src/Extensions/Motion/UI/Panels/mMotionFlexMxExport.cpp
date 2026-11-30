@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 
 namespace mMotionFlexMxExport {
 
@@ -77,20 +78,35 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         return useGlobalIds ? in.nodeGlobalIds[localIdx] : (localIdx + 1);
     };
 
-    // ---- 接口 master 先算（每组质心 + id 从全局最大之后顺排）----
+    // ---- 接口 master 先算（每组质心/关联铰点 + id 从全局最大之后顺排）----
     //master 必须写进 *node（求解器校验"主节点不存在"；参考样例的 master 同样来自 fem GRID）
-    struct MasterRec { int id; double x = 0, y = 0, z = 0; };
+    struct MasterRec { int id; double x = 0, y = 0, z = 0; std::vector<int> slaves; };
     std::vector<MasterRec> masters;
     masters.reserve(in.attachGroups.size());
     int nextMaster = 0;
     for (int i = 0; i < nNodes; ++i)
         nextMaster = std::max(nextMaster, nodeId(i));
     ++nextMaster;
-    for (const auto& group : in.attachGroups) {
+    std::set<int> claimedSlaves;
+    for (const auto& rawGroup : in.attachGroups)
+        for (int local : rawGroup)
+            if (local >= 0 && local < nNodes)
+                claimedSlaves.insert(local);
+
+    const size_t nJointPos = in.autoAttachPositions.size() / 3;
+    std::vector<bool> jointClaimed(nJointPos, false);
+
+    for (const auto& rawGroup : in.attachGroups) {
+        std::vector<int> group;
+        group.reserve(rawGroup.size());
+        for (int local : rawGroup)
+            if (local >= 0 && local < nNodes)
+                group.push_back(local);
         if (group.empty())
             continue;
         MasterRec m;
         m.id = nextMaster++;
+        double maxSpan2 = 0.0;
         for (int local : group) {
             m.x += in.nodeCoords[3 * local];
             m.y += in.nodeCoords[3 * local + 1];
@@ -98,7 +114,57 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         }
         const double inv = 1.0 / group.size();
         m.x *= inv; m.y *= inv; m.z *= inv;
-        masters.push_back(m);
+        for (int local : group) {
+            const double dx = in.nodeCoords[3 * local] - m.x;
+            const double dy = in.nodeCoords[3 * local + 1] - m.y;
+            const double dz = in.nodeCoords[3 * local + 2] - m.z;
+            maxSpan2 = std::max(maxSpan2, dx * dx + dy * dy + dz * dz);
+        }
+        // 若该接口组关联了尚未被占用的运动副铰点，将 RBE2 主节点精确对齐至运动副铰点中心，
+        // 避免耳片单侧偏心节点簇将主节点拉离销孔轴线；同时保证每个运动副至多对应唯一主节点
+        double bestJointD2 = std::max(4.0 * maxSpan2, 30.0 * 30.0);
+        size_t bestJointK = nJointPos;
+        for (size_t k = 0; k < nJointPos; ++k) {
+            if (jointClaimed[k])
+                continue;
+            const double dx = in.autoAttachPositions[3 * k] - m.x;
+            const double dy = in.autoAttachPositions[3 * k + 1] - m.y;
+            const double dz = in.autoAttachPositions[3 * k + 2] - m.z;
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= bestJointD2) {
+                bestJointD2 = d2;
+                bestJointK = k;
+            }
+        }
+        if (bestJointK < nJointPos) {
+            jointClaimed[bestJointK] = true;
+            m.x = in.autoAttachPositions[3 * bestJointK];
+            m.y = in.autoAttachPositions[3 * bestJointK + 1];
+            m.z = in.autoAttachPositions[3 * bestJointK + 2];
+        }
+        // 护栏：D3T4 实体节点仅有 3 个平动自由度，RBE2 约束 6 自由度至少需要 4 个不共面从节点；
+        // 粗网格下若组内节点不足 4 个，自动补齐距主节点最近的未占用网格节点，杜绝 CMS 奇异产生 NaN
+        if (group.size() < 4 && nNodes >= 4) {
+            std::vector<std::pair<double, int>> cands;
+            cands.reserve(nNodes);
+            for (int i = 0; i < nNodes; ++i) {
+                if (claimedSlaves.count(i))
+                    continue;
+                const double dx = in.nodeCoords[3 * i] - m.x;
+                const double dy = in.nodeCoords[3 * i + 1] - m.y;
+                const double dz = in.nodeCoords[3 * i + 2] - m.z;
+                cands.push_back({dx * dx + dy * dy + dz * dz, i});
+            }
+            std::sort(cands.begin(), cands.end());
+            const size_t targetCount = std::min<size_t>(6, group.size() + cands.size());
+            for (size_t ci = 0; ci < cands.size() && group.size() < targetCount; ++ci) {
+                group.push_back(cands[ci].second);
+                claimedSlaves.insert(cands[ci].second);
+            }
+            std::sort(group.begin(), group.end());
+        }
+        m.slaves = std::move(group);
+        masters.push_back(std::move(m));
     }
 
     // ---- 工况头（与样例逐卡同构）----
@@ -147,8 +213,8 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         out << "*masternodes\r\n" << m.id << "\r\n";
         out << "*slavenodes\r\n";
         std::vector<int> slaves;
-        slaves.reserve(in.attachGroups[g].size());
-        for (int local : in.attachGroups[g])
+        slaves.reserve(m.slaves.size());
+        for (int local : m.slaves)
             slaves.push_back(nodeId(local));
         std::sort(slaves.begin(), slaves.end());
         writeIntList(out, slaves, 8);

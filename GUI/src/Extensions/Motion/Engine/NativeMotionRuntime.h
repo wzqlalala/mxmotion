@@ -107,6 +107,7 @@ struct NativeFlexRuntime {
     motion::modal::MotionFlexBodyResult result;
     std::shared_ptr<motion::MotionFlexBodyAuxRef> importedBody;
     std::vector<int> importedNodeIds;
+    std::vector<int> importedBoundNodeIds;
     motion::MotionFrame<> importedReferencePose;
     std::vector<double> times;
     std::vector<std::vector<double>> modalCoordinates;

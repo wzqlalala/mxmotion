@@ -1909,8 +1909,8 @@ namespace MxMotionExt
                 connect(euRow.second[i], qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [commitMnfFields](double) { commitMnfFields(false); });
             }
 
-            connect(rebindBtn, &QPushButton::clicked, m_bodyContainer, [this, mnfFile, bindId] {
-                importAndBindMnfInteractive(this, mnfFile, bindId);
+            connect(rebindBtn, &QPushButton::clicked, m_bodyContainer, [this, bindId] {
+                importAndBindMnfInteractive(this, QString(), bindId);
                 openEditEntity(QStringLiteral("importedMnfBodies"), bindId);
             });
 

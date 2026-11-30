@@ -87,8 +87,11 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     const auto boundCount = static_cast<Eigen::Index>(boundRows.size());
     Eigen::MatrixXd selectedNodes(boundCount, nodes.cols());
     Eigen::MatrixXd translation(3, boundCount * modeCount), rotation(3, boundCount * modeCount);
+    std::vector<int> boundNodeIds;
+    boundNodeIds.reserve(static_cast<std::size_t>(boundCount));
     Eigen::Index outputRow = 0;
     for (const auto row : boundRows) {
+        boundNodeIds.push_back(preview.sourceNodeIds.at(static_cast<std::size_t>(row)));
         selectedNodes.row(outputRow) = nodes.row(row);
         translation.middleCols(outputRow * modeCount, modeCount) =
             matrices.at("T_MODE").data.middleCols(row * modeCount, modeCount) * lengthScale;
@@ -139,6 +142,7 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     runtime.bodyId = target.body.id;
     runtime.importedBody = std::move(flex);
     runtime.importedNodeIds = std::move(preview.sourceNodeIds);
+    runtime.importedBoundNodeIds = std::move(boundNodeIds);
     runtime.importedReferencePose = referencePose;
     {
         const auto refCoord = referencePose.GetCoord();
@@ -146,6 +150,13 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
             refCoord.pos.x(), refCoord.pos.y(), refCoord.pos.z(),
             refCoord.rot.e0(), refCoord.rot.e1(), refCoord.rot.e2(), refCoord.rot.e3()
         };
+        for (int nid : runtime.importedBoundNodeIds) {
+            const auto nc = runtime.importedBody->GetNodeFrameAbs(nid).GetCoord();
+            runtime.referenceInterfacePoses.insert(runtime.referenceInterfacePoses.end(), {
+                nc.pos.x(), nc.pos.y(), nc.pos.z(),
+                nc.rot.e0(), nc.rot.e1(), nc.rot.e2(), nc.rot.e3()
+            });
+        }
     }
     runtime.result.surface_tris = std::move(preview.surfaceTriangles);
     if (runtime.result.surface_tris.empty() && definition.contains("fallbackSurfaceTriangles")) {
@@ -160,8 +171,10 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
                 if (idx < 0 || idx >= nCount) { validTris = false; break; }
                 fallbackTris.push_back(idx);
             }
-            if (validTris)
+            if (validTris) {
+                orientSurfaceTrianglesOutward(preview.referenceNodes, fallbackTris);
                 runtime.result.surface_tris = std::move(fallbackTris);
+            }
         }
     }
     runtime.modalBasis = std::move(preview.modalBasis);
@@ -455,6 +468,13 @@ void captureNativeFlex(std::vector<NativeFlexRuntime>& flex,double time)
             if (!std::all_of(frame.poses.end() - 7, frame.poses.end(), [](double v) { return std::isfinite(v); })
                 || curCoord.rot.Length2() < 1e-24) {
                 throw NativeFlexDivergence{runtime.id, time, QStringLiteral("MNF 参考系位姿无效")};
+            }
+            for (int nid : runtime.importedBoundNodeIds) {
+                const auto nc = imported->GetNodeFrameAbs(nid).GetCoord();
+                frame.poses.insert(frame.poses.end(), {
+                    nc.pos.x(), nc.pos.y(), nc.pos.z(),
+                    nc.rot.e0(), nc.rot.e1(), nc.rot.e2(), nc.rot.e3()
+                });
             }
             const auto& originalPose = runtime.importedReferencePose;
             const auto rotation = currentPose.GetRot() * originalPose.GetRot().GetConjugate();

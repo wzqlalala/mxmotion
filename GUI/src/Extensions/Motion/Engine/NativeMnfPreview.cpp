@@ -5,10 +5,142 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <queue>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace MotionOcc {
+
+void orientSurfaceTrianglesOutward(const std::vector<double>& referenceNodes,
+                                   std::vector<int>& surfaceTriangles)
+{
+    const int nNodes = static_cast<int>(referenceNodes.size() / 3);
+    const int nTris = static_cast<int>(surfaceTriangles.size() / 3);
+    if (nNodes < 3 || nTris < 1)
+        return;
+
+    struct TriFace {
+        int v[3];
+    };
+    std::vector<TriFace> faces;
+    faces.reserve(static_cast<std::size_t>(nTris));
+    for (int t = 0; t < nTris; ++t) {
+        const int a = surfaceTriangles[3 * t];
+        const int b = surfaceTriangles[3 * t + 1];
+        const int c = surfaceTriangles[3 * t + 2];
+        if (a < 0 || b < 0 || c < 0 || a >= nNodes || b >= nNodes || c >= nNodes)
+            continue;
+        if (a == b || b == c || a == c)
+            continue;
+        faces.push_back({{a, b, c}});
+    }
+    if (faces.empty())
+        return;
+
+    // 1) 基于半边邻接的流形绕序一致性传播：共享同一无向边 (u, v) 的两个相邻三角片，
+    //    必须以相反有向边 (u->v 与 v->u) 遍历该公共边，保证同连通片法向全部朝向同一侧。
+    struct EdgeRef {
+        int triIdx;
+        int dir; // +1: min->max, -1: max->min
+    };
+    std::map<std::pair<int, int>, std::vector<EdgeRef>> edgeMap;
+    for (int ti = 0; ti < static_cast<int>(faces.size()); ++ti) {
+        const auto& f = faces[static_cast<std::size_t>(ti)];
+        for (int e = 0; e < 3; ++e) {
+            const int u = f.v[e];
+            const int v = f.v[(e + 1) % 3];
+            const std::pair<int, int> key = (u < v) ? std::make_pair(u, v) : std::make_pair(v, u);
+            const int dir = (u < v) ? 1 : -1;
+            edgeMap[key].push_back({ti, dir});
+        }
+    }
+
+    std::vector<std::vector<std::pair<int, bool>>> adj(faces.size()); // (neighborTri, sameInputOrientation)
+    for (const auto& kv : edgeMap) {
+        const auto& refs = kv.second;
+        if (refs.size() != 2)
+            continue; // 非流形边跳过跨片传播，避免内部隔板误翻外表面
+        const bool needFlipRelative = (refs[0].dir == refs[1].dir);
+        adj[static_cast<std::size_t>(refs[0].triIdx)].push_back({refs[1].triIdx, needFlipRelative});
+        adj[static_cast<std::size_t>(refs[1].triIdx)].push_back({refs[0].triIdx, needFlipRelative});
+    }
+
+    auto posOf = [&](int idx) -> Eigen::Vector3d {
+        return Eigen::Vector3d(referenceNodes[3 * static_cast<std::size_t>(idx)],
+                               referenceNodes[3 * static_cast<std::size_t>(idx) + 1],
+                               referenceNodes[3 * static_cast<std::size_t>(idx) + 2]);
+    };
+
+    Eigen::Vector3d globalCentroid = Eigen::Vector3d::Zero();
+    for (int i = 0; i < nNodes; ++i)
+        globalCentroid += posOf(i);
+    globalCentroid /= static_cast<double>(nNodes);
+
+    std::vector<int> state(faces.size(), -1); // -1: unvisited, 0: keep, 1: flip
+    for (int seed = 0; seed < static_cast<int>(faces.size()); ++seed) {
+        if (state[static_cast<std::size_t>(seed)] != -1)
+            continue;
+        std::vector<int> comp;
+        std::queue<int> q;
+        state[static_cast<std::size_t>(seed)] = 0;
+        q.push(seed);
+        while (!q.empty()) {
+            const int cur = q.front();
+            q.pop();
+            comp.push_back(cur);
+            const int curFlip = state[static_cast<std::size_t>(cur)];
+            for (const auto& nb : adj[static_cast<std::size_t>(cur)]) {
+                const int wanted = nb.second ? (1 - curFlip) : curFlip;
+                if (state[static_cast<std::size_t>(nb.first)] == -1) {
+                    state[static_cast<std::size_t>(nb.first)] = wanted;
+                    q.push(nb.first);
+                }
+            }
+        }
+
+        // 先应用连通片内部一致绕序
+        Eigen::Vector3d compCentroid = Eigen::Vector3d::Zero();
+        for (int ti : comp) {
+            auto& f = faces[static_cast<std::size_t>(ti)];
+            if (state[static_cast<std::size_t>(ti)] == 1)
+                std::swap(f.v[1], f.v[2]);
+            compCentroid += (posOf(f.v[0]) + posOf(f.v[1]) + posOf(f.v[2])) / 3.0;
+        }
+        compCentroid /= static_cast<double>(comp.size());
+
+        // 2) 散度定理有向体积判据：闭合外表面满足 sum((a-c) . ((b-c) x (d-c))) = 6*V > 0 恒为外法向
+        double signedVol6 = 0.0;
+        double radialFlux = 0.0;
+        for (int ti : comp) {
+            const auto& f = faces[static_cast<std::size_t>(ti)];
+            const Eigen::Vector3d pa = posOf(f.v[0]) - compCentroid;
+            const Eigen::Vector3d pb = posOf(f.v[1]) - compCentroid;
+            const Eigen::Vector3d pc = posOf(f.v[2]) - compCentroid;
+            const Eigen::Vector3d crossVec = (pb - pa).cross(pc - pa);
+            signedVol6 += pa.dot(pb.cross(pc));
+            const Eigen::Vector3d fc = (posOf(f.v[0]) + posOf(f.v[1]) + posOf(f.v[2])) / 3.0;
+            radialFlux += crossVec.dot(fc - globalCentroid);
+        }
+
+        const bool inward = (std::abs(signedVol6) > 1e-9) ? (signedVol6 < 0.0) : (radialFlux < 0.0);
+        if (inward) {
+            for (int ti : comp) {
+                auto& f = faces[static_cast<std::size_t>(ti)];
+                std::swap(f.v[1], f.v[2]);
+            }
+        }
+    }
+
+    surfaceTriangles.clear();
+    surfaceTriangles.reserve(faces.size() * 3);
+    for (const auto& f : faces) {
+        surfaceTriangles.push_back(f.v[0]);
+        surfaceTriangles.push_back(f.v[1]);
+        surfaceTriangles.push_back(f.v[2]);
+    }
+}
 
 RigidFlexResult makeMnfModePreview(const motion::utils::MnfData& data)
 {
@@ -40,6 +172,8 @@ RigidFlexResult makeMnfModePreview(const motion::utils::MnfData& data)
     }
     if (!interfaceRows.empty())
         basis.attachmentGroups.push_back(std::move(interfaceRows));
+    if (!result.surfaceTriangles.empty())
+        orientSurfaceTrianglesOutward(result.referenceNodes, result.surfaceTriangles);
     for (Eigen::Index mode = 0; mode < modes.rows(); ++mode) {
         basis.sourceModeIds.push_back(static_cast<int>(modes(mode, 0)));
         double freqHz = modes(mode, 1) / data.units.si_time;

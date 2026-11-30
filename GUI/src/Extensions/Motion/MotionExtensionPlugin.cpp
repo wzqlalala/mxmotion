@@ -280,6 +280,36 @@ namespace MxMotionExt
             }
         }
 
+        QStringList candidateCollectionsForChildTreeType(int treeType)
+        {
+            if (treeType == MxFunctions::Motion_LiYuanChildItem)
+            {
+                return {
+                    QStringLiteral("vectorForces"),
+                    QStringLiteral("scalarForces"),
+                    QStringLiteral("scalarTorques"),
+                    QStringLiteral("threePointForces"),
+                    QStringLiteral("threePointTorques")
+                };
+            }
+            const QString single = collectionForChildTreeType(treeType);
+            return single.isEmpty() ? QStringList{} : QStringList{single};
+        }
+
+        QString resolveActualEntityCollection(const MotionOcc::NativeMotionDocument& doc, int treeType, int phyID)
+        {
+            const QStringList candidates = candidateCollectionsForChildTreeType(treeType);
+            if (phyID >= 0)
+            {
+                for (const QString& c : candidates)
+                {
+                    if (!doc.entity(c, phyID).isEmpty())
+                        return c;
+                }
+            }
+            return candidates.value(0);
+        }
+
         MxFunctions::PhysicalFieldType physicalTypeForTreeType(int treeType)
         {
             switch (treeType)
@@ -610,17 +640,24 @@ namespace MxMotionExt
                           int modelID,
                           int treeType,
                           int phyID,
-                          const QString& /*oldName*/,
+                          const QString& oldName,
                           QString& inOutNewName) override
         {
             const QString trimmed = inOutNewName.trimmed();
-            if (trimmed.isEmpty() || phyID < 0)
+            if (trimmed.isEmpty() || phyID < 0 || collectionForChildTreeType(treeType).isEmpty())
                 return false;
+            if (trimmed == oldName.trimmed())
+            {
+                inOutNewName = trimmed;
+                return true;
+            }
             ModelData::mModelData* md = lookupModelById(modelID);
             if (!md)
                 return false;
 
             auto& rec = MotionModelStore::instance().ensure(modelID);
+            syncRecordToDocument(md, rec);
+            const QString actualCol = resolveActualEntityCollection(rec.extDoc, treeType, phyID);
             const auto phyType = physicalTypeForTreeType(treeType);
             if (phyType != MxFunctions::Physical_Error)
             {
@@ -631,21 +668,16 @@ namespace MxMotionExt
                     return false;
                 }
             }
-            else
+            else if (!actualCol.isEmpty())
             {
-                const QString col = collectionForChildTreeType(treeType);
-                if (!col.isEmpty())
+                for (const auto& v : rec.extDoc.collection(actualCol))
                 {
-                    syncRecordToDocument(md, rec);
-                    for (const auto& v : rec.extDoc.collection(col))
+                    const QJsonObject r = v.toObject();
+                    if (r.value("id").toInt(-1) != phyID && r.value("name").toString().trimmed() == trimmed)
                     {
-                        const QJsonObject r = v.toObject();
-                        if (r.value("id").toInt(-1) != phyID && r.value("name").toString().trimmed() == trimmed)
-                        {
-                            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                                1, QStringLiteral("名称“%1”已存在，请使用其他名称！").arg(trimmed), true);
-                            return false;
-                        }
+                        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                            1, QStringLiteral("名称“%1”已存在，请使用其他名称！").arg(trimmed), true);
+                        return false;
                     }
                 }
             }
@@ -661,7 +693,7 @@ namespace MxMotionExt
                 if (auto* d = rec.autoFlexes.getData(phyID)) { d->setName(trimmed); renamed = true; }
                 break;
             case MxFunctions::Motion_ConnectorChildItem:
-                if (auto* d = rec.joints.getData(phyID)) { d->setName(trimmed); renamed = true; }
+                if (auto* d = rec.joints.getData(phyID)) { d->setName(trimmed, true); renamed = true; }
                 break;
             case MxFunctions::Motion_CouplingChildItem:
                 if (auto* d = rec.couplings.getData(phyID)) { d->setName(trimmed); renamed = true; }
@@ -695,15 +727,13 @@ namespace MxMotionExt
                 break;
             default:
             {
-                const QString col = collectionForChildTreeType(treeType);
-                if (!col.isEmpty())
+                if (!actualCol.isEmpty())
                 {
-                    syncRecordToDocument(md, rec);
-                    QJsonObject row = rec.extDoc.entity(col, phyID);
+                    QJsonObject row = rec.extDoc.entity(actualCol, phyID);
                     if (!row.isEmpty())
                     {
                         row.insert("name", trimmed);
-                        upsertExtendedEntity(md, rec, col, row);
+                        upsertExtendedEntity(md, rec, actualCol, row);
                         renamed = true;
                     }
                 }
@@ -715,6 +745,27 @@ namespace MxMotionExt
             {
                 syncRecordToDocument(md, rec);
                 MotionPanelHub::instance()->refreshMultiphysicsSchematic();
+                if (!actualCol.isEmpty())
+                {
+                    QTimer::singleShot(0, this, [this, treeType, phyID, actualCol] {
+                        if (QCoreApplication::closingDown() || !m_lastTreeView || !m_lastTreeView->selectionModel())
+                            return;
+                        auto* host = MechCommon::panelHostRef();
+                        if (!host || !host->mainWidget() || !host->mainWidget()->isVisible())
+                            return;
+                        const QModelIndexList sel = m_lastTreeView->selectionModel()->selectedRows();
+                        if (sel.size() != 1)
+                            return;
+                        auto* proxy = qobject_cast<MechPreData::mTreeProxyModel*>(m_lastTreeView->model());
+                        const QModelIndex src = proxy ? proxy->mapToSource(sel[0]) : sel[0];
+                        if (src.isValid()
+                            && src.data(MechPreData::Roles::TypeRole).toInt() == treeType
+                            && src.data(MechPreData::Roles::PhyidRole).toInt() == phyID)
+                        {
+                            MotionPanelHub::instance()->openEntityByCollection(actualCol, phyID);
+                        }
+                    });
+                }
             }
             return renamed;
         }
@@ -1060,53 +1111,20 @@ namespace MxMotionExt
                 }
                 m_lastModelId = modelID;
             }
+            const int resolvedModelID = (modelID > 0) ? modelID : activeTreeModelId();
 
             auto* hub = MotionPanelHub::instance();
             const int phyID = phyIDs.empty() ? -1 : phyIDs.front();
 
             const auto addAct = [&](const char* iconPath, const QString& text, std::function<void()> fn) {
-                QAction* a = menu->addAction(*iconPath ? iconRes(iconPath) : QIcon(), text);
-                QObject::connect(a, &QAction::triggered, menu, std::move(fn));
-                return a;
+                return bindMenuAction(menu, iconPath, text, std::move(fn));
             };
 
             if (treeType == MxFunctions::Motion_RootItem)
             {
-                addAct("Motion/movingBody.png", QStringLiteral("新建运动体…"), [hub] { hub->openNewBody(); });
-                addAct("xuanzequanbu.png", QStringLiteral("一键生成全部运动体"), [hub] { hub->createBodiesOneKey(false); });
-                addAct("Motion/mnf.png", QStringLiteral("新建自动柔性体…"), [hub] { hub->openNewAutoFlex(); });
-                addAct("Motion/mnf.png", QStringLiteral("导入外部 MNF 柔性体…"), [hub] { hub->importMnf(); });
+                populateRootCreationActions(treeView, menu, nullptr, resolvedModelID);
                 menu->addSeparator();
-                addAct("Motion/joint_revolute.png", QStringLiteral("新建旋转副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
-                addAct("Motion/joint_prismatic.png", QStringLiteral("新建移动副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
-                addAct("Motion/coupling_gear.png", QStringLiteral("新建齿轮副…"), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); });
-                addAct("Motion/drive.png", QStringLiteral("新建关节驱动…"), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); });
-                addAct("Motion/drive.png", QStringLiteral("新建运动体驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); });
-                addAct("Motion/force_spring.png", QStringLiteral("新建体点弹簧…"), [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); });
-                addAct("Motion/force_vector.png", QStringLiteral("新建矢量力…"), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
-                addAct("Motion/contact.png", QStringLiteral("新建接触力…"), [hub] { hub->openNewContact(); });
-                menu->addSeparator();
-                auto* mpSub = menu->addMenu(iconRes("Motion/mp_schematic.svg"), QStringLiteral("新建机电液元件"));
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_cylinder.svg"), QStringLiteral("液压缸")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicCylinders")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_motor.svg"), QStringLiteral("液压马达")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicMotors")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_pump.svg"), QStringLiteral("液压泵")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("Pump")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_valve_directional.svg"), QStringLiteral("换向阀")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("DirectionalValve")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_valve_relief.svg"), QStringLiteral("溢流阀")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("ReliefValve")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_chamber.svg"), QStringLiteral("液压容腔节点")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("Chamber")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_elec_motor.svg"), QStringLiteral("伺服电机")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("electricMotors")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_power_supply.svg"), QStringLiteral("直流电源")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("powerSupplies")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_inverter.svg"), QStringLiteral("伺服逆变器")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("inverters")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_eha_actuator.svg"), QStringLiteral("电液作动器 EHA")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("ehaActuators")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_ema_actuator.svg"), QStringLiteral("机电作动器 EMA")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
-                MechMainWindow::ThemeManager::applyMenuStyle(mpSub);
-
-                addAct("Motion/mp_schematic.svg", QStringLiteral("打开机电液二维原理图…"), [hub] { hub->showMultiphysicsSchematic(false); });
-                addAct("BrowserTree/motion_solveParentItem.png", QStringLiteral("新建求解方案…"), [hub] { hub->openNewScenario(); });
-                menu->addSeparator();
-                addAct("homepage/daoru3x.png", QStringLiteral("导入运动数据 (*.motion.json)…"), [hub] { hub->importMotionJsonInteractive(); });
-                addAct("homepage/daochu3x.png", QStringLiteral("导出运动数据 (*.motion.json)…"), [hub] { hub->exportMotionJsonInteractive(); });
-                menu->addSeparator();
-                addAct("BrowserTree/shanchu.png", QStringLiteral("清空全部运动数据"), [this, treeView, modelID] {
+                addAct("BrowserTree/shanchu.png", QStringLiteral("清空全部运动数据"), [this, treeView, resolvedModelID] {
                     const auto ans = MechMainWindow::mFramelessMessageBox::warning(
                         treeView, QStringLiteral("警告"),
                         QStringLiteral("将清空当前模型下的全部多体与机电液数据（几何与网格保留）。是否继续？"),
@@ -1116,135 +1134,208 @@ namespace MxMotionExt
                     {
                         if (auto* host = MechCommon::panelHostRef())
                             host->unEditInfoWindow();
-                        MotionModelStore::instance().clearModel(modelID);
+                        MotionModelStore::instance().clearModel(resolvedModelID);
                         queueSubtreeRefresh();
                     }
                 });
                 return true;
             }
 
-            // 分组父节点右键菜单
+            // 分组父节点右键菜单（与顶部功能区动作与顺序严格一致，非空时附带“清空本组”）
+            bool isGroupMenu = true;
             switch (treeType)
             {
             case MxFunctions::Motion_MovingBodyParentItem:
                 addAct("Motion/movingBody.png", QStringLiteral("新建运动体…"), [hub] { hub->openNewBody(); });
                 addAct("Motion/bodyBatch.png", QStringLiteral("批量定义运动体…"), [hub] { hub->openBodyBatch(); });
                 addAct("xuanzequanbu.png", QStringLiteral("一键生成全部运动体"), [hub] { hub->createBodiesOneKey(false); });
-                return true;
+                break;
             case MxFunctions::Motion_AutoFlexParentItem:
                 addAct("Motion/mnf.png", QStringLiteral("新建自动柔性体…"), [hub] { hub->openNewAutoFlex(); });
-                addAct("Motion/mnf.png", QStringLiteral("导入外部 MNF 柔性体…"), [hub] { hub->importMnf(); });
-                return true;
-            case MxFunctions::Motion_ConnectorParentItem:
-                addAct("Motion/joint_revolute.png", QStringLiteral("新建旋转副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
-                addAct("Motion/joint_prismatic.png", QStringLiteral("新建移动副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
-                addAct("Motion/joint_cylindrical.png", QStringLiteral("新建柱面副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); });
-                addAct("Motion/joint_spherical.png", QStringLiteral("新建球面副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); });
-                addAct("Motion/joint_fixed.png", QStringLiteral("新建固定副…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); });
-                addAct("Motion/joint_universal.png", QStringLiteral("新建万向节…"), [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); });
-                return true;
-            case MxFunctions::Motion_CouplingParentItem:
-                addAct("Motion/coupling_gear.png", QStringLiteral("新建齿轮副…"), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); });
-                addAct("Motion/coupling_gearRack.png", QStringLiteral("新建齿轮齿条副…"), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); });
-                addAct("Motion/coupling_cable.png", QStringLiteral("新建线缆副…"), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); });
-                return true;
-            case MxFunctions::Motion_DriveParentItem:
-                addAct("Motion/drive.png", QStringLiteral("新建关节位置驱动…"), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Position); });
-                addAct("Motion/drive.png", QStringLiteral("新建关节速度驱动…"), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); });
-                addAct("Motion/drive.png", QStringLiteral("新建关节力/力矩驱动…"), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Force); });
+                addAct("Motion/mech_electro_import.png", QStringLiteral("导入外部 MNF 柔性体…"), [hub] { hub->importMnf(); });
                 menu->addSeparator();
-                addAct("Motion/drive.png", QStringLiteral("新建运动体平移位移驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); });
-                addAct("Motion/drive.png", QStringLiteral("新建运动体转角驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); });
-                addAct("Motion/drive.png", QStringLiteral("新建运动体六自由度位姿驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("Pose")); });
-                return true;
+                addAct("BrowserTree/motion_chartChildItem.png", QStringLiteral("模态检查器…"), [treeView] { inspectAutoFlexModesInteractive(treeView, -1); });
+                break;
+            case MxFunctions::Motion_ConnectorParentItem:
+                appendAllJointActions(menu, true);
+                break;
+            case MxFunctions::Motion_CouplingParentItem:
+                appendAllCouplingActions(menu, true);
+                break;
+            case MxFunctions::Motion_DriveParentItem:
+                appendAllDriveActions(menu, true, true);
+                break;
             case ExtTree_BodyDriveParent:
-                addAct("Motion/drive.png", QStringLiteral("新建平移位移驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); });
-                addAct("Motion/drive.png", QStringLiteral("新建转角驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); });
-                addAct("Motion/drive.png", QStringLiteral("新建六自由度位姿驱动…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("Pose")); });
-                return true;
+                appendAllDriveActions(menu, false, true);
+                break;
             case MxFunctions::Motion_SpringParentItem:
-                addAct("Motion/force_spring.png", QStringLiteral("新建体点弹簧…"), [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); });
-                addAct("Motion/tcSpring.png", QStringLiteral("新建拉压弹簧…"), [hub] { hub->openNewSpring(MechMotionData::SpringType::Translational); });
-                addAct("Motion/torsionSpring.png", QStringLiteral("新建扭转弹簧…"), [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); });
-                return true;
+                appendAllSpringActions(menu, true);
+                break;
             case MxFunctions::Motion_LiYuanParentItem:
-                addAct("Motion/force_vector.png", QStringLiteral("新建矢量力…"), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
-                addAct("Motion/force_torque.png", QStringLiteral("新建矢量力矩…"), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); });
-                addAct("Motion/bush.png", QStringLiteral("新建衬套力…"), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); });
-                addAct("Motion/force_uni.png", QStringLiteral("新建单边止挡…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); });
-                addAct("Motion/coupling_cable.png", QStringLiteral("新建只拉绳索…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); });
-                return true;
+                appendAllForceAndConnActions(menu, true, false);
+                break;
             case MxFunctions::Motion_ContactParentItem:
                 addAct("Motion/contact.png", QStringLiteral("新建接触力…"), [hub] { hub->openNewContact(); });
-                return true;
+                break;
             case MxFunctions::Motion_MarkerParentItem:
                 addAct("caotu/dian.png", QStringLiteral("新建标记点…"), [hub] { hub->openNewMarker(); });
-                return true;
+                break;
             case MxFunctions::Motion_SensorParentItem:
-                addAct("Motion/sensor_displacement.png", QStringLiteral("新建体位移传感器…"), [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyDisplacement); });
-                addAct("Motion/sensor_jointReaction.png", QStringLiteral("新建关节反力传感器…"), [hub] { hub->openNewSensor(MechMotionData::SensorType::JointReaction); });
-                addAct("Motion/sensor_distance.png", QStringLiteral("新建距离传感器…"), [hub] { hub->openNewSensor(MechMotionData::SensorType::Distance); });
-                return true;
+                appendAllSensorActions(menu, true);
+                break;
             case MxFunctions::Motion_ControllerParentItem:
                 addAct("Motion/controlCalculation.png", QStringLiteral("新建 PID 控制器…"), [hub] { hub->openNewController(); });
-                return true;
+                break;
             case MxFunctions::Motion_ControlInputParentItem:
                 addAct("Motion/controlInput.png", QStringLiteral("新建控制输入…"), [hub] { hub->openNewControlInput(); });
-                return true;
+                break;
             case MxFunctions::Motion_ScenarioParentItem:
                 addAct("BrowserTree/motion_solveParentItem.png", QStringLiteral("新建求解方案…"), [hub] { hub->openNewScenario(); });
-                return true;
+                addAct("Motion/solve.png", QStringLiteral("立即求解当前方案"), [treeView] { MotionSolverController::instance()->startSolve(-1, treeView); });
+                menu->addSeparator();
+                addAct("Motion/joint_fixed.png", QStringLiteral("约束与自由度诊断…"), [treeView] { MotionSolverController::instance()->showDiagnosticsDialog(treeView, -1, QStringLiteral("约束与自由度")); });
+                addAct("Motion/mp_circuit_check.svg", QStringLiteral("全模型完整性检查…"), [treeView] { MotionSolverController::instance()->showDiagnosticsDialog(treeView, -1, QString()); });
+                break;
             case ExtTree_HydCylinderParent:
+                addAct("Motion/mp_hyd_cylinder.svg", QStringLiteral("新建液压缸…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicCylinders")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_HydMotorParent:
+                addAct("Motion/mp_hyd_motor.svg", QStringLiteral("新建液压马达…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicMotors")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_HydNodeParent:
+                addAct("Motion/mp_hyd_chamber.svg", QStringLiteral("新建液压容腔节点…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("Chamber")); });
+                addAct("Motion/mp_hyd_tank.svg", QStringLiteral("新建油箱节点…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("Tank")); });
+                addAct("Motion/mp_hyd_pressure_source.svg", QStringLiteral("新建压力源节点…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("PressureSource")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_HydCompParent:
+                appendAllHydraulicComponentActions(menu, true);
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_ElecMotorParent:
+                addAct("Motion/mp_elec_motor.svg", QStringLiteral("新建伺服电机…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("electricMotors")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_PowerSupplyParent:
+                addAct("Motion/mp_power_supply.svg", QStringLiteral("新建直流电源…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("powerSupplies")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_InverterParent:
+                addAct("Motion/mp_inverter.svg", QStringLiteral("新建伺服逆变器…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("inverters")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_EhaParent:
+                addAct("Motion/mp_eha_actuator.svg", QStringLiteral("新建电液作动器 EHA…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("ehaActuators")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             case ExtTree_EmaParent:
-                addAct("Motion/mp_schematic.svg", QStringLiteral("打开回路原理图…"), [hub] { hub->showMultiphysicsSchematic(false); });
-                addAct("Motion/mp_circuit_check.svg", QStringLiteral("机电液回路检查…"), [treeView] { MotionSolverController::instance()->showDiagnosticsDialog(treeView, -1, QStringLiteral("液压回路")); });
-                addAct("Motion/mp_hyd_fluid.svg", QStringLiteral("全局油液设置…"), [hub] { hub->openHydraulicFluidPanel(); });
-                return true;
+                addAct("Motion/mp_ema_actuator.svg", QStringLiteral("新建机电作动器 EMA…"), [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
+                menu->addSeparator();
+                appendMultiphysicsCircuitToolActions(menu, treeView);
+                break;
             default:
+                isGroupMenu = false;
                 break;
             }
+            if (isGroupMenu)
+            {
+                appendGroupClearAction(treeView, menu, resolvedModelID, treeType);
+                return true;
+            }
 
-            // 结果子节点快捷操作
+            // 结果子节点快捷操作（动画回放、结果曲线、载荷与工况导出）
             if (treeType == MxFunctions::Motion_AnimationChildItem || treeType == MxFunctions::Motion_CurveChildItem
                 || treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
             {
-                QString dummyTab;
-                addAct("", QStringLiteral("打开面板"), [this, treeType, phyID, dummyTab]() mutable {
-                    handleSingleClick(nullptr, nullptr, 0, treeType, phyID, dummyTab);
-                });
+                const auto openResultLeaf = [this, resolvedModelID, treeType, phyID] {
+                    QString targetTab;
+                    if (handleSingleClick(nullptr, nullptr, resolvedModelID, treeType, phyID, targetTab) && !targetTab.isEmpty())
+                        emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(targetTab);
+                };
+                if (treeType == MxFunctions::Motion_AnimationChildItem)
+                {
+                    addAct("post/animation.png", QStringLiteral("打开动画与柔性云图面板"), openResultLeaf);
+                }
+                else if (treeType == MxFunctions::Motion_CurveChildItem)
+                {
+                    addAct("BrowserTree/motion_curveChildItem.png", QStringLiteral("打开结果曲线面板"), openResultLeaf);
+                }
+                else
+                {
+                    addAct("Motion/mech_electro_export.png", QStringLiteral("打开载荷与工况导出面板"), openResultLeaf);
+                    addAct("homepage/daoru3x.png", QStringLiteral("导入特征工况载荷…"), [hub] {
+                        hub->openLoadImportPanel();
+                        emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("运动结果"));
+                    });
+                }
+                if (phyID >= 0)
+                {
+                    menu->addSeparator();
+                    addAct("Motion/solve.png", QStringLiteral("重新求解所属方案"), [treeView, phyID] {
+                        MotionSolverController::instance()->startSolve(phyID, treeView);
+                    });
+                }
                 return true;
             }
 
-            // 具体实体子节点右键菜单（编辑、重命名、复制、删除、专属动作）
-            const QString col = collectionForChildTreeType(treeType);
-            if (!col.isEmpty() && phyID >= 0)
+            // 具体实体子节点右键菜单（编辑、专属动作、重命名、复制、删除；支持多选批量删除）
+            const QString fallbackCol = collectionForChildTreeType(treeType);
+            if (!fallbackCol.isEmpty() && phyID >= 0)
             {
+                QString col = fallbackCol;
+                if (auto* md = lookupModelById(resolvedModelID))
+                {
+                    auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
+                    syncRecordToDocument(md, rec);
+                    col = resolveActualEntityCollection(rec.extDoc, treeType, phyID);
+                }
+
+                if (phyIDs.size() > 1)
+                {
+                    addAct("BrowserTree/shanchu.png",
+                           QStringLiteral("删除选中项 (%1)").arg(phyIDs.size()),
+                           [this, resolvedModelID, treeType, col, phyIDs] {
+                               deleteTreeEntities(resolvedModelID, treeType, col, phyIDs);
+                           });
+                    return true;
+                }
+
+                addAct("BrowserTree/jiemianshuxing.png", QStringLiteral("编辑…"), [this, resolvedModelID, treeType, phyID] {
+                    QString targetTab;
+                    if (handleSingleClick(nullptr, nullptr, resolvedModelID, treeType, phyID, targetTab) && !targetTab.isEmpty())
+                        emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(targetTab);
+                });
+
                 if (treeType == MxFunctions::Motion_ScenarioChildItem)
                 {
-                    addAct("Motion/drive.png", QStringLiteral("立即求解"), [treeView, phyID] {
+                    menu->addSeparator();
+                    addAct("Motion/solve.png", QStringLiteral("立即求解"), [treeView, phyID] {
                         MotionSolverController::instance()->startSolve(phyID, treeView);
                     });
                     addAct("Motion/joint_fixed.png", QStringLiteral("约束与自由度诊断…"), [treeView, phyID] {
                         MotionSolverController::instance()->showDiagnosticsDialog(treeView, phyID, QStringLiteral("约束与自由度"));
                     });
-                    menu->addSeparator();
                 }
                 if (treeType == MxFunctions::Motion_AutoFlexChildItem)
                 {
-                    if (auto* md = lookupModelById(modelID)) {
-                        auto& rec = MotionModelStore::instance().ensure(modelID);
+                    menu->addSeparator();
+                    if (auto* md = lookupModelById(resolvedModelID)) {
+                        auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
                         if (auto* af = rec.autoFlexes.getData(phyID)) {
                             const bool curEn = af->isEnabled();
                             addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前自动柔性体") : QStringLiteral("启用为当前柔性体（自动停用同刚体MNF）"),
-                                   [this, md, modelID, phyID, curEn, hub] {
-                                auto& r = MotionModelStore::instance().ensure(modelID);
+                                   [this, md, resolvedModelID, phyID, curEn, hub] {
+                                auto& r = MotionModelStore::instance().ensure(resolvedModelID);
                                 if (auto* targetAf = r.autoFlexes.getData(phyID)) {
                                     targetAf->setEnabled(!curEn);
                                     const int bId = MechMainWindow::mMotionRefMap::get(
@@ -1253,27 +1344,28 @@ namespace MxMotionExt
                                         enforceBodyFlexMutualExclusion(md, r, bId, /*useImportedMnf=*/false, phyID);
                                     syncRecordToDocument(md, r);
                                     emit MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, phyID);
-                                    populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
+                                    populateModelTree(m_lastTreeView, m_lastTreeModel, md, resolvedModelID);
                                     hub->openEditAutoFlex(phyID);
                                 }
                             });
                         }
                     }
-                    addAct("Motion/mnf.png", QStringLiteral("检查真实模态振型…"), [treeView, phyID] {
+                    addAct("BrowserTree/motion_chartChildItem.png", QStringLiteral("检查真实模态振型…"), [treeView, phyID] {
                         inspectAutoFlexModesInteractive(treeView, phyID);
                     });
                 }
                 if (treeType == ExtTree_MnfFlexChild)
                 {
-                    if (auto* md = lookupModelById(modelID)) {
-                        auto& rec = MotionModelStore::instance().ensure(modelID);
+                    menu->addSeparator();
+                    if (auto* md = lookupModelById(resolvedModelID)) {
+                        auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
                         syncRecordToDocument(md, rec);
                         const auto row = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), phyID);
                         if (!row.isEmpty()) {
                             const bool curEn = row.value("enabled").toBool(true);
                             addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前 MNF 柔性体") : QStringLiteral("启用为当前柔性体（自动停用同刚体自动柔性体）"),
-                                   [this, md, modelID, phyID, curEn, hub] {
-                                auto& r = MotionModelStore::instance().ensure(modelID);
+                                   [this, md, resolvedModelID, phyID, curEn, hub] {
+                                auto& r = MotionModelStore::instance().ensure(resolvedModelID);
                                 syncRecordToDocument(md, r);
                                 auto next = r.extDoc.entity(QStringLiteral("importedMnfBodies"), phyID);
                                 if (!next.isEmpty()) {
@@ -1283,38 +1375,50 @@ namespace MxMotionExt
                                     if (!curEn && bId >= 0)
                                         enforceBodyFlexMutualExclusion(md, r, bId, /*useImportedMnf=*/true, phyID);
                                     emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(QStringLiteral("importedMnfBodies"), phyID, false);
-                                    populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
+                                    populateModelTree(m_lastTreeView, m_lastTreeModel, md, resolvedModelID);
                                     hub->openEditExtendedEntity(QStringLiteral("importedMnfBodies"), phyID);
                                 }
                             });
                         }
                     }
-                    addAct("Motion/mnf.png", QStringLiteral("查看振型 / 调整接口…"), [hub, phyID] {
+                    addAct("Motion/mech_electro_import.png", QStringLiteral("查看振型 / 调整接口…"), [hub, phyID] {
                         hub->importMnf(QString(), phyID);
                     });
                 }
                 if (isMultiphysicsCircuitCollection(col))
                 {
+                    menu->addSeparator();
                     addAct("Motion/mp_schematic.svg", QStringLiteral("在回路原理图中定位"), [hub, col, phyID] {
                         hub->showMultiphysicsSchematic(false);
                         hub->syncSchematicSelection(col, phyID, true);
                     });
                 }
 
+                menu->addSeparator();
                 if (treeView)
                 {
                     addAct("BrowserTree/chongminmin.png", QStringLiteral("重命名"), [treeView] {
-                        if (treeView->currentIndex().isValid())
-                            treeView->edit(treeView->currentIndex());
+                        QModelIndex targetIdx = treeView->currentIndex();
+                        if (treeView->selectionModel())
+                        {
+                            const QModelIndexList rows = treeView->selectionModel()->selectedRows();
+                            if (!rows.isEmpty())
+                                targetIdx = rows.front();
+                        }
+                        if (targetIdx.isValid())
+                        {
+                            treeView->setCurrentIndex(targetIdx);
+                            treeView->edit(targetIdx);
+                        }
                     });
                 }
 
-                addAct("BrowserTree/fuzhi.png", QStringLiteral("复制"), [this, modelID, treeType, col, phyID] {
-                    copyTreeEntity(modelID, treeType, col, phyID);
+                addAct("BrowserTree/fuzhi.png", QStringLiteral("复制"), [this, resolvedModelID, treeType, col, phyID] {
+                    copyTreeEntity(resolvedModelID, treeType, col, phyID);
                 });
 
-                addAct("BrowserTree/shanchu.png", QStringLiteral("删除"), [this, modelID, treeType, col, phyIDs] {
-                    deleteTreeEntities(modelID, treeType, col, phyIDs);
+                addAct("BrowserTree/shanchu.png", QStringLiteral("删除"), [this, resolvedModelID, treeType, col, phyIDs] {
+                    deleteTreeEntities(resolvedModelID, treeType, col, phyIDs);
                 });
                 return true;
             }
@@ -1331,9 +1435,10 @@ namespace MxMotionExt
             if (!menu)
                 return;
             auto* hub = MotionPanelHub::instance();
+            const int resolvedModelID = (modelID > 0) ? modelID : activeTreeModelId();
             if (treeType == MxFunctions::ModelRootItem)
             {
-                // 替换底座结构隐式“创建(工况/属性/坐标系/集合/接触)”子菜单为多体创建入口，保留重命名/复制模型/清空/删除模型
+                // 替换底座结构隐式“创建(工况/属性/坐标系/集合/接触)”子菜单为多体完整创建入口，保留重命名/复制模型/清空/删除模型
                 QAction* firstKeptAction = nullptr;
                 for (QAction* act : menu->actions())
                 {
@@ -1348,70 +1453,9 @@ namespace MxMotionExt
                         firstKeptAction = act;
                     }
                 }
-
-                const auto insertAct = [&](const char* iconPath, const QString& text, std::function<void()> fn) {
-                    auto* a = new QAction(*iconPath ? iconRes(iconPath) : QIcon(), text, menu);
-                    QObject::connect(a, &QAction::triggered, menu, std::move(fn));
-                    menu->insertAction(firstKeptAction, a);
-                    return a;
-                };
-
-                insertAct("Motion/movingBody.png", QStringLiteral("新建运动体…"), [hub] { hub->openNewBody(); });
-                insertAct("xuanzequanbu.png", QStringLiteral("一键生成全部运动体"), [hub] { hub->createBodiesOneKey(false); });
-                insertAct("Motion/mnf.png", QStringLiteral("新建自动柔性体…"), [hub] { hub->openNewAutoFlex(); });
-                insertAct("Motion/mnf.png", QStringLiteral("导入外部 MNF 柔性体…"), [hub] { hub->importMnf(); });
-
-                auto* jntSub = new MechMainWindow::mUiMenu(QStringLiteral("新建运动副"), menu);
-                jntSub->setIcon(iconRes("BrowserTree/motion_connectorParentItem.png"));
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_revolute.png"), QStringLiteral("旋转副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_prismatic.png"), QStringLiteral("移动副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_cylindrical.png"), QStringLiteral("柱面副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_spherical.png"), QStringLiteral("球面副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_fixed.png"), QStringLiteral("固定副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_universal.png"), QStringLiteral("万向节")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_screw.png"), QStringLiteral("螺纹副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Screw); });
-                QObject::connect(jntSub->addAction(iconRes("Motion/joint_planar.png"), QStringLiteral("平面副")), &QAction::triggered, menu, [hub] { hub->openNewJoint(MxFunctions::JointType::Planar); });
-                MechMainWindow::ThemeManager::applyMenuStyle(jntSub);
-                menu->insertMenu(firstKeptAction, jntSub);
-
-                auto* cplSub = new MechMainWindow::mUiMenu(QStringLiteral("新建耦合副"), menu);
-                cplSub->setIcon(iconRes("BrowserTree/motion_couplingParentItem.png"));
-                QObject::connect(cplSub->addAction(iconRes("Motion/coupling_gear.png"), QStringLiteral("齿轮副")), &QAction::triggered, menu, [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); });
-                QObject::connect(cplSub->addAction(iconRes("Motion/coupling_gearRack.png"), QStringLiteral("齿轮齿条副")), &QAction::triggered, menu, [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); });
-                QObject::connect(cplSub->addAction(iconRes("Motion/coupling_cable.png"), QStringLiteral("线缆副")), &QAction::triggered, menu, [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); });
-                MechMainWindow::ThemeManager::applyMenuStyle(cplSub);
-                menu->insertMenu(firstKeptAction, cplSub);
-
-                insertAct("Motion/drive.png", QStringLiteral("新建驱动…"), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); });
-                insertAct("Motion/force_spring.png", QStringLiteral("新建体点弹簧…"), [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); });
-                insertAct("Motion/force_vector.png", QStringLiteral("新建矢量力…"), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
-                insertAct("Motion/contact.png", QStringLiteral("新建接触力…"), [hub] { hub->openNewContact(); });
-
-                auto* mpSub = new MechMainWindow::mUiMenu(QStringLiteral("新建机电液元件"), menu);
-                mpSub->setIcon(iconRes("Motion/mp_schematic.svg"));
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_cylinder.svg"), QStringLiteral("液压缸")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicCylinders")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_motor.svg"), QStringLiteral("液压马达")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicMotors")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_pump.svg"), QStringLiteral("液压泵")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("Pump")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_valve_directional.svg"), QStringLiteral("换向阀")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("DirectionalValve")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_valve_relief.svg"), QStringLiteral("溢流阀")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("ReliefValve")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_hyd_chamber.svg"), QStringLiteral("液压容腔节点")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("Chamber")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_elec_motor.svg"), QStringLiteral("伺服电机")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("electricMotors")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_power_supply.svg"), QStringLiteral("直流电源")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("powerSupplies")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_inverter.svg"), QStringLiteral("伺服逆变器")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("inverters")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_eha_actuator.svg"), QStringLiteral("电液作动器 EHA")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("ehaActuators")); });
-                QObject::connect(mpSub->addAction(iconRes("Motion/mp_ema_actuator.svg"), QStringLiteral("机电作动器 EMA")), &QAction::triggered, menu, [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
-                MechMainWindow::ThemeManager::applyMenuStyle(mpSub);
-                menu->insertMenu(firstKeptAction, mpSub);
-
-                insertAct("Motion/mp_schematic.svg", QStringLiteral("打开机电液二维原理图…"), [hub] { hub->showMultiphysicsSchematic(false); });
-                insertAct("BrowserTree/motion_solveParentItem.png", QStringLiteral("新建求解方案…"), [hub] { hub->openNewScenario(); });
-                menu->insertSeparator(firstKeptAction);
-                insertAct("homepage/daoru3x.png", QStringLiteral("导入运动数据 (*.motion.json)…"), [hub] { hub->importMotionJsonInteractive(); });
-                insertAct("homepage/daochu3x.png", QStringLiteral("导出运动数据 (*.motion.json)…"), [hub] { hub->exportMotionJsonInteractive(); });
-                menu->insertSeparator(firstKeptAction);
-
-                Q_UNUSED(treeView);
-                Q_UNUSED(modelID);
+                populateRootCreationActions(treeView, menu, firstKeptAction, resolvedModelID);
+                if (firstKeptAction)
+                    menu->insertSeparator(firstKeptAction);
             }
             else if (treeType == MxFunctions::ModelParentItem)
             {
@@ -1427,10 +1471,12 @@ namespace MxMotionExt
                     }
                 }
                 menu->addSeparator();
-                QAction* a = menu->addAction(iconRes("xuanzequanbu.png"), QStringLiteral("一键生成全部运动体"));
-                QObject::connect(a, &QAction::triggered, menu, [hub] { hub->createBodiesOneKey(false); });
+                QAction* n = menu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("新建运动体…"));
+                QObject::connect(n, &QAction::triggered, menu, [hub] { hub->openNewBody(); });
                 QAction* b = menu->addAction(iconRes("Motion/bodyBatch.png"), QStringLiteral("批量定义运动体…"));
                 QObject::connect(b, &QAction::triggered, menu, [hub] { hub->openBodyBatch(); });
+                QAction* a = menu->addAction(iconRes("xuanzequanbu.png"), QStringLiteral("一键生成全部运动体"));
+                QObject::connect(a, &QAction::triggered, menu, [hub] { hub->createBodiesOneKey(false); });
             }
             else if (treeType == MxFunctions::ModelChildItem && !phyIDs.empty())
             {
@@ -1454,6 +1500,36 @@ namespace MxMotionExt
                 QObject::connect(actMove, &QAction::triggered, menu, [hub, phyIDs] { hub->createBodiesOneKey(false, phyIDs); });
                 QAction* actFix = menu->addAction(iconRes("Motion/FixedDeputy.png"), QStringLiteral("设为固定运动体"));
                 QObject::connect(actFix, &QAction::triggered, menu, [hub, phyIDs] { hub->createBodiesOneKey(true, phyIDs); });
+
+                if (phyIDs.size() == 1)
+                {
+                    const int partId = phyIDs.front();
+                    int boundBodyId = -1;
+                    auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
+                    for (int bid : rec.bodies.getAllIDs())
+                    {
+                        const auto pSet = MechMainWindow::mMotionRefMap::getSet(
+                            MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part);
+                        if (pSet.count(partId) > 0)
+                        {
+                            boundBodyId = bid;
+                            break;
+                        }
+                    }
+                    if (boundBodyId >= 0)
+                    {
+                        QAction* actEditBody = menu->addAction(iconRes("BrowserTree/jiemianshuxing.png"), QStringLiteral("编辑所属运动体…"));
+                        QObject::connect(actEditBody, &QAction::triggered, menu, [hub, boundBodyId] {
+                            hub->openEditBody(boundBodyId);
+                            emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("体定义"));
+                        });
+                        QAction* actFlex = menu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("创建自动柔性体…"));
+                        QObject::connect(actFlex, &QAction::triggered, menu, [hub] {
+                            hub->openNewAutoFlex();
+                            emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("柔性体"));
+                        });
+                    }
+                }
             }
         }
 
@@ -1590,12 +1666,15 @@ namespace MxMotionExt
             auto& rec = MotionModelStore::instance().ensure(modelID);
             for (int pid : deletedPartIDs)
             {
-                const auto bodySet = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_Part, pid, MxFunctions::Physical_MotionBody);
-                for (int bid : bodySet)
+                for (int bid : rec.bodies.getAllIDs())
                 {
-                    proxy->getMapRelationManager().deleteMapRelation(
-                        {MxFunctions::Physical_MotionBody, bid},
-                        {MxFunctions::Physical_Part, pid});
+                    const auto pSet = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part);
+                    if (pSet.count(pid) > 0)
+                    {
+                        proxy->getMapRelationManager().deleteMapRelation(
+                            {MxFunctions::Physical_MotionBody, bid},
+                            {MxFunctions::Physical_Part, pid});
+                    }
                     rec.extDoc.bodyPartBindings[bid].removeAll(pid);
                 }
             }
@@ -2412,6 +2491,362 @@ namespace MxMotionExt
             }
         }
 
+        static int childTreeTypeForCollection(const QString& col, int fallbackChildType)
+        {
+            if (col == QLatin1String("importedMnfBodies")) return ExtTree_MnfFlexChild;
+            if (col == QLatin1String("bodyDrives")) return ExtTree_BodyDriveChild;
+            if (col == QLatin1String("softStops")) return ExtTree_SoftStopChild;
+            if (col == QLatin1String("tensionCables")) return ExtTree_TensionCableChild;
+            return fallbackChildType;
+        }
+
+        static MechMainWindow::mUiMenu* createStyledSubMenu(QMenu* parentMenu, const char* iconPath, const QString& title)
+        {
+            auto* sub = new MechMainWindow::mUiMenu(title, parentMenu);
+            if (iconPath && *iconPath)
+                sub->setIcon(iconRes(iconPath));
+            MechMainWindow::ThemeManager::applyMenuStyle(sub);
+            return sub;
+        }
+
+        static QAction* bindMenuAction(QMenu* target, const char* iconPath, const QString& text, std::function<void()> fn)
+        {
+            QAction* a = target->addAction((iconPath && *iconPath) ? iconRes(iconPath) : QIcon(), text);
+            QObject::connect(a, &QAction::triggered, target, std::move(fn));
+            return a;
+        }
+
+        static void appendAllJointActions(QMenu* target, bool withNewPrefix)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            // 11 种基本运动副（与功能区“运动副与约束 -> 基本运动副”严格对齐）
+            bindMenuAction(target, "Motion/joint_revolute.png",      fmt(QStringLiteral("旋转副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
+            bindMenuAction(target, "Motion/joint_prismatic.png",     fmt(QStringLiteral("移动副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
+            bindMenuAction(target, "Motion/joint_cylindrical.png",   fmt(QStringLiteral("柱面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); });
+            bindMenuAction(target, "Motion/joint_spherical.png",     fmt(QStringLiteral("球面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); });
+            bindMenuAction(target, "Motion/joint_fixed.png",         fmt(QStringLiteral("固定副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); });
+            bindMenuAction(target, "Motion/joint_universal.png",     fmt(QStringLiteral("万向节")), [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); });
+            bindMenuAction(target, "Motion/joint_cv.png",            fmt(QStringLiteral("恒速副")), [hub] { hub->openNewJoint(MxFunctions::JointType::ConstantVelocity); });
+            bindMenuAction(target, "Motion/joint_screw.png",         fmt(QStringLiteral("螺纹副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Screw); });
+            bindMenuAction(target, "Motion/joint_planar.png",        fmt(QStringLiteral("平面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Planar); });
+            bindMenuAction(target, "Motion/joint_pointLine.png",     fmt(QStringLiteral("点线副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointLine); });
+            bindMenuAction(target, "Motion/joint_pointPlane.png",    fmt(QStringLiteral("点面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointPlane); });
+            target->addSeparator();
+            // 6 种几何与姿态约束（与功能区“运动副与约束 -> 几何约束”严格对齐）
+            bindMenuAction(target, "Motion/joint_pointOnSurface.png", fmt(QStringLiteral("点在面上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnSurface); });
+            bindMenuAction(target, "Motion/joint_pointOnCurve.png",   fmt(QStringLiteral("点在线上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnCurve); });
+            bindMenuAction(target, "Motion/joint_curveOnCurve.png",   fmt(QStringLiteral("线在线上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::CurveOnCurve); });
+            bindMenuAction(target, "Motion/joint_parallel.png",       fmt(QStringLiteral("平行约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Parallel); });
+            bindMenuAction(target, "Motion/joint_perpendicular.png",  fmt(QStringLiteral("垂直约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Perpendicular); });
+            bindMenuAction(target, "Motion/joint_direction.png",      fmt(QStringLiteral("方向约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Direction); });
+        }
+
+        static void appendAllCouplingActions(QMenu* target, bool withNewPrefix)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            bindMenuAction(target, "Motion/coupling_gear.png",     fmt(QStringLiteral("齿轮副")),     [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); });
+            bindMenuAction(target, "Motion/coupling_gearRack.png", fmt(QStringLiteral("齿轮齿条副")), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); });
+            bindMenuAction(target, "Motion/coupling_cable.png",    fmt(QStringLiteral("线缆副")),     [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); });
+        }
+
+        static void appendAllDriveActions(QMenu* target, bool includeJointDrives, bool withNewPrefix)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            if (includeJointDrives)
+            {
+                bindMenuAction(target, "Motion/drive.png",           fmt(QStringLiteral("关节位置驱动")),   [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Position); });
+                bindMenuAction(target, "Motion/sensor_velocity.png", fmt(QStringLiteral("关节速度驱动")),   [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); });
+                bindMenuAction(target, "Motion/force_torque.png",    fmt(QStringLiteral("关节力/力矩驱动")), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Force); });
+                target->addSeparator();
+            }
+            const QString bodyPrefix = includeJointDrives ? QStringLiteral("运动体") : QString();
+            bindMenuAction(target, "Motion/joint_prismatic.png", fmt(bodyPrefix + QStringLiteral("平移位移驱动")),     [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); });
+            bindMenuAction(target, "Motion/direction.png",       fmt(bodyPrefix + QStringLiteral("线速度驱动")),       [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearSpeed")); });
+            bindMenuAction(target, "Motion/joint_revolute.png",  fmt(bodyPrefix + QStringLiteral("转角驱动")),         [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); });
+            bindMenuAction(target, "Motion/rotaryJoint.png",     fmt(bodyPrefix + QStringLiteral("角速度驱动")),       [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationSpeed")); });
+            bindMenuAction(target, "Motion/parallel.png",        fmt(bodyPrefix + QStringLiteral("六自由度位姿驱动")), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("Pose")); });
+        }
+
+        static void appendAllSpringActions(QMenu* target, bool withNewPrefix)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            bindMenuAction(target, "Motion/force_spring.png",  fmt(QStringLiteral("体点弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); });
+            bindMenuAction(target, "Motion/tcSpring.png",      fmt(QStringLiteral("拉压弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::Translational); });
+            bindMenuAction(target, "Motion/torsionSpring.png", fmt(QStringLiteral("扭转弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); });
+        }
+
+        static void appendAllForceAndConnActions(QMenu* target, bool withNewPrefix, bool includeSpringsAndContact)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            if (includeSpringsAndContact)
+            {
+                appendAllSpringActions(target, withNewPrefix);
+                target->addSeparator();
+            }
+            // 6 种加载力/力矩（矢量力、矢量力矩、三点力、三点力矩、标量力、标量力矩）
+            bindMenuAction(target, "Motion/force_vector.png",     fmt(QStringLiteral("矢量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
+            bindMenuAction(target, "Motion/force_torque.png",     fmt(QStringLiteral("矢量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); });
+            bindMenuAction(target, "Motion/force_tri.png",        fmt(QStringLiteral("三点力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriForce); });
+            bindMenuAction(target, "Motion/force_tri_torque.png", fmt(QStringLiteral("三点力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriTorque); });
+            bindMenuAction(target, "Motion/force.png",            fmt(QStringLiteral("标量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarForce); });
+            bindMenuAction(target, "Motion/moment.png",           fmt(QStringLiteral("标量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarTorque); });
+            target->addSeparator();
+            // 柔性衬套与单边连接力元
+            bindMenuAction(target, "Motion/bush.png",           fmt(QStringLiteral("衬套力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); });
+            bindMenuAction(target, "Motion/force_uni.png",      fmt(QStringLiteral("单边止挡")), [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); });
+            bindMenuAction(target, "Motion/coupling_cable.png", fmt(QStringLiteral("只拉绳索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); });
+            if (includeSpringsAndContact)
+            {
+                target->addSeparator();
+                bindMenuAction(target, "Motion/contact.png", fmt(QStringLiteral("接触力")), [hub] { hub->openNewContact(); });
+            }
+        }
+
+        static void appendAllSensorActions(QMenu* target, bool withNewPrefix)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            bindMenuAction(target, "Motion/sensor_displacement.png",   fmt(QStringLiteral("体位移传感器")),   [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyDisplacement); });
+            bindMenuAction(target, "Motion/sensor_velocity.png",       fmt(QStringLiteral("体速度传感器")),   [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyVelocity); });
+            bindMenuAction(target, "Motion/sensor_acceleration.png",   fmt(QStringLiteral("体加速度传感器")), [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyAcceleration); });
+            bindMenuAction(target, "Motion/sensor_jointReaction.png",  fmt(QStringLiteral("关节反力传感器")), [hub] { hub->openNewSensor(MechMotionData::SensorType::JointReaction); });
+            bindMenuAction(target, "Motion/sensor_driveActuation.png", fmt(QStringLiteral("驱动输出传感器")), [hub] { hub->openNewSensor(MechMotionData::SensorType::DriveActuation); });
+            bindMenuAction(target, "Motion/sensor_distance.png",       fmt(QStringLiteral("距离传感器")),     [hub] { hub->openNewSensor(MechMotionData::SensorType::Distance); });
+            bindMenuAction(target, "Motion/sensor_angle.png",          fmt(QStringLiteral("角度传感器")),     [hub] { hub->openNewSensor(MechMotionData::SensorType::Angle); });
+        }
+
+        static void appendAllHydraulicComponentActions(QMenu* target, bool withNewPrefix)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto fmt = [withNewPrefix](const QString& base) {
+                return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
+            };
+            bindMenuAction(target, "Motion/mp_hyd_pump.svg",        fmt(QStringLiteral("液压泵")),   [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("Pump")); });
+            bindMenuAction(target, "Motion/mp_hyd_flow_source.svg", fmt(QStringLiteral("流量源")),   [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("FlowSource")); });
+            target->addSeparator();
+            bindMenuAction(target, "Motion/mp_valve_directional.svg", fmt(QStringLiteral("换向阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("DirectionalValve")); });
+            bindMenuAction(target, "Motion/mp_valve_servo.svg",       fmt(QStringLiteral("伺服阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("ServoValve")); });
+            bindMenuAction(target, "Motion/mp_valve_relief.svg",      fmt(QStringLiteral("溢流阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("ReliefValve")); });
+            bindMenuAction(target, "Motion/mp_valve_reducing.svg",    fmt(QStringLiteral("减压阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("PressureReducingValve")); });
+            bindMenuAction(target, "Motion/mp_valve_check.svg",       fmt(QStringLiteral("单向阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("CheckValve")); });
+            bindMenuAction(target, "Motion/mp_valve_throttle.svg",    fmt(QStringLiteral("节流阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("ThrottleValve")); });
+            bindMenuAction(target, "Motion/mp_valve_sequence.svg",    fmt(QStringLiteral("顺序阀")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("SequenceValve")); });
+            target->addSeparator();
+            bindMenuAction(target, "Motion/mp_hyd_pipe.svg",        fmt(QStringLiteral("液压管路")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("Pipe")); });
+            bindMenuAction(target, "Motion/mp_hyd_accumulator.svg", fmt(QStringLiteral("蓄能器")),   [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("Accumulator")); });
+            bindMenuAction(target, "Motion/mp_hyd_filter.svg",      fmt(QStringLiteral("过滤器")),   [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("Filter")); });
+            bindMenuAction(target, "Motion/mp_port_connection.svg", fmt(QStringLiteral("端口连接")), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("PortConnection")); });
+        }
+
+        static void appendMultiphysicsCircuitToolActions(QMenu* target, QWidget* parentWidget)
+        {
+            auto* hub = MotionPanelHub::instance();
+            bindMenuAction(target, "Motion/mp_schematic.svg",     QStringLiteral("打开回路原理图…"), [hub] { hub->showMultiphysicsSchematic(false); });
+            bindMenuAction(target, "Motion/mp_circuit_check.svg", QStringLiteral("机电液回路检查…"), [parentWidget] { MotionSolverController::instance()->showDiagnosticsDialog(parentWidget, -1, QStringLiteral("液压回路")); });
+            bindMenuAction(target, "Motion/mp_hyd_fluid.svg",     QStringLiteral("全局油液设置…"),   [hub] { hub->openHydraulicFluidPanel(); });
+        }
+
+        void populateRootCreationActions(QTreeView* treeView,
+                                         QMenu* menu,
+                                         QAction* beforeAction,
+                                         int /*modelID*/)
+        {
+            auto* hub = MotionPanelHub::instance();
+            const auto addTopAct = [&](const char* iconPath, const QString& text, std::function<void()> fn) {
+                auto* a = new QAction((iconPath && *iconPath) ? iconRes(iconPath) : QIcon(), text, menu);
+                QObject::connect(a, &QAction::triggered, menu, std::move(fn));
+                if (beforeAction)
+                    menu->insertAction(beforeAction, a);
+                else
+                    menu->addAction(a);
+                return a;
+            };
+            const auto addTopSub = [&](MechMainWindow::mUiMenu* sub) {
+                MechMainWindow::ThemeManager::applyMenuStyle(sub);
+                if (beforeAction)
+                    menu->insertMenu(beforeAction, sub);
+                else
+                    menu->addMenu(sub);
+            };
+            const auto addTopSep = [&] {
+                if (beforeAction)
+                    menu->insertSeparator(beforeAction);
+                else
+                    menu->addSeparator();
+            };
+
+            // 1) 体定义与柔性体
+            addTopAct("Motion/movingBody.png", QStringLiteral("新建运动体…"), [hub] { hub->openNewBody(); });
+            addTopAct("Motion/bodyBatch.png", QStringLiteral("批量定义运动体…"), [hub] { hub->openBodyBatch(); });
+            addTopAct("xuanzequanbu.png", QStringLiteral("一键生成全部运动体"), [hub] { hub->createBodiesOneKey(false); });
+            addTopAct("caotu/dian.png", QStringLiteral("新建标记点…"), [hub] { hub->openNewMarker(); });
+
+            auto* flexSub = createStyledSubMenu(menu, "Motion/mnf.png", QStringLiteral("新建柔性体"));
+            bindMenuAction(flexSub, "Motion/mnf.png",                 QStringLiteral("自动柔性体…"),       [hub] { hub->openNewAutoFlex(); });
+            bindMenuAction(flexSub, "Motion/mech_electro_import.png", QStringLiteral("导入外部 MNF 柔性体…"), [hub] { hub->importMnf(); });
+            flexSub->addSeparator();
+            bindMenuAction(flexSub, "BrowserTree/motion_chartChildItem.png", QStringLiteral("模态检查器…"), [treeView] { inspectAutoFlexModesInteractive(treeView, -1); });
+            addTopSub(flexSub);
+
+            addTopSep();
+
+            // 2) 运动副与约束（全部 17 种）+ 耦合副（全部 3 种）+ 驱动（全部 8 种）+ 连接与力元（全部 13 种）+ 传感与控制（全部 9 种）
+            auto* jntSub = createStyledSubMenu(menu, "BrowserTree/motion_connectorParentItem.png", QStringLiteral("新建运动副与约束"));
+            appendAllJointActions(jntSub, false);
+            addTopSub(jntSub);
+
+            auto* cplSub = createStyledSubMenu(menu, "BrowserTree/motion_couplingParentItem.png", QStringLiteral("新建耦合副"));
+            appendAllCouplingActions(cplSub, false);
+            addTopSub(cplSub);
+
+            auto* drvSub = createStyledSubMenu(menu, "BrowserTree/motion_driveParentItem.png", QStringLiteral("新建驱动"));
+            appendAllDriveActions(drvSub, true, false);
+            addTopSub(drvSub);
+
+            auto* loadSub = createStyledSubMenu(menu, "BrowserTree/motion_liYuanParentItem.png", QStringLiteral("新建连接与力元"));
+            appendAllForceAndConnActions(loadSub, false, true);
+            addTopSub(loadSub);
+
+            auto* senSub = createStyledSubMenu(menu, "Motion/sensor.png", QStringLiteral("新建传感与控制"));
+            appendAllSensorActions(senSub, false);
+            senSub->addSeparator();
+            bindMenuAction(senSub, "Motion/controlCalculation.png", QStringLiteral("PID 控制器"), [hub] { hub->openNewController(); });
+            bindMenuAction(senSub, "Motion/controlInput.png",       QStringLiteral("控制输入"),   [hub] { hub->openNewControlInput(); });
+            addTopSub(senSub);
+
+            // 3) 机电液多物理场元件（全量覆盖液压执行/油源/控制阀/管路辅件/电气集成）
+            auto* mpSub = createStyledSubMenu(menu, "Motion/mp_schematic.svg", QStringLiteral("新建机电液元件"));
+            auto* hydActSub = createStyledSubMenu(mpSub, "Motion/mp_hyd_cylinder.svg", QStringLiteral("液压执行与节点"));
+            bindMenuAction(hydActSub, "Motion/mp_hyd_cylinder.svg",        QStringLiteral("液压缸"),       [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicCylinders")); });
+            bindMenuAction(hydActSub, "Motion/mp_hyd_motor.svg",           QStringLiteral("液压马达"),     [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicMotors")); });
+            hydActSub->addSeparator();
+            bindMenuAction(hydActSub, "Motion/mp_hyd_chamber.svg",         QStringLiteral("液压容腔节点"), [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("Chamber")); });
+            bindMenuAction(hydActSub, "Motion/mp_hyd_tank.svg",            QStringLiteral("油箱节点"),     [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("Tank")); });
+            bindMenuAction(hydActSub, "Motion/mp_hyd_pressure_source.svg", QStringLiteral("压力源节点"),   [hub] { hub->openNewExtendedEntity(QStringLiteral("hydraulicNodes"), QStringLiteral("PressureSource")); });
+            mpSub->addMenu(hydActSub);
+
+            auto* hydCompSub = createStyledSubMenu(mpSub, "Motion/mp_hyd_comp_group.svg", QStringLiteral("液压泵阀与辅件"));
+            appendAllHydraulicComponentActions(hydCompSub, false);
+            mpSub->addMenu(hydCompSub);
+
+            auto* elecSub = createStyledSubMenu(mpSub, "Motion/mp_elec_motor.svg", QStringLiteral("电气与集成作动"));
+            bindMenuAction(elecSub, "Motion/mp_elec_motor.svg",   QStringLiteral("伺服电机"),       [hub] { hub->openNewExtendedEntity(QStringLiteral("electricMotors")); });
+            bindMenuAction(elecSub, "Motion/mp_power_supply.svg", QStringLiteral("直流电源"),       [hub] { hub->openNewExtendedEntity(QStringLiteral("powerSupplies")); });
+            bindMenuAction(elecSub, "Motion/mp_inverter.svg",     QStringLiteral("伺服逆变器"),     [hub] { hub->openNewExtendedEntity(QStringLiteral("inverters")); });
+            elecSub->addSeparator();
+            bindMenuAction(elecSub, "Motion/mp_eha_actuator.svg", QStringLiteral("电液作动器 EHA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("ehaActuators")); });
+            bindMenuAction(elecSub, "Motion/mp_ema_actuator.svg", QStringLiteral("机电作动器 EMA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
+            mpSub->addMenu(elecSub);
+
+            mpSub->addSeparator();
+            appendMultiphysicsCircuitToolActions(mpSub, treeView);
+            addTopSub(mpSub);
+
+            addTopAct("Motion/mp_schematic.svg", QStringLiteral("打开机电液二维原理图…"), [hub] { hub->showMultiphysicsSchematic(false); });
+
+            addTopSep();
+
+            // 4) 求解、模型检查与 JSON 数据导入导出
+            addTopAct("BrowserTree/motion_solveParentItem.png", QStringLiteral("新建求解方案…"), [hub] { hub->openNewScenario(); });
+            addTopAct("Motion/mp_circuit_check.svg", QStringLiteral("全模型完整性检查…"), [treeView] { MotionSolverController::instance()->showDiagnosticsDialog(treeView, -1, QString()); });
+            addTopSep();
+            addTopAct("homepage/daoru3x.png", QStringLiteral("导入运动数据 (*.motion.json)…"), [hub] { hub->importMotionJsonInteractive(); });
+            addTopAct("homepage/daochu3x.png", QStringLiteral("导出运动数据 (*.motion.json)…"), [hub] { hub->exportMotionJsonInteractive(); });
+        }
+
+        void appendGroupClearAction(QTreeView* treeView, QMenu* menu, int modelID, int parentTreeType)
+        {
+            ModelData::mModelData* md = lookupModelById(modelID);
+            if (!md || !menu)
+                return;
+            auto& rec = MotionModelStore::instance().ensure(modelID);
+            syncRecordToDocument(md, rec);
+
+            QString groupTitle;
+            QVector<QPair<QString, int>> colAndChildTypes;
+            if (parentTreeType == MxFunctions::Motion_ScenarioParentItem)
+            {
+                groupTitle = QStringLiteral("求解方案");
+                colAndChildTypes.push_back({QStringLiteral("scenarios"), MxFunctions::Motion_ScenarioChildItem});
+            }
+            else if (parentTreeType == ExtTree_BodyDriveParent)
+            {
+                groupTitle = QStringLiteral("运动体驱动");
+                colAndChildTypes.push_back({QStringLiteral("bodyDrives"), ExtTree_BodyDriveChild});
+            }
+            else
+            {
+                for (const auto& sp : motionGroupSpecs())
+                {
+                    if (sp.parentType == parentTreeType)
+                    {
+                        groupTitle = QString::fromUtf8(sp.title);
+                        for (const QString& c : sp.collections)
+                            colAndChildTypes.push_back({c, childTreeTypeForCollection(c, sp.defaultChildType)});
+                        break;
+                    }
+                }
+            }
+            if (colAndChildTypes.isEmpty())
+                return;
+
+            int totalCount = 0;
+            for (const auto& kv : colAndChildTypes)
+                totalCount += rec.extDoc.collection(kv.first).size();
+            if (totalCount <= 0)
+                return;
+
+            menu->addSeparator();
+            bindMenuAction(menu, "BrowserTree/shanchu.png",
+                           QStringLiteral("清空本组 (%1)").arg(totalCount),
+                           [this, treeView, modelID, groupTitle, colAndChildTypes, totalCount] {
+                               if (!qApp->property("mxmotion_silent_ui").toBool())
+                               {
+                                   const auto ans = MechMainWindow::mFramelessMessageBox::warning(
+                                       treeView, QStringLiteral("警告"),
+                                       QStringLiteral("确定要删除“%1”分组下的全部 %2 个对象吗？").arg(groupTitle).arg(totalCount),
+                                       QMessageBox::Ok | QMessageBox::Cancel,
+                                       QMessageBox::Cancel);
+                                   if (ans != QMessageBox::Ok && ans != QDialog::Accepted)
+                                       return;
+                               }
+                               ModelData::mModelData* liveMd = lookupModelById(modelID);
+                               if (!liveMd)
+                                   return;
+                               auto& liveRec = MotionModelStore::instance().ensure(modelID);
+                               syncRecordToDocument(liveMd, liveRec);
+                               for (const auto& kv : colAndChildTypes)
+                               {
+                                   std::vector<int> ids;
+                                   for (const auto& v : liveRec.extDoc.collection(kv.first))
+                                   {
+                                       const int id = v.toObject().value("id").toInt(-1);
+                                       if (id >= 0)
+                                           ids.push_back(id);
+                                   }
+                                   if (!ids.empty())
+                                       deleteTreeEntities(modelID, kv.second, kv.first, ids);
+                               }
+                           });
+        }
+
         void copyTreeEntity(int modelID, int treeType, const QString& col, int phyID)
         {
             ModelData::mModelData* md = lookupModelById(modelID);
@@ -2423,11 +2858,14 @@ namespace MxMotionExt
             auto proxy = mxMotionModel(md);
             auto& rec = MotionModelStore::instance().ensure(modelID);
             syncRecordToDocument(md, rec);
+            const QString actualCol = resolveActualEntityCollection(rec.extDoc, treeType, phyID).isEmpty()
+                                          ? col
+                                          : resolveActualEntityCollection(rec.extDoc, treeType, phyID);
 
             const auto physType = physicalTypeForTreeType(treeType);
             if (physType != MxFunctions::Physical_Error)
             {
-                QJsonObject extFields = rec.extDoc.entity(col, phyID);
+                QJsonObject extFields = rec.extDoc.entity(actualCol, phyID);
                 extFields.remove("id");
                 extFields.remove("name");
                 const int newId = proxy->copyPhysicalField(physType, phyID);
@@ -2451,7 +2889,7 @@ namespace MxMotionExt
                         extFields.remove("targetBodyId");
                     }
                     syncRecordToDocument(md, rec);
-                    setRecordExtensionFields(md, rec, col, newId, extFields);
+                    setRecordExtensionFields(md, rec, actualCol, newId, extFields);
                     populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
                     mItemKey newKey{modelID, treeType, newId};
                     if (m_lastTreeModel)
@@ -2459,23 +2897,23 @@ namespace MxMotionExt
                         if (auto* copiedItem = m_lastTreeModel->treeItemFromKey(newKey))
                             selectTreeItemInView(m_lastTreeView, m_lastTreeModel, copiedItem);
                     }
-                    MotionPanelHub::instance()->openEntityByCollection(col, newId);
+                    MotionPanelHub::instance()->openEntityByCollection(actualCol, newId);
                 }
             }
             else
             {
-                QJsonObject copyRow = rec.extDoc.entity(col, phyID);
+                QJsonObject copyRow = rec.extDoc.entity(actualCol, phyID);
                 if (copyRow.isEmpty())
                     return;
-                const int newId = nextExtendedEntityId(rec.extDoc, col);
+                const int newId = nextExtendedEntityId(rec.extDoc, actualCol);
                 copyRow.insert("id", newId);
-                copyRow.insert("name", makeUniqueExtendedCopyName(rec.extDoc, col, copyRow.value("name").toString()));
-                if (col == QLatin1String("importedMnfBodies"))
+                copyRow.insert("name", makeUniqueExtendedCopyName(rec.extDoc, actualCol, copyRow.value("name").toString()));
+                if (actualCol == QLatin1String("importedMnfBodies"))
                 {
                     copyRow.insert("targetBodyId", -1);
                     copyRow.insert("jointBindings", QJsonObject{});
                 }
-                upsertExtendedEntity(md, rec, col, copyRow);
+                upsertExtendedEntity(md, rec, actualCol, copyRow);
                 populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
                 mItemKey newKey{modelID, treeType, newId};
                 if (m_lastTreeModel)
@@ -2483,7 +2921,7 @@ namespace MxMotionExt
                     if (auto* copiedItem = m_lastTreeModel->treeItemFromKey(newKey))
                         selectTreeItemInView(m_lastTreeView, m_lastTreeModel, copiedItem);
                 }
-                MotionPanelHub::instance()->openEntityByCollection(col, newId);
+                MotionPanelHub::instance()->openEntityByCollection(actualCol, newId);
             }
         }
 
@@ -2507,6 +2945,9 @@ namespace MxMotionExt
             const auto physType = physicalTypeForTreeType(treeType);
             for (int id : phyIDs)
             {
+                const QString actualCol = resolveActualEntityCollection(rec.extDoc, treeType, id).isEmpty()
+                                              ? col
+                                              : resolveActualEntityCollection(rec.extDoc, treeType, id);
                 if (physType != MxFunctions::Physical_Error)
                     MotionPanelHub::instance()->notifyEntityAboutToBeDestroyed(physType, id);
 
@@ -2566,8 +3007,8 @@ namespace MxMotionExt
                     proxy->deleteByPhysicalType(physType, id);
                 else
                 {
-                    removeExtendedEntity(md, rec, col, id);
-                    cleanDanglingExtendedReferences(rec.extDoc, col, id);
+                    removeExtendedEntity(md, rec, actualCol, id);
+                    cleanDanglingExtendedReferences(rec.extDoc, actualCol, id);
                 }
 
                 if (physType == MxFunctions::Physical_MotionScenario)

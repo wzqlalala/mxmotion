@@ -74,6 +74,7 @@
 #include <QDateTime>
 #include <QQuaternion>
 #include <QVector3D>
+#include <Eigen/Geometry>
 
 //STL
 #include <vector>
@@ -965,6 +966,112 @@ namespace MechMainWindow
         m_flexSavedPartMasks.clear();
     }
 
+    static QVector<double> computeImportedMnfElasticValues(const QVector<double>& nodeX0,
+                                                           const QVector<double>& pose0,
+                                                           const QVector<double>& poseT,
+                                                           const QVector<double>& nodePosT)
+    {
+        const int N = nodePosT.size() / 3;
+        QVector<double> vals(N, 0.0);
+        if (N <= 0 || nodeX0.size() != 3 * N || nodePosT.size() != 3 * N || pose0.size() < 7 || poseT.size() < 7)
+            return vals;
+
+        const Eigen::Vector3d ffrPos0(pose0[0], pose0[1], pose0[2]);
+        Eigen::Quaterniond ffrQuat0(pose0[3], pose0[4], pose0[5], pose0[6]);
+        if (ffrQuat0.squaredNorm() > 1e-24)
+            ffrQuat0.normalize();
+        else
+            ffrQuat0 = Eigen::Quaterniond::Identity();
+
+        const Eigen::Vector3d ffrPosT(poseT[0], poseT[1], poseT[2]);
+        Eigen::Quaterniond ffrQuatT(poseT[3], poseT[4], poseT[5], poseT[6]);
+        if (ffrQuatT.squaredNorm() > 1e-24)
+            ffrQuatT.normalize();
+        else
+            ffrQuatT = Eigen::Quaterniond::Identity();
+
+        const Eigen::Quaterniond ffrDq = (ffrQuatT * ffrQuat0.conjugate()).normalized();
+
+        const int boundCount = (std::min(pose0.size(), poseT.size()) / 7) - 1;
+        Eigen::Vector3d anchorPos0 = ffrPos0;
+        Eigen::Vector3d anchorPosT = ffrPosT;
+        Eigen::Quaterniond dq = ffrDq;
+
+        if (boundCount == 1) {
+            // 单接口（如悬臂固定/铰接根部）：以绑定接口节点的双精度真实位姿与弹性转角作为刚体参考系，
+            // 使约束端变形严格为 0（深蓝）、自由端呈现真实最大挠度（红）
+            anchorPos0 = Eigen::Vector3d(pose0[7], pose0[8], pose0[9]);
+            anchorPosT = Eigen::Vector3d(poseT[7], poseT[8], poseT[9]);
+            Eigen::Quaterniond q0(pose0[10], pose0[11], pose0[12], pose0[13]);
+            Eigen::Quaterniond qT(poseT[10], poseT[11], poseT[12], poseT[13]);
+            if (q0.squaredNorm() > 1e-24 && qT.squaredNorm() > 1e-24)
+                dq = (qT.normalized() * q0.normalized().conjugate()).normalized();
+        } else if (boundCount >= 2) {
+            // 双接口或多接口（如四连杆双销孔连杆、发动机主连杆）：以全部接口铰点双精度构建弦线支撑参考系，
+            // 消除自由漂浮质心系 (Buckens) 将两端铰点显示为峰值、把 1/4 跨度显示为 0 的视觉反常，同时杜绝 float 舍入误差
+            Eigen::Vector3d sum0 = Eigen::Vector3d::Zero();
+            Eigen::Vector3d sumT = Eigen::Vector3d::Zero();
+            for (int k = 1; k <= boundCount; ++k) {
+                const int base = 7 * k;
+                sum0 += Eigen::Vector3d(pose0[base], pose0[base + 1], pose0[base + 2]);
+                sumT += Eigen::Vector3d(poseT[base], poseT[base + 1], poseT[base + 2]);
+            }
+            anchorPos0 = sum0 / static_cast<double>(boundCount);
+            anchorPosT = sumT / static_cast<double>(boundCount);
+
+            int bestA = 1, bestB = 2;
+            double bestChord2 = -1.0;
+            for (int a = 1; a <= boundCount; ++a) {
+                const Eigen::Vector3d pa0(pose0[7 * a], pose0[7 * a + 1], pose0[7 * a + 2]);
+                for (int b = a + 1; b <= boundCount; ++b) {
+                    const Eigen::Vector3d pb0(pose0[7 * b], pose0[7 * b + 1], pose0[7 * b + 2]);
+                    const double d2 = (pb0 - pa0).squaredNorm();
+                    if (d2 > bestChord2) {
+                        bestChord2 = d2;
+                        bestA = a;
+                        bestB = b;
+                    }
+                }
+            }
+            if (bestChord2 > 1e-12) {
+                const Eigen::Vector3d c0 = (Eigen::Vector3d(pose0[7 * bestB], pose0[7 * bestB + 1], pose0[7 * bestB + 2])
+                                            - Eigen::Vector3d(pose0[7 * bestA], pose0[7 * bestA + 1], pose0[7 * bestA + 2])).normalized();
+                const Eigen::Vector3d cTVec = Eigen::Vector3d(poseT[7 * bestB], poseT[7 * bestB + 1], poseT[7 * bestB + 2])
+                                              - Eigen::Vector3d(poseT[7 * bestA], poseT[7 * bestA + 1], poseT[7 * bestA + 2]);
+                if (cTVec.squaredNorm() > 1e-12) {
+                    const Eigen::Vector3d cT = cTVec.normalized();
+                    const Eigen::Vector3d rotatedChord = ffrDq * c0;
+                    const Eigen::Quaterniond swing = Eigen::Quaterniond::FromTwoVectors(rotatedChord, cT);
+                    dq = (swing * ffrDq).normalized();
+                }
+            }
+        }
+
+        const Eigen::Matrix3d rot = dq.toRotationMatrix();
+        for (int r = 0; r < N; ++r) {
+            const Eigen::Vector3d x0(nodeX0[3 * r], nodeX0[3 * r + 1], nodeX0[3 * r + 2]);
+            const Eigen::Vector3d xt(nodePosT[3 * r], nodePosT[3 * r + 1], nodePosT[3 * r + 2]);
+            const Eigen::Vector3d rigid = rot * (x0 - anchorPos0) + anchorPosT;
+            vals[r] = (xt - rigid).norm();
+        }
+        return vals;
+    }
+
+    static QVector<bool> buildSurfaceVertexMask(int nNodes, const QVector<int>& surfaceTris)
+    {
+        if (nNodes <= 0 || surfaceTris.isEmpty())
+            return {};
+        QVector<bool> mask(nNodes, false);
+        bool anyValid = false;
+        for (int v : surfaceTris) {
+            if (v >= 0 && v < nNodes) {
+                mask[v] = true;
+                anyValid = true;
+            }
+        }
+        return anyValid ? mask : QVector<bool>{};
+    }
+
     //【刚柔耦合】全程最大变形量（按整体位移/弹性变形口径统计，供统一色标上限使用）
     double mMotionAnimationPanel::computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
                                                     bool totalDispMode,
@@ -976,6 +1083,7 @@ namespace MechMainWindow
         const int cols = 6 * K + m;
         if (N <= 0)
             return 0.0;
+        const QVector<bool> surfMask = buildSurfaceVertexMask(N, fb.m_surfaceTris);
 
         if (K > 0 && m > 0 && fb.m_psi.size() == (qint64)3 * N * cols && fb.m_interfacePose0.size() >= 7 * K) {
             const double* psi = fb.m_psi.constData();
@@ -1020,12 +1128,6 @@ namespace MechMainWindow
         // 全有限元共回转（Independent 接口）或外部 MNF 直接变形节点坐标路径
         double maxE = 0.0;
         const bool isImportedMnf = (K == 0 && fb.m_interfacePose0.size() >= 7);
-        const QVector3D bodyPos0 = isImportedMnf
-            ? QVector3D(fb.m_interfacePose0[0], fb.m_interfacePose0[1], fb.m_interfacePose0[2])
-            : QVector3D();
-        const QQuaternion bodyQuat0 = isImportedMnf
-            ? QQuaternion(fb.m_interfacePose0[3], fb.m_interfacePose0[4], fb.m_interfacePose0[5], fb.m_interfacePose0[6])
-            : QQuaternion();
         for (const auto& frame : fb.m_frames) {
             if (frame.m_nodePositions.size() != 3 * N)
                 continue;
@@ -1034,22 +1136,25 @@ namespace MechMainWindow
                 xt[r] = QVector3D(frame.m_nodePositions[3 * r], frame.m_nodePositions[3 * r + 1], frame.m_nodePositions[3 * r + 2]);
             if (totalDispMode) {
                 for (int r = 0; r < N; ++r) {
+                    if (!surfMask.isEmpty() && !surfMask[r])
+                        continue;
                     const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
                     maxE = std::max(maxE, static_cast<double>((xt[r] - x0).length()));
                 }
             } else if (isImportedMnf && frame.m_interfacePose.size() >= 7) {
-                const QVector3D bodyPosT(frame.m_interfacePose[0], frame.m_interfacePose[1], frame.m_interfacePose[2]);
-                const QQuaternion bodyQuatT(frame.m_interfacePose[3], frame.m_interfacePose[4], frame.m_interfacePose[5], frame.m_interfacePose[6]);
-                const QQuaternion dq = bodyQuatT * bodyQuat0.conjugated();
+                const QVector<double> dev = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame.m_interfacePose, frame.m_nodePositions);
                 for (int r = 0; r < N; ++r) {
-                    const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
-                    const QVector3D rigid = dq.rotatedVector(x0 - bodyPos0) + bodyPosT;
-                    maxE = std::max(maxE, static_cast<double>((xt[r] - rigid).length()));
+                    if (!surfMask.isEmpty() && !surfMask[r])
+                        continue;
+                    maxE = std::max(maxE, dev[r]);
                 }
             } else {
                 const QVector<double> dev = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt, weights, nullptr);
-                for (double v : dev)
-                    maxE = std::max(maxE, v);
+                for (int r = 0; r < dev.size(); ++r) {
+                    if (!surfMask.isEmpty() && r < surfMask.size() && !surfMask[r])
+                        continue;
+                    maxE = std::max(maxE, dev[r]);
+                }
             }
         }
         return maxE;
@@ -1375,26 +1480,13 @@ namespace MechMainWindow
                         contourValues[r] = static_cast<double>((nodes[r] - x0).length());
                     }
                 } else if (isImportedMnf && singleFrame.m_interfacePose.size() >= 7) {
-                    const QVector3D bodyPos0(fb.m_interfacePose0[0], fb.m_interfacePose0[1], fb.m_interfacePose0[2]);
-                    const QQuaternion bodyQuat0(fb.m_interfacePose0[3], fb.m_interfacePose0[4], fb.m_interfacePose0[5], fb.m_interfacePose0[6]);
-                    auto mnfElasticAt = [&](const auto& fr, const QVector<QVector3D>& xt) {
-                        QVector<double> vals(N, 0.0);
-                        const QVector3D posT(fr.m_interfacePose[0], fr.m_interfacePose[1], fr.m_interfacePose[2]);
-                        const QQuaternion quatT(fr.m_interfacePose[3], fr.m_interfacePose[4], fr.m_interfacePose[5], fr.m_interfacePose[6]);
-                        const QQuaternion dq = quatT * bodyQuat0.conjugated();
-                        for (int r = 0; r < N; ++r) {
-                            const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
-                            vals[r] = static_cast<double>((xt[r] - (dq.rotatedVector(x0 - bodyPos0) + posT)).length());
-                        }
-                        return vals;
-                    };
                     if (blend && frame2.m_interfacePose.size() >= 7) {
-                        const QVector<double> c1 = mnfElasticAt(frame1, xt1);
-                        const QVector<double> c2 = mnfElasticAt(frame2, xt2);
+                        const QVector<double> c1 = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame1.m_interfacePose, frame1.m_nodePositions);
+                        const QVector<double> c2 = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame2.m_interfacePose, frame2.m_nodePositions);
                         for (int r = 0; r < N; ++r)
                             contourValues[r] = (1.0 - alpha) * c1[r] + alpha * c2[r];
                     } else {
-                        contourValues = mnfElasticAt(singleFrame, xt1);
+                        contourValues = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, singleFrame.m_interfacePose, singleFrame.m_nodePositions);
                     }
                 } else {
                     // 独立多接口全有限元（AutoFlex Independent）：采用质量加权 Umeyama 刚体运动剥离，
@@ -1412,7 +1504,11 @@ namespace MechMainWindow
                 }
             }
 
-            for (double v : contourValues) {
+            const QVector<bool> surfMask = buildSurfaceVertexMask(N, fb.m_surfaceTris);
+            for (int r = 0; r < contourValues.size(); ++r) {
+                if (!surfMask.isEmpty() && r < surfMask.size() && !surfMask[r])
+                    continue;
+                const double v = contourValues[r];
                 frameMinE = std::min(frameMinE, v);
                 frameMaxE = std::max(frameMaxE, v);
                 hasAnyValues = true;

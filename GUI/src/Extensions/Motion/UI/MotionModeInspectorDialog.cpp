@@ -843,18 +843,18 @@ namespace MxMotionExt
 
         QString embedMnfAsset(MotionModelRecord& record, int id, const QString& absPath)
         {
-            const QString fileTitle = QFileInfo(absPath).fileName();
             QFile mnfFile(absPath);
             QString storedFileRef = absPath;
             if (mnfFile.open(QIODevice::ReadOnly)) {
-                const QString assetName = QStringLiteral("mnf_%1_%2").arg(id).arg(fileTitle);
+                // 统一使用纯 ASCII 临时资产文件名，彻底规避含中文条目名在 Windows 原生文件流中的编码歧义
+                const QString assetName = QStringLiteral("mnf_asset_%1.mnf").arg(id);
                 record.embeddedAssets.insert(assetName, mnfFile.readAll());
                 mnfFile.close();
                 if (!record.extDoc.projectAssetDirectory)
                     record.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
                 if (record.extDoc.projectAssetDirectory->isValid()) {
                     QFile outAsset(QDir(record.extDoc.projectAssetDirectory->path()).filePath(assetName));
-                    if (outAsset.open(QIODevice::WriteOnly)) {
+                    if (outAsset.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                         outAsset.write(record.embeddedAssets.value(assetName));
                         outAsset.close();
                         record.extDoc.projectAssetNames.insert(assetName);
@@ -863,6 +863,37 @@ namespace MxMotionExt
                 }
             }
             return storedFileRef;
+        }
+
+        QString resolveMnfAssetOnDisk(MotionModelRecord& rec, const QString& rawRef)
+        {
+            const QString trimmed = rawRef.trimmed();
+            if (trimmed.isEmpty())
+                return {};
+            if (QFileInfo::exists(trimmed))
+                return QFileInfo(trimmed).absoluteFilePath();
+
+            const QString fromDoc = rec.extDoc.assetPath(trimmed);
+            if (QFileInfo::exists(fromDoc))
+                return QFileInfo(fromDoc).absoluteFilePath();
+
+            if (rec.embeddedAssets.contains(trimmed)) {
+                if (!rec.extDoc.projectAssetDirectory || !rec.extDoc.projectAssetDirectory->isValid())
+                    rec.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
+                if (rec.extDoc.projectAssetDirectory->isValid()) {
+                    const QString safeName = QStringLiteral("mnf_recovered_%1.mnf")
+                                                 .arg(qHash(trimmed) & 0x7fffffffU);
+                    const QString target = QDir(rec.extDoc.projectAssetDirectory->path()).filePath(safeName);
+                    QFile out(target);
+                    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        out.write(rec.embeddedAssets.value(trimmed));
+                        out.close();
+                        rec.extDoc.projectAssetNames.insert(trimmed);
+                        return QFileInfo(target).absoluteFilePath();
+                    }
+                }
+            }
+            return fromDoc;
         }
     } // namespace
 
@@ -1033,11 +1064,13 @@ namespace MxMotionExt
         auto& rec = mxMotionRecord(model);
         syncRecordToDocument(model, rec);
 
-        QString chosen = requestedPath;
+        QString chosen = requestedPath.trimmed();
+        if (!chosen.isEmpty() && !QFileInfo::exists(chosen))
+            chosen = resolveMnfAssetOnDisk(rec, chosen);
         if (chosen.isEmpty() && existingBindingId >= 0) {
             const auto prev = rec.extDoc.entity("importedMnfBodies", existingBindingId);
             if (!prev.isEmpty())
-                chosen = rec.extDoc.assetPath(prev.value("mnfFile").toString());
+                chosen = resolveMnfAssetOnDisk(rec, prev.value("mnfFile").toString());
         }
         if (chosen.isEmpty()) {
             chosen = QFileDialog::getOpenFileName(host, QStringLiteral("导入模态中性文件 (MNF)"),
@@ -1057,6 +1090,7 @@ namespace MxMotionExt
             const auto prev = rec.extDoc.entity("importedMnfBodies", existingBindingId);
             for (const auto& tv : prev.value("fallbackSurfaceTriangles").toArray())
                 preview.surfaceTriangles.push_back(tv.toInt());
+            MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, preview.surfaceTriangles);
         }
 
         const QString fileTitle = QFileInfo(absPath).fileName();

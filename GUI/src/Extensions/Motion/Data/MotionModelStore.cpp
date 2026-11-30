@@ -1,6 +1,9 @@
 #include "MotionModelStore.h"
+#include "MotionJsonBridge.h"
 #include "mMotionDataOutStream.h"
 #include "mMotionDataInStream.h"
+#include "mViewportModel.h"
+#include "mViewportModelManager.h"
 
 #include <QBuffer>
 #include <QDataStream>
@@ -384,6 +387,12 @@ namespace MxMotionExt
             return {};
 
         auto* mutableRec = const_cast<MotionModelRecord*>(rec);
+        if (auto* vmm = MechPreData::mViewportModelManager::getInstance()) {
+            if (auto* vm = vmm->getViewportModel(modelID)) {
+                if (auto* md = vm->getModelData())
+                    syncRecordToDocument(md, *mutableRec);
+            }
+        }
         QByteArray bytes;
         QBuffer buf(&bytes);
         buf.open(QIODevice::WriteOnly);

@@ -29,6 +29,7 @@
 
 #include "IRibbonHost.h"
 #include "PickCommonFunction.h"
+#include "ThemeManager.h"
 #include "mAppConfiguration.h"
 #include "mBrowserWindow.h"
 #include "mFramelessMessageBox.h"
@@ -41,9 +42,11 @@
 #include "mRibbonWidget.h"
 #include "mTreeModel.h"
 #include "mTreeView.h"
+#include "mUiMenu.h"
 #include "mViewTreeFunction.h"
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
+#include "mWorkbenchExtensionProvider.h"
 #include "mxr/label/mSymbolController.h"
 #include "mxr/view/CCSMPreRender.h"
 #include "mxr/view/CCSMRendWidget.h"
@@ -66,13 +69,16 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QProcess>
 #include <QPushButton>
 #include <QSlider>
+#include <QDoubleSpinBox>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QTextStream>
@@ -2141,16 +2147,18 @@ namespace MxMotionExt
                    QStringLiteral("自动匹配接口节点并支持半透明透视云图"), QStringLiteral("MNF降阶在线求解耗时=%1 ms, 输出帧=%2").arg(solMnf).arg(resMnf.frames.size()),
                    solMnf, okMnf && resMnf.frames.size() >= 200 && !resMnf.flexBodies.empty());
 
-            // F61: “点谁就用谁”：自动柔性体一键导出 MNF 自动接管求解 <-> 点击自动柔性体“确定”自动切回
+            // F61: 四连杆自动柔性体导出 MNF 全链路（外法向一致网格渲染 + 查看振型弹窗无报错 + 双铰点弦线弹性云图 + 点谁就用谁切换闭环）
             {
                 QElapsedTimer tSwitch; tSwitch.start();
                 bool exportTookOver = false, mnfSolveOk = false, saveSwitchedBack = false, afSolveOk = false, mnfPanelClean = false;
+                bool inspectorBtnOk = false, meshOutwardOk = false, contourPhysicalOk = false;
+                double signedVol6 = 0.0, midSpanPeakMm = 0.0, pinholeMeanMm = 0.0;
                 QString switchUiMsg = QStringLiteral("MNF属性面板未挂载");
                 QString switchDetail;
-                if (QFileInfo::exists(cbBeamJson))
+                if (QFileInfo::exists(indJson))
                 {
                     MotionOcc::RigidResult tmpRes; MotionOcc::NativeMotionInput tmpInp; QString tmpErr; qint64 tImp = 0, tSol = 0;
-                    if (solveImportedJsonFile(cbBeamJson, 0.05, 0.005, tmpRes, tmpInp, tmpErr, tImp, tSol))
+                    if (solveImportedJsonFile(indJson, 0.16, 0.002, tmpRes, tmpInp, tmpErr, tImp, tSol))
                     {
                         auto* vmSw = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
                         auto* mdSw = vmSw ? vmSw->getModelData() : nullptr;
@@ -2161,11 +2169,27 @@ namespace MxMotionExt
                             if (!swAfIds.empty())
                             {
                                 const int afId = swAfIds.front();
+                                ribbonHost->switchToPage(QStringLiteral("柔性体"));
                                 hub->openEditAutoFlex(afId);
                                 qaPump(120);
                                 QPushButton* exportBtn = nullptr;
                                 if (auto* panelW = infoWin->currentMainWidget())
                                 {
+                                    // 设为实机默认细网格 (5mm 单元尺寸 / 10mm 影响半径 / 12 阶模态)，复现 487 节点四连杆导出 MNF 场景
+                                    for (auto* dsb : panelW->findChildren<QDoubleSpinBox*>())
+                                    {
+                                        if (!dsb || !dsb->isVisible() || dsb->suffix() != QLatin1String(" mm"))
+                                            continue;
+                                        if (dsb->value() > 50.0)
+                                            dsb->setValue(5.0);
+                                        else if (dsb->value() > 11.0 && dsb->value() < 20.0)
+                                            dsb->setValue(10.0);
+                                    }
+                                    for (auto* sb : panelW->findChildren<QSpinBox*>())
+                                    {
+                                        if (sb && sb->isVisible() && sb->maximum() >= 50)
+                                            sb->setValue(12);
+                                    }
                                     for (auto* b : panelW->findChildren<QPushButton*>())
                                         if (b->text().contains(QStringLiteral("导出 MNF"))) { exportBtn = b; break; }
                                 }
@@ -2192,6 +2216,42 @@ namespace MxMotionExt
                                 if (exportTookOver)
                                 {
                                     mnfPanelClean = checkPanelMountedClean(switchUiMsg);
+                                    qaSetIsoCamera();
+                                    qaPump(150);
+                                    qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod07_exported_mnf_preview.png"));
+
+                                    // 实机点击 MNF 属性面板上的“查看振型 / 调整接口…”按钮，验证直接打开模态检查器且零报错弹窗
+                                    QPushButton* inspectBtn = nullptr;
+                                    if (auto* mnfPanelW = infoWin->currentMainWidget())
+                                    {
+                                        for (auto* b : mnfPanelW->findChildren<QPushButton*>())
+                                        {
+                                            if (b->text().contains(QStringLiteral("查看振型")))
+                                            {
+                                                inspectBtn = b;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (inspectBtn)
+                                    {
+                                        inspectBtn->click();
+                                        qaPump(220);
+                                        for (QWidget* tlw : QApplication::topLevelWidgets())
+                                        {
+                                            if (auto* qd = qobject_cast<QDialog*>(tlw))
+                                            {
+                                                if (qd->isVisible() && qd->windowTitle().contains(QStringLiteral("振型检查器")))
+                                                {
+                                                    inspectorBtnOk = !qd->findChildren<QTableWidget*>().isEmpty();
+                                                    qd->grab().save(imgDir + QStringLiteral("/mod07_exported_mnf_inspector.png"));
+                                                    qd->close();
+                                                }
+                                            }
+                                        }
+                                        qaPump(120);
+                                    }
+
                                     MotionOcc::NativeMotionInput mnfTakeoverInp;
                                     MotionOcc::RigidResult mnfTakeoverRes;
                                     QString mnfTakeoverErr;
@@ -2202,6 +2262,78 @@ namespace MxMotionExt
                                                    && !mnfTakeoverRes.flexBodies.empty()
                                                    && mnfTakeoverRes.flexBodies.front().modalBasis.kind == QLatin1String("MNF")
                                                    && !mnfTakeoverRes.flexBodies.front().surfaceTriangles.empty();
+                                        if (mnfSolveOk)
+                                        {
+                                            const auto& fbRes = mnfTakeoverRes.flexBodies.front();
+                                            const std::size_t nVerts = fbRes.referenceNodes.size() / 3;
+                                            for (std::size_t t = 0; t + 2 < fbRes.surfaceTriangles.size(); t += 3)
+                                            {
+                                                const int ia = fbRes.surfaceTriangles[t];
+                                                const int ib = fbRes.surfaceTriangles[t + 1];
+                                                const int ic = fbRes.surfaceTriangles[t + 2];
+                                                if (ia < 0 || ib < 0 || ic < 0
+                                                    || static_cast<std::size_t>(ia) >= nVerts
+                                                    || static_cast<std::size_t>(ib) >= nVerts
+                                                    || static_cast<std::size_t>(ic) >= nVerts)
+                                                    continue;
+                                                const double ax = fbRes.referenceNodes[3 * ia], ay = fbRes.referenceNodes[3 * ia + 1], az = fbRes.referenceNodes[3 * ia + 2];
+                                                const double bx = fbRes.referenceNodes[3 * ib], by = fbRes.referenceNodes[3 * ib + 1], bz = fbRes.referenceNodes[3 * ib + 2];
+                                                const double cx = fbRes.referenceNodes[3 * ic], cy = fbRes.referenceNodes[3 * ic + 1], cz = fbRes.referenceNodes[3 * ic + 2];
+                                                signedVol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+                                            }
+                                            meshOutwardOk = (signedVol6 > 100.0);
+
+                                            // 核验 t=0.120s 附近帧的物理变形分布：跨中挠度应显著大于两端销孔支撑处变形
+                                            if (fbRes.initialInterfacePoses.size() >= 21 && !fbRes.nodePositions.empty())
+                                            {
+                                                const std::size_t sampleIdx = std::min<std::size_t>(60, fbRes.nodePositions.size() - 1);
+                                                std::vector<double> scVals;
+                                                QString scErr;
+                                                if (MotionOcc::flexNodeScalars(fbRes, sampleIdx, MotionOcc::FlexContourKind::ElasticDisplacement, scVals, scErr)
+                                                    && scVals.size() == nVerts)
+                                                {
+                                                    std::vector<bool> onSurf(nVerts, false);
+                                                    for (int idx : fbRes.surfaceTriangles)
+                                                        if (idx >= 0 && static_cast<std::size_t>(idx) < nVerts) onSurf[idx] = true;
+                                                    const double pAx = fbRes.initialInterfacePoses[7], pAy = fbRes.initialInterfacePoses[8], pAz = fbRes.initialInterfacePoses[9];
+                                                    const double pBx = fbRes.initialInterfacePoses[14], pBy = fbRes.initialInterfacePoses[15], pBz = fbRes.initialInterfacePoses[16];
+                                                    const double midX = 0.5 * (pAx + pBx), midY = 0.5 * (pAy + pBy), midZ = 0.5 * (pAz + pBz);
+                                                    double pinSum = 0.0;
+                                                    int pinCnt = 0;
+                                                    for (std::size_t v = 0; v < nVerts; ++v)
+                                                    {
+                                                        if (!onSurf[v]) continue;
+                                                        const double vx = fbRes.referenceNodes[3 * v], vy = fbRes.referenceNodes[3 * v + 1], vz = fbRes.referenceNodes[3 * v + 2];
+                                                        const double dA = std::hypot(vx - pAx, vy - pAy, vz - pAz);
+                                                        const double dB = std::hypot(vx - pBx, vy - pBy, vz - pBz);
+                                                        const double dM = std::hypot(vx - midX, vy - midY, vz - midZ);
+                                                        if (dM < 18.0)
+                                                            midSpanPeakMm = std::max(midSpanPeakMm, scVals[v]);
+                                                        if (std::min(dA, dB) < 11.0)
+                                                        {
+                                                            pinSum += scVals[v];
+                                                            ++pinCnt;
+                                                        }
+                                                    }
+                                                    pinholeMeanMm = (pinCnt > 0) ? (pinSum / pinCnt) : 0.0;
+                                                    contourPhysicalOk = (midSpanPeakMm > 0.0) && (midSpanPeakMm > 2.5 * std::max(pinholeMeanMm, 1e-15));
+                                                }
+                                            }
+
+                                            // 同步求解结果到场景并抓取 t=0.120s 导出 MNF 实机三维云图截图
+                                            syncSolvedResultToScenario(mdSw, recSw, scIds.front(), mnfTakeoverInp, mnfTakeoverRes);
+                                            ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                                            hub->openAnimation(scIds.front());
+                                            qaPump(180);
+                                            if (auto* animM = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                                            {
+                                                qaSetIsoCamera();
+                                                animM->setCurrentTime(0.120);
+                                                qaPump(180);
+                                                qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod07_exported_mnf_contour.png"));
+                                            }
+                                            ribbonHost->switchToPage(QStringLiteral("柔性体"));
+                                        }
                                     }
                                     // 再点回自动柔性体并点击“确定”（不手动动“启用”勾选框），验证自动切回自动柔性体并停用 MNF
                                     hub->openEditAutoFlex(afId);
@@ -2238,11 +2370,17 @@ namespace MxMotionExt
                         }
                     }
                 }
-                switchDetail = QStringLiteral("导出接管MNF=%1, MNF带面片求解=%2, 点确定切回AutoFlex=%3, 切回求解=%4")
-                                   .arg(exportTookOver ? 1 : 0).arg(mnfSolveOk ? 1 : 0).arg(saveSwitchedBack ? 1 : 0).arg(afSolveOk ? 1 : 0);
-                record(QStringLiteral("F61"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("自动柔性体与MNF“点谁就用谁”互斥切换闭环"),
-                       QStringLiteral("自动柔性体 -> 导出MNF / 确定"), QStringLiteral("调用MxSim导出MNF自动接管求解 -> 点自动柔性体确定自动切回"),
-                       switchUiMsg, switchDetail, tSwitch.elapsed(), mnfPanelClean && exportTookOver && mnfSolveOk && saveSwitchedBack && afSolveOk);
+                switchDetail = QStringLiteral("导出接管=%1, 查看振型弹窗=%2, 外法向6V=%3, 跨中峰值/销孔均值=%4/%5 mm, 切回求解=%6")
+                                   .arg(exportTookOver ? 1 : 0)
+                                   .arg(inspectorBtnOk ? 1 : 0)
+                                   .arg(signedVol6, 0, 'g', 4)
+                                   .arg(midSpanPeakMm, 0, 'g', 3)
+                                   .arg(pinholeMeanMm, 0, 'g', 3)
+                                   .arg((saveSwitchedBack && afSolveOk) ? 1 : 0);
+                record(QStringLiteral("F61"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("四连杆导出MNF全链路（外法向一致渲染/查看振型/双铰点弹性云图/点谁用谁切换）"),
+                       QStringLiteral("自动柔性体 -> 导出MNF -> 查看振型 -> 动画云图 -> 确定切回"), QStringLiteral("闭环四杆(fourbar-flex)细网格导出MNF自动接管、查看振型、0.12s云图核验与切回"),
+                       switchUiMsg, switchDetail, tSwitch.elapsed(),
+                       mnfPanelClean && exportTookOver && inspectorBtnOk && mnfSolveOk && meshOutwardOk && contourPhysicalOk && saveSwitchedBack && afSolveOk);
             }
 
             // F62: 外部 MNF 低门槛扩展验证（免CAD纯MNF质量惯量 + 空映射自动配点 + 固定副/集中力/弹簧/标记点静力平衡 + 受驱齿轮耦合）
@@ -2616,6 +2754,528 @@ namespace MxMotionExt
                    QStringLiteral("导入耗时=%1 ms, 多闭环装配正常").arg(impEng),
                    okEng ? QStringLiteral("求解耗时=%1 ms, 输出帧=%2, 通道数=%3").arg(solEng).arg(resEng.frames.size()).arg(resEng.channels.size()) : errEng,
                    solEng, okEng && resEng.frames.size() >= 20 && !resEng.flexBodies.empty());
+        }
+
+        // =========================================================================
+        // 模块十一：模型树全节点右键菜单与实体编辑/重命名/复制/清空闭环 (F63 ~ F64)
+        // =========================================================================
+        {
+            auto collectMenuActions = [](QMenu* m, bool recursive, auto&& selfRef) -> QList<QAction*> {
+                QList<QAction*> out;
+                if (!m)
+                    return out;
+                for (QAction* a : m->actions())
+                {
+                    if (!a || !a->isVisible() || a->isSeparator())
+                        continue;
+                    if (QMenu* sub = a->menu())
+                    {
+                        if (recursive)
+                            out.append(selfRef(sub, true, selfRef));
+                        else
+                            out.push_back(a);
+                    }
+                    else
+                    {
+                        out.push_back(a);
+                    }
+                }
+                return out;
+            };
+            auto actionTexts = [&](QMenu* m, bool recursive) -> QStringList {
+                QStringList names;
+                for (QAction* a : collectMenuActions(m, recursive, collectMenuActions))
+                    names.push_back(a->text().trimmed());
+                return names;
+            };
+            auto findActionContaining = [&](QMenu* m, const QString& needle, bool recursive = false) -> QAction* {
+                for (QAction* a : collectMenuActions(m, recursive, collectMenuActions))
+                {
+                    if (a->text().contains(needle))
+                        return a;
+                }
+                return nullptr;
+            };
+            auto hasAllSubstrings = [](const QStringList& texts, const QStringList& expected) -> bool {
+                for (const QString& exp : expected)
+                {
+                    bool hit = false;
+                    for (const QString& t : texts)
+                    {
+                        if (t.contains(exp))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (!hit)
+                        return false;
+                }
+                return true;
+            };
+
+            MechCommon::IPreTreeContributor* motionContributor = nullptr;
+            for (auto* c : MechCommon::preTreeContributors())
+            {
+                if (c && c->isCustomTreeType(MxFunctions::Motion_ConnectorParentItem))
+                {
+                    motionContributor = c;
+                    break;
+                }
+            }
+
+            // F63: 模型树全节点（根节点 / 部件节点 / 14个常驻多体分组 / 9个机电液分组）右键新建菜单完整性与面板挂载闭环
+            {
+                QElapsedTimer tMenu;
+                tMenu.start();
+                MechMainWindow::mViewTreeFunction::newViewportModel();
+                if (treeView)
+                    treeView->addModelBrowserTree();
+                qaPump(120);
+
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* md = vm ? vm->getModelData() : nullptr;
+                const int mid = md ? md->getModelDataID() : 0;
+                auto* proxyModel = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;
+                auto* srcTreeModel = proxyModel ? qobject_cast<MechPreData::mTreeModel*>(proxyModel->sourceModel()) : nullptr;
+
+                if (md && md->getGeoManager() && QFileInfo::exists(fourbarStep))
+                {
+                    md->getGeoManager()->slotImportGeoFiles(fourbarStep);
+                    for (int w = 0; w < 80; ++w)
+                    {
+                        qaPump(40);
+                        if (md->getMeshData() && md->getMeshData()->getAllPartIds().size() >= 4)
+                            break;
+                    }
+                }
+                if (motionContributor && md && srcTreeModel)
+                    motionContributor->populateModelTree(treeView, srcTreeModel, md, mid);
+                qaPump(80);
+
+                const QStringList all17Joints{
+                    QStringLiteral("旋转副"), QStringLiteral("移动副"), QStringLiteral("柱面副"), QStringLiteral("球面副"),
+                    QStringLiteral("固定副"), QStringLiteral("万向节"), QStringLiteral("恒速副"), QStringLiteral("螺纹副"),
+                    QStringLiteral("平面副"), QStringLiteral("点线副"), QStringLiteral("点面副"),
+                    QStringLiteral("点在面上副"), QStringLiteral("点在线上副"), QStringLiteral("线在线上副"),
+                    QStringLiteral("平行约束"), QStringLiteral("垂直约束"), QStringLiteral("方向约束")
+                };
+                const QStringList all8Drives{
+                    QStringLiteral("关节位置驱动"), QStringLiteral("关节速度驱动"), QStringLiteral("关节力/力矩驱动"),
+                    QStringLiteral("平移位移驱动"), QStringLiteral("线速度驱动"),
+                    QStringLiteral("转角驱动"), QStringLiteral("角速度驱动"), QStringLiteral("六自由度位姿驱动")
+                };
+                const QStringList all9Forces{
+                    QStringLiteral("矢量力"), QStringLiteral("矢量力矩"), QStringLiteral("三点力"),
+                    QStringLiteral("三点力矩"), QStringLiteral("标量力"), QStringLiteral("标量力矩"),
+                    QStringLiteral("衬套力"), QStringLiteral("单边止挡"), QStringLiteral("只拉绳索")
+                };
+                const QStringList all7Sensors{
+                    QStringLiteral("体位移传感器"), QStringLiteral("体速度传感器"), QStringLiteral("体加速度传感器"),
+                    QStringLiteral("关节反力传感器"), QStringLiteral("驱动输出传感器"),
+                    QStringLiteral("距离传感器"), QStringLiteral("角度传感器")
+                };
+
+                // 1) 顶层根节点 ModelRootItem（及空白处右键）菜单校验
+                MechMainWindow::mUiMenu rootMenu(treeView);
+                MechMainWindow::ThemeManager::applyMenuStyle(&rootMenu);
+                QAction* implicitCreate = rootMenu.addAction(QStringLiteral("创建"));
+                rootMenu.addAction(QStringLiteral("重命名"));
+                rootMenu.addSeparator();
+                rootMenu.addAction(QStringLiteral("复制模型"));
+                rootMenu.addAction(QStringLiteral("清空"));
+                rootMenu.addAction(QStringLiteral("删除模型"));
+                if (motionContributor)
+                    motionContributor->extendBuiltInContextMenu(treeView, srcTreeModel, &rootMenu, mid, MxFunctions::ModelRootItem, {});
+                const QStringList rootLeafTexts = actionTexts(&rootMenu, true);
+                const bool rootOk = motionContributor
+                                    && !implicitCreate->isVisible()
+                                    && hasAllSubstrings(rootLeafTexts, all17Joints)
+                                    && hasAllSubstrings(rootLeafTexts, all8Drives)
+                                    && hasAllSubstrings(rootLeafTexts, all9Forces)
+                                    && hasAllSubstrings(rootLeafTexts, all7Sensors)
+                                    && hasAllSubstrings(rootLeafTexts, {
+                                           QStringLiteral("齿轮副"), QStringLiteral("齿轮齿条副"), QStringLiteral("线缆副"),
+                                           QStringLiteral("体点弹簧"), QStringLiteral("拉压弹簧"), QStringLiteral("扭转弹簧"),
+                                           QStringLiteral("PID 控制器"), QStringLiteral("控制输入"),
+                                           QStringLiteral("液压缸"), QStringLiteral("液压马达"), QStringLiteral("油箱节点"),
+                                           QStringLiteral("压力源节点"), QStringLiteral("伺服阀"), QStringLiteral("顺序阀"),
+                                           QStringLiteral("蓄能器"), QStringLiteral("端口连接"), QStringLiteral("电液作动器 EHA"),
+                                           QStringLiteral("机电作动器 EMA")
+                                       });
+
+                // 2) 部件父节点与部件子节点菜单校验
+                MechMainWindow::mUiMenu partParentMenu(treeView);
+                if (motionContributor)
+                    motionContributor->extendBuiltInContextMenu(treeView, srcTreeModel, &partParentMenu, mid, MxFunctions::ModelParentItem, {});
+                const QStringList partParentTexts = actionTexts(&partParentMenu, false);
+                const bool partParentOk = hasAllSubstrings(partParentTexts, {
+                    QStringLiteral("新建运动体"), QStringLiteral("批量定义运动体"), QStringLiteral("一键生成全部运动体")
+                });
+
+                std::vector<int> allPartIds;
+                if (md && md->getMeshData())
+                {
+                    for (int pid : md->getMeshData()->getAllPartIds())
+                    {
+                        if (pid > 0)
+                            allPartIds.push_back(pid);
+                    }
+                }
+                bool partChildOk = false;
+                if (!allPartIds.empty() && motionContributor)
+                {
+                    hub->createBodiesOneKey(false, {allPartIds.front()});
+                    qaPump(60);
+                    MechMainWindow::mUiMenu partChildMenu(treeView);
+                    QAction* meshAct1 = partChildMenu.addAction(QStringLiteral("生成网格"));
+                    QAction* meshAct2 = partChildMenu.addAction(QStringLiteral("删除网格"));
+                    partChildMenu.addSeparator();
+                    partChildMenu.addAction(QStringLiteral("显示当前"));
+                    motionContributor->extendBuiltInContextMenu(treeView, srcTreeModel, &partChildMenu, mid, MxFunctions::ModelChildItem, {allPartIds.front()});
+                    const QStringList pcTexts = actionTexts(&partChildMenu, false);
+                    partChildOk = !meshAct1->isVisible() && !meshAct2->isVisible()
+                                  && hasAllSubstrings(pcTexts, {
+                                         QStringLiteral("设为活动运动体"), QStringLiteral("设为固定运动体"),
+                                         QStringLiteral("编辑所属运动体"), QStringLiteral("创建自动柔性体")
+                                     });
+                }
+
+                // 3) 14 个常驻多体一级分组 + 9 个机电液分组右键菜单全量核验与实机面板挂载抽检
+                auto buildGroupMenu = [&](int parentType, QMenu& outMenu) -> QStringList {
+                    if (motionContributor)
+                        motionContributor->buildContextMenu(treeView, srcTreeModel, &outMenu, mid, parentType, {});
+                    return actionTexts(&outMenu, true);
+                };
+
+                MechMainWindow::mUiMenu jntGrpMenu(treeView);
+                MechMainWindow::ThemeManager::applyMenuStyle(&jntGrpMenu);
+                const QStringList jntTexts = buildGroupMenu(MxFunctions::Motion_ConnectorParentItem, jntGrpMenu);
+                const bool jntGrpOk = (jntTexts.size() == 17) && hasAllSubstrings(jntTexts, all17Joints);
+
+                // 将 17 项运动副右键菜单定位到模型树“运动副”节点旁抓取实机视觉存证截图
+                if (mainWindow && treeView && srcTreeModel && proxyModel)
+                {
+                    mItemKey jk;
+                    jk._modelID = mid;
+                    jk._treeType = MxFunctions::Motion_ConnectorParentItem;
+                    jk._phyID = 0;
+                    if (auto* jItem = srcTreeModel->treeItemFromKey(jk))
+                    {
+                        const QModelIndex vIdx = proxyModel->mapFromSource(srcTreeModel->indexFromItem(jItem));
+                        if (vIdx.isValid())
+                        {
+                            treeView->setCurrentIndex(vIdx);
+                            const QRect itemRect = treeView->visualRect(vIdx);
+                            jntGrpMenu.adjustSize();
+                            QImage shot = qaGrabWindowComposite(mainWindow);
+                            QPixmap menuPix(jntGrpMenu.size());
+                            jntGrpMenu.render(&menuPix);
+                            const QPoint topLeftInWin = treeView->viewport()->mapTo(mainWindow, itemRect.topRight() + QPoint(8, 0));
+                            QPainter p(&shot);
+                            p.drawPixmap(topLeftInWin, menuPix);
+                            p.end();
+                            shot.save(imgDir + QStringLiteral("/mod01_tree_context_menu.png"));
+                        }
+                    }
+                }
+
+                bool sampleMountOk = true;
+                for (const QString& sampleJoint : {QStringLiteral("恒速副"), QStringLiteral("点在面上副"), QStringLiteral("方向约束")})
+                {
+                    QAction* act = findActionContaining(&jntGrpMenu, sampleJoint);
+                    QString uiS;
+                    if (!act) { sampleMountOk = false; break; }
+                    act->trigger();
+                    qaPump(80);
+                    if (!checkPanelMountedClean(uiS)) { sampleMountOk = false; break; }
+                }
+
+                MechMainWindow::mUiMenu drvGrpMenu(treeView), forceGrpMenu(treeView), senGrpMenu(treeView),
+                                        cplGrpMenu(treeView), sprGrpMenu(treeView), bodyGrpMenu(treeView),
+                                        flexGrpMenu(treeView), scenGrpMenu(treeView),
+                                        hydNodeMenu(treeView), hydCompMenu(treeView);
+                const QStringList drvTexts = buildGroupMenu(MxFunctions::Motion_DriveParentItem, drvGrpMenu);
+                const QStringList forceTexts = buildGroupMenu(MxFunctions::Motion_LiYuanParentItem, forceGrpMenu);
+                const QStringList senTexts = buildGroupMenu(MxFunctions::Motion_SensorParentItem, senGrpMenu);
+                const QStringList cplTexts = buildGroupMenu(MxFunctions::Motion_CouplingParentItem, cplGrpMenu);
+                const QStringList sprTexts = buildGroupMenu(MxFunctions::Motion_SpringParentItem, sprGrpMenu);
+                const QStringList bodyTexts = buildGroupMenu(MxFunctions::Motion_MovingBodyParentItem, bodyGrpMenu);
+                const QStringList flexTexts = buildGroupMenu(MxFunctions::Motion_AutoFlexParentItem, flexGrpMenu);
+                const QStringList scenTexts = buildGroupMenu(MxFunctions::Motion_ScenarioParentItem, scenGrpMenu);
+                const QStringList hydNodeTexts = buildGroupMenu(20014 /*ExtTree_HydNodeParent*/, hydNodeMenu);
+                const QStringList hydCompTexts = buildGroupMenu(20016 /*ExtTree_HydCompParent*/, hydCompMenu);
+
+                bool mpActuatorGroupsOk = true;
+                for (int mpParentType : {20010, 20012, 20018, 20020, 20022, 20024, 20026})
+                {
+                    MechMainWindow::mUiMenu m(treeView);
+                    const QStringList ts = buildGroupMenu(mpParentType, m);
+                    if (!hasAllSubstrings(ts, {QStringLiteral("新建"), QStringLiteral("打开回路原理图"), QStringLiteral("机电液回路检查"), QStringLiteral("全局油液设置")}))
+                        mpActuatorGroupsOk = false;
+                }
+
+                // 抽检新增的运动体角速度驱动、三点力、角度传感器与伺服阀右键触发面板挂载
+                for (QAction* sampleAct : {
+                         findActionContaining(&drvGrpMenu, QStringLiteral("角速度驱动")),
+                         findActionContaining(&forceGrpMenu, QStringLiteral("三点力")),
+                         findActionContaining(&senGrpMenu, QStringLiteral("角度传感器")),
+                         findActionContaining(&hydCompMenu, QStringLiteral("伺服阀"))
+                     })
+                {
+                    QString uiS;
+                    if (!sampleAct) { sampleMountOk = false; break; }
+                    sampleAct->trigger();
+                    qaPump(80);
+                    if (!checkPanelMountedClean(uiS)) { sampleMountOk = false; break; }
+                }
+                hub->uneditAll(false);
+
+                const bool allGroupsOk = jntGrpOk
+                    && hasAllSubstrings(drvTexts, all8Drives)
+                    && hasAllSubstrings(forceTexts, all9Forces)
+                    && hasAllSubstrings(senTexts, all7Sensors)
+                    && cplTexts.size() == 3 && sprTexts.size() == 3
+                    && bodyTexts.size() >= 3 && flexTexts.size() == 3 && scenTexts.size() == 4
+                    && hasAllSubstrings(hydNodeTexts, {QStringLiteral("容腔"), QStringLiteral("油箱"), QStringLiteral("压力源")})
+                    && hydCompTexts.size() >= 16 // 13 种液压元件 + 3 项回路工具
+                    && mpActuatorGroupsOk && sampleMountOk;
+
+                record(QStringLiteral("F63"),
+                       QStringLiteral("工作台与文件交换"),
+                       QStringLiteral("模型树全节点右键新建菜单完整性与面板挂载闭环"),
+                       QStringLiteral("模型树 -> 根节点 / 部件 / 14常驻组 / 9机电液组右键"),
+                       QStringLiteral("核验运动副(17种)/驱动(8种)/力元(9种)/传感器(7种)/液压元件(13种)及部件/根节点右键新建"),
+                       QStringLiteral("根菜单=%1, 部件=%2/%3, 分组菜单与抽检挂载=%4").arg(rootOk).arg(partParentOk).arg(partChildOk).arg(allGroupsOk),
+                       QStringLiteral("运动副=%1项, 驱动=%2项, 力元=%3项, 传感器=%4项, 液压元件组=%5项")
+                           .arg(jntTexts.size()).arg(drvTexts.size()).arg(forceTexts.size()).arg(senTexts.size()).arg(hydCompTexts.size()),
+                       tMenu.elapsed(),
+                       rootOk && partParentOk && partChildOk && allGroupsOk);
+            }
+
+            // F64: 模型树实体子节点右键（编辑 / 重命名并同步活动面板 / 多集合力元复制 / 多选批量删除 / 清空本组）闭环
+            {
+                QElapsedTimer tOps;
+                tOps.start();
+                const QJsonObject treeOpsData{
+                    {"bodies", QJsonArray{
+                        customBody(1, QStringLiteral("机架"), true, 1.0, 0, 0, 0),
+                        customBody(2, QStringLiteral("摇臂"), false, 1.0, 100, 0, 0),
+                        customBody(3, QStringLiteral("副滑块"), false, 1.0, 50, 50, 0)
+                    }},
+                    {"joints", QJsonArray{
+                        QJsonObject{{"id", 1}, {"name", QStringLiteral("旋转副_1")}, {"jointType", "Revolute"}, {"actionBodyId", 2}, {"baseBodyId", 1},
+                                    {"origin", v3(0, 0, 0)}, {"axis", v3(0, 0, 1)}},
+                        QJsonObject{{"id", 2}, {"name", QStringLiteral("移动副_2")}, {"jointType", "Translational"}, {"actionBodyId", 3}, {"baseBodyId", 1},
+                                    {"origin", v3(50, 50, 0)}, {"axis", v3(1, 0, 0)}}
+                    }},
+                    {"scalarForces", QJsonArray{
+                        QJsonObject{{"id", 1}, {"name", QStringLiteral("标量拉力_1")}, {"enabled", true},
+                                    {"bodyIId", 2}, {"bodyJId", 1},
+                                    {"localI", v3(100, 0, 0)}, {"localJ", v3(0, 0, 0)},
+                                    {"directionMode", 1}, {"fixedDirection", v3(1, 0, 0)}, {"actionOnly", false},
+                                    {"magnitude", 25.0}, {"qaExtTag", QStringLiteral("preserved_on_copy")}}
+                    }},
+                    {"softStops", QJsonArray{
+                        QJsonObject{{"id", 1}, {"name", QStringLiteral("限位止挡_1")}, {"enabled", true},
+                                    {"bodyIId", 2}, {"bodyJId", 1},
+                                    {"localI", v3(100, 0, 0)}, {"localJ", v3(0, 0, 0)},
+                                    {"direction", v3(1, 0, 0)}, {"directionMode", 1}, {"side", 1},
+                                    {"stopPosition", 150.0}, {"stiffness", 500.0}, {"exponent", 1.5},
+                                    {"damping", 5.0}, {"dampingDepth", 1.0}}
+                    }},
+                    {"hydraulicCylinders", QJsonArray{
+                        QJsonObject{{"id", 1}, {"name", QStringLiteral("作动液压缸_1")}, {"enabled", true},
+                                    {"mountMode", "Points"}, {"bodyIId", 2}, {"bodyJId", 1},
+                                    {"localI", v3(100, -20, 0)}, {"localJ", v3(0, -20, 0)},
+                                    {"pistonDiameter", 40.0}, {"rodDiameter", 20.0},
+                                    {"stroke", 200.0}, {"initialStroke", 80.0},
+                                    {"supplyMode", "ClosedPort"}}
+                    }},
+                    {"scenarios", QJsonArray{stdScenario(0.05, 0.01)}}
+                };
+                MotionOcc::RigidResult resOps; MotionOcc::NativeMotionInput inpOps; QString errOps; qint64 msOps = 0;
+                const bool solvedOk = solveMotionDataInActiveViewport(treeOpsData, resOps, inpOps, errOps, msOps);
+                qaPump(120);
+
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* md = vm ? vm->getModelData() : nullptr;
+                const int mid = md ? md->getModelDataID() : 0;
+                auto* proxyModel = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;
+                auto* srcTreeModel = proxyModel ? qobject_cast<MechPreData::mTreeModel*>(proxyModel->sourceModel()) : nullptr;
+
+                if (motionContributor && md && srcTreeModel)
+                    motionContributor->populateModelTree(treeView, srcTreeModel, md, mid);
+                qaPump(100);
+
+                // 1) 右键点击“旋转副_1”与“作动液压缸_1” -> “编辑…”，并执行树内重命名，验证重名拦截与属性面板输入框实时同步
+                bool editAndRenameOk = false;
+                if (motionContributor && md && srcTreeModel && proxyModel && treeView)
+                {
+                    MechMainWindow::mUiMenu jChildMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &jChildMenu, mid, MxFunctions::Motion_ConnectorChildItem, {1});
+                    QString uiJointEdit;
+                    bool jointPanelMounted = false;
+                    if (QAction* editAct = findActionContaining(&jChildMenu, QStringLiteral("编辑")))
+                    {
+                        editAct->trigger();
+                        qaPump(80);
+                        jointPanelMounted = checkPanelMountedClean(uiJointEdit);
+                    }
+                    mItemKey jk1;
+                    jk1._modelID = mid;
+                    jk1._treeType = MxFunctions::Motion_ConnectorChildItem;
+                    jk1._phyID = 1;
+                    bool ren1 = false, dupBlocked = false;
+                    if (auto* jItem1 = srcTreeModel->treeItemFromKey(jk1))
+                    {
+                        ren1 = srcTreeModel->setData(srcTreeModel->indexFromItem(jItem1), QStringLiteral("主曲柄铰链"), Qt::EditRole);
+                        qaPump(60);
+                    }
+                    mItemKey jk2;
+                    jk2._modelID = mid;
+                    jk2._treeType = MxFunctions::Motion_ConnectorChildItem;
+                    jk2._phyID = 2;
+                    if (auto* jItem2 = srcTreeModel->treeItemFromKey(jk2))
+                        dupBlocked = !srcTreeModel->setData(srcTreeModel->indexFromItem(jItem2), QStringLiteral("主曲柄铰链"), Qt::EditRole);
+
+                    // 打开“作动液压缸_1”面板并在树内重命名，验证活动扩展面板“名称”输入框自动同步
+                    MechMainWindow::mUiMenu hChildMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &hChildMenu, mid, 20011 /*ExtTree_HydCylinderChild*/, {1});
+                    if (QAction* editHyd = findActionContaining(&hChildMenu, QStringLiteral("编辑")))
+                    {
+                        editHyd->trigger();
+                        qaPump(80);
+                    }
+                    mItemKey hk1;
+                    hk1._modelID = mid;
+                    hk1._treeType = 20011;
+                    hk1._phyID = 1;
+                    bool panelNameSynced = false;
+                    if (auto* hItem1 = srcTreeModel->treeItemFromKey(hk1))
+                    {
+                        const QModelIndex sIdxH = srcTreeModel->indexFromItem(hItem1);
+                        const QModelIndex vIdxH = proxyModel->mapFromSource(sIdxH);
+                        if (vIdxH.isValid() && treeView->selectionModel())
+                        {
+                            treeView->selectionModel()->setCurrentIndex(vIdxH, QItemSelectionModel::NoUpdate);
+                            treeView->selectionModel()->select(vIdxH, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                        }
+                        if (srcTreeModel->setData(sIdxH, QStringLiteral("主起升油缸"), Qt::EditRole))
+                        {
+                            qaPump(80);
+                            if (QWidget* pw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                            {
+                                for (auto* le : pw->findChildren<QLineEdit*>())
+                                {
+                                    if (le && le->text().trimmed() == QStringLiteral("主起升油缸"))
+                                    {
+                                        panelNameSynced = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    auto& rec = mxMotionRecord(md);
+                    editAndRenameOk = jointPanelMounted && ren1 && dupBlocked && panelNameSynced
+                                      && rec.joints.getData(1)
+                                      && rec.joints.getData(1)->getName() == QStringLiteral("主曲柄铰链");
+                }
+
+                // 2) 右键“标量拉力_1”(Motion_LiYuanChildItem -> scalarForces) 与“作动液压缸_1”执行“复制”，验证扩展字段无损保留
+                bool copyOk = false;
+                if (motionContributor && md && srcTreeModel)
+                {
+                    MechMainWindow::mUiMenu sfMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &sfMenu, mid, MxFunctions::Motion_LiYuanChildItem, {1});
+                    if (QAction* cpForce = findActionContaining(&sfMenu, QStringLiteral("复制")))
+                    {
+                        cpForce->trigger();
+                        qaPump(80);
+                    }
+
+                    MechMainWindow::mUiMenu hcMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &hcMenu, mid, 20011 /*ExtTree_HydCylinderChild*/, {1});
+                    if (QAction* cpHyd = findActionContaining(&hcMenu, QStringLiteral("复制")))
+                    {
+                        cpHyd->trigger();
+                        qaPump(80);
+                    }
+
+                    auto& rec = mxMotionRecord(md);
+                    syncRecordToDocument(md, rec);
+                    const QJsonArray sfArr = rec.extDoc.collection(QStringLiteral("scalarForces"));
+                    const QJsonArray hcArr = rec.extDoc.collection(QStringLiteral("hydraulicCylinders"));
+                    bool tagPreserved = (sfArr.size() == 2);
+                    for (const auto& v : sfArr)
+                    {
+                        if (v.toObject().value("qaExtTag").toString() != QStringLiteral("preserved_on_copy"))
+                            tagPreserved = false;
+                    }
+                    copyOk = (sfArr.size() == 2) && tagPreserved && (hcArr.size() == 2);
+                }
+
+                // 3) 求解方案下结果叶节点（结果曲线）右键打开面板并切换页签
+                bool resultLeafOk = false;
+                if (motionContributor && srcTreeModel)
+                {
+                    MechMainWindow::mUiMenu curveLeafMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &curveLeafMenu, mid, MxFunctions::Motion_CurveChildItem, {1});
+                    if (QAction* openCurveAct = findActionContaining(&curveLeafMenu, QStringLiteral("打开结果曲线面板")))
+                    {
+                        openCurveAct->trigger();
+                        qaPump(80);
+                        QString uiLeaf;
+                        resultLeafOk = checkPanelMountedClean(uiLeaf)
+                                       && (!ribbonHost || ribbonHost->currentTabText() == QStringLiteral("运动结果"));
+                    }
+                }
+
+                // 4) 多选实体右键批量删除（2个运动副）与分组父节点右键“清空本组”（力元含2个标量力+1个单边止挡=3项）
+                bool batchDelAndClearOk = false;
+                if (motionContributor && md && srcTreeModel)
+                {
+                    MechMainWindow::mUiMenu multiJointMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &multiJointMenu, mid, MxFunctions::Motion_ConnectorChildItem, {1, 2});
+                    const QStringList mjTexts = actionTexts(&multiJointMenu, false);
+                    const bool multiMenuClean = !hasAllSubstrings(mjTexts, {QStringLiteral("重命名")})
+                                                && !hasAllSubstrings(mjTexts, {QStringLiteral("复制")});
+                    if (QAction* batchDel = findActionContaining(&multiJointMenu, QStringLiteral("删除选中项 (2)")))
+                    {
+                        batchDel->trigger();
+                        qaPump(80);
+                    }
+
+                    MechMainWindow::mUiMenu clearForceGrpMenu(treeView);
+                    motionContributor->buildContextMenu(treeView, srcTreeModel, &clearForceGrpMenu, mid, MxFunctions::Motion_LiYuanParentItem, {});
+                    if (QAction* clearGrpAct = findActionContaining(&clearForceGrpMenu, QStringLiteral("清空本组 (3)")))
+                    {
+                        clearGrpAct->trigger();
+                        qaPump(120);
+                    }
+
+                    auto& rec = mxMotionRecord(md);
+                    syncRecordToDocument(md, rec);
+                    batchDelAndClearOk = multiMenuClean
+                                         && rec.joints.getAllIDs().empty()
+                                         && rec.forceElements.getAllIDs().empty()
+                                         && rec.extDoc.collection(QStringLiteral("scalarForces")).isEmpty()
+                                         && rec.extDoc.collection(QStringLiteral("softStops")).isEmpty();
+                }
+                hub->uneditAll(false);
+
+                record(QStringLiteral("F64"),
+                       QStringLiteral("工作台与文件交换"),
+                       QStringLiteral("模型树子节点右键编辑/重命名/复制/多选删除与清空本组闭环"),
+                       QStringLiteral("模型树 -> 实体子节点 / 结果叶节点 / 非空分组右键"),
+                       QStringLiteral("测试编辑跳转、重命名同步活动面板与重名拦截、标量力复制保扩展字段、多选删除及跨集合清空本组"),
+                       QStringLiteral("编辑与重命名同步=%1, 复制保字段=%2, 结果叶节点=%3").arg(editAndRenameOk).arg(copyOk).arg(resultLeafOk),
+                       QStringLiteral("多选批量删除与跨集合清空本组=%1 (求解准备=%2)").arg(batchDelAndClearOk).arg(solvedOk),
+                       tOps.elapsed(),
+                       solvedOk && editAndRenameOk && copyOk && resultLeafOk && batchDelAndClearOk);
+            }
         }
 
         // =========================================================================
