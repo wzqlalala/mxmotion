@@ -1047,6 +1047,8 @@ namespace MxMotionExt
                     }
                 }
                 openEntityByCollection(col, eid);
+                if (eid >= 0)
+                    emit MotionWorkbenchSignals::instance()->selectEntityInTreeRequestedSig(col, eid);
             };
             cb.onEntitySelected = [this](const QString& col, int eid) {
                 if (eid >= 0)
@@ -1061,6 +1063,7 @@ namespace MxMotionExt
                         }
                     }
                     openEntityByCollection(col, eid);
+                    emit MotionWorkbenchSignals::instance()->selectEntityInTreeRequestedSig(col, eid);
                 }
             };
             cb.onFrameScrubbed = [this](int frameIndex) {

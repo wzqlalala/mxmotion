@@ -187,6 +187,242 @@ namespace MxMotionExt
 
             if (out.triangles.empty())
                 fail(QStringLiteral("选定几何没有可用于求解的三角网格。"));
+
+            // 识别标准球体与矩形盒/平板解析接触基元（消除离散三角面片多面体化引起的球体偏心力矩、自旋与宽平板浮点GJK法向倾斜）
+            {
+                MotionOcc::DetectedContactPrimitive prim;
+                const int nV = static_cast<int>(out.nodes.size() / 3);
+                const int nT = static_cast<int>(out.triangles.size() / 3);
+                if (nV >= 4 && nT >= 2) {
+                    Eigen::Vector3d aabbMin(1e300, 1e300, 1e300), aabbMax(-1e300, -1e300, -1e300);
+                    for (int i = 0; i < nV; ++i) {
+                        const Eigen::Vector3d p(out.nodes[3 * i], out.nodes[3 * i + 1], out.nodes[3 * i + 2]);
+                        aabbMin = aabbMin.cwiseMin(p);
+                        aabbMax = aabbMax.cwiseMax(p);
+                    }
+                    const Eigen::Vector3d aabbDim = aabbMax - aabbMin;
+                    const double maxDim = aabbDim.maxCoeff();
+                    const double minDim = aabbDim.minCoeff();
+                    prim.minHalfThickness = (maxDim > 0.0 && minDim < 1e-3 * maxDim)
+                                                ? std::max(0.5, 0.025 * maxDim)
+                                                : std::max(0.5, 0.5 * minDim);
+
+                    const Eigen::Vector3d boxMid = 0.5 * (aabbMin + aabbMax);
+                    double meshArea = 0.0;
+                    double convexVol6 = 0.0;
+                    for (int t = 0; t < nT; ++t) {
+                        const int ia = 3 * out.triangles[3 * t], ib = 3 * out.triangles[3 * t + 1], ic = 3 * out.triangles[3 * t + 2];
+                        const Eigen::Vector3d a(out.nodes[ia] - boxMid.x(), out.nodes[ia + 1] - boxMid.y(), out.nodes[ia + 2] - boxMid.z());
+                        const Eigen::Vector3d b(out.nodes[ib] - boxMid.x(), out.nodes[ib + 1] - boxMid.y(), out.nodes[ib + 2] - boxMid.z());
+                        const Eigen::Vector3d c(out.nodes[ic] - boxMid.x(), out.nodes[ic + 1] - boxMid.y(), out.nodes[ic + 2] - boxMid.z());
+                        const Eigen::Vector3d cr = (b - a).cross(c - a);
+                        meshArea += 0.5 * cr.norm();
+                        convexVol6 += std::abs(a.dot(b.cross(c)));
+                    }
+                    const double meshVol = convexVol6 / 6.0;
+
+                    // 1) 球体识别：最小二乘拟合真实球心，核验各顶点半径一致性及表面积/体积
+                    const double rEst = (aabbDim.x() + aabbDim.y() + aabbDim.z()) / 6.0;
+                    if (nV >= 12 && nT >= 20 && rEst > 1e-3
+                        && std::abs(aabbDim.x() - 2.0 * rEst) <= 0.12 * rEst
+                        && std::abs(aabbDim.y() - 2.0 * rEst) <= 0.12 * rEst
+                        && std::abs(aabbDim.z() - 2.0 * rEst) <= 0.12 * rEst)
+                    {
+                        Eigen::Vector3d pMean = Eigen::Vector3d::Zero();
+                        double r2Mean = 0.0;
+                        for (int i = 0; i < nV; ++i) {
+                            const Eigen::Vector3d p(out.nodes[3 * i], out.nodes[3 * i + 1], out.nodes[3 * i + 2]);
+                            pMean += p;
+                            r2Mean += p.squaredNorm();
+                        }
+                        pMean /= double(nV);
+                        r2Mean /= double(nV);
+                        Eigen::Matrix3d lsA = Eigen::Matrix3d::Zero();
+                        Eigen::Vector3d lsB = Eigen::Vector3d::Zero();
+                        for (int i = 0; i < nV; ++i) {
+                            const Eigen::Vector3d p(out.nodes[3 * i], out.nodes[3 * i + 1], out.nodes[3 * i + 2]);
+                            const Eigen::Vector3d dp = p - pMean;
+                            lsA += 2.0 * (dp * dp.transpose());
+                            lsB += dp * (p.squaredNorm() - r2Mean);
+                        }
+                        Eigen::Vector3d sphCenter = boxMid;
+                        if (std::abs(lsA.determinant()) > 1e-12) {
+                            const Eigen::Vector3d cand = lsA.ldlt().solve(lsB);
+                            if (cand.allFinite() && (cand - boxMid).norm() <= 0.25 * rEst)
+                                sphCenter = cand;
+                        }
+
+                        double rMin = 1e300, rMax = 0.0;
+                        for (int i = 0; i < nV; ++i) {
+                            const Eigen::Vector3d p(out.nodes[3 * i], out.nodes[3 * i + 1], out.nodes[3 * i + 2]);
+                            const double r = (p - sphCenter).norm();
+                            rMin = std::min(rMin, r);
+                            rMax = std::max(rMax, r);
+                        }
+                        constexpr double kPi = 3.14159265358979323846;
+                        const double sphArea = 4.0 * kPi * rMax * rMax;
+                        const double sphVol = (4.0 / 3.0) * kPi * rMax * rMax * rMax;
+                        if (rMax > 1e-3
+                            && (rMax - rMin) <= std::max(0.08, 0.03 * rMax)
+                            && meshArea >= 0.75 * sphArea && meshArea <= 1.04 * sphArea
+                            && meshVol >= 0.70 * sphVol && meshVol <= 1.04 * sphVol)
+                        {
+                            prim.kind = MotionOcc::DetectedContactPrimitive::Kind::Sphere;
+                            prim.localCenter = {sphCenter.x(), sphCenter.y(), sphCenter.z()};
+                            prim.radius = rMax;
+                            prim.minHalfThickness = rMax;
+                        }
+                    }
+
+                    // 2) 有向矩形盒/宽地面平板/零厚矩形平面识别
+                    if (prim.kind == MotionOcc::DetectedContactPrimitive::Kind::None && maxDim > 1e-2) {
+                        struct NormalBucket { Eigen::Vector3d sum = Eigen::Vector3d::Zero(); double area = 0.0; };
+                        std::vector<NormalBucket> buckets;
+                        for (int t = 0; t < nT; ++t) {
+                            const int ia = 3 * out.triangles[3 * t], ib = 3 * out.triangles[3 * t + 1], ic = 3 * out.triangles[3 * t + 2];
+                            const Eigen::Vector3d a(out.nodes[ia], out.nodes[ia + 1], out.nodes[ia + 2]);
+                            const Eigen::Vector3d b(out.nodes[ib], out.nodes[ib + 1], out.nodes[ib + 2]);
+                            const Eigen::Vector3d c(out.nodes[ic], out.nodes[ic + 1], out.nodes[ic + 2]);
+                            const Eigen::Vector3d cr = (b - a).cross(c - a);
+                            const double area = 0.5 * cr.norm();
+                            if (area <= 1e-12) continue;
+                            Eigen::Vector3d n = cr / (2.0 * area);
+                            if (std::abs(n.z()) > 1e-6 ? (n.z() < 0) : (std::abs(n.y()) > 1e-6 ? (n.y() < 0) : (n.x() < 0)))
+                                n = -n;
+                            bool merged = false;
+                            for (auto& bk : buckets) {
+                                const Eigen::Vector3d dir = bk.sum.normalized();
+                                if (std::abs(dir.dot(n)) >= 1.0 - 1e-4) {
+                                    bk.sum += ((dir.dot(n) >= 0.0) ? n : -n) * area;
+                                    bk.area += area;
+                                    merged = true;
+                                    break;
+                                }
+                            }
+                            if (!merged && buckets.size() < 16)
+                                buckets.push_back({n * area, area});
+                        }
+                        std::sort(buckets.begin(), buckets.end(), [](const NormalBucket& l, const NormalBucket& r) {
+                            return l.area > r.area;
+                        });
+                        if (!buckets.empty() && buckets.size() <= 3) {
+                            const Eigen::Vector3d u2 = buckets[0].sum.normalized();
+                            Eigen::Vector3d u0 = Eigen::Vector3d::Zero();
+                            bool foundU0 = false;
+                            for (std::size_t bi = 1; bi < buckets.size(); ++bi) {
+                                const Eigen::Vector3d cand = buckets[bi].sum.normalized();
+                                if (std::abs(cand.dot(u2)) <= 2e-3) {
+                                    u0 = (cand - cand.dot(u2) * u2).normalized();
+                                    foundU0 = true;
+                                    break;
+                                }
+                            }
+                            if (!foundU0) {
+                                double bestEdge2 = 0.0;
+                                for (int t = 0; t < nT; ++t) {
+                                    for (int e = 0; e < 3; ++e) {
+                                        const int i0 = 3 * out.triangles[3 * t + e];
+                                        const int i1 = 3 * out.triangles[3 * t + (e + 1) % 3];
+                                        Eigen::Vector3d ed(out.nodes[i1] - out.nodes[i0], out.nodes[i1 + 1] - out.nodes[i0 + 1], out.nodes[i1 + 2] - out.nodes[i0 + 2]);
+                                        ed -= ed.dot(u2) * u2;
+                                        if (ed.squaredNorm() > bestEdge2) {
+                                            bestEdge2 = ed.squaredNorm();
+                                            u0 = ed.normalized();
+                                            foundU0 = bestEdge2 > 1e-8;
+                                        }
+                                    }
+                                }
+                            }
+                            if (foundU0) {
+                                const Eigen::Vector3d u1 = u2.cross(u0).normalized();
+                                const Eigen::Vector3d axes[3]{u0, u1, u2};
+                                Eigen::Vector3d bMin(1e300, 1e300, 1e300), bMax(-1e300, -1e300, -1e300);
+                                for (int i = 0; i < nV; ++i) {
+                                    const Eigen::Vector3d p(out.nodes[3 * i], out.nodes[3 * i + 1], out.nodes[3 * i + 2]);
+                                    for (int k = 0; k < 3; ++k) {
+                                        const double proj = p.dot(axes[k]);
+                                        bMin[k] = std::min(bMin[k], proj);
+                                        bMax[k] = std::max(bMax[k], proj);
+                                    }
+                                }
+                                const Eigen::Vector3d ext = bMax - bMin;
+                                const double maxExt = ext.maxCoeff();
+                                const double planeTol = std::max(2e-3, 1e-4 * maxExt);
+                                bool allOnBoundaryPlanes = true;
+                                for (int t = 0; t < nT && allOnBoundaryPlanes; ++t) {
+                                    const int ia = 3 * out.triangles[3 * t], ib = 3 * out.triangles[3 * t + 1], ic = 3 * out.triangles[3 * t + 2];
+                                    const Eigen::Vector3d pts[3]{
+                                        {out.nodes[ia], out.nodes[ia + 1], out.nodes[ia + 2]},
+                                        {out.nodes[ib], out.nodes[ib + 1], out.nodes[ib + 2]},
+                                        {out.nodes[ic], out.nodes[ic + 1], out.nodes[ic + 2]}};
+                                    const Eigen::Vector3d cr = (pts[1] - pts[0]).cross(pts[2] - pts[0]);
+                                    const double len = cr.norm();
+                                    if (len <= 1e-12) continue;
+                                    const Eigen::Vector3d n = cr / len;
+                                    int matchedAxis = -1;
+                                    for (int k = 0; k < 3; ++k) {
+                                        if (std::abs(n.dot(axes[k])) >= 1.0 - 2e-4) {
+                                            matchedAxis = k;
+                                            break;
+                                        }
+                                    }
+                                    if (matchedAxis < 0) {
+                                        allOnBoundaryPlanes = false;
+                                        break;
+                                    }
+                                    bool onMin = true, onMax = true;
+                                    for (int v = 0; v < 3; ++v) {
+                                        const double pr = pts[v].dot(axes[matchedAxis]);
+                                        if (std::abs(pr - bMin[matchedAxis]) > planeTol) onMin = false;
+                                        if (std::abs(pr - bMax[matchedAxis]) > planeTol) onMax = false;
+                                    }
+                                    if (!onMin && !onMax)
+                                        allOnBoundaryPlanes = false;
+                                }
+
+                                if (allOnBoundaryPlanes) {
+                                    if (ext[0] > 1e-3 && ext[1] > 1e-3 && ext[2] > 1e-3) {
+                                        const double boxArea = 2.0 * (ext[0] * ext[1] + ext[1] * ext[2] + ext[2] * ext[0]);
+                                        const double boxVol = ext[0] * ext[1] * ext[2];
+                                        if (std::abs(meshArea - boxArea) <= 0.005 * boxArea
+                                            && std::abs(meshVol - boxVol) <= 0.005 * boxVol)
+                                        {
+                                            const Eigen::Vector3d mid = 0.5 * (bMin[0] + bMax[0]) * u0
+                                                                      + 0.5 * (bMin[1] + bMax[1]) * u1
+                                                                      + 0.5 * (bMin[2] + bMax[2]) * u2;
+                                            prim.kind = MotionOcc::DetectedContactPrimitive::Kind::Box;
+                                            prim.localCenter = {mid.x(), mid.y(), mid.z()};
+                                            prim.halfExtents = {0.5 * ext[0], 0.5 * ext[1], 0.5 * ext[2]};
+                                            for (int r = 0; r < 3; ++r)
+                                                for (int c = 0; c < 3; ++c)
+                                                    prim.localRot[3 * r + c] = axes[c][r];
+                                            prim.minHalfThickness = 0.5 * ext.minCoeff();
+                                        }
+                                    } else if (ext[2] <= 1e-3 && ext[0] > 1e-2 && ext[1] > 1e-2) {
+                                        const double sheetArea = ext[0] * ext[1];
+                                        if (std::abs(meshArea - sheetArea) <= 0.005 * sheetArea
+                                            || std::abs(meshArea - 2.0 * sheetArea) <= 0.005 * (2.0 * sheetArea))
+                                        {
+                                            const double thick = std::max(20.0, 0.05 * maxExt);
+                                            const Eigen::Vector3d mid = 0.5 * (bMin[0] + bMax[0]) * u0
+                                                                      + 0.5 * (bMin[1] + bMax[1]) * u1
+                                                                      + (bMax[2] - 0.5 * thick) * u2;
+                                            prim.kind = MotionOcc::DetectedContactPrimitive::Kind::Box;
+                                            prim.localCenter = {mid.x(), mid.y(), mid.z()};
+                                            prim.halfExtents = {0.5 * ext[0], 0.5 * ext[1], 0.5 * thick};
+                                            for (int r = 0; r < 3; ++r)
+                                                for (int c = 0; c < 3; ++c)
+                                                    prim.localRot[3 * r + c] = axes[c][r];
+                                            prim.minHalfThickness = 0.5 * thick;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                out.primitive = prim;
+            }
             return out;
         }
 
@@ -1316,12 +1552,17 @@ namespace MxMotionExt
                                     QString& error,
                                     const std::function<void(const QString&)>& log)
     {
+        syncRecordToDocument(model, rec);
+        return prepareAutoFlexDefinition(model, rec.extDoc, rec.extDoc.entity("autoFlexBodies", flexId), input, error, log);
+    }
+
+    bool prepareAutoFlexDefinition(ModelData::mModelData* model, const MotionOcc::NativeMotionDocument& document,
+                                   const QJsonObject& definition, MotionOcc::NativeMotionInput& input, QString& error,
+                                   const std::function<void(const QString&)>& log)
+    {
         try {
-            syncRecordToDocument(model, rec);
-            const auto& document = rec.extDoc;
-            const auto definition = document.entity("autoFlexBodies", flexId);
             if (definition.isEmpty())
-                fail(QStringLiteral("自动柔性体 %1 不存在。").arg(flexId));
+                fail(QStringLiteral("自动柔性体不存在。"));
 
             NativeMotionInput next;
             next.document = document;

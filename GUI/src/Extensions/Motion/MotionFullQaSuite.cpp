@@ -17,18 +17,25 @@
 #include "NativeMotionLoadExport.h"
 #include "NativeMotionSolver.h"
 #include "mMotionAnimationPanel.h"
+#include "mMotionAutoFlexPanel.h"
 #include "mMotionBody.h"
+#include "mMotionContact.h"
+#include "mMotionContactPanel.h"
+#include "mMotionCouplingGear.h"
 #include "mMotionCurvePanel.h"
+#include "mMotionExprBuilderWidget.h"
 #include "mMotionJointBasic.h"
 #include "mMotionJointSymbolHelper.h"
 #include "mMotionLoadImportPanel.h"
 #include "mMotionResultData.h"
 #include "mMotionScenario.h"
+#include "mMotionVectorForcePanel.h"
 #include "mIMotionJsonFile.h"
 #include "mOMotionJsonFile.h"
 
 #include "IRibbonHost.h"
 #include "PickCommonFunction.h"
+#include "mPickWidgetController.h"
 #include "ThemeManager.h"
 #include "mAppConfiguration.h"
 #include "mBrowserWindow.h"
@@ -449,13 +456,17 @@ namespace MxMotionExt
             std::cout << (ok ? "[QA-PASS] " : "[QA-FAIL] ")
                       << id.toUtf8().constData() << " | "
                       << feat.toUtf8().constData() << " | "
+                      << ui.toUtf8().constData() << " | "
                       << metric.toUtf8().constData() << " (" << ms << " ms)" << std::endl;
         };
 
         auto* hub = MotionPanelHub::instance();
         auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
         auto* treeView = MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree();
+        const bool onlyF65 = qEnvironmentVariableIntValue("MXMOTION_QA_ONLY_F65") == 1;
+        const QString fourbarStep = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step");
 
+        if (!onlyF65) {
         // =========================================================================
         // 模块一：工作台框架、文件交换与多模型管理 (F01 ~ F05)
         // =========================================================================
@@ -506,7 +517,6 @@ namespace MxMotionExt
                    rootsAfterNew >= 2 && grpCnt == 14 && grpAfterClear == 14);
         }
 
-        const QString fourbarStep = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step");
         {
             QElapsedTimer t;
             t.start();
@@ -2176,20 +2186,22 @@ namespace MxMotionExt
                                 if (auto* panelW = infoWin->currentMainWidget())
                                 {
                                     // 设为实机默认细网格 (5mm 单元尺寸 / 10mm 影响半径 / 12 阶模态)，复现 487 节点四连杆导出 MNF 场景
-                                    for (auto* dsb : panelW->findChildren<QDoubleSpinBox*>())
+                                    for (auto* cle : panelW->findChildren<MxFunctions::mCalcLineEdit*>())
                                     {
-                                        if (!dsb || !dsb->isVisible() || dsb->suffix() != QLatin1String(" mm"))
+                                        if (!cle || !cle->isVisible())
                                             continue;
-                                        if (dsb->value() > 50.0)
-                                            dsb->setValue(5.0);
-                                        else if (dsb->value() > 11.0 && dsb->value() < 20.0)
-                                            dsb->setValue(10.0);
+                                        if (cle->toolTip().contains(QStringLiteral("单元尺寸")))
+                                            cle->setExpression(QStringLiteral("5"));
+                                        else if (cle->toolTip().contains(QStringLiteral("半径")))
+                                            cle->setExpression(QStringLiteral("10"));
                                     }
                                     for (auto* sb : panelW->findChildren<QSpinBox*>())
                                     {
                                         if (sb && sb->isVisible() && sb->maximum() >= 50)
                                             sb->setValue(12);
                                     }
+                                    qaPump(60);
+                                    qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod07_autoflex_panel_units.png"));
                                     for (auto* b : panelW->findChildren<QPushButton*>())
                                         if (b->text().contains(QStringLiteral("导出 MNF"))) { exportBtn = b; break; }
                                 }
@@ -2755,6 +2767,7 @@ namespace MxMotionExt
                    okEng ? QStringLiteral("求解耗时=%1 ms, 输出帧=%2, 通道数=%3").arg(solEng).arg(resEng.frames.size()).arg(resEng.channels.size()) : errEng,
                    solEng, okEng && resEng.frames.size() >= 20 && !resEng.flexBodies.empty());
         }
+        } // end if (!onlyF65)
 
         // =========================================================================
         // 模块十一：模型树全节点右键菜单与实体编辑/重命名/复制/清空闭环 (F63 ~ F64)
@@ -2825,6 +2838,7 @@ namespace MxMotionExt
             }
 
             // F63: 模型树全节点（根节点 / 部件节点 / 14个常驻多体分组 / 9个机电液分组）右键新建菜单完整性与面板挂载闭环
+            if (!onlyF65)
             {
                 QElapsedTimer tMenu;
                 tMenu.start();
@@ -3054,6 +3068,7 @@ namespace MxMotionExt
             }
 
             // F64: 模型树实体子节点右键（编辑 / 重命名并同步活动面板 / 多集合力元复制 / 多选批量删除 / 清空本组）闭环
+            if (!onlyF65)
             {
                 QElapsedTimer tOps;
                 tOps.start();
@@ -3139,13 +3154,25 @@ namespace MxMotionExt
                     if (auto* jItem2 = srcTreeModel->treeItemFromKey(jk2))
                         dupBlocked = !srcTreeModel->setData(srcTreeModel->indexFromItem(jItem2), QStringLiteral("主曲柄铰链"), Qt::EditRole);
 
-                    // 打开“作动液压缸_1”面板并在树内重命名，验证活动扩展面板“名称”输入框自动同步
+                    // 打开“作动液压缸_1”面板（验证已移除冗余“名称:”行），并在树内重命名后改参数，验证名称不丢失
                     MechMainWindow::mUiMenu hChildMenu(treeView);
                     motionContributor->buildContextMenu(treeView, srcTreeModel, &hChildMenu, mid, 20011 /*ExtTree_HydCylinderChild*/, {1});
                     if (QAction* editHyd = findActionContaining(&hChildMenu, QStringLiteral("编辑")))
                     {
                         editHyd->trigger();
                         qaPump(80);
+                    }
+                    bool noNameLabelInExtPanel = true;
+                    if (QWidget* pw = infoWin ? infoWin->currentMainWidget() : nullptr)
+                    {
+                        for (auto* lbl : pw->findChildren<QLabel*>())
+                        {
+                            if (lbl && lbl->isVisible() && lbl->text().trimmed() == QStringLiteral("名称:"))
+                            {
+                                noNameLabelInExtPanel = false;
+                                break;
+                            }
+                        }
                     }
                     mItemKey hk1;
                     hk1._modelID = mid;
@@ -3166,15 +3193,22 @@ namespace MxMotionExt
                             qaPump(80);
                             if (QWidget* pw = infoWin ? infoWin->currentMainWidget() : nullptr)
                             {
-                                for (auto* le : pw->findChildren<QLineEdit*>())
+                                for (auto* dsb : pw->findChildren<QDoubleSpinBox*>())
                                 {
-                                    if (le && le->text().trimmed() == QStringLiteral("主起升油缸"))
+                                    if (dsb && dsb->isVisible())
                                     {
-                                        panelNameSynced = true;
+                                        const double v0 = dsb->value();
+                                        dsb->setValue(v0 + 1.0);
+                                        dsb->setValue(v0);
                                         break;
                                     }
                                 }
                             }
+                            qaPump(60);
+                            auto& recNow = mxMotionRecord(md);
+                            const QString savedHydName = recNow.extDoc.entity(QStringLiteral("hydraulicCylinders"), 1)
+                                                             .value(QStringLiteral("name")).toString();
+                            panelNameSynced = noNameLabelInExtPanel && (savedHydName == QStringLiteral("主起升油缸"));
                         }
                     }
 
@@ -3275,6 +3309,372 @@ namespace MxMotionExt
                        QStringLiteral("多选批量删除与跨集合清空本组=%1 (求解准备=%2)").arg(batchDelAndClearOk).arg(solvedOk),
                        tOps.elapsed(),
                        solvedOk && editAndRenameOk && copyOk && resultLeafOk && batchDelAndClearOk);
+            }
+
+            // F65: 宽大地面自由落体小球默认接触弹跳、模型树完备性状态图标(?/✓)与视口高亮/节点拾取闭环
+            {
+                QElapsedTimer tF65;
+                tF65.start();
+
+                // A) 宽大固定地面 (2000×2000×8 mm 薄板) + 上方小球 (R=12 mm, Z0=180 mm) + 默认接触参数 + 默认步长 0.01s 重力自由落体
+                MechMainWindow::mViewTreeFunction::newViewportModel();
+                if (treeView) treeView->addModelBrowserTree();
+                qaPump(120);
+
+                auto* vmC = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdC = vmC ? vmC->getModelData() : nullptr;
+                const int midC = mdC ? mdC->getModelDataID() : 0;
+                auto* geoC = (mdC && mdC->getGeoEngineDataMgr()) ? &mdC->getGeoEngineDataMgr()->engine() : nullptr;
+                auto* proxyModelC = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;
+                auto* srcTreeModelC = proxyModelC ? qobject_cast<MechPreData::mTreeModel*>(proxyModelC->sourceModel()) : nullptr;
+
+                int groundPartId = 0, spherePartId = 0;
+                if (geoC && mdC && mdC->getGeoManager())
+                {
+                    EventDispatcher::mGeoBoxRequest groundReq;
+                    groundReq.way = EventDispatcher::createBoxWay::CornerAndDimensions;
+                    groundReq.corner[0] = -1000.0f;
+                    groundReq.corner[1] = -1000.0f;
+                    groundReq.corner[2] = -8.0f;
+                    groundReq.dx = 2000.0f;
+                    groundReq.dy = 2000.0f;
+                    groundReq.dz = 8.0f;
+                    groundReq.name = QStringLiteral("WideGround");
+                    const auto gRes = geoC->createBox(groundReq);
+                    for (const auto& o : gRes.generatedObjects)
+                        if (o.id.type == GeoNeutralData::GN_ShapeType::Part && o.id.id > 0) groundPartId = o.id.id;
+                    if (groundPartId > 0)
+                        mdC->getGeoManager()->registerCreatedPart(groundPartId);
+
+                    EventDispatcher::mGeoSphereRequest sphReq;
+                    sphReq.NVec[0] = 0.0f; sphReq.NVec[1] = 0.0f; sphReq.NVec[2] = 1.0f;
+                    sphReq.circlePnt[0] = 0.0f; sphReq.circlePnt[1] = 0.0f; sphReq.circlePnt[2] = 180.0f;
+                    sphReq.radius = 12.0f;
+                    sphReq.name = QStringLiteral("DropSphere");
+                    const auto sRes = geoC->createSphere(sphReq);
+                    for (const auto& o : sRes.generatedObjects)
+                        if (o.id.type == GeoNeutralData::GN_ShapeType::Part && o.id.id > 0) spherePartId = o.id.id;
+                    if (spherePartId > 0)
+                        mdC->getGeoManager()->registerCreatedPart(spherePartId);
+                    qaPump(120);
+                }
+
+                // 一键生成运动体，并核验选中运动体时采用原版包围盒高亮 (getPreWidgetSelectPartID)
+                hub->createBodiesOneKey(false);
+                qaPump(140);
+                if (motionContributor && mdC && srcTreeModelC)
+                    motionContributor->populateModelTree(treeView, srcTreeModelC, mdC, midC);
+                qaPump(80);
+
+                int groundBodyId = -1, sphereBodyId = -1;
+                bool bodyAabbHighlightOk = false;
+                double minZ = 1e9, reboundMaxZ = -1e9, maxLateralXY = 1e9, maxOmegaDegS = 1e9, peakImpactForceN = 0.0;
+                bool defaultContactOk = false, treeStateBubbleOk = false;
+
+                if (mdC)
+                {
+                    auto& recC = mxMotionRecord(mdC);
+                    for (int bid : recC.bodies.getAllIDs())
+                    {
+                        auto* b = recC.bodies.getData(bid);
+                        if (!b) continue;
+                        const auto pIds = recC.extDoc.bodyPartBindings.value(bid);
+                        if (pIds.contains(groundPartId) || b->getName().contains(QStringLiteral("WideGround")))
+                        {
+                            groundBodyId = bid;
+                            b->setIsFixed(true);
+                        }
+                        else if (pIds.contains(spherePartId) || b->getName().contains(QStringLiteral("DropSphere")))
+                        {
+                            sphereBodyId = bid;
+                        }
+                    }
+                    // 若名称未含英文名，则按两个生成的体顺序兜底识别
+                    if ((groundBodyId < 0 || sphereBodyId < 0) && recC.bodies.getAllIDs().size() >= 2)
+                    {
+                        const auto allBids = recC.bodies.getAllIDs();
+                        groundBodyId = allBids[0];
+                        sphereBodyId = allBids[1];
+                        if (auto* gb = recC.bodies.getData(groundBodyId)) gb->setIsFixed(true);
+                    }
+
+                    if (sphereBodyId > 0 && vmC && vmC->getPreRenderWidget())
+                    {
+                        hub->openEditBody(sphereBodyId);
+                        qaPump(80);
+                        const auto selParts = MechPreData::getPreWidgetSelectPartID(vmC->getPreRenderWidget());
+                        bodyAabbHighlightOk = (spherePartId > 0)
+                            ? (std::find(selParts.begin(), selParts.end(), spherePartId) != selParts.end())
+                            : (!selParts.empty());
+                        hub->uneditAll(false);
+                    }
+
+                    // B) 验证随便新建一个未选运动副的耦合副、未接节点的液压换向阀以及未绑定目标的接触时，模型树子节点与父分组立即显示问号 Tree_Failure
+                    hub->openNewCoupling(MxFunctions::CouplingType::Gear);
+                    qaPump(60);
+                    hub->uneditAll(false);
+                    hub->openNewExtendedEntity(QStringLiteral("hydraulicComponents"), QStringLiteral("DirectionalValve"));
+                    qaPump(60);
+                    hub->uneditAll(false);
+                    hub->openNewContact(MechMotionData::MotionContactType::CADContact);
+                    qaPump(80);
+
+                    const auto cplIds = recC.couplings.getAllIDs();
+                    const auto ctIds = recC.contacts.getAllIDs();
+                    bool unconfiguredMarkedFailure = false;
+                    if (srcTreeModelC && !cplIds.empty() && !ctIds.empty())
+                    {
+                        auto makeKey = [](int modelId, int treeType, int phyId) {
+                            mItemKey k;
+                            k._modelID = modelId;
+                            k._treeType = treeType;
+                            k._phyID = phyId;
+                            return k;
+                        };
+                        auto* iCpl = srcTreeModelC->treeItemFromKey(makeKey(midC, MxFunctions::Motion_CouplingChildItem, cplIds.front()));
+                        auto* iCplP = srcTreeModelC->treeItemFromKey(makeKey(midC, MxFunctions::Motion_CouplingParentItem, 0));
+                        auto* iHyd = srcTreeModelC->treeItemFromKey(makeKey(midC, 20017 /*ExtTree_HydCompChild*/, 1));
+                        auto* iHydP = srcTreeModelC->treeItemFromKey(makeKey(midC, 20016 /*ExtTree_HydCompParent*/, 0));
+                        auto* iCt = srcTreeModelC->treeItemFromKey(makeKey(midC, MxFunctions::Motion_ContactChildItem, ctIds.front()));
+                        unconfiguredMarkedFailure = iCpl && iCplP && iHyd && iHydP && iCt
+                            && srcTreeModelC->indexFromItem(iCpl).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Failure
+                            && srcTreeModelC->indexFromItem(iCplP).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Failure
+                            && srcTreeModelC->indexFromItem(iHyd).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Failure
+                            && srcTreeModelC->indexFromItem(iHydP).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Failure
+                            && srcTreeModelC->indexFromItem(iCt).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Failure;
+                    }
+
+                    // 在当前打开的默认接触面板中仅选择动作体(小球)与基本体(宽大地面)，完全保持默认刚度/阻尼/指数/切入深度!
+                    if (QWidget* ctPanel = infoWin ? infoWin->currentMainWidget() : nullptr)
+                    {
+                        auto combos = ctPanel->findChildren<QComboBox*>();
+                        int bodyComboAssigned = 0;
+                        for (auto* cb : combos)
+                        {
+                            if (!cb || !cb->isVisible()) continue;
+                            const int idxSph = cb->findData(sphereBodyId);
+                            const int idxGnd = cb->findData(groundBodyId);
+                            if (idxSph >= 0 && idxGnd >= 0)
+                            {
+                                cb->setCurrentIndex(bodyComboAssigned == 0 ? idxSph : idxGnd);
+                                ++bodyComboAssigned;
+                                if (bodyComboAssigned >= 2) break;
+                            }
+                        }
+                    }
+                    qaPump(80);
+                    hub->uneditAll(false);
+
+                    // 验证接触绑定完两个运动体后，接触子节点及父组立即自动翻转为对号 Tree_Yes
+                    if (srcTreeModelC && !ctIds.empty())
+                    {
+                        mItemKey kCtChild;
+                        kCtChild._modelID = midC;
+                        kCtChild._treeType = MxFunctions::Motion_ContactChildItem;
+                        kCtChild._phyID = ctIds.front();
+                        mItemKey kCtParent;
+                        kCtParent._modelID = midC;
+                        kCtParent._treeType = MxFunctions::Motion_ContactParentItem;
+                        kCtParent._phyID = 0;
+                        auto* iCt = srcTreeModelC->treeItemFromKey(kCtChild);
+                        auto* iCtP = srcTreeModelC->treeItemFromKey(kCtParent);
+                        treeStateBubbleOk = unconfiguredMarkedFailure && iCt && iCtP
+                            && srcTreeModelC->indexFromItem(iCt).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Yes
+                            && srcTreeModelC->indexFromItem(iCtP).data(MechPreData::Roles::StatusRole).toInt() == MxFunctions::Tree_Yes;
+                    }
+
+                    // 移除测试用的空耦合副与空换向阀，使用纯默认接触参数 + 默认步长 (0.01s) 求解自由落体碰撞弹跳
+                    for (int id : cplIds) recC.couplings.deleteData(id);
+                    {
+                        QJsonObject mdObj = recC.extDoc.root.value(QStringLiteral("motionData")).toObject();
+                        mdObj.insert(QStringLiteral("hydraulicComponents"), QJsonArray{});
+                        recC.extDoc.root.insert(QStringLiteral("motionData"), mdObj);
+                    }
+                    const int scId = recC.scenarios.createID();
+                    auto* sc = new MechMotionData::mMotionScenario(scId, QStringLiteral("球地自由落体"));
+                    sc->setEndTime(0.60); // 保持默认 stepSize=0.01s 与默认重力 (0, 0, -9806.65)
+                    recC.scenarios.addData(sc);
+                    syncRecordToDocument(mdC, recC);
+
+                    MotionOcc::NativeMotionInput inpDrop;
+                    MotionOcc::RigidResult resDrop;
+                    QString errDrop;
+                    if (prepareBaseNativeMotion(mdC, recC, scId, inpDrop, errDrop))
+                    {
+                        if (MotionOcc::solveNativeMotion(inpDrop, resDrop, errDrop) == MotionOcc::SolveStatus::Completed
+                            && resDrop.frames.size() >= 55)
+                        {
+                            maxLateralXY = 0.0;
+                            maxOmegaDegS = 0.0;
+                            bool postImpact = false;
+                            for (const auto& fr : resDrop.frames)
+                            {
+                                const auto* bs = findBodyState(fr, sphereBodyId);
+                                if (!bs) continue;
+                                minZ = std::min(minZ, bs->positionMm[2]);
+                                if (fr.seconds > 0.21)
+                                {
+                                    postImpact = true;
+                                    reboundMaxZ = std::max(reboundMaxZ, bs->positionMm[2]);
+                                }
+                                maxLateralXY = std::max(maxLateralXY, std::hypot(bs->positionMm[0], bs->positionMm[1]));
+                                maxOmegaDegS = std::max(maxOmegaDegS, std::hypot(
+                                    bs->angularVelocityDegS[0], bs->angularVelocityDegS[1], bs->angularVelocityDegS[2]));
+                            }
+                            if (!ctIds.empty())
+                            {
+                                if (const auto* nfCh = findChannel(resDrop, QStringLiteral("contacts"), ctIds.front(), QStringLiteral("NormalForce")))
+                                    for (double fv : nfCh->values) peakImpactForceN = std::max(peakImpactForceN, fv);
+                            }
+                            defaultContactOk = postImpact
+                                && (minZ > 11.4)          // 零穿透 (8mm薄地面顶面 Z=0, R=12mm 球心全程 >11.4mm)
+                                && (reboundMaxZ > 80.0)   // 显著弹性回弹 (>80mm)
+                                && (reboundMaxZ < 180.0)  // 能量守恒上限 (<初始高度180mm)
+                                && (maxLateralXY < 1e-4)  // 零横向漂移
+                                && (maxOmegaDegS < 1e-3)  // 零原地打转
+                                && (peakImpactForceN > 50.0);
+                            qaSetIsoCamera();
+                            qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod05_sphere_ground_bounce.png"));
+                        }
+                    }
+                }
+
+                // C) 机电液二维原理图点击图元 -> 模型树选中联动 + 运动副符号高亮 + 力元预览曲线按钮不裁剪 + 柔性体附着节点拾取显网格
+                bool schemTreeSyncOk = false;
+                const QString hydMotorJsonF65 = QStringLiteral("E:/codex/UG/mxmotion/机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json");
+                if (QFileInfo::exists(hydMotorJsonF65))
+                {
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView) treeView->addModelBrowserTree();
+                    qaPump(120);
+                    hub->importMotionJsonInteractive(hydMotorJsonF65);
+                    qaPump(220);
+
+                    auto* vmHm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdHm = vmHm ? vmHm->getModelData() : nullptr;
+                    const int midHm = mdHm ? mdHm->getModelDataID() : 0;
+                    auto* proxyHm = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;
+                    auto* srcHm = proxyHm ? qobject_cast<MechPreData::mTreeModel*>(proxyHm->sourceModel()) : nullptr;
+                    if (motionContributor && mdHm && srcHm)
+                        motionContributor->populateModelTree(treeView, srcHm, mdHm, midHm);
+                    qaPump(100);
+                    hub->showMultiphysicsSchematic(true);
+                    qaPump(150);
+                    if (auto* schemDlg = hub->activeSchematicDialog())
+                    {
+                        const bool actOk = schemDlg->activateEntityOrPin(QStringLiteral("hydraulicMotors"), 1);
+                        qaPump(120);
+                        bool treeMatches = false;
+                        if (actOk && treeView && treeView->selectionModel() && proxyHm && srcHm)
+                        {
+                            QModelIndex curViewIdx = treeView->selectionModel()->currentIndex();
+                            const auto selRows = treeView->selectionModel()->selectedRows();
+                            if (!selRows.isEmpty())
+                                curViewIdx = selRows.front();
+                            const QModelIndex curSrcIdx = proxyHm->mapToSource(curViewIdx);
+                            mItemKey hmKey;
+                            hmKey._modelID = midHm;
+                            hmKey._treeType = 20013 /*ExtTree_HydMotorChild*/;
+                            hmKey._phyID = 1;
+                            if (auto* wantItem = srcHm->treeItemFromKey(hmKey))
+                                treeMatches = (curSrcIdx == srcHm->indexFromItem(wantItem));
+                        }
+                        bool jointSymShown = false;
+                        if (auto* rw = vmHm ? vmHm->getPreRenderWidget() : nullptr)
+                        {
+                            if (auto* sc = rw->GetSymbolController())
+                                jointSymShown = sc->isExistSymbol(QStringLiteral("motionJoint_1"));
+                        }
+                        schemTreeSyncOk = treeMatches && jointSymShown;
+                        schemDlg->close();
+                        qaPump(80);
+                    }
+                    hub->uneditAll(false);
+                }
+
+                bool previewBtnUnclipped = false;
+                ribbonHost->switchToPage(QStringLiteral("连接与力元"));
+                hub->openNewVectorForce(MechMotionData::VectorLoadType::Force);
+                qaPump(80);
+                if (QWidget* vfPanel = infoWin ? infoWin->currentMainWidget() : nullptr)
+                {
+                    for (auto* cb : vfPanel->findChildren<QComboBox*>())
+                    {
+                        const int exprIdx = cb->findText(QStringLiteral("表达式"));
+                        if (exprIdx >= 0) { cb->setCurrentIndex(exprIdx); break; }
+                    }
+                    qaPump(80);
+                    if (auto* exprW = vfPanel->findChild<MechMainWindow::mMotionExprBuilderWidget*>())
+                    {
+                        for (auto* btn : exprW->findChildren<QPushButton*>())
+                        {
+                            if (btn && btn->isVisible() && btn->text().contains(QStringLiteral("预览曲线")))
+                            {
+                                previewBtnUnclipped = (btn->geometry().bottom() < exprW->height());
+                                break;
+                            }
+                        }
+                    }
+                    qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod05_vector_force_expr_preview.png"));
+                }
+                hub->uneditAll(false);
+
+                bool flexNodePickAndUiOk = false;
+                {
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView) treeView->addModelBrowserTree();
+                    qaPump(100);
+                    auto* vmAf = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdAf = vmAf ? vmAf->getModelData() : nullptr;
+                    if (mdAf && mdAf->getGeoManager() && QFileInfo::exists(fourbarStep))
+                    {
+                        mdAf->getGeoManager()->importGeoFileSync(fourbarStep, QFileInfo(fourbarStep).fileName(), true);
+                        qaPump(100);
+                        hub->createBodiesOneKey(false);
+                        qaPump(120);
+                        ribbonHost->switchToPage(QStringLiteral("柔性体"));
+                        hub->openNewAutoFlex();
+                        qaPump(100);
+                        auto* afPanel = infoWin ? infoWin->findChild<MechMainWindow::mMotionAutoFlexPanel*>() : nullptr;
+                        if (afPanel)
+                        {
+                            bool noMatSelectRow = true;
+                            for (auto* lbl : afPanel->findChildren<QLabel*>())
+                            {
+                                if (lbl && lbl->isVisible() && lbl->text().contains(QStringLiteral("选择材料")))
+                                    noMatSelectRow = false;
+                            }
+                            const std::vector<int> hlBeforePick = vmAf->getPreRenderWidget()
+                                ? MechPreData::getPreWidgetSelectPartID(vmAf->getPreRenderWidget())
+                                : std::vector<int>{};
+                            bool meshUnmasked = false, meshRestored = false;
+                            if (auto* pickCtrl = afPanel->attachPickController(); pickCtrl && mdAf->getMeshData() && !hlBeforePick.empty())
+                            {
+                                const int targetPid = hlBeforePick.front();
+                                pickCtrl->setPickActive(true);
+                                qaPump(120);
+                                meshUnmasked = !mdAf->getMeshData()->getMeshPartMask(targetPid);
+                                pickCtrl->setPickActive(false);
+                                qaPump(100);
+                                meshRestored = mdAf->getMeshData()->getMeshPartMask(targetPid);
+                            }
+                            flexNodePickAndUiOk = noMatSelectRow && !hlBeforePick.empty() && meshUnmasked && meshRestored;
+                        }
+                        hub->uneditAll(false);
+                    }
+                }
+
+                record(QStringLiteral("F65"),
+                       QStringLiteral("柔性连接、力元与接触"),
+                       QStringLiteral("宽地面小球默认接触自由落体弹跳、模型树完备性图标与视图拾取联动闭环"),
+                       QStringLiteral("接触力 / 模型树状态 / 机电液原理图 / 自动柔性体附着节点"),
+                       QStringLiteral("2000×2000×8mm固定地面+R12小球(Z0=180mm, 默认参数, dt=0.01s)自由落体弹跳与UI联动核验"),
+                       QStringLiteral("树状态(?->✓)=%1, 原理图联动=%2, 按钮不裁=%3, 节点拾取/高亮=%4/%5")
+                           .arg(treeStateBubbleOk).arg(schemTreeSyncOk).arg(previewBtnUnclipped).arg(flexNodePickAndUiOk).arg(bodyAabbHighlightOk),
+                       QStringLiteral("minZ=%1mm(>11.4), 回弹Z=%2mm(>80), 横漂=%3mm, 转角速=%4°/s, 峰值力=%5N")
+                           .arg(minZ, 0, 'g', 4).arg(reboundMaxZ, 0, 'g', 4).arg(maxLateralXY, 0, 'g', 3).arg(maxOmegaDegS, 0, 'g', 3).arg(peakImpactForceN, 0, 'g', 4),
+                       tF65.elapsed(),
+                       defaultContactOk && treeStateBubbleOk && schemTreeSyncOk && previewBtnUnclipped && flexNodePickAndUiOk && bodyAabbHighlightOk);
             }
         }
 

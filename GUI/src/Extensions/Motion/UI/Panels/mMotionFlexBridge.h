@@ -87,7 +87,7 @@ void clearFlexBodyPreview();
 // 值 = |x(t) − (R·x0 + t)|。knownRot 传入时用已知平滑旋转（接口体姿态）替代 SVD
 // （帧间稳定，UG 同形态分布：两端偏大、中间偏小的对称模式）；未传时回退 SVD。
 // weights 空/非法 → 均匀权。N<3 或尺寸不符 → 全零。
-QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<QVector3D>& xt,
+QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<double>& xtFlat,
                                 const QVector<double>& weights, const QQuaternion* knownRot = nullptr);
 
 //【UG 口径云图】自由基模态形状提取 + 逐帧投影（多模态叠加，随帧演化）：

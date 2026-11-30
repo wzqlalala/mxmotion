@@ -27,4 +27,7 @@ namespace mMotionFlexMxExport {
 //返回 false 时 *err 给出原因（附着组为空/网格不可用/文件写入失败等）。
 bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err);
 
+// 保持已准备的接口连接，供导出与多体求解使用同一选区。
+bool exportPreparedMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err);
+
 }  // namespace mMotionFlexMxExport

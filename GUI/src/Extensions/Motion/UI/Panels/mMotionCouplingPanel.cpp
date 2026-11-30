@@ -1,5 +1,6 @@
 #include "mMotionCouplingPanel.h"
 #include "MotionModelStore.h"
+#include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "mMotionRefMap.h"
 #include "mGlobalSignals.h"
@@ -108,7 +109,8 @@ namespace MechMainWindow
 
         // 齿轮齿条副参数：齿轮半径（销半径）
         m_lblGearRadius = new PanelLabel("齿轮半径:");
-        m_spbGearRadius = makeSpinBox(0, 1e12, 4, " mm");
+        m_spbGearRadius = new MxFunctions::mCalcLineEdit("0", MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive, this);
+        m_spbGearRadius->setUnit(QStringLiteral("mm"));
 
         // 齿轮副参数：模式选择 + 传动比/齿数/分度圆半径
         m_lblGearParamMode = new PanelLabel("参数模式:");
@@ -192,12 +194,13 @@ namespace MechMainWindow
             });
 
         // 齿轮半径实时同步
-        connect(m_spbGearRadius, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+        connect(m_spbGearRadius, &QLineEdit::editingFinished, this, [this]() {
             if (!m_motionCouplingData) return;
             auto* gearRack = dynamic_cast<mMotionCouplingGearRack*>(m_motionCouplingData);
             if (gearRack)
             {
-                gearRack->setRadius(m_spbGearRadius->value());
+                const double r = std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbGearRadius, gearRack->getRadius()));
+                gearRack->setRadius(r);
                 triggerHighlight();
                 emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionCouplingSig(false, m_motionCouplingData->getId());
             }
@@ -477,7 +480,7 @@ namespace MechMainWindow
             if (gearRack)
             {
                 const QSignalBlocker b(m_spbGearRadius);
-                m_spbGearRadius->setValue(gearRack->getRadius());
+                m_spbGearRadius->setExpression(QString::number(gearRack->getRadius(), 'g', 12));
             }
         }
         else if (m_motionCouplingData->getType() == CouplingType::Gear)

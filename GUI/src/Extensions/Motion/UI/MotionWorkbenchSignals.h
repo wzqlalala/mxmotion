@@ -38,6 +38,7 @@ namespace MxMotionExt
         // 扩展集合（体驱动、只拉绳索、止挡、液压/电气/EHA/EMA、导入 MNF、液压油属性等）变更通知
         void createUpdateExtendedEntitySig(const QString& collection, int id, bool isCreate);
         void extendedDocumentChangedSig(int modelId);
+        void selectEntityInTreeRequestedSig(const QString& collection, int id);
 
         // 求解生命周期与帧回放联动（原理图实时油压/电流跟随）
         void solveStartedSig(int scenarioId);

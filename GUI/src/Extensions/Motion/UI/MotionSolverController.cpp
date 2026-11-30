@@ -116,7 +116,7 @@ namespace MxMotionExt
 
         QWidget* hostWin = motionDialogParent(parent);
 
-        logOutput(QStringLiteral("开始准备多体与多物理场求解输入（方案 ID=%1）...").arg(scenarioId));
+        logOutput(QStringLiteral("开始准备求解输入（方案 ID=%1）...").arg(scenarioId));
         MotionOcc::NativeMotionInput prepared;
         QString prepError;
         if (!prepareBaseNativeMotion(model, rec, scenarioId, prepared, prepError,
@@ -158,7 +158,7 @@ namespace MxMotionExt
             pLay->setContentsMargins(inset, MxFunctions::UiMetrics::rowGap() * 2, inset, MxFunctions::UiMetrics::rowGap() * 2);
             pLay->setSpacing(MxFunctions::UiMetrics::rowGap() + 2);
 
-            progressLbl = new QLabel(QStringLiteral("正在执行多体动力学与机电液耦合求解..."));
+            progressLbl = new QLabel(QStringLiteral("正在求解计算..."));
             pLay->addWidget(progressLbl);
 
             auto* bar = new QProgressBar();
@@ -248,9 +248,8 @@ namespace MxMotionExt
 
             if (!fromMpcomm) {
                 if (ok) {
-                    MechMainWindow::mFramelessMessageBox::information(hostWin, QStringLiteral("求解完成"),
-                        QStringLiteral("多体仿真计算完成，共生成 %1 帧结果数据。\n可在模型树点击“动画回放”或切换至“运动结果”页查看回放与曲线。")
-                            .arg(worker->result.frames.size()));
+                    MechMainWindow::mFramelessMessageBox::information(
+                        hostWin, QStringLiteral("求解完成"), QStringLiteral("计算完成。"));
                 } else if (worker->status != MotionOcc::SolveStatus::Stopped) {
                     MechMainWindow::mFramelessMessageBox::warning(hostWin, QStringLiteral("求解未完成"), worker->error);
                 }

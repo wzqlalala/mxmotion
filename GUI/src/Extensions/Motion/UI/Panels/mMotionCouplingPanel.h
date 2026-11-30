@@ -142,7 +142,7 @@ namespace MechMainWindow
 
 		// --- 齿轮齿条副参数 ---
 		QLabel* m_lblGearRadius;
-		QDoubleSpinBox* m_spbGearRadius;  ///< 齿轮半径（销半径）
+		MxFunctions::mCalcLineEdit* m_spbGearRadius;  ///< 齿轮半径（销半径）
 
 		// --- 齿轮副参数 ---
 		QLabel* m_lblGearParamMode;       ///< 齿轮副参数模式标签

@@ -9,7 +9,10 @@
 #include "NativeMotionLoadExport.h"
 #include "NativeMotionTypedPanels.h"
 #include "mMotionFlexBridge.h"
+#include "mMotionJointSymbolHelper.h"
+#include "mMotionRefMap.h"
 
+#include "PickCommonFunction.h"
 #include "ThemeManager.h"
 #include "UiMetrics.h"
 #include "UiPalette.h"
@@ -23,6 +26,8 @@
 #include "mPointPickerWidget.h"
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
+#include "mxr/label/mSymbolController.h"
+#include "mxr/view/CCSMRendWidget.h"
 
 #include "mMotionJointBase.h"
 #include "mMotionJointManager.h"
@@ -1685,15 +1690,213 @@ namespace MxMotionExt
         }
     }
 
+    void MotionExtendedEntityPanel::clearViewportReferenceHighlight()
+    {
+        auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+        auto* w = vm ? vm->getPreRenderWidget() : nullptr;
+        bool needRepaint = false;
+
+        if (w)
+        {
+            if (!m_highlightedJointIds.isEmpty())
+            {
+                if (auto* sc = w->GetSymbolController())
+                {
+                    std::vector<QString> hideNames;
+                    for (int jid : m_highlightedJointIds)
+                    {
+                        const QString sName = QStringLiteral("motionJoint_%1").arg(jid);
+                        if (sc->isExistSymbol(sName))
+                            hideNames.push_back(sName);
+                    }
+                    if (!hideNames.empty())
+                    {
+                        sc->setSymbolShowState(hideNames, false);
+                        sc->UpdateAllSymbol();
+                        MechMainWindow::mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport(w);
+                        needRepaint = true;
+                    }
+                }
+            }
+            if (m_hasHighlightedParts)
+            {
+                const auto prevSel = MechPreData::getPreWidgetSelectPartID(w);
+                if (!prevSel.empty())
+                {
+                    MechPreData::reducePreWidgetSelectPartID(w, prevSel);
+                    MechPreData::UpdatePreWidgetHighlight(w);
+                    needRepaint = true;
+                }
+            }
+            if (needRepaint)
+                w->updatePaint();
+        }
+        m_highlightedJointIds.clear();
+        m_hasHighlightedParts = false;
+    }
+
+    void MotionExtendedEntityPanel::updateViewportReferenceHighlight(const QJsonObject& row)
+    {
+        auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+        auto* w = vm ? vm->getPreRenderWidget() : nullptr;
+        ModelData::mModelData* md = vm ? vm->getModelData() : nullptr;
+        if (!w || !md)
+            return;
+
+        auto& rec = MotionModelStore::instance().ensure(md->getModelDataID());
+        syncRecordToDocument(md, rec);
+        const auto& doc = rec.extDoc;
+
+        QSet<int> jointIds;
+        QSet<int> bodyIds;
+
+        auto addJoint = [&](int jid) {
+            if (jid >= 0 && !doc.entity(QStringLiteral("joints"), jid).isEmpty())
+                jointIds.insert(jid);
+        };
+        auto addBody = [&](int bid) {
+            if (bid >= 0 && !doc.entity(QStringLiteral("bodies"), bid).isEmpty())
+                bodyIds.insert(bid);
+        };
+
+        if (m_collection == QLatin1String("importedMnfBodies"))
+        {
+            addBody(row.value("targetBodyId").toInt(-1));
+        }
+        else if (m_collection == QLatin1String("bodyDrives"))
+        {
+            addBody(row.value("targetBodyId").toInt(-1));
+            addBody(row.value("referenceBodyId").toInt(-1));
+        }
+        else if (m_collection == QLatin1String("softStops") || m_collection == QLatin1String("tensionCables"))
+        {
+            addBody(row.value("bodyIId").toInt(-1));
+            addBody(row.value("bodyJId").toInt(-1));
+        }
+        else if (m_collection == QLatin1String("hydraulicMotors") || m_collection == QLatin1String("electricMotors"))
+        {
+            addJoint(row.value("targetJointId").toInt(-1));
+        }
+        else if (m_collection == QLatin1String("hydraulicCylinders")
+                 || m_collection == QLatin1String("ehaActuators")
+                 || m_collection == QLatin1String("emaActuators"))
+        {
+            if (row.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+            {
+                addJoint(row.value("targetJointId").toInt(-1));
+            }
+            else
+            {
+                addBody(row.value("bodyIId").toInt(-1));
+                addBody(row.value("bodyJId").toInt(-1));
+            }
+        }
+        else if (m_collection == QLatin1String("hydraulicComponents")
+                 && row.value("componentType").toString() == QLatin1String("PortConnection"))
+        {
+            const bool isMotor = row.value("actuatorType").toString(QStringLiteral("Cylinder")) == QLatin1String("Motor");
+            const int actId = row.value("actuatorId").toInt(-1);
+            const QJsonObject act = doc.entity(isMotor ? QStringLiteral("hydraulicMotors") : QStringLiteral("hydraulicCylinders"), actId);
+            if (!act.isEmpty())
+            {
+                if (isMotor || act.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                    addJoint(act.value("targetJointId").toInt(-1));
+                else
+                {
+                    addBody(act.value("bodyIId").toInt(-1));
+                    addBody(act.value("bodyJId").toInt(-1));
+                }
+            }
+        }
+        else if (m_collection == QLatin1String("inverters"))
+        {
+            for (const char* actCol : {"electricMotors", "ehaActuators", "emaActuators"})
+            {
+                for (const auto& v : doc.collection(QLatin1String(actCol)))
+                {
+                    const auto o = v.toObject();
+                    if (o.value("controlMode").toString() == QLatin1String("ExternalInverter")
+                        && o.value("inverterId").toInt(-1) == m_entityId)
+                    {
+                        if (QLatin1String(actCol) == QLatin1String("electricMotors")
+                            || o.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                            addJoint(o.value("targetJointId").toInt(-1));
+                        else
+                        {
+                            addBody(o.value("bodyIId").toInt(-1));
+                            addBody(o.value("bodyJId").toInt(-1));
+                        }
+                    }
+                }
+            }
+        }
+
+        if (auto* sc = w->GetSymbolController())
+        {
+            std::vector<QString> toHide;
+            for (int oldId : m_highlightedJointIds)
+            {
+                if (!jointIds.contains(oldId))
+                {
+                    const QString sName = QStringLiteral("motionJoint_%1").arg(oldId);
+                    if (sc->isExistSymbol(sName))
+                        toHide.push_back(sName);
+                }
+            }
+            if (!toHide.empty())
+                sc->setSymbolShowState(toHide, false);
+
+            std::vector<QString> toShow;
+            for (int jid : jointIds)
+            {
+                MechMainWindow::mMotionJointSymbolHelper::ensureJointSymbolByData(sc, rec.joints.getData(jid), w);
+                const QString sName = QStringLiteral("motionJoint_%1").arg(jid);
+                if (sc->isExistSymbol(sName))
+                    toShow.push_back(sName);
+            }
+            if (!toShow.empty())
+                sc->setSymbolShowState(toShow, true);
+
+            if (!toHide.empty() || !toShow.empty())
+            {
+                sc->UpdateAllSymbol();
+                MechMainWindow::mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport(w);
+            }
+        }
+        m_highlightedJointIds = jointIds;
+
+        const auto prevSel = MechPreData::getPreWidgetSelectPartID(w);
+        if (!prevSel.empty())
+            MechPreData::reducePreWidgetSelectPartID(w, prevSel);
+
+        std::set<int> partSet;
+        for (int bid : bodyIds)
+        {
+            const auto pSet = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part);
+            partSet.insert(pSet.begin(), pSet.end());
+            for (int pid : doc.bodyPartBindings.value(bid))
+                if (pid > 0) partSet.insert(pid);
+        }
+        if (!partSet.empty())
+        {
+            MechPreData::addPreWidgetSelectPartID(w, std::vector<int>(partSet.begin(), partSet.end()));
+            m_hasHighlightedParts = true;
+        }
+        else
+        {
+            m_hasHighlightedParts = false;
+        }
+        MechPreData::UpdatePreWidgetHighlight(w);
+        w->updatePaint();
+    }
+
     void MotionExtendedEntityPanel::uneditExtendedPanel()
     {
         if (m_collection == QLatin1String("importedMnfBodies"))
         {
             mMotionFlexBridge::clearFlexBodyPreview();
-            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
-                if (vm->getPreRenderWidget())
-                    vm->getPreRenderWidget()->updatePaint();
         }
+        clearViewportReferenceHighlight();
         setEditing(false);
         clearPickersAndWidgets();
         m_collection.clear();
@@ -1771,12 +1974,9 @@ namespace MxMotionExt
                                        .arg(nJointBindings);
 
             auto* baseSec = new FoldSection(QStringLiteral("基础信息"), m_bodyContainer);
-            auto* nameEdit = new QLineEdit(row.value("name").toString(), baseSec);
-            nameEdit->setToolTip(mnfTip);
-            baseSec->addRow(new PanelLabel(QStringLiteral("名称:")), nameEdit);
 
             auto* bodyCombo = new QComboBox(baseSec);
-            bodyCombo->setToolTip(QStringLiteral("选择承载该 MNF 柔性体的可动运动体；启用时同运动体的自动柔性体自动停用"));
+            bodyCombo->setToolTip(QStringLiteral("选择承载该 MNF 柔性体的可动运动体；启用时同运动体的自动柔性体自动停用\n") + mnfTip);
             bodyCombo->addItem(QStringLiteral("未选择"), -1);
             for (const auto& bv : doc.collection("bodies")) {
                 const auto b = bv.toObject();
@@ -1839,11 +2039,12 @@ namespace MxMotionExt
             bodyLayout->addWidget(poseSec);
 
             const int bindId = m_entityId;
-            auto refreshPreview = [bindId]() {
+            auto refreshPreview = [this, bindId]() {
                 ModelData::mModelData* liveMd = nullptr;
-                if (currentSyncedRecord(&liveMd) && liveMd) {
+                if (auto* liveRec = currentSyncedRecord(&liveMd); liveRec && liveMd) {
                     if (!mMotionFlexBridge::previewMnfBodyMesh(liveMd, bindId, QStringLiteral("__flex_preview__")))
                         mMotionFlexBridge::clearFlexBodyPreview();
+                    updateViewportReferenceHighlight(liveRec->extDoc.entity(QStringLiteral("importedMnfBodies"), bindId));
                     if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
                         if (vm->getPreRenderWidget())
                             vm->getPreRenderWidget()->updatePaint();
@@ -1914,41 +2115,6 @@ namespace MxMotionExt
                 openEditEntity(QStringLiteral("importedMnfBodies"), bindId);
             });
 
-            auto lastSavedName = std::make_shared<QString>(row.value("name").toString());
-            connect(nameEdit, &QLineEdit::editingFinished, m_bodyContainer, [this, nameEdit, lastSavedName] {
-                const QString trimmed = nameEdit->text().trimmed();
-                if (trimmed.isEmpty())
-                {
-                    nameEdit->setText(*lastSavedName);
-                    return;
-                }
-                if (trimmed == *lastSavedName)
-                    return;
-                ModelData::mModelData* liveMd = nullptr;
-                auto* liveRec = currentSyncedRecord(&liveMd);
-                if (!liveRec)
-                    return;
-                const QString col = m_collection;
-                const int eid = m_entityId;
-                if (hasDuplicateExtendedName(liveRec->extDoc, col, trimmed, eid))
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(
-                        motionDialogParent(this),
-                        QStringLiteral("名称冲突"),
-                        QStringLiteral("已存在同名对象“%1”，请使用其他名称。").arg(trimmed));
-                    nameEdit->setText(*lastSavedName);
-                    return;
-                }
-                *lastSavedName = trimmed;
-                auto next = liveRec->extDoc.entity(col, eid);
-                if (next.isEmpty())
-                    return;
-                next.insert("name", trimmed);
-                upsertExtendedEntity(liveMd, *liveRec, col, next);
-                emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(col, eid, false);
-                emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
-            });
-
             refreshPreview();
             return;
         }
@@ -1983,53 +2149,18 @@ namespace MxMotionExt
             });
         }
 
-        // 名称与启用区
+        // 启用状态区（对象命名统一在模型树中管理，面板不再重复摆放名称输入行）
+        if (row.contains("enabled"))
         {
             auto* baseSec = addSec(QStringLiteral("基本信息"));
-            auto* nameEdit = new QLineEdit(row.value("name").toString(), baseSec);
-            baseSec->addRow(new PanelLabel(QStringLiteral("名称:")), nameEdit);
-            readers->insert("name", [nameEdit, savedRow] {
-                const QString t = nameEdit->text().trimmed();
-                return t.isEmpty() ? savedRow->value("name").toString() : t;
-            });
-            connect(nameEdit, &QLineEdit::editingFinished, m_bodyContainer, [this, nameEdit, savedRow, commitLive] {
-                const QString prevName = savedRow->value("name").toString();
-                const QString trimmed = nameEdit->text().trimmed();
-                if (trimmed.isEmpty())
-                {
-                    nameEdit->setText(prevName);
-                    return;
-                }
-                if (trimmed != prevName)
-                {
-                    ModelData::mModelData* liveMd = nullptr;
-                    if (auto* liveRec = currentSyncedRecord(&liveMd))
-                    {
-                        if (hasDuplicateExtendedName(liveRec->extDoc, m_collection, trimmed, m_entityId))
-                        {
-                            MechMainWindow::mFramelessMessageBox::warning(
-                                motionDialogParent(this),
-                                QStringLiteral("名称冲突"),
-                                QStringLiteral("已存在同名对象“%1”，请使用其他名称。").arg(trimmed));
-                            nameEdit->setText(prevName);
-                            return;
-                        }
-                    }
-                }
+            auto* enChk = new QCheckBox(QStringLiteral("参与求解计算"), baseSec);
+            enChk->setChecked(row.value("enabled").toBool(true));
+            baseSec->addRow(enChk);
+            readers->insert("enabled", [enChk] { return enChk->isChecked(); });
+            connect(enChk, &QCheckBox::toggled, m_bodyContainer, [commitLive](bool) {
                 if (*commitLive)
                     (*commitLive)();
             });
-            if (row.contains("enabled"))
-            {
-                auto* enChk = new QCheckBox(QStringLiteral("参与求解计算"), baseSec);
-                enChk->setChecked(row.value("enabled").toBool(true));
-                baseSec->addRow(enChk);
-                readers->insert("enabled", [enChk] { return enChk->isChecked(); });
-                connect(enChk, &QCheckBox::toggled, m_bodyContainer, [commitLive](bool) {
-                    if (*commitLive)
-                        (*commitLive)();
-                });
-            }
         }
 
         const auto addCalcField = [&](QFormLayout* target, const QString& key, const QString& label, const QString& unit = {}, bool positive = false) {
@@ -3020,12 +3151,15 @@ namespace MxMotionExt
 
         *refreshMpSummary = refreshCheckAndSummary;
 
-        *commitLive = [savedRow, readers, colCopy, eidCopy, refreshCheckAndSummary] {
+        *commitLive = [this, savedRow, readers, colCopy, eidCopy, refreshCheckAndSummary] {
             ModelData::mModelData* liveMd = nullptr;
             auto* liveRec = currentSyncedRecord(&liveMd);
             if (!liveRec)
                 return;
             QJsonObject next = *savedRow;
+            const QJsonObject curInDoc = liveRec->extDoc.entity(colCopy, eidCopy);
+            if (!curInDoc.isEmpty() && curInDoc.contains(QStringLiteral("name")))
+                next.insert(QStringLiteral("name"), curInDoc.value(QStringLiteral("name")));
             for (auto it = readers->begin(); it != readers->end(); ++it)
             {
                 try { next.insert(it.key(), it.value()()); }
@@ -3034,11 +3168,13 @@ namespace MxMotionExt
             *savedRow = next;
             upsertExtendedEntity(liveMd, *liveRec, colCopy, next);
             refreshCheckAndSummary();
+            updateViewportReferenceHighlight(next);
             emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(colCopy, eidCopy, false);
             emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
         };
 
         refreshCheckAndSummary();
+        updateViewportReferenceHighlight(*savedRow);
 
         for (auto* cb : m_bodyContainer->findChildren<QComboBox*>())
         {

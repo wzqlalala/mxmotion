@@ -15,12 +15,18 @@
 #include <QMdiSubWindow>
 #include <QVBoxLayout>
 #include <set>
+#include <vector>
+
+namespace MxFunctions {
+    class mCalcLineEdit;
+}
 
 namespace MechMotionData {
     class mMotionAutoFlex;
 }
 
 class QProcess;
+class QJsonObject;
 
 namespace MechMainWindow { class mPickWidgetController; }
 
@@ -43,13 +49,14 @@ namespace MechMainWindow {
         * 防悬垂——面板刷新链读已释放对象是未定义行为（衬套删除崩溃同源）
         */
         void onMotionAutoFlexDataAboutToBeDestroyed(int id = -1);
+        mPickWidgetController* attachPickController() const { return m_attachPickWidget; }
 
 
     private:
         void updateUIFromData();
         void refreshBodyList();
         void refreshMaterialList();
-        void launchMnfSolver(const QString& mxPath);   //【MNF 一键】mx→结构求解器→mnf
+        void launchMnfSolver(const QString& mxPath, const QJsonObject& original, const QJsonObject& definition);   //【MNF 一键】mx→结构求解器→mnf
         //【附着节点】拾取控件读写：控件中全局节点 ID 集合 / ID 列表回显控件
         std::set<int> attachNodeIdsFromWidget() const;
         void showAttachNodesInWidget(const std::vector<int>& globalIds);
@@ -57,6 +64,10 @@ namespace MechMainWindow {
         //结果（全局 ID 平铺）回显控件并写回数据对象；outGlobalIds 返回供调用方
         bool autoAttachFromJoints(std::vector<int>& outGlobalIds);
         void setupDampingUI();
+        void updateTargetBodyHighlight(int bodyId);
+        void clearTargetBodyHighlight();
+        void enterAttachNodePickMode();
+        void exitAttachNodePickMode(bool restorePreview);
 
         void connectSig();
         void disconnectSig();
@@ -91,14 +102,14 @@ namespace MechMainWindow {
         QCheckBox* m_chkEnabled;
 
         // 网格参数
-        QDoubleSpinBox* m_spbElementSize;
+        MxFunctions::mCalcLineEdit* m_spbElementSize = nullptr;
         QComboBox* m_cmbMeshType;
         QDoubleSpinBox* m_spbMinElementSize;
         QCheckBox* m_chkCurvatureRefinement;
 
         // 模态分析参数
         QSpinBox* m_spbModeCount;
-        QDoubleSpinBox* m_spbFreqCutoff;
+        MxFunctions::mCalcLineEdit* m_spbFreqCutoff = nullptr;
         QComboBox* m_cmbSolverType;
         QDoubleSpinBox* m_spbFreqLower;
         QDoubleSpinBox* m_spbFreqUpper;
@@ -107,7 +118,7 @@ namespace MechMainWindow {
         // 界面连接参数
         QComboBox* m_cmbConnectionType;
         QLineEdit* m_edtInterfaceDofs;
-        QDoubleSpinBox* m_spbConnectionRadius;
+        MxFunctions::mCalcLineEdit* m_spbConnectionRadius = nullptr;
 
         // 输出控制
         QCheckBox* m_chkOutputModeShapes;
@@ -136,6 +147,9 @@ namespace MechMainWindow {
         double m_mnfModalDampingRatio = 0.02;
         QString m_mnfPreferredName;
         bool m_userToggledEnabled = false;
+        bool m_inAttachNodePickMode = false;
+        std::set<int> m_tempHiddenGeoParts;
+        std::set<int> m_tempShownMeshParts;
     };
 
 }

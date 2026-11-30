@@ -8,6 +8,8 @@
 #include <QVector>
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -45,13 +47,69 @@ void writeIntList(QTextStream& out, const std::vector<int>& vals, int perLine)
     out << "\r\n";
 }
 
+// MxSim 的 D3T4 要求正雅可比。旧工程和重新剖分的网格可能使用相反的节点绕序。
+bool orderedTetrahedra(const mMotionFlexBridge::FlexInput& in,
+                       std::vector<std::array<int, 4>>& result, QString* err)
+{
+    std::vector<std::array<double, 3>> nodes(in.nodeCoords.size() / 3);
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        for (size_t axis = 0; axis < 3; ++axis) {
+            const double value = in.nodeCoords[3 * i + axis];
+            if (!std::isfinite(value)) {
+                if (err) *err = QStringLiteral("节点 %1 的坐标不是有限值。").arg(i + 1);
+                return false;
+            }
+            // 按实际写出的七位小数检查，避免原始坐标不同的点舍入后重合。
+            nodes[i][axis] = fmtNode(value).toDouble();
+        }
+    }
+
+    result.resize(in.tetIds.size() / 4);
+    for (size_t i = 0; i < result.size(); ++i) {
+        auto& tet = result[i];
+        std::copy_n(in.tetIds.begin() + 4 * i, 4, tet.begin());
+        for (int node : tet) {
+            if (node < 0 || static_cast<size_t>(node) >= nodes.size()) {
+                if (err) *err = QStringLiteral("四面体单元 %1 含有越界的节点索引 %2。").arg(i + 1).arg(node);
+                return false;
+            }
+        }
+        std::array<std::array<double, 3>, 3> edges;
+        double scale = 0;
+        for (size_t j = 0; j < 3; ++j) {
+            for (size_t axis = 0; axis < 3; ++axis) {
+                edges[j][axis] = nodes[tet[j + 1]][axis] - nodes[tet[0]][axis];
+                scale = std::max(scale, std::abs(edges[j][axis]));
+            }
+        }
+        if (scale > 0) {
+            for (auto& edge : edges)
+                for (auto& component : edge)
+                    component /= scale;
+        }
+        const auto& a = edges[0];
+        const auto& b = edges[1];
+        const auto& c = edges[2];
+        const double det = a[0] * (b[1] * c[2] - b[2] * c[1])
+                         + a[1] * (b[2] * c[0] - b[0] * c[2])
+                         + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        if (!std::isfinite(det) || std::abs(det) <= 32 * std::numeric_limits<double>::epsilon()) {
+            if (err) *err = QStringLiteral("四面体单元 %1 在导出精度下退化，无法写入 D3T4。").arg(i + 1);
+            return false;
+        }
+        if (det < 0)
+            std::swap(tet[1], tet[2]);
+    }
+    return true;
+}
+
 }  // namespace
 
-bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err)
+static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err, bool supplementSmallGroups)
 {
     const int nNodes = (int)(in.nodeCoords.size() / 3);
     const int nTets = (int)(in.tetIds.size() / 4);
-    if (nNodes < 4 || nTets < 1) {
+    if (nNodes < 4 || nTets < 1 || in.nodeCoords.size() % 3 != 0 || in.tetIds.size() % 4 != 0) {
         if (err) *err = QString::fromUtf8("体网格不可用（节点 %1 / 单元 %2）").arg(nNodes).arg(nTets);
         return false;
     }
@@ -63,6 +121,10 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         if (err) *err = QString::fromUtf8("材料属性无效（E=%1, rho=%2）").arg(in.E).arg(in.rho);
         return false;
     }
+
+    std::vector<std::array<int, 4>> exportTets;
+    if (!orderedTetrahedra(in, exportTets, err))
+        return false;
 
     QFile file(mxPath);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
@@ -144,7 +206,7 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         }
         // 护栏：D3T4 实体节点仅有 3 个平动自由度，RBE2 约束 6 自由度至少需要 4 个不共面从节点；
         // 粗网格下若组内节点不足 4 个，自动补齐距主节点最近的未占用网格节点，杜绝 CMS 奇异产生 NaN
-        if (group.size() < 4 && nNodes >= 4) {
+        if (supplementSmallGroups && group.size() < 4 && nNodes >= 4) {
             std::vector<std::pair<double, int>> cands;
             cands.reserve(nNodes);
             for (int i = 0; i < nNodes; ++i) {
@@ -198,10 +260,10 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
     out << "*element, type = D3T4, part = \"part1\", section = \"Property1\"\r\n";
     for (int t = 0; t < nTets; ++t) {
         out << (t + 1) << ", "
-            << nodeId(in.tetIds[4 * t]) << ", "
-            << nodeId(in.tetIds[4 * t + 1]) << ", "
-            << nodeId(in.tetIds[4 * t + 2]) << ", "
-            << nodeId(in.tetIds[4 * t + 3]) << "\r\n";
+            << nodeId(exportTets[t][0]) << ", "
+            << nodeId(exportTets[t][1]) << ", "
+            << nodeId(exportTets[t][2]) << ", "
+            << nodeId(exportTets[t][3]) << "\r\n";
     }
     out << "\r\n";
 
@@ -254,6 +316,16 @@ bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
     out << "*end*\r\n";
     file.close();
     return true;
+}
+
+bool exportMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err)
+{
+    return writeMx(in, mxPath, err, true);
+}
+
+bool exportPreparedMxForMnf(const mMotionFlexBridge::FlexInput& in, const QString& mxPath, QString* err)
+{
+    return writeMx(in, mxPath, err, false);
 }
 
 }  // namespace mMotionFlexMxExport

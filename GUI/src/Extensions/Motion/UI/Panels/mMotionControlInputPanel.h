@@ -77,8 +77,8 @@ namespace MechMainWindow
 		QTableWidget* m_tableCurve;
 
 		// 时间范围
-		QDoubleSpinBox* m_spbTimeStart;
-		QDoubleSpinBox* m_spbTimeEnd;
+		MxFunctions::mCalcLineEdit* m_spbTimeStart;
+		MxFunctions::mCalcLineEdit* m_spbTimeEnd;
 
 		// 数据对象
 		MechMotionData::mMotionControlInput* m_data = nullptr;

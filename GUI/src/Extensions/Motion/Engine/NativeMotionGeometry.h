@@ -5,15 +5,31 @@
 #include <QByteArray>
 #include <QStringList>
 
+#include <array>
 #include <map>
 
 namespace MotionOcc {
+
+struct DetectedContactPrimitive {
+    enum class Kind { None, Sphere, Box };
+    Kind kind = Kind::None;
+    std::array<double, 3> localCenter{0.0, 0.0, 0.0};
+    double radius = 0.0;
+    std::array<double, 3> halfExtents{0.0, 0.0, 0.0};
+    // Row-major 3x3 world-aligned basis [u0 | u1 | u2]: R(r, c) = localRot[3*r + c]
+    std::array<double, 9> localRot{
+        1.0, 0.0, 0.0,
+        0.0, 1.0, 0.0,
+        0.0, 0.0, 1.0};
+    double minHalfThickness = 0.0;
+};
 
 struct NativeTriangleMesh {
     std::vector<double> nodes;
     std::vector<int> triangles;
     std::vector<int> boundaryEdges;
     std::vector<double> boundaryInward;
+    DetectedContactPrimitive primitive;
 };
 
 struct NativeCurveGeometry {
@@ -47,6 +63,9 @@ struct NativeFlexGeometry {
     QByteArray sourceBrep; // Snapshot for automatic tetra meshing in worker thread.
     QString meshWorkerPath;
 };
+
+// 计算离线缩减和在线动力学共用的附着节点组。
+std::vector<std::vector<int>> resolveFlexAttachmentGroups(const NativeFlexGeometry& source, QStringList& diagnostics);
 
 struct NativeMotionGeometry {
     QStringList diagnostics;

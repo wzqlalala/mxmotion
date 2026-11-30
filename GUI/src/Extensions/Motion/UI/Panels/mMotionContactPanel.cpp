@@ -98,29 +98,27 @@ namespace MechMainWindow
         FoldSection* foldParams = new FoldSection("基本参数", this);
 
         m_spbStiffness = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbStiffness->setExpression("0");
+        m_spbStiffness->setExpression("100000");
         m_spbStiffness->setUnit(QStringLiteral("N/mm"));
         foldParams->addRow(new PanelLabel("刚度:"), m_spbStiffness);
 
         m_spbForceExponent = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbForceExponent->setExpression("2.0");
-        // IMPACT 力律指数（NX/Adams 语义）：法向力 F = K*δ^指数 - 阻尼项；
-        // NX 常用 1.5，默认取数据类缺省 2.0
-        m_spbForceExponent->setToolTip(QStringLiteral("IMPACT 法向力指数：F = K·δ^n，NX 常用 1.5"));
+        m_spbForceExponent->setExpression("1.5");
+        // IMPACT 力律指数（NX/Adams 语义）：法向力 F = K*δ^指数 - 阻尼项；默认 Hertz 指数 1.5
+        m_spbForceExponent->setToolTip(QStringLiteral("IMPACT 法向力指数：F = K·δ^n，默认 Hertz 接触指数 1.5"));
         foldParams->addRow(new PanelLabel("力指数:"), m_spbForceExponent);
 
         m_spbMaterialDamping = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbMaterialDamping->setExpression("0");
+        m_spbMaterialDamping->setExpression("0.05");
         m_spbMaterialDamping->setUnit(QStringLiteral("N·s/mm"));
         foldParams->addRow(new PanelLabel("材料阻尼:"), m_spbMaterialDamping);
 
         m_spbPenetrationDepth = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbPenetrationDepth->setExpression("0");
+        m_spbPenetrationDepth->setExpression("0.1");
         m_spbPenetrationDepth->setUnit(QStringLiteral("mm"));
-        // 最大穿透深度（NX/Adams IMPACT 语义）：阻尼达到全值的穿透深度，
-        // 不是零力死区，也不限制穿透量；未填时求解按引擎默认 0.0254
+        // 最大穿透深度（NX/Adams IMPACT 语义）：阻尼达到全值的穿透深度
         m_spbPenetrationDepth->setToolTip(QStringLiteral(
-            "阻尼达到全值的穿透深度（NX/Adams IMPACT 语义），非零力死区；未填时按引擎默认 0.0254"));
+            "阻尼达到全值的穿透深度（NX/Adams IMPACT 语义），非零力死区；默认 0.1 mm"));
         foldParams->addRow(new PanelLabel("穿透深度:"), m_spbPenetrationDepth);
 
         m_mainLayout->addWidget(foldParams);
@@ -317,6 +315,12 @@ namespace MechMainWindow
         m_motionContactData->setContactType(type);
         m_motionContactData->setName(MxMotionExt::mxMotionModel(getCVM->getModelData())->createNameByType(Physical_MotionContact, "接触"));
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionContact>(m_motionContactData);
+
+        refreshBodyComboBoxes();
+        updateUIFromData();
+        updateFrictionVisibility();
+        updateActionFacetVisibility();
+        updateBaseFacetVisibility();
 
         emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionContactSig(true, m_motionContactData->getId());
         connectSig();

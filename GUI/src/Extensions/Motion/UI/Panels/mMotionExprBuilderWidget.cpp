@@ -6,6 +6,7 @@
 #include "motion/functions/Function_Expr.h"
 
 #include "mCurveWindow.h"
+#include "mFoldSection.h"
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
 #include "mModelData.h"
@@ -17,6 +18,7 @@
 #include <QVBoxLayout>
 #include <QSignalBlocker>
 #include <QTextCursor>
+#include <QTimer>
 
 #include <vector>
 
@@ -66,12 +68,31 @@ namespace MechMainWindow
         }
     }
 
+    namespace {
+        void notifyParentFoldSections(QWidget* self)
+        {
+            if (!self)
+                return;
+            auto refreshNow = [w = QPointer<QWidget>(self)]() {
+                if (!w)
+                    return;
+                for (QWidget* p = w->parentWidget(); p != nullptr; p = p->parentWidget())
+                {
+                    if (auto* fold = qobject_cast<FoldSection*>(p))
+                        fold->refreshLayout();
+                }
+            };
+            refreshNow();
+            QTimer::singleShot(0, self, refreshNow);
+        }
+    }
+
     mMotionExprBuilderWidget::mMotionExprBuilderWidget(QWidget* parent)
         : QWidget(parent)
     {
         QVBoxLayout* mainLay = new QVBoxLayout(this);
-        mainLay->setContentsMargins(0, 0, 0, 0);
-        mainLay->setSpacing(2);
+        mainLay->setContentsMargins(0, 0, 0, 4);
+        mainLay->setSpacing(3);
 
         // ---- 表达式编辑区 ----
         m_edit = new QPlainTextEdit();
@@ -198,6 +219,7 @@ namespace MechMainWindow
         if (text.isEmpty()) {
             m_lblStatus->setStyleSheet(errQss);
             m_lblStatus->setText(QStringLiteral("表达式为空"));
+            notifyParentFoldSections(this);
             return;
         }
         motion::MotionFunction_Expr f(text.toStdString());
@@ -210,6 +232,7 @@ namespace MechMainWindow
             m_lblStatus->setStyleSheet(errQss);
             m_lblStatus->setText(QString::fromStdString(f.GetCompileError()));
         }
+        notifyParentFoldSections(this);
     }
 
     void mMotionExprBuilderWidget::slotValidate()
@@ -222,6 +245,7 @@ namespace MechMainWindow
         if (text.isEmpty()) {
             m_lblStatus->setStyleSheet(errQss);
             m_lblStatus->setText(QStringLiteral("表达式为空"));
+            notifyParentFoldSections(this);
             return;
         }
         motion::MotionFunction_Expr f(text.toStdString());
@@ -237,6 +261,7 @@ namespace MechMainWindow
             m_lblStatus->setStyleSheet(errQss);
             m_lblStatus->setText(QString::fromStdString(f.GetCompileError()));
         }
+        notifyParentFoldSections(this);
     }
 
     void mMotionExprBuilderWidget::insertAtCursor(const QString& text, int cursorBackOffset)

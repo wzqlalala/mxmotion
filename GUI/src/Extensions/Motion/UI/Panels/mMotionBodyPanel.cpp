@@ -758,16 +758,12 @@ namespace MechMainWindow
             m_lastPickPartData = partIds;
             if (auto* w = getCVM->getPreRenderWidget())
             {
-                if (auto* hc = w->getHighlightController())
-                {
-                    hc->updateHighlightGeoModel(w->getSelectionContainer()->getGeoSelectData(), mxr::HighStyle::PartALLFeatures);
-                    hc->updateHighlightMeshData(w->getSelectionContainer()->getMeshSelectData(), mxr::HighStyle::PartALLFeatures);
-                }
+                MechPreData::UpdatePreWidgetHighlight(w);
                 w->updatePaint();
             }
         }
 
-        // 拾取会话选择集同步：先断开拾取信号防重入，操作选择集并按三维实体全特征高亮，最后重连并更新基准
+        // 拾取会话选择集同步：先断开拾取信号防重入，操作选择集并按标准包围盒高亮，最后重连并更新基准
         void mMotionBodyPanel::highlightPart(std::vector<int> ids)
         {
             if (!getCVM || !getCVM->getPreRenderWidget() || ids.empty())
@@ -778,11 +774,6 @@ namespace MechMainWindow
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             MechPreData::addPreWidgetSelectPartID(w, ids);
             MechPreData::UpdatePreWidgetHighlight(w);
-            if (auto* hc = w->getHighlightController())
-            {
-                hc->updateHighlightGeoModel(w->getSelectionContainer()->getGeoSelectData(), mxr::HighStyle::PartALLFeatures);
-                hc->updateHighlightMeshData(w->getSelectionContainer()->getMeshSelectData(), mxr::HighStyle::PartALLFeatures);
-            }
             w->updatePaint();
 
             conn_geo = connect(w->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);
@@ -799,11 +790,6 @@ namespace MechMainWindow
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             MechPreData::reducePreWidgetSelectPartID(w, ids);
             MechPreData::UpdatePreWidgetHighlight(w);
-            if (auto* hc = w->getHighlightController())
-            {
-                hc->updateHighlightGeoModel(w->getSelectionContainer()->getGeoSelectData(), mxr::HighStyle::PartALLFeatures);
-                hc->updateHighlightMeshData(w->getSelectionContainer()->getMeshSelectData(), mxr::HighStyle::PartALLFeatures);
-            }
             w->updatePaint();
 
             conn_geo = connect(w->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);

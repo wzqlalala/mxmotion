@@ -18,6 +18,11 @@ namespace MxMotionExt
                                  QString& error,
                                  const std::function<void(const QString&)>& log = {});
 
+    // 导出按面板未提交的参数准备快照，成功后才写回该网格。
+    bool prepareAutoFlexDefinition(ModelData::mModelData* model, const MotionOcc::NativeMotionDocument& document,
+                                   const QJsonObject& definition, MotionOcc::NativeMotionInput& input, QString& error,
+                                   const std::function<void(const QString&)>& log = {});
+
     // 准备单个自动柔性体的网格与几何输入（供模态检查器实时预览真实特征频率与振型）
     MX_EXT_MOTION_EXPORT bool prepareSingleAutoFlexInput(ModelData::mModelData* model,
                                     MotionModelRecord& rec,

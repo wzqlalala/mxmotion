@@ -70,6 +70,7 @@ class AnalyticContactHistory final : public motion::MotionContactContainer::Repo
     struct Pair {
         int id;
         double normal = 0.0;
+        double subStepPeak = 0.0;
         std::vector<double> history;
     };
     using Model=motion::collision::MotionCollisionModel;
@@ -99,77 +100,174 @@ public:
         return true;
     }
 
-    bool install(NativeMotionSystem& system, const NativeMotionDocument& document)
+    bool install(NativeMotionSystem& system,
+                 const NativeMotionInput& input,
+                 const std::set<int>& upgradedCadContactIds)
     {
+        const auto& document = input.document;
+        std::map<int, Vector3d> bodyCenters;
+        for (const auto& pb : input.bodies)
+            bodyCenters[pb.body.id] = pb.properties.centerMm;
+
         std::map<int,QJsonObject> shapes;
+        bool anyFriction = false;
+        bool hasExplicitAnalytic = false;
         const auto contacts=document.collection("contacts");
         for (const auto& value:contacts) {
             const auto row=value.toObject();
-            if (!row.value("enabled").toBool(true) || !row.contains("analyticContact")) continue;
-            const auto options=row.value("analyticContact").toObject();
+            if (!row.value("enabled").toBool(true)) continue;
+            const int cid = row.value("id").toInt();
+            const bool isExplicit = row.contains("analyticContact");
+            const bool isUpgradedCad = !isExplicit && upgradedCadContactIds.count(cid) != 0;
+            if (!isExplicit && !isUpgradedCad) continue;
+
             const auto a=row.value("actionBodyId").toInt(-1), b=row.value("baseBodyId").toInt(-1);
-            if (a==b || !pairs.emplace(std::minmax(a,b),Pair{row.value("id").toInt()}).second)
+            if (a==b || !pairs.emplace(std::minmax(a,b),Pair{cid}).second)
                 fail(QStringLiteral("解析接触需要两个不同的运动体，且同一对运动体只能配置一次。"));
-            auto material=motion_types::make_shared<motion::MotionMaterialSurfaceSMC>();
-            material->SetKn(row.value("stiffness").toDouble()*1000);
-            material->SetKt(options.value("tangentialStiffness").toDouble()*1000);
-            material->SetGn(options.value("normalDampingRate").toDouble());
-            material->SetGt(options.value("tangentialDampingRate").toDouble());
-            const bool friction=row.value("frictionEnabled").toBool();
-            material->SetSfriction(friction?row.value("staticFriction").toDouble():0);
-            material->SetKfriction(friction?row.value("dynamicFriction").toDouble():0);
-            QJsonObject materialKey{
-                {"Kn",material->GetKn()},{"Kt",material->GetKt()},
-                {"Gn",material->GetGn()},{"Gt",material->GetGt()},
-                {"muS",material->GetSfriction()},{"muK",material->GetKfriction()},
-                {"margin",options.value("collisionMargin").toDouble()}};
-            const auto add=[&](int id,const QJsonObject& shape) {
-                const auto existing=shapes.find(id);
-                QJsonObject definition=materialKey;
-                definition.insert("shape",shape);
-                if (existing!=shapes.end()) {
-                    if (existing->second!=definition)
-                        fail(QStringLiteral("共享运动体的解析接触形状与材料设置须一致。"));
-                    return;
-                }
-                const auto body=std::dynamic_pointer_cast<motion::MotionBody>(system.SearchBody(bodyKey(id).c_str()));
-                if (!body) fail(QStringLiteral("解析接触只能用于刚体。"));
-                const auto model=body->GetCollisionModel();
-                const auto center=body->TransformPointParentToLocal(vector(shape.value("center")));
-                const double margin=options.value("collisionMargin").toDouble();
-                model->ClearModel();
-                model->SetSafeMargin(margin);
-                model->SetEnvelope(margin);
-                bool built=false;
-                if (shape.value("kind").toString()=="Sphere") {
-                    built=model->AddSphere(material,shape.value("radius").toDouble(),center);
-                } else {
-                    const auto size=vector(shape.value("size"))*.5;
-                    // 输入盒轴沿初始世界坐标系，随后随运动体姿态转动。
-                    built=model->AddBox(material,size.x(),size.y(),size.z(),center,
-                        motion::MotionMatrix33<>(body->GetRot().GetConjugate()));
-                }
-                if (!built) fail(QStringLiteral("创建解析接触形状失败。"));
-                model->BuildModel();
-                body->SetCollide(true);
-                bodies.emplace(model.get(),id);
-                shapes.emplace(id,std::move(definition));
-            };
-            add(a,options.value("actionShape").toObject());
-            add(b,options.value("baseShape").toObject());
+
+            if (isExplicit) {
+                hasExplicitAnalytic = true;
+                const auto options=row.value("analyticContact").toObject();
+                auto material=motion_types::make_shared<motion::MotionMaterialSurfaceSMC>();
+                material->SetKn(row.value("stiffness").toDouble()*1000);
+                material->SetKt(options.value("tangentialStiffness").toDouble()*1000);
+                material->SetGn(options.value("normalDampingRate").toDouble());
+                material->SetGt(options.value("tangentialDampingRate").toDouble());
+                const bool friction=row.value("frictionEnabled").toBool();
+                anyFriction = anyFriction || friction;
+                material->SetSfriction(friction?row.value("staticFriction").toDouble():0);
+                material->SetKfriction(friction?row.value("dynamicFriction").toDouble():0);
+                QJsonObject materialKey{
+                    {"Kn",material->GetKn()},{"Kt",material->GetKt()},
+                    {"Gn",material->GetGn()},{"Gt",material->GetGt()},
+                    {"muS",material->GetSfriction()},{"muK",material->GetKfriction()},
+                    {"margin",options.value("collisionMargin").toDouble()}};
+                const auto add=[&](int id,const QJsonObject& shape) {
+                    const auto existing=shapes.find(id);
+                    QJsonObject definition=materialKey;
+                    definition.insert("shape",shape);
+                    if (existing!=shapes.end()) {
+                        if (existing->second!=definition)
+                            fail(QStringLiteral("共享运动体的解析接触形状与材料设置须一致。"));
+                        return;
+                    }
+                    const auto body=std::dynamic_pointer_cast<motion::MotionBody>(system.SearchBody(bodyKey(id).c_str()));
+                    if (!body) fail(QStringLiteral("解析接触只能用于刚体。"));
+                    const auto model=body->GetCollisionModel();
+                    const auto center=body->TransformPointParentToLocal(vector(shape.value("center")));
+                    const double margin=options.value("collisionMargin").toDouble();
+                    model->ClearModel();
+                    model->SetSafeMargin(margin);
+                    model->SetEnvelope(margin);
+                    bool built=false;
+                    if (shape.value("kind").toString()=="Sphere") {
+                        built=model->AddSphere(material,shape.value("radius").toDouble(),center);
+                    } else {
+                        const auto size=vector(shape.value("size"))*.5;
+                        // 输入盒轴沿初始世界坐标系，随后随运动体姿态转动。
+                        built=model->AddBox(material,size.x(),size.y(),size.z(),center,
+                            motion::MotionMatrix33<>(body->GetRot().GetConjugate()));
+                    }
+                    if (!built) fail(QStringLiteral("创建解析接触形状失败。"));
+                    model->BuildModel();
+                    body->SetCollide(true);
+                    bodies.emplace(model.get(),id);
+                    shapes.emplace(id,std::move(definition));
+                };
+                add(a,options.value("actionShape").toObject());
+                add(b,options.value("baseShape").toObject());
+            } else {
+                const double kRaw = row.value("stiffness").toDouble(100000.0);
+                const double kUse = (kRaw > 0.0) ? kRaw : 100000.0;
+                const double cUse = std::max(0.0, row.value("materialDamping").toDouble(0.05));
+                const double eRaw = row.value("forceExponent").toDouble(1.5);
+                const double eUse = (eRaw > 0.0) ? eRaw : 1.5;
+                const double dRaw = row.value("penetrationDepth").toDouble(0.1);
+                const double dUse = (dRaw > 0.0) ? dRaw : 0.1;
+                const bool friction = row.value("frictionEnabled").toBool(false);
+                anyFriction = anyFriction || friction;
+                const double muS = friction ? std::max(0.0, row.value("staticFriction").toDouble(0.3)) : 0.0;
+                const double muK = friction ? std::max(0.0, row.value("dynamicFriction").toDouble(0.2)) : 0.0;
+
+                auto material = motion_types::make_shared<motion::MotionMaterialSurfaceSMC>();
+                material->SetImpactNormalLaw(kUse * 1000.0, cUse * 1000.0, eUse, dUse);
+                material->SetKn(static_cast<float>(kUse * 1000.0));
+                material->SetKt(friction ? static_cast<float>(0.25 * kUse * 1000.0) : 0.0f);
+                material->SetGn(static_cast<float>(cUse * 1000.0));
+                material->SetGt(friction ? static_cast<float>(cUse * 1000.0) : 0.0f);
+                material->SetSfriction(static_cast<float>(muS));
+                material->SetKfriction(static_cast<float>(muK));
+
+                QJsonObject materialKey{
+                    {"mode", "cadImpact"},
+                    {"K", kUse}, {"C", cUse}, {"e", eUse}, {"d", dUse},
+                    {"muS", muS}, {"muK", muK}};
+
+                const auto addCadPrim = [&](int id) {
+                    const auto existing = shapes.find(id);
+                    if (existing != shapes.end())
+                        return;
+                    const auto body = std::dynamic_pointer_cast<motion::MotionBody>(system.SearchBody(bodyKey(id).c_str()));
+                    if (!body) fail(QStringLiteral("接触体不是有效刚体。"));
+                    const auto& prim = input.geometry->bodyMeshes.at(id).primitive;
+                    const auto& cm = bodyCenters.at(id);
+                    const Vec worldCenter(cm[0] + prim.localCenter[0],
+                                          cm[1] + prim.localCenter[1],
+                                          cm[2] + prim.localCenter[2]);
+                    const Vec localCenter = body->TransformPointParentToLocal(worldCenter);
+                    const auto model = body->GetCollisionModel();
+                    model->ClearModel();
+                    bool built = false;
+                    if (prim.kind == DetectedContactPrimitive::Kind::Sphere) {
+                        const double env = std::clamp(0.05 * prim.radius, 0.02, 0.5);
+                        model->SetSafeMargin(prim.radius);
+                        model->SetEnvelope(env);
+                        built = model->AddSphere(material, prim.radius, localCenter);
+                    } else {
+                        const double minH = std::min({prim.halfExtents[0], prim.halfExtents[1], prim.halfExtents[2]});
+                        const double env = std::clamp(0.1 * minH, 0.02, 0.5);
+                        model->SetSafeMargin(std::min(0.2 * minH, 0.5));
+                        model->SetEnvelope(env);
+                        motion::MotionMatrix33<> worldRot;
+                        for (int r = 0; r < 3; ++r)
+                            for (int c = 0; c < 3; ++c)
+                                worldRot(r, c) = prim.localRot[3 * r + c];
+                        const motion::MotionMatrix33<> localRot =
+                            motion::MotionMatrix33<>(body->GetRot().GetConjugate()) * worldRot;
+                        built = model->AddBox(material, prim.halfExtents[0], prim.halfExtents[1], prim.halfExtents[2],
+                                              localCenter, localRot);
+                    }
+                    if (!built) fail(QStringLiteral("创建 CAD 解析接触形状失败。"));
+                    model->BuildModel();
+                    body->SetCollide(true);
+                    bodies.emplace(model.get(), id);
+                    shapes.emplace(id, materialKey);
+                };
+                addCadPrim(a);
+                addCadPrim(b);
+            }
         }
         if (pairs.empty()) return false;
-        // 接触模型是系统级设置，校验阶段已禁止与 CAD/面片接触混用。
         system.UseMaterialProperties(false);
         system.SetContactForceModel(motion::MotionSystemSMC::Hooke);
         return true;
+    }
+
+    void sampleSubstep(const std::shared_ptr<AnalyticContactHistory>& self, NativeMotionSystem& system)
+    {
+        for (auto& [key,pair]:pairs) pair.normal = 0.0;
+        system.GetContactContainer()->ReportAllContacts(self);
+        for (auto& [key,pair]:pairs) pair.subStepPeak = std::max(pair.subStepPeak, pair.normal);
     }
 
     void sample(const std::shared_ptr<AnalyticContactHistory>& self, NativeMotionSystem& system)
     {
         for (auto& [key,pair]:pairs) pair.normal=0.0;
         system.GetContactContainer()->ReportAllContacts(self);
-        for (auto& [key,pair]:pairs) pair.history.push_back(pair.normal);
+        for (auto& [key,pair]:pairs) {
+            pair.history.push_back(std::max(pair.normal, pair.subStepPeak));
+            pair.subStepPeak = 0.0;
+        }
     }
 
     void transfer(RigidResult& result)
@@ -808,6 +906,108 @@ public:
     }
 };
 
+class ContactAdaptiveTimestepper final : public motion::MotionTimestepperNewmark {
+public:
+    ContactAdaptiveTimestepper(NativeMotionSystem* sys,
+                               const motion::MotionTimestepperNewmark& configured,
+                               double minHalfThicknessMm,
+                               bool hasAnalyticImpact,
+                               std::shared_ptr<AnalyticContactHistory> contactHistory = nullptr)
+        : motion::MotionTimestepperNewmark(configured)
+        , m_sys(sys)
+        , m_minHalfThick(std::clamp(minHalfThicknessMm, 0.5, 50.0))
+        , m_hasAnalyticImpact(hasAnalyticImpact)
+        , m_contactHistory(std::move(contactHistory))
+    {
+        SetGammaBeta(0.52, 0.27);
+        SetModifiedNewton(false);
+        SetMaxiters(15);
+        SetAbsTolerances(1e-2, 1e-4);
+    }
+
+    void Advance(double outputInterval) override
+    {
+        if (!m_sys || !(outputInterval > 0.0)) {
+            motion::MotionTimestepperNewmark::Advance(outputInterval);
+            return;
+        }
+        const double gAcc = m_sys->Get_G_acc().Length();
+        double remaining = outputInterval;
+        int fineTouchdownSteps = 0;
+        int guard = 0;
+        while (remaining > 1e-12 && guard++ < 16384) {
+            m_sys->ComputeCollisions();
+            m_sys->Setup();
+            m_sys->Update(false);
+            m_sys->prepareStaticDescriptor();
+
+            const bool inContact = (m_sys->GetNcontacts() > 0);
+            double vMax = 0.0;
+            for (const auto& b : m_sys->Get_bodylist()) {
+                if (b && !b->GetBodyFixed() && b->IsActive() && b->GetCollide())
+                    vMax = std::max(vMax, b->GetPos_dt().Length());
+            }
+            const bool highSpeedOrAnalytic = m_hasAnalyticImpact || (vMax > 250.0);
+            const double contactCap = highSpeedOrAnalytic ? 2.5e-5 : 2.5e-4;
+            const double vBound = vMax + gAcc * std::min(remaining, 0.002);
+            const double hTunnel = (vBound > 1.0) ? (0.20 * m_minHalfThick / vBound) : remaining;
+
+            double sub = remaining;
+            if (fineTouchdownSteps > 0) {
+                sub = std::min(remaining, 1.0e-5);
+            } else if (inContact) {
+                sub = std::min(remaining, contactCap);
+            } else {
+                const double hFree = (vBound * remaining > 0.20 * m_minHalfThick || (m_hasAnalyticImpact && outputInterval >= 0.002))
+                                         ? 0.0005
+                                         : remaining;
+                sub = std::min({remaining, hFree, std::max(contactCap, hTunnel)});
+            }
+
+            const bool canRollbackTouchdown = (!inContact && fineTouchdownSteps == 0 && highSpeedOrAnalytic && sub > 2.5e-5);
+            motion::MotionState xSave;
+            motion::MotionStateDelta vSave, aSave;
+            motion::MotionVectorDynamic<> lSave;
+            double tSave = 0.0;
+            if (canRollbackTouchdown) {
+                m_sys->StateSetup(xSave, vSave, aSave);
+                lSave.setZero(m_sys->GetNconstr());
+                m_sys->StateGather(xSave, vSave, tSave);
+                m_sys->StateGatherAcceleration(aSave);
+                m_sys->StateGatherReactions(lSave);
+            }
+
+            motion::MotionTimestepperNewmark::Advance(sub);
+
+            if (canRollbackTouchdown) {
+                m_sys->ComputeCollisions();
+                if (m_sys->GetNcontacts() > 0) {
+                    // 自由飞行步内发生首次接触：回滚至接触前状态并以 10 μs 细步精确捕获碰撞起始时刻，杜绝无阻自由切入导致的虚假能量注入
+                    m_sys->StateScatter(xSave, vSave, tSave, true);
+                    m_sys->StateScatterAcceleration(aSave);
+                    m_sys->StateScatterReactions(lSave);
+                    fineTouchdownSteps = std::max(2, static_cast<int>(std::ceil(sub / 1.0e-5)));
+                    continue;
+                }
+            }
+
+            if (fineTouchdownSteps > 0)
+                --fineTouchdownSteps;
+            if (m_contactHistory && m_sys->GetNcontacts() > 0)
+                m_contactHistory->sampleSubstep(m_contactHistory, *m_sys);
+            remaining -= sub;
+            if (remaining <= 128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, outputInterval))
+                break;
+        }
+    }
+
+private:
+    NativeMotionSystem* m_sys = nullptr;
+    double m_minHalfThick = 5.0;
+    bool m_hasAnalyticImpact = false;
+    std::shared_ptr<AnalyticContactHistory> m_contactHistory;
+};
+
 class Assembly {
 public:
     Assembly(NativeMotionSystem& system,const NativeMotionInput& source,motion::SimulationConfig config)
@@ -822,6 +1022,8 @@ public:
         return std::move(importedFlex);
     }
     bool hasMnfHubs() const { return !mnfHubs.empty(); }
+    const std::set<int>& upgradedContactIds() const { return m_upgradedContactIds; }
+    double minContactHalfThickness() const { return m_minContactHalfThickness; }
     const std::map<int, std::string>& bodyDriveTargetOverrides() const { return m_bodyDriveTargetHubs; }
     const std::map<int, std::string>& bodyDriveRefOverrides() const { return m_bodyDriveRefHubs; }
     void configureRuntimeDirections()
@@ -908,6 +1110,8 @@ private:
     std::map<int,std::string> m_bodyDriveTargetHubs;
     std::map<int,std::string> m_bodyDriveRefHubs;
     std::map<int,std::string> m_vectorForcePartOverrides;
+    std::set<int> m_upgradedContactIds;
+    double m_minContactHalfThickness = 50.0;
     std::vector<NativeFlexRuntime> importedFlex;
 
     void readImportedDefinitions()
@@ -1372,18 +1576,101 @@ private:
     }
     void contacts()
     {
+        std::set<int> flexBodyIds;
+        for (const auto& fb : in.geometry->flexBodies)
+            flexBodyIds.insert(fb.bodyId);
+
+        bool hasExplicitAnalytic = false;
+        std::map<int, QJsonObject> primBodyMat;
+        std::set<int> meshContactBodies;
+        std::set<std::pair<int, int>> seenPrimPairs;
+        std::set<int> candidateUpgrades;
+
+        for (const auto& value : in.document.collection("contacts")) {
+            const auto o = value.toObject();
+            if (!active(o)) continue;
+            if (o.contains("analyticContact")) {
+                hasExplicitAnalytic = true;
+                const auto opt = o.value("analyticContact").toObject();
+                for (const char* end : {"actionShape", "baseShape"}) {
+                    const auto sh = opt.value(QLatin1String(end)).toObject();
+                    if (sh.value("kind").toString() == "Sphere")
+                        m_minContactHalfThickness = std::min(m_minContactHalfThickness, std::max(0.5, sh.value("radius").toDouble(10.0)));
+                    else {
+                        const auto sz = vector(sh.value("size"), Vec(20, 20, 20));
+                        m_minContactHalfThickness = std::min(m_minContactHalfThickness, std::max(0.5, 0.5 * std::min({sz.x(), sz.y(), sz.z()})));
+                    }
+                }
+                continue;
+            }
+            const int cid = o.value("id").toInt();
+            const int a = o.value("actionBodyId").toInt(-1), b = o.value("baseBodyId").toInt(-1);
+            if (in.geometry->bodyMeshes.count(a))
+                m_minContactHalfThickness = std::min(m_minContactHalfThickness, std::max(0.5, in.geometry->bodyMeshes.at(a).primitive.minHalfThickness));
+            if (in.geometry->bodyMeshes.count(b))
+                m_minContactHalfThickness = std::min(m_minContactHalfThickness, std::max(0.5, in.geometry->bodyMeshes.at(b).primitive.minHalfThickness));
+
+            const bool canPrim = !hasExplicitAnalytic && a >= 0 && b >= 0 && a != b
+                && !importedDefinitions.count(a) && !importedDefinitions.count(b)
+                && !flexBodyIds.count(a) && !flexBodyIds.count(b)
+                && in.geometry->bodyMeshes.count(a) && in.geometry->bodyMeshes.count(b)
+                && in.geometry->bodyMeshes.at(a).primitive.kind != DetectedContactPrimitive::Kind::None
+                && in.geometry->bodyMeshes.at(b).primitive.kind != DetectedContactPrimitive::Kind::None
+                && seenPrimPairs.insert(std::minmax(a, b)).second;
+
+            if (canPrim) {
+                QJsonObject mKey{
+                    {"k", o.value("stiffness").toDouble(100000.0)},
+                    {"c", o.value("materialDamping").toDouble(0.05)},
+                    {"e", o.value("forceExponent").toDouble(1.5)},
+                    {"d", o.value("penetrationDepth").toDouble(0.1)},
+                    {"f", o.value("frictionEnabled").toBool(false)},
+                    {"s", o.value("staticFriction").toDouble(0.3)},
+                    {"dk", o.value("dynamicFriction").toDouble(0.2)}};
+                bool matCompat = true;
+                for (int bid : {a, b}) {
+                    auto it = primBodyMat.find(bid);
+                    if (it != primBodyMat.end() && it->second != mKey)
+                        matCompat = false;
+                }
+                if (matCompat) {
+                    primBodyMat[a] = mKey;
+                    primBodyMat[b] = mKey;
+                    candidateUpgrades.insert(cid);
+                    continue;
+                }
+            }
+            meshContactBodies.insert(a);
+            meshContactBodies.insert(b);
+        }
+
+        if (!hasExplicitAnalytic) {
+            for (const auto& value : in.document.collection("contacts")) {
+                const auto o = value.toObject();
+                const int cid = o.value("id").toInt();
+                if (!candidateUpgrades.count(cid)) continue;
+                const int a = o.value("actionBodyId").toInt(-1), b = o.value("baseBodyId").toInt(-1);
+                if (!meshContactBodies.count(a) && !meshContactBodies.count(b))
+                    m_upgradedContactIds.insert(cid);
+            }
+        }
+
         for(const auto& value:in.document.collection("contacts")){
-            const auto o=value.toObject();if(!active(o)||o.contains("analyticContact"))continue;motion::adams_contact_struct c;
+            const auto o=value.toObject();
+            if(!active(o)||o.contains("analyticContact")||m_upgradedContactIds.count(o.value("id").toInt()))continue;
+            motion::adams_contact_struct c;
             const int a=o.value("actionBodyId").toInt(-1),b=o.value("baseBodyId").toInt(-1);
             if (importedDefinitions.count(a) || importedDefinitions.count(b)) fail("导入的 MNF 柔性体暂不支持接触。");
             c.id=key(o.value("id").toInt());c.body_I=bodyKey(a);c.body_J=bodyKey(b);
             c.is_static_I=s.parts_map.at(c.body_I).fixed;c.is_static_J=s.parts_map.at(c.body_J).fixed;
             c.is_convex_I=o.value("useConvexHullAction").toBool();c.is_convex_J=o.value("useConvexHullBase").toBool();
             motion::utils::ApplyContactFrictionSettings(c,o.value("frictionEnabled").toBool(),o.value("staticFriction").toDouble(.3),o.value("dynamicFriction").toDouble(.3));
-            // Original mMotionSolverThread treats an unset/zero full-damping
-            // depth as 0.0254 mm. This is a damping ramp, not a penetration cap.
-            const double depth=o.value("penetrationDepth").toDouble(.0254);
-            motion::utils::ApplyImpactContactSettings(c,o.value("stiffness").toDouble()*1000,o.value("materialDamping").toDouble()*1000,o.value("forceExponent").toDouble(1.5),depth>0?depth:.0254);
+            const double depth=o.value("penetrationDepth").toDouble(.1);
+            const double kRaw = o.value("stiffness").toDouble(100000.0);
+            const double kUse = (kRaw > 0.0) ? kRaw : 100000.0;
+            const double cUse = std::max(0.0, o.value("materialDamping").toDouble(0.05));
+            const double eRaw = o.value("forceExponent").toDouble(1.5);
+            motion::utils::ApplyImpactContactSettings(c, kUse*1000, cUse*1000, eRaw > 0.0 ? eRaw : 1.5, depth>0?depth:.1);
             const auto& ma=in.geometry->bodyMeshes.at(a);const auto& mb=in.geometry->bodyMeshes.at(b);
             c.nodes_I=ma.nodes;c.elems_I=ma.triangles;c.nodes_J=mb.nodes;c.elems_J=mb.triangles;c.has_nodes_I=c.has_elems_I=c.has_nodes_J=c.has_elems_J=true;s.contacts_map.emplace(c.id,c);
         }
@@ -1576,6 +1863,15 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
             if(numeric)system.nativeMotors.emplace(id,motor);
         }
         system.Set_G_acc(Vec(input.scenario.gravityMS2[0]*1000,input.scenario.gravityMS2[1]*1000,input.scenario.gravityMS2[2]*1000));
+        bool hasExplicitAnalyticContacts = false;
+        for (const auto& cv : input.document.collection("contacts")) {
+            const auto co = cv.toObject();
+            if (active(co) && co.contains("analyticContact")) { hasExplicitAnalyticContacts = true; break; }
+        }
+        const bool hasAny3DContact = !system.contacts_map.empty()
+                                     || !assembly.upgradedContactIds().empty()
+                                     || hasExplicitAnalyticContacts;
+
         if (hasMnf) {
             // 旧工程继续使用 HHT。运动方案可以显式选用面向闭环机构的线性化积分。
             config.use_preset=false;
@@ -1607,10 +1903,18 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
                     && config.solver.type != motion::MotionSolver::Type::GMRES)
                     config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
             }
+        } else if (hasAny3DContact && config.use_preset) {
+            // 三维接触默认采用二阶低数值耗散 Newmark(γ=0.52, β=0.27) + 刚性接触切线块 + 稀疏 QR，避免一阶隐式欧拉抹平反弹能量及自适应 HHT 在单边折点处缩步卡死
+            system.SetStiffContact(true);
+            config.use_preset = false;
+            config.integrator.type = motion::MotionTimestepper::Type::NEWMARK;
+            config.integrator.max_iters = 15;
+            config.integrator.tol = 1e-2;
+            config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
         }
         system.InitSolver(config);
         const auto contactHistory=std::make_shared<AnalyticContactHistory>();
-        const bool analyticContacts=contactHistory->install(system,input.document);
+        const bool analyticContacts=contactHistory->install(system, input, assembly.upgradedContactIds());
         if (analyticContacts) system.GetCollisionSystem()->RegisterBroadphaseCallback(contactHistory);
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
@@ -1631,6 +1935,9 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
             const auto hht = std::dynamic_pointer_cast<motion::MotionTimestepperHHT>(system.GetTimestepper());
             if (!hht) fail("MNF 动力学需要 HHT 积分器。");
             system.SetTimestepper(std::make_shared<ImportedMnfTimestepper>(*hht));
+        } else if (hasAny3DContact && !hasMnf) {
+            if (const auto nm = std::dynamic_pointer_cast<motion::MotionTimestepperNewmark>(system.GetTimestepper()))
+                system.SetTimestepper(std::make_shared<ContactAdaptiveTimestepper>(&system, *nm, assembly.minContactHalfThickness(), analyticContacts, analyticContacts ? contactHistory : nullptr));
         }
         const auto chosen=system.config.solver.type;
         const bool linearSolver=chosen==motion::MotionSolver::Type::SPARSE_LU||chosen==motion::MotionSolver::Type::SPARSE_QR||chosen==motion::MotionSolver::Type::GMRES||chosen==motion::MotionSolver::Type::MINRES||chosen==motion::MotionSolver::Type::BICGSTAB;

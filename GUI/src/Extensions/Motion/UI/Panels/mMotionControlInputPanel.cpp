@@ -114,8 +114,12 @@ namespace MechMainWindow
 
         // ==================== 时间范围 ====================
         FoldSection* foldTime = new FoldSection("时间范围", this);
-        m_spbTimeStart = new QDoubleSpinBox(); m_spbTimeStart->setRange(0, 1e9); m_spbTimeStart->setDecimals(4); m_spbTimeStart->setButtonSymbols(QAbstractSpinBox::NoButtons); m_spbTimeStart->setSuffix(" s");
-        m_spbTimeEnd   = new QDoubleSpinBox(); m_spbTimeEnd->setRange(0, 1e9);   m_spbTimeEnd->setDecimals(4);   m_spbTimeEnd->setButtonSymbols(QAbstractSpinBox::NoButtons); m_spbTimeEnd->setSuffix(" s");
+        m_spbTimeStart = new MxFunctions::mCalcLineEdit("0", MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
+        m_spbTimeStart->setNonNegative(true);
+        m_spbTimeStart->setUnit(QStringLiteral("s"));
+        m_spbTimeEnd   = new MxFunctions::mCalcLineEdit("1", MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
+        m_spbTimeEnd->setNonNegative(true);
+        m_spbTimeEnd->setUnit(QStringLiteral("s"));
         foldTime->addRow(new PanelLabel("开始时间:"), m_spbTimeStart);
         foldTime->addRow(new PanelLabel("结束时间:"), m_spbTimeEnd);
         m_mainLayout->addWidget(foldTime);
@@ -169,8 +173,8 @@ namespace MechMainWindow
         connect(m_spbCubicB, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, writeBack);
         connect(m_spbCubicC, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, writeBack);
         connect(m_spbCubicD, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, writeBack);
-        connect(m_spbTimeStart, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, writeBack);
-        connect(m_spbTimeEnd, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, writeBack);
+        connect(m_spbTimeStart, &QLineEdit::editingFinished, this, [this] { writeParamsToData(); });
+        connect(m_spbTimeEnd, &QLineEdit::editingFinished, this, [this] { writeParamsToData(); });
         connect(m_tableCurve, &QTableWidget::itemChanged, this, [this](QTableWidgetItem*) {
             if (!m_blockTableSignal) writeParamsToData();
         });
@@ -258,8 +262,8 @@ namespace MechMainWindow
             break;
         }
         }
-        m_data->setTimeStart(m_spbTimeStart->value());
-        m_data->setTimeEnd(m_spbTimeEnd->value());
+        m_data->setTimeStart(std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbTimeStart, m_data->getTimeStart())));
+        m_data->setTimeEnd(std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbTimeEnd, m_data->getTimeEnd())));
     }
 
     void mMotionControlInputPanel::restoreUIFromData()
@@ -305,8 +309,8 @@ namespace MechMainWindow
         m_spbCubicC->setValue(coeffAt(2));
         m_spbCubicD->setValue(coeffAt(3));
 
-        m_spbTimeStart->setValue(m_data->getTimeStart());
-        m_spbTimeEnd->setValue(m_data->getTimeEnd());
+        m_spbTimeStart->setExpression(QString::number(m_data->getTimeStart(), 'g', 12));
+        m_spbTimeEnd->setExpression(QString::number(m_data->getTimeEnd(), 'g', 12));
 
         m_tableCurve->setRowCount(0);
         const auto& pts = m_data->getCurvePoints();

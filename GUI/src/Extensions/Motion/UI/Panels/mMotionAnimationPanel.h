@@ -118,7 +118,7 @@ namespace MechMainWindow
         void hideFlexDeformLegend();
         //【刚柔耦合】计算柔体全程最大变形（随整体位移/弹性变形口径计算，供统一色标上限与数值格式选择）
         static double computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
-                                        bool totalDispMode = false,
+                                        int contourRef = 1,
                                         const QVector<double>& weights = QVector<double>());
 
 	private slots:

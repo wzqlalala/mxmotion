@@ -14,6 +14,7 @@
 #include "MotionSolverController.h"
 #include "MotionTreeIcons.h"
 #include "MotionWorkbenchSignals.h"
+#include "NativeMotionTypedPanels.h"
 #include "mMotionCouplingBase.h"
 #include "mMotionCouplingGear.h"
 #include "mMotionCouplingGearRack.h"
@@ -235,15 +236,459 @@ namespace MxMotionExt
             return iconResPath("BrowserTree/motion.png");
         }
 
-        MechPreData::mTreeItem* makeItem(int modelID, int rawTreeType, const QString& text, int phyID, const QString& iconPath)
+        MechPreData::mTreeItem* makeItem(int modelID,
+                                         int rawTreeType,
+                                         const QString& text,
+                                         int phyID,
+                                         const QString& iconPath,
+                                         decltype(MxFunctions::Tree_Yes) status = MxFunctions::Tree_Yes)
         {
             return new MechPreData::mTreeItem(
                 modelID,
                 static_cast<MxFunctions::BrowserTreeType>(rawTreeType),
                 text,
                 phyID,
-                MxFunctions::Tree_Yes,
+                status,
                 iconPath);
+        }
+
+        int childTreeTypeForCollection(const QString& col)
+        {
+            if (col == QLatin1String("bodies")) return MxFunctions::Motion_MovingBodyChildItem;
+            if (col == QLatin1String("autoFlexBodies")) return MxFunctions::Motion_AutoFlexChildItem;
+            if (col == QLatin1String("importedMnfBodies")) return ExtTree_MnfFlexChild;
+            if (col == QLatin1String("joints")) return MxFunctions::Motion_ConnectorChildItem;
+            if (col == QLatin1String("couplings")) return MxFunctions::Motion_CouplingChildItem;
+            if (col == QLatin1String("drives")) return MxFunctions::Motion_DriveChildItem;
+            if (col == QLatin1String("bodyDrives")) return ExtTree_BodyDriveChild;
+            if (col == QLatin1String("springs")) return MxFunctions::Motion_SpringChildItem;
+            if (col == QLatin1String("vectorForces") || col == QLatin1String("scalarForces")
+                || col == QLatin1String("scalarTorques") || col == QLatin1String("threePointForces")
+                || col == QLatin1String("threePointTorques"))
+                return MxFunctions::Motion_LiYuanChildItem;
+            if (col == QLatin1String("softStops")) return ExtTree_SoftStopChild;
+            if (col == QLatin1String("tensionCables")) return ExtTree_TensionCableChild;
+            if (col == QLatin1String("contacts")) return MxFunctions::Motion_ContactChildItem;
+            if (col == QLatin1String("markers")) return MxFunctions::Motion_MarkerChildItem;
+            if (col == QLatin1String("sensors")) return MxFunctions::Motion_SensorChildItem;
+            if (col == QLatin1String("controllers")) return MxFunctions::Motion_ControllerChildItem;
+            if (col == QLatin1String("controlInputs")) return MxFunctions::Motion_ControlInputChildItem;
+            if (col == QLatin1String("scenarios")) return MxFunctions::Motion_ScenarioChildItem;
+            if (col == QLatin1String("hydraulicCylinders")) return ExtTree_HydCylinderChild;
+            if (col == QLatin1String("hydraulicMotors")) return ExtTree_HydMotorChild;
+            if (col == QLatin1String("hydraulicNodes")) return ExtTree_HydNodeChild;
+            if (col == QLatin1String("hydraulicComponents")) return ExtTree_HydCompChild;
+            if (col == QLatin1String("electricMotors")) return ExtTree_ElecMotorChild;
+            if (col == QLatin1String("powerSupplies")) return ExtTree_PowerSupplyChild;
+            if (col == QLatin1String("inverters")) return ExtTree_InverterChild;
+            if (col == QLatin1String("ehaActuators")) return ExtTree_EhaChild;
+            if (col == QLatin1String("emaActuators")) return ExtTree_EmaChild;
+            return 0;
+        }
+
+        decltype(MxFunctions::Tree_Yes) computeMotionEntityTreeState(
+            const MotionOcc::NativeMotionDocument& doc,
+            const QString& col,
+            const QJsonObject& row)
+        {
+            const auto ok = MxFunctions::Tree_Yes;
+            const auto fail = MxFunctions::Tree_Failure;
+            if (row.isEmpty())
+                return fail;
+
+            auto hasBody = [&](int bid) {
+                return bid >= 0 && !doc.entity(QStringLiteral("bodies"), bid).isEmpty();
+            };
+            auto hasBodyOrGround = [&](int bid) {
+                return bid == -1 || hasBody(bid);
+            };
+            auto hasJoint = [&](int jid) {
+                return jid >= 0 && !doc.entity(QStringLiteral("joints"), jid).isEmpty();
+            };
+            auto hasHydNode = [&](int nid) {
+                if (nid < 0)
+                    return false;
+                const QJsonObject n = doc.entity(QStringLiteral("hydraulicNodes"), nid);
+                return !n.isEmpty() && n.value("enabled").toBool(true);
+            };
+            auto hasPortConnectionFor = [&](bool isMotor, int actId, const QString& portName) {
+                for (const auto& cv : doc.collection(QStringLiteral("hydraulicComponents")))
+                {
+                    const auto c = cv.toObject();
+                    if (!c.value("enabled").toBool(true) || c.value("componentType").toString() != QLatin1String("PortConnection"))
+                        continue;
+                    const bool cMotor = c.value("actuatorType").toString(QStringLiteral("Cylinder")) == QLatin1String("Motor");
+                    if (cMotor == isMotor && c.value("actuatorId").toInt(-1) == actId
+                        && c.value("actuatorPort").toString(QStringLiteral("A")) == portName
+                        && hasHydNode(c.value("targetNodeId").toInt(-1)))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            auto validTwoPointsMount = [&](const QJsonObject& o) {
+                const int bi = o.value("bodyIId").toInt(-1);
+                const int bj = o.value("bodyJId").toInt(-1);
+                if (bi == bj || (bi < 0 && bj < 0) || !hasBodyOrGround(bi) || !hasBodyOrGround(bj))
+                    return false;
+                if (o.value("localI").isObject() && o.value("localJ").isObject())
+                {
+                    const auto pi = o.value("localI").toObject();
+                    const auto pj = o.value("localJ").toObject();
+                    const double dx = pi.value("x").toDouble() - pj.value("x").toDouble();
+                    const double dy = pi.value("y").toDouble() - pj.value("y").toDouble();
+                    const double dz = pi.value("z").toDouble() - pj.value("z").toDouble();
+                    if (std::hypot(dx, std::hypot(dy, dz)) <= 1e-6)
+                        return false;
+                }
+                return true;
+            };
+
+            const int id = row.value("id").toInt(-1);
+
+            if (col == QLatin1String("bodies"))
+            {
+                const bool hasParts = !doc.bodyPartBindings.value(id).isEmpty();
+                const bool customMass = row.value("useCustomMass").toBool(false) && row.value("mass").toDouble(0.0) > 0.0;
+                return (hasParts || customMass) ? ok : fail;
+            }
+            if (col == QLatin1String("autoFlexBodies"))
+            {
+                const int bid = row.value("targetBodyId").toInt(-1);
+                if (!hasBody(bid) || doc.entity(QStringLiteral("bodies"), bid).value("isFixed").toBool(false))
+                    return fail;
+                const bool hasMesh = !doc.bodyPartBindings.value(bid).isEmpty()
+                                     || !row.value("meshFile").toString().isEmpty()
+                                     || !row.value("mesh").toObject().isEmpty();
+                return hasMesh ? ok : fail;
+            }
+            if (col == QLatin1String("importedMnfBodies"))
+            {
+                const int bid = row.value("targetBodyId").toInt(-1);
+                if (!hasBody(bid) || doc.entity(QStringLiteral("bodies"), bid).value("isFixed").toBool(false))
+                    return fail;
+                return !row.value("mnfFile").toString().trimmed().isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("joints"))
+            {
+                const int a = row.value("actionBodyId").toInt(-1);
+                const int b = row.value("baseBodyId").toInt(-1);
+                if (!hasBody(a) || a == b || !hasBodyOrGround(b))
+                    return fail;
+                const QString jt = row.value("jointType").toString();
+                if (jt == QLatin1String("PointOnSurface") && !hasBody(b))
+                    return fail;
+                if (jt == QLatin1String("PointOnCurve") && row.value("curveEdgeIds").toArray().isEmpty())
+                    return fail;
+                if (jt == QLatin1String("CurveOnCurve")
+                    && (row.value("curveIEdgeIds").toArray().isEmpty() || row.value("curveJEdgeIds").toArray().isEmpty()))
+                    return fail;
+                return ok;
+            }
+            if (col == QLatin1String("couplings"))
+            {
+                const int j1 = row.value("firstJointId").toInt(-1);
+                const int j2 = row.value("secondJointId").toInt(-1);
+                return (hasJoint(j1) && hasJoint(j2) && j1 != j2) ? ok : fail;
+            }
+            if (col == QLatin1String("drives"))
+            {
+                const int tj = row.value("targetJointId").toInt(-1);
+                if (!hasJoint(tj))
+                    return fail;
+                return MotionOcc::nativeTypedRecordIssue(row, QStringLiteral("drives"), doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("bodyDrives"))
+            {
+                const int tb = row.value("targetBodyId").toInt(-1);
+                const int rb = row.value("referenceBodyId").toInt(-1);
+                return (hasBody(tb) && tb != rb && hasBodyOrGround(rb)) ? ok : fail;
+            }
+            if (col == QLatin1String("springs"))
+            {
+                const QString st = row.value("springType").toString();
+                if (st == QLatin1String("BodyPoint"))
+                {
+                    if (row.contains("markerIId") || row.contains("markerJId"))
+                    {
+                        const int mi = row.value("markerIId").toInt(-1);
+                        const int mj = row.value("markerJId").toInt(-1);
+                        return (!doc.entity(QStringLiteral("markers"), mi).isEmpty()
+                                && !doc.entity(QStringLiteral("markers"), mj).isEmpty() && mi != mj) ? ok : fail;
+                    }
+                    const int bi = row.value("bodyIId").toInt(-1);
+                    const int bj = row.value("bodyJId").toInt(-1);
+                    return ((bi >= 0 || bj >= 0) && bi != bj && hasBodyOrGround(bi) && hasBodyOrGround(bj)) ? ok : fail;
+                }
+                const int jid = row.value("jointId").toInt(row.value("targetJointId").toInt(-1));
+                return hasJoint(jid) ? ok : fail;
+            }
+            if (col == QLatin1String("vectorForces"))
+            {
+                const int bid = row.value("bodyId").toInt(-1);
+                if (!hasBody(bid))
+                    return fail;
+                if (row.value("loadType").toString() == QLatin1String("Bushing"))
+                {
+                    const int baseId = row.value("baseBodyId").toInt(-1);
+                    if (bid == baseId || !hasBodyOrGround(baseId))
+                        return fail;
+                }
+                return ok;
+            }
+            if (col == QLatin1String("scalarForces") || col == QLatin1String("scalarTorques")
+                || col == QLatin1String("softStops") || col == QLatin1String("tensionCables"))
+            {
+                if (row.contains("markerIId") || row.contains("markerJId"))
+                {
+                    const int mi = row.value("markerIId").toInt(-1);
+                    const int mj = row.value("markerJId").toInt(-1);
+                    return (!doc.entity(QStringLiteral("markers"), mi).isEmpty()
+                            && !doc.entity(QStringLiteral("markers"), mj).isEmpty() && mi != mj) ? ok : fail;
+                }
+                const int bi = row.value("bodyIId").toInt(-1);
+                const int bj = row.value("bodyJId").toInt(-1);
+                return ((bi >= 0 || bj >= 0) && bi != bj && hasBodyOrGround(bi) && hasBodyOrGround(bj)) ? ok : fail;
+            }
+            if (col == QLatin1String("threePointForces") || col == QLatin1String("threePointTorques"))
+            {
+                const int bi = row.value("bodyIId").toInt(-1);
+                const int tb = row.value("targetBodyId").toInt(-1);
+                const int ob = row.value("originBodyId").toInt(-1);
+                return (hasBody(bi) && hasBodyOrGround(tb) && hasBodyOrGround(ob)) ? ok : fail;
+            }
+            if (col == QLatin1String("contacts"))
+            {
+                const int a = row.value("actionBodyId").toInt(-1);
+                const int b = row.value("baseBodyId").toInt(-1);
+                return (hasBody(a) && hasBody(b) && a != b) ? ok : fail;
+            }
+            if (col == QLatin1String("markers"))
+            {
+                return hasBodyOrGround(row.value("bodyId").toInt(-1)) ? ok : fail;
+            }
+            if (col == QLatin1String("sensors"))
+            {
+                const QString st = row.value("sensorType").toString();
+                if (st.startsWith(QLatin1String("Body")))
+                {
+                    if (!hasBody(row.value("targetBodyId").toInt(-1)))
+                        return fail;
+                }
+                else if (st == QLatin1String("JointReaction"))
+                {
+                    if (!hasJoint(row.value("targetJointId").toInt(-1)))
+                        return fail;
+                }
+                else if (st == QLatin1String("DriveActuation"))
+                {
+                    if (doc.entity(QStringLiteral("drives"), row.value("targetDriveId").toInt(-1)).isEmpty())
+                        return fail;
+                }
+                else if (st == QLatin1String("Distance"))
+                {
+                    const int ba = row.value("pointA").toObject().value("bodyId").toInt(-1);
+                    const int bb = row.value("pointB").toObject().value("bodyId").toInt(-1);
+                    if ((ba < 0 && bb < 0) || !hasBodyOrGround(ba) || !hasBodyOrGround(bb))
+                        return fail;
+                }
+                else if (st == QLatin1String("Angle"))
+                {
+                    const int ba = row.value("bodyAId").toInt(-1);
+                    const int bb = row.value("bodyBId").toInt(-1);
+                    if ((ba < 0 && bb < 0) || ba == bb || !hasBodyOrGround(ba) || !hasBodyOrGround(bb))
+                        return fail;
+                }
+                return MotionOcc::nativeTypedRecordIssue(row, QStringLiteral("sensors"), doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("controllers"))
+            {
+                if (doc.entity(QStringLiteral("drives"), row.value("targetDriveId").toInt(-1)).isEmpty())
+                    return fail;
+                return MotionOcc::nativeTypedRecordIssue(row, QStringLiteral("controllers"), doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("controlInputs") || col == QLatin1String("scenarios"))
+            {
+                return MotionOcc::nativeTypedRecordIssue(row, col, doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("hydraulicCylinders"))
+            {
+                if (row.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                {
+                    const int jid = row.value("targetJointId").toInt(-1);
+                    const QString jt = doc.entity(QStringLiteral("joints"), jid).value("jointType").toString();
+                    if (jt != QLatin1String("Translational") && jt != QLatin1String("Cylindrical"))
+                        return fail;
+                }
+                else if (!validTwoPointsMount(row))
+                {
+                    return fail;
+                }
+                if (row.value("supplyMode").toString() == QLatin1String("ExternalCircuit"))
+                {
+                    const bool okA = hasHydNode(row.value("portANodeId").toInt(-1)) || hasPortConnectionFor(false, id, QStringLiteral("A"));
+                    const bool okB = hasHydNode(row.value("portBNodeId").toInt(-1)) || hasPortConnectionFor(false, id, QStringLiteral("B"));
+                    if (!okA || !okB)
+                        return fail;
+                }
+                return MotionOcc::nativeTypedRecordIssue(row, col, doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("hydraulicMotors"))
+            {
+                const int jid = row.value("targetJointId").toInt(-1);
+                const QString jt = doc.entity(QStringLiteral("joints"), jid).value("jointType").toString();
+                if (jt != QLatin1String("Revolute") && jt != QLatin1String("Cylindrical"))
+                    return fail;
+                if (row.value("supplyMode").toString() == QLatin1String("ExternalCircuit"))
+                {
+                    const bool okA = hasHydNode(row.value("portANodeId").toInt(-1)) || hasPortConnectionFor(true, id, QStringLiteral("A"));
+                    const bool okB = hasHydNode(row.value("portBNodeId").toInt(-1)) || hasPortConnectionFor(true, id, QStringLiteral("B"));
+                    if (!okA || !okB)
+                        return fail;
+                }
+                return MotionOcc::nativeTypedRecordIssue(row, col, doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("hydraulicNodes"))
+            {
+                bool referenced = false;
+                for (const auto& cv : doc.collection(QStringLiteral("hydraulicComponents")))
+                {
+                    const auto c = cv.toObject();
+                    if (!c.value("enabled").toBool(true))
+                        continue;
+                    for (const char* k : {"inletNodeId", "outletNodeId", "suctionNodeId", "deliveryNodeId",
+                                          "portPNodeId", "portTNodeId", "portANodeId", "portBNodeId", "targetNodeId"})
+                    {
+                        if (c.value(QLatin1String(k)).toInt(-1) == id)
+                        {
+                            referenced = true;
+                            break;
+                        }
+                    }
+                    if (referenced)
+                        break;
+                }
+                if (!referenced)
+                {
+                    for (const char* actCol : {"hydraulicCylinders", "hydraulicMotors"})
+                    {
+                        for (const auto& av : doc.collection(QLatin1String(actCol)))
+                        {
+                            const auto a = av.toObject();
+                            if (!a.value("enabled").toBool(true) || a.value("supplyMode").toString() != QLatin1String("ExternalCircuit"))
+                                continue;
+                            if (a.value("portANodeId").toInt(-1) == id || a.value("portBNodeId").toInt(-1) == id)
+                            {
+                                referenced = true;
+                                break;
+                            }
+                        }
+                        if (referenced)
+                            break;
+                    }
+                }
+                return referenced ? ok : fail;
+            }
+            if (col == QLatin1String("hydraulicComponents"))
+            {
+                const QString ct = row.value("componentType").toString();
+                if (ct == QLatin1String("PortConnection"))
+                {
+                    if (!hasHydNode(row.value("targetNodeId").toInt(-1)))
+                        return fail;
+                    const bool isMot = row.value("actuatorType").toString(QStringLiteral("Cylinder")) == QLatin1String("Motor");
+                    const int aid = row.value("actuatorId").toInt(-1);
+                    const QJsonObject act = doc.entity(isMot ? QStringLiteral("hydraulicMotors") : QStringLiteral("hydraulicCylinders"), aid);
+                    return (!act.isEmpty() && act.value("enabled").toBool(true)) ? ok : fail;
+                }
+                if (ct == QLatin1String("Accumulator"))
+                    return hasHydNode(row.value("targetNodeId").toInt(-1)) ? ok : fail;
+                if (ct == QLatin1String("Pump"))
+                {
+                    const int s = row.value("suctionNodeId").toInt(-1);
+                    const int d = row.value("deliveryNodeId").toInt(-1);
+                    return (hasHydNode(s) && hasHydNode(d) && s != d) ? ok : fail;
+                }
+                if (ct == QLatin1String("DirectionalValve") || ct == QLatin1String("ServoValve"))
+                {
+                    return (hasHydNode(row.value("portPNodeId").toInt(-1))
+                            && hasHydNode(row.value("portTNodeId").toInt(-1))
+                            && hasHydNode(row.value("portANodeId").toInt(-1))
+                            && hasHydNode(row.value("portBNodeId").toInt(-1))) ? ok : fail;
+                }
+                const int inN = row.value("inletNodeId").toInt(-1);
+                const int outN = row.value("outletNodeId").toInt(-1);
+                return (hasHydNode(inN) && hasHydNode(outN) && inN != outN) ? ok : fail;
+            }
+            if (col == QLatin1String("electricMotors"))
+            {
+                const int jid = row.value("targetJointId").toInt(-1);
+                const QString jt = doc.entity(QStringLiteral("joints"), jid).value("jointType").toString();
+                if (jt != QLatin1String("Revolute") && jt != QLatin1String("Cylindrical"))
+                    return fail;
+                if (row.value("controlMode").toString() == QLatin1String("ExternalInverter"))
+                {
+                    if (doc.entity(QStringLiteral("inverters"), row.value("inverterId").toInt(-1)).isEmpty())
+                        return fail;
+                }
+                return MotionOcc::nativeTypedRecordIssue(row, col, doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("ehaActuators") || col == QLatin1String("emaActuators"))
+            {
+                if (row.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                {
+                    const int jid = row.value("targetJointId").toInt(-1);
+                    const QString jt = doc.entity(QStringLiteral("joints"), jid).value("jointType").toString();
+                    if (jt != QLatin1String("Translational") && jt != QLatin1String("Cylindrical"))
+                        return fail;
+                }
+                else if (!validTwoPointsMount(row))
+                {
+                    return fail;
+                }
+                if (row.value("controlMode").toString() == QLatin1String("ExternalInverter"))
+                {
+                    if (doc.entity(QStringLiteral("inverters"), row.value("inverterId").toInt(-1)).isEmpty())
+                        return fail;
+                }
+                return MotionOcc::nativeTypedRecordIssue(row, col, doc).isEmpty() ? ok : fail;
+            }
+            if (col == QLatin1String("inverters"))
+            {
+                const int sid = row.value("supplyId").toInt(-1);
+                if (sid >= 0 && doc.entity(QStringLiteral("powerSupplies"), sid).isEmpty())
+                    return fail;
+                bool bound = false;
+                for (const char* actCol : {"electricMotors", "ehaActuators", "emaActuators"})
+                {
+                    for (const auto& av : doc.collection(QLatin1String(actCol)))
+                    {
+                        const auto a = av.toObject();
+                        if (a.value("enabled").toBool(true)
+                            && a.value("controlMode").toString() == QLatin1String("ExternalInverter")
+                            && a.value("inverterId").toInt(-1) == id)
+                        {
+                            bound = true;
+                            break;
+                        }
+                    }
+                    if (bound)
+                        break;
+                }
+                return bound ? ok : fail;
+            }
+            if (col == QLatin1String("powerSupplies"))
+            {
+                for (const auto& iv : doc.collection(QStringLiteral("inverters")))
+                {
+                    const auto inv = iv.toObject();
+                    if (inv.value("enabled").toBool(true) && inv.value("supplyId").toInt(-1) == id)
+                        return ok;
+                }
+                return fail;
+            }
+            return ok;
         }
 
         QString collectionForChildTreeType(int treeType)
@@ -526,6 +971,48 @@ namespace MxMotionExt
                     });
             connect(bus, &MotionWorkbenchSignals::solveFinishedSig, this,
                     [this](int scenarioId, bool) { ensureScenarioResultLeavesInTree(scenarioId); });
+            connect(bus, &MotionWorkbenchSignals::selectEntityInTreeRequestedSig, this,
+                    [this](const QString& col, int id) {
+                        if (!m_lastTreeView || !m_lastTreeModel || id < 0 || QCoreApplication::closingDown())
+                            return;
+                        const int childType = MxMotionExt::childTreeTypeForCollection(col);
+                        if (childType == 0)
+                            return;
+                        mItemKey k;
+                        k._modelID = activeTreeModelId();
+                        k._treeType = childType;
+                        k._phyID = id;
+                        auto* item = m_lastTreeModel->treeItemFromKey(k);
+                        if (!item)
+                        {
+                            if (auto* md = lookupModelById(k._modelID))
+                            {
+                                m_refreshQueued = false;
+                                populateModelTree(m_lastTreeView, m_lastTreeModel, md, k._modelID);
+                                item = m_lastTreeModel->treeItemFromKey(k);
+                            }
+                        }
+                        if (!item || !m_lastTreeView->selectionModel())
+                            return;
+                        const QModelIndex srcIdx = m_lastTreeModel->indexFromItem(item);
+                        if (!srcIdx.isValid())
+                            return;
+                        QModelIndex viewIdx = srcIdx;
+                        if (auto* proxy = qobject_cast<MechPreData::mTreeProxyModel*>(m_lastTreeView->model()))
+                            viewIdx = proxy->mapFromSource(srcIdx);
+                        if (!viewIdx.isValid())
+                            return;
+                        if (viewIdx.parent().isValid())
+                            m_lastTreeView->expand(viewIdx.parent());
+                        m_lastTreeView->scrollTo(viewIdx, QAbstractItemView::PositionAtCenter);
+                        {
+                            auto* sm = m_lastTreeView->selectionModel();
+                            const QSignalBlocker blocker(sm);
+                            sm->setCurrentIndex(viewIdx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                        }
+                        if (m_lastTreeView->viewport())
+                            m_lastTreeView->viewport()->update();
+                    });
         }
 
         // 主窗口创建完成后立即接管已提前构造的初始模型树（弥补扩展加载晚于 mMechMainWindow 构造的时序）
@@ -1014,8 +1501,17 @@ namespace MxMotionExt
             case ExtTree_InverterParent:
             case ExtTree_EhaParent:
             case ExtTree_EmaParent:
+            {
+                if (symbolController && rendWidget)
+                {
+                    auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
+                    for (int id : rec.joints.getAllIDs())
+                        MechMainWindow::mMotionJointSymbolHelper::ensureJointSymbolByData(
+                            symbolController, rec.joints.getData(id), rendWidget);
+                }
                 outRibbonTabName = QStringLiteral("机电液");
                 return true;
+            }
             case ExtTree_HydCylinderChild:
             case ExtTree_HydMotorChild:
             case ExtTree_HydNodeChild:
@@ -1026,6 +1522,13 @@ namespace MxMotionExt
             case ExtTree_EhaChild:
             case ExtTree_EmaChild:
             {
+                if (symbolController && rendWidget)
+                {
+                    auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
+                    for (int id : rec.joints.getAllIDs())
+                        MechMainWindow::mMotionJointSymbolHelper::ensureJointSymbolByData(
+                            symbolController, rec.joints.getData(id), rendWidget);
+                }
                 outRibbonTabName = QStringLiteral("机电液");
                 const QString col = collectionForChildTreeType(treeType);
                 hub->openEditExtendedEntity(col, phyID);
@@ -1647,6 +2150,93 @@ namespace MxMotionExt
                 for (int id : rec.springs.getAllIDs())
                     outShowSymbols.push_back(QStringLiteral("motionSpring_%1").arg(id));
                 break;
+            case ExtTree_HydCylinderParent:
+            case ExtTree_HydMotorParent:
+            case ExtTree_ElecMotorParent:
+            case ExtTree_EhaParent:
+            case ExtTree_EmaParent:
+            {
+                ModelData::mModelData* md = lookupModelById(modelID);
+                if (md)
+                    syncRecordToDocument(md, rec);
+                const QString col = (treeType == ExtTree_HydCylinderParent) ? QStringLiteral("hydraulicCylinders")
+                                  : (treeType == ExtTree_HydMotorParent)    ? QStringLiteral("hydraulicMotors")
+                                  : (treeType == ExtTree_ElecMotorParent)   ? QStringLiteral("electricMotors")
+                                  : (treeType == ExtTree_EhaParent)         ? QStringLiteral("ehaActuators")
+                                                                            : QStringLiteral("emaActuators");
+                for (const auto& v : rec.extDoc.collection(col))
+                {
+                    const auto o = v.toObject();
+                    if (col == QLatin1String("hydraulicMotors") || col == QLatin1String("electricMotors")
+                        || o.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                    {
+                        const int jid = o.value("targetJointId").toInt(-1);
+                        if (jid >= 0)
+                            outShowSymbols.push_back(QStringLiteral("motionJoint_%1").arg(jid));
+                    }
+                }
+                break;
+            }
+            case ExtTree_HydCylinderChild:
+            case ExtTree_HydMotorChild:
+            case ExtTree_ElecMotorChild:
+            case ExtTree_EhaChild:
+            case ExtTree_EmaChild:
+            case ExtTree_HydCompChild:
+            case ExtTree_InverterChild:
+                if (phyID >= 0)
+                {
+                    ModelData::mModelData* md = lookupModelById(modelID);
+                    if (md)
+                        syncRecordToDocument(md, rec);
+                    const QString col = collectionForChildTreeType(treeType);
+                    const QJsonObject o = rec.extDoc.entity(col, phyID);
+                    if (!o.isEmpty())
+                    {
+                        if (col == QLatin1String("hydraulicMotors") || col == QLatin1String("electricMotors")
+                            || ((col == QLatin1String("hydraulicCylinders") || col == QLatin1String("ehaActuators") || col == QLatin1String("emaActuators"))
+                                && o.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint")))
+                        {
+                            const int jid = o.value("targetJointId").toInt(-1);
+                            if (jid >= 0)
+                                outShowSymbols.push_back(QStringLiteral("motionJoint_%1").arg(jid));
+                        }
+                        else if (col == QLatin1String("hydraulicComponents") && o.value("componentType").toString() == QLatin1String("PortConnection"))
+                        {
+                            const bool isMot = o.value("actuatorType").toString(QStringLiteral("Cylinder")) == QLatin1String("Motor");
+                            const QJsonObject act = rec.extDoc.entity(isMot ? QStringLiteral("hydraulicMotors") : QStringLiteral("hydraulicCylinders"),
+                                                                      o.value("actuatorId").toInt(-1));
+                            if (isMot || act.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                            {
+                                const int jid = act.value("targetJointId").toInt(-1);
+                                if (jid >= 0)
+                                    outShowSymbols.push_back(QStringLiteral("motionJoint_%1").arg(jid));
+                            }
+                        }
+                        else if (col == QLatin1String("inverters"))
+                        {
+                            for (const char* actCol : {"electricMotors", "ehaActuators", "emaActuators"})
+                            {
+                                for (const auto& av : rec.extDoc.collection(QLatin1String(actCol)))
+                                {
+                                    const auto a = av.toObject();
+                                    if (a.value("controlMode").toString() == QLatin1String("ExternalInverter")
+                                        && a.value("inverterId").toInt(-1) == phyID)
+                                    {
+                                        if (QLatin1String(actCol) == QLatin1String("electricMotors")
+                                            || a.value("mountMode").toString(QStringLiteral("Points")) == QLatin1String("Joint"))
+                                        {
+                                            const int jid = a.value("targetJointId").toInt(-1);
+                                            if (jid >= 0)
+                                                outShowSymbols.push_back(QStringLiteral("motionJoint_%1").arg(jid));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                break;
             default:
                 break;
             }
@@ -2039,6 +2629,64 @@ namespace MxMotionExt
             }
         }
 
+        void refreshAllMotionTreeStates(MechPreData::mTreeModel* treeModel,
+                                        int modelID,
+                                        const MotionOcc::NativeMotionDocument& doc)
+        {
+            if (!treeModel)
+                return;
+            const bool prevGuard = m_inTreeUpdate;
+            m_inTreeUpdate = true;
+
+            for (const auto& sp : motionGroupSpecs())
+            {
+                for (const QString& col : sp.collections)
+                {
+                    const int cType = childTreeTypeForCollection(col, sp.defaultChildType);
+                    if (cType == 0)
+                        continue;
+                    for (const auto& v : doc.collection(col))
+                    {
+                        const auto row = v.toObject();
+                        const int eid = row.value("id").toInt(-1);
+                        if (eid < 0)
+                            continue;
+                        mItemKey k;
+                        k._modelID = modelID;
+                        k._treeType = cType;
+                        k._phyID = eid;
+                        if (auto* item = treeModel->treeItemFromKey(k))
+                        {
+                            const QModelIndex idx = treeModel->indexFromItem(item);
+                            const auto st = computeMotionEntityTreeState(doc, col, row);
+                            if (idx.isValid() && idx.data(MechPreData::Roles::StatusRole).toInt() != st)
+                                treeModel->setData(idx, st, MechPreData::Roles::StatusRole);
+                        }
+                    }
+                }
+            }
+            for (const auto& v : doc.collection(QStringLiteral("scenarios")))
+            {
+                const auto row = v.toObject();
+                const int sid = row.value("id").toInt(-1);
+                if (sid < 0)
+                    continue;
+                mItemKey k;
+                k._modelID = modelID;
+                k._treeType = MxFunctions::Motion_ScenarioChildItem;
+                k._phyID = sid;
+                if (auto* item = treeModel->treeItemFromKey(k))
+                {
+                    const QModelIndex idx = treeModel->indexFromItem(item);
+                    const auto st = computeMotionEntityTreeState(doc, QStringLiteral("scenarios"), row);
+                    if (idx.isValid() && idx.data(MechPreData::Roles::StatusRole).toInt() != st)
+                        treeModel->setData(idx, st, MechPreData::Roles::StatusRole);
+                }
+            }
+
+            m_inTreeUpdate = prevGuard;
+        }
+
         // 对齐原版 mTreeView::slot_updateMotion*Tree：
         // - isCreate == true：仅在目标分组下追加单个新节点并选中，不拆除其他节点；
         // - isCreate == false：仅就地刷新现有节点的名称与图标，绝不清空重建子树（避免丢失树选中导致参数面板变白）。
@@ -2081,6 +2729,7 @@ namespace MxMotionExt
 
             const QString wantedName = row.value("name").toString();
             const QString wantedIcon = entityIconPath(matchedCol, row);
+            const auto wantedStatus = computeMotionEntityTreeState(rec.extDoc, matchedCol, row);
 
             if (isCreate && !existingItem)
             {
@@ -2091,12 +2740,13 @@ namespace MxMotionExt
                     m_inTreeUpdate = false;
                     return;
                 }
-                auto* childItem = makeItem(modelID, childType, wantedName, id, wantedIcon);
+                auto* childItem = makeItem(modelID, childType, wantedName, id, wantedIcon, wantedStatus);
                 if (childType == MxFunctions::Motion_ScenarioChildItem)
                     childItem->setCaseID(id);
                 m_lastTreeModel->appendChildren(grp, childItem);
                 if (childType == MxFunctions::Motion_ScenarioChildItem)
                     appendScenarioLeavesIfMissing(m_lastTreeModel, modelID, id, childItem);
+                refreshAllMotionTreeStates(m_lastTreeModel, modelID, rec.extDoc);
                 m_inTreeUpdate = false;
 
                 expandTreeItemInView(m_lastTreeView, m_lastTreeModel, grp);
@@ -2114,6 +2764,9 @@ namespace MxMotionExt
                         m_lastTreeModel->setData(srcIdx, wantedName, Qt::EditRole);
                     if (srcIdx.data(MechPreData::Roles::Icon2Role).toString() != wantedIcon)
                         m_lastTreeModel->setData(srcIdx, wantedIcon, MechPreData::Roles::Icon2Role);
+                    if (srcIdx.data(MechPreData::Roles::StatusRole).toInt() != wantedStatus)
+                        m_lastTreeModel->setData(srcIdx, wantedStatus, MechPreData::Roles::StatusRole);
+                    refreshAllMotionTreeStates(m_lastTreeModel, modelID, rec.extDoc);
                     m_inTreeUpdate = false;
                 }
             }
@@ -2168,13 +2821,15 @@ namespace MxMotionExt
                 }
                 else
                 {
-                    auto* childItem = makeItem(modelID, MxFunctions::Motion_MovingBodyChildItem, wantedName, id, wantedIcon);
+                    const auto st = computeMotionEntityTreeState(rec.extDoc, QStringLiteral("bodies"), row);
+                    auto* childItem = makeItem(modelID, MxFunctions::Motion_MovingBodyChildItem, wantedName, id, wantedIcon, st);
                     newChildren.push_back(childItem);
                     lastItem = childItem;
                 }
             }
             if (!newChildren.isEmpty())
                 m_lastTreeModel->appendChildren(grp, std::move(newChildren));
+            refreshAllMotionTreeStates(m_lastTreeModel, modelID, rec.extDoc);
             m_inTreeUpdate = false;
 
             expandTreeItemInView(m_lastTreeView, m_lastTreeModel, grp);
@@ -2266,7 +2921,8 @@ namespace MxMotionExt
                         const int id = row.value("id").toInt(-1);
                         if (id < 0)
                             continue;
-                        children.push_back(makeItem(modelID, actualChildType, row.value("name").toString(), id, entityIconPath(col, row)));
+                        const auto st = computeMotionEntityTreeState(doc, col, row);
+                        children.push_back(makeItem(modelID, actualChildType, row.value("name").toString(), id, entityIconPath(col, row), st));
                     }
                 }
 
@@ -2324,13 +2980,15 @@ namespace MxMotionExt
                 const int sid = row.value("id").toInt(-1);
                 if (sid < 0)
                     continue;
+                const auto st = computeMotionEntityTreeState(doc, QStringLiteral("scenarios"), row);
                 auto* scenItem = makeItem(modelID, MxFunctions::Motion_ScenarioChildItem, row.value("name").toString(), sid,
-                                          iconResPath("BrowserTree/motion_solveParentItem.png"));
+                                          iconResPath("BrowserTree/motion_solveParentItem.png"), st);
                 scenItem->setCaseID(sid);
                 treeModel->appendChildren(scenGroup, scenItem);
                 appendScenarioLeavesIfMissing(treeModel, modelID, sid, scenItem);
                 expandTreeItemInView(treeView, treeModel, scenItem);
             }
+            refreshAllMotionTreeStates(treeModel, modelID, doc);
             if (!doc.collection("scenarios").isEmpty())
                 expandTreeItemInView(treeView, treeModel, scenGroup);
             expandTreeItemInView(treeView, treeModel, modelRoot);

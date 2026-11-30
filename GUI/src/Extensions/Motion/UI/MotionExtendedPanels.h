@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 #include <functional>
 
@@ -65,11 +66,15 @@ namespace MxMotionExt
     private:
         void rebuildEditor(const QJsonObject& row, bool isCreate);
         void clearPickersAndWidgets();
+        void updateViewportReferenceHighlight(const QJsonObject& row);
+        void clearViewportReferenceHighlight();
 
         QVBoxLayout* m_outerLayout = nullptr;
         QPointer<QWidget> m_bodyContainer;
         QList<QPointer<MechMainWindow::mPointPickerWidget>> m_pointPickers;
         QList<QPointer<MechMainWindow::mDirectionSelectorWidget>> m_dirPickers;
+        QSet<int> m_highlightedJointIds;
+        bool m_hasHighlightedParts = false;
         QString m_collection;
         int m_entityId = -1;
     };

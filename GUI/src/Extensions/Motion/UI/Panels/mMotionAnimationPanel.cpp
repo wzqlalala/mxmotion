@@ -70,6 +70,8 @@
 #include <QMessageBox>
 #include <QLabel>
 #include <QCheckBox>
+#include <QSignalBlocker>
+#include <limits>
 #include <QProgressDialog>
 #include <QDateTime>
 #include <QQuaternion>
@@ -185,12 +187,12 @@ namespace MechMainWindow
             m_flexLegendShownMax = -1.0;
 #ifndef MX_MOTION_OCC_COMPAT
             if (m_motionResultData && m_flexBuiltForResult == m_motionResultData) {
-                const bool totalDisp = (m_cmbFlexContourRef->currentIndex() == 0);
+                const int contourRef = m_cmbFlexContourRef->currentIndex();
                 m_flexMaxElastic.clear();
                 for (const auto& fb : m_motionResultData->m_flexBodies) {
                     const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
                     const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
-                    m_flexMaxElastic[fb.m_bodyId] = computeMaxElastic(fb, totalDisp, w);
+                    m_flexMaxElastic[fb.m_bodyId] = computeMaxElastic(fb, contourRef, w);
                 }
             }
 #endif
@@ -297,6 +299,36 @@ namespace MechMainWindow
             m_motionResultData = nullptr;
         }
 
+#ifndef MX_MOTION_OCC_COMPAT
+        // 只有所有柔体帧都保存了 MNF 浮动参考系和节点坐标时，才可比较同一口径的局部场。
+        const auto validPose = [](const QVector<double>& p) {
+            if (p.size() < 7 || !std::all_of(p.cbegin(), p.cbegin() + 7, [](double x) { return std::isfinite(x); }))
+                return false;
+            return Eigen::Quaterniond(p[3], p[4], p[5], p[6]).squaredNorm() > 1e-24;
+        };
+        const bool allowLocal = m_motionResultData && !m_motionResultData->m_flexBodies.isEmpty() &&
+            std::all_of(m_motionResultData->m_flexBodies.cbegin(), m_motionResultData->m_flexBodies.cend(),
+                [&](const auto& b) {
+                    return b.m_nInterfaces == 0 && !b.m_nodeX0.isEmpty() && b.m_nodeX0.size() % 3 == 0 &&
+                        validPose(b.m_interfacePose0) && !b.m_frames.isEmpty() &&
+                        std::all_of(b.m_frames.cbegin(), b.m_frames.cend(), [&](const auto& f) {
+                            return validPose(f.m_interfacePose) && f.m_nodePositions.size() == b.m_nodeX0.size();
+                        });
+                });
+        {
+            QSignalBlocker block(m_cmbFlexContourRef);
+            if (allowLocal && m_cmbFlexContourRef->count() == 2)
+                m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 柔体局部变形"));
+            if (!allowLocal && m_cmbFlexContourRef->count() > 2) {
+                if (m_cmbFlexContourRef->currentIndex() == 2)
+                    m_cmbFlexContourRef->setCurrentIndex(1);
+                m_cmbFlexContourRef->removeItem(2);
+            }
+        }
+        m_cmbFlexContourRef->setToolTip(allowLocal
+            ? tr("整体位移含刚体运动。弹性变形沿用接口参考。柔体局部变形按 MNF 浮动参考系计算节点位移。")
+            : tr("整体位移含刚体运动。弹性变形扣除刚体运动。柔体局部变形需要所有柔体均有完整的 MNF 浮动参考系结果。"));
+#endif
         // 重置播放状态相关字段，确保下次进入从第 0 帧暂停态开始
         m_currentFrameIndex = 0;
         m_currentAnimTime = 0.0;
@@ -966,6 +998,41 @@ namespace MechMainWindow
         m_flexSavedPartMasks.clear();
     }
 
+    static QVector<double> mnfLocalDisplacement(const mMotionFlexBodyData& body, const mMotionFlexFrame& first,
+                                                const mMotionFlexFrame* second = nullptr, double alpha = 0.0)
+    {
+        // 分别将初始和当前节点变换到各自的浮动坐标系，再在相同材料坐标轴下插值位移矢量。
+        auto rotationToLocal = [](const QVector<double>& p) -> Eigen::Matrix3d {
+            return Eigen::Quaterniond(p[3], p[4], p[5], p[6]).normalized().conjugate().toRotationMatrix();
+        };
+        auto point = [](const QVector<double>& xyz, int index) {
+            return Eigen::Map<const Eigen::Vector3d>(xyz.constData() + 3 * index);
+        };
+        const auto r0 = rotationToLocal(body.m_interfacePose0);
+        const auto r1 = rotationToLocal(first.m_interfacePose);
+        const auto r2 = second ? rotationToLocal(second->m_interfacePose) : r1;
+        const Eigen::Vector3d p0 = point(body.m_interfacePose0, 0), p1 = point(first.m_interfacePose, 0);
+        const Eigen::Vector3d p2 = second ? Eigen::Vector3d(point(second->m_interfacePose, 0)) : p1;
+        QVector<double> values(body.m_nodeX0.size() / 3);
+        double scale = 0.0;
+        for (int i = 0; i < values.size(); ++i) {
+            const auto x0 = point(body.m_nodeX0, i);
+            const auto x1 = point(first.m_nodePositions, i);
+            const Eigen::Vector3d rest = r0 * (x0 - p0);
+            Eigen::Vector3d displacement = r1 * (x1 - p1) - rest;
+            scale = std::max({scale, x0.cwiseAbs().maxCoeff(), x1.cwiseAbs().maxCoeff()});
+            if (second) {
+                const auto x2 = point(second->m_nodePositions, i);
+                displacement = (1 - alpha) * displacement + alpha * (r2 * (x2 - p2) - rest);
+                scale = std::max(scale, x2.cwiseAbs().maxCoeff());
+            }
+            values[i] = displacement.norm();
+        }
+        if (*std::max_element(values.cbegin(), values.cend()) <= 32 * std::numeric_limits<double>::epsilon() * scale)
+            values.fill(0.0);
+        return values;
+    }
+
     static QVector<double> computeImportedMnfElasticValues(const QVector<double>& nodeX0,
                                                            const QVector<double>& pose0,
                                                            const QVector<double>& poseT,
@@ -1074,9 +1141,10 @@ namespace MechMainWindow
 
     //【刚柔耦合】全程最大变形量（按整体位移/弹性变形口径统计，供统一色标上限使用）
     double mMotionAnimationPanel::computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
-                                                    bool totalDispMode,
+                                                    int contourRef,
                                                     const QVector<double>& weights)
     {
+        const bool totalDispMode = contourRef == 0;
         const int N = fb.m_nodeX0.size() / 3;
         const int m = fb.m_nModes;
         const int K = fb.m_nInterfaces;
@@ -1131,25 +1199,24 @@ namespace MechMainWindow
         for (const auto& frame : fb.m_frames) {
             if (frame.m_nodePositions.size() != 3 * N)
                 continue;
-            QVector<QVector3D> xt(N);
-            for (int r = 0; r < N; ++r)
-                xt[r] = QVector3D(frame.m_nodePositions[3 * r], frame.m_nodePositions[3 * r + 1], frame.m_nodePositions[3 * r + 2]);
             if (totalDispMode) {
                 for (int r = 0; r < N; ++r) {
                     if (!surfMask.isEmpty() && !surfMask[r])
                         continue;
-                    const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
-                    maxE = std::max(maxE, static_cast<double>((xt[r] - x0).length()));
+                    const Eigen::Map<const Eigen::Vector3d> x0(fb.m_nodeX0.constData() + 3 * r);
+                    const Eigen::Map<const Eigen::Vector3d> xt(frame.m_nodePositions.constData() + 3 * r);
+                    maxE = std::max(maxE, (xt - x0).norm());
                 }
             } else if (isImportedMnf && frame.m_interfacePose.size() >= 7) {
-                const QVector<double> dev = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame.m_interfacePose, frame.m_nodePositions);
+                const QVector<double> dev = contourRef == 2 ? mnfLocalDisplacement(fb, frame) :
+                    computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame.m_interfacePose, frame.m_nodePositions);
                 for (int r = 0; r < N; ++r) {
                     if (!surfMask.isEmpty() && !surfMask[r])
                         continue;
                     maxE = std::max(maxE, dev[r]);
                 }
             } else {
-                const QVector<double> dev = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt, weights, nullptr);
+                const QVector<double> dev = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, frame.m_nodePositions, weights, nullptr);
                 for (int r = 0; r < dev.size(); ++r) {
                     if (!surfMask.isEmpty() && r < surfMask.size() && !surfMask[r])
                         continue;
@@ -1190,10 +1257,10 @@ namespace MechMainWindow
         const double span = safeMax - safeMin;
         const bool useSci = (safeMax > 0.0 && (safeMax < 0.01 || (span > 0.0 && span < 0.004)));
         colorTable->SetValueStyle(useSci ? 1 : 0, useSci ? 3 : 4);
-        const bool totalDisp = (m_cmbFlexContourRef && m_cmbFlexContourRef->currentIndex() == 0);
-        colorTable->SetHeader(0, (totalDisp
-            ? QString::fromUtf8("整体位移 mm")
-            : QString::fromUtf8("弹性变形 mm")).toStdString());
+        const int contourRef = m_cmbFlexContourRef->currentIndex();
+        const QString title = contourRef == 0 ? tr("整体位移 mm") :
+                              contourRef == 2 ? tr("柔体局部变形 mm") : tr("弹性变形 mm");
+        colorTable->SetHeader(0, title.toStdString());
 
         const int fid = colorTable->GetFrameID();
         const int nTicks = std::max<int>(static_cast<int>(colorTable->GetValue().size()), 9);
@@ -1246,7 +1313,8 @@ namespace MechMainWindow
             return;
         }
 
-        const bool totalDispMode = (m_cmbFlexContourRef && m_cmbFlexContourRef->currentIndex() == 0);
+        const int contourRef = m_cmbFlexContourRef->currentIndex();
+        const bool totalDispMode = contourRef == 0;
 
         // 结果集切换 → 重建柔体网格与节点体积权（原刚体 part 由 mask 隐藏，见 hideFlexReplacedParts）
         if (m_flexBuiltForResult != result) {
@@ -1270,11 +1338,9 @@ namespace MechMainWindow
                         if (ia < 0 || ia >= nNodes || ib < 0 || ib >= nNodes ||
                             ic < 0 || ic >= nNodes || id < 0 || id >= nNodes)
                             continue;
-                        const QVector3D pa(fb.m_nodeX0[3 * ia], fb.m_nodeX0[3 * ia + 1], fb.m_nodeX0[3 * ia + 2]);
-                        const QVector3D pb(fb.m_nodeX0[3 * ib], fb.m_nodeX0[3 * ib + 1], fb.m_nodeX0[3 * ib + 2]);
-                        const QVector3D pc(fb.m_nodeX0[3 * ic], fb.m_nodeX0[3 * ic + 1], fb.m_nodeX0[3 * ic + 2]);
-                        const QVector3D pd(fb.m_nodeX0[3 * id], fb.m_nodeX0[3 * id + 1], fb.m_nodeX0[3 * id + 2]);
-                        const double vol = std::abs(QVector3D::dotProduct(pb - pa, QVector3D::crossProduct(pc - pa, pd - pa))) / 6.0;
+                        const auto node = [&](int i) { return Eigen::Map<const Eigen::Vector3d>(fb.m_nodeX0.constData() + 3 * i); };
+                        const Eigen::Vector3d a = node(ia);
+                        const double vol = std::abs((node(ib) - a).dot((node(ic) - a).cross(node(id) - a))) / 6.0;
                         w[ia] += vol / 4.0; w[ib] += vol / 4.0; w[ic] += vol / 4.0; w[id] += vol / 4.0;
                     }
                     double wSum = 0.0;
@@ -1290,7 +1356,7 @@ namespace MechMainWindow
             for (const auto& fb : result->m_flexBodies) {
                 const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
                 const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
-                const double maxE = computeMaxElastic(fb, totalDispMode, w);
+                const double maxE = computeMaxElastic(fb, contourRef, w);
                 m_flexMaxElastic[fb.m_bodyId] = maxE;
                 globalMaxE = std::max(globalMaxE, maxE);
             }
@@ -1476,9 +1542,17 @@ namespace MechMainWindow
                 const bool isImportedMnf = (K == 0 && fb.m_interfacePose0.size() >= 7);
                 if (totalDispMode) {
                     for (int r = 0; r < N; ++r) {
-                        const QVector3D x0(fb.m_nodeX0[3 * r], fb.m_nodeX0[3 * r + 1], fb.m_nodeX0[3 * r + 2]);
-                        contourValues[r] = static_cast<double>((nodes[r] - x0).length());
+                        const Eigen::Map<const Eigen::Vector3d> x0(fb.m_nodeX0.constData() + 3 * r);
+                        const Eigen::Map<const Eigen::Vector3d> first(singleFrame.m_nodePositions.constData() + 3 * r);
+                        Eigen::Vector3d displacement = first - x0;
+                        if (blend) {
+                            const Eigen::Map<const Eigen::Vector3d> last(frame2.m_nodePositions.constData() + 3 * r);
+                            displacement += alpha * (last - first);
+                        }
+                        contourValues[r] = displacement.norm();
                     }
+                } else if (contourRef == 2) {
+                    contourValues = mnfLocalDisplacement(fb, singleFrame, blend ? &frame2 : nullptr, alpha);
                 } else if (isImportedMnf && singleFrame.m_interfacePose.size() >= 7) {
                     if (blend && frame2.m_interfacePose.size() >= 7) {
                         const QVector<double> c1 = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame1.m_interfacePose, frame1.m_nodePositions);
@@ -1493,9 +1567,9 @@ namespace MechMainWindow
                     // 先在各采样帧剥离刚体转动平移后再做时间插值，避免大转动引入弦向伪应变与单端悬臂假象
                     const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
                     const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
-                    const QVector<double> c1 = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt1, w, nullptr);
+                    const QVector<double> c1 = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, singleFrame.m_nodePositions, w, nullptr);
                     if (blend) {
-                        const QVector<double> c2 = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, xt2, w, nullptr);
+                        const QVector<double> c2 = mMotionFlexBridge::nxContourValues(fb.m_nodeX0, frame2.m_nodePositions, w, nullptr);
                         for (int r = 0; r < N; ++r)
                             contourValues[r] = (1.0 - alpha) * c1[r] + alpha * c2[r];
                     } else {

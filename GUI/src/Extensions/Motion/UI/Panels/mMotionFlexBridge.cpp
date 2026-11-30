@@ -51,6 +51,7 @@
 #include "mxr/view/mFlexBodyRender.h"
 #include <Eigen/Dense>
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <set>
 #include <fstream>
@@ -1138,13 +1139,15 @@ void clearFlexBodyPreview()
     restorePreviewGeoParts();
 }
 
-QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<QVector3D>& xt,
+QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<double>& xtFlat,
                                 const QVector<double>& weights, const QQuaternion* knownRot)
 {
-    const int N = xt.size();
-    if (N < 3 || x0Flat.size() != 3 * N)
+    const int N = x0Flat.size() / 3;
+    if (N < 3 || x0Flat.size() != 3 * N || xtFlat.size() != x0Flat.size())
         return QVector<double>(N > 0 ? N : 0, 0.0);
 
+    // 渲染顶点是单精度；纳米级弹性残差须使用求解器保存的双精度坐标。
+    const auto current = [&](int i) { return Eigen::Map<const Eigen::Vector3d>(xtFlat.constData() + 3 * i); };
     // 质量加权（集总体积权）质心
     Eigen::Vector3d c0 = Eigen::Vector3d::Zero(), cT = Eigen::Vector3d::Zero();
     double wSum = 0.0;
@@ -1152,7 +1155,7 @@ QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<QVe
     for (int i = 0; i < N; ++i) {
         const double w = wOf(i);
         c0 += w * Eigen::Vector3d(x0Flat[3 * i], x0Flat[3 * i + 1], x0Flat[3 * i + 2]);
-        cT += w * Eigen::Vector3d(xt[i].x(), xt[i].y(), xt[i].z());
+        cT += w * current(i);
         wSum += w;
     }
     if (wSum <= 0.0)
@@ -1173,7 +1176,7 @@ QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<QVe
         for (int i = 0; i < N; ++i) {
             const double w = wOf(i);
             const Eigen::Vector3d a(x0Flat[3 * i] - c0[0], x0Flat[3 * i + 1] - c0[1], x0Flat[3 * i + 2] - c0[2]);
-            const Eigen::Vector3d b(xt[i].x() - cT[0], xt[i].y() - cT[1], xt[i].z() - cT[2]);
+            const Eigen::Vector3d b = current(i) - cT;
             H += w * (a * b.transpose());
         }
         Eigen::JacobiSVD<Eigen::Matrix3d> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
@@ -1184,15 +1187,18 @@ QVector<double> nxContourValues(const QVector<double>& x0Flat, const QVector<QVe
             R = V * svd.matrixU().transpose();
         }
     }
-    // 最优平移（给定旋转下解析解，帧间平滑）
-    const Eigen::Vector3d t = cT - R * c0;
+    double coordinateScale = 0.0;
 
     QVector<double> out(N);
     for (int i = 0; i < N; ++i) {
         const Eigen::Vector3d x0(x0Flat[3 * i], x0Flat[3 * i + 1], x0Flat[3 * i + 2]);
-        const Eigen::Vector3d d = R * x0 + t - Eigen::Vector3d(xt[i].x(), xt[i].y(), xt[i].z());
-        out[i] = d.norm();
+        out[i] = (R * (x0 - c0) - (current(i) - cT)).norm();
+        coordinateScale = std::max({coordinateScale, x0.cwiseAbs().maxCoeff(), current(i).cwiseAbs().maxCoeff()});
     }
+    // 整帧仅有双精度拟合的舍入残差时，避免自适应色标将纯刚体运动显示为变形。
+    const double roundoff = 32 * std::numeric_limits<double>::epsilon() * coordinateScale;
+    if (*std::max_element(out.cbegin(), out.cend()) <= roundoff)
+        out.fill(0.0);
     return out;
 }
 
