@@ -1389,6 +1389,7 @@ namespace MxMotionExt
                             }
                         }
                     }
+                    pumpEventsMs(220);
                 }
                 mainWindow->grab().save(outDir + QStringLiteral("/07_export_mnf_done.png"));
             }

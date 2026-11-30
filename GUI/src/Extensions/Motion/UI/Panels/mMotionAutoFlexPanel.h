@@ -131,6 +131,11 @@ namespace MechMainWindow {
         //【MNF 一键】结构求解器进程（mx→mnf；空=空闲。面板为常驻单例，进程随面板析构）
         QProcess* m_mnfProc = nullptr;
         QString m_mnfMxPath;   //当前求解对应的 mx 全路径（完成后在其目录找 mnf）
+        int m_mnfModelId = -1;
+        int m_mnfTargetBodyId = -1;
+        double m_mnfModalDampingRatio = 0.02;
+        QString m_mnfPreferredName;
+        bool m_userToggledEnabled = false;
     };
 
 }

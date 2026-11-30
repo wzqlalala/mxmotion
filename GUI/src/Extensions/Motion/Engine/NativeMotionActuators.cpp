@@ -245,8 +245,14 @@ void createNativeHydraulicCylinders(NativeMotionSystem& system, const NativeMoti
             const auto jType = jointRow.value("jointType").toString();
             if (jType != QLatin1String("Translational") && jType != QLatin1String("Cylindrical"))
                 fail(QStringLiteral("液压缸 %1 仅支持关联移动副或柱面副。").arg(id));
-            bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
-            bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
+            if (const auto jointIt = system.joints_map.find(std::to_string(jointId)); jointIt != system.joints_map.end()) {
+                const auto mI = system.SearchMarker(jointIt->second->marker_I.c_str());
+                const auto mJ = system.SearchMarker(jointIt->second->marker_J.c_str());
+                if (mI && mI->GetBody()) bodyI = system.SearchBody(mI->GetBody()->GetName());
+                if (mJ && mJ->GetBody()) bodyJ = system.SearchBody(mJ->GetBody()->GetName());
+            }
+            if (!bodyI) bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
+            if (!bodyJ) bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
             const auto origin = jsonVec(jointRow.value("origin"));
             auto axis = jsonVec(jointRow.value("axis"), motion::VECT_Z);
             if (axis.Length() < 1e-12) fail(QStringLiteral("液压缸 %1 关联运动副轴向为零。").arg(id));
@@ -675,8 +681,14 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
             const auto jType = jointRow.value("jointType").toString();
             if (jType != QLatin1String("Translational") && jType != QLatin1String("Cylindrical"))
                 fail(QStringLiteral("%1 仅支持关联移动副或柱面副。").arg(label));
-            bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
-            bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
+            if (const auto jointIt = system.joints_map.find(std::to_string(jointId)); jointIt != system.joints_map.end()) {
+                const auto mI = system.SearchMarker(jointIt->second->marker_I.c_str());
+                const auto mJ = system.SearchMarker(jointIt->second->marker_J.c_str());
+                if (mI && mI->GetBody()) bodyI = system.SearchBody(mI->GetBody()->GetName());
+                if (mJ && mJ->GetBody()) bodyJ = system.SearchBody(mJ->GetBody()->GetName());
+            }
+            if (!bodyI) bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
+            if (!bodyJ) bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
             const auto origin = jsonVec(jointRow.value("origin"));
             auto axis = jsonVec(jointRow.value("axis"), motion::VECT_Z);
             if (axis.Length() < 1e-12) fail(QStringLiteral("%1 关联运动副轴向为零。").arg(label));

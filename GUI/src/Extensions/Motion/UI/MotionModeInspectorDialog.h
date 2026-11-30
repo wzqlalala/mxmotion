@@ -23,6 +23,21 @@ namespace MxMotionExt
     // 对指定自动柔性体实时计算真实特征值/振型并打开模态检查器
     MX_EXT_MOTION_EXPORT void inspectAutoFlexModesInteractive(QWidget* parent, int flexId = -1);
 
-    // 交互式导入外部 .mnf 模态中性文件并绑定运动体与转动副接口节点
+    // 交互式导入外部 .mnf 模态中性文件并绑定运动体与运动副接口节点
     MX_EXT_MOTION_EXPORT void importAndBindMnfInteractive(QWidget* parent, const QString& requestedPath = {}, int existingBindingId = -1);
+
+    // “点谁就用谁”同一运动体上的自动柔性体与外部 MNF 自动互斥切换
+    MX_EXT_MOTION_EXPORT void enforceBodyFlexMutualExclusion(ModelData::mModelData* model,
+                                                             MotionModelRecord& rec,
+                                                             int targetBodyId,
+                                                             bool useImportedMnf,
+                                                             int activeEntityId = -1);
+
+    // 结构求解器导出 .mnf 完成后一键挂载为引用 MNF 柔性体并自动停用原自动柔性体
+    MX_EXT_MOTION_EXPORT int activateExportedMnfForBody(ModelData::mModelData* model,
+                                                        int targetBodyId,
+                                                        const QString& mnfPath,
+                                                        double modalDampingRatio = 0.02,
+                                                        const QString& preferredName = {},
+                                                        QString* outError = nullptr);
 }

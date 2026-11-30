@@ -924,9 +924,12 @@ namespace MechMainWindow
             return;
 
         std::set<int> partIds;
-        for (const auto& fb : result->m_flexBodies)
+        for (const auto& fb : result->m_flexBodies) {
+            if (fb.m_surfaceTris.isEmpty())
+                continue;
             for (int partId : mMotionRefMap::getSet(Physical_MotionBody, fb.m_bodyId, Physical_Part))
                 partIds.insert(partId);
+        }
         if (partIds.empty())
             return;
 
@@ -1150,6 +1153,8 @@ namespace MechMainWindow
             m_flexFreeModes.clear();
 
             for (const auto& fb : result->m_flexBodies) {
+                if (fb.m_surfaceTris.isEmpty())
+                    continue;
                 const int nNodes = fb.m_nodeX0.size() / 3;
                 if (!fb.m_tetIds.isEmpty() && nNodes > 0) {
                     QVector<double> w(nNodes, 0.0);
@@ -1216,6 +1221,8 @@ namespace MechMainWindow
             const unsigned char* legendRGB = colorTable ? colorTable->GetColorData() : nullptr;
             const int legendCount = colorTable ? colorTable->GetColorCount() : 0;
             for (const auto& fb : result->m_flexBodies) {
+                if (fb.m_surfaceTris.isEmpty())
+                    continue;
                 const int nNodes = fb.m_nodeX0.size() / 3;
                 QVector<QVector3D> nodes;
                 nodes.reserve(nNodes);
@@ -1251,7 +1258,7 @@ namespace MechMainWindow
         bool hasAnyValues = false;
 
         for (const auto& fb : result->m_flexBodies) {
-            if (fb.m_frames.isEmpty())
+            if (fb.m_frames.isEmpty() || fb.m_surfaceTris.isEmpty())
                 continue;
 
             int f1 = 0, f2 = 0;

@@ -1238,13 +1238,58 @@ namespace MxMotionExt
                 }
                 if (treeType == MxFunctions::Motion_AutoFlexChildItem)
                 {
+                    if (auto* md = lookupModelById(modelID)) {
+                        auto& rec = MotionModelStore::instance().ensure(modelID);
+                        if (auto* af = rec.autoFlexes.getData(phyID)) {
+                            const bool curEn = af->isEnabled();
+                            addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前自动柔性体") : QStringLiteral("启用为当前柔性体（自动停用同刚体MNF）"),
+                                   [this, md, modelID, phyID, curEn, hub] {
+                                auto& r = MotionModelStore::instance().ensure(modelID);
+                                if (auto* targetAf = r.autoFlexes.getData(phyID)) {
+                                    targetAf->setEnabled(!curEn);
+                                    const int bId = MechMainWindow::mMotionRefMap::get(
+                                        MxFunctions::Physical_MotionAutoFlex, phyID, MxFunctions::Physical_MotionBody);
+                                    if (!curEn && bId >= 0)
+                                        enforceBodyFlexMutualExclusion(md, r, bId, /*useImportedMnf=*/false, phyID);
+                                    syncRecordToDocument(md, r);
+                                    emit MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, phyID);
+                                    populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
+                                    hub->openEditAutoFlex(phyID);
+                                }
+                            });
+                        }
+                    }
                     addAct("Motion/mnf.png", QStringLiteral("检查真实模态振型…"), [treeView, phyID] {
                         inspectAutoFlexModesInteractive(treeView, phyID);
                     });
                 }
                 if (treeType == ExtTree_MnfFlexChild)
                 {
-                    addAct("Motion/mnf.png", QStringLiteral("查看振型 / 重新绑定接口…"), [hub, phyID] {
+                    if (auto* md = lookupModelById(modelID)) {
+                        auto& rec = MotionModelStore::instance().ensure(modelID);
+                        syncRecordToDocument(md, rec);
+                        const auto row = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), phyID);
+                        if (!row.isEmpty()) {
+                            const bool curEn = row.value("enabled").toBool(true);
+                            addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前 MNF 柔性体") : QStringLiteral("启用为当前柔性体（自动停用同刚体自动柔性体）"),
+                                   [this, md, modelID, phyID, curEn, hub] {
+                                auto& r = MotionModelStore::instance().ensure(modelID);
+                                syncRecordToDocument(md, r);
+                                auto next = r.extDoc.entity(QStringLiteral("importedMnfBodies"), phyID);
+                                if (!next.isEmpty()) {
+                                    next["enabled"] = !curEn;
+                                    upsertExtendedEntity(md, r, QStringLiteral("importedMnfBodies"), next);
+                                    const int bId = next.value("targetBodyId").toInt(-1);
+                                    if (!curEn && bId >= 0)
+                                        enforceBodyFlexMutualExclusion(md, r, bId, /*useImportedMnf=*/true, phyID);
+                                    emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(QStringLiteral("importedMnfBodies"), phyID, false);
+                                    populateModelTree(m_lastTreeView, m_lastTreeModel, md, modelID);
+                                    hub->openEditExtendedEntity(QStringLiteral("importedMnfBodies"), phyID);
+                                }
+                            });
+                        }
+                    }
+                    addAct("Motion/mnf.png", QStringLiteral("查看振型 / 调整接口…"), [hub, phyID] {
                         hub->importMnf(QString(), phyID);
                     });
                 }

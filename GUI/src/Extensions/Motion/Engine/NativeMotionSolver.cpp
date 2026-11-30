@@ -1,5 +1,6 @@
 #include "NativeMotionRuntime.h"
 #include "NativeMotionStatics.h"
+#include "NativeMnfPreview.h"
 
 #include "motion/utils/ParserAdams.h"
 #include "motion/utils/ContactInputSettings.h"
@@ -194,7 +195,10 @@ std::string formula(const QString& expression,double scale=1)
 bool active(const QJsonObject& o) { return o.value("enabled").toBool(true); }
 
 #if defined(MX_HAS_BODY_DRIVES)
-std::vector<motion::utils::BodyDrive> bodyDriveDefinitions(const NativeMotionDocument& document)
+std::vector<motion::utils::BodyDrive> bodyDriveDefinitions(
+    const NativeMotionDocument& document,
+    const std::map<int, std::string>& targetPartOverrides = {},
+    const std::map<int, std::string>& refPartOverrides = {})
 {
     using motion::utils::BodyDrive;
     using motion::utils::BodyDriveMode;
@@ -202,11 +206,16 @@ std::vector<motion::utils::BodyDrive> bodyDriveDefinitions(const NativeMotionDoc
     for (const auto& entry : document.collection("bodyDrives")) {
         const auto row = entry.toObject();
         if (!active(row)) continue;
+        const int driveId = row.value("id").toInt();
         BodyDrive drive;
-        drive.id = "BD_" + key(row.value("id").toInt());
-        drive.body_id = key(row.value("targetBodyId").toInt(-1));
+        drive.id = "BD_" + key(driveId);
+        const auto tIt = targetPartOverrides.find(driveId);
+        drive.body_id = (tIt != targetPartOverrides.end()) ? tIt->second : key(row.value("targetBodyId").toInt(-1));
         const int reference = row.value("referenceBodyId").toInt(-1);
-        if (reference >= 0) drive.reference_body_id = key(reference);
+        if (reference >= 0) {
+            const auto rIt = refPartOverrides.find(driveId);
+            drive.reference_body_id = (rIt != refPartOverrides.end()) ? rIt->second : key(reference);
+        }
         const auto mode = row.value("bodyDriveMode").toString();
         const bool pose = mode == "Pose";
         const bool rotation = mode == "RotationAngle" || mode == "RotationSpeed";
@@ -806,16 +815,26 @@ public:
     std::vector<NativeFlexRuntime> build()
     {
         readImportedDefinitions();
-        bodies(); joints(); couplings(); drives(); markers(); springs(); forces(); contacts(); unilateral();
+        rigidBodies();
+        joints(); couplings(); drives(); markers(); springs(); forces(); contacts(); unilateral();
+        bodyDriveHubs();
+        mnfBodies();
         return std::move(importedFlex);
     }
+    bool hasMnfHubs() const { return !mnfHubs.empty(); }
+    const std::map<int, std::string>& bodyDriveTargetOverrides() const { return m_bodyDriveTargetHubs; }
+    const std::map<int, std::string>& bodyDriveRefOverrides() const { return m_bodyDriveRefHubs; }
     void configureRuntimeDirections()
     {
         for(const auto& value:in.document.collection("vectorForces")) {
             const auto o=value.toObject();if(!active(o)||o.value("loadType").toString()=="Bushing")continue;
-            const auto body=s.SearchBody(bodyKey(o.value("bodyId").toInt(-1)).c_str());
+            const int fid = o.value("id").toInt(-1);
+            const auto ovIt = m_vectorForcePartOverrides.find(fid);
+            const auto bKey = (ovIt != m_vectorForcePartOverrides.end()) ? ovIt->second : bodyKey(o.value("bodyId").toInt(-1));
+            auto body=s.SearchBody(bKey.c_str());
+            if(!body)body=std::dynamic_pointer_cast<motion::MotionBody>(s.SearchFlex(bKey.c_str()));
             if(!body)fail("矢量力作用体未装配。");
-            const auto name=key(o.value("id").toInt());
+            const auto name=key(fid);
             bool found=false;
             for(const auto& f:body->GetForceList())if(f->GetNameString()==name){
                 const bool local=o.value("directionMode").toString()=="BodyFixed";
@@ -824,7 +843,7 @@ public:
                 else f->SetDir(unit(o.value("direction")));
                 found=true;
             }
-            if(!found)fail(QStringLiteral("矢量力 %1 未在引擎中创建。").arg(o.value("id").toInt()));
+            if(!found)fail(QStringLiteral("矢量力 %1 未在引擎中创建。").arg(fid));
         }
         // The container marker format stores a Z direction. Restore the full
         // user quaternion after parsing, preserving user X/Y orientation too.
@@ -838,8 +857,57 @@ public:
         }
     }
 private:
+    struct MnfNodeCatalog {
+        QJsonObject definition;
+        QString path;
+        motion::MotionFrame<> referencePose;
+        RigidFlexResult preview;
+        std::set<int> flaggedRows;
+        std::set<int> allNodeIds;
+        std::set<int> requiredNodeIds;
+        double massKg = 1.0;
+        double minDiagInertiaKgMm2 = 1.0;
+        Vec initVel = motion::VNULL;
+        Vec initOmegaRad = motion::VNULL;
+
+        int resolveNode(const Vec& worldPt, bool preferInterface = true)
+        {
+            int bestIfNode = -1, bestAnyNode = -1;
+            double bestIfDist = std::numeric_limits<double>::infinity();
+            double bestAnyDist = std::numeric_limits<double>::infinity();
+            const std::size_t n = preview.sourceNodeIds.size();
+            for (std::size_t row = 0; row < n; ++row) {
+                const int nid = preview.sourceNodeIds[row];
+                const auto* loc = preview.referenceNodes.data() + 3 * row;
+                const auto w = referencePose.TransformPointLocalToParent(Vec(loc[0], loc[1], loc[2]));
+                const double d = (w - worldPt).Length();
+                if (d < bestAnyDist) {
+                    bestAnyDist = d;
+                    bestAnyNode = nid;
+                }
+                if (flaggedRows.count(static_cast<int>(row)) && d < bestIfDist) {
+                    bestIfDist = d;
+                    bestIfNode = nid;
+                }
+            }
+            int chosen = bestAnyNode;
+            if (preferInterface && bestIfNode >= 0 && (bestIfDist <= 5.0 || bestIfDist <= 2.0 * std::max(1.0, bestAnyDist)))
+                chosen = bestIfNode;
+            if (chosen < 0)
+                fail("MNF 文件不包含可用的网格节点。");
+            requiredNodeIds.insert(chosen);
+            return chosen;
+        }
+    };
+
     NativeMotionSystem& s;const NativeMotionInput& in;motion::SimulationConfig config;int markerCounter=0;
     std::map<int,QJsonObject> importedDefinitions;
+    std::map<int,MnfNodeCatalog> importedCatalogs;
+    std::set<int> hubJointIds;
+    std::map<std::pair<int,int>,std::string> mnfHubs;
+    std::map<int,std::string> m_bodyDriveTargetHubs;
+    std::map<int,std::string> m_bodyDriveRefHubs;
+    std::map<int,std::string> m_vectorForcePartOverrides;
     std::vector<NativeFlexRuntime> importedFlex;
 
     void readImportedDefinitions()
@@ -857,37 +925,139 @@ private:
                 fail(QStringLiteral("MNF 柔性体 %1 需要有效的非固定目标运动体。").arg(id));
             if (std::any_of(in.geometry->flexBodies.begin(),in.geometry->flexBodies.end(),[target](const NativeFlexGeometry& autoFlex){return autoFlex.bodyId==target;}))
                 fail(QStringLiteral("运动体 %1 同时绑定了自动柔性体和 MNF 柔性体。").arg(target));
-            const auto bindings = definition.value("jointBindings").toObject();
-            if (bindings.isEmpty())
-                fail(QStringLiteral("MNF 柔性体 %1 需要至少一个已绑定接口节点的转动副。").arg(id));
-            for (auto binding=bindings.begin(); binding!=bindings.end(); ++binding) {
-                bool numeric = false;
-                const int joint = binding.key().toInt(&numeric);
-                const auto jointDefinition = in.document.entity("joints",joint);
-                const int action = jointDefinition.value("actionBodyId").toInt(-1);
-                const int base = jointDefinition.value("baseBodyId").toInt(-1);
-                if (!numeric || binding.key()!=QString::number(joint) || (action==target)==(base==target))
-                    fail(QStringLiteral("MNF 柔性体 %1 的接口映射引用了无效运动副 %2。").arg(id).arg(binding.key()));
+
+            const auto file = definition.value("mnfFile").toString();
+            if (file.trimmed().isEmpty())
+                fail(QStringLiteral("MNF 柔性体 %1 缺少文件路径。").arg(id));
+            const auto path = in.document.assetPath(file);
+            const auto translation = vector(definition.value("referenceTranslationMm"));
+            const auto euler = vector(definition.value("referenceEuler321Deg")) * d2r;
+            const auto rotation = motion::Q_from_AngZ(euler.z()) * motion::Q_from_AngY(euler.y()) * motion::Q_from_AngX(euler.x());
+            const auto srcBody = in.document.entity("bodies", target);
+
+            MnfNodeCatalog cat;
+            cat.definition = definition;
+            cat.path = path;
+            cat.referencePose = motion::MotionFrame<>(translation, rotation);
+            cat.massKg = std::max(1e-6, body->properties.massKg);
+            cat.minDiagInertiaKgMm2 = std::max({1e-3,
+                body->properties.inertiaKgM2[0] * 1e6,
+                body->properties.inertiaKgM2[1] * 1e6,
+                body->properties.inertiaKgM2[2] * 1e6});
+            cat.initVel = vector(srcBody.value("initialVelocity"));
+            cat.initOmegaRad = vector(srcBody.value("initialAngularVelocity")) * d2r;
+
+            QString previewErr;
+            if (!readMnfModePreview(path, cat.preview, previewErr))
+                fail(QStringLiteral("读取 MNF 柔性体 %1 失败：%2").arg(id).arg(previewErr));
+            for (const auto& grp : cat.preview.modalBasis.attachmentGroups)
+                cat.flaggedRows.insert(grp.begin(), grp.end());
+            cat.allNodeIds.insert(cat.preview.sourceNodeIds.begin(), cat.preview.sourceNodeIds.end());
+            importedCatalogs.emplace(target, std::move(cat));
+        }
+
+        if (!importedCatalogs.empty()) {
+            for (const auto& v : in.document.collection("drives"))
+                hubJointIds.insert(v.toObject().value("targetJointId").toInt(-1));
+            for (const auto& v : in.document.collection("springs")) {
+                const auto o = v.toObject();
+                if (active(o) && o.value("springType").toString() != QLatin1String("BodyPoint"))
+                    hubJointIds.insert(o.value("jointId").toInt(-1));
+            }
+            for (const auto& v : in.document.collection("couplings")) {
+                const auto o = v.toObject();
+                hubJointIds.insert(o.value("firstJointId").toInt(-1));
+                hubJointIds.insert(o.value("secondJointId").toInt(-1));
+            }
+            for (const char* col : {"hydraulicCylinders", "ehaActuators", "emaActuators"}) {
+                for (const auto& v : in.document.collection(QLatin1String(col))) {
+                    const auto o = v.toObject();
+                    if (active(o) && o.value("mountMode").toString("Points") == QLatin1String("Joint"))
+                        hubJointIds.insert(o.value("targetJointId").toInt(-1));
+                }
+            }
+            for (const char* col : {"hydraulicMotors", "electricMotors"}) {
+                for (const auto& v : in.document.collection(QLatin1String(col))) {
+                    const auto o = v.toObject();
+                    if (active(o))
+                        hubJointIds.insert(o.value("targetJointId").toInt(-1));
+                }
+            }
+            for (const auto& v : in.document.collection("joints")) {
+                const auto o = v.toObject();
+                const auto jt = o.value("jointType").toString();
+                if (jt == "Universal" || jt == "Hooke" || jt == "Planar" || jt == "Parallel" || jt == "Perpendicular"
+                    || jt == "ConstantVelocity" || jt == "PointOnSurface" || jt == "PointOnCurve" || jt == "CurveOnCurve")
+                    hubJointIds.insert(o.value("id").toInt(-1));
             }
         }
     }
 
-    bool usesImportedMnf(const motion::adams_joint_struct& joint) const
-    {
-        return !s.markers_map.at(joint.marker_I).flex_id.empty() || !s.markers_map.at(joint.marker_J).flex_id.empty();
-    }
-
-    std::string marker(int body,const Vec& point,const Vec& axis=motion::VECT_Z,const std::string& requested={},int mnfNode=-1)
+    std::string markerOnPart(const std::string& partName, const Vec& point, const Vec& axis = motion::VECT_Z, const std::string& requested = {})
     {
         motion::adams_marker_struct m{};
-        if (importedDefinitions.count(body)) {
-            if (mnfNode < 0)
-                fail(QStringLiteral("运动体 %1 使用导入的 MNF，当前只支持带显式接口节点绑定的普通转动副。").arg(body));
+        m.part_id = partName;
+        fill(m.loc, point);
+        fill(m.rot, axis);
+        const auto id = requested.empty() ? "NATIVE_MK_" + key(markerCounter++) : requested;
+        if (!s.markers_map.emplace(id, m).second) fail("重复 Marker ID。");
+        return id;
+    }
+
+    std::string ensureMnfHub(int bodyId, int mnfNodeId, const Vec& hubPos)
+    {
+        const auto hubKey = std::make_pair(bodyId, mnfNodeId);
+        const auto existing = mnfHubs.find(hubKey);
+        if (existing != mnfHubs.end())
+            return existing->second;
+
+        auto& cat = importedCatalogs.at(bodyId);
+        cat.requiredNodeIds.insert(mnfNodeId);
+        const std::string hubName = "MNF_HUB_" + key(bodyId) + "_" + key(mnfNodeId);
+        motion::adams_part_struct hub{};
+        hub.fixed = false;
+        hub.mass = std::max(1e-5, 1e-6 * cat.massKg);
+        const double hubI = std::max(1e-2, 1e-6 * cat.minDiagInertiaKgMm2);
+        hub.inertia[0] = hub.inertia[1] = hub.inertia[2] = hubI;
+        const Vec vAtHub = cat.initVel + Vcross(cat.initOmegaRad, hubPos - cat.referencePose.GetPos());
+        fill(hub.vel, vAtHub);
+        fill(hub.omega, cat.initOmegaRad);
+        hub.cm_marker_id = "CM_" + hubName;
+        s.parts_map.emplace(hubName, hub);
+        markerOnPart(hubName, hubPos, motion::VECT_Z, hub.cm_marker_id);
+
+        auto weld = std::make_shared<motion::adams_joint_struct>();
+        weld->id = "MNF_WELD_" + key(bodyId) + "_" + key(mnfNodeId);
+        weld->type = "FIXED";
+        weld->marker_I = markerOnPart(hubName, hubPos, motion::VECT_Z);
+        weld->marker_J = marker(bodyId, hubPos, motion::VECT_Z, {}, mnfNodeId);
+        s.joints_map.emplace(weld->id, std::move(weld));
+
+        mnfHubs.emplace(hubKey, hubName);
+        return hubName;
+    }
+
+    std::string marker(int body,const Vec& point,const Vec& axis=motion::VECT_Z,const std::string& requested={},int mnfNode=-1,bool requireRigidHub=false,std::string* outPartName=nullptr)
+    {
+        motion::adams_marker_struct m{};
+        auto catIt = importedCatalogs.find(body);
+        if (catIt != importedCatalogs.end()) {
+            auto& cat = catIt->second;
+            if (mnfNode < 0 || !cat.allNodeIds.count(mnfNode))
+                mnfNode = cat.resolveNode(point, /*preferInterface=*/false);
+            else
+                cat.requiredNodeIds.insert(mnfNode);
+            if (requireRigidHub) {
+                const std::string hubPart = ensureMnfHub(body, mnfNode, point);
+                if (outPartName) *outPartName = hubPart;
+                return markerOnPart(hubPart, point, axis, requested);
+            }
             m.flex_id = bodyKey(body);
             m.node_id = key(mnfNode);
         } else {
             if(!s.parts_map.count(bodyKey(body)))fail(QStringLiteral("Marker 引用不存在的运动体 %1。").arg(body));
             m.part_id=bodyKey(body);
+            if (outPartName) *outPartName = m.part_id;
         }
         fill(m.loc,point);fill(m.rot,axis);
         const auto id=requested.empty()?"NATIVE_MK_"+key(markerCounter++):requested;
@@ -896,39 +1066,65 @@ private:
     std::pair<std::string,std::string> endpoints(const QJsonObject& o)
     {
         if(o.contains("markerIId")||o.contains("markerJId")){
-            const auto a="UM_"+key(o.value("markerIId").toInt(-1));
-            const auto b="UM_"+key(o.value("markerJId").toInt(-1));
-            if(!s.markers_map.count(a)||!s.markers_map.count(b))fail("单边力元引用不存在的 Marker。");
-            return {a,b};
+            const auto resolveRefMarker = [&](int mid) -> std::string {
+                const auto mKey = "UM_" + key(mid);
+                if (!s.markers_map.count(mKey)) fail("单边力元引用不存在的 Marker。");
+                const auto mDef = in.document.entity("markers", mid);
+                const int mBody = mDef.value("bodyId").toInt(-1);
+                if (importedCatalogs.count(mBody))
+                    return marker(mBody, vector(mDef.value("localPosition")), motion::VECT_Z, {}, -1, /*requireRigidHub=*/true);
+                return mKey;
+            };
+            return {resolveRefMarker(o.value("markerIId").toInt(-1)),
+                    resolveRefMarker(o.value("markerJId").toInt(-1))};
         }
-        return {marker(o.value("bodyIId").toInt(-1),vector(o.value("localI"))),
-                marker(o.value("bodyJId").toInt(-1),vector(o.value("localJ")))};
+        return {marker(o.value("bodyIId").toInt(-1),vector(o.value("localI")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true),
+                marker(o.value("bodyJId").toInt(-1),vector(o.value("localJ")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true)};
     }
-    void bodies()
+    void rigidBodies()
     {
         motion::adams_part_struct ground{};ground.fixed=true;s.parts_map.emplace("ground",ground);
         for(const auto& prepared:in.bodies){
             const auto& b=prepared.body;const auto& p=prepared.properties;const auto src=in.document.entity("bodies",b.id);
-            const auto imported = importedDefinitions.find(b.id);
-            if (imported != importedDefinitions.end()) {
-                const auto& definition = imported->second;
-                const auto file = definition.value("mnfFile").toString();
-                if (file.trimmed().isEmpty()) fail(QStringLiteral("MNF 柔性体 %1 缺少文件路径。").arg(b.id));
-                const auto path = in.document.assetPath(file);
-                const auto translation = vector(definition.value("referenceTranslationMm"));
-                const auto euler = vector(definition.value("referenceEuler321Deg")) * d2r;
-                const auto rotation = motion::Q_from_AngZ(euler.z()) * motion::Q_from_AngY(euler.y()) * motion::Q_from_AngX(euler.x());
-                importedFlex.push_back(buildImportedMnfFlex(s,prepared,definition,path,motion::MotionFrame<>(translation,rotation),
-                    vector(src.value("initialVelocity")),vector(src.value("initialAngularVelocity"))*d2r));
-                s.importedMnfBodyIds.insert(b.id);
-                continue;
-            }
+            if (importedCatalogs.count(b.id)) continue;
             motion::adams_part_struct part{};part.fixed=b.fixed;part.mass=p.massKg;
             for(int i=0;i<6;++i)part.inertia[i]=p.inertiaKgM2[i]*1e6;
             fill(part.vel,vector(src.value("initialVelocity")));
             fill(part.omega,vector(src.value("initialAngularVelocity"))*d2r);
             part.cm_marker_id="CM_"+key(b.id);s.parts_map.emplace(key(b.id),part);
             marker(b.id,Vec(p.centerMm[0],p.centerMm[1],p.centerMm[2]),motion::VECT_Z,part.cm_marker_id);
+        }
+    }
+    void bodyDriveHubs()
+    {
+        if (importedCatalogs.empty()) return;
+        for (const auto& entry : in.document.collection("bodyDrives")) {
+            const auto row = entry.toObject();
+            if (!active(row)) continue;
+            const int did = row.value("id").toInt();
+            const Vec origin = vector(row.value("origin"));
+            const int tgt = row.value("targetBodyId").toInt(-1);
+            if (auto it = importedCatalogs.find(tgt); it != importedCatalogs.end()) {
+                const int nid = it->second.resolveNode(origin, true);
+                m_bodyDriveTargetHubs.emplace(did, ensureMnfHub(tgt, nid, origin));
+            }
+            const int ref = row.value("referenceBodyId").toInt(-1);
+            if (auto it = importedCatalogs.find(ref); it != importedCatalogs.end()) {
+                const int nid = it->second.resolveNode(origin, true);
+                m_bodyDriveRefHubs.emplace(did, ensureMnfHub(ref, nid, origin));
+            }
+        }
+    }
+    void mnfBodies()
+    {
+        for (const auto& prepared : in.bodies) {
+            const auto catIt = importedCatalogs.find(prepared.body.id);
+            if (catIt == importedCatalogs.end()) continue;
+            const auto& cat = catIt->second;
+            importedFlex.push_back(buildImportedMnfFlex(
+                s, prepared, cat.definition, cat.path, cat.referencePose,
+                cat.initVel, cat.initOmegaRad, cat.requiredNodeIds));
+            s.importedMnfBodyIds.insert(prepared.body.id);
         }
     }
     void frictionLimit(const QJsonObject& o,motion::adams_joint_struct& target)
@@ -982,18 +1178,24 @@ private:
             joint->id=key(id);joint->type=found->second;
             frictionLimit(o,*joint);
             const int actionBody = o.value("actionBodyId").toInt(-1), baseBody = o.value("baseBodyId").toInt(-1);
-            const bool importedAction = importedDefinitions.count(actionBody), importedBase = importedDefinitions.count(baseBody);
-            if ((importedAction || importedBase) && (type!="Revolute" || joint->has_friction || joint->has_limit || (importedAction && importedBase)))
-                fail(QStringLiteral("运动副 %1 需要是 MNF 柔性体与刚体或地面之间无摩擦、无限位的转动副。").arg(id));
-            const auto mnfNode = [&](int body) {
-                const auto binding = importedDefinitions.find(body);
-                if (binding == importedDefinitions.end()) return -1;
-                const int node = binding->second.value("jointBindings").toObject().value(QString::number(id)).toInt(-1);
-                if (node < 0) fail(QStringLiteral("运动副 %1 缺少 MNF 接口节点绑定。").arg(id));
-                return node;
+            const auto buildJointEndpointMarker = [&](int body, const Vec& axis) -> std::string {
+                auto catIt = importedCatalogs.find(body);
+                if (catIt == importedCatalogs.end())
+                    return marker(body, origin, axis);
+                auto& cat = catIt->second;
+                int node = cat.definition.value("jointBindings").toObject().value(QString::number(id)).toInt(-1);
+                if (node < 0 || !cat.allNodeIds.count(node))
+                    node = cat.resolveNode(origin, /*preferInterface=*/true);
+                else
+                    cat.requiredNodeIds.insert(node);
+                if (hubJointIds.count(id)) {
+                    const std::string hubPart = ensureMnfHub(body, node, origin);
+                    return markerOnPart(hubPart, origin, axis);
+                }
+                return marker(body, origin, axis, {}, node);
             };
-            joint->marker_I=marker(actionBody,origin,axisI,{},mnfNode(actionBody));
-            joint->marker_J=marker(baseBody,origin,axisJ,{},mnfNode(baseBody));
+            joint->marker_I = buildJointEndpointMarker(actionBody, axisI);
+            joint->marker_J = buildJointEndpointMarker(baseBody, axisJ);
             const auto geo=in.geometry->joints.find(id);
             if(geo!=in.geometry->joints.end()){
                 const auto& g=geo->second;
@@ -1017,8 +1219,6 @@ private:
             const auto o=value.toObject();const int id=o.value("id").toInt();
             const auto a=s.joints_map.find(key(o.value("firstJointId").toInt(-1))),b=s.joints_map.find(key(o.value("secondJointId").toInt(-1)));
             if(a==s.joints_map.end()||b==s.joints_map.end())fail(QStringLiteral("耦合副 %1 缺少目标运动副。").arg(id));
-            if (usesImportedMnf(*a->second) || usesImportedMnf(*b->second))
-                fail(QStringLiteral("耦合副 %1 不能引用 MNF 柔性体的转动副。").arg(id));
             const auto type=o.value("couplingType").toString();std::shared_ptr<motion::adams_joint_struct> coupling;
             if(type=="GearRack"){
                 auto p=std::make_shared<motion::adams_rackpin_joint_struct>();p->R=o.value("radius").toDouble();p->has_R=true;
@@ -1046,8 +1246,6 @@ private:
             const auto o=value.toObject();const int id=o.value("id").toInt(),target=o.value("targetJointId").toInt(-1);
             const auto joint=s.joints_map.find(key(target));
             if(joint==s.joints_map.end())fail(QStringLiteral("驱动 %1 引用的运动副不存在。").arg(id));
-            if (usesImportedMnf(*joint->second))
-                fail(QStringLiteral("驱动 %1 不能施加在 MNF 柔性体的转动副上。").arg(id));
             if(joint->second->type!="REVOLUTE"&&joint->second->type!="TRANSLATIONAL"&&joint->second->type!="CYLINDRICAL"&&joint->second->type!="SCREW")fail(QStringLiteral("驱动 %1 的目标副不可驱动。").arg(id));
             motion::adams_motion_struct d;d.id=key(id);d.marker_I=joint->second->marker_I;d.marker_J=joint->second->marker_J;d.resolved_joint_id=joint->first;
             d.is_rotation=o.value("motionType").toString()=="Rotation";d.is_translation=!d.is_rotation;
@@ -1086,7 +1284,6 @@ private:
             }else{
                 const auto joint=s.joints_map.find(key(o.value("jointId").toInt(-1)));
                 if(joint==s.joints_map.end())fail("弹簧引用不存在的运动副。");
-                if (usesImportedMnf(*joint->second)) fail("弹簧不能施加在 MNF 柔性体的转动副上。");
                 if(torsion){spring.marker_I=joint->second->marker_I;spring.marker_J=joint->second->marker_J;spring.dof_type="TORSION";}
                 else{
                     // The generic AXIAL helper in Parser uses marker local X;
@@ -1095,8 +1292,8 @@ private:
                     const auto definition=in.document.entity("joints",o.value("jointId").toInt(-1));
                     const auto origin=vector(definition.value("origin"));
                     const auto axis=unit(definition.value("axis"),unit(definition.value("baseSpin")));
-                    spring.marker_I=marker(definition.value("actionBodyId").toInt(-1),origin,axis);
-                    spring.marker_J=marker(definition.value("baseBodyId").toInt(-1),origin+axis*o.value("installValue").toDouble(),axis);
+                    spring.marker_I=marker(definition.value("actionBodyId").toInt(-1),origin,axis,{},-1,/*requireRigidHub=*/true);
+                    spring.marker_J=marker(definition.value("baseBodyId").toInt(-1),origin+axis*o.value("installValue").toDouble(),axis,{},-1,/*requireRigidHub=*/true);
                     spring.dof_type="MARKER";
                 }
             }
@@ -1140,24 +1337,27 @@ private:
         }
         for(const auto& value:in.document.collection("threePointForces")){
             const auto o=value.toObject();if(!active(o))continue;motion::ADMThreePointForce f;f.id=key(o.value("id").toInt());
-            f.marker_I=marker(o.value("bodyIId").toInt(-1),vector(o.value("localI")));
-            f.marker_origin=marker(o.value("originBodyId").toInt(-1),vector(o.value("localOrigin")));
-            f.marker_target=marker(o.value("targetBodyId").toInt(-1),vector(o.value("localTarget")));
+            f.marker_I=marker(o.value("bodyIId").toInt(-1),vector(o.value("localI")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true);
+            f.marker_origin=marker(o.value("originBodyId").toInt(-1),vector(o.value("localOrigin")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true);
+            f.marker_target=marker(o.value("targetBodyId").toInt(-1),vector(o.value("localTarget")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true);
             f.magnitude=o.value("magnitude").toDouble()*1000;f.force_function=formula(o.value("forceFunction").toString(),1000);s.three_point_forces_map.emplace(f.id,f);
         }
         for(const auto& value:in.document.collection("threePointTorques")){
             const auto o=value.toObject();if(!active(o))continue;motion::ADMThreePointTorque f;f.id=key(o.value("id").toInt());
-            f.marker_I=marker(o.value("bodyIId").toInt(-1),vector(o.value("localI")));
-            f.marker_origin=marker(o.value("originBodyId").toInt(-1),vector(o.value("localOrigin")));
-            f.marker_target=marker(o.value("targetBodyId").toInt(-1),vector(o.value("localTarget")));
+            f.marker_I=marker(o.value("bodyIId").toInt(-1),vector(o.value("localI")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true);
+            f.marker_origin=marker(o.value("originBodyId").toInt(-1),vector(o.value("localOrigin")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true);
+            f.marker_target=marker(o.value("targetBodyId").toInt(-1),vector(o.value("localTarget")),motion::VECT_Z,{},-1,/*requireRigidHub=*/true);
             f.magnitude=o.value("magnitude").toDouble()*1000;f.torque_function=formula(o.value("torqueFunction").toString(),1000);s.three_point_torques_map.emplace(f.id,f);
         }
         for(const auto& value:in.document.collection("vectorForces")){
             const auto o=value.toObject();if(!active(o))continue;const auto type=o.value("loadType").toString("Force");
+            const int fid=o.value("id").toInt();
             const int body=o.value("bodyId").toInt(-1);const auto point=vector(o.value("actionPoint")),axis=unit(o.value("direction"));
-            const auto m=marker(body,point,axis);const auto id=key(o.value("id").toInt());
+            std::string hostPart;
+            const auto m=marker(body,point,axis,{},-1,/*requireRigidHub=*/true,&hostPart);const auto id=key(fid);
+            if (!hostPart.empty()) m_vectorForcePartOverrides[fid] = hostPart;
             if(type=="Bushing"){
-                motion::adams_bushing_struct b{};b.id=id;b.marker_I=m;b.marker_J=marker(o.value("baseBodyId").toInt(-1),point,axis);
+                motion::adams_bushing_struct b{};b.id=id;b.marker_I=m;b.marker_J=marker(o.value("baseBodyId").toInt(-1),point,axis,{},-1,/*requireRigidHub=*/true);
                 const auto k=array(o.value("stiffness"),1000),c=array(o.value("damping"),1000),f=array(o.value("preloadForce"),1000),t=array(o.value("preloadTorque"),1000);
                 for(int i=0;i<6;++i){b.K[i]=i<(int)k.size()?k[i]:0;b.C[i]=i<(int)c.size()?c[i]:0;}
                 for(int i=0;i<3;++i){b.F0[i]=i<(int)f.size()?f[i]:0;b.T0[i]=i<(int)t.size()?t[i]:0;}
@@ -1338,11 +1538,9 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         const bool hasMnf=!importedFlex.empty();
         system.linearizedMnf=hasMnf&&scenario.value("mnfIntegratorType").toString()=="EULER_IMPLICIT_LINEARIZED";
         const auto analysisType=scenario.value("analysisType").toString("Dynamic");
-        if (hasMnf && analysisType!="Dynamic")
-            fail("导入的 MNF 柔性体当前支持动力学方案。");
         motion::utils::MotionParserAdams parser;parser.SetVisualizationType(motion::utils::MotionParserAdams::NONE);
 #if defined(MX_HAS_BODY_DRIVES)
-        parser.Parse(system, bodyDriveDefinitions(input.document));
+        parser.Parse(system, bodyDriveDefinitions(input.document, assembly.bodyDriveTargetOverrides(), assembly.bodyDriveRefOverrides()));
 #else
         for (const auto& value : input.document.collection("bodyDrives")) {
             if (active(value.toObject())) fail(QStringLiteral("当前 MotionEngine 版本不支持运动体驱动。"));
@@ -1421,7 +1619,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
                         [](const NativeFlexGeometry& body) { return body.independentInterfaces; });
         system.syncNestedInterfaceLinks = hasIndependentFlex;
         const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static") &&
-            (system.linearizedMnf || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
+            (system.linearizedMnf || assembly.hasMnfHubs() || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
                 || (hasIndependentFlex && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR)
                 || (system.hasNativeHydraulics() && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR))));
         if (equilibratedQr) {
@@ -1556,7 +1754,7 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& input,
         motion::utils::MotionParserAdams parser;
         parser.SetVisualizationType(motion::utils::MotionParserAdams::NONE);
 #if defined(MX_HAS_BODY_DRIVES)
-        parser.Parse(system, bodyDriveDefinitions(input.document));
+        parser.Parse(system, bodyDriveDefinitions(input.document, assembly.bodyDriveTargetOverrides(), assembly.bodyDriveRefOverrides()));
 #else
         parser.Parse(system);
 #endif

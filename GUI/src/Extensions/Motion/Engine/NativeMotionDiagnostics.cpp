@@ -483,6 +483,13 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
     report.flexBodies = document.collection("autoFlexBodies").size()
                       + document.collection("importedMnfBodies").size();
 
+    QSet<int> mnfBackedBodies;
+    for (const auto& entry : document.collection("importedMnfBodies")) {
+        const auto row = entry.toObject();
+        if (row.value("enabled").toBool(true))
+            mnfBackedBodies.insert(row.value("targetBodyId").toInt(-1));
+    }
+
     for (const auto& v : document.collection("bodies")) {
         const auto b = v.toObject();
         const int id = b.value("id").toInt(-1);
@@ -491,14 +498,15 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
         if (b.value("isFixed").toBool(false)) ++report.fixedBodies;
         else ++report.movingBodies;
 
+        const bool hasMnf = mnfBackedBodies.contains(id);
         QString inertiaIssue;
-        if (!checkBodyInertia(b, document, inertiaIssue)) {
+        if (!hasMnf && !checkBodyInertia(b, document, inertiaIssue)) {
             addItem(report, MotionDiagnosticItem::Severity::Error,
                     QStringLiteral("质量惯量"), QStringLiteral("bodies"), id, name, inertiaIssue);
         }
 
         const auto parts = document.bodyPartBindings.value(id);
-        if (parts.isEmpty() && !b.value("isCustomMassProps").toBool(false)) {
+        if (!hasMnf && parts.isEmpty() && !b.value("isCustomMassProps").toBool(false)) {
             addItem(report, MotionDiagnosticItem::Severity::Error,
                     QStringLiteral("几何绑定"), QStringLiteral("bodies"), id, name,
                     QStringLiteral("未绑定任何 CAD 部件，且未开启自定义质量属性。"));

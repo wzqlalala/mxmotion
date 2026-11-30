@@ -80,6 +80,7 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
 // 面板预览：在当前视口把目标刚体的体网格表面画出来（半透明示意色），
 // 让用户在建 AutoFlex 时看到网格（无网格则提示返回 false）
 bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const QString& message);
+bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, const QString& message);
 void clearFlexBodyPreview();
 
 //【云图参照系·NX 口径】质量加权最优刚体拟合后逐节点偏差：
@@ -115,13 +116,15 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
 // 弹簧/耦合副的作用点不在此列（首版仅运动副，与悬臂/连杆类算例一致）。
 std::vector<double> collectJointAttachPointsGui(MechModelData::mModelData* modelData, int bodyId);
 
-//【面板侧自动附着】体网格收集（无网格时按 elementSize 自动剖分兜底）：
+//【面板侧自动附着】体网格收集（无网格时按 elementSize 自动剖分兜底，支持 JSON 内嵌网格回退）：
 // 输出节点坐标(3N)/单元(4T 局部索引)/全局→局部映射，供面板做容差收组
 bool collectBodyTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
                           double elementSize,
                           std::vector<double>& coords, std::vector<int>& tets,
                           std::map<int, int>& globalToLocal,
-                          const std::function<void(const QString&)>& log);
+                          const std::function<void(const QString&)>& log,
+                          int fallbackBodyId = -1,
+                          int fallbackFlexId = -1);
 
 // 引擎侧构建：调 modal::BuildFlexBody 缩减并加入系统。
 // 返回 {}; 失败抛 motion::MotionException（调用方捕获记录）。

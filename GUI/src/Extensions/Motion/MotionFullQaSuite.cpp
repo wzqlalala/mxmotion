@@ -2140,6 +2140,214 @@ namespace MxMotionExt
                    QStringLiteral("柔性体 -> 导出MNF / 导入MNF"), QStringLiteral("NX对标悬臂梁 MNF (beam.mnf, 0.5s / 2ms, 251帧)"),
                    QStringLiteral("自动匹配接口节点并支持半透明透视云图"), QStringLiteral("MNF降阶在线求解耗时=%1 ms, 输出帧=%2").arg(solMnf).arg(resMnf.frames.size()),
                    solMnf, okMnf && resMnf.frames.size() >= 200 && !resMnf.flexBodies.empty());
+
+            // F61: “点谁就用谁”：自动柔性体一键导出 MNF 自动接管求解 <-> 点击自动柔性体“确定”自动切回
+            {
+                QElapsedTimer tSwitch; tSwitch.start();
+                bool exportTookOver = false, mnfSolveOk = false, saveSwitchedBack = false, afSolveOk = false, mnfPanelClean = false;
+                QString switchUiMsg = QStringLiteral("MNF属性面板未挂载");
+                QString switchDetail;
+                if (QFileInfo::exists(cbBeamJson))
+                {
+                    MotionOcc::RigidResult tmpRes; MotionOcc::NativeMotionInput tmpInp; QString tmpErr; qint64 tImp = 0, tSol = 0;
+                    if (solveImportedJsonFile(cbBeamJson, 0.05, 0.005, tmpRes, tmpInp, tmpErr, tImp, tSol))
+                    {
+                        auto* vmSw = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                        auto* mdSw = vmSw ? vmSw->getModelData() : nullptr;
+                        if (mdSw)
+                        {
+                            auto& recSw = mxMotionRecord(mdSw);
+                            const auto swAfIds = recSw.autoFlexes.getAllIDs();
+                            if (!swAfIds.empty())
+                            {
+                                const int afId = swAfIds.front();
+                                hub->openEditAutoFlex(afId);
+                                qaPump(120);
+                                QPushButton* exportBtn = nullptr;
+                                if (auto* panelW = infoWin->currentMainWidget())
+                                {
+                                    for (auto* b : panelW->findChildren<QPushButton*>())
+                                        if (b->text().contains(QStringLiteral("导出 MNF"))) { exportBtn = b; break; }
+                                }
+                                if (exportBtn)
+                                {
+                                    exportBtn->click();
+                                    for (int w = 0; w < 300; ++w)
+                                    {
+                                        qaPump(100);
+                                        syncRecordToDocument(mdSw, recSw);
+                                        const auto mnfArr = recSw.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                                        if (!mnfArr.isEmpty())
+                                        {
+                                            const auto mObj = mnfArr.first().toObject();
+                                            const auto* afPtr = recSw.autoFlexes.getData(afId);
+                                            if (mObj.value("enabled").toBool(false) && afPtr && !afPtr->isEnabled())
+                                            {
+                                                exportTookOver = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                if (exportTookOver)
+                                {
+                                    mnfPanelClean = checkPanelMountedClean(switchUiMsg);
+                                    MotionOcc::NativeMotionInput mnfTakeoverInp;
+                                    MotionOcc::RigidResult mnfTakeoverRes;
+                                    QString mnfTakeoverErr;
+                                    const auto scIds = recSw.scenarios.getAllIDs();
+                                    if (!scIds.empty() && prepareBaseNativeMotion(mdSw, recSw, scIds.front(), mnfTakeoverInp, mnfTakeoverErr))
+                                    {
+                                        mnfSolveOk = (MotionOcc::solveNativeMotion(mnfTakeoverInp, mnfTakeoverRes, mnfTakeoverErr) == MotionOcc::SolveStatus::Completed)
+                                                   && !mnfTakeoverRes.flexBodies.empty()
+                                                   && mnfTakeoverRes.flexBodies.front().modalBasis.kind == QLatin1String("MNF")
+                                                   && !mnfTakeoverRes.flexBodies.front().surfaceTriangles.empty();
+                                    }
+                                    // 再点回自动柔性体并点击“确定”（不手动动“启用”勾选框），验证自动切回自动柔性体并停用 MNF
+                                    hub->openEditAutoFlex(afId);
+                                    qaPump(120);
+                                    QPushButton* okBtn = nullptr;
+                                    if (auto* panelW2 = infoWin->currentMainWidget())
+                                    {
+                                        for (auto* b : panelW2->findChildren<QPushButton*>())
+                                            if (b->text() == QStringLiteral("确定")) { okBtn = b; break; }
+                                    }
+                                    if (okBtn)
+                                    {
+                                        okBtn->click();
+                                        qaPump(150);
+                                        syncRecordToDocument(mdSw, recSw);
+                                        const auto* afPtr2 = recSw.autoFlexes.getData(afId);
+                                        const auto mnfArr2 = recSw.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                                        const bool mnfDisabledNow = !mnfArr2.isEmpty() && !mnfArr2.first().toObject().value("enabled").toBool(true);
+                                        saveSwitchedBack = (afPtr2 && afPtr2->isEnabled() && mnfDisabledNow);
+
+                                        MotionOcc::NativeMotionInput afBackInp;
+                                        MotionOcc::RigidResult afBackRes;
+                                        QString afBackErr;
+                                        if (saveSwitchedBack && !scIds.empty() && prepareBaseNativeMotion(mdSw, recSw, scIds.front(), afBackInp, afBackErr))
+                                        {
+                                            afSolveOk = (MotionOcc::solveNativeMotion(afBackInp, afBackRes, afBackErr) == MotionOcc::SolveStatus::Completed)
+                                                      && !afBackRes.flexBodies.empty()
+                                                      && afBackRes.flexBodies.front().modalBasis.kind != QLatin1String("MNF");
+                                        }
+                                    }
+                                }
+                                hub->uneditAll(false);
+                            }
+                        }
+                    }
+                }
+                switchDetail = QStringLiteral("导出接管MNF=%1, MNF带面片求解=%2, 点确定切回AutoFlex=%3, 切回求解=%4")
+                                   .arg(exportTookOver ? 1 : 0).arg(mnfSolveOk ? 1 : 0).arg(saveSwitchedBack ? 1 : 0).arg(afSolveOk ? 1 : 0);
+                record(QStringLiteral("F61"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("自动柔性体与MNF“点谁就用谁”互斥切换闭环"),
+                       QStringLiteral("自动柔性体 -> 导出MNF / 确定"), QStringLiteral("调用MxSim导出MNF自动接管求解 -> 点自动柔性体确定自动切回"),
+                       switchUiMsg, switchDetail, tSwitch.elapsed(), mnfPanelClean && exportTookOver && mnfSolveOk && saveSwitchedBack && afSolveOk);
+            }
+
+            // F62: 外部 MNF 低门槛扩展验证（免CAD纯MNF质量惯量 + 空映射自动配点 + 固定副/集中力/弹簧/标记点静力平衡 + 受驱齿轮耦合）
+            {
+                QElapsedTimer tExtMnf; tExtMnf.start();
+                const QString rawBeamMnf = QStringLiteral("E:/codex/UG/mxmotion/mnf/beam.mnf");
+                bool staticMnfOk = false, drivenGearMnfOk = false;
+                double staticTipDisp = 0.0, gearPinionAngle = 0.0;
+                QString extErr;
+                if (QFileInfo::exists(rawBeamMnf))
+                {
+                    // (A) 免 CAD 部件 + Fixed 固定副 + jointBindings 空对象自动就近匹配 + 端部集中力/弹簧/标记点 + Static 静力平衡
+                    QJsonObject staticScenario = stdScenario(0.1, 0.01, 0, 0, -9810.0);
+                    staticScenario["analysisType"] = "Static";
+                    QJsonObject mdataStatic{
+                        {"bodies", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("纯MNF悬臂梁")}, {"isFixed", false}, {"isCustomMassProps", false}}
+                        }},
+                        {"importedMnfBodies", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("外部悬臂梁MNF")}, {"enabled", true}, {"targetBodyId", 1},
+                                        {"mnfFile", rawBeamMnf}, {"jointBindings", QJsonObject{}},
+                                        {"referenceTranslationMm", QJsonArray{0.0, 0.0, 0.0}}, {"referenceEuler321Deg", QJsonArray{0.0, 0.0, 0.0}},
+                                        {"modalDampingRatio", 0.02}}
+                        }},
+                        {"joints", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("根部固定副")}, {"jointType", "Fixed"}, {"actionBodyId", 1}, {"baseBodyId", -1},
+                                        {"origin", v3(-6.8195281, 5.0, 5.2542791)}, {"axis", v3(0, 1, 0)}}
+                        }},
+                        {"vectorForces", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("端部集中载荷")}, {"enabled", true}, {"loadType", "Force"},
+                                        {"bodyId", 1}, {"actionPoint", v3(0.0, 200.0, 0.0)}, {"direction", v3(0, 0, -1)}, {"directionMode", "GlobalFixed"},
+                                        {"magnitudeMode", "Constant"}, {"magnitude", 1500.0}}
+                        }},
+                        {"springs", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("端部支撑弹簧")}, {"enabled", true}, {"springType", "BodyPoint"},
+                                        {"bodyIId", 1}, {"bodyJId", -1}, {"localI", v3(0.0, 200.0, 0.0)}, {"localJ", v3(0.0, 200.0, -50.0)},
+                                        {"stiffness", 0.2}, {"dampingEnabled", true}, {"damping", 0.01}, {"freeValue", 50.0}, {"installValue", 50.0}}
+                        }},
+                        {"markers", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("梁端测点")}, {"bodyId", 1}, {"localPosition", v3(0.0, 205.0, 0.0)},
+                                        {"localRotation", QJsonObject{{"w", 1.0}, {"x", 0.0}, {"y", 0.0}, {"z", 0.0}}}}
+                        }},
+                        {"scenarios", QJsonArray{staticScenario}}
+                    };
+                    MotionOcc::RigidResult resSt; MotionOcc::NativeMotionInput inpSt; qint64 msSt = 0;
+                    staticMnfOk = solveMotionDataInActiveViewport(mdataStatic, resSt, inpSt, extErr, msSt)
+                               && resSt.termination == MotionOcc::ResultTermination::StaticEquilibrium
+                               && !resSt.flexBodies.empty() && !resSt.flexBodies.front().modalCoordinates.empty();
+                    if (staticMnfOk)
+                    {
+                        if (const auto* mkCh = findChannel(resSt, QStringLiteral("markers"), 1, QStringLiteral("Displacement")))
+                            if (mkCh->values.size() >= 3)
+                                staticTipDisp = std::hypot(mkCh->values[0], mkCh->values[1], mkCh->values[2]);
+                    }
+
+                    // (B) 免 CAD 部件 + 带摩擦/软限位旋转副 + 关节速度驱动 (90°/s) + 2:1 齿轮副耦合从动轮
+                    QJsonObject revLim{{"enabled", true}, {"penaltyOnly", true}, {"lowerEnabled", true}, {"upperEnabled", true},
+                                       {"lowerValue", -90.0}, {"upperValue", 90.0}, {"lowerCushion", 2.0}, {"upperCushion", 2.0},
+                                       {"lowerStiffness", 100.0}, {"upperStiffness", 100.0}, {"lowerDamping", 1.0}, {"upperDamping", 1.0}};
+                    QJsonObject revFric{{"enabled", true}, {"staticCoefficient", 0.05}, {"kineticCoefficient", 0.04}, {"effectiveRadius", 5.0}};
+                    QJsonObject mdataGear{
+                        {"bodies", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("受驱MNF主动臂")}, {"isFixed", false}, {"isCustomMassProps", false}},
+                            customBody(2, QStringLiteral("从动齿轮轴"), false, 0.5, -6.8195281, 5.0, 95.2542791)
+                        }},
+                        {"importedMnfBodies", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("受驱悬臂梁MNF")}, {"enabled", true}, {"targetBodyId", 1},
+                                        {"mnfFile", rawBeamMnf}, {"jointBindings", QJsonObject{}},
+                                        {"referenceTranslationMm", QJsonArray{0.0, 0.0, 0.0}}, {"referenceEuler321Deg", QJsonArray{0.0, 0.0, 0.0}},
+                                        {"modalDampingRatio", 0.03}}
+                        }},
+                        {"joints", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("MNF驱动轴旋转副")}, {"jointType", "Revolute"}, {"actionBodyId", 1}, {"baseBodyId", -1},
+                                        {"origin", v3(-6.8195281, 5.0, 5.2542791)}, {"axis", v3(1, 0, 0)}, {"friction", revFric}, {"limit", revLim}},
+                            QJsonObject{{"id", 2}, {"name", QStringLiteral("从动齿轮旋转副")}, {"jointType", "Revolute"}, {"actionBodyId", 2}, {"baseBodyId", -1},
+                                        {"origin", v3(-6.8195281, 5.0, 95.2542791)}, {"axis", v3(1, 0, 0)}}
+                        }},
+                        {"drives", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("MNF关节速度驱动")}, {"driveType", "JointDrive"}, {"targetType", "Joint"},
+                                        {"targetJointId", 1}, {"motionType", "Rotation"}, {"controlMode", "Velocity"}, {"expression", "90"}}
+                        }},
+                        {"couplings", QJsonArray{
+                            QJsonObject{{"id", 1}, {"name", QStringLiteral("MNF输出2倍齿轮副")}, {"couplingType", "Gear"},
+                                        {"firstJointId", 1}, {"secondJointId", 2}, {"gearRatio", 2.0}}
+                        }},
+                        {"scenarios", QJsonArray{stdScenario(0.2, 0.002, 0, 0, 0)}}
+                    };
+                    MotionOcc::RigidResult resGr; MotionOcc::NativeMotionInput inpGr; QString errGr; qint64 msGr = 0;
+                    drivenGearMnfOk = solveMotionDataInActiveViewport(mdataGear, resGr, inpGr, errGr, msGr);
+                    if (!drivenGearMnfOk && extErr.isEmpty()) extErr = errGr;
+                    if (drivenGearMnfOk)
+                    {
+                        if (const auto* j2Ch = findChannel(resGr, QStringLiteral("joints"), 2, QStringLiteral("Coordinate")))
+                            if (!j2Ch->values.empty()) gearPinionAngle = std::abs(j2Ch->values.back());
+                    }
+                }
+                const QString detail62 = (staticMnfOk && drivenGearMnfOk)
+                    ? QStringLiteral("纯MNF静力端部位移=%1 mm, 受驱2:1齿轮从动转角=%2° (解析值36.0°)")
+                          .arg(staticTipDisp, 0, 'g', 4).arg(gearPinionAngle, 0, 'g', 5)
+                    : QStringLiteral("失败原因: %1").arg(extErr);
+                record(QStringLiteral("F62"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("外部 MNF 免CAD几何、全副/全载荷/受驱耦合与静力学支持"),
+                       QStringLiteral("柔性体 -> 外部MNF通用耦合"), QStringLiteral("免CAD纯beam.mnf固定副静力平衡 + 带限位摩擦旋转副受驱2:1齿轮联动"),
+                       QStringLiteral("支持0部件自动读INVAR惯量与自动就近配点"), detail62, tExtMnf.elapsed(),
+                       staticMnfOk && staticTipDisp > 0.01 && drivenGearMnfOk && std::abs(gearPinionAngle - 36.0) < 0.25);
+            }
         }
 
         // =========================================================================

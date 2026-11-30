@@ -123,7 +123,8 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
                                        const QJsonObject& definition, const QString& path,
                                        const motion::MotionFrame<>& referencePose,
                                        const motion::MotionVector<>& initialVelocity,
-                                       const motion::MotionVector<>& initialAngularVelocity);
+                                       const motion::MotionVector<>& initialAngularVelocity,
+                                       const std::set<int>& extraBoundNodeIds = {});
 std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system, const NativeMotionInput& input,
                                              const SolverCallbacks& callbacks, bool inspectionOnly=false);
 void captureNativeFlex(std::vector<NativeFlexRuntime>& flex, double time);

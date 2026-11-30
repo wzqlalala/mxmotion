@@ -58,6 +58,8 @@ private:
         double referenceForce=0;
         const auto evaluate=[&]{
             force.setZero();reaction.setZero();constraints.setZero();
+            system.prepareStaticDescriptor();
+            system.ConstraintsLoadJacobians();
             system.LoadResidual_F(force,1);
             if(n<=192&&m>0&&system.GetNcontacts()>0){
                 // A contact manifold can redistribute its corner forces while
@@ -107,14 +109,18 @@ private:
                 // loads with an artificial spring or accept a zero correction.
                 Eigen::MatrixXd matrix=Eigen::MatrixXd::Zero(n+m,n+m);
                 motion::MotionVectorDynamic<> plus(n),minus(n);
+                const bool hasFlex = !system.Get_flexlist().empty();
+                const bool includeConstraintCurvature = hasFlex && L.size() == m && L.squaredNorm() > 0.0;
                 for(int column=0;column<n;++column){
                     if(callbacks.stopRequested&&callbacks.stopRequested())throw NativeStaticCancelled{};
-                    const double h=1e-5;
+                    const double h = hasFlex ? 1e-7 : 1e-5;
                     motion::MotionStateDelta perturb;perturb.setZero(n,&system);perturb[column]=h;
                     const motion::MotionState xplus=X+perturb;
                     scatter(xplus);plus.setZero();system.LoadResidual_F(plus,1);
+                    if (includeConstraintCurvature) { system.prepareStaticDescriptor(); system.ConstraintsLoadJacobians(); system.LoadResidual_CqL(plus, L, 1); }
                     perturb[column]=-h;const motion::MotionState xminus=X+perturb;
                     scatter(xminus);minus.setZero();system.LoadResidual_F(minus,1);
+                    if (includeConstraintCurvature) { system.prepareStaticDescriptor(); system.ConstraintsLoadJacobians(); system.LoadResidual_CqL(minus, L, 1); }
                     matrix.block(0,column,n,1)=-(plus-minus)/(2*h);
                 }
                 scatter(X);system.prepareStaticDescriptor();
@@ -124,11 +130,43 @@ private:
                 matrix.block(0,n,n,m)=-Eigen::MatrixXd(cq.transpose());
                 matrix.block(n,0,m,n)=Eigen::MatrixXd(cq);
                 Eigen::VectorXd rhs(n+m);rhs.head(n)=force;rhs.tail(m)=-constraints;
-                // Equilibrate rows and columns before rank-revealing QR. This
-                // keeps mm geometry and kg-mm-s force coefficients comparable.
-                Eigen::VectorXd rowScale(n+m),columnScale(n+m);
-                for(int row=0;row<n+m;++row){rowScale[row]=1/std::max(1.0,matrix.row(row).cwiseAbs().maxCoeff());matrix.row(row)*=rowScale[row];rhs[row]*=rowScale[row];}
-                for(int column=0;column<n+m;++column){columnScale[column]=1/std::max(1e-12,matrix.col(column).cwiseAbs().maxCoeff());matrix.col(column)*=columnScale[column];}
+                // Equilibrate rows and columns before rank-revealing QR. Symmetric
+                // stiffness pre-scaling plus Ruiz iterations prevent 1e13 modal
+                // stiffness rows from zeroing out O(1) constraint coupling blocks.
+                Eigen::VectorXd rowScale = Eigen::VectorXd::Ones(n + m);
+                Eigen::VectorXd columnScale = Eigen::VectorXd::Ones(n + m);
+                if (hasFlex) {
+                    for (int i = 0; i < n; ++i) {
+                        const double s = 1.0 / std::sqrt(std::max(1.0, std::abs(matrix(i, i))));
+                        rowScale[i] *= s;
+                        columnScale[i] *= s;
+                        matrix.row(i) *= s;
+                        matrix.col(i) *= s;
+                        rhs[i] *= s;
+                    }
+                    for (int pass = 0; pass < 6; ++pass) {
+                        for (int row = 0; row < n + m; ++row) {
+                            const double rmax = matrix.row(row).cwiseAbs().maxCoeff();
+                            if (rmax > 1e-15) {
+                                const double s = 1.0 / std::sqrt(rmax);
+                                rowScale[row] *= s;
+                                matrix.row(row) *= s;
+                                rhs[row] *= s;
+                            }
+                        }
+                        for (int column = 0; column < n + m; ++column) {
+                            const double cmax = matrix.col(column).cwiseAbs().maxCoeff();
+                            if (cmax > 1e-15) {
+                                const double s = 1.0 / std::sqrt(cmax);
+                                columnScale[column] *= s;
+                                matrix.col(column) *= s;
+                            }
+                        }
+                    }
+                } else {
+                    for(int row=0;row<n+m;++row){rowScale[row]=1/std::max(1.0,matrix.row(row).cwiseAbs().maxCoeff());matrix.row(row)*=rowScale[row];rhs[row]*=rowScale[row];}
+                    for(int column=0;column<n+m;++column){columnScale[column]=1/std::max(1e-12,matrix.col(column).cwiseAbs().maxCoeff());matrix.col(column)*=columnScale[column];}
+                }
                 const auto qr=matrix.completeOrthogonalDecomposition();
                 const Eigen::VectorXd solution=qr.solve(rhs);
                 const double linearError=(matrix*solution-rhs).cwiseAbs().maxCoeff();

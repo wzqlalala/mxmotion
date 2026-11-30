@@ -311,7 +311,7 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
         AngularCheck angular = AngularCheck::None;
         Vec origin, axis, actionPin, basePin;
         bool usesModalMarkers = false;
-        motion::MotionLinkLockRevolute* modalLink = nullptr;
+        motion::MotionLink* modalLink = nullptr;
     };
 
     struct Motor {
@@ -350,33 +350,32 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
             if (joint.usesModalMarkers) {
                 const auto found = system.nativeJoints.find(std::to_string(joint.id));
                 if (found != system.nativeJoints.end())
-                    joint.modalLink = dynamic_cast<motion::MotionLinkLockRevolute*>(found->second.get());
-            } else {
-                joint.origin = vector(definition.value("origin"), motion::VNULL);
-                if (type == "Revolute" || type == "Spherical" || type == "Fixed" || type == "Universal" || type == "Hooke")
-                    joint.linear = LinearCheck::Distance;
-                else if (type == "Translational" || type == "Cylindrical" || type == "PointLine")
-                    joint.linear = LinearCheck::Transverse;
-                else if (type == "Planar" || type == "PointPlane")
-                    joint.linear = LinearCheck::Normal;
-                if (type == "Revolute" || type == "Cylindrical" || type == "Planar")
-                    joint.angular = AngularCheck::Axis;
-                else if (type == "Universal" || type == "Hooke")
-                    joint.angular = AngularCheck::Pins;
-                else if (type == "Fixed" || type == "Translational" || type == "Direction")
-                    joint.angular = AngularCheck::Orientation;
+                    joint.modalLink = dynamic_cast<motion::MotionLink*>(found->second.get());
+            }
+            joint.origin = vector(definition.value("origin"), motion::VNULL);
+            if (type == "Revolute" || type == "Spherical" || type == "Fixed" || type == "Universal" || type == "Hooke")
+                joint.linear = LinearCheck::Distance;
+            else if (type == "Translational" || type == "Cylindrical" || type == "PointLine")
+                joint.linear = LinearCheck::Transverse;
+            else if (type == "Planar" || type == "PointPlane")
+                joint.linear = LinearCheck::Normal;
+            if (type == "Revolute" || type == "Cylindrical" || type == "Planar")
+                joint.angular = AngularCheck::Axis;
+            else if (type == "Universal" || type == "Hooke")
+                joint.angular = AngularCheck::Pins;
+            else if (type == "Fixed" || type == "Translational" || type == "Direction")
+                joint.angular = AngularCheck::Orientation;
 
-                if (joint.linear == LinearCheck::Transverse || joint.linear == LinearCheck::Normal ||
-                    joint.angular == AngularCheck::Axis) {
-                    joint.axis = vector(definition.value("axis"));
-                    joint.axis.Normalize();
-                }
-                if (joint.angular == AngularCheck::Pins) {
-                    joint.actionPin = vector(definition.value("actionPin"), motion::VECT_X);
-                    joint.basePin = vector(definition.value("basePin"), motion::VECT_Y);
-                    joint.actionPin.Normalize();
-                    joint.basePin.Normalize();
-                }
+            if (joint.linear == LinearCheck::Transverse || joint.linear == LinearCheck::Normal ||
+                joint.angular == AngularCheck::Axis) {
+                joint.axis = vector(definition.value("axis"));
+                joint.axis.Normalize();
+            }
+            if (joint.angular == AngularCheck::Pins) {
+                joint.actionPin = vector(definition.value("actionPin"), motion::VECT_X);
+                joint.basePin = vector(definition.value("basePin"), motion::VECT_Y);
+                joint.actionPin.Normalize();
+                joint.basePin.Normalize();
             }
             joints.push_back(std::move(joint));
         }
@@ -429,15 +428,38 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
         const auto& a=joint.action;
         const auto& b=joint.base;
         if (joint.usesModalMarkers) {
-            // MNF 仍使用实际 Marker 的实时位姿，包含弹性平移和转动。
-            const auto link=joint.modalLink;
-            if (!link || !link->GetMarker1() || !link->GetMarker2())
-                throw std::runtime_error("MNF 转动副的实际 Marker 不存在。");
-            const auto& first=link->GetMarker1()->GetAbsCoord();
-            const auto& second=link->GetMarker2()->GetAbsCoord();
-            const auto i=first.rot.Rotate(motion::VECT_Z),j=second.rot.Rotate(motion::VECT_Z);
-            report(joint,(first.pos-second.pos).Length(),linearTolerance,QStringLiteral("mm"),QStringLiteral("闭合"));
-            report(joint,std::atan2(i.Cross(j).Length(),i.Dot(j))*radToDeg,angularToleranceDeg,QStringLiteral("°"),QStringLiteral("方向"));
+            if (!joint.modalLink)
+                throw std::runtime_error("MNF 运动副的实际约束对象不存在。");
+            if (auto* marked = dynamic_cast<motion::MotionLinkMarkers*>(joint.modalLink)) {
+                if (!marked->GetMarker1() || !marked->GetMarker2())
+                    throw std::runtime_error("MNF 运动副的实际 Marker 不存在。");
+                const auto& first = marked->GetMarker1()->GetAbsCoord();
+                const auto& second = marked->GetMarker2()->GetAbsCoord();
+                const Vec diff = first.pos - second.pos;
+                double linErr = 0.0, angErr = 0.0;
+                if (joint.linear == Validation::LinearCheck::Distance)
+                    linErr = diff.Length();
+                else if (joint.linear == Validation::LinearCheck::Transverse) {
+                    const Vec dir = second.rot.Rotate(motion::VECT_Z);
+                    linErr = (diff - dir * diff.Dot(dir)).Length();
+                } else if (joint.linear == Validation::LinearCheck::Normal)
+                    linErr = std::abs(diff.Dot(second.rot.Rotate(motion::VECT_Z)));
+                if (joint.angular == Validation::AngularCheck::Axis) {
+                    const auto i = first.rot.Rotate(motion::VECT_Z), j = second.rot.Rotate(motion::VECT_Z);
+                    angErr = std::atan2(i.Cross(j).Length(), i.Dot(j)) * radToDeg;
+                } else if (joint.angular == Validation::AngularCheck::Orientation) {
+                    const auto& i = first.rot;
+                    const auto& j = second.rot;
+                    const double dot = std::abs(i.e0() * j.e0() + i.e1() * j.e1() + i.e2() * j.e2() + i.e3() * j.e3());
+                    angErr = 2.0 * std::acos(std::clamp(dot, 0.0, 1.0)) * radToDeg;
+                }
+                report(joint, linErr, linearTolerance, QStringLiteral("mm"), QStringLiteral("闭合"));
+                report(joint, angErr, angularToleranceDeg, QStringLiteral("°"), QStringLiteral("方向"));
+            } else {
+                const auto cv = joint.modalLink->GetConstraintViolation();
+                if (cv.size() > 0)
+                    report(joint, cv.cwiseAbs().maxCoeff(), linearTolerance, QStringLiteral("mm"), QStringLiteral("闭合"));
+            }
             continue;
         }
         const Vec difference=point(a,joint.origin)-point(b,joint.origin);

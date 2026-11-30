@@ -3,6 +3,9 @@
 #include "FemMesh.h"
 #include "NativeMotionGeometry.h"
 
+#include "motion/core/Frame.h"
+#include "motion/utils/Parsermnf.h"
+
 #include "mModelData.h"
 #include "mMeshData.h"
 #include "mElementFunction.h"
@@ -365,6 +368,58 @@ namespace MxMotionExt
             }
         }
 
+        bool tryReadMnfBodyProperties(const NativeMotionDocument& doc, int bodyId, BodyProperties& outProps)
+        {
+            for (const auto& entry : doc.collection("importedMnfBodies")) {
+                const auto def = entry.toObject();
+                if (!def.value("enabled").toBool(true) || def.value("targetBodyId").toInt(-1) != bodyId)
+                    continue;
+                const QString mnfFile = def.value("mnfFile").toString().trimmed();
+                if (mnfFile.isEmpty())
+                    continue;
+                const QString mnfPath = doc.assetPath(mnfFile);
+                if (!QFileInfo::exists(mnfPath))
+                    continue;
+                try {
+                    motion::utils::MnfParseOptions opts;
+                    opts.include_quadratic_invariants = false;
+                    const auto data = motion::utils::MotionParserMnf().Parse(mnfPath.toUtf8().toStdString(), opts);
+                    const double massScale = data.units.si_mass;
+                    const double lenScaleM = data.units.si_length;
+                    const double lenScaleMm = 1000.0 * lenScaleM;
+                    const double mass = data.matrices.at("INVAR1").data(0, 0) * massScale;
+                    if (!(mass > 0.0) || !std::isfinite(mass))
+                        return false;
+                    const Eigen::Vector3d centerLocalMm = (data.matrices.at("INVAR2").data.transpose() * (massScale * lenScaleMm)) / mass;
+                    const Eigen::Vector3d centerLocalM = centerLocalMm * 1e-3;
+                    const Eigen::Matrix3d invar7KgM2 = data.matrices.at("INVAR7").data * (massScale * lenScaleM * lenScaleM);
+                    Eigen::Matrix3d icLocal = invar7KgM2 - mass * (centerLocalM.squaredNorm() * Eigen::Matrix3d::Identity() - centerLocalM * centerLocalM.transpose());
+                    icLocal = 0.5 * (icLocal + icLocal.transpose());
+
+                    constexpr double d2r = 3.14159265358979323846 / 180.0;
+                    const auto tr = parseVec3(def.value("referenceTranslationMm"));
+                    const auto eu = parseVec3(def.value("referenceEuler321Deg"));
+                    const auto rot = motion::Q_from_AngZ(eu[2] * d2r) * motion::Q_from_AngY(eu[1] * d2r) * motion::Q_from_AngX(eu[0] * d2r);
+                    const motion::MotionFrame<> refPose(motion::MotionVector<>(tr[0], tr[1], tr[2]), rot);
+                    const Eigen::Matrix3d R = refPose.GetA();
+                    const Eigen::Matrix3d icWorld = R * icLocal * R.transpose();
+                    const auto cWorld = refPose.TransformPointLocalToParent(
+                        motion::MotionVector<>(centerLocalMm.x(), centerLocalMm.y(), centerLocalMm.z()));
+
+                    outProps.massKg = mass;
+                    outProps.centerMm = {cWorld.x(), cWorld.y(), cWorld.z()};
+                    outProps.inertiaKgM2 = {
+                        icWorld(0, 0), icWorld(1, 1), icWorld(2, 2),
+                        icWorld(0, 1), icWorld(0, 2), icWorld(1, 2)
+                    };
+                    return true;
+                } catch (...) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
         BodyProperties prepareBodyProperties(GeoServer::mGeoEngineHandle* geoEngine,
                                              const NativeMotionDocument& doc,
                                              const QJsonObject& source,
@@ -384,21 +439,24 @@ namespace MxMotionExt
             const bool fixed = source.value("isFixed").toBool();
             if (needGeometry && !fixed) {
                 const auto partIds = doc.bodyPartBindings.value(id);
-                if (!geoEngine || partIds.isEmpty())
-                    fail(QStringLiteral("运动体 %1 没有有效惯量；请分配几何部件或填写完整质量属性。").arg(id));
-                const std::vector<int> stdParts(partIds.begin(), partIds.end());
-                const auto geoMass = geoEngine->calcCalculatePartMass(stdParts, 7.85e-6);
-                if (geoMass.mass <= 1e-12)
-                    fail(QStringLiteral("运动体 %1 无法由几何自动计算质量属性，请检查封闭实体或手动指定质量与惯量。").arg(id));
-                const double massRatio = props.massKg > 0 ? (props.massKg / geoMass.mass) : 1.0;
-                if (props.massKg <= 0)
-                    props.massKg = geoMass.mass;
-                props.centerMm = {geoMass.centroid.x(), geoMass.centroid.y(), geoMass.centroid.z()};
-                const double scale = massRatio * 1e-6;
-                props.inertiaKgM2 = {
-                    geoMass.Ixx * scale, geoMass.Iyy * scale, geoMass.Izz * scale,
-                    geoMass.Ixy * scale, geoMass.Ixz * scale, geoMass.Iyz * scale
-                };
+                if (!geoEngine || partIds.isEmpty()) {
+                    if (!tryReadMnfBodyProperties(doc, id, props))
+                        fail(QStringLiteral("运动体 %1 没有有效惯量；请分配几何部件、绑定 MNF 或填写完整质量属性。").arg(id));
+                } else {
+                    const std::vector<int> stdParts(partIds.begin(), partIds.end());
+                    const auto geoMass = geoEngine->calcCalculatePartMass(stdParts, 7.85e-6);
+                    if (geoMass.mass <= 1e-12)
+                        fail(QStringLiteral("运动体 %1 无法由几何自动计算质量属性，请检查封闭实体或手动指定质量与惯量。").arg(id));
+                    const double massRatio = props.massKg > 0 ? (props.massKg / geoMass.mass) : 1.0;
+                    if (props.massKg <= 0)
+                        props.massKg = geoMass.mass;
+                    props.centerMm = {geoMass.centroid.x(), geoMass.centroid.y(), geoMass.centroid.z()};
+                    const double scale = massRatio * 1e-6;
+                    props.inertiaKgM2 = {
+                        geoMass.Ixx * scale, geoMass.Iyy * scale, geoMass.Izz * scale,
+                        geoMass.Ixy * scale, geoMass.Ixz * scale, geoMass.Iyz * scale
+                    };
+                }
             } else if (!needGeometry) {
                 const QString convention = source.value("inertiaConvention").toString("auto");
                 if (convention == "products") {

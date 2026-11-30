@@ -27,7 +27,8 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
                                        const QJsonObject& definition, const QString& path,
                                        const motion::MotionFrame<>& referencePose,
                                        const motion::MotionVector<>& initialVelocity,
-                                       const motion::MotionVector<>& initialAngularVelocity)
+                                       const motion::MotionVector<>& initialAngularVelocity,
+                                       const std::set<int>& extraBoundNodeIds)
 {
     const bool quadraticInvariants = definition.value("quadraticInvariants").toBool(false);
     motion::utils::MnfParseOptions options;
@@ -39,18 +40,27 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     auto& matrices = data.matrices;
 
     const auto& nodes = matrices.at("SELNOD").data;
-    std::map<int, Eigen::Index> interfaceRows;
+    std::map<int, Eigen::Index> allNodeRows;
     for (Eigen::Index row = 0; row < nodes.rows(); ++row)
-        if (nodes(row, 4) != 0)
-            interfaceRows.emplace(preview.sourceNodeIds.at(static_cast<std::size_t>(row)), row);
+        allNodeRows.emplace(preview.sourceNodeIds.at(static_cast<std::size_t>(row)), row);
+
     const auto bindings = definition.value("jointBindings").toObject();
     std::set<Eigen::Index> boundRows;
     for (auto binding = bindings.begin(); binding != bindings.end(); ++binding) {
         const int node = binding.value().toInt(-1);
-        const auto found = interfaceRows.find(node);
-        if (found == interfaceRows.end())
-            throw std::runtime_error(QStringLiteral("MNF 运动副 %1 绑定的节点 %2 不是文件导出的接口节点。")
+        if (node < 0) continue;
+        const auto found = allNodeRows.find(node);
+        if (found == allNodeRows.end())
+            throw std::runtime_error(QStringLiteral("MNF 运动副 %1 绑定的节点 %2 在 MNF 节点表中不存在。")
                 .arg(binding.key()).arg(node).toStdString());
+        boundRows.insert(found->second);
+    }
+    for (int extraNode : extraBoundNodeIds) {
+        if (extraNode < 0) continue;
+        const auto found = allNodeRows.find(extraNode);
+        if (found == allNodeRows.end())
+            throw std::runtime_error(QStringLiteral("MNF 附着节点 %1 在 MNF 节点表中不存在。")
+                .arg(extraNode).toStdString());
         boundRows.insert(found->second);
     }
 
@@ -138,6 +148,22 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
         };
     }
     runtime.result.surface_tris = std::move(preview.surfaceTriangles);
+    if (runtime.result.surface_tris.empty() && definition.contains("fallbackSurfaceTriangles")) {
+        const auto triArr = definition.value("fallbackSurfaceTriangles").toArray();
+        if (triArr.size() >= 3 && triArr.size() % 3 == 0) {
+            std::vector<int> fallbackTris;
+            fallbackTris.reserve(static_cast<std::size_t>(triArr.size()));
+            bool validTris = true;
+            const int nCount = static_cast<int>(runtime.importedNodeIds.size());
+            for (const auto& tv : triArr) {
+                const int idx = tv.toInt(-1);
+                if (idx < 0 || idx >= nCount) { validTris = false; break; }
+                fallbackTris.push_back(idx);
+            }
+            if (validTris)
+                runtime.result.surface_tris = std::move(fallbackTris);
+        }
+    }
     runtime.modalBasis = std::move(preview.modalBasis);
     runtime.modalBasis.diagnostics.append(QStringLiteral("动力学使用%1与%2。")
         .arg(quadraticInvariants ? QStringLiteral("完整二阶惯性耦合 (INVAR1-9)") : QStringLiteral("部分惯性耦合"))

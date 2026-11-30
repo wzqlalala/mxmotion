@@ -42,7 +42,10 @@ RigidFlexResult makeMnfModePreview(const motion::utils::MnfData& data)
         basis.attachmentGroups.push_back(std::move(interfaceRows));
     for (Eigen::Index mode = 0; mode < modes.rows(); ++mode) {
         basis.sourceModeIds.push_back(static_cast<int>(modes(mode, 0)));
-        basis.frequenciesHz.push_back(modes(mode, 1) / data.units.si_time);
+        double freqHz = modes(mode, 1) / data.units.si_time;
+        if (freqHz < 0.0 && freqHz > -1e-3)
+            freqHz = 0.0;
+        basis.frequenciesHz.push_back(freqHz);
     }
     if (data.rigid_modes > 0)
         basis.diagnostics.append(QStringLiteral("文件中的 %1 阶近零刚体模态已从预览中筛除。").arg(data.rigid_modes));
@@ -98,21 +101,57 @@ MnfInterfaceMatch matchMnfInterfaceNodes(const RigidFlexResult& preview,
     std::set<int> rows;
     for (const auto& group : preview.modalBasis.attachmentGroups)
         rows.insert(group.begin(), group.end());
+
+    const auto appendCandidateRows = [&](const std::set<int>& candidateRows, std::set<int>& seenNodeIds) {
+        for (int row : candidateRows) {
+            if (row < 0 || static_cast<std::size_t>(row) >= preview.sourceNodeIds.size())
+                throw std::invalid_argument("MNF 接口节点索引越界。");
+            const int nodeId = preview.sourceNodeIds[row];
+            if (nodeId < 0 || !seenNodeIds.insert(nodeId).second)
+                continue;
+            const auto* local = preview.referenceNodes.data() + 3 * static_cast<std::size_t>(row);
+            const auto position = referencePose.TransformPointLocalToParent(motion::MotionVector<>(local[0], local[1], local[2]));
+            const std::array<double, 3> worldMm{position.x(), position.y(), position.z()};
+            const double distanceMm = distance(worldMm, jointOriginMm);
+            if (!finite(worldMm) || !std::isfinite(distanceMm))
+                throw std::invalid_argument("MNF 接口节点坐标无法转换到 CAD 世界坐标系。");
+            result.candidates.push_back({nodeId, worldMm, distanceMm});
+        }
+    };
+
     std::set<int> nodeIds;
-    result.candidates.reserve(rows.size());
-    for (int row : rows) {
-        if (row < 0 || static_cast<std::size_t>(row) >= preview.sourceNodeIds.size())
-            throw std::invalid_argument("MNF 接口节点索引越界。");
-        const int nodeId = preview.sourceNodeIds[row];
-        if (nodeId < 0 || !nodeIds.insert(nodeId).second)
-            throw std::invalid_argument("MNF 接口节点编号无效或重复。");
-        const auto* local = preview.referenceNodes.data() + 3 * static_cast<std::size_t>(row);
-        const auto position = referencePose.TransformPointLocalToParent(motion::MotionVector<>(local[0], local[1], local[2]));
-        const std::array<double, 3> worldMm{position.x(), position.y(), position.z()};
-        const double distanceMm = distance(worldMm, jointOriginMm);
-        if (!finite(worldMm) || !std::isfinite(distanceMm))
-            throw std::invalid_argument("MNF 接口节点坐标无法转换到 CAD 世界坐标系。");
-        result.candidates.push_back({nodeId, worldMm, distanceMm});
+    result.candidates.reserve(rows.empty() ? preview.sourceNodeIds.size() : rows.size() + 32);
+    if (!rows.empty())
+        appendCandidateRows(rows, nodeIds);
+
+    double bestFlaggedDist = std::numeric_limits<double>::infinity();
+    for (const auto& c : result.candidates)
+        bestFlaggedDist = std::min(bestFlaggedDist, c.distanceMm);
+
+    // 若外部 MNF 未标记显式接口节点 (SELNOD 第5列全0)，或当前连接点距显式接口节点较远 (> 2 mm)，
+    // 自动纳入距离最近的常规网格节点候选，降低无 RBE2/ASET 标记或补充连接点的门槛
+    if (rows.empty() || bestFlaggedDist > 2.0) {
+        struct RowDist { int row; double dist; };
+        std::vector<RowDist> meshNear;
+        meshNear.reserve(preview.sourceNodeIds.size());
+        for (std::size_t row = 0; row < preview.sourceNodeIds.size(); ++row) {
+            if (rows.count(static_cast<int>(row)))
+                continue;
+            const auto* local = preview.referenceNodes.data() + 3 * row;
+            const auto pos = referencePose.TransformPointLocalToParent(motion::MotionVector<>(local[0], local[1], local[2]));
+            const double d = distance({pos.x(), pos.y(), pos.z()}, jointOriginMm);
+            if (std::isfinite(d))
+                meshNear.push_back({static_cast<int>(row), d});
+        }
+        const std::size_t keepCount = std::min<std::size_t>(meshNear.size(), 64);
+        if (keepCount > 0) {
+            std::partial_sort(meshNear.begin(), meshNear.begin() + static_cast<std::ptrdiff_t>(keepCount), meshNear.end(),
+                              [](const RowDist& a, const RowDist& b) { return a.dist < b.dist; });
+            std::set<int> extraRows;
+            for (std::size_t i = 0; i < keepCount; ++i)
+                extraRows.insert(meshNear[i].row);
+            appendCandidateRows(extraRows, nodeIds);
+        }
     }
     if (result.candidates.empty()) return result;
 

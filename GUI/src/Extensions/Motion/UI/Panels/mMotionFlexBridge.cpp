@@ -1,6 +1,8 @@
 #include "mMotionFlexBridge.h"
+#include "FemMesh.h"
 #include "MotionModelStore.h"
 #include "MotionWorkbenchSignals.h"
+#include "NativeMnfPreview.h"
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -401,17 +403,135 @@ std::vector<double> collectJointAttachPointsGui(MechModelData::mModelData* model
     return pts;
 }
 
+namespace {
+    bool collectEmbeddedAutoFlexTetraMesh(MechModelData::mModelData* modelData,
+                                          int bodyId,
+                                          int flexId,
+                                          std::vector<double>& coords,
+                                          std::vector<int>& tets,
+                                          std::map<int, int>& globalToLocal)
+    {
+        coords.clear();
+        tets.clear();
+        globalToLocal.clear();
+        if (!modelData || (bodyId < 0 && flexId < 0))
+            return false;
+
+        const auto& rec = MxMotionExt::mxMotionRecord(modelData);
+        QJsonObject def = (flexId >= 0) ? rec.extDoc.entity(QStringLiteral("autoFlexBodies"), flexId) : QJsonObject{};
+        if (def.isEmpty() && bodyId >= 0) {
+            for (const auto& val : rec.extDoc.collection(QStringLiteral("autoFlexBodies"))) {
+                const QJsonObject obj = val.toObject();
+                if (obj.value(QStringLiteral("targetBodyId")).toInt(-1) == bodyId) {
+                    def = obj;
+                    break;
+                }
+            }
+        }
+        if (def.isEmpty())
+            return false;
+
+        const QString meshFile = def.value(QStringLiteral("meshFile")).toString().trimmed();
+        if (!meshFile.isEmpty()) {
+            MotionOcc::FemMesh parsed;
+            QString err;
+            if (MotionOcc::readNetgenMesh(rec.extDoc.assetPath(meshFile), MotionOcc::MeshKind::Volume, parsed, err)
+                && !parsed.nodes.empty() && !parsed.tetrahedra.empty()) {
+                coords.reserve(parsed.nodes.size() * 3);
+                for (std::size_t i = 0; i < parsed.nodes.size(); ++i) {
+                    coords.push_back(parsed.nodes[i][0]);
+                    coords.push_back(parsed.nodes[i][1]);
+                    coords.push_back(parsed.nodes[i][2]);
+                    globalToLocal[static_cast<int>(i) + 1] = static_cast<int>(i);
+                }
+                tets.reserve(parsed.tetrahedra.size() * 4);
+                for (const auto& tet : parsed.tetrahedra) {
+                    for (int k = 0; k < 4; ++k)
+                        tets.push_back(static_cast<int>(tet[k]));
+                }
+                return true;
+            }
+        }
+
+        const QJsonObject meshObj = def.value(QStringLiteral("mesh")).toObject();
+        const QJsonArray nodesArr = meshObj.value(QStringLiteral("nodes")).toArray();
+        const QJsonArray tetsArr = meshObj.value(QStringLiteral("tetrahedra")).toArray();
+        if (nodesArr.isEmpty() || tetsArr.isEmpty())
+            return false;
+
+        coords.reserve(static_cast<std::size_t>(nodesArr.size()) * 3);
+        for (const auto& nv : nodesArr) {
+            double x = NAN, y = NAN, z = NAN;
+            if (nv.isArray()) {
+                const QJsonArray na = nv.toArray();
+                if (na.size() >= 3) {
+                    x = na[0].toDouble(NAN);
+                    y = na[1].toDouble(NAN);
+                    z = na[2].toDouble(NAN);
+                }
+            } else if (nv.isObject()) {
+                const QJsonObject no = nv.toObject();
+                x = no.value(QStringLiteral("x")).toDouble(NAN);
+                y = no.value(QStringLiteral("y")).toDouble(NAN);
+                z = no.value(QStringLiteral("z")).toDouble(NAN);
+            }
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+                coords.clear();
+                return false;
+            }
+            coords.push_back(x);
+            coords.push_back(y);
+            coords.push_back(z);
+        }
+
+        const int nNodes = static_cast<int>(coords.size() / 3);
+        tets.reserve(static_cast<std::size_t>(tetsArr.size()) * 4);
+        for (const auto& tv : tetsArr) {
+            const QJsonArray ta = tv.toArray();
+            if (ta.size() != 4)
+                continue;
+            const int i0 = ta[0].toInt(-1), i1 = ta[1].toInt(-1), i2 = ta[2].toInt(-1), i3 = ta[3].toInt(-1);
+            if (i0 < 0 || i1 < 0 || i2 < 0 || i3 < 0 || i0 >= nNodes || i1 >= nNodes || i2 >= nNodes || i3 >= nNodes)
+                continue;
+            tets.push_back(i0);
+            tets.push_back(i1);
+            tets.push_back(i2);
+            tets.push_back(i3);
+        }
+        if (nNodes < 4 || tets.size() < 4) {
+            coords.clear();
+            tets.clear();
+            return false;
+        }
+
+        const QJsonArray nodeIdsArr = meshObj.value(QStringLiteral("nodeIds")).toArray();
+        if (nodeIdsArr.size() == nNodes) {
+            for (int i = 0; i < nNodes; ++i)
+                globalToLocal[nodeIdsArr[i].toInt(i + 1)] = i;
+        } else {
+            for (int i = 0; i < nNodes; ++i)
+                globalToLocal[i + 1] = i;
+        }
+        return true;
+    }
+}
+
 bool collectBodyTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& partIds,
                           double elementSize,
                           std::vector<double>& coords, std::vector<int>& tets,
                           std::map<int, int>& globalToLocal,
-                          const std::function<void(const QString&)>& log)
+                          const std::function<void(const QString&)>& log,
+                          int fallbackBodyId,
+                          int fallbackFlexId)
 {
-    if (collectPartTetraMesh(modelData, partIds, coords, tets, globalToLocal, log))
-        return true;
-    if (!ensureTetraMesh(modelData, partIds, elementSize, log))
-        return false;
-    return collectPartTetraMesh(modelData, partIds, coords, tets, globalToLocal, log);
+    if (!partIds.empty()) {
+        if (collectPartTetraMesh(modelData, partIds, coords, tets, globalToLocal, log))
+            return true;
+        if (ensureTetraMesh(modelData, partIds, elementSize, log)
+            && collectPartTetraMesh(modelData, partIds, coords, tets, globalToLocal, log))
+            return true;
+    }
+    return collectEmbeddedAutoFlexTetraMesh(modelData, fallbackBodyId, fallbackFlexId, coords, tets, globalToLocal);
 }
 
 std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelData::mModelData* modelData,
@@ -463,27 +583,23 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
         // 不换算则特征频率低 √1000≈31.6 倍（实测 12x12x200 钢悬臂梁 250.7 Hz → 39.9 Hz）
         in.rho /= 1000.0;
 
-        // 几何：body → part 两跳
+        // 几何：body → part 两跳（若无 CAD 体网格，则回退读取 JSON 内嵌体网格）
         std::set<int> partIds = relMgr.getMapRelation<std::set<int>>({ Physical_MotionBody, in.bodyId }, Physical_Part, MapRelation_None);
         std::map<int, int> globalToLocal;
-        if (!collectPartTetraMesh(modelData, partIds, in.nodeCoords, in.tetIds, globalToLocal, log)) {
-            // 多体形态无网格模块：AutoFlex 自动网格化（elementSize 来自面板参数）
-            if (!ensureTetraMesh(modelData, partIds, flex->getElementSize(), log)) {
-                in.error = "体网格不可用且自动生成失败";
-                result.push_back(in);
-                continue;
-            }
-            if (!collectPartTetraMesh(modelData, partIds, in.nodeCoords, in.tetIds, globalToLocal, log)) {
-                in.error = "体网格读取失败";
-                result.push_back(in);
-                continue;
-            }
+        if (!collectBodyTetraMesh(modelData, partIds, flex->getElementSize(), in.nodeCoords, in.tetIds, globalToLocal, log,
+                                  in.bodyId, flexId)) {
+            in.error = "体网格不可用且自动生成失败";
+            result.push_back(in);
+            continue;
         }
         // 全局节点 ID 表（与 nodeCoords 同序）：mx 导出按界面拾取的模型网格 ID 写出
-        in.nodeGlobalIds.resize(in.nodeCoords.size() / 3);
+        in.nodeGlobalIds.resize(in.nodeCoords.size() / 3, 0);
         for (const auto& kv : globalToLocal)
             if (kv.second >= 0 && kv.second < (int)in.nodeGlobalIds.size())
                 in.nodeGlobalIds[kv.second] = kv.first;
+        for (int i = 0; i < (int)in.nodeGlobalIds.size(); ++i)
+            if (in.nodeGlobalIds[i] <= 0)
+                in.nodeGlobalIds[i] = i + 1;
 
         // 附着点：attachPoints 是网格节点 ID；不在网格里则按坐标找最近节点；
         // 半径>0 时围绕各点球域扩展。全部选中点合并成集合后按体网格面连通分量
@@ -496,8 +612,8 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
                 auto found = globalToLocal.find(ptId);
                 if (found != globalToLocal.end()) {
                     local = found->second;
-                } else {
-                    const QVector3D p = MxMotionExt::mxMotionModel(modelData)->getMeshData()->getVectorById(ptId);
+                } else if (auto* meshData = MxMotionExt::mxMotionModel(modelData)->getMeshData()) {
+                    const QVector3D p = meshData->getVectorById(ptId);
                     double bestD2 = 1e300;
                     for (int i = 0; i < nNodes; ++i) {
                         const double dx = in.nodeCoords[3 * i] - p.x();
@@ -858,6 +974,100 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
     static const unsigned char kPreviewCyanRgb[6] = { 82, 204, 209, 82, 204, 209 };
     rend->deleteFlexBody(message);
     rend->appendFlexBodyValue(message, nodes, tris, kPreviewCyanRgb, 2);
+    rend->setFlexValueRange(message, 0.0, 1.0);
+    rend->updateFlexValues(message, nodes, QVector<double>(nodes.size(), 0.5));
+    return true;
+}
+
+bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, const QString& message)
+{
+    if (!modelData || mnfEntityId < 0 || !getCVM || !getCVM->getPreRenderWidget())
+        return false;
+    auto* rend = getCVM->getPreRenderWidget()->getPreRender()->getFlexBodyRender();
+    if (!rend)
+        return false;
+
+    auto& rec = MxMotionExt::mxMotionRecord(modelData);
+    const QJsonObject def = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), mnfEntityId);
+    if (def.isEmpty())
+        return false;
+    const QString mnfPath = rec.extDoc.assetPath(def.value(QStringLiteral("mnfFile")).toString());
+    MotionOcc::RigidFlexResult preview;
+    QString err;
+    if (!MotionOcc::readMnfModePreview(mnfPath, preview, err))
+        return false;
+
+    std::vector<int> srcTris = preview.surfaceTriangles;
+    if (srcTris.empty() && def.contains(QStringLiteral("fallbackSurfaceTriangles"))) {
+        for (const auto& tv : def.value(QStringLiteral("fallbackSurfaceTriangles")).toArray())
+            srcTris.push_back(tv.toInt(-1));
+    }
+    const int nNodes = static_cast<int>(preview.referenceNodes.size() / 3);
+    if (nNodes < 3 || srcTris.size() < 3) {
+        rend->deleteFlexBody(message);
+        restorePreviewGeoParts();
+        return false;
+    }
+
+    const int bodyId = def.value(QStringLiteral("targetBodyId")).toInt(-1);
+    restorePreviewGeoParts();
+    if (bodyId >= 0) {
+        auto& relMgr = MxMotionExt::mxMotionModel(modelData)->getMapRelationManager();
+        const std::set<int> partIds = relMgr.getMapRelation<std::set<int>>(
+            { Physical_MotionBody, bodyId }, Physical_Part, MxFunctions::MapRelation_None);
+        if (!partIds.empty()) {
+            if (auto* meshData = modelData->getMeshData()) {
+                s_previewModelId = modelData->getModelDataID();
+                std::set<int> hidePids;
+                bool hidMesh = false;
+                for (int pid : partIds) {
+                    s_previewSavedPartMasks[pid] = { meshData->getGeoPartMask(pid), meshData->getMeshPartMask(pid) };
+                    if (!meshData->getGeoPartMask(pid)) {
+                        meshData->setGeoPartMask(pid, true);
+                        hidePids.insert(pid);
+                    }
+                    if (!meshData->getMeshPartMask(pid)) {
+                        meshData->setMeshPartMask(pid, true);
+                        hidMesh = true;
+                    }
+                }
+                if (!hidePids.empty())
+                    getCVM->updateAllGeoModelOperate(mxr::HideOnePart, hidePids);
+                if (hidMesh)
+                    getCVM->updateAllMeshModelOperate(mxr::HideOnePart);
+            }
+        }
+    }
+
+    const auto trArr = def.value(QStringLiteral("referenceTranslationMm")).toArray();
+    const auto euArr = def.value(QStringLiteral("referenceEuler321Deg")).toArray();
+    const double tx = trArr.size() > 0 ? trArr[0].toDouble() : 0.0;
+    const double ty = trArr.size() > 1 ? trArr[1].toDouble() : 0.0;
+    const double tz = trArr.size() > 2 ? trArr[2].toDouble() : 0.0;
+    const double rx = euArr.size() > 0 ? euArr[0].toDouble() : 0.0;
+    const double ry = euArr.size() > 1 ? euArr[1].toDouble() : 0.0;
+    const double rz = euArr.size() > 2 ? euArr[2].toDouble() : 0.0;
+    constexpr double d2r = 3.14159265358979323846 / 180.0;
+    const auto rot = motion::Q_from_AngZ(rz * d2r) * motion::Q_from_AngY(ry * d2r) * motion::Q_from_AngX(rx * d2r);
+    const motion::MotionFrame<> refPose(motion::MotionVector<>(tx, ty, tz), rot);
+
+    QVector<QVector3D> nodes;
+    nodes.reserve(nNodes);
+    for (int i = 0; i < nNodes; ++i) {
+        const auto w = refPose.TransformPointLocalToParent(motion::MotionVector<>(
+            preview.referenceNodes[3 * i], preview.referenceNodes[3 * i + 1], preview.referenceNodes[3 * i + 2]));
+        nodes.push_back(QVector3D(float(w.x()), float(w.y()), float(w.z())));
+    }
+    QVector<uint32_t> tris;
+    tris.reserve(static_cast<int>(srcTris.size()));
+    for (int idx : srcTris) {
+        if (idx >= 0 && idx < nNodes)
+            tris.push_back(static_cast<uint32_t>(idx));
+    }
+
+    static const unsigned char kPreviewMnfRgb[6] = { 96, 178, 232, 96, 178, 232 };
+    rend->deleteFlexBody(message);
+    rend->appendFlexBodyValue(message, nodes, tris, kPreviewMnfRgb, 2);
     rend->setFlexValueRange(message, 0.0, 1.0);
     rend->updateFlexValues(message, nodes, QVector<double>(nodes.size(), 0.5));
     return true;

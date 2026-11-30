@@ -5,8 +5,10 @@
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "BaseMotionPrepare.h"
+#include "NativeMnfPreview.h"
 #include "NativeMotionLoadExport.h"
 #include "NativeMotionTypedPanels.h"
+#include "mMotionFlexBridge.h"
 
 #include "ThemeManager.h"
 #include "UiMetrics.h"
@@ -1685,6 +1687,13 @@ namespace MxMotionExt
 
     void MotionExtendedEntityPanel::uneditExtendedPanel()
     {
+        if (m_collection == QLatin1String("importedMnfBodies"))
+        {
+            mMotionFlexBridge::clearFlexBodyPreview();
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                if (vm->getPreRenderWidget())
+                    vm->getPreRenderWidget()->updatePaint();
+        }
         setEditing(false);
         clearPickersAndWidgets();
         m_collection.clear();
@@ -1750,38 +1759,159 @@ namespace MxMotionExt
             if (!row.contains(it.key()))
                 row.insert(it.key(), it.value());
 
-        // 外部 MNF 柔性体专用属性卡（即时写回，无保存/取消按钮）
+        // 外部 MNF 柔性体专用属性卡（即时写回，无保存/取消按钮；勾选启用自动停用同刚体自动柔性体）
         if (m_collection == QLatin1String("importedMnfBodies"))
         {
-            auto* sec = new FoldSection(QStringLiteral("外部 MNF 柔性体"), m_bodyContainer);
-            auto* nameEdit = new QLineEdit(row.value("name").toString(), sec);
-            sec->addRow(new PanelLabel(QStringLiteral("名称:")), nameEdit);
             const QString mnfFile = row.value("mnfFile").toString();
-            const int targetBodyId = row.value("targetBodyId").toInt(-1);
-            const QString targetBodyName = doc.entity("bodies", targetBodyId).value("name").toString(QStringLiteral("未绑定"));
-            const int nJointBindings = row.contains("jointBindings")
-                ? row.value("jointBindings").toObject().size()
-                : row.value("jointNodeBindings").toObject().size();
-            const QString mnfTip = QStringLiteral("MNF 文件：%1\n关联运动体：%2\n已绑定接口节点副数：%3")
+            const int curTargetBodyId = row.value("targetBodyId").toInt(-1);
+            const QString targetBodyName = doc.entity("bodies", curTargetBodyId).value("name").toString(QStringLiteral("未选择"));
+            const int nJointBindings = row.value("jointBindings").toObject().size();
+            const QString mnfTip = QStringLiteral("MNF 文件：%1\n关联运动体：%2\n已显式映射副数：%3（其余关联运动副/力元/标记点求解时自动就近匹配）")
                                        .arg(mnfFile.isEmpty() ? QStringLiteral("(内嵌资产)") : mnfFile, targetBodyName)
                                        .arg(nJointBindings);
-            nameEdit->setToolTip(mnfTip);
-            auto* bodyValLbl = new QLabel(targetBodyName, sec);
-            bodyValLbl->setToolTip(mnfTip);
-            sec->addRow(new PanelLabel(QStringLiteral("目标刚体:")), bodyValLbl);
-            auto* bindCntLbl = new QLabel(QStringLiteral("%1 个").arg(nJointBindings), sec);
-            bindCntLbl->setToolTip(mnfTip);
-            sec->addRow(new PanelLabel(QStringLiteral("接口绑定:")), bindCntLbl);
 
-            auto* rebindBtn = new QPushButton(QStringLiteral("查看振型 / 绑定接口…"), sec);
+            auto* baseSec = new FoldSection(QStringLiteral("基础信息"), m_bodyContainer);
+            auto* nameEdit = new QLineEdit(row.value("name").toString(), baseSec);
+            nameEdit->setToolTip(mnfTip);
+            baseSec->addRow(new PanelLabel(QStringLiteral("名称:")), nameEdit);
+
+            auto* bodyCombo = new QComboBox(baseSec);
+            bodyCombo->setToolTip(QStringLiteral("选择承载该 MNF 柔性体的可动运动体；启用时同运动体的自动柔性体自动停用"));
+            bodyCombo->addItem(QStringLiteral("未选择"), -1);
+            for (const auto& bv : doc.collection("bodies")) {
+                const auto b = bv.toObject();
+                if (!b.value("isFixed").toBool(false))
+                    bodyCombo->addItem(b.value("name").toString(), b.value("id").toInt());
+            }
+            if (int bIdx = bodyCombo->findData(curTargetBodyId); bIdx >= 0)
+                bodyCombo->setCurrentIndex(bIdx);
+            baseSec->addRow(new PanelLabel(QStringLiteral("目标刚体:")), bodyCombo);
+
+            auto* enChk = new QCheckBox(QStringLiteral("启用"), baseSec);
+            enChk->setChecked(row.value("enabled").toBool(true));
+            enChk->setToolTip(QStringLiteral("启用当前 MNF 柔性体参与求解（同运动体的自动柔性体将自动停用）"));
+            baseSec->addRow(new PanelLabel(QStringLiteral("状态:")), enChk);
+            bodyLayout->addWidget(baseSec);
+
+            auto* modalSec = new FoldSection(QStringLiteral("模态与阻尼"), m_bodyContainer);
+            auto* dampSpin = new QDoubleSpinBox(modalSec);
+            dampSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            dampSpin->setDecimals(4);
+            dampSpin->setRange(0.0, 2.0);
+            dampSpin->setValue(row.value("modalDampingRatio").toDouble(0.02));
+            dampSpin->setToolTip(QStringLiteral("各阶模态常数临界阻尼比 ζ（默认 0.02）"));
+            modalSec->addRow(new PanelLabel(QStringLiteral("模态阻尼比:")), dampSpin);
+
+            auto* quadChk = new QCheckBox(QStringLiteral("启用二阶不变量 (INVAR5/9)"), modalSec);
+            quadChk->setChecked(row.value("quadraticInvariants").toBool(false));
+            quadChk->setToolTip(QStringLiteral("高速大变形旋转工况可开启完整二阶速度惯性耦合项 INVAR5 与 INVAR9"));
+            modalSec->addRow(new PanelLabel(QStringLiteral("惯性耦合:")), quadChk);
+            bodyLayout->addWidget(modalSec);
+
+            auto* poseSec = new FoldSection(QStringLiteral("安装位姿与接口"), m_bodyContainer);
+            auto makePoseRow = [&](const QJsonArray& arr, double lim, const QString& unitTip) {
+                auto* w = new QWidget(poseSec);
+                auto* h = new QHBoxLayout(w);
+                h->setContentsMargins(0, 0, 0, 0);
+                h->setSpacing(4);
+                std::array<QDoubleSpinBox*, 3> sp{};
+                for (int i = 0; i < 3; ++i) {
+                    sp[i] = new QDoubleSpinBox(w);
+                    sp[i]->setButtonSymbols(QAbstractSpinBox::NoButtons);
+                    sp[i]->setDecimals(3);
+                    sp[i]->setRange(-lim, lim);
+                    sp[i]->setKeyboardTracking(false);
+                    sp[i]->setValue(i < arr.size() ? arr[i].toDouble() : 0.0);
+                    sp[i]->setToolTip(unitTip);
+                    h->addWidget(sp[i]);
+                }
+                return std::make_pair(w, sp);
+            };
+            auto trRow = makePoseRow(row.value("referenceTranslationMm").toArray(), 1e8, QStringLiteral("MNF 原点在世界系下的平移偏移 X / Y / Z (mm)"));
+            auto euRow = makePoseRow(row.value("referenceEuler321Deg").toArray(), 360.0, QStringLiteral("MNF 参考系欧拉角 Rx / Ry / Rz (°)"));
+            poseSec->addRow(new PanelLabel(QStringLiteral("原点偏移:")), trRow.first);
+            poseSec->addRow(new PanelLabel(QStringLiteral("欧拉角:")), euRow.first);
+
+            auto* rebindBtn = new QPushButton(QStringLiteral("查看振型 / 调整接口…"), poseSec);
             rebindBtn->setToolTip(mnfTip);
             styleMotionSecondaryButton(rebindBtn);
-            sec->addRow(rebindBtn);
-            bodyLayout->addWidget(sec);
+            poseSec->addRow(rebindBtn);
+            bodyLayout->addWidget(poseSec);
 
             const int bindId = m_entityId;
+            auto refreshPreview = [bindId]() {
+                ModelData::mModelData* liveMd = nullptr;
+                if (currentSyncedRecord(&liveMd) && liveMd) {
+                    if (!mMotionFlexBridge::previewMnfBodyMesh(liveMd, bindId, QStringLiteral("__flex_preview__")))
+                        mMotionFlexBridge::clearFlexBodyPreview();
+                    if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                        if (vm->getPreRenderWidget())
+                            vm->getPreRenderWidget()->updatePaint();
+                }
+            };
+
+            auto commitMnfFields = [this, bindId, bodyCombo, enChk, dampSpin, quadChk, trRow, euRow, refreshPreview](bool bodyChanged) {
+                ModelData::mModelData* liveMd = nullptr;
+                auto* liveRec = currentSyncedRecord(&liveMd);
+                if (!liveRec || !liveMd)
+                    return;
+                auto next = liveRec->extDoc.entity(QStringLiteral("importedMnfBodies"), bindId);
+                if (next.isEmpty())
+                    return;
+                const int selBody = bodyCombo->currentData().isValid() ? bodyCombo->currentData().toInt() : -1;
+                const bool enabledNow = enChk->isChecked();
+                const std::array<double, 3> tr{trRow.second[0]->value(), trRow.second[1]->value(), trRow.second[2]->value()};
+                const std::array<double, 3> eu{euRow.second[0]->value(), euRow.second[1]->value(), euRow.second[2]->value()};
+
+                next["targetBodyId"] = selBody;
+                next["enabled"] = enabledNow;
+                next["useCustomModalDamping"] = true;
+                next["modalDampingRatio"] = dampSpin->value();
+                next["quadraticInvariants"] = quadChk->isChecked();
+                next["referenceTranslationMm"] = QJsonArray{tr[0], tr[1], tr[2]};
+                next["referenceEuler321Deg"] = QJsonArray{eu[0], eu[1], eu[2]};
+
+                if (bodyChanged && selBody >= 0) {
+                    MotionOcc::RigidFlexResult preview;
+                    QString pErr;
+                    const QString pPath = liveRec->extDoc.assetPath(next.value("mnfFile").toString());
+                    if (MotionOcc::readMnfModePreview(pPath, preview, pErr)) {
+                        QJsonObject autoBind;
+                        for (const auto& jv : liveRec->extDoc.collection("joints")) {
+                            const auto j = jv.toObject();
+                            if (j.value("actionBodyId").toInt(-1) != selBody && j.value("baseBodyId").toInt(-1) != selBody)
+                                continue;
+                            const int jid = j.value("id").toInt(-1);
+                            const auto orig = j.value("origin").toObject();
+                            const auto match = MotionOcc::matchMnfInterfaceNodes(
+                                preview, tr, eu, {orig.value("x").toDouble(), orig.value("y").toDouble(), orig.value("z").toDouble()});
+                            if (!match.candidates.empty())
+                                autoBind.insert(QString::number(jid), match.candidates.front().nodeId);
+                        }
+                        next["jointBindings"] = autoBind;
+                    }
+                }
+
+                upsertExtendedEntity(liveMd, *liveRec, QStringLiteral("importedMnfBodies"), next);
+                if (enabledNow && selBody >= 0)
+                    enforceBodyFlexMutualExclusion(liveMd, *liveRec, selBody, /*useImportedMnf=*/true, bindId);
+                emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(QStringLiteral("importedMnfBodies"), bindId, false);
+                emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd->getModelDataID());
+                refreshPreview();
+            };
+
+            connect(bodyCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitMnfFields](int) { commitMnfFields(true); });
+            connect(enChk, &QCheckBox::toggled, m_bodyContainer, [commitMnfFields](bool) { commitMnfFields(false); });
+            connect(dampSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [commitMnfFields](double) { commitMnfFields(false); });
+            connect(quadChk, &QCheckBox::toggled, m_bodyContainer, [commitMnfFields](bool) { commitMnfFields(false); });
+            for (int i = 0; i < 3; ++i) {
+                connect(trRow.second[i], qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [commitMnfFields](double) { commitMnfFields(false); });
+                connect(euRow.second[i], qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [commitMnfFields](double) { commitMnfFields(false); });
+            }
+
             connect(rebindBtn, &QPushButton::clicked, m_bodyContainer, [this, mnfFile, bindId] {
                 importAndBindMnfInteractive(this, mnfFile, bindId);
+                openEditEntity(QStringLiteral("importedMnfBodies"), bindId);
             });
 
             auto lastSavedName = std::make_shared<QString>(row.value("name").toString());
@@ -1818,6 +1948,8 @@ namespace MxMotionExt
                 emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(col, eid, false);
                 emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
             });
+
+            refreshPreview();
             return;
         }
 
