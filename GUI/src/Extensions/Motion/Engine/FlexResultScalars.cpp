@@ -199,8 +199,163 @@ void importedMnfElasticFrameScalars(const std::vector<double>& rest,
     }
 
     const Eigen::Matrix3d rot = dq.toRotationMatrix();
-    for (std::size_t i = 0; i < n; ++i)
-        out[i] = (point(current, i) - (rot * (point(rest, i) - anchorPos0) + anchorPosT)).norm();
+    double coordScale = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto x0 = point(rest, i);
+        const auto xt = point(current, i);
+        coordScale = std::max({coordScale, x0.cwiseAbs().maxCoeff(), xt.cwiseAbs().maxCoeff()});
+        out[i] = (xt - (rot * (x0 - anchorPos0) + anchorPosT)).norm();
+    }
+    if (*std::max_element(out.cbegin(), out.cend()) <= 64.0 * std::numeric_limits<double>::epsilon() * coordScale)
+        std::fill(out.begin(), out.end(), 0.0);
+}
+
+void importedMnfModalElasticFrameScalars(const RigidFlexResult& result,
+                                         const std::vector<double>& modalQ,
+                                         const std::vector<double>& poseT,
+                                         std::vector<double>& out)
+{
+    const std::size_t n = result.referenceNodes.size() / 3;
+    const std::size_t m = static_cast<std::size_t>(std::max(0, result.modeCount));
+    out.assign(n, 0.0);
+    if (n == 0 || m == 0 || result.psiInternal.size() != 3 * n * m || modalQ.size() != m)
+        return;
+
+    const double* psi = result.psiInternal.data();
+    std::vector<Eigen::Vector3d> u(n, Eigen::Vector3d::Zero());
+    for (std::size_t r = 0; r < n; ++r) {
+        const double* rowX = psi + (3 * r) * m;
+        const double* rowY = rowX + m;
+        const double* rowZ = rowY + m;
+        double ux = 0.0, uy = 0.0, uz = 0.0;
+        for (std::size_t c = 0; c < m; ++c) {
+            const double qc = modalQ[c];
+            ux += rowX[c] * qc;
+            uy += rowY[c] * qc;
+            uz += rowZ[c] * qc;
+        }
+        u[r] = Eigen::Vector3d(ux, uy, uz);
+    }
+
+    const auto& pose0 = result.initialInterfacePoses;
+    const int boundCount = (pose0.size() >= 14) ? (static_cast<int>(pose0.size() / 7) - 1) : 0;
+    if (boundCount <= 0) {
+        for (std::size_t r = 0; r < n; ++r)
+            out[r] = u[r].norm();
+        return;
+    }
+
+    std::vector<std::size_t> pinIdx;
+    pinIdx.reserve(static_cast<std::size_t>(boundCount));
+    for (int k = 1; k <= boundCount; ++k) {
+        const Eigen::Vector3d target(pose0[7 * k], pose0[7 * k + 1], pose0[7 * k + 2]);
+        std::size_t bestR = 0;
+        double bestD2 = std::numeric_limits<double>::infinity();
+        for (std::size_t r = 0; r < n; ++r) {
+            const double d2 = (point(result.referenceNodes, r) - target).squaredNorm();
+            if (d2 < bestD2) {
+                bestD2 = d2;
+                bestR = r;
+            }
+        }
+        pinIdx.push_back(bestR);
+    }
+
+    double globalPsiMax = 0.0;
+    for (double v : result.psiInternal)
+        globalPsiMax = std::max(globalPsiMax, std::abs(v));
+    double minPinPsiMax = std::numeric_limits<double>::infinity();
+    for (std::size_t idx : pinIdx) {
+        double pMax = 0.0;
+        const double* base = psi + (3 * idx) * m;
+        for (std::size_t c = 0; c < 3 * m; ++c)
+            pMax = std::max(pMax, std::abs(base[c]));
+        minPinPsiMax = std::min(minPinPsiMax, pMax);
+    }
+    if (globalPsiMax <= 0.0 || minPinPsiMax <= 1e-10 * globalPsiMax) {
+        for (std::size_t r = 0; r < n; ++r)
+            out[r] = u[r].norm();
+        return;
+    }
+
+    if (boundCount == 1) {
+        const std::size_t idx0 = pinIdx[0];
+        const Eigen::Vector3d anchorX0 = point(result.referenceNodes, idx0);
+        const Eigen::Vector3d uAnchor = u[idx0];
+        Eigen::Vector3d qVec = Eigen::Vector3d::Zero();
+        double qW = 1.0;
+        if (pose0.size() >= 14 && poseT.size() >= 14) {
+            Eigen::Quaterniond ffr0(pose0[3], pose0[4], pose0[5], pose0[6]);
+            Eigen::Quaterniond ffrT(poseT[3], poseT[4], poseT[5], poseT[6]);
+            Eigen::Quaterniond n0(pose0[10], pose0[11], pose0[12], pose0[13]);
+            Eigen::Quaterniond nT(poseT[10], poseT[11], poseT[12], poseT[13]);
+            if (ffr0.squaredNorm() > 1e-24 && ffrT.squaredNorm() > 1e-24
+                && n0.squaredNorm() > 1e-24 && nT.squaredNorm() > 1e-24)
+            {
+                const Eigen::Quaterniond ffrDq = (ffrT.normalized() * ffr0.normalized().conjugate()).normalized();
+                const Eigen::Quaterniond nodeDq = (nT.normalized() * n0.normalized().conjugate()).normalized();
+                Eigen::Quaterniond qRel = (ffrDq.conjugate() * nodeDq).normalized();
+                if (qRel.w() < 0.0)
+                    qRel.coeffs() = -qRel.coeffs();
+                if (qRel.vec().norm() > 32.0 * std::numeric_limits<double>::epsilon()) {
+                    qVec = qRel.vec();
+                    qW = qRel.w();
+                }
+            }
+        }
+        for (std::size_t r = 0; r < n; ++r) {
+            const Eigen::Vector3d relX = point(result.referenceNodes, r) - anchorX0;
+            const Eigen::Vector3d rotTerm = 2.0 * qW * qVec.cross(relX) + 2.0 * qVec.cross(qVec.cross(relX));
+            out[r] = ((u[r] - uAnchor) - rotTerm).norm();
+        }
+        return;
+    }
+
+    Eigen::Vector3d anchorX0 = Eigen::Vector3d::Zero();
+    Eigen::Vector3d uAnchor = Eigen::Vector3d::Zero();
+    for (std::size_t idx : pinIdx) {
+        anchorX0 += point(result.referenceNodes, idx);
+        uAnchor += u[idx];
+    }
+    anchorX0 /= static_cast<double>(boundCount);
+    uAnchor /= static_cast<double>(boundCount);
+
+    std::size_t bestA = pinIdx[0], bestB = pinIdx[1];
+    double bestChord2 = -1.0;
+    for (std::size_t a = 0; a < pinIdx.size(); ++a) {
+        const Eigen::Vector3d pa = point(result.referenceNodes, pinIdx[a]);
+        for (std::size_t b = a + 1; b < pinIdx.size(); ++b) {
+            const double d2 = (point(result.referenceNodes, pinIdx[b]) - pa).squaredNorm();
+            if (d2 > bestChord2) {
+                bestChord2 = d2;
+                bestA = pinIdx[a];
+                bestB = pinIdx[b];
+            }
+        }
+    }
+
+    Eigen::Vector3d s = Eigen::Vector3d::Zero();
+    double cosTheta = 1.0;
+    if (bestChord2 > 1e-12) {
+        const double chordLen = std::sqrt(bestChord2);
+        const Eigen::Vector3d c0 = (point(result.referenceNodes, bestB) - point(result.referenceNodes, bestA)) / chordLen;
+        const Eigen::Vector3d delta = (u[bestB] - u[bestA]) / chordLen;
+        const Eigen::Vector3d cUnnorm = c0 + delta;
+        const double cNorm = cUnnorm.norm();
+        if (cNorm > 1e-12) {
+            s = c0.cross(delta) / cNorm;
+            cosTheta = c0.dot(cUnnorm) / cNorm;
+        }
+    }
+
+    for (std::size_t r = 0; r < n; ++r) {
+        const Eigen::Vector3d relX = point(result.referenceNodes, r) - anchorX0;
+        const Eigen::Vector3d sCrossR = s.cross(relX);
+        Eigen::Vector3d rotTerm = Eigen::Vector3d::Zero();
+        if (cosTheta > -0.999999)
+            rotTerm = sCrossR + s.cross(sCrossR) / (1.0 + cosTheta);
+        out[r] = ((u[r] - uAnchor) - rotTerm).norm();
+    }
 }
 
 } // namespace
@@ -243,11 +398,23 @@ bool flexNodeScalarsAt(const RigidFlexResult& result,std::size_t left,std::size_
                  && finite(result.interfacePoses[left]) && finite(result.interfacePoses[right])){
             const bool blend=left!=right && fraction>0 && fraction<1;
             const std::size_t singleIdx=(fraction==1?right:left);
+            const std::size_t modes=static_cast<std::size_t>(std::max(0,result.modeCount));
+            const bool hasModal=modes>0 && result.psiInternal.size()==coordinates*modes
+                && left<result.modalCoordinates.size() && right<result.modalCoordinates.size()
+                && result.modalCoordinates[left].size()==modes && result.modalCoordinates[right].size()==modes
+                && finite(result.psiInternal) && finite(result.modalCoordinates[left]) && finite(result.modalCoordinates[right]);
             if(blend){
                 std::vector<double> c1,c2;
-                importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[left],result.nodePositions[left],c1);
-                importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[right],result.nodePositions[right],c2);
+                if(hasModal){
+                    importedMnfModalElasticFrameScalars(result,result.modalCoordinates[left],result.interfacePoses[left],c1);
+                    importedMnfModalElasticFrameScalars(result,result.modalCoordinates[right],result.interfacePoses[right],c2);
+                }else{
+                    importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[left],result.nodePositions[left],c1);
+                    importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[right],result.nodePositions[right],c2);
+                }
                 for(std::size_t i=0;i<next.size();++i)next[i]=(1-fraction)*c1[i]+fraction*c2[i];
+            }else if(hasModal){
+                importedMnfModalElasticFrameScalars(result,result.modalCoordinates[singleIdx],result.interfacePoses[singleIdx],next);
             }else{
                 importedMnfElasticFrameScalars(result.referenceNodes,result.initialInterfacePoses,result.interfacePoses[singleIdx],result.nodePositions[singleIdx],next);
             }

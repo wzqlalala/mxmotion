@@ -1001,7 +1001,38 @@ namespace MechMainWindow
     static QVector<double> mnfLocalDisplacement(const mMotionFlexBodyData& body, const mMotionFlexFrame& first,
                                                 const mMotionFlexFrame* second = nullptr, double alpha = 0.0)
     {
-        // 分别将初始和当前节点变换到各自的浮动坐标系，再在相同材料坐标轴下插值位移矢量。
+        const int nNodes = body.m_nodeX0.size() / 3;
+        const int nModes = body.m_nModes;
+        if (nNodes > 0 && nModes > 0
+            && body.m_psi.size() == static_cast<qint64>(3) * nNodes * nModes
+            && first.m_modalQ.size() == nModes
+            && (!second || second->m_modalQ.size() == nModes))
+        {
+            QVector<double> qInterp(nModes, 0.0);
+            for (int m = 0; m < nModes; ++m) {
+                qInterp[m] = second
+                    ? ((1.0 - alpha) * first.m_modalQ[m] + alpha * second->m_modalQ[m])
+                    : first.m_modalQ[m];
+            }
+            const double* psi = body.m_psi.constData();
+            QVector<double> values(nNodes, 0.0);
+            for (int r = 0; r < nNodes; ++r) {
+                const double* rowX = psi + static_cast<std::size_t>(3 * r) * nModes;
+                const double* rowY = rowX + nModes;
+                const double* rowZ = rowY + nModes;
+                double ux = 0.0, uy = 0.0, uz = 0.0;
+                for (int m = 0; m < nModes; ++m) {
+                    const double qm = qInterp[m];
+                    ux += rowX[m] * qm;
+                    uy += rowY[m] * qm;
+                    uz += rowZ[m] * qm;
+                }
+                values[r] = std::hypot(ux, uy, uz);
+            }
+            return values;
+        }
+
+        // 回退路径：分别将初始和当前节点变换到各自的浮动坐标系，再在相同材料坐标轴下插值位移矢量。
         auto rotationToLocal = [](const QVector<double>& p) -> Eigen::Matrix3d {
             return Eigen::Quaterniond(p[3], p[4], p[5], p[6]).normalized().conjugate().toRotationMatrix();
         };
@@ -1028,9 +1059,165 @@ namespace MechMainWindow
             }
             values[i] = displacement.norm();
         }
-        if (*std::max_element(values.cbegin(), values.cend()) <= 32 * std::numeric_limits<double>::epsilon() * scale)
+        if (*std::max_element(values.cbegin(), values.cend()) <= 64 * std::numeric_limits<double>::epsilon() * scale)
             values.fill(0.0);
         return values;
+    }
+
+    // 直接在模态位移空间 u = Psi * q 上剥离自由漂浮刚体分量，彻底消除大全局坐标（如飞机机身站位 X≈45855 mm）
+    // 先加再减导致的 1 ULP（~7.3e-12 mm）双精度尾数阶梯量化伪影。
+    static QVector<double> computeImportedMnfModalElasticValues(const mMotionFlexBodyData& fb,
+                                                                const QVector<double>& modalQ,
+                                                                const QVector<double>& poseT)
+    {
+        const int N = fb.m_nodeX0.size() / 3;
+        const int m = fb.m_nModes;
+        QVector<double> vals(N, 0.0);
+        if (N <= 0 || m <= 0 || fb.m_psi.size() != static_cast<qint64>(3) * N * m || modalQ.size() < m)
+            return vals;
+
+        const double* psi = fb.m_psi.constData();
+        std::vector<Eigen::Vector3d> u(static_cast<std::size_t>(N), Eigen::Vector3d::Zero());
+        for (int r = 0; r < N; ++r) {
+            const double* rowX = psi + static_cast<std::size_t>(3 * r) * m;
+            const double* rowY = rowX + m;
+            const double* rowZ = rowY + m;
+            double ux = 0.0, uy = 0.0, uz = 0.0;
+            for (int c = 0; c < m; ++c) {
+                const double qc = modalQ[c];
+                ux += rowX[c] * qc;
+                uy += rowY[c] * qc;
+                uz += rowZ[c] * qc;
+            }
+            u[static_cast<std::size_t>(r)] = Eigen::Vector3d(ux, uy, uz);
+        }
+
+        const auto& pose0 = fb.m_interfacePose0;
+        const int boundCount = (pose0.size() >= 14) ? ((pose0.size() / 7) - 1) : 0;
+        if (boundCount <= 0) {
+            for (int r = 0; r < N; ++r)
+                vals[r] = u[static_cast<std::size_t>(r)].norm();
+            return vals;
+        }
+
+        auto x0At = [&](int idx) {
+            return Eigen::Vector3d(fb.m_nodeX0[3 * idx], fb.m_nodeX0[3 * idx + 1], fb.m_nodeX0[3 * idx + 2]);
+        };
+
+        std::vector<int> pinIdx;
+        pinIdx.reserve(static_cast<std::size_t>(boundCount));
+        for (int k = 1; k <= boundCount; ++k) {
+            const Eigen::Vector3d target(pose0[7 * k], pose0[7 * k + 1], pose0[7 * k + 2]);
+            int bestR = 0;
+            double bestD2 = std::numeric_limits<double>::infinity();
+            for (int r = 0; r < N; ++r) {
+                const double d2 = (x0At(r) - target).squaredNorm();
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestR = r;
+                }
+            }
+            pinIdx.push_back(bestR);
+        }
+
+        // 若绑定接口节点本身在模态基中已严格固定（如根部约束 Ritz/CB 缩减基 Psi(pin)=0），无需二次平移锚点
+        double globalPsiMax = 0.0;
+        for (double v : fb.m_psi)
+            globalPsiMax = std::max(globalPsiMax, std::abs(v));
+        double minPinPsiMax = std::numeric_limits<double>::infinity();
+        for (int idx : pinIdx) {
+            double pMax = 0.0;
+            const double* base = psi + static_cast<std::size_t>(3 * idx) * m;
+            for (int c = 0; c < 3 * m; ++c)
+                pMax = std::max(pMax, std::abs(base[c]));
+            minPinPsiMax = std::min(minPinPsiMax, pMax);
+        }
+        if (globalPsiMax <= 0.0 || minPinPsiMax <= 1e-10 * globalPsiMax) {
+            for (int r = 0; r < N; ++r)
+                vals[r] = u[static_cast<std::size_t>(r)].norm();
+            return vals;
+        }
+
+        if (boundCount == 1) {
+            const int idx0 = pinIdx[0];
+            const Eigen::Vector3d anchorX0 = x0At(idx0);
+            const Eigen::Vector3d uAnchor = u[static_cast<std::size_t>(idx0)];
+            Eigen::Vector3d qVec = Eigen::Vector3d::Zero();
+            double qW = 1.0;
+            if (pose0.size() >= 14 && poseT.size() >= 14) {
+                Eigen::Quaterniond ffr0(pose0[3], pose0[4], pose0[5], pose0[6]);
+                Eigen::Quaterniond ffrT(poseT[3], poseT[4], poseT[5], poseT[6]);
+                Eigen::Quaterniond n0(pose0[10], pose0[11], pose0[12], pose0[13]);
+                Eigen::Quaterniond nT(poseT[10], poseT[11], poseT[12], poseT[13]);
+                if (ffr0.squaredNorm() > 1e-24 && ffrT.squaredNorm() > 1e-24
+                    && n0.squaredNorm() > 1e-24 && nT.squaredNorm() > 1e-24)
+                {
+                    const Eigen::Quaterniond ffrDq = (ffrT.normalized() * ffr0.normalized().conjugate()).normalized();
+                    const Eigen::Quaterniond nodeDq = (nT.normalized() * n0.normalized().conjugate()).normalized();
+                    Eigen::Quaterniond qRel = (ffrDq.conjugate() * nodeDq).normalized();
+                    if (qRel.w() < 0.0)
+                        qRel.coeffs() = -qRel.coeffs();
+                    if (qRel.vec().norm() > 32.0 * std::numeric_limits<double>::epsilon()) {
+                        qVec = qRel.vec();
+                        qW = qRel.w();
+                    }
+                }
+            }
+            for (int r = 0; r < N; ++r) {
+                const Eigen::Vector3d relX = x0At(r) - anchorX0;
+                const Eigen::Vector3d rotTerm = 2.0 * qW * qVec.cross(relX) + 2.0 * qVec.cross(qVec.cross(relX));
+                vals[r] = ((u[static_cast<std::size_t>(r)] - uAnchor) - rotTerm).norm();
+            }
+            return vals;
+        }
+
+        // boundCount >= 2：无大坐标抵消的双销孔/多接口弦线支撑参考系
+        Eigen::Vector3d anchorX0 = Eigen::Vector3d::Zero();
+        Eigen::Vector3d uAnchor = Eigen::Vector3d::Zero();
+        for (int idx : pinIdx) {
+            anchorX0 += x0At(idx);
+            uAnchor += u[static_cast<std::size_t>(idx)];
+        }
+        anchorX0 /= static_cast<double>(boundCount);
+        uAnchor /= static_cast<double>(boundCount);
+
+        int bestA = pinIdx[0], bestB = pinIdx[1];
+        double bestChord2 = -1.0;
+        for (std::size_t a = 0; a < pinIdx.size(); ++a) {
+            const Eigen::Vector3d pa = x0At(pinIdx[a]);
+            for (std::size_t b = a + 1; b < pinIdx.size(); ++b) {
+                const double d2 = (x0At(pinIdx[b]) - pa).squaredNorm();
+                if (d2 > bestChord2) {
+                    bestChord2 = d2;
+                    bestA = pinIdx[a];
+                    bestB = pinIdx[b];
+                }
+            }
+        }
+
+        Eigen::Vector3d s = Eigen::Vector3d::Zero();
+        double cosTheta = 1.0;
+        if (bestChord2 > 1e-12) {
+            const double chordLen = std::sqrt(bestChord2);
+            const Eigen::Vector3d c0 = (x0At(bestB) - x0At(bestA)) / chordLen;
+            const Eigen::Vector3d delta = (u[static_cast<std::size_t>(bestB)] - u[static_cast<std::size_t>(bestA)]) / chordLen;
+            const Eigen::Vector3d cUnnorm = c0 + delta;
+            const double cNorm = cUnnorm.norm();
+            if (cNorm > 1e-12) {
+                s = c0.cross(delta) / cNorm;
+                cosTheta = c0.dot(cUnnorm) / cNorm;
+            }
+        }
+
+        for (int r = 0; r < N; ++r) {
+            const Eigen::Vector3d relX = x0At(r) - anchorX0;
+            const Eigen::Vector3d sCrossR = s.cross(relX);
+            Eigen::Vector3d rotTerm = Eigen::Vector3d::Zero();
+            if (cosTheta > -0.999999)
+                rotTerm = sCrossR + s.cross(sCrossR) / (1.0 + cosTheta);
+            vals[r] = ((u[static_cast<std::size_t>(r)] - uAnchor) - rotTerm).norm();
+        }
+        return vals;
     }
 
     static QVector<double> computeImportedMnfElasticValues(const QVector<double>& nodeX0,
@@ -1115,12 +1302,16 @@ namespace MechMainWindow
         }
 
         const Eigen::Matrix3d rot = dq.toRotationMatrix();
+        double coordScale = 0.0;
         for (int r = 0; r < N; ++r) {
             const Eigen::Vector3d x0(nodeX0[3 * r], nodeX0[3 * r + 1], nodeX0[3 * r + 2]);
             const Eigen::Vector3d xt(nodePosT[3 * r], nodePosT[3 * r + 1], nodePosT[3 * r + 2]);
+            coordScale = std::max({coordScale, x0.cwiseAbs().maxCoeff(), xt.cwiseAbs().maxCoeff()});
             const Eigen::Vector3d rigid = rot * (x0 - anchorPos0) + anchorPosT;
             vals[r] = (xt - rigid).norm();
         }
+        if (*std::max_element(vals.cbegin(), vals.cend()) <= 64.0 * std::numeric_limits<double>::epsilon() * coordScale)
+            vals.fill(0.0);
         return vals;
     }
 
@@ -1208,8 +1399,12 @@ namespace MechMainWindow
                     maxE = std::max(maxE, (xt - x0).norm());
                 }
             } else if (isImportedMnf && frame.m_interfacePose.size() >= 7) {
-                const QVector<double> dev = contourRef == 2 ? mnfLocalDisplacement(fb, frame) :
-                    computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame.m_interfacePose, frame.m_nodePositions);
+                const bool hasModal = (m > 0 && fb.m_psi.size() == static_cast<qint64>(3) * N * m && frame.m_modalQ.size() == m);
+                const QVector<double> dev = (contourRef == 2)
+                    ? mnfLocalDisplacement(fb, frame)
+                    : (hasModal
+                        ? computeImportedMnfModalElasticValues(fb, frame.m_modalQ, frame.m_interfacePose)
+                        : computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame.m_interfacePose, frame.m_nodePositions));
                 for (int r = 0; r < N; ++r) {
                     if (!surfMask.isEmpty() && !surfMask[r])
                         continue;
@@ -1554,13 +1749,22 @@ namespace MechMainWindow
                 } else if (contourRef == 2) {
                     contourValues = mnfLocalDisplacement(fb, singleFrame, blend ? &frame2 : nullptr, alpha);
                 } else if (isImportedMnf && singleFrame.m_interfacePose.size() >= 7) {
+                    const bool hasModal1 = (m > 0 && fb.m_psi.size() == static_cast<qint64>(3) * N * m && singleFrame.m_modalQ.size() == m);
+                    const bool hasModal2 = (m > 0 && fb.m_psi.size() == static_cast<qint64>(3) * N * m
+                                            && frame1.m_modalQ.size() == m && frame2.m_modalQ.size() == m);
                     if (blend && frame2.m_interfacePose.size() >= 7) {
-                        const QVector<double> c1 = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame1.m_interfacePose, frame1.m_nodePositions);
-                        const QVector<double> c2 = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame2.m_interfacePose, frame2.m_nodePositions);
+                        const QVector<double> c1 = hasModal2
+                            ? computeImportedMnfModalElasticValues(fb, frame1.m_modalQ, frame1.m_interfacePose)
+                            : computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame1.m_interfacePose, frame1.m_nodePositions);
+                        const QVector<double> c2 = hasModal2
+                            ? computeImportedMnfModalElasticValues(fb, frame2.m_modalQ, frame2.m_interfacePose)
+                            : computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, frame2.m_interfacePose, frame2.m_nodePositions);
                         for (int r = 0; r < N; ++r)
                             contourValues[r] = (1.0 - alpha) * c1[r] + alpha * c2[r];
                     } else {
-                        contourValues = computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, singleFrame.m_interfacePose, singleFrame.m_nodePositions);
+                        contourValues = hasModal1
+                            ? computeImportedMnfModalElasticValues(fb, singleFrame.m_modalQ, singleFrame.m_interfacePose)
+                            : computeImportedMnfElasticValues(fb.m_nodeX0, fb.m_interfacePose0, singleFrame.m_interfacePose, singleFrame.m_nodePositions);
                     }
                 } else {
                     // 独立多接口全有限元（AutoFlex Independent）：采用质量加权 Umeyama 刚体运动剥离，
@@ -1600,14 +1804,33 @@ namespace MechMainWindow
             fullMaxE = std::max(fullMaxE, kv.second);
 
         const bool adaptive = m_chkFlexAdaptiveScale && m_chkFlexAdaptiveScale->isChecked();
-        const double dispMin = adaptive ? ((frameMaxE > frameMinE + 1e-18) ? frameMinE : 0.0) : 0.0;
-        const double dispMax = adaptive ? frameMaxE : fullMaxE;
+        // 物理零变形与浮点残差死区保护：当机构处于静止无载保持阶段（如起落架收起锁定后残差 ~1e-13 mm）
+        // 或全程无变形时，禁止“逐帧自适应”把 1e-12~1e-13 mm 级的机器精度噪声放大 10^12 倍渲染为红蓝离散突变花斑。
+        constexpr double kAbsNoiseFloorMm = 1e-10; // 0.1 pm，远小于纳米级微变形算例峰值（如 1.76e-6 mm）
+        const double quietFrameFloor = std::max(kAbsNoiseFloorMm, fullMaxE * 1e-3);
+        double dispMin = 0.0;
+        double dispMax = 0.0;
+        if (fullMaxE <= kAbsNoiseFloorMm) {
+            dispMin = 0.0;
+            dispMax = 0.0;
+        } else if (adaptive) {
+            if (frameMaxE <= quietFrameFloor) {
+                dispMin = 0.0;
+                dispMax = fullMaxE;
+            } else {
+                dispMin = (frameMaxE > frameMinE + kAbsNoiseFloorMm) ? frameMinE : 0.0;
+                dispMax = frameMaxE;
+            }
+        } else {
+            dispMin = 0.0;
+            dispMax = fullMaxE;
+        }
         const double span = dispMax - dispMin;
 
         // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对 <1e-6 原始值的截断下限
         for (const auto& draw : pendingDraws) {
             QVector<double> gpuValues(draw.values.size(), 0.0);
-            if (span > 1e-18) {
+            if (span > kAbsNoiseFloorMm) {
                 const double invSpan = 100.0 / span;
                 for (int i = 0; i < draw.values.size(); ++i)
                     gpuValues[i] = std::clamp((draw.values[i] - dispMin) * invSpan, 0.0, 100.0);
