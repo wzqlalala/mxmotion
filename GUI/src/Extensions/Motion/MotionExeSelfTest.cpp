@@ -1666,7 +1666,7 @@ namespace MxMotionExt
             const QString engineJsonPath = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/engine-e19.motion.json");
             const QString engineMxPath = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/透明装配演示/E19_透明装配.mxmotion");
             const QString engineStepPath = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/source-engine.step");
-            const QString fourbar09JsonPath = QStringLiteral("E:/codex/UG/mxmotion/UG算例/闭链四杆_双接口刚柔对标/修订02_嵌套接口状态同步/MxMotion/自动柔性体.motion.json");
+            const QString fourbar09JsonPath = QStringLiteral("E:/codex/UG/mxmotion/UG算例/闭链四杆_双接口刚柔对标/自动柔性体.motion.json");
 
             if (QFileInfo::exists(engineJsonPath) && QFileInfo::exists(engineStepPath))
             {
