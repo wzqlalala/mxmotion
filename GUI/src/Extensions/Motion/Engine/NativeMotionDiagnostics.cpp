@@ -31,7 +31,58 @@ void addItem(MotionDiagnosticReport& report,
     report.items.push_back({severity, category, collection, entityId, entityName, message});
 }
 
-bool checkBodyInertia(const QJsonObject& body, const NativeMotionDocument& document, QString& detail)
+bool isValidDiagInertiaTensor(double ixx, double iyy, double izz,
+                              double ixy, double ixz, double iyz,
+                              double triRelTol)
+{
+    Eigen::Matrix3d J;
+    J << ixx, ixy, ixz,
+         ixy, iyy, iyz,
+         ixz, iyz, izz;
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(J);
+    if (eig.info() != Eigen::Success) return false;
+    const auto p = eig.eigenvalues();
+    const double scale = std::max(1e-12, p(2));
+    return p(0) > 1e-12 * scale && (p(0) + p(1) + triRelTol * scale >= p(2));
+}
+
+QString detectDocumentAutoInertiaConvention(const NativeMotionDocument& document)
+{
+    const QString decl = document.root.value("generatorNotes").toObject()
+                             .value("coordinateAndInertiaConvention").toObject()
+                             .value("inertia").toString();
+    QString compact;
+    for (QChar c : decl) if (!c.isSpace()) compact += c;
+    if (compact.contains(QStringLiteral("[Ixx,Iyy,Izz,-CAD_tensor_xy,-CAD_tensor_xz,-CAD_tensor_yz]"))
+        || compact.contains(QStringLiteral("正定义惯性积"))) {
+        return QStringLiteral("products");
+    }
+
+    int productsOnly = 0;
+    int tensorOnly = 0;
+    for (const auto& entry : document.collection("bodies")) {
+        const auto b = entry.toObject();
+        if (b.value("isFixed").toBool(false)) continue;
+        if (b.value("inertiaConvention").toString("auto") != QLatin1String("auto")) continue;
+        const auto arr = b.value("inertia").toArray();
+        if (arr.size() != 6) continue;
+        const double ixx = arr[0].toDouble(NAN), iyy = arr[1].toDouble(NAN), izz = arr[2].toDouble(NAN);
+        const double ixy = arr[3].toDouble(NAN), ixz = arr[4].toDouble(NAN), iyz = arr[5].toDouble(NAN);
+        if (!std::isfinite(ixx) || !std::isfinite(iyy) || !std::isfinite(izz) ||
+            !std::isfinite(ixy) || !std::isfinite(ixz) || !std::isfinite(iyz)) continue;
+        if (!(ixx > 0.0 && iyy > 0.0 && izz > 0.0)) continue;
+        if (std::abs(ixy) + std::abs(ixz) + std::abs(iyz) <= 0.0) continue;
+        const bool okTensor = isValidDiagInertiaTensor(ixx, iyy, izz, ixy, ixz, iyz, 1e-8);
+        const bool okProducts = isValidDiagInertiaTensor(ixx, iyy, izz, -ixy, -ixz, -iyz, 1e-8);
+        if (okProducts && !okTensor) ++productsOnly;
+        else if (okTensor && !okProducts) ++tensorOnly;
+    }
+    if (productsOnly > 0 && tensorOnly == 0)
+        return QStringLiteral("products");
+    return QStringLiteral("tensor");
+}
+
+bool checkBodyInertia(const QJsonObject& body, const QString& autoDocConv, QString& detail)
 {
     if (body.value("isFixed").toBool(false)) return true;
     const double mass = body.value("mass").toDouble(0.0);
@@ -54,14 +105,12 @@ bool checkBodyInertia(const QJsonObject& body, const NativeMotionDocument& docum
     }
     QString conv = body.value("inertiaConvention").toString("auto");
     if (conv == QLatin1String("auto")) {
-        const QString decl = document.root.value("generatorNotes").toObject()
-                                 .value("coordinateAndInertiaConvention").toObject()
-                                 .value("inertia").toString();
-        QString compact;
-        for (QChar c : decl) if (!c.isSpace()) compact += c;
-        conv = compact.contains(QStringLiteral("[Ixx,Iyy,Izz,-CAD_tensor_xy,-CAD_tensor_xz,-CAD_tensor_yz]"))
-                   ? QStringLiteral("products")
-                   : QStringLiteral("tensor");
+        conv = autoDocConv;
+        if (conv != QLatin1String("products")
+            && !isValidDiagInertiaTensor(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], 1e-6)
+            && isValidDiagInertiaTensor(vals[0], vals[1], vals[2], -vals[3], -vals[4], -vals[5], 1e-6)) {
+            conv = QStringLiteral("products");
+        }
     }
     const double sign = conv == QLatin1String("products") ? -1.0 : 1.0;
     Eigen::Matrix3d J;
@@ -490,6 +539,7 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
             mnfBackedBodies.insert(row.value("targetBodyId").toInt(-1));
     }
 
+    const QString autoDocConv = detectDocumentAutoInertiaConvention(document);
     for (const auto& v : document.collection("bodies")) {
         const auto b = v.toObject();
         const int id = b.value("id").toInt(-1);
@@ -500,7 +550,7 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
 
         const bool hasMnf = mnfBackedBodies.contains(id);
         QString inertiaIssue;
-        if (!hasMnf && !checkBodyInertia(b, document, inertiaIssue)) {
+        if (!hasMnf && !checkBodyInertia(b, autoDocConv, inertiaIssue)) {
             addItem(report, MotionDiagnosticItem::Severity::Error,
                     QStringLiteral("质量惯量"), QStringLiteral("bodies"), id, name, inertiaIssue);
         }

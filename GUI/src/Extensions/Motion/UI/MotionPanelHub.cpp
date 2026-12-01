@@ -1249,6 +1249,12 @@ namespace MxMotionExt
                 }
                 if (out.candidateStep.isEmpty())
                 {
+                    out.candidateStep = tryResolveStepRef(
+                        out.imported.root.value(QStringLiteral("generatorNotes")).toObject()
+                            .value(QStringLiteral("requiredCadFile")).toString());
+                }
+                if (out.candidateStep.isEmpty())
+                {
                     QString baseName = QFileInfo(m_path).fileName();
                     if (baseName.endsWith(QStringLiteral(".motion.json"), Qt::CaseInsensitive))
                         baseName.chop(12);

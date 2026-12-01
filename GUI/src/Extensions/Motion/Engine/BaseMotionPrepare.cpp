@@ -729,9 +729,72 @@ namespace MxMotionExt
             return false;
         }
 
+        bool isValidInertiaTensor(double ixx, double iyy, double izz,
+                                  double ixy, double ixz, double iyz,
+                                  double triRelTol = 1e-8)
+        {
+            if (!std::isfinite(ixx) || !std::isfinite(iyy) || !std::isfinite(izz) ||
+                !std::isfinite(ixy) || !std::isfinite(ixz) || !std::isfinite(iyz))
+                return false;
+            Eigen::Matrix3d tensor;
+            tensor << ixx, ixy, ixz,
+                      ixy, iyy, iyz,
+                      ixz, iyz, izz;
+            Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(tensor);
+            if (eig.info() != Eigen::Success)
+                return false;
+            const auto& moments = eig.eigenvalues();
+            const double scale = std::max(1e-12, std::abs(moments[2]));
+            return moments[0] > 1e-12 * scale && moments[2] <= moments[0] + moments[1] + triRelTol * scale;
+        }
+
+        QString detectDocumentAutoInertiaConvention(const NativeMotionDocument& doc)
+        {
+            const QString decl = doc.root.value("generatorNotes").toObject()
+                                     .value("coordinateAndInertiaConvention").toObject()
+                                     .value("inertia").toString();
+            QString compact;
+            for (QChar c : decl)
+                if (!c.isSpace())
+                    compact += c;
+            if (compact.contains(QStringLiteral("[Ixx,Iyy,Izz,-CAD_tensor_xy,-CAD_tensor_xz,-CAD_tensor_yz]"))
+                || compact.contains(QStringLiteral("正定义惯性积"))) {
+                return QStringLiteral("products");
+            }
+
+            int productsOnly = 0;
+            int tensorOnly = 0;
+            for (const auto& entry : doc.collection("bodies")) {
+                const auto b = entry.toObject();
+                if (b.value("isFixed").toBool(false))
+                    continue;
+                if (b.value("inertiaConvention").toString("auto") != QLatin1String("auto"))
+                    continue;
+                const auto arr = b.value("inertia").toArray();
+                if (arr.size() != 6)
+                    continue;
+                const double ixx = arr[0].toDouble(NAN), iyy = arr[1].toDouble(NAN), izz = arr[2].toDouble(NAN);
+                const double ixy = arr[3].toDouble(NAN), ixz = arr[4].toDouble(NAN), iyz = arr[5].toDouble(NAN);
+                if (!(ixx > 0.0 && iyy > 0.0 && izz > 0.0))
+                    continue;
+                if (std::abs(ixy) + std::abs(ixz) + std::abs(iyz) <= 0.0)
+                    continue;
+                const bool okTensor = isValidInertiaTensor(ixx, iyy, izz, ixy, ixz, iyz, 1e-8);
+                const bool okProducts = isValidInertiaTensor(ixx, iyy, izz, -ixy, -ixz, -iyz, 1e-8);
+                if (okProducts && !okTensor)
+                    ++productsOnly;
+                else if (okTensor && !okProducts)
+                    ++tensorOnly;
+            }
+            if (productsOnly > 0 && tensorOnly == 0)
+                return QStringLiteral("products");
+            return QStringLiteral("tensor");
+        }
+
         BodyProperties prepareBodyProperties(GeoServer::mGeoEngineHandle* geoEngine,
                                              const NativeMotionDocument& doc,
                                              const QJsonObject& source,
+                                             const QString& autoDocConvention,
                                              QString& diagnostic)
         {
             BodyProperties props;
@@ -767,21 +830,23 @@ namespace MxMotionExt
                     };
                 }
             } else if (!needGeometry) {
-                const QString convention = source.value("inertiaConvention").toString("auto");
-                if (convention == "products") {
+                const QString rawConv = source.value("inertiaConvention").toString("auto");
+                QString convention = rawConv;
+                if (convention == QLatin1String("auto")) {
+                    convention = autoDocConvention;
+                    if (convention != QLatin1String("products")
+                        && !isValidInertiaTensor(props.inertiaKgM2[0], props.inertiaKgM2[1], props.inertiaKgM2[2],
+                                                 props.inertiaKgM2[3], props.inertiaKgM2[4], props.inertiaKgM2[5], 1e-6)
+                        && isValidInertiaTensor(props.inertiaKgM2[0], props.inertiaKgM2[1], props.inertiaKgM2[2],
+                                                -props.inertiaKgM2[3], -props.inertiaKgM2[4], -props.inertiaKgM2[5], 1e-6)) {
+                        convention = QStringLiteral("products");
+                    }
+                }
+                if (convention == QLatin1String("products")) {
                     for (int i = 3; i < 6; ++i)
                         props.inertiaKgM2[i] = -props.inertiaKgM2[i];
-                    diagnostic = QStringLiteral("运动体 %1 按显式 inertiaConvention=products 转换惯量积符号。").arg(id);
-                } else if (convention == "auto") {
-                    const QString decl = doc.root.value("generatorNotes").toObject()
-                                             .value("coordinateAndInertiaConvention").toObject()
-                                             .value("inertia").toString();
-                    QString compact;
-                    for (QChar c : decl) if (!c.isSpace()) compact += c;
-                    if (compact.contains(QStringLiteral("[Ixx,Iyy,Izz,-CAD_tensor_xy,-CAD_tensor_xz,-CAD_tensor_yz]"))) {
-                        for (int i = 3; i < 6; ++i)
-                            props.inertiaKgM2[i] = -props.inertiaKgM2[i];
-                    }
+                    if (rawConv == QLatin1String("products"))
+                        diagnostic = QStringLiteral("运动体 %1 按显式 inertiaConvention=products 转换惯量积符号。").arg(id);
                 }
             }
 
@@ -789,14 +854,7 @@ namespace MxMotionExt
                 if (!std::isfinite(props.massKg) || props.massKg <= 0)
                     fail(QStringLiteral("运动体 %1 的质量必须为正数。").arg(id));
                 const auto& a = props.inertiaKgM2;
-                Eigen::Matrix3d tensor;
-                tensor << a[0], a[3], a[4],
-                          a[3], a[1], a[5],
-                          a[4], a[5], a[2];
-                Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(tensor);
-                const auto& moments = eig.eigenvalues();
-                if (!tensor.allFinite() || eig.info() != Eigen::Success || moments[0] <= 0
-                    || moments[2] > moments[0] + moments[1] + 1e-8 * std::abs(moments[2])) {
+                if (!isValidInertiaTensor(a[0], a[1], a[2], a[3], a[4], a[5], 1e-6)) {
                     fail(QStringLiteral("运动体 %1 的惯量张量不满足正定性或主惯量三角不等式（kg·mm²）。").arg(id));
                 }
             }
@@ -1251,6 +1309,7 @@ namespace MxMotionExt
 
             auto* geoEngine = engineOf(model);
             auto geometry = std::make_shared<NativeMotionGeometry>();
+            const QString autoDocConvention = detectDocumentAutoInertiaConvention(document);
             std::map<int, Vector3d> centers;
             for (const auto& value : document.collection("bodies")) {
                 const auto source = value.toObject();
@@ -1260,7 +1319,7 @@ namespace MxMotionExt
                 body.body.fixed = source.value("isFixed").toBool();
                 body.body.partId = document.bodyPartBindings.value(body.body.id).value(0, -1);
                 QString diagnostic;
-                body.properties = prepareBodyProperties(geoEngine, document, source, diagnostic);
+                body.properties = prepareBodyProperties(geoEngine, document, source, autoDocConvention, diagnostic);
                 if (!diagnostic.isEmpty())
                     geometry->diagnostics.append(diagnostic);
                 body.body.massKg = body.properties.massKg;
@@ -1391,6 +1450,7 @@ namespace MxMotionExt
             next.document = document;
             auto* geoEngine = engineOf(model);
             auto geometry = std::make_shared<NativeMotionGeometry>();
+            const QString autoDocConvention = detectDocumentAutoInertiaConvention(document);
             for (const auto& value : document.collection("bodies")) {
                 const auto source = value.toObject();
                 PreparedBody body;
@@ -1399,7 +1459,7 @@ namespace MxMotionExt
                 body.body.fixed = source.value("isFixed").toBool();
                 body.body.partId = document.bodyPartBindings.value(body.body.id).value(0, -1);
                 QString diag;
-                body.properties = prepareBodyProperties(geoEngine, document, source, diag);
+                body.properties = prepareBodyProperties(geoEngine, document, source, autoDocConvention, diag);
                 body.body.massKg = body.properties.massKg;
                 next.bodies.push_back(body);
             }
