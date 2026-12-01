@@ -2089,6 +2089,106 @@ namespace MxMotionExt
             return;
         }
 
+        const int gearShotIdx = args.indexOf(QStringLiteral("--capture-gear-rack-shot"));
+        if (gearShotIdx >= 0)
+        {
+            QString shotDir = (gearShotIdx + 1 < args.size() && !args[gearShotIdx + 1].startsWith(QLatin1String("--")))
+                ? args[gearShotIdx + 1]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../../docs/images/workflows"));
+            shotDir = QDir(shotDir).absolutePath();
+            QDir().mkpath(shotDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+
+            QTimer::singleShot(400, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, shotDir]() {
+                if (setHideDisabledCallback)
+                    setHideDisabledCallback(true);
+                if (mainWindow)
+                {
+                    mainWindow->showNormal();
+                    const qreal dpr = std::max(1.0, mainWindow->devicePixelRatioF());
+                    mainWindow->move(0, 0);
+                    mainWindow->resize(qRound(2560.0 / dpr), qRound(1600.0 / dpr));
+                    pumpEventsMs(400);
+                }
+                const auto hideBars = [&]() {
+                    if (!mainWindow)
+                        return;
+                    for (auto* pb : mainWindow->findChildren<QProgressBar*>())
+                    {
+                        pb->setValue(0);
+                        pb->hide();
+                    }
+                };
+                const auto saveShot = [&](mxr::Perspective persp, const QString& outPath) {
+                    if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                    {
+                        if (auto* pre = vm->getPreRenderWidget())
+                        {
+                            pre->SetPerspective(persp);
+                            pumpEventsMs(650);
+                            pre->SetRotateCenterToModelCenter();
+                            pre->FitView();
+                            pumpEventsMs(400);
+                            pre->updatePaint();
+                        }
+                    }
+                    hideBars();
+                    pumpEventsMs(300);
+                    QImage img = captureCompositeWindow(mainWindow);
+                    if (img.size() != QSize(2560, 1600))
+                        img = img.scaled(2560, 1600, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    img.setDotsPerMeterX(4724);
+                    img.setDotsPerMeterY(4724);
+                    img.save(outPath);
+                };
+
+                auto* hub = MotionPanelHub::instance();
+                hub->importMotionJsonInteractive(
+                    QStringLiteral("E:/codex/UG/mxmotion/机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json"));
+                pumpEventsMs(700);
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("机电液"));
+                hub->openEditExtendedEntity(QStringLiteral("hydraulicComponents"), 7);
+                pumpEventsMs(350);
+
+                saveShot(mxr::Perspective::Front, shotDir + QStringLiteral("/servo-valve.png"));
+                saveShot(mxr::Perspective::ISO1, QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/gear-rack-iso-verify.png"));
+
+                MotionSolverController::instance()->startSolve(1, mainWindow);
+                for (int w = 0; w < 80; ++w)
+                {
+                    pumpEventsMs(250);
+                    if (!MotionSolverController::instance()->isBusy())
+                        break;
+                }
+                pumpEventsMs(300);
+
+                auto* md = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData();
+                auto& rec = MotionModelStore::instance().ensure(md->getModelDataID());
+                const auto resPtr = rec.solvedResults.count(1) ? rec.solvedResults.at(1) : nullptr;
+                QFile vf(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/gear_rack_hyd_verify.txt"));
+                if (resPtr && vf.open(QIODevice::WriteOnly | QIODevice::Text))
+                {
+                    QTextStream ts(&vf);
+                    ts << "frames=" << resPtr->frames.size() << "\n";
+                    for (const auto& ch : resPtr->channels)
+                    {
+                        if ((ch.sourceType == QLatin1String("hydraulicMotors") && ch.sourceId == 1) ||
+                            (ch.sourceType == QLatin1String("hydraulicComponents") && ch.sourceId == 7) ||
+                            (ch.sourceType == QLatin1String("hydraulicNodes") && (ch.sourceId == 6 || ch.sourceId == 7)))
+                        {
+                            const double v200 = (ch.values.size() > 200) ? ch.values[200] : -999.0;
+                            const double v600 = (ch.values.size() > 600) ? ch.values[600] : -999.0;
+                            ts << ch.sourceType << ":" << ch.sourceId << ":" << ch.variable
+                               << " @0.4s=" << v200 << " @1.2s=" << v600 << "\n";
+                        }
+                    }
+                }
+                std::_Exit(0);
+            });
+            return;
+        }
+
         const int flagIdx = args.indexOf(QStringLiteral("--motion-self-test"));
         if (flagIdx < 0)
             return;
