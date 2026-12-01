@@ -200,6 +200,23 @@ namespace MechMainWindow
             renderCurrentFrame();
         });
 
+        m_cmbFlexScope = new QComboBox();
+        m_cmbFlexScope->setObjectName(QStringLiteral("originalMotionFlexScope"));
+        MxMotionExt::makeComboCompactShrinkable(m_cmbFlexScope, 8);
+        m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 全部柔体统一量程"), -1);
+        m_cmbFlexScope->setCurrentIndex(0);
+        m_cmbFlexScope->setEnabled(false);
+        m_cmbFlexScope->setToolTip(QString::fromUtf8(
+            "全部柔体统一量程：所有柔性体共用同一物理色标（mm），直观对比各构件绝对变形量级。\n"
+            "各柔体独立归一化：各柔性体按自身变形范围独立映射 0~100% 满色阶，量级悬殊时可同时观察各构件变形分布。\n"
+            "指定单个柔性体：色标按所选柔性体的真实物理量程（mm）定标，其余柔性体以中性灰显示。"));
+        foldSettings->addRow(m_cmbFlexScope);
+        connect(m_cmbFlexScope, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMax = -1.0;
+            renderCurrentFrame();
+        });
+
         m_mainLayout->addWidget(foldSettings);
 
         // 3.5 曲线联动（曲线面板负责配置画哪些曲线，这里负责动画与曲线的联动）
@@ -345,6 +362,38 @@ namespace MechMainWindow
         m_cmbFlexContourRef->setToolTip(allowLocal
             ? tr("整体位移含刚体运动。弹性变形沿用接口参考。柔体局部变形按 MNF 浮动参考系计算节点位移。")
             : tr("整体位移含刚体运动。弹性变形扣除刚体运动。柔体局部变形需要所有柔体均有完整的 MNF 浮动参考系结果。"));
+        if (m_cmbFlexScope) {
+            const int prevScope = m_cmbFlexScope->currentData().isValid() ? m_cmbFlexScope->currentData().toInt() : -1;
+            QSignalBlocker blockScope(m_cmbFlexScope);
+            m_cmbFlexScope->clear();
+            m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 全部柔体统一量程"), -1);
+            const bool hasMultiFlex = (m_motionResultData && m_motionResultData->m_flexBodies.size() > 1);
+            if (hasMultiFlex) {
+                m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 各柔体独立归一化"), -2);
+                MechMotionData::mMotionBodyManager* bodyMgrPtr = nullptr;
+                if (getCVM && MxMotionExt::mxMotionModel(getCVM->getModelData())) {
+                    bodyMgrPtr = &MxMotionExt::mxMotionModel(getCVM->getModelData())
+                        ->getManager<MechMotionData::mMotionBodyManager>(Physical_MotionBody);
+                }
+                for (const auto& fb : m_motionResultData->m_flexBodies) {
+                    QString label = fb.m_name.trimmed();
+                    if (label.isEmpty() && bodyMgrPtr) {
+                        if (auto* b = bodyMgrPtr->getData(fb.m_bodyId))
+                            label = b->getName().trimmed();
+                    }
+                    if (label.isEmpty())
+                        label = QString::fromUtf8("运动体 %1").arg(fb.m_bodyId);
+                    const int itemIdx = m_cmbFlexScope->count();
+                    m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: %1").arg(label), fb.m_bodyId);
+                    m_cmbFlexScope->setItemData(itemIdx, label, Qt::ToolTipRole);
+                }
+            }
+            const int restoreIdx = m_cmbFlexScope->findData(prevScope);
+            m_cmbFlexScope->setCurrentIndex(restoreIdx >= 0 ? restoreIdx : 0);
+            m_cmbFlexScope->setEnabled(hasMultiFlex);
+            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMax = -1.0;
+        }
 #endif
         // 重置播放状态相关字段，确保下次进入从第 0 帧暂停态开始
         m_currentFrameIndex = 0;
@@ -1815,14 +1864,24 @@ namespace MechMainWindow
         auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
         if (!colorTable)
             return;
+        const int scopeMode = (m_cmbFlexScope && m_cmbFlexScope->currentData().isValid())
+            ? m_cmbFlexScope->currentData().toInt() : -1;
+        const bool normalizedPct = (scopeMode == -2);
         const double safeMin = std::max(0.0, minVal);
         const double safeMax = std::max(maxVal, safeMin);
         const double span = safeMax - safeMin;
-        const bool useSci = (safeMax > 0.0 && (safeMax < 0.01 || (span > 0.0 && span < 0.004)));
-        colorTable->SetValueStyle(useSci ? 1 : 0, useSci ? 3 : 4);
+        if (normalizedPct) {
+            colorTable->SetValueStyle(0, 1);
+        } else {
+            const bool useSci = (safeMax > 0.0 && (safeMax < 0.01 || (span > 0.0 && span < 0.004)));
+            colorTable->SetValueStyle(useSci ? 1 : 0, useSci ? 3 : 4);
+        }
         const int contourRef = m_cmbFlexContourRef->currentIndex();
-        const QString title = contourRef == 0 ? tr("整体位移 mm") :
-                              contourRef == 2 ? tr("柔体局部变形 mm") : tr("弹性变形 mm");
+        const QString title = normalizedPct
+            ? (contourRef == 0 ? tr("整体位移 %") :
+               contourRef == 2 ? tr("柔体局部变形 %") : tr("弹性变形 %"))
+            : (contourRef == 0 ? tr("整体位移 mm") :
+               contourRef == 2 ? tr("柔体局部变形 mm") : tr("弹性变形 mm"));
         colorTable->SetHeader(0, title.toStdString());
 
         const int fid = colorTable->GetFrameID();
@@ -1994,9 +2053,13 @@ namespace MechMainWindow
         }
 
         struct PendingFlexDraw {
+            int bodyId = -1;
             QString key;
             QVector<QVector3D> nodes;
             QVector<double> values;
+            double bodyFrameMin = 0.0;
+            double bodyFrameMax = 0.0;
+            double bodyFullMax = 0.0;
         };
         std::vector<PendingFlexDraw> pendingDraws;
         pendingDraws.reserve(result->m_flexBodies.size());
@@ -2164,16 +2227,29 @@ namespace MechMainWindow
                 }
             }
 
+            double bMin = 1e300;
+            double bMax = 0.0;
+            bool bHasVal = false;
             const QVector<bool> surfMask = buildSurfaceVertexMask(N, fb.m_surfaceTris);
             for (int r = 0; r < contourValues.size(); ++r) {
                 if (!surfMask.isEmpty() && r < surfMask.size() && !surfMask[r])
                     continue;
                 const double v = contourValues[r];
-                frameMinE = std::min(frameMinE, v);
-                frameMaxE = std::max(frameMaxE, v);
+                bMin = std::min(bMin, v);
+                bMax = std::max(bMax, v);
+                bHasVal = true;
+            }
+            if (!bHasVal) {
+                bMin = 0.0;
+                bMax = 0.0;
+            } else {
+                frameMinE = std::min(frameMinE, bMin);
+                frameMaxE = std::max(frameMaxE, bMax);
                 hasAnyValues = true;
             }
-            pendingDraws.push_back({ QString::number(fb.m_bodyId), std::move(nodes), std::move(contourValues) });
+            const auto maxIt = m_flexMaxElastic.find(fb.m_bodyId);
+            const double bFullMax = (maxIt != m_flexMaxElastic.end()) ? maxIt->second : bMax;
+            pendingDraws.push_back({ fb.m_bodyId, QString::number(fb.m_bodyId), std::move(nodes), std::move(contourValues), bMin, bMax, bFullMax });
         }
 
         if (!hasAnyValues) {
@@ -2185,40 +2261,82 @@ namespace MechMainWindow
         for (const auto& kv : m_flexMaxElastic)
             fullMaxE = std::max(fullMaxE, kv.second);
 
+        const int scopeMode = (m_cmbFlexScope && m_cmbFlexScope->currentData().isValid())
+            ? m_cmbFlexScope->currentData().toInt() : -1;
         const bool adaptive = m_chkFlexAdaptiveScale && m_chkFlexAdaptiveScale->isChecked();
         // 物理零变形与浮点残差死区保护：当机构处于静止无载保持阶段（如起落架收起锁定后残差 ~1e-13 mm）
         // 或全程无变形时，禁止“逐帧自适应”把 1e-12~1e-13 mm 级的机器精度噪声放大 10^12 倍渲染为红蓝离散突变花斑。
         constexpr double kAbsNoiseFloorMm = 1e-10; // 0.1 pm，远小于纳米级微变形算例峰值（如 1.76e-6 mm）
-        const double quietFrameFloor = std::max(kAbsNoiseFloorMm, fullMaxE * 1e-3);
+
+        const auto resolveRangeMm = [&](double fMin, double fMax, double totalMax, double& outMin, double& outMax) {
+            const double quietFloor = std::max(kAbsNoiseFloorMm, totalMax * 1e-3);
+            if (totalMax <= kAbsNoiseFloorMm) {
+                outMin = 0.0;
+                outMax = 0.0;
+            } else if (adaptive) {
+                if (fMax <= quietFloor) {
+                    outMin = 0.0;
+                    outMax = totalMax;
+                } else {
+                    outMin = (fMax > fMin + kAbsNoiseFloorMm) ? fMin : 0.0;
+                    outMax = fMax;
+                }
+            } else {
+                outMin = 0.0;
+                outMax = totalMax;
+            }
+        };
+
         double dispMin = 0.0;
         double dispMax = 0.0;
-        if (fullMaxE <= kAbsNoiseFloorMm) {
+        if (scopeMode == -2) {
+            // 各柔体独立归一化：每个柔体按自身物理量程映射到 [0, 100]，色标显示 0% ~ 100%
             dispMin = 0.0;
-            dispMax = 0.0;
-        } else if (adaptive) {
-            if (frameMaxE <= quietFrameFloor) {
-                dispMin = 0.0;
-                dispMax = fullMaxE;
-            } else {
-                dispMin = (frameMaxE > frameMinE + kAbsNoiseFloorMm) ? frameMinE : 0.0;
-                dispMax = frameMaxE;
+            dispMax = 100.0;
+            for (const auto& draw : pendingDraws) {
+                double bDispMin = 0.0;
+                double bDispMax = 0.0;
+                resolveRangeMm(draw.bodyFrameMin, draw.bodyFrameMax, draw.bodyFullMax, bDispMin, bDispMax);
+                const double bSpan = bDispMax - bDispMin;
+                QVector<double> gpuValues(draw.values.size(), 0.0);
+                if (bSpan > kAbsNoiseFloorMm) {
+                    const double invSpan = 100.0 / bSpan;
+                    for (int i = 0; i < draw.values.size(); ++i)
+                        gpuValues[i] = std::clamp((draw.values[i] - bDispMin) * invSpan, 0.0, 100.0);
+                }
+                flexRend->updateFlexValues(draw.key, draw.nodes, gpuValues);
+                flexRend->setFlexValueRange(draw.key, 0.0, 100.0);
             }
         } else {
-            dispMin = 0.0;
-            dispMax = fullMaxE;
-        }
-        const double span = dispMax - dispMin;
-
-        // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对 <1e-6 原始值的截断下限
-        for (const auto& draw : pendingDraws) {
-            QVector<double> gpuValues(draw.values.size(), 0.0);
-            if (span > kAbsNoiseFloorMm) {
-                const double invSpan = 100.0 / span;
-                for (int i = 0; i < draw.values.size(); ++i)
-                    gpuValues[i] = std::clamp((draw.values[i] - dispMin) * invSpan, 0.0, 100.0);
+            double scopeFrameMin = frameMinE;
+            double scopeFrameMax = frameMaxE;
+            double scopeFullMax = fullMaxE;
+            if (scopeMode >= 0) {
+                scopeFrameMin = 0.0;
+                scopeFrameMax = 0.0;
+                scopeFullMax = 0.0;
+                for (const auto& draw : pendingDraws) {
+                    if (draw.bodyId == scopeMode) {
+                        scopeFrameMin = draw.bodyFrameMin;
+                        scopeFrameMax = draw.bodyFrameMax;
+                        scopeFullMax = draw.bodyFullMax;
+                        break;
+                    }
+                }
             }
-            flexRend->updateFlexValues(draw.key, draw.nodes, gpuValues);
-            flexRend->setFlexValueRange(draw.key, 0.0, 100.0);
+            resolveRangeMm(scopeFrameMin, scopeFrameMax, scopeFullMax, dispMin, dispMax);
+            const double span = dispMax - dispMin;
+            // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对 <1e-6 原始值的截断下限
+            for (const auto& draw : pendingDraws) {
+                QVector<double> gpuValues(draw.values.size(), 0.0);
+                if ((scopeMode < 0 || draw.bodyId == scopeMode) && span > kAbsNoiseFloorMm) {
+                    const double invSpan = 100.0 / span;
+                    for (int i = 0; i < draw.values.size(); ++i)
+                        gpuValues[i] = std::clamp((draw.values[i] - dispMin) * invSpan, 0.0, 100.0);
+                }
+                flexRend->updateFlexValues(draw.key, draw.nodes, gpuValues);
+                flexRend->setFlexValueRange(draw.key, 0.0, 100.0);
+            }
         }
 
         auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
@@ -2234,8 +2352,13 @@ namespace MechMainWindow
             const unsigned char* legendRGB = colorTable->GetColorData();
             const int legendCount = colorTable->GetColorCount();
             if (legendRGB && legendCount >= 2) {
-                for (const auto& draw : pendingDraws)
-                    flexRend->updateFlexColorTable(draw.key, legendRGB, legendCount);
+                static const unsigned char kUnfocusedGrayRgb[6] = { 196, 203, 212, 196, 203, 212 };
+                for (const auto& draw : pendingDraws) {
+                    if (scopeMode >= 0 && draw.bodyId != scopeMode)
+                        flexRend->updateFlexColorTable(draw.key, kUnfocusedGrayRgb, 2);
+                    else
+                        flexRend->updateFlexColorTable(draw.key, legendRGB, legendCount);
+                }
             }
         }
     }

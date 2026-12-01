@@ -1868,7 +1868,28 @@ namespace MxMotionExt
             const QString col = source.modalBasis.kind == "MNF" && !ownAuto ? "importedMnfBodies" : "autoFlexBodies";
             mMotionFlexBodyData f;
             f.m_bodyId = source.bodyId;
-            f.m_name = rec.extDoc.entity(col, source.flexId).value("name").toString();
+            const auto directEntity = rec.extDoc.entity(col, source.flexId);
+            if (directEntity.value("enabled").toBool(true)
+                && directEntity.value("targetBodyId").toInt(-1) == source.bodyId) {
+                f.m_name = directEntity.value("name").toString().trimmed();
+            }
+            if (f.m_name.isEmpty()) {
+                for (const char* fallbackCol : { "autoFlexBodies", "importedMnfBodies" }) {
+                    for (const auto& val : rec.extDoc.collection(QLatin1String(fallbackCol))) {
+                        const auto obj = val.toObject();
+                        if (obj.value("enabled").toBool(true)
+                            && obj.value("targetBodyId").toInt(-1) == source.bodyId) {
+                            f.m_name = obj.value("name").toString().trimmed();
+                            if (!f.m_name.isEmpty())
+                                break;
+                        }
+                    }
+                    if (!f.m_name.isEmpty())
+                        break;
+                }
+            }
+            if (f.m_name.isEmpty())
+                f.m_name = rec.extDoc.entity("bodies", source.bodyId).value("name").toString().trimmed();
             f.m_nodeX0 = QVector<double>::fromStdVector(source.referenceNodes);
             f.m_tetIds = QVector<int>::fromStdVector(source.tetrahedra);
             f.m_surfaceTris = QVector<int>::fromStdVector(source.surfaceTriangles);

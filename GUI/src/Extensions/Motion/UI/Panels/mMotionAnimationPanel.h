@@ -156,6 +156,7 @@ namespace MechMainWindow
         QCheckBox* m_chkLoop;         ///< 循环播放复选框
         QCheckBox* m_chkFlexAdaptiveScale = nullptr; ///<【刚柔耦合】云图色标逐帧自适应（默认全程定标）
         QComboBox* m_cmbFlexContourRef = nullptr;    ///< 柔性体云图显示量
+        QComboBox* m_cmbFlexScope = nullptr;         ///< 多柔体云图色标量程范围
 
         // ==================== Marker 追踪 ====================
         FoldSection* m_foldMarkerTrace;
