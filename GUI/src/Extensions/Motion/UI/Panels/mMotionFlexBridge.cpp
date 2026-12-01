@@ -130,6 +130,7 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
 
     bool anyPartFound = false;
     int totalPartElems = 0;
+    std::vector<int> emptyMeshParts;
     for (int pid : partIds) {
         mPartData* partData = meshData->getPartData((uint64_t)pid);
         if (!partData)
@@ -139,8 +140,10 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
         const int nPartElems = partData->_parteledata.currentelenum;
         const int* realIds = partData->_parteledata.realids;
         totalPartElems += std::max(0, nPartElems);
-        if (nPartElems <= 0 || !realIds)
+        if (nPartElems <= 0 || !realIds) {
+            emptyMeshParts.push_back(pid);
             continue;
+        }
 
         std::vector<double> pCoords;
         std::vector<int> pTets;
@@ -198,8 +201,10 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
             pTets.push_back(local[2]); pTets.push_back(local[3]);
             tetElemIds.push_back(eid);
         }
-        if (pTets.empty())
+        if (pTets.empty()) {
+            emptyMeshParts.push_back(pid);
             continue;
+        }
 
         // 单个部件内部历史重剖残留碎片自愈（保留最新最大单元 ID 连通分量，同时不影响多部件合并）
         const int nT = (int)pTets.size() / 4;
@@ -269,6 +274,23 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
         emitLog(QString("  [柔性体] 部件 %1 未读取到四面体（单元表 tet=0，部件总单元 %2）")
                 .arg(*partIds.begin()).arg(totalPartElems));
         return false;
+    }
+    if (!emptyMeshParts.empty() && partIds.size() > 1) {
+        GeoServer::mGeoEngineHandle* geoEngine =
+            (modelData && modelData->getGeoEngineDataMgr()) ? &modelData->getGeoEngineDataMgr()->engine() : nullptr;
+        for (int missPid : emptyMeshParts) {
+            bool has3DSolid = false;
+            try {
+                const auto ids3D = geoEngine
+                    ? geoEngine->geoCalculate().getAllGeoIDByPart(missPid, 3)
+                    : getGEOServer.geoCalculate().getAllGeoIDByPart(missPid, 3);
+                has3DSolid = !ids3D.empty();
+            } catch (...) {}
+            if (has3DSolid) {
+                emitLog(QStringLiteral("  [柔性体] 多部件运动体中的三维实体部件 %1 尚未产出四面体单元").arg(missPid));
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -610,6 +632,119 @@ namespace {
         return solidGeoIds;
     }
 
+    // 底座的几何网格代理可能保留了装配变换前的顶点分量，而边和面的求值在世界坐标系。
+    // 用同一模型的 CAD 拓扑 ID 批量校准本次剖分的端点，含共用顶点及闭合曲线的接缝。
+    bool synchronizeMeshVertexPositions(MeshEntity* entity, const std::set<int>& solidIds,
+                                        const std::function<void(const QString&)>& log) try
+    {
+        std::map<GeoServer::mGeoEngineHandle*, std::set<MXGeoPoint*>> verticesByEngine;
+        for (int id : solidIds) {
+            const auto it = entity->m_idToGSolid.find(id);
+            if (it == entity->m_idToGSolid.end() || !it->second || !it->second->engine())
+                continue;
+            auto& vertices = verticesByEngine[it->second->engine()];
+            for (auto* face : it->second->getface()) {
+                if (!face) continue;
+                for (auto* edge : face->getEdgesOfGeoFaces()) {
+                    if (!edge || !edge->engineAttached()) continue;
+                    for (auto* vertex : {edge->getBeginVertex(), edge->getEndVertex()})
+                        if (vertex) vertices.insert(vertex);
+                }
+            }
+        }
+        // 先读取并校验全部 CAD 数据，再修改代理；失败时保留已建网格。
+        std::vector<std::pair<MXGeoPoint*, QVector3D>> corrections;
+        for (const auto& group : verticesByEngine) {
+            std::set<int> tags;
+            for (auto* vertex : group.second)
+                tags.insert(vertex->getGeoTag());
+            if (tags.empty()) continue;
+            std::map<int, QVector3D> positions;
+            for (const auto& attr : group.first->geoCalculate().CalculateVertexAttr({tags.begin(), tags.end()}))
+                positions.emplace(attr.id, attr.m_coor);
+            for (auto* vertex : group.second) {
+                const auto found = positions.find(vertex->getGeoTag());
+                if (found == positions.end() || !std::isfinite(found->second.x()) ||
+                    !std::isfinite(found->second.y()) || !std::isfinite(found->second.z())) {
+                    log(QStringLiteral("  [柔性体] 未取得 CAD 顶点 %1 的有效装配坐标。").arg(vertex->getGeoTag()));
+                    return false;
+                }
+                if (QVector3D(vertex->x(), vertex->y(), vertex->z()) != found->second)
+                    corrections.emplace_back(vertex, found->second);
+            }
+        }
+        for (const auto& correction : corrections) {
+            auto* vertex = correction.first;
+            const auto& world = correction.second;
+            // CAD 属性以 float 返回，已一致的分量保留其原始双精度值。
+            const auto coordinate = [](double old, float cad) { return static_cast<float>(old) == cad ? old : double(cad); };
+            vertex->set_xyz(coordinate(vertex->x(), world.x()), coordinate(vertex->y(), world.y()),
+                            coordinate(vertex->z(), world.z()));
+        }
+        return true;
+    } catch (const std::exception& e) {
+        log(QStringLiteral("  [柔性体] 读取 CAD 顶点装配坐标失败：%1").arg(QString::fromUtf8(e.what())));
+        return false;
+    } catch (...) {
+        log(QStringLiteral("  [柔性体] 读取 CAD 顶点装配坐标失败。"));
+        return false;
+    }
+
+    void configureAdaptiveMeshSizes(MechModelData::mModelData* modelData,
+                                    MeshEntity* entity,
+                                    const std::set<int>& partIds,
+                                    double elementSize,
+                                    const std::function<void(const QString&)>& emitLog)
+    {
+        entity->resetPreMeshSize(3, MAX_LC);
+        const bool standard = (elementSize > 0.0 && elementSize <= 45.0);
+        if (standard) {
+            entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
+            entity->setPreMeshSize(3, elementSize);
+        } else {
+            entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
+        }
+
+        GeoServer::mGeoEngineHandle* geoEngine =
+            (modelData && modelData->getGeoEngineDataMgr()) ? &modelData->getGeoEngineDataMgr()->engine() : nullptr;
+        if (!geoEngine)
+            return;
+
+        for (int partId : partIds) {
+            try {
+                const auto solidIds = geoEngine->geoCalculate().getAllGeoIDByPart(partId, 3);
+                if (solidIds.empty())
+                    continue;
+                const auto bb = geoEngine->geoCalculate().getBoundingBox(partId);
+                double dims[3] = {
+                    std::abs(double(bb.second.x()) - double(bb.first.x())),
+                    std::abs(double(bb.second.y()) - double(bb.first.y())),
+                    std::abs(double(bb.second.z()) - double(bb.first.z()))
+                };
+                std::sort(std::begin(dims), std::end(dims));
+                if (!(dims[0] > 1e-3) || !std::isfinite(dims[0]) || !std::isfinite(dims[2]))
+                    continue;
+                // 细销轴/薄壁件自适应限幅：最小厚度方向至少保证 ~3 个单元尺度，杜绝圆柱销表面三角网格自交重叠导致三维剖分 0 单元
+                const double safeMaxForPart = std::max(std::max(0.4, 0.03 * dims[2]), 0.34 * dims[0]);
+                const double baseSize = standard ? elementSize : std::max(1.0, 0.12 * dims[2]);
+                if (safeMaxForPart < baseSize - 1e-6) {
+                    if (!standard)
+                        entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
+                    for (int sid : solidIds) {
+                        auto itS = entity->m_idToGSolid.find(sid);
+                        if (itS != entity->m_idToGSolid.end() && itS->second)
+                            MeshEntity::setPreMeshSizeOnGeoSolid(itS->second, safeMaxForPart, true);
+                    }
+                    if (emitLog) {
+                        emitLog(QStringLiteral("  [柔性体] 细小部件 %1（最小尺度 %2 mm）自动加密局部剖分尺寸至 %3 mm")
+                                    .arg(partId).arg(dims[0], 0, 'f', 2).arg(safeMaxForPart, 0, 'f', 2));
+                    }
+                }
+            } catch (...) {
+            }
+        }
+    }
+
     class TetraMeshWorkerThread final : public QThread
     {
     public:
@@ -846,19 +981,15 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
     MeshEntity* entity = meshData->getMeshEntity();
     emitLog(QString("  [柔性体] 自动生成体网格（目标尺寸 %1，体 %2 个）...").arg(elementSize).arg(solidGeoIds.size()));
     {
+        if (!synchronizeMeshVertexPositions(entity, solidGeoIds, emitLog))
+            return false;
         prepareCleanMeshEntityForParts(modelData, meshData, partIds, solidGeoIds);
 
         std::unordered_map<uint, MeshShapeType> meshShapeMap;
         for (int sid : solidGeoIds)
             meshShapeMap[static_cast<uint>(sid)] = MeshShapeType::TET_MESH;
 
-        entity->resetPreMeshSize(3, MAX_LC);
-        if (elementSize > 0.0 && elementSize <= 45.0) {
-            entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
-            entity->setPreMeshSize(3, elementSize);
-        } else {
-            entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
-        }
+        configureAdaptiveMeshSizes(modelData, entity, partIds, elementSize, emitLog);
 
         auto mesh = std::make_shared<MXMesh>();
         mesh->saveMeshShape(3, meshShapeMap);
@@ -969,19 +1100,17 @@ void ensureTetraMeshAsync(MechModelData::mModelData* modelData,
     MeshEntity* entity = meshData->getMeshEntity();
     emitLog(QString("  [柔性体] 后台多线程生成体网格（目标尺寸 %1 mm，几何体 %2 个）...")
                 .arg(elementSize).arg(solidGeoIds.size()));
+    if (!synchronizeMeshVertexPositions(entity, solidGeoIds, emitLog)) {
+        finishImmediate(false);
+        return;
+    }
     prepareCleanMeshEntityForParts(modelData, meshData, partIds, solidGeoIds);
 
     std::unordered_map<uint, MeshShapeType> meshShapeMap;
     for (int sid : solidGeoIds)
         meshShapeMap[static_cast<uint>(sid)] = MeshShapeType::TET_MESH;
 
-    entity->resetPreMeshSize(3, MAX_LC);
-    if (elementSize > 0.0 && elementSize <= 45.0) {
-        entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
-        entity->setPreMeshSize(3, elementSize);
-    } else {
-        entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
-    }
+    configureAdaptiveMeshSizes(modelData, entity, partIds, elementSize, emitLog);
 
     QWidget* hostWin = MxMotionExt::motionDialogParent(parentWidget);
     auto* progressDlg = new MechMainWindow::mFramelessDialog(hostWin);

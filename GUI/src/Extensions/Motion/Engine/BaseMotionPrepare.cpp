@@ -600,6 +600,75 @@ namespace MxMotionExt
             return best;
         }
 
+        // 多线程导入 STEP 时 1D 边编号可能跨部件重排；当旧 edgeId 不再属于目标运动体部件时，
+        // 自动在该运动体所属部件的几何边中按副原点就近重绑对应接触轮廓线。
+        QJsonArray resolveBodyCurveEdges(GeoServer::mGeoEngineHandle* geoEngine,
+                                         const QVector<int>& bodyPartIds,
+                                         const QJsonArray& requestedEdges,
+                                         const Vector3d& jointOrigin)
+        {
+            if (!geoEngine || bodyPartIds.isEmpty() || requestedEdges.isEmpty())
+                return requestedEdges;
+
+            std::set<int> ownedEdges;
+            try {
+                for (int pid : bodyPartIds) {
+                    if (pid <= 0) continue;
+                    for (int eid : geoEngine->geoCalculate().getAllGeoIDByPart(pid, 1))
+                        ownedEdges.insert(eid);
+                }
+            } catch (...) {
+                return requestedEdges;
+            }
+            if (ownedEdges.empty())
+                return requestedEdges;
+
+            bool allOwned = true;
+            for (const auto& v : requestedEdges) {
+                if (!ownedEdges.count(v.toInt(-1))) {
+                    allOwned = false;
+                    break;
+                }
+            }
+            if (allOwned)
+                return requestedEdges;
+
+            int bestEdge = -1;
+            double bestDist = 0.5;
+            double bestLen = 0.0;
+            for (int eid : ownedEdges) {
+                try {
+                    const EventDispatcher::mGeoObjectRef edgeRef(GeoNeutralData::GN_ShapeType::Edge, eid);
+                    const double len = geoEngine->curveLength(edgeRef);
+                    if (!std::isfinite(len) || len <= 1e-6)
+                        continue;
+                    const int nSamp = std::clamp(static_cast<int>(std::ceil(len / 0.25)), 24, 512);
+                    const auto raw = geoEngine->edgeSamplesUniformAbscissa(edgeRef, nSamp);
+                    std::vector<Eigen::Vector3d> poly;
+                    poly.reserve(raw.size());
+                    for (const auto& s : raw) {
+                        if (s.ok)
+                            poly.emplace_back(s.point.x(), s.point.y(), s.point.z());
+                    }
+                    if (poly.size() < 2)
+                        continue;
+                    const double d = pointToPolylineDistance(jointOrigin, poly);
+                    if (d < bestDist - 1e-4 || (std::abs(d - bestDist) <= 1e-4 && len > bestLen)) {
+                        bestDist = d;
+                        bestLen = len;
+                        bestEdge = eid;
+                    }
+                } catch (...) {
+                }
+            }
+            if (bestEdge > 0 && requestedEdges.size() == 1) {
+                QJsonArray rebound;
+                rebound.append(bestEdge);
+                return rebound;
+            }
+            return requestedEdges;
+        }
+
         void checkInitialDistance(int id, const QString& type, double distance, double tolerance)
         {
             if (distance > tolerance) {
@@ -1257,19 +1326,26 @@ namespace MxMotionExt
                 } else if (type == "PointOnCurve") {
                     if (!centers.count(b))
                         fail(QStringLiteral("点在线上副 %1 未指定有效基本体。").arg(id));
+                    const auto p = parseVec3(joint.value("origin"));
+                    const QJsonArray resolvedEdges = resolveBodyCurveEdges(
+                        geoEngine, document.bodyPartBindings.value(b), joint.value("curveEdgeIds").toArray(), p);
                     double length = 0.0;
                     std::vector<Eigen::Vector3d> poly;
-                    geometry->joints[id].curveJ = sampleCurveFromEdges(geoEngine, joint.value("curveEdgeIds").toArray(), centers.at(b), length, poly);
-                    const auto p = parseVec3(joint.value("origin"));
+                    geometry->joints[id].curveJ = sampleCurveFromEdges(geoEngine, resolvedEdges, centers.at(b), length, poly);
                     checkInitialDistance(id, QStringLiteral("点在线上"), pointToPolylineDistance(p, poly), std::max(0.1, 0.002 * length));
                 } else if (type == "CurveOnCurve") {
                     if (!centers.count(a) || !centers.count(b))
                         fail(QStringLiteral("线在线上副 %1 未指定有效的动作体和基本体。").arg(id));
+                    const auto p = parseVec3(joint.value("origin"));
+                    const QJsonArray resolvedI = resolveBodyCurveEdges(
+                        geoEngine, document.bodyPartBindings.value(a), joint.value("curveIEdgeIds").toArray(), p);
+                    const QJsonArray resolvedJ = resolveBodyCurveEdges(
+                        geoEngine, document.bodyPartBindings.value(b), joint.value("curveJEdgeIds").toArray(), p);
                     double lenI = 0.0, lenJ = 0.0;
                     std::vector<Eigen::Vector3d> polyI, polyJ;
                     auto& prepared = geometry->joints[id];
-                    prepared.curveI = sampleCurveFromEdges(geoEngine, joint.value("curveIEdgeIds").toArray(), centers.at(a), lenI, polyI);
-                    prepared.curveJ = sampleCurveFromEdges(geoEngine, joint.value("curveJEdgeIds").toArray(), centers.at(b), lenJ, polyJ);
+                    prepared.curveI = sampleCurveFromEdges(geoEngine, resolvedI, centers.at(a), lenI, polyI);
+                    prepared.curveJ = sampleCurveFromEdges(geoEngine, resolvedJ, centers.at(b), lenJ, polyJ);
                     checkInitialDistance(id, QStringLiteral("线在线上"), polylineToPolylineDistance(polyI, polyJ), 0.2);
                 }
             }
