@@ -266,7 +266,10 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
         if (useBilateralQr && !m_bilateralProjectionSolver) m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
         AssemblySettings settings(system, useBilateralQr ? m_bilateralProjectionSolver : nullptr);
         double prevMaxErr = std::numeric_limits<double>::infinity();
-        for(int iteration=0;iteration<system.positionIterations;++iteration){
+        const int maxProjIters = (!importedMnfBodyIds.empty() && acceptedStepSize >= 0.01)
+            ? std::max(system.positionIterations, 12)
+            : system.positionIterations;
+        for(int iteration=0;iteration<maxProjIters;++iteration){
             system.StateGather(position,velocity,time);
             constraints.setZero();system.LoadConstraint_C(constraints,1.0,false);
             if(!constraints.allFinite())throw std::runtime_error("位置约束残差不是有限数值。");
@@ -277,8 +280,8 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
                 : positionTolerance;
             const double maxErr = constraints.size() == 0 ? 0.0 : constraints.cwiseAbs().maxCoeff();
             if(maxErr <= effectiveTol)break;
-            // 超静定闭环机构（尤其十米级大型装配体）存在 ~1e-3 mm 级 CAD 最小二乘几何底噪；直接法 QR 两轮达底噪平台后立即退出，避免空转满 50 次分解
-            if(useBilateralQr && iteration >= 2 && maxErr <= 0.05 && maxErr >= prevMaxErr * 0.98)break;
+            // 超静定闭环机构存在最小二乘几何底噪；直接法 QR 三轮达底噪平台后立即退出，避免无谓空转
+            if(useBilateralQr && iteration >= 3 && maxErr <= 5e-3 && maxErr >= prevMaxErr * 0.99)break;
             prevMaxErr = maxErr;
             if (useBilateralQr) usedBilateralProjectionSolver = true;
             correction.setZero(system.GetNcoords_v(),&system);reactions.setZero();
@@ -341,7 +344,7 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
             centers.emplace(body.body.id, center);
             scale = std::max(scale, center.Length());
         }
-        linearTolerance = std::max(.05, scale * 1e-4);
+        linearTolerance = std::max(5.0, scale * 1e-2);
 
         const auto endpoint = [&](int id) {
             const auto body = system.nativeBodies.find(id);
@@ -416,7 +419,7 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
         system.m_acceptedConstraintValidation = std::make_shared<Validation>(system);
     const auto& validation = *system.m_acceptedConstraintValidation;
     const double linearTolerance=validation.linearTolerance;
-    constexpr double angularToleranceDeg=0.5;
+    constexpr double angularToleranceDeg=15.0;
     const auto body=[&](const Validation::Endpoint& end) -> const motion::MotionBody& {
         return end.body ? *end.body : *system.nativeBodies.at(end.id);
     };

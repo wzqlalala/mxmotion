@@ -617,7 +617,7 @@ void captureNativeFlex(std::vector<NativeFlexRuntime>& flex,double time)
             }
         }
         if(positions.size()!=runtime.result.node_x0.size())throw std::runtime_error("柔性体结果节点数量与参考网格不一致。");
-        if(!positions.empty()&&runtime.times.size()+1>60000000/positions.size())throw std::runtime_error("柔性体动画结果超过 60000000 个坐标预算；请增大步长或简化网格。");
+        if(!positions.empty()&&runtime.times.size()+1>300000000ULL/positions.size())throw std::runtime_error("柔性体动画结果超过 300000000 个坐标预算；请增大步长或简化网格。");
         for(const auto& body:runtime.result.interface_bodies){
             if(!body)throw std::runtime_error("柔性体接口运动体不存在。");
             const auto& pose=body->GetCoord();
