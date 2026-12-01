@@ -1030,7 +1030,7 @@ namespace MxMotionExt
             cb.commitDocument = [this](MotionOcc::NativeMotionDocument&& nextDoc) -> bool {
                 int targetId = m_schematicModelId;
                 ModelData::mModelData* liveMd = nullptr;
-                if (targetId > 0)
+                if (targetId >= 0)
                 {
                     if (auto* targetVm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(targetId))
                         liveMd = targetVm->getModelData();
@@ -1039,11 +1039,99 @@ namespace MxMotionExt
                     liveMd = activeModelData(&targetId);
                 if (!liveMd)
                     return false;
+                targetId = liveMd->getModelDataID();
+                m_schematicModelId = targetId;
+
+                struct SchematicCommitGuard
+                {
+                    bool& flag;
+                    explicit SchematicCommitGuard(bool& f) : flag(f) { flag = true; }
+                    ~SchematicCommitGuard() { flag = false; }
+                } guard(m_inSchematicCommit);
+
                 auto& liveRec = MotionModelStore::instance().ensure(targetId);
-                liveRec.extDoc = std::move(nextDoc);
-                loadDocumentIntoRecord(liveRec.extDoc, liveMd, liveRec);
+                syncRecordToDocument(liveMd, liveRec);
+                if (!liveRec.extDoc.root.contains(QStringLiteral("formatVersion")))
+                    liveRec.extDoc.root.insert(QStringLiteral("formatVersion"), 1);
+
+                QJsonObject liveData = liveRec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+                const QJsonObject nextData = nextDoc.root.value(QStringLiteral("motionData")).toObject();
+
+                static const QStringList kSchematicCols{
+                    QStringLiteral("hydraulicNodes"),
+                    QStringLiteral("hydraulicComponents"),
+                    QStringLiteral("hydraulicCylinders"),
+                    QStringLiteral("hydraulicMotors"),
+                    QStringLiteral("powerSupplies"),
+                    QStringLiteral("inverters"),
+                    QStringLiteral("electricMotors"),
+                    QStringLiteral("ehaActuators"),
+                    QStringLiteral("emaActuators")
+                };
+
+                const auto stripSchematicCoords = [](QJsonObject o) {
+                    o.remove(QStringLiteral("schemX"));
+                    o.remove(QStringLiteral("schemY"));
+                    return o;
+                };
+
+                QVector<QPair<QString, int>> createdEntities;
+                QVector<QPair<QString, int>> updatedTopologyEntities;
+
+                for (const QString& col : kSchematicCols)
+                {
+                    QMap<int, QJsonObject> prevById;
+                    for (const auto& v : liveData.value(col).toArray())
+                    {
+                        const QJsonObject row = v.toObject();
+                        const int id = row.value(QStringLiteral("id")).toInt(-1);
+                        if (id >= 0)
+                            prevById.insert(id, row);
+                    }
+
+                    const QJsonArray nextArr = nextData.value(col).toArray();
+                    for (const auto& v : nextArr)
+                    {
+                        const QJsonObject row = v.toObject();
+                        const int id = row.value(QStringLiteral("id")).toInt(-1);
+                        if (id < 0)
+                            continue;
+                        if (!prevById.contains(id))
+                        {
+                            createdEntities.push_back({col, id});
+                        }
+                        else if (stripSchematicCoords(prevById.value(id)) != stripSchematicCoords(row))
+                        {
+                            updatedTopologyEntities.push_back({col, id});
+                        }
+                    }
+
+                    if (nextData.contains(col) || liveData.contains(col))
+                        liveData.insert(col, nextArr);
+                }
+
+                liveRec.extDoc.root.insert(QStringLiteral("motionData"), liveData);
+
+                for (const auto& item : createdEntities)
+                    emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(item.first, item.second, true);
+                for (const auto& item : updatedTopologyEntities)
+                    emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(item.first, item.second, false);
+
+                if (m_extendedPanel && m_extendedPanel->isEditing())
+                {
+                    const QString editCol = m_extendedPanel->currentCollection();
+                    const int editId = m_extendedPanel->currentEntityId();
+                    for (const auto& item : updatedTopologyEntities)
+                    {
+                        if (item.first == editCol && item.second == editId)
+                        {
+                            m_extendedPanel->openEditEntity(editCol, editId);
+                            break;
+                        }
+                    }
+                }
+
                 emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(targetId);
-                emit MxFunctions::mGlobalSignals::getInstance()->updateModelTree();
                 return true;
             };
             cb.openEntityEditor = [this](const QString& col, int eid) {
@@ -1113,11 +1201,11 @@ namespace MxMotionExt
 
     void MotionPanelHub::refreshMultiphysicsSchematic()
     {
-        if (!m_schematicDialog)
+        if (!m_schematicDialog || m_inSchematicCommit)
             return;
         int modelId = m_schematicModelId;
         ModelData::mModelData* md = nullptr;
-        if (modelId > 0)
+        if (modelId >= 0)
         {
             if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId))
                 md = vm->getModelData();

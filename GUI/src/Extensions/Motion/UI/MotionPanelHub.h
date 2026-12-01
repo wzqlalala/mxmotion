@@ -174,6 +174,7 @@ namespace MxMotionExt
         int m_lastPlaybackFrame = 0;
         int m_lastScenarioId = -1;
         bool m_inUnedit = false;
+        bool m_inSchematicCommit = false;
         bool m_importingMotionJson = false;
     };
 }

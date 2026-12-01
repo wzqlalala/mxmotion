@@ -535,10 +535,12 @@ namespace MxMotionExt
         if (!model)
             return false;
 
+        // 先按值拷贝输入文档，防止调用方直接传入 rec.extDoc 引用时被下方 rec.clearAll() 先行清空
+        const MotionOcc::NativeMotionDocument safeDoc = doc;
         rec.clearAll();
-        rec.extDoc = doc;
+        rec.extDoc = safeDoc;
 
-        QJsonObject data = doc.root.value("motionData").toObject();
+        QJsonObject data = safeDoc.root.value("motionData").toObject();
         auto& matMgr = model->getManager<MaterialData::mMaterialManager>(Physical_Material);
         for (const auto& value : data.value("materials").toArray()) {
             const auto obj = value.toObject();
@@ -596,7 +598,7 @@ namespace MxMotionExt
 
             // 2. 汇总交换部件名表（occurrence 优先于显示名，防止旧交换表中文重命名错位）及 .mxmotion 部件表
             QMap<int, QStringList> exchangePartNames;
-            const QJsonObject gx = doc.root.value(QStringLiteral("geometryExchange")).toObject();
+            const QJsonObject gx = safeDoc.root.value(QStringLiteral("geometryExchange")).toObject();
             const bool hasGeometryExchange = !gx.isEmpty();
             for (const auto& pv : gx.value(QStringLiteral("parts")).toArray()) {
                 const auto pObj = pv.toObject();
@@ -611,7 +613,7 @@ namespace MxMotionExt
                 if (pid > 0 && !cands.isEmpty())
                     exchangePartNames.insert(pid, cands);
             }
-            const QJsonArray mxPartMeta = doc.root.value(QStringLiteral("_mxmotionPartMeta")).toArray();
+            const QJsonArray mxPartMeta = safeDoc.root.value(QStringLiteral("_mxmotionPartMeta")).toArray();
             const bool hasMxPartMeta = !mxPartMeta.isEmpty();
             for (const auto& mv : mxPartMeta) {
                 const auto mObj = mv.toObject();
@@ -693,8 +695,8 @@ namespace MxMotionExt
                 }
 
                 // 优先级 2：geometryExchange.bindings / .mxmotion nativeMotion.bindings
-                if (resolvedParts.isEmpty() && doc.bodyPartBindings.contains(bodyId)) {
-                    for (int bindId : doc.bodyPartBindings.value(bodyId)) {
+                if (resolvedParts.isEmpty() && safeDoc.bodyPartBindings.contains(bodyId)) {
+                    for (int bindId : safeDoc.bodyPartBindings.value(bodyId)) {
                         int matched = -1;
                         if (exchangePartNames.contains(bindId)) {
                             matched = matchPartByNames(exchangePartNames.value(bindId));
@@ -715,8 +717,8 @@ namespace MxMotionExt
                 }
 
                 // 优先级 3：针对单部件非自定义质心运动体，用几何真实质心校验/兜底（消除部件重命名或交换表名称错位）
-                const int expectedCount = doc.bodyPartBindings.contains(bodyId)
-                    ? doc.bodyPartBindings.value(bodyId).size()
+                const int expectedCount = safeDoc.bodyPartBindings.contains(bodyId)
+                    ? safeDoc.bodyPartBindings.value(bodyId).size()
                     : std::max(idsArr.size(), namesArr.size());
                 const bool customMass = bodyObj.value("isCustomMassProps").toBool(false);
                 if (expectedCount == 1 && !customMass && bodyObj.value("centerOfMass").isObject()) {
@@ -770,7 +772,7 @@ namespace MxMotionExt
                     }
                 }
 
-                if (resolvedParts.isEmpty() && (!idsArr.isEmpty() || !namesArr.isEmpty() || doc.bodyPartBindings.contains(bodyId)))
+                if (resolvedParts.isEmpty() && (!idsArr.isEmpty() || !namesArr.isEmpty() || safeDoc.bodyPartBindings.contains(bodyId)))
                     unboundNames.append(bodyObj.value("name").toString());
 
                 QJsonArray outIds, outNames;
@@ -943,8 +945,14 @@ namespace MxMotionExt
         const int id = row.value("id").toInt(-1);
         bool replaced = false;
         for (int i = 0; i < rows.size(); ++i) {
-            if (rows[i].toObject().value("id").toInt(-1) == id) {
-                rows[i] = row;
+            const QJsonObject existing = rows[i].toObject();
+            if (existing.value("id").toInt(-1) == id) {
+                QJsonObject merged = row;
+                if (!merged.contains(QStringLiteral("schemX")) && existing.contains(QStringLiteral("schemX")))
+                    merged.insert(QStringLiteral("schemX"), existing.value(QStringLiteral("schemX")));
+                if (!merged.contains(QStringLiteral("schemY")) && existing.contains(QStringLiteral("schemY")))
+                    merged.insert(QStringLiteral("schemY"), existing.value(QStringLiteral("schemY")));
+                rows[i] = merged;
                 replaced = true;
                 break;
             }

@@ -67,6 +67,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsItem>
+#include <QGraphicsView>
 #include <QImage>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -75,6 +77,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <QPainter>
 #include <QProcess>
@@ -2182,17 +2185,102 @@ namespace MxMotionExt
             hub->showMultiphysicsSchematic(false);
             pumpEventsMs(180);
             const bool schemVisible = hub->activeSchematicDialog() && hub->activeSchematicDialog()->isVisible();
+            bool schemQuickCreateAndDragOk = false;
             if (schemVisible)
             {
-                hub->activeSchematicDialog()->grab().save(outDir + QStringLiteral("/03b_multiphysics_schematic.png"));
-                hub->activeSchematicDialog()->close();
+                auto* schemDlg = hub->activeSchematicDialog();
+                auto* mdSchem = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData();
+                const int midSchem = mdSchem->getModelDataID();
+                auto& recSchem = MotionModelStore::instance().ensure(midSchem);
+                const size_t bodiesBeforeDrag = recSchem.bodies.getAllIDs().size();
+                const size_t jointsBeforeDrag = recSchem.joints.getAllIDs().size();
+                const size_t drivesBeforeDrag = recSchem.drives.getAllIDs().size();
+                const size_t scensBeforeDrag  = recSchem.scenarios.getAllIDs().size();
+
+                // 1) 在原理图工具栏点击“+ 油箱”与“+ 液压泵”，验证二维图与模型树均正常显示且不清空已有模型
+                if (auto* addTankBtn = schemDlg->findChild<QPushButton*>(QStringLiteral("schemAddTankBtn")))
+                    addTankBtn->click();
+                pumpEventsMs(100);
+                if (auto* addPumpBtn = schemDlg->findChild<QPushButton*>(QStringLiteral("schemAddPumpBtn")))
+                    addPumpBtn->click();
+                pumpEventsMs(120);
+
+                const auto nodesAfterAdd = recSchem.extDoc.collection(QStringLiteral("hydraulicNodes"));
+                const auto compsAfterAdd = recSchem.extDoc.collection(QStringLiteral("hydraulicComponents"));
+                const int tankId = nodesAfterAdd.isEmpty() ? -1 : nodesAfterAdd.last().toObject().value("id").toInt(-1);
+                const int pumpId = compsAfterAdd.isEmpty() ? -1 : compsAfterAdd.last().toObject().value("id").toInt(-1);
+                const double pumpX0 = recSchem.extDoc.entity(QStringLiteral("hydraulicComponents"), pumpId).value("schemX").toDouble(0.0);
+                const double pumpY0 = recSchem.extDoc.entity(QStringLiteral("hydraulicComponents"), pumpId).value("schemY").toDouble(0.0);
+
+                // 2) 在原理图画布中真实拖拽刚刚创建的液压泵卡片，验证坐标写回且绝不清空模型树与原有刚体/运动副/方案
+                bool dragMoved = false;
+                if (auto* schemView = schemDlg->findChild<QGraphicsView*>(QStringLiteral("multiphysicsSchematicView")))
+                {
+                    if (schemView->scene() && schemView->viewport() && pumpId >= 0)
+                    {
+                        const QPoint vpStart = schemView->mapFromScene(QPointF(pumpX0, pumpY0));
+                        const QPoint vpEnd = vpStart + QPoint(96, 48);
+                        QMouseEvent pressEv(QEvent::MouseButtonPress, vpStart, schemView->viewport()->mapToGlobal(vpStart),
+                                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(schemView->viewport(), &pressEv);
+                        pumpEventsMs(30);
+                        QMouseEvent moveEv(QEvent::MouseMove, vpEnd, schemView->viewport()->mapToGlobal(vpEnd),
+                                           Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(schemView->viewport(), &moveEv);
+                        pumpEventsMs(30);
+                        QMouseEvent relEv(QEvent::MouseButtonRelease, vpEnd, schemView->viewport()->mapToGlobal(vpEnd),
+                                          Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(schemView->viewport(), &relEv);
+                        pumpEventsMs(100);
+
+                        const double pumpX1 = recSchem.extDoc.entity(QStringLiteral("hydraulicComponents"), pumpId).value("schemX").toDouble(0.0);
+                        const double pumpY1 = recSchem.extDoc.entity(QStringLiteral("hydraulicComponents"), pumpId).value("schemY").toDouble(0.0);
+                        dragMoved = (std::hypot(pumpX1 - pumpX0, pumpY1 - pumpY0) > 20.0);
+                    }
+                }
+
+                // 3) 校验数据层与模型树节点全部完好保留（含运动体、运动副、求解方案、油箱节点、液压泵元件）
+                bool treeIntact = false;
+                auto* proxySchem = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;
+                auto* srcTreeSchem = proxySchem ? qobject_cast<MechPreData::mTreeModel*>(proxySchem->sourceModel())
+                                                : (treeView ? qobject_cast<MechPreData::mTreeModel*>(treeView->model()) : nullptr);
+                if (srcTreeSchem && tankId >= 0 && pumpId >= 0 && !recSchem.bodies.getAllIDs().empty())
+                {
+                    mItemKey bodyKey;
+                    bodyKey._modelID = midSchem;
+                    bodyKey._treeType = MxFunctions::Motion_MovingBodyChildItem;
+                    bodyKey._phyID = recSchem.bodies.getAllIDs().front();
+
+                    mItemKey tankKey;
+                    tankKey._modelID = midSchem;
+                    tankKey._treeType = 20015; // ExtTree_HydNodeChild
+                    tankKey._phyID = tankId;
+
+                    mItemKey pumpKey;
+                    pumpKey._modelID = midSchem;
+                    pumpKey._treeType = 20017; // ExtTree_HydCompChild
+                    pumpKey._phyID = pumpId;
+                    treeIntact = (srcTreeSchem->treeItemFromKey(bodyKey) != nullptr)
+                              && (srcTreeSchem->treeItemFromKey(tankKey) != nullptr)
+                              && (srcTreeSchem->treeItemFromKey(pumpKey) != nullptr);
+                }
+
+                schemQuickCreateAndDragOk = (tankId >= 0 && pumpId >= 0 && dragMoved && treeIntact
+                                             && recSchem.bodies.getAllIDs().size() == bodiesBeforeDrag
+                                             && recSchem.joints.getAllIDs().size() == jointsBeforeDrag
+                                             && recSchem.drives.getAllIDs().size() == drivesBeforeDrag
+                                             && recSchem.scenarios.getAllIDs().size() == scensBeforeDrag);
+
+                schemDlg->grab().save(outDir + QStringLiteral("/03b_multiphysics_schematic.png"));
+                schemDlg->close();
             }
             hub->uneditAll(false);
             pumpEventsMs(80);
 
-            recordCheck(mountedPanelsOk == 12 && schemVisible,
+            recordCheck(mountedPanelsOk == 12 && schemVisible && schemQuickCreateAndDragOk,
                         QStringLiteral("3.多体参数面板"),
-                        QStringLiteral("已逐一打开并核验 %1/12 类参数面板 + 二维机电液回路原理图(%2)").arg(mountedPanelsOk).arg(schemVisible));
+                        QStringLiteral("已逐一打开并核验 %1/12 类参数面板 + 二维机电液回路原理图(可见=%2, 快捷新增与拖拽保树=%3)")
+                            .arg(mountedPanelsOk).arg(schemVisible).arg(schemQuickCreateAndDragOk));
 
             // =========================================================================
             // 第四项：导入导出 JSON 功能（真实 CAD + 刚柔四杆 .motion.json 导入 -> 导出 -> 清空重导往返核验）

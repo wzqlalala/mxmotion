@@ -817,6 +817,8 @@ struct MultiphysicsSchematicDialog::Impl {
     QLabel* frameTimeLabel = nullptr;
     bool initialFitDone = false;
     bool initialLayoutChecked = false;
+    bool inPinMouseDispatch = false;
+    bool deferredRebuildPending = false;
     std::set<BlockKey> verifiedEntitySet;
 
     std::map<BlockKey, SchematicBlockItem*> blockItems;
@@ -1101,7 +1103,21 @@ struct MultiphysicsSchematicDialog::Impl {
         if (callbacks.runDiagnostics) {
             lastReport = callbacks.runDiagnostics(doc);
         }
-        rebuildScene(false);
+        if (inPinMouseDispatch && scene) {
+            if (!deferredRebuildPending) {
+                deferredRebuildPending = true;
+                QTimer::singleShot(0, scene, [this] {
+                    if (!deferredRebuildPending) return;
+                    deferredRebuildPending = false;
+                    rebuildScene(false);
+                    updateTelemetryLabels();
+                });
+            }
+        } else {
+            deferredRebuildPending = false;
+            rebuildScene(false);
+            updateTelemetryLabels();
+        }
         if (!statusMsg.isEmpty() && statusLabel) statusLabel->setText(statusMsg);
     }
 
@@ -1181,11 +1197,13 @@ struct MultiphysicsSchematicDialog::Impl {
         struct Entry { BlockKey key; QJsonObject row; QRectF box; double x = 0.0; double y = 0.0; };
         QVector<Entry> entries;
         std::map<BlockKey, QPointF> posMap;
+        int totalEnabled = 0;
         for (const auto& col : allCols) {
             for (const auto& v : doc.collection(col)) {
                 const auto o = v.toObject();
                 if (!o.value("enabled").toBool(true)) continue;
-                if (!o.contains("schemX") || !o.contains("schemY")) return true;
+                ++totalEnabled;
+                if (!o.contains("schemX") || !o.contains("schemY")) continue;
                 const double x = o.value("schemX").toDouble();
                 const double y = o.value("schemY").toDouble();
                 const BlockKey bk{col, o.value("id").toInt(-1)};
@@ -1193,6 +1211,9 @@ struct MultiphysicsSchematicDialog::Impl {
                 entries.push_back({bk, o, staticPaddedBox(col, o, x, y, 6.0, 6.0), x, y});
             }
         }
+        // 当存在启用元件但尚无任何坐标（如首次打开外部导入的算例）时才触发全图自动排布；
+        // 若已有手动拖放或已排布好的卡片，仅对新增缺失坐标的图元走增量空位分配，保留用户排布
+        if (totalEnabled > 0 && entries.isEmpty()) return true;
         // 检测任意两个卡片是否发生重叠
         for (int i = 0; i < entries.size(); ++i) {
             for (int j = i + 1; j < entries.size(); ++j) {
@@ -2145,6 +2166,7 @@ struct MultiphysicsSchematicDialog::Impl {
     }
 
     void rebuildScene(bool fitView) {
+        deferredRebuildPending = false;
         assignAutoLayout(false);
         rubberBandItem = nullptr;
         scene->clear();
@@ -2196,7 +2218,10 @@ struct MultiphysicsSchematicDialog::Impl {
                     if (callbacks.openEntityEditor) callbacks.openEntityEditor(key.collection, key.id);
                 };
                 blk->onPinClicked = [this](const BlockKey& key, const QString& pinKey) {
-                    return handlePinClick(key, pinKey);
+                    inPinMouseDispatch = true;
+                    const bool handled = handlePinClick(key, pinKey);
+                    inPinMouseDispatch = false;
+                    return handled;
                 };
                 QObject::connect(blk, &QGraphicsObject::xChanged, scene, [this] { rebuildWires(); });
                 QObject::connect(blk, &QGraphicsObject::yChanged, scene, [this] { rebuildWires(); });
@@ -2395,18 +2420,38 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
             if (!m_impl->callbacks.createDefaultEntity) return;
             auto created = m_impl->callbacks.createDefaultEntity(m_impl->doc, col, subType);
             if (created.isEmpty()) return;
-            const QPointF center = m_impl->view->mapToScene(m_impl->view->viewport()->rect().center());
             const int createdId = created.value("id").toInt(-1);
+            QSet<QString> usedNames;
+            for (const auto& v : m_impl->doc.collection(col)) {
+                const auto o = v.toObject();
+                if (o.value("id").toInt(-1) != createdId)
+                    usedNames.insert(o.value("name").toString().trimmed());
+            }
+            const QString baseName = created.value("name").toString().trimmed();
+            if (!baseName.isEmpty() && usedNames.contains(baseName)) {
+                for (int sfx = 2; sfx < 10000; ++sfx) {
+                    const QString cand = QStringLiteral("%1_%2").arg(baseName).arg(sfx);
+                    if (!usedNames.contains(cand)) {
+                        created.insert("name", cand);
+                        break;
+                    }
+                }
+            }
+            const QPointF center = m_impl->view->mapToScene(m_impl->view->viewport()->rect().center());
             const QPointF cleanSpot = m_impl->findNonOverlappingSpot(col, created, center, BlockKey{col, createdId});
             created.insert("schemX", cleanSpot.x());
             created.insert("schemY", cleanSpot.y());
             m_impl->putEntity(col, created);
+            m_impl->initialLayoutChecked = true;
             m_impl->verifiedEntitySet.insert(BlockKey{col, createdId});
             m_impl->selectedCollection = col;
             m_impl->selectedId = createdId;
             m_impl->commitAndRefresh(tr("已添加 %1“%2”。").arg(blockTypeTitle(col, created), created.value("name").toString()));
+            if (auto it = m_impl->blockItems.find(BlockKey{col, createdId}); it != m_impl->blockItems.end() && it->second)
+                m_impl->view->ensureVisible(it->second, 90, 70);
             if (m_impl->callbacks.onEntitySelected && createdId >= 0)
                 m_impl->callbacks.onEntitySelected(col, createdId);
+            raise();
         });
         return btn;
     };
