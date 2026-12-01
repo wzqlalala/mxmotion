@@ -44,6 +44,7 @@
 #include "mxr/label/mSymbolController.h"
 #include "mxr/view/CCSMPreRender.h"
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QTextEdit>
 #include "mxr/view/CCSMRendWidget.h"
 #include "mxr/view/mFlexBodyRender.h"
@@ -1153,6 +1154,96 @@ namespace MxMotionExt
         std::function<void(bool)> setHideDisabledCallback)
     {
         const QStringList args = QCoreApplication::arguments();
+        const int asyncIdx = args.indexOf(QStringLiteral("--verify-async-import"));
+        if (asyncIdx >= 0 && asyncIdx + 2 < args.size())
+        {
+            const QString asyncOutDir = QDir(args[asyncIdx + 1]).absolutePath();
+            const QString asyncJson = QFileInfo(args[asyncIdx + 2]).absoluteFilePath();
+            QDir().mkpath(asyncOutDir);
+            // 保持 mxmotion_silent_ui = false 以复刻真实用户点击“导入运动数据”的非阻塞多线程路径
+            qApp->setProperty("mxmotion_silent_ui", false);
+            QTimer::singleShot(400, mainWindow, [mainWindow, setHideDisabledCallback, asyncOutDir, asyncJson]() {
+                if (mainWindow)
+                {
+                    mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                    mainWindow->resize(1680, 980);
+                    mainWindow->showNormal();
+                    mainWindow->lower();
+                    pumpEventsMs(300);
+                }
+                if (setHideDisabledCallback)
+                    setHideDisabledCallback(false);
+
+                auto* modalGuard = new QTimer(qApp);
+                QObject::connect(modalGuard, &QTimer::timeout, qApp, []() {
+                    if (auto* fmb = qobject_cast<MechMainWindow::mFramelessMessageBox*>(QApplication::activeModalWidget()))
+                        fmb->accept();
+                });
+                modalGuard->start(80);
+
+                auto* hub = MotionPanelHub::instance();
+                QElapsedTimer callTimer;
+                callTimer.start();
+                hub->importMotionJsonInteractive(asyncJson);
+                const qint64 callReturnMs = callTimer.elapsed();
+                const bool immediatelyBusy = hub->isImportingMotionJson();
+
+                std::vector<int> seenProgress;
+                bool capturedMid = false;
+                QElapsedTimer totalTimer;
+                totalTimer.start();
+                while (hub->isImportingMotionJson() && totalTimer.elapsed() < 120000)
+                {
+                    pumpEventsMs(40);
+                    if (mainWindow)
+                    {
+                        for (auto* bar : mainWindow->findChildren<QProgressBar*>())
+                        {
+                            if (bar->isVisible() && bar->value() > 0)
+                            {
+                                if (seenProgress.empty() || seenProgress.back() != bar->value())
+                                    seenProgress.push_back(bar->value());
+                                if (!capturedMid && bar->value() >= 15 && bar->value() < 95)
+                                {
+                                    capturedMid = true;
+                                    captureCompositeWindow(mainWindow).save(asyncOutDir + QStringLiteral("/mid_import_progress.png"));
+                                }
+                            }
+                        }
+                    }
+                }
+                pumpEventsMs(300);
+                const qint64 totalMs = totalTimer.elapsed();
+                if (mainWindow)
+                    captureCompositeWindow(mainWindow).save(asyncOutDir + QStringLiteral("/after_import_done.png"));
+
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* md = vm ? vm->getModelData() : nullptr;
+                const int modelId = md ? md->getModelDataID() : 0;
+                auto& rec = MotionModelStore::instance().ensure(modelId);
+                const int partCount = (md && md->getMeshData()) ? static_cast<int>(md->getMeshData()->getAllPartIds().size()) : 0;
+                const int bodyCount = static_cast<int>(rec.bodies.getAllIDs().size());
+                const int scenCount = static_cast<int>(rec.scenarios.getAllIDs().size());
+
+                QString progStr;
+                for (std::size_t i = 0; i < seenProgress.size(); ++i)
+                    progStr += (i ? QStringLiteral("->") : QString()) + QString::number(seenProgress[i]);
+
+                std::cout << "[ASYNC-IMPORT] callReturnMs=" << callReturnMs
+                          << " immediatelyBusy=" << immediatelyBusy
+                          << " totalMs=" << totalMs
+                          << " parts=" << partCount
+                          << " bodies=" << bodyCount
+                          << " scenarios=" << scenCount
+                          << " capturedMid=" << capturedMid
+                          << " progress=" << progStr.toUtf8().constData() << std::endl;
+                std::cout.flush();
+                const bool ok = (callReturnMs < 500 && immediatelyBusy && partCount > 0 && bodyCount > 0 && scenCount > 0 && !seenProgress.empty());
+                std::_Exit(ok ? 0 : 1);
+            });
+            return;
+        }
+
         const int auditIdx = args.indexOf(QStringLiteral("--audit-example"));
         if (auditIdx >= 0 && auditIdx + 2 < args.size())
         {

@@ -126,6 +126,7 @@ namespace MxMotionExt
         // 运动数据 JSON 导入与导出
         MX_EXT_MOTION_EXPORT void importMotionJsonInteractive(const QString& filePath = {});
         MX_EXT_MOTION_EXPORT void exportMotionJsonInteractive(const QString& filePath = {});
+        MX_EXT_MOTION_EXPORT bool isImportingMotionJson() const { return m_importingMotionJson; }
 
         MX_EXT_MOTION_EXPORT void notifyBodyAboutToBeDestroyed(int id);
         MX_EXT_MOTION_EXPORT void notifyEntityAboutToBeDestroyed(MxFunctions::PhysicalFieldType physType, int id = -1);
@@ -173,5 +174,6 @@ namespace MxMotionExt
         int m_lastPlaybackFrame = 0;
         int m_lastScenarioId = -1;
         bool m_inUnedit = false;
+        bool m_importingMotionJson = false;
     };
 }

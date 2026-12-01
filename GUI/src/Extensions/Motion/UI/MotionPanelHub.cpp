@@ -8,6 +8,7 @@
 #include "mMotionRefMap.h"
 
 #include "mCurveWindow.h"
+#include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 #include "mMechGlobalSignals.h"
 #include "mPanelHostProvider.h"
@@ -53,6 +54,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -61,6 +63,7 @@
 #include <QMessageBox>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 
 namespace MxMotionExt
 {
@@ -1148,26 +1151,215 @@ namespace MxMotionExt
             m_schematicDialog->cancelPortPick(false);
     }
 
+    namespace
+    {
+        struct ParsedMotionImportPayload
+        {
+            struct StagedPart
+            {
+                QString filePath;
+                QString wantName;
+            };
+
+            bool readOk = false;
+            QString error;
+            MotionOcc::NativeMotionDocument imported;
+            QJsonArray mxParts;
+            QString candidateStep;
+            std::shared_ptr<QTemporaryDir> tmpBrepDir;
+            std::vector<StagedPart> stagedParts;
+        };
+
+        class MotionJsonReadThread final : public QThread
+        {
+        public:
+            MotionJsonReadThread(const QString& jsonPath,
+                                 std::shared_ptr<ParsedMotionImportPayload> payload,
+                                 QObject* parent = nullptr)
+                : QThread(parent), m_path(jsonPath), m_payload(std::move(payload))
+            {
+            }
+
+        protected:
+            void run() override
+            {
+                if (!m_payload)
+                    return;
+                auto& out = *m_payload;
+                out.readOk = MotionOcc::readNativeMotionDocument(m_path, out.imported, out.error);
+                if (!out.readOk)
+                    return;
+
+                out.mxParts = out.imported.root.value(QStringLiteral("_mxmotionParts")).toArray();
+                out.imported.root.remove(QStringLiteral("_mxmotionParts"));
+                if (!out.mxParts.isEmpty())
+                {
+                    QJsonArray partMeta;
+                    for (const auto& pv : out.mxParts)
+                    {
+                        const QJsonObject pObj = pv.toObject();
+                        QJsonObject mObj;
+                        mObj.insert(QStringLiteral("id"), pObj.value(QStringLiteral("id")));
+                        mObj.insert(QStringLiteral("name"), pObj.value(QStringLiteral("name")));
+                        mObj.insert(QStringLiteral("sourceName"), pObj.value(QStringLiteral("sourceName")));
+                        if (pObj.contains(QStringLiteral("transparencyPercent")))
+                            mObj.insert(QStringLiteral("transparencyPercent"), pObj.value(QStringLiteral("transparencyPercent")));
+                        partMeta.append(mObj);
+                    }
+                    out.imported.root.insert(QStringLiteral("_mxmotionPartMeta"), partMeta);
+                }
+
+                const auto tryResolveStepRef = [&](const QString& stepRef) -> QString {
+                    if (stepRef.trimmed().isEmpty())
+                        return {};
+                    const QString direct = out.imported.assetPath(stepRef);
+                    if (QFileInfo::exists(direct))
+                        return direct;
+                    const QString parentCandidate = QDir(out.imported.baseDirectory).filePath(QStringLiteral("../") + stepRef);
+                    if (QFileInfo::exists(parentCandidate))
+                        return QFileInfo(parentCandidate).absoluteFilePath();
+                    return {};
+                };
+
+                out.candidateStep = tryResolveStepRef(
+                    out.imported.root.value(QStringLiteral("geometryExchange")).toObject()
+                        .value(QStringLiteral("stepFile")).toString());
+                if (out.candidateStep.isEmpty())
+                {
+                    out.candidateStep = tryResolveStepRef(
+                        out.imported.root.value(QStringLiteral("generatorNotes")).toObject()
+                            .value(QStringLiteral("geometryBinding")).toObject()
+                            .value(QStringLiteral("stepFile")).toString());
+                }
+                if (out.candidateStep.isEmpty())
+                {
+                    QString baseName = QFileInfo(m_path).fileName();
+                    if (baseName.endsWith(QStringLiteral(".motion.json"), Qt::CaseInsensitive))
+                        baseName.chop(12);
+                    else if (baseName.endsWith(QStringLiteral(".mxmotion"), Qt::CaseInsensitive))
+                        baseName.chop(9);
+                    else if (baseName.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+                        baseName.chop(5);
+
+                    const QDir dir(out.imported.baseDirectory);
+                    for (const QString& ext : {QStringLiteral(".step"), QStringLiteral(".stp"), QStringLiteral(".STEP"), QStringLiteral(".STP")})
+                    {
+                        const QString p = dir.filePath(baseName + ext);
+                        if (QFileInfo::exists(p))
+                        {
+                            out.candidateStep = p;
+                            break;
+                        }
+                    }
+                    if (out.candidateStep.isEmpty())
+                    {
+                        const QStringList steps = dir.entryList({QStringLiteral("*.step"), QStringLiteral("*.stp")}, QDir::Files);
+                        if (steps.size() == 1)
+                            out.candidateStep = dir.filePath(steps.front());
+                    }
+                    if (out.candidateStep.isEmpty())
+                    {
+                        for (const QString& relSub : {QStringLiteral(".."), QStringLiteral("../stp"), QStringLiteral("../step")})
+                        {
+                            const QDir subDir(dir.filePath(relSub));
+                            if (!subDir.exists())
+                                continue;
+                            const QStringList subSteps = subDir.entryList({QStringLiteral("*.step"), QStringLiteral("*.stp")}, QDir::Files);
+                            if (subSteps.size() == 1)
+                            {
+                                out.candidateStep = subDir.filePath(subSteps.front());
+                                break;
+                            }
+                            for (const QString& sf : subSteps)
+                            {
+                                const QString stem = QFileInfo(sf).completeBaseName();
+                                if (!stem.isEmpty() && baseName.contains(stem, Qt::CaseInsensitive))
+                                {
+                                    out.candidateStep = subDir.filePath(sf);
+                                    break;
+                                }
+                            }
+                            if (!out.candidateStep.isEmpty())
+                                break;
+                        }
+                    }
+                }
+
+                // 若无外置 STEP 而工程内嵌了 _mxmotionParts 离散 BREP/STEP 数据，亦在后台线程解码落盘至临时目录
+                if (out.candidateStep.isEmpty() && !out.mxParts.isEmpty())
+                {
+                    out.tmpBrepDir = std::make_shared<QTemporaryDir>();
+                    if (out.tmpBrepDir->isValid())
+                    {
+                        for (int idx = 0; idx < out.mxParts.size(); ++idx)
+                        {
+                            const QJsonObject pObj = out.mxParts[idx].toObject();
+                            QByteArray rawCad;
+                            QString ext = QStringLiteral("brep");
+                            const QString brepText = pObj.value(QStringLiteral("brep")).toString();
+                            if (!brepText.isEmpty())
+                            {
+                                rawCad = brepText.contains(QLatin1String("CASCADE Topology"))
+                                    ? brepText.toUtf8()
+                                    : QByteArray::fromBase64(brepText.toLatin1());
+                            }
+                            else if (pObj.value(QStringLiteral("cad")).isObject())
+                            {
+                                const QJsonObject cadObj = pObj.value(QStringLiteral("cad")).toObject();
+                                const QString dataStr = cadObj.value(QStringLiteral("data")).toString();
+                                const QString fmt = cadObj.value(QStringLiteral("format")).toString().toLower();
+                                if (fmt == QLatin1String("step") || fmt == QLatin1String("stp"))
+                                    ext = QStringLiteral("step");
+                                rawCad = (cadObj.value(QStringLiteral("encoding")).toString() == QLatin1String("base64"))
+                                    ? QByteArray::fromBase64(dataStr.toLatin1())
+                                    : dataStr.toUtf8();
+                            }
+                            if (rawCad.isEmpty())
+                                continue;
+                            const QString wantName = pObj.value(QStringLiteral("name")).toString();
+                            const QString partPath = out.tmpBrepDir->filePath(QStringLiteral("part_%1.%2").arg(idx + 1).arg(ext));
+                            QFile bf(partPath);
+                            if (bf.open(QIODevice::WriteOnly))
+                            {
+                                bf.write(rawCad);
+                                bf.close();
+                                out.stagedParts.push_back({partPath, wantName});
+                            }
+                        }
+                    }
+                }
+            }
+
+        private:
+            QString m_path;
+            std::shared_ptr<ParsedMotionImportPayload> m_payload;
+        };
+    } // namespace
+
     void MotionPanelHub::importMotionJsonInteractive(const QString& filePath)
     {
+        if (m_importingMotionJson)
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                1, QStringLiteral("当前正在后台导入运动数据与几何模型，请等待当前导入完成。"), true);
+            return;
+        }
+
         const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
         QWidget* parent = findMainWindowWidget();
+        QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+        if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
+            defaultDir = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir")).absolutePath();
+
         const QString path = filePath.isEmpty()
-            ? QFileDialog::getOpenFileName(parent, QStringLiteral("导入运动数据"), QString(),
+            ? QFileDialog::getOpenFileName(parent, QStringLiteral("导入运动数据"), defaultDir,
                                            QStringLiteral("多体运动数据 (*.motion.json *.mxmotion *.json)"))
             : filePath;
         if (path.isEmpty())
             return;
 
-        MotionOcc::NativeMotionDocument imported;
-        QString error;
-        if (!MotionOcc::readNativeMotionDocument(path, imported, error))
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QStringLiteral("导入运动数据失败：%1").arg(error), true);
-            if (!silentUi)
-                MechMainWindow::mFramelessMessageBox::warning(parent, QStringLiteral("导入运动数据失败"), error);
-            return;
-        }
+        if (filePath.isEmpty())
+            MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(path).absolutePath();
 
         int modelId = 0;
         ModelData::mModelData* md = activeModelData(&modelId);
@@ -1177,250 +1369,262 @@ namespace MxMotionExt
         if (auto* host = MechCommon::panelHostRef())
             host->unEditInfoWindow();
 
-        const QJsonArray mxParts = imported.root.value(QStringLiteral("_mxmotionParts")).toArray();
-        imported.root.remove(QStringLiteral("_mxmotionParts"));
-        if (!mxParts.isEmpty())
-        {
-            QJsonArray partMeta;
-            for (const auto& pv : mxParts)
+        m_importingMotionJson = true;
+        MxFunctions::mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(true);
+        MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(2);
+
+        auto doneFlag = std::make_shared<bool>(false);
+        auto syncLoop = silentUi ? std::make_shared<QEventLoop>() : std::shared_ptr<QEventLoop>();
+
+        auto releaseBusy = [this, doneFlag, syncLoop](bool finishBarTo100) {
+            if (*doneFlag)
+                return;
+            *doneFlag = true;
+            m_importingMotionJson = false;
+            if (finishBarTo100)
+                MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(100);
+            MxFunctions::mGlobalSignals::getInstance()->modelDataThreadStatusChangedSig(false);
+            if (syncLoop && syncLoop->isRunning())
+                syncLoop->quit();
+        };
+
+        auto lookupTargetModel = [modelId]() -> ModelData::mModelData* {
+            if (auto* targetVm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(modelId))
             {
-                const QJsonObject pObj = pv.toObject();
-                QJsonObject mObj;
-                mObj.insert(QStringLiteral("id"), pObj.value(QStringLiteral("id")));
-                mObj.insert(QStringLiteral("name"), pObj.value(QStringLiteral("name")));
-                mObj.insert(QStringLiteral("sourceName"), pObj.value(QStringLiteral("sourceName")));
-                if (pObj.contains(QStringLiteral("transparencyPercent")))
-                    mObj.insert(QStringLiteral("transparencyPercent"), pObj.value(QStringLiteral("transparencyPercent")));
-                partMeta.append(mObj);
+                if (targetVm->getModelData())
+                    return targetVm->getModelData();
             }
-            imported.root.insert(QStringLiteral("_mxmotionPartMeta"), partMeta);
-        }
+            return activeModelData();
+        };
 
-        if (md->getMeshData() && md->getMeshData()->getAllPartIds().empty() && md->getGeoManager())
-        {
-            QString candidateStep;
-            const auto tryResolveStepRef = [&](const QString& stepRef) -> QString {
-                if (stepRef.trimmed().isEmpty())
-                    return {};
-                const QString direct = imported.assetPath(stepRef);
-                if (QFileInfo::exists(direct))
-                    return direct;
-                const QString parentCandidate = QDir(imported.baseDirectory).filePath(QStringLiteral("../") + stepRef);
-                if (QFileInfo::exists(parentCandidate))
-                    return QFileInfo(parentCandidate).absoluteFilePath();
-                return {};
-            };
-
-            candidateStep = tryResolveStepRef(
-                imported.root.value(QStringLiteral("geometryExchange")).toObject()
-                    .value(QStringLiteral("stepFile")).toString());
-            if (candidateStep.isEmpty())
+        auto finalizeMotionLoad = [this, path, silentUi, modelId, lookupTargetModel, releaseBusy](
+                                      const std::shared_ptr<ParsedMotionImportPayload>& job) {
+            ModelData::mModelData* curMd = lookupTargetModel();
+            if (!curMd)
             {
-                candidateStep = tryResolveStepRef(
-                    imported.root.value(QStringLiteral("generatorNotes")).toObject()
-                        .value(QStringLiteral("geometryBinding")).toObject()
-                        .value(QStringLiteral("stepFile")).toString());
+                releaseBusy(true);
+                return;
             }
-            if (candidateStep.isEmpty())
+            const int curModelId = curMd->getModelDataID();
+            auto& rec = MotionModelStore::instance().ensure(curModelId);
+            QString warning;
+            if (!loadDocumentIntoRecord(job->imported, curMd, rec, &warning))
             {
-                QString baseName = QFileInfo(path).fileName();
-                if (baseName.endsWith(QStringLiteral(".motion.json"), Qt::CaseInsensitive))
-                    baseName.chop(12);
-                else if (baseName.endsWith(QStringLiteral(".mxmotion"), Qt::CaseInsensitive))
-                    baseName.chop(9);
-                else if (baseName.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
-                    baseName.chop(5);
+                releaseBusy(true);
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    1, QStringLiteral("导入运动数据失败：%1").arg(warning), true);
+                if (!silentUi)
+                {
+                    MechMainWindow::mFramelessMessageBox::warning(
+                        MxMotionExt::motionDialogParent(findMainWindowWidget()),
+                        QStringLiteral("导入运动数据失败"), warning);
+                }
+                return;
+            }
 
-                const QDir dir(imported.baseDirectory);
-                for (const QString& ext : {QStringLiteral(".step"), QStringLiteral(".stp"), QStringLiteral(".STEP"), QStringLiteral(".STP")})
+            // 若 .mxmotion 工程携带部件级透明度预设（如透明机匣演示），同步应用到对应部件渲染通道
+            if (!job->mxParts.isEmpty() && curMd->getMeshData())
+            {
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(curModelId);
+                if (!vm)
+                    vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                std::vector<int> alphaUpdatedIds;
+                const auto allPids = curMd->getMeshData()->getAllPartIds();
+                for (const auto& pv : job->mxParts)
                 {
-                    const QString p = dir.filePath(baseName + ext);
-                    if (QFileInfo::exists(p))
+                    const QJsonObject pObj = pv.toObject();
+                    if (!pObj.contains(QStringLiteral("transparencyPercent")))
+                        continue;
+                    const double tp = pObj.value(QStringLiteral("transparencyPercent")).toDouble(0.0);
+                    if (tp <= 0.0)
+                        continue;
+                    QString want = pObj.value(QStringLiteral("name")).toString().trimmed();
+                    if (want.isEmpty())
+                        continue;
+                    QString wantNorm = want;
+                    wantNorm.replace(QRegularExpression(QStringLiteral("\\s*\\((\\d+)\\)$")), QStringLiteral("_\\1"));
+                    for (int pid : allPids)
                     {
-                        candidateStep = p;
-                        break;
-                    }
-                }
-                if (candidateStep.isEmpty())
-                {
-                    const QStringList steps = dir.entryList({QStringLiteral("*.step"), QStringLiteral("*.stp")}, QDir::Files);
-                    if (steps.size() == 1)
-                        candidateStep = dir.filePath(steps.front());
-                }
-                if (candidateStep.isEmpty())
-                {
-                    for (const QString& relSub : {QStringLiteral(".."), QStringLiteral("../stp"), QStringLiteral("../step")})
-                    {
-                        const QDir subDir(dir.filePath(relSub));
-                        if (!subDir.exists())
-                            continue;
-                        const QStringList subSteps = subDir.entryList({QStringLiteral("*.step"), QStringLiteral("*.stp")}, QDir::Files);
-                        if (subSteps.size() == 1)
+                        const QString curName = curMd->getNameByPhyID(MxFunctions::Physical_Part, pid).trimmed();
+                        if (curName.compare(want, Qt::CaseInsensitive) == 0
+                            || curName.compare(wantNorm, Qt::CaseInsensitive) == 0)
                         {
-                            candidateStep = subDir.filePath(subSteps.front());
+                            if (mPartData* part = curMd->getMeshData()->getPartData(pid))
+                            {
+                                const int alphaByte = std::clamp(static_cast<int>(std::lround(255.0 * (1.0 - tp / 100.0))), 0, 255);
+                                part->setPartAlpha(static_cast<ushort>(alphaByte));
+                                alphaUpdatedIds.push_back(pid);
+                            }
                             break;
                         }
-                        for (const QString& sf : subSteps)
-                        {
-                            const QString stem = QFileInfo(sf).completeBaseName();
-                            if (!stem.isEmpty() && baseName.contains(stem, Qt::CaseInsensitive))
-                            {
-                                candidateStep = subDir.filePath(sf);
-                                break;
-                            }
-                        }
-                        if (!candidateStep.isEmpty())
-                            break;
                     }
                 }
-            }
-
-            if (!candidateStep.isEmpty())
-            {
-                // 走底座整包同步导入管线（一次性批量注册 MeshEntity 与部件树，避免逐部件 O(N^2) 刷新）
-                md->getGeoManager()->importGeoFileSync(candidateStep, QFileInfo(candidateStep).fileName(), /*autoDisplay=*/true);
-            }
-            else if (!mxParts.isEmpty())
-            {
-                QTemporaryDir tmpBrepDir;
-                if (tmpBrepDir.isValid())
+                if (vm && !alphaUpdatedIds.empty())
                 {
-                    std::set<int> allImportedPartIds;
-                    QMetaObject::Connection conn = QObject::connect(
-                        md->getGeoManager(), &MGeoManager::GeoManager::geoImportFinished,
-                        [&allImportedPartIds](bool success, const QString&, const std::set<int>& partIds) {
-                            if (success)
-                                allImportedPartIds.insert(partIds.begin(), partIds.end());
-                        });
-                    for (int idx = 0; idx < mxParts.size(); ++idx)
+                    if (auto* pre = vm->getPreRenderWidget())
                     {
-                        const QJsonObject pObj = mxParts[idx].toObject();
-                        QByteArray rawCad;
-                        QString ext = QStringLiteral("brep");
-                        const QString brepText = pObj.value(QStringLiteral("brep")).toString();
-                        if (!brepText.isEmpty())
-                        {
-                            rawCad = brepText.contains(QLatin1String("CASCADE Topology"))
-                                ? brepText.toUtf8()
-                                : QByteArray::fromBase64(brepText.toLatin1());
-                        }
-                        else if (pObj.value(QStringLiteral("cad")).isObject())
-                        {
-                            const QJsonObject cadObj = pObj.value(QStringLiteral("cad")).toObject();
-                            const QString dataStr = cadObj.value(QStringLiteral("data")).toString();
-                            const QString fmt = cadObj.value(QStringLiteral("format")).toString().toLower();
-                            if (fmt == QLatin1String("step") || fmt == QLatin1String("stp"))
-                                ext = QStringLiteral("step");
-                            rawCad = (cadObj.value(QStringLiteral("encoding")).toString() == QLatin1String("base64"))
-                                ? QByteArray::fromBase64(dataStr.toLatin1())
-                                : dataStr.toUtf8();
-                        }
-                        if (rawCad.isEmpty())
-                            continue;
-                        const QString wantName = pObj.value(QStringLiteral("name")).toString();
-                        const QString partPath = tmpBrepDir.filePath(QStringLiteral("part_%1.%2").arg(idx + 1).arg(ext));
-                        QFile bf(partPath);
-                        if (bf.open(QIODevice::WriteOnly))
-                        {
-                            bf.write(rawCad);
-                            bf.close();
-                            std::set<int> beforeIds = allImportedPartIds;
-                            if (md->getGeoManager()->importGeoFileSync(partPath, wantName, /*autoDisplay=*/false)
-                                && !wantName.isEmpty())
-                            {
-                                for (int pid : allImportedPartIds)
-                                {
-                                    if (beforeIds.count(pid))
-                                        continue;
-                                    const QString oldName = md->getNameByPhyID(MxFunctions::Physical_Part, pid);
-                                    if (!oldName.isEmpty() && oldName != wantName)
-                                        md->partReName(oldName, wantName);
-                                }
-                            }
-                        }
+                        if (pre->getPreRender())
+                            pre->getPreRender()->setTransparent(true, 1.0f);
                     }
-                    QObject::disconnect(conn);
-                    if (!allImportedPartIds.empty())
-                        md->getGeoManager()->showImportedParts(allImportedPartIds);
+                    vm->updatePartShowColor(vm->getPartType(), alphaUpdatedIds);
                 }
             }
-        }
 
-        auto& rec = MotionModelStore::instance().ensure(modelId);
-        QString warning;
-        if (!loadDocumentIntoRecord(imported, md, rec, &warning))
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1, QStringLiteral("导入运动数据失败：%1").arg(warning), true);
-            if (!silentUi)
-                MechMainWindow::mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(parent), QStringLiteral("导入运动数据失败"), warning);
-            return;
-        }
-
-        // 若 .mxmotion 工程携带部件级透明度预设（如透明机匣演示），同步应用到对应部件渲染通道
-        if (!mxParts.isEmpty() && md->getMeshData())
-        {
-            auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
-            std::vector<int> alphaUpdatedIds;
-            const auto allPids = md->getMeshData()->getAllPartIds();
-            for (const auto& pv : mxParts)
-            {
-                const QJsonObject pObj = pv.toObject();
-                if (!pObj.contains(QStringLiteral("transparencyPercent")))
-                    continue;
-                const double tp = pObj.value(QStringLiteral("transparencyPercent")).toDouble(0.0);
-                if (tp <= 0.0)
-                    continue;
-                QString want = pObj.value(QStringLiteral("name")).toString().trimmed();
-                if (want.isEmpty())
-                    continue;
-                QString wantNorm = want;
-                wantNorm.replace(QRegularExpression(QStringLiteral("\\s*\\((\\d+)\\)$")), QStringLiteral("_\\1"));
-                for (int pid : allPids)
-                {
-                    const QString curName = md->getNameByPhyID(MxFunctions::Physical_Part, pid).trimmed();
-                    if (curName.compare(want, Qt::CaseInsensitive) == 0
-                        || curName.compare(wantNorm, Qt::CaseInsensitive) == 0)
-                    {
-                        if (mPartData* part = md->getMeshData()->getPartData(pid))
-                        {
-                            const int alphaByte = std::clamp(static_cast<int>(std::lround(255.0 * (1.0 - tp / 100.0))), 0, 255);
-                            part->setPartAlpha(static_cast<ushort>(alphaByte));
-                            alphaUpdatedIds.push_back(pid);
-                        }
-                        break;
-                    }
-                }
-            }
-            if (vm && !alphaUpdatedIds.empty())
+            emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(curModelId);
+            emit MxFunctions::mGlobalSignals::getInstance()->updateModelTree();
+            if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
             {
                 if (auto* pre = vm->getPreRenderWidget())
                 {
-                    if (pre->getPreRender())
-                        pre->getPreRender()->setTransparent(true, 1.0f);
+                    pre->SetRotateCenterToModelCenter();
+                    pre->FitView();
+                    if (auto cam = pre->getCameraController())
+                        cam->immediateToTargetState();
+                    pre->updatePaint();
                 }
-                vm->updatePartShowColor(vm->getPartType(), alphaUpdatedIds);
             }
-        }
-
-        emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(modelId);
-        emit MxFunctions::mGlobalSignals::getInstance()->updateModelTree();
-        if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
-        {
-            if (auto* pre = vm->getPreRenderWidget())
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                QStringLiteral("运动数据导入完成：%1").arg(QFileInfo(path).fileName()), false);
+            if (!warning.isEmpty())
             {
-                pre->SetRotateCenterToModelCenter();
-                pre->FitView();
-                if (auto cam = pre->getCameraController())
-                    cam->immediateToTargetState();
-                pre->updatePaint();
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, warning, true);
+                if (!silentUi)
+                {
+                    MechMainWindow::mFramelessMessageBox::information(
+                        findMainWindowWidget(), QStringLiteral("导入提示"), warning);
+                }
             }
-        }
-        if (!warning.isEmpty())
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, warning, true);
-            if (!silentUi)
-                MechMainWindow::mFramelessMessageBox::information(parent, QStringLiteral("导入提示"), warning);
-        }
+            releaseBusy(true);
+        };
+
+        auto payload = std::make_shared<ParsedMotionImportPayload>();
+        auto* reader = new MotionJsonReadThread(path, payload, this);
+        QObject::connect(reader, &QThread::finished, this, [=]() {
+            reader->deleteLater();
+            if (!payload->readOk)
+            {
+                releaseBusy(true);
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    1, QStringLiteral("导入运动数据失败：%1").arg(payload->error), true);
+                if (!silentUi)
+                {
+                    MechMainWindow::mFramelessMessageBox::warning(
+                        findMainWindowWidget(), QStringLiteral("导入运动数据失败"), payload->error);
+                }
+                return;
+            }
+
+            ModelData::mModelData* curMd = lookupTargetModel();
+            if (!curMd)
+            {
+                releaseBusy(true);
+                return;
+            }
+
+            if (curMd->getMeshData() && curMd->getMeshData()->getAllPartIds().empty() && curMd->getGeoManager())
+            {
+                if (!payload->candidateStep.isEmpty())
+                {
+                    // 走底座多线程异步导入管线（slotImportGeoFiles）：后台线程池并行解析离散 STEP，
+                    // 状态栏实时推进 0%~96%~100% 几何导入进度条，分片收尾零卡顿后再挂载多体模型树与符号
+                    auto* geoMgr = curMd->getGeoManager();
+                    if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                    {
+                        if (auto* pre = vm->getPreRenderWidget())
+                        {
+                            auto rendFitConn = std::make_shared<QMetaObject::Connection>();
+                            *rendFitConn = QObject::connect(
+                                pre, &mxr::CCSMRendWidget::importGeoModelRenderFinished, this,
+                                [pre, rendFitConn]() {
+                                    QObject::disconnect(*rendFitConn);
+                                    QTimer::singleShot(30, pre, [pre]() {
+                                        pre->SetRotateCenterToModelCenter();
+                                        pre->FitView();
+                                        if (auto cam = pre->getCameraController())
+                                            cam->immediateToTargetState();
+                                        pre->updatePaint();
+                                    });
+                                });
+                        }
+                    }
+                    auto geoConn = std::make_shared<QMetaObject::Connection>();
+                    *geoConn = QObject::connect(
+                        geoMgr, &MGeoManager::GeoManager::geoImportFinished, this,
+                        [=](bool success, const QString&, const std::set<int>&) {
+                            QObject::disconnect(*geoConn);
+                            QTimer::singleShot(0, this, [=]() {
+                                if (!success)
+                                {
+                                    releaseBusy(true);
+                                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                                        1, QStringLiteral("导入运动数据关联几何文件失败：%1")
+                                               .arg(QFileInfo(payload->candidateStep).fileName()), true);
+                                    return;
+                                }
+                                finalizeMotionLoad(payload);
+                            });
+                        });
+                    geoMgr->slotImportGeoFiles(payload->candidateStep,
+                                               QFileInfo(payload->candidateStep).fileName(),
+                                               /*autoDisplay=*/true);
+                    return;
+                }
+                else if (!payload->stagedParts.empty())
+                {
+                    auto allImportedPartIds = std::make_shared<std::set<int>>();
+                    auto stepNext = std::make_shared<std::function<void(std::size_t)>>();
+                    *stepNext = [=](std::size_t idx) {
+                        ModelData::mModelData* stepMd = lookupTargetModel();
+                        if (!stepMd || !stepMd->getGeoManager())
+                        {
+                            releaseBusy(true);
+                            return;
+                        }
+                        if (idx >= payload->stagedParts.size())
+                        {
+                            if (!allImportedPartIds->empty())
+                                stepMd->getGeoManager()->showImportedParts(*allImportedPartIds);
+                            QTimer::singleShot(0, this, [=]() { finalizeMotionLoad(payload); });
+                            return;
+                        }
+                        const auto& sp = payload->stagedParts[idx];
+                        const int pct = 5 + static_cast<int>((85 * (idx + 1)) / payload->stagedParts.size());
+                        MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(pct);
+                        auto partConn = std::make_shared<QMetaObject::Connection>();
+                        *partConn = QObject::connect(
+                            stepMd->getGeoManager(), &MGeoManager::GeoManager::geoImportFinished, this,
+                            [=](bool success, const QString&, const std::set<int>& partIds) {
+                                QObject::disconnect(*partConn);
+                                ModelData::mModelData* doneMd = lookupTargetModel();
+                                if (success && doneMd && !sp.wantName.isEmpty())
+                                {
+                                    for (int pid : partIds)
+                                    {
+                                        if (allImportedPartIds->count(pid))
+                                            continue;
+                                        const QString oldName = doneMd->getNameByPhyID(MxFunctions::Physical_Part, pid);
+                                        if (!oldName.isEmpty() && oldName != sp.wantName)
+                                            doneMd->partReName(oldName, sp.wantName);
+                                    }
+                                }
+                                if (success)
+                                    allImportedPartIds->insert(partIds.begin(), partIds.end());
+                                QTimer::singleShot(0, this, [=]() { (*stepNext)(idx + 1); });
+                            });
+                        stepMd->getGeoManager()->slotImportGeoFiles(sp.filePath, sp.wantName, /*autoDisplay=*/false);
+                    };
+                    (*stepNext)(0);
+                    return;
+                }
+            }
+
+            MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(80);
+            finalizeMotionLoad(payload);
+        });
+
+        reader->start();
+        if (silentUi && !*doneFlag)
+            syncLoop->exec();
     }
 
     void MotionPanelHub::exportMotionJsonInteractive(const QString& filePath)
