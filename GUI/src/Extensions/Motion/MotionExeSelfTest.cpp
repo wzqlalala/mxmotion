@@ -1964,6 +1964,131 @@ namespace MxMotionExt
             return;
         }
 
+        const int manualShotIdx = args.indexOf(QStringLiteral("--capture-manual-shots"));
+        if (manualShotIdx >= 0)
+        {
+            QString shotDir = (manualShotIdx + 1 < args.size() && !args[manualShotIdx + 1].startsWith(QLatin1String("--")))
+                ? args[manualShotIdx + 1]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../../docs/images/workflows"));
+            shotDir = QDir(shotDir).absolutePath();
+            QDir().mkpath(shotDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+
+            QTimer::singleShot(400, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, shotDir]() {
+                if (setHideDisabledCallback)
+                    setHideDisabledCallback(false);
+                if (mainWindow)
+                {
+                    mainWindow->showNormal();
+                    const qreal dpr = std::max(1.0, mainWindow->devicePixelRatioF());
+                    mainWindow->move(0, 0);
+                    mainWindow->resize(qRound(2560.0 / dpr), qRound(1600.0 / dpr));
+                    pumpEventsMs(400);
+                }
+
+                const auto applyIsoCameraAndCleanBar = [&]() {
+                    if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                    {
+                        if (auto* pre = vm->getPreRenderWidget())
+                        {
+                            pre->SetPerspective(mxr::Perspective::ISO1);
+                            pumpEventsMs(650);
+                            pre->SetRotateCenterToModelCenter();
+                            pre->FitView();
+                            pumpEventsMs(450);
+                            pre->updatePaint();
+                        }
+                    }
+                    if (mainWindow)
+                    {
+                        for (auto* pb : mainWindow->findChildren<QProgressBar*>())
+                        {
+                            pb->setValue(0);
+                            pb->hide();
+                        }
+                    }
+                };
+
+                const auto saveExact2560 = [&](const QString& fileName) {
+                    applyIsoCameraAndCleanBar();
+                    pumpEventsMs(350);
+                    QImage img = captureCompositeWindow(mainWindow);
+                    if (img.size() != QSize(2560, 1600))
+                        img = img.scaled(2560, 1600, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+                    img.setDotsPerMeterX(4724);
+                    img.setDotsPerMeterY(4724);
+                    img.save(shotDir + QLatin1Char('/') + fileName);
+                };
+
+                auto* hub = MotionPanelHub::instance();
+                auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+                const QString flexCaseJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json");
+                hub->importMotionJsonInteractive(flexCaseJson);
+                pumpEventsMs(700);
+
+                // 为右侧摇杆（bodyId=4）新建第二个自动柔性体（展示自适应网格尺寸 + 默认 0 连接半径自动搜寻最近接口节点）
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("柔性体"));
+                hub->openNewAutoFlex(4);
+                pumpEventsMs(250);
+                if (QWidget* afPanel = infoWin ? infoWin->currentMainWidget() : nullptr)
+                {
+                    for (auto* b : afPanel->findChildren<QPushButton*>())
+                    {
+                        if (b->text().trimmed() == QStringLiteral("确定"))
+                        {
+                            b->click();
+                            break;
+                        }
+                    }
+                }
+                // 等待后台体网格剖分完成
+                for (int w = 0; w < 40; ++w)
+                {
+                    pumpEventsMs(200);
+                    auto* md = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData();
+                    auto& rec = MotionModelStore::instance().ensure(md->getModelDataID());
+                    if (rec.autoFlexes.getAllIDs().size() >= 2)
+                        break;
+                }
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("柔性体"));
+                hub->openEditAutoFlex(2);
+                pumpEventsMs(400);
+                saveExact2560(QStringLiteral("autoflex.png"));
+
+                // 求解双柔性体四连杆并截取“全部柔体统一量程”双柔体云图
+                MotionSolverController::instance()->startSolve(1, mainWindow);
+                for (int w = 0; w < 60; ++w)
+                {
+                    pumpEventsMs(250);
+                    if (!MotionSolverController::instance()->isBusy())
+                        break;
+                }
+                pumpEventsMs(300);
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                hub->openAnimation(1);
+                pumpEventsMs(350);
+                if (QWidget* animPanel = infoWin ? infoWin->currentMainWidget() : nullptr)
+                {
+                    if (auto* scopeCmb = animPanel->findChild<QComboBox*>(QStringLiteral("originalMotionFlexScope")))
+                    {
+                        const int unifiedIdx = scopeCmb->findData(-1);
+                        scopeCmb->setCurrentIndex(unifiedIdx >= 0 ? unifiedIdx : 0);
+                    }
+                    if (auto* slider = animPanel->findChild<QSlider*>())
+                    {
+                        if (slider->maximum() >= 10)
+                            slider->setValue(std::min(12, slider->maximum()));
+                    }
+                }
+                saveExact2560(QStringLiteral("dual-flex-contour.png"));
+                std::_Exit(0);
+            });
+            return;
+        }
+
         const int flagIdx = args.indexOf(QStringLiteral("--motion-self-test"));
         if (flagIdx < 0)
             return;
@@ -2048,6 +2173,26 @@ namespace MxMotionExt
             recordCheck(webEngineDeployed,
                         QStringLiteral("0.程序与字体"),
                         QStringLiteral("QtWebEngineProcess.exe 与 Chromium PDF 资源齐全 (启动无 PDF 缺失报错)"));
+
+            bool helpActionBoundToMotionManual = false;
+            QString resolvedHelpManualPath;
+            if (ribbonHost && ribbonHost->fileMenu())
+            {
+                for (QAction* act : ribbonHost->fileMenu()->actions())
+                {
+                    if (act && act->text().trimmed() == QStringLiteral("帮助文档"))
+                    {
+                        resolvedHelpManualPath = act->property("mxMotionManualPath").toString();
+                        helpActionBoundToMotionManual = act->property("mxMotionManualBound").toBool()
+                            && resolvedHelpManualPath.contains(QStringLiteral("MxSim_Motion_操作手册"))
+                            && QFileInfo::exists(resolvedHelpManualPath);
+                        break;
+                    }
+                }
+            }
+            recordCheck(helpActionBoundToMotionManual,
+                        QStringLiteral("0.程序与字体"),
+                        QStringLiteral("左上角文件菜单“帮助文档”已绑定多体操作手册 = %1").arg(resolvedHelpManualPath));
 
             // =========================================================================
             // 第一项：菜单栏（完整规划版 20 页签含“航空”等 + 禁用规划功能显隐判断开关）

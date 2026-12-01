@@ -48,7 +48,10 @@
 
 #include <QAction>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDialog>
+#include <QDir>
+#include <QFileInfo>
 #include <QIcon>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -68,6 +71,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
+#include <QUrl>
 #include <initializer_list>
 
 static void initMotionQrcResources()
@@ -3973,13 +3977,61 @@ namespace MxMotionExt
                 }
             };
 
-            // 1) 顶部“文件”菜单与“主页 / 显示 / 选择”隐式结构项精简（对齐原多体工作台口径）
+            // 1) 顶部“文件”菜单与“主页 / 显示 / 选择”隐式结构项精简，并将“帮助文档”重定向到多体操作手册
+            const auto resolveMotionManualFile = []() -> QString {
+                const QString appDir = QCoreApplication::applicationDirPath();
+                const QStringList candidates{
+                    QDir(appDir).filePath(QStringLiteral("../docs/MxSim_Motion_操作手册.pdf")),
+                    QDir(appDir).filePath(QStringLiteral("Help/MxSim_Motion_操作手册.pdf")),
+                    QDir(appDir).filePath(QStringLiteral("docs/MxSim_Motion_操作手册.pdf")),
+                    QDir(appDir).filePath(QStringLiteral("../../docs/MxSim_Motion_操作手册.pdf")),
+                    QDir(appDir).filePath(QStringLiteral("../docs/MxSim_Motion_操作手册.md")),
+                    QDir(appDir).filePath(QStringLiteral("../../docs/MxSim_Motion_操作手册.md"))
+                };
+                for (const QString& cand : candidates)
+                {
+                    const QFileInfo fi(cand);
+                    if (fi.exists() && fi.isFile())
+                        return QDir::cleanPath(fi.absoluteFilePath());
+                }
+                return QDir::cleanPath(QDir(appDir).filePath(QStringLiteral("../docs/MxSim_Motion_操作手册.pdf")));
+            };
             if (QMenu* fileMenu = ribbonHost->fileMenu())
             {
                 for (QAction* act : fileMenu->actions())
                 {
-                    if (act && act->text().trimmed() == QStringLiteral("后处理"))
+                    if (!act)
+                        continue;
+                    const QString t = act->text().trimmed();
+                    if (t == QStringLiteral("后处理"))
+                    {
                         act->setVisible(false);
+                    }
+                    else if (t == QStringLiteral("帮助文档"))
+                    {
+                        QObject::disconnect(act, &QAction::triggered, nullptr, nullptr);
+                        act->setToolTip(QStringLiteral("打开《MxSim.Motion V1.0 多体动力学与机电液耦合仿真软件操作手册》"));
+                        act->setProperty("mxMotionManualBound", true);
+                        act->setProperty("mxMotionManualPath", resolveMotionManualFile());
+                        QObject::connect(act, &QAction::triggered, this, [mainWindow, resolveMotionManualFile]() {
+                            const QString helpFile = resolveMotionManualFile();
+                            if (!QFileInfo::exists(helpFile))
+                            {
+                                MechMainWindow::mFramelessMessageBox::warning(
+                                    mainWindow,
+                                    QStringLiteral("帮助文档"),
+                                    QStringLiteral("操作手册不存在：%1").arg(helpFile));
+                                return;
+                            }
+                            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(helpFile)))
+                            {
+                                MechMainWindow::mFramelessMessageBox::warning(
+                                    mainWindow,
+                                    QStringLiteral("帮助文档"),
+                                    QStringLiteral("无法打开操作手册，请检查系统 PDF 阅读器或浏览器是否可用：\n%1").arg(helpFile));
+                            }
+                        });
+                    }
                 }
             }
             if (QMenu* impMenu = ribbonHost->fileImportMenu())
