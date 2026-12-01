@@ -3843,20 +3843,31 @@ namespace MxMotionExt
                 QStringLiteral("关于MxSim.Motion"),
                 QStringLiteral("关于MxSim.Motion"),
                 QStringLiteral("产品名称:MxSim.Motion多体动力学仿真软件\n版本号:V1.0\n发布时间：2026年01月01日\n版权所有：湖南迈曦软件有限责任公司\n公司官网：https://mxcae.com/"),
-                QStringLiteral("　　迈曦软件成立于2020年8月10日，是由湖南大学通过科技成果转化的一家致力于工业CAE软件开发和技术服务的国家高新技术企业、国家科技型中小企业、湖南省专精特新中小企业。公司获得中车、三一、深创投等行业龙头企业战略投资。公司推出了多款面向复杂产品分析和设计的CAE工业软件MxSim、MxDesign、MxCloud、MxEdu，形成了“仿真+设计+云服务+教育”的多层次产品体系，为我国民用和军用复杂装备产品设计提供工程计算软件支撑。"));
+                QStringLiteral("　　迈曦软件成立于2020年8月10日，是由湖南大学通过科技成果转化的一家致力于工业CAE软件开发和技术服务的国家高新技术企业、国家科技型中小企业、湖南省专精特新中小企业。公司获得中车、三一、深创投等行业龙头企业战略投资。公司推出了多款面向复杂产品分析和设计的CAE工业软件MxSim、MxDesign、MxCloud、MxEdu，形成了“仿真+设计+云服务+教育”的多层次产品体系，为我国民用和军用复杂装备产品设计提供工程计算软件支撑。\n　　MxSim.Motion多体动力学仿真软件面向航空航天、汽车工业、轨道交通、工程机械与机器人等行业复杂运动机构及多物理场系统的仿真需求，提供从刚体运动学/动力学到刚柔耦合动力学、从三维接触碰撞到机电液控协同仿真的全方位解决方案。"));
 
-            if (auto* ribbonWidget = dynamic_cast<QWidget*>(ribbonHost))
             {
                 const QPixmap motionAboutPic(QStringLiteral(":/mMainWidgets/Icon/关于_Motion.png"));
                 if (!motionAboutPic.isNull())
                 {
-                    for (auto* dlg : ribbonWidget->findChildren<QDialog*>())
+                    QList<QDialog*> aboutDialogs;
+                    if (auto* ribbonWidget = dynamic_cast<QWidget*>(ribbonHost))
+                        aboutDialogs.append(ribbonWidget->findChildren<QDialog*>());
+                    if (mainWindow)
                     {
-                        if (!dlg || dlg->windowTitle() != QStringLiteral("关于MxSim.Motion"))
+                        for (auto* d : mainWindow->findChildren<QDialog*>())
+                        {
+                            if (!aboutDialogs.contains(d))
+                                aboutDialogs.append(d);
+                        }
+                    }
+                    for (auto* dlg : aboutDialogs)
+                    {
+                        if (!dlg || !dlg->windowTitle().contains(QStringLiteral("MxSim.Motion")))
                             continue;
                         for (auto* lbl : dlg->findChildren<QLabel*>())
                         {
-                            if (lbl && lbl->pixmap() && !lbl->pixmap()->isNull())
+                            // 跳过 mFramelessDialog 自绘标题栏内的 16x16 小图标 QLabel，精准定位顶部 600x179 横幅图控件
+                            if (lbl && lbl->pixmap() && !lbl->pixmap()->isNull() && lbl->pixmap()->width() >= 200)
                             {
                                 lbl->setPixmap(motionAboutPic);
                                 lbl->setFixedHeight(motionAboutPic.height());
