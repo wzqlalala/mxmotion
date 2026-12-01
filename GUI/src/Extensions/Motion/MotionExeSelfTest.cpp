@@ -10,7 +10,9 @@
 #include "MotionSolverController.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
+#include "BaseMotionPrepare.h"
 #include "NativeMnfPreview.h"
+#include "NativeMotionDiagnostics.h"
 #include "NativeMotionDocument.h"
 #include "mMotionAnimationPanel.h"
 #include "mMotionBody.h"
@@ -55,9 +57,12 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDateTime>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
@@ -1147,6 +1152,315 @@ namespace MxMotionExt
             std::cout.flush();
             std::_Exit(timedOut ? 3 : (frameCount > 0 ? 0 : 1));
         }
+
+        QString resolveCompanionStepForDemoJson(const QString& jsonPath, const QJsonObject& root)
+        {
+            const QString baseDir = QFileInfo(jsonPath).absolutePath();
+            const auto tryResolve = [&](const QString& stepRef) -> QString {
+                const QString trimmed = stepRef.trimmed();
+                if (trimmed.isEmpty())
+                    return {};
+                const QString direct = QDir(baseDir).filePath(trimmed);
+                if (QFileInfo::exists(direct))
+                    return QFileInfo(direct).canonicalFilePath();
+                const QString parentCandidate = QDir(baseDir).filePath(QStringLiteral("../") + trimmed);
+                if (QFileInfo::exists(parentCandidate))
+                    return QFileInfo(parentCandidate).canonicalFilePath();
+                return {};
+            };
+
+            QString step = tryResolve(root.value(QStringLiteral("geometryExchange")).toObject().value(QStringLiteral("stepFile")).toString());
+            if (step.isEmpty())
+                step = tryResolve(root.value(QStringLiteral("generatorNotes")).toObject().value(QStringLiteral("geometryBinding")).toObject().value(QStringLiteral("stepFile")).toString());
+            if (step.isEmpty())
+                step = tryResolve(root.value(QStringLiteral("generatorNotes")).toObject().value(QStringLiteral("requiredCadFile")).toString());
+            if (step.isEmpty())
+            {
+                QString baseName = QFileInfo(jsonPath).fileName();
+                if (baseName.endsWith(QStringLiteral(".motion.json"), Qt::CaseInsensitive))
+                    baseName.chop(12);
+                else if (baseName.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+                    baseName.chop(5);
+                const QDir dir(baseDir);
+                for (const QString& ext : {QStringLiteral(".step"), QStringLiteral(".stp"), QStringLiteral(".STEP"), QStringLiteral(".STP")})
+                {
+                    const QString p = dir.filePath(baseName + ext);
+                    if (QFileInfo::exists(p))
+                        return QFileInfo(p).canonicalFilePath();
+                }
+                const QStringList steps = dir.entryList({QStringLiteral("*.step"), QStringLiteral("*.stp")}, QDir::Files);
+                if (steps.size() == 1)
+                    return QFileInfo(dir.filePath(steps.front())).canonicalFilePath();
+            }
+            return step;
+        }
+
+        int runExternalDemoSuiteAudit(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            std::function<void(bool)> setHideDisabledCallback,
+            const QString& outDir,
+            const QString& demoRootDir,
+            int perCaseTimeoutSec = 180)
+        {
+            QDir().mkpath(outDir);
+            if (mainWindow)
+            {
+                mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                mainWindow->resize(1760, 1020);
+                mainWindow->showNormal();
+                mainWindow->lower();
+                pumpEventsMs(250);
+            }
+            if (setHideDisabledCallback)
+                setHideDisabledCallback(false);
+            Q_UNUSED(ribbonHost);
+
+            QString lastModalText;
+            auto* modalGuard = new QTimer(qApp);
+            QObject::connect(modalGuard, &QTimer::timeout, qApp, [&lastModalText]() {
+                QWidget* activeModal = QApplication::activeModalWidget();
+                if (auto* fmb = qobject_cast<MechMainWindow::mFramelessMessageBox*>(activeModal))
+                {
+                    for (auto* lbl : fmb->findChildren<QLabel*>())
+                        if (!lbl->text().trimmed().isEmpty())
+                            lastModalText = lbl->text().trimmed();
+                    fmb->accept();
+                }
+                else if (auto* mb = qobject_cast<QMessageBox*>(activeModal))
+                {
+                    lastModalText = mb->text().trimmed();
+                    mb->accept();
+                }
+            });
+            modalGuard->start(60);
+
+            struct DemoEntry
+            {
+                QString jsonPath;
+                QString relPath;
+                QString stepKey;
+            };
+
+            QStringList allPaths;
+            QDirIterator it(demoRootDir, {QStringLiteral("*.motion.json")}, QDir::Files, QDirIterator::Subdirectories);
+            while (it.hasNext())
+                allPaths.append(QFileInfo(it.next()).absoluteFilePath());
+            allPaths.sort(Qt::CaseInsensitive);
+
+            const QDir rootDir(demoRootDir);
+            QMap<QByteArray, QString> seenHashes;
+            QStringList skippedDuplicates;
+            std::vector<DemoEntry> uniqueEntries;
+            QStringList groupOrder;
+            QMap<QString, std::vector<DemoEntry>> byStepGroup;
+
+            for (const QString& jp : allPaths)
+            {
+                QFile f(jp);
+                if (!f.open(QIODevice::ReadOnly))
+                    continue;
+                const QByteArray raw = f.readAll();
+                f.close();
+                const QByteArray sha = QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex();
+                const QString rel = rootDir.relativeFilePath(jp);
+                if (seenHashes.contains(sha))
+                {
+                    skippedDuplicates.append(QStringLiteral("%1 -> 复用同内容算例 %2").arg(rel, seenHashes.value(sha)));
+                    continue;
+                }
+                seenHashes.insert(sha, rel);
+
+                const QJsonObject rootObj = QJsonDocument::fromJson(raw).object();
+                QString stepKey = resolveCompanionStepForDemoJson(jp, rootObj);
+                if (stepKey.isEmpty())
+                    stepKey = QStringLiteral("__NO_STEP__:") + jp;
+                DemoEntry de{jp, rel, stepKey};
+                uniqueEntries.push_back(de);
+                if (!byStepGroup.contains(stepKey))
+                    groupOrder.append(stepKey);
+                byStepGroup[stepKey].push_back(de);
+            }
+
+            auto* hub = MotionPanelHub::instance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+
+            int passCount = 0;
+            int failCount = 0;
+            QJsonArray resultArr;
+
+            for (const QString& stepKey : groupOrder)
+            {
+                hub->uneditAll(false);
+                if (treeView)
+                    treeView->clearCurrentModelData();
+                pumpEventsMs(150);
+
+                const auto& group = byStepGroup[stepKey];
+                for (std::size_t gi = 0; gi < group.size(); ++gi)
+                {
+                    const auto& entry = group[gi];
+                    lastModalText.clear();
+                    hub->uneditAll(false);
+
+                    QElapsedTimer tImp;
+                    tImp.start();
+                    hub->importMotionJsonInteractive(entry.jsonPath);
+                    pumpEventsMs(120);
+                    const qint64 importMs = tImp.elapsed();
+
+                    auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md = vm ? vm->getModelData() : nullptr;
+                    const int modelId = md ? md->getModelDataID() : 0;
+                    auto& rec = MotionModelStore::instance().ensure(modelId);
+                    const int partCount = (md && md->getMeshData()) ? static_cast<int>(md->getMeshData()->getAllPartIds().size()) : 0;
+                    const auto scenIds = rec.scenarios.getAllIDs();
+                    const int scenId = scenIds.empty() ? -1 : scenIds.front();
+
+                    syncRecordToDocument(md, rec);
+                    const auto diag = MotionOcc::diagnoseNativeMotion(
+                        rec.extDoc, scenId,
+                        [&](int sid, MotionOcc::NativeMotionInput& prepIn, QString& prepErr) {
+                            return prepareBaseNativeMotion(md, rec, sid, prepIn, prepErr);
+                        });
+
+                    qint64 solveMs = 0;
+                    bool timedOut = false;
+                    int frameCount = 0;
+                    QString errDetail;
+                    if (diag.errorCount > 0)
+                    {
+                        for (const auto& di : diag.items)
+                        {
+                            if (di.severity == MotionOcc::MotionDiagnosticItem::Severity::Error)
+                            {
+                                errDetail = di.message;
+                                break;
+                            }
+                        }
+                    }
+                    else if (scenId >= 0)
+                    {
+                        QElapsedTimer tSolve;
+                        tSolve.start();
+                        MotionSolverController::instance()->startSolve(scenId, mainWindow);
+                        const qint64 limitMs = static_cast<qint64>(std::max(10, perCaseTimeoutSec)) * 1000LL;
+                        while (MotionSolverController::instance()->isBusy())
+                        {
+                            pumpEventsMs(40);
+                            if (tSolve.elapsed() > limitMs)
+                            {
+                                timedOut = true;
+                                MotionSolverController::instance()->stopSolve();
+                                QElapsedTimer waitStop;
+                                waitStop.start();
+                                while (MotionSolverController::instance()->isBusy() && waitStop.elapsed() < 8000)
+                                    pumpEventsMs(40);
+                                break;
+                            }
+                        }
+                        solveMs = tSolve.elapsed();
+                        pumpEventsMs(100);
+                        auto* scen = rec.scenarios.getData(scenId);
+                        auto* res = (scen && scen->hasResult()) ? scen->getResult() : nullptr;
+                        frameCount = res ? res->getFrameCount() : 0;
+                        if (timedOut)
+                            errDetail = QStringLiteral("TIMEOUT");
+                        else if (frameCount <= 0)
+                            errDetail = lastModalText.isEmpty() ? QStringLiteral("SOLVE_FAILED") : lastModalText;
+                    }
+                    else
+                    {
+                        errDetail = QStringLiteral("NO_SCENARIO");
+                    }
+
+                    const bool ok = (diag.errorCount == 0 && !timedOut && frameCount > 0);
+                    ok ? ++passCount : ++failCount;
+
+                    std::cout << "[DEMO-QA] " << (ok ? "PASS" : "FAIL")
+                              << " | " << entry.relPath.toUtf8().constData()
+                              << " | parts=" << partCount
+                              << " | import=" << importMs << "ms"
+                              << " | solve=" << solveMs << "ms"
+                              << " | frames=" << frameCount
+                              << (errDetail.isEmpty() ? "" : (" | err=" + errDetail.toUtf8()).constData())
+                              << std::endl;
+                    std::cout.flush();
+
+                    resultArr.append(QJsonObject{
+                        {"relativePath", entry.relPath},
+                        {"jsonPath", entry.jsonPath},
+                        {"partCount", partCount},
+                        {"importMs", importMs},
+                        {"solveMs", solveMs},
+                        {"frameCount", frameCount},
+                        {"diagErrors", diag.errorCount},
+                        {"errorDetail", errDetail},
+                        {"ok", ok}
+                    });
+                }
+            }
+
+            modalGuard->stop();
+            hub->uneditAll(false);
+            if (treeView)
+                treeView->clearCurrentModelData();
+
+            QJsonArray dupArr;
+            for (const QString& s : skippedDuplicates)
+                dupArr.append(s);
+            const QJsonObject summaryObj{
+                {"timestamp", QDateTime::currentDateTime().toString(Qt::ISODate)},
+                {"demoRootDir", demoRootDir},
+                {"discoveredFiles", allPaths.size()},
+                {"uniqueExecuted", static_cast<int>(uniqueEntries.size())},
+                {"deduplicatedAliases", skippedDuplicates.size()},
+                {"passed", passCount},
+                {"failed", failCount},
+                {"duplicates", dupArr},
+                {"items", resultArr}
+            };
+            {
+                QFile jf(outDir + QStringLiteral("/demo_examples_results.json"));
+                if (jf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    jf.write(QJsonDocument(summaryObj).toJson(QJsonDocument::Indented));
+            }
+            {
+                QFile mf(outDir + QStringLiteral("/demo_examples_summary.md"));
+                if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+                {
+                    QTextStream ts(&mf);
+                    ts.setCodec("UTF-8");
+                    ts << QStringLiteral("## 外部多体演示算例全集回归（") << demoRootDir << QStringLiteral("）\n\n");
+                    ts << QStringLiteral("- 扫描算例总数：**") << allPaths.size()
+                       << QStringLiteral("** | 去重后实跑：**") << uniqueEntries.size()
+                       << QStringLiteral("** | 通过：**") << passCount
+                       << QStringLiteral("** | 失败：**") << failCount << QStringLiteral("**\n\n");
+                    ts << QStringLiteral("| 算例相对路径 | 部件数 | 导入(ms) | 求解(ms) | 输出帧数 | 备注/错误 | 结果 |\n");
+                    ts << QStringLiteral("| :--- | :---: | :---: | :---: | :---: | :--- | :---: |\n");
+                    for (const auto& v : resultArr)
+                    {
+                        const auto o = v.toObject();
+                        ts << "| " << o.value("relativePath").toString()
+                           << " | " << o.value("partCount").toInt()
+                           << " | " << o.value("importMs").toInt()
+                           << " | " << o.value("solveMs").toInt()
+                           << " | " << o.value("frameCount").toInt()
+                           << " | " << (o.value("errorDetail").toString().isEmpty() ? QStringLiteral("-") : o.value("errorDetail").toString())
+                           << " | " << (o.value("ok").toBool() ? QStringLiteral("通过") : QStringLiteral("**失败**")) << " |\n";
+                    }
+                }
+            }
+
+            std::cout << "=== MXMOTION DEMO SUITE SUMMARY: discovered=" << allPaths.size()
+                      << " unique=" << uniqueEntries.size()
+                      << " pass=" << passCount
+                      << " fail=" << failCount << " ===" << std::endl;
+            std::cout.flush();
+            return failCount;
+        }
     } // namespace
 
     void scheduleMotionExeSelfTestIfRequested(
@@ -1538,6 +1852,41 @@ namespace MxMotionExt
             return;
         }
 
+        const int demoSuiteIdx = args.indexOf(QStringLiteral("--audit-demo-suite"));
+        if (demoSuiteIdx >= 0)
+        {
+            QString demoDir = (demoSuiteIdx + 1 < args.size() && !args[demoSuiteIdx + 1].startsWith(QLatin1String("--")))
+                ? args[demoSuiteIdx + 1]
+                : qEnvironmentVariable("MXMOTION_DEMO_DIR", QStringLiteral("C:/Users/admin/Downloads/多体演示算例"));
+            QString outDir = (demoSuiteIdx + 2 < args.size() && !args[demoSuiteIdx + 2].startsWith(QLatin1String("--")))
+                ? args[demoSuiteIdx + 2]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/demo_suite_audit"));
+            demoDir = QDir(demoDir).absolutePath();
+            outDir = QDir(outDir).absolutePath();
+            QDir().mkpath(outDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, outDir, demoDir]() {
+                const int fails = runExternalDemoSuiteAudit(mainWindow, ribbonHost, setHideDisabledCallback, outDir, demoDir);
+                std::_Exit(fails == 0 ? 0 : 1);
+            });
+            return;
+        }
+
+        const int qaCoreIdx = args.indexOf(QStringLiteral("--motion-full-qa-core"));
+        if (qaCoreIdx >= 0)
+        {
+            QString qaDir = (qaCoreIdx + 1 < args.size() && !args[qaCoreIdx + 1].startsWith(QLatin1String("--")))
+                ? args[qaCoreIdx + 1]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/full_qa_out"));
+            qaDir = QDir(qaDir).absolutePath();
+            QDir().mkpath(qaDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, qaDir]() {
+                runMotionFullQaSuite(mainWindow, ribbonHost, setHideDisabledCallback, qaDir);
+            });
+            return;
+        }
+
         const int qaIdx = args.indexOf(QStringLiteral("--motion-full-qa"));
         if (qaIdx >= 0)
         {
@@ -1546,9 +1895,53 @@ namespace MxMotionExt
                 : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/full_qa_out"));
             qaDir = QDir(qaDir).absolutePath();
             QDir().mkpath(qaDir);
+
+            const int demoDirFlag = args.indexOf(QStringLiteral("--demo-dir"));
+            const QString demoDir = (demoDirFlag >= 0 && demoDirFlag + 1 < args.size())
+                ? QDir(args[demoDirFlag + 1]).absolutePath()
+                : QDir(qEnvironmentVariable("MXMOTION_DEMO_DIR", QStringLiteral("C:/Users/admin/Downloads/多体演示算例"))).absolutePath();
+            const bool skipDemoSuite = args.contains(QStringLiteral("--skip-demo-suite")) || !QDir(demoDir).exists();
+
             qApp->setProperty("mxmotion_silent_ui", true);
-            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, qaDir]() {
-                runMotionFullQaSuite(mainWindow, ribbonHost, setHideDisabledCallback, qaDir);
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, qaDir, demoDir, skipDemoSuite]() {
+                if (skipDemoSuite)
+                {
+                    runMotionFullQaSuite(mainWindow, ribbonHost, setHideDisabledCallback, qaDir);
+                    return;
+                }
+
+                // 全量测试模式下：先在独立进程跑完 F01~F69 核心套件，再在本进程按共享 STEP 分组回归全部外部演示算例，并合并报告
+                QProcess coreProc;
+                coreProc.setProcessChannelMode(QProcess::ForwardedChannels);
+                coreProc.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--motion-full-qa-core"), qaDir});
+                coreProc.waitForFinished(-1);
+                const int coreExit = (coreProc.exitStatus() == QProcess::NormalExit) ? coreProc.exitCode() : 1;
+
+                const QString demoOutDir = qaDir + QStringLiteral("/demo_examples");
+                const int demoFails = runExternalDemoSuiteAudit(mainWindow, ribbonHost, setHideDisabledCallback, demoOutDir, demoDir);
+
+                // 将外部演示算例回归报告追加合并至主报告 qa_summary.md 与 qa_results.json
+                QFile demoMd(demoOutDir + QStringLiteral("/demo_examples_summary.md"));
+                QFile mainMd(qaDir + QStringLiteral("/qa_summary.md"));
+                if (demoMd.open(QIODevice::ReadOnly | QIODevice::Text) && mainMd.open(QIODevice::Append | QIODevice::Text))
+                {
+                    mainMd.write("\n");
+                    mainMd.write(demoMd.readAll());
+                }
+                QFile demoJsonFile(demoOutDir + QStringLiteral("/demo_examples_results.json"));
+                QFile mainJsonFile(qaDir + QStringLiteral("/qa_results.json"));
+                if (demoJsonFile.open(QIODevice::ReadOnly) && mainJsonFile.open(QIODevice::ReadOnly))
+                {
+                    const QJsonObject demoObj = QJsonDocument::fromJson(demoJsonFile.readAll()).object();
+                    QJsonObject mainObj = QJsonDocument::fromJson(mainJsonFile.readAll()).object();
+                    demoJsonFile.close();
+                    mainJsonFile.close();
+                    mainObj.insert(QStringLiteral("demoExamplesSuite"), demoObj);
+                    if (mainJsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                        mainJsonFile.write(QJsonDocument(mainObj).toJson(QJsonDocument::Indented));
+                }
+
+                std::_Exit((coreExit == 0 && demoFails == 0) ? 0 : 1);
             });
             return;
         }

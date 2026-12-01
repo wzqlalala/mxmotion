@@ -669,6 +669,75 @@ namespace MxMotionExt
             return requestedEdges;
         }
 
+        // 多线程导入 STEP 时 2D 面编号可能跨部件重排；当旧 faceId 不再属于目标基本体或偏离副原点时，
+        // 自动在该运动体所属部件的拓扑面中按副原点就近重绑对应接触曲面。
+        std::set<int> resolveBodySurfaceFaces(GeoServer::mGeoEngineHandle* geoEngine,
+                                              const QVector<int>& bodyPartIds,
+                                              const QJsonArray& requestedFaces,
+                                              const Vector3d& bodyCenter,
+                                              const Vector3d& jointOrigin)
+        {
+            std::set<int> requested;
+            for (const auto& fv : requestedFaces) {
+                const int fid = fv.toInt(-1);
+                if (fid >= 0)
+                    requested.insert(fid);
+            }
+            if (!geoEngine || bodyPartIds.isEmpty() || requested.empty())
+                return requested;
+
+            std::set<int> ownedFaces;
+            try {
+                for (int pid : bodyPartIds) {
+                    if (pid <= 0) continue;
+                    for (int fid : geoEngine->geoCalculate().getAllGeoIDByPart(pid, 2))
+                        ownedFaces.insert(fid);
+                }
+            } catch (...) {
+                return requested;
+            }
+            if (ownedFaces.empty())
+                return requested;
+
+            bool allOwned = true;
+            for (int fid : requested) {
+                if (!ownedFaces.count(fid)) {
+                    allOwned = false;
+                    break;
+                }
+            }
+            if (allOwned) {
+                try {
+                    const auto mesh = buildWeldedMeshFromParts(geoEngine, bodyPartIds, bodyCenter, &requested);
+                    if (!mesh.triangles.empty() && pointToMeshDistance(jointOrigin, bodyCenter, mesh) <= 0.5)
+                        return requested;
+                } catch (...) {
+                }
+            }
+
+            int bestFace = -1;
+            double bestDist = 0.5;
+            std::size_t bestTris = 0;
+            for (int fid : ownedFaces) {
+                try {
+                    const std::set<int> single{fid};
+                    const auto mesh = buildWeldedMeshFromParts(geoEngine, bodyPartIds, bodyCenter, &single);
+                    if (mesh.triangles.empty())
+                        continue;
+                    const double d = pointToMeshDistance(jointOrigin, bodyCenter, mesh);
+                    if (d < bestDist - 1e-4 || (std::abs(d - bestDist) <= 1e-4 && mesh.triangles.size() > bestTris)) {
+                        bestDist = d;
+                        bestTris = mesh.triangles.size();
+                        bestFace = fid;
+                    }
+                } catch (...) {
+                }
+            }
+            if (bestFace >= 0 && requested.size() == 1)
+                return {bestFace};
+            return requested;
+        }
+
         void checkInitialDistance(int id, const QString& type, double distance, double tolerance)
         {
             if (distance > tolerance) {
@@ -1359,13 +1428,13 @@ namespace MxMotionExt
                     if (!centers.count(b))
                         fail(QStringLiteral("点在面上副 %1 未指定有效基本体。").arg(id));
                     auto& prepared = geometry->joints[id];
+                    const auto p = parseVec3(joint.value("origin"));
                     const auto faceArr = joint.value("surfaceFaceIds").toArray();
                     if (faceArr.isEmpty()) {
                         prepared.surface = ensureMesh(b);
                     } else {
-                        std::set<int> faceFilter;
-                        for (const auto& fv : faceArr)
-                            faceFilter.insert(fv.toInt(-1));
+                        const std::set<int> faceFilter = resolveBodySurfaceFaces(
+                            geoEngine, document.bodyPartBindings.value(b), faceArr, centers.at(b), p);
                         prepared.surface = buildWeldedMeshFromParts(geoEngine, document.bodyPartBindings.value(b), centers.at(b), &faceFilter);
                     }
                     double maxEdge = 0.0;
@@ -1379,7 +1448,6 @@ namespace MxMotionExt
                                                                    mesh.nodes[i + 2] - mesh.nodes[j + 2]));
                         }
                     }
-                    const auto p = parseVec3(joint.value("origin"));
                     const double dist = pointToMeshDistance(p, centers.at(b), mesh);
                     checkInitialDistance(id, QStringLiteral("点在面上"), dist, std::max(0.5, 0.5 * maxEdge));
                 } else if (type == "PointOnCurve") {
