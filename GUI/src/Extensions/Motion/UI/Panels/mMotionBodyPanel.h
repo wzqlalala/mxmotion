@@ -165,6 +165,7 @@ namespace MechMainWindow
 
 		//拾取高亮数据改变的连接
 		QMetaObject::Connection conn_geo;
+        bool m_inPickSync = false;
 
         // 上次视口拾取会话中的部件选择集（拾取增量/减量比对的基准，同 mPropertyPanel::_lastPickData）
         std::vector<int> m_lastPickPartData;

@@ -285,7 +285,28 @@ namespace {
     std::map<std::pair<int, int>, double> s_lastMeshedElemSize;
     int s_previewModelId = -1;
     bool s_previewActive = false;
-    std::map<int, std::pair<bool, bool>> s_previewSavedPartMasks;
+    std::set<int> s_previewShrinkGeoParts;
+    std::map<int, bool> s_previewSavedMeshMasks;
+
+    struct PreviewUploadSig {
+        int modelId = -1;
+        bool isMnf = false;
+        int entityOrBodyId = -1;
+        int totalElemCount = -1;
+        int maxElemId = -1;
+        double pose[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+        bool matches(const PreviewUploadSig& rhs) const {
+            if (modelId != rhs.modelId || isMnf != rhs.isMnf || entityOrBodyId != rhs.entityOrBodyId
+                || totalElemCount != rhs.totalElemCount || maxElemId != rhs.maxElemId)
+                return false;
+            for (int i = 0; i < 6; ++i) {
+                if (std::abs(pose[i] - rhs.pose[i]) > 1e-12)
+                    return false;
+            }
+            return true;
+        }
+    };
+    PreviewUploadSig s_uploadedPreviewSig;
 
     struct CachedAutoFlexSurface {
         std::set<int> partIds;
@@ -302,6 +323,7 @@ namespace {
         qint64 fileSize = -1;
         qint64 mtimeMs = -1;
         std::vector<double> localNodes;
+        QVector<QVector3D> identityNodes;
         QVector<uint32_t> tris;
         QVector<double> halfValues;
     };
@@ -395,44 +417,60 @@ namespace {
         }
     }
 
+    bool partHasActualMeshElements(mMeshData* meshData, int pid)
+    {
+        if (!meshData)
+            return false;
+        mPartData* pd = meshData->getPartData(static_cast<uint64_t>(pid));
+        return pd && pd->_parteledata.currentelenum > 0;
+    }
+
+    glm::mat4 makePartShrinkMatrix(const QVector3D& anchor)
+    {
+        glm::mat4 shrink(1e-7f);
+        shrink[3] = glm::vec4(anchor.x(), anchor.y(), anchor.z(), 1.0f);
+        return shrink;
+    }
+
     void restorePreviewGeoParts()
     {
-        if (s_previewSavedPartMasks.empty())
+        if (s_previewShrinkGeoParts.empty() && s_previewSavedMeshMasks.empty())
             return;
         MechPreData::mViewportModel* targetVm = nullptr;
         if (s_previewModelId >= 0)
             targetVm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(s_previewModelId);
         if (!targetVm)
             targetVm = getCVM;
-        if (targetVm && targetVm->getModelData() && targetVm->getModelData()->getMeshData()) {
-            auto* meshData = targetVm->getModelData()->getMeshData();
-            std::set<int> showGeoPids;
-            bool meshMaskChanged = false;
-            for (const auto& kv : s_previewSavedPartMasks) {
-                const int pid = kv.first;
-                const bool origGeoMask = kv.second.first;
-                const bool origMeshMask = kv.second.second;
-                if (meshData->getGeoPartMask(pid) != origGeoMask) {
-                    meshData->setGeoPartMask(pid, origGeoMask);
-                    if (!origGeoMask)
-                        showGeoPids.insert(pid);
-                }
-                if (meshData->getMeshPartMask(pid) != origMeshMask) {
-                    meshData->setMeshPartMask(pid, origMeshMask);
-                    meshMaskChanged = true;
-                }
+        if (targetVm) {
+            if (!s_previewShrinkGeoParts.empty() && targetVm->getPreRenderWidget() && targetVm->getPreRenderWidget()->getPreRender()) {
+                auto preRender = targetVm->getPreRenderWidget()->getPreRender();
+                for (int pid : s_previewShrinkGeoParts)
+                    preRender->setModelMat(pid, glm::mat4(1.0f));
+                preRender->updateModelMatrix();
             }
-            if (!showGeoPids.empty())
-                targetVm->updateAllGeoModelOperate(mxr::ShowOnePart, showGeoPids);
-            if (meshMaskChanged)
-                targetVm->updateAllMeshModelOperate(mxr::ShowOnePart);
+            if (!s_previewSavedMeshMasks.empty() && targetVm->getModelData() && targetVm->getModelData()->getMeshData()) {
+                auto* meshData = targetVm->getModelData()->getMeshData();
+                bool meshMaskChanged = false;
+                for (const auto& kv : s_previewSavedMeshMasks) {
+                    const int pid = kv.first;
+                    const bool origMeshMask = kv.second;
+                    if (meshData->getMeshPartMask(pid) != origMeshMask) {
+                        meshData->setMeshPartMask(pid, origMeshMask);
+                        meshMaskChanged = true;
+                    }
+                }
+                if (meshMaskChanged)
+                    targetVm->updateAllMeshModelOperate(mxr::ShowOnePart);
+            }
         }
-        s_previewSavedPartMasks.clear();
+        s_previewShrinkGeoParts.clear();
+        s_previewSavedMeshMasks.clear();
         s_previewModelId = -1;
     }
 
-    // 增量切换预览隐藏掩码：同一刚体或同模型部件未变时跳过全量 Geo/Mesh VBO 显隐刷新，消除树节点切换卡顿
-    void applyPreviewPartMasks(MechModelData::mModelData* modelData, const std::set<int>& targetPartIds)
+    // 零 VBO 重打包切换预览隐藏：几何部件通过 GPU 部件矩阵缩至微点隐藏（避免 200+ 部件模型全量 mergePartGeometry 卡顿），
+    // 有限元网格层仅在部件确实存在体网格单元时才切换 MeshPartMask。
+    void applyPreviewPartMasks(MechModelData::mModelData* modelData, const std::set<int>& targetPartIds, const QVector3D& shrinkAnchor)
     {
         if (!modelData || !modelData->getMeshData() || !getCVM)
             return;
@@ -441,52 +479,60 @@ namespace {
             restorePreviewGeoParts();
 
         auto* meshData = modelData->getMeshData();
-        std::set<int> showGeoPids;
-        std::set<int> hideGeoPids;
+        auto preRender = getCVM->getPreRenderWidget() ? getCVM->getPreRenderWidget()->getPreRender() : nullptr;
+        bool matDirty = false;
         bool meshShowChanged = false;
         bool meshHideChanged = false;
 
-        // 1. 恢复不再处于本次预览目标集合内的旧部件掩码
-        for (auto it = s_previewSavedPartMasks.begin(); it != s_previewSavedPartMasks.end(); ) {
+        // 1. 恢复不再处于本次预览目标集合内的旧部件
+        for (auto it = s_previewShrinkGeoParts.begin(); it != s_previewShrinkGeoParts.end(); ) {
+            const int pid = *it;
+            if (targetPartIds.count(pid) == 0) {
+                if (preRender) {
+                    preRender->setModelMat(pid, glm::mat4(1.0f));
+                    matDirty = true;
+                }
+                it = s_previewShrinkGeoParts.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = s_previewSavedMeshMasks.begin(); it != s_previewSavedMeshMasks.end(); ) {
             const int pid = it->first;
             if (targetPartIds.count(pid) == 0) {
-                const bool origGeo = it->second.first;
-                const bool origMesh = it->second.second;
-                if (meshData->getGeoPartMask(pid) != origGeo) {
-                    meshData->setGeoPartMask(pid, origGeo);
-                    if (!origGeo)
-                        showGeoPids.insert(pid);
-                }
+                const bool origMesh = it->second;
                 if (meshData->getMeshPartMask(pid) != origMesh) {
                     meshData->setMeshPartMask(pid, origMesh);
                     meshShowChanged = true;
                 }
-                it = s_previewSavedPartMasks.erase(it);
+                it = s_previewSavedMeshMasks.erase(it);
             } else {
                 ++it;
             }
         }
 
-        // 2. 隐藏本次新增进入预览的部件几何与底层 FEA 网格层
+        // 2. 隐藏本次进入预览的部件几何（GPU 矩阵极速隐藏）与实际存在的底层 FEA 网格层
+        const glm::mat4 shrinkMat = makePartShrinkMatrix(shrinkAnchor);
         for (int pid : targetPartIds) {
-            if (s_previewSavedPartMasks.find(pid) == s_previewSavedPartMasks.end())
-                s_previewSavedPartMasks[pid] = { meshData->getGeoPartMask(pid), meshData->getMeshPartMask(pid) };
-            if (!meshData->getGeoPartMask(pid)) {
-                meshData->setGeoPartMask(pid, true);
-                hideGeoPids.insert(pid);
+            if (preRender && !meshData->getGeoPartMask(pid)) {
+                s_previewShrinkGeoParts.insert(pid);
+                preRender->setModelMat(pid, shrinkMat);
+                matDirty = true;
             }
-            if (!meshData->getMeshPartMask(pid)) {
-                meshData->setMeshPartMask(pid, true);
-                meshHideChanged = true;
+            if (partHasActualMeshElements(meshData, pid)) {
+                if (s_previewSavedMeshMasks.find(pid) == s_previewSavedMeshMasks.end())
+                    s_previewSavedMeshMasks[pid] = meshData->getMeshPartMask(pid);
+                if (!meshData->getMeshPartMask(pid)) {
+                    meshData->setMeshPartMask(pid, true);
+                    meshHideChanged = true;
+                }
             }
         }
 
-        s_previewModelId = s_previewSavedPartMasks.empty() ? -1 : modelId;
+        s_previewModelId = (s_previewShrinkGeoParts.empty() && s_previewSavedMeshMasks.empty()) ? -1 : modelId;
 
-        if (!showGeoPids.empty())
-            getCVM->updateAllGeoModelOperate(mxr::ShowOnePart, showGeoPids);
-        if (!hideGeoPids.empty())
-            getCVM->updateAllGeoModelOperate(mxr::HideOnePart, hideGeoPids);
+        if (matDirty && preRender)
+            preRender->updateModelMatrix();
         if (meshShowChanged)
             getCVM->updateAllMeshModelOperate(mxr::ShowOnePart);
         else if (meshHideChanged)
@@ -606,6 +652,7 @@ namespace {
 
 void invalidateFlexPreviewCache(int modelId, int bodyId)
 {
+    s_uploadedPreviewSig = PreviewUploadSig{};
     if (modelId < 0) {
         s_autoFlexSurfaceCache.clear();
         return;
@@ -627,6 +674,7 @@ void cacheMnfSurfacePreview(int modelId, int mnfEntityId, const QString& resolve
 {
     if (modelId < 0 || mnfEntityId < 0 || localRefNodes.size() < 9 || surfaceTris.size() < 3)
         return;
+    s_uploadedPreviewSig = PreviewUploadSig{};
     const int nNodes = static_cast<int>(localRefNodes.size() / 3);
     CachedMnfSurface entry;
     entry.mnfPath = resolvedMnfPath;
@@ -638,6 +686,13 @@ void cacheMnfSurfacePreview(int modelId, int mnfEntityId, const QString& resolve
         }
     }
     entry.localNodes = localRefNodes;
+    entry.identityNodes.reserve(nNodes);
+    for (int i = 0; i < nNodes; ++i) {
+        entry.identityNodes.push_back(QVector3D(
+            static_cast<float>(localRefNodes[3 * i]),
+            static_cast<float>(localRefNodes[3 * i + 1]),
+            static_cast<float>(localRefNodes[3 * i + 2])));
+    }
     entry.tris.reserve(static_cast<int>(surfaceTris.size()));
     for (int idx : surfaceTris) {
         if (idx >= 0 && idx < nNodes)
@@ -651,6 +706,7 @@ void cacheMnfSurfacePreview(int modelId, int mnfEntityId, const QString& resolve
 
 void invalidateMnfSurfacePreview(int modelId, int mnfEntityId)
 {
+    s_uploadedPreviewSig = PreviewUploadSig{};
     if (modelId < 0) {
         s_mnfSurfaceCache.clear();
         return;
@@ -678,7 +734,7 @@ void cleanPartsTetraMesh(MechModelData::mModelData* modelData, const std::set<in
     const int modelId = modelData->getModelDataID();
     if (s_previewModelId == modelId) {
         for (int pid : partIds) {
-            if (s_previewSavedPartMasks.count(pid) > 0) {
+            if (s_previewShrinkGeoParts.count(pid) > 0 || s_previewSavedMeshMasks.count(pid) > 0) {
                 clearFlexBodyPreview();
                 break;
             }
@@ -904,7 +960,7 @@ void ensureTetraMeshAsync(MechModelData::mModelData* modelData,
     // 主线程预处理：清旧预览与旧部件网格、复位 NoMesh 状态机与全局编号水位线、配置尺寸参数
     if (s_previewModelId == modelId) {
         for (int pid : partIds) {
-            if (s_previewSavedPartMasks.count(pid) > 0) {
+            if (s_previewShrinkGeoParts.count(pid) > 0 || s_previewSavedMeshMasks.count(pid) > 0) {
                 clearFlexBodyPreview();
                 break;
             }
@@ -1618,13 +1674,23 @@ bool previewFlexBodyMesh(MechModelData::mModelData* modelData, int bodyId, const
         cacheIt = s_autoFlexSurfaceCache.insert_or_assign(cacheKey, std::move(built)).first;
     }
 
-    applyPreviewPartMasks(modelData, partIds);
+    const QVector3D autoAnchor = cacheIt->second.nodes.isEmpty() ? QVector3D(0.0f, 0.0f, 0.0f) : cacheIt->second.nodes.front();
+    applyPreviewPartMasks(modelData, partIds, autoAnchor);
 
-    static const unsigned char kPreviewCyanRgb[6] = { 82, 204, 209, 82, 204, 209 };
-    rend->deleteFlexBody(message);
-    rend->appendFlexBodyValue(message, cacheIt->second.nodes, cacheIt->second.tris, kPreviewCyanRgb, 2);
-    rend->setFlexValueRange(message, 0.0, 1.0);
-    rend->updateFlexValues(message, cacheIt->second.nodes, cacheIt->second.halfValues);
+    PreviewUploadSig wantSig;
+    wantSig.modelId = modelId;
+    wantSig.isMnf = false;
+    wantSig.entityOrBodyId = bodyId;
+    wantSig.totalElemCount = curTotalElems;
+    wantSig.maxElemId = curMaxEid;
+    if (!s_previewActive || !s_uploadedPreviewSig.matches(wantSig)) {
+        static const unsigned char kPreviewCyanRgb[6] = { 82, 204, 209, 82, 204, 209 };
+        rend->deleteFlexBody(message);
+        rend->appendFlexBodyValue(message, cacheIt->second.nodes, cacheIt->second.tris, kPreviewCyanRgb, 2);
+        rend->setFlexValueRange(message, 0.0, 1.0);
+        rend->updateFlexValues(message, cacheIt->second.nodes, cacheIt->second.halfValues);
+        s_uploadedPreviewSig = wantSig;
+    }
     s_previewActive = true;
     return true;
 }
@@ -1675,23 +1741,11 @@ bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, c
                 rend->deleteFlexBody(message);
                 s_previewActive = false;
             }
+            s_uploadedPreviewSig = PreviewUploadSig{};
             restorePreviewGeoParts();
             return false;
         }
     }
-
-    const int bodyId = def.value(QStringLiteral("targetBodyId")).toInt(-1);
-    std::set<int> partIds;
-    if (bodyId >= 0) {
-        auto& relMgr = MxMotionExt::mxMotionModel(modelData)->getMapRelationManager();
-        partIds = relMgr.getMapRelation<std::set<int>>(
-            { Physical_MotionBody, bodyId }, Physical_Part, MxFunctions::MapRelation_None);
-        if (partIds.empty()) {
-            for (int pid : rec.extDoc.bodyPartBindings.value(bodyId))
-                if (pid > 0) partIds.insert(pid);
-        }
-    }
-    applyPreviewPartMasks(modelData, partIds);
 
     const auto trArr = def.value(QStringLiteral("referenceTranslationMm")).toArray();
     const auto euArr = def.value(QStringLiteral("referenceEuler321Deg")).toArray();
@@ -1704,42 +1758,73 @@ bool previewMnfBodyMesh(MechModelData::mModelData* modelData, int mnfEntityId, c
     const bool identityPose = (std::abs(tx) < 1e-12 && std::abs(ty) < 1e-12 && std::abs(tz) < 1e-12
                                && std::abs(rx) < 1e-12 && std::abs(ry) < 1e-12 && std::abs(rz) < 1e-12);
 
-    const auto& localNodes = cacheIt->second.localNodes;
-    const int nNodes = static_cast<int>(localNodes.size() / 3);
-    QVector<QVector3D> nodes;
-    nodes.reserve(nNodes);
-    if (identityPose) {
-        for (int i = 0; i < nNodes; ++i)
-            nodes.push_back(QVector3D(float(localNodes[3 * i]), float(localNodes[3 * i + 1]), float(localNodes[3 * i + 2])));
-    } else {
+    const int bodyId = def.value(QStringLiteral("targetBodyId")).toInt(-1);
+    std::set<int> partIds;
+    if (bodyId >= 0) {
+        auto& relMgr = MxMotionExt::mxMotionModel(modelData)->getMapRelationManager();
+        partIds = relMgr.getMapRelation<std::set<int>>(
+            { Physical_MotionBody, bodyId }, Physical_Part, MxFunctions::MapRelation_None);
+        if (partIds.empty()) {
+            for (int pid : rec.extDoc.bodyPartBindings.value(bodyId))
+                if (pid > 0) partIds.insert(pid);
+        }
+    }
+
+    const QVector3D mnfAnchor = !cacheIt->second.identityNodes.isEmpty()
+        ? QVector3D(cacheIt->second.identityNodes.front().x() + static_cast<float>(tx),
+                    cacheIt->second.identityNodes.front().y() + static_cast<float>(ty),
+                    cacheIt->second.identityNodes.front().z() + static_cast<float>(tz))
+        : QVector3D(static_cast<float>(tx), static_cast<float>(ty), static_cast<float>(tz));
+    applyPreviewPartMasks(modelData, partIds, mnfAnchor);
+
+    PreviewUploadSig wantSig;
+    wantSig.modelId = modelId;
+    wantSig.isMnf = true;
+    wantSig.entityOrBodyId = mnfEntityId;
+    wantSig.totalElemCount = static_cast<int>(cacheIt->second.tris.size());
+    wantSig.pose[0] = tx; wantSig.pose[1] = ty; wantSig.pose[2] = tz;
+    wantSig.pose[3] = rx; wantSig.pose[4] = ry; wantSig.pose[5] = rz;
+    if (s_previewActive && s_uploadedPreviewSig.matches(wantSig)) {
+        return true;
+    }
+
+    QVector<QVector3D> transformedNodes;
+    const QVector<QVector3D>* nodesPtr = &cacheIt->second.identityNodes;
+    if (!identityPose) {
+        const auto& localNodes = cacheIt->second.localNodes;
+        const int nNodes = static_cast<int>(localNodes.size() / 3);
+        transformedNodes.reserve(nNodes);
         constexpr double d2r = 3.14159265358979323846 / 180.0;
         const auto rot = motion::Q_from_AngZ(rz * d2r) * motion::Q_from_AngY(ry * d2r) * motion::Q_from_AngX(rx * d2r);
         const motion::MotionFrame<> refPose(motion::MotionVector<>(tx, ty, tz), rot);
         for (int i = 0; i < nNodes; ++i) {
             const auto w = refPose.TransformPointLocalToParent(motion::MotionVector<>(
                 localNodes[3 * i], localNodes[3 * i + 1], localNodes[3 * i + 2]));
-            nodes.push_back(QVector3D(float(w.x()), float(w.y()), float(w.z())));
+            transformedNodes.push_back(QVector3D(float(w.x()), float(w.y()), float(w.z())));
         }
+        nodesPtr = &transformedNodes;
     }
 
     static const unsigned char kPreviewMnfRgb[6] = { 96, 178, 232, 96, 178, 232 };
     rend->deleteFlexBody(message);
-    rend->appendFlexBodyValue(message, nodes, cacheIt->second.tris, kPreviewMnfRgb, 2);
+    rend->appendFlexBodyValue(message, *nodesPtr, cacheIt->second.tris, kPreviewMnfRgb, 2);
     rend->setFlexValueRange(message, 0.0, 1.0);
-    rend->updateFlexValues(message, nodes, cacheIt->second.halfValues);
+    rend->updateFlexValues(message, *nodesPtr, cacheIt->second.halfValues);
+    s_uploadedPreviewSig = wantSig;
     s_previewActive = true;
     return true;
 }
 
 void clearFlexBodyPreview()
 {
-    if (!s_previewActive && s_previewSavedPartMasks.empty())
+    if (!s_previewActive && s_previewShrinkGeoParts.empty() && s_previewSavedMeshMasks.empty())
         return;
     if (s_previewActive && getCVM && getCVM->getPreRenderWidget()) {
         if (auto* rend = getCVM->getPreRenderWidget()->getPreRender()->getFlexBodyRender())
             rend->deleteFlexBody(QStringLiteral("__flex_preview__"));
     }
     s_previewActive = false;
+    s_uploadedPreviewSig = PreviewUploadSig{};
     restorePreviewGeoParts();
 }
 

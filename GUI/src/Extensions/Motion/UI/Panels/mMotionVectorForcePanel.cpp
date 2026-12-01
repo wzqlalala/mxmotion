@@ -1857,8 +1857,8 @@ namespace MechMainWindow
             geoHighLightRender->setHighLightColor(color.red(), color.green(), color.blue());
             mxr::mGeoSelectData geoData;
             auto vfHl = mMotionRefMap::getSet(Physical_MotionBody, motionBodyData->getId(), Physical_Part);
-        geoData.UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>(vfHl.begin(), vfHl.end()));
-            geoHighLightRender->updateHighLightRender(&geoData, HighStyle::PartALLFeatures);
+            geoData.UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>(vfHl.begin(), vfHl.end()));
+            geoHighLightRender->updateHighLightRender(&geoData, HighStyle::PartAABB);
         }
         else
         {

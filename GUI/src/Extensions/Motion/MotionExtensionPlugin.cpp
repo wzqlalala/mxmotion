@@ -32,6 +32,7 @@
 #include "mAppConfiguration.h"
 #include "mFramelessMessageBox.h"
 #include "mGlobalSignals.h"
+#include "mDataStatusManager.h"
 #include "mMaterialBase.h"
 #include "mMaterialManager.h"
 #include "mMechGlobalSignals.h"
@@ -1779,26 +1780,12 @@ namespace MxMotionExt
                 return true;
             }
 
-            // 结果子节点快捷操作（动画回放、结果曲线、载荷与工况导出）
+            // 结果子节点快捷操作（动画回放、结果曲线、载荷与工况导出；单击本身已打开对应面板，右键仅保留实用快捷动作）
             if (treeType == MxFunctions::Motion_AnimationChildItem || treeType == MxFunctions::Motion_CurveChildItem
                 || treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
             {
-                const auto openResultLeaf = [this, resolvedModelID, treeType, phyID] {
-                    QString targetTab;
-                    if (handleSingleClick(nullptr, nullptr, resolvedModelID, treeType, phyID, targetTab) && !targetTab.isEmpty())
-                        emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(targetTab);
-                };
-                if (treeType == MxFunctions::Motion_AnimationChildItem)
+                if (treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
                 {
-                    addAct("post/animation.png", QStringLiteral("打开动画与柔性云图面板"), openResultLeaf);
-                }
-                else if (treeType == MxFunctions::Motion_CurveChildItem)
-                {
-                    addAct("BrowserTree/motion_curveChildItem.png", QStringLiteral("打开结果曲线面板"), openResultLeaf);
-                }
-                else
-                {
-                    addAct("Motion/mech_electro_export.png", QStringLiteral("打开载荷与工况导出面板"), openResultLeaf);
                     addAct("homepage/daoru3x.png", QStringLiteral("导入特征工况载荷…"), [hub] {
                         hub->openLoadImportPanel();
                         emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("运动结果"));
@@ -1806,15 +1793,16 @@ namespace MxMotionExt
                 }
                 if (phyID >= 0)
                 {
-                    menu->addSeparator();
+                    if (!menu->actions().isEmpty())
+                        menu->addSeparator();
                     addAct("Motion/solve.png", QStringLiteral("重新求解所属方案"), [treeView, phyID] {
                         MotionSolverController::instance()->startSolve(phyID, treeView);
                     });
                 }
-                return true;
+                return !menu->actions().isEmpty();
             }
 
-            // 具体实体子节点右键菜单（编辑、专属动作、重命名、复制、删除；支持多选批量删除）
+            // 具体实体子节点右键菜单（专属动作、重命名、复制、删除；单击即进入编辑面板，不再重复提供无用的“编辑”项）
             const QString fallbackCol = collectionForChildTreeType(treeType);
             if (!fallbackCol.isEmpty() && phyID >= 0)
             {
@@ -1836,15 +1824,14 @@ namespace MxMotionExt
                     return true;
                 }
 
-                addAct("BrowserTree/jiemianshuxing.png", QStringLiteral("编辑…"), [this, resolvedModelID, treeType, phyID] {
-                    QString targetTab;
-                    if (handleSingleClick(nullptr, nullptr, resolvedModelID, treeType, phyID, targetTab) && !targetTab.isEmpty())
-                        emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(targetTab);
-                });
+                const auto addSepIfNeeded = [menu] {
+                    if (!menu->actions().isEmpty() && !menu->actions().back()->isSeparator())
+                        menu->addSeparator();
+                };
 
                 if (treeType == MxFunctions::Motion_ScenarioChildItem)
                 {
-                    menu->addSeparator();
+                    addSepIfNeeded();
                     addAct("Motion/solve.png", QStringLiteral("立即求解"), [treeView, phyID] {
                         MotionSolverController::instance()->startSolve(phyID, treeView);
                     });
@@ -1854,7 +1841,7 @@ namespace MxMotionExt
                 }
                 if (treeType == MxFunctions::Motion_AutoFlexChildItem)
                 {
-                    menu->addSeparator();
+                    addSepIfNeeded();
                     if (auto* md = lookupModelById(resolvedModelID)) {
                         auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
                         if (auto* af = rec.autoFlexes.getData(phyID)) {
@@ -1882,7 +1869,7 @@ namespace MxMotionExt
                 }
                 if (treeType == ExtTree_MnfFlexChild)
                 {
-                    menu->addSeparator();
+                    addSepIfNeeded();
                     if (auto* md = lookupModelById(resolvedModelID)) {
                         auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
                         syncRecordToDocument(md, rec);
@@ -1913,14 +1900,14 @@ namespace MxMotionExt
                 }
                 if (isMultiphysicsCircuitCollection(col))
                 {
-                    menu->addSeparator();
+                    addSepIfNeeded();
                     addAct("Motion/mp_schematic.svg", QStringLiteral("在回路原理图中定位"), [hub, col, phyID] {
                         hub->showMultiphysicsSchematic(false);
                         hub->syncSchematicSelection(col, phyID, true);
                     });
                 }
 
-                menu->addSeparator();
+                addSepIfNeeded();
                 if (treeView)
                 {
                     addAct("BrowserTree/chongminmin.png", QStringLiteral("重命名"), [treeView] {
@@ -4591,6 +4578,11 @@ extern "C" Q_DECL_EXPORT void mxRegisterWorkbenchExtension()
     s_registered = true;
 
     initMotionQrcResources();
+
+    // 多体部件的质量和柔体接口由运动模型诊断，几何部件无需结构截面。
+    MechPreData::mDataStatusManager::setWorkbenchValidation(
+        {MxFunctions::Physical_Part, MxFunctions::Physical_Property},
+        [](QWidget* parent) { MxMotionExt::MotionSolverController::instance()->showDiagnosticsDialog(parent, -1, QString()); });
 
     static MxMotionExt::MotionTreeContributor s_treeContributor;
     static MxMotionExt::MotionWorkbenchModule s_module(&s_treeContributor);

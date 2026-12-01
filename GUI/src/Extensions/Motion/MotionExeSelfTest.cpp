@@ -14,6 +14,7 @@
 #include "NativeMotionDocument.h"
 #include "mMotionAnimationPanel.h"
 #include "mMotionBody.h"
+#include "mMotionBodyPanel.h"
 #include "mMotionJointBasic.h"
 #include "mMotionJointPanel.h"
 #include "mMotionJointSymbolHelper.h"
@@ -1240,6 +1241,181 @@ namespace MxMotionExt
                 std::cout.flush();
                 const bool ok = (callReturnMs < 500 && immediatelyBusy && partCount > 0 && bodyCount > 0 && scenCount > 0 && !seenProgress.empty());
                 std::_Exit(ok ? 0 : 1);
+            });
+            return;
+        }
+
+        const int verifyUiIdx = args.indexOf(QStringLiteral("--verify-ui-fixes"));
+        if (verifyUiIdx >= 0 && verifyUiIdx + 1 < args.size())
+        {
+            const QString targetJson = QFileInfo(args[verifyUiIdx + 1]).absoluteFilePath();
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, targetJson]() {
+                if (mainWindow)
+                {
+                    mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                    mainWindow->showNormal();
+                    mainWindow->resize(1760, 1020);
+                    mainWindow->lower();
+                    pumpEventsMs(250);
+                }
+
+                MotionPanelHub::instance()->importMotionJsonInteractive(targetJson);
+                pumpEventsMs(250);
+
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* md = vm ? vm->getModelData() : nullptr;
+                auto* pre = vm ? vm->getPreRenderWidget() : nullptr;
+                if (!vm || !md || !pre || !md->getMeshData())
+                {
+                    std::cerr << "[VERIFY-UI] FAIL: missing viewport/model" << std::endl;
+                    std::_Exit(1);
+                }
+
+                const int modelId = md->getModelDataID();
+                auto& rec = MotionModelStore::instance().ensure(modelId);
+                const auto bodyIds = rec.bodies.getAllIDs();
+                const auto jointIds = rec.joints.getAllIDs();
+                const auto scenIds = rec.scenarios.getAllIDs();
+                const auto allParts = md->getMeshData()->getAllPartIds();
+                if (bodyIds.empty() || jointIds.empty() || scenIds.empty() || allParts.size() < 2)
+                {
+                    std::cerr << "[VERIFY-UI] FAIL: incomplete model entities" << std::endl;
+                    std::_Exit(1);
+                }
+
+                // 1. 验证树右键菜单无冗余“编辑”项
+                bool hasRedundantEdit = false;
+                for (auto* contributor : MechCommon::preTreeContributors())
+                {
+                    if (!contributor)
+                        continue;
+                    QMenu testMenu;
+                    contributor->buildContextMenu(nullptr, nullptr, &testMenu, modelId,
+                                                  MxFunctions::Motion_MovingBodyChildItem, {bodyIds.front()});
+                    for (QAction* act : testMenu.actions())
+                    {
+                        if (act && act->text().contains(QStringLiteral("编辑")))
+                            hasRedundantEdit = true;
+                    }
+                }
+
+                // 2. 验证树点击运动体打开面板后默认走包围盒拾取集合（质心拾取未抢占），且模拟视口点选/取消部件不崩溃
+                int testBodyId = bodyIds.front();
+                for (int bid : bodyIds)
+                {
+                    auto* b = rec.bodies.getData(bid);
+                    if (b && b->getIsCustomMassProps() && !MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part).empty())
+                    {
+                        testBodyId = bid;
+                        break;
+                    }
+                }
+                MotionPanelHub::instance()->openEditBody(testBodyId);
+                pumpEventsMs(50);
+                const auto initialAssigned = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, testBodyId, MxFunctions::Physical_Part);
+                const auto selAfterTreeOpen = MechPreData::getPreWidgetSelectPartID(pre);
+                const bool treeOpenUsesPartBox = (selAfterTreeOpen.size() == initialAssigned.size() && !selAfterTreeOpen.empty());
+
+                int extraPartId = -1;
+                for (int pid : allParts)
+                {
+                    if (initialAssigned.count(pid) == 0)
+                    {
+                        extraPartId = pid;
+                        break;
+                    }
+                }
+                bool pickNoCrashAndSynced = false;
+                if (extraPartId > 0)
+                {
+                    // 精确模拟视口点选：修改选择容器并发射 UpdatePreWidgetHighlight（内部 emit ReadyToReadContainer -> slot_finishedPick）
+                    MechPreData::addPreWidgetSelectPartID(pre, {extraPartId});
+                    MechPreData::UpdatePreWidgetHighlight(pre);
+                    pumpEventsMs(30);
+                    const auto afterAdd = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, testBodyId, MxFunctions::Physical_Part);
+                    const bool addedOk = (afterAdd.count(extraPartId) > 0);
+
+                    // 再模拟右键取消拾取还原原部件集合
+                    MechPreData::reducePreWidgetSelectPartID(pre, {extraPartId});
+                    MechPreData::UpdatePreWidgetHighlight(pre);
+                    pumpEventsMs(30);
+                    const auto afterRemove = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, testBodyId, MxFunctions::Physical_Part);
+                    pickNoCrashAndSynced = addedOk && (afterRemove.count(extraPartId) == 0);
+                }
+
+                // 3. 测算柔性体面板 <-> 其他面板切换耗时
+                const auto mnfArr = rec.extDoc.collection(QStringLiteral("importedMnfBodies"));
+                const int mnfId = mnfArr.isEmpty() ? -1 : mnfArr.first().toObject().value(QStringLiteral("id")).toInt(-1);
+                MotionPanelHub::instance()->openEditJoint(jointIds.front());
+                pumpEventsMs(50);
+
+                qint64 toMnf1Ms = -1, fromMnf1Ms = -1, toMnf2Ms = -1;
+                if (mnfId >= 0)
+                {
+                    QElapsedTimer t;
+                    t.start();
+                    MotionPanelHub::instance()->openEditExtendedEntity(QStringLiteral("importedMnfBodies"), mnfId);
+                    toMnf1Ms = t.elapsed();
+
+                    t.restart();
+                    MotionPanelHub::instance()->openEditJoint(jointIds.front());
+                    fromMnf1Ms = t.elapsed();
+
+                    t.restart();
+                    MotionPanelHub::instance()->openEditExtendedEntity(QStringLiteral("importedMnfBodies"), mnfId);
+                    toMnf2Ms = t.elapsed();
+                }
+
+                // 4. 求解并测算动画回放面板 <-> 其他面板切换耗时
+                const int scenId = scenIds.front();
+                bool solveDone = false;
+                bool solveOk = false;
+                QMetaObject::Connection conn = QObject::connect(
+                    MotionWorkbenchSignals::instance(), &MotionWorkbenchSignals::solveFinishedSig, mainWindow,
+                    [&](int sid, bool ok) {
+                        if (sid == scenId)
+                        {
+                            solveOk = ok;
+                            solveDone = true;
+                        }
+                    });
+                MotionSolverController::instance()->startSolve(scenId, mainWindow);
+                QElapsedTimer solveWait;
+                solveWait.start();
+                while (!solveDone && solveWait.elapsed() < 45000)
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QObject::disconnect(conn);
+                pumpEventsMs(50);
+
+                QElapsedTimer sw;
+                sw.start();
+                MotionPanelHub::instance()->openEditJoint(jointIds.front());
+                const qint64 fromAnim1Ms = sw.elapsed();
+
+                sw.restart();
+                MotionPanelHub::instance()->openAnimation(scenId);
+                const qint64 toAnimReenterMs = sw.elapsed();
+
+                sw.restart();
+                MotionPanelHub::instance()->openEditJoint(jointIds.front());
+                const qint64 fromAnim2Ms = sw.elapsed();
+
+                std::cout << "[VERIFY-UI] hasRedundantEdit=" << hasRedundantEdit
+                          << " treeOpenUsesPartBox=" << treeOpenUsesPartBox
+                          << " pickNoCrashAndSynced=" << pickNoCrashAndSynced
+                          << " toMnf1Ms=" << toMnf1Ms
+                          << " fromMnf1Ms=" << fromMnf1Ms
+                          << " toMnf2Ms=" << toMnf2Ms
+                          << " solveOk=" << solveOk
+                          << " fromAnim1Ms=" << fromAnim1Ms
+                          << " toAnimReenterMs=" << toAnimReenterMs
+                          << " fromAnim2Ms=" << fromAnim2Ms << std::endl;
+                std::cout.flush();
+
+                const bool allOk = (!hasRedundantEdit && treeOpenUsesPartBox && pickNoCrashAndSynced && solveOk
+                                    && toMnf1Ms < 80 && fromMnf1Ms < 80 && toAnimReenterMs < 80 && fromAnim2Ms < 80);
+                std::_Exit(allOk ? 0 : 1);
             });
             return;
         }

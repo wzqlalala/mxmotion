@@ -151,7 +151,8 @@ namespace MechMainWindow
                 {
                     mGeoSelectData* geoData = new mGeoSelectData();
                     geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-                    render->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+                    render->updateHighLightRender(geoData, HighStyle::PartAABB);
+                    delete geoData;
                 }
             }
             if (auto commonRender = getCVM->getPreRenderWidget()->getCommonShapeRender())
@@ -199,7 +200,8 @@ namespace MechMainWindow
             mGeoSelectData* geoData = new mGeoSelectData();
             const std::set<int> highlightPartIds = mMotionRefMap::getSet(Physical_MotionBody, motionBodyData->getId(), Physical_Part);
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>(highlightPartIds.begin(), highlightPartIds.end()));
-            geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
         }
         else if (getCVM->getPreRenderWidget() && getCVM->getPreRenderWidget()->getHighlightController())
         {
@@ -207,7 +209,8 @@ namespace MechMainWindow
             {
                 mGeoSelectData* geoData = new mGeoSelectData();
                 geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-                render->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+                render->updateHighLightRender(geoData, HighStyle::PartAABB);
+                delete geoData;
             }
         }
 

@@ -5,6 +5,8 @@
 #include "MotionSolverController.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
+#include "NativeMnfPreview.h"
+#include "mMotionFlexBridge.h"
 #include "mMotionRefMap.h"
 
 #include "mCurveWindow.h"
@@ -1161,6 +1163,14 @@ namespace MxMotionExt
                 QString wantName;
             };
 
+            struct PrewarmedMnfPreview
+            {
+                int entityId = -1;
+                QString mnfPath;
+                std::vector<double> referenceNodes;
+                std::vector<int> surfaceTriangles;
+            };
+
             bool readOk = false;
             QString error;
             MotionOcc::NativeMotionDocument imported;
@@ -1168,6 +1178,7 @@ namespace MxMotionExt
             QString candidateStep;
             std::shared_ptr<QTemporaryDir> tmpBrepDir;
             std::vector<StagedPart> stagedParts;
+            std::vector<PrewarmedMnfPreview> prewarmedMnfPreviews;
         };
 
         class MotionJsonReadThread final : public QThread
@@ -1328,6 +1339,42 @@ namespace MxMotionExt
                         }
                     }
                 }
+
+                // 后台顺带预热外部 MNF 柔性体表面网格缓存，使首次点击柔性体树节点亦零磁盘解析卡顿
+                const auto mnfArr = out.imported.collection(QStringLiteral("importedMnfBodies"));
+                for (const auto& mv : mnfArr)
+                {
+                    const QJsonObject mObj = mv.toObject();
+                    const int entId = mObj.value(QStringLiteral("id")).toInt(-1);
+                    const QString mnfRef = mObj.value(QStringLiteral("mnfFile")).toString().trimmed();
+                    if (entId < 0 || mnfRef.isEmpty())
+                        continue;
+                    QString mnfPath = out.imported.assetPath(mnfRef);
+                    if (!QFileInfo::exists(mnfPath))
+                    {
+                        const QString parentMnf = QDir(out.imported.baseDirectory).filePath(QStringLiteral("../") + mnfRef);
+                        if (QFileInfo::exists(parentMnf))
+                            mnfPath = QFileInfo(parentMnf).absoluteFilePath();
+                    }
+                    if (!QFileInfo::exists(mnfPath))
+                        continue;
+                    MotionOcc::RigidFlexResult preview;
+                    QString pErr;
+                    if (!MotionOcc::readMnfModePreview(mnfPath, preview, pErr))
+                        continue;
+                    std::vector<int> srcTris = std::move(preview.surfaceTriangles);
+                    if (srcTris.empty() && mObj.contains(QStringLiteral("fallbackSurfaceTriangles")))
+                    {
+                        for (const auto& tv : mObj.value(QStringLiteral("fallbackSurfaceTriangles")).toArray())
+                            srcTris.push_back(tv.toInt(-1));
+                        MotionOcc::orientSurfaceTrianglesOutward(preview.referenceNodes, srcTris);
+                    }
+                    if (!preview.referenceNodes.empty() && srcTris.size() >= 3)
+                    {
+                        out.prewarmedMnfPreviews.push_back(
+                            {entId, mnfPath, std::move(preview.referenceNodes), std::move(srcTris)});
+                    }
+                }
             }
 
         private:
@@ -1420,6 +1467,12 @@ namespace MxMotionExt
                         QStringLiteral("导入运动数据失败"), warning);
                 }
                 return;
+            }
+
+            for (const auto& pre : job->prewarmedMnfPreviews)
+            {
+                mMotionFlexBridge::cacheMnfSurfacePreview(
+                    curModelId, pre.entityId, pre.mnfPath, pre.referenceNodes, pre.surfaceTriangles);
             }
 
             // 若 .mxmotion 工程携带部件级透明度预设（如透明机匣演示），同步应用到对应部件渲染通道

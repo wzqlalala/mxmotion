@@ -279,12 +279,14 @@ namespace MechMainWindow
             // 3. 将数据反向刷新到界面上让用户看到
             updateUIFromData();
 
-            // 自定义模式激活质心拾取，自动计算模式下控件禁用自动失活
-            activateFirstVisiblePointPicker({ m_cmPicker });
-
-            // 切回"自动计算"后把拾取会话交还部件列表（质心控件已因禁用失活）
+            // 仅切回"自动计算"时质心控件因禁用自动失活并交还部件列表；
+            // 切到"用户自定义"时保留当前部件包围盒拾取，直至用户主动点击质心"模型拾取"按钮
             if (!isCustom)
+            {
+                if (m_cmPicker && m_cmPicker->pickController())
+                    m_cmPicker->pickController()->setPickActive(false);
                 activatePartPick();
+            }
             });
 
         // 4. 质量数值实时同步
@@ -375,22 +377,14 @@ namespace MechMainWindow
 
         updateUIFromData();
 
-        // 先结算质心拾取控件激活态（自动计算模式或折叠框收起时内部 clearAllHighlight 会先清理共享选择容器），
-        // 随后再把已分配部件灌入拾取选择集并刷新高亮，避免被隐藏/禁用态点拾取控件反清掉部件三维高亮
-        activateFirstVisiblePointPicker({ m_cmPicker });
-
-        const bool cmPickActive = (m_cmPicker && m_cmPicker->pickController() && m_cmPicker->pickController()->isPickActive());
-        if (!cmPickActive)
+        // 树节点或外部打开运动体面板时，默认激活“运动体对象”部件列表会话并使用统一的包围盒高亮；
+        // 质心拾取器仅在用户主动点击其“模型拾取”按钮时接管。
+        if (m_cmPicker && m_cmPicker->pickController())
         {
-            const auto assignedSet = mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part);
-            if (assignedSet.empty())
-                clearPartSelection();
-            else
-                highlightPart(std::vector<int>(assignedSet.begin(), assignedSet.end()));
+            m_cmPicker->pickController()->setPickActive(false);
+            m_cmPicker->clearAllHighlight();
         }
-
-        // 按最终会话归属初始化列表激活态可视反馈
-        setPartPickActiveVisual(!cmPickActive);
+        activatePartPick();
     }
 
     //数据对象即将被删除（树删除前调用）：置空编辑指针防悬垂（周期边界同款约定）
@@ -732,7 +726,7 @@ namespace MechMainWindow
 
         void mMotionBodyPanel::slot_finishedPick()
         {
-            if (!getCVM || !m_motionBodyData)
+            if (!isEditing() || !getCVM || !getCVM->getPreRenderWidget() || !getCVM->getModelData() || !m_motionBodyData)
             {
                 return;
             }
@@ -742,63 +736,57 @@ namespace MechMainWindow
             {
                 return;
             }
-            //注意：不能用 getCurrentPickDataType==None 做早退——该类型靠选择容器存量计数
-            //判定，右键取消拾取清空部件后计数为 0 会判成 None，最后一次取消就被吞掉，
-            //映射/列表不同步（截面属性面板 mPropertyPanel 同款无守卫，靠增量比对天然 inert）
+            if (m_inPickSync)
+            {
+                return;
+            }
+            m_inPickSync = true;
+
+            //注意：
+            // 1) 不能用 getCurrentPickDataType==None 做早退——右键取消清空最后一件后计数为 0 会判成 None；
+            // 2) 严禁在此处调用 UpdatePreWidgetHighlight(w)——视口拾取管线已在发射 ReadyToReadContainer 前
+            //    完成高亮刷新，而 UpdatePreWidgetHighlight 内部会再次 emit ReadyToReadContainer，
+            //    导致 slot_finishedPick 无限递归栈溢出崩溃！
             auto& mapRelation = MxMotionExt::mxMotionModel(getCVM->getModelData())->getMapRelationManager();
-            auto partIds = MechPreData::getPreWidgetSelectPartID(getCVM->getPreRenderWidget());
+            const auto partIds = MechPreData::getPreWidgetSelectPartID(getCVM->getPreRenderWidget());
             const int bodyId = m_motionBodyData->getId();
 
-            if (partIds.size() > m_lastPickPartData.size())
+            QSet<int> prevSet;
+            for (int id : m_lastPickPartData)
+                prevSet.insert(id);
+            QSet<int> curSet;
+            for (int id : partIds)
+                curSet.insert(id);
+
+            bool changed = false;
+            for (int id : m_lastPickPartData)
             {
-                // 拾取数据比当前多 → 新增的部分
-                std::vector<int> addedIds;
-                QSet<int> currentSet;
-                for (auto id : m_lastPickPartData)
+                if (!curSet.contains(id))
                 {
-                    currentSet.insert(id);
-                }
-                for (auto& e : partIds)
-                {
-                    if (!currentSet.contains(e))
-                    {
-                        addedIds.push_back(e);
-                        mapRelation.appendMapRelation({ Physical_MotionBody, bodyId }, { Physical_Part, e });
-                    }
-                }
-                if (!addedIds.empty())
-                {
-                    finishPartAssignmentChanged();
+                    mapRelation.deleteMapRelation({ Physical_MotionBody, bodyId }, { Physical_Part, id });
+                    changed = true;
                 }
             }
-            else
+            for (int id : partIds)
             {
-                // 拾取数据比当前少 → 减少的部分
-                std::vector<int> reducedIds;
-                QSet<int> selectedSet;
-                for (auto& e : partIds)
-                    selectedSet.insert(e);
-
-                for (int id : m_lastPickPartData)
+                if (!prevSet.contains(id))
                 {
-                    if (!selectedSet.contains(id))
-                    {
-                        reducedIds.push_back(id);
-                        mapRelation.deleteMapRelation({ Physical_MotionBody, bodyId }, { Physical_Part, id });
-                    }
-                }
-                if (!reducedIds.empty())
-                {
-                    finishPartAssignmentChanged();
+                    mapRelation.appendMapRelation({ Physical_MotionBody, bodyId }, { Physical_Part, id });
+                    changed = true;
                 }
             }
 
             m_lastPickPartData = partIds;
+            if (changed)
+            {
+                finishPartAssignmentChanged();
+                m_lastPickPartData = partIds;
+            }
             if (auto* w = getCVM->getPreRenderWidget())
             {
-                MechPreData::UpdatePreWidgetHighlight(w);
                 w->updatePaint();
             }
+            m_inPickSync = false;
         }
 
         // 拾取会话选择集同步：先断开拾取信号防重入，操作选择集并按标准包围盒高亮，最后重连并更新基准
@@ -937,14 +925,14 @@ namespace MechMainWindow
             {
                 mGeoSelectData* geoData = new mGeoSelectData();
                 geoData->UpdatePickData(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::GeoPart, geoPartIds);
-                geoRender->updateHighLightRender(geoData, mxr::HighStyle::PartALLFeatures);
+                geoRender->updateHighLightRender(geoData, mxr::HighStyle::PartAABB);
                 delete geoData;
             }
             if (!meshPartInfos.empty())
             {
                 MeshSelectMemoryData* meshSel = new MeshSelectMemoryData();
                 meshSel->UpdateSelectDataByType(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::MeshPart, meshPartInfos);
-                meshRender->updateHighLightRender(meshSel, mxr::HighStyle::PartALLFeatures);
+                meshRender->updateHighLightRender(meshSel, mxr::HighStyle::PartAABB);
                 delete meshSel;
             }
             widget->updatePaint();

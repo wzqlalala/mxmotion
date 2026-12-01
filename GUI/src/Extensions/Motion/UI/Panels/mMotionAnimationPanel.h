@@ -170,7 +170,12 @@ namespace MechMainWindow
         const void* m_flexBuiltForResult = nullptr;  //【刚柔耦合】柔体网格是否已为当前结果集建立
         QPointer<MechPreData::mViewportModel> m_activeAnimViewport; //【多模型隔离】当前动画会话绑定的视口模型
         bool m_autoEnabledPartTransparency = false;  //【刚柔耦合】是否由动画面板自动激活了部件半透明渲染模式
+        std::set<int> m_flexHiddenGeoParts;          //【刚柔耦合】通过 GPU 矩阵缩放隐藏的刚体几何部件（免全量 VBO 重打包）
         std::map<int, std::pair<bool, bool>> m_flexSavedPartMasks; //【刚柔耦合】partId→(几何mask,网格mask) 动画前原值
+        const void* m_flexStatsResult = nullptr;     //【刚柔耦合】已缓存全程弹性变形峰值与体积权的结果集指针
+        int m_flexStatsFrameCount = -1;              //【刚柔耦合】已缓存结果帧数指纹
+        double m_flexStatsTotalTime = -1.0;          //【刚柔耦合】已缓存结果总时长指纹
+        int m_flexStatsContourRef = -1;              //【刚柔耦合】已缓存全程弹性峰值的变形参照口径
         std::map<int, double> m_flexMaxElastic;      //【刚柔耦合】bodyId→全程最大弹性变形（图例初值/数字格式选择用）
         std::map<int, QVector<double>> m_flexNodeWeights; //【刚柔耦合】bodyId→节点集总体积权（NX 口径加权拟合用）
         std::map<int, mMotionFlexBridge::FreeModeData> m_flexFreeModes; //【UG 口径】bodyId→自由基模态数据

@@ -496,7 +496,8 @@ namespace MechMainWindow
             // bodyId 无效时仅清空该 key 对应的高亮，不影响其他 key
             mGeoSelectData* geoData = new mGeoSelectData();
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-            geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
             getCVM->getPreRenderWidget()->updatePaint();
             return;
         }
@@ -505,7 +506,8 @@ namespace MechMainWindow
         mGeoSelectData* geoData = new mGeoSelectData();
         auto cSet = mMotionRefMap::getSet(Physical_MotionBody, motionBodyData->getId(), Physical_Part);
         geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>(cSet.begin(), cSet.end()));
-        geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+        geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+        delete geoData;
         getCVM->getPreRenderWidget()->updatePaint();
     }
 
@@ -522,14 +524,16 @@ namespace MechMainWindow
         {
             mGeoSelectData* geoData = new mGeoSelectData();
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-            actionRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            actionRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
         }
         auto baseRender = highlight_controller->getExtraPreGeoHighLightRender(std::string("contactBodyBase"));
         if (baseRender)
         {
             mGeoSelectData* geoData = new mGeoSelectData();
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-            baseRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            baseRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
         }
         getCVM->getPreRenderWidget()->updatePaint();
     }

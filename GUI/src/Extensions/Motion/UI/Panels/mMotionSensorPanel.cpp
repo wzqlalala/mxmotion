@@ -568,7 +568,8 @@ namespace MechMainWindow
             auto hlParts = mMotionRefMap::getSet(Physical_MotionBody, bodyData->getId(), Physical_Part);
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart,
                 std::vector<int>(hlParts.begin(), hlParts.end()));
-            geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
         }
         else
         {

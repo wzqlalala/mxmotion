@@ -1389,7 +1389,8 @@ namespace MechMainWindow
         mGeoSelectData* geoData = new mGeoSelectData();
         const std::set<int> highlightPartIds = mMotionRefMap::getSet(Physical_MotionBody, motionBodyData->getId(), Physical_Part);
         geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>(highlightPartIds.begin(), highlightPartIds.end()));
-        geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+        geoHighLightRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+        delete geoData;
     }
 
     void mMotionSpringPanel::clearBodyHighlights()
@@ -1405,14 +1406,16 @@ namespace MechMainWindow
         {
             mGeoSelectData* geoData = new mGeoSelectData();
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-            bodyIRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            bodyIRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
         }
         auto bodyJRender = highlight_controller->getExtraPreGeoHighLightRender(std::string("springBodyJ"));
         if (bodyJRender)
         {
             mGeoSelectData* geoData = new mGeoSelectData();
             geoData->UpdatePickData(SelectionOperate::ADD, SelectionInfoType::GeoPart, std::vector<int>());
-            bodyJRender->updateHighLightRender(geoData, HighStyle::PartALLFeatures);
+            bodyJRender->updateHighLightRender(geoData, HighStyle::PartAABB);
+            delete geoData;
         }
     }
 
