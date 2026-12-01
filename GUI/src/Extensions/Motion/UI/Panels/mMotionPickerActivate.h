@@ -4,11 +4,163 @@
 
 #include "mPointPickerWidget.h"
 #include "mDirectionSelectorWidget.h"
+#include "mViewportModelManager.h"
+#include "mViewportModel.h"
+#include "mModelData.h"
+#include "mMeshData.h"
+#include "mGeoEngineData.h"
+#include "mGeoEngineServices.h"
 
 #include <QList>
+#include <QVariant>
+#include <cmath>
 
 namespace MechMainWindow
 {
+    /// 为 mPointPickerWidget 注入零异常、支持 Part 质心与 GeoEngine 统一计算的坐标求解器，
+    /// 规避底座默认计算器把 Part ID 误传 CalculateVertexAttr 或未捕获几何引擎异常导致崩溃。
+    inline void installSafePointPickerCalculator(mPointPickerWidget* picker)
+    {
+        if (!picker || picker->property("mxSafeCoordCalcInstalled").toBool())
+            return;
+        picker->setProperty("mxSafeCoordCalcInstalled", true);
+        picker->setCoordinateCalculator(
+            [](const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks) -> QVector3D {
+                if (picks.empty())
+                    return QVector3D();
+                auto* cvm = getCVM;
+                if (!cvm || !cvm->getModelData())
+                    return QVector3D();
+                auto* meshData = cvm->getModelData()->getMeshData();
+                auto* geoMgr = cvm->getModelData()->getGeoEngineDataMgr();
+
+                QVector3D sum(0, 0, 0);
+                int count = 0;
+                const auto accumulate = [&](const QVector3D& p) {
+                    if (std::isfinite(p.x()) && std::isfinite(p.y()) && std::isfinite(p.z()))
+                    {
+                        sum += p;
+                        ++count;
+                    }
+                };
+
+                for (const auto& pair : picks)
+                {
+                    const MxFunctions::PickDataType type = pair.first;
+                    const auto& data = pair.second;
+                    if (data.empty())
+                        continue;
+
+                    try
+                    {
+                        if (type == MxFunctions::PickDataType::Node && meshData)
+                        {
+                            for (const auto& d : data)
+                            {
+                                const QVector3D pos = meshData->getVectorById(d.result_id);
+                                if (!pos.isNull()) accumulate(pos);
+                            }
+                            continue;
+                        }
+                        if (type == MxFunctions::PickDataType::Element && meshData)
+                        {
+                            for (const auto& d : data)
+                            {
+                                const QVector3D pos = meshData->getCentroid(d);
+                                if (!pos.isNull()) accumulate(pos);
+                            }
+                            continue;
+                        }
+                        if (type == MxFunctions::PickDataType::ElementEdge && meshData)
+                        {
+                            for (const auto& d : data)
+                            {
+                                const QVector3D pos1 = meshData->getVectorById(d.result_id);
+                                const QVector3D pos2 = meshData->getVectorById(d.result_id2);
+                                if (!pos1.isNull()) accumulate(pos1);
+                                if (!pos2.isNull()) accumulate(pos2);
+                            }
+                            continue;
+                        }
+                        if (type == MxFunctions::PickDataType::ElementFace && meshData)
+                        {
+                            for (const auto& d : data)
+                            {
+                                QVector3D outVec, pos;
+                                meshData->GetOutVectorByMeshFaceID(d, outVec, pos);
+                                if (!pos.isNull()) accumulate(pos);
+                            }
+                            continue;
+                        }
+
+                        if (!geoMgr)
+                            continue;
+
+                        std::vector<int> ids;
+                        ids.reserve(data.size());
+                        for (const auto& d : data)
+                            if (d.result_id > 0) ids.push_back(d.result_id);
+                        if (ids.empty())
+                            continue;
+
+                        auto calc = geoMgr->engine().geoCalculate();
+                        if (type == MxFunctions::PickDataType::GeoPoint)
+                        {
+                            for (const auto& attr : calc.CalculateVertexAttr(ids))
+                                accumulate(attr.m_coor);
+                        }
+                        else if (type == MxFunctions::PickDataType::GeoEdge)
+                        {
+                            for (const auto& attr : calc.CalculateEdgeAttr(ids))
+                                accumulate(attr.m_coor);
+                        }
+                        else if (type == MxFunctions::PickDataType::GeoFace)
+                        {
+                            for (const auto& attr : calc.CalculateFaceAttr(ids))
+                                accumulate(attr.m_coor);
+                        }
+                        else if (type == MxFunctions::PickDataType::GeoSolid)
+                        {
+                            for (const auto& attr : calc.CalculateSolidAttr(ids))
+                                accumulate(attr.m_coor);
+                        }
+                        else if (type == MxFunctions::PickDataType::Part)
+                        {
+                            for (int id : ids)
+                            {
+                                if (meshData)
+                                {
+                                    const QString partName = meshData->getPartNameByPartId(id);
+                                    if (!partName.isEmpty() && meshData->returnPartType(partName) == 2)
+                                    {
+                                        const QVector3D pos = meshData->getMeshPartCenter(partName);
+                                        if (!pos.isNull())
+                                        {
+                                            accumulate(pos);
+                                            continue;
+                                        }
+                                    }
+                                }
+                                const GeoNeutralData::GeoSolidMass massProps = calc.CalculatePartMass({ id }, 7.85e-6);
+                                if (massProps.mass > 1e-12)
+                                {
+                                    accumulate(massProps.centroid);
+                                }
+                                else
+                                {
+                                    const QVector3D c = calc.getCentroid(id);
+                                    if (!c.isNull()) accumulate(c);
+                                }
+                            }
+                        }
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                return count > 0 ? (sum / static_cast<float>(count)) : QVector3D();
+            });
+    }
     // 注意：Motion面板内严禁调用 mViewportModel::clearPick() 或
     // UpdatePreWidgetHighlight ——后者会 emit ReadyToReadContainer，
     /// 若在拾取信号(coordinateChanged/directionChanged)处理链内触发，
@@ -137,6 +289,7 @@ namespace MechMainWindow
         }
         for (auto* picker : pickers)
         {
+            installSafePointPickerCalculator(picker);
             if (!picker || !picker->pickController())
                 continue;
             if (picker->pickController()->isPickActive())
@@ -159,6 +312,7 @@ namespace MechMainWindow
     {
         for (auto* picker : pickers)
         {
+            installSafePointPickerCalculator(picker);
             if (!picker || !picker->pickController())
                 continue;
             if (!picker->isVisible() || !picker->isEnabled())

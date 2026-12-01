@@ -86,6 +86,8 @@ namespace MechMainWindow
 		*/
 		void disconnectSig();
 
+        MechMotionData::mMotionResultData* refreshLiveResultPointer();
+
         // --- 核心动画渲染逻辑 ---
         void renderCurrentFrame();
         void renderFlexBodies(int frame1Idx, int frame2Idx, double fraction);  //【刚柔耦合】柔体变形网格每帧驱动

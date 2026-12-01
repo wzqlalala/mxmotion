@@ -10,6 +10,7 @@
 #include "NativeMotionTypedPanels.h"
 #include "mMotionFlexBridge.h"
 #include "mMotionJointSymbolHelper.h"
+#include "mMotionPickerActivate.h"
 #include "mMotionRefMap.h"
 
 #include "PickCommonFunction.h"
@@ -2121,10 +2122,12 @@ namespace MxMotionExt
                                 continue;
                             const int jid = j.value("id").toInt(-1);
                             const auto orig = j.value("origin").toObject();
-                            const auto match = MotionOcc::matchMnfInterfaceNodes(
-                                preview, tr, eu, {orig.value("x").toDouble(), orig.value("y").toDouble(), orig.value("z").toDouble()});
-                            if (!match.candidates.empty())
-                                autoBind.insert(QString::number(jid), match.candidates.front().nodeId);
+                            try {
+                                const auto match = MotionOcc::matchMnfInterfaceNodes(
+                                    preview, tr, eu, {orig.value("x").toDouble(), orig.value("y").toDouble(), orig.value("z").toDouble()});
+                                if (!match.candidates.empty())
+                                    autoBind.insert(QString::number(jid), match.candidates.front().nodeId);
+                            } catch (...) {}
                         }
                         next["jointBindings"] = autoBind;
                     }
@@ -2286,6 +2289,7 @@ namespace MxMotionExt
 
         const auto addPointPicker = [&](QFormLayout* target, const QString& key, const QString& title) {
             auto* picker = new MechMainWindow::mPointPickerWidget(title, QStringLiteral("点拾取"), m_bodyContainer);
+            MechMainWindow::installSafePointPickerCalculator(picker);
             picker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
             picker->setCoordinate(readVec3Json(row.value(key)));
             m_pointPickers.append(picker);
@@ -3540,6 +3544,7 @@ namespace MxMotionExt
         manualSec->addRow(useTargetChk);
 
         m_targetPointPicker = new MechMainWindow::mPointPickerWidget(QStringLiteral("力矩转移目标点 (全局 mm)"), QStringLiteral("点拾取"), manualSec);
+        MechMainWindow::installSafePointPickerCalculator(m_targetPointPicker);
         m_targetPointPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
         m_targetPointPicker->setWidgetEnabled(false);
         manualSec->addRow(m_targetPointPicker);

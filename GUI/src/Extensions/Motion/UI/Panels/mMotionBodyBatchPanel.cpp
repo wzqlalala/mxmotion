@@ -184,15 +184,19 @@ namespace MechMainWindow
 
             //质量属性自动计算（面板 performAutoCalculation 同栈引擎调用，数据侧版）：
             //密度缺省 7.85e-6 kg/mm³（钢）；无几何/失败保留默认值不写垃圾
-            const GeoNeutralData::GeoSolidMass geoProps =
-                MxMotionExt::mxMotionModel(modelData)->getGeoEngineDataMgr()->engine()
-                .calcCalculatePartMass({ partId }, 7.85e-6);
-            if (geoProps.mass > 1e-12)
+            if (auto* geoMgr = MxMotionExt::mxMotionModel(modelData)->getGeoEngineDataMgr())
             {
-                body->setMass(geoProps.mass);
-                body->setCenterOfMass(geoProps.centroid);
-                body->setInertia({ geoProps.Ixx, geoProps.Iyy, geoProps.Izz,
-                                   geoProps.Ixy, geoProps.Ixz, geoProps.Iyz });
+                try {
+                    const GeoNeutralData::GeoSolidMass geoProps =
+                        geoMgr->engine().calcCalculatePartMass({ partId }, 7.85e-6);
+                    if (geoProps.mass > 1e-12)
+                    {
+                        body->setMass(geoProps.mass);
+                        body->setCenterOfMass(geoProps.centroid);
+                        body->setInertia({ geoProps.Ixx, geoProps.Iyy, geoProps.Izz,
+                                           geoProps.Ixy, geoProps.Ixz, geoProps.Iyz });
+                    }
+                } catch (...) {}
             }
 
             createdIds.push_back(body->getId());

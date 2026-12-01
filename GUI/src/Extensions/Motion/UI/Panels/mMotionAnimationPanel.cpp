@@ -252,9 +252,26 @@ namespace MechMainWindow
 
         // 速度切换
         connect(m_cmbPlaySpeed, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            Q_UNUSED(index);
             if (m_isPlaying) {
                 onPlayClicked(); // 重新计算定时器间隔并启动
             }
+            });
+
+        // 动画面板处于打开状态时若用户触发重求解（attachResult 会 delete 旧 mMotionResultData），
+        // 必须在信号返回第一时间刷新结果指针与时间轴，彻底杜绝后续定时器/滑块/完成弹窗期间悬垂指针闪退。
+        connect(MxMotionExt::MotionWorkbenchSignals::instance(),
+            &MxMotionExt::MotionWorkbenchSignals::solveFinishedSig,
+            this,
+            [this](int scenId, bool ok) {
+                if (!isEditing() || scenId != m_id)
+                    return;
+                onPauseClicked();
+                if (ok) {
+                    editAnimationPanel(m_id);
+                } else {
+                    refreshLiveResultPointer();
+                }
             });
     }
 
@@ -296,13 +313,7 @@ namespace MechMainWindow
         setEditing(true);
         m_id = id;
         // 1. 从管理器中获取该方案的 Result 数据
-        auto scenario = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<MechMotionData::mMotionScenarioManager>(Physical_MotionScenario).getData(m_id);
-        if (scenario && scenario->hasResult()) {
-            m_motionResultData = scenario->getResult();
-        }
-        else {
-            m_motionResultData = nullptr;
-        }
+        refreshLiveResultPointer();
 
 #ifndef MX_MOTION_OCC_COMPAT
         // 只有所有柔体帧都保存了 MNF 浮动参考系和节点坐标时，才可比较同一口径的局部场（采样首尾帧即可 O(1) 判定，免 5600 帧遍历）。
@@ -378,10 +389,43 @@ namespace MechMainWindow
         }
     }
 
+    MechMotionData::mMotionResultData* mMotionAnimationPanel::refreshLiveResultPointer()
+    {
+        MechMotionData::mMotionResultData* liveResult = nullptr;
+        if (m_id >= 0 && getCVM && getCVM->getModelData())
+        {
+            auto* scenario = MxMotionExt::mxMotionModel(getCVM->getModelData())
+                ->getManager<MechMotionData::mMotionScenarioManager>(Physical_MotionScenario)
+                .getData(m_id);
+            if (scenario && scenario->hasResult())
+                liveResult = scenario->getResult();
+        }
+        if (m_motionResultData != liveResult)
+        {
+            m_motionResultData = liveResult;
+            if (m_flexBuiltForResult && m_flexBuiltForResult != liveResult)
+                m_flexBuiltForResult = nullptr;
+            if (m_flexStatsResult && m_flexStatsResult != liveResult)
+            {
+                m_flexStatsResult = nullptr;
+                m_flexStatsFrameCount = -1;
+                m_flexStatsTotalTime = -1.0;
+                m_flexStatsContourRef = -1;
+                m_flexMaxElastic.clear();
+                m_flexFreeModes.clear();
+                m_flexNodeWeights.clear();
+            }
+        }
+        return m_motionResultData;
+    }
+
     //方案（及其结果对象）即将被删除：置空结果指针防悬垂（方案删除连带 delete 结果）
     void mMotionAnimationPanel::onScenarioDataAboutToBeDestroyed(int id)
     {
         Q_UNUSED(id);  //编辑会话与方案一一对应，方案删除即整体失效
+        m_isPlaying = false;
+        if (m_playTimer)
+            m_playTimer->stop();
         m_motionResultData = nullptr;
         m_flexBuiltForResult = nullptr;
         m_flexStatsResult = nullptr;
@@ -486,6 +530,7 @@ namespace MechMainWindow
 
     void mMotionAnimationPanel::onPlayClicked()
     {
+        refreshLiveResultPointer();
         if (!canPlayResult(m_motionResultData)) return;
 
         double totalTime = m_motionResultData->getTotalTime();
@@ -505,6 +550,7 @@ namespace MechMainWindow
 
     void mMotionAnimationPanel::onPauseClicked()
     {
+        refreshLiveResultPointer();
         m_isPlaying = false;
         m_playTimer->stop();
         m_btnPlay->setEnabled(canPlayResult(m_motionResultData));
@@ -533,6 +579,7 @@ namespace MechMainWindow
 
     void mMotionAnimationPanel::onTimerTick()
     {
+        refreshLiveResultPointer();
         if (!canPlayResult(m_motionResultData)) {
             onPauseClicked();
             return;
@@ -595,6 +642,7 @@ namespace MechMainWindow
 
     void mMotionAnimationPanel::onSliderMoved(int frameIndex)
     {
+        refreshLiveResultPointer();
         if (!m_motionResultData || frameIndex < 0 || frameIndex >= m_motionResultData->getFrameCount()) return;
 
         // 将动画时间同步为该索引对应的物理帧时间
@@ -607,6 +655,7 @@ namespace MechMainWindow
 
     void mMotionAnimationPanel::setCurrentTime(double time)
     {
+        refreshLiveResultPointer();
         if (!m_motionResultData || m_motionResultData->m_frames.empty()) return;
 
         m_currentAnimTime = qBound(m_motionResultData->m_frames.front().m_time, time,
@@ -762,6 +811,7 @@ namespace MechMainWindow
     // ==================== 核心：将数据喂给 OpenGL 渲染引擎 ====================
     void mMotionAnimationPanel::renderCurrentFrame()
     {
+        refreshLiveResultPointer();
         if (!m_motionResultData || m_motionResultData->getFrameCount() == 0) return;
 
         double totalTime = m_motionResultData->getTotalTime();
@@ -783,6 +833,8 @@ namespace MechMainWindow
         if (getCVM->getPreRenderWidget())
             getCVM->getPreRenderWidget()->updatePaint();
 #else
+        if (!getCVM || !getCVM->getModelData() || !getCVM->getPreRenderWidget() || !getCVM->getPreRenderWidget()->getPreRender())
+            return;
 
         // ==========================================
         // 1. 二分查找：当前时间卡在哪两个物理帧之间？
@@ -2221,11 +2273,18 @@ namespace MechMainWindow
             m_foldMarkerTrace->insertRow(row, checkBox);
             m_markerTraceCheckBoxes.push_back(checkBox);
 
-            connect(checkBox, &QCheckBox::toggled, this, [this, scenario, markerId](bool checked) {
+            connect(checkBox, &QCheckBox::toggled, this, [this, markerId](bool checked) {
+                if (!getCVM || !getCVM->getModelData())
+                    return;
+                auto* liveScenario = MxMotionExt::mxMotionModel(getCVM->getModelData())
+                    ->getManager<MechMotionData::mMotionScenarioManager>(Physical_MotionScenario)
+                    .getData(m_id);
+                if (!liveScenario)
+                    return;
                 if (checked)
-                    scenario->addTrackedMarkerId(markerId);
+                    liveScenario->addTrackedMarkerId(markerId);
                 else
-                    scenario->removeTrackedMarkerId(markerId);
+                    liveScenario->removeTrackedMarkerId(markerId);
 
                 rebuildMarkerTraces();
                 });
@@ -2248,6 +2307,8 @@ namespace MechMainWindow
             return;
 
         auto commonShapeRender = getCVM->getPreRenderWidget()->getCommonShapeRender();
+        if (!commonShapeRender)
+            return;
         m_renderedTraceMarkerIds.clear();
         for (int markerId : scenario->getTrackedMarkerIds()) {
             QVector<QVector3D> points;

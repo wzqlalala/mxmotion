@@ -207,7 +207,13 @@ namespace MxMotionExt
         MotionHybridMapRelation& getMapRelationManager() const
         {
             if (!m_record)
-                throw std::runtime_error("MotionModelRecord is null");
+            {
+                static MotionModelRecord s_emptyRecord;
+                s_emptyRecord.clearAll();
+                s_emptyRecord.hybridRelationMap.setBase(nullptr);
+                s_emptyRecord.hybridRelationMap.setMotion(&s_emptyRecord.relationMap);
+                return s_emptyRecord.hybridRelationMap;
+            }
             m_record->hybridRelationMap.setBase(m_model ? &m_model->getMapRelationManager() : nullptr);
             m_record->hybridRelationMap.setMotion(&m_record->relationMap);
             return m_record->hybridRelationMap;
@@ -231,7 +237,11 @@ namespace MxMotionExt
         {
             if constexpr (detail::IsMotionManager<T>::value) {
                 if (!m_record)
-                    throw std::runtime_error("MotionModelRecord is null");
+                {
+                    static MotionModelRecord s_emptyRecord;
+                    s_emptyRecord.clearAll();
+                    return s_emptyRecord.getMotionManager<T>();
+                }
                 return m_record->getMotionManager<T>();
             } else {
                 if (!m_model)

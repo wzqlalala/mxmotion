@@ -129,6 +129,7 @@ namespace MechMainWindow
 
         // 使用通用点坐标拾取控件作为“质心坐标”输入
         m_cmPicker = new mPointPickerWidget(QStringLiteral("质心坐标 (mm)"), QStringLiteral("模型拾取"), this);
+        installSafePointPickerCalculator(m_cmPicker);
         m_cmPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
         m_cmPicker->setWidgetEnabled(false); // 默认禁用，因为默认是”自动计算”
         foldMass->addRow(m_cmPicker);
@@ -352,6 +353,8 @@ namespace MechMainWindow
 
     void mMotionBodyPanel::newMotionBodyPanel()
     {
+        if (!getCVM || !getCVM->getModelData())
+            return;
         setEditing(true);
         connectSig();
 
@@ -366,6 +369,8 @@ namespace MechMainWindow
 
     void mMotionBodyPanel::editMotionBodyPanel(int id)
     {
+        if (!getCVM || !getCVM->getModelData())
+            return;
         setEditing(true);
         m_motionBodyData = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionBodyManager>(Physical_MotionBody).getData(id);
         if (!m_motionBodyData)
@@ -416,26 +421,35 @@ namespace MechMainWindow
         clearPartSelection();  // 退出编辑清空视口拾取选择集，防残留高亮串到下个面板
         clearPartTempHighlight();  // 挂起临时层同样清理（自定义质心模式下存在）
         setPartPickActiveVisual(false);
-        getCVM->getPreRenderWidget()->getCommonShapeRender()->deletePoint("massPoint");
+        if (getCVM && getCVM->getPreRenderWidget())
+        {
+            if (auto commonShape = getCVM->getPreRenderWidget()->getCommonShapeRender())
+                commonShape->deletePoint("massPoint");
+        }
     }
 
     void mMotionBodyPanel::performAutoCalculation() {
-        if (!m_motionBodyData || mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part).empty()) return;
-
+        if (!m_motionBodyData || !getCVM || !getCVM->getModelData())
+            return;
         auto partSet = mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part);
-        //【OCC摘除·引擎化】旧栈 MGeoManager::CalculateGeometricAttr::CalculatePartMass 走 OCC
-        // getSetByPartId（OCC 摘除后恒空壳），返回全 -1 哨兵；与求解线程同栈切几何引擎
-        // calcCalculatePartMass，密度缺省沿用 7.85e-6 kg/mm³（钢）
-        const GeoNeutralData::GeoSolidMass geoProps =
-            MxMotionExt::mxMotionModel(getCVM->getModelData())->getGeoEngineDataMgr()->engine()
-            .calcCalculatePartMass(std::vector<int>(partSet.begin(), partSet.end()), 7.85e-6);
-        if (geoProps.mass <= 1e-12)
-            return; // 无几何或计算失败（-1 哨兵）：保留现有值，不写入垃圾数据
+        if (partSet.empty())
+            return;
+        auto* geoMgr = MxMotionExt::mxMotionModel(getCVM->getModelData())->getGeoEngineDataMgr();
+        if (!geoMgr)
+            return;
 
-        m_motionBodyData->setMass(geoProps.mass);
-        m_motionBodyData->setCenterOfMass(geoProps.centroid);
-        m_motionBodyData->setInertia({ geoProps.Ixx, geoProps.Iyy, geoProps.Izz,
-                                       geoProps.Ixy, geoProps.Ixz, geoProps.Iyz });
+        try {
+            //【OCC摘除·引擎化】与求解线程同栈切几何引擎 calcCalculatePartMass，密度缺省沿用 7.85e-6 kg/mm³（钢）
+            const GeoNeutralData::GeoSolidMass geoProps =
+                geoMgr->engine().calcCalculatePartMass(std::vector<int>(partSet.begin(), partSet.end()), 7.85e-6);
+            if (geoProps.mass <= 1e-12)
+                return; // 无几何或计算失败（-1 哨兵）：保留现有值，不写入垃圾数据
+
+            m_motionBodyData->setMass(geoProps.mass);
+            m_motionBodyData->setCenterOfMass(geoProps.centroid);
+            m_motionBodyData->setInertia({ geoProps.Ixx, geoProps.Iyy, geoProps.Izz,
+                                           geoProps.Ixy, geoProps.Ixz, geoProps.Iyz });
+        } catch (...) {}
     }
 
     // 部件变更后的统一收尾：自动模式重算质量属性 + 全量反显 + 通知树/视口刷新

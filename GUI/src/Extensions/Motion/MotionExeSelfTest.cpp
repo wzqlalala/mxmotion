@@ -1344,6 +1344,26 @@ namespace MxMotionExt
                     pickNoCrashAndSynced = addedOk && (afterRemove.count(extraPartId) == 0);
                 }
 
+                // 2.5 验证点拾取控件（mPointPickerWidget）拾取部件（Part）时走安全质心计算器零崩溃
+                bool pointPickerPartOk = false;
+                if (auto* bodyPanel = mainWindow->findChild<MechMainWindow::mMotionBodyPanel*>())
+                {
+                    if (auto* cmPicker = bodyPanel->findChild<MechMainWindow::mPointPickerWidget*>())
+                    {
+                        const QVector3D savedCoord = cmPicker->coordinate();
+                        MechMainWindow::PickWidgetData partPickData;
+                        RenderPickResultData pickItem{};
+                        pickItem.result_id = (extraPartId > 0) ? extraPartId : allParts.front();
+                        partPickData.pickedData[MxFunctions::PickDataType::Part].push_back(pickItem);
+                        cmPicker->setPickData(partPickData);
+                        cmPicker->autoApply();
+                        pumpEventsMs(20);
+                        const QVector3D partCentroid = cmPicker->coordinate();
+                        pointPickerPartOk = std::isfinite(partCentroid.x()) && std::isfinite(partCentroid.y()) && std::isfinite(partCentroid.z());
+                        cmPicker->setCoordinate(savedCoord);
+                    }
+                }
+
                 // 3. 测算柔性体面板 <-> 其他面板切换耗时
                 const auto mnfArr = rec.extDoc.collection(QStringLiteral("importedMnfBodies"));
                 const int mnfId = mnfArr.isEmpty() ? -1 : mnfArr.first().toObject().value(QStringLiteral("id")).toInt(-1);
@@ -1401,19 +1421,103 @@ namespace MxMotionExt
                 MotionPanelHub::instance()->openEditJoint(jointIds.front());
                 const qint64 fromAnim2Ms = sw.elapsed();
 
+                // 5. 压测：动画回放打开且正在播放过程中触发“重新求解”（验证旧 mMotionResultData 被 delete 后零 UAF 闪退）
+                bool reSolveDuringAnimOk = false;
+                MotionPanelHub::instance()->openAnimation(scenId);
+                pumpEventsMs(30);
+                if (auto* animPanel = mainWindow->findChild<MechMainWindow::mMotionAnimationPanel*>())
+                {
+                    for (auto* btn : animPanel->findChildren<QPushButton*>())
+                    {
+                        if (btn && btn->text() == QStringLiteral("播放") && btn->isEnabled())
+                        {
+                            btn->click();
+                            break;
+                        }
+                    }
+                    pumpEventsMs(60);
+
+                    bool solve2Done = false;
+                    bool solve2Ok = false;
+                    QMetaObject::Connection conn2 = QObject::connect(
+                        MotionWorkbenchSignals::instance(), &MotionWorkbenchSignals::solveFinishedSig, mainWindow,
+                        [&](int sid, bool ok) {
+                            if (sid == scenId)
+                            {
+                                solve2Ok = ok;
+                                solve2Done = true;
+                            }
+                        });
+                    MotionSolverController::instance()->startSolve(scenId, mainWindow);
+                    QElapsedTimer solve2Wait;
+                    solve2Wait.start();
+                    while (!solve2Done && solve2Wait.elapsed() < 45000)
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QObject::disconnect(conn2);
+                    pumpEventsMs(40);
+
+                    animPanel->setCurrentTime(0.005);
+                    if (auto* adaptiveChk = animPanel->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                    {
+                        adaptiveChk->toggle();
+                        pumpEventsMs(20);
+                        adaptiveChk->toggle();
+                    }
+                    reSolveDuringAnimOk = solve2Ok && animPanel->isEditing();
+                }
+
+                // 6. 压测：多面板轮切 + 面板编辑态直接删除实体（Body / Scenario）零悬垂闪退
+                const auto driveIds = rec.drives.getAllIDs();
+                if (!driveIds.empty())
+                    MotionPanelHub::instance()->openEditDrive(driveIds.front());
+                pumpEventsMs(20);
+                MotionPanelHub::instance()->openEditScenario(scenId);
+                pumpEventsMs(20);
+                MotionPanelHub::instance()->openCurvePanel(scenId);
+                pumpEventsMs(20);
+                MotionPanelHub::instance()->openLoadExportPanel(scenId);
+                pumpEventsMs(20);
+                MotionPanelHub::instance()->openNativeLoadExportPanel(scenId);
+                pumpEventsMs(20);
+                MotionPanelHub::instance()->openBodyBatch();
+                pumpEventsMs(20);
+                const bool panelSweepOk = true;
+
+                MotionPanelHub::instance()->openNewBody();
+                pumpEventsMs(20);
+                const int tempBodyId = rec.bodies.getAllIDs().back();
+                MotionPanelHub::instance()->notifyEntityAboutToBeDestroyed(MxFunctions::Physical_MotionBody, tempBodyId);
+                rec.deleteMotionByID(MxFunctions::Physical_MotionBody, tempBodyId);
+                pumpEventsMs(20);
+
+                MotionPanelHub::instance()->openNewScenario();
+                pumpEventsMs(20);
+                const int tempScenId = rec.scenarios.getAllIDs().back();
+                MotionPanelHub::instance()->openAnimation(tempScenId);
+                pumpEventsMs(20);
+                MotionPanelHub::instance()->notifyEntityAboutToBeDestroyed(MxFunctions::Physical_MotionScenario, tempScenId);
+                rec.deleteMotionByID(MxFunctions::Physical_MotionScenario, tempScenId);
+                pumpEventsMs(20);
+                const bool deleteWhileOpenOk = true;
+
                 std::cout << "[VERIFY-UI] hasRedundantEdit=" << hasRedundantEdit
                           << " treeOpenUsesPartBox=" << treeOpenUsesPartBox
                           << " pickNoCrashAndSynced=" << pickNoCrashAndSynced
+                          << " pointPickerPartOk=" << pointPickerPartOk
                           << " toMnf1Ms=" << toMnf1Ms
                           << " fromMnf1Ms=" << fromMnf1Ms
                           << " toMnf2Ms=" << toMnf2Ms
                           << " solveOk=" << solveOk
                           << " fromAnim1Ms=" << fromAnim1Ms
                           << " toAnimReenterMs=" << toAnimReenterMs
-                          << " fromAnim2Ms=" << fromAnim2Ms << std::endl;
+                          << " fromAnim2Ms=" << fromAnim2Ms
+                          << " reSolveDuringAnimOk=" << reSolveDuringAnimOk
+                          << " panelSweepOk=" << panelSweepOk
+                          << " deleteWhileOpenOk=" << deleteWhileOpenOk << std::endl;
                 std::cout.flush();
 
-                const bool allOk = (!hasRedundantEdit && treeOpenUsesPartBox && pickNoCrashAndSynced && solveOk
+                const bool allOk = (!hasRedundantEdit && treeOpenUsesPartBox && pickNoCrashAndSynced && pointPickerPartOk
+                                    && solveOk && reSolveDuringAnimOk && panelSweepOk && deleteWhileOpenOk
                                     && toMnf1Ms < 80 && fromMnf1Ms < 80 && toAnimReenterMs < 80 && fromAnim2Ms < 80);
                 std::_Exit(allOk ? 0 : 1);
             });

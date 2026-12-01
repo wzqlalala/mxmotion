@@ -368,7 +368,12 @@ namespace MxMotionExt
             break;
         case MxFunctions::Physical_MotionScenario:
             if (m_scenarioPanel) m_scenarioPanel->onMotionScenarioDataAboutToBeDestroyed(id);
-            if (m_animationPanel) m_animationPanel->onScenarioDataAboutToBeDestroyed(id);
+            if (m_animationPanel)
+            {
+                if (m_animationPanel->isEditing())
+                    m_animationPanel->uneditAnimationPanel();
+                m_animationPanel->onScenarioDataAboutToBeDestroyed(id);
+            }
             if (m_curvePanel && m_curvePanel->isEditing())
                 m_curvePanel->uneditMotionCurvePanel();
             if (m_loadExportPanel && m_loadExportPanel->isEditing())

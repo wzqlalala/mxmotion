@@ -1174,9 +1174,17 @@ namespace MxMotionExt
             }
             const auto orig = j.value("origin").toObject();
             const std::array<double, 3> pivot{orig.value("x").toDouble(), orig.value("y").toDouble(), orig.value("z").toDouble()};
-            const auto match = MotionOcc::matchMnfInterfaceNodes(preview, tr, eu, pivot);
-            if (!match.candidates.empty())
-                bindings.insert(QString::number(jid), match.candidates.front().nodeId);
+            try {
+                const auto match = MotionOcc::matchMnfInterfaceNodes(preview, tr, eu, pivot);
+                if (!match.candidates.empty())
+                    bindings.insert(QString::number(jid), match.candidates.front().nodeId);
+            } catch (const std::exception& ex) {
+                if (outError) *outError = QString::fromUtf8(ex.what());
+                return -1;
+            } catch (...) {
+                if (outError) *outError = QStringLiteral("MNF 接口节点匹配异常。");
+                return -1;
+            }
         }
 
         const QString storedFileRef = embedMnfAsset(record, id, absPath, preloadedMnfBytes);
@@ -1373,7 +1381,12 @@ namespace MxMotionExt
                     const int jid = j.value("id").toInt();
                     const auto orig = j.value("origin").toObject();
                     const std::array<double, 3> pivot{orig.value("x").toDouble(), orig.value("y").toDouble(), orig.value("z").toDouble()};
-                    const auto match = MotionOcc::matchMnfInterfaceNodes(preview, tr, eu, pivot);
+                    MotionOcc::MnfInterfaceMatch match;
+                    try {
+                        match = MotionOcc::matchMnfInterfaceNodes(preview, tr, eu, pivot);
+                    } catch (...) {
+                        continue;
+                    }
 
                     const int row = table->rowCount();
                     table->insertRow(row);

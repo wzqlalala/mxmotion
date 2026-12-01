@@ -150,6 +150,8 @@ namespace MechMotionData {
         friend QDataStream& operator<<(QDataStream& out, mMotionScenario& mgr);
 
         void attachResult(mMotionResultData* res) {
+            if (m_result == res)
+                return;
             if (m_result) delete m_result;
             m_result = res;
         }
