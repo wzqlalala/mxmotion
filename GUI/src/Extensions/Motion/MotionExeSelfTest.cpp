@@ -2101,7 +2101,7 @@ namespace MxMotionExt
 
             QTimer::singleShot(400, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, shotDir]() {
                 if (setHideDisabledCallback)
-                    setHideDisabledCallback(true);
+                    setHideDisabledCallback(false);
                 if (mainWindow)
                 {
                     mainWindow->showNormal();
@@ -2150,6 +2150,16 @@ namespace MxMotionExt
                     ribbonHost->switchToPage(QStringLiteral("机电液"));
                 hub->openEditExtendedEntity(QStringLiteral("hydraulicComponents"), 7);
                 pumpEventsMs(350);
+                if (auto* infoWin = MechMainWindow::mInfoWindow::getInstance())
+                {
+                    infoWin->setMinimumWidth(360);
+                    for (QWidget* w = infoWin->parentWidget(); w && w != mainWindow; w = w->parentWidget())
+                    {
+                        if (w->width() > 0 && w->width() < 360)
+                            w->setMinimumWidth(360);
+                    }
+                    pumpEventsMs(250);
+                }
 
                 saveShot(mxr::Perspective::Front, shotDir + QStringLiteral("/servo-valve.png"));
                 saveShot(mxr::Perspective::ISO1, QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/gear-rack-iso-verify.png"));
