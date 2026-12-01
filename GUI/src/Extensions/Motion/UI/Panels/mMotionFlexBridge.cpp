@@ -206,14 +206,29 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
             continue;
         }
 
-        // 单个部件内部历史重剖残留碎片自愈（保留最新最大单元 ID 连通分量，同时不影响多部件合并）
+        // 单个部件内部历史重剖残留碎片自愈：若部件本身包含 K 个三维几何体（Compound 多实体单部件），
+        // 则保留最新最大单元 ID 的前 K 个连通分量，避免把合法多实体部件的子实体误判为残留网格剔除
+        int expectedSolids = 1;
+        try {
+            GeoServer::mGeoEngineHandle* geoEngine =
+                (modelData && modelData->getGeoEngineDataMgr()) ? &modelData->getGeoEngineDataMgr()->engine() : nullptr;
+            const auto ids3D = geoEngine
+                ? geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3)
+                : getGEOServer.geoCalculate().getAllGeoIDByPart(pid, 3);
+            if (!ids3D.empty())
+                expectedSolids = static_cast<int>(ids3D.size());
+        } catch (...) {
+        }
+
         const int nT = (int)pTets.size() / 4;
         std::vector<int> comp(nT, -1);
         std::vector<std::vector<int>> nodeTets((int)pCoords.size() / 3);
         for (int t = 0; t < nT; ++t)
             for (int k = 0; k < 4; ++k)
                 nodeTets[pTets[4 * t + k]].push_back(t);
-        int bestComp = -1, bestMaxEid = -1, bestSize = 0, nComp = 0;
+        struct CompInfo { int id = 0; int maxEid = -1; int size = 0; };
+        std::vector<CompInfo> comps;
+        int nComp = 0;
         for (int t = 0; t < nT; ++t) {
             if (comp[t] != -1)
                 continue;
@@ -230,20 +245,28 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
                     for (int nb : nodeTets[pTets[4 * cur + k]])
                         if (comp[nb] == -1) { comp[nb] = nComp; stack.push_back(nb); }
             }
-            if (maxEid > bestMaxEid || (maxEid == bestMaxEid && size > bestSize)) {
-                bestMaxEid = maxEid;
-                bestSize = size;
-                bestComp = nComp;
-            }
+            comps.push_back({ nComp, maxEid, size });
             ++nComp;
         }
-        if (nComp > 1) {
-            emitLog(QString("  [柔性体] 部件 %1 检测到 %2 个不连通网格片段：保留最新网格 %3 单元，剔除 %4 个残留单元")
-                    .arg(pid).arg(nComp).arg(bestSize).arg(nT - bestSize));
+        const int keepCompCount = std::min(nComp, std::max(1, expectedSolids));
+        std::vector<uint8_t> keepComp(static_cast<size_t>(nComp), 1);
+        if (nComp > keepCompCount) {
+            std::sort(comps.begin(), comps.end(), [](const CompInfo& a, const CompInfo& b) {
+                if (a.maxEid != b.maxEid) return a.maxEid > b.maxEid;
+                return a.size > b.size;
+            });
+            std::fill(keepComp.begin(), keepComp.end(), 0);
+            int keptElems = 0;
+            for (int ci = 0; ci < keepCompCount; ++ci) {
+                keepComp[static_cast<size_t>(comps[static_cast<size_t>(ci)].id)] = 1;
+                keptElems += comps[static_cast<size_t>(ci)].size;
+            }
+            emitLog(QString("  [柔性体] 部件 %1（含 %2 个三维体）检测到 %3 个不连通网格片段：保留最新网格 %4 单元，剔除 %5 个残留单元")
+                    .arg(pid).arg(expectedSolids).arg(nComp).arg(keptElems).arg(nT - keptElems));
         }
 
         for (int t = 0; t < nT; ++t) {
-            if (nComp > 1 && comp[t] != bestComp)
+            if (!keepComp[static_cast<size_t>(comp[t])])
                 continue;
             int mergedLocal[4] = { -1, -1, -1, -1 };
             for (int k = 0; k < 4; ++k) {
@@ -696,19 +719,41 @@ namespace {
                                     double elementSize,
                                     const std::function<void(const QString&)>& emitLog)
     {
-        entity->resetPreMeshSize(3, MAX_LC);
-        const bool standard = (elementSize > 0.0 && elementSize <= 45.0);
-        if (standard) {
-            entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
-            entity->setPreMeshSize(3, elementSize);
-        } else {
-            entity->setMeshPattern(MeshEntity::MeshPattern::AUTOMATED_MESHING);
-        }
+        const bool standard = (elementSize > 0.0 && elementSize < 1.0e8 && std::isfinite(elementSize));
+        entity->setMeshPattern(standard ? MeshEntity::MeshPattern::STANDRAD_MESHING
+                                        : MeshEntity::MeshPattern::AUTOMATED_MESHING);
 
         GeoServer::mGeoEngineHandle* geoEngine =
             (modelData && modelData->getGeoEngineDataMgr()) ? &modelData->getGeoEngineDataMgr()->engine() : nullptr;
+
+        // 仅对本次目标柔体所属的 3D 实体设置剖分尺寸，严禁调用全局 setPreMeshSize(3, ...) 遍历全机数百个无关部件！
+        const std::set<int> targetSolids = collectSolidGeoIdsForParts(modelData, partIds);
+        if (standard) {
+            for (int sid : targetSolids) {
+                auto itS = entity->m_idToGSolid.find(sid);
+                if (itS != entity->m_idToGSolid.end() && itS->second)
+                    MeshEntity::setPreMeshSizeOnGeoSolid(itS->second, elementSize, true);
+            }
+        }
         if (!geoEngine)
             return;
+
+        // 多几何体大小悬殊时同步参考 MeshEntity 单体默认推荐尺寸，细小附体按各自几何实体尺度加密
+        std::map<int, double> solidRecommended;
+        if (targetSolids.size() > 1) {
+            try {
+                std::vector<int> solidVec(targetSolids.begin(), targetSolids.end());
+                std::vector<double> defSizes;
+                bool sizeDiff = false;
+                entity->calculateDefaultMeshsizeBaseAttributeForSolidMesh(solidVec, defSizes, sizeDiff);
+                if (sizeDiff && defSizes.size() == solidVec.size()) {
+                    for (std::size_t k = 0; k < solidVec.size(); ++k)
+                        if (defSizes[k] > 1e-3 && std::isfinite(defSizes[k]))
+                            solidRecommended[solidVec[k]] = defSizes[k];
+                }
+            } catch (...) {
+            }
+        }
 
         for (int partId : partIds) {
             try {
@@ -727,18 +772,24 @@ namespace {
                 // 细销轴/薄壁件自适应限幅：最小厚度方向至少保证 ~3 个单元尺度，杜绝圆柱销表面三角网格自交重叠导致三维剖分 0 单元
                 const double safeMaxForPart = std::max(std::max(0.4, 0.03 * dims[2]), 0.34 * dims[0]);
                 const double baseSize = standard ? elementSize : std::max(1.0, 0.12 * dims[2]);
-                if (safeMaxForPart < baseSize - 1e-6) {
-                    if (!standard)
-                        entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
-                    for (int sid : solidIds) {
+                double minApplied = baseSize;
+                for (int sid : solidIds) {
+                    double sidTarget = safeMaxForPart;
+                    auto itRec = solidRecommended.find(sid);
+                    if (itRec != solidRecommended.end())
+                        sidTarget = std::min(sidTarget, std::max({0.4, 0.02 * dims[2], itRec->second}));
+                    if (sidTarget < baseSize - 1e-6) {
+                        if (!standard)
+                            entity->setMeshPattern(MeshEntity::MeshPattern::STANDRAD_MESHING);
                         auto itS = entity->m_idToGSolid.find(sid);
                         if (itS != entity->m_idToGSolid.end() && itS->second)
-                            MeshEntity::setPreMeshSizeOnGeoSolid(itS->second, safeMaxForPart, true);
+                            MeshEntity::setPreMeshSizeOnGeoSolid(itS->second, sidTarget, true);
+                        minApplied = std::min(minApplied, sidTarget);
                     }
-                    if (emitLog) {
-                        emitLog(QStringLiteral("  [柔性体] 细小部件 %1（最小尺度 %2 mm）自动加密局部剖分尺寸至 %3 mm")
-                                    .arg(partId).arg(dims[0], 0, 'f', 2).arg(safeMaxForPart, 0, 'f', 2));
-                    }
+                }
+                if (minApplied < baseSize - 1e-6 && emitLog) {
+                    emitLog(QStringLiteral("  [柔性体] 细小部件 %1（最小尺度 %2 mm）自动加密局部剖分尺寸至 %3 mm")
+                                .arg(partId).arg(dims[0], 0, 'f', 2).arg(minApplied, 0, 'f', 2));
                 }
             } catch (...) {
             }
@@ -1583,21 +1634,106 @@ std::vector<FlexInput> collectFlexInputs(motion::MotionSystem* sys, MechModelDat
     return result;
 }
 
+double recommendBodyElementSize(MechModelData::mModelData* modelData, int bodyId)
+{
+    if (!modelData || bodyId < 0)
+        return 5.0;
+
+    auto& relMgr = MxMotionExt::mxMotionModel(modelData)->getMapRelationManager();
+    std::set<int> partIds = relMgr.getMapRelation<std::set<int>>({ Physical_MotionBody, bodyId }, Physical_Part, MapRelation_None);
+    if (partIds.empty()) {
+        const auto& rec = MxMotionExt::mxMotionRecord(modelData);
+        for (int pid : rec.extDoc.bodyPartBindings.value(bodyId))
+            if (pid > 0) partIds.insert(pid);
+    }
+    if (partIds.empty())
+        return 5.0;
+
+    // 1. 先求目标运动体整体包围盒对角线尺度，避免大型带细孔航空/车辆构件被细孔特征拉到百万单元级微米网格
+    double bboxDiag = 0.0;
+    try {
+        GeoServer::mGeoEngineHandle* geoEngine =
+            modelData->getGeoEngineDataMgr() ? &modelData->getGeoEngineDataMgr()->engine() : nullptr;
+        if (geoEngine) {
+            double minX = 1e300, minY = 1e300, minZ = 1e300;
+            double maxX = -1e300, maxY = -1e300, maxZ = -1e300;
+            bool anyBox = false;
+            for (int pid : partIds) {
+                const auto bb = geoEngine->geoCalculate().getBoundingBox(pid);
+                if (!std::isfinite(bb.first.x()) || !std::isfinite(bb.second.x()))
+                    continue;
+                minX = std::min({minX, double(bb.first.x()), double(bb.second.x())});
+                minY = std::min({minY, double(bb.first.y()), double(bb.second.y())});
+                minZ = std::min({minZ, double(bb.first.z()), double(bb.second.z())});
+                maxX = std::max({maxX, double(bb.first.x()), double(bb.second.x())});
+                maxY = std::max({maxY, double(bb.first.y()), double(bb.second.y())});
+                maxZ = std::max({maxZ, double(bb.first.z()), double(bb.second.z())});
+                anyBox = true;
+            }
+            if (anyBox) {
+                const double d = std::hypot(maxX - minX, std::hypot(maxY - minY, maxZ - minZ));
+                if (d > 1e-3 && std::isfinite(d))
+                    bboxDiag = d;
+            }
+        }
+    } catch (...) {
+    }
+
+    // 2. 与体网格剖分面板（mSolidMeshPanel）对齐，调用 MeshEntity::calculateDefaultMeshsizeBaseAttributeForSolidMesh
+    double computed = 0.0;
+    try {
+        if (mMeshData* meshData = modelData->getMeshData()) {
+            if (MeshEntity* entity = meshData->getMeshEntity()) {
+                const std::set<int> solidIds = collectSolidGeoIdsForParts(modelData, partIds);
+                if (!solidIds.empty()) {
+                    std::vector<int> solidVec(solidIds.begin(), solidIds.end());
+                    std::vector<double> defaultSizes;
+                    bool sizeDiff = false;
+                    const double base = entity->calculateDefaultMeshsizeBaseAttributeForSolidMesh(solidVec, defaultSizes, sizeDiff);
+                    if (sizeDiff && !defaultSizes.empty()) {
+                        double maxSolid = 0.0;
+                        for (double s : defaultSizes)
+                            if (std::isfinite(s) && s > maxSolid) maxSolid = s;
+                        if (maxSolid > 1e-3)
+                            computed = maxSolid;
+                    }
+                    if (!(computed > 1e-3) && std::isfinite(base) && base > 1e-3)
+                        computed = base;
+                }
+            }
+        }
+    } catch (...) {
+    }
+
+    if (bboxDiag > 1e-3) {
+        if (!(computed > 1e-3))
+            computed = std::max(0.5, 0.055 * bboxDiag);
+        else
+            computed = std::clamp(computed, std::max(0.4, 0.04 * bboxDiag), std::max(1.0, 0.15 * bboxDiag));
+    }
+
+    if (!(computed > 1e-3) || !std::isfinite(computed))
+        return 5.0;
+    // 与体网格剖分面板一致保留小数点后 5 位精度
+    const double rounded = QString::number(computed, 'f', 5).toDouble();
+    return rounded > 1e-3 ? rounded : computed;
+}
+
 FlexOutput buildOne(motion::MotionSystem& sys, const FlexInput& in)
 {
     motion::modal::MotionFlexBodyParams P;
     P.node_coords = in.nodeCoords;
     P.attach_groups = in.attachGroups;
 
-    // 自动附着：每个运动副作用点收容差内节点成组（容差=连接半径>0，否则自动=3×平均单元边长）
+    // 自动附着：connectionRadius > 0 时严格按用户半径收组；connectionRadius <= 0（默认 0）时自动搜寻最近节点簇
     if (!in.autoAttachPositions.empty()) {
-        double tol = in.connectionRadius;
-        if (tol <= 0) {
-            // 平均单元边长（采样前 200 个四面体）
-            double sum = 0; int cnt = 0;
+        double avgEdge = 5.0;
+        {
+            double sum = 0.0;
+            int cnt = 0;
             const auto& c = in.nodeCoords;
             const int nT = (int)in.tetIds.size() / 4;
-            for (int t = 0; t < nT && t < 200; ++t) {
+            for (int t = 0; t < nT && t < 400; ++t) {
                 const int n0 = in.tetIds[4 * t];
                 for (int k = 1; k < 4; ++k) {
                     const int nk = in.tetIds[4 * t + k];
@@ -1606,29 +1742,51 @@ FlexOutput buildOne(motion::MotionSystem& sys, const FlexInput& in)
                     ++cnt;
                 }
             }
-            tol = cnt > 0 ? 3.0 * sum / cnt : 0.0;
+            if (cnt > 0) avgEdge = sum / cnt;
         }
         const int nNodes = (int)(in.nodeCoords.size() / 3);
+        const bool manualRad = (in.connectionRadius > 0.0);
         for (size_t a = 0; a + 2 < in.autoAttachPositions.size(); a += 3) {
             std::vector<int> group;
             const double ax = in.autoAttachPositions[a], ay = in.autoAttachPositions[a + 1], az = in.autoAttachPositions[a + 2];
-            for (int i = 0; i < nNodes; ++i) {
-                const double dx = in.nodeCoords[3 * i] - ax, dy = in.nodeCoords[3 * i + 1] - ay, dz = in.nodeCoords[3 * i + 2] - az;
-                if (dx * dx + dy * dy + dz * dz <= tol * tol)
-                    group.push_back(i);
+            if (manualRad) {
+                const double tol2 = in.connectionRadius * in.connectionRadius;
+                for (int i = 0; i < nNodes; ++i) {
+                    const double dx = in.nodeCoords[3 * i] - ax, dy = in.nodeCoords[3 * i + 1] - ay, dz = in.nodeCoords[3 * i + 2] - az;
+                    if (dx * dx + dy * dy + dz * dz <= tol2)
+                        group.push_back(i);
+                }
+                if ((int)group.size() > 16) {
+                    std::sort(group.begin(), group.end(), [&](int lhs, int rhs) {
+                        const double dl = (in.nodeCoords[3*lhs]-ax)*(in.nodeCoords[3*lhs]-ax) + (in.nodeCoords[3*lhs+1]-ay)*(in.nodeCoords[3*lhs+1]-ay) + (in.nodeCoords[3*lhs+2]-az)*(in.nodeCoords[3*lhs+2]-az);
+                        const double dr = (in.nodeCoords[3*rhs]-ax)*(in.nodeCoords[3*rhs]-ax) + (in.nodeCoords[3*rhs+1]-ay)*(in.nodeCoords[3*rhs+1]-ay) + (in.nodeCoords[3*rhs+2]-az)*(in.nodeCoords[3*rhs+2]-az);
+                        return dl < dr;
+                    });
+                    group.resize(16);
+                }
+            } else if (nNodes > 0) {
+                std::vector<std::pair<double, int>> sorted;
+                sorted.reserve(static_cast<size_t>(nNodes));
+                for (int i = 0; i < nNodes; ++i) {
+                    const double d = std::hypot(in.nodeCoords[3 * i] - ax, in.nodeCoords[3 * i + 1] - ay, in.nodeCoords[3 * i + 2] - az);
+                    sorted.emplace_back(d, i);
+                }
+                std::sort(sorted.begin(), sorted.end());
+                const double dMin = sorted.front().first;
+                const double autoBand = std::max({dMin + 2.0 * avgEdge, 1.35 * dMin, 3.0 * avgEdge});
+                const size_t minTarget = std::min<size_t>(8, sorted.size());
+                const size_t maxTarget = std::min<size_t>(16, sorted.size());
+                for (size_t k = 0; k < sorted.size() && group.size() < maxTarget; ++k) {
+                    if (sorted[k].first <= autoBand || group.size() < minTarget)
+                        group.push_back(sorted[k].second);
+                    else
+                        break;
+                }
             }
-            //【护栏】组罩住大半网格 = 结构被整体焊死（模态空间坍缩）：
-            // 按距作用点排序，只取最近 min(32, nNodes/2) 个
-            if ((int)group.size() > 16) {  // CB 夹持基修正后不再病态；仍限规模防过约束
-                std::sort(group.begin(), group.end(), [&](int lhs, int rhs) {
-                    const double dl = (in.nodeCoords[3*lhs]-ax)*(in.nodeCoords[3*lhs]-ax) + (in.nodeCoords[3*lhs+1]-ay)*(in.nodeCoords[3*lhs+1]-ay) + (in.nodeCoords[3*lhs+2]-az)*(in.nodeCoords[3*lhs+2]-az);
-                    const double dr = (in.nodeCoords[3*rhs]-ax)*(in.nodeCoords[3*rhs]-ax) + (in.nodeCoords[3*rhs+1]-ay)*(in.nodeCoords[3*rhs+1]-ay) + (in.nodeCoords[3*rhs+2]-az)*(in.nodeCoords[3*rhs+2]-az);
-                    return dl < dr;
-                });
-                group.resize(16);
-            }
-            if (!group.empty())
+            if (!group.empty()) {
+                std::sort(group.begin(), group.end());
                 P.attach_groups.push_back(std::move(group));
+            }
         }
     }
 

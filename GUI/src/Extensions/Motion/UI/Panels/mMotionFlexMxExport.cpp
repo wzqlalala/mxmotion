@@ -134,20 +134,24 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
         nextMaster = std::max(nextMaster, nodeId(i));
     ++nextMaster;
     std::set<int> claimedSlaves;
-    for (const auto& rawGroup : in.attachGroups)
-        for (int local : rawGroup)
-            if (local >= 0 && local < nNodes)
-                claimedSlaves.insert(local);
-
     const size_t nJointPos = in.autoAttachPositions.size() / 3;
     std::vector<bool> jointClaimed(nJointPos, false);
 
-    for (const auto& rawGroup : in.attachGroups) {
+    for (size_t gi = 0; gi < in.attachGroups.size(); ++gi) {
+        const auto& rawGroup = in.attachGroups[gi];
         std::vector<int> group;
         group.reserve(rawGroup.size());
-        for (int local : rawGroup)
-            if (local >= 0 && local < nNodes)
+        for (int local : rawGroup) {
+            if (local >= 0 && local < nNodes && !claimedSlaves.count(local)) {
                 group.push_back(local);
+                claimedSlaves.insert(local);
+            }
+        }
+        if (group.empty()) {
+            for (int local : rawGroup)
+                if (local >= 0 && local < nNodes)
+                    group.push_back(local);
+        }
         if (group.empty())
             continue;
         MasterRec m;
@@ -166,25 +170,33 @@ static bool writeMx(const mMotionFlexBridge::FlexInput& in, const QString& mxPat
             const double dz = in.nodeCoords[3 * local + 2] - m.z;
             maxSpan2 = std::max(maxSpan2, dx * dx + dy * dy + dz * dz);
         }
-        double bestJointD2 = std::max(4.0 * maxSpan2, 30.0 * 30.0);
-        size_t bestJointK = nJointPos;
-        for (size_t k = 0; k < nJointPos; ++k) {
-            if (jointClaimed[k])
-                continue;
-            const double dx = in.autoAttachPositions[3 * k] - m.x;
-            const double dy = in.autoAttachPositions[3 * k + 1] - m.y;
-            const double dz = in.autoAttachPositions[3 * k + 2] - m.z;
-            const double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 <= bestJointD2) {
-                bestJointD2 = d2;
-                bestJointK = k;
+        if (in.attachGroups.size() == nJointPos && gi < nJointPos && !jointClaimed[gi]) {
+            // 由运动副作用点顺序一一生成的附着组：主节点精确对齐原运动副铰点（含大内径筒孔与偏置耳座）
+            jointClaimed[gi] = true;
+            m.x = in.autoAttachPositions[3 * gi];
+            m.y = in.autoAttachPositions[3 * gi + 1];
+            m.z = in.autoAttachPositions[3 * gi + 2];
+        } else {
+            double bestJointD2 = std::max(16.0 * maxSpan2, 500.0 * 500.0);
+            size_t bestJointK = nJointPos;
+            for (size_t k = 0; k < nJointPos; ++k) {
+                if (jointClaimed[k])
+                    continue;
+                const double dx = in.autoAttachPositions[3 * k] - m.x;
+                const double dy = in.autoAttachPositions[3 * k + 1] - m.y;
+                const double dz = in.autoAttachPositions[3 * k + 2] - m.z;
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 <= bestJointD2) {
+                    bestJointD2 = d2;
+                    bestJointK = k;
+                }
             }
-        }
-        if (bestJointK < nJointPos) {
-            jointClaimed[bestJointK] = true;
-            m.x = in.autoAttachPositions[3 * bestJointK];
-            m.y = in.autoAttachPositions[3 * bestJointK + 1];
-            m.z = in.autoAttachPositions[3 * bestJointK + 2];
+            if (bestJointK < nJointPos) {
+                jointClaimed[bestJointK] = true;
+                m.x = in.autoAttachPositions[3 * bestJointK];
+                m.y = in.autoAttachPositions[3 * bestJointK + 1];
+                m.z = in.autoAttachPositions[3 * bestJointK + 2];
+            }
         }
         if (supplementSmallGroups && group.size() < 4 && nNodes >= 4) {
             std::vector<std::pair<double, int>> cands;

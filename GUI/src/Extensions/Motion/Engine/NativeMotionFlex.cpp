@@ -210,49 +210,165 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
 
 std::vector<std::vector<int>> resolveFlexAttachmentGroups(const NativeFlexGeometry& source, QStringList& attachmentDiagnostics)
 {
-    auto groups=source.attachGroups;
-    double radius=source.definition.value("connectionRadius").toDouble();
-    if(radius<=0){
-        double total=0;int count=0;
-        for(std::size_t t=0;t+3<source.tetrahedra.size()&&t<800;t+=4){
-            const int a=source.tetrahedra[t];
-            for(int k=1;k<4;++k){const int b=source.tetrahedra[t+k];
-                total+=std::hypot(source.nodes[3*a]-source.nodes[3*b],source.nodes[3*a+1]-source.nodes[3*b+1],source.nodes[3*a+2]-source.nodes[3*b+2]);++count;}
-        }
-        radius=count?3*total/count:0;
-    }
-    for(std::size_t a=0;a+2<source.attachPositions.size();a+=3){
-        std::vector<std::pair<double,int>> nearest;
-        int withinRadius=0;
-        for(std::size_t i=0;i<source.nodes.size()/3;++i){
-            const double d=std::hypot(source.nodes[3*i]-source.attachPositions[a],source.nodes[3*i+1]-source.attachPositions[a+1],source.nodes[3*i+2]-source.attachPositions[a+2]);
-            if(d<=radius)++withinRadius;
-            if(source.independentInterfaces){
-                bool belongs=true;
-                for(std::size_t other=0;other+2<source.attachPositions.size();other+=3){
-                    if(other==a)continue;
-                    const double competing=std::hypot(source.nodes[3*i]-source.attachPositions[other],source.nodes[3*i+1]-source.attachPositions[other+1],source.nodes[3*i+2]-source.attachPositions[other+2]);
-                    // Equidistant internal nodes stay flexible. They must
-                    // not be welded to either of two distinct rigid ports.
-                    if(competing<=d+1e-10){belongs=false;break;}
-                }
-                if(!belongs)continue;
+    auto groups = source.attachGroups;
+    const double rawRadius = source.definition.value("connectionRadius").toDouble(0.0);
+    const bool manualRadius = (rawRadius > 0.0);
+    const std::size_t nNodes = source.nodes.size() / 3;
+
+    double avgEdge = 0.0;
+    {
+        double total = 0.0;
+        int count = 0;
+        for (std::size_t t = 0; t + 3 < source.tetrahedra.size() && t < 1600; t += 4) {
+            const int a = source.tetrahedra[t];
+            for (int k = 1; k < 4; ++k) {
+                const int b = source.tetrahedra[t + k];
+                total += std::hypot(source.nodes[3 * a] - source.nodes[3 * b],
+                                    source.nodes[3 * a + 1] - source.nodes[3 * b + 1],
+                                    source.nodes[3 * a + 2] - source.nodes[3 * b + 2]);
+                ++count;
             }
-            if(d<=radius)nearest.emplace_back(d,static_cast<int>(i));
         }
-        if(nearest.empty()){
-            if(!source.attachGroups.empty())continue;
-            throw std::runtime_error(QStringLiteral("柔性体 %1 的运动副作用点附近没有附着网格节点，请增大 connectionRadius 或显式指定 attachGroups。").arg(source.id).toStdString());
+        avgEdge = count > 0 ? (total / count) : 5.0;
+    }
+
+    const auto has3dSpan = [&](const std::vector<int>& idxs) -> bool {
+        if (idxs.size() < 3) return false;
+        const double ox = source.nodes[3 * idxs[0]], oy = source.nodes[3 * idxs[0] + 1], oz = source.nodes[3 * idxs[0] + 2];
+        double span2 = 0.0, area2 = 0.0;
+        for (std::size_t i = 1; i < idxs.size(); ++i) {
+            const double ax = source.nodes[3 * idxs[i]] - ox;
+            const double ay = source.nodes[3 * idxs[i] + 1] - oy;
+            const double az = source.nodes[3 * idxs[i] + 2] - oz;
+            span2 = std::max(span2, ax * ax + ay * ay + az * az);
+            for (std::size_t j = 1; j < i; ++j) {
+                const double bx = source.nodes[3 * idxs[j]] - ox;
+                const double by = source.nodes[3 * idxs[j] + 1] - oy;
+                const double bz = source.nodes[3 * idxs[j] + 2] - oz;
+                const double cx = ay * bz - az * by;
+                const double cy = az * bx - ax * bz;
+                const double cz = ax * by - ay * bx;
+                area2 = std::max(area2, cx * cx + cy * cy + cz * cz);
+            }
         }
-        const auto partitioned=nearest.size();
-        std::sort(nearest.begin(),nearest.end());if(nearest.size()>16)nearest.resize(16);
-        attachmentDiagnostics.append(QStringLiteral("自动接口 %1：半径 %2 mm 内 %3 个候选，%4 后 %5 个，实际保留最近的 %6 个节点（上限 16）。")
-            .arg(a/3+1).arg(radius,0,'g',8).arg(withinRadius)
-            .arg(source.independentInterfaces?QStringLiteral("独立接口距离分区，等距节点留作自由节点"):QStringLiteral("距离筛选"))
-            .arg(partitioned).arg(nearest.size()));
-        std::vector<int> group;for(const auto& item:nearest)group.push_back(item.second);
-        std::sort(group.begin(),group.end());
-        if(std::find(groups.begin(),groups.end(),group)==groups.end())groups.push_back(std::move(group));
+        return span2 > 1e-16 && area2 > 1e-12 * span2 * span2;
+    };
+
+    std::set<int> claimedByPort;
+    for (const auto& existing : groups)
+        if (source.independentInterfaces)
+            claimedByPort.insert(existing.begin(), existing.end());
+
+    for (std::size_t a = 0; a + 2 < source.attachPositions.size(); a += 3) {
+        const double px = source.attachPositions[a];
+        const double py = source.attachPositions[a + 1];
+        const double pz = source.attachPositions[a + 2];
+
+        std::vector<std::pair<double, int>> voronoiCands;
+        std::vector<std::pair<double, int>> allUnclaimedCands;
+        voronoiCands.reserve(nNodes);
+        allUnclaimedCands.reserve(nNodes);
+        double globalMinDist = std::numeric_limits<double>::infinity();
+
+        for (std::size_t i = 0; i < nNodes; ++i) {
+            const double d = std::hypot(source.nodes[3 * i] - px,
+                                        source.nodes[3 * i + 1] - py,
+                                        source.nodes[3 * i + 2] - pz);
+            globalMinDist = std::min(globalMinDist, d);
+            if (source.independentInterfaces && claimedByPort.count(static_cast<int>(i)))
+                continue;
+            allUnclaimedCands.emplace_back(d, static_cast<int>(i));
+
+            if (source.independentInterfaces) {
+                bool belongs = true;
+                for (std::size_t other = 0; other + 2 < source.attachPositions.size(); other += 3) {
+                    if (other == a) continue;
+                    const double competing = std::hypot(source.nodes[3 * i] - source.attachPositions[other],
+                                                        source.nodes[3 * i + 1] - source.attachPositions[other + 1],
+                                                        source.nodes[3 * i + 2] - source.attachPositions[other + 2]);
+                    if (competing <= d + 1e-10) { belongs = false; break; }
+                }
+                if (!belongs) continue;
+            }
+            voronoiCands.emplace_back(d, static_cast<int>(i));
+        }
+
+        if (manualRadius) {
+            // 用户显式输入了 connectionRadius > 0：严格按用户给定半径筛选
+            std::vector<std::pair<double, int>> nearest;
+            for (const auto& item : voronoiCands)
+                if (item.first <= rawRadius)
+                    nearest.push_back(item);
+            if (nearest.empty() && source.independentInterfaces) {
+                for (const auto& item : allUnclaimedCands)
+                    if (item.first <= rawRadius)
+                        nearest.push_back(item);
+            }
+            if (nearest.empty()) {
+                if (!source.attachGroups.empty()) continue;
+                throw std::runtime_error(
+                    QStringLiteral("柔性体 %1 的运动副作用点附近在手动指定半径 %2 mm 内没有网格节点（最近节点距离为 %3 mm）；请将影响半径设为 0（自动最近邻）或增大至 %4 mm 以上。")
+                        .arg(source.id)
+                        .arg(rawRadius, 0, 'g', 6)
+                        .arg(std::isfinite(globalMinDist) ? globalMinDist : 0.0, 0, 'g', 6)
+                        .arg(std::isfinite(globalMinDist) ? std::ceil(globalMinDist * 1.15) : rawRadius, 0, 'g', 6)
+                        .toStdString());
+            }
+            std::sort(nearest.begin(), nearest.end());
+            if (nearest.size() > 16) nearest.resize(16);
+            std::vector<int> group;
+            group.reserve(nearest.size());
+            for (const auto& item : nearest) {
+                group.push_back(item.second);
+                if (source.independentInterfaces)
+                    claimedByPort.insert(item.second);
+            }
+            attachmentDiagnostics.append(
+                QStringLiteral("手动半径接口 %1：给定半径 %2 mm 内选取最近 %3 个节点。")
+                    .arg(a / 3 + 1).arg(rawRadius, 0, 'g', 8).arg(group.size()));
+            std::sort(group.begin(), group.end());
+            if (std::find(groups.begin(), groups.end(), group) == groups.end())
+                groups.push_back(std::move(group));
+        } else {
+            // 默认自动模式（connectionRadius <= 0）：自动搜寻距运动副作用点最近的非共线节点簇（兼容大内径筒孔中心轴与偏置耳片）
+            auto& pool = (voronoiCands.size() >= 6 || allUnclaimedCands.empty()) ? voronoiCands : allUnclaimedCands;
+            if (pool.empty()) {
+                for (std::size_t i = 0; i < nNodes; ++i) {
+                    const double d = std::hypot(source.nodes[3 * i] - px,
+                                                source.nodes[3 * i + 1] - py,
+                                                source.nodes[3 * i + 2] - pz);
+                    pool.emplace_back(d, static_cast<int>(i));
+                }
+            }
+            if (pool.empty()) {
+                if (!source.attachGroups.empty()) continue;
+                throw std::runtime_error(QStringLiteral("柔性体 %1 的体网格没有可用节点。").arg(source.id).toStdString());
+            }
+            std::sort(pool.begin(), pool.end());
+            const double dMin = pool.front().first;
+            const double autoBand = std::max({dMin + 2.0 * avgEdge, 1.35 * dMin, 3.0 * avgEdge});
+            const std::size_t minTarget = std::min<std::size_t>(8, pool.size());
+            const std::size_t maxTarget = std::min<std::size_t>(16, pool.size());
+
+            std::vector<int> group;
+            group.reserve(maxTarget);
+            for (std::size_t k = 0; k < pool.size() && group.size() < maxTarget; ++k) {
+                if (pool[k].first <= autoBand || group.size() < minTarget || !has3dSpan(group))
+                    group.push_back(pool[k].second);
+                else
+                    break;
+            }
+            if (source.independentInterfaces) {
+                for (int idx : group)
+                    claimedByPort.insert(idx);
+            }
+            attachmentDiagnostics.append(
+                QStringLiteral("自动最近邻接口 %1：最近节点距离 %2 mm，自适应包络 %3 mm，自动绑定 %4 个节点。")
+                    .arg(a / 3 + 1).arg(dMin, 0, 'g', 6).arg(autoBand, 0, 'g', 6).arg(group.size()));
+            std::sort(group.begin(), group.end());
+            if (std::find(groups.begin(), groups.end(), group) == groups.end())
+                groups.push_back(std::move(group));
+        }
     }
     return groups;
 }

@@ -176,8 +176,26 @@ namespace MechMainWindow {
         m_spbElementSize = new MxFunctions::mCalcLineEdit(
             "5", MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive, this);
         m_spbElementSize->setUnit(QStringLiteral("mm"));
-        m_spbElementSize->setToolTip(QString::fromUtf8("四面体网格目标单元尺寸（mm，支持表达式）"));
-        foldMesh->addRow(new PanelLabel("单元尺寸:"), m_spbElementSize);
+        m_spbElementSize->setToolTip(QString::fromUtf8("四面体网格目标单元尺寸（mm，默认随所选运动体几何自动计算，支持表达式）"));
+        auto* elemSizeWrap = new QWidget(foldMesh);
+        auto* elemSizeLay = new QHBoxLayout(elemSizeWrap);
+        elemSizeLay->setContentsMargins(0, 0, 0, 0);
+        elemSizeLay->setSpacing(4);
+        elemSizeLay->addWidget(m_spbElementSize, 1);
+        m_btnResetElemSize = new QToolButton(elemSizeWrap);
+        m_btnResetElemSize->setIcon(QIcon(":/mMainWidgets/Icon/post/reset.png"));
+        m_btnResetElemSize->setToolTip(QStringLiteral("恢复所选运动体的自适应推荐网格尺寸"));
+        m_btnResetElemSize->setFixedHeight(MxFunctions::UiMetrics::controlHeight());
+        elemSizeLay->addWidget(m_btnResetElemSize);
+        connect(m_spbElementSize, &QLineEdit::textEdited, this, [this](const QString& txt) {
+            if (!m_updatingElementSizeProgrammatically && !txt.trimmed().isEmpty())
+                m_userEditedElementSize = true;
+        });
+        connect(m_btnResetElemSize, &QToolButton::clicked, this, [this] {
+            m_userEditedElementSize = false;
+            applyRecommendedElementSizeForBody(m_cmbTargetBody ? m_cmbTargetBody->currentData().toInt() : -1);
+        });
+        foldMesh->addRow(new PanelLabel("单元尺寸:"), elemSizeWrap);
 
         m_cmbMeshType = new QComboBox();
         m_cmbMeshType->addItem("线性", static_cast<int>(FlexMeshType::Linear));
@@ -265,7 +283,7 @@ namespace MechMainWindow {
             "0", MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
         m_spbConnectionRadius->setNonNegative(true);
         m_spbConnectionRadius->setUnit(QStringLiteral("mm"));
-        m_spbConnectionRadius->setToolTip(QString::fromUtf8("0=自动：按 3x 单元平均边长自动收连接节点；大于 0 时按给定半径收"));
+        m_spbConnectionRadius->setToolTip(QString::fromUtf8("0=自动：自动搜寻各运动副作用点最近的网格节点簇；手动输入大于 0 的值时严格按给定半径搜寻"));
         foldConn->addRow(new PanelLabel("影响半径:"), m_spbConnectionRadius);
 
         m_mainLayout->addWidget(foldConn);
@@ -298,9 +316,16 @@ namespace MechMainWindow {
 
         // 阻尼类型切换
         connect(m_cmbDampingType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &mMotionAutoFlexPanel::slot_dampingTypeChanged);
-        //【刚柔耦合】目标刚体切换：联动包围盒高亮，并预览其体网格表面（若正处于节点拾取态则切换到新刚体网格）
+        //【刚柔耦合】目标刚体切换：自适应计算推荐体网格尺寸、联动包围盒高亮，并预览其体网格表面
         connect(m_cmbTargetBody, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             const int bodyId = m_cmbTargetBody->currentData().toInt();
+            const int origBodyId = m_flexData
+                ? mMotionRefMap::get(Physical_MotionAutoFlex, m_flexData->getId(), Physical_MotionBody)
+                : -1;
+            if (!m_userEditedElementSize || (m_flexData != nullptr && bodyId != origBodyId)) {
+                m_userEditedElementSize = false;
+                applyRecommendedElementSizeForBody(bodyId);
+            }
             showAttachNodesInWidget({});
             setProperty("mxFlexAttachmentSelectionEdited", false);
             if (m_inAttachNodePickMode) {
@@ -421,8 +446,9 @@ namespace MechMainWindow {
         loadMaterialPropsToSpins();   //【材料直输】新建默认带出默认钢参数
         m_chkEnabled->setChecked(true);
 
-        // 网格参数
-        const QSignalBlocker b4(m_spbElementSize); m_spbElementSize->setExpression(QStringLiteral("5"));
+        // 网格参数：按所选运动体几何自适应计算推荐体网格尺寸并直接回显
+        m_userEditedElementSize = false;
+        applyRecommendedElementSizeForBody(m_cmbTargetBody->currentData().toInt());
         const QSignalBlocker b5(m_cmbMeshType); m_cmbMeshType->setCurrentIndex(0);
         const QSignalBlocker b6(m_spbMinElementSize); m_spbMinElementSize->setValue(1.0);
         m_chkCurvatureRefinement->setChecked(true);
@@ -459,11 +485,25 @@ namespace MechMainWindow {
         // 避免直接点“取消”或切走时残留空柔性体节点。
     }
 
+    void mMotionAutoFlexPanel::applyRecommendedElementSizeForBody(int bodyId)
+    {
+        if (!m_spbElementSize)
+            return;
+        double recSize = 5.0;
+        if (bodyId >= 0 && getCVM && getCVM->getModelData())
+            recSize = mMotionFlexBridge::recommendBodyElementSize(getCVM->getModelData(), bodyId);
+        m_updatingElementSizeProgrammatically = true;
+        const QSignalBlocker blk(m_spbElementSize);
+        m_spbElementSize->setExpression(QString::number(recSize, 'g', 8));
+        m_updatingElementSizeProgrammatically = false;
+    }
+
     void mMotionAutoFlexPanel::editMotionAutoFlexPanel(int id)
     {
         setEditing(true);
         m_userToggledEnabled = false;
         m_suppressAutoReenableOnSave = false;
+        m_userEditedElementSize = true;
         m_newModeTempMeshedParts.clear();
         setProperty("mxFlexAttachmentSelectionEdited", false);
         setProperty("mxLastSaveOk", false);
@@ -779,12 +819,14 @@ namespace MechMainWindow {
         if (pts.empty())
             return false;
 
-        //容差 = 连接半径>0 ? 半径 : 3×平均单元边长；每个副点收最近 16 节点
-        double tol = std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbConnectionRadius, 0.0));
-        if (tol <= 0) {
-            double sum = 0; int cnt = 0;
+        // 影响半径 > 0 时严格按用户给定半径收组；影响半径 == 0（默认）时自动搜寻距每个副点最近的节点簇
+        const double userRad = std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbConnectionRadius, 0.0));
+        double avgEdge = 5.0;
+        {
+            double sum = 0.0;
+            int cnt = 0;
             const int nT = (int)tets.size() / 4;
-            for (int t = 0; t < nT && t < 200; ++t) {
+            for (int t = 0; t < nT && t < 400; ++t) {
                 const int n0 = tets[4 * t];
                 for (int k = 1; k < 4; ++k) {
                     const int nk = tets[4 * t + k];
@@ -793,24 +835,46 @@ namespace MechMainWindow {
                     ++cnt;
                 }
             }
-            tol = cnt > 0 ? 3.0 * sum / cnt : 0.0;
+            if (cnt > 0) avgEdge = sum / cnt;
         }
         const int nNodes = (int)coords.size() / 3;
         std::set<int> selectedLocal;
+        double reportedRad = userRad;
         for (size_t a = 0; a + 2 < pts.size(); a += 3) {
             std::vector<int> group;
-            for (int i = 0; i < nNodes; ++i) {
-                const double dx = coords[3 * i] - pts[a], dy = coords[3 * i + 1] - pts[a + 1], dz = coords[3 * i + 2] - pts[a + 2];
-                if (dx * dx + dy * dy + dz * dz <= tol * tol)
-                    group.push_back(i);
-            }
-            if ((int)group.size() > 16) {
-                std::sort(group.begin(), group.end(), [&](int lhs, int rhs) {
-                    const double dl = (coords[3 * lhs] - pts[a]) * (coords[3 * lhs] - pts[a]) + (coords[3 * lhs + 1] - pts[a + 1]) * (coords[3 * lhs + 1] - pts[a + 1]) + (coords[3 * lhs + 2] - pts[a + 2]) * (coords[3 * lhs + 2] - pts[a + 2]);
-                    const double dr = (coords[3 * rhs] - pts[a]) * (coords[3 * rhs] - pts[a]) + (coords[3 * rhs + 1] - pts[a + 1]) * (coords[3 * rhs + 1] - pts[a + 1]) + (coords[3 * rhs + 2] - pts[a + 2]) * (coords[3 * rhs + 2] - pts[a + 2]);
-                    return dl < dr;
-                });
-                group.resize(16);
+            if (userRad > 0.0) {
+                for (int i = 0; i < nNodes; ++i) {
+                    const double dx = coords[3 * i] - pts[a], dy = coords[3 * i + 1] - pts[a + 1], dz = coords[3 * i + 2] - pts[a + 2];
+                    if (dx * dx + dy * dy + dz * dz <= userRad * userRad)
+                        group.push_back(i);
+                }
+                if ((int)group.size() > 16) {
+                    std::sort(group.begin(), group.end(), [&](int lhs, int rhs) {
+                        const double dl = (coords[3 * lhs] - pts[a]) * (coords[3 * lhs] - pts[a]) + (coords[3 * lhs + 1] - pts[a + 1]) * (coords[3 * lhs + 1] - pts[a + 1]) + (coords[3 * lhs + 2] - pts[a + 2]) * (coords[3 * lhs + 2] - pts[a + 2]);
+                        const double dr = (coords[3 * rhs] - pts[a]) * (coords[3 * rhs] - pts[a]) + (coords[3 * rhs + 1] - pts[a + 1]) * (coords[3 * rhs + 1] - pts[a + 1]) + (coords[3 * rhs + 2] - pts[a + 2]) * (coords[3 * rhs + 2] - pts[a + 2]);
+                        return dl < dr;
+                    });
+                    group.resize(16);
+                }
+            } else if (nNodes > 0) {
+                std::vector<std::pair<double, int>> sorted;
+                sorted.reserve(static_cast<size_t>(nNodes));
+                for (int i = 0; i < nNodes; ++i) {
+                    const double d = std::hypot(coords[3 * i] - pts[a], coords[3 * i + 1] - pts[a + 1], coords[3 * i + 2] - pts[a + 2]);
+                    sorted.emplace_back(d, i);
+                }
+                std::sort(sorted.begin(), sorted.end());
+                const double dMin = sorted.front().first;
+                const double autoBand = std::max({dMin + 2.0 * avgEdge, 1.35 * dMin, 3.0 * avgEdge});
+                reportedRad = std::max(reportedRad, autoBand);
+                const size_t minTarget = std::min<size_t>(8, sorted.size());
+                const size_t maxTarget = std::min<size_t>(16, sorted.size());
+                for (size_t k = 0; k < sorted.size() && group.size() < maxTarget; ++k) {
+                    if (sorted[k].first <= autoBand || group.size() < minTarget)
+                        group.push_back(sorted[k].second);
+                    else
+                        break;
+                }
             }
             for (int l : group)
                 selectedLocal.insert(l);
@@ -833,8 +897,8 @@ namespace MechMainWindow {
         for (int v : outGlobalIds) att.push_back(v);
         m_flexData->setAttachPoints(att);
         mGlobalSignals::getInstance()->outputMessageSig(
-            QString::fromUtf8("[自动柔性体] 自动附着：%1 节点（%2 个副点，容差 %3 mm）——已回显到附着节点列表，可增删")
-                .arg((int)outGlobalIds.size()).arg(pts.size() / 3).arg(tol, 0, 'f', 1));
+            QString::fromUtf8("[自动柔性体] 自动附着：%1 节点（%2 个副点，包络半径 %3 mm）——已回显到附着节点列表，可增删")
+                .arg((int)outGlobalIds.size()).arg(pts.size() / 3).arg(reportedRad, 0, 'f', 1));
         return true;
     }
 

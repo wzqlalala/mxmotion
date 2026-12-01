@@ -77,6 +77,9 @@ bool collectExistingPartTetraMesh(MechModelData::mModelData* modelData, const st
                                   std::map<int, int>& globalToLocal,
                                   const std::function<void(const QString&)>& log = {});
 
+// 根据指定运动体所绑定的几何实体部件自动计算推荐四面体单元尺寸（对齐体网格剖分面板 calculateDefaultMeshsizeBaseAttributeForSolidMesh）
+double recommendBodyElementSize(MechModelData::mModelData* modelData, int bodyId);
+
 // 确保目标部件存在四面体体网格：无则自动调用 MXMesh 剖分（多体形态无网格模块入口，
 // "自动柔性体"语义 = 自动网格化）。elementSize 为 AutoFlex 面板的目标单元尺寸（0=引擎默认）。
 // 返回 false = 无几何或剖分失败（log 说明原因）。

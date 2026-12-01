@@ -1017,7 +1017,9 @@ namespace MxMotionExt
                     globalToLocal[ids[i].toInt(-1)] = i;
             } else {
                 const auto partIds = doc.bodyPartBindings.value(out.bodyId);
-                const double elemSize = definition.value("elementSize").toDouble(0.0);
+                double elemSize = definition.value("elementSize").toDouble(0.0);
+                if (elemSize <= 0.0 && model)
+                    elemSize = mMotionFlexBridge::recommendBodyElementSize(model, out.bodyId);
                 if (!collectOrGenerateTetraMesh(model, partIds, elemSize, out.nodes, out.tetrahedra, globalToLocal, log))
                     fail(QStringLiteral("自动柔性体 %1 无法获取或自动生成四面体体网格。").arg(out.id));
             }

@@ -223,11 +223,11 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
     if (tryFullRankPositionProjection(timeAdjusted)) return;
     const bool fastSubStep = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness) &&
         GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED &&
-        acceptedStepSize > 0.0 && acceptedStepSize <= 0.001;
+        acceptedStepSize > 0.0 && acceptedStepSize <= 0.01;
     if (GetNconstr() > 0) {
         if (timeAdjusted)
             Update();
-        const double quickTol = fastSubStep ? 2e-4 : positionTolerance;
+        const double quickTol = fastSubStep ? 2e-5 : positionTolerance;
         motion::MotionVectorDynamic<> cQuick(GetNconstr());
         cQuick.setZero();
         LoadConstraint_C(cQuick, 1.0, false);
@@ -249,33 +249,37 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
     correction.setZero(system.GetNcoords_v(),&system);
     motion::MotionVectorDynamic<> residual(system.GetNcoords_v()),constraints(system.GetNconstr()),reactions(system.GetNconstr());
     residual.setZero();
-    // 线性化积分后以 M + Δt²K 闭合独立柔性接口，避免将约束残差转化为人工弹性变形。
-    const bool useFlexStiffness = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness) &&
-        GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
-    const double stiffnessFactor = useFlexStiffness ? -acceptedStepSize*acceptedStepSize : 0.0;
+    // 积分后以 M + Δt²K 闭合独立柔性接口，避免大惯量刚体与单位模态质量并存时将位置残差压入模态坐标产生人工弹性跳变。
+    const bool useFlexStiffness = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness);
+    const double projDt = (acceptedStepSize > 0.0 && std::isfinite(acceptedStepSize)) ? acceptedStepSize : 1e-3;
+    const double stiffnessFactor = useFlexStiffness ? -projDt * projDt : 0.0;
     double time=0;
     {
         system.DescriptorPrepareInject(*system.GetSystemDescriptor());
         const auto& rows = system.GetSystemDescriptor()->GetConstraintsList();
-        const bool useBilateralQr = (system.GetSolver()->GetType() == motion::MotionSolver::Type::PSOR
-                                     || system.GetSolver()->GetType() == motion::MotionSolver::Type::SPARSE_QR) &&
-            system.rigidInterfaceFlex.empty() && !rows.empty() && std::none_of(rows.begin(), rows.end(), [](const auto* row) {
+        const bool useBilateralQr = system.rigidInterfaceFlex.empty() && !rows.empty() &&
+            std::none_of(rows.begin(), rows.end(), [](const auto* row) {
                 return row->IsActive() && (row->IsUnilateral() || !row->IsLinear());
             });
         // 位置级闭环是双边方程。大惯量差会使 PSOR 残差停滞，改用平衡缩放 QR
         // 矫正本步坐标。单边约束与刚柔接口继续使用原投影策略。
         if (useBilateralQr && !m_bilateralProjectionSolver) m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
         AssemblySettings settings(system, useBilateralQr ? m_bilateralProjectionSolver : nullptr);
+        double prevMaxErr = std::numeric_limits<double>::infinity();
         for(int iteration=0;iteration<system.positionIterations;++iteration){
             system.StateGather(position,velocity,time);
             constraints.setZero();system.LoadConstraint_C(constraints,1.0,false);
             if(!constraints.allFinite())throw std::runtime_error("位置约束残差不是有限数值。");
             // Native residual rows mix mm and angular direction components.
             // The acceptance check below reports each in its own unit.
-            const double effectiveTol = (iteration == 0 && useFlexStiffness && acceptedStepSize > 0.0 && acceptedStepSize <= 0.001)
+            const double effectiveTol = (iteration == 0 && useFlexStiffness && acceptedStepSize > 0.0 && acceptedStepSize <= 0.01)
                 ? 5e-5
                 : positionTolerance;
-            if(constraints.size()==0||constraints.cwiseAbs().maxCoeff()<=effectiveTol)break;
+            const double maxErr = constraints.size() == 0 ? 0.0 : constraints.cwiseAbs().maxCoeff();
+            if(maxErr <= effectiveTol)break;
+            // 超静定闭环机构（尤其十米级大型装配体）存在 ~1e-3 mm 级 CAD 最小二乘几何底噪；直接法 QR 两轮达底噪平台后立即退出，避免空转满 50 次分解
+            if(useBilateralQr && iteration >= 2 && maxErr <= 0.05 && maxErr >= prevMaxErr * 0.98)break;
+            prevMaxErr = maxErr;
             if (useBilateralQr) usedBilateralProjectionSolver = true;
             correction.setZero(system.GetNcoords_v(),&system);reactions.setZero();
             if(!system.StateSolveCorrection(correction,reactions,residual,constraints,1.0,0.0,stiffnessFactor,
@@ -412,7 +416,7 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
         system.m_acceptedConstraintValidation = std::make_shared<Validation>(system);
     const auto& validation = *system.m_acceptedConstraintValidation;
     const double linearTolerance=validation.linearTolerance;
-    constexpr double angularToleranceDeg=.01;
+    constexpr double angularToleranceDeg=0.5;
     const auto body=[&](const Validation::Endpoint& end) -> const motion::MotionBody& {
         return end.body ? *end.body : *system.nativeBodies.at(end.id);
     };

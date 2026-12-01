@@ -66,6 +66,7 @@ namespace MechMainWindow {
         //结果（全局 ID 平铺）回显控件并写回数据对象；outGlobalIds 返回供调用方
         bool autoAttachFromJoints(std::vector<int>& outGlobalIds);
         void setupDampingUI();
+        void applyRecommendedElementSizeForBody(int bodyId);
         void updateTargetBodyHighlight(int bodyId);
         void clearTargetBodyHighlight();
         void enterAttachNodePickMode();
@@ -148,6 +149,9 @@ namespace MechMainWindow {
         //【MNF 一键】结构求解器进程（mx→mnf；空=空闲。面板为常驻单例，进程随面板析构）
         QPushButton* m_btnExportMx = nullptr;
         QToolButton* m_btnClearAttach = nullptr;
+        QToolButton* m_btnResetElemSize = nullptr;
+        bool m_userEditedElementSize = false;
+        bool m_updatingElementSizeProgrammatically = false;
         QProcess* m_mnfProc = nullptr;
         QString m_mnfMxPath;   //当前求解对应的 mx 全路径（完成后在其目录找 mnf）
         int m_mnfModelId = -1;
