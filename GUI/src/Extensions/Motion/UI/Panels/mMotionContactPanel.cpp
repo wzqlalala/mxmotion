@@ -118,7 +118,7 @@ namespace MechMainWindow
         m_spbPenetrationDepth->setUnit(QStringLiteral("mm"));
         // 最大穿透深度（NX/Adams IMPACT 语义）：阻尼达到全值的穿透深度
         m_spbPenetrationDepth->setToolTip(QStringLiteral(
-            "阻尼达到全值的穿透深度（NX/Adams IMPACT 语义），非零力死区；默认 0.1 mm"));
+            "阻尼达到全值的穿透深度（IMPACT 接触阻尼过渡深度），非零力死区；默认 0.1 mm"));
         foldParams->addRow(new PanelLabel("穿透深度:"), m_spbPenetrationDepth);
 
         m_mainLayout->addWidget(foldParams);

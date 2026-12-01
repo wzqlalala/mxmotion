@@ -300,7 +300,7 @@ namespace MechMainWindow {
         foldOutput->addRow(new PanelLabel("应力/应变:"), m_chkOutputStressStrain);
 
         m_cmbOutputFormat = new QComboBox();
-        m_cmbOutputFormat->addItem("MNF (ADAMS)", static_cast<int>(FlexOutputFormat::MNFF));
+        m_cmbOutputFormat->addItem("MNF", static_cast<int>(FlexOutputFormat::MNFF));
         m_cmbOutputFormat->addItem("RST (ANSYS)", static_cast<int>(FlexOutputFormat::RST));
         m_cmbOutputFormat->addItem("OP2 (NASTRAN)", static_cast<int>(FlexOutputFormat::OP2));
         foldOutput->addRow(new PanelLabel("输出格式:"), m_cmbOutputFormat);
