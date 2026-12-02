@@ -502,7 +502,7 @@ class MotionApi MotionTimestepperNewmark : public MotionTimestepperIIorder, publ
     /// 构造函数 (default empty)
     MotionTimestepperNewmark(MotionIntegrableIIorder* intgr = nullptr)
         : MotionTimestepperIIorder(intgr), MotionImplicitIterativeTimestepper() {
-        SetGammaBeta(0.6, 0.3);  // default values with some damping, and that works also with DAE constraints
+        SetGammaBeta(0.5, 0.25);  // second-order non-dissipative average acceleration default
         modified_Newton = true; // default use modified Newton with jacobian factorization only at beginning
     }
 

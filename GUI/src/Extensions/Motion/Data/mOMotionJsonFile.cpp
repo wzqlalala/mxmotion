@@ -995,6 +995,7 @@ namespace MechIOFile
         obj["integratorType"] = integratorTypeToString(scenario->getIntegratorType());
         obj["integratorAlpha"] = scenario->getIntegratorAlpha();
         obj["integratorBeta"] = scenario->getIntegratorBeta();
+        obj["integratorGamma"] = scenario->getIntegratorGamma();
         obj["integratorMaxIters"] = scenario->getIntegratorMaxIters();
         obj["integratorTol"] = scenario->getIntegratorTol();
         obj["solverType"] = solverTypeToString(scenario->getSolverType());

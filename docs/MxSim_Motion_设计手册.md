@@ -1,439 +1,357 @@
-# MxSim.Motion V1.0 多体动力学与机电液扩展插件架构与实现逻辑设计手册
+# MxSim.Motion V1.0 技术设计手册
 
-> **架构演进与文档同步强制规范**  
-> 本手册详细阐述 `MxSim.Motion V1.0`（扩展插件 `MxExt_Motion`）的软件架构、核心类职责、数据流、三维高亮与现代符号渲染逻辑、刚柔/机电液求解桥接机制以及二次开发规范。  
-> **强制规定：后续开发中对多体模块的任意功能修改、交互修复、规划按钮启用或新实体扩展，必须在同一次代码提交中同步更新本《设计手册》及配套《操作手册》（`MxSim_Motion_操作手册.md`），并运行 `MxMotion.exe --motion-self-test` 通过全部实机断言。**
-
-| 版本 | 更新日期 | 对应底座版本 | 核心变更摘要 |
-| :--- | :--- | :--- | :--- |
-| V1.0 | 2026-11-28 | `RebuildGUI` (`d79e8f3`) | 完成零侵入插件化重构、规划功能显隐开关、单根多体树与原位增量更新、双轨数据仓库与 `.mxcae`/`.motion.json` 无损桥接、运动体 `PartALLFeatures` 整面高亮、`Sketch2DGeometryController` 现代三维符号渲染同步、自动柔性体/MNF 刚柔耦合、机电液二维回路原理图及 20 项实机自动化回归测试。 |
-| V1.1 | 2026-11-29 | `RebuildGUI` (`d79e8f3`) | 全面修复 P0/P1 交互与多模型缺陷并落地统一界面设计规范：新增 `MotionUiHelpers.h` 统一公式求值、无边框弹窗按钮与窄停靠栏双行剪贴板/CSV 采样表工具；统一持久实体面板即时生效范式（移除冗余保存/取消）与一次性/重计算面板（`mMotionBodyBatchPanel`、`mMotionAutoFlexPanel`）`确定/取消` 范式；消除自动柔性体新建取消残留节点并接通三维节点拾取；开放关节驱动力/力矩模式与包络限制；修复多模型视口联动、异步求解按 `modelId` 隔离回写及复制/删除实体级联引用清理；扩展至 28 项实机自动化回归断言。 |
-| V1.2 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 建立 `base` 纯净基座分支并合并入 `lite-occ`；在 `MotionResources.qrc` 挂载 `/mMainWidgets` 反向图标实现零侵入图标补齐；在 `EquilibratedMotionQr` 中实现面向共回转全有限元的 2×2 块舒尔补（复用消去树 `SimplicialLDLT` + 小维约束 `ColPivHouseholderQR`）快速鞍点分解器，独立接口全有限元求解提速 30~50 倍；消除 `mMotionFlexBridge` 网格预览与 CAD/FEA 层同深度叠加的 Z-fighting 闪烁，改为按最大单元 ID 筛选最新重剖网格分量并避免连接半径二次膨胀；重构 `mMotionAnimationPanel` 帧间插值、多接口 Umeyama 质量加权刚体剥离、`[0, 100]` 归一化 GPU 云图送值与 `SetValuesNoCheck` 色标精确刻度更新；新增 `--record-fourbar-demos` 实机双流程视频录制入口。 |
-| V1.3 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 修复自动柔性体表面网格外法向与相机头灯漫反射明暗渲染（`mMotionFlexBridge::previewFlexBodyMesh` 与 `NativeMotionFlex::buildNativeFlex` 按四面体第 4 内点严格校验外法向，且预览网格由旧 `appendFlexBody`（底层 `CommonFaceOrLine_Lit.frag` 未对相机前向光线 `u_lightDir` 取反导致正面变暗、侧面过曝）切换至现代 `appendFlexBodyValue`（`CFDMeshFace_Cap` 标准 Phong 头灯 + 视线法向对齐 + `PolygonOffset(1.5)` 线框偏移）管线）；针对细步长多帧（如 `1.0 s / 0.5 ms` 2000 帧）刚柔求解新增 `EquilibratedMotionQr` 一般旋转姿态稀疏结构一次性锁定、`O(nnz)` 缓存散射索引表、OpenMP 多右端项并行回代及微步长亚微米级位置投影前置跳过，再提速约 4~5 倍。 |
-| V1.4 | 2026-11-29 | `RebuildGUI` (`be96158`, `base` 分支) | 新增 `--motion-full-qa` 全功能实机自动化验证套件（`MotionFullQaSuite.h/.cpp`，覆盖 10 大模块共 60 项多体与多物理场核心功能及理论解析解对标）；自动柔性体新建默认采用 `SharedBody`（Craig-Bampton），动画面板默认开启逐帧色标自适应与弹性变形；清理全部面板冗余长段内联文字至 `setToolTip` 并精简 `NativeMotionTypedPanels` 告警文案；修复 `MotionJsonBridge` / `mIMotionJsonFile` 跨 5 类集中力集合共享映射键的 ID 冲突自动去重，以及 STEP `NAUO` 装配实例号交换表的 1-based 顺序槽位自动匹配兜底。 |
-| V1.5 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 实现 `enforceBodyFlexMutualExclusion` 与 `activateExportedMnfForBody` 自动柔性体/MNF 双向自动互斥接管与四面体外向表面面片回退补全（`fallbackSurfaceTriangles`）；在 `BaseMotionPrepare::tryReadMnfBodyProperties` 支持免 CAD 部件直接恢复 MNF `INVAR1/2/7` 质量惯量；重构 `NativeMotionSolver::Assembly`（`MnfNodeCatalog` 自动空间就近节点解析 + `ensureMnfHub` 按需焊接刚性接口毂 + `EquilibratedMotionQr` 缩放分解）与 `NativeMotionDocument`，全面放开外部 MNF 对全类型运动副（含摩擦/限位/柔连柔）、关节与运动体驱动、耦合副、弹簧、6 类力元、标记点、机电液作动器及静力平衡/预载动力学的限制；升级 `importedMnfBodies` 即时属性卡与 `previewMnfBodyMesh` 三维视口预览，并将全功能实机套件扩展至 62 项（`F01`～`F62`）。 |
-| V1.6 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 重构 `MotionTreeContributor` 全节点右键菜单体系（`appendAllJointActions/Coupling/Drive/Spring/ForceAndConn/Sensor/HydraulicComponent` 共享构建器 + `populateRootCreationActions` + `appendGroupClearAction` + `resolveActualEntityCollection` 跨 5 类力元集合重命名/复制/清空闭环 + `MotionModelStore::serializeModel` 前置 `syncRecordToDocument`）；在 `NativeMnfPreview::orientSurfaceTrianglesOutward` 实现流形半边 BFS 绕序传播 + 散度定理有向体积（$6V > 0$）外法向统一校正，彻底消除 `MxSim.exe` 导出 MNF `FACES` 混合顺逆时针绕序在 `CFDMeshFaceTrans_Cap` 单面光照下的明暗棋盘格伪影；修复 `MotionExtendedPanels`“查看振型 / 调整接口…”误传裸资产键为相对路径的缺陷并统一纯 ASCII 内嵌资产键（`mnf_asset_%1.mnf`）与 `resolveMnfAssetOnDisk` 按需恢复；在 `mMotionFlexBridge` 与 `mMotionFlexMxExport` 中取消自动附着节点二次半径膨胀、按运动副铰点归并 U 型叉头双耳片从节点并精确对齐唯一 RBE2 主节点至铰点中心；在 `NativeMotionFlex`、`FlexResultScalars` 与 `mMotionAnimationPanel` 中记录绑定接口节点帧位姿并以双精度弦线支撑参考系剥离刚体运动；全功能实机套件扩展至 `64 / 64` 全通过（`F01`～`F64`）。 |
-| V1.7 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 统一运动体与柔性体视口包围盒高亮（移除 `PartALLFeatures` 整面覆色，恢复 `addPreWidgetSelectPartID` 原生包围盒高亮）及机电液面板运动副符号实时高亮（`MotionExtendedEntityPanel::updateViewportReferenceHighlight` + `collectVisibleSymbols`）；在 `MotionPanelHub` 与 `MotionTreeContributor` 打通二维原理图 `selectEntityInTreeRequestedSig` 静默定位模型树选区；在 `mMotionAutoFlexPanel` 实现 `enterAttachNodePickMode / exitAttachNodePickMode` 附着节点拾取自动剖分与网格/几何掩码切换并隐藏冗余材料下拉行；移除 `MotionExtendedPanels` / `mMotionCouplingPanel` / `mMotionControlInputPanel` 面板内名称行并统一 `mCalcLineEdit::setUnit` 行尾单位槽与 `mMotionExprBuilderWidget` 底部防裁剪边距；新增 `computeMotionEntityTreeState` + `refreshAllMotionTreeStates` 全集合配置完备性状态机（未配齐标 `Tree_Failure` 冒泡至分组）；在 `BaseMotionPrepare`（最小二乘球心拟合 + 无向凸体积与六边界平面校验识别标准 `Sphere`/`Box`）与 `NativeMotionSolver`（默认参数自动升级解析 `AddSphere`/`AddBox`、`ContactAdaptiveTimestepper` 防隧穿与 10 μs 着地回滚二阶 Newmark 积分、子步峰值法向力采样、默认弹性碰撞阻尼校准）根治宽地面小球默认接触穿透/不弹/自旋横漂；全功能实机套件扩展至 `65 / 65` 全通过（`F01`～`F65`）。 |
-| V1.7 | 2026-11-30 | MxSim.Motion V1.0 | 四杆柔性体确认和导出复用同一网格，写出 D3T4 单元时统一为正雅可比。补充逐帧色标、MNF 浮动坐标系对标和微小位移的双精度处理。 |
-| V1.8 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 完成窄停靠栏宽度自适应与刚柔耦合全手工路径加固：① 重写 `ParameterPageLayout::sizeHint / minimumSize` 仅度量当前活动页，新增 `makeComboCompactShrinkable` 并在 `mMotionDrivePanel::syncExcitationRowPlacement` 实现表达式/模板/表格激励通栏布局，消除 `245~250 px` 停靠栏水平滚动条与右侧按钮溢出；② 在 `mMotionAutoFlexPanel` 实现前置落库合法性校验（零孤儿树节点）、按实体独占 `mMaterialBase`（及模型树复制深拷贝材质）、改单元尺寸强制重剖与多部件体网格汇聚（`mMotionFlexBridge`）、自动附着空集与手选节点空间最近邻重映射 + `清空` 按钮、`slot_exportMx` 先保存后导出及防重入锁；③ 合并 `MotionExtendedPanels` 新建态（`id < 0`）与编辑态自动柔性体扩展区以支持未存直查振型/接口分组，打通 `NativeReducedAutoFlex` 独立接口 CMS 缓存缩减与瑞利阻尼（`SetModalRayleighDamping`），并在 `NativeMotionSolver` 支持同机构 `MNF + AutoFlex` 混合线性化隐式欧拉联算及 `BaseMotionPrepare` 内嵌 MNF 按需恢复；全功能实机套件扩展至 `69 / 69` 全通过（`F01`～`F69`）。 |
-| V1.9 | 2026-11-30 | `RebuildGUI` (`be96158`, `base` 分支) | 完成刚柔耦合网格生命周期清理、后台多线程剖分/导出、树节点零卡顿切换及大坐标模态云图精度重构：① 在 `mMotionFlexBridge` 新增 `prepareCleanMeshEntityForParts` / `cleanBodyTetraMeshIfUnused`，严格对齐底座 `mMeshThread` 生命周期（`meshData->deleteMeshPart` + `MXGeoSolid/Face/Edge` 重置 `NoMesh` + `MXMeshParameters::_nodeNum/_elementNum` 水位线同步，主线程提交 `meshData->ensureMesh()`），并在 `MotionExtensionPlugin` 删除树实体、清空运动数据、删部件与新建面板取消时级联回收，彻底消除残留网格状态导致的二次剖分 `tet=0` 失败；② 实现 `ensureTetraMeshAsync`（`TetraMeshWorkerThread` 后台调用 `MXMeshInterface`）、`mMotionAutoFlexPanel::saveAsync`（先异步剖分成功再创建树实体，失败零孤儿残留）、`MnfExportWorkerThread`（移除 `QJsonArray` 大网格拷贝，在后台线程串行执行 `snprintf` 预分配缓冲 `.mx` 写出、`MxSim.exe` 多核模态求解、150 ms 节流日志刷新、`readMnfModePreview` 解析与字节预加载）及 `ModeInspectThread` 异步模态检查；③ 建立按部件 `_parteledata` 直读、`std::sort` 快速外表面提取缓存（`s_autoFlexSurfaceCache` / `s_mnfSurfaceCache`）与 `s_previewActive` 增量掩码比对，消除模型树刚柔节点与普通节点切换时的重复磁盘解析及无差别全量网格 VBO 重建；④ 在 `mMotionAnimationPanel` 与 `FlexResultScalars` 新增 `computeImportedMnfModalElasticValues` / `importedMnfModalElasticFrameScalars`，直接在模态位移空间 $\mathbf{u}=\boldsymbol{\Psi}\mathbf{q}$ 采用无灾难性抵消公式剥离接口支撑刚体分量，并为逐帧自适应色标设置零变形残差死区（`quietFrameFloor = max(1e-10, fullMaxE * 1e-3)`），彻底根除大全局坐标（如飞机站位 $X \approx 45855\text{ mm}$ 处 `1 ULP ≈ 7.28e-12 mm`）双精度减法尾数阶梯导致的云图红蓝突变。 |
-
----
+适用产品为 MxSim.Motion V1.0 桌面工作台。本手册面向仿真工程师与系统集成人员，说明建模数据的归属、几何与求解接口、刚柔耦合方法及结果的物理含义。菜单操作和参数录入示例见[软件操作手册](MxSim_Motion_操作手册.md)。
 
 ## 目录
 
-1. [总体架构设计与零侵入原则](#1-总体架构设计与零侵入原则)
-2. [宿主扩展协议与主插件装配逻辑](#2-宿主扩展协议与主插件装配逻辑)
-3. [单根模型树控制与原位增量更新逻辑](#3-单根模型树控制与原位增量更新逻辑)
-4. [双轨数据仓库与多格式无损序列化逻辑](#4-双轨数据仓库与多格式无损序列化逻辑)
-5. [参数面板调度中枢与动态引擎能力注入逻辑](#5-参数面板调度中枢与动态引擎能力注入逻辑)
-6. [三维视口整面高亮与现代符号渲染桥接逻辑](#6-三维视口整面高亮与现代符号渲染桥接逻辑)
-7. [多体、刚柔耦合、机电液求解与结构载荷映射逻辑](#7-多体刚柔耦合机电液求解与结构载荷映射逻辑)
-8. [实机自动化回归自测体系（`MotionExeSelfTest`）](#8-实机自动化回归自测体系motionexeselftest)
-9. [后续功能修改与新增开发规范（维护必读）](#9-后续功能修改与新增开发规范维护必读)
-
----
-
-## 1. 总体架构设计与零侵入原则
-
-### 1.1 核心设计约束与目标
-
-多体动力学模块从早期深度侵入主窗口（`mMechMainWindow`、`mTreeView`、`mInfoWindow`、`mModelData`）的紧耦合分支重构为独立动态库插件 **`MxExt_Motion.dll`**，严格遵循三条架构红线：
-
-1. **底座源码零业务污染**：全部多体与机电液代码收敛于 `RebuildGUI/src/Extensions/Motion/` 目录内，`RebuildGUI` 公共底座层不包含任何多体头文件、类引用或分支宏。若移走 `MxExt_Motion.dll`，宿主程序自动退化为纯净通用结构 CAE 平台。
-2. **基础库枚举零改动**：不修改预编译二进制库 `RebuildFunctions`（`MxFunctions` 命名空间）中的 `BrowserTreeType`、`PhysicalFieldType` 等公共枚举；新增的机电液、运动体驱动、外部 MNF、软止挡、绳索等树节点统一采用本地整数段 `20001..20028` 编码。
-3. **双生态能力 100% 融合**：既完整保留原多体 GUI 精细打磨的 25 个交互式参数面板（三维点/轴/边/面拾取器、函数构造器、三维符号辅助器），又无缝打通最新 `MotionEngine` 原生求解内核的全部高级特性（Craig-Bampton 自动柔性体、外部 MNF 刚柔耦合、三维 CAD 接触、单边力元、PID 控制、27 种机电液回路图元及结构特征工况导出）。
-
-### 1.2 系统分层架构图
-
-```mermaid
-flowchart TB
-    subgraph Host["RebuildGUI 通用宿主底座 (零多体耦合)"]
-        H1["IWorkbenchModule\n(启动图 / 主窗口 / Ribbon 宿主)"]
-        H2["IPreTreeContributor\n(模型树构建 / 点击 / 右键 / 符号钩子)"]
-        H3["IModelStreamParticipant\n(.mxcae / .mxses 二进制尾块扩展流)"]
-        H4["mPanelHostProvider + PanelUneditCallback\n(mInfoWindow 参数停靠窗挂载与总复位)"]
-        H5["MxRenderLib (CCSMRendWidget)\n(HighlightController / CommonShapeRender / Sketch2DGeometryController)"]
-    end
-
-    subgraph Plugin["MxExt_Motion.dll 多体扩展插件 (src/Extensions/Motion/)"]
-        P1["MotionExtensionPlugin.cpp\n(Ribbon 20页签装配 / 规划显隐状态机 / MotionTreeContributor 单根树)"]
-        P2["MotionPanelHub\n(28 类参数面板生命周期托管 / 二维机电液原理图联动)"]
-        P3["UI/Panels (25 个原生交互面板)\n+ MotionExtendedPanels (动态能力注入 + Schema 统一面板)"]
-        P4["mMotionJointSymbolHelper / mMotionVectorSymbolHelper\n(自适应尺度计算 + Sketch2DGeometryController 现代渲染同步)"]
-        P5["MotionModelStore + MotionModelProxy\n(按 modelID 隔离的双轨数据仓库: 17 个强类型 Manager + NativeMotionDocument)"]
-        P6["MotionJsonBridge\n(C++ 强类型对象 <-> .motion.json 双向无损同步)"]
-        P7["MotionSolverController + Engine/*\n(CAD 拓扑快照采样 / 约束雅可比诊断 / 刚柔与机电液求解 / 载荷映射)"]
-    end
-
-    subgraph Solvers["底层求解器与外部工具链"]
-        S1["motionengine.dll\n(多体 / 接触 / 控制 / 机电液 DAE 求解内核)"]
-        S2["MotionEngine_modal.dll\n(四面体有限元 Craig-Bampton 模态缩聚内核)"]
-        S3["mxlibi/MxSim.exe + License/MxLicense.lic\n(结构模态缩聚生成标准二进制 .mnf)"]
-    end
-
-    H1 & H2 & H3 & H4 <--> P1
-    P1 --> P2
-    P2 --> P3
-    P3 --> P4
-    P4 --> H5
-    P1 & P2 & P3 <--> P5
-    P5 <--> P6
-    P2 & P5 --> P7
-    P7 --> S1 & S2 & S3
-```
-
-### 1.3 源码目录与核心模块清单
-
-源码根路径：`RebuildGUI/src/Extensions/Motion/`
-
-| 子目录 / 文件 | 核心类 / 接口 | 设计职责 |
-| :--- | :--- | :--- |
-| `CMakeLists.txt` | `MxExt_Motion` 目标 | 自动链接底座库与内置 `MotionEngine/lib/*.lib`，`POST_BUILD` 自动部署求解器 DLL |
-| `MotionFeatureVisibilityConfig.h` | `shouldHideDisabledPlannedFeatures()` | 统一判定是否隐藏未启用的灰显规划功能（命令行 > 环境变量 > `Settings.ini` > 编译期常量） |
-| `MotionExtensionPlugin.cpp` | `MotionWorkbenchModule`、`MotionTreeContributor`、`MotionStreamParticipant`、`mxRegisterWorkbenchExtension` | 插件唯一注册入口；管理启动图、软件标题、20 个 Ribbon 页签、单根树增量同步、右键菜单及 `.mxcae` 流接入 |
-| `MotionExeSelfTest.h/.cpp` | `scheduleMotionExeSelfTestIfRequested` | `--motion-self-test` 进程内真实 GUI + OpenGL 帧缓冲 20 项自动化回归检查器 |
-| `Data/MotionModelStore.h/.cpp` | `MotionModelStore`、`MotionModelRecord`、`MotionModelProxy` | 按 `modelID` 集中存储 17 类强类型多体 Manager、映射关系表、`NativeMotionDocument` 及求解结果缓存 |
-| `Data/MotionRelationMap.h` | `MotionRelationMap`、`MotionHybridMapRelation` | 接管多体对象间及多体—几何部件（`Physical_Part`）间的双向 ID 映射关系，替代底座耦合 |
-| `Data/MotionJsonBridge.h/.cpp` | `syncRecordToDocument`、`syncDocumentToRecord` | 实现 C++ `MechMotionData` 强类型实体与 `.motion.json` JSON 文档的双向无损转换 |
-| `Data/MechMotionData/*` | `mMotionBody`、`mMotionJoint*`、`mMotionSpring*`、`mMotionForceElement*` 等 35+ 类 | 强类型多体领域模型与二进制流序列化兼容类 |
-| `UI/MotionPanelHub.h/.cpp` | `MotionPanelHub` | 单例面板调度中枢，托管全部 28 类参数面板与二维机电液原理图窗口的挂载、复位及销毁解绑 |
-| `UI/MotionWorkbenchSignals.h/.cpp` | `MotionWorkbenchSignals` | 插件内部解耦信号总线（实体增删改、求解完成、动画帧变化通知） |
-| `UI/MotionUiHelpers.h` | `evalMotionCalcEdit`、`attachMotionTwoColumnTableTools`、`localizeDialogButtonBox`、`styleMotionPrimaryButton` | 多体 UI 公共规范工具：数学表达式求值、窄停靠栏自适应双行剪贴板粘贴/CSV 表格工具、`UiPalette`/`UiMetrics` 按钮与无边框弹窗本地化 |
-| `UI/MotionExtendedPanels.h/.cpp` | `MotionExtendedEntityPanel`、`MotionHydraulicFluidPanel`、`MotionNativeLoadExportPanel`、`appendMotionEngineExtensions` | Schema 驱动的扩展实体统一面板 + 向原有面板无损追加最新求解器参数折叠组 |
-| `UI/MultiphysicsSchematicDialog.h/.cpp` | `MultiphysicsSchematicDialog` | 二维交互式机电液回路原理图编辑器（SVG 图元、正交端口连线、树双向定位、回放联动） |
-| `UI/MotionModeInspectorDialog.h/.cpp` | `MotionModeInspectorDialog` | 自动柔性体与外部 MNF 模态振型三维动态预览及运动副接口绑定弹窗 |
-| `UI/MotionSolverController.h/.cpp` | `MotionSolverController` | 异步求解工作线程调度、进度/中断控制及约束自由度/回路诊断报告弹窗 |
-| `UI/Panels/*` | `mMotionBodyPanel`、`mMotionJointPanel`、`mMotionAnimationPanel`、`mMotionJointSymbolHelper` 等 | 25 个专业参数面板、拾取状态机、函数构造器、MNF 导出桥接（`mMotionFlexMxExport`）及三维符号构建器 |
-| `Engine/*` | `BaseMotionPrepare`、`NativeMotionSolver`、`NativeMotionDocument`、`NativeMotionFlex`、`NativeMotionLoadExport` 等 | CAD 几何离散与拓扑采样、不可变求解快照生成、刚柔耦合模态计算、机电液与控制联立求解、Nastran BDF/CSV 载荷导出 |
-
----
-
-## 2. 宿主扩展协议与主插件装配逻辑
-
-### 2.1 插件动态发现与注册时序
-
-1. `MxMotion.exe` 启动时，`mAppInitializer` 扫描运行目录下的 `MxExt_*.dll` 并调用导出的 C 函数 `mxRegisterWorkbenchExtension()`。
-2. `MotionExtensionPlugin.cpp` 在该入口内完成四项注册：
-   - `MechCommon::registerWorkbenchModule(new MotionWorkbenchModule())`：接管启动画面 `:/Motion/Icon/Motion/start_Motion.png`、主窗口标题定制（`MxSim.Motion V1.0`）与 Ribbon 页签装配；
-   - `MechCommon::registerPreTreeContributor(treeContributor)`：接管前处理模型树；
-   - `MechCommon::registerModelStreamParticipant(new MotionStreamParticipant())`：接管 `.mxcae` / `.mxses` / 模型复制的数据流读写；
-   - `MechCommon::registerPanelUneditCallback([](bool clearPicked){ MotionPanelHub::instance()->uneditAll(clearPicked); })`：当底座 `mInfoWindow::unEditInfoWindow` 被触发时联动复位全部多体面板与视口临时渲染。
-
-### 2.2 Ribbon 定制与隐式有限元残留清理逻辑
-
-在 `MotionWorkbenchModule::onMainWindowCreated` 中按以下顺序重塑菜单栏：
+1. [系统架构与组件职责](#design-architecture)
+2. [工作台扩展与功能入口](#design-workbench)
+3. [模型树、对象标识与编辑上下文](#design-tree)
+4. [模型数据与文件交换](#design-data)
+5. [参数面板与字段校验](#design-panels)
+6. [三维视口的选择、高亮与符号](#motion-viewport)
+7. [动力学求解、耦合与结果](#design-solution)
+8. [验证方法与验收条件](#design-verification)
+9. [系统集成接口与适用边界](#design-integration)
 
-1. **软件标题锁定**：将 `mAppConfiguration` 单例产品名与 `mainWindow->windowTitle()` 同步设为 `MxSim.Motion V1.0`，并连接 `windowTitleChanged` 信号防止底座后续流程覆盖标题。
-2. **公共页签多体化精简**：
-   - `文件` 菜单与 `主页 -> 文件` 组：隐藏有限元专属的 `后处理`、`导入/导出计算模型`、`导入/导出网格模型`，原位插入 `导入运动数据`、`导出运动数据`、`外部模态中性文件 (*.mnf)` 与 `特征载荷工况`；
-   - `主页 -> 创建` 组：隐藏 `分析 / 集合 / 优化`，保留通用的 `单位 / 剖面`；
-   - `显示` 页签：隐藏 `实体化 / 编号 / 自由节点` 有限元分组，重排分组右侧分隔线；
-   - `选择` 页签：隐藏 `网格` 分组及 `转换` 组内的节点/单元转换按钮，仅保留纯 CAD 几何与部件拾取工具。
-3. **16 个多体与行业规划页签构建**：
-   - 使用 `addBtn(..., enabled = true)` 注册已实现功能的按钮并绑定 `MotionPanelHub` 或 `MotionSolverController` 回调；
-   - 使用 `addPlannedBtn` / `addPlannedGroup`（内部设 `enabled = false` 并追加至 `m_plannedDisabledButtons` 列表）注册路线图规划按钮与页签（如 `航空`、`车辆`、`机器人`、`振动耐久`、`设计分析`、`自动化` 等）。
-4. **规划功能显隐状态机 `applyPlannedFeatureVisibility(bool hideDisabled)`**：
-   - 遍历 `m_plannedDisabledButtons` 切换 `setVisible(!hideDisabled)`；
-   - 遍历所有受管页签下的 `mGroupWidget`：若组内存在至少一个可见按钮则显示该组并重算布局，否则整组隐藏；自动消除每页最后一个可见组的末尾分隔竖线；
-   - 若某个页签下可见分组数为 `0`（如纯规划行业页签及耦合副归口后的 `传动` 页签），则将其从 `IRibbonHost::setPreResidentTabNames` 常驻页签列表中剔除，实现从 **20 个规划页签** 到 **13 个纯可用页签** 的无闪烁即时切换；同时遵循**单一主入口去重原则**（`自动柔性体 / 导入 MNF… / 模态检查器` 唯一归属 `柔性体` 页，`齿轮副 / 齿轮齿条副` 唯一归属 `运动副与约束` 页）。
-5. **隐式页签防误切拦截器**：监听 `mMechGlobalSignals::switchMenuBarWindow`，当底座内部因几何导入或视口激活尝试切换到已屏蔽的隐式页签（`模型 / 网格 / 材料 / 属性 / 相互作用 / 分析工况 / 载荷 / 边界`）时，自动拦截并恢复至最近一次合法的多体页签，同时调用 `alignContextToActiveViewport()` 防止误入空后处理模式。
+<a id="design-architecture"></a>
 
----
+## 1. 系统架构与组件职责
 
-## 3. 单根模型树控制与原位增量更新逻辑
+### 1.1 模型、几何和计算结果的归属
 
-### 3.1 单根树形态收口逻辑 `enforceSingleRootMotionTree`
+一个运动模型可以包含多个运动体、运动副、驱动、力元及求解方案。运动体描述动力学属性，几何部件描述空间形状，两者通过部件绑定表关联。一个运动体可由多个固连部件组成，一个部件只能归属一个运动体。模型内的求解结果按方案保存，曲线和动画从相应方案读取同一次求解产生的帧序列。
 
-底座 `mTreeModel` 默认创建名为 `模型-N` 的根节点及 `材料 / 截面属性 / 坐标系 / 相互作用 / 网格划分 / 载荷 / 边界 / 全局参数设置` 等隐式结构分组。`MotionTreeContributor` 通过三步将其收敛为纯净多体单根树：
+![MxSim.Motion 宿主、工作台、模型与求解数据流](images/design-architecture.svg)
 
-1. **分组注入（`customizeModelGroupItems`）**：紧随第 0 项 `部件`（`ModelParentItem`）之后插入 12 个常驻多体分组与 `求解方案` 分组。
-2. **根名重写与隐式组隐藏（`enforceSingleRootMotionTree` + `hideAllImplicitGroups`）**：
-   - 将 `ModelRootItem` 显示名称由 `模型-N` 规范化为 **`多体动力学-N`**，替换多体根图标；
-   - 对根下除 `部件`（`ModelParentItem`）和受管多体/机电液分组以外的所有底座默认分组设置 `Roles::HiddenRole = true`，并通过监听 `mTreeProxyModel::layoutAboutToBeChanged` 确保搜索过滤刷新时隐式分组永不意外露出。
-3. **按需机电液一级分组**：9 类机电液集合（`alwaysShow = false`）仅在其集合非空时动态挂载至 `求解方案` 之前，保持纯机械多体工程的模型树高度清爽。
+*图 1-1　桌面工作台、运动模型及求解服务的数据流。*
 
-### 3.2 自定义树节点本地类型编码表
+### 1.2 软件分层
 
-为保证零修改公共枚举库，`MotionExtensionPlugin.cpp` 内部定义了 >= `20000` 的扩展节点类型段：
+| 层次 | 主要组件 | 职责 |
+| --- | --- | --- |
+| 桌面宿主 | `MxMotion.exe`、模型树、视口、参数停靠窗 | 提供窗口、工程会话、几何与网格访问、显示和拾取服务。 |
+| 运动工作台 | `MxExt_Motion.dll` | 注册功能区命令和树节点。将用户对机构、载荷和回路的编辑写入当前模型。 |
+| 运动数据 | `MotionModelStore`、`MotionJsonBridge` | 按模型管理运动对象、部件绑定和内嵌资源，完成界面数据与运动文档之间的转换。 |
+| 求解适配 | `MotionSolverController`、`NativeMotionInput` | 准备指定方案的求解输入，管理任务进度和取消请求，将结果写回发起模型。 |
+| 数值求解 | `motionengine.dll`、`MotionEngine_modal.dll` | 装配运动约束与载荷，求解刚体、模态柔性体和机电液系统，并提供内置模态缩减能力。 |
+| 结构模态与交换 | `MxSim.exe`、MNF | 依据结构网格、材料和附着组生成模态数据。导入或导出的模态中性文件可供多体动力学分析使用。 |
 
-| 编码值 | 常量名 | 对应集合 / 含义 |
-| :---: | :--- | :--- |
-| `20002` | `ExtTree_MnfFlexChild` | `importedMnfBodies`（挂于 `柔性体` 分组下） |
-| `20003 / 20004` | `ExtTree_BodyDriveParent / Child` | `bodyDrives`（统一挂于 `驱动` 分组下） |
-| `20005 / 20006` | `ExtTree_SoftStopChild / TensionCableChild` | `softStops`、`tensionCables`（统一挂于 `力元` 分组下） |
-| `20007..20024` | `ExtTree_HydCylinderParent..ExtTree_EmaChild` | 9 类机电液元件父节点与子节点 |
-| `20028` | `ExtTree_NativeExportChild` | 求解方案结果下的 `载荷与工况导出` 叶子节点 |
+### 1.3 结果的计算与显示
 
-### 3.3 原位增量同步逻辑（防止参数面板白屏的核心不变量）
+几何表面用于质量属性求取、特征拾取和接触建模。四面体体网格用于计算结构模态，结果显示只需要外表面及其节点。刚体姿态、柔体模态坐标和机电液状态来自求解器。色标范围、相机姿态、符号可见性及原理图布局属于显示设置。调整显示设置可以改变观察方式，已经存储的求解帧保持原值。
 
-> **关键设计教训与不变量**：  
-> 在 `QTreeView` 中，如果对父节点调用全量 `removeRows` 再重建子节点，Qt 的 `QItemSelectionModel` 会在删除当前选中行时发出选区变更信号，进而触发 `mTreeView` 调用 `mInfoWindow::unEditInfoWindow()` **把正在编辑的参数面板直接清空为白屏**！
+<a id="design-workbench"></a>
 
-因此，所有多体实体的创建与属性更新信号（`createUpdateMotion*Sig(bool isCreate, int id)` 及 `createUpdateExtendedEntitySig`）**严禁调用全量刷新 `queueSubtreeRefresh()`**，而是统一走 **`syncSingleEntityTreeItem`** 原位增量算法：
+## 2. 工作台扩展与功能入口
 
-1. 若目标子节点已存在于分组父节点下（例如用户在旋转副面板下拉框选择了第一个运动体，发出 `isCreate = false` 更新信号）：**仅原位修改该 `mTreeItem` 的名称与图标并发送 `dataChanged`**，绝不移除节点、绝不触碰树选区、绝不打断当前参数面板！
-2. 若目标子节点尚不存在（新建实体 `isCreate = true`）：仅通过 `beginInsertRows / endInsertRows` 在对应分组末尾追加该单个节点并自动展开父分组。
-3. 全量 `populateModelTree` 仅在打开工程文件、导入 JSON、删除实体或清空模型时调用。
+### 2.1 插件装载协议
 
-### 3.4 多模型树视口对齐与复制/删除级联引用清理不变量
+宿主启动时发现运行目录中的 `MxExt_*.dll`，通过 `mxRegisterWorkbenchExtension` 注册扩展。运动工作台通过四个接口参与宿主生命周期。
 
-1. **跨模型树点击与右键自动对齐视口**：在同进程存在 `多体动力学-1`、`多体动力学-2` 等多个模型时，用户点击非当前激活模型的树节点或调出右键菜单时，`handleSingleClick` 与 `buildContextMenu` 首先向上追溯所属 `ModelRootItem` 的 `modelId`，若与 `getCVM` 不一致则立即调用 `mViewportModelManager::setCurrentViewportByID(modelId)` 切换活动视口，杜绝跨模型读写错位。
-2. **复制实体防冲突规则（`copyTreeEntity`）**：
-   - 复制 `运动体` 时：深拷贝质量/惯量/初速度属性，但**清空几何部件独占绑定**（遵循单个 CAD 部件最多归属一个刚体的物理不变量）；
-   - 复制 `自动柔性体` 或 `外部 MNF 柔性体` 时：清空副本的 `targetBodyId` 与关节绑定，防止两个柔性体同时替换同一个刚体；
-   - 所有扩展集合副本统一经 `uniqueExtendedCopyName` 生成无重名递增后缀。
-3. **删除实体级联清理（`deleteTreeEntities` + `cleanDanglingExtendedReferences`）**：删除刚体、运动副、驱动、传感器、控制输入或液压节点/电源/逆变器时，同步扫描并重置 `MotionRelationMap`、`mMotionDistanceSensor`（`pointA.bodyId` / `pointB.bodyId`）以及 `extDoc` 各扩展集合中的关联外键为 `-1`，防止悬空 ID 进入求解器。
+| 接口 | 注册内容 | 生效时机 |
+| --- | --- | --- |
+| `IWorkbenchModule` | 产品标题、启动界面、功能区页签及命令 | 宿主创建工作台与主窗口时。 |
+| `IPreTreeContributor` | 运动对象分组、节点操作及选择响应 | 建立模型树、选择对象、打开上下文菜单时。 |
+| `IModelStreamParticipant` | 运动模型的二进制数据块 | 宿主读写模型、保存会话或复制模型时。 |
+| 参数面板复位回调 | 释放当前编辑对象，清理相应视口的临时显示 | 切换编辑对象、关闭面板或移除模型时。 |
 
----
+### 2.2 功能状态与可见性
 
-## 4. 双轨数据仓库与多格式无损序列化逻辑
+功能区按业务划分为几何、体定义、柔性体、运动副与约束、驱动、连接与力元、传感与控制、机电液、求解及运动结果等页签。公共主页、显示和选择命令使用宿主提供的服务。柔性体建模和 MNF 导入归属**柔性体**页，齿轮及齿轮齿条耦合归属**运动副与约束**页。
 
-### 4.1 双轨数据模型（`MotionModelRecord`）设计动机
+规划命令带有禁用状态。启用**隐藏禁用规划功能**后，工作台按命令、分组、页签的顺序更新可见性，最后一个可见命令被隐藏时一并隐藏空组和空页。该设置只改变功能区布局。模型诊断、数据导入和求解依据实际注册的功能运行。可用命令清单见[操作手册第 12 章](MxSim_Motion_操作手册.md#manual-chapter-12)。
 
-`MotionModelStore::instance().ensure(modelID)` 为每个模型维护一份独立的 `MotionModelRecord`，采用“**强类型 C++ Manager + 原生 JSON 文档**”双轨同步架构：
+<a id="design-tree"></a>
 
-- **轨道 A（17 个 `MechMotionData::mMotion*Manager` + `MotionRelationMap`）**：直接服务于 25 个原有 C++ 交互面板，保留毫秒级内存指针读写与编译期类型安全；通过 `MotionModelProxy`（`mxMotionModel(modelData)`）透明代理 `getManager<T>()` 与 `getMapRelationManager()`，使原有面板代码无需依赖底座 `mModelData` 内部结构。
-- **轨道 B（`MotionOcc::NativeMotionDocument extDoc` + `jsonBaseline`）**：直接服务于新求解内核 `NativeMotionSolver`、Schema 扩展面板与机电液回路原理图，保存完整的 `.motion.json` 根节点及 `bodyPartBindings`（`motionBodyId -> QVector<partId>`）。
+## 3. 模型树、对象标识与编辑上下文
 
-### 4.2 `MotionJsonBridge` 双向同步机制
+### 3.1 模型与视口对应关系
 
-- **C++ -> JSON（`syncRecordToDocument(modelData, rec)`）**：每当任意强类型面板发出 `createUpdateMotion*Sig` 信号时自动触发。以 `rec.jsonBaseline` 为底板（确保外部 JSON 导入的高级扩展字段与机电液集合绝不丢失），将 17 个 C++ Manager 的最新属性值与 `MotionRelationMap` 引用关系覆写回 `rec.extDoc.root`，同时同步 `rec.extDoc.bodyPartBindings`。
-- **JSON -> C++（`syncDocumentToRecord(modelData, rec)`）**：在打开 `.mxcae`、导入 `.motion.json` 或在扩展面板修改共享字段后触发，清空并按原始实体 `id` 重建全部 C++ Manager 实例与映射关系，保证模型树、原有面板与求解器看到的始终是同一份精确一致的数据。
+每个运动模型拥有一个**多体动力学-N**根节点。部件、运动体、柔性体、运动副、驱动、载荷和求解方案属于该模型。液压节点、液压元件、液压缸、液压马达及电气装置等分组按模型内容显示。结构截面属性不作为多体机构的必填属性，运动模型检查关注部件归属、质量与惯量、连接和接口完整性。
 
-### 4.3 文件持久化与几何自动配准逻辑
+树节点的标识由所属模型、对象类别和对象 ID 共同确定。打开节点或调用右键命令时，工作台先定位所属模型，再进入相应参数面板。独立模型可各自使用相同的对象 ID。单击当前视口空白处只改变视口交互状态，保留正在编辑的树节点。
 
-1. **`.mxcae` / `.mxses` 工程流（`MotionStreamParticipant`）**：
-   - 保存时：若 `rec.hasAnyData() == false`，返回空 `QByteArray`（宿主写入 `0` 字节长度头，与纯结构版 `.mxcae` 字节级 100% 兼容）；否则通过 `QDataStream` 写入魔数头、版本号、压缩后的 `extDoc.root` JSON、`bodyPartBindings` 映射表及 `embeddedAssets`（内嵌 MNF 等二进制资产）。
-2. **`*.motion.json` 导入几何整包同步、自适应视图与多模型精确绑定逻辑**：
-   - **整包同步导入与立即 `FitView`（`MotionPanelHub::importMotionJsonInteractive`）**：若导入时当前模型尚无 CAD 部件，自动查找 `geometryExchange.stepFile`、`generatorNotes.geometryBinding.stepFile` 或同级/上级目录下的配套 `.step/.stp` 文件，调用底座 `GeoManager::importGeoFileSync(..., autoDisplay=true)` 一次性批量构建 `MeshEntity` 与部件树（避免逐部件 `registerCreatedPart` 引起的 $O(N^2)$ 刷新开销），并在导入完成后立即执行 `SetRotateCenterToModelCenter() -> FitView() -> immediateToTargetState()` 使三维视口自动居中适配模型；
-   - **四级防错位部件绑定算法（`MotionJsonBridge::loadDocumentIntoRecord`）**：
-     1. 先通过 `geoEngine->geoCalculate().getAllGeoIDByPart(pid, 2/3)` 过滤无几何面/体的空 STEP 装配容器根节点（如 `"MxMotion Assembly"`），仅保留真实实体零件参与映射；
-     2. **优先级 1**：按 `geoEntityNames` 显式零件名精确/规范化匹配（天然免疫旧 XCAF 节点编号偏移与多模型全局 `PartID` 递增偏移）；
-     3. **优先级 2**：按 `geometryExchange.bindings` + `geometryExchange.parts`（`occurrence` STEP 原始实例标识优先于重命名显示名）映射，严禁在存在交换表时盲目直接信任原始数字 `partId`；
-     4. **优先级 3**：对中小型装配体（`<=128` 零件）的单部件非自定义质心运动体，惰性调用 `calcCalculatePartMass` 校验实测几何质心与运动体 `centerOfMass` 的空间距离（`0.5 mm` 容差内精确锁定实测部件），彻底消除重命名错位或同进程多模型下的部件串绑。
+### 3.2 增量更新与引用管理
 
----
+编辑现有对象时，树控制器按类别和 ID 定位当前行，原位更新名称、图标和校验状态。新增对象时插入相应子节点。打开工程、导入完整运动定义或清空模型时，重新建立该模型的树结构。
 
-## 5. 参数面板调度中枢与动态引擎能力注入逻辑
+| 对象操作 | 处理规则 |
+| --- | --- |
+| 复制运动体 | 复制质量、惯量与初始运动参数。副本的几何归属留空，由用户另行指定。 |
+| 复制柔性体 | 副本重新指定目标运动体及接口绑定。同一目标体在同一方案中使用一份活动柔性描述。 |
+| 删除被引用的对象 | 清理关联表中指向该对象的引用，并更新相关节点的完整性状态。受影响的运动副、传感器或回路元件需补齐关联后再求解。 |
+| 切换模型或关闭方案 | 参数面板、原理图和动画按原所属模型释放编辑状态，随后从新模型读取对象和结果。 |
 
-### 5.1 `MotionPanelHub` 挂载与复位不变量
+### 3.3 扩展节点编号
 
-`MotionPanelHub`（`UI/MotionPanelHub.cpp`）以 `std::unique_ptr` 惰性持有全部 28 类面板实例，严格执行以下三条生命周期规则：
+下列值标识插件内部的树节点**类型**。运动体编号、STEP 实例号和有限元节点号各有独立编号空间。
 
-1. **挂载先于初始化（`mountPanel` -> `new*/edit*`）**：所有 `openNew*` 与 `openEdit*` 入口必须：
-   - 第一步：调用 `panelHostRef()->unEditInfoWindow()` 复位上一个活动面板；
-   - 第二步：**先调用 `mountPanel(p)`** 将目标面板挂入 `mInfoWindow`；
-   - 第三步：对持久数据面板依次调用 `p->new*Panel()` -> **`p->edit*Panel(newId)`** -> **`appendMotionEngineExtensions(p, col, newId)`**（确保首次新建进入面板时下拉候选、默认类型布局、三维拾取器与引擎扩展分组一次性完整就绪，与从模型树二次进入 100% 等价）；对草稿型面板（`mMotionAutoFlexPanel`）仅初始化空白草稿，待用户点击 `确定` 生成数据后落库，若点击 `取消` 或中途切换面板则零残留退出。
-2. **析构前解绑父指针**：由于面板被挂入 `mInfoWindow` 后其 `QWidget::parentWidget()` 归属停靠窗，`MotionPanelHub::~MotionPanelHub()` 在 `unique_ptr` 释放前统一将所有面板 `setParent(nullptr)`，彻底杜绝退出软件时的双重释放崩溃。
-3. **删除前通知面板解绑裸指针与多模型复位（`notifyEntityAboutToBeDestroyed` + `currentViewportChanged`）**：模型树删除任意实体（含删除求解方案连带复位曲线/载荷导出面板并清空 `mCurveWindow`）或切换活动模型视口时，主动复位面板裸指针并同步切换二维回路原理图归属模型 `m_schematicModelId`。
+| 类型编号 | 含义 |
+| --- | --- |
+| 20001、20002 | 运动体驱动的分组类型与实体类型。运动体驱动在界面归入驱动分组。 |
+| 20003 | 导入 MNF 柔性体实体，位于柔性体分组。 |
+| 20004、20005 | 止挡、只拉绳索实体，位于力元分组。 |
+| 20010 至 20027 | 液压缸、液压马达、液压节点、液压元件、伺服电机、直流电源、逆变器、EHA 和 EMA 的分组及子节点，按类别成对分配。 |
+| 20028 | 求解方案下的载荷与工况导出节点。 |
 
-### 5.2 动态引擎能力注入（`appendMotionEngineExtensions`）
+<a id="design-data"></a>
 
-位于 `UI/MotionExtendedPanels.cpp`。每当 `MotionPanelHub` 打开原有面板进入持久实体编辑态后，立即调用 `appendMotionEngineExtensions(panel, collection, id)`，在该面板的垂直布局末尾（若面板底部存在 `mxAutoFlexActionRow` 操作行则自动插于按钮行上方）动态创建或刷新与原界面风格完全一致的折叠参数组（`engineExtBox`），直连 `rec.extDoc` 读写最新 `MotionEngine` 扩展字段，例如：
-- 为 `joints` 面板注入粘性摩擦与位置约束投影权重；
-- 为 `drives` 面板开放 `Force / Torque` 控制模式下的额定输出、功率限制与空载速度执行器特性包络；
-- 为 `couplings` 齿轮副注入螺旋角、法向压力角与啮合相位保持；
-- 为 `springs` 注入支持 `Ctrl+C/V` 与 CSV 读写的非线性刚度查表编辑器；
-- 为 `contacts` 注入解析球/盒碰撞几何代理参数；
-- `autoFlexBodies` 支持独立接口和共用参考体两种模态边界。模态检查和动力学复用同一份结构输入。
-- 为 `scenarios` 注入动力学前初始静载液压腔压平衡与广义 $\alpha$ / 柔体积分器参数。
+## 4. 模型数据与文件交换
 
-### 5.3 参数面板提交范式与 `MxSimMechanical` UI 规范不变量
+### 4.1 模型内存表示
 
-1. **两类面板提交范式严格区分**：
-   - **持久实体与全局属性面板**（12 类核心实体面板、`MotionExtendedEntityPanel` 管理的 `bodyDrives / softStops / tensionCables / importedMnfBodies` 与全部机电液元件、`MotionHydraulicFluidPanel` 油液设置）：**严禁放置“保存/确定/取消”按钮**，所有控件信号即时写回并触发 `syncSingleEntityTreeItem`；
-   - **一次性生成 / 网格重算面板**：仅 `mMotionBodyBatchPanel`（一次性批量生成器）与 `mMotionAutoFlexPanel`（网格剖分与模态计算）保留统一的 **`确定` / `取消`** 按钮（严禁混用“保存”文案），点击后统一经 `panelHostRef()->unEditInfoWindow()` 收起面板。
-2. **外边距、三线对齐与防横向溢出规范**：
-   - 所有多体面板顶层 `QVBoxLayout(this)` 保持宿主标准外边距（与 `mMotionJointPanel` 完全一致，禁止私设 `(0,0,0,0)` 或 `(12,12,12,12)`）；
-   - `FoldSection::addRow` 左侧标签一律采用 `PanelLabel`（固定 `UiMetrics::labelWidth()` 7 汉字列宽，禁止裸 `new QLabel` 破坏对齐线），物理量单位一律置入 `mCalcLineEdit::setUnit(...)` 右侧单位槽（并经 `evalMotionCalcOrDefault` 支持公式求值），`QSpinBox / QDoubleSpinBox` 一律设置 `NoButtons`；
-   - 停靠栏内嵌复合控件（如 `mMotionExprBuilderWidget` 2×4 运算符网格、`attachMotionTwoColumnTableTools` 双行自适应表格按钮组与 `QHeaderView::Stretch` 列宽）最小宽度严格控制在 `< 240 px`，确保窄参数停靠栏内右侧边框与单位槽 100% 完整可见、零横向截断。
-3. **弹窗与主题色板统一**：
-   - 全部模态/非模态对话框与消息框统一继承或调用 `MechMainWindow::mFramelessDialog` 与 `MechMainWindow::mFramelessMessageBox`；
-   - 全部自定义样式表统一通过 `MxFunctions::UiPalette` 语义色接口（`actionHex / surfaceHex / panelHex / borderHex / textHex / labelHex / errorHex / successHex`）动态取色，严禁硬编码十六进制色值。
+`MotionModelStore` 为每个模型 ID 维护一份 `MotionModelRecord`。刚体、运动副、驱动、弹簧、接触、传感器等具有强类型对象，便于参数面板读写。运动文档 `NativeMotionDocument` 保存求解与交换所需的字段，包括扩展实体集合和部件绑定。
 
----
+`syncRecordToDocument` 从已有文档及其基线更新已知字段和引用。`syncDocumentToRecord` 按文档中的对象 ID 建立相应对象和映射。保存、导入及准备求解时均使用这一转换关系，从而保持树、面板和求解输入中的对象标识一致。
 
-## 6. 三维视口整面高亮与现代符号渲染桥接逻辑
+### 4.2 工程、会话与运动数据交换
 
-本章记录多体工作台与新底座 `MxRenderLib`（OpenGL 3.3 Core Profile `IRenderCapabilities` 架构）对接的完整图形渲染逻辑。
+| 格式 | 内容与适用范围 |
+| --- | --- |
+| `.mxcae` | 宿主保存单模型工程。运动插件将运动对象、关系、运动文档、部件绑定和已嵌入的资产序列化至扩展数据块。 |
+| `.mxses` | 宿主保存工作会话，并在相应模型中读写运动扩展数据。恢复会话涉及会话内的多个模型。 |
+| `.motion.json` 与 STEP | 运动 JSON 用于交换机构及工况定义，STEP 提供关联几何。复制算例时应保留 JSON 引用的 STEP、外部模态文件及其相对目录。 |
+| `.mnf` | 模态中性文件，承载柔性体节点、模态、惯量及接口数据。有效接口信息、单位及参考位姿决定其在装配中的使用方式。 |
 
-### 6.1 运动体三维几何部件整面高亮逻辑（`mMotionBodyPanel.cpp`）
+运动工程扩展块以 `QDataStream` 编码，先写标识和格式版本，再写运动对象集合与关联表。附加数据包括紧凑 UTF-8 JSON 字节、运动体与部件映射、基准目录和内嵌资源。嵌入的 MNF 可按需恢复到本地临时文件，供要求文件路径的模态读取接口使用。
 
-新底座渲染层将拓扑拾取集状态与 GPU 高亮图元提交拆分为两步。在 `mMotionBodyPanel` 中：
+### 4.3 STEP 导入与部件配准
 
-1. **编辑态初始化顺序**：在 `editMotionBodyPanel` 中，**必须先执行 `activateFirstVisiblePointPicker({ m_cmPicker })`**（当质心处于“由几何体自动计算”隐藏态时，该函数内部会调用 `ClearPreWidgetGeoPick` 清理残留点拾取状态），**随后再执行 `highlightPart(id)`**，防止部件选择集被隐藏拾取器误清。
-2. **整面特征高亮提交**：在 `highlightPart`、`unHighlightPart`、`slot_finishedPick` 与 `renderPartTempHighlight` 中，除了调用 `addPreWidgetSelectPartID` + `UpdatePreWidgetHighlight` 外，显式调用：
-   - `HighlightController::updateHighlightGeoModel(selectPartId, mxr::HighStyle::PartALLFeatures)`
-   - `HighlightController::updateHighlightMeshData(selectPartId, mxr::HighStyle::PartALLFeatures)`
-   确保 CAD 实体所有边、面三角网格整面呈亮橙色高亮，同时通过 `CommonShapeRender::appendPoint("massPoint", ...)` 绘制质心圆点。
+导入运动 JSON 时，工作台记录目标模型，后台读取文件、解析关联几何路径或解包内嵌资源。需要载入 STEP 时，由几何导入服务异步处理，并向状态栏报告进度。几何就绪后，工作台将运动定义绑定到目标模型，更新树和视图。已有几何的模型使用现有部件进行匹配。导入完整运动文档会替换目标模型中的运动定义。
 
-### 6.2 双体红/蓝对比高亮与总复位清理
+绑定器先取得含几何面或实体的叶部件，再解析显式名称、交换表与部件标识。
 
-- `mMotionJointPanel`、`mMotionSpringPanel`、`mMotionVectorForcePanel` 等双体面板使用命名额外高亮层（如 `"red"` / `"blue"`）调用 `HighlightController::addExtraPreGeoHighLightRender` 与 `addExtraPreMeshHighLightRender` 区分动作体与基本体。
-- 当用户切换树节点（如点击父节点 `运动副`）或关闭面板触发 `MotionPanelHub::uneditAll(clearPicked = true)` 时，统一调用：
-  - `deleteExtraPreMeshHighLightRender`
-  - `deleteExtraPreMeshFaceHighLightRender`
-  - `deleteExtraPreGeoHighLightRender`
-  确保离开双体面板后红/蓝部件染色 100% 干净退场。
+1. 优先使用运动体的 `geoEntityNames` 匹配部件名称。
+2. 有 `geometryExchange` 交换表时，将运动体绑定到表内记录的 STEP 实例，优先使用 `occurrence`。名称无法对应且交换表与叶部件数量一致时，可按有效的一基顺序位置匹配尚未占用的部件。
+3. 对不超过 128 个叶部件的装配，单部件运动体具有记录质心且未指定自定义质量属性时，可通过几何质心复核。原绑定缺失或实测质心偏差大于 1 mm 时，在未占用候选件中查找距离小于 0.5 mm 的部件。
+4. 缺少名称与交换元数据时，可尝试按当前装配的部件编号解析旧数据。几何重建、零件顺序或导入引擎发生变化时，应核对匹配到的部件、铰点及轴向。
 
-### 6.3 三维符号世界尺度自适应计算 `computeSceneScale`
+`geometryExchange.stepFile` 可指向相对路径。算例跨计算机分发时，应以 JSON 所在目录为基准核对资源位置。几何部件的匹配规则适用于装配实例。边、面和网格节点还需在各自的几何或离散模型中定位。[工程文件与数据交换](MxSim_Motion_操作手册.md#project-files)
 
-位于 `UI/Panels/mMotionJointSymbolHelper.cpp`。由于新底座导入 STEP（`GN_Part`）时 `CCSMRendWidget::getAABBOfView()` 未必包含未划分有限元网格的几何离散包围盒，因此 `computeSceneScale` 按四重回退合并计算世界跨度 `span`：
+<a id="design-panels"></a>
 
-1. 合并 `rendWidget->getAABBOfView()` 与 `rendWidget->getPartAABB(true)`；
-2. 若仍无效，遍历当前模型 `mGeoPartManager` 下全部可见 `GN_Part::getGeoDiscreteData().globalPoints` 精确求并集包围盒；
-3. 同时结合 `CameraLogicController::getCameraState()` 反算当前相机视口可见世界宽度（正交投影 `world_per_pixel * min(w, h)`，透视投影 `2 * dist * tan(fov/2)`）；
-4. 取模型跨度与相机可见跨度的合理值乘以 **`0.055f`（5.5%）** 作为符号基准尺度 `sceneScale`，保证无论是空场景新建运动副还是百米级飞机起落架装配体，三维符号大小始终清晰匀称。
+## 5. 参数面板与字段校验
 
-### 6.4 现代渲染能力通道同步逻辑 `syncVisibleMotionSymbolsToViewport`
+### 5.1 编辑生命周期
 
-#### （1）设计背景
-在新底座 `MxRenderLib.dll` 的 OpenGL 3.3 Core Profile 渲染管线中，旧 `mSymbolController` 内部的 `OsgSymbolFx`（`UniversalSymbolFont`）依赖 `osg::Texture2D` 浮点纹理采样实例矩阵，在 Core Profile 下存在纹理不完整退化导致不产生片元；而底座现代能力层控制器 **`mxr::Sketch2DGeometryController`**（`CCSMRendWidget::getSketch2DGeoRender()`，底层基于 `IRenderCapabilities` 的 `LineHandle` 与 `MeshHandle`，且整个宿主底座无其他业务占用）工作稳定且支持前景无遮挡绘制。
+`MotionPanelHub` 管理参数面板。进入编辑时，先结束前一面板的拾取，再将目标面板挂入参数窗，最后按当前模型和对象 ID 加载实体、引用对象候选及求解扩展字段。删除正在编辑的对象或切换模型时，面板释放关联对象并清理临时显示。模型树管理对象名称。
 
-#### （2）状态管理与渲染桥接分离架构
-我们保留 `mSymbolController` 作为全部多体符号的**唯一业务状态源**（存储符号顶点 `_vexter`、线索引 `_lineIndex`、面索引 `_faceIndex`、颜色与显隐标志 `_showState`），并在 `mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport` 中完成向现代渲染通道的幂等同步：
+| 面板类型 | 参数生效方式 |
+| --- | --- |
+| 运动体、运动副、驱动、力元、传感器与机电液元件 | 有效字段在编辑完成时写入当前对象。重新进入面板时，从模型读取已保存的值。 |
+| 批量定义运动体 | 先在面板配置映射，执行**确定**后生成运动体。 |
+| 自动柔性体 | 在草稿中配置目标体、材料、网格、接口与缩减参数。执行**确定**后提交。取消新建草稿时不生成柔性体实体。 |
+| 模型拾取字段 | 当前字段声明允许的拾取对象。确认方式取决于字段类型，例如原点使用**应用**，方向可由选中的边、面或两个点计算。 |
 
-```mermaid
-sequenceDiagram
-    participant User as 用户交互 (树点击 / 面板编辑 / 动画帧)
-    participant Tree as mTreeView / MotionTreeContributor
-    participant SC as mSymbolController (状态源)
-    participant Sync as syncVisibleMotionSymbolsToViewport
-    participant Sketch as Sketch2DGeometryController (GPU 现代管线)
-
-    alt 点击模型树父节点 (如“运动副 / 弹簧 / 力元”)
-        User->>Tree: 单击分组父节点
-        Tree->>SC: MotionPanelHub::uneditAll(true) 先隐藏旧面板符号与红蓝体高亮
-        Tree->>SC: handleSingleClick 批量按需补建缺失的子符号 (ensure*SymbolByData)
-        Tree->>SC: setSymbolShow -> collectVisibleSymbols 收集该组全部子符号名设为 _showState=true
-        Tree->>Sync: onTreeSelectionUpdated 触发同步
-    else 新建/编辑面板或动画回放更新弹簧
-        User->>SC: createOrUpdateJoint/Coupling/Spring/VectorSymbol (_showState=true)
-        SC->>Sync: 紧随 UpdateAllSymbol() 触发同步
-    end
+### 5.2 参数单位和求解扩展
 
-    Sync->>SC: 遍历 getAllSymbols() 筛选 motionJoint_ / motionCoupling_ / motionSpring_ / *Force_ / *Torque_
-    Sync->>Sync: 提取所有 _showState == true 的 UniversalSymbolFont 线段对与三角面片并归一化 RGBA 颜色
-    Sync->>Sketch: DrawLine(linePoses, lineColors, 2.0f, depth = -1.0f) + DrawFace(facePoses, faceColors)
-```
-
-- **`depth = -1.0f` 的作用**：将三维线框符号锁定在前景深度层，使得位于实体零件内部轴心处的旋转副圆柱铰、球铰十字环不会被外层零件表面遮挡，与原版 `_lineDepthState = false` 视觉效果完全一致；
-- **全场景闭环覆盖**：当没有任何多体符号处于 `_showState == true` 时，`linePoses` 与 `facePoses` 为空向量，`DrawLine` / `DrawFace` 自动清空 GPU 缓冲，不留任何残影。
-
----
-
-## 7. 多体、刚柔耦合、机电液求解与结构载荷映射逻辑
-
-### 7.1 主线程快照采样 + 后台无锁求解架构
-
-为保证求解期间三维 CAD 数据线程安全且 UI 响应流畅，`MotionSolverController::startSolve` 采用两阶段流水线：
-
-1. **阶段一（UI 主线程，毫秒级）**：
-   - 调用 `syncRecordToDocument` 确保最新参数落盘至 `rec.extDoc`；
-   - 调用 `BaseMotionPrepare::buildCadDocumentFromModel` 从底座 `mModelData` 提取所有部件的精确三角化表面网格、BRep 拓扑边/面采样曲线及几何质量属性；
-   - 调用 `MotionOcc::prepareNativeMotion` 生成完全独立、不可变的 **`NativeMotionInput`** 快照（内含所有刚体惯量、关节局部标架、接触网格、柔性体网格及机电液拓扑）。
-2. **阶段二（后台 `QThread` 工作线程与多模型回写隔离）**：
-   - 启动线程前锁定发起求解的 `m_solvingModelId`，进度窗与诊断弹窗统一采用宿主无边框 `mFramelessDialog` / `mFramelessMessageBox`；
-   - 调用 `MotionOcc::solveNativeMotion(input, result, error, callbacks)`（底层驱动 `motionengine.dll` 与 `MotionEngine_modal.dll`），通过原子变量 `m_progress` / `m_cancelRequested` 刷新进度弹窗并支持随时安全取消；
-   - 求解完成后切回主线程，严格按 `m_solvingModelId`（经 `mViewportModelManager::getViewportByID`）定位原发起模型的 `MotionModelRecord` 写入 `rec.solvedResults[scenarioId]` 与 `mMotionResultData`（即使求解期间用户切换到其他多模型视口也绝不串写结果），并在模型树该求解方案下增量挂载 `动画回放`、`结果曲线`、`载荷与工况导出` 三个结果节点。
-
-### 7.2 刚柔耦合双路径实现逻辑
-
-求解方案扩展字段 `mnfIntegratorType` 和 `mnfMaxInternalStep` 分别保存柔体积分器与内部步长上限（秒），同时随运动 JSON 和二进制工程保存。结果采样间隔由 `stepSize` 决定。HHT 缺省上限为 0.002 s，Radau IIA 五阶缺省上限为 0.000016 s。用户已填写的上限对所选积分器有效。
-
-独立接口自动缩减和导入 MNF 的小步长 HHT 可在相邻子步复用完整数值力切线。这个分支用于具有标准双边运动副的机械系统。每步重新计算质量、约束雅可比、残差和 QR 分解。步长改变、收敛变慢、力切线间隔达到 0.5 ms 或达到 128 个子步时重新计算力切线。HHT 预测和校正均使用同一组 Newmark 运动学关系。
-
-显式选择 `RADAU_IIA5` 时，独立接口自动柔性体与导入 MNF 共用三阶段五阶 Radau IIA。三个配点联立求解刚体加速度、模态加速度和双边约束反力，各级分别核对动力学残差、位置约束和修正量。局部转角过大或非线性迭代未收敛时，恢复试算前状态并减半内部步长。该实现使用稠密列主元 QR，工作矩阵估算上限为 64 MiB。含接触、单边限位、控制器或机电液状态的工况沿用原有积分器。F69 核验面板切换、步长及积分器的 JSON 和二进制工程持久化。
-
-自动柔性体求解和对应的 MNF 导出应从同一份物理节点、四面体及附着组生成输入。单个共用刚性参考与两个独立销孔表示不同的运动边界，验证时分别记录每个销孔的节点组。
-
-1. **路径 A：内置自动柔性体（`Engine/NativeMotionFlex.cpp` + `BaseMotionPrepare.cpp` + `NativeMotionSolver.cpp` + `mMotionFlexBridge.cpp`）**
-   - 对目标部件几何生成协调四面体有限元网格（先按 `deleteElementByGeoSolid` 清理目标实体旧面/边/体单元，通过 `STANDRAD_MESHING` + `setPreMeshSize(3, elementSize)` + `TET_MESH` 精确响应用户单元尺寸设置；多次重剖时按单元最大 ID `maxEid` 精选最新连通分量并重紧凑节点索引；后台生成的 `MeshPart` 默认置隐藏掩码，预览时同步隐藏 `GeoPart` 与 `MeshPart` 彻底消除同深度 Z-fighting 闪烁；`mMotionFlexBridge::previewFlexBodyMesh` 与 `NativeMotionFlex::buildNativeFlex` 均按四面体第 4 个内部节点严格校验外法向绕序 `(pb - pa) x (pc - pa) · (pa - popp) > 0`，并统一通过 `mFlexBodyRender::appendFlexBodyValue`（`CFDMeshFace_Cap` 标准 Phong 相机头灯着色器 + `PolygonOffset(1.5)`）渲染，规避旧 `appendFlexBody`（`CommonFaceOrLine_Lit.frag`）未对视线方向光线取反造成的正面发暗与侧面过曝假象；若未改尺寸编辑 JSON 内嵌网格则无损保留原网格）；
-   - 根据连接在该体上的运动副铰点自动搜索邻域节点建立多点约束接口集（存在多个空间分离运动副作用点时按最近副点执行 Voronoi 分区归组并保证每组非共线节点完备，避免圆孔周边节点被边连通性误拆为孤立碎片组；对已自动收组的节点片不再重复膨胀影响半径，避免过度锁死跨中单元）；
-   - 共用参考体使用 MotionEngine 的固定界面模态综合。对独立接口，求解快照按实体保存的网格、材料、接口分组、阶数和截止频率生成与导出 MNF 相同的缩减输入。结构求解生成模态基和惯量不变量，多体求解和模态检查复用该资产。
-   - 两销孔保留各自的接口主节点及约束模态；求解结果仍归属自动柔性体实体。结构模型缓存在本机，工程的可重算输入为结构源数据。缩减失败时反馈错误。历史全阶四面体结果仅用于数值研究。
-2. **路径 B：外部 MNF 导出与导入、外表面法向统一、自动互斥接管及全耦合扩展（`mMotionFlexMxExport.cpp` + `NativeMnfPreview.cpp` + `MotionModeInspectorDialog.cpp` + `NativeMotionSolver.cpp`）**
-   - **流形半边绕序传播与散度定理外法向统一校正（`NativeMnfPreview::orientSurfaceTrianglesOutward`）**：由于结构求解器写出的 `.mnf` `FACES` 表不保证三角面片顺逆时针绕序一致，而 `MxRenderLib` 的 `CFDMeshFace_Cap.vert` / `CFDMeshFaceTrans_Cap.frag` 直接按顶点叉积 `cross(p1 - p0, p2 - p1)` 计算单面漫反射法向，`makeMnfModePreview` 在读取 MNF 表面拓扑（及 `fallbackSurfaceTriangles`）后对每个流形连通壳执行共享半边 BFS 绕序对齐，再按散度定理有向体积 $6V = \sum p_0 \cdot (p_1 \times p_2) > 0$（开放薄壳回退质心径向通量检验）统一翻转为严格朝外法向；同时 `collectPartTetraMesh` 强制四面体雅可比行列式为正，从源头杜绝预览与云图中的明暗交错棋盘格阴影；
-   - 写出 D3T4 时按实际导出精度检查四个节点的有向体积。负向单元交换两个局部节点，保留节点编号、接口组及运动副绑定。退化单元在启动结构求解器前按单元号报错。
-   - **U 型叉头按铰点归并接口组与精确主节点对齐（`mMotionFlexBridge.cpp` + `mMotionFlexMxExport.cpp`）**：对已由运动副自动拾取的节点集禁止在 `collectFlexInputs` 中二次叠加 `connectionRadius` 扩张（避免锁死半根连杆），并优先按关联运动副铰点就近归组，使 U 型双耳叉头两侧不连通耳片合并为同一个 RBE2 接口组且唯一主节点精确落于运动副铰点中心（粗网格不足 4 节点时自动补齐近邻节点保证 `D3T4` 6 自由度满秩，杜绝 CMS 奇异产生 `NaN`）；
-   - **“点谁就用谁”自动互斥接管与纯 ASCII 内嵌资产解析（`enforceBodyFlexMutualExclusion` + `activateExportedMnfForBody` + `resolveMnfAssetOnDisk`）**：点击 `导出 MNF` 生成 `*_mx.mnf` 后，统一以纯 ASCII 资产键 `mnf_asset_%1.mnf` 写入工程临时资产目录与 `embeddedAssets`，点击属性面板“查看振型 / 调整接口…”时传入空请求路径由 `resolveMnfAssetOnDisk` 自动定位或按需从内存字节流恢复磁盘临时文件，彻底消除工作目录相对路径找不到文件的报错；同时自动启用 MNF 并停用同体 `autoFlexBodies`（点回自动柔性体 `确定` 则自动反向切回）；
-   - **免 CAD 纯 MNF 质量惯量恢复（`BaseMotionPrepare::tryReadMnfBodyProperties`）**：当活动运动体未绑定 CAD 部件且未手填惯量时，直接从 MNF `INVAR1 / INVAR2 / INVAR7` 按参考位姿还原精确质量、世界质心与质心惯量张量，支持零几何导入直接建模；
-   - **全约束、全载荷、受驱耦合与静力学支持（`Assembly::MnfNodeCatalog` + `ensureMnfHub`）**：① 对未标记 `SELNOD` 接口列或未显式填写 `jointBindings` 的外部 MNF，自动按三维空间距离就近匹配接口/网格节点，并将实际引用的关节、标记点、集中力/力矩、衬套、弹簧与单边绳索/止挡节点按需裁剪装入运行时 `SELNOD / T_MODE / R_MODE`；② 全部 Lock/Mate/Universal 基本运动副（含摩擦、软限位及柔体连柔体）直接绑定模态 Marker 精确装配 `Cq_modal`；对挂载关节驱动、齿轮/齿条/线缆耦合副、机电液作动器及高副的 MNF 节点，按需自动建立微量正则化刚性接口毂 `MNF_HUB` 并以 `FIXED` 模态锁副焊接至 MNF 节点，配合 `EquilibratedMotionQr` 双侧对角平衡缩放稀疏 QR，同时支持瞬态动力学、静力平衡与预载后动力学求解。
-
-### 7.3 动画回放、外部 MNF 节点云图与多模型视口隔离逻辑（`mMotionAnimationPanel.cpp`）
-
-在 `mMotionAnimationPanel::renderCurrentFrame()` 与 `renderFlexBodies()` 中：
-1. 使用 `mMotionResultQueryService::locateTime` 二分查找当前播放时刻 $t$ 所在的相邻输出帧区间 `[frame1, frame2]` 及线性插值比例；
-2. **刚体位姿更新**：对普通刚体插值计算 $4\times 4$ 世界齐次变换矩阵，转置映射为 `glm::mat4` 后调用 `PreRender::setModelMat(partId, glmMat)` 驱动 GPU 硬件矩阵变换；
-3. **柔性体双模态渲染分流与半透明外壳穿透显示**：
-   - 被柔性体替换的原始静态刚体部件通过 `hideFlexReplacedParts` 记录原显隐掩码并隐藏，同时将其几何变换矩阵微缩至质心微点 `glm::mat4(1e-6f)`；若检测到模型其余可见部件设置了半透明（`_alpha < 255`），自动调用 `PreRender::setTransparent(true, 1.0f)` 激活几何透明渲染管线；
-   - **CMS 约束模态柔性体（`K = m_nInterfaces > 0 && m_nModes > 0`）**：对模态坐标 $q(t)$ 与接口位姿（位置线性插值 + 四元数球面插值 `slerp`）做帧间平滑插值，实时展开顶点位置与模态弹性变形；
-   - 默认的 MNF 弹性云图使用绑定接口位姿定义参考，单接口锚定约束端，多接口使用最大跨度的接口连线。动画面板的“柔体局部变形”使用结果中保存的初始和当前柔体浮动位姿，将节点还原到该局部坐标系。相邻输出帧的局部位移向量插值后取模，可与 Adams 的模态弹性位移比较。Base 工作台仅在所有柔性体结果均含有效的 MNF 浮动位姿时提供该项。
-   - 独立接口自动缩减与外部 MNF 使用同一浮动位姿和节点场恢复路径。外表面三角形定义参与显示的材料节点，孔心辅助节点排除在色标统计之外。
-   - **`[0, 100]` 线性归一化 GPU 值通道与 `SetValuesNoCheck` 精确色标**：动画面板默认选中 **`变形参照: 弹性变形`** 且默认勾选 **`云图色标逐帧自适应`**；CPU 端按逐帧自适应区间 `[frameMin, frameMax]`（或取消勾选时的统一峰值 `[0, fullMax]`）将物理变形标量线性映射至 `[0, 100]` 后送入 `mFlexBodyRender::updateFlexValues`（配合固定值域 `setFlexValueRange(key, 0.0, 100.0)`），彻底规避底层着色器对 `<1e-6` 微小物理值的截断阈值；图例窗口通过 `ZsEngine_NephogramWindow::GetFrameID()` 与 `SetValuesNoCheck` 直接写入 9 档严格线性等差刻度并动态切换科学计数法/定点格式，杜绝微米级变形下出现连续 `0.000E+00` 重复刻度；
-4. **多模型视口状态隔离（`m_activeAnimViewport`）**：`mMotionAnimationPanel` 通过 `QPointer<mViewportModel> m_activeAnimViewport` 锁定当前回放所属视口；当用户在 `多体动力学-1` 与 `多体动力学-2` 之间切换模型或退出动画时，始终对原归属视口精确恢复部件掩码、清空 `mFlexBodyRender` 并重置刚体单位矩阵，绝不污染新活动模型；
-5. **弹簧动态跟随**：根据当前帧两端运动体的世界变换矩阵实时重算弹簧两端挂点世界坐标，调用 `mMotionSpringPanel::createOrUpdateSpringSymbolByBodyTransforms` -> `syncVisibleMotionSymbolsToViewport` 实时更新视口中的三维弹簧伸缩形态。
-
----
-
-## 8. 实机自动化回归自测体系（`MotionExeSelfTest`）
-
-源码位于 `MotionExeSelfTest.cpp`，通过命令行 `MxMotion.exe --motion-self-test [输出目录]` 触发：
-
-- **设计原则**：拒绝脱离界面的纯单元测试假阳性——必须在**真实的 `MxMotion.exe` 进程、真实的 `mMechMainWindow` 窗口、真实的 `QTreeView` 代理模型及真实的 OpenGL 帧缓冲**中执行端到端闭环验证。
-- **双通道截图校验**：
-  - 界面控件布局与面板挂载校验采用 `QWidget::grab()` 保存窗口全图；
-  - 三维视口部件高亮、三维符号渲染与刚柔变形动画校验采用 `QOpenGLWidget::grabFramebuffer()` 抓取真实 GPU 帧缓冲，并通过 `countDiffPixels` 定量断言前后帧差异像素数。
-- **无头/远程桌面断开环境兼容**：在 Windows 远程桌面断开无硬件 WGL 上下文时，测试脚本临时将 `dist/bin/opengl32sw.dll` 复制为 `opengl32.dll`（配合 `MESA_GL_VERSION_OVERRIDE=3.3`），测试结束后在 `finally` 块中立即删除临时 `opengl32.dll`，确保用户双击启动时始终使用原生硬件独立显卡。
-- **当前覆盖的 28 项必过检查**：
-  - `[0]` 进程名 `MxMotion.exe`、主窗口软件名 `MxSim.Motion V1.0`、双字体文件齐全、`QtWebEngineProcess.exe` 与 Chromium `resources/` 资源齐全（4 项）；
-  - `[1]` 默认 20 个规划页签、航空页分组、开启隐藏禁用功能收敛至 13 个纯可用页签、主页/显示/选择无结构网格残留（4 项）；
-  - `[2]` 初始单根 `多体动力学-1` 与 14 分组、新建模型 `多体动力学-2`、清空模型保持单根干净分组（3 项）；
-  - `[3]` 12 大类核心参数面板逐一挂载 + 二维机电液原理图打开（1 项）；
-  - `[4]` 刚柔四杆算例 JSON 导入导出全实体数量往返一致性（1 项）；
-  - `[5]` 刚柔耦合瞬态求解 + 动画回放弹性变形幅值与 OpenGL 帧间像素变化断言（1 项）；
-  - `[6]` 自动柔性体面板与真实模态振型检查器阶数断言（1 项）；
-  - `[7]` 调用 `MxSim.exe` 真实导出 `*_mx.mnf` 文件字节数断言（1 项）；
-  - `[8]` 导入外部 `.mnf`、模态检查器弹窗自动交互完成转动副接口绑定断言（1 项）；
-  - `[9]` 手测交互回归：导入 STEP -> 一键建运动体 -> 点击运动体三维部件整面高亮像素差断言 -> 建运动副选第 1/2 运动体面板存活不白屏断言 -> 二次进入运动副子节点三维符号像素差断言 -> 点击“运动副”父节点清除体高亮并保留子运动副三维符号像素差断言（4 项）；
-  - `[10]` 大型装配与多模型刚柔耦合回归：五缸星形发动机 `.motion.json` 整包同步导入自适应视图（`FitView`）与第 3 缸副连杆部件精确映射断言 -> 全机 0.9 透明度与不透明下外部 MNF 柔性连杆彩虹云图真实像素渲染断言 -> 同进程新建多模型导入闭环四杆（避免空装配根节点与全局 `PartID` 偏移错绑）并在 `0.084 s` 核验刚体隐藏与右摇杆正常运动断言（3 项）；
-  - `[11]` UI/UX 规范统一与 P0/P1 修复闭环回归：功能区跨页签去重（体定义/求解/传动无重复按钮）断言 -> 持久实体面板无保存/取消按钮且即时入库、关节驱动开放力/力矩控制模式及窄停靠栏宽度零溢出断言 -> 自动柔性体与批量建体统一“确定/取消”且新建自动柔性体取消零空节点残留断言 -> 两列采样表剪贴板批量粘贴与 CSV 工具栏及数学表达式求值断言（4 项）。
-- **全功能实机解析对标套件（`MotionFullQaSuite.cpp`，命令行 `--motion-full-qa <outDir>`，共 69 项 `F01`～`F69`）**：
-  - 逐一覆盖工作台与文件交换及全节点右键菜单（`F01`～`F05`、`F63`～`F64`）、刚体与标记点（`F06`～`F10`）、全部 11 种基本运动副 + 6 种几何/姿态约束 + 3 种耦合副（`F11`～`F30`）、3 类关节驱动与 5 类运动体驱动及 `250 px` 窄停靠栏自适应核验（`F31`～`F38`、`F68`）、弹簧/衬套/止挡/只拉绳索/6 类集中力与三维默认球地接触弹跳（`F39`～`F44`、`F65`）、7 类传感器与 PID 闭环控制（`F45`～`F46`）、自动柔性体共用参考体/独立接口 CB 缩减/模态检查器/导出与免 CAD 外部 MNF/手工防呆多材质重剖/双柔体（`MNF+CB`）混合联算与内嵌资产恢复（`F47`～`F50`、`F61`～`F62`、`F66`～`F67`）、液压回路/伺服电机/EHA/EMA/二维原理图（`F51`～`F53`）、静力预载/雅可比诊断/云图曲线/BDF 与结构工况闭环及 MNF 内部步长控制（`F54`～`F58`、`F69`）以及两级太阳翼折展板与五缸星形发动机综合算例（`F59`～`F60`），自动生成 `qa_results.json`、`qa_summary.md` 及各模块实机截图。
-
----
-
-## 9. 后续功能修改与新增开发规范（维护必读）
-
-### 9.1 将现有“灰显规划按钮”启用为真实功能的标准步骤
-
-当后续迭代需要实现某个当前灰显的规划按钮（例如启用 `运动副与约束 -> 耦合副 -> 凸轮副` 或 `航空 -> 起落架 -> 起落架模板`）时：
-
-1. **替换按钮注册方式**：在 `MotionExtensionPlugin.cpp` 的 `onMainWindowCreated` 中，将该按钮从 `addPlannedBtn(...)`（或 `addPlannedGroup(...)`）改为 `addBtn(grp, text, iconRel, callback, row, col, large, /*enabled=*/true)`。改完后，该按钮将自动脱离 `m_plannedDisabledButtons` 禁用列表，在“隐藏禁用规划功能”模式下也会自动保留显示！
-2. **接入面板与存储**：
-   - 若属于新增 JSON 集合（如 `camCouplers`），在 `MotionExtendedPanels.cpp` 的 `createDefaultExtendedEntity` 与 `MotionExtendedEntityPanel::rebuildEditor` 中定义默认字段与表单控件；
-   - 在 `MotionExtensionPlugin.cpp` 的 `motionGroupSpecs()`、`collectionForChildTreeType()`、`iconForCollectionRow()`、`handleSingleClick()` 中注册模型树分组或子节点映射；
-   - 在 `Engine/` 求解准备与 `NativeMotionSolver` 中解析该集合并组装进求解器系统。
-3. **补充三维符号（若涉及空间图元）**：
-   - 若使用 `UniversalSymbolFont` 构建新的符号名称前缀（例如 `motionCam_%1`），务必将该前缀同步加入：
-     1. `mMotionJointSymbolHelper.cpp` 的 `isMotionSymbolName()`；
-     2. `MotionPanelHub.cpp` `uneditAll()` 中的符号隐藏前缀列表；
-     3. `MotionExtensionPlugin.cpp` 的 `collectVisibleSymbols()` 与父节点 `handleSingleClick()` 懒构建分支；
-     并在符号更新后调用 `mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport()`。
-
-### 9.2 修改现有多体面板或模型树逻辑的安全守则
-
-1. **严禁破坏 `mountPanel` 时序**：任何打开面板的入口必须先 `mountPanel(panel)` 再调用面板业务初始化函数。
-2. **严禁在属性更新信号中全量重建模型树**：参数修改信号（`isCreate == false`）只能走 `syncSingleEntityTreeItem` 原位更新文本/图标，防止丢失树选区清空参数面板。
-3. **严禁修改 `RebuildGUI` 底座公共文件**：如确需宿主层新增通用扩展点，须先抽象为与具体学科无关的通用接口（如 `IWorkbenchModule` / `IPreTreeContributor`），不得引入任何 `Motion` 专属类型。
-4. **严禁在参数面板内堆砌长段解释性文字**：所有参数面板只保留标准紧凑的 `标签: [控件]` 行与操作按钮，原理说明、算法细节、范围约定与单位说明统一写入对应控件的 `setToolTip(...)`；告警区（`参数告警`）仅在存在实际校验问题时动态显示，通过校验时自动隐藏。
-
-### 9.3 文档与回归测试强制同步清单（Definition of Done）
-
-每次完成多体相关代码修改或新功能开发后，开发者（含 AI 协同开发代理）在交付前**必须逐项核对以下清单**：
-
-- [ ] **更新《操作手册》**（`docs/MxSim_Motion_操作手册.md`）：同步更新对应功能章节的操作步骤、参数单位说明，以及第 12 章《当前可用功能与规划功能对照清单》与顶部版本记录表；
-- [ ] **更新《设计手册》**（`docs/MxSim_Motion_设计手册.md`）：同步更新新增/修改的类职责、集合名称、树节点类型编码、渲染/求解数据流说明及顶部版本记录表；
-- [ ] **补充自动化自测断言**：在 `MotionExeSelfTest.cpp` 中为新功能或修复的缺陷补充进程内实机断言；
-- [ ] **同步发布包与内网包**：将最新编译的 `MxExt_Motion.dll` 及更新后的双手册同步至 `dist/` 与 `内网/MxExt_Motion_*/`，并运行 `MxMotion.exe --motion-self-test` 确认 `fail=0`。
+关联对象从下拉列表或视口选取。对于支持大地端的机械连接，未指定运动体的一端可对应大地。数值字段注明输入单位。支持表达式的字段在提交时进行求值。函数和时间表按所选驱动的物理量解释，曲线预览使用相同的输入数据。
+
+| 对象 | 参与计算的典型参数 |
+| --- | --- |
+| 运动副与耦合副 | 关节摩擦、阻尼、限位及位置投影权重。齿轮副的压力角、螺旋角和相位选项。 |
+| 驱动与控制 | 位移、速度或力／力矩输入，以及执行器输出限制。PID 通过测量反馈与给定值调节支持反馈输入的速度或力／力矩驱动。 |
+| 弹簧及单边力元 | 刚度、阻尼、预载、非线性曲线或表格。止挡按指定侧的接合位移工作，只拉绳索根据自由长度与实际长度产生张力。 |
+| 接触 | 接触双方、几何近似、法向力与摩擦参数。凹形接触轮廓可使用精确网格，凸包代理会覆盖轮廓中的凹部。 |
+| 求解方案 | 分析类型、初始平衡、输出间隔、容差、位置投影和柔体积分选项。 |
+
+单轴运动体驱动按指定方向施加平移位移、线速度、转角或角速度。六自由度位姿驱动分别规定平移与转动分量。规定运动占用相应自由度，叠加驱动、约束或液压作动时，应通过自由度诊断和反力检查明确机构的受力条件。
+
+<a id="6-三维视口整面高亮与现代符号渲染桥接逻辑"></a>
+<a id="motion-viewport"></a>
+
+## 6. 三维视口的选择、高亮与符号
+
+### 6.1 运动体归属与质心拾取
+
+编辑部件列表时，工作台读取运动体已经分配的部件 ID，在所属视口显示包围盒。增选、减选及清空选集会相应更新该列表。切换到自定义质心字段后，视口输入用于计算质心位置，原部件归属以临时颜色提示。再次激活部件列表时，工作台从运动体保存的关系恢复选集。
+
+### 6.2 两端高亮与大地端
+
+运动副面板用不同颜色标示动作体和基本体，帮助核对连接方向与受力端。某端为大地时，该端没有相应的几何高亮。弹簧使用独立的两端显示层。临时关系高亮、模型树的当前节点、视口内的拾取对象是三种状态，各自随对应的交互事件更新。
+
+### 6.3 符号尺度与遮挡
+
+关节、弹簧及力元的符号尺度由模型包围盒和相机可见范围共同确定。计算首先使用视图与部件包围盒，数据不足时查询几何离散点和相机状态。`computeSceneScale` 按有效跨度的 5.5% 计算基准符号尺度。该数值只影响显示，不改变关节、力和力矩参数。线框符号使用前景深度设置，位于实体内部的铰轴仍可辨认。
+
+### 6.4 符号更新时间顺序
+
+| 顺序 | 输入或事件 | 状态与输出 |
+| --- | --- | --- |
+| 1 | 选择分组、编辑对象或切换动画帧 | 树控制器或当前面板确定本视口需要显示的对象。分组节点可展开该类别的符号，动画按帧更新弹簧两端位置。 |
+| 2 | 对象属性、连接点或可见性更新 | 符号控制器记录符号名称、顶点、线面索引、颜色与显隐状态。 |
+| 3 | `syncVisibleMotionSymbolsToViewport` 执行 | 从可见的运动符号收集线段和三角面片，并同步到当前视口的绘制通道。 |
+| 4 | 结束编辑、隐藏符号或切换模型 | 按原所属视口撤销临时高亮。可见符号集合为空时，清空相应的绘制数据。 |
+
+<a id="motion-pick-contract"></a>
+
+### 6.5 拾取字段的数据约定
+
+| 操作 | 状态变化 |
+| --- | --- |
+| 导航、切换视口 | 正常导航保留树选中对象和已确认的字段值。同一视图页中的独立视口可使用不同相机方向。启用视口联动时，相机操作可同步。 |
+| 点选和框选 | Ctrl + 左键单击为增选，Ctrl + 右键单击为减选。Shift + 左键拖框为增选，Shift + 右键拖框为减选。状态栏显示活动视口的选择类型和数量。 |
+| 切换类型或映射 | 拾取类型限定允许命中的对象。类型改变时清空当前拾取，映射操作则从已有选集计算关联类型，例如将已选面转换为所属部件。 |
+| 确定原点 | `mPointPickerWidget` 缓存最近一次有效拾取的计算结果。执行该字段的**应用**后写入坐标。直接输入坐标时，按回车或结束编辑确认。 |
+| 确定方向 | `mDirectionSelectorWidget` 可读取几何特征方向，或以终点减起点得到向量。方向经归一化后用于轴向定义。 |
+
+默认点计算器使用几何接口提供的代表坐标 `m_coor`。多个有效实体共同参与时，取其代表坐标的算术平均。方向计算使用边或面的有效 `m_dir`。例如，四槽轮算例中拨盘底部半径 100 mm 的完整圆边给出约 (0, 0, 0) mm 的铰点，上侧平端面给出 (0, 0, 1) 轴向。局部圆弧的代表坐标可能偏离圆心，圆柱侧面代表法向沿径向。核对孔轴时，应同时确认特征类别、几何位置及方向正负。[旋转副铰点与轴向示例](MxSim_Motion_操作手册.md#joint-pick-example)
+
+<a id="design-solution"></a>
+
+## 7. 动力学求解、耦合与结果
+
+### 7.1 求解输入与结果归属
+
+启动求解时，控制器确定活动模型及目标方案，同步界面数据，收集部件质量属性、关节标架、接触几何、柔性模型、载荷和回路拓扑，生成 `NativeMotionInput` 快照。后台求解线程使用该快照计算，通过进度与取消信号响应工作台。完成后按启动时保存的模型 ID 和方案 ID 写入结果。模型树中的动画与曲线入口随方案建立。有效结果由实际求解状态和输出帧确定。
+
+初始装配可通过约束雅可比矩阵的秩、机构自由度和位置违约量检查。冗余约束数和可运动自由度应分别解释。例如，空间表示的平面四杆含三个活动刚体和四个旋转副，刚体共有 18 个速度自由度，旋转副名义提供 20 条约束。若当前构型的独立约束秩为 17，则有 1 个运动自由度、3 条冗余约束。奇异构型、附加驱动或不同连接定义会改变此结果。
+
+### 7.2 自动柔性体与 MNF 的模态表示
+
+刚柔耦合采用机构整体运动与结构弹性变形相结合的描述。模态缩减将有限元节点位移投影到有限个模态坐标。计算时由模态基和当前广义坐标恢复节点弹性位移。在线性模态展开中，可写为 **u = Ψq**，其中 Ψ 是与模型参考系一致的模态基，q 是该时刻的模态坐标。界面自由度及约束模态的处理取决于接口定义。
+
+| 柔性体来源 | 结构输入与边界条件 | 在动力学模型中的使用 |
+| --- | --- | --- |
+| 自动柔性体，共用参考体 | 目标体在装配位置的四面体网格、材料、附着节点、保留阶数及截止频率。附着节点采用共用参考体。 | 使用固定界面缩减模型。共用参考体适用于接口按同一参考运动描述的边界。 |
+| 自动柔性体，独立接口 | 每个销孔或连接位置有独立附着组和主节点。模态检查、求解与 MNF 导出使用同一结构输入。 | 各接口分别传递机构作用。缩减后的弹性模态数取决于固定界面模态及接口自由度，可能与输入的保留阶数不同。 |
+| 外部 MNF | 文件提供节点、模态、惯量不变量及可用的接口信息，装配时指定目标体、标架及关节绑定。 | 读取约简模型。动力学分析期间使用保留的模态和接口。若在模型中以 MNF 替代自动柔性体，两者对同一目标体互斥。 |
+
+**网格与接口。** 自动网格使用目标运动体所属实体的四面体。对带装配位姿的 STEP 实例，体网格边界与接口位置均以装配坐标核对。输出 D3T4 单元前检查有向体积，必要时调整局部节点次序，使雅可比行列式为正。退化单元报告编号。接口节点依据关节位置及节点组确定，同一铰轴上的双耳可归为一个组，分离的两处销孔可保留两套独立接口。接口位置、运动副绑定和参考方向共同决定约束与载荷的传递。
+
+**MNF 装配。** 可显式指定关节绑定。缺少绑定时，允许按装配位置匹配相应接口或网格节点。相邻接口较近时应核对匹配结果。关节、标记点和载荷使用其对应的模态节点。需要刚性连接标架的驱动或耦合通过接口连接到柔性体。目标体没有 CAD 质量或自定义惯量时，可从含所需惯量不变量的 MNF 恢复质量、质心和惯量。
+
+**可比条件。** 比较两条缩减路径，应统一物理网格、材料密度和弹性参数、接口节点组、约束方式、保留模态、模态阻尼和外载。共用参考体与独立销孔属于不同的边界条件。仅有相同单元数量或相同名义阶数，不能据此推定模态或响应一致。[柔性体对比流程](MxSim_Motion_操作手册.md#flex-review)
+
+### 7.3 积分、采样与收敛检查
+
+`stepSize` 控制结果输出间隔。`mnfIntegratorType` 与 `mnfMaxInternalStep` 分别记录柔体积分器及内部步长上限（s），可随运动 JSON 与二进制工程保存。一次输出间隔内可包含多个内部积分步。
+
+| 方案 | 适用条件与数值处理 |
+| --- | --- |
+| HHT | 在适用的模态柔体动力学路径上采用隐式积分，缺省最大内部步长为 0.002 s。满足条件的光滑双边约束机构可在相邻子步复用数值力切线。质量、约束雅可比和残差仍随状态更新。 |
+| 五阶 Radau IIA | 用于独立接口降阶柔体或导入 MNF 的光滑双边约束瞬态系统。三阶段配点联立求解刚体、模态响应与约束反力。缺省最大内部步长为 0.000016 s。当前稠密配点矩阵的估算预算为 64 MiB。 |
+| 静力平衡与预载 | 可独立求解初始静力状态，或在瞬态计算前进行预载平衡。含液压初始工作点的方案还需核对压力源、回油和阀口开度。 |
+
+显式选用 Radau IIA 而模型不满足适用条件时，求解器会报告配置不兼容。含接触、单边限位、控制或机电液内部状态的模型应选用兼容积分器。评估步长敏感性时应保持输出时刻、求解容差和物理输入一致，减小内部步长后，比较冲击峰值、相位和代表节点的完整时程。
+
+### 7.4 机械、液压与电气耦合
+
+机电液模型通过三种连接传递物理量。液压支路从端口所连节点读取压力，向节点返回流量。逆变器从直流母线取电，并将执行器的电流和功率反馈到母线。执行器从机构读取相对运动，将力或转矩施加到连接的两端。模型树与原理图按对象类别和 ID 定位同一元件。端口绑定决定计算拓扑，图元位置和折线仅决定原理图布局。
+
+#### 7.4.1 液压节点、容积与流量方向
+
+**油箱**给定回油压力。**压力源**给定恒定或随时间变化的边界压力。对于这两类节点，净流量是维持规定压力所需的交换量。**液压容腔**给定容积与初始压力，压力随后由净流入量决定。普通固定容积腔满足 $\mathrm{d}p/\mathrm{d}t = \beta Q_{\mathrm{net}}/V$。β 为油液体积弹性模量，以 MPa 计。V 取 mm³ 时，净流量取 mm³/s。曲线中的流量以 L/min 输出，净流入为正。
+
+**油液设置**提供回路的体积弹性模量、密度（kg/m³）与运动黏度（mm²/s）。后两项参与管路压降计算。供油、回油参考压力用于执行器的内置供油模型，显式压力源和油箱以各自设定的边界压力为准。
+
+**蓄能器**接在具有压力状态的节点上。节点压力高于预充压力后，气体按多方关系压缩，储油量增加，节点对流量突变的压力响应减缓。预充压力、初始气体容积和多方指数决定有效充液区间。应结合气压、气体容积和储油量判断充放油状态。固定压力边界不能作为蓄能器的唯一连接节点。
+
+**执行器油口连接**将液压缸或马达的 A、B 口分别绑定到节点。一个普通容腔只绑定一个执行器油口时，该容积并入工作腔，两者共用压力状态。多个执行器油口接到同一容腔，或油口连接固定压力边界时，通过有流阻的连接支路交换流量，此时节点压力与油口压力可能有差值。同一执行器的同一油口应只对应一个目标节点。
+
+#### 7.4.2 泵、流量源与阀路模型
+
+| 元件 | 流量、压差与控制量的关系 |
+| --- | --- |
+| 液压泵 | 以吸油口到排油口为正向。排量和给定转速决定理想流量，容积效率与额定压力决定压差引起的流量损失。泵的压差通道取排油压力减吸油压力，机械效率参与输入功率计算。转速是给定量。 |
+| 流量源 | 在入口和出口之间施加给定流量，正值由入口流向出口。流量决定于命令，所需压差取决于相连的边界与负载。 |
+| 节流阀、单向阀 | 节流阀按开度与两端压差计算双向流量，开度限定在 0 至 1。单向阀按正向压差与开启压力决定通流。额定流量和额定压降用于标定通流能力。 |
+| 溢流阀、减压阀、顺序阀 | 溢流阀以进出口压差超过开启值的部分建立泄放流量。减压阀在出口压力接近设定值时逐渐关小。顺序阀在入口压力达到设定值后逐渐开启正向通路。应按各自的感压位置选择验证曲线。 |
+| 换向阀、伺服阀 | 共用四通阀口模型。正向阀芯位移主要连通 P→A、B→T，负向主要连通 P→B、A→T。O 型为封闭中位，M 型中位增加 P→T 卸荷，Y 型中位增加 A/B→T 浮动通路。响应时间大于零时，阀芯按一阶动态跟踪指令。 |
+| 管路、过滤器 | 管路以长度、内径、油液密度、运动黏度及局部损失系数计算集总压降。压力波传播超出该管路模型的描述范围。过滤器以额定流量、清洁压降及给定堵塞系数计算阻力，堵塞系数用于指定工况。 |
+
+**四通阀结果的读法。** 阀的总流量指从 P 口流出的流量，A、B 流量分别指送到两个工作节点的净流量。阀的压差通道取 P 口压力减 T 口压力。计算执行器压差应分别读取 A、B 工作腔压力。随册齿轮齿条算例中，伺服阀 P、T、A、B 口依次连接液压节点 5、1、6、7，马达的 A、B 口分别连接 6、7。该阀的响应时间为 18 ms，对照阀指令、阀芯位置、工作腔压力和马达转速，可以区分换向延迟与负载惯性引起的转速滞后。[比例阀控液压马达算例](MxSim_Motion_操作手册.md#hydraulic-workflow)
+
+#### 7.4.3 液压缸、液压马达与机械接口
+
+**液压缸。** 以两端安装点间距变化计算行程和伸缩速度，也可由移动副或柱面副确定安装轴。无杆腔与有杆腔分别使用活塞全截面积和环形面积。以伸出为正，液压力为 $F_{\mathrm{hyd}}=p_A A_A-p_B A_B$。A、B 分别对应无杆腔和有杆腔。压力取 MPa、有效面积取 mm² 时，所得力为 N。两腔压力还受有效容积、活塞排量流和内泄漏影响。输出力计入黏性摩擦及行程端部作用。即使两腔压力相同，单杆缸仍可因面积差产生推力。
+
+**液压马达。** 通过旋转副或柱面副的转轴与两个不同刚体连接。A、B 腔压差经排量和机械效率转换为转矩，黏性阻力与轴速有关。以随册马达为例，排量为 15 cm³/rev，机械效率为 0.92。若两腔压差为 1 MPa，则液压转矩约为 2196 N·mm，计算式为 0.92 × 15000 / (2π)。这是该压差下的计算示例，曲线中的实际输出转矩还应扣除黏性阻力。
+
+**供油方式。** 封闭油口时，机械运动和内泄漏仍可改变工作腔压力。流量指令模式按指令正负选择供油腔，对侧经回油通路排油。内置换向阀模式按归一化阀芯指令分配供回油。外部回路模式由所连接的泵、阀、油路和边界共同确定两腔流量。若同一机械自由度已施加规定位移或速度，执行器结果反映该规定运动下的负载。评估执行器驱动机构的响应时，应释放该自由度上的独立规定运动。
+
+#### 7.4.4 直流母线、伺服驱动与集成作动器
+
+| 对象 | 状态、耦合及适用范围 |
+| --- | --- |
+| 直流电源 | 电源通过内阻及供电电流上限向母线电容充电。共用该母线的逆变器电流按符号求和。再生能量可抬高母线电压，启用制动斩波后由制动电阻分流。可通过母线电压、负载电流、斩波电流和电容储能分析再生工况。 |
+| 伺服逆变器 | 使用平均电压模型。输出端电压受母线电压限制，效率用于换算驱动和再生时的直流电流。支持占空比、电流、速度和位置命令。可接共享电源，也可使用独立额定母线。同一逆变器只驱动一个电机、EHA 或 EMA。开关沿和 PWM 载波纹波超出本模型的分析范围。 |
+| 伺服电机 | 电枢电阻、电感、反电动势与端电压决定电流，电流经转矩常数、传动比及效率作用到旋转副或柱面副的轴。可使用内置电压、电流、速度或位置控制，或由外部逆变器供电。速度通道表示关节侧转速，反电动势由电机侧转速决定。 |
+| 电液作动器 EHA | 电机驱动可逆泵，泵向集成缸两工作腔输送流量。泵转速、腔压、内泄漏、补油及交叉溢流共同决定伸缩力。该集中参数模型以电压、反电动势与电阻求泵电机电流。可用泵转速、两腔压力、行程与推力区分电机响应和液压响应。 |
+| 机电作动器 EMA | 电枢电流经电机转矩常数、减速比、丝杠导程和机械效率换算为轴向力。直线速度反算电机转速，进而决定反电动势。可用电流、行程、推力和电机转速校核传动方向、负载及电压限制。 |
+
+EHA 和 EMA 均使用两端安装点或移动副、柱面副的平移轴传力。两者的位置给定均为行程（mm）。速度命令的含义取决于对象，EHA 取泵轴转速（rpm），EMA 取伸缩速度（mm/s）。旋转伺服电机取关节侧转速（rpm）。选择外部逆变器时，在逆变器上定义控制模式和指令，使用与目标相符的反馈量。
+
+[双轴定位转台算例](examples/servo-bus.zip)采用一台 48 V 电源和两台位置闭环逆变器。每台逆变器关联一台伺服电机，每台电机关联一个旋转副。两轴错时定位和复位，可由关节侧转角分别核验跟踪响应，再由同一时刻的母线电压核验共同供电状态。具体给定与实测值见[操作手册第 10.9 节](MxSim_Motion_操作手册.md#mp-servo-example)。
+
+#### 7.4.5 初始化与结果复核
+
+**回路检查**按端口与对象引用检查拓扑，包括 P 与 T 短接、同一油口重复绑定，以及逆变器与执行器的重复占用。节点初始压力、蓄能器预充压力、源和负载的参数决定实际工作点，仍须通过工况求解核验。
+
+启用方案中的液压稳态初始化时，求解器根据 t = 0 的机械载荷、约束和启用执行器的作用方向，求取初始支承力或转矩，并据此设置相应执行器的初始腔压、电流或控制器预置量。该步骤处理机械静载分配。管路各节点的流量平衡、阀芯过渡以及母线充电状态仍须从瞬态结果核对。采用规定源或阀命令时，应同时核对 t = 0 的输入值与初始状态。
+
+比较功率时须统一正方向和单位。缸的机械功率以输出力（N）乘伸缩速度（mm/s）再除以 1000 得到 W。旋转轴的机械功率以转矩（N·mm）乘角速度（rad/s）再除以 1000 得到 W。电端功率由端电压与电流得到。启动、换向和再生阶段同时存在油液压缩、母线储能变化及损耗，单个时刻的电输入、液压输入与机械输出可以不同。应在相同输出帧上对照命令、实际状态、各端功率及相应的储能变化。
+
+### 7.5 动画、柔体云图与结构载荷
+
+结果服务依据时间查找相邻输出帧。普通刚体根据位姿更新部件变换矩阵。柔性体根据接口位姿、模态坐标和节点数据恢复外表面。不同物理量采用不同参照，均应记录输出帧时刻、单位及材料节点位置。
+
+| 结果量 | 工程含义 |
+| --- | --- |
+| 整体位移 | 节点相对于初始位置的位移，包含刚体平移、转动及弹性变形。 |
+| 弹性变形 | 对 MNF 模型按绑定接口确定参照，扣除相应整体运动后计算节点弹性位移。结果取决于接口基准。 |
+| 柔体局部变形 | 在柔性体浮动参考系中恢复节点弹性位移。仅当方案内各柔体均保存完整浮动位姿和相应节点结果时提供该选项。 |
+
+逐帧自适应色标按当前帧可见外表面材料节点的位移范围着色。孔心等辅助接口节点不参与外表面色标统计。全时程色标用于跨帧观察幅值变化。存在多个柔性体时，默认按全部柔体统一量程共用同一物理毫米图例，也可切换为各柔体独立归一化或指定单一柔体范围。传给渲染通道的数据可按显示区间归一化，图例与导出值仍使用物理单位。对比幅值时，应同时核对图例上下限及多个材料位置的时程。
+
+曲线读取同一方案的对象通道，可导出采样时间与可见曲线列。结构载荷导出还需指定作用端、时刻及力矩参考点，导出 Nastran BDF 时需提供结构目标节点编号。特征工况可将所选刚体的连接载荷与惯性项组织为同一时刻的结构静力输入。三维点拾取提供空间位置，结构节点编号应依据接收模型单独确定。[载荷与数据导出](MxSim_Motion_操作手册.md#choose-export)
+
+<a id="design-verification"></a>
+
+## 8. 验证方法与验收条件
+
+数值验证检查约束、动力学响应和输出单位。界面验证检查模型归属、交互状态与显示。两类验证可使用同一算例，但对应的判据不同。
+
+<a id="motion-pick-acceptance"></a>
+
+### 8.1 拾取交互基准
+
+下列计数适用于随册四槽轮算例及相同的可见性和取景。[四槽轮练习文件](examples/viewport-picking.zip)
+
+| 操作条件 | 验收结果 |
+| --- | --- |
+| 在拾取面模式依次点选两个不同的面，再减去第二个面 | 面计数依次为 1、2、1，选择信息列表与当前选集一致。 |
+| 清空选集后框住整个机构，再以相同范围减选 | 该视图中的面计数由 0 增至 36，再回到 0。 |
+| 在拨盘转动副编辑期间单击视口空白，再拾取铰点与轴向 | 模型树仍选中原运动副。应用完整圆边得到铰点，拾取上侧平端面得到正 Z 方向。 |
+| 在运动体面板从部件列表切换至质心拾取，再切回部件列表 | 部件归属保持一致，重新显示已分配部件的包围盒。减去最后一个部件后，部件列表同步为空。 |
+
+### 8.2 求解与结果验证
+
+| 验证项目 | 建议判据与参考工况 |
+| --- | --- |
+| 文件往返与多模型 | 核对运动对象、ID、部件绑定、模态资产及方案参数。切换活动模型后，原方案求解结果仍归属发起模型。 |
+| 机构与控制 | 检查初始自由度、约束残差、位姿和受力方向。规定输入与测得输出按相同单位绘制，并核对达到限位、启动或反向时的响应。 |
+| 接触分度 | 随册基准运行 6 s，输出间隔 0.001 s，含初始状态共 6001 帧。检查槽轮停歇和分度阶段，按同一时刻核对动画位置与角速度曲线。 |
+| 模态及刚柔响应 | 先对齐约束边界和网格，核对频率及振型。动力学响应按相同参考系、阻尼、时刻和多个材料位置比较。独立帧色标可检查空间相对分布，量值误差需读取位移数值。 |
+| 机电液回路 | 随册比例阀控马达工况运行 1.6 s，输出间隔 0.002 s，含初始状态共 801 帧。核对阀口连接、两工作腔压力及马达转速的方向与时序。 |
+
+### 8.3 界面与渲染验证
+
+窗口控件通过 `QWidget::grab()` 检查，三维视口使用 `QOpenGLWidget::grabFramebuffer()` 读取实际帧缓冲。整窗图可核对树、参数、状态栏与视口之间的对应关系。动画变化可检查两帧像素差，并通过同一时刻的节点或刚体数值确认运动的物理含义。手册中的软件界面图采用 2560 × 1600 像素。
+
+`--motion-self-test` 提供工作台、交互和渲染自测。`--motion-full-qa` 覆盖建模、求解与数据交换的功能验证。复核交付版本时应以该次运行输出的摘要、失败项及其工况为准。[自测与问题排查](MxSim_Motion_操作手册.md#manual-chapter-13)
+
+<a id="design-integration"></a>
+
+## 9. 系统集成接口与适用边界
+
+| 集成对象 | 接收端需要保持的约定 |
+| --- | --- |
+| 几何引擎 | 提供稳定的装配实例匹配信息、几何特征类别、代表点和方向、离散形状及质量属性。使用同一销孔或平面等特征核对位置、法向和坐标系。 |
+| 网格引擎 | 保留节点坐标、单元连通性、附着组和单位。检查四面体局部次序、退化单元、接口组归属及外表面朝向。 |
+| 模态数据接口 | 核对模态和惯量数据、参考位姿、接口节点及自由度。更换来源后，用一致边界下的固有频率、振型和瞬态节点位移复核。 |
+| 模型或面板扩展 | 新对象应建立稳定的类别和 ID 关联，定义单位和持久化字段，完成复制、删除、导入、保存重开与结果通道的处理。 |
+| 求解与结果接口 | 求解输入标明模型、方案、物理量及单位。返回结果应保留时间轴、对象标识、参考系和作用端，供曲线、动画及载荷映射共用。 |
+
+跨系统交换优先采用运动 JSON、配套几何和模态资源。工程文件包含宿主的模型及会话信息。其兼容范围取决于宿主工程协议、几何数据和可加载的扩展数据格式。更换引擎时，应以可识别的几何特征、接口位置及物理结果核验模型等价性。

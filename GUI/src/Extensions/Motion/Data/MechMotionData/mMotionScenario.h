@@ -83,7 +83,7 @@ namespace MechMotionData {
             : m_id(0), m_endTime(1.0), m_stepSize(0.01),
             m_gravity(0.0, -9810.0, 0.0),
             m_usePreset(true), m_presetMode(PresetMode::FAST),
-            m_integratorType(IntegratorType::HHT), m_integratorAlpha(-0.2), m_integratorBeta(0.25), m_integratorMaxIters(50),
+            m_integratorType(IntegratorType::HHT), m_integratorAlpha(-0.2), m_integratorBeta(0.25), m_integratorGamma(0.5), m_integratorMaxIters(50),
             m_integratorTol(1e-8), m_solverType(SolverType::PSOR), m_solverMaxIters(100),
             m_solverTolerance(1e-10), m_solverVerbose(false), m_result(nullptr)
         {};
@@ -123,6 +123,9 @@ namespace MechMotionData {
 
         void setIntegratorBeta(double beta);
         double getIntegratorBeta() const;
+
+        void setIntegratorGamma(double gamma);
+        double getIntegratorGamma() const;
 
         void setIntegratorMaxIters(int iters);
         int getIntegratorMaxIters() const;
@@ -209,6 +212,7 @@ namespace MechMotionData {
         IntegratorType m_integratorType;    ///< 积分器/求解算法类型
         double m_integratorAlpha;           ///< HHT alpha 参数
         double m_integratorBeta;            ///< Newmark beta 参数
+        double m_integratorGamma;           ///< Newmark gamma 参数
         int m_integratorMaxIters;           ///< 积分器最大迭代次数
         double m_integratorTol;             ///< 积分器收敛容差
 

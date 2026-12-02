@@ -381,6 +381,21 @@ class MotionApi MotionIntegrableIIorder : public MotionIntegrable {
         throw MotionException("LoadConstraint_Ct() not implemented, implicit integrators cannot be used. ");
     }
 
+    /// 状态变化后刷新约束雅可比缓存。
+    virtual void ConstraintsLoadJacobians() {}
+
+    /// 计算当前状态的速度约束残差 J*v + Ct。
+    /// 调整结果大小并赋值，不累加。
+    void LoadConstraintVelocityResidual(MotionVectorDynamic<>& result, const MotionStateDelta& v);
+
+    /// 计算加速度约束 J*a + b = 0 的偏置 b。
+    /// 保持 v 不变，沿 qdot=N(q)*v 和时间对 J*v + Ct 求导。
+    /// 调用前状态须为 (x,v,T)；差分后恢复该状态及雅可比缓存。
+    void LoadConstraintAccelerationBias(MotionVectorDynamic<>& bias,
+                                                const MotionState& x,
+                                                const MotionStateDelta& v,
+                                                double T);
+
     //
     // OVERRIDE MotionIntegrable BASE MEMBERS TO SUPPORT 1st ORDER INTEGRATORS:
     //

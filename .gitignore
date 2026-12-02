@@ -9,6 +9,9 @@
 **/CMakeFiles/
 **/__pycache__/
 *.zip
+!**/docs/examples/viewport-picking.zip
+!**/docs/examples/hydraulic-motor.zip
+!**/docs/examples/servo-bus.zip
 *.7z
 *.tar.gz
 *.exe

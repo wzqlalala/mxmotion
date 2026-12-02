@@ -333,6 +333,10 @@ class MotionApi MotionParserAdams
     void read_joint(MotionSystem* sys, char* szline);
     //读取柔性体矩阵
     void read_matrix(MotionSystem* sys, char* szline);
+    //读取力
+    void read_SForce(MotionSystem* sys, char* szline);
+    //读取力元
+    void read_Field(MotionSystem* sys, char* szline);
 
     double NormalizeAngleSafe(double theta)
     {

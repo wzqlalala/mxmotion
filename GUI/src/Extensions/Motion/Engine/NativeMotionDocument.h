@@ -15,6 +15,8 @@ class QTemporaryDir;
 
 namespace MotionOcc {
 
+inline constexpr double NativeModalRadauDefaultStep = 16e-6;
+
 class CadDocument;
 
 // The original .motion.json document is the common editing/solver model.

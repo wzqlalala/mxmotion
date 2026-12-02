@@ -614,6 +614,12 @@ class MotionApi MotionLoadBodyBodyScalarForce : public MotionLoadBodyBody {
     /// if action-only, clears the reaction on body A.
     virtual void ComputeQ(MotionState* state_x, MotionStateDelta* state_w) override;
 
+    virtual void ComputeJacobian(MotionState* state_x,
+                                 MotionStateDelta* state_w,
+                                 MotionMatrixRef mK,
+                                 MotionMatrixRef mR,
+                                 MotionMatrixRef mM) override;
+
   protected:
     DirectionMode m_dir_mode;
     MotionVector<> m_direction;
@@ -633,7 +639,45 @@ class MotionApi MotionLoadBodyBodyScalarForce : public MotionLoadBodyBody {
     std::shared_ptr<MotionBody> m_dir_target_body;
     MotionVector<> m_dir_target_local;
 
-    virtual bool IsStiff() override { return (m_functor != nullptr); }
+    virtual bool IsStiff() override { return (m_functor != nullptr) || (m_magnitude != 0.0); }
+};
+
+/// 连接独立 I、J Marker 的 Adams 线性六维力元。
+class MotionApi MotionLoadBodyBodyFieldElement : public MotionLoadBodyBody {
+  public:
+    MotionLoadBodyBodyFieldElement(std::shared_ptr<MotionBody> bodyI,
+                                   std::shared_ptr<MotionBody> bodyJ,
+                                   const MotionFrame<>& abs_I,
+                                   const MotionFrame<>& abs_J);
+
+    MotionLoadBodyBodyFieldElement* Clone() const override;
+    bool IsStiff() override { return true; }
+
+    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+
+    void SetStiffnessMatrix(const MotionMatrixNM<double, 6, 6>& stiffness) { m_stiffness = stiffness; }
+    const MotionMatrixNM<double, 6, 6>& GetStiffnessMatrix() const { return m_stiffness; }
+    void SetDampingMatrix(const MotionMatrixNM<double, 6, 6>& damping) { m_damping = damping; }
+    const MotionMatrixNM<double, 6, 6>& GetDampingMatrix() const { return m_damping; }
+    void SetReference(const MotionVectorN<double, 6>& reference) { m_reference = reference; }
+    const MotionVectorN<double, 6>& GetReference() const { return m_reference; }
+    void SetPreload(const MotionVectorN<double, 6>& preload) { m_preload = preload; }
+    const MotionVectorN<double, 6>& GetPreload() const { return m_preload; }
+
+  protected:
+    void ComputeBodyBodyForceTorque(const MotionFrameMoving<>& rel_AB,
+                                    MotionVector<>& loc_force,
+                                    MotionVector<>& loc_torque) override;
+    void ComputeQ(MotionState* state_x, MotionStateDelta* state_w) override;
+
+  private:
+    MotionLoadBodyBodyFieldElement(const MotionLoadBodyBodyFieldElement&) = default;
+    MotionLoadBodyBodyFieldElement& operator=(const MotionLoadBodyBodyFieldElement&) = delete;
+
+    MotionMatrixNM<double, 6, 6> m_stiffness;
+    MotionMatrixNM<double, 6, 6> m_damping;
+    MotionVectorN<double, 6> m_reference;
+    MotionVectorN<double, 6> m_preload;
 };
 
 //------------------------------------------------------------------------------------------------
@@ -731,6 +775,12 @@ class MotionApi MotionLoadBodyBodyScalarTorque : public MotionLoadBodyBody {
     /// if action-only, clears the reaction on body A.
     virtual void ComputeQ(MotionState* state_x, MotionStateDelta* state_w) override;
 
+    virtual void ComputeJacobian(MotionState* state_x,
+                                 MotionStateDelta* state_w,
+                                 MotionMatrixRef mK,
+                                 MotionMatrixRef mR,
+                                 MotionMatrixRef mM) override;
+
   protected:
     AxisMode m_axis_mode;
     MotionVector<> m_axis;
@@ -750,7 +800,7 @@ class MotionApi MotionLoadBodyBodyScalarTorque : public MotionLoadBodyBody {
     std::shared_ptr<MotionBody> m_axis_target_body;
     MotionVector<> m_axis_target_local;
 
-    virtual bool IsStiff() override { return (m_functor != nullptr); }
+    virtual bool IsStiff() override { return (m_functor != nullptr) || (m_magnitude != 0.0); }
 };
 
 }  // end namespace motion

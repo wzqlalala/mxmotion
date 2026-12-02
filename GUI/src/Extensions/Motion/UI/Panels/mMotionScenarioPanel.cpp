@@ -164,6 +164,7 @@ namespace {
 
         // ==================== 积分器设置 ====================
         auto foldIntegrator = new FoldSection("积分器设置", this); foldIntegrator->setParent(nullptr);
+        m_foldIntegrator = foldIntegrator;
 
         m_cmbIntegratorAdv = new QComboBox();
         m_cmbIntegratorAdv->addItems({
@@ -182,11 +183,16 @@ namespace {
         });
         foldIntegrator->addRow(new PanelLabel("积分方法:"), m_cmbIntegratorAdv);
 
-        // HHT Alpha / Beta 标签与控件（根据方法动态 addRow/remove）
+        // HHT Alpha / Newmark Gamma & Beta 标签与控件（根据方法动态 addRow/remove）
         m_lblAlpha = new PanelLabel("Alpha:", this); m_lblAlpha->setParent(nullptr);
         m_spbAlpha = new MxFunctions::mCalcLineEdit(
             "-0.2", MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbAlpha->setParent(nullptr);
+
+        m_lblGamma = new PanelLabel("Gamma:", this); m_lblGamma->setParent(nullptr);
+        m_spbGamma = new MxFunctions::mCalcLineEdit(
+            "0.5", MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
+        m_spbGamma->setParent(nullptr);
 
         m_lblBeta = new PanelLabel("Beta:", this); m_lblBeta->setParent(nullptr);
         m_spbBeta = new MxFunctions::mCalcLineEdit(
@@ -360,34 +366,24 @@ namespace {
             });
 
         // --- 积分器高级设置同步 ---
-        connect(m_cmbIntegratorAdv, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, foldIntegrator](int index) {
+        connect(m_cmbIntegratorAdv, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
             if (m_motionScenarioData)
                 m_motionScenarioData->setIntegratorType(static_cast<MechMotionData::IntegratorType>(index));
-
-            // 先全部移除
-            //if (m_lblAlpha->parentWidget() == m_foldIntegrator)
-                m_lblAlpha->setParent(nullptr);
-            //if (m_spbAlpha->parentWidget() == m_foldIntegrator)
-                m_spbAlpha->setParent(nullptr);
-            //if (m_lblBeta->parentWidget() == m_foldIntegrator)
-                m_lblBeta->setParent(nullptr);
-            //if (m_spbBeta->parentWidget() == m_foldIntegrator)
-                m_spbBeta->setParent(nullptr);
-
-            // 根据积分方法切换参数行显示
-            if (index == 5) { // HHT
-                foldIntegrator->addRow(m_lblAlpha, m_spbAlpha);
-                foldIntegrator->addRow(m_lblBeta, m_spbBeta);
-            }
-            else if (index == 10) { // NEWMARK
-                foldIntegrator->addRow(m_lblBeta, m_spbBeta);
-            }
-            QTimer::singleShot(0, foldIntegrator, [=]() { foldIntegrator->refreshLayout(); });
+            syncIntegratorParamRows(index);
             });
 
         connect(m_spbAlpha, &QLineEdit::editingFinished, this, [this]() {
             if (m_motionScenarioData)
                 m_motionScenarioData->setIntegratorAlpha(MxMotionExt::evalMotionCalcOrDefault(m_spbAlpha, m_motionScenarioData->getIntegratorAlpha()));
+            });
+
+        connect(m_spbGamma, &QLineEdit::editingFinished, this, [this]() {
+            if (m_motionScenarioData) {
+                const double g = std::clamp(MxMotionExt::evalMotionCalcOrDefault(m_spbGamma, m_motionScenarioData->getIntegratorGamma()), 0.5, 1.0);
+                m_motionScenarioData->setIntegratorGamma(g);
+                const QSignalBlocker b(m_spbGamma);
+                m_spbGamma->setExpression(QString::number(g));
+            }
             });
 
         connect(m_spbBeta, &QLineEdit::editingFinished, this, [this]() {
@@ -509,6 +505,29 @@ namespace {
     {
         if (m_lblGravityUnit)
             m_lblGravityUnit->setText(gravityUnitString());
+    }
+
+    void mMotionScenarioPanel::syncIntegratorParamRows(int index)
+    {
+        if (!m_foldIntegrator)
+            return;
+        m_lblAlpha->setParent(nullptr);
+        m_spbAlpha->setParent(nullptr);
+        if (m_lblGamma) m_lblGamma->setParent(nullptr);
+        if (m_spbGamma) m_spbGamma->setParent(nullptr);
+        m_lblBeta->setParent(nullptr);
+        m_spbBeta->setParent(nullptr);
+
+        if (index == 5) { // HHT
+            m_foldIntegrator->addRow(m_lblAlpha, m_spbAlpha);
+        }
+        else if (index == 10) { // NEWMARK
+            if (m_lblGamma && m_spbGamma)
+                m_foldIntegrator->addRow(m_lblGamma, m_spbGamma);
+            m_foldIntegrator->addRow(m_lblBeta, m_spbBeta);
+        }
+        FoldSection* fold = m_foldIntegrator;
+        QTimer::singleShot(0, fold, [fold]() { fold->refreshLayout(); });
     }
 
     mMotionScenarioPanel::~mMotionScenarioPanel()
@@ -686,13 +705,19 @@ namespace {
             m_cmbPresetMode->setCurrentIndex(presetIndex);
 
         const QSignalBlocker bIntegAdv(m_cmbIntegratorAdv);
-        m_cmbIntegratorAdv->setCurrentIndex(static_cast<int>(m_motionScenarioData->getIntegratorType()));
+        const int integIndex = static_cast<int>(m_motionScenarioData->getIntegratorType());
+        m_cmbIntegratorAdv->setCurrentIndex(integIndex);
 
         const QSignalBlocker bAlpha(m_spbAlpha);
         m_spbAlpha->setExpression(QString::number(m_motionScenarioData->getIntegratorAlpha()));
 
+        const QSignalBlocker bGamma(m_spbGamma);
+        m_spbGamma->setExpression(QString::number(m_motionScenarioData->getIntegratorGamma()));
+
         const QSignalBlocker bBeta(m_spbBeta);
         m_spbBeta->setExpression(QString::number(m_motionScenarioData->getIntegratorBeta()));
+
+        syncIntegratorParamRows(integIndex);
 
         const QSignalBlocker bIntegIters(m_spbIntegMaxIters);
         m_spbIntegMaxIters->setValue(m_motionScenarioData->getIntegratorMaxIters());

@@ -101,7 +101,7 @@ namespace MxMotionExt
     {
         if (!cmb)
             return;
-        cmb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        // 保留 Qt 默认尺寸策略，使弹出列表的行距与实际行高一致。
         cmb->setMinimumContentsLength(std::max(1, minChars));
         cmb->setMinimumWidth(56);
     }

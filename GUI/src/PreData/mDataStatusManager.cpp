@@ -51,6 +51,34 @@ namespace MechPreData
 	};
 
 
+	namespace
+	{
+		QSet<PhysicalFieldType> workbenchFields;
+		mDataStatusManager::ModelCheck workbenchCheck = nullptr;
+	}
+
+	void mDataStatusManager::setWorkbenchValidation(QSet<PhysicalFieldType> fields, ModelCheck check)
+	{
+		workbenchFields.swap(fields);
+		workbenchCheck = check;
+	}
+
+	bool mDataStatusManager::runWorkbenchModelCheck(QWidget* parent)
+	{
+		if (!workbenchCheck)
+			return false;
+		workbenchCheck(parent);
+		return true;
+	}
+
+	BrowserTreeStatus mDataStatusManager::getWorkbenchDataStatus(ModelData::mModelData& model,
+		QVector<QPair<QString, QString>>& info, PhysicalFieldType type, int id)
+	{
+		if (workbenchFields.contains(type))
+			return info.isEmpty() ? Tree_Yes : Tree_Failure;
+		return model.getDataStatus(info, type, id);
+	}
+
 	void mDataStatusManager::clearAllData()
 	{
 		_normalInfoData.clear();
@@ -74,7 +102,7 @@ namespace MechPreData
 		QHash<QString, QSet<int>> deleteInfoData;
 		QString module = phyTypeToStr[phyType];
 		QString phyName = getCVM->getModelData()->getNameByPhyID(phyType, phyID);
-		BrowserTreeStatus status = getCVM->getModelData()->getDataStatus(info, phyType, phyID);
+		BrowserTreeStatus status = getWorkbenchDataStatus(*getCVM->getModelData(), info, phyType, phyID);
 
 		for (int i = _dynamicInfoData.size() - 1; i >= 0; --i)
 		{
@@ -109,7 +137,7 @@ namespace MechPreData
 			{
 				QVector<QPair<QString, QString>> info;
 				QString phyName = getCVM->getModelData()->getNameByPhyID(phyType, phyID);
-				BrowserTreeStatus status = getCVM->getModelData()->getDataStatus(info, phyType, phyID);
+				BrowserTreeStatus status = getWorkbenchDataStatus(*getCVM->getModelData(), info, phyType, phyID);
 
 				for (int i = _dynamicInfoData.size() - 1; i >= 0; --i)
 				{
@@ -271,7 +299,7 @@ namespace MechPreData
 						continue;
 
 					QVector<QPair<QString, QString>> info;
-					status = getCVM->getModelData()->getDataStatus(info, Physical_Part, id);
+					status = getWorkbenchDataStatus(*getCVM->getModelData(), info, Physical_Part, id);
 					phyIDToStatus[id] = status;
 					phyName = part->getPartName();
 					phyIDs.push_back(id);
@@ -334,7 +362,7 @@ namespace MechPreData
 						continue;
 
 					QVector<QPair<QString, QString>> info;
-					status = getCVM->getModelData()->getDataStatus(info, Physical_Connector, id);
+					status = getWorkbenchDataStatus(*getCVM->getModelData(), info, Physical_Connector, id);
 					phyIDToStatus[id] = status;
 					phyName = base->getConnectorName();
 					phyIDs.push_back(id);
@@ -360,7 +388,7 @@ namespace MechPreData
 						continue;
 
 					QVector<QPair<QString, QString>> info;
-					status = getCVM->getModelData()->getDataStatus(info, Physical_Property, id);
+					status = getWorkbenchDataStatus(*getCVM->getModelData(), info, Physical_Property, id);
 					phyIDToStatus[id] = status;
 					phyName = base->getPropertyName();
 					phyIDs.push_back(id);

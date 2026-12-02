@@ -1363,7 +1363,8 @@ class  MotionArchiveIn : public MotionArchive {
                 int jv = this->in_version(typeid(T));
                 this->class_versions[std::type_index(typeid(T))] = jv;
                 return jv;
-              } 
+              }
+              return this->class_versions.at(std::type_index(typeid(T)));
           } 
           else {
               return this->in_version(typeid(T));

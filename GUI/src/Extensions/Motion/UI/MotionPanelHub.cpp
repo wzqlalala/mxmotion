@@ -137,7 +137,32 @@ namespace MxMotionExt
         connect(bus, &MotionWorkbenchSignals::extendedDocumentChangedSig, this, [=](int) { refreshMultiphysicsSchematic(); });
         connect(bus, &MotionWorkbenchSignals::solveFinishedSig, this, [this](int scenarioId, bool success) {
             if (success)
+            {
                 m_lastScenarioId = scenarioId;
+                const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+                if (!silentUi)
+                {
+                    if (m_curvePanel && m_curvePanel->isEditing())
+                    {
+                        m_curvePanel->editMotionCurvePanel(scenarioId);
+                    }
+                    else if (m_animationPanel && m_animationPanel->isEditing())
+                    {
+                        m_animationPanel->editAnimationPanel(scenarioId);
+                    }
+                    else
+                    {
+                        int modelId = 0;
+                        if (activeModelData(&modelId))
+                        {
+                            auto& rec = MotionModelStore::instance().ensure(modelId);
+                            auto* sc = rec.scenarios.getData(scenarioId);
+                            if (sc && !sc->getCurveRequests().empty())
+                                MechMainWindow::mMotionCurvePanel::displayScenarioCurves(scenarioId);
+                        }
+                    }
+                }
+            }
             refreshMultiphysicsSchematic();
         });
         connect(bus, &MotionWorkbenchSignals::animationFrameChangedSig, this, [this](int scenarioId, int frameIndex, double) {

@@ -431,9 +431,13 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
                 const auto preference = original.value("mnfIntegratorType").toString();
                 actualSolver="SPARSE_QR";
                 actualIntegrator=(hasNativeFlex ? preference!="HHT" : preference=="EULER_IMPLICIT_LINEARIZED") ? "EULER_IMPLICIT_LINEARIZED" : "HHT";
+                if (preference == "RADAU_IIA5") {
+                    actualIntegrator = QStringLiteral("Radau IIA 五阶");
+                    actualSolver = QStringLiteral("配点 QR");
+                }
             }
             else if(flex){actualSolver="MINRES";actualIntegrator="EULER_IMPLICIT_LINEARIZED";}
-            const bool iterativeSolver=actualSolver!="SPARSE_QR"&&actualSolver!="SPARSE_LU";
+            const bool iterativeSolver=actualSolver!="SPARSE_QR"&&actualSolver!="SPARSE_LU"&&actualSolver!=QStringLiteral("配点 QR");
             const bool iterativeIntegration=QStringList{"EULER_IMPLICIT","TRAPEZOIDAL","TRAPEZOIDAL_LINEARIZED","HHT","NEWMARK"}.contains(actualIntegrator);
             rows.value("presetMode").enabled(automatic);
             rows.value("solverType").enabled(!automatic && !flex);
@@ -443,10 +447,10 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             rows.value("integratorTol").enabled(iterativeIntegration && !flex && (!automatic || (p != "FAST" && p != "ROBUST")));
             rows.value("integratorMaxIters").enabled(iterativeIntegration && !flex && (!automatic || (p != "FAST" && p != "ROBUST" && !(p=="CONTACT"&&stiff))));
             rows.value("integratorAlpha").enabled(!automatic && !flex && integration->currentData().toString() == "HHT");
-            rows.value("integratorBeta").enabled(false);
+            rows.value("integratorBeta").enabled(!automatic && !flex && integration->currentData().toString() == "NEWMARK");
             rows.value("integratorBeta").title(QStringLiteral("β"));
             QString text;
-            if (mnf) text=QStringLiteral("模态缩减动力学：%1 + %2。").arg(actualSolver,actualIntegrator);
+            if (mnf) text=QStringLiteral("独立接口自动柔性体与导入 MNF 使用下方“位置投影与柔性体积分”中选择的柔体积分器。");
             else if (flex) text=QStringLiteral("共用参考体模态缩减：MINRES + 线性化隐式 Euler，线性迭代上限至少 500。");
             else if (!automatic) text=QStringLiteral("实际采用 %1 + %2。").arg(actualSolver,actualIntegrator);
             else if(p=="FAST")text=QStringLiteral("FAST 实际采用 %1 + 隐式 Euler，非线性 %2 次 / 相对容差 1e-4、绝对容差 1e-8。")
@@ -454,7 +458,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             else if(p=="ROBUST")text=QStringLiteral("ROBUST：SPARSE_QR + HHT，α=-0.2，非线性 50 次 / 相对容差 1e-4、绝对容差 1e-8。");
             else if(p=="CONTACT")text=stiff?QStringLiteral("CONTACT：当前接触 / 单边力元采用 SPARSE_QR + 隐式 Euler。")
                 :QStringLiteral("CONTACT：APGD + 投影隐式 Euler。");
-            else text=QStringLiteral("HIGH_PRECISION：SPARSE_LU + Newmark（γ=0.6、β=0.3）。");
+            else text=QStringLiteral("HIGH_PRECISION：SPARSE_LU + Newmark（γ=0.5、β=0.25）。");
             if(!dynamic)text=QStringLiteral("静力阶段采用 Newton 迭代与直接矩阵求解，仅使用上方静力参数。");
             presetChoice->setToolTip(text);
             use->setToolTip(text);

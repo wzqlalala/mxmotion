@@ -86,14 +86,14 @@
 //   #define MOTION_OMP_20
 //   #define MOTION_OMP_30
 //   #define MOTION_OMP_40
-
-
-
-
-
+#define MOTION_OMP_FOUND
+#define MOTION_OMP_VERSION "4.0"
+#define MOTION_OMP_20
+#define MOTION_OMP_30
+#define MOTION_OMP_40
 
 // If OpenMP support was enabled in the main MotionEngine library, define MOTION_OPENMP_ENABLED
-#undef MOTION_OPENMP_ENABLED
+#define MOTION_OPENMP_ENABLED
 
 // If TBB support was enabled in the main MotionEngine library, define MOTION_TBB_ENABLED
 #undef MOTION_TBB_ENABLED
@@ -193,7 +193,7 @@
 //   #define MOTION_HAS_GTEST
 //   #define MOTION_HAS_GBENCHMARK
 
-
+#define MOTION_HAS_GTEST
 
 
 // -----------------------------------------------------------------------------

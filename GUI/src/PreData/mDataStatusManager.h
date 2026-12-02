@@ -6,12 +6,17 @@
 //Qt
 #include <QString>
 #include <QList>
+#include <QSet>
 #include <vector>
 #include <unordered_map>
 #include <set>
 
 #include "mPhysicalFieldEnum.h"
+#include "mModelEnum.h"
 #include "mModelStruct.h"
+
+class QWidget;
+namespace ModelData { class mModelData; }
 
 namespace MechPreData
 {
@@ -19,6 +24,13 @@ namespace MechPreData
 	{
 	public:
 		mDataStatusManager() {}
+
+		using ModelCheck = void (*)(QWidget*);
+		// 工作台接管的字段由自己的模型检查负责，其余字段沿用结构模型检查。
+		static void setWorkbenchValidation(QSet<MxFunctions::PhysicalFieldType> fields, ModelCheck check);
+		static bool runWorkbenchModelCheck(QWidget* parent);
+		static MxFunctions::BrowserTreeStatus getWorkbenchDataStatus(ModelData::mModelData& model,
+			QVector<QPair<QString, QString>>& info, MxFunctions::PhysicalFieldType type, int id);
 
 		void clearAllData();
 

@@ -1175,6 +1175,7 @@ namespace MechIOFile
         scenario->setIntegratorType(stringToIntegratorType(obj.value("integratorType").toString()));
         scenario->setIntegratorAlpha(obj.value("integratorAlpha").toDouble(-0.2));
         scenario->setIntegratorBeta(obj.value("integratorBeta").toDouble(0.25));
+        scenario->setIntegratorGamma(obj.value("integratorGamma").toDouble(0.5));
         scenario->setIntegratorMaxIters(obj.value("integratorMaxIters").toInt(50));
         scenario->setIntegratorTol(obj.value("integratorTol").toDouble(1e-8));
         scenario->setSolverType(stringToSolverType(obj.value("solverType").toString()));

@@ -1,0 +1,36 @@
+@page { size: A4; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  color: #21323b;
+  font: 10pt/1.57 "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+h1, h2, h3, h4 { color: #153746; line-height: 1.35; break-after: avoid; }
+h1 { margin: 1mm 0 5mm; font-size: 23pt; font-weight: 700; }
+h2 { margin: 6mm 0 2.6mm; padding-top: 2.6mm; border-top: 1.2pt solid #477e88; font-size: 15.5pt; }
+h3 { margin: 4mm 0 1.8mm; font-size: 12.4pt; color: #175a63; }
+h4 { margin: 3mm 0 1.3mm; font-size: 10.5pt; }
+p { margin: 1.5mm 0 2mm; orphans: 2; widows: 2; }
+ol, ul { margin: 1.5mm 0 2.5mm; padding-left: 2.1em; }
+li { margin: 1mm 0; }
+li > ul, li > ol, li > p { margin: .6mm 0; }
+hr { display: none; }
+a { color: #155f72; text-decoration: underline; text-decoration-color: #a4c5cc; text-underline-offset: .14em; }
+table { width: 100%; border-collapse: collapse; margin: 2.5mm 0 3.3mm; font-size: 9.05pt; line-height: 1.46; }
+thead { display: table-header-group; }
+thead th { background: #e6eff2; color: #1e4553; text-align: left; border-top: 1pt solid #83a3ad; }
+td, th { padding: 1.35mm 1.65mm; border-bottom: .5pt solid #c4d1d6; vertical-align: top; }
+tr, figure, pre, blockquote { break-inside: avoid; }
+table, p, li, h2, h3, h4 { overflow-wrap: anywhere; }
+code { font: .91em/1.42 Consolas, "Microsoft YaHei", monospace; color: #234e5f; }
+pre { margin: 2.8mm 0; padding: 2.4mm 3mm; background: #f1f5f6; border-left: 2pt solid #9bb4bd; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
+blockquote { margin: 2mm 0; padding: 1mm 3mm; border-left: 2pt solid #8db3ba; background: #f4f8f8; }
+figure { margin: 3.3mm 0; }
+figure img { display: block; width: 100%; max-height: 105mm; object-fit: contain; }
+figcaption { margin-top: 1.5mm; text-align: left; font-size: 8.6pt; color: #435963; }
+figcaption em { font-style: normal; }
+img { max-width: 100%; }
+.contents a { text-decoration: none; }
+.contents .folio { float: right; font-variant-numeric: tabular-nums; color: #406470; margin-left: 2mm; }

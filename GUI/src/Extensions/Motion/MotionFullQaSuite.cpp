@@ -3722,7 +3722,7 @@ namespace MxMotionExt
                     stepTimer.start();
                     auto& store = MotionModelStore::instance();
                     const auto scenarioIds = store.ensure(midRf).scenarios.getAllIDs();
-                    bool edited = false, eulerDisabled = false, jsonSaved = false, projectRestored = false;
+                    bool edited = false, radauEdited = false, eulerDisabled = false, jsonSaved = false, projectRestored = false;
                     if (!scenarioIds.empty()) {
                         const int scenarioId = scenarioIds.front();
                         const auto previous = store.serializeModel(midRf);
@@ -3740,6 +3740,11 @@ namespace MxMotionExt
                                 return record.extDoc.entity("scenarios", scenarioId).value("mnfMaxInternalStep").toDouble() == 4e-6;
                             };
                             edited = step->isEnabled() && hasStep(store.ensure(midRf));
+                            integrator->setCurrentIndex(integrator->findData("RADAU_IIA5"));
+                            const auto hasRadau = [scenarioId](const MotionOcc::NativeMotionDocument& doc) {
+                                return doc.entity("scenarios", scenarioId).value("mnfIntegratorType").toString() == "RADAU_IIA5";
+                            };
+                            radauEdited = step->isEnabled() && hasRadau(store.ensure(midRf).extDoc);
                             const auto saved = store.serializeModel(midRf);
                             const auto path = outDir + QStringLiteral("/mnf-step.motion.json");
                             hub->exportMotionJsonInteractive(path);
@@ -3747,19 +3752,19 @@ namespace MxMotionExt
                             if (file.open(QIODevice::ReadOnly)) {
                                 MotionOcc::NativeMotionDocument doc;
                                 doc.root = QJsonDocument::fromJson(file.readAll()).object();
-                                jsonSaved = doc.entity("scenarios", scenarioId).value("mnfMaxInternalStep").toDouble() == 4e-6;
+                                jsonSaved = doc.entity("scenarios", scenarioId).value("mnfMaxInternalStep").toDouble() == 4e-6 && hasRadau(doc);
                             }
                             store.deserializeModel(midRf, previous);
                             store.deserializeModel(midRf, saved);
-                            projectRestored = hasStep(store.ensure(midRf));
+                            projectRestored = hasStep(store.ensure(midRf)) && hasRadau(store.ensure(midRf).extDoc);
                             store.deserializeModel(midRf, previous);
                         }
                     }
                     record(QStringLiteral("F69"), QStringLiteral("求解方案"), QStringLiteral("MNF 内部步长与结果采样"),
                            QStringLiteral("求解方案 / 位置投影与柔性体积分"), QStringLiteral("切换积分器，写入 4 µs 并导出 JSON、恢复工程数据"),
-                           QStringLiteral("HHT 可编辑=%1，欧拉禁用=%2").arg(edited).arg(eulerDisabled),
+                           QStringLiteral("HHT 可编辑=%1，Radau 保持内步=%2，欧拉禁用=%3").arg(edited).arg(radauEdited).arg(eulerDisabled),
                            QStringLiteral("JSON 保留=%1，工程数据保留=%2").arg(jsonSaved).arg(projectRestored),
-                           stepTimer.elapsed(), edited && eulerDisabled && jsonSaved && projectRestored);
+                           stepTimer.elapsed(), edited && radauEdited && eulerDisabled && jsonSaved && projectRestored);
                 }
 
                 auto* proxyRf = treeView ? qobject_cast<MechPreData::mTreeProxyModel*>(treeView->model()) : nullptr;

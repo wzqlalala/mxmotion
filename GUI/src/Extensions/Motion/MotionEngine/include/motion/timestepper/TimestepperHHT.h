@@ -37,6 +37,8 @@ class MotionApi MotionTimestepperHHT : public MotionTimestepperIIorder, public M
     MotionVectorDynamic<> Rold; ///< 与上一收敛状态有关的残差项。
     MotionVectorDynamic<> Qc;   ///< 非线性系统的约束残差。
 
+    bool constraint_projection = true;  ///< 接受子步后满足速度与加速度约束。
+
     bool step_control;            ///< 是否启用步长控制。
     int maxiters_success;         ///< 将子步计为成功子步所允许的最大 Newton-Raphson 迭代次数。
     int req_successful_steps;     ///< 增大步长前所需的连续成功子步数。
@@ -81,6 +83,9 @@ class MotionApi MotionTimestepperHHT : public MotionTimestepperIIorder, public M
     /// 启用或关闭步长控制。
     /// 默认启用步长控制。
     void SetStepControl(bool val) { step_control = val; }
+
+    /// 开启速度/加速度约束投影；关闭时使用原始 I3 HHT。
+    void SetConstraintProjection(bool val) { constraint_projection = val; }
 
     /// 设置最小内部步长。
     /// 当内部步长减小到该下限以下时抛出异常。
@@ -131,6 +136,8 @@ class MotionApi MotionTimestepperHHT : public MotionTimestepperIIorder, public M
     virtual void ArchiveIN(MotionArchiveIn& archive) override;
 
   private:
+    void ProjectConstraints(MotionIntegrableIIorder* integrable);
+    void UpdateKinematics(MotionIntegrableIIorder* integrable);
     void Prepare(MotionIntegrableIIorder* integrable);
     bool Increment(MotionIntegrableIIorder* integrable);
     bool CheckConvergence();

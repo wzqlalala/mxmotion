@@ -22,6 +22,13 @@ class MotionApi MotionLoadJacobians {
     MotionMatrixDynamic<double> K;  ///< dQ/dx
     MotionMatrixDynamic<double> R;  ///< dQ/dv
     MotionMatrixDynamic<double> M;  ///< dQ/da
+    bool dirty = true;
+    MotionState cached_x;
+    MotionStateDelta cached_w;
+    MotionState scratch_x_inc;
+    MotionStateDelta scratch_delta;
+    MotionVectorDynamic<double> scratch_Q0;
+    MotionVectorDynamic<double> scratch_Q1;
 
     /// Set references to the constrained objects, each of MotionVariables type,
     /// automatically creating/resizing K matrix if needed.
@@ -43,8 +50,11 @@ class MotionApi MotionLoadBase : public MotionObj {
   protected:
     MotionLoadJacobians* jacobians;
 
+    void EnsureJacobiansEvaluated();
+
   public:
     MotionLoadBase();
+    MotionLoadBase(const MotionLoadBase& other);
 
     virtual ~MotionLoadBase();
 
@@ -88,7 +98,10 @@ class MotionApi MotionLoadBase : public MotionObj {
                                  ) = 0;
 
     /// Access the jacobians (if any, i.e. if this is a stiff load)
-    MotionLoadJacobians* GetJacobians() { return this->jacobians; }
+    MotionLoadJacobians* GetJacobians() {
+        EnsureJacobiansEvaluated();
+        return this->jacobians;
+    }
 
     /// Create the jacobian loads if needed, and also
     /// set the MotionVariables referenced by the sparse KRM block.
@@ -249,6 +262,9 @@ class MotionApi MotionLoadCustom : public MotionLoadBase {
 
     /// Access the generalized load vector Q.
     virtual MotionVectorDynamic<>& GetQ() { return load_Q; }
+
+  protected:
+    void ComputeJacobianNumeric(MotionState* state_x, MotionStateDelta* state_w, bool compute_R);
 };
 
 // -----------------------------------------------------------------------------
@@ -312,6 +328,9 @@ class MotionApi MotionLoadCustomMultiple : public MotionLoadBase {
 
     /// Access the generalized load vector Q.
     virtual MotionVectorDynamic<>& GetQ() { return load_Q; }
+
+  protected:
+    void ComputeJacobianNumeric(MotionState* state_x, MotionStateDelta* state_w, bool compute_R);
 };
 
 // =============================================================================
@@ -418,6 +437,7 @@ template <class Tloader>
 inline void MotionLoad<Tloader>::LoadIntLoadResidual_Mv(MotionVectorDynamic<>& R, const MotionVectorDynamic<>& w, double c) {
     if (!this->jacobians)
         return;
+    this->EnsureJacobiansEvaluated();
     // fetch w as a contiguous vector
     MotionVectorDynamic<> grouped_w(this->LoadGet_ndof_w());
     MotionVectorDynamic<> grouped_cMv(this->LoadGet_ndof_w());

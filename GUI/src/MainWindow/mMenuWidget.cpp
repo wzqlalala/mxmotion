@@ -2590,6 +2590,8 @@ namespace MechMainWindow
                 {
                     return;
                 }
+                if (MechPreData::mDataStatusManager::runWorkbenchModelCheck(this))
+                    return;
                 if (!getCVM->getModelData()->checkModelData() || !getCVM->getDataStatusManager()->getDynamicInfoData().isEmpty())
                 {
                     mDockLayoutManager::getInstance()->activateDock("Output");

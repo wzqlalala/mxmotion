@@ -2600,7 +2600,7 @@ namespace MechMainWindow
                 phyName = meshData->getPartNameByPartId(partIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_Part, partIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_Part, partIDs[i]);
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "部件", phyName, partIDs[i]);
                 childitem = new mTreeItem(modelID, ModelChildItem, phyName, partIDs[i], status);
                 childItems.push_back(childitem);
@@ -2623,7 +2623,7 @@ namespace MechMainWindow
                 phyName = modelData->getNameByPhyID(Physical_Material, matIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_Material, matIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_Material, matIDs[i]);
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "材料", phyName, matIDs[i]);
                 childitem = new mTreeItem(modelID, MaterialChildItem, phyName, matIDs[i], status);
                 childItems.push_back(childitem);
@@ -2643,7 +2643,7 @@ namespace MechMainWindow
                 phyName = modelData->getNameByPhyID(Physical_Property, proIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_Property, proIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_Property, proIDs[i]);
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "截面属性", phyName, proIDs[i]);
                 childitem = new mTreeItem(modelID, PropertyChildItem, phyName, proIDs[i], status);
                 childItems.push_back(childitem);
@@ -2664,7 +2664,7 @@ namespace MechMainWindow
                 phyName = modelData->getNameByPhyID(Physical_MeshPanel, meshIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_MeshPanel, meshIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_MeshPanel, meshIDs[i]);
                 status = getCVM->getModelData()->getManager<mMeshPanelManager>(Physical_MeshPanel).getMeshPanelData(meshIDs[i])->getStatusPic();
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "网格", phyName, meshIDs[i]);
                 childitem = new mTreeItem(modelID, MeshChildItem, phyName, meshIDs[i], status);
@@ -2689,7 +2689,7 @@ namespace MechMainWindow
                 phyName = modelData->getNameByPhyID(Physical_MeshOptPanel, meshOptIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_MeshOptPanel, meshOptIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_MeshOptPanel, meshOptIDs[i]);
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "网格操作", phyName, meshOptIDs[i]);
                 childitem = new mTreeItem(modelID, MeshOptChildItem, phyName, meshOptIDs[i], status);
                 childItems.push_back(childitem);
@@ -2709,7 +2709,7 @@ namespace MechMainWindow
                 phyName = modelData->getNameByPhyID(Physical_Coordinate, coorIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_Coordinate, coorIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_Coordinate, coorIDs[i]);
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "坐标系", phyName, coorIDs[i]);
                 childitem = new mTreeItem(modelID, CoordinateChildItem, phyName, coorIDs[i], status);
                 childItems.push_back(childitem);
@@ -2730,7 +2730,7 @@ namespace MechMainWindow
                 phyName = modelData->getNameByPhyID(Physical_Function, funcIDs[i]);
 
                 info.clear();
-                status = getCVM->getModelData()->getDataStatus(info, Physical_Function, funcIDs[i]);
+                status = mDataStatusManager::getWorkbenchDataStatus(*modelData, info, Physical_Function, funcIDs[i]);
                 getCVM->getDataStatusManager()->AddListOutputInfoData(dynamicInfoData, info, "函数", phyName, funcIDs[i]);
                 childitem = new mTreeItem(modelID, FunctionChildItem, phyName, funcIDs[i], status);
                 childItems.push_back(childitem);

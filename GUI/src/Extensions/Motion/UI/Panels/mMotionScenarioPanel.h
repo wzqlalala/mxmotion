@@ -136,13 +136,18 @@ namespace MechMainWindow
         QComboBox* m_cmbPresetMode;      ///< 预设模式下拉框 (FAST/CONTACT/ROBUST/HIGH_PRECISION)
 
         // ==================== 积分器设置 ====================
+        FoldSection* m_foldIntegrator = nullptr;
         QComboBox* m_cmbIntegratorAdv;   ///< 积分方法下拉框 (高级)
         QLabel* m_lblAlpha;
+        QLabel* m_lblGamma = nullptr;
         QLabel* m_lblBeta;
         MxFunctions::mCalcLineEdit* m_spbAlpha; ///< HHT Alpha
-        MxFunctions::mCalcLineEdit* m_spbBeta; ///< HHT Beta
+        MxFunctions::mCalcLineEdit* m_spbGamma = nullptr; ///< Newmark Gamma
+        MxFunctions::mCalcLineEdit* m_spbBeta; ///< HHT / Newmark Beta
         QSpinBox* m_spbIntegMaxIters;    ///< 最大迭代次数
         MxFunctions::mCalcLineEdit* m_spbIntegTol; ///< 收敛容差
+
+        void syncIntegratorParamRows(int index);
 
         // ==================== 求解器设置 ====================
         QComboBox* m_cmbSolverType;      ///< 求解器类型下拉框

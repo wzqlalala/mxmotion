@@ -18,6 +18,7 @@ namespace MechMotionData {
         m_integratorType(IntegratorType::HHT),
         m_integratorAlpha(-0.2),
         m_integratorBeta(0.25),
+        m_integratorGamma(0.5),
         m_integratorMaxIters(50),
         m_integratorTol(1e-8),
         m_solverType(SolverType::PSOR),
@@ -69,6 +70,9 @@ namespace MechMotionData {
     void mMotionScenario::setIntegratorBeta(double beta) { m_integratorBeta = beta; }
     double mMotionScenario::getIntegratorBeta() const { return m_integratorBeta; }
 
+    void mMotionScenario::setIntegratorGamma(double gamma) { m_integratorGamma = std::clamp(gamma, 0.5, 1.0); }
+    double mMotionScenario::getIntegratorGamma() const { return m_integratorGamma; }
+
     void mMotionScenario::setIntegratorMaxIters(int iters) { m_integratorMaxIters = iters; }
     int mMotionScenario::getIntegratorMaxIters() const { return m_integratorMaxIters; }
 
@@ -103,6 +107,7 @@ namespace MechMotionData {
         newScenario->setPresetMode(this->getPresetMode());
         newScenario->setIntegratorAlpha(this->getIntegratorAlpha());
         newScenario->setIntegratorBeta(this->getIntegratorBeta());
+        newScenario->setIntegratorGamma(this->getIntegratorGamma());
         newScenario->setIntegratorMaxIters(this->getIntegratorMaxIters());
         newScenario->setIntegratorTol(this->getIntegratorTol());
         newScenario->setSolverType(this->getSolverType());

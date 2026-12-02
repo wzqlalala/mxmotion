@@ -91,6 +91,10 @@ struct ADMScalarForce
 
     /// If true, only body B receives the force.
     bool action_only = false;
+
+    /// Adams受力规则
+    /// 解析adm文件的标量力时，如果存在actiononly，则marker_I表示作用对象，marker_J表示作用方向
+    bool from_adams_sforce = false;
 };
 
 /// UG/NX 三点力：应用点（marker_I 施加位置）+ 方向参考两点（origin→target 连线定方向）。
@@ -148,6 +152,25 @@ struct ADMScalarTorque
     /// If true, only body B receives the torque.
     bool action_only = false;
 };
+
+// 场力元：矩阵按 [行][列] 保存，数值沿用模型的一致单位。
+struct ADMFieldElement
+{
+    std::string id;
+    std::string marker_I;
+    std::string marker_J;
+    std::vector<std::vector<double>> matrix = std::vector<std::vector<double>>(6, std::vector<double>(6, 0.0));
+    std::vector<std::vector<double>> damping_matrix = std::vector<std::vector<double>>(6, std::vector<double>(6, 0.0));
+    double cratio = 0.0;
+    double length[6] = {};
+    double force[6] = {};
+    bool has_K = false;
+    bool has_C = false;
+    bool has_cratio = false;
+    std::string Formulation = "LINEAR";
+    double length_tol = 1.0e-5;
+};
+
 
 struct adams_part_struct
 {
@@ -575,6 +598,7 @@ struct IntegratorConfig
     */
 
     double alpha = -0.2;  // HHT
+    bool project_constraints = true;  // HHT 接受子步后修正速度和加速度约束。
     double beta = 0.25;   // Newmark
     double gamma = 0.5;
 
@@ -1061,6 +1085,15 @@ class MotionApi MotionSystem : public MotionIntegrableIIorder
 {
 
   public:
+    /// 初始加速度初始化状态；后两种状态表示交由非光滑求解处理，不表示已求得有限初始加速度。
+    enum class InitialAccelerationStatus {
+        PENDING,              ///< 尚未初始化、结果已失效或初始化失败，等待下次初始化。
+        COMPUTING,            ///< 正在初始化；用于阻止递归重入及初始化期间修改系统配置。
+        READY,                ///< 初始加速度及约束反力已就绪，可供结果记录和时间积分使用。
+        NSC_IMPULSE,          ///< 检测到活跃 NSC 非光滑接触，交由既有冲量/互补求解路径处理。
+        UNILATERAL_DEFERRED   ///< 闭合硬限位、特定非线性单边约束或盒式静摩擦约束，交由后续非光滑步进处理。
+    };
+
     /// Create a 物理系统.
     MotionSystem();
 
@@ -1193,7 +1226,7 @@ class MotionApi MotionSystem : public MotionIntegrableIIorder
     std::shared_ptr<MotionSystemDescriptor> GetSystemDescriptor() { return descriptor; }
 
     /// 设置 G (gravity) acceleration vector, affecting all the bodies in the system.
-    void Set_G_acc(const MotionVector<>& m_acc) { G_acc = m_acc; }
+    void Set_G_acc(const MotionVector<>& m_acc) { InvalidateInitialAcceleration(); G_acc = m_acc; }
 
     /// 获取 G (gravity) acceleration vector affecting all the bodies in the system.
     const MotionVector<>& Get_G_acc() const { return G_acc; }
@@ -1264,40 +1297,40 @@ class MotionApi MotionSystem : public MotionIntegrableIIorder
     /// Items added in this way are added like in the Add() method, but not instantly,
     /// they are simply queued in a batch of 'to add' items, that are added automatically
     /// at the first Setup() call. This is thread safe.
-    void AddBatch(std::shared_ptr<MotionPhysicsItem> item) { assembly.AddBatch(item); }
+    void AddBatch(std::shared_ptr<MotionPhysicsItem> item) { InvalidateInitialAcceleration(); assembly.AddBatch(item); }
 
     /// If some items are queued for addition in the assembly, using AddBatch(), this will
     /// effectively add them and clean the batch. Called automatically at each Setup().
-    void FlushBatch() { assembly.FlushBatch(); }
+    void FlushBatch() { InvalidateInitialAcceleration(); assembly.FlushBatch(); }
 
     /// Remove a body from this assembly.
-    virtual void RemoveBody(std::shared_ptr<MotionBody> body) { assembly.RemoveBody(body); }
+    virtual void RemoveBody(std::shared_ptr<MotionBody> body) { InvalidateInitialAcceleration(); assembly.RemoveBody(body); }
 
     /// Remove a shaft from this assembly.
-    virtual void RemoveShaft(std::shared_ptr<MotionShaft> shaft) { assembly.RemoveShaft(shaft); }
+    virtual void RemoveShaft(std::shared_ptr<MotionShaft> shaft) { InvalidateInitialAcceleration(); assembly.RemoveShaft(shaft); }
 
     /// Remove a link from this assembly.
-    virtual void RemoveLink(std::shared_ptr<MotionLinkBase> link) { assembly.RemoveLink(link); }
+    virtual void RemoveLink(std::shared_ptr<MotionLinkBase> link) { InvalidateInitialAcceleration(); assembly.RemoveLink(link); }
 
     /// Remove a mesh from the assembly.
-    virtual void RemoveMesh(std::shared_ptr<fea::MotionMesh> mesh) { assembly.RemoveMesh(mesh); }
+    virtual void RemoveMesh(std::shared_ptr<fea::MotionMesh> mesh) { InvalidateInitialAcceleration(); assembly.RemoveMesh(mesh); }
 
     /// Remove a MotionPhysicsItem object that is not a body or a link
-    virtual void RemoveOtherPhysicsItem(std::shared_ptr<MotionPhysicsItem> item) { assembly.RemoveOtherPhysicsItem(item); }
+    virtual void RemoveOtherPhysicsItem(std::shared_ptr<MotionPhysicsItem> item) { InvalidateInitialAcceleration(); assembly.RemoveOtherPhysicsItem(item); }
 
     /// Remove arbitrary MotionPhysicsItem that was added to the underlying assembly.
     void Remove(std::shared_ptr<MotionPhysicsItem> item);
 
     /// Remove all bodies from the underlying assembly.
-    void RemoveAllBodies() { assembly.RemoveAllBodies(); }
+    void RemoveAllBodies() { InvalidateInitialAcceleration(); assembly.RemoveAllBodies(); }
     /// Remove all shafts from the underlying assembly.
-    void RemoveAllShafts() { assembly.RemoveAllShafts(); }
+    void RemoveAllShafts() { InvalidateInitialAcceleration(); assembly.RemoveAllShafts(); }
     /// Remove all links from the underlying assembly.
-    void RemoveAllLinks() { assembly.RemoveAllLinks(); }
+    void RemoveAllLinks() { InvalidateInitialAcceleration(); assembly.RemoveAllLinks(); }
     /// Remove all meshes from the underlying assembly.
-    void RemoveAllMeshes() { assembly.RemoveAllMeshes(); }
+    void RemoveAllMeshes() { InvalidateInitialAcceleration(); assembly.RemoveAllMeshes(); }
     /// Remove all physics items not in the body, link, or mesh lists.
-    void RemoveAllOtherPhysicsItems() { assembly.RemoveAllOtherPhysicsItems(); }
+    void RemoveAllOtherPhysicsItems() { InvalidateInitialAcceleration(); assembly.RemoveAllOtherPhysicsItems(); }
 
     /// 获取 list of bodies.
     const std::vector<std::shared_ptr<MotionBody>>& Get_bodylist() const { return assembly.bodylist; }
@@ -1517,7 +1550,7 @@ class MotionApi MotionSystem : public MotionIntegrableIIorder
     void InjectVariables(MotionSystemDescriptor& mdescriptor);
 
     void InjectConstraints(MotionSystemDescriptor& mdescriptor);
-    void ConstraintsLoadJacobians();
+    void ConstraintsLoadJacobians() override;
 
     void InjectKRMmatrices(MotionSystemDescriptor& mdescriptor);
     void KRMmatricesLoad(double Kfactor, double Rfactor, double Mfactor);
@@ -1980,6 +2013,9 @@ class MotionApi MotionSystem : public MotionIntegrableIIorder
 
     std::shared_ptr<MotionTimestepper> timestepper;  ///< time-stepper object
 
+    void EnsureInitialAcceleration();
+    std::atomic<InitialAccelerationStatus> initial_acceleration_status = InitialAccelerationStatus::PENDING;
+
     bool last_err;  ///< indicates error over the last kinematic/dynamics/statics
 
     MotionVectorDynamic<> applied_forces;  ///< system-wide vector of applied forces (lazy evaluation)
@@ -2066,6 +2102,9 @@ private:
     std::map<std::string, adams_contact_struct> contacts_map;
     // 通用声明式扩展组件输入容器（由 MotionExtensionRegistry 自注册构建器解析，无需修改 ParserAdams.cpp）
     std::map<std::string, ExtensionComponentSpec> extensions_map;
+    //场力元容器
+    std::map<std::string, ADMFieldElement> field_map;
+
 
     // 求解器初始化
     SimulationConfig config;
@@ -2097,6 +2136,13 @@ private:
     void StartSolver(const SimulationConfig& config);
 
     // 保存计算结果
+    /// 初始化当前状态的加速度和约束反力，不推进正式积分。
+    /// 初始位置/速度须满足约束；用户载荷回调须与求解器试算契约一致（求值不推进历史）。
+    void InitializeInitialAcceleration();
+    /// 修改子对象初始条件或载荷后调用；继续已有仿真不需要调用。
+    void InvalidateInitialAcceleration();
+    InitialAccelerationStatus GetInitialAccelerationStatus() const { return initial_acceleration_status; }
+
     void RecordStepResults();
 
     /// Clear sampled outputs without removing the model or input definitions.
@@ -2197,7 +2243,7 @@ private:
 
 };
 
-MOTION_CLASS_VERSION(MotionSystem, 0)
+MOTION_CLASS_VERSION(MotionSystem, 1)
 
 }  // end namespace motion
 

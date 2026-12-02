@@ -3224,7 +3224,6 @@ namespace MxMotionExt
 
         for (auto* cb : m_bodyContainer->findChildren<QComboBox*>())
         {
-            cb->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
             cb->setMinimumContentsLength(8);
             cb->setMinimumWidth(0);
             cb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
