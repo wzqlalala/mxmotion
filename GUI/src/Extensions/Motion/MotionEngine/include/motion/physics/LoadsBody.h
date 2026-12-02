@@ -569,6 +569,7 @@ class MotionApi MotionLoadBodyBodyScalarForce : public MotionLoadBodyBody {
     void SetDirection(const MotionVector<>& dir) { m_direction = dir; }
     MotionVector<> GetDirection() const { return m_direction; }
 
+    void SetAdams(bool Adams_s) { adams_sforce = Adams_s; }
     /// Set the constant force magnitude (used when no custom functor is registered).
     void SetMagnitude(double mag) { m_magnitude = mag; }
     double GetMagnitude() const { return m_magnitude; }
@@ -614,12 +615,6 @@ class MotionApi MotionLoadBodyBodyScalarForce : public MotionLoadBodyBody {
     /// if action-only, clears the reaction on body A.
     virtual void ComputeQ(MotionState* state_x, MotionStateDelta* state_w) override;
 
-    virtual void ComputeJacobian(MotionState* state_x,
-                                 MotionStateDelta* state_w,
-                                 MotionMatrixRef mK,
-                                 MotionMatrixRef mR,
-                                 MotionMatrixRef mM) override;
-
   protected:
     DirectionMode m_dir_mode;
     MotionVector<> m_direction;
@@ -629,6 +624,7 @@ class MotionApi MotionLoadBodyBodyScalarForce : public MotionLoadBodyBody {
     double m_coordinate_rate;
     bool m_action_only;
     std::shared_ptr<ForceFunctor> m_functor;
+    bool adams_sforce;                  //adams两点之间的标量力方向与当前程序相反，需特殊处理
 
     // Three-point direction reference (DIRECTION_THREE_POINT only):
     // host body (null = ground) + point position in that body's local coordinates.
@@ -774,12 +770,6 @@ class MotionApi MotionLoadBodyBodyScalarTorque : public MotionLoadBodyBody {
     /// Compute Q, the generalized load. Calls the parent implementation and then,
     /// if action-only, clears the reaction on body A.
     virtual void ComputeQ(MotionState* state_x, MotionStateDelta* state_w) override;
-
-    virtual void ComputeJacobian(MotionState* state_x,
-                                 MotionStateDelta* state_w,
-                                 MotionMatrixRef mK,
-                                 MotionMatrixRef mR,
-                                 MotionMatrixRef mM) override;
 
   protected:
     AxisMode m_axis_mode;
