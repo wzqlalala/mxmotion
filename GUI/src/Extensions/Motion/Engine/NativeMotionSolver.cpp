@@ -1013,11 +1013,15 @@ public:
                 if (link->IsActive()) link->Update(time, false);
         }
         // 普通刚体副的约束行与其位姿分别更新；二阶隐式迭代残差需使用当前试算位姿的反力方向。
-        if (modalQr || (!linearizedMnf && GetTimestepper() &&
-                        (GetTimestepper()->GetType() == motion::MotionTimestepper::Type::HHT ||
-                         GetTimestepper()->GetType() == motion::MotionTimestepper::Type::NEWMARK ||
-                         GetTimestepper()->GetType() == motion::MotionTimestepper::Type::TRAPEZOIDAL)))
+        if (modalQr) {
             ConstraintsLoadJacobians();
+        } else if (!linearizedMnf && timestepper) {
+            const auto tsType = timestepper->GetType();
+            if (tsType == motion::MotionTimestepper::Type::HHT ||
+                tsType == motion::MotionTimestepper::Type::NEWMARK ||
+                tsType == motion::MotionTimestepper::Type::TRAPEZOIDAL)
+                ConstraintsLoadJacobians();
+        }
     }
 
     bool StateSolveCorrection(motion::MotionStateDelta& correction,
@@ -2161,7 +2165,7 @@ void recordNestedBodies(NativeMotionSystem& system)
 
 void assembleInitialState(NativeMotionSystem& system)
 {
-    if (system.GetNcoords_v() >= 64 && system.rigidInterfaceFlex.empty()) {
+    if (system.rigidInterfaceFlex.empty()) {
         system.projectAcceptedPositions(false);
         system.Setup();
         system.Update();
@@ -2415,8 +2419,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             (system.linearizedMnf || assembly.hasMnfHubs()
                 || (hasMnf && !supportsModalTangentReuse(input, system))
                 || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
-                || (hasIndependentFlex && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR)
-                || (system.hasNativeHydraulics() && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR))));
+                || system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR)));
         if (equilibratedQr) {
             auto solver = makeNativeEquilibratedQr(&system);
             solver->SetVerbose(config.solver.verbose);
@@ -2462,6 +2465,10 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         auto flex=buildNativeFlex(system,input,callbacks);
         for (auto& imported : importedFlex) flex.push_back(std::move(imported));
+        for (const auto& body : flex) {
+            if (body.reducedDynamics && body.result.assembly && body.result.interface_bodies.size() == 1)
+                system.rigidInterfaceFlex.push_back(body.result.assembly.get());
+        }
         if(callbacks.stopRequested&&callbacks.stopRequested()){error.clear();return SolveStatus::Stopped;}
         system.SetMaxiter(50);
         const bool staticOnly=analysisType=="Static",preload=staticOnly||analysisType=="PreloadedDynamics";
@@ -2484,10 +2491,6 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         system.allowFullRankPositionProjection = projectPositions && analysisType == "Dynamic" &&
             flex.empty() &&
             input.document.collection(QStringLiteral("bodyDrives")).isEmpty() && isRigidPositionDriven(input, system);
-        for (const auto& body : flex) {
-            if (body.reducedDynamics && body.result.assembly && body.result.interface_bodies.size() == 1)
-                system.rigidInterfaceFlex.push_back(body.result.assembly.get());
-        }
         system.positionIterations=std::clamp(scenario.value("positionAssemblyIterations").toInt(50),1,50);
         validateNativeAcceptedConstraints(system);
         try { rejectNativeGeometryBoundary(system); }
@@ -2594,6 +2597,7 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
         SolverCallbacks silent;
         buildNativeFlex(system, input, silent, true);
         system.InitSolver(config);
+        system.SetSolverType(motion::MotionSolver::Type::SPARSE_QR);
         system.Setup();
         system.Update(0.0, false);
         system.prepareStaticDescriptor();

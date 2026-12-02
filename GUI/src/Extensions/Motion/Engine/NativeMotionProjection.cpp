@@ -190,101 +190,102 @@ void NativeMotionSystem::projectConstraintVelocity(motion::MotionState& position
     }
 
     const bool hasFlex = (elasticCount > 0 || weightIndependentFlexProjectionWithStiffness);
-    if (hasFlex) {
-        DescriptorPrepareInject(*GetSystemDescriptor());
-        ConstraintsLoadJacobians();
-        const auto& rows = GetSystemDescriptor()->GetConstraintsList();
-        const bool allBilateralLinear = !rows.empty() && std::none_of(rows.begin(), rows.end(), [](const auto* row) {
-            return row->IsActive() && (row->IsUnilateral() || !row->IsLinear());
-        });
+    DescriptorPrepareInject(*GetSystemDescriptor());
+    ConstraintsLoadJacobians();
+    const auto& rows = GetSystemDescriptor()->GetConstraintsList();
+    const bool allBilateralLinear = !rows.empty() && std::none_of(rows.begin(), rows.end(), [](const auto* row) {
+        return row->IsActive() && (row->IsUnilateral() || !row->IsLinear());
+    });
 
-        if (allBilateralLinear) {
-            auto ct = motion::MotionVectorDynamic<>::Zero(nc).eval();
-            LoadConstraint_Ct(ct, 1.0);
-            motion::MotionSparseMatrix Cq, Hmass;
-            GetSystemDescriptor()->ConvertToMatrixForm(&Cq, &Hmass, nullptr, nullptr, nullptr, nullptr);
-            if (Cq.rows() == nc && Cq.cols() == nv && ct.allFinite()) {
-                const Eigen::VectorXd viol = ct + Cq * velocity;
-                const double maxViol = viol.size() > 0 ? viol.cwiseAbs().maxCoeff() : 0.0;
-                // 若当前速度已精确满足速度约束（如从静止加速启动 Ct=0, v0=0，或用户已给出相容初速），直接保留原速度
-                if (std::isfinite(maxViol) && maxViol <= 1e-12) {
-                    StateScatter(position, velocity, time, true);
-                    return;
-                }
+    if (allBilateralLinear) {
+        auto ct = motion::MotionVectorDynamic<>::Zero(nc).eval();
+        LoadConstraint_Ct(ct, 1.0);
+        motion::MotionSparseMatrix Cq, Hmass;
+        GetSystemDescriptor()->ConvertToMatrixForm(&Cq, &Hmass, nullptr, nullptr, nullptr, nullptr);
+        if (Cq.rows() == nc && Cq.cols() == nv && ct.allFinite()) {
+            const Eigen::VectorXd viol = ct + Cq * velocity;
+            const double maxViol = viol.size() > 0 ? viol.cwiseAbs().maxCoeff() : 0.0;
+            // 若当前速度已精确满足速度约束（如从静止加速启动 Ct=0, v0=0，或用户已给出相容初速），直接保留原速度
+            if (std::isfinite(maxViol) && maxViol <= 1e-12) {
+                StateScatter(position, velocity, time, true);
+                return;
+            }
 
-                // 第一阶段：保持弹性模态速度零增量（Δq_dot_modal = 0），按刚体质量/惯量度量求整条机构的相容刚体速度
-                const int nRigid = nv - elasticCount;
-                if (elasticCount > 0 && nRigid > 0 && nRigid <= 1024) {
-                    std::vector<int> rigidCols;
-                    rigidCols.reserve(static_cast<std::size_t>(nRigid));
-                    std::vector<int> fullToRigid(static_cast<std::size_t>(nv), -1);
-                    for (int j = 0; j < nv; ++j) {
-                        if (!isElasticDof[static_cast<std::size_t>(j)]) {
-                            fullToRigid[static_cast<std::size_t>(j)] = static_cast<int>(rigidCols.size());
-                            rigidCols.push_back(j);
-                        }
-                    }
-
-                    Eigen::MatrixXd CqR = Eigen::MatrixXd::Zero(nc, nRigid);
-                    for (int outer = 0; outer < Cq.outerSize(); ++outer) {
-                        for (motion::MotionSparseMatrix::InnerIterator it(Cq, outer); it; ++it) {
-                            const int rCol = fullToRigid[static_cast<std::size_t>(it.col())];
-                            if (rCol >= 0)
-                                CqR(it.row(), rCol) += it.value();
-                        }
-                    }
-
-                    Eigen::VectorXd invSqrtM = Eigen::VectorXd::Ones(nRigid);
-                    if (Hmass.rows() == nv && Hmass.cols() == nv) {
-                        const Eigen::VectorXd hDiag = Hmass.diagonal();
-                        for (int k = 0; k < nRigid; ++k) {
-                            const double mjj = hDiag[rigidCols[static_cast<std::size_t>(k)]];
-                            if (std::isfinite(mjj) && mjj > 1e-9)
-                                invSqrtM[k] = 1.0 / std::sqrt(mjj);
-                        }
-                    }
-
-                    const Eigen::MatrixXd Ar = CqR * invSqrtM.asDiagonal();
-                    if (Ar.allFinite()) {
-                        Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(Ar);
-                        cod.setThreshold(1e-10);
-                        const Eigen::VectorXd y = cod.solve(-viol);
-                        const Eigen::VectorXd dvRigid = invSqrtM.array() * y.array();
-                        if (dvRigid.allFinite()) {
-                            motion::MotionStateDelta deltaV(nv, this);
-                            deltaV.setZero(nv, this);
-                            for (int k = 0; k < nRigid; ++k)
-                                deltaV[rigidCols[static_cast<std::size_t>(k)]] = dvRigid[k];
-                            const Eigen::VectorXd rem = viol + Cq * deltaV;
-                            if (rem.allFinite() && rem.cwiseAbs().maxCoeff() <= 1e-7 * std::max(1.0, maxViol)) {
-                                velocity += deltaV;
-                                StateScatter(position, velocity, time, true);
-                                return;
-                            }
-                        }
+            // 第一阶段（含柔性体）：保持弹性模态速度零增量（Δq_dot_modal = 0），按刚体质量/惯量度量求整条机构的相容刚体速度
+            const int nRigid = nv - elasticCount;
+            if (hasFlex && elasticCount > 0 && nRigid > 0 && nRigid <= 1024) {
+                std::vector<int> rigidCols;
+                rigidCols.reserve(static_cast<std::size_t>(nRigid));
+                std::vector<int> fullToRigid(static_cast<std::size_t>(nv), -1);
+                for (int j = 0; j < nv; ++j) {
+                    if (!isElasticDof[static_cast<std::size_t>(j)]) {
+                        fullToRigid[static_cast<std::size_t>(j)] = static_cast<int>(rigidCols.size());
+                        rigidCols.push_back(j);
                     }
                 }
 
-                // 第二阶段回退：闭环对顶驱动在刚体层面不相容时，使用平衡缩放稀疏 QR 与模态刚度加权 (M + τ²K) 求最小应变率增量
-                if (rigidInterfaceFlex.empty() && !m_bilateralProjectionSolver)
-                    m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
-                AssemblySettings settings(*this, rigidInterfaceFlex.empty() ? m_bilateralProjectionSolver : nullptr);
-                auto zeroRes = motion::MotionVectorDynamic<>::Zero(nv).eval();
-                auto qcViol = motion::MotionVectorDynamic<>::Zero(nc).eval();
-                qcViol = viol;
-                auto reactions = motion::MotionVectorDynamic<>::Zero(nc).eval();
-                motion::MotionStateDelta deltaV(nv, this);
-                deltaV.setZero(nv, this);
-                if (StateSolveCorrection(deltaV, reactions, zeroRes, qcViol, 1.0, 0.0, -1.0,
-                                         position, velocity, time, false, false, true) && deltaV.allFinite()) {
-                    velocity += deltaV;
-                    StateScatter(position, velocity, time, true);
-                    return;
+                Eigen::MatrixXd CqR = Eigen::MatrixXd::Zero(nc, nRigid);
+                for (int outer = 0; outer < Cq.outerSize(); ++outer) {
+                    for (motion::MotionSparseMatrix::InnerIterator it(Cq, outer); it; ++it) {
+                        const int rCol = fullToRigid[static_cast<std::size_t>(it.col())];
+                        if (rCol >= 0)
+                            CqR(it.row(), rCol) += it.value();
+                    }
                 }
+
+                Eigen::VectorXd invSqrtM = Eigen::VectorXd::Ones(nRigid);
+                if (Hmass.rows() == nv && Hmass.cols() == nv) {
+                    const Eigen::VectorXd hDiag = Hmass.diagonal();
+                    for (int k = 0; k < nRigid; ++k) {
+                        const double mjj = hDiag[rigidCols[static_cast<std::size_t>(k)]];
+                        if (std::isfinite(mjj) && mjj > 1e-9)
+                            invSqrtM[k] = 1.0 / std::sqrt(mjj);
+                    }
+                }
+
+                const Eigen::MatrixXd Ar = CqR * invSqrtM.asDiagonal();
+                if (Ar.allFinite()) {
+                    Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(Ar);
+                    cod.setThreshold(1e-10);
+                    const Eigen::VectorXd y = cod.solve(-viol);
+                    const Eigen::VectorXd dvRigid = invSqrtM.array() * y.array();
+                    if (dvRigid.allFinite()) {
+                        motion::MotionStateDelta deltaV(nv, this);
+                        deltaV.setZero(nv, this);
+                        for (int k = 0; k < nRigid; ++k)
+                            deltaV[rigidCols[static_cast<std::size_t>(k)]] = dvRigid[k];
+                        const Eigen::VectorXd rem = viol + Cq * deltaV;
+                        if (rem.allFinite() && rem.cwiseAbs().maxCoeff() <= 1e-7 * std::max(1.0, maxViol)) {
+                            velocity += deltaV;
+                            StateScatter(position, velocity, time, true);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 纯刚体双边机构或闭环对顶驱动回退：使用平衡缩放直接法 QR 求质量（或 M + τ²K）度量下的精确速度修正，
+            // 避免 FAST 预设下少量 PSOR 迭代在 kg-mm-s 大惯量比闭环中遗留跨关节速度违约。
+            if (rigidInterfaceFlex.empty() && !m_bilateralProjectionSolver)
+                m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
+            AssemblySettings settings(*this, rigidInterfaceFlex.empty() ? m_bilateralProjectionSolver : nullptr);
+            auto zeroRes = motion::MotionVectorDynamic<>::Zero(nv).eval();
+            auto qcViol = motion::MotionVectorDynamic<>::Zero(nc).eval();
+            qcViol = viol;
+            auto reactions = motion::MotionVectorDynamic<>::Zero(nc).eval();
+            motion::MotionStateDelta deltaV(nv, this);
+            deltaV.setZero(nv, this);
+            const double stiffnessFactor = hasFlex ? -1.0 : 0.0;
+            if (StateSolveCorrection(deltaV, reactions, zeroRes, qcViol, 1.0, 0.0, stiffnessFactor,
+                                     position, velocity, time, false, false, true) && deltaV.allFinite()) {
+                velocity += deltaV;
+                StateScatter(position, velocity, time, true);
+                return;
             }
         }
     }
 
+    AssemblySettings settings(*this, nullptr);
     auto residual = motion::MotionVectorDynamic<>::Zero(nv).eval();
     auto constraints = motion::MotionVectorDynamic<>::Zero(nc).eval();
     auto reactions = motion::MotionVectorDynamic<>::Zero(nc).eval();
