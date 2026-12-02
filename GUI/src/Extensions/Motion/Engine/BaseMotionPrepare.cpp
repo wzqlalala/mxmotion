@@ -630,8 +630,16 @@ namespace MxMotionExt
                     break;
                 }
             }
-            if (allOwned)
-                return requestedEdges;
+            if (allOwned) {
+                try {
+                    double tmpLen = 0.0;
+                    std::vector<Eigen::Vector3d> pts;
+                    sampleCurveFromEdges(geoEngine, requestedEdges, {0.0, 0.0, 0.0}, tmpLen, pts);
+                    if (!pts.empty() && pointToPolylineDistance(jointOrigin, pts) <= 0.5)
+                        return requestedEdges;
+                } catch (...) {
+                }
+            }
 
             int bestEdge = -1;
             double bestDist = 0.5;

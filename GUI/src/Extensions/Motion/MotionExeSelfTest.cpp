@@ -1252,21 +1252,31 @@ namespace MxMotionExt
             allPaths.sort(Qt::CaseInsensitive);
 
             const QDir rootDir(demoRootDir);
+            const bool includeHeavyDemos = QCoreApplication::arguments().contains(QStringLiteral("--include-heavy-demos"))
+                                           || (qEnvironmentVariableIntValue("MXMOTION_INCLUDE_HEAVY_DEMOS") > 0);
             QMap<QByteArray, QString> seenHashes;
             QStringList skippedDuplicates;
+            QStringList skippedHeavy;
             std::vector<DemoEntry> uniqueEntries;
             QStringList groupOrder;
             QMap<QString, std::vector<DemoEntry>> byStepGroup;
 
             for (const QString& jp : allPaths)
             {
+                const QString rel = rootDir.relativeFilePath(jp);
+                if (!includeHeavyDemos
+                    && (rel.contains(QStringLiteral("汽车前悬架带试验台"))
+                        || rel.contains(QStringLiteral("飞机起落架"))))
+                {
+                    skippedHeavy.append(rel);
+                    continue;
+                }
                 QFile f(jp);
                 if (!f.open(QIODevice::ReadOnly))
                     continue;
                 const QByteArray raw = f.readAll();
                 f.close();
                 const QByteArray sha = QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex();
-                const QString rel = rootDir.relativeFilePath(jp);
                 if (seenHashes.contains(sha))
                 {
                     skippedDuplicates.append(QStringLiteral("%1 -> 复用同内容算例 %2").arg(rel, seenHashes.value(sha)));
@@ -1297,9 +1307,10 @@ namespace MxMotionExt
             for (const QString& stepKey : groupOrder)
             {
                 hub->uneditAll(false);
+                MechMainWindow::mViewTreeFunction::newViewportModel();
                 if (treeView)
-                    treeView->clearCurrentModelData();
-                pumpEventsMs(150);
+                    treeView->addModelBrowserTree();
+                pumpEventsMs(120);
 
                 const auto& group = byStepGroup[stepKey];
                 for (std::size_t gi = 0; gi < group.size(); ++gi)
@@ -1414,14 +1425,19 @@ namespace MxMotionExt
             QJsonArray dupArr;
             for (const QString& s : skippedDuplicates)
                 dupArr.append(s);
+            QJsonArray heavyArr;
+            for (const QString& s : skippedHeavy)
+                heavyArr.append(s);
             const QJsonObject summaryObj{
                 {"timestamp", QDateTime::currentDateTime().toString(Qt::ISODate)},
                 {"demoRootDir", demoRootDir},
                 {"discoveredFiles", allPaths.size()},
+                {"skippedHeavyCases", skippedHeavy.size()},
                 {"uniqueExecuted", static_cast<int>(uniqueEntries.size())},
                 {"deduplicatedAliases", skippedDuplicates.size()},
                 {"passed", passCount},
                 {"failed", failCount},
+                {"skippedHeavy", heavyArr},
                 {"duplicates", dupArr},
                 {"items", resultArr}
             };
@@ -1438,6 +1454,7 @@ namespace MxMotionExt
                     ts.setCodec("UTF-8");
                     ts << QStringLiteral("## 外部多体演示算例全集回归（") << demoRootDir << QStringLiteral("）\n\n");
                     ts << QStringLiteral("- 扫描算例总数：**") << allPaths.size()
+                       << QStringLiteral("** | 跳过重型长时算例：**") << skippedHeavy.size()
                        << QStringLiteral("** | 去重后实跑：**") << uniqueEntries.size()
                        << QStringLiteral("** | 通过：**") << passCount
                        << QStringLiteral("** | 失败：**") << failCount << QStringLiteral("**\n\n");

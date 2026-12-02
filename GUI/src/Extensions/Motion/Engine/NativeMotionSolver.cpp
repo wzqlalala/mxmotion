@@ -476,6 +476,7 @@ protected:
                 m_scale.array() *= m_factors.array();
                 if (!m_scale.allFinite() || (m_scale.array() <= 0.0).any()) return false;
             }
+            m_denseQr.setThreshold(1e-10);
             m_denseQr.compute(m_denseScaled);
             m_useDenseQr = true;
             return true;
@@ -860,7 +861,7 @@ private:
     Eigen::VectorXd m_scale, m_factors;
     bool m_useDenseQr = false;
     Eigen::MatrixXd m_denseScaled;
-    Eigen::ColPivHouseholderQR<Eigen::MatrixXd> m_denseQr;
+    Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> m_denseQr;
     Eigen::SparseQR<Eigen::SparseMatrix<double>, Eigen::COLAMDOrdering<int>> m_qr;
     std::vector<int> m_qrOuter, m_qrInner;
 };
@@ -2597,7 +2598,9 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
         SolverCallbacks silent;
         buildNativeFlex(system, input, silent, true);
         system.InitSolver(config);
-        system.SetSolverType(motion::MotionSolver::Type::SPARSE_QR);
+        if (!system.Get_flexlist().empty()) {
+            system.SetSolverType(motion::MotionSolver::Type::SPARSE_QR);
+        }
         system.Setup();
         system.Update(0.0, false);
         system.prepareStaticDescriptor();
