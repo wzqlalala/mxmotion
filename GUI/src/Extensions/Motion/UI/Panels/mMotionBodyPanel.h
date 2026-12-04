@@ -21,6 +21,7 @@
 #include <QHash>
 #include <QLabel>
 #include <QToolButton>
+#include <QTimer>
 #include <QMdiSubWindow>
 
 #include "mPanelBase.h"
@@ -99,11 +100,14 @@ namespace MechMainWindow
         // 让用户能看出当前拾取会话归列表还是质心控件
         void setPartPickActiveVisual(bool active);
 
-        // 挂起态临时高亮：部件以独立键 "MotionBodyPartTemp" 的额外渲染层重绘
-        // （同拾取控件"被顶下保留临时高亮"语义），不进共享选中容器，
-        // 质心点拾取整体替换容器时该层不受影响；接管/退出时清除
+        // 运动体界面专用双色三维面高亮：
+        // 1) 已分配部件整体面高亮直接走原生拾取高亮通道（与正常的面/实体拾取高亮完全一致，替代默认包围盒线框）；
+        // 2) 部件列表中当前选中项异色面高亮（亮青蓝，便于对照定位单个部件）。
         void renderPartTempHighlight();
         void clearPartTempHighlight();
+        void refreshBodySurfaceHighlight();
+        void scheduleSurfaceHighlightSync();
+        void clearBodySurfaceHighlight();
 
 
         void updateUIFromData();
@@ -165,7 +169,9 @@ namespace MechMainWindow
 
 		//拾取高亮数据改变的连接
 		QMetaObject::Connection conn_geo;
+        QTimer* m_surfaceSyncTimer = nullptr;
         bool m_inPickSync = false;
+        bool m_partPickActive = false;
 
         // 上次视口拾取会话中的部件选择集（拾取增量/减量比对的基准，同 mPropertyPanel::_lastPickData）
         std::vector<int> m_lastPickPartData;

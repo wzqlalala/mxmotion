@@ -136,8 +136,22 @@ namespace MechMainWindow
             return selector;
             };
 
+        m_lblOriginMode = new PanelLabel("原点方式:", this);
+        m_cmbOriginMode = new QComboBox(this);
+        m_cmbOriginMode->addItem(QStringLiteral("圆心/回转轴心"), static_cast<int>(MotionOriginPickMode::ArcOrAxisCenter));
+        m_cmbOriginMode->addItem(QStringLiteral("几何中心"), static_cast<int>(MotionOriginPickMode::GeometricCenter));
+        m_cmbOriginMode->setToolTip(QStringLiteral(
+            "圆心/回转轴心：圆弧/椭圆弧取圆心，圆柱/圆锥面取回转轴心，球面取球心（其余几何自动回退形心）；\n"
+            "几何中心：对所选边、面、体或网格求几何形心平均值。"));
+        m_foldAction->addRow(m_lblOriginMode, m_cmbOriginMode);
+
         m_originPicker = new mPointPickerWidget(QStringLiteral("指定原点"), QStringLiteral("模型拾取"), this);
         m_originPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
+        installMotionOriginPickerCalculator(m_originPicker, [this]() -> MotionOriginPickMode {
+            if (!m_cmbOriginMode)
+                return MotionOriginPickMode::ArcOrAxisCenter;
+            return static_cast<MotionOriginPickMode>(m_cmbOriginMode->currentData().toInt());
+            });
         m_foldAction->addRow(m_originPicker);
 
         m_axisDirSelector = makeDirSelector(QStringLiteral("指定矢量"));
@@ -347,6 +361,14 @@ namespace MechMainWindow
         connect(m_cmbJointType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_motionJointData)
                 handleTypeChange(static_cast<MxFunctions::JointType>(m_cmbJointType->currentData().toInt()));
+            });
+
+        // 原点计算方式切换：若当前拾取框已有未应用的几何，立即重算缓存与预览点位置
+        connect(m_cmbOriginMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_originPicker && m_originPicker->pickController() && !m_originPicker->pickData().isEmpty())
+            {
+                emit m_originPicker->pickController()->dataChanged();
+            }
             });
 
         // 原点坐标实时同步
@@ -1052,7 +1074,9 @@ namespace MechMainWindow
             }
             };
 
-        ensureInLayout(m_originPicker, basicJoint || universalJoint || screwJoint || perpendicularJoint || constantVelocityJoint, m_foldAction);
+        const bool showOriginRow = (basicJoint || universalJoint || screwJoint || perpendicularJoint || constantVelocityJoint);
+        ensurePairInLayout(m_lblOriginMode, m_cmbOriginMode, showOriginRow, m_foldAction);
+        ensureInLayout(m_originPicker, showOriginRow, m_foldAction);
         // 点在面上副的法向由曲面网格决定、点在线上副的切向由曲线决定，轴矢量无意义不显示
         const bool hideAxisType = m_motionJointData
             && (m_motionJointData->getType() == JointType::PointOnSurface

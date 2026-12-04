@@ -58,6 +58,24 @@
 
 namespace MechMotionData
 {
+    // 保存轻量 .mxcae 工程时置为 true，将大体积动画/柔体结果剥离至同目录 *.mxmres 独立结果文件；
+    // 保持流格式标记位 0 与原协议 100% 兼容，杜绝流偏移风险。
+    inline thread_local bool g_omitInlineScenarioResult = false;
+
+    struct ScopedOmitInlineScenarioResult
+    {
+        bool prev = false;
+        explicit ScopedOmitInlineScenarioResult(bool omit)
+            : prev(g_omitInlineScenarioResult)
+        {
+            g_omitInlineScenarioResult = omit;
+        }
+        ~ScopedOmitInlineScenarioResult()
+        {
+            g_omitInlineScenarioResult = prev;
+        }
+    };
+
     // 运动副管理器 (包含多态)
     inline QDataStream& operator<<(QDataStream& out, mMotionJointManager& mgr)
     {
@@ -389,8 +407,8 @@ namespace MechMotionData
             out << static_cast<qint8>(0);
         }
 
-        // 内嵌动画结果
-        if (obj.getResult()) {
+        // 内嵌动画结果（保存 .mxcae 时自动剥离至同目录独立 *.mxmres，此处写 0 保持轻量与协议兼容）
+        if (!g_omitInlineScenarioResult && obj.getResult()) {
             out << static_cast<qint8>(1);
             out << *obj.getResult();
         } else {

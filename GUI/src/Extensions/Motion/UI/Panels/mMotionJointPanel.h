@@ -136,6 +136,8 @@ namespace MechMainWindow
         QComboBox* m_cmbActionBody;
         QToolButton* m_btnPickAction;
 
+        QLabel* m_lblOriginMode = nullptr;           ///< 原点计算方式标签
+        QComboBox* m_cmbOriginMode = nullptr;        ///< 原点计算方式（圆心/回转轴心 vs 几何中心）
         mPointPickerWidget* m_originPicker;          ///< 原点拾取控件
         mDirectionSelectorWidget* m_axisDirSelector; ///< 指定矢量方向控件
 

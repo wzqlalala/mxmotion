@@ -20,6 +20,8 @@ namespace MechMainWindow
 {
     class mMotionBodyPanel;
     class mMotionBodyBatchPanel;
+    class mMotionContactBatchPanel;
+    class mMotionQuickWizardPanel;
     class mMotionAutoFlexPanel;
     class mMotionMarkerPanel;
     class mMotionJointPanel;
@@ -32,7 +34,9 @@ namespace MechMainWindow
     class mMotionControllerPanel;
     class mMotionControlInputPanel;
     class mMotionScenarioPanel;
+    class mMotionLinearizationPanel;
     class mMotionAnimationPanel;
+    class mMotionClearancePanel;
     class mMotionCurvePanel;
     class mMotionLoadExportPanel;
     class mMotionLoadImportPanel;
@@ -41,6 +45,7 @@ namespace MechMainWindow
     class mMotionHydraulicPanel;
     class mMotionRLPanel;
     class mMotionMechanismPanel;
+    class mMotionOptimizationPanel;
     class mMotionTransmissionPanel;
     class mMotionMechElecHydPanel;
 }
@@ -57,6 +62,7 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void uneditAll(bool clearPicked = true);
 
         // 运动体与柔性体
+        MX_EXT_MOTION_EXPORT void openQuickWizardPanel(int stepIndex = 0);
         MX_EXT_MOTION_EXPORT void openNewBody();
         MX_EXT_MOTION_EXPORT void openEditBody(int id);
         MX_EXT_MOTION_EXPORT void openBodyBatch();
@@ -83,6 +89,7 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openEditVectorForce(int id);
         MX_EXT_MOTION_EXPORT void openNewContact(MechMotionData::MotionContactType type = MechMotionData::MotionContactType::CADContact);
         MX_EXT_MOTION_EXPORT void openEditContact(int id);
+        MX_EXT_MOTION_EXPORT void openBatchContactPanel();
 
         // 传感与控制
         MX_EXT_MOTION_EXPORT void openNewSensor(MechMotionData::SensorType type);
@@ -95,13 +102,19 @@ namespace MxMotionExt
         // 求解与结果
         MX_EXT_MOTION_EXPORT void openNewScenario();
         MX_EXT_MOTION_EXPORT void openEditScenario(int id);
+        MX_EXT_MOTION_EXPORT void openQuasiStaticScenario(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openLinearizationPanel(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openSystemModalPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openAnimation(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openStressContour(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openClearancePanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openCurvePanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openLoadExportPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openNativeLoadExportPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openLoadImportPanel(const QString& path = {});
 
         // 协同与行业面板
+        MX_EXT_MOTION_EXPORT void openOptimizationPanel(int pageIndex = 0);
         MX_EXT_MOTION_EXPORT void openElectroImport(int id = -1);
         MX_EXT_MOTION_EXPORT void openElectroExport(int id = -1);
         MX_EXT_MOTION_EXPORT void openLegacyHydraulic(int id = -1);
@@ -123,23 +136,27 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void cancelSchematicPick();
         MotionOcc::MultiphysicsSchematicDialog* activeSchematicDialog() const { return m_schematicDialog.data(); }
 
-        // 运动数据 JSON 导入与导出
+        // 运动数据 JSON 与独立结果库 (*.mxmres) 导入导出
         MX_EXT_MOTION_EXPORT void importMotionJsonInteractive(const QString& filePath = {});
         MX_EXT_MOTION_EXPORT void exportMotionJsonInteractive(const QString& filePath = {});
+        MX_EXT_MOTION_EXPORT void importMotionResultInteractive(const QString& filePath = {});
+        MX_EXT_MOTION_EXPORT void exportMotionResultInteractive(const QString& filePath = {}, int onlyScenarioId = -1);
         MX_EXT_MOTION_EXPORT bool isImportingMotionJson() const { return m_importingMotionJson; }
 
         MX_EXT_MOTION_EXPORT void notifyBodyAboutToBeDestroyed(int id);
         MX_EXT_MOTION_EXPORT void notifyEntityAboutToBeDestroyed(MxFunctions::PhysicalFieldType physType, int id = -1);
+        MX_EXT_MOTION_EXPORT int defaultScenarioId() const;
 
     private:
         MotionPanelHub();
         ~MotionPanelHub() override;
 
         void mountPanel(QWidget* panel);
-        int defaultScenarioId() const;
 
         std::unique_ptr<MechMainWindow::mMotionBodyPanel> m_bodyPanel;
         std::unique_ptr<MechMainWindow::mMotionBodyBatchPanel> m_bodyBatchPanel;
+        std::unique_ptr<MechMainWindow::mMotionContactBatchPanel> m_contactBatchPanel;
+        std::unique_ptr<MechMainWindow::mMotionQuickWizardPanel> m_quickWizardPanel;
         std::unique_ptr<MechMainWindow::mMotionAutoFlexPanel> m_autoFlexPanel;
         std::unique_ptr<MechMainWindow::mMotionMarkerPanel> m_markerPanel;
         std::unique_ptr<MechMainWindow::mMotionJointPanel> m_jointPanel;
@@ -152,7 +169,9 @@ namespace MxMotionExt
         std::unique_ptr<MechMainWindow::mMotionControllerPanel> m_controllerPanel;
         std::unique_ptr<MechMainWindow::mMotionControlInputPanel> m_controlInputPanel;
         std::unique_ptr<MechMainWindow::mMotionScenarioPanel> m_scenarioPanel;
+        std::unique_ptr<MechMainWindow::mMotionLinearizationPanel> m_linearizationPanel;
         std::unique_ptr<MechMainWindow::mMotionAnimationPanel> m_animationPanel;
+        std::unique_ptr<MechMainWindow::mMotionClearancePanel> m_clearancePanel;
         std::unique_ptr<MechMainWindow::mMotionCurvePanel> m_curvePanel;
         std::unique_ptr<MechMainWindow::mMotionLoadExportPanel> m_loadExportPanel;
         std::unique_ptr<MechMainWindow::mMotionLoadImportPanel> m_loadImportPanel;
@@ -161,6 +180,7 @@ namespace MxMotionExt
         std::unique_ptr<MechMainWindow::mMotionHydraulicPanel> m_hydraulicPanel;
         std::unique_ptr<MechMainWindow::mMotionRLPanel> m_rlPanel;
         std::unique_ptr<MechMainWindow::mMotionMechanismPanel> m_mechanismPanel;
+        std::unique_ptr<MechMainWindow::mMotionOptimizationPanel> m_optimizationPanel;
         std::unique_ptr<MechMainWindow::mMotionTransmissionPanel> m_transmissionPanel;
         std::unique_ptr<MechMainWindow::mMotionMechElecHydPanel> m_mechElecHydPanel;
 

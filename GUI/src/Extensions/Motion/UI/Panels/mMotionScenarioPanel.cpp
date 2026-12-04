@@ -1,14 +1,18 @@
+#pragma execution_character_set("utf-8")
 
 #include "mMotionScenarioPanel.h"
 #include "MotionFeatureVisibilityConfig.h"
+#include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "MotionSolverController.h"
 #include "mMotionPickerActivate.h"
+#include "mMotionJointSymbolHelper.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 #include "mMotionPanelColors.h"
+#include "mxr/label/mSymbolController.h"
 
 #include "mViewportModelManager.h"
 #include "mViewportModel.h"
@@ -96,19 +100,46 @@ namespace {
 
         //获取当前视口的数据
         m_mainLayout = new QVBoxLayout(this);
+        m_mainLayout->setContentsMargins(0, 0, 0, 0);
+        m_mainLayout->setSpacing(MxFunctions::UiMetrics::foldSideGap());
+
+        // ==================== 1. 分析类型 ====================
+        m_foldAnalysisType = new FoldSection("分析类型", this);
+        m_cmbAnalysisType = new QComboBox(this);
+        m_cmbAnalysisType->setObjectName(QStringLiteral("mxScenarioAnalysisTypeCmb"));
+        m_cmbAnalysisType->setMinimumWidth(48);
+        m_cmbAnalysisType->addItem(QStringLiteral("动力学"), QStringLiteral("Dynamic"));
+        m_cmbAnalysisType->addItem(QStringLiteral("准静态分析"), QStringLiteral("QuasiStatic"));
+        m_cmbAnalysisType->addItem(QStringLiteral("静力平衡"), QStringLiteral("Static"));
+        m_cmbAnalysisType->addItem(QStringLiteral("预载后动力学"), QStringLiteral("PreloadedDynamics"));
+
+        m_lblAnalysisHint = new QLabel(QStringLiteral("含惯性与阻尼瞬态时间积分"), this);
+        m_lblAnalysisHint->setWordWrap(false);
+        m_lblAnalysisHint->setMinimumWidth(40);
+        m_lblAnalysisHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_lblAnalysisHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
+
+        m_foldAnalysisType->addRow(new PanelLabel("求解模式:"), m_cmbAnalysisType);
+        m_foldAnalysisType->addRow(m_lblAnalysisHint);
+        m_mainLayout->addWidget(m_foldAnalysisType);
 
         // ==================== 2. 时间控制 ====================
         FoldSection* foldTime = new FoldSection("时间控制", this);
+        m_foldTime = foldTime;
 
         m_spbEndTime = new MxFunctions::mCalcLineEdit(
             "50", MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive, this);
         m_spbEndTime->setUnit(QStringLiteral("s"));
+        m_spbEndTime->setMinimumWidth(48);
 
         m_spbStepSize = new MxFunctions::mCalcLineEdit(
             "0.01", MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive, this);
         m_spbStepSize->setUnit(QStringLiteral("s"));
+        m_spbStepSize->setMinimumWidth(48);
 
         m_lblTotalSteps = new QLabel("预计输出帧数: 1000 帧");
+        m_lblTotalSteps->setMinimumWidth(40);
+        m_lblTotalSteps->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_lblTotalSteps->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
 
         foldTime->addRow(new PanelLabel("结束时间:"), m_spbEndTime);
@@ -126,6 +157,8 @@ namespace {
         }
         m_gravityDirSelector = new mDirectionSelectorWidget(
             QStringLiteral("重力加速度"), true, QStringLiteral("重力大小"), false, QString(), false, this);
+        m_gravityDirSelector->setMinimumWidth(64);
+        m_gravityDirSelector->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         {
             const bool blocked = m_gravityDirSelector->blockSignals(true);
             m_gravityDirSelector->setDirectionMode(mDirectionSelectorWidget::DirectInput);
@@ -137,12 +170,15 @@ namespace {
 
         // 当前重力单位提示（随全局单位制切换刷新）
         m_lblGravityUnit = new QLabel(this);
+        m_lblGravityUnit->setMinimumWidth(40);
+        m_lblGravityUnit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         foldEnv->addRow(new PanelLabel(QStringLiteral("重力单位:")), m_lblGravityUnit);
         refreshGravityUnitLabel();
         m_mainLayout->addWidget(foldEnv);
 
         // ==================== 求解模式设置 ====================
         FoldSection* foldPreset = new FoldSection("求解模式", this);
+        m_foldPreset = foldPreset;
 
         // 使用预设开关
         m_chkUsePreset = new QCheckBox("使用预设");
@@ -151,6 +187,7 @@ namespace {
 
         m_lblPresetMode = new PanelLabel("预设模式:");
         m_cmbPresetMode = new QComboBox();
+        m_cmbPresetMode->setMinimumWidth(48);
         auto addPresetModeItem = [this](const QString& text, MechMotionData::PresetMode mode) {
             m_cmbPresetMode->addItem(text, static_cast<int>(mode));
             };
@@ -167,6 +204,7 @@ namespace {
         m_foldIntegrator = foldIntegrator;
 
         m_cmbIntegratorAdv = new QComboBox();
+        m_cmbIntegratorAdv->setMinimumWidth(48);
         m_cmbIntegratorAdv->addItems({
             "线性化隐式欧拉",
             "投影隐式欧拉",
@@ -211,8 +249,10 @@ namespace {
 
         // ==================== 求解器设置 ====================
         auto foldSolver = new FoldSection("求解器设置", this); foldSolver->setParent(nullptr);
+        m_foldSolver = foldSolver;
 
         m_cmbSolverType = new QComboBox();
+        m_cmbSolverType->setMinimumWidth(48);
         m_cmbSolverType->addItems({
             "投影超松弛迭代 (PSOR)",
             "对称超松弛迭代 (PSSOR)",
@@ -248,6 +288,23 @@ namespace {
 
         // ==================== Lambda 信号绑定 ====================
 
+        // --- 分析类型同步（动力学 / 准静态分析 / 静力平衡 / 预载后动力学） ---
+        connect(m_cmbAnalysisType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            if (index < 0 || !m_cmbAnalysisType)
+                return;
+            const QString chosenType = m_cmbAnalysisType->itemData(index).toString();
+            if (m_motionScenarioData && getCVM && getCVM->getModelData()) {
+                ModelData::mModelData* md = getCVM->getModelData();
+                auto& rec = MxMotionExt::mxMotionRecord(md);
+                MxMotionExt::syncRecordToDocument(md, rec);
+                MxMotionExt::setRecordExtensionFields(
+                    md, rec, QStringLiteral("scenarios"), m_motionScenarioData->getId(),
+                    QJsonObject{{QStringLiteral("analysisType"), chosenType}});
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(md->getModelDataID());
+            }
+            applyAnalysisTypeUiState(chosenType);
+        });
+
         // --- 时间控制同步 (带步数自动计算) ---
         auto updateTimeLogic = [this]() {
             const double prevEnd = m_motionScenarioData ? m_motionScenarioData->getEndTime() : 50.0;
@@ -263,11 +320,7 @@ namespace {
                 m_motionScenarioData->setStepSize(step);
             }
 
-            // 智能联动：在界面上实时显示预计的输出总步数
-            if (step > 0) {
-                int steps = static_cast<int>(std::ceil(endT / step));
-                m_lblTotalSteps->setText(QString("预计输出帧数: %1 帧").arg(steps));
-            }
+            applyAnalysisTypeUiState(analysisType());
             };
         connect(m_spbEndTime, &QLineEdit::editingFinished, this, [updateTimeLogic]() { updateTimeLogic(); });
         connect(m_spbStepSize, &QLineEdit::editingFinished, this, [updateTimeLogic]() { updateTimeLogic(); });
@@ -287,6 +340,7 @@ namespace {
                 const QVector3D gdir = glen > 1e-12 ? g / static_cast<float>(glen) : QVector3D(0, 0, -1);
                 m_gravityDirSelector->setCustomCoordinatePoints(QVector3D(0, 0, 0), gdir);
                 saveDirPickState(m_gravityDirSelector, m_motionScenarioData->gravityPickState_);
+                updateGravitySymbol();
                 return;
             }
             QVariant dv = m_gravityDirSelector->getDirection();
@@ -302,6 +356,7 @@ namespace {
                 return;
             m_motionScenarioData->setGravity(mag > 0 ? dir.normalized() * mag : QVector3D(0, 0, 0));
             saveDirPickState(m_gravityDirSelector, m_motionScenarioData->gravityPickState_);
+            updateGravitySymbol();
             };
         connect(m_gravityDirSelector, &mDirectionSelectorWidget::directionChanged, this, syncGravity);
         connect(m_gravityDirSelector, &mDirectionSelectorWidget::magnitudeChanged, this, syncGravity);
@@ -437,6 +492,8 @@ namespace {
         QCheckBox* chkMultiThread = new QCheckBox("启用多线程并行计算");
         chkMultiThread->setChecked(true);
         chkMultiThread->setEnabled(false);
+        chkMultiThread->setMinimumWidth(0);
+        chkMultiThread->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         foldPerf->addRow(chkMultiThread);
 
         QSpinBox* spbThreadCount = new QSpinBox();
@@ -445,27 +502,35 @@ namespace {
         spbThreadCount->setValue(8);
         spbThreadCount->setSuffix(" 线程");
         spbThreadCount->setEnabled(false);
+        spbThreadCount->setMinimumWidth(48);
+        spbThreadCount->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         foldPerf->addRow(new PanelLabel("并行线程数:"), spbThreadCount);
         foldPerf->addRow(makeSepLine());
 
-        QCheckBox* chkCpuAccel = new QCheckBox("启用 CPU 指令集加速 (AVX2/SSE4)");
+        QCheckBox* chkCpuAccel = new QCheckBox("CPU 指令加速 (AVX2)");
         chkCpuAccel->setChecked(true);
         chkCpuAccel->setEnabled(false);
+        chkCpuAccel->setMinimumWidth(0);
+        chkCpuAccel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         foldPerf->addRow(chkCpuAccel);
 
-        QCheckBox* chkGpuAccel = new QCheckBox("启用 GPU 加速 (CUDA/OpenCL)");
+        QCheckBox* chkGpuAccel = new QCheckBox("GPU 加速 (CUDA)");
         chkGpuAccel->setChecked(false);
         chkGpuAccel->setEnabled(false);
+        chkGpuAccel->setMinimumWidth(0);
+        chkGpuAccel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         foldPerf->addRow(chkGpuAccel);
 
         QComboBox* cmbGpuDevice = new QComboBox();
         cmbGpuDevice->addItems({ "自动选择", "NVIDIA CUDA", "AMD ROCm", "Intel oneAPI" });
+        cmbGpuDevice->setMinimumWidth(48);
         cmbGpuDevice->setEnabled(false);
         foldPerf->addRow(new PanelLabel("GPU 后端:"), cmbGpuDevice);
         foldPerf->addRow(makeSepLine());
 
         QComboBox* cmbMemMode = new QComboBox();
         cmbMemMode->addItems({ "标准模式", "大内存模式", "核外求解模式", "低内存模式" });
+        cmbMemMode->setMinimumWidth(48);
         cmbMemMode->setEnabled(false);
         foldPerf->addRow(new PanelLabel("内存策略:"), cmbMemMode);
 
@@ -475,22 +540,27 @@ namespace {
         spbOocCache->setValue(4);
         spbOocCache->setSuffix(" GB");
         spbOocCache->setEnabled(false);
+        spbOocCache->setMinimumWidth(48);
+        spbOocCache->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         foldPerf->addRow(new PanelLabel("核外缓存:"), spbOocCache);
 
         QComboBox* cmbMatrixFmt = new QComboBox();
         cmbMatrixFmt->addItems({ "CSR (压缩稀疏行)", "CSC (压缩稀疏列)", "COO (坐标格式)", "Dense (稠密矩阵)", "Blocked CSR" });
+        cmbMatrixFmt->setMinimumWidth(48);
         cmbMatrixFmt->setEnabled(false);
         foldPerf->addRow(new PanelLabel("稀疏格式:"), cmbMatrixFmt);
         foldPerf->addRow(makeSepLine());
 
         QComboBox* cmbLoadBalance = new QComboBox();
         cmbLoadBalance->addItems({ "静态分区", "动态负载均衡", "引导调度", "工作窃取" });
+        cmbLoadBalance->setMinimumWidth(48);
         cmbLoadBalance->setEnabled(false);
         foldPerf->addRow(new PanelLabel("调度策略:"), cmbLoadBalance);
 
         QComboBox* cmbSimdWidth = new QComboBox();
         cmbSimdWidth->addItems({ "128-bit (SSE)", "256-bit (AVX/AVX2)", "512-bit (AVX-512)", "自动检测" });
         cmbSimdWidth->setCurrentIndex(3);
+        cmbSimdWidth->setMinimumWidth(48);
         cmbSimdWidth->setEnabled(false);
         foldPerf->addRow(new PanelLabel("SIMD 宽度:"), cmbSimdWidth);
 
@@ -556,6 +626,7 @@ namespace {
             m_motionScenarioData->setGravity(QVector3D(0, 0, -g));
         }
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionScenario>(m_motionScenarioData);
+        updateGravitySymbol();
 
         emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(true, m_motionScenarioData->getId());
     }
@@ -575,11 +646,13 @@ namespace {
         updateUIFromData();
 
         //恢复重力方向控件的拾取会话：延迟到事件循环下一拍（避开树点击链路后续清理），
-        //选择对象模式有拾取数据时重新激活（进面板即可继续拾取并显示高亮）
+        //选择对象模式有拾取数据时重新激活（进面板即可继续拾取并显示高亮），并兜底确保三维重力符号默认可见
         QTimer::singleShot(0, this, [this]() {
-            if (!m_motionScenarioData)
+            if (!isEditing() || !m_motionScenarioData)
                 return;
+            applyAnalysisTypeUiState(analysisType());
             restorePickSessionsOnEntry(QList<mPointPickerWidget*>(), { m_gravityDirSelector });
+            updateGravitySymbol();
             });
     }
 
@@ -591,6 +664,7 @@ namespace {
             if (m_motionScenarioData == nullptr || id != m_motionScenarioData->getId())
                 return;
         }
+        clearGravitySymbol();
         m_motionScenarioData = nullptr;
     }
 
@@ -599,6 +673,7 @@ namespace {
         if (!isEditing())
             return;
         setEditing(false);
+        clearGravitySymbol();
         m_motionScenarioData = nullptr;
         //退出编辑时失活方向控件内部拾取并清理高亮
         if (m_gravityDirSelector)
@@ -622,6 +697,136 @@ namespace {
     void mMotionScenarioPanel::onStartSolve(int scenarioId)
     {
         MxMotionExt::MotionSolverController::instance()->startSolve(scenarioId, this);
+    }
+
+    int mMotionScenarioPanel::currentScenarioId() const
+    {
+        return m_motionScenarioData ? m_motionScenarioData->getId() : -1;
+    }
+
+    QString mMotionScenarioPanel::analysisType() const
+    {
+        if (m_cmbAnalysisType && m_cmbAnalysisType->currentIndex() >= 0) {
+            const QString t = m_cmbAnalysisType->currentData().toString();
+            if (!t.isEmpty())
+                return t;
+        }
+        return QStringLiteral("Dynamic");
+    }
+
+    void mMotionScenarioPanel::setAnalysisType(const QString& type)
+    {
+        if (!m_cmbAnalysisType)
+            return;
+        const int idx = m_cmbAnalysisType->findData(type);
+        if (idx < 0)
+            return;
+        if (m_cmbAnalysisType->currentIndex() != idx) {
+            m_cmbAnalysisType->setCurrentIndex(idx);
+        } else {
+            if (m_motionScenarioData && getCVM && getCVM->getModelData()) {
+                ModelData::mModelData* md = getCVM->getModelData();
+                auto& rec = MxMotionExt::mxMotionRecord(md);
+                MxMotionExt::syncRecordToDocument(md, rec);
+                MxMotionExt::setRecordExtensionFields(
+                    md, rec, QStringLiteral("scenarios"), m_motionScenarioData->getId(),
+                    QJsonObject{{QStringLiteral("analysisType"), type}});
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(md->getModelDataID());
+            }
+            applyAnalysisTypeUiState(type);
+        }
+    }
+
+    void mMotionScenarioPanel::applyAnalysisTypeUiState(const QString& type)
+    {
+        const bool isStaticOnly = (type == QLatin1String("Static"));
+        const bool isQuasiStatic = (type == QLatin1String("QuasiStatic"));
+        const bool isPreloaded = (type == QLatin1String("PreloadedDynamics"));
+        const bool usesTimeIntegration = !isStaticOnly && !isQuasiStatic;
+
+        if (m_foldTime)
+            m_foldTime->setEnabled(!isStaticOnly);
+        if (m_foldPreset)
+            m_foldPreset->setEnabled(usesTimeIntegration);
+        if (m_foldIntegrator)
+            m_foldIntegrator->setEnabled(usesTimeIntegration);
+        if (m_foldSolver)
+            m_foldSolver->setEnabled(usesTimeIntegration);
+
+        if (m_lblAnalysisHint) {
+            QString shortText;
+            QString tipText;
+            if (isQuasiStatic) {
+                shortText = QStringLiteral("逐时刻求解静力与伺服稳态平衡");
+                tipText = QStringLiteral("忽略惯性力与瞬态速度，在 [0, 结束时间] 内按步长逐帧求解外载、位置驱动与机电液执行器的静力平衡构型、支反力及平衡推力。");
+            } else if (isStaticOnly) {
+                shortText = QStringLiteral("固定 t=0 载荷求解单帧静平衡");
+                tipText = QStringLiteral("在 t=0 零机械速度下求解重力、弹簧预载及外载平衡构型并输出单帧结果。");
+            } else if (isPreloaded) {
+                shortText = QStringLiteral("先求 t=0 静平衡再启动动力学");
+                tipText = QStringLiteral("先在 t=0 建立含预应变的静力平衡构型，随后从该构型无缝启动瞬态时间积分。");
+            } else {
+                shortText = QStringLiteral("含惯性与阻尼瞬态时间积分");
+                tipText = QStringLiteral("从初始装配构型开始执行完整多体-机电液耦合瞬态时间积分。");
+            }
+            m_lblAnalysisHint->setText(shortText);
+            m_lblAnalysisHint->setToolTip(tipText);
+            if (m_cmbAnalysisType)
+                m_cmbAnalysisType->setToolTip(tipText);
+        }
+
+        if (m_lblTotalSteps) {
+            const double endT = m_motionScenarioData ? m_motionScenarioData->getEndTime() : 1.0;
+            const double step = m_motionScenarioData ? m_motionScenarioData->getStepSize() : 0.01;
+            if (isStaticOnly) {
+                m_lblTotalSteps->setText(QStringLiteral("预计输出帧数: 1 帧"));
+            } else if (step > 0.0 && endT > 0.0 && std::isfinite(endT / step)) {
+                const int frames = static_cast<int>(std::ceil(endT / step)) + 1;
+                m_lblTotalSteps->setText(isQuasiStatic
+                                             ? QStringLiteral("预计平衡步数: %1 帧").arg(frames)
+                                             : QStringLiteral("预计输出帧数: %1 帧").arg(frames));
+            }
+        }
+
+        // Keep any extension-panel analysisType combo synchronized if present,
+        // and clamp all attached child controls (with positive minimumWidth > 0 so Qt's
+        // qSmartMinSize overrides minimumSizeHint) to fit cleanly in <= 250 px narrow docks.
+        for (auto* cmb : findChildren<QComboBox*>()) {
+            cmb->setMinimumWidth(48);
+        }
+        for (auto* chk : findChildren<QCheckBox*>()) {
+            chk->setMinimumWidth(40);
+            chk->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        }
+        for (auto* edt : findChildren<QLineEdit*>()) {
+            edt->setMinimumWidth(44);
+        }
+        for (auto* spb : findChildren<QAbstractSpinBox*>()) {
+            spb->setMinimumWidth(44);
+        }
+        for (auto* btn : findChildren<QAbstractButton*>()) {
+            if (!qobject_cast<QCheckBox*>(btn))
+                btn->setMinimumWidth(std::min(btn->minimumWidth() > 0 ? btn->minimumWidth() : 32, 48));
+        }
+        if (m_gravityDirSelector) {
+            m_gravityDirSelector->setMinimumWidth(64);
+            for (auto* edt : m_gravityDirSelector->findChildren<QLineEdit*>())
+                edt->setMinimumWidth(28);
+            for (auto* lbl : m_gravityDirSelector->findChildren<QLabel*>())
+                lbl->setMinimumWidth(12);
+            for (auto* w : m_gravityDirSelector->findChildren<QWidget*>()) {
+                if (w->minimumWidth() > 64)
+                    w->setMinimumWidth(36);
+            }
+        }
+        if (auto* extMode = findChild<QComboBox*>(QStringLiteral("engine_analysisType"))) {
+            const int extIdx = extMode->findData(type);
+            if (extIdx >= 0 && extMode->currentIndex() != extIdx) {
+                const QSignalBlocker b(extMode);
+                extMode->setCurrentIndex(extIdx);
+                emit extMode->currentIndexChanged(extIdx);
+            }
+        }
     }
 
     QString mMotionScenarioPanel::exportMotionResultToFile(int scenarioId)
@@ -683,6 +888,21 @@ namespace {
         if (!m_motionScenarioData)
             return;
 
+        QString storedAnalysisType = QStringLiteral("Dynamic");
+        if (getCVM->getModelData()) {
+            ModelData::mModelData* md = getCVM->getModelData();
+            auto& rec = MxMotionExt::mxMotionRecord(md);
+            MxMotionExt::syncRecordToDocument(md, rec);
+            storedAnalysisType = rec.extDoc.entity(QStringLiteral("scenarios"), m_motionScenarioData->getId())
+                                     .value(QStringLiteral("analysisType"))
+                                     .toString(QStringLiteral("Dynamic"));
+        }
+        if (m_cmbAnalysisType) {
+            const QSignalBlocker bMode(m_cmbAnalysisType);
+            const int modeIdx = m_cmbAnalysisType->findData(storedAnalysisType);
+            m_cmbAnalysisType->setCurrentIndex(modeIdx >= 0 ? modeIdx : 0);
+        }
+
         const QSignalBlocker bEnd(m_spbEndTime);
         m_spbEndTime->setExpression(QString::number(m_motionScenarioData->getEndTime()));
 
@@ -695,8 +915,10 @@ namespace {
             m_lblTotalSteps->setText(QString("预计输出帧数: %1 帧").arg(steps));
         }
 
-        // 还原重力（方向 + 大小拆分反显；方向控件拾取会话模式保留）
+        // 还原重力（方向 + 大小拆分反显；方向控件拾取会话模式保留）并更新三维重力方向箭头
+        refreshGravityUnitLabel();
         refreshGravityWidget();
+        updateGravitySymbol();
 
         const QSignalBlocker bPresetMode(m_cmbPresetMode);
         // 按枚举值定位条目，避免依赖顺序
@@ -741,6 +963,7 @@ namespace {
 
         // 触发一次预设逻辑，确保布局正确
         m_chkUsePreset->toggled(m_motionScenarioData->getUsePreset());
+        applyAnalysisTypeUiState(storedAnalysisType);
     }
 
     void mMotionScenarioPanel::connectSig()
@@ -794,6 +1017,50 @@ namespace {
         refreshGravityUnitLabel();
         if (m_motionScenarioData) {
             refreshGravityWidget();
+            updateGravitySymbol();
+        }
+    }
+
+    void mMotionScenarioPanel::updateGravitySymbol()
+    {
+        if (!getCVM || !getCVM->getPreRenderWidget())
+            return;
+        auto* symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
+        if (!symbolController)
+            return;
+
+        const int curId = m_motionScenarioData ? m_motionScenarioData->getId() : -1;
+        if (m_lastGravitySymbolId >= 0 && m_lastGravitySymbolId != curId)
+        {
+            mMotionJointSymbolHelper::clearGravitySymbol(
+                symbolController, m_lastGravitySymbolId, getCVM->getPreRenderWidget());
+            m_lastGravitySymbolId = -1;
+        }
+        if (!m_motionScenarioData || curId < 0)
+        {
+            getCVM->getPreRenderWidget()->updatePaint();
+            return;
+        }
+
+        mMotionJointSymbolHelper::createOrUpdateGravitySymbol(
+            symbolController, curId, m_motionScenarioData->getGravity(), getCVM->getPreRenderWidget());
+        m_lastGravitySymbolId = curId;
+        getCVM->getPreRenderWidget()->updatePaint();
+    }
+
+    void mMotionScenarioPanel::clearGravitySymbol()
+    {
+        const int symId = m_lastGravitySymbolId >= 0
+            ? m_lastGravitySymbolId
+            : (m_motionScenarioData ? m_motionScenarioData->getId() : -1);
+        m_lastGravitySymbolId = -1;
+        if (symId < 0 || !getCVM || !getCVM->getPreRenderWidget())
+            return;
+        if (auto* symbolController = getCVM->getPreRenderWidget()->GetSymbolController())
+        {
+            mMotionJointSymbolHelper::clearGravitySymbol(
+                symbolController, symId, getCVM->getPreRenderWidget());
+            getCVM->getPreRenderWidget()->updatePaint();
         }
     }
 

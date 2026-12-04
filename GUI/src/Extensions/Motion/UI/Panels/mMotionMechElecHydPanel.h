@@ -8,6 +8,7 @@
 #include <QWidget>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QHash>
 #include <QLineEdit>
 #include <QSpinBox>
 
@@ -51,5 +52,27 @@ namespace MechMainWindow
         // 耦合配置
         QComboBox* m_cmbControlMode;
         QComboBox* m_cmbFeedbackMode;
+
+        struct MechElecHydState
+        {
+            QString name;
+            int systemType = 0;
+            double motorPower = 5.5;
+            double motorSpeed = 1500.0;
+            double motorVoltage = 380.0;
+            double motorCurrent = 12.0;
+            int motorPolePairs = 2;
+            double hydFlow = 40.0;
+            double hydPressure = 21.0;
+            double hydTankVolume = 100.0;
+            double hydPumpDisplacement = 20.0;
+            int controlMode = 0;
+            int feedbackMode = 0;
+        };
+        int m_currentId = -1;
+        int m_nextId = 1;
+        QHash<int, MechElecHydState> m_records;
+        void saveCurrentState();
+        void applyStateToWidgets(const MechElecHydState& st);
     };
 }

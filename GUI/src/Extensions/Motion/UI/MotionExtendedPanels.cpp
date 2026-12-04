@@ -1,3 +1,5 @@
+#pragma execution_character_set("utf-8")
+
 #include "MotionExtendedPanels.h"
 #include "MotionJsonBridge.h"
 #include "MotionModeInspectorDialog.h"
@@ -62,6 +64,7 @@
 #include <QStandardItemModel>
 #include <QTableWidget>
 #include <QTextStream>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -266,10 +269,10 @@ namespace MxMotionExt
                                            : fallback;
             auto* combo = new QComboBox(fold);
             combo->setObjectName(QStringLiteral("engine_") + key);
-            makeComboCompactShrinkable(combo, 4);
             for (const auto& item : items)
                 combo->addItem(QString::fromUtf8(item.first), QLatin1String(item.second));
             combo->setCurrentIndex(std::max(0, combo->findData(currentVal)));
+            combo->setMinimumWidth(qMin(50, qMax(combo->minimumWidth(), combo->minimumSizeHint().width())));
             fold->addRow(title, combo);
             QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), fold, [=] {
                 if (id < 0 || (collection == "autoFlexBodies" && key == "interfaceMode"))
@@ -1178,17 +1181,27 @@ namespace MxMotionExt
         {
             auto* fold = addExtensionSection(container, QStringLiteral("静力平衡与预载"));
             auto* mode = addExtChoice(fold, collection, id, QStringLiteral("analysisType"), QStringLiteral("分析类型:"),
-                                      {{"动力学", "Dynamic"}, {"静力平衡", "Static"}, {"预载后动力学", "PreloadedDynamics"}},
+                                      {{"动力学", "Dynamic"}, {"准静态分析", "QuasiStatic"}, {"静力平衡", "Static"}, {"预载后动力学", "PreloadedDynamics"}},
                                       QStringLiteral("Dynamic"));
-            mode->setToolTip(QStringLiteral("预载后动力学先建立重力/弹簧预载静平衡构型，再从该构型无缝启动瞬态积分。"));
+            mode->setToolTip(QStringLiteral("准静态分析逐步求解平衡序列；预载后动力学先建立预载静平衡构型再启动瞬态积分。"));
             QList<QWidget*> fields;
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticMaxIterations"), QStringLiteral("最大迭代数:"), 100, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticTolerance"), QStringLiteral("平衡容差:"), 1e-8, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticConstraintTolerance"), QStringLiteral("约束容差:"), 1e-7, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticStepDamping"), QStringLiteral("步长系数:"), 1.0, true);
-            const auto updateMode = [mode, fields] {
+            const auto updateMode = [panel, mode, fields] {
+                const QString curType = mode->currentData().toString();
                 for (auto* f : fields)
-                    f->setEnabled(mode->currentData().toString() != QLatin1String("Dynamic"));
+                    f->setEnabled(curType != QLatin1String("Dynamic"));
+                if (panel)
+                {
+                    if (auto* topCmb = panel->findChild<QComboBox*>(QStringLiteral("mxScenarioAnalysisTypeCmb")))
+                    {
+                        const int topIdx = topCmb->findData(curType);
+                        if (topIdx >= 0 && topCmb->currentIndex() != topIdx)
+                            topCmb->setCurrentIndex(topIdx);
+                    }
+                }
             };
             QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, updateMode);
             updateMode();
@@ -1398,11 +1411,15 @@ namespace MxMotionExt
             auto* detail = new QWidget(fold);
             auto* form = new QFormLayout(detail);
             form->setContentsMargins(0, 0, 0, 0);
+            form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+            form->setHorizontalSpacing(MxFunctions::UiMetrics::columnGap());
+            form->setVerticalSpacing(MxFunctions::UiMetrics::rowGap());
 
             auto* actKind = new QComboBox(detail);
             actKind->addItem(QStringLiteral("球体"), QStringLiteral("Sphere"));
             actKind->addItem(QStringLiteral("长方体"), QStringLiteral("Box"));
             actKind->setCurrentIndex(std::max(0, actKind->findData(actShape.value("kind").toString("Sphere"))));
+            actKind->setMinimumWidth(qMin(50, qMax(actKind->minimumWidth(), actKind->minimumSizeHint().width())));
             form->addRow(new PanelLabel(QStringLiteral("动作体形状:")), actKind);
             const auto actCenter = makeSpinVec3Row(form, detail, QStringLiteral("动作中心(mm):"), QStringLiteral("engine_actCtr"),
                                                    actShape.contains("center") ? actShape.value("center").toObject() : actBodyCom, 0.0);
@@ -1436,6 +1453,7 @@ namespace MxMotionExt
             basKind->addItem(QStringLiteral("球体"), QStringLiteral("Sphere"));
             basKind->addItem(QStringLiteral("长方体"), QStringLiteral("Box"));
             basKind->setCurrentIndex(std::max(0, basKind->findData(basShape.value("kind").toString("Box"))));
+            basKind->setMinimumWidth(qMin(50, qMax(basKind->minimumWidth(), basKind->minimumSizeHint().width())));
             form->addRow(new PanelLabel(QStringLiteral("基本体形状:")), basKind);
             const auto basCenter = makeSpinVec3Row(form, detail, QStringLiteral("基本中心(mm):"), QStringLiteral("engine_basCtr"),
                                                    basShape.contains("center") ? basShape.value("center").toObject() : basBodyCom, 0.0);
@@ -1991,7 +2009,6 @@ namespace MxMotionExt
             auto* baseSec = new FoldSection(QStringLiteral("基础信息"), m_bodyContainer);
 
             auto* bodyCombo = new QComboBox(baseSec);
-            makeComboCompactShrinkable(bodyCombo, 4);
             bodyCombo->setToolTip(QStringLiteral("选择承载该 MNF 柔性体的可动运动体；启用时同运动体的自动柔性体自动停用\n") + mnfTip);
             bodyCombo->addItem(QStringLiteral("未选择"), -1);
             for (const auto& bv : doc.collection("bodies")) {
@@ -2001,6 +2018,7 @@ namespace MxMotionExt
             }
             if (int bIdx = bodyCombo->findData(curTargetBodyId); bIdx >= 0)
                 bodyCombo->setCurrentIndex(bIdx);
+            bodyCombo->setMinimumWidth(qMin(50, qMax(bodyCombo->minimumWidth(), bodyCombo->minimumSizeHint().width())));
             baseSec->addRow(new PanelLabel(QStringLiteral("目标刚体:")), bodyCombo);
 
             auto* enChk = new QCheckBox(QStringLiteral("启用"), baseSec);
@@ -2168,7 +2186,6 @@ namespace MxMotionExt
 
         const bool isHyd = isMultiphysicsCircuitCollection(m_collection);
         QPointer<QPushButton> mpLocateBtn;
-        auto refreshMpSummary = std::make_shared<std::function<void()>>();
 
         const auto addSec = [&](const QString& title) {
             auto* s = new FoldSection(title, m_bodyContainer);
@@ -2205,14 +2222,14 @@ namespace MxMotionExt
             });
         }
 
-        const auto addCalcField = [&](QFormLayout* target, const QString& key, const QString& label, const QString& unit = {}, bool positive = false) {
+        const auto addCalcField = [&](FoldSection* target, const QString& key, const QString& label, const QString& unit = {}, bool positive = false) {
             const double val = row.value(key).toDouble(0.0);
             auto lastValid = std::make_shared<double>(val);
             auto* edit = new MxFunctions::mCalcLineEdit(
                 QString::number(val, 'g', 15),
                 positive ? MxFunctions::mCalcLineEdit::CalcMode::NoEmptyAndPositive
                          : MxFunctions::mCalcLineEdit::CalcMode::Standard,
-                m_bodyContainer);
+                target);
             edit->setObjectName(QStringLiteral("native_") + key);
             edit->setMinimumWidth(56);
             if (!unit.isEmpty())
@@ -2235,10 +2252,9 @@ namespace MxMotionExt
             return edit;
         };
 
-        const auto addRefCombo = [&](QFormLayout* target, const QString& key, const QString& refCollection, const QString& label, const QString& emptyLabel = QStringLiteral("大地")) {
-            auto* combo = new QComboBox(m_bodyContainer);
+        const auto addRefCombo = [&](FoldSection* target, const QString& key, const QString& refCollection, const QString& label, const QString& emptyLabel = QStringLiteral("大地")) {
+            auto* combo = new QComboBox(target);
             combo->setObjectName(QStringLiteral("native_") + key);
-            makeComboCompactShrinkable(combo, 4);
             combo->addItem(emptyLabel, -1);
             for (const auto& v : doc.collection(refCollection))
             {
@@ -2262,10 +2278,9 @@ namespace MxMotionExt
             return combo;
         };
 
-        const auto addEnumCombo = [&](QFormLayout* target, const QString& key, const QString& label, bool readOnlyType = false) {
-            auto* combo = new QComboBox(m_bodyContainer);
+        const auto addEnumCombo = [&](FoldSection* target, const QString& key, const QString& label) {
+            auto* combo = new QComboBox(target);
             combo->setObjectName(QStringLiteral("native_") + key);
-            makeComboCompactShrinkable(combo, 4);
             for (const auto& opt : enumChoicesForKey(key))
                 combo->addItem(extendedEnumLabel(opt), opt);
             const QString cur = row.value(key).toString();
@@ -2276,8 +2291,6 @@ namespace MxMotionExt
                 idx = combo->count() - 1;
             }
             combo->setCurrentIndex(std::max(0, idx));
-            if (readOnlyType)
-                combo->setEnabled(false);
             target->addRow(new PanelLabel(label), combo);
             readers->insert(key, [combo] { return combo->currentData().toString(); });
             connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitLive](int) {
@@ -2287,8 +2300,76 @@ namespace MxMotionExt
             return combo;
         };
 
-        const auto addPointPicker = [&](QFormLayout* target, const QString& key, const QString& title) {
-            auto* picker = new MechMainWindow::mPointPickerWidget(title, QStringLiteral("点拾取"), m_bodyContainer);
+        const auto addSubTypeCombo = [&](FoldSection* target, const QString& key, const QString& label) {
+            auto* combo = new QComboBox(target);
+            combo->setObjectName(QStringLiteral("native_") + key);
+            for (const auto& opt : enumChoicesForKey(key))
+                combo->addItem(extendedEnumLabel(opt), opt);
+            const QString cur = row.value(key).toString();
+            int idx = combo->findData(cur);
+            if (idx < 0 && !cur.isEmpty())
+            {
+                combo->addItem(extendedEnumLabel(cur), cur);
+                idx = combo->count() - 1;
+            }
+            combo->setCurrentIndex(std::max(0, idx));
+            target->addRow(new PanelLabel(label), combo);
+
+            const QString colSwitch = m_collection;
+            const int eidSwitch = m_entityId;
+            QPointer<MotionExtendedEntityPanel> selfGuard(this);
+            connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer,
+                    [selfGuard, combo, key, colSwitch, eidSwitch, commitLive](int) {
+                if (!selfGuard)
+                    return;
+                const QString newSubType = combo->currentData().toString();
+                if (newSubType.isEmpty())
+                    return;
+                if (*commitLive)
+                    (*commitLive)();
+                ModelData::mModelData* liveMd = nullptr;
+                auto* liveRec = currentSyncedRecord(&liveMd);
+                if (!liveRec)
+                    return;
+                QJsonObject next = liveRec->extDoc.entity(colSwitch, eidSwitch);
+                if (next.isEmpty() || next.value(key).toString() == newSubType)
+                    return;
+                next.insert(key, newSubType);
+                const QJsonObject defObj = createDefaultExtendedEntity(liveRec->extDoc, colSwitch, newSubType);
+                for (auto it = defObj.begin(); it != defObj.end(); ++it)
+                {
+                    if (it.key() == QLatin1String("id") || it.key() == QLatin1String("name"))
+                        continue;
+                    if (!next.contains(it.key()))
+                        next.insert(it.key(), it.value());
+                }
+                if (colSwitch == QLatin1String("bodyDrives"))
+                {
+                    QJsonObject chMap = next.value(QStringLiteral("channels")).toObject();
+                    const QJsonObject defCh = defObj.value(QStringLiteral("channels")).toObject();
+                    for (auto cit = defCh.begin(); cit != defCh.end(); ++cit)
+                    {
+                        if (!chMap.contains(cit.key()))
+                            chMap.insert(cit.key(), cit.value());
+                    }
+                    next.insert(QStringLiteral("channels"), chMap);
+                }
+                upsertExtendedEntity(liveMd, *liveRec, colSwitch, next);
+                emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(colSwitch, eidSwitch, false);
+                emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
+                QTimer::singleShot(0, selfGuard.data(), [selfGuard, colSwitch, eidSwitch] {
+                    if (selfGuard && selfGuard->isEditing()
+                        && selfGuard->m_collection == colSwitch && selfGuard->m_entityId == eidSwitch)
+                    {
+                        selfGuard->openEditEntity(colSwitch, eidSwitch);
+                    }
+                });
+            });
+            return combo;
+        };
+
+        const auto addPointPicker = [&](FoldSection* target, const QString& key, const QString& title) {
+            auto* picker = new MechMainWindow::mPointPickerWidget(title, QStringLiteral("点拾取"), target);
             MechMainWindow::installSafePointPickerCalculator(picker);
             picker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
             picker->setCoordinate(readVec3Json(row.value(key)));
@@ -2305,13 +2386,14 @@ namespace MxMotionExt
             return picker;
         };
 
-        const auto addDirPicker = [&](QFormLayout* target, const QString& key, const QString& title) {
-            auto* dirW = new MechMainWindow::mDirectionSelectorWidget(title, false, QString(), false, QString(), false, m_bodyContainer);
+        const auto addDirPicker = [&](FoldSection* target, const QString& key, const QString& title) {
+            auto* dirW = new MechMainWindow::mDirectionSelectorWidget(title, false, QString(), false, QString(), false, target);
             const QVector3D initDir = readVec3Json(row.value(key), QVector3D(0, 0, 1));
             dirW->setDirectionMode(MechMainWindow::mDirectionSelectorWidget::DirectInput);
             dirW->setDirection(initDir);
             m_dirPickers.append(dirW);
             target->addRow(dirW);
+            connect(dirW, &MechMainWindow::mDirectionSelectorWidget::layoutRefreshRequested, target, &FoldSection::refreshLayout);
             readers->insert(key, [dirW, initDir] {
                 const QVariant v = dirW->getDirection();
                 const QVector3D d = v.isValid() ? v.value<QVector3D>() : initDir;
@@ -2324,106 +2406,16 @@ namespace MxMotionExt
             return dirW;
         };
 
-        const auto addSchematicPickForCombo = [&](QFormLayout* targetLayout,
-                                                  QComboBox* combo,
-                                                  const QString& targetCollection,
-                                                  MotionOcc::MultiphysicsSchematicDialog::PickTarget pickTarget,
-                                                  const QString& pinKey,
-                                                  const QString& promptTitle) {
-            if (!targetLayout || !combo)
-                return;
-            int foundRow = -1;
-            QFormLayout::ItemRole role = QFormLayout::FieldRole;
-            targetLayout->getWidgetPosition(combo, &foundRow, &role);
-            if (foundRow < 0)
-                return;
-            auto* lblItem = targetLayout->itemAt(foundRow, QFormLayout::LabelRole);
-            QWidget* lblWidget = lblItem ? lblItem->widget() : nullptr;
-            if (lblWidget)
-                targetLayout->takeAt(targetLayout->indexOf(lblWidget));
-            targetLayout->takeAt(targetLayout->indexOf(combo));
-            targetLayout->removeRow(foundRow);
-
-            auto* wrap = new QWidget(m_bodyContainer);
-            auto* h = new QHBoxLayout(wrap);
-            h->setContentsMargins(0, 0, 0, 0);
-            h->setSpacing(MxFunctions::UiMetrics::choiceGap());
-            combo->setParent(wrap);
-            auto* pickBtn = new QPushButton(QStringLiteral("图上拾取"), wrap);
-            pickBtn->setCheckable(true);
-            h->addWidget(combo, 1);
-            h->addWidget(pickBtn);
-            if (lblWidget)
-                targetLayout->insertRow(foundRow, lblWidget, wrap);
-            else
-                targetLayout->insertRow(foundRow, wrap);
-
-            QPointer<QPushButton> safeBtn(pickBtn);
-            QPointer<QComboBox> safeCombo(combo);
-            const QString ownerCol = m_collection;
-            const int ownerId = m_entityId;
-            connect(pickBtn, &QPushButton::clicked, m_bodyContainer, [=](bool checked) {
-                if (!safeBtn || !safeCombo)
-                    return;
-                if (!checked)
-                {
-                    MotionPanelHub::instance()->cancelSchematicPick();
-                    return;
-                }
-                MotionOcc::MultiphysicsSchematicDialog::PickRequest req;
-                req.target = pickTarget;
-                req.promptTitle = promptTitle;
-                req.ownerCollection = ownerCol;
-                req.ownerId = ownerId;
-                req.ownerPinKey = pinKey;
-                req.onPicked = [=](const QString&, int pickedId, const QString&) {
-                    if (safeBtn)
-                    {
-                        const QSignalBlocker b(safeBtn);
-                        safeBtn->setChecked(false);
-                    }
-                    if (!safeCombo)
-                        return;
-                    int idx = safeCombo->findData(pickedId);
-                    if (idx < 0)
-                    {
-                        ModelData::mModelData* liveMd = nullptr;
-                        if (auto* liveRec = currentSyncedRecord(&liveMd))
-                        {
-                            const auto ent = liveRec->extDoc.entity(targetCollection, pickedId);
-                            if (!ent.isEmpty())
-                            {
-                                safeCombo->addItem(ent.value("name").toString(), pickedId);
-                                idx = safeCombo->count() - 1;
-                            }
-                        }
-                    }
-                    if (idx >= 0)
-                        safeCombo->setCurrentIndex(idx);
-                    if (refreshMpSummary && *refreshMpSummary)
-                        (*refreshMpSummary)();
-                };
-                req.onCancelled = [=] {
-                    if (safeBtn)
-                    {
-                        const QSignalBlocker b(safeBtn);
-                        safeBtn->setChecked(false);
-                    }
-                };
-                MotionPanelHub::instance()->beginSchematicPick(std::move(req));
-            });
-        };
-
         const auto scenarios = doc.collection("scenarios");
         const double durationSec = scenarios.isEmpty() ? 5.0 : scenarios.first().toObject().value("endTime").toDouble(5.0);
 
-        const auto addExprTableRow = [&](QFormLayout* target, const QString& exprKey, const QString& txKey, const QString& tyKey,
+        const auto addExprTableRow = [&](FoldSection* target, const QString& exprKey, const QString& txKey, const QString& tyKey,
                                          const QString& labelText, const QString& unitStr, const QString& defExpr, PanelLabel** outLabel = nullptr) {
             auto txArr = std::make_shared<QJsonArray>(row.value(txKey).toArray());
             auto tyArr = std::make_shared<QJsonArray>(row.value(tyKey).toArray());
             auto unitHolder = std::make_shared<QString>(unitStr);
 
-            auto* wrap = new QWidget(m_bodyContainer);
+            auto* wrap = new QWidget(target);
             auto* h = new QHBoxLayout(wrap);
             h->setContentsMargins(0, 0, 0, 0);
             h->setSpacing(MxFunctions::UiMetrics::choiceGap());
@@ -2481,12 +2473,12 @@ namespace MxMotionExt
             const bool speed = mode.endsWith(QLatin1String("Speed"));
 
             auto* typeSec = addSec(QStringLiteral("驱动类型与目标"));
-            addEnumCombo(typeSec->layout(), QStringLiteral("bodyDriveMode"), QStringLiteral("驱动类型:"), true);
-            addRefCombo(typeSec->layout(), QStringLiteral("targetBodyId"), QStringLiteral("bodies"), QStringLiteral("被驱动体(1):"), QStringLiteral("请选择运动体"));
-            addRefCombo(typeSec->layout(), QStringLiteral("referenceBodyId"), QStringLiteral("bodies"), QStringLiteral("参考体(2):"), QStringLiteral("大地"));
+            addSubTypeCombo(typeSec, QStringLiteral("bodyDriveMode"), QStringLiteral("驱动类型:"));
+            addRefCombo(typeSec, QStringLiteral("targetBodyId"), QStringLiteral("bodies"), QStringLiteral("被驱动体(1):"), QStringLiteral("请选择运动体"));
+            addRefCombo(typeSec, QStringLiteral("referenceBodyId"), QStringLiteral("bodies"), QStringLiteral("参考体(2):"), QStringLiteral("大地"));
 
             auto* coordSec = addSec(QStringLiteral("坐标系与作用轴"));
-            addPointPicker(coordSec->layout(), QStringLiteral("origin"), QStringLiteral("作用原点 (mm)"));
+            addPointPicker(coordSec, QStringLiteral("origin"), QStringLiteral("作用原点 (mm)"));
             if (pose)
             {
                 const QVector3D ang = readVec3Json(row.value("frameAngles"));
@@ -2516,7 +2508,7 @@ namespace MxMotionExt
             }
             else
             {
-                addDirPicker(coordSec->layout(), QStringLiteral("axis"), QStringLiteral("驱动轴方向"));
+                addDirPicker(coordSec, QStringLiteral("axis"), QStringLiteral("驱动轴方向"));
                 auto* guideChk = new QCheckBox(QStringLiteral("锁定正交自由度（导轨/转轴约束）"), coordSec);
                 guideChk->setChecked(row.value("guide").toBool(true));
                 coordSec->addRow(guideChk);
@@ -2590,10 +2582,10 @@ namespace MxMotionExt
         {
             const bool isStop = (m_collection == QLatin1String("softStops"));
             auto* actSec = addSec(QStringLiteral("动作端 (I) 与基本端 (J)"));
-            addRefCombo(actSec->layout(), QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("动作体(1):"));
-            addPointPicker(actSec->layout(), QStringLiteral("localI"), QStringLiteral("动作点坐标 (mm)"));
-            addRefCombo(actSec->layout(), QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("基本体(2):"));
-            addPointPicker(actSec->layout(), QStringLiteral("localJ"), QStringLiteral("基本点坐标 (mm)"));
+            addRefCombo(actSec, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("动作体(1):"));
+            addPointPicker(actSec, QStringLiteral("localI"), QStringLiteral("动作点坐标 (mm)"));
+            addRefCombo(actSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("基本体(2):"));
+            addPointPicker(actSec, QStringLiteral("localJ"), QStringLiteral("基本点坐标 (mm)"));
 
             if (isStop)
             {
@@ -2608,7 +2600,7 @@ namespace MxMotionExt
                     if (*commitLive)
                         (*commitLive)();
                 });
-                addDirPicker(actSec->layout(), QStringLiteral("direction"), QStringLiteral("止挡投影方向"));
+                addDirPicker(actSec, QStringLiteral("direction"), QStringLiteral("止挡投影方向"));
 
                 auto* paramSec = addSec(QStringLiteral("单边止挡刚度与阻尼"));
                 auto* sideCombo = new QComboBox(paramSec);
@@ -2622,82 +2614,70 @@ namespace MxMotionExt
                         (*commitLive)();
                 });
 
-                addCalcField(paramSec->layout(), QStringLiteral("stopPosition"), QStringLiteral("触发位置:"), QStringLiteral("mm"));
-                addCalcField(paramSec->layout(), QStringLiteral("stiffness"), QStringLiteral("接触刚度:"), QStringLiteral("N/mmⁿ"), true);
-                addCalcField(paramSec->layout(), QStringLiteral("exponent"), QStringLiteral("非线性指数:"), QString(), true);
-                addCalcField(paramSec->layout(), QStringLiteral("damping"), QStringLiteral("阻尼系数:"), QStringLiteral("N·s/mm"));
-                addCalcField(paramSec->layout(), QStringLiteral("dampingDepth"), QStringLiteral("过渡深度:"), QStringLiteral("mm"), true);
+                addCalcField(paramSec, QStringLiteral("stopPosition"), QStringLiteral("触发位置:"), QStringLiteral("mm"));
+                addCalcField(paramSec, QStringLiteral("stiffness"), QStringLiteral("接触刚度:"), QStringLiteral("N/mmⁿ"), true);
+                addCalcField(paramSec, QStringLiteral("exponent"), QStringLiteral("非线性指数:"), QString(), true);
+                addCalcField(paramSec, QStringLiteral("damping"), QStringLiteral("阻尼系数:"), QStringLiteral("N·s/mm"));
+                addCalcField(paramSec, QStringLiteral("dampingDepth"), QStringLiteral("过渡深度:"), QStringLiteral("mm"), true);
             }
             else
             {
                 auto* paramSec = addSec(QStringLiteral("只拉绳索特性"));
-                addCalcField(paramSec->layout(), QStringLiteral("freeLength"), QStringLiteral("自由长度:"), QStringLiteral("mm"), true);
-                addCalcField(paramSec->layout(), QStringLiteral("stiffness"), QStringLiteral("拉伸刚度:"), QStringLiteral("N/mm"), true);
-                addCalcField(paramSec->layout(), QStringLiteral("damping"), QStringLiteral("拉伸阻尼:"), QStringLiteral("N·s/mm"));
-                addCalcField(paramSec->layout(), QStringLiteral("engagementWidth"), QStringLiteral("张紧过渡宽:"), QStringLiteral("mm"), true);
+                addCalcField(paramSec, QStringLiteral("freeLength"), QStringLiteral("自由长度:"), QStringLiteral("mm"), true);
+                addCalcField(paramSec, QStringLiteral("stiffness"), QStringLiteral("拉伸刚度:"), QStringLiteral("N/mm"), true);
+                addCalcField(paramSec, QStringLiteral("damping"), QStringLiteral("拉伸阻尼:"), QStringLiteral("N·s/mm"));
+                addCalcField(paramSec, QStringLiteral("engagementWidth"), QStringLiteral("张紧过渡宽:"), QStringLiteral("mm"), true);
             }
         }
         else if (m_collection == QLatin1String("hydraulicCylinders"))
         {
             auto* mountSec = addSec(QStringLiteral("安装连接"));
-            auto* mountCombo = addEnumCombo(mountSec->layout(), QStringLiteral("mountMode"), QStringLiteral("连接方式:"));
-            auto* jointWrap = new QWidget(mountSec);
-            auto* jointForm = new QFormLayout(jointWrap); jointForm->setContentsMargins(0, 0, 0, 0);
-            addRefCombo(jointForm, QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联移动副:"), QStringLiteral("未选择"));
-            mountSec->addRow(jointWrap);
+            auto* mountCombo = addEnumCombo(mountSec, QStringLiteral("mountMode"), QStringLiteral("连接方式:"));
+            auto* targetJointCombo = addRefCombo(mountSec, QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联移动副:"), QStringLiteral("未选择"));
+            auto* bodyICombo = addRefCombo(mountSec, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("活塞杆体(1):"));
+            auto* localIPicker = addPointPicker(mountSec, QStringLiteral("localI"), QStringLiteral("活塞杆端铰点 (mm)"));
+            auto* bodyJCombo = addRefCombo(mountSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("缸筒体(2):"));
+            auto* localJPicker = addPointPicker(mountSec, QStringLiteral("localJ"), QStringLiteral("缸筒底座铰点 (mm)"));
 
-            auto* ptsWrap = new QWidget(mountSec);
-            auto* ptsForm = new QFormLayout(ptsWrap); ptsForm->setContentsMargins(0, 0, 0, 0);
-            addRefCombo(ptsForm, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("活塞杆体(1):"));
-            addPointPicker(ptsForm, QStringLiteral("localI"), QStringLiteral("活塞杆端铰点 (mm)"));
-            addRefCombo(ptsForm, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("缸筒体(2):"));
-            addPointPicker(ptsForm, QStringLiteral("localJ"), QStringLiteral("缸筒底座铰点 (mm)"));
-            mountSec->addRow(ptsWrap);
-
-            const auto syncMount = [mountCombo, jointWrap, ptsWrap, mountSec] {
+            const auto syncMount = [mountCombo, targetJointCombo, bodyICombo, localIPicker, bodyJCombo, localJPicker, mountSec] {
                 const bool byJoint = mountCombo->currentData().toString() == QLatin1String("Joint");
-                jointWrap->setVisible(byJoint);
-                ptsWrap->setVisible(!byJoint);
-                mountSec->refreshLayout();
+                mountSec->setRowVisible(targetJointCombo, byJoint);
+                mountSec->setRowVisible(bodyICombo, !byJoint);
+                mountSec->setRowVisible(localIPicker, !byJoint);
+                mountSec->setRowVisible(bodyJCombo, !byJoint);
+                mountSec->setRowVisible(localJPicker, !byJoint);
             };
             connect(mountCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, syncMount);
             syncMount();
 
             auto* geomSec = addSec(QStringLiteral("缸体几何与阻尼"));
-            addCalcField(geomSec->layout(), QStringLiteral("pistonDiameter"), QStringLiteral("缸径:"), QStringLiteral("mm"), true);
-            addCalcField(geomSec->layout(), QStringLiteral("rodDiameter"), QStringLiteral("杆径:"), QStringLiteral("mm"));
-            addCalcField(geomSec->layout(), QStringLiteral("stroke"), QStringLiteral("总行程:"), QStringLiteral("mm"), true);
-            addCalcField(geomSec->layout(), QStringLiteral("initialStroke"), QStringLiteral("初始行程:"), QStringLiteral("mm"));
-            addCalcField(geomSec->layout(), QStringLiteral("deadVolumeA"), QStringLiteral("A腔死容积:"), QStringLiteral("mm³"), true);
-            addCalcField(geomSec->layout(), QStringLiteral("deadVolumeB"), QStringLiteral("B腔死容积:"), QStringLiteral("mm³"), true);
-            addCalcField(geomSec->layout(), QStringLiteral("viscousFriction"), QStringLiteral("黏性摩擦:"), QStringLiteral("N·s/mm"));
-            addCalcField(geomSec->layout(), QStringLiteral("internalLeakage"), QStringLiteral("内泄漏系数:"), QStringLiteral("L/min/MPa"));
+            addCalcField(geomSec, QStringLiteral("pistonDiameter"), QStringLiteral("缸径:"), QStringLiteral("mm"), true);
+            addCalcField(geomSec, QStringLiteral("rodDiameter"), QStringLiteral("杆径:"), QStringLiteral("mm"));
+            addCalcField(geomSec, QStringLiteral("stroke"), QStringLiteral("总行程:"), QStringLiteral("mm"), true);
+            addCalcField(geomSec, QStringLiteral("initialStroke"), QStringLiteral("初始行程:"), QStringLiteral("mm"));
+            addCalcField(geomSec, QStringLiteral("deadVolumeA"), QStringLiteral("A腔死容积:"), QStringLiteral("mm³"), true);
+            addCalcField(geomSec, QStringLiteral("deadVolumeB"), QStringLiteral("B腔死容积:"), QStringLiteral("mm³"), true);
+            addCalcField(geomSec, QStringLiteral("viscousFriction"), QStringLiteral("黏性摩擦:"), QStringLiteral("N·s/mm"));
+            addCalcField(geomSec, QStringLiteral("internalLeakage"), QStringLiteral("内泄漏系数:"), QStringLiteral("L/min/MPa"));
 
             auto* ctrlSec = addSec(QStringLiteral("供油与回路控制"));
-            auto* smCombo = addEnumCombo(ctrlSec->layout(), QStringLiteral("supplyMode"), QStringLiteral("供油模式:"));
-            auto* extPortsWrap = new QWidget(ctrlSec);
-            auto* extPortsForm = new QFormLayout(extPortsWrap); extPortsForm->setContentsMargins(0, 0, 0, 0);
-            auto* portACombo = addRefCombo(extPortsForm, QStringLiteral("portANodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("A口节点:"), QStringLiteral("未连接"));
-            auto* portBCombo = addRefCombo(extPortsForm, QStringLiteral("portBNodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("B口节点:"), QStringLiteral("未连接"));
-            addSchematicPickForCombo(extPortsForm, portACombo, QStringLiteral("hydraulicNodes"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::HydraulicNode,
-                                     QStringLiteral("portANodeId"), row.value("name").toString() + QStringLiteral(" · A口回路节点"));
-            addSchematicPickForCombo(extPortsForm, portBCombo, QStringLiteral("hydraulicNodes"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::HydraulicNode,
-                                     QStringLiteral("portBNodeId"), row.value("name").toString() + QStringLiteral(" · B口回路节点"));
-            ctrlSec->addRow(extPortsWrap);
+            auto* smCombo = addEnumCombo(ctrlSec, QStringLiteral("supplyMode"), QStringLiteral("供油模式:"));
+            auto* portACombo = addRefCombo(ctrlSec, QStringLiteral("portANodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("A口节点:"), QStringLiteral("未连接"));
+            auto* portBCombo = addRefCombo(ctrlSec, QStringLiteral("portBNodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("B口节点:"), QStringLiteral("未连接"));
 
-            auto* qNomEdit = addCalcField(ctrlSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-            auto* dpNomEdit = addCalcField(ctrlSec->layout(), QStringLiteral("ratedPressureDrop"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
+            auto* qNomEdit = addCalcField(ctrlSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+            auto* dpNomEdit = addCalcField(ctrlSec, QStringLiteral("ratedPressureDrop"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
             PanelLabel* cmdLbl = nullptr;
-            auto cmdRow = addExprTableRow(ctrlSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+            auto cmdRow = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                           QStringLiteral("阀芯指令:"), QString(), QStringLiteral("0"), &cmdLbl);
             const auto syncSupply = [=] {
                 const QString m = smCombo->currentData().toString();
-                extPortsWrap->setVisible(m == QLatin1String("ExternalCircuit"));
-                cmdRow.first->setEnabled(m != QLatin1String("ClosedPort") && m != QLatin1String("ExternalCircuit"));
-                qNomEdit->setEnabled(m == QLatin1String("DirectionalValve"));
-                dpNomEdit->setEnabled(m == QLatin1String("DirectionalValve"));
+                const bool extCircuit = (m == QLatin1String("ExternalCircuit"));
+                ctrlSec->setRowVisible(portACombo, extCircuit);
+                ctrlSec->setRowVisible(portBCombo, extCircuit);
+                ctrlSec->setRowEnabled(cmdRow.first, m != QLatin1String("ClosedPort") && !extCircuit);
+                ctrlSec->setRowEnabled(qNomEdit, m == QLatin1String("DirectionalValve"));
+                ctrlSec->setRowEnabled(dpNomEdit, m == QLatin1String("DirectionalValve"));
                 cmdLbl->setText(m == QLatin1String("FlowCommand") ? QStringLiteral("供油流量:") : QStringLiteral("阀芯指令:"));
                 *cmdRow.second = m == QLatin1String("FlowCommand") ? QStringLiteral("L/min") : QString();
                 if (auto* calc = cmdRow.first->findChild<MxFunctions::mCalcLineEdit*>())
@@ -2708,44 +2688,37 @@ namespace MxMotionExt
             syncSupply();
 
             auto* initSec = addSec(QStringLiteral("初始腔压"));
-            addCalcField(initSec->layout(), QStringLiteral("initialPressureA"), QStringLiteral("A腔初压:"), QStringLiteral("MPa"));
-            addCalcField(initSec->layout(), QStringLiteral("initialPressureB"), QStringLiteral("B腔初压:"), QStringLiteral("MPa"));
+            addCalcField(initSec, QStringLiteral("initialPressureA"), QStringLiteral("A腔初压:"), QStringLiteral("MPa"));
+            addCalcField(initSec, QStringLiteral("initialPressureB"), QStringLiteral("B腔初压:"), QStringLiteral("MPa"));
         }
         else if (m_collection == QLatin1String("hydraulicMotors"))
         {
             auto* mountSec = addSec(QStringLiteral("安装与排量特性"));
-            addRefCombo(mountSec->layout(), QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联旋转副:"), QStringLiteral("未选择"));
-            addCalcField(mountSec->layout(), QStringLiteral("displacementCcRev"), QStringLiteral("排量:"), QStringLiteral("mL/r"), true);
-            addCalcField(mountSec->layout(), QStringLiteral("mechanicalEfficiency"), QStringLiteral("机械效率:"), QString(), true);
-            addCalcField(mountSec->layout(), QStringLiteral("chamberVolumeA"), QStringLiteral("A口容腔:"), QStringLiteral("mm³"), true);
-            addCalcField(mountSec->layout(), QStringLiteral("chamberVolumeB"), QStringLiteral("B口容腔:"), QStringLiteral("mm³"), true);
-            addCalcField(mountSec->layout(), QStringLiteral("viscousDamping"), QStringLiteral("黏性阻尼:"), QStringLiteral("N·mm·s/rad"));
-            addCalcField(mountSec->layout(), QStringLiteral("internalLeakage"), QStringLiteral("内泄漏系数:"), QStringLiteral("L/min/MPa"));
+            addRefCombo(mountSec, QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联旋转副:"), QStringLiteral("未选择"));
+            addCalcField(mountSec, QStringLiteral("displacementCcRev"), QStringLiteral("排量:"), QStringLiteral("mL/r"), true);
+            addCalcField(mountSec, QStringLiteral("mechanicalEfficiency"), QStringLiteral("机械效率:"), QString(), true);
+            addCalcField(mountSec, QStringLiteral("chamberVolumeA"), QStringLiteral("A口容腔:"), QStringLiteral("mm³"), true);
+            addCalcField(mountSec, QStringLiteral("chamberVolumeB"), QStringLiteral("B口容腔:"), QStringLiteral("mm³"), true);
+            addCalcField(mountSec, QStringLiteral("viscousDamping"), QStringLiteral("黏性阻尼:"), QStringLiteral("N·mm·s/rad"));
+            addCalcField(mountSec, QStringLiteral("internalLeakage"), QStringLiteral("内泄漏系数:"), QStringLiteral("L/min/MPa"));
 
             auto* ctrlSec = addSec(QStringLiteral("供油与控制"));
-            auto* smCombo = addEnumCombo(ctrlSec->layout(), QStringLiteral("supplyMode"), QStringLiteral("供油模式:"));
-            auto* extPortsWrap = new QWidget(ctrlSec);
-            auto* extPortsForm = new QFormLayout(extPortsWrap); extPortsForm->setContentsMargins(0, 0, 0, 0);
-            auto* portACombo = addRefCombo(extPortsForm, QStringLiteral("portANodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("A口节点:"), QStringLiteral("未连接"));
-            auto* portBCombo = addRefCombo(extPortsForm, QStringLiteral("portBNodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("B口节点:"), QStringLiteral("未连接"));
-            addSchematicPickForCombo(extPortsForm, portACombo, QStringLiteral("hydraulicNodes"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::HydraulicNode,
-                                     QStringLiteral("portANodeId"), row.value("name").toString() + QStringLiteral(" · A口回路节点"));
-            addSchematicPickForCombo(extPortsForm, portBCombo, QStringLiteral("hydraulicNodes"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::HydraulicNode,
-                                     QStringLiteral("portBNodeId"), row.value("name").toString() + QStringLiteral(" · B口回路节点"));
-            ctrlSec->addRow(extPortsWrap);
-            auto* qNomEdit = addCalcField(ctrlSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-            auto* dpNomEdit = addCalcField(ctrlSec->layout(), QStringLiteral("ratedPressureDrop"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
+            auto* smCombo = addEnumCombo(ctrlSec, QStringLiteral("supplyMode"), QStringLiteral("供油模式:"));
+            auto* portACombo = addRefCombo(ctrlSec, QStringLiteral("portANodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("A口节点:"), QStringLiteral("未连接"));
+            auto* portBCombo = addRefCombo(ctrlSec, QStringLiteral("portBNodeId"), QStringLiteral("hydraulicNodes"), QStringLiteral("B口节点:"), QStringLiteral("未连接"));
+            auto* qNomEdit = addCalcField(ctrlSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+            auto* dpNomEdit = addCalcField(ctrlSec, QStringLiteral("ratedPressureDrop"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
             PanelLabel* cmdLbl = nullptr;
-            auto cmdRow = addExprTableRow(ctrlSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+            auto cmdRow = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                           QStringLiteral("阀芯指令:"), QString(), QStringLiteral("0"), &cmdLbl);
             const auto syncSupply = [=] {
                 const QString m = smCombo->currentData().toString();
-                extPortsWrap->setVisible(m == QLatin1String("ExternalCircuit"));
-                cmdRow.first->setEnabled(m != QLatin1String("ClosedPort") && m != QLatin1String("ExternalCircuit"));
-                qNomEdit->setEnabled(m == QLatin1String("DirectionalValve"));
-                dpNomEdit->setEnabled(m == QLatin1String("DirectionalValve"));
+                const bool extCircuit = (m == QLatin1String("ExternalCircuit"));
+                ctrlSec->setRowVisible(portACombo, extCircuit);
+                ctrlSec->setRowVisible(portBCombo, extCircuit);
+                ctrlSec->setRowEnabled(cmdRow.first, m != QLatin1String("ClosedPort") && !extCircuit);
+                ctrlSec->setRowEnabled(qNomEdit, m == QLatin1String("DirectionalValve"));
+                ctrlSec->setRowEnabled(dpNomEdit, m == QLatin1String("DirectionalValve"));
                 cmdLbl->setText(m == QLatin1String("FlowCommand") ? QStringLiteral("供油流量:") : QStringLiteral("阀芯指令:"));
                 *cmdRow.second = m == QLatin1String("FlowCommand") ? QStringLiteral("L/min") : QString();
                 if (auto* calc = cmdRow.first->findChild<MxFunctions::mCalcLineEdit*>())
@@ -2756,39 +2729,36 @@ namespace MxMotionExt
             syncSupply();
 
             auto* initSec = addSec(QStringLiteral("初始腔压"));
-            addCalcField(initSec->layout(), QStringLiteral("initialPressureA"), QStringLiteral("A口初压:"), QStringLiteral("MPa"));
-            addCalcField(initSec->layout(), QStringLiteral("initialPressureB"), QStringLiteral("B口初压:"), QStringLiteral("MPa"));
+            addCalcField(initSec, QStringLiteral("initialPressureA"), QStringLiteral("A口初压:"), QStringLiteral("MPa"));
+            addCalcField(initSec, QStringLiteral("initialPressureB"), QStringLiteral("B口初压:"), QStringLiteral("MPa"));
         }
         else if (m_collection == QLatin1String("hydraulicNodes"))
         {
             const QString ntype = row.value("nodeType").toString("Chamber");
             auto* paramSec = addSec(QStringLiteral("液压节点参数"));
-            addEnumCombo(paramSec->layout(), QStringLiteral("nodeType"), QStringLiteral("节点类型:"), true);
+            addSubTypeCombo(paramSec, QStringLiteral("nodeType"), QStringLiteral("节点类型:"));
             if (ntype == QLatin1String("Tank"))
-                addCalcField(paramSec->layout(), QStringLiteral("pressureMPa"), QStringLiteral("回油压力:"), QStringLiteral("MPa"));
+                addCalcField(paramSec, QStringLiteral("pressureMPa"), QStringLiteral("回油压力:"), QStringLiteral("MPa"));
             else if (ntype == QLatin1String("PressureSource"))
             {
-                addCalcField(paramSec->layout(), QStringLiteral("pressureMPa"), QStringLiteral("基准压力:"), QStringLiteral("MPa"));
-                addExprTableRow(paramSec->layout(), QStringLiteral("pressureExpression"), QStringLiteral("pressureTableX"), QStringLiteral("pressureTableY"),
+                addCalcField(paramSec, QStringLiteral("pressureMPa"), QStringLiteral("基准压力:"), QStringLiteral("MPa"));
+                addExprTableRow(paramSec, QStringLiteral("pressureExpression"), QStringLiteral("pressureTableX"), QStringLiteral("pressureTableY"),
                                 QStringLiteral("压力函数:"), QStringLiteral("MPa"), QString::number(row.value("pressureMPa").toDouble(21.0), 'g', 12));
             }
             else
             {
-                addCalcField(paramSec->layout(), QStringLiteral("volumeMl"), QStringLiteral("控制容积:"), QStringLiteral("mL"), true);
-                addCalcField(paramSec->layout(), QStringLiteral("initialPressureMPa"), QStringLiteral("初始压力:"), QStringLiteral("MPa"));
+                addCalcField(paramSec, QStringLiteral("volumeMl"), QStringLiteral("控制容积:"), QStringLiteral("mL"), true);
+                addCalcField(paramSec, QStringLiteral("initialPressureMPa"), QStringLiteral("初始压力:"), QStringLiteral("MPa"));
             }
         }
         else if (m_collection == QLatin1String("hydraulicComponents"))
         {
             const QString ctype = row.value("componentType").toString("ReliefValve");
             auto* portSec = addSec(QStringLiteral("端口拓扑连接"));
-            addEnumCombo(portSec->layout(), QStringLiteral("componentType"), QStringLiteral("元件类型:"), true);
+            addSubTypeCombo(portSec, QStringLiteral("componentType"), QStringLiteral("元件类型:"));
 
             const auto bindHydNode = [&](const QString& key, const QString& title) {
-                auto* cb = addRefCombo(portSec->layout(), key, QStringLiteral("hydraulicNodes"), title, QStringLiteral("未连接"));
-                addSchematicPickForCombo(portSec->layout(), cb, QStringLiteral("hydraulicNodes"),
-                                         MotionOcc::MultiphysicsSchematicDialog::PickTarget::HydraulicNode,
-                                         key, row.value("name").toString() + QStringLiteral(" · ") + title);
+                addRefCombo(portSec, key, QStringLiteral("hydraulicNodes"), title, QStringLiteral("未连接"));
             };
             if (ctype == QLatin1String("Pump"))
             {
@@ -2809,7 +2779,7 @@ namespace MxMotionExt
             else if (ctype == QLatin1String("PortConnection"))
             {
                 bindHydNode(QStringLiteral("targetNodeId"), QStringLiteral("回路节点:"));
-                auto* atCombo = addEnumCombo(portSec->layout(), QStringLiteral("actuatorType"), QStringLiteral("执行器类型:"));
+                auto* atCombo = addEnumCombo(portSec, QStringLiteral("actuatorType"), QStringLiteral("执行器类型:"));
                 auto* actCombo = new QComboBox(portSec);
                 const auto rebuildActs = [actCombo](const QString& atype, int curActId) {
                     const QSignalBlocker b(actCombo);
@@ -2840,7 +2810,7 @@ namespace MxMotionExt
                     if (*commitLive)
                         (*commitLive)();
                 });
-                addEnumCombo(portSec->layout(), QStringLiteral("actuatorPort"), QStringLiteral("连接油口:"));
+                addEnumCombo(portSec, QStringLiteral("actuatorPort"), QStringLiteral("连接油口:"));
             }
             else
             {
@@ -2851,109 +2821,106 @@ namespace MxMotionExt
             auto* propSec = addSec(QStringLiteral("元件特性参数"));
             if (ctype == QLatin1String("Pump"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("displacementCcRev"), QStringLiteral("排量:"), QStringLiteral("mL/r"), true);
-                addExprTableRow(propSec->layout(), QStringLiteral("speedExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+                addCalcField(propSec, QStringLiteral("displacementCcRev"), QStringLiteral("排量:"), QStringLiteral("mL/r"), true);
+                addExprTableRow(propSec, QStringLiteral("speedExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                 QStringLiteral("驱动转速:"), QStringLiteral("rpm"), QStringLiteral("1500"));
-                addCalcField(propSec->layout(), QStringLiteral("volumetricEfficiency"), QStringLiteral("容积效率:"), QString(), true);
-                addCalcField(propSec->layout(), QStringLiteral("mechanicalEfficiency"), QStringLiteral("机械效率:"), QString(), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedPressureMPa"), QStringLiteral("额定压力:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("volumetricEfficiency"), QStringLiteral("容积效率:"), QString(), true);
+                addCalcField(propSec, QStringLiteral("mechanicalEfficiency"), QStringLiteral("机械效率:"), QString(), true);
+                addCalcField(propSec, QStringLiteral("ratedPressureMPa"), QStringLiteral("额定压力:"), QStringLiteral("MPa"), true);
             }
             else if (ctype == QLatin1String("FlowSource"))
             {
-                addExprTableRow(propSec->layout(), QStringLiteral("flowExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+                addExprTableRow(propSec, QStringLiteral("flowExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                 QStringLiteral("输出流量:"), QStringLiteral("L/min"), QStringLiteral("20"));
             }
             else if (ctype == QLatin1String("DirectionalValve") || ctype == QLatin1String("ServoValve"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
-                addEnumCombo(propSec->layout(), QStringLiteral("centerMode"), QStringLiteral("中位机能:"));
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
+                addEnumCombo(propSec, QStringLiteral("centerMode"), QStringLiteral("中位机能:"));
                 if (ctype == QLatin1String("ServoValve"))
-                    addCalcField(propSec->layout(), QStringLiteral("responseTimeMs"), QStringLiteral("时间常数:"), QStringLiteral("ms"));
-                addCalcField(propSec->layout(), QStringLiteral("underlap"), QStringLiteral("负遮盖比:"));
-                addExprTableRow(propSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+                    addCalcField(propSec, QStringLiteral("responseTimeMs"), QStringLiteral("时间常数:"), QStringLiteral("ms"));
+                addCalcField(propSec, QStringLiteral("underlap"), QStringLiteral("负遮盖比:"));
+                addExprTableRow(propSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                 QStringLiteral("阀芯指令:"), QString(), QStringLiteral("0"));
             }
             else if (ctype == QLatin1String("ReliefValve"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("crackingPressureMPa"), QStringLiteral("开启压力:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("pressureOverrideMPa"), QStringLiteral("超调压差:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("crackingPressureMPa"), QStringLiteral("开启压力:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("pressureOverrideMPa"), QStringLiteral("超调压差:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
             }
             else if (ctype == QLatin1String("PressureReducingValve"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("regulatedPressureMPa"), QStringLiteral("出口压力:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("pressureBandMPa"), QStringLiteral("调节带宽:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压差:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("regulatedPressureMPa"), QStringLiteral("出口压力:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("pressureBandMPa"), QStringLiteral("调节带宽:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压差:"), QStringLiteral("MPa"), true);
             }
             else if (ctype == QLatin1String("SequenceValve"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("sequencePressureMPa"), QStringLiteral("开启压力:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("pressureBandMPa"), QStringLiteral("过渡带宽:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压差:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("sequencePressureMPa"), QStringLiteral("开启压力:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("pressureBandMPa"), QStringLiteral("过渡带宽:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压差:"), QStringLiteral("MPa"), true);
             }
             else if (ctype == QLatin1String("CheckValve"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("crackingPressureMPa"), QStringLiteral("开启压差:"), QStringLiteral("MPa"));
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("crackingPressureMPa"), QStringLiteral("开启压差:"), QStringLiteral("MPa"));
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压降:"), QStringLiteral("MPa"), true);
             }
             else if (ctype == QLatin1String("ThrottleValve"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-                addCalcField(propSec->layout(), QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压差:"), QStringLiteral("MPa"), true);
-                addExprTableRow(propSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("ratedPressureDropMPa"), QStringLiteral("额定压差:"), QStringLiteral("MPa"), true);
+                addExprTableRow(propSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                 QStringLiteral("节流开度:"), QString(), QStringLiteral("1"));
             }
             else if (ctype == QLatin1String("Pipe"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("lengthMm"), QStringLiteral("管路长度:"), QStringLiteral("mm"), true);
-                addCalcField(propSec->layout(), QStringLiteral("diameterMm"), QStringLiteral("管路内径:"), QStringLiteral("mm"), true);
-                addCalcField(propSec->layout(), QStringLiteral("localLossCoeff"), QStringLiteral("局部阻力:"));
+                addCalcField(propSec, QStringLiteral("lengthMm"), QStringLiteral("管路长度:"), QStringLiteral("mm"), true);
+                addCalcField(propSec, QStringLiteral("diameterMm"), QStringLiteral("管路内径:"), QStringLiteral("mm"), true);
+                addCalcField(propSec, QStringLiteral("localLossCoeff"), QStringLiteral("局部阻力:"));
             }
             else if (ctype == QLatin1String("Filter"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
-                addCalcField(propSec->layout(), QStringLiteral("cleanPressureDropMPa"), QStringLiteral("清洁压降:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("foulingFactor"), QStringLiteral("污堵系数:"), QString(), true);
+                addCalcField(propSec, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("cleanPressureDropMPa"), QStringLiteral("清洁压降:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("foulingFactor"), QStringLiteral("污堵系数:"), QString(), true);
             }
             else if (ctype == QLatin1String("Accumulator"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("prechargePressureMPa"), QStringLiteral("预充压力:"), QStringLiteral("MPa"), true);
-                addCalcField(propSec->layout(), QStringLiteral("gasVolumeL"), QStringLiteral("总气容积:"), QStringLiteral("L"), true);
-                addCalcField(propSec->layout(), QStringLiteral("polytropicGamma"), QStringLiteral("多变指数:"), QString(), true);
+                addCalcField(propSec, QStringLiteral("prechargePressureMPa"), QStringLiteral("预充压力:"), QStringLiteral("MPa"), true);
+                addCalcField(propSec, QStringLiteral("gasVolumeL"), QStringLiteral("总气容积:"), QStringLiteral("L"), true);
+                addCalcField(propSec, QStringLiteral("polytropicGamma"), QStringLiteral("多变指数:"), QString(), true);
             }
             else if (ctype == QLatin1String("PortConnection"))
             {
-                addCalcField(propSec->layout(), QStringLiteral("conductanceLpm"), QStringLiteral("流通能力:"), QStringLiteral("L/min"), true);
+                addCalcField(propSec, QStringLiteral("conductanceLpm"), QStringLiteral("流通能力:"), QStringLiteral("L/min"), true);
             }
         }
         else if (m_collection == QLatin1String("powerSupplies"))
         {
             auto* busSec = addSec(QStringLiteral("直流母线特性"));
-            addCalcField(busSec->layout(), QStringLiteral("nominalVoltage"), QStringLiteral("额定电压:"), QStringLiteral("V"), true);
-            addExprTableRow(busSec->layout(), QStringLiteral("voltageExpression"), QStringLiteral("voltageTableX"), QStringLiteral("voltageTableY"),
+            addCalcField(busSec, QStringLiteral("nominalVoltage"), QStringLiteral("额定电压:"), QStringLiteral("V"), true);
+            addExprTableRow(busSec, QStringLiteral("voltageExpression"), QStringLiteral("voltageTableX"), QStringLiteral("voltageTableY"),
                             QStringLiteral("电压函数:"), QStringLiteral("V"), QStringLiteral("270"));
-            addCalcField(busSec->layout(), QStringLiteral("internalResistance"), QStringLiteral("等效内阻:"), QStringLiteral("Ω"));
-            addCalcField(busSec->layout(), QStringLiteral("capacitanceMf"), QStringLiteral("滤波电容:"), QStringLiteral("mF"));
-            addCalcField(busSec->layout(), QStringLiteral("maxCurrent"), QStringLiteral("限流电流:"), QStringLiteral("A"), true);
+            addCalcField(busSec, QStringLiteral("internalResistance"), QStringLiteral("等效内阻:"), QStringLiteral("Ω"));
+            addCalcField(busSec, QStringLiteral("capacitanceMf"), QStringLiteral("滤波电容:"), QStringLiteral("mF"));
+            addCalcField(busSec, QStringLiteral("maxCurrent"), QStringLiteral("限流电流:"), QStringLiteral("A"), true);
 
             auto* chopSec = addSec(QStringLiteral("回馈制动斩波"));
-            addCalcField(chopSec->layout(), QStringLiteral("chopperVoltage"), QStringLiteral("斩波电压:"), QStringLiteral("V"), true);
-            addCalcField(chopSec->layout(), QStringLiteral("chopperResistance"), QStringLiteral("泄放电阻:"), QStringLiteral("Ω"), true);
+            addCalcField(chopSec, QStringLiteral("chopperVoltage"), QStringLiteral("斩波电压:"), QStringLiteral("V"), true);
+            addCalcField(chopSec, QStringLiteral("chopperResistance"), QStringLiteral("泄放电阻:"), QStringLiteral("Ω"), true);
         }
         else if (m_collection == QLatin1String("inverters"))
         {
             auto* busSec = addSec(QStringLiteral("供电与功率级"));
-            auto* supCombo = addRefCombo(busSec->layout(), QStringLiteral("supplyId"), QStringLiteral("powerSupplies"), QStringLiteral("直流电源:"), QStringLiteral("独立母线"));
-            addSchematicPickForCombo(busSec->layout(), supCombo, QStringLiteral("powerSupplies"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::PowerSupply,
-                                     QStringLiteral("supplyId"), row.value("name").toString() + QStringLiteral(" · 关联直流电源"));
-            addCalcField(busSec->layout(), QStringLiteral("nominalBusVoltage"), QStringLiteral("母线电压:"), QStringLiteral("V"), true);
-            addCalcField(busSec->layout(), QStringLiteral("efficiency"), QStringLiteral("逆变效率:"), QString(), true);
-            addCalcField(busSec->layout(), QStringLiteral("maxCurrent"), QStringLiteral("峰值电流:"), QStringLiteral("A"), true);
+            addRefCombo(busSec, QStringLiteral("supplyId"), QStringLiteral("powerSupplies"), QStringLiteral("直流电源:"), QStringLiteral("独立母线"));
+            addCalcField(busSec, QStringLiteral("nominalBusVoltage"), QStringLiteral("母线电压:"), QStringLiteral("V"), true);
+            addCalcField(busSec, QStringLiteral("efficiency"), QStringLiteral("逆变效率:"), QString(), true);
+            addCalcField(busSec, QStringLiteral("maxCurrent"), QStringLiteral("峰值电流:"), QStringLiteral("A"), true);
 
             auto* ctrlSec = addSec(QStringLiteral("伺服控制闭环"));
             auto* modeCombo = new QComboBox(ctrlSec);
@@ -2966,12 +2933,12 @@ namespace MxMotionExt
             readers->insert("controlMode", [modeCombo] { return modeCombo->currentData().toString(); });
 
             PanelLabel* cmdLbl = nullptr;
-            auto cmdPair = addExprTableRow(ctrlSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+            auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                            QStringLiteral("目标指令:"), QStringLiteral("rpm"), QStringLiteral("0"), &cmdLbl);
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"));
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"));
+            addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
 
             const auto syncInv = [modeCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second] {
                 const QString m = modeCombo->currentData().toString();
@@ -2992,18 +2959,18 @@ namespace MxMotionExt
         else if (m_collection == QLatin1String("electricMotors"))
         {
             auto* mountSec = addSec(QStringLiteral("安装与传动"));
-            addRefCombo(mountSec->layout(), QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联旋转副:"), QStringLiteral("未选择"));
-            addCalcField(mountSec->layout(), QStringLiteral("gearRatio"), QStringLiteral("减速比:"), QString(), true);
-            addCalcField(mountSec->layout(), QStringLiteral("gearEfficiency"), QStringLiteral("传动效率:"), QString(), true);
-            addCalcField(mountSec->layout(), QStringLiteral("viscousDamping"), QStringLiteral("黏性阻尼:"), QStringLiteral("N·mm·s/rad"));
+            addRefCombo(mountSec, QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联旋转副:"), QStringLiteral("未选择"));
+            addCalcField(mountSec, QStringLiteral("gearRatio"), QStringLiteral("减速比:"), QString(), true);
+            addCalcField(mountSec, QStringLiteral("gearEfficiency"), QStringLiteral("传动效率:"), QString(), true);
+            addCalcField(mountSec, QStringLiteral("viscousDamping"), QStringLiteral("黏性阻尼:"), QStringLiteral("N·mm·s/rad"));
 
             auto* elecSec = addSec(QStringLiteral("电磁参数"));
-            addCalcField(elecSec->layout(), QStringLiteral("resistance"), QStringLiteral("电枢电阻 Ra:"), QStringLiteral("Ω"), true);
-            addCalcField(elecSec->layout(), QStringLiteral("inductanceMh"), QStringLiteral("电枢电感 La:"), QStringLiteral("mH"));
-            addCalcField(elecSec->layout(), QStringLiteral("torqueConstant"), QStringLiteral("转矩常数 Kt:"), QStringLiteral("N·m/A"), true);
-            addCalcField(elecSec->layout(), QStringLiteral("backEmfConstant"), QStringLiteral("反电势 Ke:"), QStringLiteral("V·s/rad"), true);
-            addCalcField(elecSec->layout(), QStringLiteral("busVoltage"), QStringLiteral("母线电压:"), QStringLiteral("V"), true);
-            addCalcField(elecSec->layout(), QStringLiteral("maxCurrent"), QStringLiteral("最大相电流:"), QStringLiteral("A"), true);
+            addCalcField(elecSec, QStringLiteral("resistance"), QStringLiteral("电枢电阻 Ra:"), QStringLiteral("Ω"), true);
+            addCalcField(elecSec, QStringLiteral("inductanceMh"), QStringLiteral("电枢电感 La:"), QStringLiteral("mH"));
+            addCalcField(elecSec, QStringLiteral("torqueConstant"), QStringLiteral("转矩常数 Kt:"), QStringLiteral("N·m/A"), true);
+            addCalcField(elecSec, QStringLiteral("backEmfConstant"), QStringLiteral("反电势 Ke:"), QStringLiteral("V·s/rad"), true);
+            addCalcField(elecSec, QStringLiteral("busVoltage"), QStringLiteral("母线电压:"), QStringLiteral("V"), true);
+            addCalcField(elecSec, QStringLiteral("maxCurrent"), QStringLiteral("最大相电流:"), QStringLiteral("A"), true);
 
             auto* ctrlSec = addSec(QStringLiteral("伺服驱动模式"));
             auto* modeCombo = new QComboBox(ctrlSec);
@@ -3016,35 +2983,27 @@ namespace MxMotionExt
             ctrlSec->addRow(new PanelLabel(QStringLiteral("控制模式:")), modeCombo);
             readers->insert("controlMode", [modeCombo] { return modeCombo->currentData().toString(); });
 
-            auto* invWrap = new QWidget(ctrlSec);
-            auto* invForm = new QFormLayout(invWrap); invForm->setContentsMargins(0, 0, 0, 0);
-            auto* invCombo = addRefCombo(invForm, QStringLiteral("inverterId"), QStringLiteral("inverters"), QStringLiteral("关联逆变器:"), QStringLiteral("未选择"));
-            addSchematicPickForCombo(invForm, invCombo, QStringLiteral("inverters"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::Inverter,
-                                     QStringLiteral("inverterId"), row.value("name").toString() + QStringLiteral(" · 关联伺服逆变器"));
-            ctrlSec->addRow(invWrap);
+            auto* invCombo = addRefCombo(ctrlSec, QStringLiteral("inverterId"), QStringLiteral("inverters"), QStringLiteral("关联逆变器:"), QStringLiteral("未选择"));
 
             PanelLabel* cmdLbl = nullptr;
-            auto cmdPair = addExprTableRow(ctrlSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+            auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                            QStringLiteral("目标转速:"), QStringLiteral("rpm"), QStringLiteral("0"), &cmdLbl);
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), QStringLiteral("rpm/°"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), QStringLiteral("A/rpm"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), QStringLiteral("A/(rpm·s)"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), QStringLiteral("rpm/°"));
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), QStringLiteral("A/rpm"));
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), QStringLiteral("A/(rpm·s)"));
+            addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
 
-            const auto syncEm = [modeCombo, invWrap, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
+            const auto syncEm = [modeCombo, invCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
                 const QString m = modeCombo->currentData().toString();
                 const bool ext = (m == QLatin1String("ExternalInverter"));
-                invWrap->setVisible(ext);
-                cmdWrap->setVisible(!ext);
-                cmdLbl->setVisible(!ext);
                 if (m == QLatin1String("VoltageCommand")) { cmdLbl->setText(QStringLiteral("端电压指令:")); *unitPtr = QStringLiteral("V"); }
                 else if (m == QLatin1String("CurrentClosedLoop")) { cmdLbl->setText(QStringLiteral("电枢电流:")); *unitPtr = QStringLiteral("A"); }
                 else if (m == QLatin1String("PositionClosedLoop")) { cmdLbl->setText(QStringLiteral("目标转角:")); *unitPtr = QStringLiteral("°"); }
                 else { cmdLbl->setText(QStringLiteral("目标转速:")); *unitPtr = QStringLiteral("rpm"); }
                 if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
                     calc->setUnit(*unitPtr);
-                ctrlSec->refreshLayout();
+                ctrlSec->setRowVisible(invCombo, ext);
+                ctrlSec->setRowVisible(cmdWrap, !ext);
             };
             connect(modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncEm, commitLive] {
                 syncEm();
@@ -3057,61 +3016,56 @@ namespace MxMotionExt
         {
             const bool isEha = (m_collection == QLatin1String("ehaActuators"));
             auto* mountSec = addSec(QStringLiteral("安装连接"));
-            auto* mountCombo = addEnumCombo(mountSec->layout(), QStringLiteral("mountMode"), QStringLiteral("连接方式:"));
-            auto* jointWrap = new QWidget(mountSec);
-            auto* jointForm = new QFormLayout(jointWrap); jointForm->setContentsMargins(0, 0, 0, 0);
-            addRefCombo(jointForm, QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联移动副:"), QStringLiteral("未选择"));
-            mountSec->addRow(jointWrap);
+            auto* mountCombo = addEnumCombo(mountSec, QStringLiteral("mountMode"), QStringLiteral("连接方式:"));
+            auto* targetJointCombo = addRefCombo(mountSec, QStringLiteral("targetJointId"), QStringLiteral("joints"), QStringLiteral("关联移动副:"), QStringLiteral("未选择"));
+            auto* bodyICombo = addRefCombo(mountSec, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("推杆体(1):"));
+            auto* localIPicker = addPointPicker(mountSec, QStringLiteral("localI"), QStringLiteral("推杆端铰点 (mm)"));
+            auto* bodyJCombo = addRefCombo(mountSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("底座体(2):"));
+            auto* localJPicker = addPointPicker(mountSec, QStringLiteral("localJ"), QStringLiteral("壳体底座铰点 (mm)"));
 
-            auto* ptsWrap = new QWidget(mountSec);
-            auto* ptsForm = new QFormLayout(ptsWrap); ptsForm->setContentsMargins(0, 0, 0, 0);
-            addRefCombo(ptsForm, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("推杆体(1):"));
-            addPointPicker(ptsForm, QStringLiteral("localI"), QStringLiteral("推杆端铰点 (mm)"));
-            addRefCombo(ptsForm, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("底座体(2):"));
-            addPointPicker(ptsForm, QStringLiteral("localJ"), QStringLiteral("壳体底座铰点 (mm)"));
-            mountSec->addRow(ptsWrap);
-
-            const auto syncMount = [mountCombo, jointWrap, ptsWrap, mountSec] {
+            const auto syncMount = [mountCombo, targetJointCombo, bodyICombo, localIPicker, bodyJCombo, localJPicker, mountSec] {
                 const bool byJoint = mountCombo->currentData().toString() == QLatin1String("Joint");
-                jointWrap->setVisible(byJoint);
-                ptsWrap->setVisible(!byJoint);
-                mountSec->refreshLayout();
+                mountSec->setRowVisible(targetJointCombo, byJoint);
+                mountSec->setRowVisible(bodyICombo, !byJoint);
+                mountSec->setRowVisible(localIPicker, !byJoint);
+                mountSec->setRowVisible(bodyJCombo, !byJoint);
+                mountSec->setRowVisible(localJPicker, !byJoint);
             };
             connect(mountCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, syncMount);
             syncMount();
 
             auto* mechSec = addSec(isEha ? QStringLiteral("电液泵—缸体特性 (EHA)") : QStringLiteral("丝杠—减速传动特性 (EMA)"));
-            addCalcField(mechSec->layout(), QStringLiteral("stroke"), QStringLiteral("总行程:"), QStringLiteral("mm"), true);
-            addCalcField(mechSec->layout(), QStringLiteral("initialStroke"), QStringLiteral("初始行程:"), QStringLiteral("mm"));
+            addCalcField(mechSec, QStringLiteral("stroke"), QStringLiteral("总行程:"), QStringLiteral("mm"), true);
+            addCalcField(mechSec, QStringLiteral("initialStroke"), QStringLiteral("初始行程:"), QStringLiteral("mm"));
             if (isEha)
             {
-                addCalcField(mechSec->layout(), QStringLiteral("pistonDiameter"), QStringLiteral("主缸径:"), QStringLiteral("mm"), true);
-                addCalcField(mechSec->layout(), QStringLiteral("rodDiameter"), QStringLiteral("活塞杆径:"), QStringLiteral("mm"));
-                addCalcField(mechSec->layout(), QStringLiteral("deadVolume"), QStringLiteral("单腔死容积:"), QStringLiteral("mm³"), true);
-                addCalcField(mechSec->layout(), QStringLiteral("pumpDisplacementCcRev"), QStringLiteral("微泵排量:"), QStringLiteral("mL/r"), true);
-                addCalcField(mechSec->layout(), QStringLiteral("boostPressureMPa"), QStringLiteral("补油压力:"), QStringLiteral("MPa"), true);
-                addCalcField(mechSec->layout(), QStringLiteral("maxReliefPressureMPa"), QStringLiteral("安全溢流压:"), QStringLiteral("MPa"), true);
-                addCalcField(mechSec->layout(), QStringLiteral("internalLeakage"), QStringLiteral("内泄漏系数:"), QStringLiteral("L/min/MPa"));
-                addCalcField(mechSec->layout(), QStringLiteral("pumpEfficiency"), QStringLiteral("泵机械效率:"), QString(), true);
+                addCalcField(mechSec, QStringLiteral("pistonDiameter"), QStringLiteral("主缸径:"), QStringLiteral("mm"), true);
+                addCalcField(mechSec, QStringLiteral("rodDiameter"), QStringLiteral("活塞杆径:"), QStringLiteral("mm"));
+                addCalcField(mechSec, QStringLiteral("deadVolume"), QStringLiteral("单腔死容积:"), QStringLiteral("mm³"), true);
+                addCalcField(mechSec, QStringLiteral("pumpDisplacementCcRev"), QStringLiteral("微泵排量:"), QStringLiteral("mL/r"), true);
+                addCalcField(mechSec, QStringLiteral("boostPressureMPa"), QStringLiteral("补油压力:"), QStringLiteral("MPa"), true);
+                addCalcField(mechSec, QStringLiteral("maxReliefPressureMPa"), QStringLiteral("安全溢流压:"), QStringLiteral("MPa"), true);
+                addCalcField(mechSec, QStringLiteral("internalLeakage"), QStringLiteral("内泄漏系数:"), QStringLiteral("L/min/MPa"));
+                addCalcField(mechSec, QStringLiteral("pumpEfficiency"), QStringLiteral("泵机械效率:"), QString(), true);
             }
             else
             {
-                addCalcField(mechSec->layout(), QStringLiteral("screwLead"), QStringLiteral("丝杠导程:"), QStringLiteral("mm/r"), true);
-                addCalcField(mechSec->layout(), QStringLiteral("gearRatio"), QStringLiteral("减速比:"), QString(), true);
-                addCalcField(mechSec->layout(), QStringLiteral("mechanicalEfficiency"), QStringLiteral("总传动效率:"), QString(), true);
+                addCalcField(mechSec, QStringLiteral("screwLead"), QStringLiteral("丝杠导程:"), QStringLiteral("mm/r"), true);
+                addCalcField(mechSec, QStringLiteral("gearRatio"), QStringLiteral("减速比:"), QString(), true);
+                addCalcField(mechSec, QStringLiteral("mechanicalEfficiency"), QStringLiteral("总传动效率:"), QString(), true);
             }
-            addCalcField(mechSec->layout(), QStringLiteral("viscousFriction"), QStringLiteral("轴向阻尼:"), QStringLiteral("N·s/mm"));
+            addCalcField(mechSec, QStringLiteral("viscousFriction"), QStringLiteral("轴向阻尼:"), QStringLiteral("N·s/mm"));
 
             auto* motSec = addSec(QStringLiteral("内置伺服电机参数"));
-            addCalcField(motSec->layout(), QStringLiteral("resistance"), QStringLiteral("相电阻 Ra:"), QStringLiteral("Ω"), true);
+            addCalcField(motSec, QStringLiteral("resistance"), QStringLiteral("相电阻 Ra:"), QStringLiteral("Ω"), true);
             if (!isEha)
-                addCalcField(motSec->layout(), QStringLiteral("inductanceMh"), QStringLiteral("相电感 La:"), QStringLiteral("mH"));
-            addCalcField(motSec->layout(), QStringLiteral("torqueConstant"), QStringLiteral("转矩常数 Kt:"), QStringLiteral("N·m/A"), true);
-            addCalcField(motSec->layout(), QStringLiteral("backEmfConstant"), QStringLiteral("反电势 Ke:"), QStringLiteral("V·s/rad"), true);
+                addCalcField(motSec, QStringLiteral("inductanceMh"), QStringLiteral("相电感 La:"), QStringLiteral("mH"));
+            addCalcField(motSec, QStringLiteral("torqueConstant"), QStringLiteral("转矩常数 Kt:"), QStringLiteral("N·m/A"), true);
+            addCalcField(motSec, QStringLiteral("backEmfConstant"), QStringLiteral("反电势 Ke:"), QStringLiteral("V·s/rad"), true);
             if (isEha)
-                addCalcField(motSec->layout(), QStringLiteral("rotorInertia"), QStringLiteral("转子惯量:"), QStringLiteral("kg·mm²"), true);
-            addCalcField(motSec->layout(), QStringLiteral("busVoltage"), QStringLiteral("母线电压:"), QStringLiteral("V"), true);
-            addCalcField(motSec->layout(), QStringLiteral("maxCurrent"), QStringLiteral("峰值限流:"), QStringLiteral("A"), true);
+                addCalcField(motSec, QStringLiteral("rotorInertia"), QStringLiteral("转子惯量:"), QStringLiteral("kg·mm²"), true);
+            addCalcField(motSec, QStringLiteral("busVoltage"), QStringLiteral("母线电压:"), QStringLiteral("V"), true);
+            addCalcField(motSec, QStringLiteral("maxCurrent"), QStringLiteral("峰值限流:"), QStringLiteral("A"), true);
 
             auto* ctrlSec = addSec(QStringLiteral("伺服控制与供电"));
             auto* modeCombo = new QComboBox(ctrlSec);
@@ -3126,36 +3080,28 @@ namespace MxMotionExt
             ctrlSec->addRow(new PanelLabel(QStringLiteral("控制模式:")), modeCombo);
             readers->insert("controlMode", [modeCombo] { return modeCombo->currentData().toString(); });
 
-            auto* invWrap = new QWidget(ctrlSec);
-            auto* invForm = new QFormLayout(invWrap); invForm->setContentsMargins(0, 0, 0, 0);
-            auto* invCombo = addRefCombo(invForm, QStringLiteral("inverterId"), QStringLiteral("inverters"), QStringLiteral("关联逆变器:"), QStringLiteral("未选择"));
-            addSchematicPickForCombo(invForm, invCombo, QStringLiteral("inverters"),
-                                     MotionOcc::MultiphysicsSchematicDialog::PickTarget::Inverter,
-                                     QStringLiteral("inverterId"), row.value("name").toString() + QStringLiteral(" · 关联伺服逆变器"));
-            ctrlSec->addRow(invWrap);
+            auto* invCombo = addRefCombo(ctrlSec, QStringLiteral("inverterId"), QStringLiteral("inverters"), QStringLiteral("关联逆变器:"), QStringLiteral("未选择"));
 
             PanelLabel* cmdLbl = nullptr;
-            auto cmdPair = addExprTableRow(ctrlSec->layout(), QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
+            auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
                                            QStringLiteral("目标行程:"), QStringLiteral("mm"), QStringLiteral("150"), &cmdLbl);
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec->layout(), QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"));
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"));
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"));
             if (!isEha)
-                addCalcField(ctrlSec->layout(), QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
 
-            const auto syncInt = [modeCombo, invWrap, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
+            const auto syncInt = [modeCombo, invCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
                 const QString m = modeCombo->currentData().toString();
                 const bool ext = (m == QLatin1String("ExternalInverter"));
-                invWrap->setVisible(ext);
-                cmdWrap->setVisible(!ext);
-                cmdLbl->setVisible(!ext);
                 if (m == QLatin1String("VoltageCommand")) { cmdLbl->setText(QStringLiteral("端电压指令:")); *unitPtr = QStringLiteral("V"); }
                 else if (m == QLatin1String("SpeedCommand")) { cmdLbl->setText(QStringLiteral("目标泵转速:")); *unitPtr = QStringLiteral("rpm"); }
                 else if (m == QLatin1String("VelocityServo")) { cmdLbl->setText(QStringLiteral("推杆速度:")); *unitPtr = QStringLiteral("mm/s"); }
                 else { cmdLbl->setText(QStringLiteral("目标行程:")); *unitPtr = QStringLiteral("mm"); }
                 if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
                     calc->setUnit(*unitPtr);
-                ctrlSec->refreshLayout();
+                ctrlSec->setRowVisible(invCombo, ext);
+                ctrlSec->setRowVisible(cmdWrap, !ext);
             };
             connect(modeCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncInt, commitLive] {
                 syncInt();
@@ -3195,8 +3141,6 @@ namespace MxMotionExt
             }
         };
 
-        *refreshMpSummary = refreshCheckAndSummary;
-
         *commitLive = [this, savedRow, readers, colCopy, eidCopy, refreshCheckAndSummary] {
             ModelData::mModelData* liveMd = nullptr;
             auto* liveRec = currentSyncedRecord(&liveMd);
@@ -3224,9 +3168,8 @@ namespace MxMotionExt
 
         for (auto* cb : m_bodyContainer->findChildren<QComboBox*>())
         {
-            cb->setMinimumContentsLength(8);
-            cb->setMinimumWidth(0);
-            cb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            const int effMin = qMax(cb->minimumWidth(), cb->minimumSizeHint().width());
+            cb->setMinimumWidth(qMin(50, effMin));
         }
     }
 
@@ -3698,5 +3641,11 @@ namespace MxMotionExt
             emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(tempPath);
             MotionPanelHub::instance()->openLoadImportPanel(tempPath);
         });
+
+        for (auto* cb : m_bodyContainer->findChildren<QComboBox*>())
+        {
+            const int effMin = qMax(cb->minimumWidth(), cb->minimumSizeHint().width());
+            cb->setMinimumWidth(qMin(50, effMin));
+        }
     }
 }

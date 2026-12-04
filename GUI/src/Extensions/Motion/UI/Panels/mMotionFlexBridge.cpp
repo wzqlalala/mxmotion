@@ -57,6 +57,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -655,6 +656,26 @@ namespace {
         return solidGeoIds;
     }
 
+    // 异步导入 STEP 后底座按分片 QTimer 向 MeshEntity::m_idToGSolid 注册实体；若在主线程立即触发剖分，等待其排空就绪。
+    void waitForMeshEntitySolidsReady(MeshEntity* entity, const std::set<int>& solidIds)
+    {
+        if (!entity || solidIds.empty() || !qApp || QThread::currentThread() != qApp->thread())
+            return;
+        auto allRegistered = [&]() {
+            for (int sid : solidIds) {
+                if (entity->m_idToGSolid.find(sid) == entity->m_idToGSolid.end() || !entity->m_idToGSolid[sid])
+                    return false;
+            }
+            return true;
+        };
+        if (allRegistered())
+            return;
+        QElapsedTimer waitTimer;
+        waitTimer.start();
+        while (!allRegistered() && waitTimer.elapsed() < 3000)
+            QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
+    }
+
     // 底座的几何网格代理可能保留了装配变换前的顶点分量，而边和面的求值在世界坐标系。
     // 用同一模型的 CAD 拓扑 ID 批量校准本次剖分的端点，含共用顶点及闭合曲线的接缝。
     bool synchronizeMeshVertexPositions(MeshEntity* entity, const std::set<int>& solidIds,
@@ -1030,6 +1051,7 @@ bool ensureTetraMesh(MechModelData::mModelData* modelData, const std::set<int>& 
     }
 
     MeshEntity* entity = meshData->getMeshEntity();
+    waitForMeshEntitySolidsReady(entity, solidGeoIds);
     emitLog(QString("  [柔性体] 自动生成体网格（目标尺寸 %1，体 %2 个）...").arg(elementSize).arg(solidGeoIds.size()));
     {
         if (!synchronizeMeshVertexPositions(entity, solidGeoIds, emitLog))
@@ -1149,6 +1171,7 @@ void ensureTetraMeshAsync(MechModelData::mModelData* modelData,
         }
     }
     MeshEntity* entity = meshData->getMeshEntity();
+    waitForMeshEntitySolidsReady(entity, solidGeoIds);
     emitLog(QString("  [柔性体] 后台多线程生成体网格（目标尺寸 %1 mm，几何体 %2 个）...")
                 .arg(elementSize).arg(solidGeoIds.size()));
     if (!synchronizeMeshVertexPositions(entity, solidGeoIds, emitLog)) {

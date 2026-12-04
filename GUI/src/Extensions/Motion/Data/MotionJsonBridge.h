@@ -24,6 +24,11 @@ namespace MxMotionExt
                                 MotionModelRecord& rec,
                                 QString* outWarning = nullptr);
 
+    // 针对底层几何/装配树升级导致部件 ID 偏移或部件名变为层级路径（如 Asm/Sub/Part）的场景，
+    // 按“精确名 -> 装配树叶节点名 -> 几何体积+质心不变量指纹”自动校验并修复刚体部件绑定
+    MX_EXT_MOTION_EXPORT bool reconcileAssemblyPartBindings(ModelData::mModelData* model,
+                                                            MotionModelRecord& rec);
+
     // 更新单个实体的扩展 JSON 字段（如静力平衡参数、斜齿轮角度、解析接触、执行器限幅、独立接口分组等）
     MX_EXT_MOTION_EXPORT void setRecordExtensionFields(ModelData::mModelData* model,
                                   MotionModelRecord& rec,

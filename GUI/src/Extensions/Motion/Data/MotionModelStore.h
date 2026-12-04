@@ -87,6 +87,9 @@ namespace MxMotionExt
         std::map<int, std::shared_ptr<MotionOcc::NativeMotionInput>> solvedInputs;
         std::map<int, MotionOcc::RigidFlexResult> inspectedModes;
         QMap<QString, QByteArray> embeddedAssets;
+        QString sourceCadFilePath;
+        QString lastProjectOrJsonPath;
+        bool pendingCompanionMount = false;
 
         MX_EXT_MOTION_EXPORT void clearAll();
         MX_EXT_MOTION_EXPORT bool hasAnyData() const;
@@ -136,6 +139,7 @@ namespace MxMotionExt
 
         MX_EXT_MOTION_EXPORT MotionModelRecord& record(int modelID);
         MotionModelRecord& ensure(int modelID) { return record(modelID); }
+        MotionModelRecord& ensure(ModelData::mModelData* model) { return record(model ? model->getModelDataID() : 0); }
         MX_EXT_MOTION_EXPORT MotionModelRecord* findRecord(int modelID);
         MX_EXT_MOTION_EXPORT const MotionModelRecord* findRecord(int modelID) const;
 
@@ -145,6 +149,23 @@ namespace MxMotionExt
 
         MX_EXT_MOTION_EXPORT QByteArray serializeModel(int modelID) const;
         MX_EXT_MOTION_EXPORT void deserializeModel(int modelID, const QByteArray& payload);
+
+        // 校验/重绑装配树升级后的部件 ID，并自动挂载同目录伴生结果文件 (*.mxmres)
+        MX_EXT_MOTION_EXPORT bool mountCompanionResultsAndRebind(int modelID,
+                                                                 const QString& projectOrJsonPath = {},
+                                                                 QVector<int>* outLoadedScenarioIds = nullptr);
+
+        MX_EXT_MOTION_EXPORT static QString resolveSourceCadPath(const MotionModelRecord& rec);
+        MX_EXT_MOTION_EXPORT static bool exportModelStepSync(ModelData::mModelData* md,
+                                                             const QString& dstStepPath,
+                                                             int maxFaces = -1,
+                                                             int timeoutMs = 15000);
+        MX_EXT_MOTION_EXPORT static void prepareCompanionCadReference(ModelData::mModelData* md,
+                                                                      MotionModelRecord& rec,
+                                                                      const QString& targetJsonOrMxcaePath,
+                                                                      bool portableCopyOrExport);
+        MX_EXT_MOTION_EXPORT static QString resolveRealPath(const QString& rawPath);
+        MX_EXT_MOTION_EXPORT static void normalizeApplicationWorkingDirectories();
 
     private:
         MotionModelStore() = default;

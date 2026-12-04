@@ -70,13 +70,13 @@ namespace MechMotionData {
         friend QDataStream& operator<<(QDataStream& out, mMotionBody& mgr);
 
     private:
-        int m_id;                       ///< 运动体全局唯一ID
+        int m_id = -1;                  ///< 运动体全局唯一ID
         QString m_name;                 ///< 运动体名称
 
-        bool m_isCustomMassProps;   ///< 是否为用户自定义质量属性 (false: 自动计算, true: 自定义)
+        bool m_isCustomMassProps = false; ///< 是否为用户自定义质量属性 (false: 自动计算, true: 自定义)
 
-        bool m_isFixed;                 ///< 是否固定到大地 (Fixed to ground)
-        double m_mass;                  ///< 质量 (Mass)
+        bool m_isFixed = false;         ///< 是否固定到大地 (Fixed to ground)
+        double m_mass = 0.0;            ///< 质量 (Mass)
         QVector<double> m_inertia;      ///< 转动惯量 (Moments of inertia)
         QVector3D m_centerOfMass;   ///< 质心坐标 (Center of Mass)
         QVector3D m_initialVel;     ///< 初始线速度（全局系，默认 0）

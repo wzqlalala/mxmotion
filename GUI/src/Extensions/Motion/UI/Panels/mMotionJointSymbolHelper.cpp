@@ -40,6 +40,8 @@ namespace MechMainWindow
         {
             static const char* const kPrefixes[] = {
                 "motionJoint_",
+                "motionDrive_",
+                "motionGravity_",
                 "motionCoupling_",
                 "motionSpring_",
                 "vectorForce_",
@@ -65,6 +67,118 @@ namespace MechMainWindow
                 std::clamp(c.y() * scale, 0.0f, 1.0f),
                 std::clamp(c.z() * scale, 0.0f, 1.0f),
                 alpha);
+        }
+
+        // 在 tipPos 处沿 dirUnit 方向绘制 3D 圆锥箭头（含线框与三角面片，正交基 ortho1/ortho2 均与 dirUnit 垂直）
+        void append3DConeArrowHead(
+            QVector<QVector3D>& points,
+            std::vector<unsigned int>& lineIdx,
+            std::vector<unsigned int>& faceIdx,
+            const QVector3D& tipPos,
+            const QVector3D& dirUnit,
+            const QVector3D& ortho1,
+            const QVector3D& ortho2,
+            float headLen,
+            float headRadius,
+            int segments = 8)
+        {
+            const QVector3D baseCenter = tipPos - dirUnit * headLen;
+            const unsigned int tipIdx = static_cast<unsigned int>(points.size());
+            points.append(tipPos);
+
+            const unsigned int rimBase = static_cast<unsigned int>(points.size());
+            for (int i = 0; i < segments; ++i)
+            {
+                const float ang = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segments);
+                points.append(baseCenter + ortho1 * (headRadius * std::cos(ang)) + ortho2 * (headRadius * std::sin(ang)));
+            }
+
+            for (int i = 0; i < segments; ++i)
+            {
+                const unsigned int curr = rimBase + static_cast<unsigned int>(i);
+                const unsigned int next = rimBase + static_cast<unsigned int>((i + 1) % segments);
+                lineIdx.push_back(curr);
+                lineIdx.push_back(next);
+                if (i % 2 == 0)
+                {
+                    lineIdx.push_back(tipIdx);
+                    lineIdx.push_back(curr);
+                }
+                faceIdx.push_back(tipIdx);
+                faceIdx.push_back(curr);
+                faceIdx.push_back(next);
+            }
+        }
+
+        // 绘制严格遵循右手螺旋定则（u × v = +nAxis）的旋转正方向圆弧箭头：
+        // 求解器中动作体(1)相对基本体(2)绕 +nAxis 正向旋转对应参数角 theta 增大，
+        // 圆弧切向 t(theta) = -u*sin(theta) + v*cos(theta) = nAxis × r(theta)。
+        void appendRightHandRotationArcArrow(
+            QVector<QVector3D>& points,
+            std::vector<unsigned int>& lineIdx,
+            std::vector<unsigned int>& faceIdx,
+            const QVector3D& arcCenter,
+            const QVector3D& nAxis,
+            const QVector3D& u,
+            const QVector3D& v,
+            float radius,
+            float headLen,
+            float headRadius,
+            int arcSegments = 28)
+        {
+            const float startDeg = 25.0f;
+            const float endDeg = 310.0f;
+            const float startRad = startDeg * PI / 180.0f;
+            const float endRad = endDeg * PI / 180.0f;
+
+            // 起点短刻度线，方便从任意视角辨识圆弧起止
+            const QVector3D rStart = u * std::cos(startRad) + v * std::sin(startRad);
+            const unsigned int tickIdx = static_cast<unsigned int>(points.size());
+            points.append(arcCenter + rStart * (radius * 0.88f));
+            points.append(arcCenter + rStart * (radius * 1.12f));
+            lineIdx.push_back(tickIdx);
+            lineIdx.push_back(tickIdx + 1);
+
+            const unsigned int arcBase = static_cast<unsigned int>(points.size());
+            for (int i = 0; i <= arcSegments; ++i)
+            {
+                const float t = static_cast<float>(i) / static_cast<float>(arcSegments);
+                const float theta = startRad + (endRad - startRad) * t;
+                points.append(arcCenter + u * (radius * std::cos(theta)) + v * (radius * std::sin(theta)));
+                if (i > 0)
+                {
+                    lineIdx.push_back(arcBase + static_cast<unsigned int>(i - 1));
+                    lineIdx.push_back(arcBase + static_cast<unsigned int>(i));
+                }
+            }
+
+            const QVector3D rEnd = (u * std::cos(endRad) + v * std::sin(endRad)).normalized();
+            const QVector3D tEnd = QVector3D::crossProduct(nAxis, rEnd).normalized();
+            const QVector3D endPt = arcCenter + rEnd * radius;
+            append3DConeArrowHead(points, lineIdx, faceIdx,
+                endPt + tEnd * (headLen * 0.75f), tEnd, rEnd, nAxis, headLen, headRadius);
+        }
+
+        QVector3D computeModelAnchorCenter(mxr::CCSMRendWidget* rendWidget)
+        {
+            if (!rendWidget)
+            {
+                if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                    rendWidget = vm->getPreRenderWidget();
+            }
+            if (!rendWidget)
+                return QVector3D(0.0f, 0.0f, 0.0f);
+
+            // 优先使用 O(1) 视图缓存包围盒，避免在大装配体上调用 getPartAABB(true) 遍历全部网格顶点引发卡顿
+            mxr::AABB viewAABB = rendWidget->getAABBOfView();
+            if (viewAABB.valid() && (viewAABB.maxEdge - viewAABB.minEdge).lengthSquared() > 1e-8f)
+                return (viewAABB.minEdge + viewAABB.maxEdge) * 0.5f;
+
+            mxr::AABB partAABB = rendWidget->getPartAABB(true);
+            if (partAABB.valid() && (partAABB.maxEdge - partAABB.minEdge).lengthSquared() > 1e-8f)
+                return (partAABB.minEdge + partAABB.maxEdge) * 0.5f;
+
+            return QVector3D(0.0f, 0.0f, 0.0f);
         }
     }
 
@@ -314,6 +428,206 @@ namespace MechMainWindow
         syncVisibleMotionSymbolsToViewport(nullptr);
     }
 
+    void mMotionJointSymbolHelper::createOrUpdateDriveSymbol(
+        mxr::mSymbolController* symbolController,
+        int driveId,
+        bool isRotation,
+        const QVector3D& origin,
+        const QVector3D& axis,
+        mxr::CCSMRendWidget* rendWidget)
+    {
+        if (!symbolController || driveId < 0)
+            return;
+
+        QVector3D nAxis = axis;
+        if (nAxis.lengthSquared() < 1e-12f)
+            nAxis = QVector3D(0.0f, 0.0f, 1.0f);
+        else
+            nAxis.normalize();
+
+        QVector3D u, v;
+        buildOrthonormalBasis(nAxis, u, v);
+
+        const float sceneScale = computeSceneScale(rendWidget);
+        const QString symbolName = QStringLiteral("motionDrive_%1").arg(driveId);
+        symbolController->deleteSymbol({ symbolName });
+
+        QVector<QVector3D> points;
+        std::vector<unsigned int> lineIdx;
+        std::vector<unsigned int> faceIdx;
+        auto addLine = [&points, &lineIdx](const QVector3D& a, const QVector3D& b) {
+            const unsigned int i0 = static_cast<unsigned int>(points.size());
+            points.append(a);
+            points.append(b);
+            lineIdx.push_back(i0);
+            lineIdx.push_back(i0 + 1);
+        };
+
+        if (isRotation)
+        {
+            // 旋转驱动：+axis 正向旋转轴箭头 + 外圈醒目的右手螺旋正向旋转圆弧箭头
+            const QVector3D axisEnd = origin + nAxis * (sceneScale * 1.45f);
+            addLine(origin - nAxis * (sceneScale * 0.25f), axisEnd);
+            append3DConeArrowHead(points, lineIdx, faceIdx,
+                axisEnd + nAxis * (sceneScale * 0.30f), nAxis, u, v,
+                sceneScale * 0.30f, sceneScale * 0.115f);
+
+            const QVector3D arcCenter = origin + nAxis * (sceneScale * 1.02f);
+            appendRightHandRotationArcArrow(points, lineIdx, faceIdx,
+                arcCenter, nAxis, u, v,
+                sceneScale * 0.72f, sceneScale * 0.28f, sceneScale * 0.105f, 32);
+        }
+        else
+        {
+            // 平动驱动：原点十字刻度 + 沿 +axis 正向平动箭头
+            const float tickR = sceneScale * 0.22f;
+            addLine(origin - u * tickR, origin + u * tickR);
+            addLine(origin - v * tickR, origin + v * tickR);
+            const QVector3D shaftEnd = origin + nAxis * (sceneScale * 1.55f);
+            addLine(origin - nAxis * (sceneScale * 0.30f), shaftEnd);
+            append3DConeArrowHead(points, lineIdx, faceIdx,
+                shaftEnd + nAxis * (sceneScale * 0.34f), nAxis, u, v,
+                sceneScale * 0.34f, sceneScale * 0.13f);
+        }
+
+        auto symbol = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolName);
+        symbol->_vexter = points;
+        symbol->_lineIndex = lineIdx;
+        symbol->_faceIndex = faceIdx;
+        symbol->_lineColor = QVector3D(0, 120, 255);
+        symbol->_faceColor = QVector3D(0, 120, 255);
+        symbol->_lineIsFixedPixel = false;
+        symbol->_lineDepthState = false;
+        symbol->_faceIsFixedPixel = false;
+        symbol->_faceDepthState = false;
+        symbol->_showState = true;
+        symbolController->createSymbol(symbol);
+        symbolController->UpdateAllSymbol();
+        syncVisibleMotionSymbolsToViewport(rendWidget);
+    }
+
+    void mMotionJointSymbolHelper::clearDriveSymbol(
+        mxr::mSymbolController* symbolController,
+        int driveId,
+        mxr::CCSMRendWidget* rendWidget)
+    {
+        if (!symbolController || driveId < 0)
+            return;
+        const QString symbolName = QStringLiteral("motionDrive_%1").arg(driveId);
+        if (symbolController->isExistSymbol(symbolName))
+        {
+            symbolController->deleteSymbol({ symbolName });
+            symbolController->UpdateAllSymbol();
+            syncVisibleMotionSymbolsToViewport(rendWidget);
+        }
+    }
+
+    void mMotionJointSymbolHelper::createOrUpdateGravitySymbol(
+        mxr::mSymbolController* symbolController,
+        int scenarioId,
+        const QVector3D& gravityVec,
+        mxr::CCSMRendWidget* rendWidget)
+    {
+        if (!symbolController || scenarioId < 0)
+            return;
+
+        const QString symbolName = QStringLiteral("motionGravity_%1").arg(scenarioId);
+        if (gravityVec.lengthSquared() <= 1e-12f)
+        {
+            clearGravitySymbol(symbolController, scenarioId, rendWidget);
+            return;
+        }
+
+        const QVector3D gDir = gravityVec.normalized();
+        QVector3D u, v;
+        buildOrthonormalBasis(gDir, u, v);
+
+        const float sceneScale = computeSceneScale(rendWidget);
+        const QVector3D anchor = computeModelAnchorCenter(rendWidget);
+
+        symbolController->deleteSymbol({ symbolName });
+
+        QVector<QVector3D> points;
+        std::vector<unsigned int> lineIdx;
+        std::vector<unsigned int> faceIdx;
+        auto addLine = [&points, &lineIdx](const QVector3D& a, const QVector3D& b) {
+            const unsigned int i0 = static_cast<unsigned int>(points.size());
+            points.append(a);
+            points.append(b);
+            lineIdx.push_back(i0);
+            lineIdx.push_back(i0 + 1);
+        };
+        auto addCircleOnBasis = [&](const QVector3D& c, const QVector3D& e1, const QVector3D& e2, float r, int segs = 20) {
+            const unsigned int base = static_cast<unsigned int>(points.size());
+            for (int i = 0; i < segs; ++i)
+            {
+                const float ang = 2.0f * PI * static_cast<float>(i) / static_cast<float>(segs);
+                points.append(c + e1 * (r * std::cos(ang)) + e2 * (r * std::sin(ang)));
+            }
+            for (int i = 0; i < segs; ++i)
+            {
+                lineIdx.push_back(base + static_cast<unsigned int>(i));
+                lineIdx.push_back(base + static_cast<unsigned int>((i + 1) % segs));
+            }
+        };
+
+        // 尾部质心球环 + 沿重力加速度正方向 gDir 的立体箭头 + "g" 标注
+        const QVector3D tailPos = anchor - gDir * (sceneScale * 0.55f);
+        const QVector3D shaftEnd = anchor + gDir * (sceneScale * 1.45f);
+        const QVector3D tipPos = shaftEnd + gDir * (sceneScale * 0.42f);
+        const float ballR = sceneScale * 0.14f;
+        addCircleOnBasis(tailPos, u, v, ballR);
+        addCircleOnBasis(tailPos, u, gDir, ballR);
+        addCircleOnBasis(tailPos, v, gDir, ballR);
+
+        addLine(tailPos + gDir * ballR, shaftEnd);
+        append3DConeArrowHead(points, lineIdx, faceIdx,
+            tipPos, gDir, u, v,
+            sceneScale * 0.42f, sceneScale * 0.165f, 10);
+
+        // 用轻量三维线段绘制 "G" 矢量标识，避免设置 _txt_pos 触发 16MB 思源字体同步光栅化卡顿（对齐其余 17 类运动符号）
+        const QVector3D gCenter = tipPos + u * (sceneScale * 0.34f);
+        const float gw = sceneScale * 0.11f;
+        const float gh = sceneScale * 0.15f;
+        addLine(gCenter + u * gw - gDir * (gh * 0.65f), gCenter - u * (gw * 0.7f) - gDir * gh);
+        addLine(gCenter - u * (gw * 0.7f) - gDir * gh, gCenter - u * gw);
+        addLine(gCenter - u * gw, gCenter - u * (gw * 0.7f) + gDir * gh);
+        addLine(gCenter - u * (gw * 0.7f) + gDir * gh, gCenter + u * gw + gDir * gh);
+        addLine(gCenter + u * gw + gDir * gh, gCenter + u * gw + gDir * (gh * 0.1f));
+        addLine(gCenter + u * gw + gDir * (gh * 0.1f), gCenter + gDir * (gh * 0.1f));
+
+        auto symbol = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolName);
+        symbol->_vexter = points;
+        symbol->_lineIndex = lineIdx;
+        symbol->_faceIndex = faceIdx;
+        symbol->_lineColor = QVector3D(230, 95, 0);
+        symbol->_faceColor = QVector3D(230, 95, 0);
+        symbol->_lineIsFixedPixel = false;
+        symbol->_lineDepthState = false;
+        symbol->_faceIsFixedPixel = false;
+        symbol->_faceDepthState = false;
+        symbol->_showState = true;
+        symbolController->createSymbol(symbol);
+        symbolController->UpdateAllSymbol();
+        syncVisibleMotionSymbolsToViewport(rendWidget);
+    }
+
+    void mMotionJointSymbolHelper::clearGravitySymbol(
+        mxr::mSymbolController* symbolController,
+        int scenarioId,
+        mxr::CCSMRendWidget* rendWidget)
+    {
+        if (!symbolController || scenarioId < 0)
+            return;
+        const QString symbolName = QStringLiteral("motionGravity_%1").arg(scenarioId);
+        if (symbolController->isExistSymbol(symbolName))
+        {
+            symbolController->deleteSymbol({ symbolName });
+            symbolController->UpdateAllSymbol();
+            syncVisibleMotionSymbolsToViewport(rendWidget);
+        }
+    }
+
     void mMotionJointSymbolHelper::ensureJointSymbolByData(mxr::mSymbolController* symbolController,
         MechMotionData::mMotionJointBase* jointData,
         mxr::CCSMRendWidget* rendWidget)
@@ -431,8 +745,7 @@ namespace MechMainWindow
 
         QVector<QVector3D> points;
         std::vector<unsigned int> lineIdx;
-
-        // 辅助闭包：快速添加线段
+        std::vector<unsigned int> faceIdx;
         auto addLine = [&points, &lineIdx](const QVector3D& a, const QVector3D& b)
             {
                 unsigned int i0 = static_cast<unsigned int>(points.size());
@@ -573,8 +886,7 @@ namespace MechMainWindow
 
         QVector<QVector3D> points;
         std::vector<unsigned int> lineIdx;
-
-        // 辅助闭包：快速添加线段
+        std::vector<unsigned int> faceIdx;
         auto addLine = [&points, &lineIdx](const QVector3D& a, const QVector3D& b) {
             unsigned int i0 = static_cast<unsigned int>(points.size());
             points.append(a);
@@ -628,10 +940,19 @@ namespace MechMainWindow
         addLine(topOut + v * rOut, botOut + v * rOut);
         addLine(topOut - v * rOut, botOut - v * rOut);
 
+        // +axis 正向平动箭头 + 绕 +axis 右手螺旋正向旋转圆弧箭头（严格对齐求解器柱面副正方向）
+        append3DConeArrowHead(points, lineIdx, faceIdx,
+            origin + nAxis * (axisHalfL + sceneScale * 0.24f), nAxis, u, v,
+            sceneScale * 0.24f, sceneScale * 0.09f);
+        appendRightHandRotationArcArrow(points, lineIdx, faceIdx,
+            topOut + nAxis * (sceneScale * 0.14f), nAxis, u, v,
+            rOut * 1.25f, sceneScale * 0.20f, sceneScale * 0.08f);
+
         // 6. 数据装填与渲染设置
         auto symbol = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolName);
         symbol->_vexter = points;
         symbol->_lineIndex = lineIdx;
+        symbol->_faceIndex = faceIdx;
 
         // 保持统一工程黄褐色
         symbol->_lineColor = QVector3D(153, 115, 0);
@@ -710,10 +1031,25 @@ namespace MechMainWindow
             lineIdx.push_back(botBase + i);
         }
 
+        // +axis 正向平动指示轴与圆锥箭头（动作体相对基本体沿 +axis 滑动为正）
+        std::vector<unsigned int> faceIdx;
+        {
+            const unsigned int shaftIdx = static_cast<unsigned int>(points.size());
+            const QVector3D shaftEnd = topCenter + nAxis * (sceneScale * 0.36f);
+            points.append(botCenter - nAxis * (sceneScale * 0.20f));
+            points.append(shaftEnd);
+            lineIdx.push_back(shaftIdx);
+            lineIdx.push_back(shaftIdx + 1);
+            append3DConeArrowHead(points, lineIdx, faceIdx,
+                shaftEnd + nAxis * (sceneScale * 0.24f), nAxis, u, v,
+                sceneScale * 0.24f, sceneScale * 0.095f);
+        }
+
         // 6. 数据装填与渲染设置
         auto symbol = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolName);
         symbol->_vexter = points;
         symbol->_lineIndex = lineIdx;
+        symbol->_faceIndex = faceIdx;
 
         // 保持统一黄褐色
         symbol->_lineColor = QVector3D(153, 115, 0);
@@ -813,10 +1149,20 @@ namespace MechMainWindow
         addLine(origin - nAxis * halfH - u * R, origin + nAxis * halfH - u * R);
         addLine(origin - nAxis * halfH + u * R, origin + nAxis * halfH + u * R);
 
+        // +axis 正向轴箭头 + 绕 +axis 右手螺旋正向旋转圆弧箭头
+        std::vector<unsigned int> faceIdx;
+        append3DConeArrowHead(points, lineIdx, faceIdx,
+            origin + nAxis * (halfH * 1.2f + sceneScale * 0.24f), nAxis, u, v,
+            sceneScale * 0.24f, sceneScale * 0.09f);
+        appendRightHandRotationArcArrow(points, lineIdx, faceIdx,
+            origin + nAxis * (halfH * 1.06f), nAxis, u, v,
+            R * 1.32f, sceneScale * 0.20f, sceneScale * 0.08f);
+
         // 7. 数据装填与渲染设置
         auto symbol = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolName);
         symbol->_vexter = points;
         symbol->_lineIndex = lineIdx;
+        symbol->_faceIndex = faceIdx;
 
         // 统一工程褐黄色
         symbol->_lineColor = QVector3D(153, 115, 0);
@@ -898,10 +1244,32 @@ namespace MechMainWindow
             lineIdx.push_back(bIdx);
         }
 
+        // 5.5 中心 +axis 轴向箭头 + 右手定则正向旋转圆弧箭头：
+        // 与求解器严格一致：动作体(1)相对基本体(2)绕 +axis 右手螺旋方向为角度/角速度/力矩/限位正方向
+        std::vector<unsigned int> faceIdx;
+        {
+            const unsigned int shaftIdx = static_cast<unsigned int>(points.size());
+            const QVector3D shaftStart = botCenter - nAxis * (sceneScale * 0.22f);
+            const QVector3D shaftEnd = topCenter + nAxis * (sceneScale * 0.42f);
+            points.append(shaftStart);
+            points.append(shaftEnd);
+            lineIdx.push_back(shaftIdx);
+            lineIdx.push_back(shaftIdx + 1);
+
+            append3DConeArrowHead(points, lineIdx, faceIdx,
+                shaftEnd + nAxis * (sceneScale * 0.25f), nAxis, u, v,
+                sceneScale * 0.25f, sceneScale * 0.095f);
+
+            appendRightHandRotationArcArrow(points, lineIdx, faceIdx,
+                topCenter + nAxis * (sceneScale * 0.14f), nAxis, u, v,
+                R * 1.28f, sceneScale * 0.22f, sceneScale * 0.085f);
+        }
+
         // 6. 数据装填与渲染设置
         auto symbol = symbolController->getOrCreateSymbolData<UniversalSymbolFont>(symbolName);
         symbol->_vexter = points;
         symbol->_lineIndex = lineIdx;
+        symbol->_faceIndex = faceIdx;
 
         // 保持与之前统一的工程制图黄褐色
         symbol->_lineColor = QVector3D(153, 115, 0);

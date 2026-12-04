@@ -81,9 +81,19 @@ namespace MechMainWindow
         */
         void onStartSolve(int scenarioId);
 
+        /*
+        * 切换当前编辑方案的分析类型 ("Dynamic" / "QuasiStatic" / "Static" / "PreloadedDynamics")
+        */
+        void setAnalysisType(const QString& analysisType);
+        QString analysisType() const;
+        int currentScenarioId() const;
+
 	private:
 
         void updateUIFromData();
+        void applyAnalysisTypeUiState(const QString& analysisType);
+        void updateGravitySymbol();
+        void clearGravitySymbol();
 
 		// 求解完成后把结果落盘成文件（平台上报 resultFiles 用）。
 		// 返回结果文件绝对路径，失败返回空串。
@@ -110,13 +120,20 @@ namespace MechMainWindow
 
 		//真正的方案数据
         MechMotionData::mMotionScenario* m_motionScenarioData;
+        int m_lastGravitySymbolId = -1;
 
 		//总布局
 		QVBoxLayout* m_mainLayout;
 
         // ==================== 界面控件 ====================
 
+        // 1. 分析类型 (动力学 / 准静态分析 / 静力平衡 / 预载后动力学)
+        FoldSection* m_foldAnalysisType = nullptr;
+        QComboBox* m_cmbAnalysisType = nullptr;
+        QLabel* m_lblAnalysisHint = nullptr;
+
         // 2. 时间控制
+        FoldSection* m_foldTime = nullptr;
         MxFunctions::mCalcLineEdit* m_spbEndTime; ///< 仿真总时间
         MxFunctions::mCalcLineEdit* m_spbStepSize; ///< 积分步长
         QLabel* m_lblTotalSteps;         ///< 动态显示总步数 (纯UI展示，不存入数据)
@@ -131,6 +148,8 @@ namespace MechMainWindow
 
 		
        // ==================== 求解模式设置 ====================
+        FoldSection* m_foldPreset = nullptr;
+        FoldSection* m_foldSolver = nullptr;
         QCheckBox* m_chkUsePreset;       ///< 使用预设开关
         QLabel* m_lblPresetMode;         ///< 预设模式标签
         QComboBox* m_cmbPresetMode;      ///< 预设模式下拉框 (FAST/CONTACT/ROBUST/HIGH_PRECISION)

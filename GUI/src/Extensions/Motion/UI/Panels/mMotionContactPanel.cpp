@@ -1,6 +1,8 @@
 #include "mMotionContactPanel.h"
+#include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
+#include "MotionVelocityCurveForce.h"
 #include "MotionWorkbenchSignals.h"
 #include "mMotionRefMap.h"
 #include "mGlobalSignals.h"
@@ -34,6 +36,7 @@
 #include <QLabel>
 #include <QCheckBox>
 #include <QHBoxLayout>
+#include <QTimer>
 #include <QVBoxLayout>
 using namespace MechPreData;
 using namespace MechMotionData;
@@ -78,18 +81,22 @@ namespace MechMainWindow
         FoldSection* foldBodies = new FoldSection("接触对象", this);
 
         m_cmbActionBody = new QComboBox();
+        MxMotionExt::makeComboCompactShrinkable(m_cmbActionBody, 4);
         foldBodies->addRow(new PanelLabel("动作体:"), m_cmbActionBody);
 
         m_cmbBaseBody = new QComboBox();
+        MxMotionExt::makeComboCompactShrinkable(m_cmbBaseBody, 4);
         foldBodies->addRow(new PanelLabel("基本体:"), m_cmbBaseBody);
 
         // 接触几何处理：凸包高效稳定（默认）；精确网格用于平面/薄片等退化几何（凸包会失稳）
         m_cmbActionGeometry = new QComboBox();
         m_cmbActionGeometry->addItems({ "凸包", "精确网格" });
+        MxMotionExt::makeComboCompactShrinkable(m_cmbActionGeometry, 4);
         foldBodies->addRow(new PanelLabel("动作体几何:"), m_cmbActionGeometry);
 
         m_cmbBaseGeometry = new QComboBox();
         m_cmbBaseGeometry->addItems({ "凸包", "精确网格" });
+        MxMotionExt::makeComboCompactShrinkable(m_cmbBaseGeometry, 4);
         foldBodies->addRow(new PanelLabel("基本体几何:"), m_cmbBaseGeometry);
 
         m_mainLayout->addWidget(foldBodies);
@@ -104,7 +111,7 @@ namespace MechMainWindow
 
         m_spbForceExponent = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbForceExponent->setExpression("1.5");
-        // IMPACT 力律指数（NX/Adams 语义）：法向力 F = K*δ^指数 - 阻尼项；默认 Hertz 指数 1.5
+        // IMPACT 力律指数：法向力 F = K*δ^指数 - 阻尼项；默认 Hertz 指数 1.5
         m_spbForceExponent->setToolTip(QStringLiteral("IMPACT 法向力指数：F = K·δ^n，默认 Hertz 接触指数 1.5"));
         foldParams->addRow(new PanelLabel("力指数:"), m_spbForceExponent);
 
@@ -116,12 +123,93 @@ namespace MechMainWindow
         m_spbPenetrationDepth = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbPenetrationDepth->setExpression("0.1");
         m_spbPenetrationDepth->setUnit(QStringLiteral("mm"));
-        // 最大穿透深度（NX/Adams IMPACT 语义）：阻尼达到全值的穿透深度
         m_spbPenetrationDepth->setToolTip(QStringLiteral(
             "阻尼达到全值的穿透深度（IMPACT 接触阻尼过渡深度），非零力死区；默认 0.1 mm"));
         foldParams->addRow(new PanelLabel("穿透深度:"), m_spbPenetrationDepth);
 
         m_mainLayout->addWidget(foldParams);
+
+        // ==================== 3.5 前处理支撑刚度/阻尼曲线层 ====================
+        m_foldContactCurve = new FoldSection("前处理支撑刚度/阻尼曲线", this);
+        m_chkEnableContactCurve = new QCheckBox("启用前处理刚度/阻尼关系曲线", m_foldContactCurve);
+        m_chkEnableContactCurve->setToolTip(QStringLiteral(
+            "在前处理中直接定义落球/冲击接触的速度—支撑刚度曲线 K(v)、非线性穿透刚度曲线 Fs(δ)、速度—阻尼曲线 C(v) 或恢复系数曲线 e(v)；"
+            "不勾选时完全沿用默认常数刚度阻尼，零额外开销"));
+        m_foldContactCurve->addRow(m_chkEnableContactCurve);
+
+        m_contactCurveBody = new QWidget(m_foldContactCurve);
+        auto* curveBodyLay = new QVBoxLayout(m_contactCurveBody);
+        curveBodyLay->setContentsMargins(0, 2, 0, 2);
+        curveBodyLay->setSpacing(6);
+
+        m_chkLatchImpactSpeed = new QCheckBox("单次碰撞锁存接触初速度 v_imp", m_contactCurveBody);
+        m_chkLatchImpactSpeed->setChecked(true);
+        m_chkLatchImpactSpeed->setToolTip(QStringLiteral(
+            "勾选后在每次碰撞接触瞬间锁存法向冲击初速度 v_imp，保证最大压缩点（瞬时速度=0）刚度不退化、回弹能量守恒，脱离后自动复位"));
+        curveBodyLay->addWidget(m_chkLatchImpactSpeed);
+
+        auto* stiffModeRow = new QHBoxLayout();
+        stiffModeRow->setContentsMargins(0, 0, 0, 0);
+        stiffModeRow->setSpacing(4);
+        auto* lblStiffMode = new PanelLabel("刚度本构:", m_contactCurveBody);
+        m_cmbContactStiffMode = new QComboBox(m_contactCurveBody);
+        m_cmbContactStiffMode->addItem(
+            QStringLiteral("基础常数刚度 K·δ^n"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::BaseConstant));
+        m_cmbContactStiffMode->addItem(
+            QStringLiteral("弹力—穿透深度 Fs(δ)"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::ForceVsPenetration));
+        m_cmbContactStiffMode->addItem(
+            QStringLiteral("冲击速度—刚度 K(v)"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::StiffnessVsImpactSpeed));
+        m_cmbContactStiffMode->setCurrentIndex(2);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbContactStiffMode, 4);
+        stiffModeRow->addWidget(lblStiffMode, 0);
+        stiffModeRow->addWidget(m_cmbContactStiffMode, 1);
+        curveBodyLay->addLayout(stiffModeRow);
+
+        m_contactStiffCurveEditor = new MxMotionExt::VelocityCurveMiniEditorWidget(
+            QStringLiteral("冲击速度—刚度 K(v)"),
+            QStringLiteral("冲击速度 (mm/s)"),
+            QStringLiteral("刚度 (N/mm^n)"),
+            MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactStiffnessVsSpeed,
+            m_contactCurveBody);
+        curveBodyLay->addWidget(m_contactStiffCurveEditor);
+
+        auto* dampModeRow = new QHBoxLayout();
+        dampModeRow->setContentsMargins(0, 2, 0, 0);
+        dampModeRow->setSpacing(4);
+        auto* lblDampMode = new PanelLabel("阻尼本构:", m_contactCurveBody);
+        m_cmbContactDampMode = new QComboBox(m_contactCurveBody);
+        m_cmbContactDampMode->addItem(
+            QStringLiteral("基础常数材料阻尼"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::DampingMode::BaseConstant));
+        m_cmbContactDampMode->addItem(
+            QStringLiteral("冲击速度—阻尼 C(v)"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::DampingMode::DampingCoeffVsSpeed));
+        m_cmbContactDampMode->addItem(
+            QStringLiteral("阻尼力—穿透速度 Fd(v)"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::DampingMode::DampingForceVsSpeed));
+        m_cmbContactDampMode->addItem(
+            QStringLiteral("恢复系数—冲击速度 e(v)"),
+            static_cast<int>(MxMotionExt::ContactVelocityCurveLaw::DampingMode::RestitutionVsSpeed));
+        m_cmbContactDampMode->setCurrentIndex(1);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbContactDampMode, 4);
+        dampModeRow->addWidget(lblDampMode, 0);
+        dampModeRow->addWidget(m_cmbContactDampMode, 1);
+        curveBodyLay->addLayout(dampModeRow);
+
+        m_contactDampCurveEditor = new MxMotionExt::VelocityCurveMiniEditorWidget(
+            QStringLiteral("速度—阻尼系数 C(v)"),
+            QStringLiteral("冲击速度 (mm/s)"),
+            QStringLiteral("阻尼 (N·s/mm)"),
+            MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactDampingCoeffVsSpeed,
+            m_contactCurveBody);
+        curveBodyLay->addWidget(m_contactDampCurveEditor);
+
+        m_contactCurveBody->setVisible(false);
+        m_foldContactCurve->addRow(m_contactCurveBody);
+        m_mainLayout->addWidget(m_foldContactCurve);
 
         // ==================== 4. 摩擦参数层 ====================
         FoldSection* foldFriction = new FoldSection("库仑摩擦", this);
@@ -299,6 +387,35 @@ namespace MechMainWindow
         connect(m_spbBaseMaxFacet, &QLineEdit::editingFinished, this, [this]() {
             if (m_motionContactData) m_motionContactData->setBaseMaxFacetSize(MxMotionExt::evalMotionCalcOrDefault(m_spbBaseMaxFacet, m_motionContactData->getBaseMaxFacetSize()));
             });
+
+        // 9. 前处理支撑刚度/阻尼曲线同步
+        connect(m_chkEnableContactCurve, &QCheckBox::toggled, this, [this](bool) {
+            updateContactCurveUiState();
+            if (!m_loadingContactCurve)
+                syncContactCurveLawToRecord();
+        });
+        connect(m_chkLatchImpactSpeed, &QCheckBox::toggled, this, [this](bool) {
+            if (!m_loadingContactCurve)
+                syncContactCurveLawToRecord();
+        });
+        connect(m_cmbContactStiffMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            updateContactCurveUiState();
+            if (!m_loadingContactCurve)
+                syncContactCurveLawToRecord();
+        });
+        connect(m_cmbContactDampMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            updateContactCurveUiState();
+            if (!m_loadingContactCurve)
+                syncContactCurveLawToRecord();
+        });
+        auto onContactSubCurveEdited = [this]() {
+            if (m_foldContactCurve)
+                QTimer::singleShot(0, m_foldContactCurve, [this]() { m_foldContactCurve->refreshLayout(); });
+            if (!m_loadingContactCurve)
+                syncContactCurveLawToRecord();
+        };
+        connect(m_contactStiffCurveEditor, &MxMotionExt::VelocityCurveMiniEditorWidget::curveChanged, this, onContactSubCurveEdited);
+        connect(m_contactDampCurveEditor, &MxMotionExt::VelocityCurveMiniEditorWidget::curveChanged, this, onContactSubCurveEdited);
     }
 
     mMotionContactPanel::~mMotionContactPanel()
@@ -430,6 +547,8 @@ namespace MechMainWindow
         m_chkBaseUseMaxFacet->setChecked(m_motionContactData->getBaseUseMaxFacetSize());
         m_spbBaseMaxFacet->setExpression(QString::number(m_motionContactData->getBaseMaxFacetSize()));
 
+        loadContactCurveLawFromRecord();
+
         // 临时高亮动作体（黄）和基本体（洋红）
         clearBodyHighlights();
         highlightBody(mMotionRefMap::get(Physical_MotionContact, m_motionContactData->getId(), Physical_MotionBody, MapRelation_MotionActionBody), std::string("contactBodyAction"), QColor(255, 255, 0));
@@ -453,6 +572,139 @@ namespace MechMainWindow
     {
         bool enabled = m_chkBaseUseMaxFacet->isChecked();
         m_spbBaseMaxFacet->setEnabled(enabled);
+    }
+
+    void mMotionContactPanel::updateContactCurveUiState()
+    {
+        const bool curveOn = m_chkEnableContactCurve && m_chkEnableContactCurve->isChecked();
+        if (m_contactCurveBody)
+            m_contactCurveBody->setVisible(curveOn);
+
+        if (m_cmbContactStiffMode && m_contactStiffCurveEditor)
+        {
+            const auto sm = static_cast<MxMotionExt::ContactVelocityCurveLaw::StiffnessMode>(
+                m_cmbContactStiffMode->currentData().toInt());
+            m_contactStiffCurveEditor->setVisible(
+                sm != MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::BaseConstant);
+            if (sm == MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::ForceVsPenetration)
+            {
+                m_contactStiffCurveEditor->setAllowAbsToggle(false);
+                m_contactStiffCurveEditor->setPresetDomain(
+                    MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactForceVsPenetration);
+                m_contactStiffCurveEditor->setAxisLabels(QStringLiteral("穿透深度 δ (mm)"), QStringLiteral("弹力 Fs (N)"));
+            }
+            else if (sm == MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::StiffnessVsImpactSpeed)
+            {
+                m_contactStiffCurveEditor->setAllowAbsToggle(true);
+                m_contactStiffCurveEditor->setPresetDomain(
+                    MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactStiffnessVsSpeed);
+                m_contactStiffCurveEditor->setAxisLabels(QStringLiteral("冲击速度 (mm/s)"), QStringLiteral("刚度 (N/mm^n)"));
+            }
+        }
+
+        if (m_cmbContactDampMode && m_contactDampCurveEditor)
+        {
+            const auto dm = static_cast<MxMotionExt::ContactVelocityCurveLaw::DampingMode>(
+                m_cmbContactDampMode->currentData().toInt());
+            m_contactDampCurveEditor->setVisible(
+                dm != MxMotionExt::ContactVelocityCurveLaw::DampingMode::BaseConstant);
+            if (dm == MxMotionExt::ContactVelocityCurveLaw::DampingMode::DampingCoeffVsSpeed)
+            {
+                m_contactDampCurveEditor->setAllowAbsToggle(true);
+                m_contactDampCurveEditor->setPresetDomain(
+                    MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactDampingCoeffVsSpeed);
+                m_contactDampCurveEditor->setAxisLabels(QStringLiteral("冲击速度 (mm/s)"), QStringLiteral("阻尼 (N·s/mm)"));
+            }
+            else if (dm == MxMotionExt::ContactVelocityCurveLaw::DampingMode::DampingForceVsSpeed)
+            {
+                m_contactDampCurveEditor->setAllowAbsToggle(true);
+                m_contactDampCurveEditor->setPresetDomain(
+                    MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::SpringDampingForce);
+                m_contactDampCurveEditor->setAxisLabels(QStringLiteral("穿透速度 (mm/s)"), QStringLiteral("阻尼力 (N)"));
+            }
+            else if (dm == MxMotionExt::ContactVelocityCurveLaw::DampingMode::RestitutionVsSpeed)
+            {
+                m_contactDampCurveEditor->setAllowAbsToggle(true);
+                m_contactDampCurveEditor->setPresetDomain(
+                    MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactRestitutionVsSpeed);
+                m_contactDampCurveEditor->setAxisLabels(QStringLiteral("冲击速度 (mm/s)"), QStringLiteral("恢复系数 e"));
+            }
+        }
+
+        if (m_foldContactCurve)
+            QTimer::singleShot(0, m_foldContactCurve, [this]() { m_foldContactCurve->refreshLayout(); });
+    }
+
+    void mMotionContactPanel::syncContactCurveLawToRecord()
+    {
+        if (!m_motionContactData || !getCVM)
+            return;
+        auto* model = getCVM->getModelData();
+        if (!model)
+            return;
+
+        MxMotionExt::ContactVelocityCurveLaw law;
+        law.enabled = m_chkEnableContactCurve && m_chkEnableContactCurve->isChecked();
+        law.latchImpactSpeedPerBounce = !m_chkLatchImpactSpeed || m_chkLatchImpactSpeed->isChecked();
+        if (m_cmbContactStiffMode)
+        {
+            law.stiffnessMode = static_cast<MxMotionExt::ContactVelocityCurveLaw::StiffnessMode>(
+                m_cmbContactStiffMode->currentData().toInt());
+        }
+        if (m_cmbContactDampMode)
+        {
+            law.dampingMode = static_cast<MxMotionExt::ContactVelocityCurveLaw::DampingMode>(
+                m_cmbContactDampMode->currentData().toInt());
+        }
+        if (m_contactStiffCurveEditor)
+            law.stiffnessCurve = m_contactStiffCurveEditor->curve();
+        if (m_contactDampCurveEditor)
+            law.dampingCurve = m_contactDampCurveEditor->curve();
+
+        auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+        MxMotionExt::setRecordExtensionFields(
+            model, rec, QStringLiteral("contacts"), m_motionContactData->getId(),
+            QJsonObject{{QStringLiteral("contactCurve"), law.toJson()}});
+    }
+
+    void mMotionContactPanel::loadContactCurveLawFromRecord()
+    {
+        if (!m_motionContactData || !getCVM)
+            return;
+        auto* model = getCVM->getModelData();
+        if (!model)
+            return;
+
+        m_loadingContactCurve = true;
+        auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+        MxMotionExt::syncRecordToDocument(model, rec);
+        const QJsonObject entityObj = rec.extDoc.entity(QStringLiteral("contacts"), m_motionContactData->getId());
+        const MxMotionExt::ContactVelocityCurveLaw law =
+            MxMotionExt::ContactVelocityCurveLaw::fromJson(entityObj.value(QStringLiteral("contactCurve")).toObject());
+
+        if (m_chkEnableContactCurve)
+            m_chkEnableContactCurve->setChecked(law.enabled);
+        if (m_chkLatchImpactSpeed)
+            m_chkLatchImpactSpeed->setChecked(law.latchImpactSpeedPerBounce);
+        if (m_cmbContactStiffMode)
+        {
+            const int idx = m_cmbContactStiffMode->findData(static_cast<int>(law.stiffnessMode));
+            m_cmbContactStiffMode->setCurrentIndex(idx >= 0 ? idx : 2);
+        }
+        if (m_cmbContactDampMode)
+        {
+            const int idx = m_cmbContactDampMode->findData(static_cast<int>(law.dampingMode));
+            m_cmbContactDampMode->setCurrentIndex(idx >= 0 ? idx : 1);
+        }
+        updateContactCurveUiState();
+        if (m_contactStiffCurveEditor)
+            m_contactStiffCurveEditor->setCurve(law.stiffnessCurve);
+        if (m_contactDampCurveEditor)
+            m_contactDampCurveEditor->setCurve(law.dampingCurve);
+        m_loadingContactCurve = false;
+
+        if (m_foldContactCurve)
+            QTimer::singleShot(0, m_foldContactCurve, [this]() { m_foldContactCurve->refreshLayout(); });
     }
 
     void mMotionContactPanel::connectSig()

@@ -1,10 +1,18 @@
+#pragma execution_character_set("utf-8")
 
 #include "mMotionCurvePanel.h"
 #include "MotionModelStore.h"
+#include "MotionPanelHub.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "mCurveNameLabel.h"
+#include "mMotionAnimationPanel.h"
+#include "mMotionPickerActivate.h"
 #include "mMotionResultQueryService.h"
+#include "mPanelHostProvider.h"
+#include "PickCommonFunction.h"
+#include "mGetSetTypeTemplate.h"
+#include "mxr/view/CCSMRendWidget.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
 #include "mMechGlobalSignals.h"
@@ -133,6 +141,14 @@ namespace
     {
         using MechMainWindow::mMotionResultQueryService;
         if (!scenario || !scenario->hasResult())return {};
+        if (mMotionResultQueryService::isVirtualStrainGaugeRequest(request)) {
+            return mMotionResultQueryService::getFlexStrainGaugeSeries(
+                scenario->getResult(),
+                request,
+                nullptr,
+                getCVM ? getCVM->getModelData() : nullptr,
+                scenario->getId());
+        }
         if (request.isNativeChannel()) {
             if (!getCVM || !getCVM->getModelData())
                 return {};
@@ -245,21 +261,26 @@ namespace MechMainWindow
     void mMotionCurvePanel::setupUI()
     {
         m_mainLayout = new QVBoxLayout(this);
+        m_mainLayout->setContentsMargins(0, 0, 0, 0);
         m_mainLayout->setSpacing(MxFunctions::UiMetrics::rowGap());
 
         // --- 1. 曲线配置 ---
         FoldSection* foldConfig = new FoldSection("曲线配置", this);
 
         m_comboSourceType = new QComboBox();
+        m_comboSourceType->setMinimumWidth(48);
         foldConfig->addRow(new PanelLabel("源类型:"), m_comboSourceType);
 
         m_comboObject = new QComboBox();
+        m_comboObject->setMinimumWidth(48);
         foldConfig->addRow(new PanelLabel("对象:"), m_comboObject);
 
         m_comboVarComp = new QComboBox();
+        m_comboVarComp->setMinimumWidth(48);
         foldConfig->addRow(new PanelLabel("变量分量:"), m_comboVarComp);
 
         m_editCurveName = new QLineEdit();
+        m_editCurveName->setMinimumWidth(56);
         m_editCurveName->setPlaceholderText("留空使用默认名称");
         foldConfig->addRow(new PanelLabel("曲线名称:"), m_editCurveName);
 
@@ -267,6 +288,11 @@ namespace MechMainWindow
         MxMotionExt::styleMotionPrimaryButton(m_btnAddCurve);
         m_btnClearCurves = new QPushButton("清空");
         MxMotionExt::styleMotionSecondaryButton(m_btnClearCurves);
+        for (QPushButton* b : { m_btnClearCurves, m_btnAddCurve })
+        {
+            b->setProperty("mxBtnNoTheme", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { min-width: 0px; padding: 0px 8px; }"));
+        }
         QHBoxLayout* addRow = new QHBoxLayout();
         addRow->setContentsMargins(0, 0, 0, 0);
         addRow->setSpacing(MxFunctions::UiMetrics::rowGap());
@@ -277,6 +303,85 @@ namespace MechMainWindow
 
         m_mainLayout->addWidget(foldConfig);
 
+        // --- 1.5 虚拟应变片（柔性体动应力/动应变测点） ---
+        m_foldVirtualGauge = new FoldSection("虚拟应变片测点", this);
+        m_foldVirtualGauge->setObjectName(QStringLiteral("motionVirtualStrainGaugeSection"));
+
+        m_comboGaugeBody = new QComboBox();
+        m_comboGaugeBody->setObjectName(QStringLiteral("motionGaugeBodyCombo"));
+        m_comboGaugeBody->setMinimumWidth(48);
+        m_foldVirtualGauge->addRow(new PanelLabel("柔性体:"), m_comboGaugeBody);
+
+        m_comboGaugeQty = new QComboBox();
+        m_comboGaugeQty->setObjectName(QStringLiteral("motionGaugeQtyCombo"));
+        m_comboGaugeQty->setMinimumWidth(48);
+        for (MxMotionExt::FlexDynamicQuantity qty : MxMotionExt::allStressAndStrainQuantities())
+        {
+            const QString lbl = MxMotionExt::flexQuantityComboLabel(qty);
+            const int idx = m_comboGaugeQty->count();
+            m_comboGaugeQty->addItem(lbl, static_cast<int>(qty));
+            m_comboGaugeQty->setItemData(idx, lbl, Qt::ToolTipRole);
+        }
+        m_foldVirtualGauge->addRow(new PanelLabel("物理分量:"), m_comboGaugeQty);
+
+        m_comboGaugeMode = new QComboBox();
+        m_comboGaugeMode->setObjectName(QStringLiteral("motionGaugeModeCombo"));
+        m_comboGaugeMode->setMinimumWidth(48);
+        m_comboGaugeMode->addItem(QStringLiteral("自动热点 (峰值)"), mMotionResultQueryService::kAutoPeakHotspotNode);
+        m_comboGaugeMode->addItem(QStringLiteral("指定网格节点"), 0);
+        m_foldVirtualGauge->addRow(new PanelLabel("测点模式:"), m_comboGaugeMode);
+
+        m_spinGaugeNode = new QSpinBox();
+        m_spinGaugeNode->setObjectName(QStringLiteral("motionGaugeNodeSpin"));
+        m_spinGaugeNode->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        m_spinGaugeNode->setRange(0, 999999);
+        m_spinGaugeNode->setEnabled(false);
+        m_spinGaugeNode->setToolTip(QStringLiteral("柔性体网格 0 基节点索引（自动热点模式下自动定位全场峰值危险节点）"));
+        m_foldVirtualGauge->addRow(new PanelLabel("节点索引:"), m_spinGaugeNode);
+
+        m_gaugePicker = new mPointPickerWidget(QStringLiteral("测点拾取"), QStringLiteral("拾取"), this);
+        installSafePointPickerCalculator(m_gaugePicker);
+        if (m_gaugePicker->pickController())
+            m_gaugePicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
+        for (auto* le : m_gaugePicker->findChildren<QLineEdit*>())
+            le->setMinimumWidth(40);
+        m_foldVirtualGauge->addRow(m_gaugePicker);
+
+        m_lblGaugeSummary = new QLabel();
+        m_lblGaugeSummary->setObjectName(QStringLiteral("motionGaugeSummaryLabel"));
+        m_lblGaugeSummary->setWordWrap(false);
+        m_lblGaugeSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_lblGaugeSummary->setStyleSheet(QStringLiteral(
+            "QLabel { font-size: 11px; color: %1; background-color: %2; border: 1px solid %3; "
+            "border-radius: 4px; padding: 4px 6px; }")
+            .arg(MxFunctions::UiPalette::textHex(),
+                 MxFunctions::UiPalette::panelHex(),
+                 MxFunctions::UiPalette::borderHex()));
+        m_lblGaugeSummary->setText(QStringLiteral("待求解含柔性体方案"));
+        m_foldVirtualGauge->addRow(m_lblGaugeSummary);
+
+        m_btnJumpGaugePeak = new QPushButton(QStringLiteral("跳至峰值帧"));
+        m_btnJumpGaugePeak->setObjectName(QStringLiteral("motionGaugeJumpPeakBtn"));
+        MxMotionExt::styleMotionSecondaryButton(m_btnJumpGaugePeak);
+        m_btnAddGaugeCurve = new QPushButton(QStringLiteral("添加测点"));
+        m_btnAddGaugeCurve->setObjectName(QStringLiteral("motionGaugeAddCurveBtn"));
+        MxMotionExt::styleMotionPrimaryButton(m_btnAddGaugeCurve);
+        for (QPushButton* b : { m_btnJumpGaugePeak, m_btnAddGaugeCurve })
+        {
+            b->setProperty("mxBtnNoTheme", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { min-width: 0px; padding: 0px 8px; }"));
+        }
+        QHBoxLayout* gaugeBtnRow = new QHBoxLayout();
+        gaugeBtnRow->setContentsMargins(0, 0, 0, 0);
+        gaugeBtnRow->setSpacing(MxFunctions::UiMetrics::rowGap());
+        gaugeBtnRow->addStretch();
+        gaugeBtnRow->addWidget(m_btnJumpGaugePeak);
+        gaugeBtnRow->addWidget(m_btnAddGaugeCurve);
+        m_foldVirtualGauge->addRow(gaugeBtnRow);
+
+        m_foldVirtualGauge->hide();
+        m_mainLayout->addWidget(m_foldVirtualGauge);
+
         // --- 2. 曲线列表 ---
         FoldSection* foldList = new FoldSection("曲线列表", this);
         m_listCurves = new QListWidget();
@@ -284,11 +389,21 @@ namespace MechMainWindow
         m_listCurves->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_listCurves->setResizeMode(QListView::Adjust);
         m_listCurves->setSelectionMode(QAbstractItemView::NoSelection);
+        m_listCurves->setMinimumWidth(80);
+        m_listCurves->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         foldList->addRow(m_listCurves);
         m_mainLayout->addWidget(foldList);
 
         // --- 3. 显示设置 ---
         FoldSection* foldDisplay = new FoldSection("显示设置", this);
+
+        m_comboXAxis = new QComboBox();
+        m_comboXAxis->setObjectName(QStringLiteral("motionCurveXAxisCombo"));
+        m_comboXAxis->addItem(QStringLiteral("时间 (s)"), -1);
+        m_comboXAxis->setToolTip(QStringLiteral(
+            "默认以时间为横轴；也可选择列表中的任意结果通道（如位移、压缩行程、变形量）作为横轴绘制载荷—行程 F-s 功量图等 X-Y 关系曲线"));
+        MxMotionExt::makeComboCompactShrinkable(m_comboXAxis, 4);
+        foldDisplay->addRow(new PanelLabel("横轴变量:"), m_comboXAxis);
 
         m_editTimeStart = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
         m_editTimeStart->setPlaceholderText("0");
@@ -340,17 +455,96 @@ namespace MechMainWindow
                         : m_comboVarComp->itemData(i).value<QPair<int,int>>()==oldPair) { m_comboVarComp->setCurrentIndex(i);break; }
                 }
             }
+            if (isVirtualGaugeUiSelected())
+                refreshVirtualGaugeSection();
             onUIChanged();
         });
         connect(m_comboVarComp, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                this, &mMotionCurvePanel::onUIChanged);
+                this, [this](int) {
+            if (isVirtualGaugeUiSelected())
+                refreshVirtualGaugeSection();
+            onUIChanged();
+        });
         connect(m_editCurveName, &QLineEdit::textChanged,
                 this, &mMotionCurvePanel::onUIChanged);
         connect(m_btnAddCurve, &QPushButton::clicked, this, &mMotionCurvePanel::onAddCurve);
         connect(m_btnClearCurves, &QPushButton::clicked, this, &mMotionCurvePanel::onClearCurves);
         connect(m_btnExport, &QPushButton::clicked, this, &mMotionCurvePanel::onExportCurve);
+        connect(m_comboXAxis, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_scenarioId < 0 || m_restoringRequest)
+                return;
+            refreshPlotCurves();
+        });
         connect(m_editTimeStart, &QLineEdit::editingFinished, this, &mMotionCurvePanel::onTimeRangeChanged);
         connect(m_editTimeEnd, &QLineEdit::editingFinished, this, &mMotionCurvePanel::onTimeRangeChanged);
+
+        // 虚拟应变片交互连接
+        connect(m_comboGaugeBody, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (isVirtualGaugeUiSelected() && m_comboGaugeBody->currentData().isValid()) {
+                const int idx = m_comboObject->findData(m_comboGaugeBody->currentData().toInt());
+                if (idx >= 0 && idx != m_comboObject->currentIndex()) {
+                    const QSignalBlocker blk(m_comboObject);
+                    m_comboObject->setCurrentIndex(idx);
+                }
+            }
+            refreshVirtualGaugeSection();
+        });
+        connect(m_comboGaugeQty, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (isVirtualGaugeUiSelected() && m_comboGaugeQty->currentIndex() >= 0
+                && m_comboGaugeQty->currentIndex() < m_comboVarComp->count()) {
+                const QSignalBlocker blk(m_comboVarComp);
+                m_comboVarComp->setCurrentIndex(m_comboGaugeQty->currentIndex());
+            }
+            refreshVirtualGaugeSection();
+        });
+        connect(m_comboGaugeMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            const bool manualNode = (m_comboGaugeMode->currentData().toInt() >= 0);
+            m_spinGaugeNode->setEnabled(manualNode);
+            refreshVirtualGaugeSection();
+            if (isVirtualGaugeUiSelected())
+                onUIChanged();
+        });
+        connect(m_spinGaugeNode, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            if (m_comboGaugeMode->currentData().toInt() >= 0) {
+                refreshVirtualGaugeSection();
+                if (isVirtualGaugeUiSelected())
+                    onUIChanged();
+            }
+        });
+        connect(m_gaugePicker, &mPointPickerWidget::coordinateChanged, this, [this]() {
+            auto* scenario = getScenario();
+            if (!scenario || !scenario->hasResult())
+                return;
+            const int bodyId = m_comboGaugeBody->currentData().isValid()
+                ? m_comboGaugeBody->currentData().toInt()
+                : getSelectedObjectId();
+            const QVector3D picked = m_gaugePicker->coordinate();
+            const int nearestNode = mMotionResultQueryService::findNearestFlexNode(
+                scenario->getResult(), bodyId, picked, getCVM ? getCVM->getModelData() : nullptr, m_scenarioId);
+            if (nearestNode >= 0) {
+                {
+                    const QSignalBlocker blkMode(m_comboGaugeMode);
+                    const QSignalBlocker blkSpin(m_spinGaugeNode);
+                    m_comboGaugeMode->setCurrentIndex(1); // 指定网格节点
+                    m_spinGaugeNode->setEnabled(true);
+                    m_spinGaugeNode->setValue(nearestNode);
+                }
+                refreshVirtualGaugeSection();
+                if (isVirtualGaugeUiSelected())
+                    onUIChanged();
+            }
+        });
+        connect(m_btnAddGaugeCurve, &QPushButton::clicked, this, [this]() {
+            if (m_comboGaugeBody->count() == 0)
+                return;
+            const int bodyId = m_comboGaugeBody->currentData().toInt();
+            const int nodeParam = selectedVirtualGaugeNodeParam();
+            const auto qty = selectedVirtualGaugeQuantity();
+            addVirtualStrainGaugeCurve(bodyId, nodeParam, qty);
+        });
+        connect(m_btnJumpGaugePeak, &QPushButton::clicked, this, [this]() {
+            jumpToVirtualGaugePeakFrame();
+        });
     }
 
     MechMotionData::mMotionScenario* mMotionCurvePanel::getScenario() const
@@ -406,6 +600,7 @@ namespace MechMainWindow
         }
 
         rebuildCurveList();
+        refreshVirtualGaugeSection();
         // 切换后自动显示该方案的曲线列表
         refreshPlotCurves();
     }
@@ -417,6 +612,7 @@ namespace MechMainWindow
         setEditing(false);
         m_scenarioId = -1;
         m_listCurves->clear();
+        clearVirtualGauge3dProbe();
 
         // 清空轴标题（曲线窗内容保留，动画面板打开时会按方案重新显示）
         auto* plotView = mCurveWindow::getInstance()->getPlotView();
@@ -455,6 +651,7 @@ namespace MechMainWindow
         m_comboSourceType->addItem("驱动",   static_cast<int>(MechMotionData::CurveSourceType::Drive));
         m_comboSourceType->addItem("传感器", static_cast<int>(MechMotionData::CurveSourceType::Sensor));
         m_comboSourceType->addItem("控制器", static_cast<int>(MechMotionData::CurveSourceType::Controller));
+        m_comboSourceType->addItem("虚拟应变片", kVirtualGaugeSourceUiCode);
         const std::pair<const char*,CurveSourceType> extended[]{
             {"运动体驱动",CurveSourceType::BodyDrive},
             {"弹簧",CurveSourceType::Spring},{"止挡",CurveSourceType::SoftStop},{"只拉绳索",CurveSourceType::TensionCable},
@@ -471,6 +668,40 @@ namespace MechMainWindow
     void mMotionCurvePanel::populateObjectCombo(MechMotionData::CurveSourceType type)
     {
         m_comboObject->clear();
+        if (!getCVM || !getCVM->getModelData())
+            return;
+        if (isVirtualGaugeUiSelected()) {
+            const auto* scenario = getScenario();
+            QSet<int> addedBodies;
+            if (scenario && scenario->hasResult()) {
+                for (const auto& fb : scenario->getResult()->m_flexBodies) {
+                    if (addedBodies.contains(fb.m_bodyId))
+                        continue;
+                    QString label = fb.m_name.trimmed();
+                    if (label.isEmpty())
+                        label = QStringLiteral("柔性体_%1").arg(fb.m_bodyId);
+                    m_comboObject->addItem(label, fb.m_bodyId);
+                    addedBodies.insert(fb.m_bodyId);
+                }
+            }
+            if (m_comboObject->count() == 0) {
+                const auto& rec = MxMotionExt::mxMotionRecord(getCVM->getModelData());
+                for (const char* col : {"autoFlexBodies", "importedMnfBodies"}) {
+                    for (const auto& val : rec.extDoc.collection(QLatin1String(col))) {
+                        const auto obj = val.toObject();
+                        const int bid = obj.value("targetBodyId").toInt(-1);
+                        if (!obj.value("enabled").toBool(true) || bid < 0 || addedBodies.contains(bid))
+                            continue;
+                        QString label = obj.value("name").toString().trimmed();
+                        if (label.isEmpty())
+                            label = QStringLiteral("柔性体_%1").arg(bid);
+                        m_comboObject->addItem(label, bid);
+                        addedBodies.insert(bid);
+                    }
+                }
+            }
+            return;
+        }
         auto modelData = MxMotionExt::mxMotionModel(MxMotionExt::mxMotionModel(getCVM->getModelData()));
 
         switch (type) {
@@ -546,6 +777,30 @@ namespace MechMainWindow
     void mMotionCurvePanel::populateVarCompCombo(MechMotionData::CurveSourceType type)
     {
         m_comboVarComp->clear();
+
+        if (isVirtualGaugeUiSelected()) {
+            const int bodyId = getSelectedObjectId();
+            const int nodeParam = selectedVirtualGaugeNodeParam();
+            for (MxMotionExt::FlexDynamicQuantity qty : MxMotionExt::allStressAndStrainQuantities()) {
+                const QString label = MxMotionExt::flexQuantityComboLabel(qty);
+                const QPair<int, int> pair{static_cast<int>(MechMotionData::CurveVariable::NativeChannel),
+                                           static_cast<int>(MechMotionData::CurveComponent::Magnitude)};
+                m_comboVarComp->addItem(label, QVariant::fromValue(pair));
+                const int idx = m_comboVarComp->count() - 1;
+                QJsonObject meta{
+                    {"sourceType", QString::fromLatin1(mMotionResultQueryService::kVirtualStrainGaugeSource)},
+                    {"sourceId", bodyId},
+                    {"variable", MxMotionExt::flexQuantityKey(qty)},
+                    {"component", nodeParam},
+                    {"displayLabel", label},
+                    {"unit", MxMotionExt::flexQuantityUnit(qty)},
+                    {"legacyItem", false}
+                };
+                m_comboVarComp->setItemData(idx, meta, nativeChannelRole);
+                m_comboVarComp->setItemData(idx, label, Qt::ToolTipRole);
+            }
+            return;
+        }
 
         auto addVC = [this](MechMotionData::CurveVariable var, MechMotionData::CurveComponent comp, const QString& label) {
             QPair<int, int> pair(static_cast<int>(var), static_cast<int>(comp));
@@ -681,13 +936,16 @@ namespace MechMainWindow
     {
         if (index < 0) return;
         int typeInt = m_comboSourceType->currentData().toInt();
-        auto type = static_cast<MechMotionData::CurveSourceType>(typeInt);
+        auto type = (typeInt == kVirtualGaugeSourceUiCode)
+            ? MechMotionData::CurveSourceType::NativeChannel
+            : static_cast<MechMotionData::CurveSourceType>(typeInt);
         {
             const QSignalBlocker blockerObj(m_comboObject);
             const QSignalBlocker blockerVar(m_comboVarComp);
             populateObjectCombo(type);
             populateVarCompCombo(type);
         }
+        refreshVirtualGaugeSection();
         onUIChanged();
     }
 
@@ -752,7 +1010,10 @@ namespace MechMainWindow
         m_listCurves->clear();
 
         auto* scenario = getScenario();
-        if (!scenario) return;
+        if (!scenario) {
+            refreshXAxisCombo();
+            return;
+        }
 
         const auto& requests = scenario->getCurveRequests();
         for (int i = 0; i < static_cast<int>(requests.size()); ++i) {
@@ -763,6 +1024,45 @@ namespace MechMainWindow
             m_listCurves->addItem(item);
             m_listCurves->setItemWidget(item, row);
         }
+        refreshXAxisCombo();
+    }
+
+    void mMotionCurvePanel::refreshXAxisCombo()
+    {
+        if (!m_comboXAxis)
+            return;
+        const int prevReqId = m_comboXAxis->currentData().isValid() ? m_comboXAxis->currentData().toInt() : -1;
+        const QSignalBlocker blk(m_comboXAxis);
+        m_comboXAxis->clear();
+        m_comboXAxis->addItem(QStringLiteral("时间 (s)"), -1);
+
+        if (auto* scenario = getScenario()) {
+            for (const auto& req : scenario->getCurveRequests()) {
+                m_comboXAxis->addItem(requestTitle(req), req.m_requestId);
+            }
+        }
+        const int idx = m_comboXAxis->findData(prevReqId);
+        m_comboXAxis->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+
+    int mMotionCurvePanel::xAxisCurveRequestId() const
+    {
+        if (!m_comboXAxis || !m_comboXAxis->currentData().isValid())
+            return -1;
+        return m_comboXAxis->currentData().toInt();
+    }
+
+    bool mMotionCurvePanel::setXAxisCurveRequestId(int requestId)
+    {
+        if (!m_comboXAxis)
+            return false;
+        refreshXAxisCombo();
+        const int idx = m_comboXAxis->findData(requestId);
+        if (idx < 0)
+            return false;
+        m_comboXAxis->setCurrentIndex(idx);
+        refreshPlotCurves();
+        return true;
     }
 
     QWidget* mMotionCurvePanel::createCurveRowWidget(const MechMotionData::mMotionCurveRequest& req, int rowIndex)
@@ -895,7 +1195,73 @@ namespace MechMainWindow
 
     mMotionCurvePanel::VisibleSeries mMotionCurvePanel::collectVisibleSeries() const
     {
-        VisibleSeries out = collectSeries(getScenario());
+        const auto* scenario = getScenario();
+        const int xReqId = xAxisCurveRequestId();
+        if (scenario && scenario->hasResult() && xReqId >= 0) {
+            if (const auto* xReq = findRequest(scenario, xReqId)) {
+                const auto xRaw = queryRequest(scenario, *xReq);
+                if (xRaw.isValid()) {
+                    QVector<double> xTimes, xValues;
+                    const int nX = qMin(xRaw.times.size(), xRaw.values.size());
+                    xTimes.reserve(nX);
+                    xValues.reserve(nX);
+                    for (int i = 0; i < nX; ++i) {
+                        xTimes.push_back(xRaw.times[i]);
+                        xValues.push_back(xRaw.values[i]);
+                    }
+
+                    double start = 0.0, end = 0.0;
+                    const bool hasWin = timeWindow(start, end);
+
+                    int otherVisibleCount = 0;
+                    for (const auto& req : scenario->getCurveRequests()) {
+                        if (req.m_visible && req.m_requestId != xReqId && queryRequest(scenario, req).isValid())
+                            ++otherVisibleCount;
+                    }
+
+                    VisibleSeries xyOut;
+                    xyOut.xAxisTitle = requestTitle(*xReq);
+                    xyOut.isXYMode = true;
+
+                    int colorIndex = 0;
+                    for (const auto& req : scenario->getCurveRequests()) {
+                        if (!req.m_visible) {
+                            continue;
+                        }
+                        const QColor col = req.m_color.isValid() ? req.m_color : autoColorFor(colorIndex);
+                        ++colorIndex;
+                        if (otherVisibleCount > 0 && req.m_requestId == xReqId)
+                            continue;
+
+                        const auto yRaw = queryRequest(scenario, req);
+                        if (!yRaw.isValid())
+                            continue;
+
+                        const int nY = qMin(yRaw.times.size(), yRaw.values.size());
+                        QVector<double> xs, ys;
+                        xs.reserve(nY);
+                        ys.reserve(nY);
+                        for (int i = 0; i < nY; ++i) {
+                            const double t = yRaw.times[i];
+                            if (hasWin && (t < start || t > end))
+                                continue;
+                            xs.push_back(valueAtTime(xTimes, xValues, t));
+                            ys.push_back(yRaw.values[i]);
+                        }
+                        if (xs.isEmpty())
+                            continue;
+
+                        xyOut.xs.push_back(xs);
+                        xyOut.ys.push_back(ys);
+                        xyOut.titles.push_back(requestTitle(req));
+                        xyOut.colors.push_back(col);
+                    }
+                    return xyOut;
+                }
+            }
+        }
+
+        VisibleSeries out = collectSeries(scenario);
         if (!out.isValid())
             return out;
 
@@ -905,6 +1271,8 @@ namespace MechMainWindow
 
         // 时间范围过滤
         VisibleSeries filtered;
+        filtered.xAxisTitle = out.xAxisTitle;
+        filtered.isXYMode = false;
         for (int c = 0; c < out.xs.size(); ++c) {
             QVector<double> times, values;
             for (int i = 0; i < out.xs[c].size(); ++i) {
@@ -943,7 +1311,7 @@ namespace MechMainWindow
             }
 
             PlotView::AxisSettings xAxis = plotView->getAxisSettings(PlotView::X_Bottom);
-            xAxis.title = QStringLiteral("时间(s)");
+            xAxis.title = series.xAxisTitle.isEmpty() ? QStringLiteral("时间(s)") : series.xAxisTitle;
             plotView->setAxisSettings(PlotView::X_Bottom, xAxis);
 
             PlotView::AxisSettings yAxis = plotView->getAxisSettings(PlotView::Y_Left);
@@ -1056,6 +1424,70 @@ namespace MechMainWindow
         notifyCurveRequestChanged(m_scenarioId);
     }
 
+    bool mMotionCurvePanel::exportVisibleSeriesToCsv(const QString& fileName) const
+    {
+        if (fileName.isEmpty())
+            return false;
+        auto* scenario = getScenario();
+        if (!scenario || !scenario->hasResult())
+            return false;
+
+        const auto visible = collectVisibleSeries();
+        if (!visible.isValid())
+            return false;
+
+        QFile file(fileName);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+            return false;
+
+        QTextStream out(&file);
+        out.setCodec("UTF-8");
+
+        // 表头：当前横轴变量（时间或选定结果通道）+ 每条可见曲线一列
+        const QString xHeader = visible.xAxisTitle.isEmpty() ? QStringLiteral("时间(s)") : visible.xAxisTitle;
+        out << xHeader;
+        for (const QString& title : visible.titles) {
+            out << "," << title;
+        }
+        out << "\n";
+
+        const QVector<double>& master = visible.xs.first();
+        const int curveCount = visible.xs.size();
+        const int count = master.size();
+        if (count > 0) {
+            const int interval = m_spinExportInterval ? m_spinExportInterval->value() : 0;
+            auto writeRow = [&](int i) {
+                out << QString::number(master[i], 'g', 15);
+                for (int c = 0; c < curveCount; ++c) {
+                    double value = 0.0;
+                    if (visible.isXYMode || (visible.xs[c].size() == count && i < visible.ys[c].size()
+                        && std::abs(visible.xs[c][i] - master[i]) <= 1e-12)) {
+                        value = (i < visible.ys[c].size()) ? visible.ys[c][i] : 0.0;
+                    } else {
+                        value = valueAtTime(visible.xs[c], visible.ys[c], master[i]);
+                    }
+                    out << "," << QString::number(value, 'g', 15);
+                }
+                out << "\n";
+            };
+
+            if (interval <= 0) {
+                for (int i = 0; i < count; ++i)
+                    writeRow(i);
+            }
+            else {
+                for (int i = 0; i < count; i += (interval + 1))
+                    writeRow(i);
+                const int lastIdx = count - 1;
+                if ((lastIdx % (interval + 1)) != 0)
+                    writeRow(lastIdx);
+            }
+        }
+
+        file.close();
+        return true;
+    }
+
     void mMotionCurvePanel::onExportCurve()
     {
         auto* scenario = getScenario();
@@ -1087,50 +1519,7 @@ namespace MechMainWindow
 
         if (fileName.isEmpty()) return;
         MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(fileName).absolutePath();
-
-        QFile file(fileName);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
-            return;
-
-        QTextStream out(&file);
-        out.setCodec("UTF-8");
-
-        // 表头：时间 + 每条可见曲线一列
-        out << QStringLiteral("时间(s)");
-        for (const QString& title : visible.titles) {
-            out << "," << title;
-        }
-        out << "\n";
-
-        // 以第一条曲线的时间轴为主轴（各曲线同源于求解帧）
-        const QVector<double>& master = visible.xs.first();
-        const int curveCount = visible.xs.size();
-        const int count = master.size();
-        if (count > 0) {
-            int interval = m_spinExportInterval->value();
-            auto writeRow = [&](int i) {
-                out << QString::number(master[i], 'g', 15);
-                for (int c = 0; c < curveCount; ++c) {
-                    const double value = valueAtTime(visible.xs[c], visible.ys[c], master[i]);
-                    out << "," << QString::number(value, 'g', 15);
-                }
-                out << "\n";
-            };
-
-            if (interval <= 0) {
-                for (int i = 0; i < count; ++i)
-                    writeRow(i);
-            }
-            else {
-                for (int i = 0; i < count; i += (interval + 1))
-                    writeRow(i);
-                const int lastIdx = count - 1;
-                if ((lastIdx % (interval + 1)) != 0)
-                    writeRow(lastIdx);
-            }
-        }
-
-        file.close();
+        exportVisibleSeriesToCsv(fileName);
     }
 
     void mMotionCurvePanel::onTimeRangeChanged()
@@ -1158,13 +1547,27 @@ namespace MechMainWindow
         const QSignalBlocker blockerName(m_editCurveName);
 
         // 恢复源类型
-        int typeIdx = m_comboSourceType->findData(static_cast<int>(req.m_sourceType));
+        const bool isGaugeReq = mMotionResultQueryService::isVirtualStrainGaugeRequest(req);
+        int typeIdx = m_comboSourceType->findData(isGaugeReq ? kVirtualGaugeSourceUiCode : static_cast<int>(req.m_sourceType));
         if(typeIdx<0 && req.isNativeChannel()) {
             m_comboSourceType->addItem(tr("结果通道"),int(req.m_sourceType));typeIdx=m_comboSourceType->count()-1;
         }
         if (typeIdx >= 0) {
             m_comboSourceType->setCurrentIndex(typeIdx);
             onSourceTypeChanged(typeIdx);
+        }
+
+        if (isGaugeReq && m_comboGaugeMode && m_spinGaugeNode) {
+            const QSignalBlocker blkMode(m_comboGaugeMode);
+            const QSignalBlocker blkSpin(m_spinGaugeNode);
+            if (req.m_nativeComponent < 0) {
+                m_comboGaugeMode->setCurrentIndex(0);
+                m_spinGaugeNode->setEnabled(false);
+            } else {
+                m_comboGaugeMode->setCurrentIndex(1);
+                m_spinGaugeNode->setEnabled(true);
+                m_spinGaugeNode->setValue(req.m_nativeComponent);
+            }
         }
 
         // 恢复对象
@@ -1187,8 +1590,9 @@ namespace MechMainWindow
         for (int i = 0; i < m_comboVarComp->count(); ++i) {
             QPair<int, int> p = m_comboVarComp->itemData(i).value<QPair<int, int>>();
             const auto native=m_comboVarComp->itemData(i,nativeChannelRole).toJsonObject();
-            if (req.isNativeChannel() ? native.value("variable").toString()==req.m_nativeVariable
-                && native.value("component").toInt(-2)==req.m_nativeComponent : p == target) {
+            if (isGaugeReq ? native.value("variable").toString()==req.m_nativeVariable
+                : (req.isNativeChannel() ? native.value("variable").toString()==req.m_nativeVariable
+                && native.value("component").toInt(-2)==req.m_nativeComponent : p == target)) {
                 m_comboVarComp->setCurrentIndex(i);
                 matched=true;
                 break;
@@ -1204,11 +1608,30 @@ namespace MechMainWindow
 
         // 恢复曲线名称
         m_editCurveName->setText(req.m_requestName);
+        refreshVirtualGaugeSection();
     }
 
     MechMotionData::mMotionCurveRequest mMotionCurvePanel::collectRequestFromUI() const
     {
         MechMotionData::mMotionCurveRequest req;
+        if (isVirtualGaugeUiSelected()) {
+            req.m_sourceType = MechMotionData::CurveSourceType::NativeChannel;
+            req.m_sourceId = getSelectedObjectId();
+            req.m_sourceName = getSelectedObjectName();
+            req.m_variable = MechMotionData::CurveVariable::NativeChannel;
+            req.m_component = MechMotionData::CurveComponent::Magnitude;
+            const auto vc = getSelectedVarComp();
+            const int nodeParam = selectedVirtualGaugeNodeParam();
+            req.m_nativeSource = QString::fromLatin1(mMotionResultQueryService::kVirtualStrainGaugeSource);
+            req.m_nativeVariable = vc.nativeChannel.value("variable").toString(QStringLiteral("VonMisesStress"));
+            req.m_nativeComponent = nodeParam;
+            const QString nodeTag = (nodeParam < 0)
+                ? QStringLiteral("热点")
+                : QStringLiteral("节点#%1").arg(nodeParam + 1);
+            req.m_nativeVariableLabel = QStringLiteral("%1 · %2").arg(nodeTag, vc.label);
+            req.m_requestName = m_editCurveName->text().trimmed();
+            return req;
+        }
         req.m_sourceType = static_cast<MechMotionData::CurveSourceType>(m_comboSourceType->currentData().toInt());
         req.m_sourceId = getSelectedObjectId();
         req.m_sourceName = getSelectedObjectName();
@@ -1240,6 +1663,277 @@ namespace MechMainWindow
             && curveIdentity(scenario->getCurrentCurveRequest(),m_scenarioId)==curveIdentity(req,m_scenarioId))
             req.m_originalJson=scenario->getCurrentCurveRequest().m_originalJson;
         return req;
+    }
+
+    bool mMotionCurvePanel::isVirtualGaugeUiSelected() const
+    {
+        return m_comboSourceType && m_comboSourceType->currentData().toInt() == kVirtualGaugeSourceUiCode;
+    }
+
+    int mMotionCurvePanel::selectedVirtualGaugeNodeParam() const
+    {
+        if (!m_comboGaugeMode || m_comboGaugeMode->currentData().toInt() < 0)
+            return mMotionResultQueryService::kAutoPeakHotspotNode;
+        return m_spinGaugeNode ? m_spinGaugeNode->value() : 0;
+    }
+
+    MxMotionExt::FlexDynamicQuantity mMotionCurvePanel::selectedVirtualGaugeQuantity() const
+    {
+        if (m_comboGaugeQty && m_comboGaugeQty->currentData().isValid())
+            return static_cast<MxMotionExt::FlexDynamicQuantity>(m_comboGaugeQty->currentData().toInt());
+        return MxMotionExt::FlexDynamicQuantity::VonMisesStress;
+    }
+
+    void mMotionCurvePanel::refreshVirtualGaugeSection()
+    {
+        if (!m_foldVirtualGauge)
+            return;
+
+        auto* scenario = getScenario();
+        const auto* result = (scenario && scenario->hasResult()) ? scenario->getResult() : nullptr;
+        const bool hasSolvedFlex = (result && !result->m_flexBodies.isEmpty());
+        const bool showSection = hasSolvedFlex || isVirtualGaugeUiSelected();
+        m_foldVirtualGauge->setVisible(showSection);
+        if (!showSection)
+        {
+            clearVirtualGauge3dProbe();
+            return;
+        }
+
+        // 同步虚拟应变片柔性体下拉列表
+        const int prevBody = m_comboGaugeBody->currentData().isValid() ? m_comboGaugeBody->currentData().toInt() : -1;
+        {
+            const QSignalBlocker blk(m_comboGaugeBody);
+            m_comboGaugeBody->clear();
+            if (result)
+            {
+                for (const auto& fb : result->m_flexBodies)
+                {
+                    QString label = fb.m_name.trimmed();
+                    if (label.isEmpty())
+                        label = QStringLiteral("柔性体_%1").arg(fb.m_bodyId);
+                    m_comboGaugeBody->addItem(label, fb.m_bodyId);
+                }
+            }
+            const int targetBody = isVirtualGaugeUiSelected() ? getSelectedObjectId() : prevBody;
+            const int foundIdx = m_comboGaugeBody->findData(targetBody);
+            if (foundIdx >= 0)
+                m_comboGaugeBody->setCurrentIndex(foundIdx);
+        }
+
+        if (isVirtualGaugeUiSelected() && m_comboVarComp->currentIndex() >= 0
+            && m_comboVarComp->currentIndex() < m_comboGaugeQty->count())
+        {
+            const QSignalBlocker blk(m_comboGaugeQty);
+            m_comboGaugeQty->setCurrentIndex(m_comboVarComp->currentIndex());
+        }
+
+        const int bodyId = m_comboGaugeBody->currentData().isValid() ? m_comboGaugeBody->currentData().toInt() : -1;
+        if (result && bodyId >= 0)
+        {
+            for (const auto& fb : result->m_flexBodies)
+            {
+                if (fb.m_bodyId == bodyId)
+                {
+                    const int nNodes = std::max(1, static_cast<int>(fb.m_nodeX0.size() / 3));
+                    const QSignalBlocker blkSpin(m_spinGaugeNode);
+                    m_spinGaugeNode->setRange(0, nNodes - 1);
+                    break;
+                }
+            }
+        }
+
+        const bool canEval = (hasSolvedFlex && bodyId >= 0);
+        m_btnAddGaugeCurve->setEnabled(canEval);
+        m_btnJumpGaugePeak->setEnabled(false);
+
+        if (!canEval)
+        {
+            m_lastGaugeSummary = MxMotionExt::FlexVirtualGaugeSummary{};
+            m_lblGaugeSummary->setText(QStringLiteral("待求解含柔性体方案"));
+            m_lblGaugeSummary->setToolTip(QString());
+            clearVirtualGauge3dProbe();
+            return;
+        }
+
+        const int nodeParam = selectedVirtualGaugeNodeParam();
+        const auto qty = selectedVirtualGaugeQuantity();
+        MxMotionExt::FlexVirtualGaugeSummary summary;
+        const auto series = mMotionResultQueryService::getFlexStrainGaugeSeries(
+            result, bodyId, nodeParam, qty, &summary, getCVM ? getCVM->getModelData() : nullptr, m_scenarioId);
+        m_lastGaugeSummary = summary;
+
+        if (!series.isValid() || !summary.valid)
+        {
+            m_lblGaugeSummary->setText(QStringLiteral("当前测点无有效应力数据"));
+            m_lblGaugeSummary->setToolTip(QString());
+            clearVirtualGauge3dProbe();
+            return;
+        }
+
+        if (nodeParam < 0)
+        {
+            const QSignalBlocker blkSpin(m_spinGaugeNode);
+            m_spinGaugeNode->setValue(summary.resolvedNodeIndex);
+        }
+        m_spinGaugeNode->setToolTip(QStringLiteral("0基索引: %1 | 外部节点号: #%2 | 初始坐标: (%3, %4, %5) mm")
+            .arg(summary.resolvedNodeIndex)
+            .arg(summary.externalNodeId)
+            .arg(summary.restPositionMm.x(), 0, 'f', 2)
+            .arg(summary.restPositionMm.y(), 0, 'f', 2)
+            .arg(summary.restPositionMm.z(), 0, 'f', 2));
+
+        const QString u = (summary.unit == QLatin1String("-")) ? QString() : (QStringLiteral(" ") + summary.unit);
+        const bool useSci = (std::abs(summary.peakValue) > 0.0 && std::abs(summary.peakValue) < 1e-2);
+        const QString peakStr = QString::number(summary.peakValue, useSci ? 'e' : 'f', useSci ? 3 : 2);
+        const QString ampStr = QString::number(summary.alternatingAmplitude, useSci ? 'e' : 'f', useSci ? 3 : 2);
+
+        QString text = QStringLiteral("测点: #%1%2\n峰值: %3%4 @ %5 s\n动幅: ±%6%4")
+            .arg(summary.externalNodeId)
+            .arg(nodeParam < 0 ? QStringLiteral(" (热点)") : QString())
+            .arg(peakStr, u)
+            .arg(summary.peakTime, 0, 'f', 3)
+            .arg(ampStr);
+        if (summary.dominantModeNumber > 0)
+        {
+            text += QStringLiteral(" · 模态 #%1 (%2%)")
+                .arg(summary.dominantModeNumber)
+                .arg(summary.dominantModePct, 0, 'f', 1);
+        }
+        m_lblGaugeSummary->setText(text);
+        m_lblGaugeSummary->setToolTip(text);
+        m_btnJumpGaugePeak->setEnabled(true);
+        updateVirtualGauge3dProbe(bodyId, summary.resolvedNodeIndex, summary.peakTime);
+    }
+
+    bool mMotionCurvePanel::addVirtualStrainGaugeCurve(
+        int bodyId,
+        int nodeIdxOrAutoPeak,
+        MxMotionExt::FlexDynamicQuantity quantity,
+        const QString& customTitle)
+    {
+        auto* scenario = getScenario();
+        if (!scenario || !scenario->hasResult() || !MxMotionExt::isStressOrStrainQuantity(quantity))
+            return false;
+
+        QString bodyName;
+        for (const auto& fb : scenario->getResult()->m_flexBodies)
+        {
+            if (fb.m_bodyId == bodyId)
+            {
+                bodyName = fb.m_name.trimmed();
+                break;
+            }
+        }
+        if (bodyName.isEmpty())
+            bodyName = QStringLiteral("柔性体_%1").arg(bodyId);
+
+        MxMotionExt::FlexVirtualGaugeSummary summary;
+        const auto series = mMotionResultQueryService::getFlexStrainGaugeSeries(
+            scenario->getResult(),
+            bodyId,
+            nodeIdxOrAutoPeak,
+            quantity,
+            &summary,
+            getCVM ? getCVM->getModelData() : nullptr,
+            m_scenarioId);
+        if (!series.isValid() || !summary.valid)
+            return false;
+        m_lastGaugeSummary = summary;
+
+        MechMotionData::mMotionCurveRequest req;
+        req.m_sourceType = MechMotionData::CurveSourceType::NativeChannel;
+        req.m_sourceId = bodyId;
+        req.m_sourceName = bodyName;
+        req.m_variable = MechMotionData::CurveVariable::NativeChannel;
+        req.m_component = MechMotionData::CurveComponent::Magnitude;
+        req.m_nativeSource = QString::fromLatin1(mMotionResultQueryService::kVirtualStrainGaugeSource);
+        req.m_nativeVariable = MxMotionExt::flexQuantityKey(quantity);
+        req.m_nativeComponent = nodeIdxOrAutoPeak;
+        const QString nodeLabel = (nodeIdxOrAutoPeak < 0)
+            ? QStringLiteral("热点#%1").arg(summary.externalNodeId)
+            : QStringLiteral("节点#%1").arg(summary.externalNodeId);
+        const QString qtyLabel = MxMotionExt::flexQuantityComboLabel(quantity);
+        req.m_nativeVariableLabel = QStringLiteral("%1 · %2").arg(nodeLabel, qtyLabel);
+        const QString baseTitle = customTitle.trimmed().isEmpty()
+            ? QStringLiteral("%1 · %2").arg(bodyName, req.m_nativeVariableLabel)
+            : customTitle.trimmed();
+
+        for (const auto& item : scenario->getCurveRequests())
+        {
+            if (curveIdentity(item, m_scenarioId) == curveIdentity(req, m_scenarioId))
+            {
+                refreshPlotCurves();
+                return true;
+            }
+        }
+
+        req.m_requestName = uniqueCurveTitle(baseTitle);
+        req.m_visible = true;
+        req.m_color = autoColorFor(static_cast<int>(scenario->getCurveRequests().size()));
+        scenario->addCurveRequest(req);
+        rebuildCurveList();
+        refreshPlotCurves();
+        refreshVirtualGaugeSection();
+        notifyCurveRequestChanged(m_scenarioId);
+        return true;
+    }
+
+    bool mMotionCurvePanel::jumpToVirtualGaugePeakFrame()
+    {
+        const int scId = m_scenarioId;
+        if (scId < 0 || !m_lastGaugeSummary.valid)
+            return false;
+        const double peakTime = m_lastGaugeSummary.peakTime;
+        const int qtyCode = static_cast<int>(m_lastGaugeSummary.quantity);
+
+        MxMotionExt::MotionPanelHub::instance()->openAnimation(scId);
+        if (auto* host = MechCommon::panelHostRef())
+        {
+            if (auto* animPanel = qobject_cast<mMotionAnimationPanel*>(host->mainWidget()))
+            {
+                animPanel->setFlexContourQuantity(qtyCode);
+                animPanel->setCurrentTime(peakTime);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void mMotionCurvePanel::updateVirtualGauge3dProbe(int bodyId, int nodeIdx, double /*time*/)
+    {
+        if (!getCVM || !getCVM->getPreRenderWidget())
+            return;
+        auto commonShape = getCVM->getPreRenderWidget()->getCommonShapeRender();
+        auto* scenario = getScenario();
+        if (!commonShape || !scenario || !scenario->hasResult())
+            return;
+
+        const double t0 = scenario->getResult()->m_frames.empty()
+            ? 0.0
+            : scenario->getResult()->m_frames.front().m_time;
+        QVector3D pos;
+        if (!mMotionResultQueryService::getFlexNodeWorldPosition(scenario->getResult(), bodyId, nodeIdx, t0, pos))
+            return;
+
+        commonShape->deletePoint(QStringLiteral("virtualStrainGauge_probe"));
+        commonShape->appendPoint(
+            QStringLiteral("virtualStrainGauge_probe"),
+            { pos },
+            QVector3D(230.0f, 36.0f, 92.0f) / 255.0f,
+            9.0f);
+        getCVM->getPreRenderWidget()->updatePaint();
+    }
+
+    void mMotionCurvePanel::clearVirtualGauge3dProbe()
+    {
+        if (!getCVM || !getCVM->getPreRenderWidget())
+            return;
+        if (auto commonShape = getCVM->getPreRenderWidget()->getCommonShapeRender())
+        {
+            commonShape->deletePoint(QStringLiteral("virtualStrainGauge_probe"));
+            getCVM->getPreRenderWidget()->updatePaint();
+        }
     }
 
 }

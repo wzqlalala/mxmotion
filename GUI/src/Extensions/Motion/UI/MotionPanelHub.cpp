@@ -1,7 +1,10 @@
+#pragma execution_character_set("utf-8")
+
 #include "MotionPanelHub.h"
 #include "MotionJsonBridge.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionModelStore.h"
+#include "MotionResultArchive.h"
 #include "MotionSolverController.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -27,10 +30,13 @@
 #include "mGeoManager.h"
 
 #include "mMotionAnimationPanel.h"
+#include "mMotionClearancePanel.h"
 #include "mMotionAutoFlexPanel.h"
 #include "mMotionBodyBatchPanel.h"
 #include "mMotionBodyPanel.h"
+#include "mMotionContactBatchPanel.h"
 #include "mMotionContactPanel.h"
+#include "mMotionQuickWizardPanel.h"
 #include "mMotionControlInputPanel.h"
 #include "mMotionControllerPanel.h"
 #include "mMotionCouplingPanel.h"
@@ -40,11 +46,13 @@
 #include "mMotionElectroImportPanel.h"
 #include "mMotionHydraulicPanel.h"
 #include "mMotionJointPanel.h"
+#include "mMotionLinearizationPanel.h"
 #include "mMotionLoadExportPanel.h"
 #include "mMotionLoadImportPanel.h"
 #include "mMotionMarkerPanel.h"
 #include "mMotionMechElecHydPanel.h"
 #include "mMotionMechanismPanel.h"
+#include "mMotionOptimizationPanel.h"
 #include "mMotionRLPanel.h"
 #include "mMotionScenarioPanel.h"
 #include "mMotionSensorPanel.h"
@@ -53,9 +61,12 @@
 #include "mMotionVectorForcePanel.h"
 #include "mCurveWindow.h"
 
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QCheckBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
@@ -63,6 +74,8 @@
 #include <QJsonArray>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QRadioButton>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -150,6 +163,14 @@ namespace MxMotionExt
                     {
                         m_animationPanel->editAnimationPanel(scenarioId);
                     }
+                    else if (m_clearancePanel && m_clearancePanel->isEditing())
+                    {
+                        m_clearancePanel->editClearancePanel(scenarioId);
+                    }
+                    else if (m_quickWizardPanel && m_quickWizardPanel->isEditing())
+                    {
+                        m_quickWizardPanel->refreshWizardState();
+                    }
                     else
                     {
                         int modelId = 0;
@@ -207,6 +228,8 @@ namespace MxMotionExt
         };
         detach(m_bodyPanel.get());
         detach(m_bodyBatchPanel.get());
+        detach(m_contactBatchPanel.get());
+        detach(m_quickWizardPanel.get());
         detach(m_autoFlexPanel.get());
         detach(m_markerPanel.get());
         detach(m_jointPanel.get());
@@ -219,7 +242,9 @@ namespace MxMotionExt
         detach(m_controllerPanel.get());
         detach(m_controlInputPanel.get());
         detach(m_scenarioPanel.get());
+        detach(m_linearizationPanel.get());
         detach(m_animationPanel.get());
+        detach(m_clearancePanel.get());
         detach(m_curvePanel.get());
         detach(m_loadExportPanel.get());
         detach(m_loadImportPanel.get());
@@ -228,6 +253,7 @@ namespace MxMotionExt
         detach(m_hydraulicPanel.get());
         detach(m_rlPanel.get());
         detach(m_mechanismPanel.get());
+        detach(m_optimizationPanel.get());
         detach(m_transmissionPanel.get());
         detach(m_mechElecHydPanel.get());
         detach(m_extendedPanel.get());
@@ -246,6 +272,8 @@ namespace MxMotionExt
 
         if (m_bodyPanel) m_bodyPanel->uneditMotionBodyPanel();
         if (m_bodyBatchPanel) m_bodyBatchPanel->uneditBatchPanel();
+        if (m_contactBatchPanel) m_contactBatchPanel->closeBatchContactPanel();
+        if (m_quickWizardPanel) m_quickWizardPanel->closeWizardPanel();
         if (m_autoFlexPanel) m_autoFlexPanel->uneditMotionAutoFlexPanel();
         if (m_markerPanel) m_markerPanel->uneditMotionMarkerPanel();
         if (m_jointPanel) m_jointPanel->uneditMotionJointPanel();
@@ -258,7 +286,9 @@ namespace MxMotionExt
         if (m_controllerPanel) m_controllerPanel->uneditMotionControllerPanel();
         if (m_controlInputPanel) m_controlInputPanel->uneditControlInputPanel();
         if (m_scenarioPanel) m_scenarioPanel->uneditMotionScenarioPanel();
+        if (m_linearizationPanel) m_linearizationPanel->uneditLinearizationPanel();
         if (m_animationPanel) m_animationPanel->uneditAnimationPanel();
+        if (m_clearancePanel) m_clearancePanel->uneditClearancePanel();
         if (m_curvePanel) m_curvePanel->uneditMotionCurvePanel();
         if (m_loadExportPanel) m_loadExportPanel->uneditLoadExportPanel();
         if (m_loadImportPanel) m_loadImportPanel->deactivatePickAndCommit();
@@ -267,6 +297,7 @@ namespace MxMotionExt
         if (m_hydraulicPanel) m_hydraulicPanel->uneditHydraulicPanel();
         if (m_rlPanel) m_rlPanel->uneditRLPanel();
         if (m_mechanismPanel) m_mechanismPanel->uneditMechanismPanel();
+        if (m_optimizationPanel) m_optimizationPanel->uneditOptimizationPanel();
         if (m_transmissionPanel) m_transmissionPanel->uneditTransmissionPanel();
         if (m_mechElecHydPanel) m_mechElecHydPanel->uneditMechElecHydPanel();
         if (m_extendedPanel) m_extendedPanel->uneditExtendedPanel();
@@ -293,6 +324,8 @@ namespace MxMotionExt
                         {
                             const QString sName = QString::fromStdString(kv.first);
                             if (sName.startsWith(QStringLiteral("motionJoint_"))
+                                || sName.startsWith(QStringLiteral("motionDrive_"))
+                                || sName.startsWith(QStringLiteral("motionGravity_"))
                                 || sName.startsWith(QStringLiteral("motionCoupling_"))
                                 || sName.startsWith(QStringLiteral("motionSpring_"))
                                 || sName.startsWith(QStringLiteral("vectorForce_"))
@@ -323,6 +356,34 @@ namespace MxMotionExt
     {
         if (!panel || QCoreApplication::closingDown())
             return;
+
+        // 对齐 mPostInfoHub::mountToHost 窄参数栏通用“只降不升”适配，释放全局 QSS width:80 / 长下拉条目对 <=250px 参数栏的撑宽
+        const auto effectiveMin = [](QWidget* w) { return qMax(w->minimumWidth(), w->minimumSizeHint().width()); };
+        for (QComboBox* combo : panel->findChildren<QComboBox*>())
+            combo->setMinimumWidth(qMin(50, effectiveMin(combo)));
+        for (QPushButton* btn : panel->findChildren<QPushButton*>())
+        {
+            if (btn->property("mxBtnNoMinCap").toBool())
+                continue;
+            if (btn->isCheckable() && qobject_cast<MechMainWindow::FoldWidget*>(
+                    btn->parentWidget() ? btn->parentWidget()->parentWidget() : nullptr))
+                continue;
+            const int curExplicitMin = btn->minimumWidth();
+            const int targetCap = (curExplicitMin > 0) ? qMin(52, curExplicitMin) : qMin(52, effectiveMin(btn));
+            btn->setMinimumWidth(qMin(targetCap, btn->maximumWidth()));
+        }
+        for (QSpinBox* spin : panel->findChildren<QSpinBox*>())
+            spin->setMinimumWidth(qMin(50, effectiveMin(spin)));
+        for (QDoubleSpinBox* dspin : panel->findChildren<QDoubleSpinBox*>())
+            dspin->setMinimumWidth(qMin(50, effectiveMin(dspin)));
+        for (QLineEdit* edit : panel->findChildren<QLineEdit*>())
+        {
+            QWidget* pw = edit->parentWidget();
+            if (qobject_cast<QAbstractSpinBox*>(pw) != nullptr || qobject_cast<QComboBox*>(pw) != nullptr)
+                continue;
+            edit->setMinimumWidth(qMin(40, effectiveMin(edit)));
+        }
+
         if (auto* host = MechCommon::panelHostRef())
         {
             host->activatePanelDock();
@@ -393,11 +454,23 @@ namespace MxMotionExt
             break;
         case MxFunctions::Physical_MotionScenario:
             if (m_scenarioPanel) m_scenarioPanel->onMotionScenarioDataAboutToBeDestroyed(id);
+            if (m_linearizationPanel)
+            {
+                if (m_linearizationPanel->isEditing())
+                    m_linearizationPanel->uneditLinearizationPanel();
+                m_linearizationPanel->onScenarioDataAboutToBeDestroyed(id);
+            }
             if (m_animationPanel)
             {
                 if (m_animationPanel->isEditing())
                     m_animationPanel->uneditAnimationPanel();
                 m_animationPanel->onScenarioDataAboutToBeDestroyed(id);
+            }
+            if (m_clearancePanel)
+            {
+                if (m_clearancePanel->isEditing())
+                    m_clearancePanel->uneditClearancePanel();
+                m_clearancePanel->onScenarioDataAboutToBeDestroyed(id);
             }
             if (m_curvePanel && m_curvePanel->isEditing())
                 m_curvePanel->uneditMotionCurvePanel();
@@ -417,6 +490,14 @@ namespace MxMotionExt
 
     // 注意：所有持久型数据面板在 new*() 创建实体后立即衔接 edit*(newId) + appendMotionEngineExtensions(p, col, newId)，
     // 确保下拉候选、默认类型布局、三维拾取会话与引擎扩展分组首次进入即完整就绪，零旧值残留。
+    void MotionPanelHub::openQuickWizardPanel(int stepIndex)
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_quickWizardPanel);
+        mountPanel(p);
+        p->openWizardPanel(stepIndex);
+    }
+
     void MotionPanelHub::openNewBody()
     {
         int modelId = 0;
@@ -481,79 +562,36 @@ namespace MxMotionExt
             return;
         }
 
-        QSet<int> ownedParts;
-        QStringList usedNames;
-        for (int bodyId : rec.bodies.getAllIDs())
-        {
-            usedNames << rec.bodies.getNameByID(bodyId);
-            const auto owned = MechMainWindow::mMotionRefMap::getSet(MxFunctions::Physical_MotionBody, bodyId, MxFunctions::Physical_Part);
-            for (int pid : owned)
-                ownedParts.insert(pid);
-        }
-
         QStringList skippedNames;
+        MechMainWindow::BodyBatchInheritOptions inhOpts;
+        inhOpts.groupMode = MechMainWindow::BodyBatchInheritOptions::GroupMode::PerPart;
+        inhOpts.inheritCadMaterial = true;
+        inhOpts.inheritAssemblyTag = true;
+        inhOpts.skipEmptyAssemblyShell = explicitPartIds.empty();
+        inhOpts.autoFixBaseFrame = false;
+
+        std::vector<int> createdVec;
+        MechMainWindow::mMotionBodyBatchPanel::batchCreateMotionBodiesEx(
+            md, candidates, inhOpts, &skippedNames, &createdVec);
+
         QVector<int> createdIds;
-        constexpr double kSteelDensityKgMm3 = 7.85e-6;
-        for (int pid : candidates)
+        createdIds.reserve(static_cast<int>(createdVec.size()));
+        for (int bid : createdVec)
         {
-            if (pid <= 0)
-                continue;
-            if (ownedParts.contains(pid))
+            if (isFixed)
             {
-                skippedNames << meshData->getPartNameByPartId(pid);
-                continue;
+                if (auto* b = rec.bodies.getData(bid))
+                    b->setIsFixed(true);
             }
-
-            QString baseName = meshData->getPartNameByPartId(pid);
-            if (baseName.isEmpty())
-                baseName = md->getNameByPhyID(MxFunctions::Physical_Part, pid);
-            if (baseName.isEmpty())
-                baseName = QStringLiteral("运动体_%1").arg(pid);
-
-            QString bodyName = baseName;
-            int suffix = 1;
-            while (usedNames.contains(bodyName))
-                bodyName = QStringLiteral("%1-%2").arg(baseName).arg(++suffix);
-            usedNames << bodyName;
-
-            const int bid = rec.bodies.createID();
-            auto* body = new MechMotionData::mMotionBody(bid, bodyName);
-            body->setIsFixed(isFixed);
-            body->setIsCustomMassProps(false);
-
-            bool hasMass = false;
-            if (auto* geoMgr = md->getGeoEngineDataMgr())
-            {
-                const GeoNeutralData::GeoSolidMass geoProps = geoMgr->engine().calcCalculatePartMass(std::vector<int>{pid}, kSteelDensityKgMm3);
-                if (geoProps.mass > 1e-12)
-                {
-                    body->setMass(geoProps.mass);
-                    body->setCenterOfMass(geoProps.centroid);
-                    body->setInertia({geoProps.Ixx, geoProps.Iyy, geoProps.Izz,
-                                      geoProps.Ixy, geoProps.Ixz, geoProps.Iyz});
-                    hasMass = true;
-                }
-            }
-            if (!hasMass)
-            {
-                body->setMass(1.0);
-                body->setInertia({100.0, 100.0, 100.0, 0.0, 0.0, 0.0});
-            }
-
-            rec.bodies.addData(body);
-            proxy->getMapRelationManager().appendMapRelation(
-                {MxFunctions::Physical_MotionBody, bid},
-                {MxFunctions::Physical_Part, pid});
-            ownedParts.insert(pid);
             createdIds.append(bid);
         }
 
-        QString msg = QStringLiteral("一键生成 %1 个运动体（部件同名，重名自动加 -x 后缀）").arg(createdIds.size());
+        QString msg = QStringLiteral("一键生成 %1 个运动体（自动继承 CAD 装配与材料属性）").arg(createdIds.size());
         if (!skippedNames.isEmpty())
             msg += QStringLiteral("；跳过已归属部件：%1").arg(skippedNames.join(QStringLiteral(", ")));
         MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(msg);
 
-        if (!createdIds.isEmpty())
+        if (isFixed && !createdIds.isEmpty())
         {
             syncRecordToDocument(md, rec);
             emit MotionWorkbenchSignals::instance()->createUpdateMotionBodyBatchSig(createdIds);
@@ -762,6 +800,14 @@ namespace MxMotionExt
         appendMotionEngineExtensions(p, QStringLiteral("contacts"), id);
     }
 
+    void MotionPanelHub::openBatchContactPanel()
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_contactBatchPanel);
+        mountPanel(p);
+        p->openBatchContactPanel();
+    }
+
     void MotionPanelHub::openNewSensor(MechMotionData::SensorType type)
     {
         int modelId = 0;
@@ -867,6 +913,44 @@ namespace MxMotionExt
         appendMotionEngineExtensions(p, QStringLiteral("scenarios"), id);
     }
 
+    void MotionPanelHub::openQuasiStaticScenario(int scenarioId)
+    {
+        if (scenarioId < 0)
+            scenarioId = defaultScenarioId();
+        if (scenarioId < 0) {
+            openNewScenario();
+            scenarioId = m_lastScenarioId;
+        } else {
+            openEditScenario(scenarioId);
+        }
+        if (m_scenarioPanel && scenarioId >= 0)
+            m_scenarioPanel->setAnalysisType(QStringLiteral("QuasiStatic"));
+    }
+
+    void MotionPanelHub::openLinearizationPanel(int scenarioId)
+    {
+        if (scenarioId < 0)
+            scenarioId = defaultScenarioId();
+        if (scenarioId >= 0)
+            m_lastScenarioId = scenarioId;
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_linearizationPanel);
+        mountPanel(p);
+        p->openLinearizationPanel(scenarioId);
+    }
+
+    void MotionPanelHub::openSystemModalPanel(int scenarioId)
+    {
+        if (scenarioId < 0)
+            scenarioId = defaultScenarioId();
+        if (scenarioId >= 0)
+            m_lastScenarioId = scenarioId;
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_linearizationPanel);
+        mountPanel(p);
+        p->openSystemModalPanel(scenarioId);
+    }
+
     void MotionPanelHub::openAnimation(int scenarioId)
     {
         if (scenarioId < 0)
@@ -878,6 +962,31 @@ namespace MxMotionExt
         auto* p = ensurePanelPtr(m_animationPanel);
         mountPanel(p);
         p->editAnimationPanel(scenarioId);
+    }
+
+    void MotionPanelHub::openStressContour(int scenarioId)
+    {
+        if (scenarioId < 0)
+            scenarioId = defaultScenarioId();
+        if (scenarioId < 0)
+            return;
+        m_lastScenarioId = scenarioId;
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_animationPanel);
+        mountPanel(p);
+        p->editStressContourPanel(scenarioId);
+    }
+
+    void MotionPanelHub::openClearancePanel(int scenarioId)
+    {
+        if (scenarioId < 0)
+            scenarioId = defaultScenarioId();
+        if (scenarioId >= 0)
+            m_lastScenarioId = scenarioId;
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_clearancePanel);
+        mountPanel(p);
+        p->editClearancePanel(scenarioId);
     }
 
     void MotionPanelHub::openCurvePanel(int scenarioId)
@@ -909,8 +1018,8 @@ namespace MxMotionExt
             scenarioId = defaultScenarioId();
         if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
         auto* p = ensurePanelPtr(m_nativeLoadExportPanel);
-        mountPanel(p);
         p->openExportPanel(scenarioId);
+        mountPanel(p);
     }
 
     void MotionPanelHub::openLoadImportPanel(const QString& path)
@@ -919,6 +1028,14 @@ namespace MxMotionExt
         auto* p = ensurePanelPtr(m_loadImportPanel);
         mountPanel(p);
         p->openWithFile(path);
+    }
+
+    void MotionPanelHub::openOptimizationPanel(int pageIndex)
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_optimizationPanel);
+        mountPanel(p);
+        p->openOptimizationPanelByIndex(pageIndex);
     }
 
     void MotionPanelHub::openElectroImport(int id)
@@ -988,16 +1105,16 @@ namespace MxMotionExt
     {
         if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
         auto* p = ensurePanelPtr(m_extendedPanel);
-        mountPanel(p);
         p->openNewEntity(collection, subType);
+        mountPanel(p);
     }
 
     void MotionPanelHub::openEditExtendedEntity(const QString& collection, int id)
     {
         if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
         auto* p = ensurePanelPtr(m_extendedPanel);
-        mountPanel(p);
         p->openEditEntity(collection, id);
+        mountPanel(p);
         syncSchematicSelection(collection, id, false);
     }
 
@@ -1356,6 +1473,12 @@ namespace MxMotionExt
                 if (out.candidateStep.isEmpty())
                 {
                     out.candidateStep = tryResolveStepRef(
+                        out.imported.root.value(QStringLiteral("geometryExchange")).toObject()
+                            .value(QStringLiteral("sourceCadHint")).toString());
+                }
+                if (out.candidateStep.isEmpty())
+                {
+                    out.candidateStep = tryResolveStepRef(
                         out.imported.root.value(QStringLiteral("generatorNotes")).toObject()
                             .value(QStringLiteral("geometryBinding")).toObject()
                             .value(QStringLiteral("stepFile")).toString());
@@ -1521,6 +1644,7 @@ namespace MxMotionExt
         QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
         if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
             defaultDir = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir")).absolutePath();
+        defaultDir = MotionModelStore::resolveRealPath(defaultDir);
 
         const QString path = filePath.isEmpty()
             ? QFileDialog::getOpenFileName(parent, QStringLiteral("导入运动数据"), defaultDir,
@@ -1647,6 +1771,22 @@ namespace MxMotionExt
                 }
             }
 
+            rec.lastProjectOrJsonPath = path;
+            if (!job->candidateStep.isEmpty() && QFileInfo::exists(job->candidateStep))
+                rec.sourceCadFilePath = QFileInfo(job->candidateStep).absoluteFilePath();
+            else if (rec.sourceCadFilePath.isEmpty())
+                rec.sourceCadFilePath = MotionModelStore::resolveSourceCadPath(rec);
+
+            QVector<int> autoMountedScenarioIds;
+            if (MotionModelStore::instance().mountCompanionResultsAndRebind(curModelId, path, &autoMountedScenarioIds)
+                && !autoMountedScenarioIds.isEmpty())
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    0, QStringLiteral("已自动挂载同名结果数据库 %1（共 %2 个求解方案结果就绪）。")
+                           .arg(QFileInfo(MotionResultArchive::companionResultPath(path)).fileName())
+                           .arg(autoMountedScenarioIds.size()), false);
+            }
+
             emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(curModelId);
             emit MxFunctions::mGlobalSignals::getInstance()->updateModelTree();
             if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
@@ -1700,8 +1840,8 @@ namespace MxMotionExt
 
             if (curMd->getMeshData() && curMd->getMeshData()->getAllPartIds().empty() && curMd->getGeoManager())
             {
-                if (!payload->candidateStep.isEmpty())
-                {
+                auto launchStepImportAndFinalize = [=](const QString& stepToLoad) {
+                    payload->candidateStep = stepToLoad;
                     // 走底座多线程异步导入管线（slotImportGeoFiles）：后台线程池并行解析离散 STEP，
                     // 状态栏实时推进 0%~96%~100% 几何导入进度条，分片收尾零卡顿后再挂载多体模型树与符号
                     auto* geoMgr = curMd->getGeoManager();
@@ -1735,15 +1875,20 @@ namespace MxMotionExt
                                     releaseBusy(true);
                                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
                                         1, QStringLiteral("导入运动数据关联几何文件失败：%1")
-                                               .arg(QFileInfo(payload->candidateStep).fileName()), true);
+                                               .arg(QFileInfo(stepToLoad).fileName()), true);
                                     return;
                                 }
                                 finalizeMotionLoad(payload);
                             });
                         });
-                    geoMgr->slotImportGeoFiles(payload->candidateStep,
-                                               QFileInfo(payload->candidateStep).fileName(),
+                    geoMgr->slotImportGeoFiles(stepToLoad,
+                                               QFileInfo(stepToLoad).fileName(),
                                                /*autoDisplay=*/true);
+                };
+
+                if (!payload->candidateStep.isEmpty())
+                {
+                    launchStepImportAndFinalize(payload->candidateStep);
                     return;
                 }
                 else if (!payload->stagedParts.empty())
@@ -1793,6 +1938,55 @@ namespace MxMotionExt
                     (*stepNext)(0);
                     return;
                 }
+                else if (!silentUi)
+                {
+                    // 第三段兜底：视口为空且未找到外部 STEP 时，若模型包含几何绑定需求则主动提示用户定位几何文件
+                    const QJsonObject mdObj = payload->imported.root.value(QStringLiteral("motionData")).toObject();
+                    bool expectsGeometry = !payload->imported.bodyPartBindings.isEmpty()
+                        || !mdObj.value(QStringLiteral("assemblyBindingSignatures")).toObject().isEmpty();
+                    if (!expectsGeometry)
+                    {
+                        for (const auto& bv : mdObj.value(QStringLiteral("bodies")).toArray())
+                        {
+                            const QJsonObject bo = bv.toObject();
+                            if (!bo.value(QStringLiteral("geoEntityIds")).toArray().isEmpty()
+                                || !bo.value(QStringLiteral("geoEntityNames")).toArray().isEmpty())
+                            {
+                                expectsGeometry = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (expectsGeometry)
+                    {
+                        const QString rawStepRef = payload->imported.root.value(QStringLiteral("geometryExchange")).toObject()
+                                                       .value(QStringLiteral("stepFile")).toString().trimmed();
+                        const QString promptMsg = rawStepRef.isEmpty()
+                            ? QStringLiteral("当前视口尚无几何部件，且该运动模型文件未包含有效的几何文件路径。\n\n是否立即浏览选择对应的几何文件（STEP/STP/IGES/BREP）后再完成导入？")
+                            : QStringLiteral("当前视口尚无几何部件，且未找到关联几何文件：\n%1\n\n是否立即浏览指定几何文件后再完成导入？").arg(rawStepRef);
+                        const auto choice = MechMainWindow::mFramelessMessageBox::question(
+                            MxMotionExt::motionDialogParent(findMainWindowWidget()),
+                            QStringLiteral("未找到关联几何模型"),
+                            promptMsg,
+                            QMessageBox::Yes | QMessageBox::No,
+                            QMessageBox::Yes);
+                        if (choice == QMessageBox::Yes)
+                        {
+                            const QString chosenCad = QFileDialog::getOpenFileName(
+                                findMainWindowWidget(),
+                                QStringLiteral("选择关联几何模型"),
+                                QFileInfo(path).absolutePath(),
+                                QStringLiteral("几何模型 (*.step *.stp *.STEP *.STP *.iges *.igs *.brep)"));
+                            if (!chosenCad.isEmpty() && QFileInfo::exists(chosenCad))
+                            {
+                                launchStepImportAndFinalize(chosenCad);
+                                return;
+                            }
+                        }
+                        releaseBusy(true);
+                        return;
+                    }
+                }
             }
 
             MxFunctions::mGlobalSignals::getInstance()->setProgressBarValue(80);
@@ -1814,8 +2008,16 @@ namespace MxMotionExt
         auto& rec = MotionModelStore::instance().ensure(modelId);
         syncRecordToDocument(md, rec);
 
+        QString defaultExportDir = !rec.lastProjectOrJsonPath.isEmpty()
+            ? QFileInfo(rec.lastProjectOrJsonPath).absolutePath()
+            : MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+        if (defaultExportDir.isEmpty() || !QFileInfo::exists(defaultExportDir))
+            defaultExportDir = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir")).absolutePath();
+        defaultExportDir = MotionModelStore::resolveRealPath(defaultExportDir);
+
         QString path = filePath.isEmpty()
-            ? QFileDialog::getSaveFileName(parent, QStringLiteral("导出运动数据"), QStringLiteral("model.motion.json"),
+            ? QFileDialog::getSaveFileName(parent, QStringLiteral("导出运动数据"),
+                                           QDir(defaultExportDir).filePath(QStringLiteral("model.motion.json")),
                                            QStringLiteral("多体运动数据 (*.motion.json *.json)"))
             : filePath;
         if (path.isEmpty())
@@ -1823,21 +2025,123 @@ namespace MxMotionExt
         if (!path.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
             path += QStringLiteral(".motion.json");
 
+        // 菜单导出模式（便携分享）：自动将关联 STEP 拷贝（或将当前自建几何导出为同名 .step）至目标目录，并把 stepFile 写为同目录文件名
+        MotionOcc::NativeMotionDocument savedDocBackup = rec.extDoc;
+        MotionModelStore::prepareCompanionCadReference(md, rec, path, /*portableCopyOrExport=*/true);
+
         QString error;
-        if (!MotionOcc::writeNativeMotionDocument(path, rec.extDoc, error))
+        if (!MotionOcc::writeNativeMotionDocument(path, rec.extDoc, error, /*copyExchangeAssets=*/true))
         {
+            rec.extDoc = std::move(savedDocBackup);
             MechMainWindow::mFramelessMessageBox::warning(parent, QStringLiteral("导出运动数据失败"), error);
             return;
         }
-        // 若工程引用了同目录随附的 STEP 几何文件且导出到了新目录，自动将随附 STEP 拷贝到目标目录以便开箱重导
-        const QString gxStep = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject()
-                                   .value(QStringLiteral("stepFile")).toString();
-        if (!gxStep.isEmpty() && QFileInfo(gxStep).isRelative())
+        rec.extDoc.baseDirectory = QFileInfo(path).absolutePath();
+        rec.lastProjectOrJsonPath = path;
+        // 若当前模型包含已求解结果，导出显式交互保存时（filePath 为空）同步写出同目录伴生 *.mxmres
+        if (filePath.isEmpty() && MotionResultArchive::hasSolvedResults(rec))
         {
-            const QString srcStep = rec.extDoc.assetPath(gxStep);
-            const QString dstStep = QFileInfo(path).absoluteDir().filePath(QFileInfo(gxStep).fileName());
-            if (QFileInfo::exists(srcStep) && !QFileInfo::exists(dstStep))
-                QFile::copy(srcStep, dstStep);
+            const QString resPath = MotionResultArchive::companionResultPath(path);
+            if (!resPath.isEmpty() && MotionResultArchive::saveToFile(resPath, md, rec))
+            {
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                    0, QStringLiteral("已同步导出伴生运动结果文件：%1").arg(resPath), false);
+            }
         }
+    }
+
+    void MotionPanelHub::importMotionResultInteractive(const QString& filePath)
+    {
+        const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+        QWidget* parent = findMainWindowWidget();
+        int modelId = 0;
+        ModelData::mModelData* md = activeModelData(&modelId);
+        if (!md)
+            return;
+        auto& rec = MotionModelStore::instance().ensure(modelId);
+
+        QString defaultDir = !rec.lastProjectOrJsonPath.isEmpty()
+            ? QFileInfo(rec.lastProjectOrJsonPath).absolutePath()
+            : MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+        if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
+            defaultDir = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir")).absolutePath();
+        defaultDir = MotionModelStore::resolveRealPath(defaultDir);
+
+        const QString path = filePath.isEmpty()
+            ? QFileDialog::getOpenFileName(parent, QStringLiteral("导入运动结果文件"), defaultDir,
+                                           QStringLiteral("多体运动结果数据库 (*.mxmres)"))
+            : filePath;
+        if (path.isEmpty())
+            return;
+
+        QVector<int> loadedScenarioIds;
+        QString error;
+        if (!MotionResultArchive::loadFromFile(path, md, rec, &loadedScenarioIds, &error))
+        {
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                1, QStringLiteral("导入运动结果失败：%1").arg(error), true);
+            if (!silentUi)
+                MechMainWindow::mFramelessMessageBox::warning(parent, QStringLiteral("导入运动结果失败"), error);
+            return;
+        }
+
+        for (int scId : loadedScenarioIds)
+            emit MotionWorkbenchSignals::instance()->solveFinishedSig(scId, true);
+        emit MxFunctions::mGlobalSignals::getInstance()->updateModelTree();
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+            0, QStringLiteral("成功加载运动结果文件 %1（共恢复 %2 个求解方案结果）。")
+                   .arg(path).arg(loadedScenarioIds.size()), false);
+    }
+
+    void MotionPanelHub::exportMotionResultInteractive(const QString& filePath, int onlyScenarioId)
+    {
+        const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+        QWidget* parent = findMainWindowWidget();
+        int modelId = 0;
+        ModelData::mModelData* md = activeModelData(&modelId);
+        if (!md)
+            return;
+        auto& rec = MotionModelStore::instance().ensure(modelId);
+        syncRecordToDocument(md, rec);
+
+        if (!MotionResultArchive::hasSolvedResults(rec))
+        {
+            if (!silentUi)
+            {
+                MechMainWindow::mFramelessMessageBox::information(
+                    parent, QStringLiteral("导出运动结果"),
+                    QStringLiteral("当前模型尚无已完成的求解结果，请先运行求解方案后再导出。"));
+            }
+            return;
+        }
+
+        QString defaultPath = MotionResultArchive::companionResultPath(rec.lastProjectOrJsonPath);
+        if (defaultPath.isEmpty())
+        {
+            QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+            if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
+                defaultDir = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir")).absolutePath();
+            defaultDir = MotionModelStore::resolveRealPath(defaultDir);
+            defaultPath = QDir(defaultDir).filePath(QStringLiteral("model.mxmres"));
+        }
+
+        QString path = filePath.isEmpty()
+            ? QFileDialog::getSaveFileName(parent, QStringLiteral("导出运动结果文件"), defaultPath,
+                                           QStringLiteral("多体运动结果数据库 (*.mxmres)"))
+            : filePath;
+        if (path.isEmpty())
+            return;
+        if (!path.endsWith(QStringLiteral(".mxmres"), Qt::CaseInsensitive))
+            path += QStringLiteral(".mxmres");
+
+        QString error;
+        if (!MotionResultArchive::saveToFile(path, md, rec, &error, onlyScenarioId))
+        {
+            if (!silentUi)
+                MechMainWindow::mFramelessMessageBox::warning(parent, QStringLiteral("导出运动结果失败"), error);
+            return;
+        }
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+            0, QStringLiteral("运动结果数据库已保存：%1").arg(path), false);
     }
 }

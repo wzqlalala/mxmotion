@@ -1,3 +1,5 @@
+#pragma execution_character_set("utf-8")
+
 #include "NativeMotionDocument.h"
 #include <QDir>
 #include <QFile>
@@ -225,13 +227,19 @@ public:
         // the exact collection keys so every recorded force/flexible channel
         // survives .motion.json export without narrowing to the legacy enum.
         for (const auto& collection : sources.values()) sources.insert(collection, collection);
+        sources.insert(QStringLiteral("FlexStrainGauge"), QStringLiteral("bodies"));
+        sources.insert(QStringLiteral("flexStrainGauges"), QStringLiteral("bodies"));
         enumeration(object, "sourceType", sources.keys(), where, true);
-        const auto target = sources.value(object.value("sourceType").toString()).toLatin1();
+        const QString srcType = object.value("sourceType").toString();
+        const auto target = sources.value(srcType).toLatin1();
         if (!target.isEmpty()) ref(object, "sourceId", target.constData(), where, false, true);
         if (object.value("component").isDouble()) {
-            int component = -2;
-            if (!integer(object.value("component"), -1, &component) || component > 1023)
-                issue(where + QStringLiteral(".component"), QStringLiteral("分量必须是 -1（模长）或 0…1023 的整数索引"));
+            const bool isGauge = (srcType == QLatin1String("flexStrainGauges") || srcType == QLatin1String("FlexStrainGauge"));
+            const int minComp = isGauge ? -2 : -1;
+            const int maxComp = isGauge ? 999999 : 1023;
+            int component = -3;
+            if (!integer(object.value("component"), minComp, &component) || component > maxComp)
+                issue(where + QStringLiteral(".component"), QStringLiteral("分量索引超出允许范围"));
         } else enumeration(object, "component", {"X", "Y", "Z", "Magnitude"}, where);
         if (object.contains("visible") && !object.value("visible").isBool()) issue(where, QStringLiteral("visible 需要布尔值"));
     }
@@ -488,7 +496,7 @@ public:
             number(object, "modalDampingRatio", where, 0.0);
         } else if (kind == "scenarios") {
             positive(object, "endTime", where); positive(object, "stepSize", where); vector(object, "gravity", where);
-            enumeration(object,"analysisType",{"Dynamic","Static","PreloadedDynamics"},where);
+            enumeration(object,"analysisType",{"Dynamic","Static","PreloadedDynamics","QuasiStatic"},where);
             for(const auto* key:{"staticMaxIterations","staticTolerance","staticConstraintTolerance","staticStepDamping"})positive(object,key,where);
             if(object.value("staticMaxIterations").toDouble(100)>1000||std::floor(object.value("staticMaxIterations").toDouble(100))!=object.value("staticMaxIterations").toDouble(100))
                 issue(where,QStringLiteral("staticMaxIterations 必须为 1…1000 的整数"));

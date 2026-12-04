@@ -3,6 +3,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionBaseCompat.h"
+#include "FlexStressRecovery.h"
 
 #include "mMotionResultData.h"
 #include "mMotionCurveRequest.h"
@@ -19,9 +20,11 @@ namespace MechMainWindow
      * @brief 多体结果统一查询服务
      * @details 只做多体结果的帧定位、插值和数据提取，不持有结果数据和界面状态。
      */
-    class mMotionResultQueryService
+    class MX_EXT_MOTION_EXPORT mMotionResultQueryService
     {
     public:
+        static constexpr const char* kVirtualStrainGaugeSource = "flexStrainGauges";
+        static constexpr int kAutoPeakHotspotNode = -2;
         struct FrameSpan {
             int firstIndex = -1;
             int secondIndex = -1;
@@ -126,6 +129,51 @@ namespace MechMainWindow
             const MechMotionData::mMotionResultData* result,
             MechMotionData::CurveSourceType sourceType,
             int sourceId);
+
+        /**
+         * @brief 判定曲线请求是否为柔性体虚拟应变片（动应力/动应变测点）请求
+         */
+        static bool isVirtualStrainGaugeRequest(
+            const MechMotionData::mMotionCurveRequest& request);
+
+        /**
+         * @brief 提取柔性体指定节点（或自动追踪全场危险峰值节点 -2）的动态应力/应变时程曲线及峰值摘要
+         */
+        static ResultSeries getFlexStrainGaugeSeries(
+            const MechMotionData::mMotionResultData* result,
+            int bodyId,
+            int nodeIdxOrAutoPeak,
+            MxMotionExt::FlexDynamicQuantity quantity,
+            MxMotionExt::FlexVirtualGaugeSummary* outSummary = nullptr,
+            ModelData::mModelData* modelData = nullptr,
+            int scenarioId = -1);
+
+        static ResultSeries getFlexStrainGaugeSeries(
+            const MechMotionData::mMotionResultData* result,
+            const MechMotionData::mMotionCurveRequest& request,
+            MxMotionExt::FlexVirtualGaugeSummary* outSummary = nullptr,
+            ModelData::mModelData* modelData = nullptr,
+            int scenarioId = -1);
+
+        /**
+         * @brief 按拾取坐标匹配指定柔性体上最近的物理网格节点（0 基索引）
+         */
+        static int findNearestFlexNode(
+            const MechMotionData::mMotionResultData* result,
+            int bodyId,
+            const QVector3D& pickedPointMm,
+            ModelData::mModelData* modelData = nullptr,
+            int scenarioId = -1);
+
+        /**
+         * @brief 计算柔性体测点节点在给定物理时刻的世界坐标（用于三维视口测点标记渲染）
+         */
+        static bool getFlexNodeWorldPosition(
+            const MechMotionData::mMotionResultData* result,
+            int bodyId,
+            int nodeIdx,
+            double time,
+            QVector3D& outWorldPos);
 
     private:
         static double getMarkerValue(

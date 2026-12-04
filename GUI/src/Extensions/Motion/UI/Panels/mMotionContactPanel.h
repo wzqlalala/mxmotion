@@ -36,6 +36,10 @@ namespace MechMotionData
 {
     class mMotionContact;
 }
+namespace MxMotionExt
+{
+    class VelocityCurveMiniEditorWidget;
+}
 namespace MechMainWindow
 {
 
@@ -111,6 +115,10 @@ namespace MechMainWindow
         // 更新基本体高级控件可见性
         void updateBaseFacetVisibility();
 
+        void updateContactCurveUiState();
+        void syncContactCurveLawToRecord();
+        void loadContactCurveLawFromRecord();
+
 	private slots:
 		//切换视口	
 		void slot_subWindowActivated(QMdiSubWindow* subWindow);
@@ -142,6 +150,17 @@ namespace MechMainWindow
         MxFunctions::mCalcLineEdit* m_spbForceExponent;     ///< 力指数
         MxFunctions::mCalcLineEdit* m_spbMaterialDamping;   ///< 材料阻尼
         MxFunctions::mCalcLineEdit* m_spbPenetrationDepth;  ///< 最大穿透深度
+
+        // 3.5 前处理支撑刚度/阻尼/恢复系数曲线层
+        FoldSection* m_foldContactCurve = nullptr;
+        QCheckBox* m_chkEnableContactCurve = nullptr;
+        QWidget* m_contactCurveBody = nullptr;
+        QCheckBox* m_chkLatchImpactSpeed = nullptr;
+        QComboBox* m_cmbContactStiffMode = nullptr;
+        MxMotionExt::VelocityCurveMiniEditorWidget* m_contactStiffCurveEditor = nullptr;
+        QComboBox* m_cmbContactDampMode = nullptr;
+        MxMotionExt::VelocityCurveMiniEditorWidget* m_contactDampCurveEditor = nullptr;
+        bool m_loadingContactCurve = false;
 
         // 4. 摩擦参数层
         QCheckBox* m_chkFrictionEnabled;        ///< 启用库仑摩擦

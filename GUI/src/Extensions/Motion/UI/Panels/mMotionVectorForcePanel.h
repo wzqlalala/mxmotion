@@ -42,6 +42,10 @@ namespace MechMotionData
     class mMotionThreePointForce;
     class mMotionThreePointTorque;
 }
+namespace MxMotionExt
+{
+    class VelocityCurveMiniEditorWidget;
+}
 namespace MechMainWindow
 {
 	class mMotionExprBuilderWidget;
@@ -100,6 +104,10 @@ namespace MechMainWindow
 	       void buildScalarForceSection();
         void buildScalarTorqueSection(); ///< 标量力端点与参数
         void buildThreePointForceSection(); ///< 三点力：应用点/出发点/目标点 + 大小
+        void buildVelocityCurveSection(); ///< 前处理载荷—相对速度 F(v_rel)、间隙 F(d) 与状态公式区
+        QString activeVelocityCurveCollection() const;
+        void syncVelocityCurveLawToRecord();
+        void loadVelocityCurveLawFromRecord();
 
 	       // ==================== 信号绑定（构造函数拆分） ====================
 	       void connectSignals();          ///< 绑定全部界面信号
@@ -266,6 +274,21 @@ namespace MechMainWindow
         mMotionExprBuilderWidget* m_threePointFuncBuilder = nullptr;   ///< 力函数构造器
         FoldSection* m_foldScalarTorque;    ///< 标量力矩折叠区  ///< 标量力函数构造器
         QCheckBox* m_chkActionOnly;
+
+        // 9. 前处理载荷—相对速度 F(v_rel) / 载荷—间隙 F(d) / 状态公式专属区
+        FoldSection* m_foldVelocityCurve = nullptr;
+        QCheckBox* m_chkEnableVelLoadCurve = nullptr;
+        QWidget* m_velLoadCurveBody = nullptr;
+        QComboBox* m_cmbVelLoadPolarity = nullptr;
+        QWidget* m_velRefBodyRow = nullptr;
+        QComboBox* m_cmbVelRefBody = nullptr;
+        QCheckBox* m_chkIncludeBaseMag = nullptr;
+        MxMotionExt::VelocityCurveMiniEditorWidget* m_relVelCurveEditor = nullptr;
+        QComboBox* m_cmbGapAxisMode = nullptr;
+        MxMotionExt::VelocityCurveMiniEditorWidget* m_gapCurveEditor = nullptr;
+        QLineEdit* m_edtStateFormula = nullptr;
+        QLabel* m_lblStateFormulaStatus = nullptr;
+        bool m_loadingVelLoadCurve = false;
 
   //拾取高亮数据改变的连接
   QMetaObject::Connection conn_geo;

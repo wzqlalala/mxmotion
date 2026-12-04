@@ -1,3 +1,5 @@
+#pragma execution_character_set("utf-8")
+
 #include "MotionModeInspectorDialog.h"
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
@@ -675,6 +677,10 @@ namespace MxMotionExt
             return;
         }
 
+        std::set<int> autoFlexIds;
+        for (const auto& job : flexJobs)
+            autoFlexIds.insert(job.id);
+
         auto runCompute = [flexJobs, mnfJobs, flexId](std::vector<MotionOcc::RigidFlexResult>& outComputed, QString& outFatalErr) -> bool {
             outComputed.clear();
             outFatalErr.clear();
@@ -688,6 +694,7 @@ namespace MxMotionExt
                     }
                     continue;
                 }
+                modeRes.flexId = job.id;
                 outComputed.push_back(std::move(modeRes));
             }
             for (const auto& mj : mnfJobs) {
@@ -714,7 +721,7 @@ namespace MxMotionExt
                 return;
             }
             for (const auto& r : computed) {
-                if (r.modalBasis.kind != QLatin1String("MNF") && r.flexId >= 0)
+                if (r.flexId >= 0 && (autoFlexIds.count(r.flexId) > 0 || r.modalBasis.kind != QLatin1String("MNF")))
                     rec.inspectedModes[r.flexId] = r;
             }
             if (!computed.empty())
@@ -757,7 +764,7 @@ namespace MxMotionExt
         QPointer<MechMainWindow::mFramelessDialog> dlgGuard(progressDlg);
         auto* worker = new ModeInspectThread(qApp);
         worker->fn = std::move(runCompute);
-        QObject::connect(worker, &QThread::finished, qApp, [worker, dlgGuard, parentGuard, modelId]() {
+        QObject::connect(worker, &QThread::finished, qApp, [worker, dlgGuard, parentGuard, modelId, autoFlexIds]() {
             const bool ok = worker->ok;
             const QString fatalErr = worker->fatalErr;
             auto computed = std::move(worker->computed);
@@ -790,7 +797,7 @@ namespace MxMotionExt
                 return;
             auto& liveRec = mxMotionRecord(liveMd);
             for (const auto& r : computed) {
-                if (r.modalBasis.kind != QLatin1String("MNF") && r.flexId >= 0)
+                if (r.flexId >= 0 && (autoFlexIds.count(r.flexId) > 0 || r.modalBasis.kind != QLatin1String("MNF")))
                     liveRec.inspectedModes[r.flexId] = r;
             }
             openMotionModeInspector(parentGuard ? parentGuard.data() : host, liveRec.extDoc, computed);

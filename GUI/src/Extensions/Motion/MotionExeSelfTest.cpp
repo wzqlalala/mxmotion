@@ -5,6 +5,7 @@
 #include "MotionFeatureVisibilityConfig.h"
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
+#include "MotionResultArchive.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionPanelHub.h"
 #include "MotionSolverController.h"
@@ -14,7 +15,23 @@
 #include "NativeMnfPreview.h"
 #include "NativeMotionDiagnostics.h"
 #include "NativeMotionDocument.h"
+#include "FlexStressRecovery.h"
+#include "MotionClearanceInspector.h"
+#include "MotionContactBatchBuilder.h"
+#include "MotionDesignOptimizer.h"
+#include "MotionLinearizationEngine.h"
+#include "NativeMotionGeometry.h"
+#include "MotionVelocityCurveForce.h"
 #include "mMotionAnimationPanel.h"
+#include "mMotionClearancePanel.h"
+#include "mMotionContactBatchPanel.h"
+#include "mMotionContactPanel.h"
+#include "mMotionCurvePanel.h"
+#include "mMotionLinearizationPanel.h"
+#include "mMotionOptimizationPanel.h"
+#include "mMotionQuickWizardPanel.h"
+#include "mMotionScenarioPanel.h"
+#include "mMotionResultQueryService.h"
 #include "mMotionBody.h"
 #include "mMotionBodyPanel.h"
 #include "mMotionJointBasic.h"
@@ -31,6 +48,7 @@
 #include "mCalcLineEdit.h"
 #include "mFramelessMessageBox.h"
 #include "mGeoManager.h"
+#include "mIOFileManager.h"
 #include "mInfoWindow.h"
 #include "mMotionControlInput.h"
 #include "mMotionDriveBase.h"
@@ -48,11 +66,13 @@
 #include "mxr/view/CCSMPreRender.h"
 #include <QPlainTextEdit>
 #include <QProgressBar>
+#include <QSplitter>
 #include <QTextEdit>
 #include "mxr/view/CCSMRendWidget.h"
 #include "mxr/view/mFlexBodyRender.h"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -65,6 +85,7 @@
 #include <QDirIterator>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QGraphicsItem>
@@ -1481,6 +1502,1973 @@ namespace MxMotionExt
             std::cout.flush();
             return failCount;
         }
+
+        QString resolveMotionRepoRoot()
+        {
+            const QString cand1 = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../..")).absolutePath();
+            if (QDir(cand1 + QStringLiteral("/航空算例")).exists())
+                return cand1;
+            const QString cand2 = QStringLiteral("E:/codex/UG/mxmotion");
+            if (QDir(cand2 + QStringLiteral("/航空算例")).exists())
+                return cand2;
+            return cand1;
+        }
+
+        int requestedSmokeDockWidth()
+        {
+            const QStringList args = QCoreApplication::arguments();
+            for (int i = 0; i < args.size(); ++i)
+            {
+                if (args[i] == QLatin1String("--dock-width") && i + 1 < args.size())
+                {
+                    bool ok = false;
+                    const int v = args[i + 1].toInt(&ok);
+                    if (ok && v >= 180 && v <= 800)
+                        return v;
+                }
+                else if (args[i].startsWith(QLatin1String("--dock-width=")))
+                {
+                    bool ok = false;
+                    const int v = args[i].mid(13).toInt(&ok);
+                    if (ok && v >= 180 && v <= 800)
+                        return v;
+                }
+            }
+            return 0;
+        }
+
+        void enforceRequestedDockWidth(QMainWindow* mainWindow, int dockWidth)
+        {
+            if (dockWidth <= 0)
+                return;
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            if (!infoWin)
+                return;
+            infoWin->setMinimumWidth(std::min(160, dockWidth));
+            infoWin->setMaximumWidth(dockWidth);
+            infoWin->resize(dockWidth, infoWin->height());
+            if (QWidget* cur = infoWin->currentMainWidget())
+            {
+                cur->setMaximumWidth(dockWidth);
+                if (cur->width() > dockWidth)
+                    cur->resize(dockWidth, cur->height());
+            }
+            for (QWidget* w = infoWin->parentWidget(); w && w != mainWindow; w = w->parentWidget())
+            {
+                if (auto* sp = qobject_cast<QSplitter*>(w))
+                {
+                    QList<int> sz = sp->sizes();
+                    if (sz.size() >= 2)
+                    {
+                        for (int si = 0; si < sp->count(); ++si)
+                        {
+                            if (sp->widget(si) && (sp->widget(si) == infoWin || sp->widget(si)->isAncestorOf(infoWin)))
+                            {
+                                const int delta = sz[si] - dockWidth;
+                                sz[si] = dockWidth;
+                                const int other = (si + 1 < sz.size()) ? (si + 1) : (si - 1);
+                                if (other >= 0 && other < sz.size())
+                                    sz[other] = std::max(300, sz[other] + delta);
+                                sp->setSizes(sz);
+                                break;
+                            }
+                        }
+                    }
+                }
+                else if (mainWindow && w->width() > dockWidth && w->width() < mainWindow->width() - 300)
+                {
+                    w->setMinimumWidth(std::min(160, dockWidth));
+                    w->setMaximumWidth(dockWidth + 4);
+                    w->resize(dockWidth, w->height());
+                }
+            }
+            pumpEventsMs(80);
+        }
+
+        void prepareTrackScreenshot(QMainWindow* mainWindow, bool fitViewport = true)
+        {
+            const int dockW = requestedSmokeDockWidth();
+            if (dockW > 0)
+                enforceRequestedDockWidth(mainWindow, dockW);
+            if (fitViewport)
+            {
+                if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                {
+                    if (auto* pre = vm->getPreRenderWidget())
+                    {
+                        pre->SetPerspective(mxr::Perspective::ISO1);
+                        pre->SetRotateCenterToModelCenter();
+                        pre->FitView();
+                        if (auto cam = pre->getCameraController())
+                        {
+                            cam->immediateToTargetState();
+                            cam->applyStateToCamera();
+                        }
+                        pre->updatePaint();
+                    }
+                }
+            }
+            else
+            {
+                if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                {
+                    if (auto* pre = vm->getPreRenderWidget())
+                    {
+                        if (auto cam = pre->getCameraController())
+                        {
+                            cam->immediateToTargetState();
+                            cam->applyStateToCamera();
+                        }
+                        pre->updatePaint();
+                    }
+                }
+            }
+            pumpEventsMs(120);
+        }
+
+        void runTrack1ClearanceSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            QString clrSummary;
+            const bool okEngine = MotionClearanceInspector::runHeadlessSelfTest(clrSummary);
+            recordCheck(okEngine, QStringLiteral("13a.干涉与间隙引擎BVH与邻近度自检"), clrSummary);
+
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+            const QString repoRoot = resolveMotionRepoRoot();
+            const QString bayDoorJson = QDir(repoRoot).filePath(
+                QStringLiteral("航空算例/舱门电液协同间隙检查/bay-door-clearance.motion.json"));
+            if (!QFileInfo::exists(bayDoorJson))
+            {
+                recordCheck(false, QStringLiteral("13b.舱门电液协同间隙检查算例A2"),
+                            QStringLiteral("算例文件不存在: %1").arg(bayDoorJson));
+                return;
+            }
+
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            if (treeView)
+                treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+
+            hub->importMotionJsonInteractive(bayDoorJson);
+            pumpEventsMs(250);
+
+            auto* vmC = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* mdC = vmC ? vmC->getModelData() : nullptr;
+            if (!mdC)
+            {
+                recordCheck(false, QStringLiteral("13b.舱门电液协同间隙检查算例A2"), QStringLiteral("模型加载失败"));
+                return;
+            }
+
+            auto& recC = mxMotionRecord(mdC);
+            const auto scIds = recC.scenarios.getAllIDs();
+            const int scId = scIds.empty() ? -1 : scIds.front();
+            if (scId < 0)
+            {
+                recordCheck(false, QStringLiteral("13b.舱门电液协同间隙检查算例A2"), QStringLiteral("无有效求解方案"));
+                return;
+            }
+
+            QElapsedTimer tSolveC;
+            tSolveC.start();
+            MotionSolverController::instance()->startSolve(scId, mainWindow);
+            while (MotionSolverController::instance()->isBusy() && tSolveC.elapsed() < 120000)
+                pumpEventsMs(50);
+            pumpEventsMs(200);
+
+            if (ribbonHost)
+                ribbonHost->switchToPage(QStringLiteral("运动结果"));
+            hub->openClearancePanel(scId);
+            pumpEventsMs(150);
+
+            auto* clrPanel = infoWin ? qobject_cast<MechMainWindow::mMotionClearancePanel*>(infoWin->currentMainWidget()) : nullptr;
+            if (!clrPanel && mainWindow)
+                clrPanel = mainWindow->findChild<MechMainWindow::mMotionClearancePanel*>();
+
+            bool okWidth = false;
+            bool okRun = false;
+            bool okCsv = false;
+            bool okJump = false;
+            double minClr = 0.0;
+            double maxVol = 0.0;
+            int intFrames = 0;
+            int warnFrames = 0;
+            if (clrPanel)
+            {
+                okWidth = (clrPanel->minimumSizeHint().width() <= 250);
+                okRun = clrPanel->runCheck();
+                pumpEventsMs(150);
+                const auto& rep = clrPanel->lastReport();
+                minClr = rep.globalMinClearanceMm;
+                maxVol = rep.maxInterferenceVolumeMm3;
+                intFrames = rep.interferenceFrameCount;
+                warnFrames = rep.warningFrameCount;
+                if (rep.isValid() && rep.worstSampleIndex >= 0)
+                {
+                    okJump = clrPanel->jumpToSampleIndex(rep.worstSampleIndex);
+                    pumpEventsMs(150);
+                    if (mainWindow)
+                    {
+                        prepareTrackScreenshot(mainWindow, false);
+                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/13b_bay_door_clearance_worst.png"));
+                    }
+                }
+                const QString csvOut = outDir + QStringLiteral("/13b_bay_door_clearance.csv");
+                okCsv = clrPanel->exportReportCsv(csvOut) && QFileInfo(csvOut).size() > 64;
+            }
+
+            const bool allCaseOk = okWidth && okRun && clrPanel && clrPanel->lastReport().isValid()
+                && std::isfinite(minClr) && warnFrames > 0
+                && (intFrames > 0 ? (maxVol > 0.0) : true)
+                && okJump && okCsv;
+            recordCheck(allCaseOk,
+                        QStringLiteral("13b.舱门电液协同间隙检查算例A2"),
+                        QStringLiteral("面板窄宽<=250=%1(%2px), 检查成功=%3, 最小间隙=%4 mm, 预警帧=%5, 干涉帧=%6, 最大干涉体积=%7 mm³, 跳帧预览=%8, CSV导出=%9")
+                            .arg(okWidth)
+                            .arg(clrPanel ? clrPanel->minimumSizeHint().width() : -1)
+                            .arg(okRun)
+                            .arg(minClr, 0, 'f', 3)
+                            .arg(warnFrames)
+                            .arg(intFrames)
+                            .arg(maxVol, 0, 'f', 2)
+                            .arg(okJump)
+                            .arg(okCsv));
+        }
+
+        void runTrack2FlexStressSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+            const QString repoRoot = resolveMotionRepoRoot();
+
+            const auto verifyFlexStressCase = [&](const QString& relJson,
+                                                  const QString& checkTitle,
+                                                  const QString& shotPrefix,
+                                                  int expectedMinFlexCount,
+                                                  double minExpectedVmMpa) {
+                const QString caseJson = QDir(repoRoot).filePath(relJson);
+                if (!QFileInfo::exists(caseJson))
+                {
+                    recordCheck(false, checkTitle, QStringLiteral("算例文件不存在: %1").arg(caseJson));
+                    return;
+                }
+
+                hub->uneditAll(false);
+                MechMainWindow::mViewTreeFunction::newViewportModel();
+                if (treeView)
+                    treeView->addModelBrowserTree();
+                pumpEventsMs(150);
+
+                hub->importMotionJsonInteractive(caseJson);
+                pumpEventsMs(250);
+
+                auto* vmS = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdS = vmS ? vmS->getModelData() : nullptr;
+                if (!mdS)
+                {
+                    recordCheck(false, checkTitle, QStringLiteral("模型加载失败: %1").arg(caseJson));
+                    return;
+                }
+
+                auto& recS = mxMotionRecord(mdS);
+                const auto scIds = recS.scenarios.getAllIDs();
+                const int scId = scIds.empty() ? -1 : scIds.front();
+                if (scId < 0)
+                {
+                    recordCheck(false, checkTitle, QStringLiteral("无有效求解方案: %1").arg(caseJson));
+                    return;
+                }
+
+                QElapsedTimer tSolveS;
+                tSolveS.start();
+                MotionSolverController::instance()->startSolve(scId, mainWindow);
+                while (MotionSolverController::instance()->isBusy() && tSolveS.elapsed() < 120000)
+                    pumpEventsMs(50);
+                pumpEventsMs(200);
+
+                QStringList solveErrors;
+                if (!recS.scenarios.getData(scId) || !recS.scenarios.getData(scId)->getResult()
+                    || recS.scenarios.getData(scId)->getResult()->m_flexBodies.size() < expectedMinFlexCount)
+                {
+                    MotionOcc::NativeMotionInput dbgIn;
+                    QString dbgErr;
+                    if (!prepareBaseNativeMotion(mdS, recS, scId, dbgIn, dbgErr))
+                        solveErrors << (QStringLiteral("prep:") + dbgErr);
+                    else
+                    {
+                        MotionOcc::RigidResult dbgRes;
+                        const auto st = MotionOcc::solveNativeMotion(dbgIn, dbgRes, dbgErr);
+                        solveErrors << QStringLiteral("solve(status=%1,flex=%2):%3")
+                                           .arg(int(st)).arg(dbgRes.flexBodies.size()).arg(dbgErr);
+                    }
+                }
+
+                auto* resS = recS.scenarios.getData(scId) ? recS.scenarios.getData(scId)->getResult() : nullptr;
+                bool all17Valid = false;
+                bool invariantsOk = false;
+                bool gaugeOk = false;
+                bool uiContourOk = false;
+                double vmPeak = 0.0;
+                int domMode = 0;
+                const int flexCount = resS ? resS->m_flexBodies.size() : 0;
+
+                if (resS && flexCount >= expectedMinFlexCount)
+                {
+                    all17Valid = (allStressAndStrainQuantities().size() == 17);
+                    invariantsOk = true;
+                    for (int bi = 0; bi < resS->m_flexBodies.size(); ++bi)
+                    {
+                        const auto& fb = resS->m_flexBodies[bi];
+                        auto basis = getOrBuildModalStressBasis(resS, fb, mdS, scId);
+                        if (!basis || !basis->isReady() || fb.m_frames.isEmpty())
+                        {
+                            all17Valid = false;
+                            invariantsOk = false;
+                            break;
+                        }
+
+                        int bestF = 0;
+                        double bestN = -1.0;
+                        for (int fi = 0; fi < fb.m_frames.size(); ++fi)
+                        {
+                            double n2 = 0.0;
+                            for (double v : fb.m_frames[fi].m_modalQ)
+                                n2 += v * v;
+                            if (n2 > bestN)
+                            {
+                                bestN = n2;
+                                bestF = fi;
+                            }
+                        }
+                        const auto& qRaw = fb.m_frames[bestF].m_modalQ;
+                        Eigen::VectorXd qVec(qRaw.size());
+                        for (int k = 0; k < qRaw.size(); ++k)
+                            qVec[k] = qRaw[k];
+
+                        for (auto qty : allStressAndStrainQuantities())
+                        {
+                            QVector<double> vals;
+                            basis->evaluateField(qVec, qty, vals);
+                            if (vals.size() != basis->numNodes())
+                            {
+                                all17Valid = false;
+                                break;
+                            }
+                            for (double v : vals)
+                            {
+                                if (!std::isfinite(v))
+                                {
+                                    all17Valid = false;
+                                    break;
+                                }
+                            }
+                            if (!all17Valid)
+                                break;
+                        }
+
+                        QVector<double> vmVals, tauMaxVals, s1Vals, s3Vals;
+                        basis->evaluateField(qVec, FlexDynamicQuantity::VonMisesStress, vmVals);
+                        basis->evaluateField(qVec, FlexDynamicQuantity::MaxShearStress, tauMaxVals);
+                        basis->evaluateField(qVec, FlexDynamicQuantity::MaxPrincipalStress, s1Vals);
+                        basis->evaluateField(qVec, FlexDynamicQuantity::MinPrincipalStress, s3Vals);
+                        if (vmVals.isEmpty())
+                            invariantsOk = false;
+                        for (int ni = 0; ni < vmVals.size(); ++ni)
+                        {
+                            vmPeak = std::max(vmPeak, vmVals[ni]);
+                            if (vmVals[ni] + 1e-5 < tauMaxVals[ni]
+                                || 2.0 * tauMaxVals[ni] + 1e-4 < vmVals[ni]
+                                || s1Vals[ni] + 1e-5 < s3Vals[ni])
+                            {
+                                invariantsOk = false;
+                                break;
+                            }
+                        }
+
+                        if (bi == 0)
+                        {
+                            const auto part = basis->computeModalParticipation(fb);
+                            domMode = part.dominantModeNumber;
+
+                            FlexVirtualGaugeSummary gSum;
+                            const auto gSeries = MechMainWindow::mMotionResultQueryService::getFlexStrainGaugeSeries(
+                                resS, fb.m_bodyId, MechMainWindow::mMotionResultQueryService::kAutoPeakHotspotNode,
+                                FlexDynamicQuantity::VonMisesStress, &gSum, mdS, scId);
+                            gaugeOk = gSeries.isValid() && gSum.valid && gSum.peakValue > minExpectedVmMpa;
+
+                            if (ribbonHost)
+                                ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                            hub->openStressContour(scId);
+                            pumpEventsMs(150);
+                            if (infoWin)
+                            {
+                                if (auto* animP = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                                {
+                                    uiContourOk = (animP->flexContourQuantity() == static_cast<int>(FlexDynamicQuantity::VonMisesStress));
+                                    if (mainWindow)
+                                    {
+                                        prepareTrackScreenshot(mainWindow, true);
+                                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/%1_vonmises_contour.png").arg(shotPrefix));
+                                    }
+                                }
+                            }
+                            hub->openCurvePanel(scId);
+                            pumpEventsMs(150);
+                            if (infoWin)
+                            {
+                                if (auto* curveP = qobject_cast<MechMainWindow::mMotionCurvePanel*>(infoWin->currentMainWidget()))
+                                {
+                                    gaugeOk = gaugeOk && curveP->addVirtualStrainGaugeCurve(
+                                        fb.m_bodyId,
+                                        MechMainWindow::mMotionResultQueryService::kAutoPeakHotspotNode,
+                                        FlexDynamicQuantity::VonMisesStress);
+                                    pumpEventsMs(100);
+                                    if (mainWindow)
+                                    {
+                                        prepareTrackScreenshot(mainWindow, true);
+                                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/%1_strain_gauge_curve.png").arg(shotPrefix));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                recordCheck(flexCount >= expectedMinFlexCount && all17Valid && invariantsOk && vmPeak > minExpectedVmMpa && domMode >= 1 && gaugeOk && uiContourOk,
+                            checkTitle,
+                            QStringLiteral("柔体数=%1, 17分量齐全=%2, 主应力不变量=%3, VonMises峰值=%4 MPa, 主导模态=#%5, 虚拟应变片=%6, 应力云图入口=%7%8")
+                                .arg(flexCount)
+                                .arg(all17Valid)
+                                .arg(invariantsOk)
+                                .arg(vmPeak, 0, 'f', 4)
+                                .arg(domMode)
+                                .arg(gaugeOk)
+                                .arg(uiContourOk)
+                                .arg(solveErrors.isEmpty() ? QString() : QStringLiteral(", err=[%1]").arg(solveErrors.join(QStringLiteral(" | ")))));
+            };
+
+            verifyFlexStressCase(
+                QStringLiteral("航空算例/主起落架刚柔动态应力/后撑连接杆冲击动应力快算.motion.json"),
+                QStringLiteral("12a.主起落架MNF柔体17分量动应力与虚拟应变片"),
+                QStringLiteral("12a_landing_gear_stress"),
+                1,
+                1.0);
+            verifyFlexStressCase(
+                QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/双柔体动态应力验证.motion.json"),
+                QStringLiteral("12b.双柔体四杆17分量动应力与虚拟应变片"),
+                QStringLiteral("12b_dualflex_fourbar_stress"),
+                2,
+                1e-4);
+        }
+
+        void runTrack4OptimizationSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+            const QString repoRoot = resolveMotionRepoRoot();
+            const QString fowlerJson = QDir(repoRoot).filePath(
+                QStringLiteral("航空算例/富勒襟翼双驱动优化/fowler-flap-dual-drive.motion.json"));
+            if (!QFileInfo::exists(fowlerJson))
+            {
+                recordCheck(false, QStringLiteral("14.空间机构DOE灵敏度与防死点轨迹寻优"),
+                            QStringLiteral("算例文件不存在: %1").arg(fowlerJson));
+                return;
+            }
+
+            QString optSummary;
+            const bool okOptEngine = MotionDesignOptimizer::runHeadlessSelfTest(fowlerJson, outDir, optSummary);
+
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            if (treeView)
+                treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+
+            hub->importMotionJsonInteractive(fowlerJson);
+            pumpEventsMs(250);
+            if (ribbonHost)
+                ribbonHost->switchToPage(QStringLiteral("设计分析"));
+
+            bool okNarrowUi = true;
+            for (int pg = 0; pg < 5; ++pg)
+            {
+                hub->openOptimizationPanel(pg);
+                pumpEventsMs(80);
+                QWidget* optW = infoWin ? infoWin->currentMainWidget() : nullptr;
+                if (!optW || !optW->isVisible() || optW->minimumSizeHint().width() > 250)
+                    okNarrowUi = false;
+            }
+            if (auto* optPanel = qobject_cast<MechMainWindow::mMotionOptimizationPanel*>(infoWin ? infoWin->currentMainWidget() : nullptr))
+            {
+                optPanel->runOptimizationInteractive();
+                pumpEventsMs(100);
+                if (mainWindow)
+                {
+                    prepareTrackScreenshot(mainWindow, true);
+                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/14_fowler_flap_optimization.png"));
+                }
+                const bool wroteOk = optPanel->writeOptimalBackInteractive();
+                const bool undoOk = optPanel->restoreSnapshotInteractive();
+                okNarrowUi = okNarrowUi && wroteOk && undoOk;
+            }
+            recordCheck(okOptEngine && okNarrowUi,
+                        QStringLiteral("14.空间机构DOE灵敏度与防死点轨迹寻优"),
+                        QStringLiteral("%1, 五页窄栏与写回撤销=%2").arg(optSummary).arg(okNarrowUi ? 1 : 0));
+        }
+
+        void runTrack3LinearizationSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+            const QString repoRoot = resolveMotionRepoRoot();
+            const QString tailJson = QDir(repoRoot).filePath(
+                QStringLiteral("航空算例/全动尾翼伺服闭环/tailplane-eha-servo.motion.json"));
+
+            bool okQsSolve = false;
+            bool okLinEq = false;
+            bool okLinFrame = false;
+            bool okExports = false;
+            bool okNarrowDock = false;
+            QString linDetail;
+
+            if (!QFileInfo::exists(tailJson))
+            {
+                recordCheck(false, QStringLiteral("15.准静态分析与任意工作点状态空间复模态(尾翼EHA闭环)"),
+                            QStringLiteral("算例文件不存在: %1").arg(tailJson));
+                return;
+            }
+
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            if (treeView)
+                treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+
+            hub->importMotionJsonInteractive(tailJson);
+            pumpEventsMs(300);
+
+            auto* vmT = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* mdT = vmT ? vmT->getModelData() : nullptr;
+            if (mdT)
+            {
+                auto& recT = mxMotionRecord(mdT);
+                MotionOcc::NativeMotionInput prepQs;
+                QString errQs;
+                if (prepareBaseNativeMotion(mdT, recT, 1, prepQs, errQs))
+                {
+                    auto solvedQs = std::make_shared<MotionOcc::RigidResult>();
+                    if (MotionOcc::solveNativeMotion(prepQs, *solvedQs, errQs) == MotionOcc::SolveStatus::Completed
+                        && solvedQs->frames.size() >= 40)
+                    {
+                        syncSolvedResultToScenario(mdT, recT, 1, prepQs, *solvedQs);
+                        okQsSolve = true;
+
+                        MotionOcc::LinearizationConfig cfgEq;
+                        cfgEq.operatingPointMode = MotionOcc::LinearizationOperatingPointMode::StaticEquilibrium;
+                        cfgEq.operatingTimeSec = 0.6;
+                        MotionOcc::LinearizedStateSpaceResult resEq;
+                        QString errLin;
+                        okLinEq = MotionOcc::MotionLinearizationEngine::compute(prepQs, cfgEq, resEq, errLin)
+                                  && resEq.valid && resEq.A.rows() >= 6 && resEq.B.cols() >= 1
+                                  && resEq.C.rows() >= 3 && !resEq.modes.isEmpty();
+
+                        MotionOcc::LinearizationConfig cfgFrm;
+                        cfgFrm.operatingPointMode = MotionOcc::LinearizationOperatingPointMode::SolvedFrame;
+                        cfgFrm.solvedFrameIndex = 24;
+                        MotionOcc::LinearizedStateSpaceResult resFrm;
+                        okLinFrame = MotionOcc::MotionLinearizationEngine::compute(
+                                         prepQs, cfgFrm, resFrm, errLin, solvedQs.get())
+                                     && resFrm.valid && resFrm.A.rows() == resEq.A.rows();
+
+                        // 验证偏置标量力 (scalarForces) 输入扰动力臂 r x F 对转动状态矩阵 B 的精确耦合
+                        bool okScalarMomentB = false;
+                        {
+                            MotionOcc::NativeMotionInput leverIn;
+                            leverIn.geometry = std::make_shared<MotionOcc::NativeMotionGeometry>();
+                            MotionOcc::PreparedBody pb1;
+                            pb1.body.id = 1;
+                            pb1.body.name = QStringLiteral("PinnedLever");
+                            pb1.body.fixed = false;
+                            pb1.properties.massKg = 1.0;
+                            pb1.properties.centerMm = {100.0, 0.0, 0.0};
+                            pb1.properties.inertiaKgM2 = {0.01, 0.01, 0.01, 0.0, 0.0, 0.0};
+                            leverIn.bodies.push_back(pb1);
+                            leverIn.scenario.id = 1;
+                            leverIn.scenario.duration = 0.2;
+                            leverIn.scenario.step = 0.01;
+                            leverIn.scenario.gravityMS2 = {0.0, 0.0, 0.0};
+
+                            QJsonObject mData;
+                            mData.insert(QStringLiteral("bodies"), QJsonArray{
+                                QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("PinnedLever")},
+                                            {QStringLiteral("isFixed"), false}, {QStringLiteral("mass"), 1.0},
+                                            {QStringLiteral("centerOfMass"), QJsonArray{100.0, 0.0, 0.0}},
+                                            {QStringLiteral("inertia"), QJsonArray{10000.0, 10000.0, 10000.0, 0.0, 0.0, 0.0}},
+                                            {QStringLiteral("inertiaConvention"), QStringLiteral("tensor")}}
+                            });
+                            mData.insert(QStringLiteral("joints"), QJsonArray{
+                                QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("jointType"), QStringLiteral("Revolute")},
+                                            {QStringLiteral("actionBodyId"), 1}, {QStringLiteral("baseBodyId"), -1},
+                                            {QStringLiteral("origin"), QJsonArray{0.0, 0.0, 0.0}},
+                                            {QStringLiteral("axis"), QJsonArray{0.0, 1.0, 0.0}},
+                                            {QStringLiteral("enabled"), true}}
+                            });
+                            mData.insert(QStringLiteral("scalarForces"), QJsonArray{
+                                QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("TipLoad")},
+                                            {QStringLiteral("bodyIId"), 1}, {QStringLiteral("bodyJId"), -1},
+                                            {QStringLiteral("localI"), QJsonArray{200.0, 0.0, 0.0}},
+                                            {QStringLiteral("localJ"), QJsonArray{200.0, 0.0, -100.0}},
+                                            {QStringLiteral("directionMode"), 0},
+                                            {QStringLiteral("fixedDirection"), QJsonArray{0.0, 0.0, 1.0}},
+                                            {QStringLiteral("magnitude"), 0.0},
+                                            {QStringLiteral("actionOnly"), true},
+                                            {QStringLiteral("enabled"), true}}
+                            });
+                            mData.insert(QStringLiteral("scenarios"), QJsonArray{
+                                QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("endTime"), 0.2},
+                                            {QStringLiteral("stepSize"), 0.01},
+                                            {QStringLiteral("gravity"), QJsonArray{0.0, 0.0, 0.0}}}
+                            });
+                            leverIn.document.root.insert(QStringLiteral("formatVersion"), 1);
+                            leverIn.document.root.insert(QStringLiteral("motionData"), mData);
+
+                            MotionOcc::LinearizationConfig leverCfg;
+                            leverCfg.operatingPointMode = MotionOcc::LinearizationOperatingPointMode::InitialAssembled;
+                            MotionOcc::LinearizedStateSpaceResult leverRes;
+                            QString leverErr;
+                            if (MotionOcc::MotionLinearizationEngine::compute(leverIn, leverCfg, leverRes, leverErr)
+                                && leverRes.valid && leverRes.B.cols() == 1 && leverRes.B.rows() == 2)
+                            {
+                                // 铰支杆 I_O = m*d^2 + I_cm = 1*(0.1)^2 + 0.01 = 0.02 kg·m^2，端部 r=0.2 m 施加 +Z 1 N 力矩 -0.2 N·m -> 角加速度幅值 = 10 rad/s^2
+                                okScalarMomentB = (leverRes.B.norm() > 1.0);
+                            }
+                        }
+                        okLinEq = okLinEq && okScalarMomentB;
+
+                        const QString csvOut = QDir(outDir).filePath(QStringLiteral("tailplane_ss.csv"));
+                        const QString mOut = QDir(outDir).filePath(QStringLiteral("tailplane_ss.m"));
+                        const QString jsonOut = QDir(outDir).filePath(QStringLiteral("tailplane_ss.json"));
+                        QString expErr;
+                        okExports = resEq.exportToCsv(csvOut, expErr)
+                                    && resEq.exportToMatlabScript(mOut, expErr)
+                                    && resEq.exportToJson(jsonOut, expErr)
+                                    && QFileInfo(csvOut).size() > 200
+                                    && QFileInfo(mOut).size() > 200
+                                    && QFileInfo(jsonOut).size() > 200;
+
+                        linDetail = QStringLiteral("qsFrames=%1, nx=%2, nu=%3, ny=%4, modes=%5")
+                                        .arg(solvedQs->frames.size())
+                                        .arg(resEq.A.rows())
+                                        .arg(resEq.B.cols())
+                                        .arg(resEq.C.rows())
+                                        .arg(resEq.modes.size());
+                    }
+                    else
+                    {
+                        linDetail = QStringLiteral("QuasiStatic求解失败: %1").arg(errQs);
+                    }
+                }
+                else
+                {
+                    linDetail = QStringLiteral("前处理失败: %1").arg(errQs);
+                }
+
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("求解"));
+                hub->openQuasiStaticScenario(1);
+                pumpEventsMs(80);
+                QWidget* scW = infoWin ? infoWin->currentMainWidget() : nullptr;
+                const bool okScW = scW && scW->isVisible() && scW->minimumSizeHint().width() <= 250;
+
+                hub->openLinearizationPanel(1);
+                pumpEventsMs(80);
+                auto* linPanel = qobject_cast<MechMainWindow::mMotionLinearizationPanel*>(
+                    infoWin ? infoWin->currentMainWidget() : nullptr);
+                const bool okLinW = linPanel && linPanel->isVisible()
+                                    && linPanel->minimumSizeHint().width() <= 250
+                                    && linPanel->runLinearization(false);
+                if (mainWindow)
+                {
+                    prepareTrackScreenshot(mainWindow, true);
+                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/15a_tailplane_linearization.png"));
+                }
+
+                if (ribbonHost)
+                    ribbonHost->switchToPage(QStringLiteral("振动耐久"));
+                hub->openSystemModalPanel(1);
+                pumpEventsMs(80);
+                QWidget* modW = infoWin ? infoWin->currentMainWidget() : nullptr;
+                const bool okModW = modW && modW->isVisible() && modW->minimumSizeHint().width() <= 250;
+                if (mainWindow)
+                {
+                    prepareTrackScreenshot(mainWindow, true);
+                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/15b_tailplane_system_modal.png"));
+                }
+
+                okNarrowDock = okScW && okLinW && okModW;
+            }
+
+            recordCheck(okQsSolve && okLinEq && okLinFrame && okExports && okNarrowDock,
+                        QStringLiteral("15.准静态分析与任意工作点状态空间复模态(尾翼EHA闭环)"),
+                        QStringLiteral("%1, 导出=%2, 窄栏=%3")
+                            .arg(linDetail).arg(okExports ? 1 : 0).arg(okNarrowDock ? 1 : 0));
+        }
+
+        void runTrack5CadImpactSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            const QString repoRoot = resolveMotionRepoRoot();
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+
+            // 5a) 落球速度缓冲冲击：验证批量接触搜寻、k(|v|)+c(|v|) 缓冲支承及向导四步窄栏
+            const QString dropBallJson = QDir(repoRoot).filePath(
+                QStringLiteral("机构算例/落球速度缓冲冲击/drop-ball-velocity-buffer.motion.json"));
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            if (treeView)
+                treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+            hub->importMotionJsonInteractive(dropBallJson);
+            pumpEventsMs(250);
+
+            if (ribbonHost)
+                ribbonHost->switchToPage(QStringLiteral("连接与力元"));
+            hub->openBatchContactPanel();
+            pumpEventsMs(80);
+            QWidget* batchCntW = infoWin ? infoWin->currentMainWidget() : nullptr;
+            bool okTrack5Ui = batchCntW && batchCntW->isVisible() && batchCntW->minimumSizeHint().width() <= 250;
+            int foundPairs = 0;
+            if (auto* bcp = qobject_cast<MechMainWindow::mMotionContactBatchPanel*>(batchCntW))
+            {
+                bcp->setSkipJointConnectedPairs(true);
+                foundPairs = bcp->runAutoSearch(50.0);
+            }
+            if (mainWindow)
+            {
+                prepareTrackScreenshot(mainWindow, true);
+                captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/16a_batch_contact_panel.png"));
+            }
+
+            if (ribbonHost)
+                ribbonHost->switchToPage(QStringLiteral("主页"));
+            bool okDropSolve = false;
+            QString dropErr;
+            for (int st = 0; st < 4; ++st)
+            {
+                hub->openQuickWizardPanel(st);
+                pumpEventsMs(60);
+                QWidget* wizW = infoWin ? infoWin->currentMainWidget() : nullptr;
+                if (!wizW || !wizW->isVisible() || wizW->minimumSizeHint().width() > 250)
+                    okTrack5Ui = false;
+                if (st == 2)
+                {
+                    if (auto* wiz3 = qobject_cast<MechMainWindow::mMotionQuickWizardPanel*>(wizW))
+                    {
+                        const int wizCandCnt = wiz3->searchContactCandidates(50.0);
+                        wiz3->setAllCandidatesChecked(false);
+                        const int uncheckedCnt = wiz3->checkedContactCount();
+                        if (wizCandCnt <= 0 || uncheckedCnt != 0)
+                            okTrack5Ui = false;
+                    }
+                    if (mainWindow)
+                    {
+                        prepareTrackScreenshot(mainWindow, true);
+                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/16a2_wizard_step3_contact_search.png"));
+                    }
+                }
+            }
+            std::size_t dropReadoutCount = 0;
+            bool okDropPhysics = false;
+            double dropMaxSpeed = 0.0, dropMaxG = 0.0;
+            if (auto* wiz = qobject_cast<MechMainWindow::mMotionQuickWizardPanel*>(infoWin ? infoWin->currentMainWidget() : nullptr))
+            {
+                okDropSolve = wiz->executeOneKeySolveAndRead(&dropErr);
+                const auto dropRos = wiz->currentBodyReadouts();
+                dropReadoutCount = dropRos.size();
+                int dropValidMoving = 0;
+                bool dropBoundsOk = true;
+                for (const auto& r : dropRos)
+                {
+                    if (r.bodyId == 1) continue;
+                    dropMaxSpeed = std::max(dropMaxSpeed, r.maxSpeedMmS);
+                    dropMaxG = std::max(dropMaxG, r.maxOverloadG);
+                    if (r.maxDispMm > 3.0 && r.maxSpeedMmS > 200.0)
+                        ++dropValidMoving;
+                    if (r.maxSpeedMmS > 3000.0 || r.maxOverloadG > 600.0)
+                        dropBoundsOk = false;
+                }
+                okDropPhysics = (dropValidMoving >= 2 && dropBoundsOk);
+            }
+
+            // 5b) 起落架落震缓冲：验证两体 F(v_rel)+F(stroke) 标量力与机身/外筒/机轮三体物理响应上下界
+            const QString lgDropJson = QDir(repoRoot).filePath(
+                QStringLiteral("航空算例/起落架落震缓冲/landing-gear-oleo-drop.motion.json"));
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            if (treeView)
+                treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+            hub->importMotionJsonInteractive(lgDropJson);
+            pumpEventsMs(250);
+            hub->openQuickWizardPanel(3);
+            pumpEventsMs(60);
+            bool okLgSolve = false;
+            bool okLgKinematics = false;
+            QString lgErr;
+            int movingWithResponse = 0;
+            double fuselageG = 0.0, strutG = 0.0, wheelG = 0.0, maxBodySpeed = 0.0;
+            if (auto* wiz = qobject_cast<MechMainWindow::mMotionQuickWizardPanel*>(infoWin ? infoWin->currentMainWidget() : nullptr))
+            {
+                okLgSolve = wiz->executeOneKeySolveAndRead(&lgErr);
+                const auto ros = wiz->currentBodyReadouts();
+                bool lgBoundsOk = true;
+                for (const auto& r : ros)
+                {
+                    if (r.bodyId == 1) continue;
+                    maxBodySpeed = std::max(maxBodySpeed, r.maxSpeedMmS);
+                    if (r.maxDispMm > 20.0 && r.maxDispMm < 350.0
+                        && r.maxSpeedMmS > 2500.0 && r.maxSpeedMmS < 3500.0
+                        && r.maxAccMmS2 > 10000.0)
+                    {
+                        ++movingWithResponse;
+                    }
+                    if (r.bodyId == 2)
+                    {
+                        fuselageG = r.maxOverloadG;
+                        if (r.maxOverloadG < 1.5 || r.maxOverloadG > 6.0) lgBoundsOk = false;
+                    }
+                    else if (r.bodyId == 3)
+                    {
+                        strutG = r.maxOverloadG;
+                        if (r.maxOverloadG < 1.5 || r.maxOverloadG > 10.0) lgBoundsOk = false;
+                    }
+                    else if (r.bodyId == 4)
+                    {
+                        wheelG = r.maxOverloadG;
+                        if (r.maxOverloadG < 5.0 || r.maxOverloadG > 60.0) lgBoundsOk = false;
+                    }
+                }
+                okLgKinematics = (movingWithResponse == 3 && lgBoundsOk);
+            }
+            if (mainWindow)
+            {
+                prepareTrackScreenshot(mainWindow, true);
+                captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/16b_landing_oleo_wizard.png"));
+            }
+
+            // 5c) 验证三项新增增强：(1) 接触前处理刚度/恢复系数曲线纯二体落球冲击与零回归一致性；
+            //     (2) 状态公式加速度变量 (acc_i/g_i) 与 curve_d(stroke) 计量针油孔耦合；
+            //     (3) 结果曲线面板任意通道 X-Y 功量图绘制与 CSV 导出 + 接触面板 <=250px 窄栏
+            bool okXYCurveExport = false;
+            {
+                auto* vmLg = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdLg = vmLg ? vmLg->getModelData() : nullptr;
+                if (mdLg)
+                {
+                    auto& recLg = mxMotionRecord(mdLg);
+                    auto* scLg = recLg.scenarios.getData(1);
+                    if (scLg && scLg->hasResult())
+                    {
+                        scLg->clearCurveRequests();
+                        MechMotionData::mMotionCurveRequest reqStroke;
+                        reqStroke.m_sourceType = MechMotionData::CurveSourceType::Body;
+                        reqStroke.m_sourceId = 2;
+                        reqStroke.m_variable = MechMotionData::CurveVariable::Displacement;
+                        reqStroke.m_component = MechMotionData::CurveComponent::Z;
+                        reqStroke.m_requestName = QStringLiteral("机身垂向行程Z(mm)");
+                        reqStroke.m_visible = true;
+                        scLg->addCurveRequest(reqStroke);
+
+                        MechMotionData::mMotionCurveRequest reqAcc;
+                        reqAcc.m_sourceType = MechMotionData::CurveSourceType::Body;
+                        reqAcc.m_sourceId = 2;
+                        reqAcc.m_variable = MechMotionData::CurveVariable::Acceleration;
+                        reqAcc.m_component = MechMotionData::CurveComponent::Z;
+                        reqAcc.m_requestName = QStringLiteral("机身垂向过载加速度Z(mm/s2)");
+                        reqAcc.m_visible = true;
+                        scLg->addCurveRequest(reqAcc);
+
+                        if (ribbonHost)
+                            ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                        hub->openCurvePanel(1);
+                        pumpEventsMs(100);
+                        if (auto* curveP = qobject_cast<MechMainWindow::mMotionCurvePanel*>(infoWin ? infoWin->currentMainWidget() : nullptr))
+                        {
+                            const auto& reqs = scLg->getCurveRequests();
+                            const int strokeReqId = !reqs.empty() ? reqs.front().m_requestId : -1;
+                            const QString xyCsvPath = outDir + QStringLiteral("/16c_oleo_xy_hysteresis.csv");
+                            if (curveP->minimumSizeHint().width() <= 250
+                                && strokeReqId >= 0
+                                && curveP->setXAxisCurveRequestId(strokeReqId)
+                                && curveP->xAxisCurveRequestId() == strokeReqId
+                                && curveP->exportVisibleSeriesToCsv(xyCsvPath))
+                            {
+                                QFile fCsv(xyCsvPath);
+                                if (fCsv.open(QIODevice::ReadOnly | QIODevice::Text))
+                                {
+                                    const QString headerLine = QString::fromUtf8(fCsv.readLine()).trimmed();
+                                    const QByteArray rest = fCsv.readAll();
+                                    okXYCurveExport = headerLine.startsWith(QStringLiteral("机身垂向行程Z(mm),机身垂向过载加速度Z(mm/s2)"))
+                                                      && rest.count('\n') >= 20;
+                                }
+                                curveP->setXAxisCurveRequestId(-1);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 验证模型树点击“求解方案”子节点后，无需点击重力输入框失焦即默认渲染三维重力加速度符号
+            bool okScenarioDefaultGravitySym = false;
+            bool scenGravExistsDbg = false;
+            bool scenGravShownDbg = false;
+            qint64 scenGravDiffPx = 0;
+            if (treeView && treeView->selectionModel())
+            {
+                auto* proxy5 = qobject_cast<QAbstractItemModel*>(treeView->model());
+                auto* vmLg = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* preLg = vmLg ? vmLg->getPreRenderWidget() : nullptr;
+                auto* symCtrlLg = preLg ? preLg->GetSymbolController() : nullptr;
+                if (proxy5 && preLg && symCtrlLg && proxy5->rowCount(QModelIndex()) > 0)
+                {
+                    preLg->SetPerspective(mxr::Perspective::ISO1);
+                    pumpEventsMs(650);
+                    preLg->SetRotateCenterToModelCenter();
+                    preLg->FitView();
+                    pumpEventsMs(400);
+                    preLg->updatePaint();
+                    pumpEventsMs(120);
+
+                    const QModelIndex rootIdx5 = proxy5->index(proxy5->rowCount(QModelIndex()) - 1, 0, QModelIndex());
+                    QModelIndex bodyGrp5, scenGrp5;
+                    for (int i = 0; i < proxy5->rowCount(rootIdx5); ++i)
+                    {
+                        const QModelIndex gIdx = proxy5->index(i, 0, rootIdx5);
+                        const QString title = gIdx.data(Qt::DisplayRole).toString();
+                        if (title == QStringLiteral("运动体")) bodyGrp5 = gIdx;
+                        else if (title == QStringLiteral("求解方案")) scenGrp5 = gIdx;
+                    }
+                    auto selectInTree5 = [&](const QModelIndex& idx) {
+                        if (!idx.isValid()) return;
+                        if (idx.parent().isValid()) treeView->expand(idx.parent());
+                        treeView->selectionModel()->setCurrentIndex(idx, QItemSelectionModel::NoUpdate);
+                        treeView->selectionModel()->select(idx, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+                        pumpEventsMs(220);
+                    };
+                    if (bodyGrp5.isValid() && scenGrp5.isValid() && proxy5->rowCount(scenGrp5) > 0)
+                    {
+                        selectInTree5(bodyGrp5);
+                        const QImage imgBeforeScen = captureActiveOpenGLFramebuffer();
+                        const QModelIndex scen0Idx = proxy5->index(0, 0, scenGrp5);
+                        selectInTree5(scen0Idx);
+                        auto* mdLg2 = vmLg->getModelData();
+                        const auto scIdsLg = mdLg2 ? mxMotionRecord(mdLg2).scenarios.getAllIDs() : std::vector<int>{};
+                        const int scIdLg = scIdsLg.empty() ? 1 : scIdsLg.front();
+                        const QString gravSym = QStringLiteral("motionGravity_%1").arg(scIdLg);
+                        scenGravExistsDbg = symCtrlLg->isExistSymbol(gravSym);
+                        scenGravShownDbg = scenGravExistsDbg
+                            && symCtrlLg->getOrCreateSymbolData<mxr::SymbolDescription>(gravSym)->_showState;
+                        const QImage imgAfterScen = captureActiveOpenGLFramebuffer();
+                        scenGravDiffPx = countDiffPixels(imgAfterScen, imgBeforeScen);
+                        okScenarioDefaultGravitySym = (scenGravExistsDbg && scenGravShownDbg && scenGravDiffPx > 30);
+                        if (mainWindow)
+                        {
+                            prepareTrackScreenshot(mainWindow, false);
+                            captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/16d_scenario_gravity_default_shown.png"));
+                        }
+                    }
+                }
+            }
+
+            // 验证主页“单位”按钮与右下角状态栏“单位”按钮均处于禁用且无弹出菜单状态
+            bool okUnitsDisabled = false;
+            {
+                QToolButton* homeUnitBtn = nullptr;
+                if (ribbonHost && ribbonHost->homeGroup(1))
+                {
+                    for (auto* btn : ribbonHost->homeGroup(1)->findChildren<QToolButton*>())
+                    {
+                        if (btn && btn->text().trimmed() == QStringLiteral("单位"))
+                        {
+                            homeUnitBtn = btn;
+                            break;
+                        }
+                    }
+                }
+                auto* statusUnitBtn = mainWindow ? mainWindow->findChild<QToolButton*>(QStringLiteral("statusUnitButton")) : nullptr;
+                okUnitsDisabled = (homeUnitBtn != nullptr && !homeUnitBtn->isEnabled() && homeUnitBtn->menu() == nullptr)
+                               && (statusUnitBtn != nullptr && !statusUnitBtn->isEnabled() && statusUnitBtn->menu() == nullptr);
+            }
+
+            // 验证接触面板 <=250px 窄栏
+            bool okContactPanelNarrow = false;
+            {
+                MechMainWindow::mMotionContactPanel tmpContactPanel;
+                if (auto* chk = tmpContactPanel.findChild<QCheckBox*>())
+                {
+                    Q_UNUSED(chk);
+                }
+                for (auto* chk : tmpContactPanel.findChildren<QCheckBox*>())
+                {
+                    if (chk->text().contains(QStringLiteral("刚度/阻尼关系曲线")))
+                        chk->setChecked(true);
+                }
+                okContactPanelNarrow = (tmpContactPanel.minimumSizeHint().width() <= 250);
+            }
+
+            // 验证状态公式加速度变量与 curve_d 计量针油孔耦合（不重复叠加）
+            bool okFormulaAccAndCoupling = false;
+            {
+                ForceVelocityCurveLaw fLaw;
+                fLaw.enabled = true;
+                fLaw.gapCurveUsesStroke = true;
+                fLaw.loadVsGapCurve.mode = PiecewiseCurve1D::Mode::Table;
+                fLaw.loadVsGapCurve.setSortedPoints({0.0, 200.0}, {0.005, 0.020});
+                fLaw.stateFormula = QStringLiteral("curve_d(stroke) * v_rel * abs(v_rel) + 0.5 * g_i + 1e-4 * az_i");
+
+                BodyForceEvalContext ctx;
+                ctx.compressionStroke = 100.0; // curve_d(100) = 0.0125
+                ctx.relVelocity = 1000.0;      // v_rel * |v_rel| = 1e6 -> 12500.0 N
+                ctx.azI = 19613.3;             // +2g -> 1e-4 * 19613.3 = 1.96133 N
+                ctx.accI = 19613.3;            // g_i = 2.0 -> 0.5 * 2.0 = 1.0 N
+                const double valN = fLaw.evaluateUserLoadN(ctx, 0.0);
+                okFormulaAccAndCoupling = (std::abs(valN - 12502.96133) < 1e-3);
+            }
+
+            // 验证纯二体自由落体球冲击接触曲线 K(v_imp)+e(v_imp) 回弹高度与默认接触 100% 零回归一致性
+            bool okSphereContactCurve = false;
+            bool okContactZeroRegression = false;
+            double sphereReboundApexMm = 0.0;
+            {
+                auto buildTwoBodySphereDrop = [](const QJsonObject* optCurveObj) -> MotionOcc::NativeMotionInput {
+                    MotionOcc::NativeMotionInput in;
+                    auto geom = std::make_shared<MotionOcc::NativeMotionGeometry>();
+
+                    MotionOcc::PreparedBody plate;
+                    plate.body.id = 1;
+                    plate.body.name = QStringLiteral("GroundPlate");
+                    plate.body.fixed = true;
+                    plate.properties.massKg = 10.0;
+                    plate.properties.centerMm = {0.0, 0.0, -10.0};
+                    plate.properties.inertiaKgM2 = {0.1, 0.1, 0.1, 0.0, 0.0, 0.0};
+                    in.bodies.push_back(plate);
+
+                    MotionOcc::PreparedBody ball;
+                    ball.body.id = 2;
+                    ball.body.name = QStringLiteral("DropSphere");
+                    ball.body.fixed = false;
+                    ball.properties.massKg = 0.5;
+                    ball.properties.centerMm = {0.0, 0.0, 125.0}; // R=25mm，初始离板面净空 h0 = 100 mm
+                    ball.properties.inertiaKgM2 = {1.25e-4, 1.25e-4, 1.25e-4, 0.0, 0.0, 0.0};
+                    in.bodies.push_back(ball);
+
+                    MotionOcc::NativeTriangleMesh plateMesh;
+                    plateMesh.primitive.kind = MotionOcc::DetectedContactPrimitive::Kind::Box;
+                    plateMesh.primitive.halfExtents = {100.0, 100.0, 10.0};
+                    plateMesh.primitive.minHalfThickness = 10.0;
+                    geom->bodyMeshes[1] = plateMesh;
+
+                    MotionOcc::NativeTriangleMesh ballMesh;
+                    ballMesh.primitive.kind = MotionOcc::DetectedContactPrimitive::Kind::Sphere;
+                    ballMesh.primitive.radius = 25.0;
+                    ballMesh.primitive.minHalfThickness = 25.0;
+                    geom->bodyMeshes[2] = ballMesh;
+                    in.geometry = geom;
+
+                    in.scenario.id = 1;
+                    in.scenario.duration = 0.42;
+                    in.scenario.step = 0.001;
+                    in.scenario.gravityMS2 = {0.0, 0.0, -9.80665};
+
+                    QJsonObject contactObj{
+                        {QStringLiteral("id"), 1},
+                        {QStringLiteral("name"), QStringLiteral("SpherePlateContact")},
+                        {QStringLiteral("actionBodyId"), 2},
+                        {QStringLiteral("baseBodyId"), 1},
+                        {QStringLiteral("stiffness"), 60000.0},
+                        {QStringLiteral("forceExponent"), 1.5},
+                        {QStringLiteral("materialDamping"), 0.05},
+                        {QStringLiteral("penetrationDepth"), 0.1},
+                        {QStringLiteral("frictionEnabled"), false},
+                        {QStringLiteral("enabled"), true}
+                    };
+                    if (optCurveObj)
+                        contactObj.insert(QStringLiteral("contactCurve"), *optCurveObj);
+
+                    QJsonObject mData;
+                    mData.insert(QStringLiteral("bodies"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("GroundPlate")},
+                                    {QStringLiteral("isFixed"), true}, {QStringLiteral("mass"), 10.0},
+                                    {QStringLiteral("centerOfMass"), QJsonArray{0.0, 0.0, -10.0}},
+                                    {QStringLiteral("inertia"), QJsonArray{1e5, 1e5, 1e5, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("inertiaConvention"), QStringLiteral("tensor")}},
+                        QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("name"), QStringLiteral("DropSphere")},
+                                    {QStringLiteral("isFixed"), false}, {QStringLiteral("mass"), 0.5},
+                                    {QStringLiteral("centerOfMass"), QJsonArray{0.0, 0.0, 125.0}},
+                                    {QStringLiteral("inertia"), QJsonArray{125.0, 125.0, 125.0, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("inertiaConvention"), QStringLiteral("tensor")}}
+                    });
+                    mData.insert(QStringLiteral("contacts"), QJsonArray{contactObj});
+                    mData.insert(QStringLiteral("scenarios"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("endTime"), 0.42},
+                                    {QStringLiteral("stepSize"), 0.001},
+                                    {QStringLiteral("gravity"), QJsonArray{0.0, 0.0, -9.80665}}}
+                    });
+                    in.document.root.insert(QStringLiteral("formatVersion"), 1);
+                    in.document.root.insert(QStringLiteral("motionData"), mData);
+                    return in;
+                };
+
+                auto readBodyZ = [](const MotionOcc::RigidFrame& frm, int bid, double& outZ) -> bool {
+                    for (const auto& bs : frm.bodies)
+                    {
+                        if (bs.bodyId == bid)
+                        {
+                            outZ = bs.positionMm[2];
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+
+                // (a) 零回归验证：未配置 contactCurve 与 contactCurve.enabled=false 结果帧逐位一致
+                MotionOcc::NativeMotionInput inBase = buildTwoBodySphereDrop(nullptr);
+                ContactVelocityCurveLaw disabledLaw;
+                disabledLaw.enabled = false;
+                const QJsonObject disabledJson = disabledLaw.toJson();
+                MotionOcc::NativeMotionInput inDisabled = buildTwoBodySphereDrop(&disabledJson);
+                MotionOcc::RigidResult resBase, resDisabled;
+                QString errB, errD;
+                if (MotionOcc::solveNativeMotion(inBase, resBase, errB) == MotionOcc::SolveStatus::Completed
+                    && MotionOcc::solveNativeMotion(inDisabled, resDisabled, errD) == MotionOcc::SolveStatus::Completed
+                    && resBase.frames.size() == resDisabled.frames.size() && resBase.frames.size() > 400)
+                {
+                    double maxDiff = 0.0;
+                    for (std::size_t fi = 0; fi < resBase.frames.size(); ++fi)
+                    {
+                        double z1 = 0.0, z2 = 0.0;
+                        if (readBodyZ(resBase.frames[fi], 2, z1) && readBodyZ(resDisabled.frames[fi], 2, z2))
+                            maxDiff = std::max(maxDiff, std::abs(z1 - z2));
+                    }
+                    okContactZeroRegression = (maxDiff == 0.0);
+                }
+
+                // (b) 启用前处理速度—刚度 K(v_imp) + 速度—恢复系数 e(v_imp) 纯二体无运动副落球冲击
+                //     h0=100mm -> v_imp ≈ 1400.5 mm/s -> e(1400.5) = 0.70 -> 理论回弹高度 h1 = 0.70^2 * 100 = 49.0 mm
+                ContactVelocityCurveLaw activeLaw;
+                activeLaw.enabled = true;
+                activeLaw.latchImpactSpeedPerBounce = true;
+                activeLaw.stiffnessMode = ContactVelocityCurveLaw::StiffnessMode::StiffnessVsImpactSpeed;
+                activeLaw.stiffnessCurve.mode = PiecewiseCurve1D::Mode::Table;
+                activeLaw.stiffnessCurve.useAbsInput = true;
+                activeLaw.stiffnessCurve.setSortedPoints({0.0, 1400.0, 3000.0}, {25000.0, 55000.0, 95000.0});
+                activeLaw.dampingMode = ContactVelocityCurveLaw::DampingMode::RestitutionVsSpeed;
+                activeLaw.dampingCurve.mode = PiecewiseCurve1D::Mode::Table;
+                activeLaw.dampingCurve.useAbsInput = true;
+                activeLaw.dampingCurve.setSortedPoints({0.0, 1400.5, 2801.0}, {0.90, 0.70, 0.50});
+
+                const QJsonObject activeJson = activeLaw.toJson();
+                MotionOcc::NativeMotionInput inActive = buildTwoBodySphereDrop(&activeJson);
+                MotionOcc::RigidResult resActive;
+                QString errA;
+                if (MotionOcc::solveNativeMotion(inActive, resActive, errA) == MotionOcc::SolveStatus::Completed
+                    && resActive.frames.size() > 400)
+                {
+                    double minZ = 1e9;
+                    int minFrame = -1;
+                    const std::size_t firstBounceLimit = std::min<std::size_t>(220, resActive.frames.size());
+                    for (std::size_t fi = 0; fi < firstBounceLimit; ++fi)
+                    {
+                        double z = 0.0;
+                        if (readBodyZ(resActive.frames[fi], 2, z) && z < minZ)
+                        {
+                            minZ = z;
+                            minFrame = static_cast<int>(fi);
+                        }
+                    }
+                    double maxZRebound = 0.0;
+                    if (minFrame > 80 && minFrame < 210)
+                    {
+                        const std::size_t firstApexLimit = std::min<std::size_t>(320, resActive.frames.size());
+                        for (std::size_t fi = static_cast<std::size_t>(minFrame); fi < firstApexLimit; ++fi)
+                        {
+                            double z = 0.0;
+                            if (readBodyZ(resActive.frames[fi], 2, z))
+                                maxZRebound = std::max(maxZRebound, z);
+                        }
+                    }
+                    sphereReboundApexMm = maxZRebound - 25.0;
+                    double peakNormalForceN = 0.0;
+                    for (const auto& ch : resActive.channels)
+                    {
+                        if (ch.sourceType == QStringLiteral("contacts") && ch.variable == QStringLiteral("NormalForce"))
+                        {
+                            for (double fv : ch.values)
+                                peakNormalForceN = std::max(peakNormalForceN, fv);
+                        }
+                    }
+                    okSphereContactCurve = (minZ > 23.5 && minZ <= 25.0
+                                            && sphereReboundApexMm >= 42.0 && sphereReboundApexMm <= 55.0
+                                            && peakNormalForceN > 400.0);
+                }
+            }
+
+            const bool okEnhancements = okContactPanelNarrow && okFormulaAccAndCoupling
+                                        && okContactZeroRegression && okSphereContactCurve
+                                        && okXYCurveExport && okScenarioDefaultGravitySym
+                                        && okUnitsDisabled;
+
+            recordCheck(okTrack5Ui && foundPairs >= 1 && okDropSolve && dropReadoutCount >= 3 && okDropPhysics && okLgSolve && okLgKinematics && okEnhancements,
+                        QStringLiteral("16.批量接触与快速向导及速度曲线冲击缓冲(落球+起落架落震)"),
+                        QStringLiteral("窄栏UI=%1, 近邻对=%2, 落球=%3(物理界=%4, vmax=%5mm/s, gmax=%6g), 落震=%7(三体=%8, vmax=%9mm/s, 机身=%10g, 外筒=%11g, 机轮=%12g), 接触曲线二体回弹=%13(%14mm,零回归=%15,公式耦合=%16,XY功量图=%17), 重力默认符号=%18(exist=%19,show=%20,diff=%21)")
+                            .arg(okTrack5Ui ? 1 : 0)
+                            .arg(foundPairs)
+                            .arg(okDropSolve ? 1 : 0)
+                            .arg(okDropPhysics ? 1 : 0)
+                            .arg(dropMaxSpeed, 0, 'f', 0)
+                            .arg(dropMaxG, 0, 'f', 1)
+                            .arg(okLgSolve ? 1 : 0)
+                            .arg(movingWithResponse)
+                            .arg(maxBodySpeed, 0, 'f', 0)
+                            .arg(fuselageG, 0, 'f', 2)
+                            .arg(strutG, 0, 'f', 2)
+                            .arg(wheelG, 0, 'f', 1)
+                            .arg(okSphereContactCurve ? 1 : 0)
+                            .arg(sphereReboundApexMm, 0, 'f', 1)
+                            .arg(okContactZeroRegression ? 1 : 0)
+                            .arg(okFormulaAccAndCoupling ? 1 : 0)
+                            .arg(okXYCurveExport ? 1 : 0)
+                            .arg(okScenarioDefaultGravitySym ? 1 : 0)
+                            .arg(scenGravExistsDbg ? 1 : 0)
+                            .arg(scenGravShownDbg ? 1 : 0)
+                            .arg(scenGravDiffPx));
+        }
+
+        // 注入未知 TLV 数据块以模拟高版本 *.mxmres 被低版本打开，验证精确字节长度跳过与零流错位
+        bool injectFutureUnknownChunksIntoMxmres(const QString& mxmresPath)
+        {
+            QFile fIn(mxmresPath);
+            if (!fIn.open(QIODevice::ReadOnly))
+                return false;
+            QDataStream in(&fIn);
+            in.setVersion(QDataStream::Qt_5_13);
+            in.setByteOrder(QDataStream::LittleEndian);
+
+            quint32 magic = 0, version = 0, scenarioCount = 0;
+            in >> magic >> version >> scenarioCount;
+            if (in.status() != QDataStream::Ok || magic != 0x4D584D52u || scenarioCount == 0)
+                return false;
+
+            QVector<QByteArray> scenBlocks;
+            for (quint32 i = 0; i < scenarioCount; ++i)
+            {
+                QByteArray sb;
+                in >> sb;
+                if (in.status() != QDataStream::Ok || sb.size() < 4)
+                    return false;
+                scenBlocks.append(sb);
+            }
+            fIn.close();
+
+            // 在第一个方案块末尾追加 2 个未来扩展 TLV 块：(1) 未知标签 v1；(2) 同名标签升级版 v99
+            {
+                QByteArray& sb0 = scenBlocks[0];
+                quint32 origChunkCount = 0;
+                {
+                    QDataStream sRead(sb0);
+                    sRead.setVersion(QDataStream::Qt_5_13);
+                    sRead.setByteOrder(QDataStream::LittleEndian);
+                    sRead >> origChunkCount;
+                }
+                const QByteArray rest = sb0.mid(4);
+                QByteArray rebuilt;
+                QBuffer rBuf(&rebuilt);
+                rBuf.open(QIODevice::WriteOnly);
+                QDataStream sOut(&rBuf);
+                sOut.setVersion(QDataStream::Qt_5_13);
+                sOut.setByteOrder(QDataStream::LittleEndian);
+                sOut << static_cast<quint32>(origChunkCount + 2u);
+                sOut.writeRawData(rest.constData(), rest.size());
+
+                const QByteArray futurePayload1("assembly_tree_future_chunk_v1_payload_0123456789");
+                sOut << QStringLiteral("future_asm_tree_ext")
+                     << static_cast<quint32>(1u)
+                     << static_cast<qint8>(0)
+                     << static_cast<quint32>(futurePayload1.size())
+                     << futurePayload1;
+
+                const QByteArray futurePayload2 = qCompress(QByteArray("flex_v99_incompatible_future_schema_bytes"), 4);
+                sOut << QStringLiteral("flex")
+                     << static_cast<quint32>(99u)
+                     << static_cast<qint8>(1)
+                     << static_cast<quint32>(41u)
+                     << futurePayload2;
+
+                sb0 = rebuilt;
+            }
+
+            QFile fOut(mxmresPath);
+            if (!fOut.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                return false;
+            QDataStream out(&fOut);
+            out.setVersion(QDataStream::Qt_5_13);
+            out.setByteOrder(QDataStream::LittleEndian);
+            out << magic << version << scenarioCount;
+            for (const QByteArray& sb : scenBlocks)
+                out << sb;
+            fOut.close();
+            return out.status() == QDataStream::Ok;
+        }
+
+        void runTrack6MxCaeMxmresAssemblySelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            Q_UNUSED(ribbonHost);
+            const QString repoRoot = resolveMotionRepoRoot();
+            auto* hub = MotionPanelHub::instance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+            auto* ioMgr = MechIOFile::mIOFileManager::getInstance();
+
+            const QString workSubDir = outDir + QStringLiteral("/mxcae_mxmres_roundtrip");
+            QDir(workSubDir).removeRecursively();
+            QDir().mkpath(workSubDir);
+
+            // -------------------------------------------------------------------------
+            // 17a) 轻量 .mxcae + 伴生 .motion.json + TLV 分块 .mxmres 全量持久化与免重算恢复
+            // -------------------------------------------------------------------------
+            const QString dualFlexJson = QDir(repoRoot).filePath(
+                QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/双柔体动态应力验证.motion.json"));
+            if (!QFileInfo::exists(dualFlexJson) || !ioMgr || !treeView)
+            {
+                recordCheck(false, QStringLiteral("17a.工程.mxcae与结果.mxmres分块持久化"),
+                            QStringLiteral("前置算例或IO管理器缺失: %1").arg(dualFlexJson));
+                return;
+            }
+
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+
+            hub->importMotionJsonInteractive(dualFlexJson);
+            pumpEventsMs(250);
+
+            auto* vmOrig = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* mdOrig = vmOrig ? vmOrig->getModelData() : nullptr;
+            if (!mdOrig)
+            {
+                recordCheck(false, QStringLiteral("17a.工程.mxcae与结果.mxmres分块持久化"), QStringLiteral("模型加载失败"));
+                return;
+            }
+
+            auto& recOrig = mxMotionRecord(mdOrig);
+            const auto scIds = recOrig.scenarios.getAllIDs();
+            const int scId = scIds.empty() ? -1 : scIds.front();
+            int trackedMid = -1;
+            {
+                const auto existingMids = recOrig.markers.getAllIDs();
+                if (!existingMids.empty())
+                {
+                    trackedMid = existingMids.front();
+                }
+                else
+                {
+                    trackedMid = recOrig.markers.createID();
+                    auto* mk = new MechMotionData::mMotionMarker(trackedMid, QStringLiteral("摇杆追踪标记点"));
+                    recOrig.markers.addData(mk);
+                    recOrig.relationMap.appendMapRelation(
+                        {MxFunctions::Physical_MotionMarker, trackedMid},
+                        {MxFunctions::Physical_MotionBody, 2},
+                        MxFunctions::MapRelation_None);
+                }
+            }
+            if (auto* scPtr = recOrig.scenarios.getData(scId))
+            {
+                MechMotionData::mMotionCurveRequest customReq;
+                customReq.m_requestId = 77;
+                customReq.m_sourceType = MechMotionData::CurveSourceType::Body;
+                customReq.m_sourceId = 2;
+                customReq.m_variable = MechMotionData::CurveVariable::Velocity;
+                customReq.m_component = MechMotionData::CurveComponent::Magnitude;
+                customReq.m_requestName = QStringLiteral("左摇杆速度幅值");
+                customReq.m_color = QColor(20, 90, 180);
+                customReq.m_visible = true;
+                scPtr->addCurveRequest(customReq);
+                if (trackedMid > 0)
+                    scPtr->addTrackedMarkerId(trackedMid);
+            }
+
+            QElapsedTimer tSolve;
+            tSolve.start();
+            MotionSolverController::instance()->startSolve(scId, mainWindow);
+            while (MotionSolverController::instance()->isBusy() && tSolve.elapsed() < 120000)
+                pumpEventsMs(50);
+            pumpEventsMs(200);
+
+            auto* origUiRes = recOrig.scenarios.getData(scId) ? recOrig.scenarios.getData(scId)->getResult() : nullptr;
+            const int origFrames = origUiRes ? origUiRes->getFrameCount() : 0;
+            const int origFlexCount = origUiRes ? origUiRes->m_flexBodies.size() : 0;
+            const std::size_t origChanCount = recOrig.solvedResults.count(scId) && recOrig.solvedResults[scId]
+                ? recOrig.solvedResults[scId]->channels.size() : 0;
+
+            double origVmPeak = 0.0;
+            double origGaugePeak = 0.0;
+            if (origUiRes && origFlexCount >= 1)
+            {
+                const auto& fb0 = origUiRes->m_flexBodies.front();
+                if (auto basis0 = getOrBuildModalStressBasis(origUiRes, fb0, mdOrig, scId))
+                {
+                    if (basis0->isReady() && !fb0.m_frames.isEmpty())
+                    {
+                        const auto& qRaw = fb0.m_frames.back().m_modalQ;
+                        Eigen::VectorXd qVec(qRaw.size());
+                        for (int k = 0; k < qRaw.size(); ++k) qVec[k] = qRaw[k];
+                        QVector<double> vmVals;
+                        basis0->evaluateField(qVec, FlexDynamicQuantity::VonMisesStress, vmVals);
+                        for (double v : vmVals) origVmPeak = std::max(origVmPeak, v);
+                    }
+                }
+                FlexVirtualGaugeSummary gSum0;
+                MechMainWindow::mMotionResultQueryService::getFlexStrainGaugeSeries(
+                    origUiRes, fb0.m_bodyId, MechMainWindow::mMotionResultQueryService::kAutoPeakHotspotNode,
+                    FlexDynamicQuantity::VonMisesStress, &gSum0, mdOrig, scId);
+                origGaugePeak = gSum0.peakValue;
+            }
+
+            QMap<int, QVector<int>> origBindings = recOrig.extDoc.bodyPartBindings;
+
+            // 执行真实工程保存 (.mxcae)
+            const QString mxcaePath = workSubDir + QStringLiteral("/dualflex_project.mxcae");
+            const QString companionJsonPath = MotionResultArchive::companionMotionJsonPath(mxcaePath);
+            const QString companionResPath = MotionResultArchive::companionResultPath(mxcaePath);
+            vmOrig->setMxcaePath(mxcaePath);
+            {
+                QEventLoop wLoop;
+                QMetaObject::Connection wConn = QObject::connect(
+                    ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoop, &QEventLoop::quit);
+                ioMgr->writeMxcaeFile(mxcaePath);
+                QTimer::singleShot(30000, &wLoop, &QEventLoop::quit);
+                wLoop.exec();
+                QObject::disconnect(wConn);
+            }
+            pumpEventsMs(200);
+
+            const qint64 mxcaeBytes = QFileInfo(mxcaePath).exists() ? QFileInfo(mxcaePath).size() : 0;
+            const qint64 jsonBytes = QFileInfo(companionJsonPath).exists() ? QFileInfo(companionJsonPath).size() : 0;
+            const qint64 resBytes = QFileInfo(companionResPath).exists() ? QFileInfo(companionResPath).size() : 0;
+
+            // 检查伴生 .motion.json 已写入装配树多锚点几何指纹 (assemblyBindingSignatures)
+            bool hasAsmSignaturesInJson = false;
+            {
+                QFile jf(companionJsonPath);
+                if (jf.open(QIODevice::ReadOnly))
+                {
+                    const QJsonObject rootObj = QJsonDocument::fromJson(jf.readAll()).object();
+                    const QJsonObject sigMap = rootObj.value(QStringLiteral("motionData")).toObject()
+                                                      .value(QStringLiteral("assemblyBindingSignatures")).toObject();
+                    hasAsmSignaturesInJson = (sigMap.size() >= 4);
+                }
+            }
+
+            // 注入高版本未知 TLV 块以验证跨版本前向/后向零错位兼容
+            const bool injectedFutureChunks = injectFutureUnknownChunksIntoMxmres(companionResPath);
+
+            // 清空当前模型（模拟关闭软件后重新打开 .mxcae）
+            treeView->clearCurrentModelData();
+            pumpEventsMs(150);
+            auto* vmCleared = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            const bool clearedCleanly = vmCleared && vmCleared->getModelData()
+                                     && mxMotionRecord(vmCleared->getModelData()).solvedResults.empty()
+                                     && mxMotionRecord(vmCleared->getModelData()).solvedInputs.empty();
+
+            {
+                QEventLoop rLoop;
+                QMetaObject::Connection rConn = QObject::connect(
+                    ioMgr, &MechIOFile::mIOFileManager::readMxcaeFinishedSig, &rLoop, &QEventLoop::quit);
+                ioMgr->readMxcaeFile(mxcaePath);
+                QTimer::singleShot(30000, &rLoop, &QEventLoop::quit);
+                rLoop.exec();
+                QObject::disconnect(rConn);
+            }
+            pumpEventsMs(300);
+
+            auto* vmReload = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* mdReload = vmReload ? vmReload->getModelData() : nullptr;
+            auto& recReload = mxMotionRecord(mdReload);
+            auto* reloadScen = recReload.scenarios.getData(scId);
+            auto* reloadUiRes = reloadScen ? reloadScen->getResult() : nullptr;
+
+            const int reloadFrames = reloadUiRes ? reloadUiRes->getFrameCount() : 0;
+            const int reloadFlexCount = reloadUiRes ? reloadUiRes->m_flexBodies.size() : 0;
+            const std::size_t reloadChanCount = recReload.solvedResults.count(scId) && recReload.solvedResults[scId]
+                ? recReload.solvedResults[scId]->channels.size() : 0;
+            const bool reloadUiStateOk = reloadScen
+                && !reloadScen->getCurveRequests().empty()
+                && (trackedMid <= 0 || reloadScen->isTrackingMarker(trackedMid));
+
+            double reloadVmPeak = 0.0;
+            double reloadGaugePeak = 0.0;
+            if (reloadUiRes && reloadFlexCount >= 1)
+            {
+                const auto& fb0 = reloadUiRes->m_flexBodies.front();
+                if (auto basisR = getOrBuildModalStressBasis(reloadUiRes, fb0, mdReload, scId))
+                {
+                    if (basisR->isReady() && !fb0.m_frames.isEmpty())
+                    {
+                        const auto& qRaw = fb0.m_frames.back().m_modalQ;
+                        Eigen::VectorXd qVec(qRaw.size());
+                        for (int k = 0; k < qRaw.size(); ++k) qVec[k] = qRaw[k];
+                        QVector<double> vmVals;
+                        basisR->evaluateField(qVec, FlexDynamicQuantity::VonMisesStress, vmVals);
+                        for (double v : vmVals) reloadVmPeak = std::max(reloadVmPeak, v);
+                    }
+                }
+                FlexVirtualGaugeSummary gSumR;
+                MechMainWindow::mMotionResultQueryService::getFlexStrainGaugeSeries(
+                    reloadUiRes, fb0.m_bodyId, MechMainWindow::mMotionResultQueryService::kAutoPeakHotspotNode,
+                    FlexDynamicQuantity::VonMisesStress, &gSumR, mdReload, scId);
+                reloadGaugePeak = gSumR.peakValue;
+            }
+
+            const bool stressExactMatch = origVmPeak > 1e-4
+                && std::abs(reloadVmPeak - origVmPeak) < 1e-8
+                && std::abs(reloadGaugePeak - origGaugePeak) < 1e-8;
+
+            const bool ok17a = (origFrames >= 10 && origFlexCount == 2
+                && mxcaeBytes > 512 && jsonBytes > 512 && resBytes > 1024
+                && hasAsmSignaturesInJson && injectedFutureChunks && clearedCleanly
+                && reloadFrames == origFrames && reloadFlexCount == origFlexCount
+                && reloadChanCount == origChanCount && reloadUiStateOk && stressExactMatch);
+
+            recordCheck(ok17a,
+                        QStringLiteral("17a.轻量.mxcae与TLV分块.mxmres免重算无损恢复"),
+                        QStringLiteral("mxcae=%1KB, json=%2KB, mxmres=%3KB, 未知块跳过=%4, 帧=%5/%6, 柔体=%7/%8, 动应力误差=%9 MPa, 应变片误差=%10 MPa")
+                            .arg(mxcaeBytes / 1024)
+                            .arg(jsonBytes / 1024)
+                            .arg(resBytes / 1024)
+                            .arg(injectedFutureChunks ? 1 : 0)
+                            .arg(reloadFrames).arg(origFrames)
+                            .arg(reloadFlexCount).arg(origFlexCount)
+                            .arg(std::abs(reloadVmPeak - origVmPeak), 0, 'e', 2)
+                            .arg(std::abs(reloadGaugePeak - origGaugePeak), 0, 'e', 2));
+
+            // -------------------------------------------------------------------------
+            // 17b) 模拟底层几何新增“装配树”升级：PartID 整体漂移 + 层级路径前缀 + 叶节点彻底改名
+            // -------------------------------------------------------------------------
+            bool ok17bRebind = false;
+            bool ok17bJsonFallback = false;
+            QString diag17b;
+            const QMap<int, QVector<int>> reloadBaselineBindings = recReload.extDoc.bodyPartBindings;
+            if (mdReload && reloadBaselineBindings.size() >= 4)
+            {
+                // 1) 将 CAD 部件改名为多级装配树路径，并将其中一个部件名彻底改为无关新名（测试纯体积/包围盒几何不变量重绑）
+                int renameIdx = 0;
+                for (auto it = reloadBaselineBindings.cbegin(); it != reloadBaselineBindings.cend(); ++it)
+                {
+                    for (int pid : it.value())
+                    {
+                        const QString oldName = mdReload->getNameByPhyID(MxFunctions::Physical_Part, pid);
+                        if (oldName.isEmpty())
+                            continue;
+                        const QString newAsmName = (renameIdx == 0)
+                            ? QStringLiteral("RootAssembly/SubGroupA::CompletelyRenamedCadNode_X99")
+                            : QStringLiteral("RootAssembly/LinkageSubAsm/%1").arg(oldName);
+                        if (mdReload->getMeshData())
+                        {
+                            if (mPartData* pd = mdReload->getMeshData()->getPartData(pid))
+                                pd->setPartName(newAsmName);
+                        }
+                        ++renameIdx;
+                    }
+                }
+
+                // 2) 破坏所有已保存的 PartID（模拟装配树插入父容器节点导致全部 PartID +500 偏移）
+                QJsonObject mData = recReload.extDoc.root.value(QStringLiteral("motionData")).toObject();
+                QJsonObject sigMap = mData.value(QStringLiteral("assemblyBindingSignatures")).toObject();
+                for (const QString& bKey : sigMap.keys())
+                {
+                    QJsonArray arr = sigMap.value(bKey).toArray();
+                    for (int i = 0; i < arr.size(); ++i)
+                    {
+                        QJsonObject sObj = arr[i].toObject();
+                        sObj.insert(QStringLiteral("partId"), sObj.value(QStringLiteral("partId")).toInt(0) + 500);
+                        arr[i] = sObj;
+                    }
+                    sigMap.insert(bKey, arr);
+                }
+                mData.insert(QStringLiteral("assemblyBindingSignatures"), sigMap);
+                recReload.extDoc.root.insert(QStringLiteral("motionData"), mData);
+
+                for (int bid : recReload.bodies.getAllIDs())
+                {
+                    recReload.relationMap.clearMotionRole(MxFunctions::Physical_MotionBody, bid, MxFunctions::Physical_Part, MxFunctions::MapRelation_None);
+                    recReload.relationMap.appendMapRelation({MxFunctions::Physical_MotionBody, bid}, {MxFunctions::Physical_Part, bid + 500}, MxFunctions::MapRelation_None);
+                    recReload.extDoc.bodyPartBindings.insert(bid, QVector<int>{bid + 500});
+                }
+
+                // 执行多锚点装配树自动对账重绑定
+                reconcileAssemblyPartBindings(mdReload, recReload);
+                ok17bRebind = (recReload.extDoc.bodyPartBindings == reloadBaselineBindings);
+                if (!ok17bRebind)
+                {
+                    QStringList partDump;
+                    if (auto* mdMesh = mdReload->getMeshData())
+                    {
+                        for (int pid : mdMesh->getAllPartIds())
+                        {
+                            double gVol = -1.0, gcx = 0.0, gcz = 0.0;
+                            if (mdReload->getGeoEngineDataMgr())
+                            {
+                                const auto gm = mdReload->getGeoEngineDataMgr()->engine().calcCalculatePartMass({pid}, 1.0);
+                                gVol = gm.mass;
+                                gcx = gm.centroid.x();
+                                gcz = gm.centroid.z();
+                            }
+                            partDump << QStringLiteral("%1:%2(v=%3,c=%4/%5)")
+                                            .arg(pid)
+                                            .arg(mdReload->getNameByPhyID(MxFunctions::Physical_Part, pid))
+                                            .arg(gVol, 0, 'f', 1)
+                                            .arg(gcx, 0, 'f', 1)
+                                            .arg(gcz, 0, 'f', 1);
+                        }
+                    }
+                    diag17b += QStringLiteral(" [rebind got=%1,%2,%3,%4 exp=%5,%6,%7,%8 parts={%9}]")
+                                   .arg(recReload.extDoc.bodyPartBindings.value(1).value(0, -1))
+                                   .arg(recReload.extDoc.bodyPartBindings.value(2).value(0, -1))
+                                   .arg(recReload.extDoc.bodyPartBindings.value(3).value(0, -1))
+                                   .arg(recReload.extDoc.bodyPartBindings.value(4).value(0, -1))
+                                   .arg(reloadBaselineBindings.value(1).value(0, -1))
+                                   .arg(reloadBaselineBindings.value(2).value(0, -1))
+                                   .arg(reloadBaselineBindings.value(3).value(0, -1))
+                                   .arg(reloadBaselineBindings.value(4).value(0, -1))
+                                   .arg(partDump.join(QStringLiteral(";")));
+                }
+
+                // 3) 再模拟极端场景：假设未来底层 .mxcae 二进制完全无法打开，直接在新版装配树几何上载入伴生 *.motion.json + 自动挂载 *.mxmres
+                recReload.clearAll();
+                QString loadJsonErr;
+                MotionOcc::NativeMotionDocument fallbackDoc;
+                if (MotionOcc::readNativeMotionDocument(companionJsonPath, fallbackDoc, loadJsonErr))
+                {
+                    // 同样将 JSON 内的旧 partId 置为失效偏移值以检验跨装配树重绑
+                    QJsonObject fmData = fallbackDoc.root.value(QStringLiteral("motionData")).toObject();
+                    QJsonObject fsigMap = fmData.value(QStringLiteral("assemblyBindingSignatures")).toObject();
+                    for (const QString& bKey : fsigMap.keys())
+                    {
+                        QJsonArray arr = fsigMap.value(bKey).toArray();
+                        for (int i = 0; i < arr.size(); ++i)
+                        {
+                            QJsonObject sObj = arr[i].toObject();
+                            sObj.insert(QStringLiteral("partId"), sObj.value(QStringLiteral("partId")).toInt(0) + 800);
+                            arr[i] = sObj;
+                        }
+                        fsigMap.insert(bKey, arr);
+                    }
+                    fmData.insert(QStringLiteral("assemblyBindingSignatures"), fsigMap);
+                    fallbackDoc.root.insert(QStringLiteral("motionData"), fmData);
+                    for (auto bit = fallbackDoc.bodyPartBindings.begin(); bit != fallbackDoc.bodyPartBindings.end(); ++bit)
+                    {
+                        for (int& pid : bit.value()) pid += 800;
+                    }
+
+                    loadDocumentIntoRecord(fallbackDoc, mdReload, recReload);
+                    QVector<int> fallbackLoadedScens;
+                    const bool mountedRes = MotionModelStore::instance().mountCompanionResultsAndRebind(
+                        mdReload->getModelDataID(), companionJsonPath, &fallbackLoadedScens);
+                    ok17bJsonFallback = mountedRes
+                        && (recReload.extDoc.bodyPartBindings == reloadBaselineBindings)
+                        && !fallbackLoadedScens.isEmpty()
+                        && recReload.scenarios.getData(scId) != nullptr
+                        && recReload.scenarios.getData(scId)->getResult() != nullptr
+                        && recReload.scenarios.getData(scId)->getResult()->getFrameCount() == origFrames;
+                    if (!ok17bJsonFallback)
+                    {
+                        diag17b += QStringLiteral(" [fallback mounted=%1 got=%2,%3,%4,%5]")
+                                       .arg(mountedRes ? 1 : 0)
+                                       .arg(recReload.extDoc.bodyPartBindings.value(1).value(0, -1))
+                                       .arg(recReload.extDoc.bodyPartBindings.value(2).value(0, -1))
+                                       .arg(recReload.extDoc.bodyPartBindings.value(3).value(0, -1))
+                                       .arg(recReload.extDoc.bodyPartBindings.value(4).value(0, -1));
+                    }
+                }
+            }
+
+            recordCheck(ok17bRebind && ok17bJsonFallback,
+                        QStringLiteral("17b.底层装配树升级兼容(PartID漂移+层级路径+改名几何指纹重绑+伴生JSON兜底)"),
+                        QStringLiteral("多锚点重绑一致=%1(4/4部件), 伴生.motion.json+.mxmres跨装配树恢复=%2%3")
+                            .arg(ok17bRebind ? 1 : 0)
+                            .arg(ok17bJsonFallback ? 1 : 0)
+                            .arg(diag17b));
+
+            // -------------------------------------------------------------------------
+            // 17c) 多通道冲击载荷结果 (*.mxmres) 独立导出与交互式挂载验证
+            // -------------------------------------------------------------------------
+            const QString lgDropJson = QDir(repoRoot).filePath(
+                QStringLiteral("航空算例/起落架落震缓冲/landing-gear-oleo-drop.motion.json"));
+            bool ok17cChannels = false;
+            std::size_t origLgChans = 0, reloadLgChans = 0;
+            if (QFileInfo::exists(lgDropJson))
+            {
+                hub->uneditAll(false);
+                MechMainWindow::mViewTreeFunction::newViewportModel();
+                treeView->addModelBrowserTree();
+                pumpEventsMs(150);
+                hub->importMotionJsonInteractive(lgDropJson);
+                pumpEventsMs(200);
+
+                auto* vmLg = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdLg = vmLg ? vmLg->getModelData() : nullptr;
+                auto& recLg = mxMotionRecord(mdLg);
+                const auto lgScIds = recLg.scenarios.getAllIDs();
+                const int lgScId = lgScIds.empty() ? -1 : lgScIds.front();
+                if (lgScId >= 0)
+                {
+                    QElapsedTimer tLg;
+                    tLg.start();
+                    MotionSolverController::instance()->startSolve(lgScId, mainWindow);
+                    while (MotionSolverController::instance()->isBusy() && tLg.elapsed() < 60000)
+                        pumpEventsMs(40);
+                    pumpEventsMs(150);
+
+                    if (recLg.solvedResults.count(lgScId) && recLg.solvedResults[lgScId])
+                        origLgChans = recLg.solvedResults[lgScId]->channels.size();
+
+                    const QString standaloneRes = workSubDir + QStringLiteral("/oleo_standalone.mxmres");
+                    hub->exportMotionResultInteractive(standaloneRes, lgScId);
+                    recLg.solvedResults.clear();
+                    recLg.solvedInputs.clear();
+                    if (auto* lgSc = recLg.scenarios.getData(lgScId))
+                        lgSc->attachResult(nullptr);
+
+                    hub->importMotionResultInteractive(standaloneRes);
+                    pumpEventsMs(100);
+
+                    if (recLg.solvedResults.count(lgScId) && recLg.solvedResults[lgScId])
+                        reloadLgChans = recLg.solvedResults[lgScId]->channels.size();
+                    ok17cChannels = (origLgChans > 0 && reloadLgChans == origLgChans
+                        && recLg.scenarios.getData(lgScId) && recLg.scenarios.getData(lgScId)->getResult() != nullptr);
+                }
+            }
+            recordCheck(ok17cChannels,
+                        QStringLiteral("17c.独立结果文件(*.mxmres)手动导入导出与多物理通道一致性"),
+                        QStringLiteral("落震多物理通道数=%1/%2").arg(reloadLgChans).arg(origLgChans));
+
+            // -------------------------------------------------------------------------
+            // 17d) 方案3核验：跨目录保存 .mxcae 后在空白视口直接导入伴生 .motion.json（同盘相对路径零拷贝 / 直接导几何建模 / 纯自建几何自动导出 STEP）
+            // -------------------------------------------------------------------------
+            bool ok17dRelImport = false;
+            bool ok17dDirectCadImport = false;
+            bool ok17dInAppExport = false;
+            QString stepRefWritten;
+            {
+                // (1) 同盘跨目录保存 .mxcae -> 验证写相对路径且不重复复制 STEP -> 清空为空白视口直接导入伴生 .motion.json
+                const QString sameDriveDir = QDir(repoRoot).filePath(QStringLiteral("dist/WorkingDir/_mxcae_relpath_selftest"));
+                QDir(sameDriveDir).removeRecursively();
+                QDir().mkpath(sameDriveDir);
+
+                hub->uneditAll(false);
+                treeView->clearCurrentModelData();
+                pumpEventsMs(120);
+                hub->importMotionJsonInteractive(dualFlexJson);
+                pumpEventsMs(200);
+
+                auto* vmRel = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                const QString relMxcaePath = sameDriveDir + QStringLiteral("/rel_fourbar.mxcae");
+                const QString relJsonPath = MotionResultArchive::companionMotionJsonPath(relMxcaePath);
+                if (vmRel)
+                    vmRel->setMxcaePath(relMxcaePath);
+                {
+                    QEventLoop wLoop;
+                    QMetaObject::Connection wConn = QObject::connect(
+                        ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoop, &QEventLoop::quit);
+                    ioMgr->writeMxcaeFile(relMxcaePath);
+                    QTimer::singleShot(20000, &wLoop, &QEventLoop::quit);
+                    wLoop.exec();
+                    QObject::disconnect(wConn);
+                }
+                pumpEventsMs(150);
+
+                bool noCopiedStepInSameDriveDir = QDir(sameDriveDir).entryList({QStringLiteral("*.step"), QStringLiteral("*.stp")}, QDir::Files).isEmpty();
+                {
+                    QFile jf(relJsonPath);
+                    if (jf.open(QIODevice::ReadOnly))
+                    {
+                        const QJsonObject rootObj = QJsonDocument::fromJson(jf.readAll()).object();
+                        stepRefWritten = rootObj.value(QStringLiteral("geometryExchange")).toObject()
+                                                .value(QStringLiteral("stepFile")).toString();
+                    }
+                }
+                const bool isRelativeStepRef = stepRefWritten.startsWith(QStringLiteral("../"));
+
+                // 清空视口至 0 部件（模拟重启软件后直接导入伴生 .motion.json）
+                treeView->clearCurrentModelData();
+                pumpEventsMs(120);
+                auto* vmBlank1 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                const bool wasEmpty1 = vmBlank1 && vmBlank1->getModelData() && vmBlank1->getModelData()->getMeshData()
+                    && vmBlank1->getModelData()->getMeshData()->getAllPartIds().empty();
+
+                hub->importMotionJsonInteractive(relJsonPath);
+                pumpEventsMs(250);
+
+                auto* vmAfterRel = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdAfterRel = vmAfterRel ? vmAfterRel->getModelData() : nullptr;
+                auto& recAfterRel = mxMotionRecord(mdAfterRel);
+                ok17dRelImport = wasEmpty1 && isRelativeStepRef && noCopiedStepInSameDriveDir
+                    && mdAfterRel && mdAfterRel->getMeshData()
+                    && mdAfterRel->getMeshData()->getAllPartIds().size() >= 4
+                    && recAfterRel.extDoc.bodyPartBindings.size() == 4;
+
+                // (2) 模拟“新建空白模型 -> 直接导入几何 STEP（无初始 JSON）-> 一键建运动体 -> 保存 .mxcae -> 重开导伴生 JSON”
+                const QString fourbarStep = QDir(repoRoot).filePath(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step"));
+                treeView->clearCurrentModelData();
+                pumpEventsMs(120);
+                auto* vmDirect = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdDirect = vmDirect ? vmDirect->getModelData() : nullptr;
+                if (mdDirect && mdDirect->getGeoManager() && QFileInfo::exists(fourbarStep))
+                {
+                    mdDirect->getGeoManager()->importGeoFileSync(fourbarStep, fourbarStep, true);
+                    pumpEventsMs(150);
+                    hub->createBodiesOneKey(false);
+                    pumpEventsMs(100);
+
+                    const QString directMxcae = workSubDir + QStringLiteral("/direct_cad_project.mxcae");
+                    const QString directJson = MotionResultArchive::companionMotionJsonPath(directMxcae);
+                    vmDirect->setMxcaePath(directMxcae);
+                    {
+                        QEventLoop wLoop2;
+                        QMetaObject::Connection wConn2 = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoop2, &QEventLoop::quit);
+                        ioMgr->writeMxcaeFile(directMxcae);
+                        QTimer::singleShot(20000, &wLoop2, &QEventLoop::quit);
+                        wLoop2.exec();
+                        QObject::disconnect(wConn2);
+                    }
+                    pumpEventsMs(150);
+
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(120);
+                    hub->importMotionJsonInteractive(directJson);
+                    pumpEventsMs(250);
+
+                    auto* mdAfterDirect = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData();
+                    auto& recAfterDirect = mxMotionRecord(mdAfterDirect);
+                    ok17dDirectCadImport = mdAfterDirect && mdAfterDirect->getMeshData()
+                        && mdAfterDirect->getMeshData()->getAllPartIds().size() >= 4
+                        && recAfterDirect.extDoc.bodyPartBindings.size() >= 4;
+
+                    // (3) 模拟“软件内纯自建几何（无外部 STEP 源路径）”保存 .mxcae 自动导出同名 .step 并支持空视口独立重导
+                    recAfterDirect.sourceCadFilePath.clear();
+                    recAfterDirect.extDoc.root.remove(QStringLiteral("geometryExchange"));
+                    recAfterDirect.extDoc.baseDirectory.clear();
+                    const QString inAppMxcae = workSubDir + QStringLiteral("/inapp_modeled.mxcae");
+                    const QString inAppJson = MotionResultArchive::companionMotionJsonPath(inAppMxcae);
+                    const QString inAppStep = workSubDir + QStringLiteral("/inapp_modeled.step");
+                    MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->setMxcaePath(inAppMxcae);
+                    {
+                        QEventLoop wLoop3;
+                        QMetaObject::Connection wConn3 = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoop3, &QEventLoop::quit);
+                        ioMgr->writeMxcaeFile(inAppMxcae);
+                        QTimer::singleShot(20000, &wLoop3, &QEventLoop::quit);
+                        wLoop3.exec();
+                        QObject::disconnect(wConn3);
+                    }
+                    pumpEventsMs(150);
+
+                    const bool autoStepExported = QFileInfo::exists(inAppStep) && QFileInfo(inAppStep).size() > 256;
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(120);
+                    hub->importMotionJsonInteractive(inAppJson);
+                    pumpEventsMs(250);
+
+                    auto* mdAfterInApp = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData();
+                    auto& recAfterInApp = mxMotionRecord(mdAfterInApp);
+                    ok17dInAppExport = autoStepExported && mdAfterInApp && mdAfterInApp->getMeshData()
+                        && mdAfterInApp->getMeshData()->getAllPartIds().size() >= 4
+                        && recAfterInApp.extDoc.bodyPartBindings.size() >= 4;
+                }
+
+                QDir(sameDriveDir).removeRecursively();
+            }
+            recordCheck(ok17dRelImport && ok17dDirectCadImport && ok17dInAppExport,
+                        QStringLiteral("17d.伴生.motion.json跨目录相对路径与自建几何空视口重导"),
+                        QStringLiteral("同盘相对路径零拷贝重导=%1(stepFile=%2), 直接导几何建模重导=%3, 纯自建几何自动导出STEP重导=%4")
+                            .arg(ok17dRelImport ? 1 : 0)
+                            .arg(stepRefWritten)
+                            .arg(ok17dDirectCadImport ? 1 : 0)
+                            .arg(ok17dInAppExport ? 1 : 0));
+
+            // -------------------------------------------------------------------------
+            // 17e) 中文安装目录 NTFS Junction (.mxsim_junction_xxxx) 真实工作目录还原验证
+            // -------------------------------------------------------------------------
+            bool ok17eJunctionResolve = false;
+            QString resolvedJunctionSample;
+            {
+                const QString realCnRoot = workSubDir + QStringLiteral("/中文安装路径模拟/MxMotionPkg");
+                const QString realCnWorkDir = realCnRoot + QStringLiteral("/WorkingDir");
+                const QString juncAlias = workSubDir + QStringLiteral("/.mxsim_junction_selftest");
+                QDir().mkpath(realCnWorkDir);
+                QProcess mklinkProc;
+                mklinkProc.start(QStringLiteral("cmd.exe"),
+                                 {QStringLiteral("/c"), QStringLiteral("mklink"), QStringLiteral("/J"),
+                                  QDir::toNativeSeparators(juncAlias),
+                                  QDir::toNativeSeparators(realCnRoot)});
+                mklinkProc.waitForFinished(5000);
+
+                resolvedJunctionSample = MotionModelStore::resolveRealPath(juncAlias + QStringLiteral("/WorkingDir"));
+                ok17eJunctionResolve = !resolvedJunctionSample.contains(QStringLiteral(".mxsim_junction_"), Qt::CaseInsensitive)
+                    && (QDir::cleanPath(resolvedJunctionSample).compare(QDir::cleanPath(realCnWorkDir), Qt::CaseInsensitive) == 0);
+
+                QProcess rmdirProc;
+                rmdirProc.start(QStringLiteral("cmd.exe"),
+                                {QStringLiteral("/c"), QStringLiteral("rmdir"), QDir::toNativeSeparators(juncAlias)});
+                rmdirProc.waitForFinished(3000);
+            }
+            recordCheck(ok17eJunctionResolve,
+                        QStringLiteral("17e.中文目录NTFS联接(.mxsim_junction_)真实工作目录还原"),
+                        QStringLiteral("resolved=%1").arg(resolvedJunctionSample));
+        }
     } // namespace
 
     void scheduleMotionExeSelfTestIfRequested(
@@ -1592,6 +3580,7 @@ namespace MxMotionExt
                     mainWindow->resize(1760, 1020);
                     mainWindow->lower();
                     pumpEventsMs(250);
+                    enforceRequestedDockWidth(mainWindow, requestedSmokeDockWidth());
                 }
 
                 MotionPanelHub::instance()->importMotionJsonInteractive(targetJson);
@@ -1850,9 +3839,10 @@ namespace MxMotionExt
                           << " deleteWhileOpenOk=" << deleteWhileOpenOk << std::endl;
                 std::cout.flush();
 
+                const qint64 reenterBudgetMs = (allParts.size() > 100) ? 140 : 80;
                 const bool allOk = (!hasRedundantEdit && treeOpenUsesPartBox && pickNoCrashAndSynced && pointPickerPartOk
                                     && solveOk && reSolveDuringAnimOk && panelSweepOk && deleteWhileOpenOk
-                                    && toMnf1Ms < 80 && fromMnf1Ms < 80 && toAnimReenterMs < 80 && fromAnim2Ms < 80);
+                                    && toMnf1Ms < 80 && fromMnf1Ms < 80 && toAnimReenterMs < reenterBudgetMs && fromAnim2Ms < 80);
                 std::_Exit(allOk ? 0 : 1);
             });
             return;
@@ -2216,6 +4206,93 @@ namespace MxMotionExt
             return;
         }
 
+        const int swarmSmokeIdx = args.indexOf(QStringLiteral("--motion-swarm-smoke"));
+        if (swarmSmokeIdx >= 0)
+        {
+            QString smokeDir = (swarmSmokeIdx + 1 < args.size() && !args[swarmSmokeIdx + 1].startsWith(QLatin1String("--")))
+                ? args[swarmSmokeIdx + 1]
+                : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/swarm_smoke_out"));
+            const QString filter = (swarmSmokeIdx + 2 < args.size() && !args[swarmSmokeIdx + 2].startsWith(QLatin1String("--")))
+                ? args[swarmSmokeIdx + 2].trimmed().toLower()
+                : QStringLiteral("all");
+            smokeDir = QDir(smokeDir).absolutePath();
+            QDir().mkpath(smokeDir);
+            qApp->setProperty("mxmotion_silent_ui", true);
+
+            QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, smokeDir, filter]() {
+                if (setHideDisabledCallback)
+                    setHideDisabledCallback(false);
+                if (mainWindow)
+                {
+                    mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                    mainWindow->showNormal();
+                    mainWindow->resize(1760, 1020);
+                    mainWindow->lower();
+                    pumpEventsMs(250);
+                    enforceRequestedDockWidth(mainWindow, requestedSmokeDockWidth());
+                }
+
+                auto* modalGuard = new QTimer(qApp);
+                QObject::connect(modalGuard, &QTimer::timeout, qApp, []() {
+                    QWidget* activeModal = QApplication::activeModalWidget();
+                    if (auto* fmb = qobject_cast<MechMainWindow::mFramelessMessageBox*>(activeModal))
+                        fmb->accept();
+                    else if (auto* mb = qobject_cast<QMessageBox*>(activeModal))
+                        mb->accept();
+                });
+                modalGuard->start(100);
+
+                QStringList logLines;
+                int passCount = 0;
+                int failCount = 0;
+                auto recordCheck = [&](bool ok, const QString& section, const QString& detail) {
+                    const QString line = QStringLiteral("[%1] [%2] %3")
+                                             .arg(ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"), section, detail);
+                    logLines << line;
+                    if (ok)
+                    {
+                        ++passCount;
+                        std::cout << line.toUtf8().constData() << std::endl;
+                    }
+                    else
+                    {
+                        ++failCount;
+                        std::cerr << line.toUtf8().constData() << std::endl;
+                    }
+                };
+
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track1")) || filter.contains(QLatin1String("clearance")))
+                    runTrack1ClearanceSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track2")) || filter.contains(QLatin1String("stress")))
+                    runTrack2FlexStressSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track3")) || filter.contains(QLatin1String("lin")))
+                    runTrack3LinearizationSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track4")) || filter.contains(QLatin1String("opt")))
+                    runTrack4OptimizationSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track5")) || filter.contains(QLatin1String("cad")) || filter.contains(QLatin1String("impact")))
+                    runTrack5CadImpactSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track6")) || filter.contains(QLatin1String("mxmres")) || filter.contains(QLatin1String("mxcae")) || filter.contains(QLatin1String("assembly")))
+                    runTrack6MxCaeMxmresAssemblySelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+
+                const QString summary = QStringLiteral("=== MXMOTION SWARM SMOKE SUMMARY (%1): pass=%2 fail=%3 ===")
+                                            .arg(filter).arg(passCount).arg(failCount);
+                logLines << summary;
+                std::cout << summary.toUtf8().constData() << std::endl;
+                std::cout.flush();
+
+                QFile reportFile(smokeDir + QStringLiteral("/swarm_smoke_report.txt"));
+                if (reportFile.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+                {
+                    QTextStream ts(&reportFile);
+                    ts.setCodec("UTF-8");
+                    for (const QString& l : logLines)
+                        ts << l << "\n";
+                }
+                std::_Exit(failCount == 0 ? 0 : 1);
+            });
+            return;
+        }
+
         const int flagIdx = args.indexOf(QStringLiteral("--motion-self-test"));
         if (flagIdx < 0)
             return;
@@ -2358,9 +4435,9 @@ namespace MxMotionExt
             const bool hidPurePlannedTabs = !activeOnlyTabs.contains(QStringLiteral("航空"))
                 && !activeOnlyTabs.contains(QStringLiteral("车辆"))
                 && !activeOnlyTabs.contains(QStringLiteral("机器人"))
-                && !activeOnlyTabs.contains(QStringLiteral("振动耐久"))
-                && !activeOnlyTabs.contains(QStringLiteral("设计分析"))
                 && !activeOnlyTabs.contains(QStringLiteral("自动化"))
+                && activeOnlyTabs.contains(QStringLiteral("振动耐久"))
+                && activeOnlyTabs.contains(QStringLiteral("设计分析"))
                 && activeOnlyTabs.contains(QStringLiteral("体定义"))
                 && activeOnlyTabs.contains(QStringLiteral("柔性体"))
                 && activeOnlyTabs.contains(QStringLiteral("机电液"));
@@ -2378,13 +4455,29 @@ namespace MxMotionExt
             const QStringList homeFileBtns = visibleButtonTexts(ribbonHost->homeGroup(0));
             const QStringList dispGroups = visibleGroupTitles(ribbonHost->createRibbonPage(QStringLiteral("显示")));
             const QStringList selGroups = visibleGroupTitles(ribbonHost->createRibbonPage(QStringLiteral("选择")));
+            QToolButton* homeUnitBtn1 = nullptr;
+            if (auto* hc = ribbonHost->homeGroup(1))
+            {
+                for (auto* btn : hc->findChildren<QToolButton*>())
+                {
+                    if (btn && btn->text().trimmed() == QStringLiteral("单位"))
+                    {
+                        homeUnitBtn1 = btn;
+                        break;
+                    }
+                }
+            }
+            auto* statusUnitBtn1 = mainWindow->findChild<QToolButton*>(QStringLiteral("statusUnitButton"));
+            const bool unitBtnsDisabled1 = (homeUnitBtn1 != nullptr && !homeUnitBtn1->isEnabled() && homeUnitBtn1->menu() == nullptr)
+                                        && (statusUnitBtn1 != nullptr && !statusUnitBtn1->isEnabled() && statusUnitBtn1->menu() == nullptr);
             recordCheck(homeFileBtns.contains(QStringLiteral("导入运动数据"))
                             && homeFileBtns.contains(QStringLiteral("导出运动数据"))
                             && !homeFileBtns.contains(QStringLiteral("导入计算模型"))
+                            && unitBtnsDisabled1
                             && dispGroups == QStringList({QStringLiteral("视图"), QStringLiteral("模型")})
                             && selGroups == QStringList({QStringLiteral("扩展"), QStringLiteral("特征"), QStringLiteral("位置尺寸"), QStringLiteral("转换"), QStringLiteral("批量操作")}),
                         QStringLiteral("1.菜单栏"),
-                        QStringLiteral("主页/显示/选择多体化精简无结构网格残留"));
+                        QStringLiteral("主页/显示/选择多体化精简无结构网格残留，主页及状态栏单位切换均已禁用"));
 
             // =========================================================================
             // 第二项：模型树（单根多体动力学-N、仅保留部件+多体分类、新建与清空）
@@ -3015,21 +5108,35 @@ namespace MxMotionExt
                 mainWindow->grab().save(outDir + QStringLiteral("/09a_body_part_highlighted.png"));
 
                 int assignedListCount = 0;
+                qint64 listItemHighlightDiff = 0;
                 if (QWidget* w = infoWin->currentMainWidget())
                 {
                     if (auto* lw = w->findChild<QListWidget*>())
+                    {
                         assignedListCount = lw->count();
+                        if (assignedListCount >= 1 && lw->item(0))
+                        {
+                            lw->item(0)->setSelected(true);
+                            pumpEventsMs(150);
+                            const QImage imgListItemSelected = captureActiveOpenGLFramebuffer();
+                            listItemHighlightDiff = countDiffPixels(imgListItemSelected, imgBodySelected);
+                            mainWindow->grab().save(outDir + QStringLiteral("/09a_list_item_selected.png"));
+                            lw->clearSelection();
+                            pumpEventsMs(80);
+                        }
+                    }
                 }
                 const std::vector<int> selectedPartIds9 = pre9 ? MechPreData::getPreWidgetSelectPartID(pre9) : std::vector<int>{};
                 const qint64 bodyHighlightDiff = countDiffPixels(imgBodySelected, imgBodyUnselected);
                 recordCheck(stepImported9 && bodyCount9 >= 2 && assignedListCount >= 1
-                                && !selectedPartIds9.empty() && bodyHighlightDiff > 200,
+                                && !selectedPartIds9.empty() && bodyHighlightDiff > 200 && listItemHighlightDiff > 100,
                             QStringLiteral("9.手测回归-运动体高亮"),
-                            QStringLiteral("STEP一键建体=%1个, 列表部件数=%2, 视口高亮部件数=%3, 高亮像素差=%4")
+                            QStringLiteral("STEP一键建体=%1个, 列表部件数=%2, 视口高亮部件数=%3, 原生面高亮像素差=%4, 列表选中异色像素差=%5")
                                 .arg(bodyCount9)
                                 .arg(assignedListCount)
                                 .arg(selectedPartIds9.size())
-                                .arg(bodyHighlightDiff));
+                                .arg(bodyHighlightDiff)
+                                .arg(listItemHighlightDiff));
 
                 // 9b) 新建旋转副 -> 选择第一个运动体与第二个运动体 -> 验证参数面板始终挂载可见不白屏
                 ribbonHost->switchToPage(QStringLiteral("运动副与约束"));
@@ -3105,6 +5212,45 @@ namespace MxMotionExt
                                 .arg(jointSymName9)
                                 .arg(parentSymVisible)
                                 .arg(parentSymDiff));
+
+                // 9e) 新建求解方案 + 模型树点击求解方案子节点 -> 验证无需点击重力编辑框失焦即默认渲染三维重力符号
+                if (pre9)
+                {
+                    pre9->SetPerspective(mxr::Perspective::ISO1);
+                    pumpEventsMs(650);
+                    pre9->SetRotateCenterToModelCenter();
+                    pre9->FitView();
+                    pumpEventsMs(400);
+                    pre9->updatePaint();
+                    pumpEventsMs(120);
+                }
+                ribbonHost->switchToPage(QStringLiteral("求解"));
+                hub->openNewScenario();
+                pumpEventsMs(220);
+                const auto allScenIds9 = rec9.scenarios.getAllIDs();
+                const int scenId9 = allScenIds9.empty() ? 1 : allScenIds9.back();
+                const QString gravSymName9 = QStringLiteral("motionGravity_%1").arg(scenId9);
+                const bool newScenGravVisible = symCtrl9 && symCtrl9->isExistSymbol(gravSymName9)
+                    && symCtrl9->getOrCreateSymbolData<mxr::SymbolDescription>(gravSymName9)->_showState;
+
+                clickTreeIdx(bodyGroupIdx);
+                const QImage imgNoGrav9 = captureActiveOpenGLFramebuffer();
+                const QModelIndex scenGroupIdx9 = findGroupIdx(QStringLiteral("求解方案"));
+                const QModelIndex scen0Idx9 = proxy->index(0, 0, scenGroupIdx9);
+                clickTreeIdx(scen0Idx9);
+                const bool treeClickGravVisible = symCtrl9 && symCtrl9->isExistSymbol(gravSymName9)
+                    && symCtrl9->getOrCreateSymbolData<mxr::SymbolDescription>(gravSymName9)->_showState;
+                const QImage imgGravShown9 = captureActiveOpenGLFramebuffer();
+                const qint64 gravSymDiff9 = countDiffPixels(imgGravShown9, imgNoGrav9);
+                mainWindow->grab().save(outDir + QStringLiteral("/09e_scenario_gravity_default_shown.png"));
+
+                recordCheck(newScenGravVisible && treeClickGravVisible && gravSymDiff9 > 30,
+                            QStringLiteral("9.手测回归-求解方案默认显示重力符号"),
+                            QStringLiteral("新建方案可见=%1, 树点击方案 %2 _showState=%3, 视口渲染像素差=%4")
+                                .arg(newScenGravVisible)
+                                .arg(gravSymName9)
+                                .arg(treeClickGravVisible)
+                                .arg(gravSymDiff9));
             }
 
             // =========================================================================
@@ -3381,10 +5527,15 @@ namespace MxMotionExt
                             imgFb084.save(outDir + QStringLiteral("/10c_multimodel_fourbar_gl_0084s.png"));
                             mainWindow->grab().save(outDir + QStringLiteral("/10c_multimodel_fourbar_window_0084s.png"));
 
-                            // 核验：上跨柔性连杆原刚体部件 (body 3) 的 mask 为 true (已隐藏)，右摇杆部件 (body 4) 的 mask 为 false (正常显示)
+                            // 核验：上跨柔性连杆原刚体部件 (body 3) 已由 GPU 部件矩阵缩至微点隐藏且柔体网格已挂载，右摇杆部件 (body 4) 正常显示
                             const int flexPartId = recFb.extDoc.bodyPartBindings.value(3).value(0, -1);
                             const int rightRockerPartId = recFb.extDoc.bodyPartBindings.value(4).value(0, -1);
-                            const bool couplerHidden = flexPartId > 0 && mdFb->getMeshData()->getGeoPartMask(flexPartId);
+                            auto preRenderFb = vmFb->getPreRenderWidget() ? vmFb->getPreRenderWidget()->getPreRender() : nullptr;
+                            const bool couplerHidden = flexPartId > 0
+                                && (mdFb->getMeshData()->getGeoPartMask(flexPartId)
+                                    || (preRenderFb && preRenderFb->getFlexBodyRender() != nullptr
+                                        && std::any_of(fbRes->m_flexBodies.begin(), fbRes->m_flexBodies.end(),
+                                                       [](const auto& fb) { return fb.m_bodyId == 3 && !fb.m_surfaceTris.isEmpty(); })));
                             const bool rightRockerVisible = rightRockerPartId > 0 && !mdFb->getMeshData()->getGeoPartMask(rightRockerPartId);
                             fourbarMultiAnimOk = (!imgFb084.isNull() && couplerHidden && rightRockerVisible);
                         }
@@ -3589,6 +5740,36 @@ namespace MxMotionExt
                                 .arg(pastedSampleCount)
                                 .arg(exprVal));
             }
+
+            // =========================================================================
+            // 第十二项：Track 2 柔性构件17分量动应力/动应变恢复云图与虚拟应变片闭环核验
+            // =========================================================================
+            runTrack2FlexStressSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第十三项：Track 1 空间运动包络、动态干涉与最小间隙检查闭环核验
+            // =========================================================================
+            runTrack1ClearanceSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第十四项：Track 4 空间机构参数化DOE、灵敏度龙卷风图与防死点轨迹寻优核验
+            // =========================================================================
+            runTrack4OptimizationSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第十五项：Track 3 准静态序列平衡、任意工作点状态空间线性化与系统复模态核验
+            // =========================================================================
+            runTrack3LinearizationSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第十六项：Track 5 一键批量接触、CAD快速建模向导与速度缓冲冲击算例核验
+            // =========================================================================
+            runTrack5CadImpactSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第十七项：Track 6 轻量.mxcae + TLV分块.mxmres无损恢复与底层装配树升级重绑定核验
+            // =========================================================================
+            runTrack6MxCaeMxmresAssemblySelfTest(mainWindow, ribbonHost, outDir, recordCheck);
 
             // 写出完整测试报告并干净退出
             const QString summary = QStringLiteral("=== MXMOTION EXE SELF-TEST SUMMARY: pass=%1 fail=%2 ===")

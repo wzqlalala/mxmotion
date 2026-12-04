@@ -41,6 +41,10 @@ namespace mxr
 {
     class mSymbolController;
 }
+namespace MxMotionExt
+{
+    class VelocityCurveMiniEditorWidget;
+}
 using namespace MechMotionData;
 namespace MechMainWindow
 {
@@ -186,6 +190,10 @@ namespace MechMainWindow
 		//专门处理类型切换与数据迁移的核心逻辑
 		void handleSpringTypeChange(MechMotionData::SpringType newType);
 
+		void syncVelocityCurveLawToRecord();
+		void loadVelocityCurveLawFromRecord();
+		void updateVelocityCurveUnits(bool torsion);
+
 	public:
 		/**
 		 * @brief 按数据对象补建弹簧符号（仅在符号不存在时创建，供模型树父节点点击等
@@ -257,6 +265,16 @@ namespace MechMainWindow
         QCheckBox* m_chkEnableDamping;  ///< 启用阻尼
         MxFunctions::mCalcLineEdit* m_spbDamping; ///< 阻尼
         QComboBox* m_cmbDampingDirection; ///< 阻尼方向
+
+        // 3.5 前处理速度相关刚度与阻尼曲线
+        FoldSection* m_foldVelocityCurve = nullptr;
+        QCheckBox* m_chkEnableVelocityCurve = nullptr;
+        QWidget* m_velocityCurveBody = nullptr;
+        QCheckBox* m_chkUnilateralBuffer = nullptr;
+        QComboBox* m_cmbDampingCurveOutput = nullptr;
+        MxMotionExt::VelocityCurveMiniEditorWidget* m_stiffCurveEditor = nullptr;
+        MxMotionExt::VelocityCurveMiniEditorWidget* m_dampCurveEditor = nullptr;
+        bool m_loadingVelocityCurve = false;
 
         // 4. 高级（函数/曲线）
         QCheckBox* m_chkUseForceFunction;   ///< 使用力函数

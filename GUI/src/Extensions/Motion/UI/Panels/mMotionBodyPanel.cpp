@@ -8,6 +8,7 @@
 #include "mMotionAutoFlex.h"
 #include "mMotionRefMap.h"
 #include "mMotionPickerActivate.h"
+#include "mMotionPartSurfaceHighlight.h"
 #include "mCalcLineEdit.h"
 #include "mAppConfiguration.h"
 #include "mGlobalSignals.h"
@@ -96,8 +97,20 @@ namespace MechMainWindow
         connect(m_btnClearPart, &QToolButton::clicked, this, &mMotionBodyPanel::slot_clearPartBtn);
 
         // 列表的"激活"入口：点列表任意位置（含空白处，经 viewport 事件过滤）即接管拾取会话
-        // （质心拾取让位），之后视口拾取/右键取消作用于部件
+        // （质心拾取让位），之后视口拾取/右键取消作用于部件；列表选中变化实时触发异色面高亮
+        this->installEventFilter(this);
         m_listAssignPart->viewport()->installEventFilter(this);
+        m_surfaceSyncTimer = new QTimer(this);
+        m_surfaceSyncTimer->setSingleShot(true);
+        m_surfaceSyncTimer->setInterval(0);
+        connect(m_surfaceSyncTimer, &QTimer::timeout, this, [this]() {
+            if (isEditing() && m_motionBodyData)
+                refreshBodySurfaceHighlight();
+            });
+        connect(m_listAssignPart, &QListWidget::itemSelectionChanged, this, [this]() {
+            if (isEditing())
+                refreshBodySurfaceHighlight();
+            });
 
 
         // ==================== 2. 质量属性选项与数值 ====================
@@ -129,17 +142,19 @@ namespace MechMainWindow
 
         // 使用通用点坐标拾取控件作为“质心坐标”输入
         m_cmPicker = new mPointPickerWidget(QStringLiteral("质心坐标 (mm)"), QStringLiteral("模型拾取"), this);
+        m_cmPicker->installEventFilter(this);
         installSafePointPickerCalculator(m_cmPicker);
         m_cmPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
         m_cmPicker->setWidgetEnabled(false); // 默认禁用，因为默认是”自动计算”
         foldMass->addRow(m_cmPicker);
 
         // 质心控件一旦被激活（含用户点它的拾取按钮），部件列表让位：
-        // 可视挂起 + 部件从激活选择集高亮降级为独立层临时高亮（保留归属可见性）
+        // 可视挂起 + 保留运动体面高亮与列表选中异色高亮（不占共享选中容器）
         connect(m_cmPicker, &mPointPickerWidget::pickControllerActivated, this, [this](mPickWidgetController*) {
+            m_partPickActive = false;
             setPartPickActiveVisual(false);
             clearPartSelection();
-            renderPartTempHighlight();
+            refreshBodySurfaceHighlight();
             });
 
         foldMass->addRow(new PanelLabel("质量:"), m_leMass);
@@ -376,20 +391,29 @@ namespace MechMainWindow
         if (!m_motionBodyData)
             return;
 
+        if (m_listAssignPart)
+        {
+            const QSignalBlocker blockerSel(m_listAssignPart);
+            m_listAssignPart->clearSelection();
+        }
+
         emit MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
 
         connectSig();
 
-        updateUIFromData();
-
-        // 树节点或外部打开运动体面板时，默认激活“运动体对象”部件列表会话并使用统一的包围盒高亮；
-        // 质心拾取器仅在用户主动点击其“模型拾取”按钮时接管。
+        // 先将质心拾取器失活并仅清理其自身临时层（避免调用 clearAllHighlight 启动异步清空共享选择集定时器）
         if (m_cmPicker && m_cmPicker->pickController())
         {
             m_cmPicker->pickController()->setPickActive(false);
-            m_cmPicker->clearAllHighlight();
+            m_cmPicker->pickController()->clearAllTempHighlight();
         }
+
+        updateUIFromData();
+
+        // 树节点或外部打开运动体面板时，默认激活“运动体对象”部件列表会话并使用与正常拾取一致的面高亮；
+        // 同时追加事件循环末尾同步，确保覆盖切面板时其他拾取器 0ms 延迟刷新的默认 PartAABB 线框。
         activatePartPick();
+        scheduleSurfaceHighlightSync();
     }
 
     //数据对象即将被删除（树删除前调用）：置空编辑指针防悬垂（周期边界同款约定）
@@ -400,6 +424,10 @@ namespace MechMainWindow
             if (m_motionBodyData == nullptr || id != m_motionBodyData->getId())
                 return;
         }
+        if (m_surfaceSyncTimer)
+            m_surfaceSyncTimer->stop();
+        m_partPickActive = false;
+        clearBodySurfaceHighlight();
         m_motionBodyData = nullptr;
     }
 
@@ -408,7 +436,15 @@ namespace MechMainWindow
         if (!isEditing())
             return;
         setEditing(false);
+        if (m_surfaceSyncTimer)
+            m_surfaceSyncTimer->stop();
+        m_partPickActive = false;
         m_motionBodyData = nullptr;
+        if (m_listAssignPart)
+        {
+            const QSignalBlocker blockerSel(m_listAssignPart);
+            m_listAssignPart->clearSelection();
+        }
         //退出编辑时失活拾取控件并清理高亮
         if (m_cmPicker && m_cmPicker->pickController())
         {
@@ -419,6 +455,7 @@ namespace MechMainWindow
         }
         disconnectSig();
         clearPartSelection();  // 退出编辑清空视口拾取选择集，防残留高亮串到下个面板
+        clearBodySurfaceHighlight();
         clearPartTempHighlight();  // 挂起临时层同样清理（自定义质心模式下存在）
         setPartPickActiveVisual(false);
         if (getCVM && getCVM->getPreRenderWidget())
@@ -667,15 +704,31 @@ namespace MechMainWindow
         const QSignalBlocker blockerWY(m_leInitOmegaY); m_leInitOmegaY->setExpression(QString::number(initOmega.y()));
         const QSignalBlocker blockerWZ(m_leInitOmegaZ); m_leInitOmegaZ->setExpression(QString::number(initOmega.z()));
 
-        // 刷新已分配部件列表
-        m_listAssignPart->clear();
-        for (int geoId : mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part)) {
-            m_listAssignPart->addItem(MxMotionExt::mxMotionModel(getCVM->getModelData())->getMeshData()->getPartNameByPartId(geoId));
+        // 刷新已分配部件列表（保留用户先前在列表中的选中项，确保异色面高亮不丢失）
+        QSet<QString> prevSelectedNames;
+        for (QListWidgetItem* selIt : m_listAssignPart->selectedItems())
+        {
+            if (selIt)
+                prevSelectedNames.insert(selIt->text().trimmed());
+        }
+        {
+            const QSignalBlocker blockerList(m_listAssignPart);
+            m_listAssignPart->clear();
+            auto* meshData = MxMotionExt::mxMotionModel(getCVM->getModelData())->getMeshData();
+            for (int geoId : mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part))
+            {
+                const QString partName = meshData ? meshData->getPartNameByPartId(geoId) : QString();
+                auto* item = new QListWidgetItem(partName, m_listAssignPart);
+                if (!partName.isEmpty() && prevSelectedNames.contains(partName.trimmed()))
+                    item->setSelected(true);
+            }
         }
 
         // 拾取比对基准与面板数据对齐（面板内变更不通知拾取会话，此处保持一致）
         const auto assignedNow = mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part);
         m_lastPickPartData.assign(assignedNow.begin(), assignedNow.end());
+
+        refreshBodySurfaceHighlight();
 
         // 部件高亮统一由拾取选择集负责（editMotionBodyPanel/highlightPart 一族），
         // 不直写共享 "red" 渲染——该渲染被接触面板/符号管理器共用，直写会互相覆盖产生残留
@@ -798,12 +851,14 @@ namespace MechMainWindow
             }
             if (auto* w = getCVM->getPreRenderWidget())
             {
+                MxMotionExt::suppressDefaultPartBoxHighlight(w);
+                refreshBodySurfaceHighlight();
                 w->updatePaint();
             }
             m_inPickSync = false;
         }
 
-        // 拾取会话选择集同步：先断开拾取信号防重入，操作选择集并按标准包围盒高亮，最后重连并更新基准
+        // 拾取会话选择集同步：先断开拾取信号防重入，操作选择集后抑制默认包围盒线框并切换为三维面高亮
         void mMotionBodyPanel::highlightPart(std::vector<int> ids)
         {
             if (!getCVM || !getCVM->getPreRenderWidget() || ids.empty())
@@ -814,6 +869,8 @@ namespace MechMainWindow
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             MechPreData::addPreWidgetSelectPartID(w, ids);
             MechPreData::UpdatePreWidgetHighlight(w);
+            MxMotionExt::suppressDefaultPartBoxHighlight(w);
+            refreshBodySurfaceHighlight();
             w->updatePaint();
 
             conn_geo = connect(w->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);
@@ -830,6 +887,8 @@ namespace MechMainWindow
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             MechPreData::reducePreWidgetSelectPartID(w, ids);
             MechPreData::UpdatePreWidgetHighlight(w);
+            MxMotionExt::suppressDefaultPartBoxHighlight(w);
+            refreshBodySurfaceHighlight();
             w->updatePaint();
 
             conn_geo = connect(w->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);
@@ -840,21 +899,24 @@ namespace MechMainWindow
         {
             if (!getCVM || !getCVM->getPreRenderWidget())
                 return;
+            auto* w = getCVM->getPreRenderWidget();
             // 仅拾取选择集非空时才需要断开重连（清空会触发 ReadyToReadContainer 重入）
-            const auto selIds = MechPreData::getPreWidgetSelectPartID(getCVM->getPreRenderWidget());
+            const auto selIds = MechPreData::getPreWidgetSelectPartID(w);
             if (selIds.empty())
             {
+                MxMotionExt::suppressDefaultPartBoxHighlight(w);
                 m_lastPickPartData.clear();
                 return;
             }
             if (conn_geo)
                 disconnect(conn_geo);
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
-            MechPreData::reducePreWidgetSelectPartID(getCVM->getPreRenderWidget(), selIds);
-            MechPreData::UpdatePreWidgetHighlight(getCVM->getPreRenderWidget());
-            getCVM->getPreRenderWidget()->updatePaint();
+            MechPreData::reducePreWidgetSelectPartID(w, selIds);
+            MechPreData::UpdatePreWidgetHighlight(w);
+            MxMotionExt::suppressDefaultPartBoxHighlight(w);
+            w->updatePaint();
 
-            conn_geo = connect(getCVM->getPreRenderWidget()->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);
+            conn_geo = connect(w->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);
             m_lastPickPartData.clear();
         }
 
@@ -863,20 +925,35 @@ namespace MechMainWindow
         {
             if (!getCVM || !getCVM->getPreRenderWidget() || !m_motionBodyData)
                 return;
+            auto* w = getCVM->getPreRenderWidget();
 
             // 质心拾取控件让位：失活但保留已拾取值与临时高亮（同全局互斥"被顶下"语义）
             if (m_cmPicker && m_cmPicker->pickController() && m_cmPicker->pickController()->isPickActive())
                 m_cmPicker->pickController()->setPickActive(false);
 
-            // 恢复部件拾取模式，并按当前数据重建选择集与比对基准
-            // （质心点拾取可能已把共享容器里的部件集清空/替换）
+            m_partPickActive = true;
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
-            clearPartSelection();
-            clearPartTempHighlight();  // 接管后由激活选择集高亮接管，清掉挂起临时层
+            clearPartTempHighlight();
+
+            // 仅当视口共享选择集与当前运动体部件集不一致时重建选择集（避免列表内点击选行反复清空重绑）
             const auto assigned = mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part);
-            if (!assigned.empty())
-                highlightPart(std::vector<int>(assigned.begin(), assigned.end()));
+            const auto curSel = MechPreData::getPreWidgetSelectPartID(w);
+            const std::set<int> curSelSet(curSel.begin(), curSel.end());
+            if (curSelSet != assigned)
+            {
+                clearPartSelection();
+                if (!assigned.empty())
+                    highlightPart(std::vector<int>(assigned.begin(), assigned.end()));
+            }
+            else
+            {
+                m_lastPickPartData.assign(assigned.begin(), assigned.end());
+                MxMotionExt::suppressDefaultPartBoxHighlight(w);
+            }
+
             setPartPickActiveVisual(true);
+            refreshBodySurfaceHighlight();
+            scheduleSurfaceHighlightSync();
         }
 
         void mMotionBodyPanel::setPartPickActiveVisual(bool active)
@@ -885,102 +962,114 @@ namespace MechMainWindow
                 return;
             if (active)
             {
-                const QColor c = mMotionPanelColors::bodyA();
-                m_listAssignPart->setStyleSheet(QString(
-                    "QListWidget { border: 2px solid rgba(%1,%2,%3,200);"
-                    "background: rgba(%1,%2,%3,26); }"
-                    "QListWidget::item:selected { background: rgba(%1,%2,%3,90); }")
-                    .arg(c.red()).arg(c.green()).arg(c.blue()));
-                m_listAssignPart->setToolTip(QStringLiteral("部件拾取已激活：视口点选加入部件，右键取消移除"));
+                // 列表激活态外框对齐正常拾取高亮（暖橙色），列表内选中行呼应视口青蓝色异色面高亮
+                m_listAssignPart->setStyleSheet(QStringLiteral(
+                    "QListWidget { border: 1.5px solid rgba(255, 140, 0, 215);"
+                    "background: rgba(255, 140, 0, 14); }"
+                    "QListWidget::item:selected { background: rgba(0, 150, 255, 65); color: #0B2545;"
+                    "border-left: 3px solid rgb(0, 140, 235); }"));
+                m_listAssignPart->setToolTip(QStringLiteral(
+                    "部件拾取已激活：视口左键/框选加入部件，右键取消移除；点击列表行可在视口中以蓝色异色面高亮该部件"));
             }
             else
             {
-                m_listAssignPart->setStyleSheet(QString());
+                m_listAssignPart->setStyleSheet(QStringLiteral(
+                    "QListWidget::item:selected { background: rgba(0, 150, 255, 52); color: #0B2545;"
+                    "border-left: 3px solid rgb(0, 140, 235); }"));
                 m_listAssignPart->setToolTip(QStringLiteral("部件拾取挂起中：点击列表可接管（质心拾取激活期间让位）"));
             }
         }
 
-        void mMotionBodyPanel::renderPartTempHighlight()
+        void mMotionBodyPanel::scheduleSurfaceHighlightSync()
         {
-            if (!getCVM || !getCVM->getPreRenderWidget() || !m_motionBodyData)
+            if (!isEditing() || !m_motionBodyData)
+                return;
+            if (m_surfaceSyncTimer)
+                m_surfaceSyncTimer->start(0);
+            QTimer::singleShot(25, this, [this]() {
+                if (isEditing() && m_motionBodyData)
+                    refreshBodySurfaceHighlight();
+                });
+        }
+
+        void mMotionBodyPanel::refreshBodySurfaceHighlight()
+        {
+            if (!getCVM || !getCVM->getPreRenderWidget())
                 return;
             auto* widget = getCVM->getPreRenderWidget();
-            auto* highlightController = widget->getHighlightController();
-            if (!highlightController)
+            if (!isEditing() || !m_motionBodyData)
+            {
+                clearBodySurfaceHighlight();
                 return;
+            }
 
-            // 几何/网格部件分流（判定同 PickCommonFunction::setPreWidgetSelectPartID）
-            const auto& modeldata = widget->getModelData();
-            auto* meshData = mxr::refData<mMeshData>(modeldata._meshData);
-            std::vector<int> geoPartIds;
-            std::vector<mxr::MeshSelectInfoData> meshPartInfos;
-            for (int id : mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part))
+            const auto assignedSet = mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part);
+            std::set<int> listSelectedSet;
+            if (m_listAssignPart && getCVM->getModelData())
             {
-                if (meshData && meshData->havePart(meshData->getPartNameByPartId(id)))
+                if (auto* meshData = MxMotionExt::mxMotionModel(getCVM->getModelData())->getMeshData())
                 {
-                    mxr::MeshSelectInfoData info;
-                    info.part_id = id;
-                    meshPartInfos.push_back(info);
+                    for (QListWidgetItem* item : m_listAssignPart->selectedItems())
+                    {
+                        if (!item || m_listAssignPart->itemWidget(item) != nullptr)
+                            continue;
+                        const int pid = meshData->getPartIdByPartName(item->text().trimmed());
+                        if (pid != -1 && assignedSet.count(pid) > 0)
+                            listSelectedSet.insert(pid);
+                    }
                 }
-                if (modeldata.getGeoPartMgr() != nullptr && modeldata.getGeoPartMgr()->containsPart(id))
-                    geoPartIds.push_back(id);
             }
 
-            // 独占键的额外渲染层（浅红=挂起临时态）；勿改用共享 "red" 键——会与接触面板/符号管理器互相覆盖
-            const QColor tempColor(255, 150, 150);
-            auto geoRender = highlightController->getExtraPreGeoHighLightRender("MotionBodyPartTemp");
-            geoRender->setHighLightCover(true, -3.0f);
-            geoRender->setHighLightColor(tempColor.red(), tempColor.green(), tempColor.blue());
-            auto meshRender = highlightController->getExtraPreMeshHighLightRender("MotionBodyPartTemp");
-            meshRender->setHighLightCover(true, -3.0f);
-            meshRender->setHighLightColor(tempColor.red(), tempColor.green(), tempColor.blue());
-
-            if (!geoPartIds.empty())
+            std::vector<int> bodyUnselectedIds;
+            std::vector<int> listSelectedIds(listSelectedSet.begin(), listSelectedSet.end());
+            bodyUnselectedIds.reserve(assignedSet.size());
+            for (int pid : assignedSet)
             {
-                mGeoSelectData* geoData = new mGeoSelectData();
-                geoData->UpdatePickData(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::GeoPart, geoPartIds);
-                geoRender->updateHighLightRender(geoData, mxr::HighStyle::PartAABB);
-                delete geoData;
+                if (listSelectedSet.count(pid) == 0)
+                    bodyUnselectedIds.push_back(pid);
             }
-            if (!meshPartInfos.empty())
+
+            const QColor selectedSurfaceColor(0, 150, 255);
+            if (m_partPickActive)
             {
-                MeshSelectMemoryData* meshSel = new MeshSelectMemoryData();
-                meshSel->UpdateSelectDataByType(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::MeshPart, meshPartInfos);
-                meshRender->updateHighLightRender(meshSel, mxr::HighStyle::PartAABB);
-                delete meshSel;
+                // 正常部件拾取/编辑态：已选部件直接走原生 HighlightController 拾取面高亮（与正常的面/实体拾取完全一致，同时清除 PartAABB 线框）
+                MxMotionExt::clearPartSurfaceHighlightLayer(widget, "MotionBodyAssignedSurface");
+                MxMotionExt::renderNativePickedPartSurfaces(widget, bodyUnselectedIds);
+                MxMotionExt::renderPartSurfaceHighlightLayer(
+                    widget, "MotionBodyListSelectedSurface", listSelectedIds, selectedSurfaceColor, -2.0f);
+            }
+            else
+            {
+                // 质心坐标拾取器激活期间：不抢占主拾取缓冲（供质心点/面正常拾取高亮），已分配部件退居独立面高亮层
+                MxMotionExt::renderPartSurfaceHighlightLayer(
+                    widget, "MotionBodyAssignedSurface", bodyUnselectedIds, QColor(255, 145, 50), -1.5f);
+                MxMotionExt::renderPartSurfaceHighlightLayer(
+                    widget, "MotionBodyListSelectedSurface", listSelectedIds, selectedSurfaceColor, -2.5f);
             }
             widget->updatePaint();
+        }
+
+        void mMotionBodyPanel::clearBodySurfaceHighlight()
+        {
+            if (!getCVM || !getCVM->getPreRenderWidget())
+                return;
+            auto* widget = getCVM->getPreRenderWidget();
+            MxMotionExt::suppressDefaultPartBoxHighlight(widget);
+            MxMotionExt::clearPartSurfaceHighlightLayer(widget, "MotionBodyAssignedSurface");
+            MxMotionExt::clearPartSurfaceHighlightLayer(widget, "MotionBodyListSelectedSurface");
+            widget->updatePaint();
+        }
+
+        void mMotionBodyPanel::renderPartTempHighlight()
+        {
+            refreshBodySurfaceHighlight();
         }
 
         void mMotionBodyPanel::clearPartTempHighlight()
         {
             if (!getCVM || !getCVM->getPreRenderWidget())
                 return;
-            auto* widget = getCVM->getPreRenderWidget();
-            auto* highlightController = widget->getHighlightController();
-            if (!highlightController)
-                return;
-
-            auto geoRender = highlightController->getExtraPreGeoHighLightRender("MotionBodyPartTemp");
-            if (geoRender)
-            {
-                mGeoSelectData* emptyGeo = new mGeoSelectData();
-                for (mxr::SelectionInfoType t : { mxr::SelectionInfoType::GeoPoint, mxr::SelectionInfoType::GeoEdge,
-                    mxr::SelectionInfoType::GeoFace, mxr::SelectionInfoType::GeoSolid, mxr::SelectionInfoType::GeoPart })
-                    emptyGeo->UpdatePickData(mxr::SelectionOperate::CLEAR, t, {});
-                geoRender->updateHighLightRender(emptyGeo);
-                delete emptyGeo;
-            }
-
-            auto meshRender = highlightController->getExtraPreMeshHighLightRender("MotionBodyPartTemp");
-            if (meshRender)
-            {
-                MeshSelectMemoryData* emptyMesh = new MeshSelectMemoryData();
-                emptyMesh->UpdateSelectDataByType(mxr::SelectionOperate::CLEAR, mxr::SelectionInfoType::MeshPart, {});
-                meshRender->updateHighLightRender(emptyMesh);
-                delete emptyMesh;
-            }
-            widget->updatePaint();
+            MxMotionExt::clearPartSurfaceHighlightLayer(getCVM->getPreRenderWidget(), "MotionBodyPartTemp");
         }
 
         bool mMotionBodyPanel::eventFilter(QObject* obj, QEvent* ev)
@@ -988,6 +1077,8 @@ namespace MechMainWindow
             // 列表 viewport 任意按下（含空白处，QListWidget::pressed 只在列表项上发射）即接管拾取会话
             if (obj == m_listAssignPart->viewport() && ev->type() == QEvent::MouseButtonPress && isEditing())
                 activatePartPick();
+            else if ((obj == this || obj == m_cmPicker) && ev->type() == QEvent::Show && isEditing() && m_motionBodyData)
+                scheduleSurfaceHighlightSync();
             return mPanelBase::eventFilter(obj, ev);
         }
 

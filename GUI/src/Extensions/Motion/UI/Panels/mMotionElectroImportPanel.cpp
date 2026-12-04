@@ -1,6 +1,7 @@
 #include "mMotionElectroImportPanel.h"
 #include "MotionModelStore.h"
 #include "MotionWorkbenchSignals.h"
+#include "UiMetrics.h"
 #include "mMechGlobalSignals.h"
 #include "mAppConfiguration.h"
 #include "mViewportModelManager.h"
@@ -10,7 +11,6 @@
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QLabel>
 #include <QHeaderView>
 #include <QFileDialog>
 
@@ -24,42 +24,47 @@ namespace MechMainWindow
     {
         m_mainLayout = new QVBoxLayout(this);
         m_mainLayout->setContentsMargins(0, 0, 0, 0);
-        m_mainLayout->setSpacing(4);
+        m_mainLayout->setSpacing(UiMetrics::rowGap());
 
         // ==================== 基础信息 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);
 
         m_cmbCoSimType = new QComboBox();
-        m_cmbCoSimType->addItems({ "Simulink", "FMU", "自定义接口" });
-        foldBasic->addRow(new QLabel("耦合类型:"), m_cmbCoSimType);
+        m_cmbCoSimType->addItem("机电联合仿真", static_cast<int>(CoSimType::Mechatronics));
+        m_cmbCoSimType->addItem("Simulink", static_cast<int>(CoSimType::Simulink));
+        m_cmbCoSimType->addItem("FMU", static_cast<int>(CoSimType::FMU));
+        m_cmbCoSimType->addItem("自定义接口", static_cast<int>(CoSimType::Custom));
+        foldBasic->addRow(new PanelLabel("耦合类型:"), m_cmbCoSimType);
 
         m_edtPlatform = new QLineEdit("Simulink");
         m_edtPlatform->setReadOnly(true);
-        foldBasic->addRow(new QLabel("外部平台:"), m_edtPlatform);
+        foldBasic->addRow(new PanelLabel("外部平台:"), m_edtPlatform);
 
         // 模型文件行
         QHBoxLayout* layModel = new QHBoxLayout();
         layModel->setContentsMargins(0, 0, 0, 0);
+        layModel->setSpacing(UiMetrics::choiceGap());
         m_edtModelFile = new QLineEdit();
         m_edtModelFile->setPlaceholderText("选择模型文件...");
         m_btnBrowseModel = new QToolButton();
         m_btnBrowseModel->setText("...");
-        m_btnBrowseModel->setFixedWidth(30);
+        m_btnBrowseModel->setFixedWidth(UiMetrics::controlHeight());
         layModel->addWidget(m_edtModelFile);
         layModel->addWidget(m_btnBrowseModel);
-        foldBasic->addRow(new QLabel("模型文件:"), layModel);
+        foldBasic->addRow(new PanelLabel("模型文件:"), layModel);
 
         // 头文件行
         QHBoxLayout* layHeader = new QHBoxLayout();
         layHeader->setContentsMargins(0, 0, 0, 0);
+        layHeader->setSpacing(UiMetrics::choiceGap());
         m_edtHeaderFile = new QLineEdit();
         m_edtHeaderFile->setPlaceholderText("选择头文件...");
         m_btnBrowseHeader = new QToolButton();
         m_btnBrowseHeader->setText("...");
-        m_btnBrowseHeader->setFixedWidth(30);
+        m_btnBrowseHeader->setFixedWidth(UiMetrics::controlHeight());
         layHeader->addWidget(m_edtHeaderFile);
         layHeader->addWidget(m_btnBrowseHeader);
-        foldBasic->addRow(new QLabel("头文件:"), layHeader);
+        foldBasic->addRow(new PanelLabel("头文件:"), layHeader);
 
         m_mainLayout->addWidget(foldBasic);
 
@@ -82,43 +87,48 @@ namespace MechMainWindow
         // ==================== 信号绑定 ====================
         connect(m_btnBrowseModel, &QToolButton::clicked, this, &mMotionElectroImportPanel::slot_browseModelFile);
         connect(m_btnBrowseHeader, &QToolButton::clicked, this, &mMotionElectroImportPanel::slot_browseHeaderFile);
-        connect(m_cmbCoSimType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &mMotionElectroImportPanel::slot_coSimTypeChanged);
     }
 
     mMotionElectroImportPanel::~mMotionElectroImportPanel() {}
 
     void mMotionElectroImportPanel::newElectroImportPanel()
     {
+        disconnectSig();
         setEditing(true);
-        connectSig();
 
         int newId = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionElectroImportManager>(Physical_MotionElectroImport).createID();
         m_data = new mMotionElectroImport(newId);
         m_data->setName(MxMotionExt::mxMotionModel(getCVM->getModelData())->createNameByType(Physical_MotionElectroImport, "机电导入"));
+        m_data->setCoSimType(CoSimType::Simulink);
+        m_data->setPlatform("Simulink");
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionElectroImport>(m_data);
 
         // 默认UI
-        m_cmbCoSimType->setCurrentIndex(0);
-        m_edtPlatform->setText("Simulink");
+        const int idx = m_cmbCoSimType->findData(static_cast<int>(m_data->getCoSimType()));
+        m_cmbCoSimType->setCurrentIndex(idx >= 0 ? idx : 0);
+        m_edtPlatform->setText(m_cmbCoSimType->currentText());
+        m_edtModelFile->setText(m_data->getModelFile());
+        m_edtHeaderFile->setText(m_data->getHeaderFile());
 
+        connectSig();
         emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionElectroImportSig(true, m_data->getId());
     }
 
     void mMotionElectroImportPanel::editElectroImportPanel(int id)
     {
+        disconnectSig();
         setEditing(true);
         m_data = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionElectroImportManager>(Physical_MotionElectroImport).getData(id);
         if (!m_data)
             return;
 
-        connectSig();
+        const int idx = m_cmbCoSimType->findData(static_cast<int>(m_data->getCoSimType()));
+        m_cmbCoSimType->setCurrentIndex(idx >= 0 ? idx : 0);
+        m_edtPlatform->setText(m_data->getPlatform().isEmpty() ? m_cmbCoSimType->currentText() : m_data->getPlatform());
+        m_edtModelFile->setText(m_data->getModelFile());
+        m_edtHeaderFile->setText(m_data->getHeaderFile());
 
-        // 简单反显名称和类型
-        m_cmbCoSimType->setCurrentIndex(static_cast<int>(m_data->getCoSimType()));
-        QStringList platforms = { "Simulink", "FMU", "自定义接口" };
-        int idx = static_cast<int>(m_data->getCoSimType());
-        if (idx >= 0 && idx < platforms.size())
-            m_edtPlatform->setText(platforms[idx]);
+        connectSig();
     }
 
     //数据对象即将被删除（树删除前调用）：置空编辑指针防悬垂（周期边界同款约定）
@@ -140,8 +150,27 @@ namespace MechMainWindow
         m_data = nullptr;
         disconnectSig();
     }
-    void mMotionElectroImportPanel::connectSig() {}
-    void mMotionElectroImportPanel::disconnectSig() {}
+
+    void mMotionElectroImportPanel::connectSig()
+    {
+        disconnectSig();
+        connect(m_cmbCoSimType, qOverload<int>(&QComboBox::currentIndexChanged), this, &mMotionElectroImportPanel::slot_coSimTypeChanged);
+        connect(m_edtModelFile, &QLineEdit::editingFinished, this, [this] {
+            if (m_data)
+                m_data->setModelFile(m_edtModelFile->text().trimmed());
+        });
+        connect(m_edtHeaderFile, &QLineEdit::editingFinished, this, [this] {
+            if (m_data)
+                m_data->setHeaderFile(m_edtHeaderFile->text().trimmed());
+        });
+    }
+
+    void mMotionElectroImportPanel::disconnectSig()
+    {
+        m_cmbCoSimType->disconnect(this);
+        m_edtModelFile->disconnect(this);
+        m_edtHeaderFile->disconnect(this);
+    }
 
     void mMotionElectroImportPanel::setupPortTable(QTableWidget* table)
     {
@@ -152,17 +181,32 @@ namespace MechMainWindow
     void mMotionElectroImportPanel::slot_browseModelFile()
     {
         QString fn = QFileDialog::getOpenFileName(this, "选择模型文件", QString(), "Model Files (*.slx *.mdl *.fmu);;All Files (*)");
-        if (!fn.isEmpty()) m_edtModelFile->setText(fn);
+        if (!fn.isEmpty())
+        {
+            m_edtModelFile->setText(fn);
+            if (m_data)
+                m_data->setModelFile(fn);
+        }
     }
     void mMotionElectroImportPanel::slot_browseHeaderFile()
     {
         QString fn = QFileDialog::getOpenFileName(this, "选择头文件", QString(), "Header Files (*.h *.hpp);;All Files (*)");
-        if (!fn.isEmpty()) m_edtHeaderFile->setText(fn);
+        if (!fn.isEmpty())
+        {
+            m_edtHeaderFile->setText(fn);
+            if (m_data)
+                m_data->setHeaderFile(fn);
+        }
     }
-    void mMotionElectroImportPanel::slot_coSimTypeChanged(int index)
+    void mMotionElectroImportPanel::slot_coSimTypeChanged(int)
     {
-        QStringList platforms = { "Simulink", "FMU", "自定义接口" };
-        if (index >= 0 && index < platforms.size())
-            m_edtPlatform->setText(platforms[index]);
+        const QString plat = m_cmbCoSimType->currentText();
+        m_edtPlatform->setText(plat);
+        if (m_data)
+        {
+            m_data->setCoSimType(static_cast<CoSimType>(m_cmbCoSimType->currentData().toInt()));
+            m_data->setPlatform(plat);
+            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionElectroImportSig(false, m_data->getId());
+        }
     }
 }

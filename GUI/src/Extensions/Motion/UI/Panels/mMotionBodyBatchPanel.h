@@ -4,115 +4,158 @@
 
 #include "MotionBaseCompat.h"
 #include "mBasicEnum.h"
+#include "mCalcLineEdit.h"
 
 #include <vector>
+#include <QString>
 #include <QStringList>
 
 //QT
 #include <QWidget>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QToolButton>
 #include <QPushButton>
+#include <QTimer>
 #include <QMdiSubWindow>
 
 #include "mPanelBase.h"
 
+namespace ModelData
+{
+    class mModelData;
+}
+
 namespace MechMainWindow
 {
-	//批量定义运动体面板：部件列表（全部/增加/减少/清空 + 视口拾取联动）+ 确定/取消。
-	//"确定"对列表中每个部件 1:1 创建运动体（batchCreateMotionBodies）。
-	//单独成面板而非在 mMotionBodyPanel 加模式位：批量会话无质量/质心/设置、不持
-	//数据对象，且只有部件一种拾取会话（无质心控件互斥的接管/让位复杂度）
-	class MX_EXT_MOTION_EXPORT mMotionBodyBatchPanel : public mPanelBase
-	{
-		Q_OBJECT
+    /**
+     * @brief CAD 极简批量建体与属性继承配置项
+     */
+    struct MX_EXT_MOTION_EXPORT BodyBatchInheritOptions
+    {
+        enum class GroupMode : int
+        {
+            PerPart = 0,       ///< 按零件 1:1 独立建刚体（继承子装配体分组标签）
+            PerSubAssembly = 1 ///< 按子装配体层级合并建刚体
+        };
 
-	public:
-		/*
-		* 默认构造函数
-		*/
-		mMotionBodyBatchPanel(QWidget* parent = Q_NULLPTR);
+        GroupMode groupMode = GroupMode::PerPart;
+        bool inheritCadMaterial = true;     ///< 自动继承已绑定材料/截面属性或名称材质的真实密度
+        bool inheritAssemblyTag = true;     ///< 自动继承 CAD 装配树子装配体层级分组标签
+        bool skipEmptyAssemblyShell = true; ///< 自动过滤无实体几何的空装配根节点壳部件
+        bool autoFixBaseFrame = false;      ///< 自动识别底座/机架/地面/跑道零件并设为固定体
+        double fallbackDensityKgMm3 = 7.85e-6; ///< 未绑定材料时的兜底密度 (kg/mm³，默认结构钢)
+    };
 
-		/*
-		* 析构函数
-		*/
-		~mMotionBodyBatchPanel();
+    /**
+     * @brief 单个部件解析得到的 CAD 属性继承摘要
+     */
+    struct MX_EXT_MOTION_EXPORT CadPartInheritedInfo
+    {
+        int partId = -1;
+        QString rawPartName;
+        QString cleanPartName;
+        QString subAssemblyName;
+        QString assemblyPath;
+        int matchedMaterialId = -1;
+        QString materialName;
+        double densityKgMm3 = 7.85e-6;
+        bool hasValidGeometry = true;
+    };
 
-		/*
-		* 进入批量定义会话（清空列表、激活部件拾取）
-		*/
-		void newBatchPanel();
+    //批量定义运动体面板：部件列表 + CAD 属性/装配层级/材料密度自动继承 + 确定/取消
+    class MX_EXT_MOTION_EXPORT mMotionBodyBatchPanel : public mPanelBase
+    {
+        Q_OBJECT
 
-		/*
-		* 退出会话（取消拾取、清理高亮，不建体）
-		*/
-		void uneditBatchPanel();
+    public:
+        mMotionBodyBatchPanel(QWidget* parent = Q_NULLPTR);
+        ~mMotionBodyBatchPanel();
 
-		/*
-		* 批量创建运动体核心：每个部件一个运动体（1:1），运动体名=部件名，
-		* 与存量或批内重名时追加 -2/-3；已属于其它运动体的部件跳过
-		* （部件名记入 skippedNames）。返回实际创建个数。
-		* 本面板"确定"与菜单栏"一键生成运动体"共用
-		*/
-		static int batchCreateMotionBodies(const std::vector<int>& partIds, QStringList* skippedNames = nullptr);
+        void newBatchPanel();
+        void uneditBatchPanel();
 
-	private:
+        /**
+         * @brief 兼容既有入口：对传入部件 1:1 批量建刚体，并自动继承 CAD 零件名、装配树分组标签与材料密度
+         */
+        static int batchCreateMotionBodies(const std::vector<int>& partIds, QStringList* skippedNames = nullptr);
 
-		// 部件列表操作（mPropertyPanel/mMotionBodyPanel 同款控件，纯列表操作不写映射）
-		void slot_allPartBtn();
-		void slot_addPartBtn();
-		void slot_reducePartBtn();
-		void slot_clearPartBtn();
-		void slot_ok();
-		void slot_cancel();
+        /**
+         * @brief 增强版批量建体（支持按零件独立建体 / 按子装配体合并建体、材料密度继承与机架自动固定）
+         */
+        static int batchCreateMotionBodiesEx(ModelData::mModelData* model,
+                                             const std::vector<int>& partIds,
+                                             const BodyBatchInheritOptions& options,
+                                             QStringList* skippedNames = nullptr,
+                                             std::vector<int>* outCreatedBodyIds = nullptr);
 
-		// 视口拾取联动（纯部件会话简化版）：列表内容 = 拾取选择集
-		void slot_finishedPick();
-		void activatePartPick();
-		void clearPartSelection();
-		// 拾取选择集 ← 列表 差集同步（按钮改动列表后保持视口高亮一致）
-		void syncPickSetToList();
-		// 当前列表行的部件ID集合（名称→ID 解析，无效名跳过）
-		std::vector<int> listPartIds() const;
+        /**
+         * @brief 解析模型中某个 CAD 部件的名称、所属子装配体路径及材料密度
+         */
+        static CadPartInheritedInfo inspectPartCadAttributes(ModelData::mModelData* model,
+                                                             int partId,
+                                                             double fallbackDensityKgMm3 = 7.85e-6);
 
-		/*
-		* 连接信号
-		*/
-		void connectSig();
+        /**
+         * @brief 获取模型内全部具备有效几何实体的候选部件 ID（自动剔除空装配父节点壳）
+         */
+        static std::vector<int> collectAllValidCadPartIds(ModelData::mModelData* model);
 
-		/*
-		* 断开连接信号
-		*/
-		void disconnectSig();
+    private:
+        void slot_allPartBtn();
+        void slot_addPartBtn();
+        void slot_reducePartBtn();
+        void slot_clearPartBtn();
+        void slot_ok();
+        void slot_cancel();
 
-	private slots:
-		//切换视口（dev 版信号 currentViewportChanged(int)，同 mElementPanel/mSelectInfoWindow 适配口径）
-		void slot_subWindowActivated(int viewportID);
+        void slot_finishedPick();
+        void activatePartPick();
+        void clearPartSelection();
+        void syncPickSetToList();
+        void refreshBatchSurfaceHighlight();
+        void scheduleBatchSurfaceHighlightSync();
+        void clearBatchSurfaceHighlight();
+        std::vector<int> listPartIds() const;
+        BodyBatchInheritOptions currentOptionsFromUi() const;
+        void updateInheritSummaryLabel();
 
-	protected:
-		// 列表 viewport 按下事件过滤：点列表任意位置（含空白处）即接管部件拾取会话
-		bool eventFilter(QObject* obj, QEvent* ev) override;
+        void connectSig();
+        void disconnectSig();
 
-	private:
-		//总布局
-		QVBoxLayout* m_mainLayout;
+    private slots:
+        void slot_subWindowActivated(int viewportID);
 
-		// 部件列表（全部/增加/减少/清空，行内编辑+名称补全）
-		QListWidget* m_listPart;
-		QToolButton* m_btnAllPart;
-		QToolButton* m_btnAddPart;
-		QToolButton* m_btnReducePart;
-		QToolButton* m_btnClearPart;
+    protected:
+        bool eventFilter(QObject* obj, QEvent* ev) override;
 
-		// 确定/取消
-		QPushButton* m_btnOk;
-		QPushButton* m_btnCancel;
+    private:
+        QVBoxLayout* m_mainLayout = nullptr;
 
-		//拾取高亮数据改变的连接
-		QMetaObject::Connection conn_geo;
+        // 部件列表
+        QListWidget* m_listPart = nullptr;
+        QToolButton* m_btnAllPart = nullptr;
+        QToolButton* m_btnAddPart = nullptr;
+        QToolButton* m_btnReducePart = nullptr;
+        QToolButton* m_btnClearPart = nullptr;
+        QLabel* m_lblInheritSummary = nullptr;
 
-		// 上次拾取会话中的部件选择集（列表↔拾取集同步的比对基准）
-		std::vector<int> m_lastPickPartData;
-	};
+        // CAD 属性与材料继承设置
+        QComboBox* m_cmbGroupMode = nullptr;
+        QCheckBox* m_chkInheritMaterial = nullptr;
+        QCheckBox* m_chkAutoFixBase = nullptr;
+        QComboBox* m_cmbFallbackMaterial = nullptr;
+        MxFunctions::mCalcLineEdit* m_spbFallbackDensity = nullptr;
+
+        // 确定/取消
+        QPushButton* m_btnOk = nullptr;
+        QPushButton* m_btnCancel = nullptr;
+
+        QMetaObject::Connection conn_geo;
+        QTimer* m_surfaceSyncTimer = nullptr;
+        std::vector<int> m_lastPickPartData;
+    };
 }

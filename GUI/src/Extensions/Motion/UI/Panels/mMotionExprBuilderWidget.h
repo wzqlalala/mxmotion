@@ -36,6 +36,10 @@ namespace MechMainWindow
 		/// 程序回填表达式（面板还原用，不触发 expressionAccepted）
 		void setExpression(const QString& expr);
 
+		/// 设置表达式输出物理量单位与自变量提示（如 unit="°", varHint="t: s"）
+		void setUnit(const QString& unit, const QString& varHint = QStringLiteral("t: s"));
+		QString unit() const { return m_unit; }
+
 	signals:
 		/// 文本任意变化（含非法）
 		void expressionChanged(const QString& expr);
@@ -55,14 +59,18 @@ namespace MechMainWindow
 
 		//按类别刷新函数下拉
 		void refreshFunctionList();
+		void refreshUnitDisplay();
 
 		QPlainTextEdit* m_edit;            ///< 表达式多行编辑区
 		QLabel* m_lblStatus;               ///< 校验状态（合法绿色/非法红色+位置）
+		QLabel* m_lblUnit = nullptr;       ///< 输出物理单位提示（与状态同行右对齐）
 		QComboBox* m_cmbCategory;          ///< 函数分类
 		QComboBox* m_cmbFunction;          ///< 该分类下的函数
 		QPushButton* m_btnInsert;          ///< 插入所选函数
 		QPushButton* m_btnPreview;         ///< 预览曲线
 
+		QString m_unit;                    ///< 输出物理量单位
+		QString m_varHint = QStringLiteral("t: s"); ///< 自变量单位说明
 		QString m_lastAccepted;            ///< 上一次判定合法的表达式（去重发信号）
 	};
 }

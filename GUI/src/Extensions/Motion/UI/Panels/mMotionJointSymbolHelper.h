@@ -124,6 +124,39 @@ namespace MechMainWindow
         static void clearJointSymbol(mxr::mSymbolController* symbolController, int jointId);
 
         /**
+         * @brief 创建或更新驱动正方向三维指示箭头（严格对齐求解器正方向：
+         *        转动=动作体相对基本体绕 +axis 右手螺旋方向，平动=动作体相对基本体沿 +axis 方向）
+         */
+        static void createOrUpdateDriveSymbol(mxr::mSymbolController* symbolController,
+            int driveId,
+            bool isRotation,
+            const QVector3D& origin,
+            const QVector3D& axis,
+            mxr::CCSMRendWidget* rendWidget = nullptr);
+
+        /**
+         * @brief 删除驱动正方向三维指示箭头
+         */
+        static void clearDriveSymbol(mxr::mSymbolController* symbolController,
+            int driveId,
+            mxr::CCSMRendWidget* rendWidget = nullptr);
+
+        /**
+         * @brief 创建或更新求解方案重力方向三维指示箭头（沿 gravityVec 正方向）
+         */
+        static void createOrUpdateGravitySymbol(mxr::mSymbolController* symbolController,
+            int scenarioId,
+            const QVector3D& gravityVec,
+            mxr::CCSMRendWidget* rendWidget = nullptr);
+
+        /**
+         * @brief 删除求解方案重力方向三维指示箭头
+         */
+        static void clearGravitySymbol(mxr::mSymbolController* symbolController,
+            int scenarioId,
+            mxr::CCSMRendWidget* rendWidget = nullptr);
+
+        /**
          * @brief 按数据对象分派创建运动副符号（仅在符号不存在时创建）
          * @param symbolController 符号控制器
          * @param jointData 连接副数据（按派生类型分派到对应创建接口）

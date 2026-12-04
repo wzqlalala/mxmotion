@@ -85,8 +85,11 @@ class MotionApi MotionLinkGear : public MotionLinkLock {
 
     /// Get total rotation of 1st gear, respect to interaxis, in radians
     double Get_a1() const { return a1; }
-    /// Get total rotation of 1st gear, respect to interaxis, in radians
+    /// Get total rotation of 2nd gear, respect to interaxis, in radians
     double Get_a2() const { return a2; }
+    /// Set unwrapped interaxis angles (used to initialize assembly reference angles)
+    void Set_a1(double mset) { a1 = mset; }
+    void Set_a2(double mset) { a2 = mset; }
     /// Reset the total rotations of a1 and a2.
     void Reset_a1a2() { a1 = a2 = 0; }
 

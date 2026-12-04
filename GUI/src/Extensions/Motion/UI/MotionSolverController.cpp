@@ -1,6 +1,7 @@
 #include "MotionSolverController.h"
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
+#include "MotionPanelHub.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 
@@ -105,7 +106,8 @@ namespace MxMotionExt
                 scenarioId = newId;
                 emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(true, scenarioId);
             } else {
-                scenarioId = *ids.begin();
+                const int activeScenId = MotionPanelHub::instance()->defaultScenarioId();
+                scenarioId = (activeScenId > 0 && rec.scenarios.getData(activeScenId)) ? activeScenId : *ids.begin();
             }
         }
 

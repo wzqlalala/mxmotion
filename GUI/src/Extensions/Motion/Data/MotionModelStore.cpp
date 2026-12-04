@@ -1,16 +1,48 @@
 #include "MotionModelStore.h"
 #include "MotionJsonBridge.h"
+#include "MotionResultArchive.h"
+#include "mAppConfiguration.h"
+#include "mGeoEngineData.h"
+#include "mGeoEngineHandle.h"
+#include "mGeoEngineServices.h"
+#include "mIOFileManager.h"
+#include "mMeshData.h"
 #include "mMotionDataOutStream.h"
 #include "mMotionDataInStream.h"
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QMetaObject>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <QThread>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef interface
+#undef interface
+#endif
+#ifdef GetObject
+#undef GetObject
+#endif
+#endif
 
 namespace MxMotionExt
 {
@@ -43,8 +75,12 @@ namespace MxMotionExt
         extDoc = MotionOcc::NativeMotionDocument{};
         jsonBaseline = QJsonObject{};
         solvedResults.clear();
+        solvedInputs.clear();
         inspectedModes.clear();
         embeddedAssets.clear();
+        sourceCadFilePath.clear();
+        lastProjectOrJsonPath.clear();
+        pendingCompanionMount = false;
     }
 
     bool MotionModelRecord::hasAnyData() const
@@ -387,12 +423,41 @@ namespace MxMotionExt
             return {};
 
         auto* mutableRec = const_cast<MotionModelRecord*>(rec);
+        QString mxcaeWritePath;
+        if (auto* ioMgr = MechIOFile::mIOFileManager::getInstance())
+            mxcaeWritePath = ioMgr->getWriteMxcaeFileName().trimmed();
+
+        // 注意：mOMxCaeFile 在后台写线程执行，仅在主线程才调用 GeoEngine 刷新几何签名，后台写线程直接使用主线程已维护好的 extDoc
+        const bool onMainThread = (!qApp || QThread::currentThread() == qApp->thread());
+        ModelData::mModelData* modelDataPtr = nullptr;
         if (auto* vmm = MechPreData::mViewportModelManager::getInstance()) {
             if (auto* vm = vmm->getViewportModel(modelID)) {
-                if (auto* md = vm->getModelData())
-                    syncRecordToDocument(md, *mutableRec);
+                modelDataPtr = vm->getModelData();
+                if (modelDataPtr && onMainThread)
+                    syncRecordToDocument(modelDataPtr, *mutableRec);
+                if (mxcaeWritePath.isEmpty() && !vm->getMxcaePath().trimmed().isEmpty()) {
+                    // 仅当由 mOMxCaeFile 写盘时 mxcaeWritePath 非空；内存撤销快照与复制模型时 mxcaeWritePath 为空
+                }
             }
         }
+
+        const bool writingMxcaeToDisk = !mxcaeWritePath.isEmpty();
+        if (writingMxcaeToDisk)
+        {
+            mutableRec->lastProjectOrJsonPath = mxcaeWritePath;
+            const QString companionJsonPath = MotionResultArchive::companionMotionJsonPath(mxcaeWritePath);
+            if (!companionJsonPath.isEmpty())
+            {
+                prepareCompanionCadReference(onMainThread ? modelDataPtr : nullptr,
+                                             *mutableRec,
+                                             companionJsonPath,
+                                             /*portableCopyOrExport=*/false);
+            }
+        }
+
+        // 保存 .mxcae 时将大体积结果剥离至同目录独立 *.mxmres，保持 .mxcae 轻量秒存与跨版本零错位
+        MechMotionData::ScopedOmitInlineScenarioResult omitGuard(writingMxcaeToDisk);
+
         QByteArray bytes;
         QBuffer buf(&bytes);
         buf.open(QIODevice::WriteOnly);
@@ -424,6 +489,33 @@ namespace MxMotionExt
         out << rec->extDoc.bodyPartBindings;
         out << rec->extDoc.baseDirectory;
         out << rec->embeddedAssets;
+
+        if (writingMxcaeToDisk)
+        {
+            // 1) 自动同步同目录自描述伴生运动模型备份 (*.motion.json)，抵御未来底座几何/装配树升级导致 .mxcae 二进制不兼容
+            const QString companionJson = MotionResultArchive::companionMotionJsonPath(mxcaeWritePath);
+            if (!companionJson.isEmpty())
+            {
+                QString ignoreErr;
+                if (!MotionOcc::writeNativeMotionDocument(companionJson, mutableRec->extDoc, ignoreErr, false))
+                {
+                    // 半成品草稿工程（如尚未选全两端运动副时按 Ctrl+S）同样使用原子写盘保留完整 JSON 备份
+                    QSaveFile rawBackup(companionJson);
+                    if (rawBackup.open(QIODevice::WriteOnly))
+                    {
+                        rawBackup.write(QJsonDocument(mutableRec->extDoc.root).toJson(QJsonDocument::Indented));
+                        rawBackup.commit();
+                    }
+                }
+            }
+            // 2) 若当前模型已有求解结果，同步写出同目录独立 TLV 分块结果库 (*.mxmres)
+            if (MotionResultArchive::hasSolvedResults(*mutableRec))
+            {
+                const QString companionRes = MotionResultArchive::companionResultPath(mxcaeWritePath);
+                if (!companionRes.isEmpty())
+                    MotionResultArchive::saveToFile(companionRes, onMainThread ? modelDataPtr : nullptr, *mutableRec);
+            }
+        }
         return bytes;
     }
 
@@ -433,6 +525,15 @@ namespace MxMotionExt
         rec.clearAll();
         if (payload.isEmpty())
             return;
+
+        QString mxcaeReadPath;
+        if (auto* ioMgr = MechIOFile::mIOFileManager::getInstance())
+            mxcaeReadPath = ioMgr->getReadMxcaeFileName().trimmed();
+        if (!mxcaeReadPath.isEmpty())
+        {
+            rec.lastProjectOrJsonPath = mxcaeReadPath;
+            rec.pendingCompanionMount = true;
+        }
 
         QDataStream in(payload);
         in.setVersion(QDataStream::Qt_5_13);
@@ -472,6 +573,7 @@ namespace MxMotionExt
         in >> rec.extDoc.bodyPartBindings;
         in >> rec.extDoc.baseDirectory;
         in >> rec.embeddedAssets;
+        rec.sourceCadFilePath = resolveSourceCadPath(rec);
 
         if (!rec.embeddedAssets.isEmpty()) {
             rec.extDoc.projectAssetDirectory = std::make_shared<QTemporaryDir>();
@@ -483,6 +585,558 @@ namespace MxMotionExt
                         f.write(it.value());
                         f.close();
                         rec.extDoc.projectAssetNames.insert(it.key());
+                    }
+                }
+            }
+        }
+    }
+
+    bool MotionModelStore::mountCompanionResultsAndRebind(int modelID,
+                                                          const QString& projectOrJsonPath,
+                                                          QVector<int>* outLoadedScenarioIds)
+    {
+        auto* rec = findRecord(modelID);
+        if (!rec)
+            return false;
+
+        ModelData::mModelData* md = nullptr;
+        MechPreData::mViewportModel* vm = nullptr;
+        if (auto* vmm = MechPreData::mViewportModelManager::getInstance()) {
+            vm = vmm->getViewportModel(modelID);
+            if (vm)
+                md = vm->getModelData();
+        }
+
+        QString path = projectOrJsonPath.trimmed();
+        if (path.isEmpty())
+            path = rec->lastProjectOrJsonPath.trimmed();
+        if (path.isEmpty() && vm)
+            path = vm->getMxcaePath().trimmed();
+        if (!path.isEmpty())
+            rec->lastProjectOrJsonPath = path;
+
+        if (vm && path.endsWith(QStringLiteral(".mxcae"), Qt::CaseInsensitive) && vm->getMxcaePath().trimmed().isEmpty())
+            vm->setMxcaePath(path);
+
+        if (md)
+            reconcileAssemblyPartBindings(md, *rec);
+
+        if (path.isEmpty())
+            return false;
+
+        const QString resPath = MotionResultArchive::companionResultPath(path);
+        if (resPath.isEmpty() || !QFileInfo::exists(resPath))
+            return false;
+
+        return MotionResultArchive::loadFromFile(resPath, md, *rec, outLoadedScenarioIds);
+    }
+
+    namespace
+    {
+        QString formatPathForTargetDir(const QDir& targetDir, const QString& absFilePath)
+        {
+            const QString cleanTarget = QDir::fromNativeSeparators(targetDir.absolutePath());
+            const QString cleanFile = QDir::fromNativeSeparators(QFileInfo(absFilePath).absoluteFilePath());
+            if (cleanTarget.size() >= 2 && cleanFile.size() >= 2
+                && cleanTarget[1] == QLatin1Char(':') && cleanFile[1] == QLatin1Char(':')
+                && cleanTarget[0].toLower() != cleanFile[0].toLower())
+            {
+                return cleanFile; // 跨盘符写规范绝对路径
+            }
+            return QDir::fromNativeSeparators(targetDir.relativeFilePath(cleanFile));
+        }
+
+        QString companionFileStem(const QString& targetJsonOrMxcaePath)
+        {
+            QString fn = QFileInfo(targetJsonOrMxcaePath).fileName();
+            if (fn.endsWith(QStringLiteral(".motion.json"), Qt::CaseInsensitive))
+                fn.chop(12);
+            else if (fn.endsWith(QStringLiteral(".mxmotion"), Qt::CaseInsensitive))
+                fn.chop(9);
+            else if (fn.endsWith(QStringLiteral(".mxcae"), Qt::CaseInsensitive))
+                fn.chop(6);
+            else if (fn.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+                fn.chop(5);
+            return fn.trimmed().isEmpty() ? QStringLiteral("motion_model") : fn.trimmed();
+        }
+    }
+
+    QString MotionModelStore::resolveSourceCadPath(const MotionModelRecord& rec)
+    {
+        const auto checkRef = [&](const QString& rawRef) -> QString {
+            const QString trimmed = rawRef.trimmed();
+            if (trimmed.isEmpty())
+                return {};
+            if (QFileInfo(trimmed).isAbsolute() && QFileInfo::exists(trimmed))
+                return QFileInfo(trimmed).absoluteFilePath();
+            if (!rec.extDoc.baseDirectory.trimmed().isEmpty())
+            {
+                const QString direct = rec.extDoc.assetPath(trimmed);
+                if (QFileInfo::exists(direct))
+                    return QFileInfo(direct).absoluteFilePath();
+                const QString parentCand = QDir(rec.extDoc.baseDirectory).filePath(QStringLiteral("../") + trimmed);
+                if (QFileInfo::exists(parentCand))
+                    return QFileInfo(parentCand).absoluteFilePath();
+            }
+            if (!rec.lastProjectOrJsonPath.trimmed().isEmpty())
+            {
+                const QDir projDir = QFileInfo(rec.lastProjectOrJsonPath).absoluteDir();
+                const QString projCand = projDir.filePath(trimmed);
+                if (QFileInfo::exists(projCand))
+                    return QFileInfo(projCand).absoluteFilePath();
+            }
+            return {};
+        };
+
+        if (const QString p = checkRef(rec.sourceCadFilePath); !p.isEmpty())
+            return p;
+        const QJsonObject gx = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
+        if (const QString p = checkRef(gx.value(QStringLiteral("sourceCadHint")).toString()); !p.isEmpty())
+            return p;
+        if (const QString p = checkRef(gx.value(QStringLiteral("stepFile")).toString()); !p.isEmpty())
+            return p;
+        const QJsonObject gn = rec.extDoc.root.value(QStringLiteral("generatorNotes")).toObject();
+        if (const QString p = checkRef(gn.value(QStringLiteral("geometryBinding")).toObject()
+                                         .value(QStringLiteral("stepFile")).toString()); !p.isEmpty())
+            return p;
+        if (const QString p = checkRef(gn.value(QStringLiteral("requiredCadFile")).toString()); !p.isEmpty())
+            return p;
+        return {};
+    }
+
+    bool MotionModelStore::exportModelStepSync(ModelData::mModelData* md,
+                                               const QString& dstStepPath,
+                                               int maxFaces,
+                                               int timeoutMs)
+    {
+        if (!md || !md->getGeoEngineDataMgr() || dstStepPath.trimmed().isEmpty())
+            return false;
+        auto& eng = md->getGeoEngineDataMgr()->engine();
+        try
+        {
+            const auto allFaces = eng.geoCalculate().getAllGeoID(2);
+            const auto allSolids = eng.geoCalculate().getAllGeoID(3);
+            if (allFaces.empty() && allSolids.empty())
+                return false;
+            if (maxFaces > 0 && static_cast<int>(allFaces.size()) > maxFaces)
+                return false;
+
+            const QFileInfo outFi(dstStepPath);
+            QDir().mkpath(outFi.absolutePath());
+            if (outFi.exists())
+                QFile::remove(dstStepPath);
+
+            EventDispatcher::mGeoExportRequest req;
+            req.filePath = QDir::toNativeSeparators(outFi.absoluteFilePath()).toUtf8().constData();
+            req.format = EventDispatcher::mGeoFileFormat::Step;
+            req.targetUnit = EventDispatcher::mGeoLengthUnit::Millimeter;
+
+            const auto handle = eng.dataExchange().exportGeometryAsync(req);
+            if (!handle.isValid())
+                return false;
+
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < timeoutMs)
+            {
+                const auto info = eng.dataExchange().queryOperation(handle.operationId);
+                if (info.found)
+                {
+                    if (info.state == EventDispatcher::mGeoDataExchangeTaskState::Succeeded)
+                        break;
+                    if (info.state == EventDispatcher::mGeoDataExchangeTaskState::Failed
+                        || info.state == EventDispatcher::mGeoDataExchangeTaskState::Cancelled)
+                        return false;
+                }
+                QThread::msleep(15);
+            }
+            return QFileInfo::exists(dstStepPath) && QFileInfo(dstStepPath).size() > 64;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    void MotionModelStore::prepareCompanionCadReference(ModelData::mModelData* md,
+                                                        MotionModelRecord& rec,
+                                                        const QString& targetJsonOrMxcaePath,
+                                                        bool portableCopyOrExport)
+    {
+        if (targetJsonOrMxcaePath.trimmed().isEmpty())
+            return;
+
+        const QFileInfo targetFi(targetJsonOrMxcaePath);
+        const QDir targetDir = targetFi.absoluteDir();
+        QDir().mkpath(targetDir.absolutePath());
+
+        QString srcCad = resolveSourceCadPath(rec);
+        if (!srcCad.isEmpty())
+            rec.sourceCadFilePath = srcCad;
+
+        // 先把非内嵌的外部 MNF / 网格文件路径改写为相对于新目标目录的路径（仅日常保存模式；显式导出模式交由 copyExchangeAssets 打包）
+        if (!portableCopyOrExport && !rec.extDoc.baseDirectory.trimmed().isEmpty())
+        {
+            QJsonObject motion = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+            bool motionChanged = false;
+            const auto rewriteRelAsset = [&](const QString& col, const QString& field) {
+                if (!motion.value(col).isArray())
+                    return;
+                QJsonArray arr = motion.value(col).toArray();
+                bool colChanged = false;
+                for (int i = 0; i < arr.size(); ++i)
+                {
+                    QJsonObject obj = arr[i].toObject();
+                    const QString ref = obj.value(field).toString().trimmed();
+                    if (ref.isEmpty() || (col == QLatin1String("importedMnfBodies") && rec.extDoc.projectAssetNames.contains(ref)))
+                        continue;
+                    const QString resolved = rec.extDoc.assetPath(ref);
+                    if (QFileInfo::exists(resolved))
+                    {
+                        const QString newRef = formatPathForTargetDir(targetDir, resolved);
+                        if (newRef != ref)
+                        {
+                            obj.insert(field, newRef);
+                            arr[i] = obj;
+                            colChanged = true;
+                        }
+                    }
+                }
+                if (colChanged)
+                {
+                    motion.insert(col, arr);
+                    motionChanged = true;
+                }
+            };
+            rewriteRelAsset(QStringLiteral("importedMnfBodies"), QStringLiteral("mnfFile"));
+            rewriteRelAsset(QStringLiteral("autoFlexBodies"), QStringLiteral("meshFile"));
+            if (motionChanged)
+                rec.extDoc.root.insert(QStringLiteral("motionData"), motion);
+        }
+
+        QJsonObject gx = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
+        const QString stem = companionFileStem(targetJsonOrMxcaePath);
+
+        if (portableCopyOrExport)
+        {
+            const QString srcSuffix = QFileInfo(srcCad).suffix().toLower();
+            const bool srcIsStep = !srcCad.isEmpty() && QFileInfo::exists(srcCad)
+                && (srcSuffix == QLatin1String("step") || srcSuffix == QLatin1String("stp"));
+            if (srcIsStep)
+            {
+                const QString localName = QFileInfo(srcCad).fileName();
+                const QString dstStep = targetDir.filePath(localName);
+                if (QFileInfo(srcCad).canonicalFilePath() != QFileInfo(dstStep).canonicalFilePath()
+                    && !QFileInfo::exists(dstStep))
+                {
+                    QFile::copy(srcCad, dstStep);
+                }
+                gx.insert(QStringLiteral("stepFile"), localName);
+                gx.insert(QStringLiteral("sourceCadHint"), QDir::fromNativeSeparators(srcCad));
+            }
+            else if (md)
+            {
+                const QString localName = stem + QStringLiteral(".step");
+                const QString dstStep = targetDir.filePath(localName);
+                if (exportModelStepSync(md, dstStep, /*maxFaces=*/-1, /*timeoutMs=*/30000))
+                {
+                    gx.insert(QStringLiteral("stepFile"), localName);
+                    gx.insert(QStringLiteral("sourceCadHint"), QDir::fromNativeSeparators(dstStep));
+                    rec.sourceCadFilePath = QFileInfo(dstStep).absoluteFilePath();
+                }
+            }
+        }
+        else
+        {
+            if (!srcCad.isEmpty() && QFileInfo::exists(srcCad))
+            {
+                // 日常保存 .mxcae：不重复复制大体积 STEP，直接写入相对新目录的路径（跨盘符写绝对路径）
+                gx.insert(QStringLiteral("stepFile"), formatPathForTargetDir(targetDir, srcCad));
+                gx.insert(QStringLiteral("sourceCadHint"), QDir::fromNativeSeparators(srcCad));
+            }
+            else if (md)
+            {
+                // 软件内纯自建几何（无外部源 STEP）：中小型几何（<=2500拓扑面）静默导出同目录 <工程名>.step 以便伴生 JSON 可独立恢复
+                const QString localName = stem + QStringLiteral(".step");
+                const QString dstStep = targetDir.filePath(localName);
+                if (exportModelStepSync(md, dstStep, /*maxFaces=*/2500, /*timeoutMs=*/5000))
+                {
+                    gx.insert(QStringLiteral("stepFile"), localName);
+                    gx.insert(QStringLiteral("sourceCadHint"), QDir::fromNativeSeparators(dstStep));
+                    rec.sourceCadFilePath = QFileInfo(dstStep).absoluteFilePath();
+                }
+            }
+        }
+
+        // 若工程此前未建立 geometryExchange.parts / bindings（例如用户直接“导入几何”建模），自动补齐交换表元数据
+        if (md && !rec.extDoc.bodyPartBindings.isEmpty()
+            && (gx.value(QStringLiteral("bindings")).toArray().isEmpty()
+                || gx.value(QStringLiteral("parts")).toArray().isEmpty()))
+        {
+            QJsonArray bindingsArr;
+            QSet<int> usedPids;
+            for (auto bit = rec.extDoc.bodyPartBindings.cbegin(); bit != rec.extDoc.bodyPartBindings.cend(); ++bit)
+            {
+                QJsonArray pidArr;
+                for (int pid : bit.value())
+                {
+                    if (pid > 0)
+                    {
+                        pidArr.append(pid);
+                        usedPids.insert(pid);
+                    }
+                }
+                if (!pidArr.isEmpty())
+                {
+                    QJsonObject bObj;
+                    bObj.insert(QStringLiteral("bodyId"), bit.key());
+                    bObj.insert(QStringLiteral("partIds"), pidArr);
+                    bindingsArr.append(bObj);
+                }
+            }
+            QJsonArray partsArr;
+            QList<int> sortedPids = usedPids.values();
+            std::sort(sortedPids.begin(), sortedPids.end());
+            for (int pid : sortedPids)
+            {
+                const QString pname = md->getNameByPhyID(MxFunctions::Physical_Part, pid).trimmed();
+                QJsonObject pObj;
+                pObj.insert(QStringLiteral("partId"), pid);
+                pObj.insert(QStringLiteral("name"), pname);
+                pObj.insert(QStringLiteral("occurrence"), pname);
+                partsArr.append(pObj);
+            }
+            if (!bindingsArr.isEmpty())
+                gx.insert(QStringLiteral("bindings"), bindingsArr);
+            if (!partsArr.isEmpty())
+                gx.insert(QStringLiteral("parts"), partsArr);
+        }
+
+        if (!gx.isEmpty())
+        {
+            if (!gx.contains(QStringLiteral("version")))
+                gx.insert(QStringLiteral("version"), 1);
+            rec.extDoc.root.insert(QStringLiteral("geometryExchange"), gx);
+        }
+        if (!portableCopyOrExport)
+            rec.extDoc.baseDirectory = targetDir.absolutePath();
+    }
+
+    QString MotionModelStore::resolveRealPath(const QString& rawPath)
+    {
+        QString cleaned = QDir::fromNativeSeparators(rawPath.trimmed());
+        if (cleaned.isEmpty())
+            return {};
+
+        // 1) 处理启动器 subst 虚拟盘符兜底环境变量（MXSIM_ASCII_ALIAS -> MXSIM_ALIAS_TARGET）
+        const QString substAlias = QDir::fromNativeSeparators(qEnvironmentVariable("MXSIM_ASCII_ALIAS").trimmed());
+        const QString substTarget = QDir::fromNativeSeparators(qEnvironmentVariable("MXSIM_ALIAS_TARGET").trimmed());
+        if (!substAlias.isEmpty() && !substTarget.isEmpty()
+            && cleaned.startsWith(substAlias, Qt::CaseInsensitive))
+        {
+            QString base = substTarget;
+            if (!base.endsWith(QLatin1Char('/')))
+                base += QLatin1Char('/');
+            cleaned = base + cleaned.mid(substAlias.size());
+        }
+
+#ifdef _WIN32
+        // 2) 解析 NTFS Junction 重解析点（例如中文安装目录启动器生成的 D:/.mxsim_junction_xxxx/WorkingDir -> D:/file/.../WorkingDir）
+        const QString absClean = QDir::cleanPath(QFileInfo(cleaned).absoluteFilePath());
+        QString probe = absClean;
+        QStringList tailSegments;
+        while (!probe.isEmpty() && !QFileInfo::exists(probe))
+        {
+            const QFileInfo fi(probe);
+            const QString parent = QDir::cleanPath(fi.absolutePath());
+            if (parent == probe || fi.fileName().isEmpty())
+                break;
+            tailSegments.prepend(fi.fileName());
+            probe = parent;
+        }
+        if (!probe.isEmpty() && QFileInfo::exists(probe))
+        {
+            const std::wstring wProbe = QDir::toNativeSeparators(probe).toStdWString();
+            HANDLE h = CreateFileW(
+                wProbe.c_str(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                nullptr);
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                wchar_t buf[4096] = {};
+                const DWORD len = GetFinalPathNameByHandleW(h, buf, 4096, FILE_NAME_NORMALIZED);
+                CloseHandle(h);
+                if (len > 0 && len < 4096)
+                {
+                    QString finalPath = QString::fromWCharArray(buf, static_cast<int>(len));
+                    if (finalPath.startsWith(QStringLiteral("\\\\?\\UNC\\"), Qt::CaseInsensitive))
+                        finalPath = QStringLiteral("\\\\") + finalPath.mid(8);
+                    else if (finalPath.startsWith(QStringLiteral("\\\\?\\")))
+                        finalPath = finalPath.mid(4);
+                    finalPath = QDir::fromNativeSeparators(finalPath);
+                    for (const QString& seg : tailSegments)
+                        finalPath = QDir(finalPath).filePath(seg);
+                    return QDir::cleanPath(finalPath);
+                }
+            }
+        }
+        return absClean;
+#else
+        const QString canon = QFileInfo(cleaned).canonicalFilePath();
+        return canon.isEmpty() ? QDir::cleanPath(QFileInfo(cleaned).absoluteFilePath()) : QDir::fromNativeSeparators(canon);
+#endif
+    }
+
+    void MotionModelStore::normalizeApplicationWorkingDirectories()
+    {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        if (appDir.isEmpty())
+            return;
+
+        const QString realInstallRoot = resolveRealPath(QDir(appDir + QStringLiteral("/..")).absolutePath());
+        const QString defaultRealWorkDir = resolveRealPath(QDir(appDir + QStringLiteral("/../WorkingDir")).absolutePath());
+        const QString defaultRealLogDir = resolveRealPath(QDir(appDir + QStringLiteral("/../LogFiles")).absolutePath());
+        if (!defaultRealWorkDir.isEmpty())
+            QDir().mkpath(defaultRealWorkDir);
+        if (!defaultRealLogDir.isEmpty())
+            QDir().mkpath(defaultRealLogDir);
+
+        // 判断某个历史默认目录是否属于“另一份软件拷贝残留的默认 WorkingDir”（例如从 E:/codex/.../dist 拷到 D:/.../MxMotion 后原 E: 目录仍存在）
+        auto isStaleForeignDefaultWorkDir = [&](const QString& candidateReal) -> bool {
+            if (candidateReal.isEmpty() || realInstallRoot.isEmpty())
+                return false;
+            const QFileInfo fi(candidateReal);
+            if (fi.fileName().compare(QStringLiteral("WorkingDir"), Qt::CaseInsensitive) != 0)
+                return false;
+            const QString candParent = QDir::cleanPath(fi.absolutePath());
+            if (candParent.compare(QDir::cleanPath(realInstallRoot), Qt::CaseInsensitive) == 0)
+                return false;
+            // 若该上级目录下同时存在 bin 或 ConfigFiles，说明它是另一处软件发布包根目录残留过来的默认 WorkingDir
+            return QFileInfo::exists(candParent + QStringLiteral("/bin"))
+                || QFileInfo::exists(candParent + QStringLiteral("/ConfigFiles"));
+        };
+
+        auto normalizeWorkPath = [&](const QString& rawVal) -> QString {
+            const QString trimmed = rawVal.trimmed();
+            if (trimmed.isEmpty())
+                return defaultRealWorkDir;
+            if (QDir::isRelativePath(trimmed))
+            {
+                const QString cand = resolveRealPath(QDir(appDir).filePath(trimmed));
+                return (!cand.isEmpty() && QFileInfo::exists(cand)) ? cand : defaultRealWorkDir;
+            }
+            if (!QFileInfo::exists(trimmed))
+                return defaultRealWorkDir;
+            const QString realP = resolveRealPath(trimmed);
+            if (realP.isEmpty() || isStaleForeignDefaultWorkDir(realP))
+                return defaultRealWorkDir;
+            return realP;
+        };
+
+        const QString iniPath = QDir(appDir + QStringLiteral("/../Setting")).filePath(QStringLiteral("Settings.ini"));
+        QSettings settings(iniPath, QSettings::IniFormat);
+        const QString rawIniWd = settings.value(QStringLiteral("WorkingDir/WorkingDir")).toString().trimmed();
+        auto* cfg = MAppConfiguration::mAppConfiguration::getInstance();
+
+        // 若用户在“工作目录”面板改过自定义路径，优先采纳 Settings.ini；否则统一归口到真实安装根下的 WorkingDir
+        QString targetWorkDir = !rawIniWd.isEmpty()
+            ? normalizeWorkPath(rawIniWd)
+            : (cfg ? normalizeWorkPath(cfg->_workingDir) : defaultRealWorkDir);
+        if (targetWorkDir.isEmpty())
+            targetWorkDir = defaultRealWorkDir;
+        if (!targetWorkDir.isEmpty())
+            QDir().mkpath(targetWorkDir);
+
+        const bool silentTest = qApp && qApp->property("mxmotion_silent_ui").toBool();
+        if (!silentTest && !targetWorkDir.isEmpty())
+        {
+            if (rawIniWd != targetWorkDir)
+                settings.setValue(QStringLiteral("WorkingDir/WorkingDir"), targetWorkDir);
+        }
+
+        // 同步清理 Settings.ini [recent] 中曾由 .mxsim_junction_ 别名写入的历史路径
+        settings.beginGroup(QStringLiteral("recent"));
+        const QStringList recentKeys = settings.childKeys();
+        for (const QString& rk : recentKeys)
+        {
+            const QString rv = settings.value(rk).toString().trimmed();
+            if (rv.contains(QStringLiteral(".mxsim_junction_"), Qt::CaseInsensitive) && QFileInfo::exists(rv))
+            {
+                const QString realRv = resolveRealPath(rv);
+                if (!realRv.isEmpty())
+                    settings.setValue(rk, realRv);
+            }
+        }
+        settings.endGroup();
+        settings.sync();
+
+        if (cfg)
+        {
+            if (!targetWorkDir.isEmpty())
+                cfg->_workingDir = targetWorkDir;
+            if (!defaultRealLogDir.isEmpty()
+                && (cfg->_logFileDir.trimmed().isEmpty()
+                    || !QFileInfo::exists(cfg->_logFileDir)
+                    || cfg->_logFileDir.contains(QStringLiteral(".mxsim_junction_"), Qt::CaseInsensitive)
+                    || QDir::cleanPath(resolveRealPath(cfg->_logFileDir)).compare(QDir::cleanPath(defaultRealLogDir), Qt::CaseInsensitive) != 0))
+            {
+                cfg->_logFileDir = defaultRealLogDir;
+            }
+
+            const QString curRecent = cfg->_recentDir.trimmed();
+            if (curRecent.isEmpty() || !QFileInfo::exists(curRecent))
+            {
+                cfg->_recentDir = targetWorkDir;
+            }
+            else
+            {
+                const QString realRecent = resolveRealPath(curRecent);
+                cfg->_recentDir = isStaleForeignDefaultWorkDir(realRecent) ? targetWorkDir : realRecent;
+            }
+        }
+
+        // 同步修正 ConfigFiles/mxcaefile.config 中的 *MXWORKINGDIR / *MXRECENTDIR / *MXLOGFILEDIR，确保两套配置文件完全一致
+        if (!silentTest && !targetWorkDir.isEmpty())
+        {
+            const QString mxConfigPath = QDir(appDir + QStringLiteral("/../ConfigFiles")).filePath(QStringLiteral("mxcaefile.config"));
+            QFile cf(mxConfigPath);
+            if (cf.exists() && cf.open(QIODevice::ReadOnly | QIODevice::Text))
+            {
+                const QString content = QString::fromUtf8(cf.readAll());
+                cf.close();
+                QStringList lines = content.split(QRegularExpression(QStringLiteral("[\r\n]+")), QString::SkipEmptyParts);
+                bool changed = false;
+                for (QString& line : lines)
+                {
+                    const QString simp = line.trimmed();
+                    if (simp.startsWith(QStringLiteral("*MXWORKINGDIR")))
+                    {
+                        const QString newLine = QStringLiteral("*MXWORKINGDIR = %1").arg(targetWorkDir);
+                        if (simp != newLine) { line = newLine; changed = true; }
+                    }
+                    else if (simp.startsWith(QStringLiteral("*MXRECENTDIR")))
+                    {
+                        const QString desiredRecent = (cfg && !cfg->_recentDir.isEmpty()) ? cfg->_recentDir : targetWorkDir;
+                        const QString newLine = QStringLiteral("*MXRECENTDIR = %1").arg(desiredRecent);
+                        if (simp != newLine) { line = newLine; changed = true; }
+                    }
+                    else if (simp.startsWith(QStringLiteral("*MXLOGFILEDIR")) && !defaultRealLogDir.isEmpty())
+                    {
+                        const QString newLine = QStringLiteral("*MXLOGFILEDIR = %1").arg(defaultRealLogDir);
+                        if (simp != newLine) { line = newLine; changed = true; }
+                    }
+                }
+                if (changed)
+                {
+                    QSaveFile outCf(mxConfigPath);
+                    if (outCf.open(QIODevice::WriteOnly))
+                    {
+                        outCf.write((lines.join(QStringLiteral("\r\n")) + QStringLiteral("\r\n")).toUtf8());
+                        outCf.commit();
                     }
                 }
             }

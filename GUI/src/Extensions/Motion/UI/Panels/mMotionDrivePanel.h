@@ -135,8 +135,9 @@ namespace MechMainWindow
 		//真正的运动体数据
 	       MechMotionData::mMotionDriveBase* m_motionDriveData;
 
-	       // 上次高亮的运动副 ID，用于清除旧符号
+	       // 上次高亮的运动副 ID 与驱动正方向箭头符号 ID，用于清除旧符号
 	       int m_lastTargetJointId = -1;
+	       int m_lastDriveSymbolId = -1;
 
 		//总布局
 		QVBoxLayout* m_mainLayout;

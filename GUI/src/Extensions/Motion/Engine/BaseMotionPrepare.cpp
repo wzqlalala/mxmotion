@@ -845,7 +845,8 @@ namespace MxMotionExt
                 const auto b = entry.toObject();
                 if (b.value("isFixed").toBool(false))
                     continue;
-                if (b.value("inertiaConvention").toString("auto") != QLatin1String("auto"))
+                const QString rawConvVal = b.value("inertiaConvention").toString("auto").trimmed();
+                if (!rawConvVal.isEmpty() && rawConvVal != QLatin1String("auto"))
                     continue;
                 const auto arr = b.value("inertia").toArray();
                 if (arr.size() != 6)
@@ -907,22 +908,30 @@ namespace MxMotionExt
                     };
                 }
             } else if (!needGeometry) {
-                const QString rawConv = source.value("inertiaConvention").toString("auto");
-                QString convention = rawConv;
-                if (convention == QLatin1String("auto")) {
-                    convention = autoDocConvention;
-                    if (convention != QLatin1String("products")
-                        && !isValidInertiaTensor(props.inertiaKgM2[0], props.inertiaKgM2[1], props.inertiaKgM2[2],
-                                                 props.inertiaKgM2[3], props.inertiaKgM2[4], props.inertiaKgM2[5], 1e-6)
-                        && isValidInertiaTensor(props.inertiaKgM2[0], props.inertiaKgM2[1], props.inertiaKgM2[2],
-                                                -props.inertiaKgM2[3], -props.inertiaKgM2[4], -props.inertiaKgM2[5], 1e-6)) {
-                        convention = QStringLiteral("products");
-                    }
+                QString rawConv = source.value("inertiaConvention").toString("auto").trimmed();
+                if (rawConv.isEmpty())
+                    rawConv = QStringLiteral("auto");
+                QString convention = (rawConv == QLatin1String("auto")) ? autoDocConvention : rawConv;
+
+                const bool okAsTensor = isValidInertiaTensor(
+                    props.inertiaKgM2[0], props.inertiaKgM2[1], props.inertiaKgM2[2],
+                    props.inertiaKgM2[3], props.inertiaKgM2[4], props.inertiaKgM2[5], 1e-6);
+                const bool okAsProducts = isValidInertiaTensor(
+                    props.inertiaKgM2[0], props.inertiaKgM2[1], props.inertiaKgM2[2],
+                    -props.inertiaKgM2[3], -props.inertiaKgM2[4], -props.inertiaKgM2[5], 1e-6);
+
+                if (convention != QLatin1String("products") && !okAsTensor && okAsProducts) {
+                    convention = QStringLiteral("products");
+                    diagnostic = QStringLiteral("运动体 %1 自动按正定义惯性积符号约定转换交叉项。").arg(id);
+                } else if (convention == QLatin1String("products") && !okAsProducts && okAsTensor) {
+                    convention = QStringLiteral("tensor");
+                    diagnostic = QStringLiteral("运动体 %1 自动按惯量张量符号约定保留交叉项。").arg(id);
                 }
+
                 if (convention == QLatin1String("products")) {
                     for (int i = 3; i < 6; ++i)
                         props.inertiaKgM2[i] = -props.inertiaKgM2[i];
-                    if (rawConv == QLatin1String("products"))
+                    if (rawConv == QLatin1String("products") && diagnostic.isEmpty())
                         diagnostic = QStringLiteral("运动体 %1 按显式 inertiaConvention=products 转换惯量积符号。").arg(id);
                 }
             }

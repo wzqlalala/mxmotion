@@ -1,5 +1,9 @@
 
+#pragma execution_character_set("utf-8")
+
 #include "mMotionSpringPanel.h"
+#include "MotionJsonBridge.h"
+#include "MotionVelocityCurveForce.h"
 #include "mMotionJointSymbolHelper.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
@@ -157,17 +161,67 @@ namespace MechMainWindow
         m_spbDamping->setEnabled(false);
         m_cmbDampingDirection->setEnabled(false);
 
+        // 3.5 速度相关刚度与阻尼曲线（前处理直接定义 k(v)、c(v) 及落球/缓冲单向支承）
+        m_foldVelocityCurve = new FoldSection("速度相关刚度与阻尼曲线", this);
+        m_chkEnableVelocityCurve = new QCheckBox("启用速度关系曲线 (k(v) / c(v))", m_foldVelocityCurve);
+        m_chkEnableVelocityCurve->setToolTip(QStringLiteral("在前处理中定义随变形速率变化的支承刚度曲线 k(v) 与液压/缓冲阻尼曲线 c(v)"));
+        m_foldVelocityCurve->addRow(m_chkEnableVelocityCurve);
+
+        m_velocityCurveBody = new QWidget(m_foldVelocityCurve);
+        auto* vcLay = new QVBoxLayout(m_velocityCurveBody);
+        vcLay->setContentsMargins(0, 2, 0, 2);
+        vcLay->setSpacing(6);
+
+        m_chkUnilateralBuffer = new QCheckBox("单向受压缓冲支承 (仅压缩生力)", m_velocityCurveBody);
+        m_chkUnilateralBuffer->setToolTip(QStringLiteral("启用后仅在受压缩短 (L < L0) 时输出非负排斥恢复力，适用于落球冲击与缓冲垫支承"));
+        vcLay->addWidget(m_chkUnilateralBuffer);
+
+        m_stiffCurveEditor = new MxMotionExt::VelocityCurveMiniEditorWidget(
+            QStringLiteral("速度—刚度 k(v)"),
+            QStringLiteral("速度 (mm/s)"),
+            QStringLiteral("刚度 (N/mm)"),
+            MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::SpringStiffness,
+            m_velocityCurveBody);
+        vcLay->addWidget(m_stiffCurveEditor);
+
+        auto* dampModeRow = new QHBoxLayout();
+        dampModeRow->setContentsMargins(0, 2, 0, 0);
+        dampModeRow->setSpacing(4);
+        auto* lblDampSem = new PanelLabel("阻尼纵轴:", m_velocityCurveBody);
+        m_cmbDampingCurveOutput = new QComboBox(m_velocityCurveBody);
+        m_cmbDampingCurveOutput->addItem(QStringLiteral("阻尼系数 c(v)"), false);
+        m_cmbDampingCurveOutput->addItem(QStringLiteral("阻尼力 Fd(v)"), true);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbDampingCurveOutput, 4);
+        dampModeRow->addWidget(lblDampSem, 0);
+        dampModeRow->addWidget(m_cmbDampingCurveOutput, 1);
+        vcLay->addLayout(dampModeRow);
+
+        m_dampCurveEditor = new MxMotionExt::VelocityCurveMiniEditorWidget(
+            QStringLiteral("速度—阻尼 c(v)"),
+            QStringLiteral("速度 (mm/s)"),
+            QStringLiteral("阻尼 (N·s/mm)"),
+            MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::SpringDampingCoeff,
+            m_velocityCurveBody);
+        vcLay->addWidget(m_dampCurveEditor);
+
+        m_velocityCurveBody->setVisible(false);
+        m_foldVelocityCurve->addRow(m_velocityCurveBody);
+        m_mainLayout->addWidget(m_foldVelocityCurve);
+        m_foldWidgets.append(m_foldVelocityCurve);
+
         // 4. 高级函数
         FoldSection* foldAdvanced = new FoldSection("高级", this);
 
         m_chkUseForceFunction = new QCheckBox("使用力函数");
         m_forceFuncBuilder = new mMotionExprBuilderWidget(this);
+        m_forceFuncBuilder->setUnit(QStringLiteral("N"), QStringLiteral("t, x, v"));
         m_forceFuncBuilder->setEnabled(false);
         foldAdvanced->addRow(m_chkUseForceFunction);
         foldAdvanced->addRow(new PanelLabel("力函数:"), m_forceFuncBuilder);
 
         m_chkUseDampingFunction = new QCheckBox("使用阻尼函数");
         m_dampFuncBuilder = new mMotionExprBuilderWidget(this);
+        m_dampFuncBuilder->setUnit(QStringLiteral("N"), QStringLiteral("t, x, v"));
         m_dampFuncBuilder->setEnabled(false);
         foldAdvanced->addRow(m_chkUseDampingFunction);
         foldAdvanced->addRow(new PanelLabel("阻尼函数:"), m_dampFuncBuilder);
@@ -297,6 +351,37 @@ namespace MechMainWindow
         connect(m_chkUseDampingFunction, &QCheckBox::toggled, this, [syncDampingFunction](bool) { syncDampingFunction(); });
         connect(m_dampFuncBuilder, &mMotionExprBuilderWidget::expressionAccepted, this, [syncDampingFunction](const QString&) { syncDampingFunction(); });
 
+        // 前处理速度—刚度/阻尼曲线同步
+        connect(m_chkEnableVelocityCurve, &QCheckBox::toggled, this, [this](bool checked) {
+            if (m_velocityCurveBody)
+                m_velocityCurveBody->setVisible(checked);
+            if (m_foldVelocityCurve)
+                QTimer::singleShot(0, m_foldVelocityCurve, [this]() { m_foldVelocityCurve->refreshLayout(); });
+            if (!m_loadingVelocityCurve)
+                syncVelocityCurveLawToRecord();
+        });
+        connect(m_chkUnilateralBuffer, &QCheckBox::toggled, this, [this](bool) {
+            if (!m_loadingVelocityCurve)
+                syncVelocityCurveLawToRecord();
+        });
+        connect(m_cmbDampingCurveOutput, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            const bool torsion = m_motionSpringData && (m_motionSpringData->getType() == SpringType::Torsional);
+            updateVelocityCurveUnits(torsion);
+            if (!m_loadingVelocityCurve)
+                syncVelocityCurveLawToRecord();
+        });
+        auto onCurveWidgetEdited = [this]() {
+            if (m_foldVelocityCurve)
+                QTimer::singleShot(0, m_foldVelocityCurve, [this]() { m_foldVelocityCurve->refreshLayout(); });
+            if (!m_loadingVelocityCurve)
+                syncVelocityCurveLawToRecord();
+        };
+        connect(m_stiffCurveEditor, &MxMotionExt::VelocityCurveMiniEditorWidget::curveChanged, this, onCurveWidgetEdited);
+        connect(m_dampCurveEditor, &MxMotionExt::VelocityCurveMiniEditorWidget::curveChanged, this, onCurveWidgetEdited);
+
+        for (QComboBox* cmb : { m_cmbSpringType, m_cmbJoint, m_cmbActionBody, m_cmbBaseBody, m_cmbSpringDirection, m_cmbDampingDirection })
+            MxMotionExt::makeComboCompactShrinkable(cmb, 4);
+
         m_mainLayout->addStretch();
     }
 
@@ -324,6 +409,7 @@ namespace MechMainWindow
 
         m_motionSpringData->setName(MxMotionExt::mxMotionModel(getCVM->getModelData())->createNameByType(Physical_MotionSpring, m_motionSpringData->getTypeName()), false);
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionSpringBase>(m_motionSpringData);
+        updateUIFromData();
 
         emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionSpringSig(true, m_motionSpringData->getId());
     }
@@ -496,7 +582,14 @@ namespace MechMainWindow
             m_spbInstallValue->setUnit(torsion ? QStringLiteral("°") : QStringLiteral("mm"));
             m_spbPreload->setUnit(torsion ? QStringLiteral("N·mm") : QStringLiteral("N"));
             m_spbDamping->setUnit(torsion ? QStringLiteral("N·mm·s/°") : QStringLiteral("N·s/mm"));
+            const QString springOutUnit = torsion ? QStringLiteral("N·mm") : QStringLiteral("N");
+            if (m_forceFuncBuilder)
+                m_forceFuncBuilder->setUnit(springOutUnit, QStringLiteral("t, x, v"));
+            if (m_dampFuncBuilder)
+                m_dampFuncBuilder->setUnit(springOutUnit, QStringLiteral("t, x, v"));
         }
+
+        loadVelocityCurveLawFromRecord();
 
         // 还原关联运动副
         int jointId = mMotionRefMap::get(Physical_MotionSpring, m_motionSpringData->getId(), Physical_MotionJoint);
@@ -1283,6 +1376,13 @@ namespace MechMainWindow
         QVector<double> tableY = m_motionSpringData->getTableY();
         QString forceFunc = m_motionSpringData->getForceFunction();
         QString dampFunc = m_motionSpringData->getDampingFunction();
+        QJsonObject savedVelocityCurveJson;
+        if (auto* model = getCVM ? getCVM->getModelData() : nullptr)
+        {
+            auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+            MxMotionExt::syncRecordToDocument(model, rec);
+            savedVelocityCurveJson = rec.extDoc.entity(QStringLiteral("springs"), id).value(QStringLiteral("velocityCurve")).toObject();
+        }
         //int jointId = mMotionRefMap::get(Physical_MotionSpring, m_motionSpringData->getId(), Physical_MotionJoint);
 
         // 保存体-点字段（若当前是体-点弹簧）
@@ -1345,6 +1445,16 @@ namespace MechMainWindow
         MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionSpringManager>(Physical_MotionSpring).deleteData(id);
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionSpringBase>(newSpring);
         m_motionSpringData = newSpring;
+        if (!savedVelocityCurveJson.isEmpty())
+        {
+            if (auto* model = getCVM ? getCVM->getModelData() : nullptr)
+            {
+                auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+                MxMotionExt::setRecordExtensionFields(
+                    model, rec, QStringLiteral("springs"), newSpring->getId(),
+                    QJsonObject{{QStringLiteral("velocityCurve"), savedVelocityCurveJson}});
+            }
+        }
 
         refreshJointList(newType);
         updateUIFromData();
@@ -1417,6 +1527,96 @@ namespace MechMainWindow
             bodyJRender->updateHighLightRender(geoData, HighStyle::PartAABB);
             delete geoData;
         }
+    }
+
+    void mMotionSpringPanel::updateVelocityCurveUnits(bool torsion)
+    {
+        if (m_stiffCurveEditor)
+        {
+            m_stiffCurveEditor->setAxisLabels(
+                torsion ? QStringLiteral("角速度 (°/s)") : QStringLiteral("速度 (mm/s)"),
+                torsion ? QStringLiteral("扭转刚度 (N·mm/°)") : QStringLiteral("刚度 (N/mm)"));
+        }
+        if (m_dampCurveEditor && m_cmbDampingCurveOutput)
+        {
+            const bool isForce = m_cmbDampingCurveOutput->currentData().toBool();
+            m_dampCurveEditor->setPresetDomain(
+                isForce ? MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::SpringDampingForce
+                        : MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::SpringDampingCoeff);
+            if (torsion)
+            {
+                m_dampCurveEditor->setAxisLabels(
+                    QStringLiteral("角速度 (°/s)"),
+                    isForce ? QStringLiteral("阻尼力矩 (N·mm)") : QStringLiteral("扭转阻尼 (N·mm·s/°)"));
+            }
+            else
+            {
+                m_dampCurveEditor->setAxisLabels(
+                    QStringLiteral("速度 (mm/s)"),
+                    isForce ? QStringLiteral("阻尼力 (N)") : QStringLiteral("阻尼 (N·s/mm)"));
+            }
+        }
+    }
+
+    void mMotionSpringPanel::syncVelocityCurveLawToRecord()
+    {
+        if (!m_motionSpringData || !getCVM)
+            return;
+        auto* model = getCVM->getModelData();
+        if (!model)
+            return;
+
+        MxMotionExt::SpringVelocityCurveLaw law;
+        law.enabled = m_chkEnableVelocityCurve && m_chkEnableVelocityCurve->isChecked();
+        law.unilateralCompressionOnly = m_chkUnilateralBuffer && m_chkUnilateralBuffer->isChecked();
+        law.dampingCurveIsForce = m_cmbDampingCurveOutput && m_cmbDampingCurveOutput->currentData().toBool();
+        if (m_stiffCurveEditor)
+            law.stiffnessCurve = m_stiffCurveEditor->curve();
+        if (m_dampCurveEditor)
+            law.dampingCurve = m_dampCurveEditor->curve();
+
+        auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+        MxMotionExt::setRecordExtensionFields(
+            model, rec, QStringLiteral("springs"), m_motionSpringData->getId(),
+            QJsonObject{{QStringLiteral("velocityCurve"), law.toJson()}});
+    }
+
+    void mMotionSpringPanel::loadVelocityCurveLawFromRecord()
+    {
+        if (!m_motionSpringData || !getCVM)
+            return;
+        auto* model = getCVM->getModelData();
+        if (!model)
+            return;
+
+        m_loadingVelocityCurve = true;
+        auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+        MxMotionExt::syncRecordToDocument(model, rec);
+        const QJsonObject entityObj = rec.extDoc.entity(QStringLiteral("springs"), m_motionSpringData->getId());
+        const MxMotionExt::SpringVelocityCurveLaw law =
+            MxMotionExt::SpringVelocityCurveLaw::fromJson(entityObj.value(QStringLiteral("velocityCurve")).toObject());
+
+        if (m_chkEnableVelocityCurve)
+            m_chkEnableVelocityCurve->setChecked(law.enabled);
+        if (m_velocityCurveBody)
+            m_velocityCurveBody->setVisible(law.enabled);
+        if (m_chkUnilateralBuffer)
+            m_chkUnilateralBuffer->setChecked(law.unilateralCompressionOnly);
+        if (m_cmbDampingCurveOutput)
+        {
+            const int idx = m_cmbDampingCurveOutput->findData(law.dampingCurveIsForce);
+            m_cmbDampingCurveOutput->setCurrentIndex(idx >= 0 ? idx : 0);
+        }
+        const bool torsion = (m_motionSpringData->getType() == SpringType::Torsional);
+        updateVelocityCurveUnits(torsion);
+        if (m_stiffCurveEditor)
+            m_stiffCurveEditor->setCurve(law.stiffnessCurve);
+        if (m_dampCurveEditor)
+            m_dampCurveEditor->setCurve(law.dampingCurve);
+        m_loadingVelocityCurve = false;
+
+        if (m_foldVelocityCurve)
+            QTimer::singleShot(0, m_foldVelocityCurve, [this]() { m_foldVelocityCurve->refreshLayout(); });
     }
 
     void mMotionSpringPanel::connectSig()

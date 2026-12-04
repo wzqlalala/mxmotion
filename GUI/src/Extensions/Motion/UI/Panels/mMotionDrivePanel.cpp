@@ -177,12 +177,26 @@ namespace MechMainWindow
                 layTpl->addLayout(row);
             }
 
+            QHBoxLayout* tplExprRow = new QHBoxLayout();
+            tplExprRow->setContentsMargins(0, 0, 0, 0);
+            tplExprRow->setSpacing(6);
+
             m_lblTemplateExpr = new QLabel("");
             m_lblTemplateExpr->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::labelHex()));
             m_lblTemplateExpr->setWordWrap(true);
             m_lblTemplateExpr->setMinimumWidth(0);
             m_lblTemplateExpr->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
-            layTpl->addWidget(m_lblTemplateExpr);
+            tplExprRow->addWidget(m_lblTemplateExpr, 1);
+
+            auto* lblTplUnit = new QLabel("", pageTpl);
+            lblTplUnit->setObjectName(QStringLiteral("mxDriveTplUnitLabel"));
+            lblTplUnit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            lblTplUnit->setMinimumWidth(0);
+            lblTplUnit->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Minimum);
+            lblTplUnit->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::labelHex()));
+            tplExprRow->addWidget(lblTplUnit, 0);
+
+            layTpl->addLayout(tplExprRow);
 
             m_btnPreviewTpl = new QPushButton("预览曲线");
             MxMotionExt::styleMotionSecondaryButton(m_btnPreviewTpl);
@@ -267,8 +281,9 @@ namespace MechMainWindow
         // 3. 物理语义修改
         connect(m_cmbMotionType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
             if (m_motionDriveData) m_motionDriveData->setMotionType(static_cast<MechMotionData::DriveMotionType>(index));
-            //激励数值单位随"运动方向×控制模式"联动刷新
+            //激励数值单位随"运动方向×控制模式"联动刷新，同时同步三维驱动正方向箭头（平动直箭头 / 转动圆弧箭头）
             refreshExcitationUnitLabel();
+            triggerHighlight();
             });
 
         connect(m_cmbControlMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
@@ -335,6 +350,7 @@ namespace MechMainWindow
             previewExpressionCurve(m_lblTemplateExpr->text());
             });
 
+        refreshExcitationUnitLabel();
         m_mainLayout->addStretch();
     }
 
@@ -402,6 +418,12 @@ namespace MechMainWindow
             if (m_motionDriveData == nullptr || id != m_motionDriveData->getId())
                 return;
         }
+        if (m_lastDriveSymbolId >= 0 && getCVM && getCVM->getPreRenderWidget())
+        {
+            if (auto* sc = getCVM->getPreRenderWidget()->GetSymbolController())
+                mMotionJointSymbolHelper::clearDriveSymbol(sc, m_lastDriveSymbolId, getCVM->getPreRenderWidget());
+        }
+        m_lastDriveSymbolId = -1;
         m_motionDriveData = nullptr;
     }
 
@@ -410,18 +432,25 @@ namespace MechMainWindow
         if (!isEditing())
             return;
         setEditing(false);
-        if (m_lastTargetJointId >= 0 && getCVM && getCVM->getPreRenderWidget()) {
+        if (getCVM && getCVM->getPreRenderWidget()) {
             auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
             if (symbolController) {
-                QString symbolName = QString("motionJoint_%1").arg(m_lastTargetJointId);
-                if (symbolController->isExistSymbol(symbolName)) {
-                    symbolController->setSymbolShowState({ symbolName }, false);
-                    symbolController->UpdateAllSymbol();
-                    mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport(getCVM->getPreRenderWidget());
-                    getCVM->getPreRenderWidget()->updatePaint();
+                if (m_lastDriveSymbolId >= 0) {
+                    mMotionJointSymbolHelper::clearDriveSymbol(
+                        symbolController, m_lastDriveSymbolId, getCVM->getPreRenderWidget());
                 }
+                if (m_lastTargetJointId >= 0) {
+                    QString symbolName = QString("motionJoint_%1").arg(m_lastTargetJointId);
+                    if (symbolController->isExistSymbol(symbolName)) {
+                        symbolController->setSymbolShowState({ symbolName }, false);
+                    }
+                }
+                symbolController->UpdateAllSymbol();
+                mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport(getCVM->getPreRenderWidget());
+                getCVM->getPreRenderWidget()->updatePaint();
             }
         }
+        m_lastDriveSymbolId = -1;
         m_lastTargetJointId = -1;
         m_motionDriveData = nullptr;
         disconnectSig();
@@ -473,8 +502,13 @@ namespace MechMainWindow
         m_lblExcitationUnit->setText(QStringLiteral("激励数值:"));
         if (m_spbConstant)
             m_spbConstant->setUnit(unitStr);
+        if (m_exprBuilder)
+            m_exprBuilder->setUnit(unitStr, QStringLiteral("t: s"));
+        if (auto* lblTplUnit = findChild<QLabel*>(QStringLiteral("mxDriveTplUnitLabel")))
+            lblTplUnit->setText(QStringLiteral("单位: %1").arg(unitStr));
         if (m_tblDrive)
             m_tblDrive->setHorizontalHeaderLabels({QStringLiteral("时间 t (s)"), QStringLiteral("激励值 (%1)").arg(unitStr)});
+        refreshTemplateParams();
     }
 
     void mMotionDrivePanel::syncExcitationRowPlacement(int modeIdx)
@@ -582,20 +616,85 @@ namespace MechMainWindow
 
     void mMotionDrivePanel::refreshTemplateParams()
     {
-        // 各模板的参数标签与数量（多余的参数行隐藏）
+        if (!m_cmbTemplate)
+            return;
+
+        const bool rotation = (m_cmbMotionType && m_cmbMotionType->currentIndex() == 1);
+        const auto mode = DriveControlMode(m_cmbControlMode ? m_cmbControlMode->currentData().toInt() : 0);
+        QString unitStr;
+        if (mode == DriveControlMode::Force)
+            unitStr = QStringLiteral("N");
+        else if (mode == DriveControlMode::Torque)
+            unitStr = QStringLiteral("N·mm");
+        else
+        {
+            const bool velocity = (mode == DriveControlMode::Velocity);
+            unitStr = rotation
+                ? (velocity ? QStringLiteral("°/s") : QStringLiteral("°"))
+                : (velocity ? QStringLiteral("mm/s") : QStringLiteral("mm"));
+        }
+
+        auto timeDerivativeUnit = [](const QString& baseUnit, int order) -> QString {
+            if (order <= 0 || baseUnit.isEmpty())
+                return baseUnit;
+            if (baseUnit.endsWith(QStringLiteral("/s")))
+            {
+                const QString num = baseUnit.left(baseUnit.size() - 2);
+                const int totalPow = 1 + order;
+                return totalPow == 2 ? QStringLiteral("%1/s²").arg(num)
+                     : totalPow == 3 ? QStringLiteral("%1/s³").arg(num)
+                                     : QStringLiteral("%1/s^%2").arg(num).arg(totalPow);
+            }
+            return order == 1 ? QStringLiteral("%1/s").arg(baseUnit)
+                 : order == 2 ? QStringLiteral("%1/s²").arg(baseUnit)
+                 : order == 3 ? QStringLiteral("%1/s³").arg(baseUnit)
+                              : QStringLiteral("%1/s^%2").arg(baseUnit).arg(order);
+        };
+
+        // 各模板的参数标签与数量（输入控件右侧直接显示物理单位）
         struct TplDef { const char* labels[4]; int count; };
         static const TplDef defs[] = {
-            { { "幅值 A:", "频率 f(Hz):", "相位 p(rad):", "" }, 3 },      // 正弦
-            { { "幅值 A:", "频率 f(Hz):", "相位 p(rad):", "" }, 3 },      // 余弦
-            { { "斜率 k:", "截距 b:", "", "" }, 2 },                       // 斜坡
-            { { "幅值 A:", "时刻 t0(s):", "过渡时长(s):", "" }, 3 },        // 阶跃（step 五参）
-            { { "常数项 a:", "一次项 b:", "二次项 c:", "三次项 d:" }, 4 },  // 多项式
+            { { "幅值 A:", "频率 f:", "相位 p:", "" }, 3 },               // 正弦
+            { { "幅值 A:", "频率 f:", "相位 p:", "" }, 3 },               // 余弦
+            { { "斜率 k:", "截距 b:", "", "" }, 2 },                      // 斜坡
+            { { "幅值 A:", "时刻 t0:", "过渡时长:", "" }, 3 },             // 阶跃（step 五参）
+            { { "常数项 a:", "一次项 b:", "二次项 c:", "三次项 d:" }, 4 }, // 多项式
         };
         const int idx = m_cmbTemplate->currentIndex();
         if (idx < 0 || idx > 4) return;
+
+        QString units[4];
+        switch (idx)
+        {
+        case 0:
+        case 1:
+            units[0] = unitStr;
+            units[1] = QStringLiteral("Hz");
+            units[2] = QStringLiteral("rad");
+            break;
+        case 2:
+            units[0] = timeDerivativeUnit(unitStr, 1);
+            units[1] = unitStr;
+            break;
+        case 3:
+            units[0] = unitStr;
+            units[1] = QStringLiteral("s");
+            units[2] = QStringLiteral("s");
+            break;
+        case 4:
+            units[0] = unitStr;
+            units[1] = timeDerivativeUnit(unitStr, 1);
+            units[2] = timeDerivativeUnit(unitStr, 2);
+            units[3] = timeDerivativeUnit(unitStr, 3);
+            break;
+        default:
+            break;
+        }
+
         for (int i = 0; i < 4; ++i) {
             m_lblTplParam[i]->setText(defs[idx].labels[i]);
             m_lblTplParam[i]->setVisible(i < defs[idx].count);
+            m_tplParam[i]->setUnit(units[i]);
             m_tplParam[i]->setVisible(i < defs[idx].count);
         }
     }
@@ -722,6 +821,8 @@ namespace MechMainWindow
         auto* curveWindow = mCurveWindow::getInstance();
         curveWindow->setPlotTitle(QStringLiteral("驱动表格预览"));
         curveWindow->SetAxisTitle(QStringLiteral("时间 t (s)"), true);
+        if (m_exprBuilder && !m_exprBuilder->unit().isEmpty())
+            curveWindow->SetAxisTitle(QStringLiteral("激励值 (%1)").arg(m_exprBuilder->unit()), false);
         curveWindow->updateCurve(pxs, pys, PlotView::LineChart,
             QStringLiteral("表格驱动（%1 行）").arg(xs.size()), true, true);
     }
@@ -772,6 +873,8 @@ namespace MechMainWindow
         auto* curveWindow = mCurveWindow::getInstance();
         curveWindow->setPlotTitle(QStringLiteral("驱动激励预览"));
         curveWindow->SetAxisTitle(QStringLiteral("时间 t (s)"), true);
+        if (m_exprBuilder && !m_exprBuilder->unit().isEmpty())
+            curveWindow->SetAxisTitle(QStringLiteral("激励值 (%1)").arg(m_exprBuilder->unit()), false);
         curveWindow->updateCurve(xs, ys, PlotView::LineChart, expr, true, true);
     }
 
@@ -786,6 +889,13 @@ namespace MechMainWindow
         auto symbolController = getCVM->getPreRenderWidget()->GetSymbolController();
         if (!symbolController)
             return;
+
+        const int curDriveId = m_motionDriveData->getId();
+        if (m_lastDriveSymbolId >= 0 && m_lastDriveSymbolId != curDriveId) {
+            mMotionJointSymbolHelper::clearDriveSymbol(
+                symbolController, m_lastDriveSymbolId, getCVM->getPreRenderWidget());
+            m_lastDriveSymbolId = -1;
+        }
 
         int targetId = -1;
         auto targetType = m_motionDriveData->getTargetType();
@@ -804,6 +914,11 @@ namespace MechMainWindow
             m_lastTargetJointId = targetId;
 
             if (targetId == -1) {
+                if (m_lastDriveSymbolId >= 0) {
+                    mMotionJointSymbolHelper::clearDriveSymbol(
+                        symbolController, m_lastDriveSymbolId, getCVM->getPreRenderWidget());
+                    m_lastDriveSymbolId = -1;
+                }
                 //旧符号的隐藏状态需 UpdateAllSymbol 推送到渲染才生效（选空目标时清掉运动副符号）
                 symbolController->UpdateAllSymbol();
                 mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport(getCVM->getPreRenderWidget());
@@ -819,6 +934,7 @@ namespace MechMainWindow
 
             QString symbolName = QString("motionJoint_%1").arg(targetId);
             bool symbolHandled = false;
+            const bool isRotationDrive = (m_motionDriveData->getMotionType() == DriveMotionType::Rotation);
 
             if (basicJoint) {
                 if (symbolController->isExistSymbol(symbolName)) {
@@ -833,6 +949,14 @@ namespace MechMainWindow
                         basicJoint->getAxis(),
                         getCVM->getPreRenderWidget());
                 }
+                mMotionJointSymbolHelper::createOrUpdateDriveSymbol(
+                    symbolController,
+                    curDriveId,
+                    isRotationDrive,
+                    basicJoint->getOrigin(),
+                    basicJoint->getAxis(),
+                    getCVM->getPreRenderWidget());
+                m_lastDriveSymbolId = curDriveId;
                 symbolHandled = true;
             }
             else if (screwJoint) {
@@ -848,6 +972,14 @@ namespace MechMainWindow
                         screwJoint->getAxis(),
                         getCVM->getPreRenderWidget());
                 }
+                mMotionJointSymbolHelper::createOrUpdateDriveSymbol(
+                    symbolController,
+                    curDriveId,
+                    isRotationDrive,
+                    screwJoint->getOrigin(),
+                    screwJoint->getAxis(),
+                    getCVM->getPreRenderWidget());
+                m_lastDriveSymbolId = curDriveId;
                 symbolHandled = true;
             }
             else if (universalJoint) {
@@ -905,7 +1037,12 @@ namespace MechMainWindow
             }
         }
         else {
-            //目标类型切到运动体：清理残留的目标运动副符号显示
+            //目标类型切到运动体：清理残留的目标运动副符号及驱动方向箭头显示
+            if (m_lastDriveSymbolId >= 0) {
+                mMotionJointSymbolHelper::clearDriveSymbol(
+                    symbolController, m_lastDriveSymbolId, getCVM->getPreRenderWidget());
+                m_lastDriveSymbolId = -1;
+            }
             if (m_lastTargetJointId >= 0) {
                 QString oldSymbol = QString("motionJoint_%1").arg(m_lastTargetJointId);
                 if (symbolController->isExistSymbol(oldSymbol)) {

@@ -1,3 +1,4 @@
+#pragma execution_character_set("utf-8")
 
 #include "mMotionAnimationPanel.h"
 #include "MotionModelStore.h"
@@ -113,18 +114,35 @@ namespace MechMainWindow
 
         //获取当前视口的数据
         m_mainLayout = new QVBoxLayout(this);
+        m_mainLayout->setContentsMargins(0, 0, 0, 0);
+        m_mainLayout->setSpacing(MxFunctions::UiMetrics::rowGap());
 
         // 1. 播放控制
         FoldSection* foldControl = new FoldSection("播放控制", this);
-        m_btnPlay = new QPushButton("播放");
-        m_btnPause = new QPushButton("暂停");
-        m_btnStop = new QPushButton("停止");
+        auto* ctrlRow = new QWidget(foldControl);
+        ctrlRow->setMinimumWidth(0);
+        ctrlRow->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto* ctrlLay = new QHBoxLayout(ctrlRow);
+        ctrlLay->setContentsMargins(0, 0, 0, 0);
+        ctrlLay->setSpacing(4);
+        m_btnPlay = new QPushButton("播放", ctrlRow);
+        m_btnPause = new QPushButton("暂停", ctrlRow);
+        m_btnStop = new QPushButton("停止", ctrlRow);
         MxMotionExt::styleMotionPrimaryButton(m_btnPlay);
         MxMotionExt::styleMotionSecondaryButton(m_btnPause);
         MxMotionExt::styleMotionSecondaryButton(m_btnStop);
+        for (QPushButton* b : { m_btnPlay, m_btnPause, m_btnStop })
+        {
+            b->setProperty("mxBtnNoTheme", true);
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 4px; }"));
+            b->setMinimumWidth(42);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            ctrlLay->addWidget(b, 1);
+        }
         m_btnPlay->setEnabled(false); // 没有时间历程时不能启动播放
         m_btnPause->setEnabled(false); // 初始状态不能暂停
-        foldControl->addRow(m_btnPlay, m_btnPause, m_btnStop, QString());
+        foldControl->addRow(ctrlRow);
         m_mainLayout->addWidget(foldControl);
 
         // 2. 时间轴
@@ -142,6 +160,7 @@ namespace MechMainWindow
         foldSettings->addRow(m_lblTimeInfo);
 
         m_cmbPlaySpeed = new QComboBox();
+        m_cmbPlaySpeed->setMinimumWidth(48);
         m_cmbPlaySpeed->addItems({ "0.5x", "1.0x", "2.0x", "5.0x", "50.0x" });
         m_cmbPlaySpeed->setCurrentIndex(1); // 默认 1.0x
         foldSettings->addRow(new PanelLabel("播放速度:"), m_cmbPlaySpeed);
@@ -167,55 +186,61 @@ namespace MechMainWindow
         foldSettings->addRow(m_chkFlexAdaptiveScale);
         // 切换口径时强制立刻重刷当前帧图例与云图（范围从全程 max 切到当前帧 min~max 或反之）
         connect(m_chkFlexAdaptiveScale, &QCheckBox::toggled, this, [this]() {
-            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
             renderCurrentFrame();
         });
 
         m_cmbFlexContourRef = new QComboBox();
         m_cmbFlexContourRef->setObjectName(QStringLiteral("originalMotionFlexContour"));
-        m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 整体位移"));
-        m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 弹性变形"));
-        m_cmbFlexContourRef->setCurrentIndex(1); // 默认显示真实弹性变形
-        m_cmbFlexContourRef->setToolTip(QString::fromUtf8(
-            "整体位移：节点相对初始位置的合成位移（含刚体平移与转动）。\n"
-            "弹性变形（默认）：扣除刚体运动后的真实弹性变形量。"));
+        m_cmbFlexContourRef->setMinimumWidth(48);
+        populateFlexContourCombo(false, static_cast<int>(MxMotionExt::FlexDynamicQuantity::DisplacementElastic));
         foldSettings->addRow(m_cmbFlexContourRef);
-        // 切换参照系：重新统计全程峰值并即时刷新当前帧云图与图例标题
+        // 切换显示物理量：重新统计全程极值并即时刷新当前帧云图与图例标题
         connect(m_cmbFlexContourRef, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
-            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
-#ifndef MX_MOTION_OCC_COMPAT
-            if (m_motionResultData && m_flexBuiltForResult == m_motionResultData) {
-                const int contourRef = m_cmbFlexContourRef->currentIndex();
-                m_flexMaxElastic.clear();
-                for (const auto& fb : m_motionResultData->m_flexBodies) {
-                    const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
-                    const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
-                    m_flexMaxElastic[fb.m_bodyId] = computeMaxElastic(fb, contourRef, w);
-                }
-                m_flexStatsContourRef = contourRef;
-            }
-#endif
+            m_flexStatsContourRef = -999;
             renderCurrentFrame();
         });
 
         m_cmbFlexScope = new QComboBox();
         m_cmbFlexScope->setObjectName(QStringLiteral("originalMotionFlexScope"));
-        MxMotionExt::makeComboCompactShrinkable(m_cmbFlexScope, 8);
+        m_cmbFlexScope->setMinimumWidth(48);
         m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 全部柔体统一量程"), -1);
         m_cmbFlexScope->setCurrentIndex(0);
         m_cmbFlexScope->setEnabled(false);
         m_cmbFlexScope->setToolTip(QString::fromUtf8(
-            "全部柔体统一量程：所有柔性体共用同一物理色标（mm），直观对比各构件绝对变形量级。\n"
-            "各柔体独立归一化：各柔性体按自身变形范围独立映射 0~100% 满色阶，量级悬殊时可同时观察各构件变形分布。\n"
-            "指定单个柔性体：色标按所选柔性体的真实物理量程（mm）定标，其余柔性体以中性灰显示。"));
+            "全部柔体统一量程：所有柔性体共用同一物理色标，直观对比各构件绝对量级。\n"
+            "各柔体独立归一化：各柔性体按自身范围独立映射 0~100% 满色阶，量级悬殊时可同时观察分布。\n"
+            "指定单个柔性体：色标按所选柔性体的真实物理量程定标，其余柔性体以中性灰显示。"));
         foldSettings->addRow(m_cmbFlexScope);
         connect(m_cmbFlexScope, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
-            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
             renderCurrentFrame();
         });
+
+        m_lblFlexPeakInfo = new QLabel();
+        m_lblFlexPeakInfo->setObjectName(QStringLiteral("motionFlexPeakSummary"));
+        m_lblFlexPeakInfo->setWordWrap(false);
+        m_lblFlexPeakInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_lblFlexPeakInfo->setStyleSheet(QStringLiteral(
+            "QLabel { font-size: 11px; color: %1; background-color: %2; border: 1px solid %3; "
+            "border-radius: 4px; padding: 4px 6px; }")
+            .arg(MxFunctions::UiPalette::textHex(),
+                 MxFunctions::UiPalette::panelHex(),
+                 MxFunctions::UiPalette::borderHex()));
+        m_lblFlexPeakInfo->hide();
+        foldSettings->addRow(m_lblFlexPeakInfo);
+
+        m_btnJumpFlexPeak = new QPushButton(QStringLiteral("定位极值帧"));
+        m_btnJumpFlexPeak->setObjectName(QStringLiteral("motionJumpFlexPeakBtn"));
+        MxMotionExt::styleMotionSecondaryButton(m_btnJumpFlexPeak);
+        m_btnJumpFlexPeak->setToolTip(QStringLiteral("一键跳转时间轴与三维云图至当前物理量的全程峰值时刻"));
+        m_btnJumpFlexPeak->hide();
+        foldSettings->addRow(m_btnJumpFlexPeak);
+        connect(m_btnJumpFlexPeak, &QPushButton::clicked, this, &mMotionAnimationPanel::jumpToPeakFlexFrame);
 
         m_mainLayout->addWidget(foldSettings);
 
@@ -285,7 +310,9 @@ namespace MechMainWindow
                     return;
                 onPauseClicked();
                 if (ok) {
+                    m_preserveQuantityOnReload = true;
                     editAnimationPanel(m_id);
+                    m_preserveQuantityOnReload = false;
                 } else {
                     refreshLiveResultPointer();
                 }
@@ -300,6 +327,126 @@ namespace MechMainWindow
             m_mainLayout = nullptr;
         }
 
+    }
+
+    void mMotionAnimationPanel::populateFlexContourCombo(bool allowLocal, int preferredQuantityCode)
+    {
+        if (!m_cmbFlexContourRef)
+            return;
+        const QSignalBlocker block(m_cmbFlexContourRef);
+        const int expectedCount = (allowLocal ? 3 : 2) + MxMotionExt::allStressAndStrainQuantities().size();
+        const bool hasLocalNow = (m_cmbFlexContourRef->findData(
+            static_cast<int>(MxMotionExt::FlexDynamicQuantity::DisplacementLocal)) >= 0);
+        if (m_cmbFlexContourRef->count() != expectedCount || hasLocalNow != allowLocal)
+        {
+            m_cmbFlexContourRef->clear();
+            auto addItem = [this](MxMotionExt::FlexDynamicQuantity qty) {
+                const int idx = m_cmbFlexContourRef->count();
+                const QString label = MxMotionExt::flexQuantityComboLabel(qty);
+                m_cmbFlexContourRef->addItem(label, static_cast<int>(qty));
+                m_cmbFlexContourRef->setItemData(idx, label, Qt::ToolTipRole);
+            };
+            // 保持第 0 项 = 整体位移、第 1 项 = 弹性变形（兼容全部既有云图回归测试）
+            addItem(MxMotionExt::FlexDynamicQuantity::DisplacementTotal);
+            addItem(MxMotionExt::FlexDynamicQuantity::DisplacementElastic);
+            if (allowLocal)
+                addItem(MxMotionExt::FlexDynamicQuantity::DisplacementLocal);
+            for (MxMotionExt::FlexDynamicQuantity qty : MxMotionExt::allStressAndStrainQuantities())
+                addItem(qty);
+        }
+
+        int targetIdx = m_cmbFlexContourRef->findData(preferredQuantityCode);
+        if (targetIdx < 0)
+            targetIdx = 1; // 默认：弹性变形 (mm)
+        m_cmbFlexContourRef->setCurrentIndex(targetIdx);
+        m_cmbFlexContourRef->setToolTip(QStringLiteral(
+            "选择柔性体三维动态云图物理量：支持整体位移/弹性变形（mm）、\n"
+            "Von Mises / Tresca / 主应力及 6 应力分量（MPa）、等效合应变及 6 工程应变分量。"));
+    }
+
+    MxMotionExt::FlexDynamicQuantity mMotionAnimationPanel::selectedFlexQuantity() const
+    {
+        if (!m_cmbFlexContourRef || !m_cmbFlexContourRef->currentData().isValid())
+            return MxMotionExt::FlexDynamicQuantity::DisplacementElastic;
+        return static_cast<MxMotionExt::FlexDynamicQuantity>(m_cmbFlexContourRef->currentData().toInt());
+    }
+
+    void mMotionAnimationPanel::setFlexContourQuantity(int quantityCode)
+    {
+        if (!m_cmbFlexContourRef)
+            return;
+        const int idx = m_cmbFlexContourRef->findData(quantityCode);
+        if (idx >= 0 && idx != m_cmbFlexContourRef->currentIndex())
+        {
+            m_cmbFlexContourRef->setCurrentIndex(idx);
+        }
+        else if (idx >= 0)
+        {
+            m_flexLegendShownMin = 0.0;
+            m_flexLegendShownMax = -1.0;
+            m_flexStatsContourRef = -999;
+            renderCurrentFrame();
+        }
+    }
+
+    int mMotionAnimationPanel::flexContourQuantity() const
+    {
+        return static_cast<int>(selectedFlexQuantity());
+    }
+
+    void mMotionAnimationPanel::jumpToPeakFlexFrame()
+    {
+        refreshLiveResultPointer();
+        if (!m_motionResultData || m_motionResultData->m_frames.empty())
+            return;
+        onPauseClicked();
+        setCurrentTime(m_flexGlobalPeakTime);
+    }
+
+    void mMotionAnimationPanel::editStressContourPanel(int id)
+    {
+        editAnimationPanel(id);
+        setFlexContourQuantity(static_cast<int>(MxMotionExt::FlexDynamicQuantity::VonMisesStress));
+        if (m_motionResultData && !m_motionResultData->m_frames.empty() && m_flexGlobalPeakFrame > 0)
+        {
+            const double t0 = m_motionResultData->m_frames.front().m_time;
+            if (std::abs(m_currentAnimTime - t0) <= 1e-9)
+                setCurrentTime(m_flexGlobalPeakTime);
+        }
+    }
+
+    void mMotionAnimationPanel::updateFlexPeakSummaryLabel()
+    {
+        if (!m_lblFlexPeakInfo || !m_btnJumpFlexPeak)
+            return;
+        const bool hasFlex = (m_motionResultData && !m_motionResultData->m_flexBodies.isEmpty());
+        m_lblFlexPeakInfo->setVisible(hasFlex);
+        m_btnJumpFlexPeak->setVisible(hasFlex);
+        m_btnJumpFlexPeak->setEnabled(hasFlex && m_motionResultData->getFrameCount() > 0);
+        if (!hasFlex)
+            return;
+
+        const auto qty = selectedFlexQuantity();
+        const QString unit = MxMotionExt::flexQuantityUnit(qty);
+        const QString unitText = (unit == QLatin1String("-")) ? QString() : (QStringLiteral(" ") + unit);
+        const bool useSci = (std::abs(m_flexGlobalPeakValue) > 0.0 && std::abs(m_flexGlobalPeakValue) < 1e-2);
+        const QString valStr = QString::number(m_flexGlobalPeakValue, useSci ? 'e' : 'f', useSci ? 3 : 2);
+
+        QString text = QStringLiteral("极值: %1%2 @ %3 s")
+            .arg(valStr, unitText)
+            .arg(m_flexGlobalPeakTime, 0, 'f', 3);
+        if (MxMotionExt::isStressOrStrainQuantity(qty) && m_flexGlobalHotspotNode > 0)
+        {
+            text += QStringLiteral("\n热点: #%1").arg(m_flexGlobalHotspotNode);
+            if (m_flexDominantModeNum > 0)
+            {
+                text += QStringLiteral(" · 模态 #%1 (%2%)")
+                    .arg(m_flexDominantModeNum)
+                    .arg(m_flexDominantModePct, 0, 'f', 1);
+            }
+        }
+        m_lblFlexPeakInfo->setText(text);
+        m_lblFlexPeakInfo->setToolTip(text);
     }
 
     void mMotionAnimationPanel::editAnimationPanel(int id)
@@ -318,9 +465,12 @@ namespace MechMainWindow
                 m_flexStatsFrameCount = -1;
                 m_flexStatsTotalTime = -1.0;
                 m_flexStatsContourRef = -1;
+                m_flexMinElastic.clear();
                 m_flexMaxElastic.clear();
+                m_flexStressBases.clear();
                 m_flexFreeModes.clear();
                 m_flexNodeWeights.clear();
+                m_flexLegendShownMin = 0.0;
                 m_flexLegendShownMax = -1.0;
                 m_activeAnimViewport->getPreRenderWidget()->updatePaint();
             }
@@ -349,19 +499,10 @@ namespace MechMainWindow
                         validPose(b.m_frames.back().m_interfacePose) &&
                         b.m_frames.back().m_nodePositions.size() == b.m_nodeX0.size();
                 });
-        {
-            QSignalBlocker block(m_cmbFlexContourRef);
-            if (allowLocal && m_cmbFlexContourRef->count() == 2)
-                m_cmbFlexContourRef->addItem(QString::fromUtf8("变形参照: 柔体局部变形"));
-            if (!allowLocal && m_cmbFlexContourRef->count() > 2) {
-                if (m_cmbFlexContourRef->currentIndex() == 2)
-                    m_cmbFlexContourRef->setCurrentIndex(1);
-                m_cmbFlexContourRef->removeItem(2);
-            }
-        }
-        m_cmbFlexContourRef->setToolTip(allowLocal
-            ? tr("整体位移含刚体运动。弹性变形沿用接口参考。柔体局部变形按 MNF 浮动参考系计算节点位移。")
-            : tr("整体位移含刚体运动。弹性变形扣除刚体运动。柔体局部变形需要所有柔体均有完整的 MNF 浮动参考系结果。"));
+        const int preferredQty = m_preserveQuantityOnReload
+            ? flexContourQuantity()
+            : static_cast<int>(MxMotionExt::FlexDynamicQuantity::DisplacementElastic);
+        populateFlexContourCombo(allowLocal, preferredQty);
         if (m_cmbFlexScope) {
             const int prevScope = m_cmbFlexScope->currentData().isValid() ? m_cmbFlexScope->currentData().toInt() : -1;
             QSignalBlocker blockScope(m_cmbFlexScope);
@@ -391,9 +532,10 @@ namespace MechMainWindow
             const int restoreIdx = m_cmbFlexScope->findData(prevScope);
             m_cmbFlexScope->setCurrentIndex(restoreIdx >= 0 ? restoreIdx : 0);
             m_cmbFlexScope->setEnabled(hasMultiFlex);
-            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
         }
+        updateFlexPeakSummaryLabel();
 #endif
         // 重置播放状态相关字段，确保下次进入从第 0 帧暂停态开始
         m_currentFrameIndex = 0;
@@ -460,7 +602,9 @@ namespace MechMainWindow
                 m_flexStatsFrameCount = -1;
                 m_flexStatsTotalTime = -1.0;
                 m_flexStatsContourRef = -1;
+                m_flexMinElastic.clear();
                 m_flexMaxElastic.clear();
+                m_flexStressBases.clear();
                 m_flexFreeModes.clear();
                 m_flexNodeWeights.clear();
             }
@@ -481,7 +625,9 @@ namespace MechMainWindow
         m_flexStatsFrameCount = -1;
         m_flexStatsTotalTime = -1.0;
         m_flexStatsContourRef = -1;
+        m_flexMinElastic.clear();
         m_flexMaxElastic.clear();
+        m_flexStressBases.clear();
         m_flexFreeModes.clear();
         m_flexNodeWeights.clear();
     }
@@ -511,7 +657,7 @@ namespace MechMainWindow
             restoreFlexReplacedParts();
             hideFlexDeformLegend();
             m_flexBuiltForResult = nullptr;
-            m_flexLegendShownMin = -1.0;
+            m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
             targetVm->getPreRenderWidget()->updatePaint();
         }
@@ -1864,24 +2010,22 @@ namespace MechMainWindow
         auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
         if (!colorTable)
             return;
+        const auto qty = selectedFlexQuantity();
         const int scopeMode = (m_cmbFlexScope && m_cmbFlexScope->currentData().isValid())
             ? m_cmbFlexScope->currentData().toInt() : -1;
         const bool normalizedPct = (scopeMode == -2);
-        const double safeMin = std::max(0.0, minVal);
+        const bool signedQty = !normalizedPct && MxMotionExt::isSignedFlexQuantity(qty);
+        const double safeMin = signedQty ? minVal : std::max(0.0, minVal);
         const double safeMax = std::max(maxVal, safeMin);
         const double span = safeMax - safeMin;
         if (normalizedPct) {
             colorTable->SetValueStyle(0, 1);
         } else {
-            const bool useSci = (safeMax > 0.0 && (safeMax < 0.01 || (span > 0.0 && span < 0.004)));
+            const double mag = std::max(std::abs(safeMin), std::abs(safeMax));
+            const bool useSci = (mag > 0.0 && (mag < 0.01 || mag >= 1.0e6 || (span > 0.0 && span < 0.004)));
             colorTable->SetValueStyle(useSci ? 1 : 0, useSci ? 3 : 4);
         }
-        const int contourRef = m_cmbFlexContourRef->currentIndex();
-        const QString title = normalizedPct
-            ? (contourRef == 0 ? tr("整体位移 %") :
-               contourRef == 2 ? tr("柔体局部变形 %") : tr("弹性变形 %"))
-            : (contourRef == 0 ? tr("整体位移 mm") :
-               contourRef == 2 ? tr("柔体局部变形 mm") : tr("弹性变形 mm"));
+        const QString title = MxMotionExt::flexQuantityLegendHeader(qty, normalizedPct);
         colorTable->SetHeader(0, title.toStdString());
 
         const int fid = colorTable->GetFrameID();
@@ -1925,30 +2069,41 @@ namespace MechMainWindow
                 m_flexBuiltForResult = nullptr;
                 restoreFlexReplacedParts();
                 hideFlexDeformLegend();
+                m_flexMinElastic.clear();
                 m_flexMaxElastic.clear();
+                m_flexStressBases.clear();
                 m_flexNodeWeights.clear();
                 m_flexFreeModes.clear();
-                m_flexLegendShownMin = -1.0;
+                m_flexLegendShownMin = 0.0;
                 m_flexLegendShownMax = -1.0;
+                updateFlexPeakSummaryLabel();
                 getCVM->getPreRenderWidget()->updatePaint();
             }
             return;
         }
 
-        const int contourRef = m_cmbFlexContourRef->currentIndex();
-        const bool totalDispMode = contourRef == 0;
+        const auto qty = selectedFlexQuantity();
+        const int qtyCode = static_cast<int>(qty);
+        const bool isStressStrain = MxMotionExt::isStressOrStrainQuantity(qty);
+        const bool signedQty = MxMotionExt::isSignedFlexQuantity(qty);
+        const int contourRef = (qty == MxMotionExt::FlexDynamicQuantity::DisplacementTotal) ? 0
+            : (qty == MxMotionExt::FlexDynamicQuantity::DisplacementLocal ? 2 : 1);
+        const bool totalDispMode = (contourRef == 0 && !isStressStrain);
 
-        // 结果集切换或面板重新进入 → 重建柔体 GPU 网格；若结果对象与口径未变则直接复用已缓存的体积权与全程弹性峰值（0 ms）
+        const bool sameResult = (m_flexStatsResult == result
+                                 && m_flexStatsFrameCount == result->getFrameCount()
+                                 && std::abs(m_flexStatsTotalTime - result->getTotalTime()) <= 1e-12);
+
+        // 结果集切换或面板重新进入 → 重建柔体 GPU 网格；若结果对象与口径未变则直接复用已缓存的体积权与全程极值（0 ms）
         if (m_flexBuiltForResult != result) {
             flexRend->clear();
             flexRend->deleteFlexBody(QStringLiteral("__flex_preview__"));
             restoreFlexReplacedParts();
 
-            const bool sameResult = (m_flexStatsResult == result
-                                     && m_flexStatsFrameCount == result->getFrameCount()
-                                     && std::abs(m_flexStatsTotalTime - result->getTotalTime()) <= 1e-12);
             if (!sameResult) {
+                m_flexMinElastic.clear();
                 m_flexMaxElastic.clear();
+                m_flexStressBases.clear();
                 m_flexNodeWeights.clear();
                 m_flexFreeModes.clear();
 
@@ -1980,23 +2135,6 @@ namespace MechMainWindow
                 }
             }
 
-            if (!sameResult || m_flexStatsContourRef != contourRef || m_flexMaxElastic.empty()) {
-                m_flexMaxElastic.clear();
-                for (const auto& fb : result->m_flexBodies) {
-                    const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
-                    const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
-                    m_flexMaxElastic[fb.m_bodyId] = computeMaxElastic(fb, contourRef, w);
-                }
-                m_flexStatsResult = result;
-                m_flexStatsFrameCount = result->getFrameCount();
-                m_flexStatsTotalTime = result->getTotalTime();
-                m_flexStatsContourRef = contourRef;
-            }
-
-            double globalMaxE = 0.0;
-            for (const auto& kv : m_flexMaxElastic)
-                globalMaxE = std::max(globalMaxE, kv.second);
-
             hideFlexReplacedParts(result);
             if (auto* mdCur = getCVM->getModelData()) {
                 if (auto* meshCur = mdCur->getMeshData()) {
@@ -2020,8 +2158,8 @@ namespace MechMainWindow
                     }
                 }
             }
-            showFlexDeformLegend(globalMaxE);
-            m_flexLegendShownMin = -1.0;
+            showFlexDeformLegend(1.0);
+            m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
 
             auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
@@ -2052,6 +2190,77 @@ namespace MechMainWindow
             m_flexBuiltForResult = result;
         }
 
+        // 当结果集切换或显示物理量切换时，按需预计算模态应力/应变基并统计全程极值与峰值时刻
+        if (!sameResult || m_flexStatsContourRef != qtyCode || m_flexMaxElastic.empty()) {
+            m_flexMinElastic.clear();
+            m_flexMaxElastic.clear();
+            m_flexGlobalPeakFrame = 0;
+            m_flexGlobalPeakTime = result->m_frames.empty() ? 0.0 : result->m_frames.front().m_time;
+            m_flexGlobalPeakValue = 0.0;
+            m_flexGlobalHotspotNode = -1;
+            m_flexDominantModeNum = 0;
+            m_flexDominantModePct = 0.0;
+            double bestGlobalAbs = -1.0;
+
+            for (const auto& fb : result->m_flexBodies) {
+                if (isStressStrain) {
+                    auto& basis = m_flexStressBases[fb.m_bodyId];
+                    if (!basis) {
+                        basis = MxMotionExt::getOrBuildModalStressBasis(
+                            result, fb, getCVM->getModelData(), m_id);
+                    }
+                    double bMin = 0.0, bMax = 0.0;
+                    int bPeakFrame = 0, bHotNode = 0;
+                    if (basis && basis->isReady()) {
+                        basis->computeTrajectoryExtremes(fb, qty, bMin, bMax, &bPeakFrame, &bHotNode);
+                        const double candVal = (std::abs(bMax) >= std::abs(bMin)) ? bMax : bMin;
+                        if (std::abs(candVal) > bestGlobalAbs) {
+                            bestGlobalAbs = std::abs(candVal);
+                            m_flexGlobalPeakValue = candVal;
+                            m_flexGlobalPeakFrame = bPeakFrame;
+                            if (bPeakFrame >= 0 && bPeakFrame < fb.m_frames.size())
+                                m_flexGlobalPeakTime = fb.m_frames[bPeakFrame].m_time;
+                            m_flexGlobalHotspotNode = basis->externalNodeIdFor(bHotNode);
+                            const auto part = basis->computeModalParticipation(fb);
+                            m_flexDominantModeNum = part.dominantModeNumber;
+                            m_flexDominantModePct = part.dominantStressPct;
+                        }
+                    }
+                    m_flexMinElastic[fb.m_bodyId] = bMin;
+                    m_flexMaxElastic[fb.m_bodyId] = bMax;
+                } else {
+                    const auto wIt = m_flexNodeWeights.find(fb.m_bodyId);
+                    const QVector<double> w = (wIt != m_flexNodeWeights.end()) ? wIt->second : QVector<double>();
+                    const double bMax = computeMaxElastic(fb, contourRef, w);
+                    m_flexMinElastic[fb.m_bodyId] = 0.0;
+                    m_flexMaxElastic[fb.m_bodyId] = bMax;
+                    if (bMax > bestGlobalAbs) {
+                        bestGlobalAbs = bMax;
+                        m_flexGlobalPeakValue = bMax;
+                        // 快速定位最大模态幅值帧用于位移极值跳转
+                        double bestQ2 = -1.0;
+                        int bestFi = 0;
+                        for (int fi = 0; fi < fb.m_frames.size(); ++fi) {
+                            double q2 = 0.0;
+                            for (double qv : fb.m_frames[fi].m_modalQ)
+                                q2 += qv * qv;
+                            if (q2 > bestQ2) { bestQ2 = q2; bestFi = fi; }
+                        }
+                        m_flexGlobalPeakFrame = bestFi;
+                        if (bestFi >= 0 && bestFi < fb.m_frames.size())
+                            m_flexGlobalPeakTime = fb.m_frames[bestFi].m_time;
+                    }
+                }
+            }
+            m_flexStatsResult = result;
+            m_flexStatsFrameCount = result->getFrameCount();
+            m_flexStatsTotalTime = result->getTotalTime();
+            m_flexStatsContourRef = qtyCode;
+            m_flexLegendShownMin = 0.0;
+            m_flexLegendShownMax = -1.0;
+            updateFlexPeakSummaryLabel();
+        }
+
         struct PendingFlexDraw {
             int bodyId = -1;
             QString key;
@@ -2059,13 +2268,14 @@ namespace MechMainWindow
             QVector<double> values;
             double bodyFrameMin = 0.0;
             double bodyFrameMax = 0.0;
+            double bodyFullMin = 0.0;
             double bodyFullMax = 0.0;
         };
         std::vector<PendingFlexDraw> pendingDraws;
         pendingDraws.reserve(result->m_flexBodies.size());
 
         double frameMinE = 1e300;
-        double frameMaxE = 0.0;
+        double frameMaxE = -1e300;
         bool hasAnyValues = false;
 
         for (const auto& fb : result->m_flexBodies) {
@@ -2180,7 +2390,9 @@ namespace MechMainWindow
                 }
 
                 const bool isImportedMnf = (K == 0 && fb.m_interfacePose0.size() >= 7);
-                if (totalDispMode) {
+                if (isStressStrain) {
+                    // 动态应力/应变场统一在后方由预计算模态应力/应变基恢复
+                } else if (totalDispMode) {
                     for (int r = 0; r < N; ++r) {
                         const Eigen::Map<const Eigen::Vector3d> x0(fb.m_nodeX0.constData() + 3 * r);
                         const Eigen::Map<const Eigen::Vector3d> first(singleFrame.m_nodePositions.constData() + 3 * r);
@@ -2227,8 +2439,27 @@ namespace MechMainWindow
                 }
             }
 
+            if (isStressStrain) {
+                contourValues.fill(0.0, N);
+                auto bIt = m_flexStressBases.find(fb.m_bodyId);
+                if (bIt == m_flexStressBases.end() || !bIt->second) {
+                    m_flexStressBases[fb.m_bodyId] = MxMotionExt::getOrBuildModalStressBasis(
+                        result, fb, getCVM->getModelData(), m_id);
+                    bIt = m_flexStressBases.find(fb.m_bodyId);
+                }
+                if (bIt != m_flexStressBases.end() && bIt->second && bIt->second->isReady() && m > 0) {
+                    Eigen::VectorXd qVec = Eigen::VectorXd::Zero(m);
+                    for (int c = 0; c < m; ++c) {
+                        const double q1 = (c < frame1.m_modalQ.size()) ? frame1.m_modalQ[c] : 0.0;
+                        const double q2 = (c < frame2.m_modalQ.size()) ? frame2.m_modalQ[c] : q1;
+                        qVec(c) = blend ? ((1.0 - alpha) * q1 + alpha * q2) : ((alpha >= 0.9999) ? q2 : q1);
+                    }
+                    bIt->second->evaluateField(qVec, qty, contourValues);
+                }
+            }
+
             double bMin = 1e300;
-            double bMax = 0.0;
+            double bMax = -1e300;
             bool bHasVal = false;
             const QVector<bool> surfMask = buildSurfaceVertexMask(N, fb.m_surfaceTris);
             for (int r = 0; r < contourValues.size(); ++r) {
@@ -2243,13 +2474,17 @@ namespace MechMainWindow
                 bMin = 0.0;
                 bMax = 0.0;
             } else {
+                if (!signedQty)
+                    bMax = std::max(0.0, bMax);
                 frameMinE = std::min(frameMinE, bMin);
                 frameMaxE = std::max(frameMaxE, bMax);
                 hasAnyValues = true;
             }
+            const auto minIt = m_flexMinElastic.find(fb.m_bodyId);
             const auto maxIt = m_flexMaxElastic.find(fb.m_bodyId);
+            const double bFullMin = (minIt != m_flexMinElastic.end()) ? minIt->second : bMin;
             const double bFullMax = (maxIt != m_flexMaxElastic.end()) ? maxIt->second : bMax;
-            pendingDraws.push_back({ fb.m_bodyId, QString::number(fb.m_bodyId), std::move(nodes), std::move(contourValues), bMin, bMax, bFullMax });
+            pendingDraws.push_back({ fb.m_bodyId, QString::number(fb.m_bodyId), std::move(nodes), std::move(contourValues), bMin, bMax, bFullMin, bFullMax });
         }
 
         if (!hasAnyValues) {
@@ -2257,33 +2492,64 @@ namespace MechMainWindow
             frameMaxE = 0.0;
         }
 
-        double fullMaxE = 0.0;
+        double fullMinE = signedQty ? 1e300 : 0.0;
+        double fullMaxE = signedQty ? -1e300 : 0.0;
+        for (const auto& kv : m_flexMinElastic)
+            fullMinE = std::min(fullMinE, kv.second);
         for (const auto& kv : m_flexMaxElastic)
             fullMaxE = std::max(fullMaxE, kv.second);
+        if (fullMinE > fullMaxE) {
+            fullMinE = 0.0;
+            fullMaxE = 0.0;
+        }
 
         const int scopeMode = (m_cmbFlexScope && m_cmbFlexScope->currentData().isValid())
             ? m_cmbFlexScope->currentData().toInt() : -1;
         const bool adaptive = m_chkFlexAdaptiveScale && m_chkFlexAdaptiveScale->isChecked();
-        // 物理零变形与浮点残差死区保护：当机构处于静止无载保持阶段（如起落架收起锁定后残差 ~1e-13 mm）
-        // 或全程无变形时，禁止“逐帧自适应”把 1e-12~1e-13 mm 级的机器精度噪声放大 10^12 倍渲染为红蓝离散突变花斑。
-        constexpr double kAbsNoiseFloorMm = 1e-10; // 0.1 pm，远小于纳米级微变形算例峰值（如 1.76e-6 mm）
+        // 物理零场与浮点残差死区保护：避免静止帧把机器精度残差放大渲染为红蓝花斑
+        const double absNoiseFloor = MxMotionExt::isStrainQuantity(qty) ? 1e-13
+            : (MxMotionExt::isStressQuantity(qty) ? 1e-8 : 1e-10);
 
-        const auto resolveRangeMm = [&](double fMin, double fMax, double totalMax, double& outMin, double& outMax) {
-            const double quietFloor = std::max(kAbsNoiseFloorMm, totalMax * 1e-3);
-            if (totalMax <= kAbsNoiseFloorMm) {
-                outMin = 0.0;
-                outMax = 0.0;
-            } else if (adaptive) {
-                if (fMax <= quietFloor) {
+        const auto resolveRange = [&](double fMin, double fMax, double totalMin, double totalMax, double& outMin, double& outMax) {
+            if (signedQty) {
+                const double totalAbs = std::max(std::abs(totalMin), std::abs(totalMax));
+                const double quietFloor = std::max(absNoiseFloor, totalAbs * 1e-3);
+                if (totalAbs <= absNoiseFloor) {
                     outMin = 0.0;
-                    outMax = totalMax;
+                    outMax = 0.0;
+                } else if (adaptive) {
+                    const double fAbs = std::max(std::abs(fMin), std::abs(fMax));
+                    if (fAbs <= quietFloor) {
+                        outMin = totalMin;
+                        outMax = totalMax;
+                    } else if (fMax > fMin + absNoiseFloor) {
+                        outMin = fMin;
+                        outMax = fMax;
+                    } else {
+                        outMin = std::min(0.0, fMin);
+                        outMax = std::max(0.0, fMax);
+                    }
                 } else {
-                    outMin = (fMax > fMin + kAbsNoiseFloorMm) ? fMin : 0.0;
-                    outMax = fMax;
+                    outMin = totalMin;
+                    outMax = totalMax;
                 }
             } else {
-                outMin = 0.0;
-                outMax = totalMax;
+                const double quietFloor = std::max(absNoiseFloor, totalMax * 1e-3);
+                if (totalMax <= absNoiseFloor) {
+                    outMin = 0.0;
+                    outMax = 0.0;
+                } else if (adaptive) {
+                    if (fMax <= quietFloor) {
+                        outMin = 0.0;
+                        outMax = totalMax;
+                    } else {
+                        outMin = (fMax > fMin + absNoiseFloor) ? fMin : 0.0;
+                        outMax = fMax;
+                    }
+                } else {
+                    outMin = 0.0;
+                    outMax = totalMax;
+                }
             }
         };
 
@@ -2296,10 +2562,10 @@ namespace MechMainWindow
             for (const auto& draw : pendingDraws) {
                 double bDispMin = 0.0;
                 double bDispMax = 0.0;
-                resolveRangeMm(draw.bodyFrameMin, draw.bodyFrameMax, draw.bodyFullMax, bDispMin, bDispMax);
+                resolveRange(draw.bodyFrameMin, draw.bodyFrameMax, draw.bodyFullMin, draw.bodyFullMax, bDispMin, bDispMax);
                 const double bSpan = bDispMax - bDispMin;
                 QVector<double> gpuValues(draw.values.size(), 0.0);
-                if (bSpan > kAbsNoiseFloorMm) {
+                if (bSpan > absNoiseFloor) {
                     const double invSpan = 100.0 / bSpan;
                     for (int i = 0; i < draw.values.size(); ++i)
                         gpuValues[i] = std::clamp((draw.values[i] - bDispMin) * invSpan, 0.0, 100.0);
@@ -2310,26 +2576,29 @@ namespace MechMainWindow
         } else {
             double scopeFrameMin = frameMinE;
             double scopeFrameMax = frameMaxE;
+            double scopeFullMin = fullMinE;
             double scopeFullMax = fullMaxE;
             if (scopeMode >= 0) {
                 scopeFrameMin = 0.0;
                 scopeFrameMax = 0.0;
+                scopeFullMin = 0.0;
                 scopeFullMax = 0.0;
                 for (const auto& draw : pendingDraws) {
                     if (draw.bodyId == scopeMode) {
                         scopeFrameMin = draw.bodyFrameMin;
                         scopeFrameMax = draw.bodyFrameMax;
+                        scopeFullMin = draw.bodyFullMin;
                         scopeFullMax = draw.bodyFullMax;
                         break;
                     }
                 }
             }
-            resolveRangeMm(scopeFrameMin, scopeFrameMax, scopeFullMax, dispMin, dispMax);
+            resolveRange(scopeFrameMin, scopeFrameMax, scopeFullMin, scopeFullMax, dispMin, dispMax);
             const double span = dispMax - dispMin;
-            // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对 <1e-6 原始值的截断下限
+            // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对极小原始值的截断下限
             for (const auto& draw : pendingDraws) {
                 QVector<double> gpuValues(draw.values.size(), 0.0);
-                if ((scopeMode < 0 || draw.bodyId == scopeMode) && span > kAbsNoiseFloorMm) {
+                if ((scopeMode < 0 || draw.bodyId == scopeMode) && span > absNoiseFloor) {
                     const double invSpan = 100.0 / span;
                     for (int i = 0; i < draw.values.size(); ++i)
                         gpuValues[i] = std::clamp((draw.values[i] - dispMin) * invSpan, 0.0, 100.0);
@@ -2341,8 +2610,9 @@ namespace MechMainWindow
 
         auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
         if (colorTable) {
-            const double eps = std::max(1e-18, std::max(std::abs(dispMax), std::abs(m_flexLegendShownMax)) * 1e-6);
-            if (m_flexLegendShownMax < 0.0
+            const double maxRef = std::max({std::abs(dispMin), std::abs(dispMax), std::abs(m_flexLegendShownMin), std::abs(m_flexLegendShownMax)});
+            const double eps = std::max(1e-18, maxRef * 1e-6);
+            if (m_flexLegendShownMax < m_flexLegendShownMin
                 || std::abs(dispMax - m_flexLegendShownMax) > eps
                 || std::abs(dispMin - m_flexLegendShownMin) > eps) {
                 m_flexLegendShownMin = dispMin;

@@ -1,7 +1,11 @@
+#pragma execution_character_set("utf-8")
+
 #include "NativeReducedAutoFlex.h"
 #include "NativeModalRadau.h"
 #include "NativeMotionRuntime.h"
 #include "NativeMotionStatics.h"
+#include "MotionLinearizationEngine.h"
+#include "MotionVelocityCurveForce.h"
 #include "NativeMnfPreview.h"
 
 #include "motion/utils/ParserAdams.h"
@@ -1320,12 +1324,14 @@ public:
                                const motion::MotionTimestepperNewmark& configured,
                                double minHalfThicknessMm,
                                bool hasAnalyticImpact,
-                               std::shared_ptr<AnalyticContactHistory> contactHistory = nullptr)
+                               std::shared_ptr<AnalyticContactHistory> contactHistory = nullptr,
+                               bool hasContactCurves = false)
         : motion::MotionTimestepperNewmark(configured)
         , m_sys(sys)
         , m_minHalfThick(std::clamp(minHalfThicknessMm, 0.5, 50.0))
         , m_hasAnalyticImpact(hasAnalyticImpact)
         , m_contactHistory(std::move(contactHistory))
+        , m_hasContactCurves(hasContactCurves)
     {
         SetGammaBeta(0.52, 0.27);
         SetModifiedNewton(false);
@@ -1403,6 +1409,8 @@ public:
                 --fineTouchdownSteps;
             if (m_contactHistory && m_sys->GetNcontacts() > 0)
                 m_contactHistory->sampleSubstep(m_contactHistory, *m_sys);
+            if (m_hasContactCurves)
+                MxMotionExt::notifyAcceptedStepForContactCurves(*m_sys);
             remaining -= sub;
             if (remaining <= 128.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, outputInterval))
                 break;
@@ -1414,6 +1422,7 @@ private:
     double m_minHalfThick = 5.0;
     bool m_hasAnalyticImpact = false;
     std::shared_ptr<AnalyticContactHistory> m_contactHistory;
+    bool m_hasContactCurves = false;
 };
 
 class Assembly {
@@ -1921,8 +1930,9 @@ private:
             spring.c_linear=o.value("dampingEnabled").toBool(true)?o.value("damping").toDouble()*1000*(torsion?r2d:1):0;
             spring.free_length=o.value("freeValue").toDouble()*(torsion?d2r:1);
             const double preload=o.value("preload").toDouble()*1000;
+            const bool hasVelCurve = MxMotionExt::SpringVelocityCurveLaw::fromJson(o.value("velocityCurve").toObject()).hasActiveCurve();
             if(std::abs(spring.k)>1e-12)spring.free_length+=preload/spring.k;
-            else if(std::abs(preload)>1e-12)fail("零刚度弹簧的预载不能折算；请使用显式力函数。");
+            else if(std::abs(preload)>1e-12 && !hasVelCurve)fail("零刚度弹簧的预载不能折算；请使用显式力函数。");
             spring.install_length=o.value("installValue").toDouble()*(torsion?d2r:1);
             spring.x_table=array(o.value("tableX"),torsion?d2r:1);spring.f_table=array(o.value("tableY"),1000);
             spring.has_table=!spring.x_table.empty()||!spring.f_table.empty();
@@ -2035,6 +2045,7 @@ private:
                 && seenPrimPairs.insert(std::minmax(a, b)).second;
 
             if (canPrim) {
+                const auto curveLaw = MxMotionExt::ContactVelocityCurveLaw::fromJson(o.value("contactCurve").toObject());
                 QJsonObject mKey{
                     {"k", o.value("stiffness").toDouble(100000.0)},
                     {"c", o.value("materialDamping").toDouble(0.05)},
@@ -2042,7 +2053,8 @@ private:
                     {"d", o.value("penetrationDepth").toDouble(0.1)},
                     {"f", o.value("frictionEnabled").toBool(false)},
                     {"s", o.value("staticFriction").toDouble(0.3)},
-                    {"dk", o.value("dynamicFriction").toDouble(0.2)}};
+                    {"dk", o.value("dynamicFriction").toDouble(0.2)},
+                    {"curveTag", curveLaw.hasActiveCurve() ? cid : -1}};
                 bool matCompat = true;
                 for (int bid : {a, b}) {
                     auto it = primBodyMat.find(bid);
@@ -2308,6 +2320,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         if (radauMnf && analysisType != "Static" &&
             (!hasMnf || hasAutoFlex || analysisType != "Dynamic" || !supportsModalTangentReuse(input, system)))
             fail(QStringLiteral("Radau IIA 五阶适用于独立接口降阶柔体或导入 MNF 的光滑双边约束动力学。请为当前模型选择其他柔体积分器。"));
+        MxMotionExt::prepareVelocityCurveSystemBeforeParse(system, input);
         motion::utils::MotionParserAdams parser;parser.SetVisualizationType(motion::utils::MotionParserAdams::NONE);
 #if defined(MX_HAS_BODY_DRIVES)
         parser.Parse(system, bodyDriveDefinitions(input.document, assembly.bodyDriveTargetOverrides(), assembly.bodyDriveRefOverrides()));
@@ -2341,6 +2354,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             const auto native=system.importedMnfBodyIds.count(body.body.id)?system.SearchFlex(name.c_str()):system.SearchBody(name.c_str());
             if(!native)fail("引擎未创建声明的运动体。");system.nativeBodies.emplace(body.body.id,native);
         }
+        MxMotionExt::installNativeVelocityCurveForces(system, input);
         for(const auto& link:system.Get_linklist())if(const auto motor=std::dynamic_pointer_cast<motion::MotionLinkMotor>(link)){
             bool numeric=false;const int id=QString::fromStdString(motor->GetNameString()).toInt(&numeric);
             if(numeric)system.nativeMotors.emplace(id,motor);
@@ -2413,10 +2427,11 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         const auto contactHistory=std::make_shared<AnalyticContactHistory>();
         const bool analyticContacts=contactHistory->install(system, input, assembly.upgradedContactIds());
         if (analyticContacts) system.GetCollisionSystem()->RegisterBroadphaseCallback(contactHistory);
+        const bool hasContactCurves = MxMotionExt::installNativeContactCurveLaws(system, input);
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
         system.syncNestedInterfaceLinks = hasIndependentFlex || hasMnf;
-        const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static") &&
+        const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static" || analysisType == "QuasiStatic") &&
             (system.linearizedMnf || assembly.hasMnfHubs()
                 || (hasMnf && !supportsModalTangentReuse(input, system))
                 || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
@@ -2455,7 +2470,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                 system.enableModalTangentReuse(config.solver.verbose);
         } else if (hasAnalytic3DContact && !hasMnf) {
             if (const auto nm = std::dynamic_pointer_cast<motion::MotionTimestepperNewmark>(system.GetTimestepper()))
-                system.SetTimestepper(std::make_shared<ContactAdaptiveTimestepper>(&system, *nm, assembly.minContactHalfThickness(), analyticContacts, analyticContacts ? contactHistory : nullptr));
+                system.SetTimestepper(std::make_shared<ContactAdaptiveTimestepper>(&system, *nm, assembly.minContactHalfThickness(), analyticContacts, analyticContacts ? contactHistory : nullptr, hasContactCurves));
         }
         const auto chosen=system.config.solver.type;
         const bool linearSolver=chosen==motion::MotionSolver::Type::SPARSE_LU||chosen==motion::MotionSolver::Type::SPARSE_QR||chosen==motion::MotionSolver::Type::GMRES||chosen==motion::MotionSolver::Type::MINRES||chosen==motion::MotionSolver::Type::BICGSTAB;
@@ -2472,56 +2487,90 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         if(callbacks.stopRequested&&callbacks.stopRequested()){error.clear();return SolveStatus::Stopped;}
         system.SetMaxiter(50);
-        const bool staticOnly=analysisType=="Static",preload=staticOnly||analysisType=="PreloadedDynamics";
-        if(staticOnly)for(const auto& value:input.document.collection("controllers"))
-            if(value.toObject().value("enabled").toBool(true))fail("静力方案不能运行离散 PID 反馈；请选择“预载后动力学”，在静力平衡后启动控制器。");
+        const bool staticOnly = analysisType == "Static";
+        const bool quasiStatic = analysisType == "QuasiStatic";
+        const bool preload = staticOnly || analysisType == "PreloadedDynamics";
+        if (staticOnly) for (const auto& value : input.document.collection("controllers"))
+            if (value.toObject().value("enabled").toBool(true)) fail("静力方案不能运行离散 PID 反馈；请选择“预载后动力学”或“准静态分析”。");
         assembleInitialState(system);
         std::optional<NativeStaticReport> staticReport;
-        if(preload)staticReport=equilibrateNativeMotion(system,scenario,callbacks);
-        const QString hydraulicSteadyReport=initializeSteadyNativeHydraulics(system,scenario);
-        if(!staticOnly){
+        if (preload) staticReport = equilibrateNativeMotion(system, scenario, callbacks);
+        const QString hydraulicSteadyReport = initializeSteadyNativeHydraulics(system, scenario);
+        if (!staticOnly) {
             system.configureControllers(input);
-            if(!system.controllers.empty()||preload||!hydraulicSteadyReport.isEmpty())assembleInitialState(system);
+            if (!quasiStatic && (!system.controllers.empty() || preload || !hydraulicSteadyReport.isEmpty()))
+                assembleInitialState(system);
         }
-        const bool projectPositions=scenario.value("positionAssemblyPerStep").toBool(!system.joints_map.empty())||!flex.empty();
+        const bool projectPositions = scenario.value("positionAssemblyPerStep").toBool(!system.joints_map.empty()) || !flex.empty();
         // The engine's fixed-count assembly cannot detect whether a closed
         // mechanism has converged. The adapter performs the same mass-weighted
         // correction before PID/recording, stopping early on actual residuals.
         system.SetPositionAssemblyPerStep(false);
-        system.projectPositions=projectPositions;
+        system.projectPositions = projectPositions;
         system.allowFullRankPositionProjection = projectPositions && analysisType == "Dynamic" &&
             flex.empty() &&
             input.document.collection(QStringLiteral("bodyDrives")).isEmpty() && isRigidPositionDriven(input, system);
-        system.positionIterations=std::clamp(scenario.value("positionAssemblyIterations").toInt(50),1,50);
-        validateNativeAcceptedConstraints(system);
-        try { rejectNativeGeometryBoundary(system); }
-        catch(const NativeGeometryBoundary& initial) {
-            fail(QStringLiteral("%1副 %2 的初始装配状态已在有限几何之外（%3 mm）；没有可保存的有效初始帧，请核对作用点和约束几何。")
-                .arg(initial.kind,initial.jointId).arg(initial.distanceMm,0,'g',10));
-        }
-        try { captureNativeFlex(flex,0.0); }
-        catch(const NativeFlexDivergence& initial) {
-            fail(QStringLiteral("柔性体 %1 的初始状态无效：%2；没有可保存的有效初始帧。")
-                .arg(initial.flexId).arg(initial.reason));
-        }
-        system.RecordStepResults();recordNestedBodies(system);
-        if (analyticContacts) contactHistory->sample(contactHistory,system);
-        system.acceptedStepSize=config.step_size;
-        system.acceptedEndTime=config.total_time;
-        system.validateFlexState=[&](double time){validateNativeFlex(flex,time);};
-        system.captureFlexState=[&](double time){captureNativeFlex(flex,time);};
-        bool stopped=false;
-        system.SetProgressCallback([&](double current,double,double progress){
-            if(callbacks.stopRequested&&callbacks.stopRequested()){stopped=true;system.RequestStopSolve();return;}
-            recordNestedBodies(system);
-            if (analyticContacts) contactHistory->sample(contactHistory,system);
-            if(callbacks.progress)callbacks.progress(std::clamp(progress,0.0,1.0));
-        });
+        system.positionIterations = std::clamp(scenario.value("positionAssemblyIterations").toInt(50), 1, 50);
+
+        std::optional<NativeQuasiStaticReport> quasiStaticReport;
         std::optional<NativeGeometryBoundary> boundary;
         std::optional<NativeFlexDivergence> divergence;
-        try { if(!staticOnly)system.StartSolver(config); }
-        catch(const NativeGeometryBoundary& reached) { boundary=reached; }
-        catch(const NativeFlexDivergence& rejected) { divergence=rejected; }
+        bool stopped = false;
+
+        if (quasiStatic) {
+            try {
+                quasiStaticReport = solveQuasiStaticNativeMotion(
+                    system, scenario, config.total_time, config.step_size, callbacks,
+                    [&](double time, int stepIdx) {
+                        validateNativeAcceptedConstraints(system);
+                        rejectNativeGeometryBoundary(system);
+                        captureNativeFlex(flex, time);
+                        system.RecordStepResults();
+                        recordNestedBodies(system);
+                        if (analyticContacts) contactHistory->sample(contactHistory, system);
+                        if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
+                        (void)stepIdx;
+                    });
+            } catch (const NativeGeometryBoundary& reached) {
+                if (system.body_results.empty() || system.body_results.begin()->second.data.empty())
+                    fail(QStringLiteral("%1副 %2 的初始准静态状态已在有限几何之外（%3 mm）。")
+                        .arg(reached.kind, reached.jointId).arg(reached.distanceMm, 0, 'g', 10));
+                boundary = reached;
+            } catch (const NativeFlexDivergence& rejected) {
+                if (system.body_results.empty() || system.body_results.begin()->second.data.empty())
+                    fail(QStringLiteral("柔性体 %1 的初始准静态状态无效：%2。").arg(rejected.flexId).arg(rejected.reason));
+                divergence = rejected;
+            }
+        } else {
+            validateNativeAcceptedConstraints(system);
+            try { rejectNativeGeometryBoundary(system); }
+            catch (const NativeGeometryBoundary& initial) {
+                fail(QStringLiteral("%1副 %2 的初始装配状态已在有限几何之外（%3 mm）；没有可保存的有效初始帧，请核对作用点和约束几何。")
+                    .arg(initial.kind, initial.jointId).arg(initial.distanceMm, 0, 'g', 10));
+            }
+            try { captureNativeFlex(flex, 0.0); }
+            catch (const NativeFlexDivergence& initial) {
+                fail(QStringLiteral("柔性体 %1 的初始状态无效：%2；没有可保存的有效初始帧。")
+                    .arg(initial.flexId).arg(initial.reason));
+            }
+            system.RecordStepResults(); recordNestedBodies(system);
+            if (analyticContacts) contactHistory->sample(contactHistory, system);
+            if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
+            system.acceptedStepSize = config.step_size;
+            system.acceptedEndTime = config.total_time;
+            system.validateFlexState = [&](double time) { validateNativeFlex(flex, time); };
+            system.captureFlexState = [&](double time) { captureNativeFlex(flex, time); };
+            system.SetProgressCallback([&](double, double, double progress) {
+                if (callbacks.stopRequested && callbacks.stopRequested()) { stopped = true; system.RequestStopSolve(); return; }
+                recordNestedBodies(system);
+                if (analyticContacts) contactHistory->sample(contactHistory, system);
+                if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
+                if (callbacks.progress) callbacks.progress(std::clamp(progress, 0.0, 1.0));
+            });
+            try { if (!staticOnly) system.StartSolver(config); }
+            catch (const NativeGeometryBoundary& reached) { boundary = reached; }
+            catch (const NativeFlexDivergence& rejected) { divergence = rejected; }
+        }
         if(stopped||(callbacks.stopRequested&&callbacks.stopRequested())){error.clear();return SolveStatus::Stopped;}
         RigidResult next;extractNativeResults(input,system,flex,next);
         if (analyticContacts) contactHistory->transfer(next);
@@ -2537,6 +2586,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         else if (hasMnf && !staticOnly) next.diagnostics.append(QStringLiteral("MNF 动力学使用 HHT 自适应积分和稀疏 QR 求解。内部步长上限 %1 ms，结果输出间隔 %2 ms。")
             .arg(1000 * mnfMaxStep, 0, 'g', 12).arg(1000 * config.step_size, 0, 'g', 12));
         if(staticReport)next.diagnostics.append(staticReport->description());
+        if(quasiStaticReport)next.diagnostics.append(quasiStaticReport->description());
         if(!hydraulicSteadyReport.isEmpty())next.diagnostics.append(hydraulicSteadyReport);
         if(staticOnly){next.termination=ResultTermination::StaticEquilibrium;if(callbacks.progress)callbacks.progress(1);}
         if(next.frames.empty())fail("引擎未生成任何有效结果帧。");
@@ -2644,6 +2694,112 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& source,
         error = QString::fromUtf8(e.what());
     } catch (...) {
         error = QStringLiteral("约束雅可比分析发生未知异常。");
+    }
+    return false;
+}
+
+bool instantiateNativeMotionRuntime(const NativeMotionInput& source,
+                                    PreparedNativeRuntime& outRuntime,
+                                    QString& error,
+                                    const SolverCallbacks& callbacks)
+{
+    outRuntime = {};
+    try {
+        if (!source.geometry) fail(QStringLiteral("原生模型尚未准备几何输入。"));
+        NativeMotionInput reduced;
+        if (!prepareReducedAutoFlexInput(source, reduced, callbacks)) {
+            error.clear();
+            return false;
+        }
+        outRuntime.effectiveInput = std::make_shared<NativeMotionInput>(reduced.geometry ? std::move(reduced) : source);
+        const auto& input = *outRuntime.effectiveInput;
+
+        auto sys = std::make_shared<NativeMnfSystem>();
+        NativeMnfSystem& system = *sys;
+        system.sourceInput = &input;
+
+        const auto scenario = input.document.entity("scenarios", input.scenario.id);
+        auto config = configuration(scenario);
+        Assembly assembly(system, input, config);
+        auto importedFlex = assembly.build();
+
+        MxMotionExt::prepareVelocityCurveSystemBeforeParse(system, input);
+        motion::utils::MotionParserAdams parser;
+        parser.SetVisualizationType(motion::utils::MotionParserAdams::NONE);
+#if defined(MX_HAS_BODY_DRIVES)
+        parser.Parse(system, bodyDriveDefinitions(input.document, assembly.bodyDriveTargetOverrides(), assembly.bodyDriveRefOverrides()));
+#else
+        parser.Parse(system);
+#endif
+        createNativeEffortMotors(system, input);
+        createNativeHydraulicCylinders(system, input);
+        createNativeHydraulicMotors(system, input);
+        createNativeHydraulicCircuit(system, input);
+        createNativeElectricAndIntegratedActuators(system, input);
+
+        for (const auto& joint : system.joints_map) {
+            for (const auto& link : system.Get_linklist()) {
+                if (!std::dynamic_pointer_cast<motion::MotionLinkMotor>(link) && link->GetNameString() == joint.first) {
+                    system.nativeJoints.emplace(joint.first, link);
+                    break;
+                }
+            }
+        }
+        assembly.configureRuntimeDirections();
+        for (const auto& body : input.bodies) {
+            const auto name = key(body.body.id);
+            const auto native = system.importedMnfBodyIds.count(body.body.id)
+                                    ? system.SearchFlex(name.c_str())
+                                    : system.SearchBody(name.c_str());
+            if (!native) fail(QStringLiteral("引擎未创建声明的运动体。"));
+            system.nativeBodies.emplace(body.body.id, native);
+        }
+        MxMotionExt::installNativeVelocityCurveForces(system, input);
+        for (const auto& link : system.Get_linklist()) {
+            if (const auto motor = std::dynamic_pointer_cast<motion::MotionLinkMotor>(link)) {
+                bool numeric = false;
+                const int id = QString::fromStdString(motor->GetNameString()).toInt(&numeric);
+                if (numeric) system.nativeMotors.emplace(id, motor);
+            }
+        }
+        system.Set_G_acc(Vec(input.scenario.gravityMS2[0] * 1000.0,
+                             input.scenario.gravityMS2[1] * 1000.0,
+                             input.scenario.gravityMS2[2] * 1000.0));
+
+        const auto contactHistory = std::make_shared<AnalyticContactHistory>();
+        const bool analyticContacts = contactHistory->install(system, input, assembly.upgradedContactIds());
+        if (analyticContacts) system.GetCollisionSystem()->RegisterBroadphaseCallback(contactHistory);
+        MxMotionExt::installNativeContactCurveLaws(system, input);
+
+        config.use_preset = false;
+        config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
+        config.integrator.type = motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
+        system.InitSolver(config);
+        system.SetSolver(makeNativeEquilibratedQr(&system));
+
+        auto flexVec = std::make_shared<std::vector<NativeFlexRuntime>>(buildNativeFlex(system, input, callbacks));
+        for (auto& imp : importedFlex) flexVec->push_back(std::move(imp));
+        for (const auto& fb : *flexVec) {
+            if (fb.reducedDynamics && fb.result.assembly && fb.result.interface_bodies.size() == 1)
+                system.rigidInterfaceFlex.push_back(fb.result.assembly.get());
+        }
+
+        system.SetPositionAssemblyPerStep(false);
+        system.projectPositions = !system.joints_map.empty() || !flexVec->empty();
+        system.positionIterations = std::clamp(scenario.value("positionAssemblyIterations").toInt(50), 1, 50);
+
+        assembleInitialState(system);
+        initializeSteadyNativeHydraulics(system, scenario);
+        system.configureControllers(input);
+
+        outRuntime.system = sys;
+        outRuntime.flex = flexVec;
+        error.clear();
+        return true;
+    } catch (const std::exception& e) {
+        error = QString::fromUtf8(e.what());
+    } catch (...) {
+        error = QStringLiteral("初始化线性化多体系统时发生未知异常。");
     }
     return false;
 }

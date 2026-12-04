@@ -433,6 +433,7 @@ namespace MechMotionData
 
         obj.setId(id); obj.setName(name);
         obj.setIsFixed(isFixed); obj.setMass(mass);
+        obj.setCenterOfMass(cm); obj.setInertia(inertia);
         obj.setInitialVelocity(initialVel);
         obj.setInitialAngularVelocity(initialOmega);
         return in;

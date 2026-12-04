@@ -28,6 +28,7 @@
 
 #include "mPanelBase.h"
 #include "mMotionFlexBridge.h"
+#include "FlexStressRecovery.h"
 
 namespace MechPreData
 {
@@ -62,6 +63,20 @@ namespace MechMainWindow
 		* 编辑方案(从树上点击过来的)
 		*/
 		void editAnimationPanel(int id = 0);
+
+		/*
+		* 应力云图快捷入口（运动结果 -> 应力云图：直接切换至 Von Mises 动态应力云图并定位峰值帧）
+		*/
+		void editStressContourPanel(int id = 0);
+
+		/*
+		* 切换或读取当前柔性体动态云图物理量（编码对应 MxMotionExt::FlexDynamicQuantity）
+		*/
+		void setFlexContourQuantity(int quantityCode);
+		int flexContourQuantity() const;
+		void jumpToPeakFlexFrame();
+		double currentLegendMinValue() const { return m_flexLegendShownMin; }
+		double currentLegendMaxValue() const { return m_flexLegendShownMax; }
 
 		/*
 		* 取消编辑方案
@@ -118,6 +133,9 @@ namespace MechMainWindow
         void showFlexDeformLegend(double maxElastic);
         void updateFlexLegendValues(double minVal, double maxVal);
         void hideFlexDeformLegend();
+        void populateFlexContourCombo(bool allowLocal, int preferredQuantityCode = -1);
+        MxMotionExt::FlexDynamicQuantity selectedFlexQuantity() const;
+        void updateFlexPeakSummaryLabel();
         //【刚柔耦合】计算柔体全程最大变形（随整体位移/弹性变形口径计算，供统一色标上限与数值格式选择）
         static double computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
                                         int contourRef = 1,
@@ -157,6 +175,8 @@ namespace MechMainWindow
         QCheckBox* m_chkFlexAdaptiveScale = nullptr; ///<【刚柔耦合】云图色标逐帧自适应（默认全程定标）
         QComboBox* m_cmbFlexContourRef = nullptr;    ///< 柔性体云图显示量
         QComboBox* m_cmbFlexScope = nullptr;         ///< 多柔体云图色标量程范围
+        QLabel* m_lblFlexPeakInfo = nullptr;         ///< 全程极值与主导模态参与度摘要
+        QPushButton* m_btnJumpFlexPeak = nullptr;    ///< 一键跳转至全程极值帧按钮
 
         // ==================== Marker 追踪 ====================
         FoldSection* m_foldMarkerTrace;
@@ -178,8 +198,17 @@ namespace MechMainWindow
         const void* m_flexStatsResult = nullptr;     //【刚柔耦合】已缓存全程弹性变形峰值与体积权的结果集指针
         int m_flexStatsFrameCount = -1;              //【刚柔耦合】已缓存结果帧数指纹
         double m_flexStatsTotalTime = -1.0;          //【刚柔耦合】已缓存结果总时长指纹
-        int m_flexStatsContourRef = -1;              //【刚柔耦合】已缓存全程弹性峰值的变形参照口径
-        std::map<int, double> m_flexMaxElastic;      //【刚柔耦合】bodyId→全程最大弹性变形（图例初值/数字格式选择用）
+        int m_flexStatsContourRef = -1;              //【刚柔耦合】已缓存全程峰值的物理量编码
+        std::map<int, double> m_flexMinElastic;      //【刚柔耦合】bodyId→全程最小标量值（有符号应力/应变分量）
+        std::map<int, double> m_flexMaxElastic;      //【刚柔耦合】bodyId→全程最大标量值（图例初值/数字格式选择用）
+        std::map<int, std::shared_ptr<const MxMotionExt::ModalStressBasis>> m_flexStressBases; // bodyId→预计算模态应力/应变基
+        int m_flexGlobalPeakFrame = 0;               // 全程极值所在帧索引
+        double m_flexGlobalPeakTime = 0.0;           // 全程极值所在物理时刻 (s)
+        double m_flexGlobalPeakValue = 0.0;          // 全程绝对极值（保留符号）
+        int m_flexGlobalHotspotNode = -1;            // 全程极值外部节点编号
+        int m_flexDominantModeNum = 0;               // 主导模态阶次
+        double m_flexDominantModePct = 0.0;          // 主导模态动应力参与度 (%)
+        bool m_preserveQuantityOnReload = false;     // 重求解刷新时保留当前应力/应变物理量选择
         std::map<int, QVector<double>> m_flexNodeWeights; //【刚柔耦合】bodyId→节点集总体积权（NX 口径加权拟合用）
         std::map<int, mMotionFlexBridge::FreeModeData> m_flexFreeModes; //【UG 口径】bodyId→自由基模态数据
         double m_flexLegendShownMin = -1.0;          //【刚柔耦合】图例当前显示的本帧色标下限

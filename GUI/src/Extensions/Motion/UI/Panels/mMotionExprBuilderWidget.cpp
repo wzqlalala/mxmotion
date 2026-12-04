@@ -106,12 +106,27 @@ namespace MechMainWindow
         m_edit->setMinimumWidth(60);
         mainLay->addWidget(m_edit);
 
-        // ---- 校验状态 ----
+        // ---- 校验状态 + 输出物理单位（同行左右排布，零额外行高，适配窄停靠栏） ----
+        QHBoxLayout* statusRow = new QHBoxLayout();
+        statusRow->setContentsMargins(0, 0, 0, 0);
+        statusRow->setSpacing(6);
+
         m_lblStatus = new QLabel(QStringLiteral(""));
         m_lblStatus->setWordWrap(true);
         m_lblStatus->setMinimumWidth(0);
         m_lblStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
-        mainLay->addWidget(m_lblStatus);
+        statusRow->addWidget(m_lblStatus, 1);
+
+        m_lblUnit = new QLabel(QStringLiteral(""));
+        m_lblUnit->setObjectName(QStringLiteral("mxExprUnitLabel"));
+        m_lblUnit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_lblUnit->setMinimumWidth(0);
+        m_lblUnit->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Minimum);
+        m_lblUnit->setStyleSheet(QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::labelHex()));
+        m_lblUnit->setVisible(false);
+        statusRow->addWidget(m_lblUnit, 0);
+
+        mainLay->addLayout(statusRow);
 
         // ---- 函数目录行（两行紧凑排布，适配窄参数停靠栏） ----
         m_cmbCategory = new QComboBox();
@@ -193,6 +208,10 @@ namespace MechMainWindow
                 auto* curveWindow = mCurveWindow::getInstance();
                 curveWindow->setPlotTitle(QStringLiteral("表达式预览"));
                 curveWindow->SetAxisTitle(QStringLiteral("时间 t (s)"), true);
+                curveWindow->SetAxisTitle(
+                    m_unit.isEmpty() ? QStringLiteral("函数值")
+                                     : QStringLiteral("函数值 (%1)").arg(m_unit),
+                    false);
                 curveWindow->updateCurve(xs, ys, PlotView::LineChart, expr, true, true);
             }
             emit previewRequested(expr);
@@ -282,6 +301,38 @@ namespace MechMainWindow
             cursor.movePosition(QTextCursor::Left, QTextCursor::MoveAnchor, cursorBackOffset);
         m_edit->setTextCursor(cursor);
         m_edit->setFocus();
+    }
+
+    void mMotionExprBuilderWidget::setUnit(const QString& unit, const QString& varHint)
+    {
+        m_unit = unit.trimmed();
+        m_varHint = varHint.trimmed();
+        refreshUnitDisplay();
+    }
+
+    void mMotionExprBuilderWidget::refreshUnitDisplay()
+    {
+        if (!m_lblUnit)
+            return;
+        if (m_unit.isEmpty()) {
+            m_lblUnit->clear();
+            m_lblUnit->setVisible(false);
+            if (m_edit) {
+                m_edit->setToolTip(QStringLiteral("支持 + - * / ^ ( ) 与内置函数组合，自变量 t 为时间（s）"));
+            }
+            return;
+        }
+        const QString display = m_varHint.isEmpty()
+            ? QStringLiteral("单位: %1").arg(m_unit)
+            : QStringLiteral("单位: %1 (%2)").arg(m_unit, m_varHint);
+        m_lblUnit->setText(display);
+        m_lblUnit->setToolTip(QStringLiteral("表达式输出物理量单位：%1%2")
+            .arg(m_unit, m_varHint.isEmpty() ? QString() : QStringLiteral("；自变量：%1").arg(m_varHint)));
+        m_lblUnit->setVisible(true);
+        if (m_edit) {
+            m_edit->setToolTip(QStringLiteral("输出单位：%1；支持 + - * / ^ ( ) 与内置函数组合（%2）")
+                .arg(m_unit, m_varHint.isEmpty() ? QStringLiteral("t: s") : m_varHint));
+        }
     }
 
     void mMotionExprBuilderWidget::refreshFunctionList()

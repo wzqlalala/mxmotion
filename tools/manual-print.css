@@ -1,36 +1,286 @@
-@page { size: A4; }
-* { box-sizing: border-box; }
+@page {
+  size: A4;
+}
+
+* {
+  box-sizing: border-box;
+}
+
 body {
   margin: 0;
-  color: #21323b;
-  font: 10pt/1.57 "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+  color: #000000;
+  font-family: "Times New Roman", "SimSun", "宋体", serif;
+  font-size: 10.5pt;
+  line-height: 1.55;
+  text-align: justify;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
-h1, h2, h3, h4 { color: #153746; line-height: 1.35; break-after: avoid; }
-h1 { margin: 1mm 0 5mm; font-size: 23pt; font-weight: 700; }
-h2 { margin: 6mm 0 2.6mm; padding-top: 2.6mm; border-top: 1.2pt solid #477e88; font-size: 15.5pt; }
-h3 { margin: 4mm 0 1.8mm; font-size: 12.4pt; color: #175a63; }
-h4 { margin: 3mm 0 1.3mm; font-size: 10.5pt; }
-p { margin: 1.5mm 0 2mm; orphans: 2; widows: 2; }
-ol, ul { margin: 1.5mm 0 2.5mm; padding-left: 2.1em; }
-li { margin: 1mm 0; }
-li > ul, li > ol, li > p { margin: .6mm 0; }
-hr { display: none; }
-a { color: #155f72; text-decoration: underline; text-decoration-color: #a4c5cc; text-underline-offset: .14em; }
-table { width: 100%; border-collapse: collapse; margin: 2.5mm 0 3.3mm; font-size: 9.05pt; line-height: 1.46; }
-thead { display: table-header-group; }
-thead th { background: #e6eff2; color: #1e4553; text-align: left; border-top: 1pt solid #83a3ad; }
-td, th { padding: 1.35mm 1.65mm; border-bottom: .5pt solid #c4d1d6; vertical-align: top; }
-tr, figure, pre, blockquote { break-inside: avoid; }
-table, p, li, h2, h3, h4 { overflow-wrap: anywhere; }
-code { font: .91em/1.42 Consolas, "Microsoft YaHei", monospace; color: #234e5f; }
-pre { margin: 2.8mm 0; padding: 2.4mm 3mm; background: #f1f5f6; border-left: 2pt solid #9bb4bd; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.35; }
-blockquote { margin: 2mm 0; padding: 1mm 3mm; border-left: 2pt solid #8db3ba; background: #f4f8f8; }
-figure { margin: 3.3mm 0; }
-figure img { display: block; width: 100%; max-height: 105mm; object-fit: contain; }
-figcaption { margin-top: 1.5mm; text-align: left; font-size: 8.6pt; color: #435963; }
-figcaption em { font-style: normal; }
-img { max-width: 100%; }
-.contents a { text-decoration: none; }
-.contents .folio { float: right; font-variant-numeric: tabular-nums; color: #406470; margin-left: 2mm; }
+
+/* 封面页已完整展示文档标题，正文隐藏一级 Markdown 标题以避免重复 */
+h1.cover-hidden {
+  display: none;
+}
+
+h1, h2, h3, h4, h5 {
+  color: #000000;
+  font-family: "Times New Roman", "SimHei", "黑体", sans-serif;
+  font-weight: 700;
+  line-height: 1.38;
+  text-align: left;
+  break-after: avoid;
+}
+
+h2 {
+  margin: 0 0 5mm;
+  padding: 0;
+  border: none;
+  font-size: 15pt;
+  text-align: center;
+  break-before: page;
+}
+
+h2.no-page-break {
+  break-before: auto;
+  margin-top: 2mm;
+}
+
+h3 {
+  margin: 5mm 0 2.2mm;
+  font-size: 12.5pt;
+}
+
+h4 {
+  margin: 3.6mm 0 1.6mm;
+  font-size: 11pt;
+}
+
+h5 {
+  margin: 2.8mm 0 1.2mm;
+  font-size: 10.5pt;
+}
+
+p {
+  margin: 1.4mm 0 2mm;
+  color: #000000;
+  orphans: 2;
+  widows: 2;
+}
+
+strong, b {
+  font-family: "Times New Roman", "SimHei", "黑体", sans-serif;
+  font-weight: 700;
+  color: #000000;
+}
+
+ol, ul {
+  margin: 1.5mm 0 2.4mm;
+  padding-left: 2em;
+  color: #000000;
+}
+
+li {
+  margin: 0.9mm 0;
+}
+
+li > ul, li > ol, li > p {
+  margin: 0.6mm 0;
+}
+
+hr {
+  display: none;
+}
+
+a {
+  color: #000000;
+  text-decoration: none;
+}
+
+/* 正文内交互链接保留极细黑色点线提示，不引入彩色干扰 */
+p a[href], li a[href], td a[href] {
+  border-bottom: 0.4pt dotted #444444;
+}
+
+.contents a[href] {
+  border-bottom: none;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 2.6mm 0 3.4mm;
+  font-family: "Times New Roman", "SimSun", "宋体", serif;
+  font-size: 9.2pt;
+  line-height: 1.45;
+  color: #000000;
+  text-align: left;
+}
+
+thead {
+  display: table-header-group;
+}
+
+thead th {
+  background: #f2f2f2;
+  color: #000000;
+  font-family: "Times New Roman", "SimHei", "黑体", sans-serif;
+  font-weight: 700;
+  text-align: center;
+  border: 0.5pt solid #000000;
+}
+
+td, th {
+  padding: 1.4mm 1.8mm;
+  border: 0.5pt solid #000000;
+  vertical-align: middle;
+  color: #000000;
+}
+
+tr, figure, pre, blockquote {
+  break-inside: avoid;
+}
+
+table, p, li, h2, h3, h4, h5 {
+  overflow-wrap: anywhere;
+}
+
+code {
+  font-family: Consolas, "Times New Roman", "SimSun", monospace;
+  font-size: 0.92em;
+  line-height: 1.4;
+  color: #000000;
+  background: #f5f5f5;
+  padding: 0.15mm 0.8mm;
+}
+
+pre {
+  margin: 2.6mm 0;
+  padding: 2.4mm 3mm;
+  background: #f7f7f7;
+  border: 0.5pt solid #777777;
+  color: #000000;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.38;
+}
+
+pre code {
+  background: transparent;
+  padding: 0;
+}
+
+blockquote {
+  margin: 2.2mm 0;
+  padding: 1.4mm 3mm;
+  border-left: 2pt solid #000000;
+  background: #f7f7f7;
+  color: #000000;
+}
+
+figure {
+  margin: 3.4mm 0 4mm;
+  text-align: center;
+}
+
+figure img {
+  display: block;
+  margin: 0 auto;
+  width: auto;
+  max-width: 100%;
+  max-height: 108mm;
+  object-fit: contain;
+  border: 0.4pt solid #cccccc;
+}
+
+figcaption {
+  margin-top: 1.6mm;
+  text-align: center;
+  font-family: "Times New Roman", "SimSun", "宋体", serif;
+  font-size: 9.5pt;
+  color: #000000;
+  line-height: 1.4;
+}
+
+figcaption em {
+  font-style: normal;
+}
+
+p.table-caption {
+  margin: 2.4mm 0 1.2mm;
+  text-align: center;
+  font-family: "Times New Roman", "SimSun", "宋体", serif;
+  font-size: 9.5pt;
+  font-weight: 700;
+  color: #000000;
+  break-after: avoid;
+}
+
+img {
+  max-width: 100%;
+}
+
+/* 目录样式：纯黑排版，右侧对齐 Times New Roman 页码 */
+.contents {
+  list-style: none;
+  padding-left: 0;
+  margin: 2mm 0 3mm;
+}
+
+.contents > li {
+  margin: 1.4mm 0;
+  font-family: "Times New Roman", "SimHei", "黑体", sans-serif;
+  font-size: 10.5pt;
+  font-weight: 700;
+  color: #000000;
+}
+
+.contents ul {
+  list-style: none;
+  padding-left: 1.6em;
+  margin: 0.6mm 0 1mm;
+}
+
+.contents ul > li {
+  margin: 0.7mm 0;
+  font-family: "Times New Roman", "SimSun", "宋体", serif;
+  font-size: 10pt;
+  font-weight: 400;
+  color: #000000;
+}
+
+.contents a {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  color: #000000;
+  text-decoration: none;
+}
+
+.contents a .toc-title {
+  flex: 0 1 auto;
+}
+
+.contents a .toc-dots {
+  flex: 1 1 auto;
+  border-bottom: 0.5pt dotted #555555;
+  margin: 0 2mm;
+  min-width: 6mm;
+  height: 0.8em;
+}
+
+.contents .folio {
+  flex: 0 0 auto;
+  font-family: "Times New Roman", serif;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: #000000;
+  margin-left: 0;
+}
+
+/* 修订历史表格紧凑居中 */
+.revision-table td:nth-child(1),
+.revision-table td:nth-child(2),
+.revision-table td:nth-child(3) {
+  text-align: center;
+  white-space: nowrap;
+}

@@ -1,7 +1,11 @@
+#pragma execution_character_set("utf-8")
+
 #include "mMotionResultQueryService.h"
 #include "MotionModelStore.h"
 #include "MotionWorkbenchSignals.h"
 #include "mMotionRefMap.h"
+#include "mViewportModelManager.h"
+#include "mViewportModel.h"
 
 #include "mMotionSensorEvaluator.h"
 #include "mMotionBodySensor.h"
@@ -223,6 +227,9 @@ namespace MechMainWindow
         const MechMotionData::mMotionResultData* result,
         const MechMotionData::mMotionCurveRequest& request)
     {
+        if (isVirtualStrainGaugeRequest(request))
+            return getFlexStrainGaugeSeries(result, request);
+
         ResultSeries series;
         if (!result || request.m_sourceId < 0)
             return series;
@@ -850,5 +857,198 @@ namespace MechMainWindow
         matrix.setToIdentity();
         matrix.translate(position);
         matrix.rotate(rotation);
+    }
+
+    bool mMotionResultQueryService::isVirtualStrainGaugeRequest(
+        const MechMotionData::mMotionCurveRequest& request)
+    {
+        return request.isNativeChannel() &&
+               request.m_nativeSource.compare(QLatin1String(kVirtualStrainGaugeSource), Qt::CaseInsensitive) == 0;
+    }
+
+    mMotionResultQueryService::ResultSeries mMotionResultQueryService::getFlexStrainGaugeSeries(
+        const MechMotionData::mMotionResultData* result,
+        int bodyId,
+        int nodeIdxOrAutoPeak,
+        MxMotionExt::FlexDynamicQuantity quantity,
+        MxMotionExt::FlexVirtualGaugeSummary* outSummary,
+        ModelData::mModelData* modelData,
+        int scenarioId)
+    {
+        ResultSeries series;
+        if (outSummary)
+            *outSummary = MxMotionExt::FlexVirtualGaugeSummary{};
+        if (!result || result->m_flexBodies.isEmpty() || !MxMotionExt::isStressOrStrainQuantity(quantity))
+            return series;
+
+        const MechMotionData::mMotionFlexBodyData* targetFlex = nullptr;
+        for (const auto& fb : result->m_flexBodies)
+        {
+            if (fb.m_bodyId == bodyId)
+            {
+                targetFlex = &fb;
+                break;
+            }
+        }
+        if (!targetFlex && bodyId < 0 && !result->m_flexBodies.isEmpty())
+            targetFlex = &result->m_flexBodies.front();
+        if (!targetFlex)
+            return series;
+
+        ModelData::mModelData* md = modelData;
+        if (!md && getCVM)
+            md = getCVM->getModelData();
+
+        const auto basis = MxMotionExt::getOrBuildModalStressBasis(result, *targetFlex, md, scenarioId);
+        if (!basis || !basis->isReady())
+            return series;
+
+        if (!basis->evaluateVirtualGaugeHistory(*targetFlex, nodeIdxOrAutoPeak, quantity, series.times, series.values, outSummary))
+            return ResultSeries{};
+        return series;
+    }
+
+    mMotionResultQueryService::ResultSeries mMotionResultQueryService::getFlexStrainGaugeSeries(
+        const MechMotionData::mMotionResultData* result,
+        const MechMotionData::mMotionCurveRequest& request,
+        MxMotionExt::FlexVirtualGaugeSummary* outSummary,
+        ModelData::mModelData* modelData,
+        int scenarioId)
+    {
+        if (!isVirtualStrainGaugeRequest(request))
+            return ResultSeries{};
+        bool ok = false;
+        const auto qty = MxMotionExt::flexQuantityFromKey(request.m_nativeVariable, &ok);
+        if (!ok || !MxMotionExt::isStressOrStrainQuantity(qty))
+            return ResultSeries{};
+        return getFlexStrainGaugeSeries(
+            result,
+            request.m_sourceId,
+            request.m_nativeComponent,
+            qty,
+            outSummary,
+            modelData,
+            scenarioId);
+    }
+
+    int mMotionResultQueryService::findNearestFlexNode(
+        const MechMotionData::mMotionResultData* result,
+        int bodyId,
+        const QVector3D& pickedPointMm,
+        ModelData::mModelData* modelData,
+        int scenarioId)
+    {
+        if (!result || result->m_flexBodies.isEmpty())
+            return -1;
+        if (!std::isfinite(pickedPointMm.x()) || !std::isfinite(pickedPointMm.y()) || !std::isfinite(pickedPointMm.z()))
+            return -1;
+
+        const MechMotionData::mMotionFlexBodyData* targetFlex = nullptr;
+        for (const auto& fb : result->m_flexBodies)
+        {
+            if (fb.m_bodyId == bodyId)
+            {
+                targetFlex = &fb;
+                break;
+            }
+        }
+        if (!targetFlex)
+            return -1;
+
+        ModelData::mModelData* md = modelData;
+        if (!md && getCVM)
+            md = getCVM->getModelData();
+
+        if (const auto basis = MxMotionExt::getOrBuildModalStressBasis(result, *targetFlex, md, scenarioId))
+            return basis->findNearestNode(pickedPointMm, true);
+
+        const int nNodes = targetFlex->m_nodeX0.size() / 3;
+        int bestIdx = -1;
+        double bestD2 = std::numeric_limits<double>::infinity();
+        for (int i = 0; i < nNodes; ++i)
+        {
+            const double dx = targetFlex->m_nodeX0[3 * i] - pickedPointMm.x();
+            const double dy = targetFlex->m_nodeX0[3 * i + 1] - pickedPointMm.y();
+            const double dz = targetFlex->m_nodeX0[3 * i + 2] - pickedPointMm.z();
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < bestD2)
+            {
+                bestD2 = d2;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    bool mMotionResultQueryService::getFlexNodeWorldPosition(
+        const MechMotionData::mMotionResultData* result,
+        int bodyId,
+        int nodeIdx,
+        double time,
+        QVector3D& outWorldPos)
+    {
+        outWorldPos = QVector3D();
+        if (!result || nodeIdx < 0)
+            return false;
+
+        const MechMotionData::mMotionFlexBodyData* fbPtr = nullptr;
+        for (const auto& fb : result->m_flexBodies)
+        {
+            if (fb.m_bodyId == bodyId)
+            {
+                fbPtr = &fb;
+                break;
+            }
+        }
+        if (!fbPtr)
+            return false;
+
+        const auto& fb = *fbPtr;
+        const int nNodes = fb.m_nodeX0.size() / 3;
+        if (nodeIdx >= nNodes || fb.m_frames.isEmpty())
+            return false;
+
+        auto it = std::lower_bound(
+            fb.m_frames.cbegin(), fb.m_frames.cend(), time,
+            [](const MechMotionData::mMotionFlexFrame& lhs, double t) { return lhs.m_time < t; });
+        int f1 = 0, f2 = 0;
+        double alpha = 0.0;
+        if (it == fb.m_frames.cbegin())
+        {
+            f1 = f2 = 0;
+        }
+        else if (it == fb.m_frames.cend())
+        {
+            f1 = f2 = fb.m_frames.size() - 1;
+        }
+        else
+        {
+            f2 = static_cast<int>(std::distance(fb.m_frames.cbegin(), it));
+            f1 = f2 - 1;
+            const double dt = fb.m_frames[f2].m_time - fb.m_frames[f1].m_time;
+            alpha = (dt > 1e-12) ? std::clamp((time - fb.m_frames[f1].m_time) / dt, 0.0, 1.0) : 0.0;
+        }
+
+        const auto& frame1 = fb.m_frames[f1];
+        const auto& frame2 = fb.m_frames[f2];
+        if (frame1.m_nodePositions.size() == 3 * nNodes && frame2.m_nodePositions.size() == 3 * nNodes)
+        {
+            const QVector3D p1(
+                static_cast<float>(frame1.m_nodePositions[3 * nodeIdx]),
+                static_cast<float>(frame1.m_nodePositions[3 * nodeIdx + 1]),
+                static_cast<float>(frame1.m_nodePositions[3 * nodeIdx + 2]));
+            const QVector3D p2(
+                static_cast<float>(frame2.m_nodePositions[3 * nodeIdx]),
+                static_cast<float>(frame2.m_nodePositions[3 * nodeIdx + 1]),
+                static_cast<float>(frame2.m_nodePositions[3 * nodeIdx + 2]));
+            outWorldPos = p1 * static_cast<float>(1.0 - alpha) + p2 * static_cast<float>(alpha);
+            return true;
+        }
+
+        outWorldPos = QVector3D(
+            static_cast<float>(fb.m_nodeX0[3 * nodeIdx]),
+            static_cast<float>(fb.m_nodeX0[3 * nodeIdx + 1]),
+            static_cast<float>(fb.m_nodeX0[3 * nodeIdx + 2]));
+        return true;
     }
 }

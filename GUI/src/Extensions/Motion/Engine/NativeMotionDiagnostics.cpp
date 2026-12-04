@@ -63,7 +63,8 @@ QString detectDocumentAutoInertiaConvention(const NativeMotionDocument& document
     for (const auto& entry : document.collection("bodies")) {
         const auto b = entry.toObject();
         if (b.value("isFixed").toBool(false)) continue;
-        if (b.value("inertiaConvention").toString("auto") != QLatin1String("auto")) continue;
+        const QString rawConvVal = b.value("inertiaConvention").toString("auto").trimmed();
+        if (!rawConvVal.isEmpty() && rawConvVal != QLatin1String("auto")) continue;
         const auto arr = b.value("inertia").toArray();
         if (arr.size() != 6) continue;
         const double ixx = arr[0].toDouble(NAN), iyy = arr[1].toDouble(NAN), izz = arr[2].toDouble(NAN);
@@ -103,15 +104,16 @@ bool checkBodyInertia(const QJsonObject& body, const QString& autoDocConv, QStri
             return false;
         }
     }
-    QString conv = body.value("inertiaConvention").toString("auto");
-    if (conv == QLatin1String("auto")) {
-        conv = autoDocConv;
-        if (conv != QLatin1String("products")
-            && !isValidDiagInertiaTensor(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], 1e-6)
-            && isValidDiagInertiaTensor(vals[0], vals[1], vals[2], -vals[3], -vals[4], -vals[5], 1e-6)) {
-            conv = QStringLiteral("products");
-        }
-    }
+    QString rawConv = body.value("inertiaConvention").toString("auto").trimmed();
+    if (rawConv.isEmpty())
+        rawConv = QStringLiteral("auto");
+    QString conv = (rawConv == QLatin1String("auto")) ? autoDocConv : rawConv;
+    const bool okAsTensor = isValidDiagInertiaTensor(vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], 1e-6);
+    const bool okAsProducts = isValidDiagInertiaTensor(vals[0], vals[1], vals[2], -vals[3], -vals[4], -vals[5], 1e-6);
+    if (conv != QLatin1String("products") && !okAsTensor && okAsProducts)
+        conv = QStringLiteral("products");
+    else if (conv == QLatin1String("products") && !okAsProducts && okAsTensor)
+        conv = QStringLiteral("tensor");
     const double sign = conv == QLatin1String("products") ? -1.0 : 1.0;
     Eigen::Matrix3d J;
     J << vals[0], sign * vals[3], sign * vals[4],
