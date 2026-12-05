@@ -11,6 +11,10 @@
 #include "mMotionDataInStream.h"
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
+#ifndef MX_MOTION_OCC_COMPAT
+#include "mxr/view/CCSMRendWidget.h"
+#include "mxr/view/CCSMPreRender.h"
+#endif
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -418,8 +422,26 @@ namespace MxMotionExt
 
     QByteArray MotionModelStore::serializeModel(int modelID) const
     {
+        const bool onMainThread = (!qApp || QThread::currentThread() == qApp->thread());
+        ModelData::mModelData* modelDataPtr = nullptr;
+        if (auto* vmm = MechPreData::mViewportModelManager::getInstance()) {
+            if (auto* vm = vmm->getViewportModel(modelID))
+                modelDataPtr = vm->getModelData();
+        }
+
         const auto* rec = findRecord(modelID);
-        if (!rec || !rec->hasAnyData())
+        const bool hasMotionEntities = (rec && rec->hasAnyData());
+        bool hasCadTransforms = rec
+            && !rec->extDoc.root.value(QStringLiteral("motionData")).toObject()
+                    .value(QStringLiteral("cadPartWorldTransforms")).toArray().isEmpty();
+        if (!hasMotionEntities && !hasCadTransforms && onMainThread && modelDataPtr) {
+            auto& ensuredRec = const_cast<MotionModelStore*>(this)->record(modelID);
+            if (captureCadAssemblyTransforms(modelDataPtr, ensuredRec)) {
+                rec = &ensuredRec;
+                hasCadTransforms = true;
+            }
+        }
+        if (!rec || (!hasMotionEntities && !hasCadTransforms))
             return {};
 
         auto* mutableRec = const_cast<MotionModelRecord*>(rec);
@@ -428,21 +450,15 @@ namespace MxMotionExt
             mxcaeWritePath = ioMgr->getWriteMxcaeFileName().trimmed();
 
         // 注意：mOMxCaeFile 在后台写线程执行，仅在主线程才调用 GeoEngine 刷新几何签名，后台写线程直接使用主线程已维护好的 extDoc
-        const bool onMainThread = (!qApp || QThread::currentThread() == qApp->thread());
-        ModelData::mModelData* modelDataPtr = nullptr;
-        if (auto* vmm = MechPreData::mViewportModelManager::getInstance()) {
-            if (auto* vm = vmm->getViewportModel(modelID)) {
-                modelDataPtr = vm->getModelData();
-                if (modelDataPtr && onMainThread)
-                    syncRecordToDocument(modelDataPtr, *mutableRec);
-                if (mxcaeWritePath.isEmpty() && !vm->getMxcaePath().trimmed().isEmpty()) {
-                    // 仅当由 mOMxCaeFile 写盘时 mxcaeWritePath 非空；内存撤销快照与复制模型时 mxcaeWritePath 为空
-                }
-            }
+        if (modelDataPtr && onMainThread) {
+            if (hasMotionEntities)
+                syncRecordToDocument(modelDataPtr, *mutableRec);
+            else
+                captureCadAssemblyTransforms(modelDataPtr, *mutableRec);
         }
 
         const bool writingMxcaeToDisk = !mxcaeWritePath.isEmpty();
-        if (writingMxcaeToDisk)
+        if (writingMxcaeToDisk && hasMotionEntities)
         {
             mutableRec->lastProjectOrJsonPath = mxcaeWritePath;
             const QString companionJsonPath = MotionResultArchive::companionMotionJsonPath(mxcaeWritePath);
@@ -490,7 +506,7 @@ namespace MxMotionExt
         out << rec->extDoc.baseDirectory;
         out << rec->embeddedAssets;
 
-        if (writingMxcaeToDisk)
+        if (writingMxcaeToDisk && hasMotionEntities)
         {
             // 1) 自动同步同目录自描述伴生运动模型备份 (*.motion.json)，抵御未来底座几何/装配树升级导致 .mxcae 二进制不兼容
             const QString companionJson = MotionResultArchive::companionMotionJsonPath(mxcaeWritePath);
@@ -619,7 +635,28 @@ namespace MxMotionExt
             vm->setMxcaePath(path);
 
         if (md)
+        {
+            bool partTableChanged = false;
+            const bool restoredPose = restoreCadAssemblyTransforms(md, *rec, &partTableChanged);
             reconcileAssemblyPartBindings(md, *rec);
+#ifndef MX_MOTION_OCC_COMPAT
+            if (vm && vm->getPreRenderWidget() && vm->getPreRenderWidget()->getPreRender())
+            {
+                auto preRender = vm->getPreRenderWidget()->getPreRender();
+                if (auto* meshData = md->getMeshData())
+                {
+                    for (int pid : meshData->getAllPartIds())
+                        preRender->setModelMat(pid, glm::mat4(1.0f));
+                    preRender->updateModelMatrix();
+                }
+                if (restoredPose || partTableChanged)
+                    vm->updateAllModelOperate();
+            }
+#else
+            Q_UNUSED(restoredPose);
+            Q_UNUSED(partTableChanged);
+#endif
+        }
 
         if (path.isEmpty())
             return false;

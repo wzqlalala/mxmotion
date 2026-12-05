@@ -17,6 +17,7 @@
 #include "mMotionJointSymbolHelper.h"
 #include "mMotionPanelColors.h"
 #include "mMotionRefMap.h"
+#include "mMotionSurfaceAxisResolver.h"
 #include "mPanelHostProvider.h"
 
 #include "mGeoEngineData.h"
@@ -134,136 +135,38 @@ namespace MechMainWindow
             {
             }
 
-            const EventDispatcher::mGeoObjectRef faceRef(GeoNeutralData::GN_ShapeType::Face, faceId);
-            QVector3D faceCentroid(0.0f, 0.0f, 0.0f);
-            bool hasCentroid = false;
             try
             {
-                const auto ft = geo.faceTessellation(faceRef, 0.15);
-                if (ft.ok && !ft.points.empty())
+                auto calc = geo.geoCalculate();
+                const auto rev = resolveWorldRevoluteFace(faceId, geo, calc);
+                feat.surfType = rev.surfaceType;
+                if (rev.valid)
                 {
-                    double sx = 0.0, sy = 0.0, sz = 0.0;
-                    for (const auto& p : ft.points)
-                    {
-                        sx += p.x();
-                        sy += p.y();
-                        sz += p.z();
-                    }
-                    const double invN = 1.0 / static_cast<double>(ft.points.size());
-                    faceCentroid = QVector3D(static_cast<float>(sx * invN),
-                                            static_cast<float>(sy * invN),
-                                            static_cast<float>(sz * invN));
-                    hasCentroid = true;
-                }
-            }
-            catch (...)
-            {
-            }
-
-            try
-            {
-                feat.surfType = geo.surfaceType(faceRef);
-                if (feat.surfType == EventDispatcher::mGeoSurfaceType::Cylinder)
-                {
-                    const auto cyl = geo.cylinderParams(faceRef);
-                    if (cyl.ok)
-                    {
-                        QVector3D ax(static_cast<float>(cyl.axisDirection.dx()),
-                                     static_cast<float>(cyl.axisDirection.dy()),
-                                     static_cast<float>(cyl.axisDirection.dz()));
-                        if (ax.lengthSquared() > 1e-12f)
-                            ax.normalize();
-                        else
-                            ax = QVector3D(0.0f, 0.0f, 1.0f);
-
-                        QVector3D axisLoc(static_cast<float>(cyl.axisLocation.x()),
-                                          static_cast<float>(cyl.axisLocation.y()),
-                                          static_cast<float>(cyl.axisLocation.z()));
-                        if (hasCentroid)
-                        {
-                            const float proj = QVector3D::dotProduct(faceCentroid - axisLoc, ax);
-                            axisLoc = axisLoc + ax * proj;
-                        }
-                        feat.origin = axisLoc;
-                        feat.axis = ax;
-                        feat.valid = true;
-                        feat.desc = QStringLiteral("圆柱孔/销轴面 (R=%1 mm)").arg(cyl.radius, 0, 'f', 2);
-                        return feat;
-                    }
-                }
-                else if (feat.surfType == EventDispatcher::mGeoSurfaceType::Cone)
-                {
-                    const auto cone = geo.coneParams(faceRef);
-                    if (cone.ok)
-                    {
-                        QVector3D ax(static_cast<float>(cone.axisDirection.dx()),
-                                     static_cast<float>(cone.axisDirection.dy()),
-                                     static_cast<float>(cone.axisDirection.dz()));
-                        if (ax.lengthSquared() > 1e-12f)
-                            ax.normalize();
-                        else
-                            ax = QVector3D(0.0f, 0.0f, 1.0f);
-                        QVector3D axisLoc(static_cast<float>(cone.axisLocation.x()),
-                                          static_cast<float>(cone.axisLocation.y()),
-                                          static_cast<float>(cone.axisLocation.z()));
-                        if (hasCentroid)
-                            axisLoc = axisLoc + ax * QVector3D::dotProduct(faceCentroid - axisLoc, ax);
-                        feat.origin = axisLoc;
-                        feat.axis = ax;
-                        feat.valid = true;
+                    feat.origin = rev.origin;
+                    feat.axis = rev.axis.lengthSquared() > 1e-12f
+                        ? rev.axis.normalized()
+                        : QVector3D(0.0f, 0.0f, 1.0f);
+                    feat.valid = true;
+                    if (rev.surfaceType == EventDispatcher::mGeoSurfaceType::Cylinder)
+                        feat.desc = QStringLiteral("圆柱孔/销轴面 (R=%1 mm)").arg(rev.radius, 0, 'f', 2);
+                    else if (rev.surfaceType == EventDispatcher::mGeoSurfaceType::Cone)
                         feat.desc = QStringLiteral("圆锥同轴面");
-                        return feat;
-                    }
-                }
-                else if (feat.surfType == EventDispatcher::mGeoSurfaceType::Sphere)
-                {
-                    const auto sph = geo.sphereParams(faceRef);
-                    if (sph.ok)
-                    {
-                        feat.origin = QVector3D(static_cast<float>(sph.center.x()),
-                                                static_cast<float>(sph.center.y()),
-                                                static_cast<float>(sph.center.z()));
-                        feat.axis = QVector3D(0.0f, 0.0f, 1.0f);
-                        feat.valid = true;
-                        feat.desc = QStringLiteral("球头/球窝面 (R=%1 mm)").arg(sph.radius, 0, 'f', 2);
-                        return feat;
-                    }
-                }
-                else if (feat.surfType == EventDispatcher::mGeoSurfaceType::Plane)
-                {
-                    const auto pln = geo.planeParams(faceRef);
-                    if (pln.ok)
-                    {
-                        QVector3D nrm(static_cast<float>(pln.normal.dx()),
-                                      static_cast<float>(pln.normal.dy()),
-                                      static_cast<float>(pln.normal.dz()));
-                        if (nrm.lengthSquared() > 1e-12f)
-                            nrm.normalize();
-                        else
-                            nrm = QVector3D(0.0f, 0.0f, 1.0f);
-                        feat.origin = hasCentroid
-                                          ? faceCentroid
-                                          : QVector3D(static_cast<float>(pln.location.x()),
-                                                      static_cast<float>(pln.location.y()),
-                                                      static_cast<float>(pln.location.z()));
-                        feat.axis = nrm;
-                        feat.valid = true;
+                    else if (rev.surfaceType == EventDispatcher::mGeoSurfaceType::Torus
+                             || rev.surfaceType == EventDispatcher::mGeoSurfaceType::Revolution)
+                        feat.desc = QStringLiteral("回转同轴面");
+                    else if (rev.surfaceType == EventDispatcher::mGeoSurfaceType::Sphere)
+                        feat.desc = QStringLiteral("球头/球窝面 (R=%1 mm)").arg(rev.radius, 0, 'f', 2);
+                    else if (rev.surfaceType == EventDispatcher::mGeoSurfaceType::Plane)
                         feat.desc = QStringLiteral("导向/贴合平面");
-                        return feat;
-                    }
+                    else
+                        feat.desc = QStringLiteral("自由曲面特征");
+                    return feat;
                 }
             }
             catch (...)
             {
             }
 
-            if (hasCentroid)
-            {
-                feat.origin = faceCentroid;
-                feat.axis = QVector3D(0.0f, 0.0f, 1.0f);
-                feat.valid = true;
-                feat.desc = QStringLiteral("自由曲面特征");
-            }
             return feat;
         }
     } // namespace

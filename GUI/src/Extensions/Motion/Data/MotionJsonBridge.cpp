@@ -2,9 +2,13 @@
 #include "mIMotionJsonFile.h"
 #include "mOMotionJsonFile.h"
 #include "mMeshData.h"
+#include "mGeoManager.h"
+#include "mGeoPartManager.h"
+#include "mGeoNeutralDataManager.h"
 #include "mGeoEngineData.h"
 #include "mGeoEngineHandle.h"
 #include "mGeoEngineServices.h"
+#include "mGlobalSignals.h"
 
 #include "mMotionVectorForce.h"
 #include "mMotionScalarForce.h"
@@ -13,13 +17,21 @@
 #include "mMotionThreePointTorque.h"
 
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
 #include <QVector3D>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 
 using namespace MxFunctions;
 using namespace MechMotionData;
@@ -33,6 +45,789 @@ namespace MxMotionExt
         const QStringList kHydraulicNames{"ValveControl", "PumpControl", "Custom"};
         const QStringList kAlgorithmNames{"PPO", "SAC", "DDPG", "TD3", "A3C"};
         const QStringList kEnvironmentNames{"Motion", "Trajectory", "Force", "Hybrid"};
+
+        using Mat4d = std::array<double, 16>;
+
+        Mat4d identityMat4d()
+        {
+            return {1.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0,
+                    0.0, 0.0, 0.0, 1.0};
+        }
+
+        Mat4d normalizeOrIdentityMat4d(const Mat4d& m)
+        {
+            double maxAbs = 0.0;
+            for (double v : m) {
+                if (!std::isfinite(v))
+                    return identityMat4d();
+                maxAbs = std::max(maxAbs, std::abs(v));
+            }
+            if (maxAbs < 1e-14)
+                return identityMat4d();
+            const double rotNormSq = m[0] * m[0] + m[1] * m[1] + m[2] * m[2]
+                                   + m[4] * m[4] + m[5] * m[5] + m[6] * m[6]
+                                   + m[8] * m[8] + m[9] * m[9] + m[10] * m[10];
+            if (rotNormSq < 1e-14)
+                return identityMat4d();
+            return m;
+        }
+
+        bool isIdentityMat4d(const Mat4d& raw, double tol = 1e-7)
+        {
+            const Mat4d m = normalizeOrIdentityMat4d(raw);
+            const Mat4d id = identityMat4d();
+            for (size_t i = 0; i < 16; ++i) {
+                if (std::abs(m[i] - id[i]) > tol)
+                    return false;
+            }
+            return true;
+        }
+
+        double maxAbsDiffMat4d(const Mat4d& aRaw, const Mat4d& bRaw)
+        {
+            const Mat4d a = normalizeOrIdentityMat4d(aRaw);
+            const Mat4d b = normalizeOrIdentityMat4d(bRaw);
+            double d = 0.0;
+            for (size_t i = 0; i < 16; ++i)
+                d = std::max(d, std::abs(a[i] - b[i]));
+            return d;
+        }
+
+        Mat4d mulMat4d(const Mat4d& a, const Mat4d& b)
+        {
+            Mat4d out{};
+            for (int r = 0; r < 4; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    out[r * 4 + c] = a[r * 4 + 0] * b[0 * 4 + c]
+                                   + a[r * 4 + 1] * b[1 * 4 + c]
+                                   + a[r * 4 + 2] * b[2 * 4 + c]
+                                   + a[r * 4 + 3] * b[3 * 4 + c];
+                }
+            }
+            return out;
+        }
+
+        Mat4d invertRigidOrAffineMat4d(const Mat4d& raw)
+        {
+            const Mat4d m = normalizeOrIdentityMat4d(raw);
+            const double a00 = m[0], a01 = m[1], a02 = m[2];
+            const double a10 = m[4], a11 = m[5], a12 = m[6];
+            const double a20 = m[8], a21 = m[9], a22 = m[10];
+
+            const double c00 =  (a11 * a22 - a12 * a21);
+            const double c01 = -(a10 * a22 - a12 * a20);
+            const double c02 =  (a10 * a21 - a11 * a20);
+            const double det = a00 * c00 + a01 * c01 + a02 * c02;
+            if (std::abs(det) < 1e-15 || !std::isfinite(det))
+                return identityMat4d();
+
+            const double invDet = 1.0 / det;
+            Mat4d inv = identityMat4d();
+            inv[0] = c00 * invDet;
+            inv[1] = -(a01 * a22 - a02 * a21) * invDet;
+            inv[2] =  (a01 * a12 - a02 * a11) * invDet;
+
+            inv[4] = c01 * invDet;
+            inv[5] =  (a00 * a22 - a02 * a20) * invDet;
+            inv[6] = -(a00 * a12 - a02 * a10) * invDet;
+
+            inv[8] = c02 * invDet;
+            inv[9] = -(a00 * a21 - a01 * a20) * invDet;
+            inv[10] = (a00 * a11 - a01 * a10) * invDet;
+
+            const double tx = m[3], ty = m[7], tz = m[11];
+            inv[3]  = -(inv[0] * tx + inv[1] * ty + inv[2]  * tz);
+            inv[7]  = -(inv[4] * tx + inv[5] * ty + inv[6]  * tz);
+            inv[11] = -(inv[8] * tx + inv[9] * ty + inv[10] * tz);
+            return inv;
+        }
+
+        Mat4d computeGnPartWorldTransform(const GeoNeutralData::mGeoNeutralDataManager& dataMgr, int partId)
+        {
+            const GeoNeutralData::GN_Part* part = dataMgr.findPart(partId);
+            if (!part)
+                return identityMat4d();
+            Mat4d world = normalizeOrIdentityMat4d(part->localTransform().matrix());
+            QSet<int> visited;
+            visited.insert(partId);
+            const GeoNeutralData::GN_Part* cur = part;
+            while (cur && !cur->parentId().empty()) {
+                const int pId = cur->parentId().front();
+                if (pId <= 0 || visited.contains(pId))
+                    break;
+                visited.insert(pId);
+                const GeoNeutralData::GN_Part* parentPart = dataMgr.findPart(pId);
+                if (!parentPart)
+                    break;
+                world = mulMat4d(normalizeOrIdentityMat4d(parentPart->localTransform().matrix()), world);
+                cur = parentPart;
+            }
+            return world;
+        }
+
+        Mat4d computeGnPartParentWorldTransform(const GeoNeutralData::mGeoNeutralDataManager& dataMgr, int partId)
+        {
+            const GeoNeutralData::GN_Part* part = dataMgr.findPart(partId);
+            if (!part || part->parentId().empty())
+                return identityMat4d();
+            const int pId = part->parentId().front();
+            return (pId > 0) ? computeGnPartWorldTransform(dataMgr, pId) : identityMat4d();
+        }
+
+        bool computeDiscretePartBBox(const GeoNeutralData::GN_Part& part,
+                                     QVector3D& outCenter,
+                                     QVector3D& outSpan,
+                                     const Mat4d* optionalOverlay = nullptr)
+        {
+            const auto& pts = part.getGeoDiscreteData().globalPoints;
+            if (pts.size() < 2)
+                return false;
+            float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+            float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+            int validCount = 0;
+            for (const auto& kv : pts) {
+                double x = kv.second.x();
+                double y = kv.second.y();
+                double z = kv.second.z();
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+                    continue;
+                if (optionalOverlay) {
+                    const Mat4d& m = *optionalOverlay;
+                    const double nx = m[0] * x + m[1] * y + m[2]  * z + m[3];
+                    const double ny = m[4] * x + m[5] * y + m[6]  * z + m[7];
+                    const double nz = m[8] * x + m[9] * y + m[10] * z + m[11];
+                    x = nx; y = ny; z = nz;
+                }
+                minX = std::min(minX, float(x)); maxX = std::max(maxX, float(x));
+                minY = std::min(minY, float(y)); maxY = std::max(maxY, float(y));
+                minZ = std::min(minZ, float(z)); maxZ = std::max(maxZ, float(z));
+                ++validCount;
+            }
+            if (validCount < 2)
+                return false;
+            const QVector3D span(std::abs(maxX - minX), std::abs(maxY - minY), std::abs(maxZ - minZ));
+            if (span.lengthSquared() <= 1e-10f)
+                return false;
+            outCenter = QVector3D(0.5f * (minX + maxX), 0.5f * (minY + maxY), 0.5f * (minZ + maxZ));
+            outSpan = span;
+            return true;
+        }
+
+        // 查询部件真实世界包围盒（规避宿主 mOccGeoInfoCalculator 跨清空/重开工程残留旧模型 PartID 异步缓存的缺陷）
+        bool queryReliableCadPartBBox(ModelData::mModelData* model,
+                                      GeoServer::mGeoEngineHandle* geoEngine,
+                                      int pid,
+                                      QVector3D& outCenter,
+                                      QVector3D& outSpan,
+                                      bool allowOnDemandTessellate = true)
+        {
+            if (model && model->getGeoManager()) {
+                if (auto* partMgr = model->getGeoManager()->getGeoPartMgr()) {
+                    if (GeoNeutralData::GN_Part* gnPart = partMgr->getPartPtrById(pid)) {
+                        if (computeDiscretePartBBox(*gnPart, outCenter, outSpan))
+                            return true;
+                        if (allowOnDemandTessellate && geoEngine && gnPart->getShape() > 0) {
+                            try {
+                                EventDispatcher::mGeoTessellationRequest req;
+                                req.partID = static_cast<uint64_t>(pid);
+                                const auto tessRes = geoEngine->partTessellation(req);
+                                if (tessRes.succeeded() && gnPart->getGeoDiscreteData().globalPoints.empty()
+                                    && !tessRes.mesh.globalPoints.empty()) {
+                                    gnPart->setGeoDiscreteData(tessRes.mesh);
+                                }
+                                if (computeDiscretePartBBox(*gnPart, outCenter, outSpan))
+                                    return true;
+                            } catch (...) {
+                            }
+                        }
+                        if (geoEngine && gnPart->getShape() > 0) {
+                            try {
+                                const auto props = geoEngine->geoCalculate().calculatePartProperties(pid);
+                                const QVector3D pSpan = props.boundingBox.second - props.boundingBox.first;
+                                if (props.isValid && pSpan.lengthSquared() > 1e-10f
+                                    && std::isfinite(pSpan.x()) && std::isfinite(pSpan.y()) && std::isfinite(pSpan.z())) {
+                                    outCenter = 0.5f * (props.boundingBox.first + props.boundingBox.second);
+                                    outSpan = QVector3D(std::abs(pSpan.x()), std::abs(pSpan.y()), std::abs(pSpan.z()));
+                                    return true;
+                                }
+                            } catch (...) {
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+            if (geoEngine) {
+                try {
+                    const auto gbb = geoEngine->geoCalculate().getBoundingBox(pid);
+                    const QVector3D gSpan = gbb.second - gbb.first;
+                    if (gSpan.lengthSquared() > 1e-10f
+                        && std::isfinite(gSpan.x()) && std::isfinite(gSpan.y()) && std::isfinite(gSpan.z())) {
+                        outCenter = 0.5f * (gbb.first + gbb.second);
+                        outSpan = QVector3D(std::abs(gSpan.x()), std::abs(gSpan.y()), std::abs(gSpan.z()));
+                        return true;
+                    }
+                } catch (...) {
+                }
+            }
+            return false;
+        }
+
+        struct StepLeafOccurrenceTransform
+        {
+            int occIndex = 0;
+            QString occName;
+            QString productName;
+            Mat4d worldMatrix = identityMat4d();
+        };
+
+        QString decodeStepStringLiteral(const std::string& raw)
+        {
+            QString out;
+            out.reserve(static_cast<int>(raw.size()));
+            for (size_t i = 0; i < raw.size();) {
+                if (i + 3 < raw.size() && raw[i] == '\\' && raw[i + 1] == 'X' && raw[i + 2] == '2' && raw[i + 3] == '\\') {
+                    i += 4;
+                    while (i + 3 < raw.size()) {
+                        if (raw[i] == '\\' && raw[i + 1] == 'X' && raw[i + 2] == '0' && raw[i + 3] == '\\') {
+                            i += 4;
+                            break;
+                        }
+                        char hexBuf[5] = {raw[i], raw[i + 1], raw[i + 2], raw[i + 3], '\0'};
+                        char* endPtr = nullptr;
+                        const unsigned long code = std::strtoul(hexBuf, &endPtr, 16);
+                        if (endPtr == hexBuf + 4) {
+                            out.append(QChar(static_cast<ushort>(code)));
+                            i += 4;
+                        } else {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if (raw[i] == '\'' && i + 1 < raw.size() && raw[i + 1] == '\'') {
+                    out.append(QLatin1Char('\''));
+                    i += 2;
+                    continue;
+                }
+                out.append(QChar(static_cast<uchar>(raw[i])));
+                ++i;
+            }
+            return out.trimmed();
+        }
+
+        void collectStepQuotedStrings(const char* s, std::vector<std::string>& outStrings, int maxCount = 4)
+        {
+            outStrings.clear();
+            while (*s && static_cast<int>(outStrings.size()) < maxCount) {
+                if (*s == '\'') {
+                    ++s;
+                    std::string cur;
+                    while (*s) {
+                        if (*s == '\'') {
+                            if (*(s + 1) == '\'') {
+                                cur.push_back('\'');
+                                cur.push_back('\'');
+                                s += 2;
+                                continue;
+                            }
+                            ++s;
+                            break;
+                        }
+                        cur.push_back(*s++);
+                    }
+                    outStrings.push_back(std::move(cur));
+                } else {
+                    ++s;
+                }
+            }
+        }
+
+        void collectStepEntityRefs(const char* s, std::vector<int>& outRefs, int maxCount = 8)
+        {
+            outRefs.clear();
+            bool inQuote = false;
+            while (*s && static_cast<int>(outRefs.size()) < maxCount) {
+                if (*s == '\'') {
+                    inQuote = !inQuote;
+                    ++s;
+                    continue;
+                }
+                if (!inQuote && *s == '#') {
+                    ++s;
+                    int val = 0;
+                    bool hasDigit = false;
+                    while (*s >= '0' && *s <= '9') {
+                        val = val * 10 + (*s - '0');
+                        hasDigit = true;
+                        ++s;
+                    }
+                    if (hasDigit && val > 0)
+                        outRefs.push_back(val);
+                    continue;
+                }
+                ++s;
+            }
+        }
+
+        bool parseStepVec3(const char* s, std::array<double, 3>& outVec)
+        {
+            bool inQuote = false;
+            const char* lp = nullptr;
+            for (const char* p = s; *p; ++p) {
+                if (*p == '\'') {
+                    inQuote = !inQuote;
+                    continue;
+                }
+                if (!inQuote && *p == '(') {
+                    const char* inner = p + 1;
+                    while (*inner == ' ' || *inner == '\t' || *inner == '\r' || *inner == '\n')
+                        ++inner;
+                    if ((*inner >= '0' && *inner <= '9') || *inner == '-' || *inner == '+' || *inner == '.') {
+                        lp = inner;
+                        break;
+                    }
+                }
+            }
+            if (!lp)
+                return false;
+            char* end1 = nullptr;
+            const double x = std::strtod(lp, &end1);
+            if (end1 == lp) return false;
+            while (*end1 == ' ' || *end1 == '\t' || *end1 == '\r' || *end1 == '\n' || *end1 == ',') ++end1;
+            char* end2 = nullptr;
+            const double y = std::strtod(end1, &end2);
+            if (end2 == end1) return false;
+            while (*end2 == ' ' || *end2 == '\t' || *end2 == '\r' || *end2 == '\n' || *end2 == ',') ++end2;
+            char* end3 = nullptr;
+            const double z = std::strtod(end2, &end3);
+            if (end3 == end2) return false;
+            outVec = {x, y, z};
+            return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
+        }
+
+        bool extractStepAssemblyWorldTransforms(const QString& stepPath,
+                                                QVector<StepLeafOccurrenceTransform>& outLeaves)
+        {
+            outLeaves.clear();
+            QFile file(stepPath);
+            if (!file.exists() || !file.open(QIODevice::ReadOnly))
+                return false;
+
+            struct Ax2Placement { int ptId = 0; int zDirId = 0; int xDirId = 0; };
+            struct IdtPair { int ax1Id = 0; int ax2Id = 0; };
+            struct RepRel { int rep1 = 0; int rep2 = 0; int idtId = 0; };
+            struct NauoRec { int id = 0; QString occName; int parentPd = 0; int childPd = 0; };
+
+            std::unordered_map<int, QString> products;
+            std::unordered_map<int, int> pdfToProduct;
+            std::unordered_map<int, int> pdToPdf;
+            std::unordered_map<int, int> pdsToDef;
+            std::unordered_map<int, int> pdsToRep;
+            std::unordered_map<int, Ax2Placement> ax2Map;
+            std::unordered_map<int, IdtPair> idtMap;
+            std::unordered_map<int, RepRel> repRelMap;
+            std::unordered_map<int, int> pdsToRepRel; // via CONTEXT_DEPENDENT_SHAPE_REPRESENTATION
+            std::unordered_map<int, std::array<double, 3>> vec3Map;
+            std::vector<NauoRec> nauoList;
+            double unitScaleToMm = 1.0;
+            bool unitDetected = false;
+
+            auto parseAx2Args = [](const char* body, Ax2Placement& out) -> bool {
+                const char* p = std::strchr(body, '(');
+                if (!p) return false;
+                ++p;
+                bool inQ = false;
+                // 跳过第1参 name
+                while (*p) {
+                    if (*p == '\'') inQ = !inQ;
+                    else if (!inQ && *p == ',') { ++p; break; }
+                    ++p;
+                }
+                auto readArgRef = [&](int& refOut) -> bool {
+                    refOut = 0;
+                    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+                    if (!*p || *p == ')') return false;
+                    if (*p == '#') {
+                        ++p;
+                        while (*p >= '0' && *p <= '9') {
+                            refOut = refOut * 10 + (*p - '0');
+                            ++p;
+                        }
+                    } else {
+                        while (*p && *p != ',' && *p != ')') ++p;
+                    }
+                    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+                    if (*p == ',') { ++p; return true; }
+                    return false;
+                };
+                const bool more1 = readArgRef(out.ptId);
+                if (more1) {
+                    const bool more2 = readArgRef(out.zDirId);
+                    if (more2)
+                        readArgRef(out.xDirId);
+                }
+                return out.ptId > 0;
+            };
+
+            std::vector<std::string> tmpStrs;
+            std::vector<int> tmpRefs;
+
+            auto scanFile = [&](const std::unordered_set<int>* onlyVecIds) {
+                file.seek(0);
+                constexpr qint64 kChunkSize = 4 * 1024 * 1024;
+                QByteArray chunk;
+                chunk.resize(static_cast<int>(kChunkSize));
+                std::string stmt;
+                stmt.reserve(1024);
+                bool inQuote = false;
+                bool collecting = false;
+
+                while (!file.atEnd()) {
+                    const qint64 nRead = file.read(chunk.data(), kChunkSize);
+                    if (nRead <= 0)
+                        break;
+                    const char* data = chunk.constData();
+                    for (qint64 i = 0; i < nRead; ++i) {
+                        const char c = data[i];
+                        if (!collecting) {
+                            if (c == '#') {
+                                collecting = true;
+                                inQuote = false;
+                                stmt.clear();
+                                stmt.push_back('#');
+                            }
+                            continue;
+                        }
+                        if (c == '\'')
+                            inQuote = !inQuote;
+                        if (!inQuote && c == ';') {
+                            collecting = false;
+                            // 解析 #id = body
+                            const char* sp = stmt.c_str() + 1;
+                            int entId = 0;
+                            while (*sp >= '0' && *sp <= '9') {
+                                entId = entId * 10 + (*sp - '0');
+                                ++sp;
+                            }
+                            while (*sp == ' ' || *sp == '\t' || *sp == '\r' || *sp == '\n') ++sp;
+                            if (entId <= 0 || *sp != '=')
+                                continue;
+                            ++sp;
+                            while (*sp == ' ' || *sp == '\t' || *sp == '\r' || *sp == '\n') ++sp;
+
+                            if (onlyVecIds) {
+                                if (onlyVecIds->count(entId)) {
+                                    if (std::strncmp(sp, "CARTESIAN_POINT", 15) == 0 || std::strncmp(sp, "DIRECTION", 9) == 0) {
+                                        std::array<double, 3> v{};
+                                        if (parseStepVec3(sp, v))
+                                            vec3Map[entId] = v;
+                                        if (vec3Map.size() >= onlyVecIds->size())
+                                            return;
+                                    }
+                                }
+                                continue;
+                            }
+
+                            const char lead = *sp;
+                            if (lead == 'C') {
+                                if (entId <= 8192 && std::strncmp(sp, "CARTESIAN_POINT", 15) == 0) {
+                                    std::array<double, 3> v{};
+                                    if (parseStepVec3(sp, v))
+                                        vec3Map[entId] = v;
+                                } else if (std::strncmp(sp, "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION", 38) == 0) {
+                                    collectStepEntityRefs(sp + 38, tmpRefs, 2);
+                                    if (tmpRefs.size() >= 2)
+                                        pdsToRepRel[tmpRefs[1]] = tmpRefs[0];
+                                } else if (!unitDetected && std::strncmp(sp, "CONVERSION_BASED_UNIT", 21) == 0) {
+                                    if (std::strstr(sp, "INCH") || std::strstr(sp, "inch")) {
+                                        unitScaleToMm = 25.4;
+                                        unitDetected = true;
+                                    } else if (std::strstr(sp, "FOOT") || std::strstr(sp, "foot")) {
+                                        unitScaleToMm = 304.8;
+                                        unitDetected = true;
+                                    }
+                                }
+                            } else if (lead == 'D') {
+                                if (entId <= 8192 && std::strncmp(sp, "DIRECTION", 9) == 0) {
+                                    std::array<double, 3> v{};
+                                    if (parseStepVec3(sp, v))
+                                        vec3Map[entId] = v;
+                                }
+                            } else if (lead == 'A') {
+                                if (std::strncmp(sp, "AXIS2_PLACEMENT_3D", 18) == 0) {
+                                    Ax2Placement ax;
+                                    if (parseAx2Args(sp + 18, ax))
+                                        ax2Map[entId] = ax;
+                                }
+                            } else if (lead == 'I') {
+                                if (std::strncmp(sp, "ITEM_DEFINED_TRANSFORMATION", 27) == 0) {
+                                    collectStepEntityRefs(sp + 27, tmpRefs, 2);
+                                    if (tmpRefs.size() >= 2)
+                                        idtMap[entId] = {tmpRefs[0], tmpRefs[1]};
+                                }
+                            } else if (lead == 'N') {
+                                if (std::strncmp(sp, "NEXT_ASSEMBLY_USAGE_OCCURRENCE", 30) == 0) {
+                                    collectStepQuotedStrings(sp + 30, tmpStrs, 2);
+                                    collectStepEntityRefs(sp + 30, tmpRefs, 2);
+                                    if (tmpRefs.size() >= 2) {
+                                        QString nm = tmpStrs.size() >= 2 ? decodeStepStringLiteral(tmpStrs[1]) : QString();
+                                        if (nm.isEmpty() && !tmpStrs.empty())
+                                            nm = decodeStepStringLiteral(tmpStrs[0]);
+                                        nauoList.push_back({entId, nm, tmpRefs[0], tmpRefs[1]});
+                                    }
+                                }
+                            } else if (lead == 'P') {
+                                if (std::strncmp(sp, "PRODUCT_DEFINITION_SHAPE", 24) == 0) {
+                                    collectStepEntityRefs(sp + 24, tmpRefs, 1);
+                                    if (!tmpRefs.empty())
+                                        pdsToDef[entId] = tmpRefs[0];
+                                } else if (std::strncmp(sp, "PRODUCT_DEFINITION_FORMATION", 28) == 0) {
+                                    collectStepEntityRefs(sp + 28, tmpRefs, 1);
+                                    if (!tmpRefs.empty())
+                                        pdfToProduct[entId] = tmpRefs[0];
+                                } else if (std::strncmp(sp, "PRODUCT_DEFINITION(", 19) == 0
+                                           || std::strncmp(sp, "PRODUCT_DEFINITION ", 19) == 0) {
+                                    collectStepEntityRefs(sp + 18, tmpRefs, 1);
+                                    if (!tmpRefs.empty())
+                                        pdToPdf[entId] = tmpRefs[0];
+                                } else if (std::strncmp(sp, "PRODUCT(", 8) == 0
+                                           || std::strncmp(sp, "PRODUCT ", 8) == 0) {
+                                    collectStepQuotedStrings(sp + 7, tmpStrs, 2);
+                                    QString nm = tmpStrs.size() >= 2 ? decodeStepStringLiteral(tmpStrs[1]) : QString();
+                                    if (nm.isEmpty() && !tmpStrs.empty())
+                                        nm = decodeStepStringLiteral(tmpStrs[0]);
+                                    products[entId] = nm;
+                                }
+                            } else if (lead == 'S') {
+                                if (std::strncmp(sp, "SHAPE_DEFINITION_REPRESENTATION", 31) == 0) {
+                                    collectStepEntityRefs(sp + 31, tmpRefs, 2);
+                                    if (tmpRefs.size() >= 2)
+                                        pdsToRep[tmpRefs[0]] = tmpRefs[1];
+                                }
+                            } else if (lead == '(') {
+                                const char* rr = std::strstr(sp, "REPRESENTATION_RELATIONSHIP(");
+                                if (!rr)
+                                    rr = std::strstr(sp, "REPRESENTATION_RELATIONSHIP ");
+                                const char* rrt = std::strstr(sp, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION");
+                                if (rr && rrt) {
+                                    collectStepEntityRefs(rr + 27, tmpRefs, 2);
+                                    if (tmpRefs.size() >= 2) {
+                                        const int r1 = tmpRefs[0];
+                                        const int r2 = tmpRefs[1];
+                                        collectStepEntityRefs(rrt + 47, tmpRefs, 1);
+                                        if (!tmpRefs.empty())
+                                            repRelMap[entId] = {r1, r2, tmpRefs[0]};
+                                    }
+                                } else if (!unitDetected && std::strstr(sp, "LENGTH_UNIT") && std::strstr(sp, "SI_UNIT")) {
+                                    if (std::strstr(sp, ".MILLI."))
+                                        unitScaleToMm = 1.0;
+                                    else if (std::strstr(sp, ".CENTI."))
+                                        unitScaleToMm = 10.0;
+                                    else if (std::strstr(sp, ".DECI."))
+                                        unitScaleToMm = 100.0;
+                                    else if (std::strstr(sp, ".METRE."))
+                                        unitScaleToMm = 1000.0;
+                                    unitDetected = true;
+                                }
+                            }
+                            continue;
+                        }
+                        if (stmt.size() < 65536)
+                            stmt.push_back(c);
+                    }
+                }
+            };
+
+            scanFile(nullptr);
+            if (nauoList.empty() || idtMap.empty())
+                return false;
+
+            // 收集所有装配定位 AXIS2_PLACEMENT_3D 引用的点/方向实体 ID；若超出前 8192 号则补扫一次
+            std::unordered_set<int> missingVecIds;
+            for (const auto& kv : idtMap) {
+                for (int axId : {kv.second.ax1Id, kv.second.ax2Id}) {
+                    auto axIt = ax2Map.find(axId);
+                    if (axIt == ax2Map.end())
+                        continue;
+                    for (int vid : {axIt->second.ptId, axIt->second.zDirId, axIt->second.xDirId}) {
+                        if (vid > 0 && vec3Map.find(vid) == vec3Map.end())
+                            missingVecIds.insert(vid);
+                    }
+                }
+            }
+            if (!missingVecIds.empty())
+                scanFile(&missingVecIds);
+
+            // 反查 PD -> 代表几何 Representation，以及 NAUO -> RepRel
+            std::unordered_map<int, int> pdToRep;
+            std::unordered_map<int, int> nauoToPds;
+            for (const auto& kv : pdsToDef) {
+                const int pdsId = kv.first;
+                const int defId = kv.second;
+                auto repIt = pdsToRep.find(pdsId);
+                if (repIt != pdsToRep.end())
+                    pdToRep[defId] = repIt->second;
+                nauoToPds[defId] = pdsId;
+            }
+
+            auto buildAx2Mat = [&](int axId) -> Mat4d {
+                auto axIt = ax2Map.find(axId);
+                if (axIt == ax2Map.end())
+                    return identityMat4d();
+                const auto ptIt = vec3Map.find(axIt->second.ptId);
+                const std::array<double, 3> o = (ptIt != vec3Map.end()) ? ptIt->second : std::array<double, 3>{0.0, 0.0, 0.0};
+
+                QVector3D zAxis(0.0f, 0.0f, 1.0f);
+                if (axIt->second.zDirId > 0) {
+                    auto zIt = vec3Map.find(axIt->second.zDirId);
+                    if (zIt != vec3Map.end()) {
+                        const double zn = std::sqrt(zIt->second[0] * zIt->second[0]
+                                                  + zIt->second[1] * zIt->second[1]
+                                                  + zIt->second[2] * zIt->second[2]);
+                        if (zn > 1e-12)
+                            zAxis = QVector3D(float(zIt->second[0] / zn), float(zIt->second[1] / zn), float(zIt->second[2] / zn));
+                    }
+                }
+
+                // 严格双精度正交标架构造（与 OpenCASCADE gp_Ax3 对齐）
+                double zx = 0.0, zy = 0.0, zz = 1.0;
+                if (axIt->second.zDirId > 0) {
+                    auto zIt = vec3Map.find(axIt->second.zDirId);
+                    if (zIt != vec3Map.end()) {
+                        const double zn = std::sqrt(zIt->second[0] * zIt->second[0]
+                                                  + zIt->second[1] * zIt->second[1]
+                                                  + zIt->second[2] * zIt->second[2]);
+                        if (zn > 1e-12) {
+                            zx = zIt->second[0] / zn;
+                            zy = zIt->second[1] / zn;
+                            zz = zIt->second[2] / zn;
+                        }
+                    }
+                }
+                double rx = 1.0, ry = 0.0, rz = 0.0;
+                bool hasExplicitX = false;
+                if (axIt->second.xDirId > 0) {
+                    auto xIt = vec3Map.find(axIt->second.xDirId);
+                    if (xIt != vec3Map.end()) {
+                        rx = xIt->second[0]; ry = xIt->second[1]; rz = xIt->second[2];
+                        hasExplicitX = true;
+                    }
+                }
+                if (!hasExplicitX && std::abs(zx) > 0.999999) {
+                    rx = 0.0; ry = 0.0; rz = 1.0;
+                }
+                const double dotXZ = rx * zx + ry * zy + rz * zz;
+                double xx = rx - dotXZ * zx;
+                double xy = ry - dotXZ * zy;
+                double xz = rz - dotXZ * zz;
+                double xn = std::sqrt(xx * xx + xy * xy + xz * xz);
+                if (xn <= 1e-12) {
+                    rx = (std::abs(zx) < 0.9) ? 1.0 : 0.0;
+                    ry = (std::abs(zx) < 0.9) ? 0.0 : 1.0;
+                    rz = 0.0;
+                    const double d2 = rx * zx + ry * zy + rz * zz;
+                    xx = rx - d2 * zx; xy = ry - d2 * zy; xz = rz - d2 * zz;
+                    xn = std::sqrt(xx * xx + xy * xy + xz * xz);
+                }
+                if (xn > 1e-12) {
+                    xx /= xn; xy /= xn; xz /= xn;
+                } else {
+                    xx = 1.0; xy = 0.0; xz = 0.0;
+                }
+                // Y = Z x X
+                const double yx = zy * xz - zz * xy;
+                const double yy = zz * xx - zx * xz;
+                const double yz = zx * xy - zy * xx;
+                (void)zAxis;
+
+                return {xx, yx, zx, o[0] * unitScaleToMm,
+                        xy, yy, zy, o[1] * unitScaleToMm,
+                        xz, yz, zz, o[2] * unitScaleToMm,
+                        0.0, 0.0, 0.0, 1.0};
+            };
+
+            auto productNameOfPd = [&](int pdId) -> QString {
+                auto pdfIt = pdToPdf.find(pdId);
+                if (pdfIt == pdToPdf.end()) return {};
+                auto pIt = pdfToProduct.find(pdfIt->second);
+                if (pIt == pdfToProduct.end()) return {};
+                auto nIt = products.find(pIt->second);
+                return nIt != products.end() ? nIt->second : QString();
+            };
+
+            std::unordered_map<int, std::vector<size_t>> childrenByPd;
+            std::unordered_set<int> allChildPds;
+            std::vector<int> parentPdOrder;
+            std::unordered_set<int> seenParentPd;
+            for (size_t idx = 0; idx < nauoList.size(); ++idx) {
+                const auto& n = nauoList[idx];
+                childrenByPd[n.parentPd].push_back(idx);
+                allChildPds.insert(n.childPd);
+                if (seenParentPd.insert(n.parentPd).second)
+                    parentPdOrder.push_back(n.parentPd);
+            }
+
+            std::vector<int> rootPds;
+            for (int pd : parentPdOrder) {
+                if (!allChildPds.count(pd))
+                    rootPds.push_back(pd);
+            }
+            if (rootPds.empty() && !parentPdOrder.empty())
+                rootPds.push_back(parentPdOrder.front());
+
+            int nextLeafIndex = 0;
+            std::function<void(int, const Mat4d&, int)> traverseAsm = [&](int pdId, const Mat4d& parentWorld, int depth) {
+                if (depth > 32)
+                    return;
+                auto chIt = childrenByPd.find(pdId);
+                if (chIt == childrenByPd.end())
+                    return;
+                for (size_t nauoIdx : chIt->second) {
+                    const auto& n = nauoList[nauoIdx];
+                    Mat4d localMat = identityMat4d();
+                    auto pdsIt = nauoToPds.find(n.id);
+                    if (pdsIt != nauoToPds.end()) {
+                        auto rrIdIt = pdsToRepRel.find(pdsIt->second);
+                        if (rrIdIt != pdsToRepRel.end()) {
+                            auto rrIt = repRelMap.find(rrIdIt->second);
+                            if (rrIt != repRelMap.end()) {
+                                auto idtIt = idtMap.find(rrIt->second.idtId);
+                                if (idtIt != idtMap.end()) {
+                                    const Mat4d m1 = buildAx2Mat(idtIt->second.ax1Id);
+                                    const Mat4d m2 = buildAx2Mat(idtIt->second.ax2Id);
+                                    const int parentRep = pdToRep.count(n.parentPd) ? pdToRep[n.parentPd] : 0;
+                                    const int childRep = pdToRep.count(n.childPd) ? pdToRep[n.childPd] : 0;
+                                    if (parentRep > 0 && rrIt->second.rep1 == parentRep && rrIt->second.rep2 == childRep)
+                                        localMat = mulMat4d(m1, invertRigidOrAffineMat4d(m2));
+                                    else
+                                        localMat = mulMat4d(m2, invertRigidOrAffineMat4d(m1));
+                                }
+                            }
+                        }
+                    }
+                    const Mat4d worldMat = mulMat4d(parentWorld, localMat);
+                    if (childrenByPd.find(n.childPd) != childrenByPd.end()) {
+                        traverseAsm(n.childPd, worldMat, depth + 1);
+                    } else {
+                        StepLeafOccurrenceTransform leaf;
+                        leaf.occIndex = nextLeafIndex++;
+                        leaf.occName = n.occName.trimmed();
+                        leaf.productName = productNameOfPd(n.childPd).trimmed();
+                        if (leaf.occName.isEmpty())
+                            leaf.occName = leaf.productName;
+                        leaf.worldMatrix = worldMat;
+                        outLeaves.append(leaf);
+                    }
+                }
+            };
+
+            for (int rPd : rootPds)
+                traverseAsm(rPd, identityMat4d(), 0);
+            return !outLeaves.isEmpty();
+        }
 
         int namedIndex(const QJsonValue& value, const QStringList& names)
         {
@@ -548,24 +1343,18 @@ namespace MxMotionExt
                 sig.insert(QStringLiteral("leafName"), extractLeaf(pname));
                 sig.insert(QStringLiteral("sigCached"), true);
 
-                // 优先按整数 partId 查询几何引擎缓存三角化包围盒（亚毫秒级 O(1)、免疫同名部件冲突与柔体掩码隐藏，且不触发高开销 B-Rep 体积积分）
+                // 查询真实世界离散网格包围盒（规避宿主异步几何属性缓存跨模型残留旧 PartID 数据）
                 bool gotBox = false;
-                if (geoEngine) {
-                    try {
-                        const auto gbb = geoEngine->geoCalculate().getBoundingBox(pid);
-                        const QVector3D gSpan = gbb.second - gbb.first;
-                        if (gSpan.lengthSquared() > 1e-10f
-                            && std::isfinite(gSpan.x()) && std::isfinite(gSpan.y()) && std::isfinite(gSpan.z())) {
-                            const QVector3D gCenter = 0.5f * (gbb.first + gbb.second);
-                            sig.insert(QStringLiteral("bboxCx"), double(gCenter.x()));
-                            sig.insert(QStringLiteral("bboxCy"), double(gCenter.y()));
-                            sig.insert(QStringLiteral("bboxCz"), double(gCenter.z()));
-                            sig.insert(QStringLiteral("bboxDx"), double(std::abs(gSpan.x())));
-                            sig.insert(QStringLiteral("bboxDy"), double(std::abs(gSpan.y())));
-                            sig.insert(QStringLiteral("bboxDz"), double(std::abs(gSpan.z())));
-                            gotBox = true;
-                        }
-                    } catch (...) {
+                {
+                    QVector3D dCenter, dSpan;
+                    if (queryReliableCadPartBBox(model, geoEngine, pid, dCenter, dSpan, allBoundPartIds.size() <= 128)) {
+                        sig.insert(QStringLiteral("bboxCx"), double(dCenter.x()));
+                        sig.insert(QStringLiteral("bboxCy"), double(dCenter.y()));
+                        sig.insert(QStringLiteral("bboxCz"), double(dCenter.z()));
+                        sig.insert(QStringLiteral("bboxDx"), double(dSpan.x()));
+                        sig.insert(QStringLiteral("bboxDy"), double(dSpan.y()));
+                        sig.insert(QStringLiteral("bboxDz"), double(dSpan.z()));
+                        gotBox = true;
                     }
                 }
                 if (!gotBox && meshData && !pname.isEmpty()) {
@@ -629,6 +1418,7 @@ namespace MxMotionExt
         }
 
         rec.extDoc.root.insert("motionData", data);
+        captureCadAssemblyTransforms(model, rec);
         rec.jsonBaseline = current;
     }
 
@@ -1155,6 +1945,401 @@ namespace MxMotionExt
         rec.extDoc.root.insert("motionData", data);
     }
 
+    bool captureCadAssemblyTransforms(ModelData::mModelData* model, MotionModelRecord& rec)
+    {
+        if (!model || !model->getGeoManager())
+            return false;
+        GeoNeutralData::mGeoPartManager* partMgr = model->getGeoManager()->getGeoPartMgr();
+        GeoNeutralData::mGeoNeutralDataManager* dataMgr = partMgr ? partMgr->dataManager() : nullptr;
+        if (!partMgr || !dataMgr)
+            return false;
+
+        const auto extractLeaf = [](const QString& raw) -> QString {
+            const QString s = raw.trimmed();
+            static const QRegularExpression sepRe(QStringLiteral("(?:->|::|[/\\\\|])"));
+            const QStringList segs = s.split(sepRe, QString::SkipEmptyParts);
+            return segs.isEmpty() ? s : segs.back().trimmed();
+        };
+
+        QJsonArray xfArr;
+        int occIdx = 0;
+        const QList<int> allGnParts = partMgr->getPartList();
+        for (int pid : allGnParts) {
+            const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
+            if (!gnPart)
+                continue;
+            // 仅对含几何实体的叶子部件按序编号（与宿主 .mxcae 几何段导出/导入顺序严格一致）
+            if (gnPart->getGeoDiscreteData().globalPoints.empty()) {
+                if (auto* ge = model->getGeoEngineDataMgr() ? &model->getGeoEngineDataMgr()->engine() : nullptr) {
+                    if (ge->geoCalculate().getAllGeoIDByPart(pid, 2).empty()
+                        && ge->geoCalculate().getAllGeoIDByPart(pid, 3).empty()) {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+            const int curOcc = occIdx++;
+            const Mat4d worldMat = computeGnPartWorldTransform(*dataMgr, pid);
+            if (isIdentityMat4d(worldMat, 1e-7))
+                continue;
+
+            QString pname = gnPart->metadata().name().trimmed();
+            if (pname.isEmpty())
+                pname = model->getNameByPhyID(Physical_Part, pid).trimmed();
+
+            QJsonArray matJson;
+            for (double v : worldMat)
+                matJson.append(v);
+
+            QJsonObject entry;
+            entry.insert(QStringLiteral("occIndex"), curOcc);
+            entry.insert(QStringLiteral("partId"), pid);
+            entry.insert(QStringLiteral("name"), pname);
+            entry.insert(QStringLiteral("leafName"), extractLeaf(pname));
+            entry.insert(QStringLiteral("matrix"), matJson);
+
+            QVector3D bCenter, bSpan;
+            if (computeDiscretePartBBox(*gnPart, bCenter, bSpan)) {
+                entry.insert(QStringLiteral("worldBboxCx"), double(bCenter.x()));
+                entry.insert(QStringLiteral("worldBboxCy"), double(bCenter.y()));
+                entry.insert(QStringLiteral("worldBboxCz"), double(bCenter.z()));
+                entry.insert(QStringLiteral("worldBboxDx"), double(bSpan.x()));
+                entry.insert(QStringLiteral("worldBboxDy"), double(bSpan.y()));
+                entry.insert(QStringLiteral("worldBboxDz"), double(bSpan.z()));
+            }
+            xfArr.append(entry);
+        }
+
+        QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+        if (!xfArr.isEmpty()) {
+            if (!rec.extDoc.root.contains(QStringLiteral("formatVersion")))
+                rec.extDoc.root.insert(QStringLiteral("formatVersion"), 1);
+            motionData.insert(QStringLiteral("cadPartWorldTransforms"), xfArr);
+            rec.extDoc.root.insert(QStringLiteral("motionData"), motionData);
+            return true;
+        }
+        return !motionData.value(QStringLiteral("cadPartWorldTransforms")).toArray().isEmpty();
+    }
+
+    bool restoreCadAssemblyTransforms(ModelData::mModelData* model,
+                                      MotionModelRecord& rec,
+                                      bool* outPartTableChanged)
+    {
+        if (outPartTableChanged)
+            *outPartTableChanged = false;
+        if (!model || !model->getGeoManager())
+            return false;
+
+        auto* geoMgr = model->getGeoManager();
+        GeoNeutralData::mGeoPartManager* partMgr = geoMgr->getGeoPartMgr();
+        GeoNeutralData::mGeoNeutralDataManager* dataMgr = partMgr ? partMgr->dataManager() : nullptr;
+        if (!partMgr || !dataMgr)
+            return false;
+
+        GeoServer::mGeoEngineHandle* geoEngine =
+            model->getGeoEngineDataMgr() ? &model->getGeoEngineDataMgr()->engine() : nullptr;
+        mMeshData* meshData = model->getMeshData();
+
+        const QList<int> allGnParts = partMgr->getPartList();
+        if (allGnParts.isEmpty())
+            return false;
+
+        // 1) 对齐 mMeshData::_partdata 与 mGeoPartManager：
+        //    当原 STEP 含顶层空装配容器（如 partId=1 IndustrialAssembly，叶部件为 2..9）时，
+        //    .mxcae 反序列化先读入 _meshData(2..9)，再由 loadEngineGeometrySection 导入扁平叶部件，
+        //    可能导致无 GN_Part 的空壳残留条目或编号错位名。清理无单元且不在 PartManager 中的纯几何残留，并同步真实名称与颜色。
+        if (meshData) {
+            struct SavedPartVisual {
+                QColor partColor;
+                QColor innerColor;
+                ushort alpha = 255;
+                bool geoMask = false;
+            };
+            QHash<QString, SavedPartVisual> visualByName;
+            QSet<QString> removedStaleNames;
+            std::set<int> staleIds;
+            for (auto it = meshData->_partdata.begin(); it != meshData->_partdata.end(); ++it) {
+                mPartData* pd = it.value();
+                if (!pd)
+                    continue;
+                const QString nm = pd->getPartName().trimmed();
+                if (!nm.isEmpty() && !visualByName.contains(nm)) {
+                    visualByName.insert(nm, {pd->getPartColor(), pd->getPartInnerColor(), pd->getPartAlpha(), pd->getGeoPartMask()});
+                }
+                if (!partMgr->containsPart(it.key())
+                    && pd->_parteledata.currentelenum == 0
+                    && pd->_partfacedata.currentelenum == 0
+                    && pd->_partedgedata.nodesurfaceids.empty()) {
+                    staleIds.insert(it.key());
+                    if (!nm.isEmpty())
+                        removedStaleNames.insert(nm);
+                }
+            }
+            if (!staleIds.empty()) {
+                for (int sid : staleIds) {
+                    if (mPartData* stale = meshData->_partdata.take(sid))
+                        delete stale;
+                }
+                if (outPartTableChanged)
+                    *outPartTableChanged = true;
+
+                static const QRegularExpression kAutoSuffixRe(QStringLiteral("^(.+)_(\\d+)$"));
+                for (int pid : allGnParts) {
+                    const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
+                    if (!gnPart || gnPart->getShape() <= 0)
+                        continue;
+                    QString gnName = gnPart->metadata().name().trimmed();
+                    if (gnName.isEmpty())
+                        continue;
+                    const QRegularExpressionMatch sm = kAutoSuffixRe.match(gnName);
+                    if (sm.hasMatch()) {
+                        const QString baseCandidate = sm.captured(1).trimmed();
+                        if (removedStaleNames.contains(baseCandidate) && partMgr->renamePartById(pid, baseCandidate))
+                            gnName = baseCandidate;
+                    }
+                    mPartData* pd = meshData->getPartData(pid);
+                    if (!pd) {
+                        pd = new mPartData(gnName, static_cast<uint64_t>(pid), 1);
+                        meshData->_partdata.insert(pid, pd);
+                    } else if (pd->getPartName().trimmed() != gnName) {
+                        pd->setPartName(gnName);
+                    }
+                    if (visualByName.contains(gnName)) {
+                        const auto& vis = visualByName[gnName];
+                        pd->setPartColor(vis.partColor);
+                        pd->setPartInnerColor(vis.innerColor);
+                        pd->setPartAlpha(vis.alpha);
+                        pd->setGeoPartMask(vis.geoMask);
+                    }
+                }
+            }
+        }
+
+        // 收集当前几何叶子部件（保持与 .mxcae 几何段一致的导入次序）
+        struct LiveLeafPart {
+            int pid = 0;
+            int occIndex = 0;
+            QString name;
+            QString normName;
+            QString leafNorm;
+            QString baseLeafNorm;
+        };
+        const auto extractLeaf = [](const QString& raw) -> QString {
+            const QString s = raw.trimmed();
+            static const QRegularExpression sepRe(QStringLiteral("(?:->|::|[/\\\\|])"));
+            const QStringList segs = s.split(sepRe, QString::SkipEmptyParts);
+            return segs.isEmpty() ? s : segs.back().trimmed();
+        };
+        const auto stripDupSuffix = [](const QString& raw) -> QString {
+            QString s = raw.trimmed().toLower();
+            static const QRegularExpression dupRe(QStringLiteral("(?:\\s*\\(\\d+\\)|_\\d+|\\.\\d+)$"));
+            s.replace(dupRe, QString());
+            return s.trimmed();
+        };
+
+        QVector<LiveLeafPart> liveLeaves;
+        for (int pid : allGnParts) {
+            const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
+            if (!gnPart)
+                continue;
+            if (gnPart->getGeoDiscreteData().globalPoints.empty()) {
+                if (!geoEngine
+                    || (geoEngine->geoCalculate().getAllGeoIDByPart(pid, 2).empty()
+                        && geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3).empty())) {
+                    continue;
+                }
+            }
+            LiveLeafPart lp;
+            lp.pid = pid;
+            lp.occIndex = liveLeaves.size();
+            lp.name = gnPart->metadata().name().trimmed();
+            if (lp.name.isEmpty())
+                lp.name = model->getNameByPhyID(Physical_Part, pid).trimmed();
+            lp.normName = lp.name.toLower();
+            lp.leafNorm = extractLeaf(lp.name).toLower();
+            lp.baseLeafNorm = stripDupSuffix(lp.leafNorm);
+            liveLeaves.append(lp);
+        }
+        if (liveLeaves.isEmpty())
+            return false;
+
+        QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+        QJsonArray xfArr = motionData.value(QStringLiteral("cadPartWorldTransforms")).toArray();
+
+        // 2) 兼容历史已保存的 .mxcae（尚未写入 cadPartWorldTransforms）：从引用的源 STEP 装配关系极速提取世界变换矩阵
+        if (xfArr.isEmpty()) {
+            QString stepPath = MotionModelStore::resolveSourceCadPath(rec).trimmed();
+            if (stepPath.isEmpty()) {
+                const QJsonObject gx = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
+                const QString hint = gx.value(QStringLiteral("sourceCadHint")).toString().trimmed();
+                const QString relStep = gx.value(QStringLiteral("stepFile")).toString().trimmed();
+                const QString projDir = !rec.lastProjectOrJsonPath.trimmed().isEmpty()
+                    ? QFileInfo(rec.lastProjectOrJsonPath).absolutePath()
+                    : rec.extDoc.baseDirectory;
+                if (!relStep.isEmpty() && !projDir.isEmpty()) {
+                    const QString cand = QDir(projDir).filePath(relStep);
+                    if (QFileInfo::exists(cand))
+                        stepPath = QFileInfo(cand).absoluteFilePath();
+                }
+                if (stepPath.isEmpty() && !hint.isEmpty() && QFileInfo::exists(hint))
+                    stepPath = QFileInfo(hint).absoluteFilePath();
+            }
+            if (!stepPath.isEmpty()
+                && (stepPath.endsWith(QStringLiteral(".step"), Qt::CaseInsensitive)
+                    || stepPath.endsWith(QStringLiteral(".stp"), Qt::CaseInsensitive))
+                && QFileInfo::exists(stepPath)) {
+                QVector<StepLeafOccurrenceTransform> stepLeaves;
+                if (extractStepAssemblyWorldTransforms(stepPath, stepLeaves)) {
+                    for (const auto& sl : stepLeaves) {
+                        if (isIdentityMat4d(sl.worldMatrix, 1e-7))
+                            continue;
+                        QJsonArray matJson;
+                        for (double v : sl.worldMatrix)
+                            matJson.append(v);
+                        QJsonObject entry;
+                        entry.insert(QStringLiteral("occIndex"), sl.occIndex);
+                        entry.insert(QStringLiteral("name"), sl.occName);
+                        entry.insert(QStringLiteral("leafName"), extractLeaf(sl.occName.isEmpty() ? sl.productName : sl.occName));
+                        entry.insert(QStringLiteral("productName"), sl.productName);
+                        entry.insert(QStringLiteral("matrix"), matJson);
+                        xfArr.append(entry);
+                    }
+                    if (!xfArr.isEmpty()) {
+                        motionData.insert(QStringLiteral("cadPartWorldTransforms"), xfArr);
+                        rec.extDoc.root.insert(QStringLiteral("motionData"), motionData);
+                    }
+                }
+            }
+        }
+
+        if (xfArr.isEmpty())
+            return false;
+
+        // 收集已记录的部件世界包围盒锚点（防未来宿主直接在定义形状烘焙 Location 时重复叠加变换）
+        const QJsonObject sigMap = motionData.value(QStringLiteral("assemblyBindingSignatures")).toObject();
+        QHash<QString, QVector3D> sigWorldCenterByLeaf;
+        for (auto sit = sigMap.constBegin(); sit != sigMap.constEnd(); ++sit) {
+            for (const auto& sv : sit.value().toArray()) {
+                const QJsonObject so = sv.toObject();
+                if (so.contains(QStringLiteral("bboxCx"))) {
+                    const QString ln = extractLeaf(so.value(QStringLiteral("name")).toString()).toLower();
+                    if (!ln.isEmpty() && !sigWorldCenterByLeaf.contains(ln)) {
+                        sigWorldCenterByLeaf.insert(ln, QVector3D(
+                            float(so.value(QStringLiteral("bboxCx")).toDouble()),
+                            float(so.value(QStringLiteral("bboxCy")).toDouble()),
+                            float(so.value(QStringLiteral("bboxCz")).toDouble())));
+                    }
+                }
+            }
+        }
+
+        // 3) 逐条匹配并恢复 GN_Part::localTransform + 重新烘焙离散网格
+        QSet<int> claimedLiveIdx;
+        bool anyTransformed = false;
+        for (const auto& xv : xfArr) {
+            const QJsonObject xo = xv.toObject();
+            const QJsonArray matArr = xo.value(QStringLiteral("matrix")).toArray();
+            if (matArr.size() != 16)
+                continue;
+            Mat4d targetWorld = identityMat4d();
+            for (int k = 0; k < 16; ++k)
+                targetWorld[static_cast<size_t>(k)] = matArr[k].toDouble(targetWorld[static_cast<size_t>(k)]);
+            if (isIdentityMat4d(targetWorld, 1e-7))
+                continue;
+
+            const int expOcc = xo.value(QStringLiteral("occIndex")).toInt(-1);
+            const QString expName = xo.value(QStringLiteral("name")).toString().trimmed();
+            const QString expNorm = expName.toLower();
+            const QString expLeaf = extractLeaf(!xo.value(QStringLiteral("leafName")).toString().trimmed().isEmpty()
+                                                    ? xo.value(QStringLiteral("leafName")).toString()
+                                                    : expName).toLower();
+            const QString expProdLeaf = extractLeaf(xo.value(QStringLiteral("productName")).toString()).toLower();
+            const QString expBase = stripDupSuffix(expLeaf);
+            const QString expProdBase = stripDupSuffix(expProdLeaf);
+
+            int matchedIdx = -1;
+            if (expOcc >= 0 && expOcc < liveLeaves.size() && !claimedLiveIdx.contains(expOcc)) {
+                const auto& cand = liveLeaves[expOcc];
+                if (expLeaf.isEmpty()
+                    || cand.leafNorm == expLeaf
+                    || cand.baseLeafNorm == expBase
+                    || (!expProdBase.isEmpty() && cand.baseLeafNorm == expProdBase)) {
+                    matchedIdx = expOcc;
+                }
+            }
+            if (matchedIdx < 0 && !expNorm.isEmpty()) {
+                for (int pass = 0; pass < 3 && matchedIdx < 0; ++pass) {
+                    for (int i = 0; i < liveLeaves.size(); ++i) {
+                        if (claimedLiveIdx.contains(i))
+                            continue;
+                        const auto& cand = liveLeaves[i];
+                        const bool ok = (pass == 0) ? (cand.normName == expNorm)
+                                      : (pass == 1) ? (!expLeaf.isEmpty() && cand.leafNorm == expLeaf)
+                                                    : ((!expBase.isEmpty() && cand.baseLeafNorm == expBase)
+                                                       || (!expProdBase.isEmpty() && cand.baseLeafNorm == expProdBase));
+                        if (ok) {
+                            matchedIdx = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (matchedIdx < 0)
+                continue;
+            claimedLiveIdx.insert(matchedIdx);
+
+            const int pid = liveLeaves[matchedIdx].pid;
+            GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
+            if (!gnPart)
+                continue;
+
+            const Mat4d curWorld = computeGnPartWorldTransform(*dataMgr, pid);
+            if (maxAbsDiffMat4d(curWorld, targetWorld) <= 1e-6)
+                continue;
+
+            // 防重复叠加保护：若当前离散网格已经在世界位姿则跳过
+            QVector3D curCenter, curSpan;
+            const bool hasCurBbox = computeDiscretePartBBox(*gnPart, curCenter, curSpan);
+            if (hasCurBbox) {
+                if (xo.contains(QStringLiteral("worldBboxCx"))) {
+                    const QVector3D expCenter(float(xo.value(QStringLiteral("worldBboxCx")).toDouble()),
+                                              float(xo.value(QStringLiteral("worldBboxCy")).toDouble()),
+                                              float(xo.value(QStringLiteral("worldBboxCz")).toDouble()));
+                    if ((curCenter - expCenter).length() <= 0.5f)
+                        continue;
+                } else if (sigWorldCenterByLeaf.contains(liveLeaves[matchedIdx].leafNorm)) {
+                    const QVector3D sigCenter = sigWorldCenterByLeaf.value(liveLeaves[matchedIdx].leafNorm);
+                    QVector3D movedCenter, movedSpan;
+                    computeDiscretePartBBox(*gnPart, movedCenter, movedSpan, &targetWorld);
+                    if ((curCenter - sigCenter).length() <= 0.5f
+                        && (movedCenter - sigCenter).length() > 2.0f) {
+                        continue;
+                    }
+                }
+            }
+
+            const Mat4d parentWorld = computeGnPartParentWorldTransform(*dataMgr, pid);
+            const Mat4d localMat = mulMat4d(invertRigidOrAffineMat4d(parentWorld), targetWorld);
+            gnPart->setLocalTransform(GeoNeutralData::GN_Transform(localMat));
+
+            if (geoEngine) {
+                EventDispatcher::mGeoTessellationRequest req;
+                req.partID = static_cast<uint64_t>(pid);
+                req.forceUpdate = true;
+                const auto tessRes = geoEngine->partTessellation(req);
+                if (tessRes.succeeded() && gnPart->getGeoDiscreteData().globalPoints.empty()
+                    && !tessRes.mesh.globalPoints.empty()) {
+                    gnPart->setGeoDiscreteData(tessRes.mesh);
+                }
+            }
+            geoMgr->syncMeshEntityFromGN(pid, true);
+            anyTransformed = true;
+        }
+
+        return anyTransformed;
+    }
+
     bool reconcileAssemblyPartBindings(ModelData::mModelData* model, MotionModelRecord& rec)
     {
         if (!model)
@@ -1252,17 +2437,12 @@ namespace MxMotionExt
                 g.exactName = model->getNameByPhyID(Physical_Part, pid).trimmed();
                 g.normName = normalizeName(g.exactName);
                 g.leafNormName = normalizeName(extractLeaf(g.exactName));
-                if (geoEngine && leafPartIds.size() <= 512) {
-                    try {
-                        const auto gbb = geoEngine->geoCalculate().getBoundingBox(pid);
-                        const QVector3D gSpan = gbb.second - gbb.first;
-                        if (gSpan.lengthSquared() > 1e-10f
-                            && std::isfinite(gSpan.x()) && std::isfinite(gSpan.y()) && std::isfinite(gSpan.z())) {
-                            g.hasBbox = true;
-                            g.bboxCenter = 0.5f * (gbb.first + gbb.second);
-                            g.bboxSpan = QVector3D(std::abs(gSpan.x()), std::abs(gSpan.y()), std::abs(gSpan.z()));
-                        }
-                    } catch (...) {
+                if (leafPartIds.size() <= 512) {
+                    QVector3D dCenter, dSpan;
+                    if (queryReliableCadPartBBox(model, geoEngine, pid, dCenter, dSpan, leafPartIds.size() <= 256)) {
+                        g.hasBbox = true;
+                        g.bboxCenter = dCenter;
+                        g.bboxSpan = dSpan;
                     }
                 }
                 if (!hasCadLeaves && !g.hasBbox && !g.exactName.isEmpty() && leafPartIds.size() <= 512) {

@@ -37,6 +37,7 @@
 #include "mMotionJointBasic.h"
 #include "mMotionJointPanel.h"
 #include "mMotionJointSymbolHelper.h"
+#include "mMotionPickerActivate.h"
 #include "mMotionRefMap.h"
 #include "mMotionResultData.h"
 #include "mMotionScenario.h"
@@ -3468,6 +3469,171 @@ namespace MxMotionExt
             recordCheck(ok17eJunctionResolve,
                         QStringLiteral("17e.中文目录NTFS联接(.mxsim_junction_)真实工作目录还原"),
                         QStringLiteral("resolved=%1").arg(resolvedJunctionSample));
+
+            // -------------------------------------------------------------------------
+            // 17f) 含非单位装配位姿的 STEP 工程 (.mxcae) 保存/重开几何世界位姿无损恢复验证（含历史已存 测试算例2.mxcae 兼容验证）
+            // -------------------------------------------------------------------------
+            bool ok17fLegacyMxcae = true;
+            bool ok17fOfflineResave = false;
+            QString diag17f;
+            {
+                auto calcLivePartMeshCenter = [](ModelData::mModelData* md, const QString& targetLeaf, QVector3D& outCenter) -> bool {
+                    if (!md || !md->getGeoManager() || !md->getGeoManager()->getGeoPartMgr())
+                        return false;
+                    auto* partMgr = md->getGeoManager()->getGeoPartMgr();
+                    auto* dataMgr = partMgr->dataManager();
+                    if (!dataMgr)
+                        return false;
+                    for (int pid : partMgr->getPartList())
+                    {
+                        const GeoNeutralData::GN_Part* gp = dataMgr->findPart(pid);
+                        if (!gp)
+                            continue;
+                        const QString nm = gp->metadata().name().trimmed();
+                        if (nm.compare(targetLeaf, Qt::CaseInsensitive) != 0)
+                            continue;
+                        const auto& pts = gp->getGeoDiscreteData().globalPoints;
+                        if (pts.size() < 2)
+                            return false;
+                        float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+                        float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+                        for (const auto& kv : pts)
+                        {
+                            minX = std::min(minX, float(kv.second.x())); maxX = std::max(maxX, float(kv.second.x()));
+                            minY = std::min(minY, float(kv.second.y())); maxY = std::max(maxY, float(kv.second.y()));
+                            minZ = std::min(minZ, float(kv.second.z())); maxZ = std::max(maxZ, float(kv.second.z()));
+                        }
+                        outCenter = QVector3D(0.5f * (minX + maxX), 0.5f * (minY + maxY), 0.5f * (minZ + maxZ));
+                        return true;
+                    }
+                    return false;
+                };
+
+                const QString appBinDir = QCoreApplication::applicationDirPath();
+                const QString userSavedCase2Mxcae = QDir(appBinDir + QStringLiteral("/../WorkingDir")).filePath(QStringLiteral("测试算例2.mxcae"));
+                const QString repoCase2Json = QDir(appBinDir + QStringLiteral("/../../典型工业算例库/02_模块化着陆缓冲腿多初速落震冲击"))
+                                                  .filePath(QStringLiteral("servo-leg-drop-buffer.motion.json"));
+
+                const QVector3D expRightShin(124.65f, -271.74f, 149.31f);
+                const QVector3D expLeftShin(-124.65f, -271.74f, 149.31f);
+
+                if (QFileInfo::exists(userSavedCase2Mxcae))
+                {
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(150);
+                    {
+                        QEventLoop rLoop;
+                        QMetaObject::Connection rConn = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::readMxcaeFinishedSig, &rLoop, &QEventLoop::quit);
+                        ioMgr->readMxcaeFile(userSavedCase2Mxcae);
+                        QTimer::singleShot(45000, &rLoop, &QEventLoop::quit);
+                        rLoop.exec();
+                        QObject::disconnect(rConn);
+                    }
+                    pumpEventsMs(300);
+
+                    auto* vmU = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdU = vmU ? vmU->getModelData() : nullptr;
+                    QVector3D cRight, cLeft;
+                    const bool hasR = calcLivePartMeshCenter(mdU, QStringLiteral("RightLowerShin"), cRight);
+                    const bool hasL = calcLivePartMeshCenter(mdU, QStringLiteral("LeftLowerShin"), cLeft);
+                    const float errR = hasR ? (cRight - expRightShin).length() : 9999.0f;
+                    const float errL = hasL ? (cLeft - expLeftShin).length() : 9999.0f;
+                    const int meshPartCount = (mdU && mdU->getMeshData()) ? int(mdU->getMeshData()->getAllPartIds().size()) : -1;
+                    const int boundBodyCount = mdU ? mxMotionRecord(mdU).extDoc.bodyPartBindings.size() : 0;
+                    ok17fLegacyMxcae = (hasR && hasL && errR < 1.0f && errL < 1.0f && meshPartCount == 8 && boundBodyCount == 5);
+                    diag17f += QStringLiteral("legacyErrR=%1mm,legacyErrL=%2mm,parts=%3,bodies=%4")
+                                   .arg(errR, 0, 'f', 3).arg(errL, 0, 'f', 3).arg(meshPartCount).arg(boundBodyCount);
+
+                    captureCompositeWindow(mainWindow).save(workSubDir + QStringLiteral("/17f_user_case2_mxcae_restored.png"));
+                }
+                else if (QFileInfo::exists(repoCase2Json))
+                {
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(150);
+                    hub->importMotionJsonInteractive(repoCase2Json);
+                    pumpEventsMs(300);
+                }
+
+                // 验证脱机重存 (.mxcae 内嵌 cadPartWorldTransforms，彻底剥离外部 .step 引用后仍无损还原世界位姿)
+                auto* vmCur = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* mdCur = vmCur ? vmCur->getModelData() : nullptr;
+                if (mdCur && mdCur->getGeoManager() && mdCur->getGeoManager()->getGeoPartMgr()
+                    && mdCur->getGeoManager()->getGeoPartMgr()->getPartSize() >= 8)
+                {
+                    const QString offlineMxcae = workSubDir + QStringLiteral("/offline_asm_pose.mxcae");
+                    vmCur->setMxcaePath(offlineMxcae);
+                    {
+                        QEventLoop wLoop;
+                        QMetaObject::Connection wConn = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoop, &QEventLoop::quit);
+                        ioMgr->writeMxcaeFile(offlineMxcae);
+                        QTimer::singleShot(45000, &wLoop, &QEventLoop::quit);
+                        wLoop.exec();
+                        QObject::disconnect(wConn);
+                    }
+                    pumpEventsMs(200);
+
+                    // 再剥离源 STEP 路径引用重存一版，证明新保存的 .mxcae 无需外部 .step 文件即可靠内嵌矩阵独立还原世界位姿
+                    {
+                        auto& recCur = mxMotionRecord(mdCur);
+                        recCur.sourceCadFilePath.clear();
+                        recCur.extDoc.baseDirectory.clear();
+                        QJsonObject gx = recCur.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
+                        gx.remove(QStringLiteral("sourceCadHint"));
+                        gx.remove(QStringLiteral("stepFile"));
+                        recCur.extDoc.root.insert(QStringLiteral("geometryExchange"), gx);
+
+                        QEventLoop wLoopPure;
+                        QMetaObject::Connection wConnPure = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoopPure, &QEventLoop::quit);
+                        ioMgr->writeMxcaeFile(offlineMxcae);
+                        QTimer::singleShot(45000, &wLoopPure, &QEventLoop::quit);
+                        wLoopPure.exec();
+                        QObject::disconnect(wConnPure);
+                    }
+                    pumpEventsMs(200);
+
+                    // 删除同目录伴生 .motion.json 以确保打开 .mxcae 时 100% 走内嵌流且不借助伴生文件
+                    QFile::remove(MotionResultArchive::companionMotionJsonPath(offlineMxcae));
+
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(150);
+                    {
+                        QEventLoop rLoop2;
+                        QMetaObject::Connection rConn2 = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::readMxcaeFinishedSig, &rLoop2, &QEventLoop::quit);
+                        ioMgr->readMxcaeFile(offlineMxcae);
+                        QTimer::singleShot(45000, &rLoop2, &QEventLoop::quit);
+                        rLoop2.exec();
+                        QObject::disconnect(rConn2);
+                    }
+                    pumpEventsMs(300);
+
+                    auto* vmOff = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdOff = vmOff ? vmOff->getModelData() : nullptr;
+                    QVector3D offRight, offLeft;
+                    const bool hasOffR = calcLivePartMeshCenter(mdOff, QStringLiteral("RightLowerShin"), offRight);
+                    const bool hasOffL = calcLivePartMeshCenter(mdOff, QStringLiteral("LeftLowerShin"), offLeft);
+                    const float offErrR = hasOffR ? (offRight - expRightShin).length() : 9999.0f;
+                    const float offErrL = hasOffL ? (offLeft - expLeftShin).length() : 9999.0f;
+                    const bool hasEmbeddedXf = mdOff && !mxMotionRecord(mdOff).extDoc.root
+                        .value(QStringLiteral("motionData")).toObject()
+                        .value(QStringLiteral("cadPartWorldTransforms")).toArray().isEmpty();
+                    ok17fOfflineResave = (hasOffR && hasOffL && offErrR < 1.0f && offErrL < 1.0f && hasEmbeddedXf);
+                    if (!diag17f.isEmpty())
+                        diag17f += QStringLiteral("; ");
+                    diag17f += QStringLiteral("offlineErrR=%1mm,offlineErrL=%2mm,embeddedXf=%3")
+                                   .arg(offErrR, 0, 'f', 3).arg(offErrL, 0, 'f', 3).arg(hasEmbeddedXf ? 1 : 0);
+
+                    captureCompositeWindow(mainWindow).save(workSubDir + QStringLiteral("/17f_offline_resave_restored.png"));
+                    QFile::remove(offlineMxcae);
+                    QFile::remove(MotionResultArchive::companionResultPath(offlineMxcae));
+                }
+            }
+            recordCheck(ok17fLegacyMxcae && ok17fOfflineResave,
+                        QStringLiteral("17f.STEP装配非单位局部变换工程(.mxcae)世界位姿无损恢复"),
+                        diag17f);
         }
     } // namespace
 
@@ -3844,6 +4010,195 @@ namespace MxMotionExt
                                     && solveOk && reSolveDuringAnimOk && panelSweepOk && deleteWhileOpenOk
                                     && toMnf1Ms < 80 && fromMnf1Ms < 80 && toAnimReenterMs < reenterBudgetMs && fromAnim2Ms < 80);
                 std::_Exit(allOk ? 0 : 1);
+            });
+            return;
+        }
+
+        const int stepAxisIdx = args.indexOf(QStringLiteral("--verify-step-axis"));
+        if (stepAxisIdx >= 0 && stepAxisIdx + 2 < args.size())
+        {
+            const QString reportPath = QFileInfo(args[stepAxisIdx + 1]).absoluteFilePath();
+            const QString stepPath = QFileInfo(args[stepAxisIdx + 2]).absoluteFilePath();
+            QDir().mkpath(QFileInfo(reportPath).absolutePath());
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [mainWindow, reportPath, stepPath]() {
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* md = vm ? vm->getModelData() : nullptr;
+                QFile outF(reportPath);
+                outF.open(QIODevice::WriteOnly | QIODevice::Text);
+                QTextStream ts(&outF);
+                ts.setCodec("UTF-8");
+                if (!md || !md->getGeoManager() || !md->getGeoEngineDataMgr())
+                {
+                    ts << "ERROR: no modelData/geoManager\n";
+                    outF.close();
+                    std::_Exit(2);
+                }
+                bool importDone = false;
+                bool importOk = false;
+                std::set<int> importedPids;
+                auto conn = QObject::connect(
+                    md->getGeoManager(), &MGeoManager::GeoManager::geoImportFinished,
+                    mainWindow, [&](bool ok, const QString&, const std::set<int>& pids) {
+                        importOk = ok;
+                        importedPids = pids;
+                        importDone = true;
+                    });
+                md->getGeoManager()->slotImportGeoFiles(stepPath, QFileInfo(stepPath).fileName(), true);
+                for (int w = 0; w < 1200 && !importDone; ++w)
+                    pumpEventsMs(50);
+                QObject::disconnect(conn);
+                pumpEventsMs(500);
+
+                auto& geo = md->getGeoEngineDataMgr()->engine();
+                auto calc = geo.geoCalculate();
+                auto* pre = vm->getPreRenderWidget();
+                auto* partMgrPtr = pre ? pre->getModelData().getGeoPartMgr() : nullptr;
+                std::vector<int> partIds;
+                if (partMgrPtr)
+                {
+                    for (int x : partMgrPtr->getPartList())
+                        partIds.push_back(x);
+                }
+                if (partIds.empty() && !importedPids.empty())
+                    partIds.assign(importedPids.begin(), importedPids.end());
+                ts << "ImportDone=" << importDone << " ImportOk=" << importOk
+                   << " TotalParts=" << partIds.size()
+                   << " AllFacesGlobal=" << calc.getAllGeoID(2).size() << "\n";
+                int totalFaces = 0;
+                int cylFaces = 0;
+                int badFaces = 0;
+
+                for (int pid : partIds)
+                {
+                    const auto gnPart = partMgrPtr ? partMgrPtr->getPartById(pid) : GeoNeutralData::GN_Part();
+                    const QString pName = md->getMeshData() ? md->getMeshData()->getPartNameByPartId(pid) : QString::number(pid);
+                    const auto& disc = gnPart.getGeoDiscreteData();
+                    const auto fids = calc.getAllGeoIDByPart(pid, 2);
+                    for (int fid : fids)
+                    {
+                        ++totalFaces;
+                        const EventDispatcher::mGeoObjectRef faceRef(GeoNeutralData::GN_ShapeType::Face, fid);
+                        const auto st = geo.surfaceType(faceRef);
+
+                        // World-space discrete vertices for this face
+                        QVector3D vMin(1e30f, 1e30f, 1e30f), vMax(-1e30f, -1e30f, -1e30f);
+                        double sx = 0.0, sy = 0.0, sz = 0.0;
+                        int vCnt = 0;
+                        auto fIt = disc.facePoints.find(fid);
+                        if (fIt != disc.facePoints.end())
+                        {
+                            for (int ptId : fIt->second)
+                            {
+                                auto gIt = disc.globalPoints.find(ptId);
+                                if (gIt != disc.globalPoints.end())
+                                {
+                                    const QVector3D p(gIt->second.x(), gIt->second.y(), gIt->second.z());
+                                    vMin.setX(std::min(vMin.x(), p.x()));
+                                    vMin.setY(std::min(vMin.y(), p.y()));
+                                    vMin.setZ(std::min(vMin.z(), p.z()));
+                                    vMax.setX(std::max(vMax.x(), p.x()));
+                                    vMax.setY(std::max(vMax.y(), p.y()));
+                                    vMax.setZ(std::max(vMax.z(), p.z()));
+                                    sx += p.x(); sy += p.y(); sz += p.z();
+                                    ++vCnt;
+                                }
+                            }
+                        }
+                        const QVector3D tessMean = vCnt > 0
+                            ? QVector3D(float(sx / vCnt), float(sy / vCnt), float(sz / vCnt))
+                            : QVector3D();
+                        const float bboxDiag = vCnt > 0 ? (vMax - vMin).length() : 0.0f;
+
+                        RenderPickResultData rprd;
+                        rprd.result_id = fid;
+                        std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>> picks;
+                        picks[MxFunctions::PickDataType::GeoFace].push_back(rprd);
+                        const QVector3D pickedCenter = MechMainWindow::computeMotionPickerCoordinate(
+                            picks, MechMainWindow::MotionOriginPickMode::ArcOrAxisCenter);
+                        const QVector3D pickedDir = MechMainWindow::computeMotionDirectionFromPicks(picks);
+
+                        QVector3D attrCoor;
+                        double attrRad = 0.0;
+                        QVector3D attrDir;
+                        const auto fattrs = calc.CalculateFaceAttr({ fid });
+                        if (!fattrs.empty())
+                        {
+                            attrCoor = fattrs.front().m_coor;
+                            attrDir = fattrs.front().m_dir;
+                            attrRad = fattrs.front().m_radius;
+                        }
+
+                        if (st == EventDispatcher::mGeoSurfaceType::Cylinder
+                            || st == EventDispatcher::mGeoSurfaceType::Cone
+                            || st == EventDispatcher::mGeoSurfaceType::Revolution
+                            || st == EventDispatcher::mGeoSurfaceType::Torus)
+                        {
+                            if (st == EventDispatcher::mGeoSurfaceType::Cylinder)
+                                ++cylFaces;
+                            const auto cyl = geo.cylinderParams(faceRef);
+                            const auto rev = MechMainWindow::resolveWorldRevoluteFace(fid, geo, calc, pre);
+                            const float distToTess = vCnt > 0 ? (pickedCenter - tessMean).length() : 0.0f;
+                            const float tolAllow = std::max(5.0f, bboxDiag * 0.75f + float(rev.radius));
+
+                            // Check radial consistency of discrete world vertices wrt resolved pickedCenter & pickedDir
+                            double minR = 1e30, maxR = 0.0;
+                            if (st == EventDispatcher::mGeoSurfaceType::Cylinder && cyl.ok && fIt != disc.facePoints.end()
+                                && pickedDir.lengthSquared() > 1e-12f)
+                            {
+                                const QVector3D ax = pickedDir.normalized();
+                                for (int ptId : fIt->second)
+                                {
+                                    auto gIt = disc.globalPoints.find(ptId);
+                                    if (gIt != disc.globalPoints.end())
+                                    {
+                                        const QVector3D p(gIt->second.x(), gIt->second.y(), gIt->second.z());
+                                        const QVector3D d = p - pickedCenter;
+                                        const QVector3D radVec = d - ax * QVector3D::dotProduct(d, ax);
+                                        const double r = radVec.length();
+                                        minR = std::min(minR, r);
+                                        maxR = std::max(maxR, r);
+                                    }
+                                }
+                            }
+
+                            const bool radialMismatch = (st == EventDispatcher::mGeoSurfaceType::Cylinder) && cyl.ok && vCnt > 0
+                                && (pickedDir.lengthSquared() <= 1e-12f
+                                    || std::abs(maxR - cyl.radius) > std::max(0.05, cyl.radius * 0.01)
+                                    || std::abs(minR - cyl.radius) > std::max(0.05, cyl.radius * 0.01));
+                            const bool outOfBox = vCnt > 0 && distToTess > tolAllow;
+                            const bool isSpotCheck = (fid == 596 || fid == 741 || fid == 565 || fid == 576);
+                            if (radialMismatch || outOfBox || isSpotCheck)
+                            {
+                                if (radialMismatch || outOfBox)
+                                    ++badFaces;
+                                const QString tag = (radialMismatch || outOfBox)
+                                    ? QStringLiteral("[ANOMALY]")
+                                    : QStringLiteral("[SPOTCHECK_OK]");
+                                ts << QStringLiteral("%1 part=%2(%3) fid=%4 surfType=%5 vCnt=%6 tessMean=(%7,%8,%9) attrCoor=(%10,%11,%12) cylR=%13 pickedCenter=(%14,%15,%16) pickedDir=(%17,%18,%19) distToTess=%20 minR=%21 maxR=%22\n")
+                                      .arg(tag).arg(pid).arg(pName).arg(fid).arg(int(st)).arg(vCnt)
+                                      .arg(tessMean.x()).arg(tessMean.y()).arg(tessMean.z())
+                                      .arg(attrCoor.x()).arg(attrCoor.y()).arg(attrCoor.z())
+                                      .arg(rev.radius)
+                                      .arg(pickedCenter.x()).arg(pickedCenter.y()).arg(pickedCenter.z())
+                                      .arg(pickedDir.x()).arg(pickedDir.y()).arg(pickedDir.z())
+                                      .arg(distToTess).arg(minR).arg(maxR);
+                            }
+                        }
+                        else if (vCnt > 0 && (pickedCenter - tessMean).length() > std::max(5.0f, bboxDiag))
+                        {
+                            ++badFaces;
+                            ts << QStringLiteral("[NONCYL_OUT] part=%1(%2) fid=%3 surfType=%4 tessMean=(%5,%6,%7) attrCoor=(%8,%9,%10) picked=(%11,%12,%13)\n")
+                                  .arg(pid).arg(pName).arg(fid).arg(int(st))
+                                  .arg(tessMean.x()).arg(tessMean.y()).arg(tessMean.z())
+                                  .arg(attrCoor.x()).arg(attrCoor.y()).arg(attrCoor.z())
+                                  .arg(pickedCenter.x()).arg(pickedCenter.y()).arg(pickedCenter.z());
+                        }
+                    }
+                }
+                ts << "Summary: totalFaces=" << totalFaces << " cylFaces=" << cylFaces << " badFaces=" << badFaces << "\n";
+                outF.close();
+                std::_Exit(badFaces == 0 ? 0 : 1);
             });
             return;
         }

@@ -10,6 +10,7 @@
 #include "mMeshData.h"
 #include "mGeoEngineData.h"
 #include "mGeoEngineServices.h"
+#include "mMotionSurfaceAxisResolver.h"
 
 #include <QList>
 #include <QVariant>
@@ -139,80 +140,20 @@ namespace MechMainWindow
                 {
                     if (mode == MotionOriginPickMode::ArcOrAxisCenter)
                     {
+                        auto* pre = cvm->getPreRenderWidget();
                         for (int fid : ids)
                         {
-                            QVector3D faceCentroid(0.0f, 0.0f, 0.0f);
-                            bool hasCentroid = false;
-                            try
+                            const auto rev = resolveWorldRevoluteFace(fid, geo, calc, pre);
+                            if (rev.valid)
+                            {
+                                accumulate(rev.origin);
+                            }
+                            else
                             {
                                 const auto faceAttrs = calc.CalculateFaceAttr({ fid });
-                                if (!faceAttrs.empty() && isFiniteVec(faceAttrs.front().m_coor))
-                                {
-                                    faceCentroid = faceAttrs.front().m_coor;
-                                    hasCentroid = true;
-                                }
+                                if (!faceAttrs.empty())
+                                    accumulate(faceAttrs.front().m_coor);
                             }
-                            catch (...)
-                            {
-                            }
-
-                            bool handledRevoluteSurface = false;
-                            try
-                            {
-                                const EventDispatcher::mGeoObjectRef faceRef(GeoNeutralData::GN_ShapeType::Face, fid);
-                                const auto st = geo.surfaceType(faceRef);
-                                auto projectCentroidToAxis = [&](const GeoNeutralData::GN_Point& locPt,
-                                                                 const GeoNeutralData::GN_Vector& dirVec) -> QVector3D {
-                                    QVector3D ax(static_cast<float>(dirVec.dx()),
-                                                 static_cast<float>(dirVec.dy()),
-                                                 static_cast<float>(dirVec.dz()));
-                                    QVector3D axisLoc(static_cast<float>(locPt.x()),
-                                                      static_cast<float>(locPt.y()),
-                                                      static_cast<float>(locPt.z()));
-                                    if (ax.lengthSquared() > 1e-12f && hasCentroid)
-                                    {
-                                        ax.normalize();
-                                        axisLoc = axisLoc + ax * QVector3D::dotProduct(faceCentroid - axisLoc, ax);
-                                    }
-                                    return axisLoc;
-                                };
-
-                                if (st == EventDispatcher::mGeoSurfaceType::Cylinder)
-                                {
-                                    const auto cyl = geo.cylinderParams(faceRef);
-                                    if (cyl.ok)
-                                    {
-                                        accumulate(projectCentroidToAxis(cyl.axisLocation, cyl.axisDirection));
-                                        handledRevoluteSurface = true;
-                                    }
-                                }
-                                else if (st == EventDispatcher::mGeoSurfaceType::Cone)
-                                {
-                                    const auto cone = geo.coneParams(faceRef);
-                                    if (cone.ok)
-                                    {
-                                        accumulate(projectCentroidToAxis(cone.axisLocation, cone.axisDirection));
-                                        handledRevoluteSurface = true;
-                                    }
-                                }
-                                else if (st == EventDispatcher::mGeoSurfaceType::Sphere)
-                                {
-                                    const auto sph = geo.sphereParams(faceRef);
-                                    if (sph.ok)
-                                    {
-                                        accumulate(QVector3D(static_cast<float>(sph.center.x()),
-                                                             static_cast<float>(sph.center.y()),
-                                                             static_cast<float>(sph.center.z())));
-                                        handledRevoluteSurface = true;
-                                    }
-                                }
-                            }
-                            catch (...)
-                            {
-                            }
-
-                            if (!handledRevoluteSurface && hasCentroid)
-                                accumulate(faceCentroid);
                         }
                     }
                     else
@@ -273,6 +214,105 @@ namespace MechMainWindow
         picker->setCoordinateCalculator(
             [](const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks) -> QVector3D {
                 return computeMotionPickerCoordinate(picks, MotionOriginPickMode::GeometricCenter);
+            });
+    }
+
+    /// 为方向选择控件计算世界坐标矢量：
+    /// - 圆柱/圆锥/圆环/回转面返回全局世界回转轴向（而非局部柱面径向法向）；
+    /// - 平面/自由曲面返回全局世界面法向；
+    /// - 圆弧/椭圆边返回圆平面法向（回转轴向），直线边返回世界切向。
+    inline QVector3D computeMotionDirectionFromPicks(
+        const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks)
+    {
+        if (picks.empty())
+            return QVector3D();
+        auto* cvm = getCVM;
+        if (!cvm || !cvm->getModelData())
+            return QVector3D(0.0f, 0.0f, 0.0f);
+
+        auto* meshData = cvm->getModelData()->getMeshData();
+        auto* geoMgr = cvm->getModelData()->getGeoEngineDataMgr();
+
+        MxFunctions::PickDataType type = MxFunctions::PickDataType::None;
+        RenderPickResultData item;
+        for (const auto& pair : picks)
+        {
+            if (!pair.second.empty())
+            {
+                type = pair.first;
+                item = pair.second.front();
+                break;
+            }
+        }
+        if (type == MxFunctions::PickDataType::None)
+            return QVector3D(0.0f, 0.0f, 0.0f);
+
+        try
+        {
+            if (type == MxFunctions::PickDataType::ElementFace && meshData)
+            {
+                QVector3D outVec, pos;
+                meshData->GetOutVectorByMeshFaceID(item, outVec, pos);
+                if (outVec.lengthSquared() > 1e-12f)
+                    return outVec.normalized();
+            }
+            else if (type == MxFunctions::PickDataType::ElementEdge && meshData)
+            {
+                const QVector3D pos1 = meshData->getVectorById(item.result_id);
+                const QVector3D pos2 = meshData->getVectorById(item.result_id2);
+                const QVector3D diff = pos2 - pos1;
+                if (diff.lengthSquared() > 1e-12f)
+                    return diff.normalized();
+            }
+            else if (type == MxFunctions::PickDataType::GeoFace && geoMgr && item.result_id > 0)
+            {
+                auto& geo = geoMgr->engine();
+                auto calc = geo.geoCalculate();
+                const auto rev = resolveWorldRevoluteFace(item.result_id, geo, calc, cvm->getPreRenderWidget());
+                if (rev.valid && rev.axis.lengthSquared() > 1e-12f)
+                    return rev.axis.normalized();
+                const auto faceAttrs = calc.CalculateFaceAttr({ item.result_id });
+                if (!faceAttrs.empty() && faceAttrs.front().m_dir.lengthSquared() > 1e-12f)
+                    return faceAttrs.front().m_dir.normalized();
+            }
+            else if (type == MxFunctions::PickDataType::GeoEdge && geoMgr && item.result_id > 0)
+            {
+                auto& geo = geoMgr->engine();
+                auto calc = geo.geoCalculate();
+                const auto edgeAttrs = calc.CalculateEdgeAttr({ item.result_id });
+                if (!edgeAttrs.empty() && edgeAttrs.front().m_dir.lengthSquared() > 1e-12f)
+                    return edgeAttrs.front().m_dir.normalized();
+                const auto rel = calc.getShapeRelated(item.result_id, 1);
+                if (rel.Vertices.size() >= 2)
+                {
+                    const auto vAttrs = calc.CalculateVertexAttr(rel.Vertices);
+                    if (vAttrs.size() >= 2)
+                    {
+                        const QVector3D chord = vAttrs.back().m_coor - vAttrs.front().m_coor;
+                        if (chord.lengthSquared() > 1e-12f)
+                            return chord.normalized();
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+        }
+        return QVector3D(0.0f, 0.0f, 0.0f);
+    }
+
+    inline void installMotionDirectionPickerCalculator(mDirectionSelectorWidget* selector)
+    {
+        if (!selector || selector->property("mxSafeDirCalcInstalled").toBool())
+            return;
+        selector->setProperty("mxSafeDirCalcInstalled", true);
+        selector->setDirectionCalculator(
+            [](const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks) -> QVector3D {
+                return computeMotionDirectionFromPicks(picks);
+            });
+        selector->setCoordinateCalculator(
+            [](const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks) -> QVector3D {
+                return computeMotionPickerCoordinate(picks, MotionOriginPickMode::ArcOrAxisCenter);
             });
     }
 
@@ -406,6 +446,7 @@ namespace MechMainWindow
     {
         for (auto* selector : selectors)
         {
+            installMotionDirectionPickerCalculator(selector);
             if (!selector || !selector->isVisible() || !selector->isEnabled())
                 continue;
             auto* objectController = selector->objectPickController();
@@ -454,6 +495,7 @@ namespace MechMainWindow
 
         for (auto* selector : selectors)
         {
+            installMotionDirectionPickerCalculator(selector);
             if (!selector || (selector->isVisible() && selector->isEnabled()))
                 continue;
             const QList<mPickWidgetController*> controllers = {

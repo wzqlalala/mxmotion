@@ -129,6 +129,7 @@ namespace MechMainWindow
         auto makeDirSelector = [this](const QString& label) {
             mDirectionSelectorWidget* selector = new mDirectionSelectorWidget(label, false, QString(), false, QString(), false, this);
             selector->setParent(nullptr);
+            installMotionDirectionPickerCalculator(selector);
             connect(selector, &mDirectionSelectorWidget::layoutRefreshRequested, this, [this]() {
                 if (m_foldAction) m_foldAction->refreshLayout();
                 if (m_foldBase) m_foldBase->refreshLayout();

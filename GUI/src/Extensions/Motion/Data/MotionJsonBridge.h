@@ -24,6 +24,15 @@ namespace MxMotionExt
                                 MotionModelRecord& rec,
                                 QString* outWarning = nullptr);
 
+    // 捕获当前几何引擎部件的装配世界变换矩阵至 rec.extDoc（弥补宿主 .mxcae 几何段仅存局部定义形状而不存 GN_Part::localTransform 的缺陷）
+    MX_EXT_MOTION_EXPORT bool captureCadAssemblyTransforms(ModelData::mModelData* model,
+                                                           MotionModelRecord& rec);
+
+    // 打开 .mxcae 后恢复各几何部件的装配世界变换矩阵并重烘焙显示离散网格（兼容已存历史 .mxcae 的源 STEP 装配定位回填）
+    MX_EXT_MOTION_EXPORT bool restoreCadAssemblyTransforms(ModelData::mModelData* model,
+                                                           MotionModelRecord& rec,
+                                                           bool* outPartTableChanged = nullptr);
+
     // 针对底层几何/装配树升级导致部件 ID 偏移或部件名变为层级路径（如 Asm/Sub/Part）的场景，
     // 按“精确名 -> 装配树叶节点名 -> 几何体积+质心不变量指纹”自动校验并修复刚体部件绑定
     MX_EXT_MOTION_EXPORT bool reconcileAssemblyPartBindings(ModelData::mModelData* model,

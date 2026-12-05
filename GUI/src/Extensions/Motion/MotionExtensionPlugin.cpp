@@ -1134,6 +1134,10 @@ namespace MxMotionExt
                                     }
                                 }
                             }
+                            else if (md && mid >= 0)
+                            {
+                                captureCadAssemblyTransforms(md, MotionModelStore::instance().record(mid));
+                            }
                         }, Qt::BlockingQueuedConnection);
             }
             if (auto* ioMgr = MechIOFile::mIOFileManager::getInstance())
@@ -1367,11 +1371,60 @@ namespace MxMotionExt
                                    .arg(QFileInfo(MotionResultArchive::companionResultPath(rec->lastProjectOrJsonPath)).fileName())
                                    .arg(loadedScenarioIds.size()), false);
                     }
-                    // 待 slot_readMxCaeFinished 后续 updateAllModelOperate 完成几何离散化后，再执行一次包围盒复核对账
+                    // 同步修正模型树“部件”分组中因编号重排产生的旧部件名或空壳残留节点
+                    if (auto* partGroup = m_lastTreeModel->getParentItem(MxFunctions::ModelParentItem))
+                    {
+                        const QModelIndex partParentIdx = m_lastTreeModel->indexFromItem(partGroup);
+                        const std::vector<int> livePartIds = modelData->getAllPhyID(MxFunctions::Physical_Part);
+                        bool needRebuildPartTree = (m_lastTreeModel->rowCount(partParentIdx) != static_cast<int>(livePartIds.size()));
+                        if (!needRebuildPartTree)
+                        {
+                            for (int row = 0; row < static_cast<int>(livePartIds.size()); ++row)
+                            {
+                                const QModelIndex cIdx = m_lastTreeModel->index(row, 0, partParentIdx);
+                                const int rowPhyId = cIdx.data(MechPreData::Roles::PhyidRole).toInt();
+                                const QString rowText = cIdx.data(Qt::DisplayRole).toString().trimmed();
+                                const QString expName = modelData->getNameByPhyID(MxFunctions::Physical_Part, livePartIds[static_cast<size_t>(row)]).trimmed();
+                                if (rowPhyId != livePartIds[static_cast<size_t>(row)] || (!expName.isEmpty() && rowText != expName))
+                                {
+                                    needRebuildPartTree = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (needRebuildPartTree)
+                        {
+                            m_lastTreeModel->removeTreeChildrenItem(partGroup);
+                            QVector<MechPreData::mTreeItem*> newPartItems;
+                            newPartItems.reserve(static_cast<int>(livePartIds.size()));
+                            for (int pid : livePartIds)
+                            {
+                                const QString pname = modelData->getNameByPhyID(MxFunctions::Physical_Part, pid).trimmed();
+                                newPartItems.push_back(new MechPreData::mTreeItem(
+                                    modelID, MxFunctions::ModelChildItem,
+                                    pname.isEmpty() ? QStringLiteral("Part_%1").arg(pid) : pname, pid));
+                            }
+                            if (!newPartItems.isEmpty())
+                                m_lastTreeModel->appendChildren(partGroup, std::move(newPartItems));
+                        }
+                    }
+                    // 待 slot_readMxCaeFinished 后续 updateAllModelOperate 完成后，再执行一次装配位姿与包围盒复核对账
                     QTimer::singleShot(0, this, [this, modelID]() {
                         ModelData::mModelData* md = lookupModelById(modelID);
                         auto* r = MotionModelStore::instance().findRecord(modelID);
-                        if (md && r && reconcileAssemblyPartBindings(md, *r))
+                        if (!md || !r)
+                            return;
+                        const bool poseFixed = restoreCadAssemblyTransforms(md, *r);
+                        const bool rebound = reconcileAssemblyPartBindings(md, *r);
+                        if (poseFixed)
+                        {
+                            if (auto* vmm = MechPreData::mViewportModelManager::getInstance())
+                            {
+                                if (auto* vm = vmm->getViewportModel(modelID))
+                                    vm->updateAllModelOperate();
+                            }
+                        }
+                        if (poseFixed || rebound)
                             queueSubtreeRefresh();
                     });
                 }
