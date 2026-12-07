@@ -88,17 +88,6 @@ namespace MechMainWindow
         MxMotionExt::makeComboCompactShrinkable(m_cmbBaseBody, 4);
         foldBodies->addRow(new PanelLabel("基本体:"), m_cmbBaseBody);
 
-        // 接触几何处理：凸包高效稳定（默认）；精确网格用于平面/薄片等退化几何（凸包会失稳）
-        m_cmbActionGeometry = new QComboBox();
-        m_cmbActionGeometry->addItems({ "凸包", "精确网格" });
-        MxMotionExt::makeComboCompactShrinkable(m_cmbActionGeometry, 4);
-        foldBodies->addRow(new PanelLabel("动作体几何:"), m_cmbActionGeometry);
-
-        m_cmbBaseGeometry = new QComboBox();
-        m_cmbBaseGeometry->addItems({ "凸包", "精确网格" });
-        MxMotionExt::makeComboCompactShrinkable(m_cmbBaseGeometry, 4);
-        foldBodies->addRow(new PanelLabel("基本体几何:"), m_cmbBaseGeometry);
-
         m_mainLayout->addWidget(foldBodies);
 
         // ==================== 3. 基本参数层 ====================
@@ -129,8 +118,25 @@ namespace MechMainWindow
 
         m_mainLayout->addWidget(foldParams);
 
-        // ==================== 3.5 前处理支撑刚度/阻尼曲线层 ====================
+        // ==================== 4. 摩擦参数层（对标 NX/Adams 基本参数流） ====================
+        FoldSection* foldFriction = new FoldSection("库仑摩擦", this);
+
+        m_chkFrictionEnabled = new QCheckBox("启用摩擦");
+        foldFriction->addRow(new PanelLabel("摩擦开关:"), m_chkFrictionEnabled);
+
+        m_spbStaticFriction = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
+        m_spbStaticFriction->setExpression("0");
+        foldFriction->addRow(new PanelLabel("静摩擦系数:"), m_spbStaticFriction);
+
+        m_spbDynamicFriction = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
+        m_spbDynamicFriction->setExpression("0");
+        foldFriction->addRow(new PanelLabel("动摩擦系数:"), m_spbDynamicFriction);
+
+        m_mainLayout->addWidget(foldFriction);
+
+        // ==================== 4.5 前处理支撑刚度/阻尼曲线层（未启用时默认折叠） ====================
         m_foldContactCurve = new FoldSection("前处理支撑刚度/阻尼曲线", this);
+        m_foldContactCurve->setExpanded(false);
         m_chkEnableContactCurve = new QCheckBox("启用前处理刚度/阻尼关系曲线", m_foldContactCurve);
         m_chkEnableContactCurve->setToolTip(QStringLiteral(
             "在前处理中直接定义落球/冲击接触的速度—支撑刚度曲线 K(v)、非线性穿透刚度曲线 Fs(δ)、速度—阻尼曲线 C(v) 或恢复系数曲线 e(v)；"
@@ -211,75 +217,84 @@ namespace MechMainWindow
         m_foldContactCurve->addRow(m_contactCurveBody);
         m_mainLayout->addWidget(m_foldContactCurve);
 
-        // ==================== 4. 摩擦参数层 ====================
-        FoldSection* foldFriction = new FoldSection("库仑摩擦", this);
+        // ==================== 5. 高级参数层（对标 NX 2506 高级选项，默认折叠） ====================
+        m_foldAdvanced = new FoldSection("高级参数", this);
+        m_foldAdvanced->setExpanded(false);
 
-        m_chkFrictionEnabled = new QCheckBox("启用摩擦");
-        foldFriction->addRow(new PanelLabel("摩擦开关:"), m_chkFrictionEnabled);
+        m_cmbGeometryMode = new QComboBox();
+        m_cmbGeometryMode->addItem(QStringLiteral("自动（推荐）"), static_cast<int>(MotionContactGeometryMode::Auto));
+        m_cmbGeometryMode->addItem(QStringLiteral("精确曲面网格"), static_cast<int>(MotionContactGeometryMode::ExactMesh));
+        m_cmbGeometryMode->addItem(QStringLiteral("仅凸包（快速近似）"), static_cast<int>(MotionContactGeometryMode::ConvexHull));
+        m_cmbGeometryMode->setToolTip(QStringLiteral(
+            "自动（推荐）：固定/接地体自动保留精确非凸表面（BVH），运动体按零件自动判别凸/凹形——"
+            "凸零件直建实心凸包，明显凹零件自动分层凸棱柱或实心凸分解（带缓存），兼顾精度、防卡穿透与速度；\n"
+            "精确曲面网格：双方均按离散三角面片处理（高速深穿透冲击慎用）；\n"
+            "仅凸包（快速近似）：双方均按各零件独立凸包近似。"));
+        MxMotionExt::makeComboCompactShrinkable(m_cmbGeometryMode, 4);
+        m_foldAdvanced->addRow(new PanelLabel("几何接触模式:"), m_cmbGeometryMode);
 
-        m_spbStaticFriction = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbStaticFriction->setExpression("0");
-        foldFriction->addRow(new PanelLabel("静摩擦系数:"), m_spbStaticFriction);
-
-        m_spbDynamicFriction = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbDynamicFriction->setExpression("0");
-        foldFriction->addRow(new PanelLabel("动摩擦系数:"), m_spbDynamicFriction);
-
-        m_mainLayout->addWidget(foldFriction);
-
-        // ==================== 5. 高级参数层 ====================
-        m_foldAdvanced = new FoldSection("高级参数", this);m_foldAdvanced->setParent(nullptr);
-
-        m_cmbForceModel = new QComboBox();
+        // 预留内部控件（兼容数据字段，暂不占据主界面空间）
+        m_cmbForceModel = new QComboBox(m_foldAdvanced);
         m_cmbForceModel->addItems({ "自动" });
-        m_foldAdvanced->addRow(new PanelLabel("力模型:"), m_cmbForceModel);
+        m_cmbForceModel->setVisible(false);
 
-        m_spbForceModelTol = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbForceModelTol->setExpression("0");
-        m_foldAdvanced->addRow(new PanelLabel("力模型公差:"), m_spbForceModelTol);
+        m_spbForceModelTol = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, m_foldAdvanced);
+        m_spbForceModelTol->setExpression("5");
+        m_spbForceModelTol->setVisible(false);
 
-        //m_mainLayout->addWidget(m_foldAdvanced);
+        m_mainLayout->addWidget(m_foldAdvanced);
 
         // ==================== 6. 动作体小平面参数 ====================
         //【暂隐】小平面细分参数首通暂不开放（数据与同步逻辑保留，随时可恢复显示）
-        m_foldActionFacet = new FoldSection("动作体小平面", this);m_foldActionFacet->setParent(nullptr);
+        // ==================== 6. 动作体小平面参数（对标 UG/NX Motion 小平面离散公差，默认折叠） ====================
+        m_foldActionFacet = new FoldSection("动作体小平面", this);
+        m_foldActionFacet->setExpanded(false);
 
-        m_chkActionUseFacetFile = new QCheckBox("使用细分文件");
-        m_foldActionFacet->addRow(new PanelLabel("细分文件:"), m_chkActionUseFacetFile);
+        m_chkActionUseFacetFile = new QCheckBox("使用细分文件", m_foldActionFacet);
+        m_chkActionUseFacetFile->setVisible(false);
 
         m_spbActionDistTol = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbActionDistTol->setExpression("0");
+        m_spbActionDistTol->setUnit(QStringLiteral("mm"));
+        m_spbActionDistTol->setToolTip(QStringLiteral(
+            "0 表示自动按零件尺寸匹配接触离散精度；增大（如 0.3~1.0 mm）可显著减少精确网格面片数并加快求解，减小可提高曲面贴合精度"));
         m_foldActionFacet->addRow(new PanelLabel("距离公差:"), m_spbActionDistTol);
 
         m_spbAngleTol = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbAngleTol->setExpression("0");
+        m_spbAngleTol->setExpression("25");
         m_spbAngleTol->setUnit(QStringLiteral("°"));
+        m_spbAngleTol->setToolTip(QStringLiteral("0 表示自动（默认 25°）；增大可减少圆角与曲面细分面片数"));
         m_foldActionFacet->addRow(new PanelLabel("角度公差:"), m_spbAngleTol);
 
         m_chkActionUseMaxFacet = new QCheckBox("启用");
         m_spbActionMaxFacet = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbActionMaxFacet->setExpression("0");
+        m_spbActionMaxFacet->setUnit(QStringLiteral("mm"));
         m_foldActionFacet->addRow(new PanelLabel("最大面尺寸:"), m_chkActionUseMaxFacet, m_spbActionMaxFacet);
 
-        //m_mainLayout->addWidget(m_foldActionFacet);
+        m_mainLayout->addWidget(m_foldActionFacet);
 
         // ==================== 7. 基本体小平面参数 ====================
-        //【暂隐】同动作体小平面：首通暂不开放
-        m_foldBaseFacet = new FoldSection("基本体小平面", this);m_foldBaseFacet->setParent(nullptr);
+        m_foldBaseFacet = new FoldSection("基本体小平面", this);
+        m_foldBaseFacet->setExpanded(false);
 
-        m_chkBaseUseFacetFile = new QCheckBox("使用细分文件");
-        m_foldBaseFacet->addRow(new PanelLabel("细分文件:"), m_chkBaseUseFacetFile);
+        m_chkBaseUseFacetFile = new QCheckBox("使用细分文件", m_foldBaseFacet);
+        m_chkBaseUseFacetFile->setVisible(false);
 
         m_spbBaseDistTol = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbBaseDistTol->setExpression("0");
+        m_spbBaseDistTol->setUnit(QStringLiteral("mm"));
+        m_spbBaseDistTol->setToolTip(QStringLiteral(
+            "0 表示自动按零件尺寸匹配接触离散精度；对大型非凸承台适当增大（如 0.5~1.5 mm）可大幅提速"));
         m_foldBaseFacet->addRow(new PanelLabel("距离公差:"), m_spbBaseDistTol);
 
         m_chkBaseUseMaxFacet = new QCheckBox("启用");
         m_spbBaseMaxFacet = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
         m_spbBaseMaxFacet->setExpression("0");
+        m_spbBaseMaxFacet->setUnit(QStringLiteral("mm"));
         m_foldBaseFacet->addRow(new PanelLabel("最大面尺寸:"), m_chkBaseUseMaxFacet, m_spbBaseMaxFacet);
 
-        //m_mainLayout->addWidget(m_foldBaseFacet);
+        m_mainLayout->addWidget(m_foldBaseFacet);
 
         m_mainLayout->addStretch();
 
@@ -300,14 +315,12 @@ namespace MechMainWindow
             emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionContactSig(false, m_motionContactData->getId());
             });
 
-        // 2.5 接触几何处理切换（0=凸包，1=精确网格）
-        connect(m_cmbActionGeometry, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+        // 2.5 几何接触模式切换（高级参数：自动 / 精确曲面网格 / 仅凸包）
+        connect(m_cmbGeometryMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
             if (!m_motionContactData) return;
-            m_motionContactData->setUseConvexHullAction(index == 0);
-            });
-        connect(m_cmbBaseGeometry, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-            if (!m_motionContactData) return;
-            m_motionContactData->setUseConvexHullBase(index == 0);
+            const auto mode = static_cast<MechMotionData::MotionContactGeometryMode>(
+                m_cmbGeometryMode->itemData(index).toInt());
+            m_motionContactData->setGeometryMode(mode);
             });
 
         // 3. 基本体切换
@@ -520,8 +533,9 @@ namespace MechMainWindow
         const QSignalBlocker bAction(m_cmbActionBody); m_cmbActionBody->setCurrentIndex(actionIdx >= 0 ? actionIdx : 0);
         const QSignalBlocker bBase(m_cmbBaseBody); m_cmbBaseBody->setCurrentIndex(baseIdx >= 0 ? baseIdx : 0);
 
-        const QSignalBlocker bActionGeo(m_cmbActionGeometry); m_cmbActionGeometry->setCurrentIndex(m_motionContactData->getUseConvexHullAction() ? 0 : 1);
-        const QSignalBlocker bBaseGeo(m_cmbBaseGeometry); m_cmbBaseGeometry->setCurrentIndex(m_motionContactData->getUseConvexHullBase() ? 0 : 1);
+        const QSignalBlocker bGeomMode(m_cmbGeometryMode);
+        const int gmIdx = m_cmbGeometryMode->findData(static_cast<int>(m_motionContactData->getGeometryMode()));
+        m_cmbGeometryMode->setCurrentIndex(gmIdx >= 0 ? gmIdx : 0);
 
         m_spbStiffness->setExpression(QString::number(m_motionContactData->getStiffness()));
         m_spbForceExponent->setExpression(QString::number(m_motionContactData->getForceExponent()));
@@ -546,6 +560,10 @@ namespace MechMainWindow
         m_spbBaseDistTol->setExpression(QString::number(m_motionContactData->getBaseDistanceTolerance()));
         m_chkBaseUseMaxFacet->setChecked(m_motionContactData->getBaseUseMaxFacetSize());
         m_spbBaseMaxFacet->setExpression(QString::number(m_motionContactData->getBaseMaxFacetSize()));
+
+        updateFrictionVisibility();
+        updateActionFacetVisibility();
+        updateBaseFacetVisibility();
 
         loadContactCurveLawFromRecord();
 
@@ -684,6 +702,8 @@ namespace MechMainWindow
 
         if (m_chkEnableContactCurve)
             m_chkEnableContactCurve->setChecked(law.enabled);
+        if (m_foldContactCurve)
+            m_foldContactCurve->setExpanded(law.enabled);
         if (m_chkLatchImpactSpeed)
             m_chkLatchImpactSpeed->setChecked(law.latchImpactSpeedPerBounce);
         if (m_cmbContactStiffMode)

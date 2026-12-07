@@ -1074,8 +1074,9 @@ namespace MxMotionExt
             contact->setFrictionEnabled(params.frictionEnabled);
             contact->setStaticFriction(std::max(0.0, params.staticFriction));
             contact->setDynamicFriction(std::max(0.0, params.dynamicFriction));
-            contact->setUseConvexHullAction(params.useConvexHull);
-            contact->setUseConvexHullBase(params.useConvexHull);
+            contact->setGeometryMode(params.useConvexHull
+                                         ? MotionContactGeometryMode::ConvexHull
+                                         : MotionContactGeometryMode::Auto);
 
             proxy->addPhysicalField<mMotionContact>(contact);
             MechMainWindow::mMotionRefMap::set(Physical_MotionContact, newId, Physical_MotionBody, MapRelation_MotionActionBody, cand.actionBodyId);

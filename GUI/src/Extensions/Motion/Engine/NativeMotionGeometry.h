@@ -25,11 +25,18 @@ struct DetectedContactPrimitive {
 };
 
 struct NativeTriangleMesh {
+    struct PartSubMesh {
+        int partId = -1;
+        std::vector<double> nodes;
+        std::vector<int> triangles;
+    };
+
     std::vector<double> nodes;
     std::vector<int> triangles;
     std::vector<int> boundaryEdges;
     std::vector<double> boundaryInward;
     DetectedContactPrimitive primitive;
+    std::vector<PartSubMesh> subPartMeshes;
 };
 
 struct NativeCurveGeometry {

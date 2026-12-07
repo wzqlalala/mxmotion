@@ -372,6 +372,7 @@ public:
             number(object, "magnitude", where);
         } else if (kind == "contacts") {
             enumeration(object, "contactType", {"CADContact", "FacetContact"}, where);
+            enumeration(object, "geometryMode", {"Auto", "ExactMesh", "ConvexHull"}, where);
             ref(object, "actionBodyId", "bodies", where, false, true); ref(object, "baseBodyId", "bodies", where, false, true);
             for (const auto* key : {"stiffness", "forceExponent", "materialDamping", "penetrationDepth", "staticFriction", "dynamicFriction",
                 "forceModelTolerance", "actionDistanceTolerance", "angleTolerance", "actionMaxFacetSize", "baseDistanceTolerance", "baseMaxFacetSize"}) number(object, key, where, 0);

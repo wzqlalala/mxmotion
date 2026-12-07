@@ -94,10 +94,220 @@ namespace MxMotionExt
             return &model->getGeoEngineDataMgr()->engine();
         }
 
+        struct ContactFacetOptions {
+            bool isContactMesh = false;
+            bool isConvex = false;
+            bool isStatic = false;
+            double distanceToleranceMm = 0.0;
+            double angleToleranceDeg = 0.0;
+            bool useMaxFacetSize = false;
+            double maxFacetSizeMm = 0.0;
+        };
+
+        bool decimateMeshBuffers(std::vector<double>& nodes,
+                                 std::vector<int>& triangles,
+                                 const ContactFacetOptions& opts,
+                                 std::size_t autoTriggerTris,
+                                 std::size_t autoTargetTris,
+                                 double& outUsedCell)
+        {
+            const std::size_t origVerts = nodes.size() / 3;
+            const std::size_t origTris = triangles.size() / 3;
+            const bool hasExplicitTol = (opts.distanceToleranceMm > 1e-4);
+
+            if (!hasExplicitTol && origTris <= autoTriggerTris)
+                return false;
+            if (hasExplicitTol && origTris <= 400)
+                return false;
+
+            Eigen::Vector3d bMin(1e300, 1e300, 1e300), bMax(-1e300, -1e300, -1e300);
+            for (std::size_t i = 0; i < origVerts; ++i) {
+                const Eigen::Vector3d p(nodes[3 * i], nodes[3 * i + 1], nodes[3 * i + 2]);
+                bMin = bMin.cwiseMin(p);
+                bMax = bMax.cwiseMax(p);
+            }
+            const double diag = (bMax - bMin).norm();
+            if (!std::isfinite(diag) || diag <= 1e-3)
+                return false;
+
+            // 每个顶点按相邻三角形面积加权，避免密集倒角小面把大平面代表点拉偏
+            std::vector<double> vertWeight(origVerts, 1e-9);
+            for (std::size_t t = 0; t < origTris; ++t) {
+                const int ia = triangles[3 * t];
+                const int ib = triangles[3 * t + 1];
+                const int ic = triangles[3 * t + 2];
+                const Eigen::Vector3d a(nodes[3 * ia], nodes[3 * ia + 1], nodes[3 * ia + 2]);
+                const Eigen::Vector3d b(nodes[3 * ib], nodes[3 * ib + 1], nodes[3 * ib + 2]);
+                const Eigen::Vector3d c(nodes[3 * ic], nodes[3 * ic + 1], nodes[3 * ic + 2]);
+                const double area = 0.5 * (b - a).cross(c - a).norm();
+                if (std::isfinite(area) && area > 0.0) {
+                    const double w = area / 3.0;
+                    vertWeight[std::size_t(ia)] += w;
+                    vertWeight[std::size_t(ib)] += w;
+                    vertWeight[std::size_t(ic)] += w;
+                }
+            }
+
+            struct CellAccum {
+                double wx = 0.0, wy = 0.0, wz = 0.0, wSum = 0.0;
+                int newIdx = -1;
+            };
+            auto clusterWithCell = [&](double cellSize, std::vector<double>& outNodes, std::vector<int>& outTris) {
+                outNodes.clear();
+                outTris.clear();
+                const double invCell = 1.0 / cellSize;
+                std::map<std::array<long long, 3>, CellAccum> cells;
+                std::vector<std::array<long long, 3>> vertCell(origVerts);
+                for (std::size_t i = 0; i < origVerts; ++i) {
+                    const double x = nodes[3 * i];
+                    const double y = nodes[3 * i + 1];
+                    const double z = nodes[3 * i + 2];
+                    const std::array<long long, 3> key{
+                        static_cast<long long>(std::floor((x - bMin.x()) * invCell)),
+                        static_cast<long long>(std::floor((y - bMin.y()) * invCell)),
+                        static_cast<long long>(std::floor((z - bMin.z()) * invCell))
+                    };
+                    vertCell[i] = key;
+                    auto& acc = cells[key];
+                    const double w = vertWeight[i];
+                    acc.wx += x * w;
+                    acc.wy += y * w;
+                    acc.wz += z * w;
+                    acc.wSum += w;
+                }
+                outNodes.reserve(cells.size() * 3);
+                int nextIdx = 0;
+                for (auto& kv : cells) {
+                    auto& acc = kv.second;
+                    acc.newIdx = nextIdx++;
+                    const double invW = (acc.wSum > 0.0) ? (1.0 / acc.wSum) : 0.0;
+                    outNodes.push_back(acc.wx * invW);
+                    outNodes.push_back(acc.wy * invW);
+                    outNodes.push_back(acc.wz * invW);
+                }
+                std::vector<int> remap(origVerts, -1);
+                for (std::size_t i = 0; i < origVerts; ++i)
+                    remap[i] = cells[vertCell[i]].newIdx;
+
+                std::set<std::array<int, 3>> seenTris;
+                outTris.reserve(std::min<std::size_t>(origTris, 8192) * 3);
+                for (std::size_t t = 0; t < origTris; ++t) {
+                    const int na = remap[std::size_t(triangles[3 * t])];
+                    const int nb = remap[std::size_t(triangles[3 * t + 1])];
+                    const int nc = remap[std::size_t(triangles[3 * t + 2])];
+                    if (na == nb || nb == nc || nc == na)
+                        continue;
+                    std::array<int, 3> triKey{na, nb, nc};
+                    std::sort(triKey.begin(), triKey.end());
+                    if (!seenTris.insert(triKey).second)
+                        continue;
+                    const Eigen::Vector3d a(outNodes[3 * na], outNodes[3 * na + 1], outNodes[3 * na + 2]);
+                    const Eigen::Vector3d b(outNodes[3 * nb], outNodes[3 * nb + 1], outNodes[3 * nb + 2]);
+                    const Eigen::Vector3d c(outNodes[3 * nc], outNodes[3 * nc + 1], outNodes[3 * nc + 2]);
+                    if ((b - a).cross(c - a).squaredNorm() < 1e-12)
+                        continue;
+                    outTris.push_back(na);
+                    outTris.push_back(nb);
+                    outTris.push_back(nc);
+                }
+            };
+
+            std::vector<double> bestNodes;
+            std::vector<int> bestTris;
+            double usedCell = 0.0;
+
+            if (hasExplicitTol) {
+                usedCell = std::clamp(opts.distanceToleranceMm, 0.05, std::max(0.5, 0.05 * diag));
+                clusterWithCell(usedCell, bestNodes, bestTris);
+            } else {
+                const double minCell = opts.isStatic
+                    ? std::clamp(0.0012 * diag, 0.2, 0.6)
+                    : std::clamp(0.0020 * diag, 0.25, 0.9);
+                const double maxCell = opts.isStatic
+                    ? std::clamp(0.0040 * diag, 0.5, 1.5)
+                    : std::clamp(0.0120 * diag, 0.8, 2.5);
+                double cell = minCell;
+                for (int iter = 0; iter < 6; ++iter) {
+                    std::vector<double> candNodes;
+                    std::vector<int> candTris;
+                    clusterWithCell(cell, candNodes, candTris);
+                    const std::size_t nT = candTris.size() / 3;
+                    if (nT >= 12) {
+                        bestNodes = std::move(candNodes);
+                        bestTris = std::move(candTris);
+                        usedCell = cell;
+                    }
+                    if (nT <= autoTargetTris * 1.45 && nT >= autoTargetTris * 0.45)
+                        break;
+                    if (nT > autoTargetTris * 1.45) {
+                        const double ratio = std::sqrt(double(nT) / double(autoTargetTris));
+                        const double nextCell = std::min(maxCell, cell * std::clamp(ratio, 1.2, 2.5));
+                        if (nextCell <= cell + 1e-6)
+                            break;
+                        cell = nextCell;
+                    } else if (nT < autoTargetTris * 0.45) {
+                        const double nextCell = std::max(minCell * 0.5, cell * 0.65);
+                        if (nextCell >= cell - 1e-6)
+                            break;
+                        cell = nextCell;
+                    }
+                }
+            }
+
+            const std::size_t finalTris = bestTris.size() / 3;
+            if (finalTris >= 12 && finalTris < origTris) {
+                nodes = std::move(bestNodes);
+                triangles = std::move(bestTris);
+                outUsedCell = usedCell;
+                return true;
+            }
+            return false;
+        }
+
+        void decimateContactMeshIfNeeded(NativeTriangleMesh& mesh,
+                                         const ContactFacetOptions& opts,
+                                         int bodyIdForLog,
+                                         QStringList* diagnostics)
+        {
+            if (!opts.isContactMesh || opts.isConvex)
+                return;
+            if (mesh.primitive.kind != MotionOcc::DetectedContactPrimitive::Kind::None)
+                return;
+
+            const std::size_t origTris = mesh.triangles.size() / 3;
+            // 静态 BVH 网格查询开销低，可保留更高面数精度；动态非凸网格自动控面防止分解/碰撞耗时爆炸
+            const std::size_t autoTriggerTris = opts.isStatic ? 5000 : 3500;
+            const std::size_t autoTargetTris = opts.isStatic ? 4500 : 2200;
+            double usedCell = 0.0;
+            if (decimateMeshBuffers(mesh.nodes, mesh.triangles, opts, autoTriggerTris, autoTargetTris, usedCell)) {
+                if (diagnostics) {
+                    diagnostics->append(
+                        QStringLiteral("精确网格接触离散优化（运动体 %1）：%2 -> %3 三角面片（聚类公差 %4 mm）。")
+                            .arg(bodyIdForLog)
+                            .arg(origTris)
+                            .arg(mesh.triangles.size() / 3)
+                            .arg(usedCell, 0, 'f', 2));
+                }
+            }
+
+            if (!opts.isStatic && mesh.subPartMeshes.size() > 1) {
+                const std::size_t perPartTarget = std::clamp<std::size_t>(
+                    autoTargetTris / mesh.subPartMeshes.size(), 500, 1200);
+                const std::size_t perPartTrigger = perPartTarget + 300;
+                for (auto& sp : mesh.subPartMeshes) {
+                    double spCell = 0.0;
+                    decimateMeshBuffers(sp.nodes, sp.triangles, opts, perPartTrigger, perPartTarget, spCell);
+                }
+            }
+        }
+
         NativeTriangleMesh buildWeldedMeshFromParts(GeoServer::mGeoEngineHandle* geoEngine,
                                                     const QVector<int>& partIds,
                                                     const Vector3d& origin,
-                                                    const std::set<int>* faceFilter = nullptr)
+                                                    const std::set<int>* faceFilter = nullptr,
+                                                    const ContactFacetOptions* facetOpts = nullptr,
+                                                    int bodyIdForLog = -1,
+                                                    QStringList* diagnostics = nullptr)
         {
             if (!geoEngine)
                 fail(QStringLiteral("几何引擎未初始化，无法生成三角网格。"));
@@ -163,14 +373,57 @@ namespace MxMotionExt
             }
 
             if (out.triangles.empty()) {
+                double linearDefl = 0.02;
+                double angularDefl = 0.25;
+                if (facetOpts && facetOpts->isContactMesh) {
+                    if (facetOpts->angleToleranceDeg > 1e-3) {
+                        const double clampedDeg = std::clamp(facetOpts->angleToleranceDeg, 2.0, 60.0);
+                        angularDefl = clampedDeg * (3.14159265358979323846 / 180.0);
+                    } else {
+                        angularDefl = 25.0 * (3.14159265358979323846 / 180.0);
+                    }
+                    if (facetOpts->distanceToleranceMm > 1e-4) {
+                        linearDefl = std::clamp(facetOpts->distanceToleranceMm, 0.01, 20.0);
+                    } else {
+                        linearDefl = 0.1;
+                    }
+                }
+
+                const bool recordSubParts = (facetOpts && facetOpts->isContactMesh && partIds.size() > 1);
                 for (int partId : partIds) {
                     EventDispatcher::mGeoTessellationRequest req;
                     req.partID = static_cast<uint64_t>(partId);
-                    req.linearDeflection = 0.02;
+                    req.linearDeflection = linearDefl;
+                    req.angularDeflection = angularDefl;
                     const auto res = geoEngine->partTessellation(req);
                     if (!res.succeeded())
                         continue;
                     const auto& disc = res.mesh;
+                    NativeTriangleMesh::PartSubMesh subPart;
+                    subPart.partId = partId;
+                    std::map<std::array<long long, 3>, int> subWelded;
+                    const auto addSubTri = [&](double ax, double ay, double az,
+                                               double bx, double by, double bz,
+                                               double cx, double cy, double cz) {
+                        auto addV = [&](double x, double y, double z) -> int {
+                            const double lx = x - origin[0], ly = y - origin[1], lz = z - origin[2];
+                            std::array<long long, 3> key{
+                                std::llround(lx * 1e7), std::llround(ly * 1e7), std::llround(lz * 1e7)};
+                            const auto ins = subWelded.emplace(key, static_cast<int>(subWelded.size()));
+                            if (ins.second) {
+                                subPart.nodes.push_back(lx);
+                                subPart.nodes.push_back(ly);
+                                subPart.nodes.push_back(lz);
+                            }
+                            return ins.first->second;
+                        };
+                        const int ia = addV(ax, ay, az);
+                        const int ib = addV(bx, by, bz);
+                        const int ic = addV(cx, cy, cz);
+                        if (ia != ib && ib != ic && ic != ia)
+                            subPart.triangles.insert(subPart.triangles.end(), {ia, ib, ic});
+                    };
+
                     for (const auto& fk : disc.facePoints) {
                         if (faceFilter && !faceFilter->empty() && !faceFilter->count(fk.first))
                             continue;
@@ -184,8 +437,15 @@ namespace MxMotionExt
                             addTriangle(p0->second.x(), p0->second.y(), p0->second.z(),
                                         p1->second.x(), p1->second.y(), p1->second.z(),
                                         p2->second.x(), p2->second.y(), p2->second.z());
+                            if (recordSubParts) {
+                                addSubTri(p0->second.x(), p0->second.y(), p0->second.z(),
+                                          p1->second.x(), p1->second.y(), p1->second.z(),
+                                          p2->second.x(), p2->second.y(), p2->second.z());
+                            }
                         }
                     }
+                    if (recordSubParts && !subPart.triangles.empty())
+                        out.subPartMeshes.push_back(std::move(subPart));
                 }
             }
 
@@ -427,6 +687,8 @@ namespace MxMotionExt
                 }
                 out.primitive = prim;
             }
+            if (facetOpts && facetOpts->isContactMesh)
+                decimateContactMeshIfNeeded(out, *facetOpts, bodyIdForLog, diagnostics);
             return out;
         }
 
@@ -1415,7 +1677,7 @@ namespace MxMotionExt
                 next.bodies.push_back(body);
             }
 
-            const auto ensureMesh = [&](int bodyId) -> const NativeTriangleMesh& {
+            const auto ensureContactMesh = [&](int bodyId, const ContactFacetOptions& opts) -> const NativeTriangleMesh& {
                 const auto existing = geometry->bodyMeshes.find(bodyId);
                 if (existing != geometry->bodyMeshes.end())
                     return existing->second;
@@ -1424,16 +1686,55 @@ namespace MxMotionExt
                     fail(QStringLiteral("几何约束或接触引用的运动体 %1 不存在。").arg(bodyId));
                 return geometry->bodyMeshes.emplace(
                     bodyId,
-                    buildWeldedMeshFromParts(geoEngine, document.bodyPartBindings.value(bodyId), center->second)
+                    buildWeldedMeshFromParts(geoEngine, document.bodyPartBindings.value(bodyId), center->second,
+                                             nullptr, &opts, bodyId, &geometry->diagnostics)
                 ).first->second;
             };
+
+            const auto buildHighResSurfaceMesh = [&](int bodyId) -> NativeTriangleMesh {
+                const auto center = centers.find(bodyId);
+                if (center == centers.end())
+                    fail(QStringLiteral("几何约束引用的运动体 %1 不存在。").arg(bodyId));
+                return buildWeldedMeshFromParts(geoEngine, document.bodyPartBindings.value(bodyId), center->second);
+            };
+
+            std::set<int> fixedBodyIds;
+            for (const auto& pb : next.bodies) {
+                if (pb.body.fixed)
+                    fixedBodyIds.insert(pb.body.id);
+            }
 
             for (const auto& value : document.collection("contacts")) {
                 const auto c = value.toObject();
                 if (!c.value("enabled").toBool(true)) continue;
                 if (c.contains("analyticContact")) continue;
-                ensureMesh(c.value("actionBodyId").toInt(-1));
-                ensureMesh(c.value("baseBodyId").toInt(-1));
+                const int actionId = c.value("actionBodyId").toInt(-1);
+                const int baseId = c.value("baseBodyId").toInt(-1);
+                const QString geomMode = c.contains("geometryMode")
+                    ? c.value("geometryMode").toString(QStringLiteral("Auto"))
+                    : QStringLiteral("Auto");
+                const bool forceConvexOnly = (geomMode == QLatin1String("ConvexHull"));
+
+                ContactFacetOptions actionOpts;
+                actionOpts.isContactMesh = true;
+                actionOpts.isConvex = forceConvexOnly;
+                actionOpts.isStatic = fixedBodyIds.count(actionId) != 0;
+                actionOpts.distanceToleranceMm = c.value("actionDistanceTolerance").toDouble(0.0);
+                actionOpts.angleToleranceDeg = c.value("angleTolerance").toDouble(0.0);
+                actionOpts.useMaxFacetSize = c.value("actionUseMaxFacetSize").toBool(false);
+                actionOpts.maxFacetSizeMm = c.value("actionMaxFacetSize").toDouble(0.0);
+
+                ContactFacetOptions baseOpts;
+                baseOpts.isContactMesh = true;
+                baseOpts.isConvex = forceConvexOnly;
+                baseOpts.isStatic = fixedBodyIds.count(baseId) != 0;
+                baseOpts.distanceToleranceMm = c.value("baseDistanceTolerance").toDouble(0.0);
+                baseOpts.angleToleranceDeg = c.value("angleTolerance").toDouble(0.0);
+                baseOpts.useMaxFacetSize = c.value("baseUseMaxFacetSize").toBool(false);
+                baseOpts.maxFacetSizeMm = c.value("baseMaxFacetSize").toDouble(0.0);
+
+                ensureContactMesh(actionId, actionOpts);
+                ensureContactMesh(baseId, baseOpts);
             }
 
             for (const auto& value : document.collection("joints")) {
@@ -1450,7 +1751,7 @@ namespace MxMotionExt
                     const auto p = parseVec3(joint.value("origin"));
                     const auto faceArr = joint.value("surfaceFaceIds").toArray();
                     if (faceArr.isEmpty()) {
-                        prepared.surface = ensureMesh(b);
+                        prepared.surface = buildHighResSurfaceMesh(b);
                     } else {
                         const std::set<int> faceFilter = resolveBodySurfaceFaces(
                             geoEngine, document.bodyPartBindings.value(b), faceArr, centers.at(b), p);

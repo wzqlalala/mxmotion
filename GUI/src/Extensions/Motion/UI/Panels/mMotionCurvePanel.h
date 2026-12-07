@@ -44,6 +44,23 @@ namespace MechMainWindow
     public:
         static constexpr int kVirtualGaugeSourceUiCode = -100;
 
+        /**
+         * @brief 对标主流多体商软（ADAMS/RecurDyn/Ansys Motion）的结果曲线源大类
+         * @details 按物理域聚合对象类型，并按当前模型/方案结果动态过滤空大类；
+         *          各对象条目仍保留精确的底层 CurveSourceType，100% 兼容已有 JSON/MXMRES。
+         */
+        enum class CurveSourceGroup {
+            Body = 0,          ///< 运动体
+            Marker = 1,        ///< 标记点
+            FlexBody = 2,      ///< 柔性体（模态 + 动应力/应变测点）
+            Joint = 3,         ///< 运动副与约束（运动副、耦合副）
+            Drive = 4,         ///< 驱动（关节驱动、运动体驱动）
+            Force = 5,         ///< 力元（弹簧、止挡、绳索、矢量/标量/三点力矩）
+            Contact = 6,       ///< 接触（解析接触与 3D 网格接触）
+            SensorControl = 7, ///< 传感与控制（传感器、控制器）
+            Mechatronics = 8   ///< 机电液系统（液压与电驱作动）
+        };
+
         explicit mMotionCurvePanel(QWidget* parent = nullptr);
         ~mMotionCurvePanel();
 
@@ -93,13 +110,23 @@ namespace MechMainWindow
         void setupUI();
         void updateUIFromData();
 
-        void populateSourceTypeCombo();
-        void populateObjectCombo(MechMotionData::CurveSourceType type);
-        void populateVarCompCombo(MechMotionData::CurveSourceType type);
+        struct SourceObjectEntry {
+            int sourceTypeCode = static_cast<int>(MechMotionData::CurveSourceType::Body);
+            int objectId = -1;
+            QString rawName;
+            QString subTypeTag;
+        };
 
+        void populateSourceTypeCombo();
+        void populateObjectCombo(CurveSourceGroup group);
+        void populateVarCompCombo(int sourceTypeCode);
+
+        QVector<SourceObjectEntry> collectGroupEntries(CurveSourceGroup group) const;
+        int getSelectedSourceTypeCode() const;
         int getSelectedObjectId() const;
         VarCompItem getSelectedVarComp() const;
         QString getSelectedObjectName() const;
+        int findObjectIndex(int sourceTypeCode, int objectId) const;
 
         MechMotionData::mMotionCurveRequest collectRequestFromUI() const;
         void applyRequestToUI(const MechMotionData::mMotionCurveRequest& req);
@@ -137,6 +164,7 @@ namespace MechMainWindow
 
         int m_scenarioId = -1;
         bool m_restoringRequest = false;
+        bool m_curveNameEditedByUser = false;
         MxMotionExt::FlexVirtualGaugeSummary m_lastGaugeSummary;
 
         // UI

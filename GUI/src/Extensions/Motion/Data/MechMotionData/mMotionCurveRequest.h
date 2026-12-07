@@ -43,7 +43,8 @@ namespace MechMotionData {
         Inverter = 24,
         ElectricMotor = 25,
         EhaActuator = 26,
-        EmaActuator = 27
+        EmaActuator = 27,
+        Contact = 28
     };
 
     /**

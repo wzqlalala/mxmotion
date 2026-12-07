@@ -18,6 +18,15 @@ namespace MechMotionData {
     };
 
     /**
+     * @brief 3D 接触几何处理模式（对标 NX/Adams 自动化设计）
+     */
+    enum class MXMOTIONDATA_EXPORT MotionContactGeometryMode {
+        Auto = 0,        ///< 自动（推荐）：固定体用静态精确网格(BVH)，运动体分件自动判凸/凹并用实心凸包或实心凸分解
+        ExactMesh = 1,   ///< 精确曲面网格：双方均按离散网格处理
+        ConvexHull = 2   ///< 仅凸包（快速近似）：双方均按各零件独立凸包近似
+    };
+
+    /**
      * @brief 3D 接触数据模型
      * @details 对应 UG Motion 中的 3D Contact
      */
@@ -72,8 +81,12 @@ namespace MechMotionData {
         void setForceModelTolerance(double tol);
         double getForceModelTolerance() const;
 
-        // 接触几何处理：true=凸包碰撞（默认，稳定高效），false=精确三角网格
-        // （平面/薄片等退化几何的凸包不稳定，建议精确网格；引擎对退化点集也会自动降级）
+        // 接触几何处理模式：Auto=自动（推荐），ExactMesh=精确曲面网格，ConvexHull=仅凸包
+        void setGeometryMode(MotionContactGeometryMode mode);
+        MotionContactGeometryMode getGeometryMode() const;
+        static QString getGeometryModeName(MotionContactGeometryMode mode);
+
+        // 兼容旧接口：同步设置动作体/基本体凸包标志
         void setUseConvexHullAction(bool use);
         bool getUseConvexHullAction() const;
 
@@ -140,8 +153,9 @@ namespace MechMotionData {
         double m_forceModelTolerance;   ///< 力模型公差
 
         // 接触几何处理
-        bool m_useConvexHullAction;     ///< 作用体使用凸包碰撞
-        bool m_useConvexHullBase;       ///< 基本体使用凸包碰撞
+        MotionContactGeometryMode m_geometryMode; ///< 几何接触模式（默认自动）
+        bool m_useConvexHullAction;     ///< 兼容旧字段：作用体使用凸包碰撞
+        bool m_useConvexHullBase;       ///< 兼容旧字段：基本体使用凸包碰撞
 
         // 动作体小平面
         bool m_actionUseFacetFile;      ///< 使用细分文件

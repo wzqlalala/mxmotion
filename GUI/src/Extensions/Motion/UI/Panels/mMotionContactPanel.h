@@ -141,8 +141,6 @@ namespace MechMainWindow
         QComboBox* m_cmbActionBody;     ///< 动作体选择
         QToolButton* m_btnPickActionBody; ///< 拾取动作体
         QComboBox* m_cmbBaseBody;       ///< 基本体选择
-        QComboBox* m_cmbActionGeometry; ///< 动作体接触几何（凸包/精确网格）
-        QComboBox* m_cmbBaseGeometry;   ///< 基本体接触几何（凸包/精确网格）
         QToolButton* m_btnPickBaseBody; ///< 拾取基本体
 
         // 3. 基本参数层
@@ -168,9 +166,10 @@ namespace MechMainWindow
         MxFunctions::mCalcLineEdit* m_spbDynamicFriction;   ///< 动摩擦系数
 
         // 5. 高级参数层
-        FoldSection* m_foldAdvanced;            ///< 高级参数折叠面板
-        QComboBox* m_cmbForceModel;             ///< 力模型
-        MxFunctions::mCalcLineEdit* m_spbForceModelTol;     ///< 力模型公差
+        FoldSection* m_foldAdvanced;            ///< 高级参数折叠面板（默认折叠）
+        QComboBox* m_cmbGeometryMode;           ///< 几何接触模式（自动/精确曲面网格/仅凸包）
+        QComboBox* m_cmbForceModel;             ///< 力模型（预留）
+        MxFunctions::mCalcLineEdit* m_spbForceModelTol;     ///< 力模型公差（预留）
 
         // 6. 动作体小平面参数
         FoldSection* m_foldActionFacet;         ///< 动作体小平面折叠面板

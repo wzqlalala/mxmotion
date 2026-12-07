@@ -214,8 +214,9 @@ namespace MechIOFile
         case CurveSourceType::Drive:   return "Drive";
         case CurveSourceType::Coupling: return "Coupling";
         case CurveSourceType::Sensor:   return "Sensor";
-        default:                        return "Unknown";
         case CurveSourceType::Controller:        return "Controller";
+        case CurveSourceType::Contact:           return "contacts";
+        default:                                 return "Unknown";
         }
     }
 
@@ -1098,6 +1099,12 @@ namespace MechIOFile
         obj["contactType"] = contactTypeToString(contact->getContactType());
         obj["actionBodyId"] = MxMotionExt::mxMotionModel(_modelData)->getMapRelationManager().getMapRelation<int>({ Physical_MotionContact, contact->getId() }, Physical_MotionBody, MxFunctions::MapRelation_MotionActionBody);
         obj["baseBodyId"] = MxMotionExt::mxMotionModel(_modelData)->getMapRelationManager().getMapRelation<int>({ Physical_MotionContact, contact->getId() }, Physical_MotionBody, MxFunctions::MapRelation_MotionBaseBody);
+        switch (contact->getGeometryMode()) {
+        case MotionContactGeometryMode::ExactMesh:  obj["geometryMode"] = QStringLiteral("ExactMesh"); break;
+        case MotionContactGeometryMode::ConvexHull: obj["geometryMode"] = QStringLiteral("ConvexHull"); break;
+        case MotionContactGeometryMode::Auto:
+        default:                                    obj["geometryMode"] = QStringLiteral("Auto"); break;
+        }
         obj["useConvexHullAction"] = contact->getUseConvexHullAction();
         obj["useConvexHullBase"] = contact->getUseConvexHullBase();
         obj["stiffness"] = contact->getStiffness();

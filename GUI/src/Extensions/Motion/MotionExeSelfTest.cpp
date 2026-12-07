@@ -3634,6 +3634,283 @@ namespace MxMotionExt
             recordCheck(ok17fLegacyMxcae && ok17fOfflineResave,
                         QStringLiteral("17f.STEP装配非单位局部变换工程(.mxcae)世界位姿无损恢复"),
                         diag17f);
+
+            // -------------------------------------------------------------------------
+            // 17g) 商软风格结果曲线精简大类 + 机械臂夹爪解析接触 & 四槽轮纯3D网格接触力通道端到端验证
+            // -------------------------------------------------------------------------
+            bool ok17gRobotUi = false;
+            bool ok17gMeshContact = false;
+            QString diag17g;
+            {
+                const QString robotJson = QDir(repoRoot).filePath(
+                    QStringLiteral("典型工业算例库/08_协作机械臂与平行夹爪多轴伺服及批量接触/so100-arm-batch-contact.motion.json"));
+                if (QFileInfo::exists(robotJson))
+                {
+                    hub->uneditAll(false);
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(150);
+                    hub->importMotionJsonInteractive(robotJson);
+                    pumpEventsMs(250);
+
+                    auto* vmRob = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdRob = vmRob ? vmRob->getModelData() : nullptr;
+                    auto& recRob = mxMotionRecord(mdRob);
+                    const auto robScIds = recRob.scenarios.getAllIDs();
+                    const int robScId = robScIds.empty() ? -1 : robScIds.front();
+                    if (robScId >= 0)
+                    {
+                        QElapsedTimer tRob;
+                        tRob.start();
+                        MotionSolverController::instance()->startSolve(robScId, mainWindow);
+                        while (MotionSolverController::instance()->isBusy() && tRob.elapsed() < 90000)
+                            pumpEventsMs(40);
+                        pumpEventsMs(150);
+
+                        if (ribbonHost)
+                            ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                        hub->openCurvePanel(robScId);
+                        pumpEventsMs(200);
+
+                        auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+                        if (auto* curveP = qobject_cast<MechMainWindow::mMotionCurvePanel*>(infoWin ? infoWin->currentMainWidget() : nullptr))
+                        {
+                            const auto combos = curveP->findChildren<QComboBox*>();
+                            QComboBox* srcCombo = combos.size() > 0 ? combos[0] : nullptr;
+                            QComboBox* objCombo = combos.size() > 1 ? combos[1] : nullptr;
+                            QComboBox* varCombo = combos.size() > 2 ? combos[2] : nullptr;
+                            QStringList srcItems, objItems, varItems;
+                            if (srcCombo)
+                            {
+                                for (int i = 0; i < srcCombo->count(); ++i)
+                                    srcItems << srcCombo->itemText(i);
+                            }
+                            const int contactSrcIdx = srcItems.indexOf(QStringLiteral("接触"));
+                            const bool prunedEmpty = !srcItems.contains(QStringLiteral("柔性体"))
+                                && !srcItems.contains(QStringLiteral("机电液系统"))
+                                && srcItems.size() <= 7;
+                            if (contactSrcIdx >= 0 && srcCombo && objCombo && varCombo)
+                            {
+                                srcCombo->setCurrentIndex(contactSrcIdx);
+                                pumpEventsMs(80);
+                                for (int i = 0; i < objCombo->count(); ++i)
+                                    objItems << objCombo->itemText(i);
+                                for (int i = 0; i < varCombo->count(); ++i)
+                                    varItems << varCombo->itemText(i);
+
+                                const int forceMagIdx = varItems.indexOf(QStringLiteral("接触合力 幅值 (N)"));
+                                const bool hasLabels = varItems.contains(QStringLiteral("法向接触力 (N)"))
+                                    && varItems.contains(QStringLiteral("切向摩擦力 (N)"))
+                                    && varItems.contains(QStringLiteral("最大穿透深度 (mm)"))
+                                    && forceMagIdx >= 0;
+                                if (forceMagIdx >= 0)
+                                {
+                                    varCombo->setCurrentIndex(forceMagIdx);
+                                    pumpEventsMs(50);
+                                }
+                                auto* scRob = recRob.scenarios.getData(robScId);
+                                const std::size_t beforeCount = scRob ? scRob->getCurveRequests().size() : 0;
+                                for (auto* btn : curveP->findChildren<QPushButton*>())
+                                {
+                                    if (btn->text() == QStringLiteral("添加曲线"))
+                                    {
+                                        btn->click();
+                                        break;
+                                    }
+                                }
+                                pumpEventsMs(150);
+                                const std::size_t afterCount = scRob ? scRob->getCurveRequests().size() : 0;
+
+                                double peakContactN = 0.0;
+                                if (recRob.solvedResults.count(robScId) && recRob.solvedResults[robScId])
+                                {
+                                    for (const auto& ch : recRob.solvedResults[robScId]->channels)
+                                    {
+                                        if (ch.sourceType == QLatin1String("contacts") && ch.variable == QLatin1String("NormalForce"))
+                                        {
+                                            for (double v : ch.values)
+                                                peakContactN = std::max(peakContactN, std::abs(v));
+                                        }
+                                    }
+                                }
+                                ok17gRobotUi = prunedEmpty && hasLabels && !objItems.isEmpty()
+                                    && (afterCount == beforeCount + 1) && peakContactN > 1.0;
+                                diag17g += QStringLiteral("robotGroups=%1[%2],contactObjs=%3,vars=%4,added=%5,peakN=%6")
+                                               .arg(srcItems.size())
+                                               .arg(srcItems.join(QLatin1Char('/')))
+                                               .arg(objItems.size())
+                                               .arg(varItems.size())
+                                               .arg(afterCount > beforeCount ? 1 : 0)
+                                               .arg(peakContactN, 0, 'f', 2);
+
+                                captureCompositeWindow(mainWindow).save(workSubDir + QStringLiteral("/17g_robot_curve_panel_contact.png"));
+                            }
+                        }
+                    }
+                }
+
+                const QString genevaJson = QDir(repoRoot).filePath(
+                    QStringLiteral("机构算例/四槽轮接触分度/geneva.motion.json"));
+                if (QFileInfo::exists(genevaJson))
+                {
+                    hub->uneditAll(false);
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(150);
+                    hub->importMotionJsonInteractive(genevaJson);
+                    pumpEventsMs(250);
+
+                    auto* vmGen = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdGen = vmGen ? vmGen->getModelData() : nullptr;
+                    auto& recGen = mxMotionRecord(mdGen);
+                    const auto genScIds = recGen.scenarios.getAllIDs();
+                    const int genScId = genScIds.empty() ? -1 : genScIds.front();
+                    if (genScId >= 0)
+                    {
+                        QElapsedTimer tGen;
+                        tGen.start();
+                        MotionSolverController::instance()->startSolve(genScId, mainWindow);
+                        while (MotionSolverController::instance()->isBusy() && tGen.elapsed() < 90000)
+                            pumpEventsMs(40);
+                        pumpEventsMs(150);
+
+                        double peakMeshNormalN = 0.0;
+                        double peakMeshForceN = 0.0;
+                        double peakMeshPenMm = 0.0;
+                        int meshContactChanCount = 0;
+                        if (recGen.solvedResults.count(genScId) && recGen.solvedResults[genScId])
+                        {
+                            for (const auto& ch : recGen.solvedResults[genScId]->channels)
+                            {
+                                if (ch.sourceType != QLatin1String("contacts"))
+                                    continue;
+                                ++meshContactChanCount;
+                                if (ch.variable == QLatin1String("NormalForce"))
+                                {
+                                    for (double v : ch.values)
+                                        peakMeshNormalN = std::max(peakMeshNormalN, std::abs(v));
+                                }
+                                else if (ch.variable == QLatin1String("ContactForce") && ch.components == 3)
+                                {
+                                    for (std::size_t k = 0; k + 2 < ch.values.size(); k += 3)
+                                    {
+                                        const double mag = std::sqrt(
+                                            ch.values[k] * ch.values[k] +
+                                            ch.values[k + 1] * ch.values[k + 1] +
+                                            ch.values[k + 2] * ch.values[k + 2]);
+                                        peakMeshForceN = std::max(peakMeshForceN, mag);
+                                    }
+                                }
+                                else if (ch.variable == QLatin1String("Penetration"))
+                                {
+                                    for (double v : ch.values)
+                                        peakMeshPenMm = std::max(peakMeshPenMm, v);
+                                }
+                            }
+                        }
+                        ok17gMeshContact = (meshContactChanCount == 4 && peakMeshNormalN > 0.01 && peakMeshForceN > 0.01 && peakMeshPenMm > 0.0 && peakMeshPenMm < 1.0);
+                        if (!diag17g.isEmpty())
+                            diag17g += QStringLiteral("; ");
+                        diag17g += QStringLiteral("genevaMeshChans=%1,meshNormal=%2N,meshForce=%3N,meshPen=%4mm")
+                                       .arg(meshContactChanCount)
+                                       .arg(peakMeshNormalN, 0, 'f', 3)
+                                       .arg(peakMeshForceN, 0, 'f', 3)
+                                       .arg(peakMeshPenMm, 0, 'f', 4);
+                    }
+                }
+
+                // 算例 02 原始工程免调参自动接触回归：验证旧工程自动迁移至 Auto 模式、新版 3D 接触面板及高速落震穿透/耗时
+                bool ok17gCase2Auto = true;
+                const QString case2Json = QDir(repoRoot).filePath(
+                    QStringLiteral("典型工业算例库/02_模块化着陆缓冲腿多初速落震冲击/servo-leg-drop-buffer.motion.json"));
+                if (QFileInfo::exists(case2Json))
+                {
+                    ok17gCase2Auto = false;
+                    hub->uneditAll(false);
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(150);
+                    hub->importMotionJsonInteractive(case2Json);
+                    pumpEventsMs(300);
+
+                    auto* vmC2 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* mdC2 = vmC2 ? vmC2->getModelData() : nullptr;
+                    auto& recC2 = mxMotionRecord(mdC2);
+                    const auto c2ContactIds = recC2.contacts.getAllIDs();
+                    bool autoMigrated = false;
+                    if (!c2ContactIds.empty())
+                    {
+                        const int cid = c2ContactIds.front();
+                        if (auto* cnt = recC2.contacts.getData(cid))
+                            autoMigrated = (cnt->getGeometryMode() == MechMotionData::MotionContactGeometryMode::Auto);
+                        hub->openEditContact(cid);
+                        pumpEventsMs(200);
+                        captureCompositeWindow(mainWindow).save(workSubDir + QStringLiteral("/17g_case2_auto_contact_panel.png"));
+                    }
+
+                    const auto c2ScIds = recC2.scenarios.getAllIDs();
+                    const int c2ScId = c2ScIds.empty() ? -1 : c2ScIds.front();
+                    if (c2ScId >= 0)
+                    {
+                        QElapsedTimer tC2;
+                        tC2.start();
+                        MotionSolverController::instance()->startSolve(c2ScId, mainWindow);
+                        while (MotionSolverController::instance()->isBusy() && tC2.elapsed() < 90000)
+                            pumpEventsMs(40);
+                        const qint64 c2SolveMs = tC2.elapsed();
+                        pumpEventsMs(150);
+
+                        double c2PeakNormal = 0.0;
+                        double c2PeakPen = 0.0;
+                        double c2SteadyPen = 999.0;
+                        int c2Frames = 0;
+                        QString c2AutoDiag;
+                        if (recC2.solvedResults.count(c2ScId) && recC2.solvedResults[c2ScId])
+                        {
+                            const auto& res = *recC2.solvedResults[c2ScId];
+                            c2Frames = static_cast<int>(res.frames.size());
+                            for (const auto& d : res.diagnostics)
+                            {
+                                if (d.contains(QStringLiteral("自动接触几何")))
+                                {
+                                    if (!c2AutoDiag.isEmpty()) c2AutoDiag += QStringLiteral("|");
+                                    c2AutoDiag += d;
+                                }
+                            }
+                            for (const auto& ch : res.channels)
+                            {
+                                if (ch.sourceType != QLatin1String("contacts"))
+                                    continue;
+                                if (ch.variable == QLatin1String("NormalForce"))
+                                {
+                                    for (double v : ch.values)
+                                        c2PeakNormal = std::max(c2PeakNormal, std::abs(v));
+                                }
+                                else if (ch.variable == QLatin1String("Penetration") && !ch.values.empty())
+                                {
+                                    for (double v : ch.values)
+                                        c2PeakPen = std::max(c2PeakPen, v);
+                                    c2SteadyPen = ch.values.back();
+                                }
+                            }
+                        }
+                        ok17gCase2Auto = autoMigrated && (c2Frames >= 800) && (c2SolveMs < 25000)
+                            && (c2PeakNormal > 500.0) && (c2PeakPen > 0.2 && c2PeakPen < 3.5)
+                            && (c2SteadyPen >= 0.0 && c2SteadyPen < 0.25);
+                        if (!diag17g.isEmpty())
+                            diag17g += QStringLiteral("; ");
+                        diag17g += QStringLiteral("case2Auto=%1,solveMs=%2,frames=%3,peakN=%4N,peakPen=%5mm,steadyPen=%6mm,diag=[%7]")
+                                       .arg(autoMigrated ? 1 : 0)
+                                       .arg(c2SolveMs)
+                                       .arg(c2Frames)
+                                       .arg(c2PeakNormal, 0, 'f', 1)
+                                       .arg(c2PeakPen, 0, 'f', 3)
+                                       .arg(c2SteadyPen, 0, 'f', 4)
+                                       .arg(c2AutoDiag);
+                    }
+                }
+                ok17gMeshContact = ok17gMeshContact && ok17gCase2Auto;
+            }
+            recordCheck(ok17gRobotUi && ok17gMeshContact,
+                        QStringLiteral("17g.商软精简曲线大类与全量3D接触力(机械臂+四槽轮+落震自动接触)端到端验证"),
+                        diag17g);
         }
     } // namespace
 

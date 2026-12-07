@@ -1288,8 +1288,20 @@ namespace MechIOFile
         contact->setContactType(stringToContactType(obj.value("contactType").toString()));
         MxMotionExt::mxMotionModel(_modelData)->getMapRelationManager().appendMapRelation({ Physical_MotionContact, contact->getId() }, { Physical_MotionBody, obj.value("actionBodyId").toInt(-1) }, MxFunctions::MapRelation_MotionActionBody);
         MxMotionExt::mxMotionModel(_modelData)->getMapRelationManager().appendMapRelation({ Physical_MotionContact, contact->getId() }, { Physical_MotionBody, obj.value("baseBodyId").toInt(-1) }, MxFunctions::MapRelation_MotionBaseBody);
-        contact->setUseConvexHullAction(obj.value("useConvexHullAction").toBool(true));
-        contact->setUseConvexHullBase(obj.value("useConvexHullBase").toBool(true));
+        if (obj.contains("geometryMode")) {
+            const QString gm = obj.value("geometryMode").toString();
+            if (gm == QLatin1String("ExactMesh"))
+                contact->setGeometryMode(MotionContactGeometryMode::ExactMesh);
+            else if (gm == QLatin1String("ConvexHull"))
+                contact->setGeometryMode(MotionContactGeometryMode::ConvexHull);
+            else
+                contact->setGeometryMode(MotionContactGeometryMode::Auto);
+        } else {
+            // 旧工程未记录 geometryMode：自动升级到“自动（推荐）”，同时保留原始凸包标志供查询
+            contact->setGeometryMode(MotionContactGeometryMode::Auto);
+            contact->setUseConvexHullAction(obj.value("useConvexHullAction").toBool(true));
+            contact->setUseConvexHullBase(obj.value("useConvexHullBase").toBool(false));
+        }
         contact->setStiffness(obj.value("stiffness").toDouble(100000.0));
         contact->setForceExponent(obj.value("forceExponent").toDouble(2.0));
         contact->setMaterialDamping(obj.value("materialDamping").toDouble(10.0));

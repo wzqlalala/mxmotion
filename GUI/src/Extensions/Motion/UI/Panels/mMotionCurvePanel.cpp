@@ -45,6 +45,8 @@
 #include "mMotionSensorManager.h"
 #include "mMotionControllerManager.h"
 #include "mMotionControllerBase.h"
+#include "mMotionContactManager.h"
+#include "mMotionContact.h"
 
 #include "mCurveWindow.h"
 #include "mPlotView.h"
@@ -66,6 +68,195 @@ using namespace MechMotionData;
 namespace
 {
     constexpr int nativeChannelRole = Qt::UserRole + 1;
+    constexpr int objectSourceTypeRole = Qt::UserRole + 2;
+    constexpr int objectRawNameRole = Qt::UserRole + 3;
+    constexpr int kCustomChannelGroupCode = -200;
+
+    QString friendlyNativeVariableLabel(const QString& variable)
+    {
+        static const QHash<QString, QString> kLabels = {
+            // 接触
+            {QStringLiteral("NormalForce"), QStringLiteral("法向接触力")},
+            {QStringLiteral("FrictionForce"), QStringLiteral("切向摩擦力")},
+            {QStringLiteral("ContactForce"), QStringLiteral("接触合力")},
+            {QStringLiteral("Penetration"), QStringLiteral("最大穿透深度")},
+            // 运动学（节点J及通用）
+            {QStringLiteral("Position"), QStringLiteral("位置")},
+            {QStringLiteral("Displacement"), QStringLiteral("位移增量")},
+            {QStringLiteral("Velocity"), QStringLiteral("速度")},
+            {QStringLiteral("Acceleration"), QStringLiteral("加速度")},
+            {QStringLiteral("Rotation"), QStringLiteral("角度")},
+            {QStringLiteral("AngularVelocity"), QStringLiteral("角速度")},
+            {QStringLiteral("AngularAcceleration"), QStringLiteral("角加速度")},
+            {QStringLiteral("PositionJ"), QStringLiteral("节点J 位置")},
+            {QStringLiteral("DisplacementJ"), QStringLiteral("节点J 位移增量")},
+            {QStringLiteral("VelocityJ"), QStringLiteral("节点J 速度")},
+            {QStringLiteral("AccelerationJ"), QStringLiteral("节点J 加速度")},
+            {QStringLiteral("RotationJ"), QStringLiteral("节点J 角度")},
+            {QStringLiteral("AngularVelocityJ"), QStringLiteral("节点J 角速度")},
+            {QStringLiteral("AngularAccelerationJ"), QStringLiteral("节点J 角加速度")},
+            // 约束与驱动
+            {QStringLiteral("ReactionForce"), QStringLiteral("约束反力")},
+            {QStringLiteral("ReactionTorque"), QStringLiteral("约束反力矩")},
+            {QStringLiteral("ActuationForce"), QStringLiteral("驱动力")},
+            {QStringLiteral("ActuationTorque"), QStringLiteral("驱动力矩")},
+            {QStringLiteral("ImposedValue"), QStringLiteral("驱动位移")},
+            {QStringLiteral("ImposedSpeed"), QStringLiteral("驱动速度")},
+            {QStringLiteral("ImposedAcc"), QStringLiteral("驱动加速度")},
+            {QStringLiteral("Coordinate"), QStringLiteral("相对坐标")},
+            {QStringLiteral("Rate"), QStringLiteral("相对速率")},
+            {QStringLiteral("CoordinateAcceleration"), QStringLiteral("相对加速度")},
+            {QStringLiteral("EffortCommand"), QStringLiteral("驱动指令")},
+            {QStringLiteral("EffortApplied"), QStringLiteral("实际出力")},
+            {QStringLiteral("EffortLimited"), QStringLiteral("限幅状态")},
+            // 力元与弹簧
+            {QStringLiteral("Magnitude"), QStringLiteral("力/力矩幅值")},
+            {QStringLiteral("SignedForce"), QStringLiteral("轴向力/力矩")},
+            {QStringLiteral("Deformation"), QStringLiteral("变形量")},
+            {QStringLiteral("Speed"), QStringLiteral("速度")},
+            {QStringLiteral("Engaged"), QStringLiteral("激活状态")},
+            {QStringLiteral("Power"), QStringLiteral("机械功率")},
+            {QStringLiteral("MechanicalPower"), QStringLiteral("机械功率")},
+            {QStringLiteral("FluidPower"), QStringLiteral("流体功率")},
+            {QStringLiteral("ElectricalPower"), QStringLiteral("电功率")},
+            {QStringLiteral("LossPower"), QStringLiteral("损耗功率")},
+            {QStringLiteral("CopperLoss"), QStringLiteral("铜损")},
+            {QStringLiteral("ElasticEnergy"), QStringLiteral("弹性势能")},
+            {QStringLiteral("StoredEnergy"), QStringLiteral("储能")},
+            {QStringLiteral("PointI"), QStringLiteral("节点I 位置")},
+            {QStringLiteral("PointJ"), QStringLiteral("节点J 位置")},
+            {QStringLiteral("ForceI"), QStringLiteral("节点I 作用力")},
+            {QStringLiteral("ForceJ"), QStringLiteral("节点J 作用力")},
+            {QStringLiteral("TorqueI"), QStringLiteral("节点I 作用力矩")},
+            {QStringLiteral("TorqueJ"), QStringLiteral("节点J 作用力矩")},
+            // 柔性体
+            {QStringLiteral("ModalCoordinates"), QStringLiteral("模态坐标")},
+            // 机电液
+            {QStringLiteral("Pressure"), QStringLiteral("压力")},
+            {QStringLiteral("PressureA"), QStringLiteral("A腔压力")},
+            {QStringLiteral("PressureB"), QStringLiteral("B腔压力")},
+            {QStringLiteral("DeltaPressure"), QStringLiteral("压差")},
+            {QStringLiteral("GasPressure"), QStringLiteral("气室压力")},
+            {QStringLiteral("Flow"), QStringLiteral("流量")},
+            {QStringLiteral("FlowA"), QStringLiteral("A腔流量")},
+            {QStringLiteral("FlowB"), QStringLiteral("B腔流量")},
+            {QStringLiteral("NetFlow"), QStringLiteral("净流量")},
+            {QStringLiteral("Stroke"), QStringLiteral("行程")},
+            {QStringLiteral("Force"), QStringLiteral("输出力")},
+            {QStringLiteral("Torque"), QStringLiteral("输出力矩")},
+            {QStringLiteral("Angle"), QStringLiteral("转角")},
+            {QStringLiteral("ControlSignal"), QStringLiteral("控制信号")},
+            {QStringLiteral("SpoolPosition"), QStringLiteral("阀芯位移")},
+            {QStringLiteral("GasVolume"), QStringLiteral("气腔容积")},
+            {QStringLiteral("OilVolume"), QStringLiteral("油腔容积")},
+            {QStringLiteral("Current"), QStringLiteral("电流")},
+            {QStringLiteral("Voltage"), QStringLiteral("电压")},
+            {QStringLiteral("BackEmf"), QStringLiteral("反电动势")},
+            {QStringLiteral("BusVoltage"), QStringLiteral("母线电压")},
+            {QStringLiteral("OutputVoltage"), QStringLiteral("输出电压")},
+            {QStringLiteral("PhaseCurrent"), QStringLiteral("相电流")},
+            {QStringLiteral("DcCurrent"), QStringLiteral("直流电流")},
+            {QStringLiteral("SourceCurrent"), QStringLiteral("电源电流")},
+            {QStringLiteral("LoadCurrent"), QStringLiteral("负载电流")},
+            {QStringLiteral("ChopperCurrent"), QStringLiteral("卸荷电流")},
+            {QStringLiteral("ModulationIndex"), QStringLiteral("调制比")},
+            {QStringLiteral("PumpSpeed"), QStringLiteral("泵转速")},
+            {QStringLiteral("MotorSpeed"), QStringLiteral("电机转速")}
+        };
+        const auto it = kLabels.find(variable);
+        return it != kLabels.end() ? it.value() : variable;
+    }
+
+    QString sourceGroupLabel(MechMainWindow::mMotionCurvePanel::CurveSourceGroup group)
+    {
+        using G = MechMainWindow::mMotionCurvePanel::CurveSourceGroup;
+        switch (group) {
+        case G::Body:          return QStringLiteral("运动体");
+        case G::Marker:        return QStringLiteral("标记点");
+        case G::FlexBody:      return QStringLiteral("柔性体");
+        case G::Joint:         return QStringLiteral("运动副与约束");
+        case G::Drive:         return QStringLiteral("驱动");
+        case G::Force:         return QStringLiteral("力元");
+        case G::Contact:       return QStringLiteral("接触");
+        case G::SensorControl: return QStringLiteral("传感与控制");
+        case G::Mechatronics:  return QStringLiteral("机电液系统");
+        }
+        return QStringLiteral("运动体");
+    }
+
+    QString subTypeTagForCode(int sourceTypeCode)
+    {
+        if (sourceTypeCode == MechMainWindow::mMotionCurvePanel::kVirtualGaugeSourceUiCode)
+            return QStringLiteral("动应力/应变测点");
+        switch (static_cast<MechMotionData::CurveSourceType>(sourceTypeCode)) {
+        case CurveSourceType::Joint:              return QStringLiteral("运动副");
+        case CurveSourceType::Coupling:           return QStringLiteral("耦合副");
+        case CurveSourceType::Drive:              return QStringLiteral("关节驱动");
+        case CurveSourceType::BodyDrive:          return QStringLiteral("运动体驱动");
+        case CurveSourceType::Spring:             return QStringLiteral("弹簧");
+        case CurveSourceType::SoftStop:           return QStringLiteral("止挡");
+        case CurveSourceType::TensionCable:       return QStringLiteral("只拉绳索");
+        case CurveSourceType::VectorForce:        return QStringLiteral("矢量载荷");
+        case CurveSourceType::ScalarForce:        return QStringLiteral("标量力");
+        case CurveSourceType::ScalarTorque:       return QStringLiteral("标量力矩");
+        case CurveSourceType::ThreePointForce:    return QStringLiteral("三点力");
+        case CurveSourceType::ThreePointTorque:   return QStringLiteral("三点力矩");
+        case CurveSourceType::Contact:            return QStringLiteral("接触");
+        case CurveSourceType::Sensor:             return QStringLiteral("传感器");
+        case CurveSourceType::Controller:         return QStringLiteral("控制器");
+        case CurveSourceType::AutoFlexBody:       return QStringLiteral("柔性模态");
+        case CurveSourceType::ImportedMnfBody:    return QStringLiteral("MNF模态");
+        case CurveSourceType::HydraulicCylinder:  return QStringLiteral("液压缸");
+        case CurveSourceType::HydraulicMotor:     return QStringLiteral("液压马达");
+        case CurveSourceType::HydraulicNode:      return QStringLiteral("液压节点");
+        case CurveSourceType::HydraulicComponent: return QStringLiteral("液压元件");
+        case CurveSourceType::PowerSupply:        return QStringLiteral("直流电源");
+        case CurveSourceType::Inverter:           return QStringLiteral("伺服逆变器");
+        case CurveSourceType::ElectricMotor:      return QStringLiteral("伺服电机");
+        case CurveSourceType::EhaActuator:        return QStringLiteral("EHA作动器");
+        case CurveSourceType::EmaActuator:        return QStringLiteral("EMA作动器");
+        default:                                  return {};
+        }
+    }
+
+    int groupCodeForSourceType(int sourceTypeCode)
+    {
+        using G = MechMainWindow::mMotionCurvePanel::CurveSourceGroup;
+        if (sourceTypeCode == MechMainWindow::mMotionCurvePanel::kVirtualGaugeSourceUiCode)
+            return static_cast<int>(G::FlexBody);
+        switch (static_cast<MechMotionData::CurveSourceType>(sourceTypeCode)) {
+        case CurveSourceType::Body:               return static_cast<int>(G::Body);
+        case CurveSourceType::Marker:             return static_cast<int>(G::Marker);
+        case CurveSourceType::AutoFlexBody:
+        case CurveSourceType::ImportedMnfBody:    return static_cast<int>(G::FlexBody);
+        case CurveSourceType::Joint:
+        case CurveSourceType::Coupling:           return static_cast<int>(G::Joint);
+        case CurveSourceType::Drive:
+        case CurveSourceType::BodyDrive:          return static_cast<int>(G::Drive);
+        case CurveSourceType::Spring:
+        case CurveSourceType::SoftStop:
+        case CurveSourceType::TensionCable:
+        case CurveSourceType::VectorForce:
+        case CurveSourceType::ScalarForce:
+        case CurveSourceType::ScalarTorque:
+        case CurveSourceType::ThreePointForce:
+        case CurveSourceType::ThreePointTorque:   return static_cast<int>(G::Force);
+        case CurveSourceType::Contact:            return static_cast<int>(G::Contact);
+        case CurveSourceType::Sensor:
+        case CurveSourceType::Controller:         return static_cast<int>(G::SensorControl);
+        case CurveSourceType::HydraulicCylinder:
+        case CurveSourceType::HydraulicMotor:
+        case CurveSourceType::HydraulicNode:
+        case CurveSourceType::HydraulicComponent:
+        case CurveSourceType::PowerSupply:
+        case CurveSourceType::Inverter:
+        case CurveSourceType::ElectricMotor:
+        case CurveSourceType::EhaActuator:
+        case CurveSourceType::EmaActuator:        return static_cast<int>(G::Mechatronics);
+        case CurveSourceType::NativeChannel:
+        default:                                  return kCustomChannelGroupCode;
+        }
+    }
 
     QJsonArray nativeChannels(int scenarioId)
     {
@@ -76,8 +267,14 @@ namespace
         const auto it = rec.solvedResults.find(scenarioId);
         if (it == rec.solvedResults.end() || !it->second)
             return out;
+        auto motionModel = MxMotionExt::mxMotionModel(getCVM->getModelData());
         for (const auto& ch : it->second->channels) {
             QString srcName = rec.extDoc.entity(ch.sourceType, ch.sourceId).value("name").toString();
+            if (srcName.isEmpty() && motionModel && ch.sourceType == QLatin1String("contacts")) {
+                auto& mgr = motionModel->getManager<MechMotionData::mMotionContactManager>(Physical_MotionContact);
+                if (auto* c = mgr.getData(ch.sourceId))
+                    srcName = c->getName();
+            }
             if (srcName.isEmpty())
                 srcName = QStringLiteral("%1#%2").arg(ch.sourceType).arg(ch.sourceId);
             out.append(QJsonObject{
@@ -85,7 +282,7 @@ namespace
                 {"sourceId", ch.sourceId},
                 {"sourceName", srcName},
                 {"variable", ch.variable},
-                {"label", ch.variable},
+                {"label", friendlyNativeVariableLabel(ch.variable)},
                 {"unit", ch.unit},
                 {"components", ch.components}
             });
@@ -269,14 +466,17 @@ namespace MechMainWindow
 
         m_comboSourceType = new QComboBox();
         m_comboSourceType->setMinimumWidth(48);
+        m_comboSourceType->setMaxVisibleItems(12);
         foldConfig->addRow(new PanelLabel("源类型:"), m_comboSourceType);
 
         m_comboObject = new QComboBox();
         m_comboObject->setMinimumWidth(48);
+        m_comboObject->setMaxVisibleItems(16);
         foldConfig->addRow(new PanelLabel("对象:"), m_comboObject);
 
         m_comboVarComp = new QComboBox();
         m_comboVarComp->setMinimumWidth(48);
+        m_comboVarComp->setMaxVisibleItems(16);
         foldConfig->addRow(new PanelLabel("变量分量:"), m_comboVarComp);
 
         m_editCurveName = new QLineEdit();
@@ -441,19 +641,23 @@ namespace MechMainWindow
                 this, &mMotionCurvePanel::onSourceTypeChanged);
         connect(m_comboObject, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, &mMotionCurvePanel::onUIChanged);
-        // 传感器源的变量下拉随所选传感器实例变化（标量型/矢量型）
+        // 切换对象时，按所选对象实际子类型重建变量下拉（例如聚合大类下的弹簧/止挡/传感器/控制器/接触/虚拟应变片）
         connect(m_comboObject, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this](int) {
             const auto oldNative=m_comboVarComp->currentData(nativeChannelRole).toJsonObject();
             const auto oldPair=m_comboVarComp->currentData().value<QPair<int,int>>();
             {
                 const QSignalBlocker blockerVar(m_comboVarComp);
-                populateVarCompCombo(static_cast<MechMotionData::CurveSourceType>(m_comboSourceType->currentData().toInt()));
+                populateVarCompCombo(getSelectedSourceTypeCode());
                 for(int i=0;i<m_comboVarComp->count();++i) {
                     const auto candidate=m_comboVarComp->itemData(i,nativeChannelRole).toJsonObject();
                     if(!oldNative.isEmpty() ? candidate.value("variable")==oldNative.value("variable") && candidate.value("component")==oldNative.value("component")
                         : m_comboVarComp->itemData(i).value<QPair<int,int>>()==oldPair) { m_comboVarComp->setCurrentIndex(i);break; }
                 }
+            }
+            if (!m_restoringRequest && !m_curveNameEditedByUser && m_editCurveName && !m_editCurveName->text().isEmpty()) {
+                const QSignalBlocker blockerName(m_editCurveName);
+                m_editCurveName->clear();
             }
             if (isVirtualGaugeUiSelected())
                 refreshVirtualGaugeSection();
@@ -461,9 +665,16 @@ namespace MechMainWindow
         });
         connect(m_comboVarComp, QOverload<int>::of(&QComboBox::currentIndexChanged),
                 this, [this](int) {
+            if (!m_restoringRequest && !m_curveNameEditedByUser && m_editCurveName && !m_editCurveName->text().isEmpty()) {
+                const QSignalBlocker blockerName(m_editCurveName);
+                m_editCurveName->clear();
+            }
             if (isVirtualGaugeUiSelected())
                 refreshVirtualGaugeSection();
             onUIChanged();
+        });
+        connect(m_editCurveName, &QLineEdit::textEdited, this, [this](const QString& txt) {
+            m_curveNameEditedByUser = !txt.trimmed().isEmpty();
         });
         connect(m_editCurveName, &QLineEdit::textChanged,
                 this, &mMotionCurvePanel::onUIChanged);
@@ -481,7 +692,7 @@ namespace MechMainWindow
         // 虚拟应变片交互连接
         connect(m_comboGaugeBody, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (isVirtualGaugeUiSelected() && m_comboGaugeBody->currentData().isValid()) {
-                const int idx = m_comboObject->findData(m_comboGaugeBody->currentData().toInt());
+                const int idx = findObjectIndex(kVirtualGaugeSourceUiCode, m_comboGaugeBody->currentData().toInt());
                 if (idx >= 0 && idx != m_comboObject->currentIndex()) {
                     const QSignalBlocker blk(m_comboObject);
                     m_comboObject->setCurrentIndex(idx);
@@ -565,9 +776,15 @@ namespace MechMainWindow
         const QSignalBlocker blockerVar(m_comboVarComp);
         const QSignalBlocker blockerName(m_editCurveName);
 
-        m_comboSourceType->setCurrentIndex(0);
-        populateObjectCombo(MechMotionData::CurveSourceType::Marker);
-        populateVarCompCombo(MechMotionData::CurveSourceType::Marker);
+        populateSourceTypeCombo();
+        if (m_comboSourceType->count() > 0) {
+            m_comboSourceType->setCurrentIndex(0);
+            populateObjectCombo(static_cast<CurveSourceGroup>(m_comboSourceType->currentData().toInt()));
+            populateVarCompCombo(getSelectedSourceTypeCode());
+        } else {
+            m_comboObject->clear();
+            m_comboVarComp->clear();
+        }
         m_editCurveName->clear();
 
         m_listCurves->clear();
@@ -589,6 +806,12 @@ namespace MechMainWindow
             const QSignalBlocker blockerEnd(m_editTimeEnd);
             m_editTimeStart->setText(QString::number(scenario->getResult()->m_frames.front().m_time, 'g', 12));
             m_editTimeEnd->setText(QString::number(scenario->getResult()->getTotalTime(), 'g', 12));
+        }
+
+        // 动态刷新当前模型/结果中存在的源大类（隐藏空大类，对齐商软体验）
+        {
+            const QSignalBlocker blockerSrc(m_comboSourceType);
+            populateSourceTypeCombo();
         }
 
         if (scenario->hasCurrentCurveRequest()) {
@@ -632,6 +855,11 @@ namespace MechMainWindow
         auto* scenario = getScenario();
         if (!scenario) return;
 
+        {
+            const QSignalBlocker blockerSrc(m_comboSourceType);
+            populateSourceTypeCombo();
+        }
+
         if (scenario->hasCurrentCurveRequest()) {
             const QSignalBlocker blockerSrc(m_comboSourceType);
             const QSignalBlocker blockerObj(m_comboObject);
@@ -641,144 +869,277 @@ namespace MechMainWindow
         }
     }
 
-    void mMotionCurvePanel::populateSourceTypeCombo()
+    QVector<mMotionCurvePanel::SourceObjectEntry> mMotionCurvePanel::collectGroupEntries(CurveSourceGroup group) const
     {
-        m_comboSourceType->clear();
-        m_comboSourceType->addItem("标记点", static_cast<int>(MechMotionData::CurveSourceType::Marker));
-        m_comboSourceType->addItem("运动体", static_cast<int>(MechMotionData::CurveSourceType::Body));
-        m_comboSourceType->addItem("运动副", static_cast<int>(MechMotionData::CurveSourceType::Joint));
-        m_comboSourceType->addItem("耦合副", static_cast<int>(MechMotionData::CurveSourceType::Coupling));
-        m_comboSourceType->addItem("驱动",   static_cast<int>(MechMotionData::CurveSourceType::Drive));
-        m_comboSourceType->addItem("传感器", static_cast<int>(MechMotionData::CurveSourceType::Sensor));
-        m_comboSourceType->addItem("控制器", static_cast<int>(MechMotionData::CurveSourceType::Controller));
-        m_comboSourceType->addItem("虚拟应变片", kVirtualGaugeSourceUiCode);
-        const std::pair<const char*,CurveSourceType> extended[]{
-            {"运动体驱动",CurveSourceType::BodyDrive},
-            {"弹簧",CurveSourceType::Spring},{"止挡",CurveSourceType::SoftStop},{"只拉绳索",CurveSourceType::TensionCable},
-            {"矢量载荷",CurveSourceType::VectorForce},{"标量力",CurveSourceType::ScalarForce},{"标量力矩",CurveSourceType::ScalarTorque},
-            {"三点力",CurveSourceType::ThreePointForce},{"三点力矩",CurveSourceType::ThreePointTorque},
-            {"自动柔性体",CurveSourceType::AutoFlexBody},{"导入柔性体(MNF)",CurveSourceType::ImportedMnfBody},
-            {"液压缸",CurveSourceType::HydraulicCylinder},{"液压马达",CurveSourceType::HydraulicMotor},
-            {"液压节点",CurveSourceType::HydraulicNode},{"液压元件",CurveSourceType::HydraulicComponent},
-            {"直流电源",CurveSourceType::PowerSupply},{"伺服逆变器",CurveSourceType::Inverter},
-            {"伺服电机",CurveSourceType::ElectricMotor},{"EHA作动器",CurveSourceType::EhaActuator},{"EMA作动器",CurveSourceType::EmaActuator}};
-        for(const auto& source:extended)m_comboSourceType->addItem(QString::fromUtf8(source.first),int(source.second));
-    }
-
-    void mMotionCurvePanel::populateObjectCombo(MechMotionData::CurveSourceType type)
-    {
-        m_comboObject->clear();
+        QVector<SourceObjectEntry> out;
         if (!getCVM || !getCVM->getModelData())
-            return;
-        if (isVirtualGaugeUiSelected()) {
+            return out;
+
+        auto* rawModelData = getCVM->getModelData();
+        auto modelData = MxMotionExt::mxMotionModel(rawModelData);
+        const auto channels = nativeChannels(m_scenarioId);
+        const auto& rec = MxMotionExt::mxMotionRecord(rawModelData);
+
+        auto appendNativeType = [&](CurveSourceType type) {
+            const QString collection = mMotionCurveRequest::collectionForSource(type);
+            if (collection.isEmpty())
+                return;
+            const int code = static_cast<int>(type);
+            const QString tag = subTypeTagForCode(code);
+            QSet<int> added;
+            for (const auto& value : channels) {
+                const auto row = value.toObject();
+                const int id = row.value("sourceId").toInt(-1);
+                if (row.value("sourceType").toString() != collection || id < 0 || added.contains(id))
+                    continue;
+                QString name = row.value("sourceName").toString();
+                if (name.isEmpty())
+                    name = QString::number(id);
+                out.push_back({code, id, name, tag});
+                added.insert(id);
+            }
+            // 对于接触/力元等对象，若尚未求解或当前方案无通道但模型已启用定义，也允许提前浏览选择
+            if (type == CurveSourceType::Contact) {
+                if (modelData) {
+                    auto& mgr = modelData->getManager<MechMotionData::mMotionContactManager>(Physical_MotionContact);
+                    for (int id : mgr.getAllIDs()) {
+                        if (added.contains(id))
+                            continue;
+                        if (auto* data = mgr.getData(id)) {
+                            out.push_back({code, id, data->getName(), tag});
+                            added.insert(id);
+                        }
+                    }
+                }
+                for (const auto& val : rec.extDoc.collection(QStringLiteral("contacts"))) {
+                    const auto obj = val.toObject();
+                    const int id = obj.value("id").toInt(-1);
+                    if (id < 0 || added.contains(id) || !obj.value("enabled").toBool(true))
+                        continue;
+                    QString name = obj.value("name").toString().trimmed();
+                    if (name.isEmpty())
+                        name = QStringLiteral("接触_%1").arg(id);
+                    out.push_back({code, id, name, tag});
+                    added.insert(id);
+                }
+            }
+        };
+
+        switch (group) {
+        case CurveSourceGroup::Body: {
+            if (modelData) {
+                auto& mgr = modelData->getManager<MechMotionData::mMotionBodyManager>(Physical_MotionBody);
+                for (int id : mgr.getAllIDs()) {
+                    if (auto* data = mgr.getData(id))
+                        out.push_back({static_cast<int>(CurveSourceType::Body), id, data->getName(), {}});
+                }
+            }
+            break;
+        }
+        case CurveSourceGroup::Marker: {
+            if (modelData) {
+                auto& mgr = modelData->getManager<MechMotionData::mMotionMarkerManager>(Physical_MotionMarker);
+                for (int id : mgr.getAllIDs()) {
+                    if (auto* data = mgr.getData(id))
+                        out.push_back({static_cast<int>(CurveSourceType::Marker), id, data->getName(), {}});
+                }
+            }
+            break;
+        }
+        case CurveSourceGroup::FlexBody: {
+            appendNativeType(CurveSourceType::AutoFlexBody);
+            appendNativeType(CurveSourceType::ImportedMnfBody);
+            // 虚拟应变片（动应力/动应变测点）归并到柔性体大类下
             const auto* scenario = getScenario();
-            QSet<int> addedBodies;
+            QSet<int> addedGaugeBodies;
+            const QString gaugeTag = subTypeTagForCode(kVirtualGaugeSourceUiCode);
             if (scenario && scenario->hasResult()) {
                 for (const auto& fb : scenario->getResult()->m_flexBodies) {
-                    if (addedBodies.contains(fb.m_bodyId))
+                    if (addedGaugeBodies.contains(fb.m_bodyId))
                         continue;
                     QString label = fb.m_name.trimmed();
                     if (label.isEmpty())
                         label = QStringLiteral("柔性体_%1").arg(fb.m_bodyId);
-                    m_comboObject->addItem(label, fb.m_bodyId);
-                    addedBodies.insert(fb.m_bodyId);
+                    out.push_back({kVirtualGaugeSourceUiCode, fb.m_bodyId, label, gaugeTag});
+                    addedGaugeBodies.insert(fb.m_bodyId);
                 }
             }
-            if (m_comboObject->count() == 0) {
-                const auto& rec = MxMotionExt::mxMotionRecord(getCVM->getModelData());
+            if (addedGaugeBodies.isEmpty()) {
                 for (const char* col : {"autoFlexBodies", "importedMnfBodies"}) {
                     for (const auto& val : rec.extDoc.collection(QLatin1String(col))) {
                         const auto obj = val.toObject();
                         const int bid = obj.value("targetBodyId").toInt(-1);
-                        if (!obj.value("enabled").toBool(true) || bid < 0 || addedBodies.contains(bid))
+                        if (!obj.value("enabled").toBool(true) || bid < 0 || addedGaugeBodies.contains(bid))
                             continue;
                         QString label = obj.value("name").toString().trimmed();
                         if (label.isEmpty())
                             label = QStringLiteral("柔性体_%1").arg(bid);
-                        m_comboObject->addItem(label, bid);
-                        addedBodies.insert(bid);
+                        out.push_back({kVirtualGaugeSourceUiCode, bid, label, gaugeTag});
+                        addedGaugeBodies.insert(bid);
                     }
                 }
             }
-            return;
+            break;
         }
-        auto modelData = MxMotionExt::mxMotionModel(MxMotionExt::mxMotionModel(getCVM->getModelData()));
+        case CurveSourceGroup::Joint: {
+            if (modelData) {
+                auto& jointMgr = modelData->getManager<MechMotionData::mMotionJointManager>(Physical_MotionJoint);
+                const QString jTag = subTypeTagForCode(static_cast<int>(CurveSourceType::Joint));
+                for (int id : jointMgr.getAllIDs()) {
+                    if (auto* data = jointMgr.getData(id))
+                        out.push_back({static_cast<int>(CurveSourceType::Joint), id, data->getName(), jTag});
+                }
+                auto& coupMgr = modelData->getManager<MechMotionData::mMotionCouplingManager>(Physical_MotionCoupling);
+                const QString cTag = subTypeTagForCode(static_cast<int>(CurveSourceType::Coupling));
+                for (int id : coupMgr.getAllIDs()) {
+                    if (auto* data = coupMgr.getData(id))
+                        out.push_back({static_cast<int>(CurveSourceType::Coupling), id, data->getName(), cTag});
+                }
+            }
+            break;
+        }
+        case CurveSourceGroup::Drive: {
+            if (modelData) {
+                auto& driveMgr = modelData->getManager<MechMotionData::mMotionDriveManager>(Physical_MotionDrive);
+                const QString dTag = subTypeTagForCode(static_cast<int>(CurveSourceType::Drive));
+                for (int id : driveMgr.getAllIDs()) {
+                    if (auto* data = driveMgr.getData(id))
+                        out.push_back({static_cast<int>(CurveSourceType::Drive), id, data->getName(), dTag});
+                }
+            }
+            appendNativeType(CurveSourceType::BodyDrive);
+            break;
+        }
+        case CurveSourceGroup::Force: {
+            for (CurveSourceType ft : {
+                     CurveSourceType::Spring,
+                     CurveSourceType::SoftStop,
+                     CurveSourceType::TensionCable,
+                     CurveSourceType::VectorForce,
+                     CurveSourceType::ScalarForce,
+                     CurveSourceType::ScalarTorque,
+                     CurveSourceType::ThreePointForce,
+                     CurveSourceType::ThreePointTorque}) {
+                appendNativeType(ft);
+            }
+            break;
+        }
+        case CurveSourceGroup::Contact: {
+            appendNativeType(CurveSourceType::Contact);
+            break;
+        }
+        case CurveSourceGroup::SensorControl: {
+            if (modelData) {
+                auto& sMgr = modelData->getManager<MechMotionData::mMotionSensorManager>(Physical_MotionSensor);
+                const QString sTag = subTypeTagForCode(static_cast<int>(CurveSourceType::Sensor));
+                for (int id : sMgr.getAllIDs()) {
+                    auto* data = sMgr.getData(id);
+                    if (data && data->isEnabled())
+                        out.push_back({static_cast<int>(CurveSourceType::Sensor), id, data->getName(), sTag});
+                }
+                auto& cMgr = modelData->getManager<MechMotionData::mMotionControllerManager>(Physical_MotionController);
+                const QString cTag = subTypeTagForCode(static_cast<int>(CurveSourceType::Controller));
+                for (int id : cMgr.getAllIDs()) {
+                    auto* data = cMgr.getData(id);
+                    if (data && data->isEnabled())
+                        out.push_back({static_cast<int>(CurveSourceType::Controller), id, data->getName(), cTag});
+                }
+            }
+            break;
+        }
+        case CurveSourceGroup::Mechatronics: {
+            for (CurveSourceType mt : {
+                     CurveSourceType::HydraulicCylinder,
+                     CurveSourceType::HydraulicMotor,
+                     CurveSourceType::HydraulicNode,
+                     CurveSourceType::HydraulicComponent,
+                     CurveSourceType::PowerSupply,
+                     CurveSourceType::Inverter,
+                     CurveSourceType::ElectricMotor,
+                     CurveSourceType::EhaActuator,
+                     CurveSourceType::EmaActuator}) {
+                appendNativeType(mt);
+            }
+            break;
+        }
+        }
+        return out;
+    }
 
-        switch (type) {
-        case MechMotionData::CurveSourceType::Marker: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionMarkerManager>(Physical_MotionMarker);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data) m_comboObject->addItem(data->getName(), id);
-            }
-            break;
+    void mMotionCurvePanel::populateSourceTypeCombo()
+    {
+        const int prevGroup = m_comboSourceType->currentData().isValid()
+            ? m_comboSourceType->currentData().toInt()
+            : -1;
+        m_comboSourceType->clear();
+
+        static const CurveSourceGroup kAllGroups[] = {
+            CurveSourceGroup::Body,
+            CurveSourceGroup::Marker,
+            CurveSourceGroup::FlexBody,
+            CurveSourceGroup::Joint,
+            CurveSourceGroup::Drive,
+            CurveSourceGroup::Force,
+            CurveSourceGroup::Contact,
+            CurveSourceGroup::SensorControl,
+            CurveSourceGroup::Mechatronics
+        };
+
+        // 对标主流商软（ADAMS / RecurDyn / Ansys Motion）：仅展示当前模型或结果中实际存在对象的物理大类
+        for (CurveSourceGroup group : kAllGroups) {
+            if (!collectGroupEntries(group).isEmpty())
+                m_comboSourceType->addItem(sourceGroupLabel(group), static_cast<int>(group));
         }
-        case MechMotionData::CurveSourceType::Body: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionBodyManager>(Physical_MotionBody);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data) m_comboObject->addItem(data->getName(), id);
+
+        // 空模型兜底，保留常用基础分类避免下拉框空白
+        if (m_comboSourceType->count() == 0) {
+            for (CurveSourceGroup fallback : {
+                     CurveSourceGroup::Body,
+                     CurveSourceGroup::Marker,
+                     CurveSourceGroup::Joint,
+                     CurveSourceGroup::Drive,
+                     CurveSourceGroup::Contact,
+                     CurveSourceGroup::SensorControl}) {
+                m_comboSourceType->addItem(sourceGroupLabel(fallback), static_cast<int>(fallback));
             }
-            break;
         }
-        case MechMotionData::CurveSourceType::Joint: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionJointManager>(Physical_MotionJoint);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data) m_comboObject->addItem(data->getName(), id);
-            }
-            break;
-        }
-        case MechMotionData::CurveSourceType::Coupling: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionCouplingManager>(Physical_MotionCoupling);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data) m_comboObject->addItem(data->getName(), id);
-            }
-            break;
-        }
-        case MechMotionData::CurveSourceType::Drive: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionDriveManager>(Physical_MotionDrive);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data) m_comboObject->addItem(data->getName(), id);
-            }
-            break;
-        }
-        case MechMotionData::CurveSourceType::Sensor: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionSensorManager>(Physical_MotionSensor);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data && data->isEnabled()) m_comboObject->addItem(data->getName(), id);
-            }
-            break;
-        }
-        case MechMotionData::CurveSourceType::Controller: {
-            auto& mgr = MxMotionExt::mxMotionModel(modelData)->getManager<MechMotionData::mMotionControllerManager>(Physical_MotionController);
-            for (int id : mgr.getAllIDs()) {
-                auto* data = mgr.getData(id);
-                if (data && data->isEnabled()) m_comboObject->addItem(data->getName(), id);
-            }
-            break;
-        }
-        default: {
-            const auto collection=mMotionCurveRequest::collectionForSource(type);QSet<int> added;
-            for(const auto& value:nativeChannels(m_scenarioId)) {
-                const auto row=value.toObject();const int id=row.value("sourceId").toInt(-1);
-                if(row.value("sourceType").toString()!=collection || id<0 || added.contains(id))continue;
-                QString name=row.value("sourceName").toString();if(name.isEmpty())name=QString::number(id);
-                m_comboObject->addItem(name,id);added.insert(id);
-            }
-            break;
-        }
+
+        const int restoreIdx = m_comboSourceType->findData(prevGroup);
+        if (restoreIdx >= 0)
+            m_comboSourceType->setCurrentIndex(restoreIdx);
+        else if (m_comboSourceType->count() > 0)
+            m_comboSourceType->setCurrentIndex(0);
+    }
+
+    void mMotionCurvePanel::populateObjectCombo(CurveSourceGroup group)
+    {
+        m_comboObject->clear();
+        const auto entries = collectGroupEntries(group);
+        if (entries.isEmpty())
+            return;
+
+        QSet<int> distinctSubTypes;
+        for (const auto& entry : entries)
+            distinctSubTypes.insert(entry.sourceTypeCode);
+        const bool showSubTypePrefix = (distinctSubTypes.size() > 1);
+
+        for (const auto& entry : entries) {
+            const QString display = (showSubTypePrefix && !entry.subTypeTag.isEmpty())
+                ? QStringLiteral("[%1] %2").arg(entry.subTypeTag, entry.rawName)
+                : entry.rawName;
+            m_comboObject->addItem(display, entry.objectId);
+            const int idx = m_comboObject->count() - 1;
+            m_comboObject->setItemData(idx, entry.sourceTypeCode, objectSourceTypeRole);
+            m_comboObject->setItemData(idx, entry.rawName, objectRawNameRole);
+            m_comboObject->setItemData(idx, display, Qt::ToolTipRole);
         }
     }
 
-    void mMotionCurvePanel::populateVarCompCombo(MechMotionData::CurveSourceType type)
+    void mMotionCurvePanel::populateVarCompCombo(int sourceTypeCode)
     {
         m_comboVarComp->clear();
 
-        if (isVirtualGaugeUiSelected()) {
+        if (sourceTypeCode == kVirtualGaugeSourceUiCode) {
             const int bodyId = getSelectedObjectId();
             const int nodeParam = selectedVirtualGaugeNodeParam();
             for (MxMotionExt::FlexDynamicQuantity qty : MxMotionExt::allStressAndStrainQuantities()) {
@@ -801,6 +1162,8 @@ namespace MechMainWindow
             }
             return;
         }
+
+        const auto type = static_cast<MechMotionData::CurveSourceType>(sourceTypeCode);
 
         auto addVC = [this](MechMotionData::CurveVariable var, MechMotionData::CurveComponent comp, const QString& label) {
             QPair<int, int> pair(static_cast<int>(var), static_cast<int>(comp));
@@ -935,28 +1298,74 @@ namespace MechMainWindow
     void mMotionCurvePanel::onSourceTypeChanged(int index)
     {
         if (index < 0) return;
-        int typeInt = m_comboSourceType->currentData().toInt();
-        auto type = (typeInt == kVirtualGaugeSourceUiCode)
-            ? MechMotionData::CurveSourceType::NativeChannel
-            : static_cast<MechMotionData::CurveSourceType>(typeInt);
+        const int groupCode = m_comboSourceType->currentData().toInt();
         {
             const QSignalBlocker blockerObj(m_comboObject);
             const QSignalBlocker blockerVar(m_comboVarComp);
-            populateObjectCombo(type);
-            populateVarCompCombo(type);
+            if (groupCode == kCustomChannelGroupCode) {
+                m_comboObject->clear();
+                m_comboVarComp->clear();
+            } else {
+                populateObjectCombo(static_cast<CurveSourceGroup>(groupCode));
+                populateVarCompCombo(getSelectedSourceTypeCode());
+            }
+        }
+        if (!m_restoringRequest && !m_curveNameEditedByUser && m_editCurveName && !m_editCurveName->text().isEmpty()) {
+            const QSignalBlocker blockerName(m_editCurveName);
+            m_editCurveName->clear();
         }
         refreshVirtualGaugeSection();
         onUIChanged();
     }
 
+    int mMotionCurvePanel::getSelectedSourceTypeCode() const
+    {
+        if (m_comboObject && m_comboObject->currentIndex() >= 0) {
+            const QVariant v = m_comboObject->currentData(objectSourceTypeRole);
+            if (v.isValid())
+                return v.toInt();
+        }
+        const int groupCode = m_comboSourceType ? m_comboSourceType->currentData().toInt() : 0;
+        switch (static_cast<CurveSourceGroup>(groupCode)) {
+        case CurveSourceGroup::Body:          return static_cast<int>(CurveSourceType::Body);
+        case CurveSourceGroup::Marker:        return static_cast<int>(CurveSourceType::Marker);
+        case CurveSourceGroup::FlexBody:      return static_cast<int>(CurveSourceType::AutoFlexBody);
+        case CurveSourceGroup::Joint:         return static_cast<int>(CurveSourceType::Joint);
+        case CurveSourceGroup::Drive:         return static_cast<int>(CurveSourceType::Drive);
+        case CurveSourceGroup::Force:         return static_cast<int>(CurveSourceType::Spring);
+        case CurveSourceGroup::Contact:       return static_cast<int>(CurveSourceType::Contact);
+        case CurveSourceGroup::SensorControl: return static_cast<int>(CurveSourceType::Sensor);
+        case CurveSourceGroup::Mechatronics:  return static_cast<int>(CurveSourceType::HydraulicCylinder);
+        }
+        return static_cast<int>(CurveSourceType::NativeChannel);
+    }
+
     int mMotionCurvePanel::getSelectedObjectId() const
     {
-        return m_comboObject->currentData().toInt();
+        return m_comboObject && m_comboObject->currentData().isValid()
+            ? m_comboObject->currentData().toInt()
+            : -1;
     }
 
     QString mMotionCurvePanel::getSelectedObjectName() const
     {
-        return m_comboObject->currentText();
+        if (!m_comboObject || m_comboObject->currentIndex() < 0)
+            return {};
+        const QString raw = m_comboObject->currentData(objectRawNameRole).toString();
+        return raw.isEmpty() ? m_comboObject->currentText() : raw;
+    }
+
+    int mMotionCurvePanel::findObjectIndex(int sourceTypeCode, int objectId) const
+    {
+        if (!m_comboObject)
+            return -1;
+        for (int i = 0; i < m_comboObject->count(); ++i) {
+            if (m_comboObject->itemData(i, objectSourceTypeRole).toInt() == sourceTypeCode
+                && m_comboObject->itemData(i).toInt() == objectId) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     mMotionCurvePanel::VarCompItem mMotionCurvePanel::getSelectedVarComp() const
@@ -1408,6 +1817,11 @@ namespace MechMainWindow
         req.m_color = autoColorFor(static_cast<int>(scenario->getCurveRequests().size()));
 
         scenario->addCurveRequest(req);
+        {
+            const QSignalBlocker blockerName(m_editCurveName);
+            m_editCurveName->clear();
+        }
+        m_curveNameEditedByUser = false;
         rebuildCurveList();
         refreshPlotCurves();
         notifyCurveRequestChanged(m_scenarioId);
@@ -1546,15 +1960,31 @@ namespace MechMainWindow
         const QSignalBlocker blockerVar(m_comboVarComp);
         const QSignalBlocker blockerName(m_editCurveName);
 
-        // 恢复源类型
+        // 恢复源类型（将底层 CurveSourceType 映射回对应的商软大类）
         const bool isGaugeReq = mMotionResultQueryService::isVirtualStrainGaugeRequest(req);
-        int typeIdx = m_comboSourceType->findData(isGaugeReq ? kVirtualGaugeSourceUiCode : static_cast<int>(req.m_sourceType));
-        if(typeIdx<0 && req.isNativeChannel()) {
-            m_comboSourceType->addItem(tr("结果通道"),int(req.m_sourceType));typeIdx=m_comboSourceType->count()-1;
+        CurveSourceType resolvedType = req.m_sourceType;
+        if (!isGaugeReq && resolvedType == CurveSourceType::NativeChannel && !req.m_nativeSource.isEmpty()) {
+            const CurveSourceType inferred = mMotionCurveRequest::sourceTypeFromName(req.m_nativeSource);
+            if (inferred != CurveSourceType::NativeChannel)
+                resolvedType = inferred;
+        }
+        const int targetSourceCode = isGaugeReq ? kVirtualGaugeSourceUiCode : static_cast<int>(resolvedType);
+        const int targetGroupCode = groupCodeForSourceType(targetSourceCode);
+
+        int typeIdx = m_comboSourceType->findData(targetGroupCode);
+        if (typeIdx < 0) {
+            const QString groupText = (targetGroupCode == kCustomChannelGroupCode)
+                ? tr("其他结果通道")
+                : sourceGroupLabel(static_cast<CurveSourceGroup>(targetGroupCode));
+            m_comboSourceType->addItem(groupText, targetGroupCode);
+            typeIdx = m_comboSourceType->count() - 1;
         }
         if (typeIdx >= 0) {
             m_comboSourceType->setCurrentIndex(typeIdx);
-            onSourceTypeChanged(typeIdx);
+            if (targetGroupCode != kCustomChannelGroupCode)
+                populateObjectCombo(static_cast<CurveSourceGroup>(targetGroupCode));
+            else
+                m_comboObject->clear();
         }
 
         if (isGaugeReq && m_comboGaugeMode && m_spinGaugeNode) {
@@ -1570,19 +2000,24 @@ namespace MechMainWindow
             }
         }
 
-        // 恢复对象
+        // 恢复对象（同时按精确子类型 + ID 匹配，防止聚合大类下不同子类型 ID 冲突）
         if (req.m_sourceId >= 0) {
-            int objIdx = m_comboObject->findData(req.m_sourceId);
-            if(objIdx<0 && req.isNativeChannel()) {
-                m_comboObject->addItem((req.m_sourceName.isEmpty()?QString::number(req.m_sourceId):req.m_sourceName)+tr("（结果不可用）"),req.m_sourceId);
-                objIdx=m_comboObject->count()-1;
+            int objIdx = findObjectIndex(targetSourceCode, req.m_sourceId);
+            if (objIdx < 0)
+                objIdx = m_comboObject->findData(req.m_sourceId);
+            if (objIdx < 0 && req.isNativeChannel()) {
+                const QString rawName = req.m_sourceName.isEmpty() ? QString::number(req.m_sourceId) : req.m_sourceName;
+                m_comboObject->addItem(rawName + tr("（结果不可用）"), req.m_sourceId);
+                objIdx = m_comboObject->count() - 1;
+                m_comboObject->setItemData(objIdx, targetSourceCode, objectSourceTypeRole);
+                m_comboObject->setItemData(objIdx, rawName, objectRawNameRole);
             }
             if (objIdx >= 0)
                 m_comboObject->setCurrentIndex(objIdx);
         }
 
-        // 变量下拉依赖所选对象（传感器标量/矢量及扩展原生通道），恢复对象后统一重建
-        populateVarCompCombo(req.m_sourceType);
+        // 变量下拉依赖所选对象子类型与实例，恢复对象后统一重建
+        populateVarCompCombo(targetSourceCode);
 
         // 恢复变量-分量
         QPair<int, int> target(static_cast<int>(req.m_variable), static_cast<int>(req.m_component));
@@ -1608,6 +2043,7 @@ namespace MechMainWindow
 
         // 恢复曲线名称
         m_editCurveName->setText(req.m_requestName);
+        m_curveNameEditedByUser = false;
         refreshVirtualGaugeSection();
     }
 
@@ -1632,7 +2068,7 @@ namespace MechMainWindow
             req.m_requestName = m_editCurveName->text().trimmed();
             return req;
         }
-        req.m_sourceType = static_cast<MechMotionData::CurveSourceType>(m_comboSourceType->currentData().toInt());
+        req.m_sourceType = static_cast<MechMotionData::CurveSourceType>(getSelectedSourceTypeCode());
         req.m_sourceId = getSelectedObjectId();
         req.m_sourceName = getSelectedObjectName();
         auto vc = getSelectedVarComp();
@@ -1667,7 +2103,8 @@ namespace MechMainWindow
 
     bool mMotionCurvePanel::isVirtualGaugeUiSelected() const
     {
-        return m_comboSourceType && m_comboSourceType->currentData().toInt() == kVirtualGaugeSourceUiCode;
+        return m_comboObject && m_comboObject->currentIndex() >= 0
+            && m_comboObject->currentData(objectSourceTypeRole).toInt() == kVirtualGaugeSourceUiCode;
     }
 
     int mMotionCurvePanel::selectedVirtualGaugeNodeParam() const

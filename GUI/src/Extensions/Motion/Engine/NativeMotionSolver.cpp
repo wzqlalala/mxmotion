@@ -11,7 +11,11 @@
 #include "motion/utils/ParserAdams.h"
 #include "motion/utils/ContactInputSettings.h"
 #include "motion/collision/CollisionSystem.h"
+#include "motion/collision/ConvexDecomposition.h"
+#include "motion/collision/SteppedZConvexPartition.h"
+#include "motion/geometry/TriangleMeshSoup.h"
 #include "motion/physics/ContactContainer.h"
+#include "motion/physics/ContactMeshBuilder.h"
 #include "motion/physics/FlexBodyAuxRef.h"
 #include "motion/physics/MaterialSurfaceSMC.h"
 #include "motion/physics/Force.h"
@@ -29,6 +33,7 @@
 #include <Eigen/SparseLU>
 #include <Eigen/SparseQR>
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QQuaternion>
 #include <QRegularExpression>
@@ -43,9 +48,11 @@
 #endif
 #include <map>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace MotionOcc {
 namespace {
@@ -53,6 +60,419 @@ namespace {
 constexpr double pi=3.14159265358979323846;
 constexpr double d2r=pi/180.0, r2d=180.0/pi;
 using Vec=motion::MotionVector<>;
+
+QString resolveContactGeometryMode(const QJsonObject& o)
+{
+    if (o.contains("geometryMode")) {
+        const QString gm = o.value("geometryMode").toString();
+        if (gm == QLatin1String("ExactMesh") || gm == QLatin1String("ConvexHull") || gm == QLatin1String("Auto"))
+            return gm;
+    }
+    return QStringLiteral("Auto");
+}
+
+// 评估单个零件子网格的实心体积凸度比（亚毫秒级符号扰动 3D 凸包体积，免疫 CAD 共面退化且不调用慢速 HACDv2）
+double evaluateSubPartSolidFillRatio(const std::vector<double>& nodes,
+                                     const std::vector<int>& triangles,
+                                     bool& outDegenerateFlat)
+{
+    outDegenerateFlat = false;
+    const int nV = static_cast<int>(nodes.size() / 3);
+    const int nT = static_cast<int>(triangles.size() / 3);
+    if (nV < 4 || nT < 4) { outDegenerateFlat = true; return 1.0; }
+
+    Eigen::Vector3d bmin(1e300, 1e300, 1e300), bmax(-1e300, -1e300, -1e300);
+    for (int i = 0; i < nV; ++i) {
+        const Eigen::Vector3d p(nodes[3 * i], nodes[3 * i + 1], nodes[3 * i + 2]);
+        bmin = bmin.cwiseMin(p);
+        bmax = bmax.cwiseMax(p);
+    }
+    const Eigen::Vector3d dim = bmax - bmin;
+    const double maxDim = dim.maxCoeff();
+    const double minDim = dim.minCoeff();
+    if (maxDim <= 1e-9 || minDim < maxDim * 1e-3) {
+        outDegenerateFlat = true;
+        return 1.0;
+    }
+
+    const Eigen::Vector3d mid = 0.5 * (bmin + bmax);
+    const double invScale = 1.0 / maxDim;
+    double signedVol6 = 0.0;
+    for (int t = 0; t < nT; ++t) {
+        const int i0 = triangles[3 * t], i1 = triangles[3 * t + 1], i2 = triangles[3 * t + 2];
+        if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nV || i1 >= nV || i2 >= nV) continue;
+        const Eigen::Vector3d a((nodes[3 * i0] - mid.x()) * invScale, (nodes[3 * i0 + 1] - mid.y()) * invScale, (nodes[3 * i0 + 2] - mid.z()) * invScale);
+        const Eigen::Vector3d b((nodes[3 * i1] - mid.x()) * invScale, (nodes[3 * i1 + 1] - mid.y()) * invScale, (nodes[3 * i1 + 2] - mid.z()) * invScale);
+        const Eigen::Vector3d c((nodes[3 * i2] - mid.x()) * invScale, (nodes[3 * i2 + 1] - mid.y()) * invScale, (nodes[3 * i2 + 2] - mid.z()) * invScale);
+        signedVol6 += a.dot(b.cross(c));
+    }
+    const double meshVolNorm = std::abs(signedVol6) / 6.0;
+    if (meshVolNorm <= 1e-12) return 1.0;
+
+    // 采集 26 方向极值点 + 均匀步进点（<= 320 顶点），施以 2e-5 确定性哈希微扰消除共面退化
+    std::vector<int> picked;
+    picked.reserve(352);
+    std::vector<uint8_t> used(static_cast<std::size_t>(nV), 0);
+    auto pick = [&](int idx) {
+        if (idx >= 0 && idx < nV && !used[static_cast<std::size_t>(idx)]) {
+            used[static_cast<std::size_t>(idx)] = 1;
+            picked.push_back(idx);
+        }
+    };
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                int bestIdx = -1;
+                double bestDot = -1e300;
+                for (int i = 0; i < nV; ++i) {
+                    const double d = dx * nodes[3 * i] + dy * nodes[3 * i + 1] + dz * nodes[3 * i + 2];
+                    if (d > bestDot) { bestDot = d; bestIdx = i; }
+                }
+                pick(bestIdx);
+            }
+        }
+    }
+    const int stride = std::max(1, nV / 280);
+    for (int i = 0; i < nV && static_cast<int>(picked.size()) < 320; i += stride)
+        pick(i);
+
+    auto jitter = [](int idx, int axis) -> double {
+        uint64_t x = static_cast<uint64_t>(idx + 1) * 0x9E3779B97F4A7C15ULL
+                   + static_cast<uint64_t>(axis + 1) * 0xBF58476D1CE4E5B9ULL;
+        x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL;
+        x ^= x >> 27; x *= 0x94D049BB133111EBULL;
+        x ^= x >> 31;
+        return (static_cast<double>(x & 0xFFFFFFFFULL) / 4294967295.0 - 0.5) * 2e-5;
+    };
+
+    std::vector<Eigen::Vector3d> pts;
+    pts.reserve(picked.size());
+    for (int k = 0; k < static_cast<int>(picked.size()); ++k) {
+        const int vi = picked[static_cast<std::size_t>(k)];
+        pts.emplace_back(
+            (nodes[3 * vi] - mid.x()) * invScale + jitter(k, 0),
+            (nodes[3 * vi + 1] - mid.y()) * invScale + jitter(k, 1),
+            (nodes[3 * vi + 2] - mid.z()) * invScale + jitter(k, 2));
+    }
+    const int m = static_cast<int>(pts.size());
+    if (m < 4) return 1.0;
+
+    // 构造最大初始四面体
+    int i0 = 0;
+    for (int i = 1; i < m; ++i) if (pts[i].x() < pts[i0].x()) i0 = i;
+    int i1 = i0; double bestD = -1.0;
+    for (int i = 0; i < m; ++i) {
+        const double d = (pts[i] - pts[i0]).squaredNorm();
+        if (d > bestD) { bestD = d; i1 = i; }
+    }
+    if (bestD <= 1e-18) { outDegenerateFlat = true; return 1.0; }
+    const Eigen::Vector3d e01 = pts[i1] - pts[i0];
+    int i2 = i0; bestD = -1.0;
+    for (int i = 0; i < m; ++i) {
+        const double d = e01.cross(pts[i] - pts[i0]).squaredNorm();
+        if (d > bestD) { bestD = d; i2 = i; }
+    }
+    if (bestD <= 1e-18) { outDegenerateFlat = true; return 1.0; }
+    const Eigen::Vector3d n012 = e01.cross(pts[i2] - pts[i0]);
+    int i3 = i0; bestD = -1.0;
+    for (int i = 0; i < m; ++i) {
+        const double d = std::abs(n012.dot(pts[i] - pts[i0]));
+        if (d > bestD) { bestD = d; i3 = i; }
+    }
+    if (bestD <= 1e-18) { outDegenerateFlat = true; return 1.0; }
+
+    struct HullFace { int a, b, c; Eigen::Vector3d n; };
+    const Eigen::Vector3d tetC = 0.25 * (pts[i0] + pts[i1] + pts[i2] + pts[i3]);
+    auto makeFace = [&](int a, int b, int c) -> HullFace {
+        Eigen::Vector3d n = (pts[b] - pts[a]).cross(pts[c] - pts[a]);
+        if (n.dot(tetC - pts[a]) > 0.0) {
+            std::swap(b, c);
+            n = -n;
+        }
+        return {a, b, c, n};
+    };
+    std::vector<HullFace> faces;
+    faces.reserve(512);
+    faces.push_back(makeFace(i0, i1, i2));
+    faces.push_back(makeFace(i0, i1, i3));
+    faces.push_back(makeFace(i0, i2, i3));
+    faces.push_back(makeFace(i1, i2, i3));
+
+    auto edgeKey = [](int u, int v) -> uint64_t {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(u)) << 32) | static_cast<uint32_t>(v);
+    };
+
+    for (int p = 0; p < m; ++p) {
+        if (p == i0 || p == i1 || p == i2 || p == i3) continue;
+        std::vector<uint8_t> vis(faces.size(), 0);
+        int visCount = 0;
+        for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+            if (faces[fi].n.dot(pts[p] - pts[faces[fi].a]) > 0.0) {
+                vis[fi] = 1;
+                ++visCount;
+            }
+        }
+        if (visCount == 0) continue;
+
+        std::unordered_map<uint64_t, int> visEdges;
+        visEdges.reserve(static_cast<std::size_t>(visCount) * 3);
+        for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+            if (!vis[fi]) continue;
+            const auto& f = faces[fi];
+            visEdges[edgeKey(f.a, f.b)] = 1;
+            visEdges[edgeKey(f.b, f.c)] = 1;
+            visEdges[edgeKey(f.c, f.a)] = 1;
+        }
+
+        std::vector<std::pair<int, int>> horizon;
+        horizon.reserve(visEdges.size());
+        for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+            if (!vis[fi]) continue;
+            const auto& f = faces[fi];
+            const int e[3][2] = {{f.a, f.b}, {f.b, f.c}, {f.c, f.a}};
+            for (int k = 0; k < 3; ++k) {
+                if (visEdges.find(edgeKey(e[k][1], e[k][0])) == visEdges.end())
+                    horizon.emplace_back(e[k][0], e[k][1]);
+            }
+        }
+
+        std::vector<HullFace> nextFaces;
+        nextFaces.reserve(faces.size() - static_cast<std::size_t>(visCount) + horizon.size());
+        for (std::size_t fi = 0; fi < faces.size(); ++fi) {
+            if (!vis[fi]) nextFaces.push_back(faces[fi]);
+        }
+        for (const auto& he : horizon) {
+            Eigen::Vector3d n = (pts[he.second] - pts[he.first]).cross(pts[p] - pts[he.first]);
+            nextFaces.push_back({he.first, he.second, p, n});
+        }
+        faces.swap(nextFaces);
+    }
+
+    if (faces.size() < 4) return 1.0;
+    double hullVol6 = 0.0;
+    for (const auto& f : faces) {
+        hullVol6 += pts[f.a].dot(pts[f.b].cross(pts[f.c]));
+    }
+    const double hullVolNorm = std::abs(hullVol6) / 6.0;
+    if (hullVolNorm <= 1e-12) { outDegenerateFlat = true; return 1.0; }
+    return std::clamp(meshVolNorm / hullVolNorm, 0.0, 1.0);
+}
+
+struct CachedConvexHullEntry {
+    motion::MotionVector<double> offset;
+    std::vector<motion::MotionVector<double>> centeredPoints;
+};
+
+uint64_t hashContactSubMesh(const std::vector<double>& nodes, const std::vector<int>& triangles)
+{
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](uint64_t v) { h ^= v; h *= 1099511628211ULL; };
+    mix(static_cast<uint64_t>(nodes.size()));
+    mix(static_cast<uint64_t>(triangles.size()));
+    for (double v : nodes)
+        mix(static_cast<uint64_t>(std::llround(v * 1e4)));
+    for (int idx : triangles)
+        mix(static_cast<uint64_t>(idx));
+    return h;
+}
+
+bool decomposeConcaveSubPartCached(const std::vector<double>& nodes,
+                                   const std::vector<int>& triangles,
+                                   std::vector<CachedConvexHullEntry>& outHulls,
+                                   bool& outCacheHit)
+{
+    outHulls.clear();
+    outCacheHit = false;
+    const int nV = static_cast<int>(nodes.size() / 3);
+    const int nT = static_cast<int>(triangles.size() / 3);
+    if (nV < 4 || nT < 4) return false;
+
+    static std::mutex s_cacheMutex;
+    static std::unordered_map<uint64_t, std::vector<CachedConvexHullEntry>> s_cache;
+    const uint64_t keyHash = hashContactSubMesh(nodes, triangles);
+    {
+        std::lock_guard<std::mutex> lock(s_cacheMutex);
+        auto it = s_cache.find(keyHash);
+        if (it != s_cache.end()) {
+            outHulls = it->second;
+            outCacheHit = true;
+            return !outHulls.empty();
+        }
+    }
+
+    // 双精度质心归零后再送入 HACDv2（float 内核），保持毫米/微米级坐标精度
+    double bmin[3] = {1e300, 1e300, 1e300}, bmax[3] = {-1e300, -1e300, -1e300};
+    for (int i = 0; i < nV; ++i) {
+        for (int d = 0; d < 3; ++d) {
+            bmin[d] = std::min(bmin[d], nodes[3 * i + d]);
+            bmax[d] = std::max(bmax[d], nodes[3 * i + d]);
+        }
+    }
+    const motion::MotionVector<double> meshCenter(
+        0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2]));
+
+    // 高密曲面子件（>1000 面）先做轻量面积加权顶点聚类至 ~750 面，再送入 HACDv2：
+    // 16 块凸包外形偏差 <0.05 mm，而 HACDv2 冷启动耗时可由 6~12s 降至 ~0.5s
+    const std::vector<double>* useNodes = &nodes;
+    const std::vector<int>* useTris = &triangles;
+    std::vector<double> simpNodes;
+    std::vector<int> simpTris;
+    if (nT > 1000) {
+        const Eigen::Vector3d bMinE(bmin[0], bmin[1], bmin[2]);
+        const Eigen::Vector3d bMaxE(bmax[0], bmax[1], bmax[2]);
+        const double diag = (bMaxE - bMinE).norm();
+        if (std::isfinite(diag) && diag > 1e-3) {
+            std::vector<double> vertW(static_cast<std::size_t>(nV), 1e-9);
+            for (int t = 0; t < nT; ++t) {
+                const int i0 = triangles[3 * t], i1 = triangles[3 * t + 1], i2 = triangles[3 * t + 2];
+                if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nV || i1 >= nV || i2 >= nV) continue;
+                const Eigen::Vector3d a(nodes[3 * i0], nodes[3 * i0 + 1], nodes[3 * i0 + 2]);
+                const Eigen::Vector3d b(nodes[3 * i1], nodes[3 * i1 + 1], nodes[3 * i1 + 2]);
+                const Eigen::Vector3d c(nodes[3 * i2], nodes[3 * i2 + 1], nodes[3 * i2 + 2]);
+                const double area = 0.5 * (b - a).cross(c - a).norm();
+                if (std::isfinite(area) && area > 0.0) {
+                    const double w = area / 3.0;
+                    vertW[static_cast<std::size_t>(i0)] += w;
+                    vertW[static_cast<std::size_t>(i1)] += w;
+                    vertW[static_cast<std::size_t>(i2)] += w;
+                }
+            }
+            struct CellAcc { double wx = 0, wy = 0, wz = 0, ws = 0; int idx = -1; };
+            const int targetT = 750;
+            double cell = std::max(1e-3, 0.012 * diag);
+            const double maxCell = 0.045 * diag;
+            std::vector<double> bestN;
+            std::vector<int> bestT;
+            for (int iter = 0; iter < 5; ++iter) {
+                const double invCell = 1.0 / cell;
+                std::map<std::array<long long, 3>, CellAcc> cells;
+                std::vector<std::array<long long, 3>> vKey(static_cast<std::size_t>(nV));
+                for (int i = 0; i < nV; ++i) {
+                    const double x = nodes[3 * i], y = nodes[3 * i + 1], z = nodes[3 * i + 2];
+                    std::array<long long, 3> k{
+                        static_cast<long long>(std::floor((x - bmin[0]) * invCell)),
+                        static_cast<long long>(std::floor((y - bmin[1]) * invCell)),
+                        static_cast<long long>(std::floor((z - bmin[2]) * invCell))};
+                    vKey[static_cast<std::size_t>(i)] = k;
+                    auto& acc = cells[k];
+                    const double w = vertW[static_cast<std::size_t>(i)];
+                    acc.wx += x * w; acc.wy += y * w; acc.wz += z * w; acc.ws += w;
+                }
+                std::vector<double> candN;
+                candN.reserve(cells.size() * 3);
+                int nextIdx = 0;
+                for (auto& kv : cells) {
+                    kv.second.idx = nextIdx++;
+                    const double invW = kv.second.ws > 0.0 ? (1.0 / kv.second.ws) : 0.0;
+                    candN.push_back(kv.second.wx * invW);
+                    candN.push_back(kv.second.wy * invW);
+                    candN.push_back(kv.second.wz * invW);
+                }
+                std::vector<int> remap(static_cast<std::size_t>(nV), -1);
+                for (int i = 0; i < nV; ++i)
+                    remap[static_cast<std::size_t>(i)] = cells[vKey[static_cast<std::size_t>(i)]].idx;
+                std::set<std::array<int, 3>> seen;
+                std::vector<int> candT;
+                candT.reserve(static_cast<std::size_t>(nT) * 2);
+                for (int t = 0; t < nT; ++t) {
+                    const int i0 = triangles[3 * t], i1 = triangles[3 * t + 1], i2 = triangles[3 * t + 2];
+                    if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nV || i1 >= nV || i2 >= nV) continue;
+                    const int na = remap[static_cast<std::size_t>(i0)];
+                    const int nb = remap[static_cast<std::size_t>(i1)];
+                    const int nc = remap[static_cast<std::size_t>(i2)];
+                    if (na == nb || nb == nc || nc == na) continue;
+                    std::array<int, 3> tk{na, nb, nc};
+                    std::sort(tk.begin(), tk.end());
+                    if (!seen.insert(tk).second) continue;
+                    candT.push_back(na); candT.push_back(nb); candT.push_back(nc);
+                }
+                const int candCount = static_cast<int>(candT.size() / 3);
+                if (candCount >= 32) {
+                    bestN = std::move(candN);
+                    bestT = std::move(candT);
+                }
+                if (candCount <= static_cast<int>(targetT * 1.35) && candCount >= static_cast<int>(targetT * 0.5))
+                    break;
+                if (candCount > static_cast<int>(targetT * 1.35)) {
+                    const double ratio = std::sqrt(static_cast<double>(candCount) / static_cast<double>(targetT));
+                    const double nextCell = std::min(maxCell, cell * std::clamp(ratio, 1.25, 2.2));
+                    if (nextCell <= cell + 1e-6) break;
+                    cell = nextCell;
+                } else {
+                    const double nextCell = std::max(0.004 * diag, cell * 0.7);
+                    if (nextCell >= cell - 1e-6) break;
+                    cell = nextCell;
+                }
+            }
+            if (bestT.size() / 3 >= 32 && bestT.size() < triangles.size()) {
+                simpNodes = std::move(bestN);
+                simpTris = std::move(bestT);
+                useNodes = &simpNodes;
+                useTris = &simpTris;
+            }
+        }
+    }
+
+    const int useNV = static_cast<int>(useNodes->size() / 3);
+    const int useNT = static_cast<int>(useTris->size() / 3);
+    motion::geometry::MotionTriangleMeshSoup soup;
+    soup.getTriangles().reserve(static_cast<std::size_t>(useNT));
+    for (int t = 0; t < useNT; ++t) {
+        const int i0 = (*useTris)[3 * t], i1 = (*useTris)[3 * t + 1], i2 = (*useTris)[3 * t + 2];
+        if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= useNV || i1 >= useNV || i2 >= useNV) continue;
+        soup.addTriangle(motion::geometry::MotionTriangle(
+            motion::MotionVector<double>((*useNodes)[3 * i0] - meshCenter.x(), (*useNodes)[3 * i0 + 1] - meshCenter.y(), (*useNodes)[3 * i0 + 2] - meshCenter.z()),
+            motion::MotionVector<double>((*useNodes)[3 * i1] - meshCenter.x(), (*useNodes)[3 * i1 + 1] - meshCenter.y(), (*useNodes)[3 * i1 + 2] - meshCenter.z()),
+            motion::MotionVector<double>((*useNodes)[3 * i2] - meshCenter.x(), (*useNodes)[3 * i2 + 1] - meshCenter.y(), (*useNodes)[3 * i2 + 2] - meshCenter.z())));
+    }
+    if (soup.getNumTriangles() < 4) return false;
+
+    // 均衡实心凸分解参数：避免 1024 片薄壳碎裂导致的慢速与冲击卡穿透
+    motion::collision::MotionConvexDecompositionHACDv2 hacd;
+    hacd.Reset();
+    hacd.AddTriangleMesh(soup);
+    hacd.SetParameters(
+        /*mMaxHullCount=*/32,
+        /*mMaxMergeHullCount=*/16,
+        /*mMaxHullVertices=*/64,
+        /*mConcavity=*/0.15f,
+        /*mSmallClusterThreshold=*/0.02f,
+        /*mFuseTolerance=*/1e-6f);
+    hacd.ComputeConvexDecomposition();
+
+    const unsigned int hullCount = hacd.GetHullCount();
+    outHulls.reserve(hullCount);
+    for (unsigned int hi = 0; hi < hullCount; ++hi) {
+        std::vector<motion::MotionVector<double>> pts;
+        if (!hacd.GetConvexHullResult(hi, pts) || pts.size() < 4) continue;
+        double hmin[3] = {1e300, 1e300, 1e300}, hmax[3] = {-1e300, -1e300, -1e300};
+        for (const auto& p : pts) {
+            hmin[0] = std::min(hmin[0], p.x()); hmax[0] = std::max(hmax[0], p.x());
+            hmin[1] = std::min(hmin[1], p.y()); hmax[1] = std::max(hmax[1], p.y());
+            hmin[2] = std::min(hmin[2], p.z()); hmax[2] = std::max(hmax[2], p.z());
+        }
+        const double hmaxDim = std::max({hmax[0] - hmin[0], hmax[1] - hmin[1], hmax[2] - hmin[2]});
+        const double hminDim = std::min({hmax[0] - hmin[0], hmax[1] - hmin[1], hmax[2] - hmin[2]});
+        if (hmaxDim <= 1e-6 || hminDim <= 1e-5 * hmaxDim) continue; // 跳过零厚退化碎壳
+
+        const motion::MotionVector<double> hCenter(
+            0.5 * (hmin[0] + hmax[0]), 0.5 * (hmin[1] + hmax[1]), 0.5 * (hmin[2] + hmax[2]));
+        CachedConvexHullEntry entry;
+        entry.offset = meshCenter + hCenter;
+        entry.centeredPoints.reserve(pts.size());
+        for (const auto& p : pts)
+            entry.centeredPoints.emplace_back(p.x() - hCenter.x(), p.y() - hCenter.y(), p.z() - hCenter.z());
+        outHulls.push_back(std::move(entry));
+    }
+
+    if (!outHulls.empty()) {
+        std::lock_guard<std::mutex> lock(s_cacheMutex);
+        if (s_cache.size() >= 128) s_cache.clear();
+        s_cache.emplace(keyHash, outHulls);
+    }
+    return !outHulls.empty();
+}
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 std::string key(int id) { return std::to_string(id); }
 std::string bodyKey(int id) { return id<0?"ground":key(id); }
@@ -75,34 +495,83 @@ Vec unit(const QJsonValue& value, Vec fallback=motion::VECT_Z)
 class AnalyticContactHistory final : public motion::MotionContactContainer::ReportContactCallback,
                                      public motion::collision::MotionCollisionSystem::BroadphaseCallback {
     struct Pair {
-        int id;
+        int id = -1;
+        int actionBodyId = -1;
+        int baseBodyId = -1;
+        bool analytic = false;
         double normal = 0.0;
         double subStepPeak = 0.0;
-        std::vector<double> history;
+        double friction = 0.0;
+        double subStepFrictionPeak = 0.0;
+        double penetration = 0.0;
+        double subStepPenPeak = 0.0;
+        Vec worldForce = Vec(0.0, 0.0, 0.0);
+        Vec subStepWorldForce = Vec(0.0, 0.0, 0.0);
+        bool subStepHasForce = false;
+        std::vector<double> normalHistory;
+        std::vector<double> frictionHistory;
+        std::vector<double> penetrationHistory;
+        std::vector<double> forceHistory;
     };
     using Model=motion::collision::MotionCollisionModel;
     std::map<const Model*, int> bodies;
+    std::map<const motion::MotionBody*, int> allContactBodies;
     std::map<std::pair<int,int>, Pair> pairs;
 
+    void resetFrameAccumulators()
+    {
+        for (auto& [key, pair] : pairs) {
+            pair.normal = 0.0;
+            pair.friction = 0.0;
+            pair.penetration = 0.0;
+            pair.worldForce = Vec(0.0, 0.0, 0.0);
+        }
+    }
+
 public:
+    bool hasRecordedPairs() const { return !pairs.empty(); }
+
     bool OnBroadphase(Model* a, Model* b) override
     {
         const auto i=bodies.find(a),j=bodies.find(b);
         if (i==bodies.end() && j==bodies.end()) return true;
-        return i!=bodies.end() && j!=bodies.end() && pairs.count(std::minmax(i->second,j->second))!=0;
+        if (i==bodies.end() || j==bodies.end()) return false;
+        const auto pair=pairs.find(std::minmax(i->second,j->second));
+        return pair!=pairs.end() && pair->second.analytic;
     }
 
-    bool OnReportContact(const Vec&, const Vec&, const motion::MotionMatrix33<>&,
-            const double&, const double&, const Vec& force, const Vec&,
+    bool OnReportContact(const Vec&, const Vec&, const motion::MotionMatrix33<>& plane_coord,
+            const double& distance, const double&, const Vec& force, const Vec&,
             motion::MotionContactable* a, motion::MotionContactable* b) override
     {
-        auto* action=dynamic_cast<motion::MotionBody*>(a);
-        auto* base=dynamic_cast<motion::MotionBody*>(b);
-        if (!action || !base) return true;
-        const auto i=bodies.find(action->GetCollisionModel().get()),j=bodies.find(base->GetCollisionModel().get());
-        if (i!=bodies.end() && j!=bodies.end()) {
-            const auto pair=pairs.find(std::minmax(i->second,j->second));
-            if (pair!=pairs.end()) pair->second.normal+=std::max(0.0,force.x())*.001;
+        auto* bodyA = dynamic_cast<motion::MotionBody*>(a);
+        auto* bodyB = dynamic_cast<motion::MotionBody*>(b);
+        if (!bodyA || !bodyB) return true;
+        int idA = -1;
+        int idB = -1;
+        if (const auto it = allContactBodies.find(bodyA); it != allContactBodies.end())
+            idA = it->second;
+        else if (const auto itM = bodies.find(bodyA->GetCollisionModel().get()); itM != bodies.end())
+            idA = itM->second;
+        if (const auto it = allContactBodies.find(bodyB); it != allContactBodies.end())
+            idB = it->second;
+        else if (const auto itM = bodies.find(bodyB->GetCollisionModel().get()); itM != bodies.end())
+            idB = itM->second;
+        if (idA >= 0 && idB >= 0) {
+            const auto pair = pairs.find(std::minmax(idA, idB));
+            if (pair != pairs.end()) {
+                Pair& p = pair->second;
+                p.normal += std::max(0.0, force.x()) * 0.001;
+                p.friction += std::hypot(force.y(), force.z()) * 0.001;
+                if (distance < 0.0)
+                    p.penetration = std::max(p.penetration, -distance);
+                // MotionContactSMC applies +m_force to objB and -m_force to objA (m_force = plane_coord * force).
+                const Vec fWorld = (plane_coord * force) * 0.001;
+                if (idA == p.actionBodyId)
+                    p.worldForce -= fWorld;
+                else
+                    p.worldForce += fWorld;
+            }
         }
         return true;
     }
@@ -119,6 +588,7 @@ public:
         std::map<int,QJsonObject> shapes;
         bool anyFriction = false;
         bool hasExplicitAnalytic = false;
+        bool hasAnyAnalytic = false;
         const auto contacts=document.collection("contacts");
         for (const auto& value:contacts) {
             const auto row=value.toObject();
@@ -126,11 +596,34 @@ public:
             const int cid = row.value("id").toInt();
             const bool isExplicit = row.contains("analyticContact");
             const bool isUpgradedCad = !isExplicit && upgradedCadContactIds.count(cid) != 0;
-            if (!isExplicit && !isUpgradedCad) continue;
-
             const auto a=row.value("actionBodyId").toInt(-1), b=row.value("baseBodyId").toInt(-1);
-            if (a==b || !pairs.emplace(std::minmax(a,b),Pair{cid}).second)
+            if (!isExplicit && !isUpgradedCad) {
+                if (a >= 0 && b >= 0 && a != b) {
+                    const auto bodyA = std::dynamic_pointer_cast<motion::MotionBody>(system.SearchBody(bodyKey(a).c_str()));
+                    const auto bodyB = std::dynamic_pointer_cast<motion::MotionBody>(system.SearchBody(bodyKey(b).c_str()));
+                    if (bodyA && bodyB) {
+                        Pair meshPair;
+                        meshPair.id = cid;
+                        meshPair.actionBodyId = a;
+                        meshPair.baseBodyId = b;
+                        meshPair.analytic = false;
+                        if (pairs.emplace(std::minmax(a, b), std::move(meshPair)).second) {
+                            allContactBodies.emplace(bodyA.get(), a);
+                            allContactBodies.emplace(bodyB.get(), b);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            Pair analyticPair;
+            analyticPair.id = cid;
+            analyticPair.actionBodyId = a;
+            analyticPair.baseBodyId = b;
+            analyticPair.analytic = true;
+            if (a==b || !pairs.emplace(std::minmax(a,b), std::move(analyticPair)).second)
                 fail(QStringLiteral("解析接触需要两个不同的运动体，且同一对运动体只能配置一次。"));
+            hasAnyAnalytic = true;
 
             if (isExplicit) {
                 hasExplicitAnalytic = true;
@@ -179,6 +672,7 @@ public:
                     model->BuildModel();
                     body->SetCollide(true);
                     bodies.emplace(model.get(),id);
+                    allContactBodies.emplace(body.get(), id);
                     shapes.emplace(id,std::move(definition));
                 };
                 add(a,options.value("actionShape").toObject());
@@ -248,13 +742,14 @@ public:
                     model->BuildModel();
                     body->SetCollide(true);
                     bodies.emplace(model.get(), id);
+                    allContactBodies.emplace(body.get(), id);
                     shapes.emplace(id, materialKey);
                 };
                 addCadPrim(a);
                 addCadPrim(b);
             }
         }
-        if (pairs.empty()) return false;
+        if (!hasAnyAnalytic) return false;
         system.UseMaterialProperties(false);
         system.SetContactForceModel(motion::MotionSystemSMC::Hooke);
         return true;
@@ -262,26 +757,60 @@ public:
 
     void sampleSubstep(const std::shared_ptr<AnalyticContactHistory>& self, NativeMotionSystem& system)
     {
-        for (auto& [key,pair]:pairs) pair.normal = 0.0;
+        resetFrameAccumulators();
         system.GetContactContainer()->ReportAllContacts(self);
-        for (auto& [key,pair]:pairs) pair.subStepPeak = std::max(pair.subStepPeak, pair.normal);
+        for (auto& [key, pair] : pairs) {
+            if (pair.normal > pair.subStepPeak) {
+                pair.subStepPeak = pair.normal;
+                pair.subStepWorldForce = pair.worldForce;
+                pair.subStepHasForce = true;
+            }
+            pair.subStepFrictionPeak = std::max(pair.subStepFrictionPeak, pair.friction);
+            pair.subStepPenPeak = std::max(pair.subStepPenPeak, pair.penetration);
+        }
     }
 
     void sample(const std::shared_ptr<AnalyticContactHistory>& self, NativeMotionSystem& system)
     {
-        for (auto& [key,pair]:pairs) pair.normal=0.0;
+        resetFrameAccumulators();
         system.GetContactContainer()->ReportAllContacts(self);
-        for (auto& [key,pair]:pairs) {
-            pair.history.push_back(std::max(pair.normal, pair.subStepPeak));
+        for (auto& [key, pair] : pairs) {
+            const double outNormal = std::max(pair.normal, pair.subStepPeak);
+            const double outFriction = std::max(pair.friction, pair.subStepFrictionPeak);
+            const double outPen = std::max(pair.penetration, pair.subStepPenPeak);
+            const Vec outForce = (pair.subStepHasForce && pair.subStepPeak > pair.normal)
+                ? pair.subStepWorldForce
+                : pair.worldForce;
+            pair.normalHistory.push_back(outNormal);
+            pair.frictionHistory.push_back(outFriction);
+            pair.penetrationHistory.push_back(outPen);
+            pair.forceHistory.push_back(outForce.x());
+            pair.forceHistory.push_back(outForce.y());
+            pair.forceHistory.push_back(outForce.z());
             pair.subStepPeak = 0.0;
+            pair.subStepFrictionPeak = 0.0;
+            pair.subStepPenPeak = 0.0;
+            pair.subStepWorldForce = Vec(0.0, 0.0, 0.0);
+            pair.subStepHasForce = false;
         }
     }
 
     void transfer(RigidResult& result)
     {
-        for (auto& [key,pair]:pairs) {
-            if (pair.history.size()!=result.frames.size()) fail(QStringLiteral("解析接触时程与结果帧不一致。"));
-            result.channels.push_back({"contacts",pair.id,"NormalForce","N",1,std::move(pair.history)});
+        std::vector<Pair*> ordered;
+        ordered.reserve(pairs.size());
+        for (auto& [key, pair] : pairs)
+            ordered.push_back(&pair);
+        std::sort(ordered.begin(), ordered.end(), [](const Pair* lhs, const Pair* rhs) {
+            return lhs->id < rhs->id;
+        });
+        for (Pair* pair : ordered) {
+            if (pair->normalHistory.size() != result.frames.size())
+                fail(QStringLiteral("接触时程与结果帧不一致。"));
+            result.channels.push_back({"contacts", pair->id, "NormalForce", "N", 1, std::move(pair->normalHistory)});
+            result.channels.push_back({"contacts", pair->id, "FrictionForce", "N", 1, std::move(pair->frictionHistory)});
+            result.channels.push_back({"contacts", pair->id, "ContactForce", "N", 3, std::move(pair->forceHistory)});
+            result.channels.push_back({"contacts", pair->id, "Penetration", "mm", 1, std::move(pair->penetrationHistory)});
         }
     }
 };
@@ -2091,7 +2620,19 @@ private:
             if (importedDefinitions.count(a) || importedDefinitions.count(b)) fail("导入的 MNF 柔性体暂不支持接触。");
             c.id=key(o.value("id").toInt());c.body_I=bodyKey(a);c.body_J=bodyKey(b);
             c.is_static_I=s.parts_map.at(c.body_I).fixed;c.is_static_J=s.parts_map.at(c.body_J).fixed;
-            c.is_convex_I=o.value("useConvexHullAction").toBool();c.is_convex_J=o.value("useConvexHullBase").toBool();
+            const QString geomMode = resolveContactGeometryMode(o);
+            if (geomMode == QLatin1String("ExactMesh")) {
+                c.is_convex_I = false;
+                c.is_convex_J = false;
+            } else if (geomMode == QLatin1String("ConvexHull")) {
+                c.is_convex_I = true;
+                c.is_convex_J = true;
+            } else {
+                // Auto 模式：固定体在 Parse 中直接建静态精确 BVH；动态体先挂轻量占位凸包，
+                // Parse 后由 buildSmartContactCollisionShapes 按分件凸度自动选择单凸包 / SteppedZ / 缓存 HACDv2。
+                c.is_convex_I = !c.is_static_I;
+                c.is_convex_J = !c.is_static_J;
+            }
             motion::utils::ApplyContactFrictionSettings(c,o.value("frictionEnabled").toBool(),o.value("staticFriction").toDouble(.3),o.value("dynamicFriction").toDouble(.3));
             const double depth=o.value("penetrationDepth").toDouble(.1);
             const double kRaw = o.value("stiffness").toDouble(100000.0);
@@ -2330,6 +2871,210 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         parser.Parse(system);
 #endif
+        // 自动（推荐）与多零件凸包接触碰撞体构建：
+        // - 固定体在 Auto 模式下保持静态精确 BVH（零浮空、保留所有凹槽/台阶）；
+        // - 动态体按 CAD 子零件独立判定体积凸度比：
+        //     >=0.85 直接建单件实心凸包（零 HACD 耗时、厚实心不卡穿透）；
+        //     <0.85  优先 SteppedZ 精确凸棱柱，非直拉伸体走哈希缓存的均衡 HACDv2 实心凸分解。
+        auto buildSmartContactCollisionShapes = [&](QStringList* diagLog) {
+            if (!input.geometry) return;
+            std::map<int, QString> bodyMode;
+            for (const auto& value : input.document.collection("contacts")) {
+                const auto o = value.toObject();
+                if (!active(o) || o.contains("analyticContact")) continue;
+                if (!system.contacts_map.count(key(o.value("id").toInt()))) continue;
+                const QString gm = resolveContactGeometryMode(o);
+                const int ids[2] = {o.value("actionBodyId").toInt(-1), o.value("baseBodyId").toInt(-1)};
+                for (int bid : ids) {
+                    if (bid < 0) continue;
+                    auto it = bodyMode.find(bid);
+                    if (it == bodyMode.end()) bodyMode[bid] = gm;
+                    else if (it->second == QLatin1String("ConvexHull") && gm != QLatin1String("ConvexHull"))
+                        it->second = gm;
+                }
+            }
+
+            for (const auto& [bid, gm] : bodyMode) {
+                if (gm == QLatin1String("ExactMesh")) continue;
+                const auto meshIt = input.geometry->bodyMeshes.find(bid);
+                if (meshIt == input.geometry->bodyMeshes.end()) continue;
+                const auto body = std::dynamic_pointer_cast<motion::MotionBody>(system.SearchBody(bodyKey(bid).c_str()));
+                if (!body || !body->GetCollisionModel()) continue;
+                auto model = body->GetCollisionModel();
+                if (model->GetNumShapes() != 1) continue;
+                const auto material = model->GetShape(0)->GetMaterial();
+                if (!material) continue;
+
+                const bool isFixed = body->GetBodyFixed();
+                if (gm == QLatin1String("Auto") && isFixed)
+                    continue; // 固定体已由 Parse 构建静态精确 BVH
+
+                const auto& bm = meshIt->second;
+                struct SubView { const std::vector<double>* nodes; const std::vector<int>* tris; };
+                std::vector<SubView> subs;
+                if (bm.subPartMeshes.size() > 1) {
+                    subs.reserve(bm.subPartMeshes.size());
+                    for (const auto& sp : bm.subPartMeshes)
+                        if (!sp.nodes.empty() && !sp.triangles.empty())
+                            subs.push_back({&sp.nodes, &sp.triangles});
+                } else if (!bm.nodes.empty() && !bm.triangles.empty()) {
+                    subs.push_back({&bm.nodes, &bm.triangles});
+                }
+                if (subs.empty()) continue;
+
+                if (gm == QLatin1String("ConvexHull")) {
+                    if (subs.size() <= 1) continue;
+                    model->ClearModel();
+                    int addedCount = 0;
+                    for (const auto& sv : subs) {
+                        if (motion::MotionContactMeshBuilder::AddMeshContact(
+                                body, material, *sv.nodes, *sv.tris, isFixed, /*is_convex=*/true)) {
+                            ++addedCount;
+                        }
+                    }
+                    if (addedCount > 0) {
+                        model->BuildModel();
+                        if (diagLog) {
+                            diagLog->append(QStringLiteral("多零件接触刚体（运动体 %1）已按 %2 个独立零件分别构建凸包。")
+                                                .arg(bid).arg(addedCount));
+                        }
+                    }
+                    continue;
+                }
+
+                // Auto 模式动态刚体：按子零件逐一判定
+                // 1) 先试 SteppedZ 分层凸棱柱（<0.1ms 快速排除非直拉伸件；直拉伸槽轮/阶梯拨盘/齿轮一步精确分片，单凸柱直接单凸包）；
+                // 2) 非直拉伸 3D 零件：用精确 3D 凸包体积比评估（>=0.88 如实心滚轮直建单凸包；<0.88 明显 3D 凹件走哈希缓存均衡 HACDv2）。
+                QElapsedTimer shapeTimer;
+                shapeTimer.start();
+                model->ClearModel();
+                int convexParts = 0, steppedZParts = 0, steppedZCells = 0, hacdParts = 0, hacdHulls = 0, cacheHits = 0;
+                int totalShapes = 0;
+                QStringList ratioDetails;
+
+                for (const auto& sv : subs) {
+                    const auto& nodes = *sv.nodes;
+                    const auto& tris = *sv.tris;
+                    const int nV = static_cast<int>(nodes.size() / 3);
+                    const int nT = static_cast<int>(tris.size() / 3);
+                    if (nV < 4 || nT < 4) {
+                        if (motion::MotionContactMeshBuilder::AddMeshContact(
+                                body, material, nodes, tris, /*is_static=*/false, /*is_convex=*/true)) {
+                            ++convexParts;
+                            ++totalShapes;
+                        }
+                        continue;
+                    }
+
+                    // 1) 优先检测 SteppedZ 直拉伸分片（精确保留拨盘阶梯/槽轮窄槽/齿槽）
+                    bool built = false;
+                    {
+                        double bmin[3] = {1e300, 1e300, 1e300}, bmax[3] = {-1e300, -1e300, -1e300};
+                        for (int i = 0; i < nV; ++i) {
+                            for (int d = 0; d < 3; ++d) {
+                                bmin[d] = std::min(bmin[d], nodes[3 * i + d]);
+                                bmax[d] = std::max(bmax[d], nodes[3 * i + d]);
+                            }
+                        }
+                        const motion::MotionVector<double> center(
+                            0.5 * (bmin[0] + bmax[0]), 0.5 * (bmin[1] + bmax[1]), 0.5 * (bmin[2] + bmax[2]));
+                        motion::geometry::MotionTriangleMeshSoup soup;
+                        soup.getTriangles().reserve(static_cast<std::size_t>(nT));
+                        for (int t = 0; t < nT; ++t) {
+                            const int i0 = tris[3 * t], i1 = tris[3 * t + 1], i2 = tris[3 * t + 2];
+                            if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= nV || i1 >= nV || i2 >= nV) continue;
+                            soup.addTriangle(motion::geometry::MotionTriangle(
+                                motion::MotionVector<double>(nodes[3 * i0] - center.x(), nodes[3 * i0 + 1] - center.y(), nodes[3 * i0 + 2] - center.z()),
+                                motion::MotionVector<double>(nodes[3 * i1] - center.x(), nodes[3 * i1 + 1] - center.y(), nodes[3 * i1 + 2] - center.z()),
+                                motion::MotionVector<double>(nodes[3 * i2] - center.x(), nodes[3 * i2 + 1] - center.y(), nodes[3 * i2 + 2] - center.z())));
+                        }
+                        motion::collision::MotionSteppedZPartition partition;
+                        if (motion::collision::BuildSteppedZConvexPartition(soup, partition, nullptr, 0.0)
+                            && !partition.cells.empty() && partition.cells.size() <= 1024)
+                        {
+                            if (partition.cells.size() == 1) {
+                                if (motion::MotionContactMeshBuilder::AddMeshContact(
+                                        body, material, nodes, tris, /*is_static=*/false, /*is_convex=*/true)) {
+                                    built = true;
+                                    ++convexParts;
+                                    ++totalShapes;
+                                }
+                            } else if (motion::MotionContactMeshBuilder::AddMeshContact(
+                                           body, material, nodes, tris, /*is_static=*/false, /*is_convex=*/false)) {
+                                built = true;
+                                ++steppedZParts;
+                                steppedZCells += static_cast<int>(partition.cells.size());
+                                totalShapes += static_cast<int>(partition.cells.size());
+                            }
+                        }
+                    }
+
+                    // 2) 非直拉伸 3D 零件：用精确 3D 凸包体积比判定（>=0.88 如实心滚轮直建单凸包）
+                    if (!built) {
+                        bool flat = false;
+                        const double fillRatio = evaluateSubPartSolidFillRatio(nodes, tris, flat);
+                        ratioDetails << QStringLiteral("T=%1,r=%2").arg(nT).arg(fillRatio, 0, 'f', 3);
+                        if (flat || fillRatio >= 0.88) {
+                            if (motion::MotionContactMeshBuilder::AddMeshContact(
+                                    body, material, nodes, tris, /*is_static=*/false, /*is_convex=*/true)) {
+                                built = true;
+                                ++convexParts;
+                                ++totalShapes;
+                            }
+                        }
+                    }
+
+                    // 3) 明显 3D 非直拉伸凹零件：哈希缓存的均衡 HACDv2 实心凸分解
+                    if (!built) {
+                        std::vector<CachedConvexHullEntry> hulls;
+                        bool hit = false;
+                        if (decomposeConcaveSubPartCached(nodes, tris, hulls, hit)) {
+                            model->SetSafeMargin(0.0);
+                            int addedHulls = 0;
+                            for (const auto& h : hulls) {
+                                if (model->AddConvexHull(material, h.centeredPoints, h.offset, motion::MotionMatrix33<>(1)))
+                                    ++addedHulls;
+                            }
+                            if (addedHulls > 0) {
+                                built = true;
+                                ++hacdParts;
+                                hacdHulls += addedHulls;
+                                if (hit) ++cacheHits;
+                                totalShapes += addedHulls;
+                            }
+                        }
+                    }
+
+                    // 4) 兜底：单件实心凸包
+                    if (!built) {
+                        if (motion::MotionContactMeshBuilder::AddMeshContact(
+                                body, material, nodes, tris, /*is_static=*/false, /*is_convex=*/true)) {
+                            ++convexParts;
+                            ++totalShapes;
+                        }
+                    }
+                }
+
+                if (totalShapes > 0) {
+                    model->BuildModel();
+                    if (diagLog) {
+                        QStringList partsDesc;
+                        if (convexParts > 0) partsDesc << QStringLiteral("%1 凸件直建实心凸包").arg(convexParts);
+                        if (steppedZParts > 0) partsDesc << QStringLiteral("%1 凹件分层棱柱(%2块)").arg(steppedZParts).arg(steppedZCells);
+                        if (hacdParts > 0) partsDesc << QStringLiteral("%1 凹件HACDv2(%2凸块%3)").arg(hacdParts).arg(hacdHulls)
+                                                            .arg(cacheHits > 0 ? QStringLiteral(",缓存命中") : QString());
+                        diagLog->append(QStringLiteral("自动接触几何（运动体 %1，耗时 %2 ms）：%3%4。")
+                                            .arg(bid)
+                                            .arg(shapeTimer.elapsed())
+                                            .arg(partsDesc.join(QStringLiteral("，")))
+                                            .arg(ratioDetails.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(ratioDetails.join(QStringLiteral("; ")))));
+                    }
+                }
+            }
+        };
+        QStringList contactHullDiagnostics;
+        buildSmartContactCollisionShapes(&contactHullDiagnostics);
+
         createNativeEffortMotors(system,input);
         createNativeHydraulicCylinders(system,input);
         createNativeHydraulicMotors(system,input);
@@ -2426,6 +3171,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         system.InitSolver(config);
         const auto contactHistory=std::make_shared<AnalyticContactHistory>();
         const bool analyticContacts=contactHistory->install(system, input, assembly.upgradedContactIds());
+        const bool recordContacts = contactHistory->hasRecordedPairs();
         if (analyticContacts) system.GetCollisionSystem()->RegisterBroadphaseCallback(contactHistory);
         const bool hasContactCurves = MxMotionExt::installNativeContactCurveLaws(system, input);
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
@@ -2527,7 +3273,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                         captureNativeFlex(flex, time);
                         system.RecordStepResults();
                         recordNestedBodies(system);
-                        if (analyticContacts) contactHistory->sample(contactHistory, system);
+                        if (recordContacts) contactHistory->sample(contactHistory, system);
                         if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
                         (void)stepIdx;
                     });
@@ -2554,7 +3300,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                     .arg(initial.flexId).arg(initial.reason));
             }
             system.RecordStepResults(); recordNestedBodies(system);
-            if (analyticContacts) contactHistory->sample(contactHistory, system);
+            if (recordContacts) contactHistory->sample(contactHistory, system);
             if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
             system.acceptedStepSize = config.step_size;
             system.acceptedEndTime = config.total_time;
@@ -2563,7 +3309,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             system.SetProgressCallback([&](double, double, double progress) {
                 if (callbacks.stopRequested && callbacks.stopRequested()) { stopped = true; system.RequestStopSolve(); return; }
                 recordNestedBodies(system);
-                if (analyticContacts) contactHistory->sample(contactHistory, system);
+                if (recordContacts) contactHistory->sample(contactHistory, system);
                 if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
                 if (callbacks.progress) callbacks.progress(std::clamp(progress, 0.0, 1.0));
             });
@@ -2573,8 +3319,9 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         }
         if(stopped||(callbacks.stopRequested&&callbacks.stopRequested())){error.clear();return SolveStatus::Stopped;}
         RigidResult next;extractNativeResults(input,system,flex,next);
-        if (analyticContacts) contactHistory->transfer(next);
+        if (recordContacts) contactHistory->transfer(next);
         next.diagnostics=input.geometry->diagnostics;
+        next.diagnostics.append(contactHullDiagnostics);
         if (equilibratedQr) next.diagnostics.append(QStringLiteral("双边位置驱动使用平衡缩放稀疏 QR。"));
         if (system.usedFullRankPositionProjection)
             next.diagnostics.append(QStringLiteral("全约束刚体使用稀疏雅可比位置投影，按全部原约束验收。"));

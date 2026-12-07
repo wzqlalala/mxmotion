@@ -24,8 +24,9 @@ namespace MechMotionData {
         m_baseDistanceTolerance(0.0),
         m_baseUseMaxFacetSize(false),
         m_baseMaxFacetSize(1000.0),
+        m_geometryMode(MotionContactGeometryMode::Auto),
         m_useConvexHullAction(true),
-        m_useConvexHullBase(true)
+        m_useConvexHullBase(false)
     {
     }
 
@@ -51,8 +52,9 @@ namespace MechMotionData {
         m_baseDistanceTolerance(0.0),
         m_baseUseMaxFacetSize(false),
         m_baseMaxFacetSize(1000.0),
+        m_geometryMode(MotionContactGeometryMode::Auto),
         m_useConvexHullAction(true),
-        m_useConvexHullBase(true)
+        m_useConvexHullBase(false)
     {
         if (m_name.isEmpty()) {
             m_name = QString("Contact_%1").arg(m_id);
@@ -110,6 +112,30 @@ namespace MechMotionData {
 
     void mMotionContact::setActionUseMaxFacetSize(bool use) { m_actionUseMaxFacetSize = use; }
 
+    void mMotionContact::setGeometryMode(MotionContactGeometryMode mode) {
+        m_geometryMode = mode;
+        if (mode == MotionContactGeometryMode::ConvexHull) {
+            m_useConvexHullAction = true;
+            m_useConvexHullBase = true;
+        } else if (mode == MotionContactGeometryMode::ExactMesh) {
+            m_useConvexHullAction = false;
+            m_useConvexHullBase = false;
+        } else {
+            m_useConvexHullAction = true;
+            m_useConvexHullBase = false;
+        }
+    }
+    MotionContactGeometryMode mMotionContact::getGeometryMode() const { return m_geometryMode; }
+
+    QString mMotionContact::getGeometryModeName(MotionContactGeometryMode mode) {
+        switch (mode) {
+        case MotionContactGeometryMode::Auto:       return QStringLiteral("自动（推荐）");
+        case MotionContactGeometryMode::ExactMesh:  return QStringLiteral("精确曲面网格");
+        case MotionContactGeometryMode::ConvexHull: return QStringLiteral("仅凸包（快速近似）");
+        default:                                    return QStringLiteral("自动（推荐）");
+        }
+    }
+
     void mMotionContact::setUseConvexHullAction(bool use) { m_useConvexHullAction = use; }
     bool mMotionContact::getUseConvexHullAction() const { return m_useConvexHullAction; }
 
@@ -161,6 +187,7 @@ namespace MechMotionData {
         newContact->setActionDistanceTolerance(this->getActionDistanceTolerance());
         newContact->setActionAngleTolerance(this->getActionAngleTolerance());
         newContact->setActionUseMaxFacetSize(this->getActionUseMaxFacetSize());
+        newContact->setGeometryMode(this->getGeometryMode());
         newContact->setUseConvexHullAction(this->getUseConvexHullAction());
         newContact->setUseConvexHullBase(this->getUseConvexHullBase());
         newContact->setActionMaxFacetSize(this->getActionMaxFacetSize());

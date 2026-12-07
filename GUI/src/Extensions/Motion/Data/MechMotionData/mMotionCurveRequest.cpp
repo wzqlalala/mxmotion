@@ -14,7 +14,8 @@ namespace MechMotionData {
             {"Inverter", CurveSourceType::Inverter}, {"inverters", CurveSourceType::Inverter},
             {"ElectricMotor", CurveSourceType::ElectricMotor}, {"electricMotors", CurveSourceType::ElectricMotor},
             {"EhaActuator", CurveSourceType::EhaActuator}, {"ehaActuators", CurveSourceType::EhaActuator},
-            {"EmaActuator", CurveSourceType::EmaActuator}, {"emaActuators", CurveSourceType::EmaActuator}
+            {"EmaActuator", CurveSourceType::EmaActuator}, {"emaActuators", CurveSourceType::EmaActuator},
+            {"Contact", CurveSourceType::Contact}, {"contacts", CurveSourceType::Contact}
         };
         for (const auto& kv : extraAliases)
             if (name == QLatin1String(kv.first))
@@ -40,6 +41,7 @@ namespace MechMotionData {
         case CurveSourceType::ElectricMotor: return QStringLiteral("electricMotors");
         case CurveSourceType::EhaActuator: return QStringLiteral("ehaActuators");
         case CurveSourceType::EmaActuator: return QStringLiteral("emaActuators");
+        case CurveSourceType::Contact: return QStringLiteral("contacts");
         default: break;
         }
         static const char* collections[]{"markers","bodies","joints","drives","couplings","sensors","controllers",
