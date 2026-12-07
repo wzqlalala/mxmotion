@@ -71,71 +71,138 @@ static void shutdownTrace(const QString& tag) {
 
 using namespace MxFunctions;
 #ifdef _WIN32
-// 将宽字符字符串转换为多字节字符字符串
-std::string WideCharToMultiByteString(const wchar_t* wideString) {
-	int length = WideCharToMultiByte(CP_ACP, 0, wideString, -1, NULL, 0, NULL, NULL);
-	std::string result(length, '\0');
-	WideCharToMultiByte(CP_ACP, 0, wideString, -1, &result[0], length, NULL, NULL);
-	return result;
+#pragma comment(lib, "Gdi32.lib")
+#pragma comment(lib, "User32.lib")
+
+static bool EnsureParentSubDirForExe(const wchar_t* subDirName, wchar_t* outDir, size_t outCap) {
+	wchar_t exePath[MAX_PATH] = {};
+	DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	if (len == 0 || len >= MAX_PATH)
+		return false;
+	wchar_t* lastSlash = wcsrchr(exePath, L'\\');
+	if (!lastSlash)
+		lastSlash = wcsrchr(exePath, L'/');
+	if (!lastSlash)
+		return false;
+	*lastSlash = L'\0'; // bin dir
+	wchar_t* parentSlash = wcsrchr(exePath, L'\\');
+	if (!parentSlash)
+		parentSlash = wcsrchr(exePath, L'/');
+	if (parentSlash)
+		*parentSlash = L'\0'; // install root
+
+	swprintf_s(outDir, outCap, L"%s\\%s", exePath, subDirName);
+	CreateDirectoryW(outDir, nullptr);
+	DWORD attr = GetFileAttributesW(outDir);
+	return (attr != INVALID_FILE_ATTRIBUTES) && ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
 }
 
-//程式异常捕获
+void StartupDiagLog(const char* msg, bool truncate = false) {
+	if (!msg)
+		return;
+	wchar_t logDir[MAX_PATH] = {};
+	if (!EnsureParentSubDirForExe(L"LogFiles", logDir, MAX_PATH))
+		return;
+	wchar_t logFile[MAX_PATH] = {};
+	swprintf_s(logFile, MAX_PATH, L"%s\\startup.log", logDir);
+	HANDLE hFile = CreateFileW(
+		logFile,
+		 truncate ? GENERIC_WRITE : FILE_APPEND_DATA,
+		FILE_SHARE_READ | FILE_SHARE_WRITE,
+		nullptr,
+		truncate ? CREATE_ALWAYS : OPEN_ALWAYS,
+		FILE_ATTRIBUTE_NORMAL,
+		nullptr);
+	if (hFile == INVALID_HANDLE_VALUE)
+		return;
+	SYSTEMTIME st = {};
+	GetLocalTime(&st);
+	char line[1024] = {};
+	int n = snprintf(
+		line,
+		sizeof(line),
+		"[%04u-%02u-%02u %02u:%02u:%02u.%03u] [PID=%lu] %s\r\n",
+		st.wYear, st.wMonth, st.wDay,
+		st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+		static_cast<unsigned long>(GetCurrentProcessId()),
+		msg);
+	if (n > 0) {
+		DWORD toWrite = static_cast<DWORD>(n < static_cast<int>(sizeof(line)) ? n : (sizeof(line) - 1));
+		DWORD written = 0;
+		WriteFile(hFile, line, toWrite, &written, nullptr);
+	}
+	CloseHandle(hFile);
+}
+
+//程式异常捕获（纯 Win32 直写 LogFiles，不依赖外部预先存在 LogFiles 目录或存活的 Qt 堆）
 LONG ApplicationCrashHandler(EXCEPTION_POINTERS *pException) {
-	const wchar_t* wideFileName = L"crash.dmp";
-	std::string multiByteFileName = WideCharToMultiByteString(wideFileName);
-	//创建 Dump 文件  
-	HANDLE hDumpFile = CreateFileA(multiByteFileName.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	SYSTEMTIME st = {};
+	GetLocalTime(&st);
+
+	wchar_t dumpPath[MAX_PATH] = L"crash.dmp";
+	wchar_t logDir[MAX_PATH] = {};
+	if (EnsureParentSubDirForExe(L"LogFiles", logDir, MAX_PATH)) {
+		swprintf_s(
+			dumpPath,
+			MAX_PATH,
+			L"%s\\%04u%02u%02u%02u%02u%02u.dmp",
+			logDir,
+			st.wYear, st.wMonth, st.wDay,
+			st.wHour, st.wMinute, st.wSecond);
+	}
+
+	DWORD excCode = (pException && pException->ExceptionRecord) ? pException->ExceptionRecord->ExceptionCode : 0;
+	void* excAddr = (pException && pException->ExceptionRecord) ? pException->ExceptionRecord->ExceptionAddress : nullptr;
+	char crashMsg[256] = {};
+	snprintf(crashMsg, sizeof(crashMsg), "Unhandled SEH exception code=0x%08lX address=%p", static_cast<unsigned long>(excCode), excAddr);
+	StartupDiagLog(crashMsg, false);
+
+	HANDLE hDumpFile = CreateFileW(dumpPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (hDumpFile != INVALID_HANDLE_VALUE) {
-		//Dump信息  
 		MINIDUMP_EXCEPTION_INFORMATION dumpInfo;
 		dumpInfo.ExceptionPointers = pException;
 		dumpInfo.ThreadId = GetCurrentThreadId();
 		dumpInfo.ClientPointers = TRUE;
 
-		//写入Dump文件内容  
 		MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), hDumpFile, MiniDumpNormal, &dumpInfo, NULL, NULL);
 		CloseHandle(hDumpFile);
 	}
-    
-	//剪切文件到指定位置 
-	QDateTime time = QDateTime::currentDateTime();
-	QString filename = time.toString("yyyyMMddhhmmss");//格式化时间
-	QString filePath_old = QApplication::applicationDirPath() + QString("/crash.dmp"); //原文件位置
-	QString filePath_new = QApplication::applicationDirPath() + QString("/../LogFiles/%1.dmp").arg(filename); //新文件位置
-	QFile::rename(filePath_old, filePath_new);
 
-	//删除文件数据
-	int pid = (int)getpid();
-	QString exePath = QDir::toNativeSeparators(qApp->applicationDirPath().toLocal8Bit() + QString("/temp"));
-	QDir dir(exePath);
-	dir.setFilter(QDir::Files | QDir::Hidden | QDir::NoSymLinks);
-	dir.setSorting(QDir::Name | QDir::Reversed);
+	if (qApp) {
+		//删除文件数据
+		int pid = (int)getpid();
+		QString exePath = QDir::toNativeSeparators(qApp->applicationDirPath().toLocal8Bit() + QString("/temp"));
+		QDir dir(exePath);
+		dir.setFilter(QDir::Files | QDir::Hidden | QDir::NoSymLinks);
+		dir.setSorting(QDir::Name | QDir::Reversed);
 
-	QStringList filters;
-	filters << QString("*.dat");
-	dir.setNameFilters(filters);
+		QStringList filters;
+		filters << QString("*.dat");
+		dir.setNameFilters(filters);
 
-	QStringList listTmp = dir.entryList();
-	for (QString item : listTmp) {
-		QString basename = item;
-		basename.remove(".dat");
-		QStringList list = basename.split("_");
-		if (list.size() >= 1 && list.last().toInt() == pid) {
-			QFile fileTemp(QDir::toNativeSeparators(exePath + "/" + item));
-			fileTemp.remove();
+		QStringList listTmp = dir.entryList();
+		for (QString item : listTmp) {
+			QString basename = item;
+			basename.remove(".dat");
+			QStringList list = basename.split("_");
+			if (list.size() >= 1 && list.last().toInt() == pid) {
+				QFile fileTemp(QDir::toNativeSeparators(exePath + "/" + item));
+				fileTemp.remove();
+			}
+		}
+
+		QString errClient = QCoreApplication::applicationDirPath() + QStringLiteral("/ErrorBackClient.exe");
+		if (QFile::exists(errClient)) {
+			QStringList list;
+			list.append("hnmx888");
+			list.append("0");
+			QProcess::startDetached(errClient, list);
 		}
 	}
-
-	//这里运行错误窗口程序
-	QProcess *process = new QProcess;
-	QStringList list;
-	list.append("hnmx888");
-	list.append("0");
-	process->startDetached("ErrorBackClient.exe", list);
 	return EXCEPTION_EXECUTE_HANDLER;
-
 }
-
+#else
+void StartupDiagLog(const char*, bool = false) {}
 #endif
 
 //获取当前屏幕分辨率
@@ -370,23 +437,263 @@ int new_license()
     return 1;
 }
 
-int main(int argc, char* argv[]) {
-
-//手动缩放
-//	setSystemDpiScaling();
-//#if(QT_VERSION >= QT_VERSION_CHECK(5,6,0))
-//	QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
-//	QApplication::setAttribute(Qt::AA_UseHighDpiPixmaps);
-//#endif
-//
-//	int w = GetSystemMetrics(SM_CXSCREEN); // 主屏像素宽
-//	int x = 1920;
-//	qreal scale = qMax(1.0, qreal( w) / x);
-//	qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));
 #if defined(_WIN32) || defined(_WIN64)
-    if(IsWindows7())
-        qputenv("QT_OPENGL", "desktop");
+// 子进程退出码约定（用于隔离式硬件 OpenGL 3.3 探测，避免同一进程内同时加载硬件 ICD 与 opengl32sw.dll）：
+//   14 = 硬件支持 OpenGL 3.3 CoreProfile + 4x MSAA
+//   10 = 硬件支持 OpenGL 3.3 CoreProfile（无 4x MSAA）
+//   20 = 硬件不支持 OpenGL 3.3 CoreProfile（如 Win7 GDI Generic 1.1 / 老集显 / 虚拟机 / 远控）
+static int RunRawHardwareOpenGLProbeInCurrentProcess(bool simulateFallback) {
+	wchar_t sysDir[MAX_PATH] = {};
+	UINT sysLen = GetSystemDirectoryW(sysDir, MAX_PATH);
+	wchar_t sysGlPath[MAX_PATH + 32] = {};
+	if (sysLen > 0 && sysLen < MAX_PATH) {
+		swprintf_s(sysGlPath, MAX_PATH + 32, L"%s\\opengl32.dll", sysDir);
+	}
+	HMODULE hSysGl = sysGlPath[0] ? LoadLibraryW(sysGlPath) : nullptr;
+	if (!hSysGl) {
+		StartupDiagLog("Hardware WGL probe: failed to load System32\\opengl32.dll");
+		return 20;
+	}
+
+	using PFN_wglCreateContext = HGLRC(WINAPI*)(HDC);
+	using PFN_wglDeleteContext = BOOL(WINAPI*)(HGLRC);
+	using PFN_wglMakeCurrent = BOOL(WINAPI*)(HDC, HGLRC);
+	using PFN_wglGetProcAddress = PROC(WINAPI*)(LPCSTR);
+	using PFN_glGetString = const unsigned char*(WINAPI*)(unsigned int);
+	using PFN_wglCreateContextAttribsARB = HGLRC(WINAPI*)(HDC, HGLRC, const int*);
+	using PFN_wglChoosePixelFormatARB = BOOL(WINAPI*)(HDC, const int*, const FLOAT*, UINT, int*, UINT*);
+
+	auto fnCreate = reinterpret_cast<PFN_wglCreateContext>(GetProcAddress(hSysGl, "wglCreateContext"));
+	auto fnDelete = reinterpret_cast<PFN_wglDeleteContext>(GetProcAddress(hSysGl, "wglDeleteContext"));
+	auto fnMakeCurrent = reinterpret_cast<PFN_wglMakeCurrent>(GetProcAddress(hSysGl, "wglMakeCurrent"));
+	auto fnGetProc = reinterpret_cast<PFN_wglGetProcAddress>(GetProcAddress(hSysGl, "wglGetProcAddress"));
+	auto fnGetString = reinterpret_cast<PFN_glGetString>(GetProcAddress(hSysGl, "glGetString"));
+
+	bool hwGl33Ok = false;
+	bool hwMsaa4Ok = false;
+
+	HINSTANCE hInst = GetModuleHandleW(nullptr);
+	static const wchar_t* kProbeClassName = L"MxOpenGL33ProbeWndClass";
+	WNDCLASSEXW wc = {};
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_OWNDC;
+	wc.lpfnWndProc = DefWindowProcW;
+	wc.hInstance = hInst;
+	wc.lpszClassName = kProbeClassName;
+	RegisterClassExW(&wc);
+
+	HWND hwnd = CreateWindowExW(
+		0, kProbeClassName, L"MxGlProbe", WS_POPUP,
+		0, 0, 16, 16, nullptr, nullptr, hInst, nullptr);
+	HDC hdc = hwnd ? GetDC(hwnd) : nullptr;
+	if (hdc && fnCreate && fnDelete && fnMakeCurrent && fnGetString) {
+		PIXELFORMATDESCRIPTOR pfd = {};
+		pfd.nSize = sizeof(pfd);
+		pfd.nVersion = 1;
+		pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+		pfd.iPixelType = PFD_TYPE_RGBA;
+		pfd.cColorBits = 32;
+		pfd.cDepthBits = 24;
+		pfd.cStencilBits = 8;
+		pfd.iLayerType = PFD_MAIN_PLANE;
+
+		int pf = ChoosePixelFormat(hdc, &pfd);
+		BOOL pfOk = (pf > 0) && SetPixelFormat(hdc, pf, &pfd);
+		if (pfOk) {
+			HGLRC hglrc = fnCreate(hdc);
+			if (hglrc && fnMakeCurrent(hdc, hglrc)) {
+				const char* vendor = reinterpret_cast<const char*>(fnGetString(0x1F00));
+				const char* renderer = reinterpret_cast<const char*>(fnGetString(0x1F01));
+				const char* version = reinterpret_cast<const char*>(fnGetString(0x1F02));
+				char probeLog[512] = {};
+				snprintf(
+					probeLog, sizeof(probeLog),
+					"Hardware WGL probe: vendor='%s' renderer='%s' version='%s'",
+					vendor ? vendor : "(null)",
+					renderer ? renderer : "(null)",
+					version ? version : "(null)");
+				StartupDiagLog(probeLog);
+
+				const QString qRenderer = QString::fromLatin1(renderer ? renderer : "");
+				const bool isGdiGeneric = qRenderer.contains(QStringLiteral("GDI Generic"), Qt::CaseInsensitive)
+					|| simulateFallback;
+				if (!isGdiGeneric) {
+					auto fnCreateAttribs = fnGetProc
+						? reinterpret_cast<PFN_wglCreateContextAttribsARB>(fnGetProc("wglCreateContextAttribsARB"))
+						: nullptr;
+					auto fnChoosePfArb = fnGetProc
+						? reinterpret_cast<PFN_wglChoosePixelFormatARB>(fnGetProc("wglChoosePixelFormatARB"))
+						: nullptr;
+					if (fnCreateAttribs) {
+						const int attribs33Core[] = {
+							0x2091, 3,      // WGL_CONTEXT_MAJOR_VERSION_ARB
+							0x2092, 3,      // WGL_CONTEXT_MINOR_VERSION_ARB
+							0x9126, 0x0001, // WGL_CONTEXT_PROFILE_MASK_ARB = CORE
+							0
+						};
+						HGLRC ctx33 = fnCreateAttribs(hdc, nullptr, attribs33Core);
+						if (ctx33) {
+							hwGl33Ok = true;
+							fnDelete(ctx33);
+						}
+					} else if (version) {
+						int maj = 0, min = 0;
+						if (sscanf(version, "%d.%d", &maj, &min) == 2) {
+							hwGl33Ok = (maj > 3) || (maj == 3 && min >= 3);
+						}
+					}
+
+					if (hwGl33Ok && fnChoosePfArb) {
+						const int msaaAttribs[] = {
+							0x2001, 1, // WGL_DRAW_TO_WINDOW_ARB
+							0x2010, 1, // WGL_SUPPORT_OPENGL_ARB
+							0x2011, 1, // WGL_DOUBLE_BUFFER_ARB
+							0x2041, 1, // WGL_SAMPLE_BUFFERS_ARB
+							0x2042, 4, // WGL_SAMPLES_ARB
+							0
+						};
+						int outPf = 0;
+						UINT outNum = 0;
+						if (fnChoosePfArb(hdc, msaaAttribs, nullptr, 1, &outPf, &outNum) && outNum > 0) {
+							hwMsaa4Ok = true;
+						}
+					}
+				}
+				fnMakeCurrent(nullptr, nullptr);
+			}
+			if (hglrc) {
+				fnDelete(hglrc);
+			}
+		} else {
+			char pfLog[160] = {};
+			snprintf(pfLog, sizeof(pfLog), "Hardware WGL probe: pixel format setup failed (pf=%d err=%lu)", pf, static_cast<unsigned long>(GetLastError()));
+			StartupDiagLog(pfLog);
+		}
+	}
+	if (hdc && hwnd) ReleaseDC(hwnd, hdc);
+	if (hwnd) DestroyWindow(hwnd);
+	UnregisterClassW(kProbeClassName, hInst);
+
+	if (!hwGl33Ok)
+		return 20;
+	return hwMsaa4Ok ? 14 : 10;
+}
+
+// 在干净子进程中执行硬件 WGL 探测，彻底隔离显卡驱动 ICD 与本进程软渲染 opengl32sw.dll，
+// 且即使极端老旧驱动在探测期崩溃也不会影响主进程自动降级启动。
+static int RunIsolatedHardwareOpenGLProbeSubprocess(bool simulateFallback) {
+	wchar_t exePath[MAX_PATH] = {};
+	DWORD len = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+	if (len == 0 || len >= MAX_PATH)
+		return 20;
+
+	std::wstring cmdLine = L"\"";
+	cmdLine += exePath;
+	cmdLine += simulateFallback ? L"\" --mx-gl-probe-sim" : L"\" --mx-gl-probe";
+	std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+	cmdBuf.push_back(L'\0');
+
+	STARTUPINFOW si = { sizeof(si) };
+	si.dwFlags = STARTF_USESHOWWINDOW;
+	si.wShowWindow = SW_HIDE;
+	PROCESS_INFORMATION pi = {};
+
+	if (!CreateProcessW(exePath, cmdBuf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+		StartupDiagLog("Isolated GL probe: CreateProcessW failed, falling back to software");
+		return 20;
+	}
+
+	DWORD waitRes = WaitForSingleObject(pi.hProcess, 4000);
+	DWORD exitCode = 20;
+	if (waitRes == WAIT_OBJECT_0) {
+		GetExitCodeProcess(pi.hProcess, &exitCode);
+	} else {
+		TerminateProcess(pi.hProcess, 20);
+		StartupDiagLog("Isolated GL probe: timed out after 4s, falling back to software");
+	}
+	CloseHandle(pi.hProcess);
+	CloseHandle(pi.hThread);
+	return (exitCode == 14 || exitCode == 10) ? static_cast<int>(exitCode) : 20;
+}
+
+static int ProbeAndConfigureOpenGLOnWindows() {
+	const QByteArray forcedBackend = qgetenv("MX_OPENGL_BACKEND").trimmed().toLower();
+	bool useSoftware = false;
+	bool hwMsaa4Ok = false;
+
+	if (forcedBackend == "software") {
+		useSoftware = true;
+		StartupDiagLog("OpenGL config: SOFTWARE via MX_OPENGL_BACKEND=software");
+	} else if (forcedBackend == "hardware") {
+		useSoftware = false;
+		const QByteArray sampleEnv = qgetenv("MX_OPENGL_SAMPLES").trimmed();
+		hwMsaa4Ok = sampleEnv.isEmpty() ? true : (sampleEnv.toInt() >= 4);
+		StartupDiagLog("OpenGL config: HARDWARE via MX_OPENGL_BACKEND=hardware");
+	} else {
+		const bool simFallback = (forcedBackend == "simulate_fallback");
+		const int probeCode = RunIsolatedHardwareOpenGLProbeSubprocess(simFallback);
+		if (probeCode == 14 || probeCode == 10) {
+			useSoftware = false;
+			hwMsaa4Ok = (probeCode == 14);
+		} else {
+			useSoftware = true;
+		}
+	}
+
+	if (IsWindows7() || useSoftware) {
+		if (qEnvironmentVariableIsEmpty("QTWEBENGINE_DISABLE_SANDBOX"))
+			qputenv("QTWEBENGINE_DISABLE_SANDBOX", "1");
+		if (qEnvironmentVariableIsEmpty("QTWEBENGINE_CHROMIUM_FLAGS"))
+			qputenv("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu --no-sandbox");
+	}
+
+	if (useSoftware) {
+		qputenv("QT_OPENGL", "software");
+		qputenv("MX_OPENGL_BACKEND", "software");
+		if (qEnvironmentVariableIsEmpty("MESA_GL_VERSION_OVERRIDE"))
+			qputenv("MESA_GL_VERSION_OVERRIDE", "3.3FC");
+		if (qEnvironmentVariableIsEmpty("MESA_GLSL_VERSION_OVERRIDE"))
+			qputenv("MESA_GLSL_VERSION_OVERRIDE", "330");
+		StartupDiagLog("OpenGL selected: SOFTWARE (opengl32sw.dll Mesa 3.3FC CoreProfile, samples=0)");
+		return 0;
+	}
+
+	qputenv("QT_OPENGL", "desktop");
+	qputenv("MX_OPENGL_BACKEND", "hardware");
+	const int samples = hwMsaa4Ok ? 4 : 0;
+	char selLog[160] = {};
+	snprintf(selLog, sizeof(selLog), "OpenGL selected: HARDWARE desktop 3.3 CoreProfile (samples=%d)", samples);
+	StartupDiagLog(selLog);
+	return samples;
+}
 #endif
+
+int main(int argc, char* argv[]) {
+#ifdef _WIN32
+	if (argc >= 2 && (strcmp(argv[1], "--mx-gl-probe") == 0 || strcmp(argv[1], "--mx-gl-probe-sim") == 0)) {
+		const bool sim = (strcmp(argv[1], "--mx-gl-probe-sim") == 0);
+		return RunRawHardwareOpenGLProbeInCurrentProcess(sim);
+	}
+	SetUnhandledExceptionFilter((LPTOP_LEVEL_EXCEPTION_FILTER)ApplicationCrashHandler);
+	StartupDiagLog("=== MxSim.Motion main() begin ===", true);
+	if (IsWindows7()) {
+		StartupDiagLog("OS check: Windows 7 detected");
+	}
+	const int glSamples = ProbeAndConfigureOpenGLOnWindows();
+#else
+	const int glSamples = 0;
+#endif
+
+	// 必须在 QApplication 构造前设置默认 QSurfaceFormat，确保 AA_ShareOpenGLContexts
+	// 创建的全局共享上下文与三维视口同为 OpenGL 3.3 CoreProfile
+	QSurfaceFormat format;
+	format.setMajorVersion(3);
+	format.setMinorVersion(3);
+	format.setProfile(QSurfaceFormat::OpenGLContextProfile::CoreProfile);
+	if (glSamples > 0) {
+		format.setSamples(glSamples);
+	}
+	QSurfaceFormat::setDefaultFormat(format);
 
 	//自动缩放
 	QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
@@ -400,6 +707,7 @@ int main(int argc, char* argv[]) {
 	// 进程级 AUMID：必须先于一切窗口创建（决定任务栏固定项的应用身份）
 	TaskbarRelaunch::SetProcessAppUserModelId();
 	QApplication app(argc, argv);
+	StartupDiagLog("QApplication constructed");
 
 
     // 安装自定义翻译器（translator 必须堆分配：installTranslator 不接管所有权，
@@ -455,18 +763,6 @@ int main(int argc, char* argv[]) {
 	//		mLanguageVarible::FindLanguageValue("确定"));
 	//	return 1;
 	//}
-
-#ifdef _WIN32
-	SetUnhandledExceptionFilter((LPTOP_LEVEL_EXCEPTION_FILTER)ApplicationCrashHandler);//注冊异常捕获函数	//这里运行错误窗口程
-#endif
-	QSurfaceFormat format;
-	format.setMajorVersion(3);
-	format.setMinorVersion(3);
-	format.setProfile(QSurfaceFormat::OpenGLContextProfile::CoreProfile);
-#ifdef _WIN32
-	format.setSamples(4);
-#endif
-	QSurfaceFormat::setDefaultFormat(format);
 
     // 创建初始文件夹
     InitDirectory();

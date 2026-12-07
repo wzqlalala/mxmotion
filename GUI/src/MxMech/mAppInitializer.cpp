@@ -59,6 +59,8 @@
 using namespace MechPreData;
 using namespace MxFunctions;
 
+extern void StartupDiagLog(const char* msg, bool truncate = false);
+
 namespace
 {
     // 调试时只需要修改这一处 JSON 路径。Windows 路径建议使用正斜杠。
@@ -113,11 +115,14 @@ namespace MxMech
 {
     mAppInitializer::mAppInitializer(int argc, char* argv[], int ramainDay) :_remainDay(ramainDay)
     {
+        StartupDiagLog("mAppInitializer: loading workbench extensions");
         // 先行发现工作台扩展模块（幂等），允许扩展按需提供自定义启动页图
         MechCommon::loadWorkbenchExtensions();
 
+        StartupDiagLog("mAppInitializer: showing mStartPage");
         //打开启动页
         _startPage = new mStartPage;
+        StartupDiagLog("mAppInitializer: mStartPage finished 1s splash, reading config");
 
         //初始化predata中英互译
         mLanguageVarible::initLanguageVarible();
@@ -127,8 +132,10 @@ namespace MxMech
         //读取配置文件，存储配置信息
         this->readConfigFile();
 
+        StartupDiagLog("mAppInitializer: creating mMechMainWindow");
         //打开主窗口
         _mainWindow = new MechMainWindow::mMechMainWindow;
+        StartupDiagLog("mAppInitializer: mMechMainWindow constructed");
 
         //PostWindow模块装配：注册后处理菜单页，与(int remainDay)构造保持一致；
         //深思许可重构(e5423969)后main.cpp只走本构造，缺失此调用会导致
@@ -176,11 +183,13 @@ namespace MxMech
         if (!_mainWindow)
             return;
 
+        StartupDiagLog("mAppInitializer::start: showMaximized main window");
         // 任务栏固定/重启动属性必须在窗口显示前设置（winId() 先建原生窗口）。
         TaskbarRelaunch::ApplyForMainWindow(_mainWindow);
         //启动永远最大化（不保存/恢复窗口大小状态）
         _mainWindow->showMaximized();
         _startPage->finish(_mainWindow);
+        StartupDiagLog("mAppInitializer::start: splash closed, main window visible");
 
         // 等到主窗首帧真正画完再同步初始化 Python；零延时定时器本身不保证
         // WM_PAINT 已处理，提前 import 仍可能让客户区停留在窗口底色。
@@ -212,6 +221,7 @@ namespace MxMech
 
     void mAppInitializer::finishStartup()
     {
+        StartupDiagLog("mAppInitializer::finishStartup: begin Python init");
         if (MAppConfiguration::mAppConfiguration::getInstance()->_language == 0)
         {
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
@@ -256,6 +266,7 @@ namespace MxMech
             if (mod)
                 mod->onStartupFinished(_fileNames, py);
         }
+        StartupDiagLog("mAppInitializer::finishStartup: complete");
     }
 
     void mAppInitializer::initScriptExecutor(const QStringList& arguments)

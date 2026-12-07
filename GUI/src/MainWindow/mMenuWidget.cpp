@@ -981,27 +981,9 @@ namespace MechMainWindow
         pdfContainer->resize(aboutWidth, aboutPdfHeight);
         pdfContainer->hide();
 
-        if (mCaseWindow::checkQtWebEngineProcessExists())
-        {
-            viewAbout = new QWebEngineView(pdfContainer);
-            QWebEngineSettings* settingsAbout = viewAbout->page()->settings();
-            settingsAbout->setAttribute(QWebEngineSettings::PluginsEnabled, true);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
-            settingsAbout->setAttribute(QWebEngineSettings::PdfViewerEnabled, true);
-#endif
-            QString pdfDirAbout = QApplication::applicationDirPath()
-                + "/Help/MxSim.Mechanical前后处理引用开源代码及开源库声明.pdf";
-            viewAbout->load(QUrl::fromLocalFile(pdfDirAbout));
-            viewAbout->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-            QVBoxLayout* pdfLayout = new QVBoxLayout(pdfContainer);
-            pdfLayout->setContentsMargins(0, 0, 0, 0);
-            pdfLayout->setSpacing(0);
-            pdfLayout->addWidget(viewAbout);
-        }
-        else
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("QtWebEngineProcess.exe 不存在，无法加载案例库 PDF 文档。"));
-        }
+        QVBoxLayout* pdfLayout = new QVBoxLayout(pdfContainer);
+        pdfLayout->setContentsMargins(0, 0, 0, 0);
+        pdfLayout->setSpacing(0);
 
         connect(thanksInfoBtn, &QToolButton::clicked, this, [=]() {
             if (pdfContainer->isVisible()) {
@@ -1011,6 +993,28 @@ namespace MechMainWindow
             }
             else
             {
+                if (viewAbout == nullptr)
+                {
+                    if (mCaseWindow::checkQtWebEngineProcessExists())
+                    {
+                        viewAbout = new QWebEngineView(pdfContainer);
+                        QWebEngineSettings* settingsAbout = viewAbout->page()->settings();
+                        settingsAbout->setAttribute(QWebEngineSettings::PluginsEnabled, true);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
+                        settingsAbout->setAttribute(QWebEngineSettings::PdfViewerEnabled, true);
+#endif
+                        QString pdfDirAbout = QApplication::applicationDirPath()
+                            + "/Help/MxSim.Mechanical前后处理引用开源代码及开源库声明.pdf";
+                        viewAbout->load(QUrl::fromLocalFile(pdfDirAbout));
+                        viewAbout->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+                        pdfLayout->addWidget(viewAbout);
+                    }
+                    else
+                    {
+                        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+                            2, QString("QtWebEngineProcess.exe 不存在，无法加载案例库 PDF 文档。"));
+                    }
+                }
                 aboutMechanicalDialog->setFixedSize(aboutWidth, aboutCollapsedHeight + aboutPdfHeight);
                 pdfContainer->show();
                 thanksInfoBtn->setText("致谢信息 ▲");
@@ -1090,29 +1094,10 @@ namespace MechMainWindow
 
 
 
-        if (mCaseWindow::checkQtWebEngineProcessExists())
-        {
-
-            view = new QWebEngineView(caseLibraryDialog);
-            QWebEngineSettings* settings = view->page()->settings();
-            settings->setAttribute(QWebEngineSettings::PluginsEnabled, true);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
-            settings->setAttribute(QWebEngineSettings::PdfViewerEnabled, true);
-#endif
-            view->resize(800, 600);
-            view->setWindowState(Qt::WindowMaximized);
-
-            QString file = QStringLiteral("案例操作手册.pdf");
-            QString pdf = QApplication::applicationDirPath() + "/../案例操作手册.pdf";
-            QString pdfDir = QCoreApplication::applicationDirPath() + "/..";
-            QDir().mkpath(pdfDir);                 // 确保目录存在
-            //view->show();
-            view->load(QUrl(pdf));
-        }
-        else
-        {
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, QString("QtWebEngineProcess.exe 不存在，无法加载案例库 PDF 文档。"));
-        }
+        QWidget* pdfPage = new QWidget(caseLibraryDialog);
+        QVBoxLayout* pdfPageLayout = new QVBoxLayout(pdfPage);
+        pdfPageLayout->setContentsMargins(0, 0, 0, 0);
+        pdfPageLayout->setSpacing(0);
 
         QWidget* secondPage = new QWidget;
         QLabel* case_jieshao = new QLabel("案例介绍");
@@ -1130,8 +1115,7 @@ namespace MechMainWindow
         secondPage->setLayout(case_jianjie);
 
         QStackedWidget* case_stack = new QStackedWidget;
-        if (view)
-            case_stack->addWidget(view);
+        case_stack->addWidget(pdfPage);
         case_stack->addWidget(secondPage);
         case_stack->setCurrentIndex(1);
 
@@ -1194,6 +1178,16 @@ namespace MechMainWindow
                 //案例文档
                 QString _file = ("/工程案例/" + parentName + "/" + name + "/案例操作手册.pdf");
                 QString _pdf = QUrl(QApplication::applicationDirPath() + "/../Examples" + _file, QUrl::StrictMode).toString(QUrl::FullyEncoded);
+                if (view == nullptr && mCaseWindow::checkQtWebEngineProcessExists())
+                {
+                    view = new QWebEngineView(pdfPage);
+                    QWebEngineSettings* settings = view->page()->settings();
+                    settings->setAttribute(QWebEngineSettings::PluginsEnabled, true);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 13, 0)
+                    settings->setAttribute(QWebEngineSettings::PdfViewerEnabled, true);
+#endif
+                    pdfPageLayout->addWidget(view);
+                }
                 if (view)
                     view->load(QUrl(_pdf));
 

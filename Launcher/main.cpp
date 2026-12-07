@@ -92,30 +92,40 @@ FILE* openFileUtf8(const char* filename, const wchar_t* mode) {
 }
 #endif
 
-//static std::ofstream g_logFile;
+static std::ofstream g_logFile;
 
 void logMessage(const std::string& msg) {
-//	auto now = std::chrono::system_clock::now();
-//	auto time = std::chrono::system_clock::to_time_t(now);
-//	std::stringstream ss;
-//	ss << std::put_time(std::localtime(&time), "%Y-%m-%d %H:%M:%S") << " [Launcher] " << msg;
-//	std::cout << ss.str() << std::endl;
-//	if (g_logFile.is_open()) {
-//		g_logFile << ss.str() << std::endl;
-//		g_logFile.flush();
-//	}
+	auto now = std::chrono::system_clock::now();
+	auto time = std::chrono::system_clock::to_time_t(now);
+	std::tm tmBuf = {};
+#ifdef _WIN32
+	localtime_s(&tmBuf, &time);
+#else
+	localtime_r(&time, &tmBuf);
+#endif
+	std::stringstream ss;
+	ss << std::put_time(&tmBuf, "%Y-%m-%d %H:%M:%S") << " [Launcher] " << msg;
+	if (g_logFile.is_open()) {
+		g_logFile << ss.str() << std::endl;
+		g_logFile.flush();
+	}
 }
 
 void logError(const std::string& msg) {
-//	auto now = std::chrono::system_clock::now();
-//	auto time = std::chrono::system_clock::to_time_t(now);
-//	std::stringstream ss;
-//	ss << std::put_time(std::localtime(&time), "%Y-%m-%d %H:%M:%S") << " [ERROR] " << msg;
-//	std::cerr << ss.str() << std::endl;
-//	if (g_logFile.is_open()) {
-//		g_logFile << ss.str() << std::endl;
-//		g_logFile.flush();
-//	}
+	auto now = std::chrono::system_clock::now();
+	auto time = std::chrono::system_clock::to_time_t(now);
+	std::tm tmBuf = {};
+#ifdef _WIN32
+	localtime_s(&tmBuf, &time);
+#else
+	localtime_r(&time, &tmBuf);
+#endif
+	std::stringstream ss;
+	ss << std::put_time(&tmBuf, "%Y-%m-%d %H:%M:%S") << " [ERROR] " << msg;
+	if (g_logFile.is_open()) {
+		g_logFile << ss.str() << std::endl;
+		g_logFile.flush();
+	}
 }
 
 #ifdef _WIN32
@@ -722,9 +732,28 @@ public:
 		);
 
 		if (success) {
-			// 需要等待则阻塞
+			logMessage("已启动子进程 PID=" + std::to_string(pi.dwProcessId));
 			if (wait) {
 				WaitForSingleObject(pi.hProcess, INFINITE);
+				DWORD exitCode = 0;
+				if (GetExitCodeProcess(pi.hProcess, &exitCode)) {
+					std::stringstream hexSs;
+					hexSs << "0x" << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << exitCode;
+					logMessage("子进程退出码: " + std::to_string(exitCode) + " (" + hexSs.str() + ")");
+				}
+			} else {
+				// 后台静默观察前 3.5 秒：不影响主程序启动页即时显示，但若主程序在启动初期异常退出可记录退出码
+				DWORD waitRes = WaitForSingleObject(pi.hProcess, 3500);
+				if (waitRes == WAIT_OBJECT_0) {
+					DWORD exitCode = 0;
+					if (GetExitCodeProcess(pi.hProcess, &exitCode)) {
+						std::stringstream hexSs;
+						hexSs << "0x" << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << exitCode;
+						logError("目标进程在启动 3.5s 内提前退出，exitCode=" + std::to_string(exitCode) + " (" + hexSs.str() + ")");
+					}
+				} else {
+					logMessage("目标进程运行正常（>3.5s），启动器退出");
+				}
 			}
 			CloseHandle(pi.hProcess);
 			CloseHandle(pi.hThread);
@@ -975,11 +1004,26 @@ static void notifyFatalIfInteractive(const std::wstring& message, bool hasCliArg
 }
 #endif
 
-int main(int argc, char* argv[]) {
-	//g_logFile.open("launcher.log", std::ios::app);
-	logMessage("启动器开始运行");
+static void ensureRuntimeDirectories(const std::filesystem::path& installRoot) {
+	std::error_code ec;
+	if (!std::filesystem::exists(installRoot, ec) || !std::filesystem::is_directory(installRoot, ec)) {
+		return;
+	}
+	for (const char* dirName : { "LogFiles", "ConfigFiles", "Setting", "WorkingDir" }) {
+		std::error_code mkdirEc;
+		std::filesystem::create_directories(installRoot / dirName, mkdirEc);
+	}
+}
 
+int main(int argc, char* argv[]) {
 	std::string currentDir = getExecutablePathWithForwardSlash();
+	if (!currentDir.empty()) {
+		const std::filesystem::path rootPath = pathFromUtf8(currentDir);
+		ensureRuntimeDirectories(rootPath);
+		const std::filesystem::path logPath = rootPath / "LogFiles" / "launcher.log";
+		g_logFile.open(logPath, std::ios::out | std::ios::trunc);
+	}
+	logMessage("启动器开始运行");
 	logMessage("当前目录: " + currentDir);
 
 	currentDir += "/";
