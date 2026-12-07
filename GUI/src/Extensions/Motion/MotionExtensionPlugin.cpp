@@ -121,7 +121,9 @@ namespace MxMotionExt
             ExtTree_EhaChild           = 20025,
             ExtTree_EmaParent          = 20026,
             ExtTree_EmaChild           = 20027,
-            ExtTree_NativeExportChild  = 20028
+            ExtTree_NativeExportChild  = 20028,
+            ExtTree_ElectroImportParent = 20029,
+            ExtTree_ElectroImportChild  = 20030
         };
 
         QString iconResPath(const char* rel)
@@ -250,6 +252,7 @@ namespace MxMotionExt
             if (collection == QLatin1String("inverters")) return iconResPath("Motion/mp_inverter.svg");
             if (collection == QLatin1String("ehaActuators")) return iconResPath("Motion/mp_eha_actuator.svg");
             if (collection == QLatin1String("emaActuators")) return iconResPath("Motion/mp_ema_actuator.svg");
+            if (collection == QLatin1String("electroImports")) return iconResPath("Motion/mech_electro_import.png");
             if (collection == QLatin1String("scenarios")) return iconResPath("BrowserTree/motion_solveParentItem.png");
             return iconResPath("BrowserTree/motion.png");
         }
@@ -301,6 +304,7 @@ namespace MxMotionExt
             if (col == QLatin1String("inverters")) return ExtTree_InverterChild;
             if (col == QLatin1String("ehaActuators")) return ExtTree_EhaChild;
             if (col == QLatin1String("emaActuators")) return ExtTree_EmaChild;
+            if (col == QLatin1String("electroImports")) return ExtTree_ElectroImportChild;
             return 0;
         }
 
@@ -739,6 +743,7 @@ namespace MxMotionExt
             case ExtTree_InverterChild: return QStringLiteral("inverters");
             case ExtTree_EhaChild: return QStringLiteral("ehaActuators");
             case ExtTree_EmaChild: return QStringLiteral("emaActuators");
+            case ExtTree_ElectroImportChild: return QStringLiteral("electroImports");
             default: return {};
             }
         }
@@ -789,6 +794,7 @@ namespace MxMotionExt
             case MxFunctions::Motion_SensorChildItem: return MxFunctions::Physical_MotionSensor;
             case MxFunctions::Motion_ControllerChildItem: return MxFunctions::Physical_MotionController;
             case MxFunctions::Motion_ControlInputChildItem: return MxFunctions::Physical_MotionControlInput;
+            case ExtTree_ElectroImportChild: return MxFunctions::Physical_MotionElectroImport;
             case MxFunctions::Motion_ScenarioChildItem: return MxFunctions::Physical_MotionScenario;
             default: return MxFunctions::Physical_Error;
             }
@@ -907,7 +913,8 @@ namespace MxMotionExt
                 {ExtTree_PowerSupplyParent, ExtTree_PowerSupplyChild, "直流电源",       "Motion/mp_power_supply.svg",   {"powerSupplies"},       false},
                 {ExtTree_InverterParent,    ExtTree_InverterChild,    "伺服逆变器",     "Motion/mp_inverter.svg",       {"inverters"},           false},
                 {ExtTree_EhaParent,         ExtTree_EhaChild,         "电液作动器 EHA", "Motion/mp_eha_actuator.svg",   {"ehaActuators"},        false},
-                {ExtTree_EmaParent,         ExtTree_EmaChild,         "机电作动器 EMA", "Motion/mp_ema_actuator.svg",   {"emaActuators"},        false}
+                {ExtTree_EmaParent,         ExtTree_EmaChild,         "机电作动器 EMA", "Motion/mp_ema_actuator.svg",   {"emaActuators"},        false},
+                {ExtTree_ElectroImportParent, ExtTree_ElectroImportChild, "一维联合模型", "Motion/mech_electro_import.png", {"electroImports"},    false}
             };
             return specs;
         }
@@ -1024,6 +1031,12 @@ namespace MxMotionExt
                         syncSingleEntityTreeItem(MxFunctions::Motion_ScenarioParentItem,
                                                  MxFunctions::Motion_ScenarioChildItem,
                                                  {QStringLiteral("scenarios")}, id, isCreate);
+                    });
+            connect(bus, &MotionWorkbenchSignals::createUpdateMotionElectroImportSig, this,
+                    [this](bool isCreate, int id) {
+                        syncSingleEntityTreeItem(ExtTree_ElectroImportParent,
+                                                 ExtTree_ElectroImportChild,
+                                                 {QStringLiteral("electroImports")}, id, isCreate);
                     });
             connect(bus, &MotionWorkbenchSignals::createUpdateExtendedEntitySig, this,
                     [this](const QString& col, int id, bool isCreate) {
@@ -1862,6 +1875,13 @@ namespace MxMotionExt
                 hub->openEditExtendedEntity(col, phyID);
                 return true;
             }
+            case ExtTree_ElectroImportParent:
+                outRibbonTabName = QStringLiteral("机电液");
+                return true;
+            case ExtTree_ElectroImportChild:
+                outRibbonTabName = QStringLiteral("机电液");
+                hub->openElectroImport(phyID);
+                return true;
             case MxFunctions::Motion_ScenarioParentItem:
             {
                 if (symbolController && rendWidget)
@@ -2112,6 +2132,9 @@ namespace MxMotionExt
                 menu->addSeparator();
                 appendMultiphysicsCircuitToolActions(menu, treeView);
                 break;
+            case ExtTree_ElectroImportParent:
+                addAct("Motion/mech_electro_import.png", QStringLiteral("导入/审查一维模型参数 (.fmu / .xml / .json)…"), [hub] { hub->openElectroImport(-1); });
+                break;
             default:
                 isGroupMenu = false;
                 break;
@@ -2171,6 +2194,87 @@ namespace MxMotionExt
                         menu->addSeparator();
                 };
 
+                if (treeType == MxFunctions::Motion_MovingBodyChildItem)
+                {
+                    if (auto* md = lookupModelById(resolvedModelID)) {
+                        auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
+                        syncRecordToDocument(md, rec);
+                        auto* bodyObj = rec.bodies.getData(phyID);
+                        const bool isFixed = bodyObj && bodyObj->getIsFixed();
+                        int activeAf = -1, anyAf = -1, activeMnf = -1, anyMnf = -1;
+                        for (int fid : rec.autoFlexes.getAllIDs()) {
+                            if (MechMainWindow::mMotionRefMap::get(
+                                    MxFunctions::Physical_MotionAutoFlex, fid, MxFunctions::Physical_MotionBody) == phyID) {
+                                anyAf = fid;
+                                if (auto* af = rec.autoFlexes.getData(fid); af && af->isEnabled())
+                                    activeAf = fid;
+                            }
+                        }
+                        for (const auto& v : rec.extDoc.collection(QStringLiteral("importedMnfBodies"))) {
+                            const auto row = v.toObject();
+                            if (row.value(QStringLiteral("targetBodyId")).toInt(-1) == phyID) {
+                                anyMnf = row.value(QStringLiteral("id")).toInt(-1);
+                                if (row.value(QStringLiteral("enabled")).toBool(true))
+                                    activeMnf = anyMnf;
+                            }
+                        }
+                        if (activeAf >= 0 || activeMnf >= 0) {
+                            addSepIfNeeded();
+                            addAct("Motion/movingBody.png", QStringLiteral("切换为刚体构件（挂起柔性耦合）"),
+                                   [this, md, resolvedModelID, phyID, activeAf, activeMnf, hub] {
+                                auto& r = MotionModelStore::instance().ensure(resolvedModelID);
+                                if (activeAf >= 0) {
+                                    if (auto* af = r.autoFlexes.getData(activeAf))
+                                        af->setEnabled(false);
+                                    syncRecordToDocument(md, r);
+                                    emit MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, activeAf);
+                                } else if (activeMnf >= 0) {
+                                    syncRecordToDocument(md, r);
+                                    QJsonObject row = r.extDoc.entity(QStringLiteral("importedMnfBodies"), activeMnf);
+                                    if (!row.isEmpty()) {
+                                        row.insert(QStringLiteral("enabled"), false);
+                                        upsertExtendedEntity(md, r, QStringLiteral("importedMnfBodies"), row);
+                                        emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
+                                            QStringLiteral("importedMnfBodies"), activeMnf, false);
+                                    }
+                                }
+                                populateModelTree(m_lastTreeView, m_lastTreeModel, md, resolvedModelID);
+                                hub->openEditBody(phyID);
+                            });
+                        } else if (!isFixed && (anyAf >= 0 || anyMnf >= 0)) {
+                            addSepIfNeeded();
+                            addAct("Motion/mnf.png", QStringLiteral("切换为柔性体构件（恢复柔性耦合）"),
+                                   [this, md, resolvedModelID, phyID, anyAf, anyMnf, hub] {
+                                auto& r = MotionModelStore::instance().ensure(resolvedModelID);
+                                if (anyAf >= 0) {
+                                    if (auto* af = r.autoFlexes.getData(anyAf))
+                                        af->setEnabled(true);
+                                    enforceBodyFlexMutualExclusion(md, r, phyID, /*useImportedMnf=*/false, anyAf);
+                                    syncRecordToDocument(md, r);
+                                    emit MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, anyAf);
+                                } else if (anyMnf >= 0) {
+                                    syncRecordToDocument(md, r);
+                                    QJsonObject row = r.extDoc.entity(QStringLiteral("importedMnfBodies"), anyMnf);
+                                    if (!row.isEmpty()) {
+                                        row.insert(QStringLiteral("enabled"), true);
+                                        upsertExtendedEntity(md, r, QStringLiteral("importedMnfBodies"), row);
+                                        enforceBodyFlexMutualExclusion(md, r, phyID, /*useImportedMnf=*/true, anyMnf);
+                                        emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
+                                            QStringLiteral("importedMnfBodies"), anyMnf, false);
+                                    }
+                                }
+                                populateModelTree(m_lastTreeView, m_lastTreeModel, md, resolvedModelID);
+                                hub->openEditBody(phyID);
+                            });
+                        } else if (!isFixed) {
+                            addSepIfNeeded();
+                            addAct("Motion/mnf.png", QStringLiteral("切换为柔性体构件（创建自动柔性体）…"), [hub, phyID] {
+                                hub->openNewAutoFlex(phyID);
+                                emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("柔性体"));
+                            });
+                        }
+                    }
+                }
                 if (treeType == MxFunctions::Motion_ScenarioChildItem)
                 {
                     addSepIfNeeded();
@@ -3840,6 +3944,8 @@ namespace MxMotionExt
             elecSub->addSeparator();
             bindMenuAction(elecSub, "Motion/mp_eha_actuator.svg", QStringLiteral("电液作动器 EHA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("ehaActuators")); });
             bindMenuAction(elecSub, "Motion/mp_ema_actuator.svg", QStringLiteral("机电作动器 EMA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
+            elecSub->addSeparator();
+            bindMenuAction(elecSub, "Motion/mech_electro_import.png", QStringLiteral("一维模型参数导入与直编 (.fmu)…"), [hub] { hub->openElectroImport(-1); });
             mpSub->addMenu(elecSub);
 
             mpSub->addSeparator();
@@ -4806,6 +4912,12 @@ namespace MxMotionExt
                 addBtn(grpCircuit, QStringLiteral("油液设置"), "Motion/mp_hyd_fluid.svg", [hub] { hub->openHydraulicFluidPanel(); }, 0, 2, true);
                 grpCircuit->updateLayout();
             }
+            if (auto* grpCoSim1D = ribbonHost->addGroup(QStringLiteral("机电液"), QStringLiteral("一维模型与联合")))
+            {
+                addBtn(grpCoSim1D, QStringLiteral("一维模型参数"), "Motion/mech_electro_import.png", [hub] { hub->openElectroImport(-1); }, 0, 0, true);
+                addBtn(grpCoSim1D, QStringLiteral("联合仿真导出"), "Motion/mech_electro_export.png", [hub] { hub->openElectroExport(-1); }, 0, 1, false);
+                grpCoSim1D->updateLayout();
+            }
 
             // 9) 求解页
             ribbonHost->createRibbonPage(QStringLiteral("求解"));
@@ -4829,7 +4941,7 @@ namespace MxMotionExt
                 addBtn(grpSolveTools, QStringLiteral("准静态分析"), "Motion/solve.png", [hub] { hub->openQuasiStaticScenario(); }, 0, 0, true);
                 addBtn(grpSolveTools, QStringLiteral("线性化"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openLinearizationPanel(); }, 0, 1, true);
                 addPlannedBtn(grpSolveTools, QStringLiteral("线性动力学"), "Motion/solve.png", 0, 2, false);
-                addPlannedBtn(grpSolveTools, QStringLiteral("频率响应"), "BrowserTree/motion_curveChildItem.png", 1, 2, false);
+                addBtn(grpSolveTools, QStringLiteral("频率响应"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openLinearizationPanel(); }, 1, 2, false);
                 grpSolveTools->updateLayout();
             }
 

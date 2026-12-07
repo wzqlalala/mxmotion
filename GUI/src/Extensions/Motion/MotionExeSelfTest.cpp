@@ -4,6 +4,7 @@
 #include "MotionFullQaSuite.h"
 #include "MotionFeatureVisibilityConfig.h"
 #include "MotionJsonBridge.h"
+#include "MotionOneDimModelBridge.h"
 #include "MotionModelStore.h"
 #include "MotionResultArchive.h"
 #include "MotionModeInspectorDialog.h"
@@ -27,6 +28,7 @@
 #include "mMotionContactBatchPanel.h"
 #include "mMotionContactPanel.h"
 #include "mMotionCurvePanel.h"
+#include "mMotionElectroImportPanel.h"
 #include "mMotionLinearizationPanel.h"
 #include "mMotionOptimizationPanel.h"
 #include "mMotionQuickWizardPanel.h"
@@ -3912,6 +3914,713 @@ namespace MxMotionExt
                         QStringLiteral("17g.商软精简曲线大类与全量3D接触力(机械臂+四槽轮+落震自动接触)端到端验证"),
                         diag17g);
         }
+
+        // =========================================================================
+        // 第十八项：Track 7 (Stage B) 残余矢量刚柔模态与刚柔切换、多工作状态频域强迫振动 FRF/模态能量分布及频域减振隔振优化端到端验证
+        // =========================================================================
+        void runTrack7StageBVibrationAndResVecSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            const QString repoRoot = resolveMotionRepoRoot();
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+
+            // -----------------------------------------------------------------
+            // 18a) Stage B1: 刚柔耦合残余矢量模态分析模式 (NormalModes vs ResidualVector) + 刚体↔柔性体一键切换
+            // -----------------------------------------------------------------
+            bool okB1UiCombo = false;
+            bool okB1ToggleRigidFlex = false;
+            bool okB1ResVecModes = false;
+            bool okB1ResVecSolve = false;
+            QString diagB1;
+            {
+                const QString dualFlexJson = QDir(repoRoot).filePath(
+                    QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/双柔体动态应力验证.motion.json"));
+                if (QFileInfo::exists(dualFlexJson))
+                {
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView)
+                        treeView->addModelBrowserTree();
+                    pumpEventsMs(150);
+
+                    hub->importMotionJsonInteractive(dualFlexJson);
+                    pumpEventsMs(250);
+
+                    auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md = vm ? vm->getModelData() : nullptr;
+                    if (md)
+                    {
+                        auto& rec = mxMotionRecord(md);
+                        const auto afIds0 = rec.autoFlexes.getAllIDs();
+                        if (!afIds0.empty())
+                        {
+                            const int afId = afIds0.front();
+                            hub->openEditAutoFlex(afId);
+                            pumpEventsMs(120);
+                            if (QWidget* afW = infoWin ? infoWin->currentMainWidget() : nullptr)
+                            {
+                                if (auto* modeCmb = afW->findChild<QComboBox*>(QStringLiteral("mxAutoFlexModalAnalysisModeCombo")))
+                                {
+                                    okB1UiCombo = (modeCmb->findData(QStringLiteral("NormalModes")) >= 0
+                                                   && modeCmb->findData(QStringLiteral("ResidualVector")) >= 0);
+                                }
+                            }
+
+                            // 在运动体面板中测试已绑定柔体构件的一键“切换为刚体 ↔ 切换为柔性体”无损往返切换
+                            syncRecordToDocument(md, rec);
+                            const int flexTargetBodyId = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), afId)
+                                                             .value(QStringLiteral("targetBodyId")).toInt(-1);
+                            auto* afObjPtr = rec.autoFlexes.getData(afId);
+                            if (flexTargetBodyId > 0 && afObjPtr && afObjPtr->isEnabled())
+                            {
+                                hub->openEditBody(flexTargetBodyId);
+                                pumpEventsMs(100);
+                                QWidget* bodyW = infoWin ? infoWin->currentMainWidget() : nullptr;
+                                auto* toggleBtn = bodyW ? bodyW->findChild<QPushButton*>(QStringLiteral("mxBodyToggleRigidFlexBtn")) : nullptr;
+                                if (toggleBtn && toggleBtn->isEnabled())
+                                {
+                                    toggleBtn->click(); // 柔性耦合 -> 刚体构件（挂起柔体但保留全部参数）
+                                    pumpEventsMs(80);
+                                    const bool disabledMid = !afObjPtr->isEnabled();
+                                    toggleBtn->click(); // 刚体构件 -> 恢复柔性耦合
+                                    pumpEventsMs(80);
+                                    const bool restoredEnd = afObjPtr->isEnabled();
+                                    okB1ToggleRigidFlex = (disabledMid && restoredEnd);
+                                }
+                            }
+
+                            // 对比常规模态 (NormalModes) 与残余矢量增广模态 (ResidualVector)
+                            const auto scIds = rec.scenarios.getAllIDs();
+                            const int scId = scIds.empty() ? 1 : scIds.front();
+                            auto setAutoFlexModalMode = [&](const QString& modeVal) {
+                                syncRecordToDocument(md, rec);
+                                QJsonObject row = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), afId);
+                                if (!row.isEmpty())
+                                {
+                                    row.insert(QStringLiteral("modalAnalysisMode"), modeVal);
+                                    upsertExtendedEntity(md, rec, QStringLiteral("autoFlexBodies"), row);
+                                }
+                            };
+                            setAutoFlexModalMode(QStringLiteral("NormalModes"));
+                            MotionOcc::NativeMotionInput prepNormal;
+                            QString prepErr;
+                            if (prepareBaseNativeMotion(md, rec, scId, prepNormal, prepErr))
+                            {
+                                MotionOcc::RigidFlexResult normFlexRes;
+                                QString inspErr;
+                                const auto stNorm = MotionOcc::inspectNativeFlexModes(prepNormal, afId, normFlexRes, inspErr);
+
+                                // 将首个自动柔性体切换为 ResidualVector 并重新准备几何定义，检验残余矢量增广模态与瞬态刚柔求解
+                                setAutoFlexModalMode(QStringLiteral("ResidualVector"));
+                                MotionOcc::NativeMotionInput prepResInd;
+                                const bool prepResOk = prepareBaseNativeMotion(md, rec, scId, prepResInd, prepErr);
+                                MotionOcc::RigidFlexResult resVecFlexRes;
+                                const auto stRes = prepResOk
+                                    ? MotionOcc::inspectNativeFlexModes(prepResInd, afId, resVecFlexRes, inspErr)
+                                    : MotionOcc::SolveStatus::Failed;
+
+                                const int nNorm = static_cast<int>(normFlexRes.modalBasis.frequenciesHz.size());
+                                const int nResTotal = static_cast<int>(resVecFlexRes.modalBasis.frequenciesHz.size());
+                                const int nResAdded = resVecFlexRes.modalBasis.residualModeCount;
+                                okB1ResVecModes = (stNorm == MotionOcc::SolveStatus::Completed
+                                                   && stRes == MotionOcc::SolveStatus::Completed
+                                                   && normFlexRes.modalBasis.residualModeCount == 0
+                                                   && nResAdded > 0
+                                                   && nResTotal == nNorm + nResAdded);
+
+                                // 使用残余矢量模态执行短时瞬态刚柔耦合动力学求解（沿用原方案 0.09s 终时）
+                                MotionOcc::RigidResult solvedResVec;
+                                QString solveErr;
+                                if (prepResOk)
+                                {
+                                    const auto stSolve = MotionOcc::solveNativeMotion(prepResInd, solvedResVec, solveErr);
+                                    okB1ResVecSolve = (stSolve == MotionOcc::SolveStatus::Completed
+                                                       && solvedResVec.frames.size() >= 3
+                                                       && !solvedResVec.flexBodies.empty()
+                                                       && solvedResVec.flexBodies.front().modalBasis.residualModeCount > 0);
+                                }
+
+                                diagB1 = QStringLiteral("uiCombo=%1, toggleRF=%2, normModes=%3, resVecModes=%4(+%5残余矢量), dynFrames=%6%7")
+                                             .arg(okB1UiCombo ? 1 : 0)
+                                             .arg(okB1ToggleRigidFlex ? 1 : 0)
+                                             .arg(nNorm)
+                                             .arg(nResTotal)
+                                             .arg(nResAdded)
+                                             .arg(solvedResVec.frames.size())
+                                             .arg(solveErr.isEmpty() ? QString() : QStringLiteral(", err=") + solveErr);
+                            }
+                            else
+                            {
+                                diagB1 = QStringLiteral("prepFailed: %1").arg(prepErr);
+                            }
+                        }
+                    }
+                }
+            }
+            recordCheck(okB1UiCombo && okB1ToggleRigidFlex && okB1ResVecModes && okB1ResVecSolve,
+                        QStringLiteral("18a.刚柔耦合残余矢量模态增广与刚体/柔性体一键切换"),
+                        diagB1);
+
+            // -----------------------------------------------------------------
+            // 18b) Stage B2: 多工作状态频域强迫振动 FRF + 构件/弹簧/衬套模态能量分布
+            // -----------------------------------------------------------------
+            bool okB2EnergySum = false;
+            bool okB2FrfPhysics = false;
+            bool okB2MultiStateUi = false;
+            QString diagB2;
+            {
+                // 构造双层精密微特电机隔振系统（下层筏架 m1=2.0kg + 弹簧阻尼 k1=80 N/mm, c1=0.04 N·s/mm；上层电机 m2=1.0kg + 衬套隔振器 k2=40 N/mm, c2=0.03 N·s/mm）
+                auto buildTwoStageIsolatorInput = [](double k1, double c1, double k2, double c2) -> MotionOcc::NativeMotionInput {
+                    MotionOcc::NativeMotionInput in;
+                    in.geometry = std::make_shared<MotionOcc::NativeMotionGeometry>();
+
+                    auto addPrepBody = [&](int id, const QString& nm, bool fixed, double mass, double zMm) {
+                        MotionOcc::PreparedBody pb;
+                        pb.body.id = id;
+                        pb.body.name = nm;
+                        pb.body.fixed = fixed;
+                        pb.body.massKg = mass;
+                        pb.properties.massKg = mass;
+                        pb.properties.centerMm = {0.0, 0.0, zMm};
+                        pb.properties.inertiaKgM2 = {0.01, 0.01, 0.01, 0.0, 0.0, 0.0};
+                        in.bodies.push_back(pb);
+                    };
+                    addPrepBody(1, QStringLiteral("机座基体"), true, 10.0, 0.0);
+                    addPrepBody(2, QStringLiteral("中间隔振筏架"), false, 2.0, 100.0);
+                    addPrepBody(3, QStringLiteral("微特电机本体"), false, 1.0, 200.0);
+
+                    in.scenario.id = 1;
+                    in.scenario.duration = 0.2;
+                    in.scenario.step = 0.005;
+                    in.scenario.gravityMS2 = {0.0, 0.0, 0.0};
+
+                    auto vecObj = [](double x, double y, double z) {
+                        return QJsonObject{{QStringLiteral("x"), x}, {QStringLiteral("y"), y}, {QStringLiteral("z"), z}};
+                    };
+
+                    QJsonObject mData;
+                    mData.insert(QStringLiteral("bodies"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("机座基体")},
+                                    {QStringLiteral("isFixed"), true}, {QStringLiteral("mass"), 10.0},
+                                    {QStringLiteral("centerOfMass"), vecObj(0.0, 0.0, 0.0)},
+                                    {QStringLiteral("inertia"), QJsonArray{1e4, 1e4, 1e4, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("inertiaConvention"), QStringLiteral("tensor")}},
+                        QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("name"), QStringLiteral("中间隔振筏架")},
+                                    {QStringLiteral("isFixed"), false}, {QStringLiteral("mass"), 2.0},
+                                    {QStringLiteral("centerOfMass"), vecObj(0.0, 0.0, 100.0)},
+                                    {QStringLiteral("inertia"), QJsonArray{1e4, 1e4, 1e4, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("inertiaConvention"), QStringLiteral("tensor")}},
+                        QJsonObject{{QStringLiteral("id"), 3}, {QStringLiteral("name"), QStringLiteral("微特电机本体")},
+                                    {QStringLiteral("isFixed"), false}, {QStringLiteral("mass"), 1.0},
+                                    {QStringLiteral("centerOfMass"), vecObj(0.0, 0.0, 200.0)},
+                                    {QStringLiteral("inertia"), QJsonArray{1e4, 1e4, 1e4, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("inertiaConvention"), QStringLiteral("tensor")}}
+                    });
+                    mData.insert(QStringLiteral("joints"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("下层Z导向副")},
+                                    {QStringLiteral("jointType"), QStringLiteral("Translational")},
+                                    {QStringLiteral("actionBodyId"), 2}, {QStringLiteral("baseBodyId"), 1},
+                                    {QStringLiteral("origin"), vecObj(0.0, 0.0, 0.0)},
+                                    {QStringLiteral("axis"), vecObj(0.0, 0.0, 1.0)},
+                                    {QStringLiteral("enabled"), true}},
+                        QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("name"), QStringLiteral("上层Z导向副")},
+                                    {QStringLiteral("jointType"), QStringLiteral("Translational")},
+                                    {QStringLiteral("actionBodyId"), 3}, {QStringLiteral("baseBodyId"), 2},
+                                    {QStringLiteral("origin"), vecObj(0.0, 0.0, 100.0)},
+                                    {QStringLiteral("axis"), vecObj(0.0, 0.0, 1.0)},
+                                    {QStringLiteral("enabled"), true}}
+                    });
+                    mData.insert(QStringLiteral("springs"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("下层隔振弹簧")},
+                                    {QStringLiteral("springType"), QStringLiteral("Translational")},
+                                    {QStringLiteral("jointId"), 1},
+                                    {QStringLiteral("stiffness"), k1},
+                                    {QStringLiteral("damping"), c1},
+                                    {QStringLiteral("dampingEnabled"), true},
+                                    {QStringLiteral("freeValue"), 100.0},
+                                    {QStringLiteral("installValue"), 100.0},
+                                    {QStringLiteral("preload"), 0.0},
+                                    {QStringLiteral("enabled"), true}}
+                    });
+                    mData.insert(QStringLiteral("vectorForces"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("上层橡胶衬套")},
+                                    {QStringLiteral("loadType"), QStringLiteral("Bushing")},
+                                    {QStringLiteral("bodyId"), 3}, {QStringLiteral("baseBodyId"), 2},
+                                    {QStringLiteral("actionPoint"), vecObj(0.0, 0.0, 150.0)},
+                                    {QStringLiteral("direction"), vecObj(0.0, 0.0, 1.0)},
+                                    {QStringLiteral("stiffness"), QJsonArray{0.0, 0.0, k2, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("damping"), QJsonArray{0.0, 0.0, c2, 0.0, 0.0, 0.0}},
+                                    {QStringLiteral("enabled"), true}}
+                    });
+                    mData.insert(QStringLiteral("scalarForces"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 2}, {QStringLiteral("name"), QStringLiteral("电机扰振激励力")},
+                                    {QStringLiteral("bodyIId"), 2}, {QStringLiteral("bodyJId"), 1},
+                                    {QStringLiteral("localI"), vecObj(0.0, 0.0, 0.0)},
+                                    {QStringLiteral("localJ"), vecObj(0.0, 0.0, 0.0)},
+                                    {QStringLiteral("directionMode"), 1},
+                                    {QStringLiteral("fixedDirection"), vecObj(0.0, 0.0, 1.0)},
+                                    {QStringLiteral("magnitude"), 0.0},
+                                    {QStringLiteral("actionOnly"), true},
+                                    {QStringLiteral("enabled"), true}}
+                    });
+                    mData.insert(QStringLiteral("sensors"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("电机Z向振动位移")},
+                                    {QStringLiteral("sensorType"), QStringLiteral("BodyDisplacement")},
+                                    {QStringLiteral("targetBodyId"), 3},
+                                    {QStringLiteral("referenceBodyId"), -1},
+                                    {QStringLiteral("referencePoint"), vecObj(0.0, 0.0, 0.0)},
+                                    {QStringLiteral("coordSystem"), QStringLiteral("GlobalFixed")},
+                                    {QStringLiteral("variable"), QStringLiteral("Position")},
+                                    {QStringLiteral("componentMode"), QStringLiteral("Z")},
+                                    {QStringLiteral("enabled"), true}}
+                    });
+                    mData.insert(QStringLiteral("scenarios"), QJsonArray{
+                        QJsonObject{{QStringLiteral("id"), 1}, {QStringLiteral("name"), QStringLiteral("频域隔振方案")},
+                                    {QStringLiteral("endTime"), 0.2}, {QStringLiteral("stepSize"), 0.005},
+                                    {QStringLiteral("gravity"), vecObj(0.0, 0.0, 0.0)}}
+                    });
+                    in.document.root.insert(QStringLiteral("formatVersion"), 1);
+                    in.document.root.insert(QStringLiteral("motionData"), mData);
+                    return in;
+                };
+
+                MotionOcc::NativeMotionInput isoIn = buildTwoStageIsolatorInput(80.0, 0.03, 40.0, 0.02);
+                MotionOcc::LinearizationConfig linCfg;
+                linCfg.operatingPointMode = MotionOcc::LinearizationOperatingPointMode::StaticEquilibrium;
+                MotionOcc::LinearizedStateSpaceResult ssRes;
+                QString linErr;
+                if (MotionOcc::MotionLinearizationEngine::compute(isoIn, linCfg, ssRes, linErr)
+                    && ssRes.valid && ssRes.modes.size() >= 2)
+                {
+                    bool allModesPartitioned = true;
+                    for (const auto& em : ssRes.modes)
+                    {
+                        if (em.undampedFreqHz <= 0.1)
+                            continue;
+                        double keSum = 0.0, seSum = 0.0;
+                        bool sawSpring = false, sawBushing = false;
+                        for (const auto& eb : em.energyBreakdown)
+                        {
+                            keSum += eb.kineticEnergyPct;
+                            seSum += eb.strainEnergyPct;
+                            if (eb.category == QStringLiteral("弹簧阻尼"))
+                                sawSpring = true;
+                            if (eb.category == QStringLiteral("衬套"))
+                                sawBushing = true;
+                        }
+                        if (std::abs(keSum - 100.0) > 0.5 || std::abs(seSum - 100.0) > 0.5
+                            || em.dominantKineticComponent.isEmpty() || em.dominantStrainComponent.isEmpty()
+                            || (!sawSpring && !sawBushing))
+                        {
+                            allModesPartitioned = false;
+                        }
+                    }
+                    okB2EnergySum = allModesPartitioned;
+
+                    MotionOcc::FrequencyResponseConfig frfCfg;
+                    frfCfg.freqMinHz = 1.0;
+                    frfCfg.freqMaxHz = 250.0;
+                    frfCfg.numPoints = 200;
+                    frfCfg.logScale = true;
+                    frfCfg.adaptiveResonanceGrid = true;
+                    MotionOcc::FrequencyResponseResult frfRes;
+                    QString frfErr;
+                    if (MotionOcc::MotionLinearizationEngine::computeFrequencyResponse(ssRes, frfCfg, frfRes, frfErr)
+                        && frfRes.valid && !frfRes.channelMetrics.isEmpty())
+                    {
+                        const auto& cm0 = frfRes.channelMetrics.front();
+                        const double f1 = ssRes.modes.front().undampedFreqHz;
+                        const double highFreqDb = 20.0 * std::log10(std::max(1e-12, std::abs(frfRes.H.back()(0, 0))));
+                        const QString frfCsvPath = outDir + QStringLiteral("/stage_b2_isolator_frf.csv");
+                        QString csvErr;
+                        const bool csvOk = frfRes.exportToCsv(frfCsvPath, csvErr) && QFileInfo(frfCsvPath).size() > 400;
+                        okB2FrfPhysics = (frfRes.frequenciesHz.size() > 205
+                                          && std::abs(cm0.peakFreqHz - f1) / std::max(1.0, f1) < 0.03
+                                          && cm0.peakGainDb > highFreqDb + 25.0
+                                          && csvOk);
+                        diagB2 = QStringLiteral("f1=%1Hz, frfPeak=%2Hz(%3dB), f250Hz=%4dB, pts=%5, energyOk=%6")
+                                     .arg(f1, 0, 'f', 2)
+                                     .arg(cm0.peakFreqHz, 0, 'f', 2)
+                                     .arg(cm0.peakGainDb, 0, 'f', 2)
+                                     .arg(highFreqDb, 0, 'f', 2)
+                                     .arg(frfRes.frequenciesHz.size())
+                                     .arg(okB2EnergySum ? 1 : 0);
+                    }
+                }
+                else
+                {
+                    diagB2 = QStringLiteral("linComputeFailed: %1").arg(linErr);
+                }
+
+                // 验证 mMotionLinearizationPanel 窄栏适应性与多工作状态频响叠加对比（载入含激励与输出通道的尾翼电液算例）
+                MechMainWindow::mMotionLinearizationPanel tmpLinPanel;
+                okB2MultiStateUi = (tmpLinPanel.minimumSizeHint().width() <= 250);
+                const QString tailJson = QDir(repoRoot).filePath(
+                    QStringLiteral("典型工业算例库/04_全动尾翼双EHA推挽准静态与切空间复模态/tailplane-eha-modal.motion.json"));
+                if (hub && infoWin && QFileInfo::exists(tailJson))
+                {
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView)
+                        treeView->addModelBrowserTree();
+                    pumpEventsMs(100);
+                    hub->importMotionJsonInteractive(tailJson);
+                    pumpEventsMs(200);
+
+                    hub->openLinearizationPanel(1);
+                    pumpEventsMs(80);
+                    if (auto* liveLin = qobject_cast<MechMainWindow::mMotionLinearizationPanel*>(infoWin->currentMainWidget()))
+                    {
+                        liveLin->setOperatingPointMode(MotionOcc::LinearizationOperatingPointMode::StaticEquilibrium);
+                        liveLin->setOperatingTimeSec(0.2);
+                        if (liveLin->runLinearization(false) && liveLin->lastFrequencyResponse().valid)
+                        {
+                            liveLin->addCurrentFrfToMultiStateComparison();
+                            liveLin->setOperatingTimeSec(0.8);
+                            const bool secondOk = liveLin->runLinearization(false) && liveLin->lastFrequencyResponse().valid;
+                            liveLin->addCurrentFrfToMultiStateComparison();
+                            okB2MultiStateUi = okB2MultiStateUi && secondOk && (liveLin->savedOperatingFrfs().size() == 2);
+                            liveLin->clearMultiStateComparison();
+                        }
+                        else
+                        {
+                            okB2MultiStateUi = false;
+                        }
+                    }
+                }
+
+                // -------------------------------------------------------------
+                // 18c) Stage B3: 基于频域振动响应的减振、隔振优化 (弹簧+衬套刚度与阻尼联合寻优)
+                // -------------------------------------------------------------
+                bool okB3Discover = false;
+                bool okB3Optimize = false;
+                bool okB3PanelUi = false;
+                QString diagB3;
+                {
+                    // 初始硬刚度欠阻尼悬置：k1=180 N/mm, c1=0.008, k2=120 N/mm, c2=0.006 -> [30, 220] Hz 考核带内存在显著共振峰
+                    MotionOcc::NativeMotionInput baseMountIn = buildTwoStageIsolatorInput(180.0, 0.008, 120.0, 0.006);
+                    auto candVars = MotionDesignOptimizer::discoverCandidateVariables(baseMountIn.document);
+                    bool foundSpringDamp = false, foundBushStiff = false, foundBushDamp = false;
+                    for (auto& v : candVars)
+                    {
+                        if (v.collection == QStringLiteral("springs") && v.fieldPath == QStringLiteral("stiffness"))
+                        {
+                            v.lowerBound = 12.0;
+                            v.upperBound = 220.0;
+                            v.enabled = true;
+                        }
+                        else if (v.collection == QStringLiteral("springs") && v.fieldPath == QStringLiteral("damping"))
+                        {
+                            foundSpringDamp = true;
+                            v.lowerBound = 0.005;
+                            v.upperBound = 0.35;
+                            v.enabled = true;
+                        }
+                        else if (v.collection == QStringLiteral("vectorForces") && v.fieldPath == QStringLiteral("stiffness.2"))
+                        {
+                            foundBushStiff = true;
+                            v.lowerBound = 8.0;
+                            v.upperBound = 180.0;
+                            v.enabled = true;
+                        }
+                        else if (v.collection == QStringLiteral("vectorForces") && v.fieldPath == QStringLiteral("damping.2"))
+                        {
+                            foundBushDamp = true;
+                            v.lowerBound = 0.005;
+                            v.upperBound = 0.35;
+                            v.enabled = true;
+                        }
+                    }
+                    okB3Discover = (candVars.size() >= 4 && foundSpringDamp && foundBushStiff && foundBushDamp);
+
+                    MotionPerformanceConfig vibOptCfg;
+                    vibOptCfg.scenarioId = 1;
+                    vibOptCfg.enableTransmissionCheck = false;
+                    vibOptCfg.enableTrajectoryFit = false;
+                    vibOptCfg.enableActuatorCapability = false;
+                    vibOptCfg.enableVibrationIsolation = true;
+                    vibOptCfg.vibOperatingPointMode = 0; // StaticEquilibrium
+                    vibOptCfg.vibFreqMinHz = 30.0;
+                    vibOptCfg.vibFreqMaxHz = 220.0;
+                    vibOptCfg.vibFreqPoints = 120;
+                    vibOptCfg.maxAllowedPeakGainDb = -35.0; // 目标考核带传递增益压低至 <= -35 dB
+                    vibOptCfg.weightVibration = 3.0;
+                    vibOptCfg.doeSampleCount = 12;
+                    vibOptCfg.maxIterations = 35;
+                    vibOptCfg.warmStartFromDoe = true;
+
+                    const auto optRes = MotionDesignOptimizer::runOptimization(
+                        baseMountIn.document, candVars, vibOptCfg, &baseMountIn);
+
+                    const double initDb = optRes.initialMetrics.vibBandPeakGainDb;
+                    const double bestDb = optRes.bestMetrics.vibBandPeakGainDb;
+                    const double attenImprovementDb = initDb - bestDb;
+
+                    const QString optCsvPath = outDir + QStringLiteral("/stage_b3_vibration_opt_report.csv");
+                    QString repErr;
+                    const bool repOk = MotionDesignOptimizer::exportOptimizationReportCsv(
+                        optCsvPath, candVars, vibOptCfg, optRes, repErr) && QFileInfo(optCsvPath).size() > 400;
+
+                    okB3Optimize = (optRes.success
+                                    && optRes.initialMetrics.hasVibrationMetrics
+                                    && optRes.bestMetrics.hasVibrationMetrics
+                                    && attenImprovementDb >= 12.0
+                                    && bestDb <= vibOptCfg.maxAllowedPeakGainDb + 1.0e-3
+                                    && !optRes.sensitivities.empty()
+                                    && repOk);
+
+                    MechMainWindow::mMotionOptimizationPanel tmpOptPanel;
+                    okB3PanelUi = (tmpOptPanel.findChild<QWidget*>(QStringLiteral("mxOptVibrationFold")) != nullptr
+                                   && tmpOptPanel.minimumSizeHint().width() <= 250);
+
+                    diagB3 = QStringLiteral("vars=%1(spC=%2,buK=%3,buC=%4), evals=%5, bandPeak=%6->%7dB(降幅%8dB), fn1=%9->%10Hz, ui=%11")
+                                 .arg(candVars.size())
+                                 .arg(foundSpringDamp ? 1 : 0)
+                                 .arg(foundBushStiff ? 1 : 0)
+                                 .arg(foundBushDamp ? 1 : 0)
+                                 .arg(optRes.totalEvaluations)
+                                 .arg(initDb, 0, 'f', 2)
+                                 .arg(bestDb, 0, 'f', 2)
+                                 .arg(attenImprovementDb, 0, 'f', 2)
+                                 .arg(optRes.initialMetrics.vibFirstNaturalFreqHz, 0, 'f', 2)
+                                 .arg(optRes.bestMetrics.vibFirstNaturalFreqHz, 0, 'f', 2)
+                                 .arg(okB3PanelUi ? 1 : 0);
+                }
+
+                recordCheck(okB2EnergySum && okB2FrfPhysics && okB2MultiStateUi,
+                            QStringLiteral("18b.多工作状态频域强迫振动FRF与构件/弹簧/衬套模态能量分布"),
+                            diagB2 + QStringLiteral(", ui=%1").arg(okB2MultiStateUi ? 1 : 0));
+
+                recordCheck(okB3Discover && okB3Optimize && okB3PanelUi,
+                            QStringLiteral("18c.基于频域振动响应的弹簧/衬套刚度阻尼减振隔振优化"),
+                            diagB3);
+            }
+
+            // -----------------------------------------------------------------
+            // 18d) Stage A2 + A1: 一维模型(.fmu)参数三维审查直编重打包与《17_微特电机驱动精密齿轮传动刚柔耦合与频域隔振》标杆算例验证
+            // -----------------------------------------------------------------
+            bool okA2FmuParseAndFilter = false;
+            bool okA1Case17Solve = false;
+            bool okA2OverrideAndRepack = false;
+            QString diag18d;
+            {
+                const QString case17Dir = QDir(repoRoot).filePath(
+                    QStringLiteral("典型工业算例库/17_微特电机驱动精密齿轮传动刚柔耦合与频域隔振"));
+                const QString case17Json = QDir(case17Dir).filePath(
+                    QStringLiteral("micro_motor_precision_gearbox.motion.json"));
+                const QString case17Fmu = QDir(case17Dir).filePath(
+                    QStringLiteral("micro_motor_servo_1d.fmu"));
+
+                if (QFileInfo::exists(case17Json) && QFileInfo::exists(case17Fmu))
+                {
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView)
+                        treeView->addModelBrowserTree();
+                    pumpEventsMs(150);
+
+                    hub->importMotionJsonInteractive(case17Json);
+                    pumpEventsMs(300);
+
+                    auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md = vm ? vm->getModelData() : nullptr;
+                    if (md)
+                    {
+                        auto& rec = mxMotionRecord(md);
+                        const auto eiIds = rec.electroImports.getAllIDs();
+                        const int eiId = eiIds.empty() ? -1 : eiIds.front();
+                        if (eiId >= 0)
+                        {
+                            hub->openElectroImport(eiId);
+                            pumpEventsMs(120);
+                        }
+                        auto* elecPanel = hub->activeElectroImportPanel();
+                        auto* paramTbl = elecPanel ? elecPanel->findChild<QTableWidget*>(QStringLiteral("mxElectroParamTable")) : nullptr;
+                        auto* searchEdt = elecPanel ? elecPanel->findChild<QLineEdit*>(QStringLiteral("mxElectroParamSearchEdit")) : nullptr;
+
+                        if (elecPanel && paramTbl && searchEdt)
+                        {
+                            const auto& pkg0 = elecPanel->currentPackage();
+                            const int totalParams = pkg0.parameters.size();
+                            const int inPorts = pkg0.inputPorts.size();
+                            const int outPorts = pkg0.outputPorts.size();
+                            int boundCnt = 0;
+                            for (const auto& p : pkg0.parameters)
+                                if (!p.targetBinding.isEmpty()) ++boundCnt;
+
+                            searchEdt->setText(QStringLiteral("K_t"));
+                            pumpEventsMs(40);
+                            const int filteredRows = paramTbl->rowCount();
+                            searchEdt->clear();
+                            pumpEventsMs(40);
+                            const int restoredRows = paramTbl->rowCount();
+
+                            okA2FmuParseAndFilter = (pkg0.fmiVersion == QStringLiteral("2.0")
+                                                     && totalParams == 12
+                                                     && inPorts == 2
+                                                     && outPorts == 3
+                                                     && boundCnt >= 10
+                                                     && filteredRows == 1
+                                                     && restoredRows == 12);
+
+                            // 1) 基线求解标杆算例 17（含 24V 微特电机 + 1:6 两级精密齿轮齿条 + 残余矢量柔体滑台 + 弹簧/衬套隔振）
+                            MotionOcc::NativeMotionInput baseIn;
+                            QString prepErr;
+                            if (prepareBaseNativeMotion(md, rec, 1, baseIn, prepErr))
+                            {
+                                MotionOcc::RigidResult baseRes;
+                                QString solveErr;
+                                const auto stBase = MotionOcc::solveNativeMotion(baseIn, baseRes, solveErr);
+                                auto peakAbsChannel = [](const MotionOcc::RigidResult& r, const QString& srcType, int srcId, const QString& var) {
+                                    double pk = 0.0;
+                                    for (const auto& ch : r.channels)
+                                    {
+                                        if (ch.sourceType == srcType && ch.sourceId == srcId && ch.variable == var)
+                                        {
+                                            const int stride = std::max(1, ch.components);
+                                            for (std::size_t k = 0; k < ch.values.size(); k += std::size_t(stride))
+                                                pk = std::max(pk, std::abs(ch.values[k]));
+                                        }
+                                    }
+                                    return pk;
+                                };
+                                auto spanChannel = [](const MotionOcc::RigidResult& r, const QString& srcType, int srcId, const QString& var) {
+                                    double lo = 1e300, hi = -1e300;
+                                    for (const auto& ch : r.channels)
+                                    {
+                                        if (ch.sourceType == srcType && ch.sourceId == srcId && ch.variable == var)
+                                        {
+                                            const int stride = std::max(1, ch.components);
+                                            for (std::size_t k = 0; k < ch.values.size(); k += std::size_t(stride))
+                                            {
+                                                lo = std::min(lo, ch.values[k]);
+                                                hi = std::max(hi, ch.values[k]);
+                                            }
+                                        }
+                                    }
+                                    return (hi >= lo) ? (hi - lo) : 0.0;
+                                };
+
+                                const double basePeakCur = peakAbsChannel(baseRes, QStringLiteral("electricMotors"), 1, QStringLiteral("Current"));
+                                const double baseStrokeSpan = spanChannel(baseRes, QStringLiteral("sensors"), 1, QStringLiteral("SensorValue"));
+                                const int resVecAdded = baseRes.flexBodies.empty() ? 0 : baseRes.flexBodies.front().modalBasis.residualModeCount;
+
+                                okA1Case17Solve = (stBase == MotionOcc::SolveStatus::Completed
+                                                   && baseRes.frames.size() == 121
+                                                   && resVecAdded > 0
+                                                   && basePeakCur > 0.05
+                                                   && baseStrokeSpan > 5.0);
+
+                                // 写入标杆算例 17 实测核验指标 metrics.json
+                                const QString metricsPath = QDir(case17Dir).filePath(QStringLiteral("metrics.json"));
+                                if (okA1Case17Solve)
+                                {
+                                    QJsonObject mObj;
+                                    mObj.insert(QStringLiteral("caseName"), QStringLiteral("17_微特电机驱动精密齿轮传动刚柔耦合与频域隔振"));
+                                    mObj.insert(QStringLiteral("solvedFrames"), int(baseRes.frames.size()));
+                                    mObj.insert(QStringLiteral("fmuParametersCount"), totalParams);
+                                    mObj.insert(QStringLiteral("fmuBoundTo3DCount"), boundCnt);
+                                    mObj.insert(QStringLiteral("flexTotalModes"), baseRes.flexBodies.empty() ? 0 : int(baseRes.flexBodies.front().modalBasis.frequenciesHz.size()));
+                                    mObj.insert(QStringLiteral("flexResidualModes"), resVecAdded);
+                                    mObj.insert(QStringLiteral("peakMotorCurrentA"), basePeakCur);
+                                    mObj.insert(QStringLiteral("outputCarriageStrokeSpanMm"), baseStrokeSpan);
+                                    QFile mf(metricsPath);
+                                    if (mf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                                    {
+                                        mf.write(QJsonDocument(mObj).toJson(QJsonDocument::Indented));
+                                        mf.close();
+                                    }
+                                }
+
+                                // 2) 在三维面板内直接修改一维 .fmu 参数（电枢电阻 1.15->5.75 Ohm, 速度环比例 0.18->0.03），验证联动求解与重打包导出
+                                QString ovErr;
+                                const bool set1 = elecPanel->setParameterOverrideValue(QStringLiteral("motor.R_a"), QStringLiteral("5.75"), &ovErr);
+                                const bool set2 = elecPanel->setParameterOverrideValue(QStringLiteral("servo.Kp_speed"), QStringLiteral("0.03"), &ovErr);
+
+                                const QString repackedFmu = outDir + QStringLiteral("/repacked_micro_motor_1d.fmu");
+                                QString expErr;
+                                const bool expOk = MotionOneDimModelBridge::exportOneDimModelParameters(
+                                    elecPanel->currentPackage(), case17Fmu, repackedFmu, expErr);
+                                OneDimModelPackage reparsedPkg;
+                                QString reparseErr;
+                                bool roundTripOk = false;
+                                if (expOk && MotionOneDimModelBridge::parseOneDimModelFile(repackedFmu, reparsedPkg, reparseErr))
+                                {
+                                    for (const auto& rp : reparsedPkg.parameters)
+                                    {
+                                        if (rp.name == QStringLiteral("motor.R_a") && std::abs(rp.defaultValue.toDouble() - 5.75) < 1e-6)
+                                            roundTripOk = true;
+                                    }
+                                }
+
+                                MotionOcc::NativeMotionInput modIn;
+                                double modPeakCur = 0.0;
+                                double injectedRa = 0.0, injectedKpSpd = 0.0;
+                                if (set1 && set2 && prepareBaseNativeMotion(md, rec, 1, modIn, prepErr))
+                                {
+                                    injectedRa = modIn.document.entity(QStringLiteral("electricMotors"), 1).value(QStringLiteral("resistance")).toDouble();
+                                    injectedKpSpd = modIn.document.entity(QStringLiteral("inverters"), 1).value(QStringLiteral("kpSpeed")).toDouble();
+                                    MotionOcc::RigidResult modRes;
+                                    if (MotionOcc::solveNativeMotion(modIn, modRes, solveErr) == MotionOcc::SolveStatus::Completed)
+                                    {
+                                        modPeakCur = peakAbsChannel(modRes, QStringLiteral("electricMotors"), 1, QStringLiteral("Current"));
+                                    }
+                                }
+
+                                // 验证写回三维实体接口
+                                const int writtenBack = elecPanel->writeBackOverridesToThreeDimModel();
+                                const double persistedRa = rec.extDoc.entity(QStringLiteral("electricMotors"), 1).value(QStringLiteral("resistance")).toDouble();
+
+                                okA2OverrideAndRepack = (set1 && set2
+                                                         && elecPanel->currentPackage().overriddenCount() == 2
+                                                         && roundTripOk
+                                                         && std::abs(injectedRa - 5.75) < 1e-6
+                                                         && std::abs(injectedKpSpd - 0.03) < 1e-6
+                                                         && std::abs(modPeakCur - basePeakCur) > 1e-3
+                                                         && writtenBack >= 10
+                                                         && std::abs(persistedRa - 5.75) < 1e-6);
+
+                                diag18d = QStringLiteral("fmuParams=%1(映射%2,筛选=%3), case17Frames=%4(残余模态+%5,行程=%6mm), 1D直编Ra=1.15->%7Ω(电流%8->%9A), 重打包FMU=%10, 写回3D=%11%12")
+                                              .arg(totalParams)
+                                              .arg(boundCnt)
+                                              .arg((filteredRows == 1 && restoredRows == 12) ? 1 : 0)
+                                              .arg(baseRes.frames.size())
+                                              .arg(resVecAdded)
+                                              .arg(baseStrokeSpan, 0, 'f', 2)
+                                              .arg(injectedRa, 0, 'f', 2)
+                                              .arg(basePeakCur, 0, 'f', 3)
+                                              .arg(modPeakCur, 0, 'f', 3)
+                                              .arg(roundTripOk ? 1 : 0)
+                                              .arg(writtenBack)
+                                              .arg(solveErr.isEmpty() ? QString() : (QStringLiteral(", err=") + solveErr));
+                            }
+                            else
+                            {
+                                diag18d = QStringLiteral("case17PrepErr: %1").arg(prepErr);
+                            }
+                        }
+                        else
+                        {
+                            diag18d = QStringLiteral("electroImportPanel missing");
+                        }
+                    }
+                }
+                else
+                {
+                    diag18d = QStringLiteral("case17 assets missing: %1").arg(case17Json);
+                }
+            }
+            recordCheck(okA2FmuParseAndFilter && okA1Case17Solve && okA2OverrideAndRepack,
+                        QStringLiteral("18d.一维模型(.fmu)参数三维审查直编与微特电机精密传动标杆算例联动"),
+                        diag18d);
+        }
     } // namespace
 
     void scheduleMotionExeSelfTestIfRequested(
@@ -4905,6 +5614,8 @@ namespace MxMotionExt
                     runTrack5CadImpactSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
                 if (filter == QLatin1String("all") || filter.contains(QLatin1String("track6")) || filter.contains(QLatin1String("mxmres")) || filter.contains(QLatin1String("mxcae")) || filter.contains(QLatin1String("assembly")))
                     runTrack6MxCaeMxmresAssemblySelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("track7")) || filter.contains(QLatin1String("stageb")) || filter.contains(QLatin1String("vib")) || filter.contains(QLatin1String("resvec")))
+                    runTrack7StageBVibrationAndResVecSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
 
                 const QString summary = QStringLiteral("=== MXMOTION SWARM SMOKE SUMMARY (%1): pass=%2 fail=%3 ===")
                                             .arg(filter).arg(passCount).arg(failCount);
@@ -6402,6 +7113,11 @@ namespace MxMotionExt
             // 第十七项：Track 6 轻量.mxcae + TLV分块.mxmres无损恢复与底层装配树升级重绑定核验
             // =========================================================================
             runTrack6MxCaeMxmresAssemblySelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第十八项：Track 7 (Stage B) 残余矢量刚柔模态、频域强迫振动 FRF/模态能量分布与频域减振隔振优化核验
+            // =========================================================================
+            runTrack7StageBVibrationAndResVecSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
 
             // 写出完整测试报告并干净退出
             const QString summary = QStringLiteral("=== MXMOTION EXE SELF-TEST SUMMARY: pass=%1 fail=%2 ===")

@@ -452,6 +452,9 @@ namespace MxMotionExt
         case MxFunctions::Physical_MotionControlInput:
             if (m_controlInputPanel) m_controlInputPanel->onMotionControlInputDataAboutToBeDestroyed(id);
             break;
+        case MxFunctions::Physical_MotionElectroImport:
+            if (m_electroImportPanel) m_electroImportPanel->onMotionElectroImportDataAboutToBeDestroyed(id);
+            break;
         case MxFunctions::Physical_MotionScenario:
             if (m_scenarioPanel) m_scenarioPanel->onMotionScenarioDataAboutToBeDestroyed(id);
             if (m_linearizationPanel)
@@ -1137,6 +1140,8 @@ namespace MxMotionExt
         else if (collection == QLatin1String("sensors")) openEditSensor(id);
         else if (collection == QLatin1String("controllers")) openEditController(id);
         else if (collection == QLatin1String("controlInputs")) openEditControlInput(id);
+        else if (collection == QLatin1String("electroImports")) openElectroImport(id);
+        else if (collection == QLatin1String("electroExports")) openElectroExport(id);
         else if (collection == QLatin1String("scenarios")) openEditScenario(id);
         else openEditExtendedEntity(collection, id);
     }

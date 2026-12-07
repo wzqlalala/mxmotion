@@ -275,7 +275,7 @@ namespace MxMotionExt
             combo->setMinimumWidth(qMin(50, qMax(combo->minimumWidth(), combo->minimumSizeHint().width())));
             fold->addRow(title, combo);
             QObject::connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), fold, [=] {
-                if (id < 0 || (collection == "autoFlexBodies" && key == "interfaceMode"))
+                if (id < 0 || (collection == "autoFlexBodies" && (key == "interfaceMode" || key == "modalAnalysisMode")))
                     return;
                 ModelData::mModelData* liveMd = nullptr;
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
@@ -1608,6 +1608,27 @@ namespace MxMotionExt
                     }
                 }
             }
+            const QString initModalAnalysisFallback = (id < 0 && !panel->property("mxPendingModalAnalysisMode").toString().isEmpty())
+                                                          ? panel->property("mxPendingModalAnalysisMode").toString()
+                                                          : QStringLiteral("NormalModes");
+            auto* analysisMode = addExtChoice(fold, collection, id, QStringLiteral("modalAnalysisMode"), QStringLiteral("分析模式:"),
+                                              {{"常规模态 (Craig-Bampton)", "NormalModes"},
+                                               {"残余矢量模态 (Residual Vector)", "ResidualVector"}},
+                                              initModalAnalysisFallback);
+            analysisMode->setObjectName(QStringLiteral("mxAutoFlexModalAnalysisModeCombo"));
+            if (id < 0)
+            {
+                const QString pendModal = panel->property("mxPendingModalAnalysisMode").toString();
+                if (!pendModal.isEmpty())
+                {
+                    const int pmIdx = analysisMode->findData(pendModal);
+                    if (pmIdx >= 0)
+                    {
+                        const QSignalBlocker bpm(analysisMode);
+                        analysisMode->setCurrentIndex(pmIdx);
+                    }
+                }
+            }
             auto* groupsBtn = new QPushButton(QStringLiteral("设置运动副接口分组…"), fold);
             groupsBtn->setToolTip(QStringLiteral("为连接此柔性体的运动副手动划分独立接口组；留空自动按各副点分组。"));
             styleMotionSecondaryButton(groupsBtn);
@@ -1636,14 +1657,32 @@ namespace MxMotionExt
 
             const auto updateFlexExt = [=] {
                 const bool independent = mode->currentData().toString() == QLatin1String("Independent");
+                const bool useResVec = analysisMode->currentData().toString() == QLatin1String("ResidualVector");
                 panel->setProperty("mxPendingInterfaceMode", mode->currentData().toString());
+                panel->setProperty("mxPendingModalAnalysisMode", analysisMode->currentData().toString());
                 groupsBtn->setVisible(independent);
                 mode->setToolTip(independent
                     ? QStringLiteral("每个接口保留独立的运动与受力。使用与导出 MNF 相同的网格、附着和模态缩减。")
                     : QStringLiteral("所有附着区连接同一个刚性参考体，使用固定接口模态缩减。"));
+                analysisMode->setToolTip(useResVec
+                    ? QStringLiteral("残余矢量模态分析模式：在固定界面主模态基础上增广静力残余柔度矢量模态，补偿高频模态截断引起的局部惯性与连接柔度损失。")
+                    : QStringLiteral("常规模态分析模式：保留固定界面主模态与接口约束模态的标准 Craig-Bampton 缩减基。"));
+                if (id >= 0) {
+                    ModelData::mModelData* liveMd = nullptr;
+                    if (auto* liveRec = currentSyncedRecord(&liveMd)) {
+                        liveRec->inspectedModes.erase(id);
+                        setRecordExtensionFields(liveMd, *liveRec, collection, id,
+                            QJsonObject{{QStringLiteral("interfaceMode"), mode->currentData().toString()},
+                                        {QStringLiteral("modalAnalysisMode"), analysisMode->currentData().toString()}});
+                        emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(liveMd ? liveMd->getModelDataID() : 0);
+                    }
+                }
                 fold->refreshLayout();
             };
             QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
+                updateFlexExt();
+            });
+            QObject::connect(analysisMode, qOverload<int>(&QComboBox::currentIndexChanged), container, [=](int) {
                 updateFlexExt();
             });
             updateFlexExt();

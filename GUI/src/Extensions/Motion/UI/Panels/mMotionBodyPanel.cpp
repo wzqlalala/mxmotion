@@ -3,6 +3,8 @@
 #include "mMotionBodyPanel.h"
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
+#include "MotionModeInspectorDialog.h"
+#include "MotionPanelHub.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "mMotionAutoFlex.h"
@@ -197,6 +199,54 @@ namespace MechMainWindow
         foldSettings->addRow(new PanelLabel("初角速度 Y:"), m_leInitOmegaY);
         foldSettings->addRow(new PanelLabel("初角速度 Z:"), m_leInitOmegaZ);
         m_mainLayout->addWidget(foldSettings);
+
+        // ==================== 4. 刚柔耦合构件切换 ====================
+        FoldSection* foldRigidFlex = new FoldSection("刚柔耦合切换", this);
+        m_lblCouplingStatus = new QLabel(QStringLiteral("当前模式：刚体构件"), this);
+        m_lblCouplingStatus->setWordWrap(true);
+        foldRigidFlex->addRow(new PanelLabel("耦合模式:"), m_lblCouplingStatus);
+
+        auto* rfBtnWrap = new QWidget(foldRigidFlex);
+        auto* rfBtnLay = new QHBoxLayout(rfBtnWrap);
+        rfBtnLay->setContentsMargins(0, 0, 0, 0);
+        rfBtnLay->setSpacing(4);
+        m_btnToggleRigidFlex = new QPushButton(QStringLiteral("切换为柔性体…"), rfBtnWrap);
+        m_btnToggleRigidFlex->setObjectName(QStringLiteral("mxBodyToggleRigidFlexBtn"));
+        MxMotionExt::styleMotionSecondaryButton(m_btnToggleRigidFlex, false);
+        m_btnEditBoundFlex = new QPushButton(QStringLiteral("柔性参数…"), rfBtnWrap);
+        m_btnEditBoundFlex->setObjectName(QStringLiteral("mxBodyEditBoundFlexBtn"));
+        MxMotionExt::styleMotionSecondaryButton(m_btnEditBoundFlex, false);
+        m_btnEditBoundFlex->setVisible(false);
+        rfBtnLay->addWidget(m_btnToggleRigidFlex, 1);
+        rfBtnLay->addWidget(m_btnEditBoundFlex, 1);
+        foldRigidFlex->addRow(rfBtnWrap);
+        m_mainLayout->addWidget(foldRigidFlex);
+
+        connect(m_btnToggleRigidFlex, &QPushButton::clicked, this, [this]() {
+            toggleBodyRigidFlexInteractive();
+        });
+        connect(m_btnEditBoundFlex, &QPushButton::clicked, this, [this]() {
+            if (!m_motionBodyData || !getCVM || !getCVM->getModelData())
+                return;
+            ModelData::mModelData* md = getCVM->getModelData();
+            auto& rec = MxMotionExt::mxMotionRecord(md);
+            MxMotionExt::syncRecordToDocument(md, rec);
+            const int bodyId = m_motionBodyData->getId();
+            for (int fid : rec.autoFlexes.getAllIDs()) {
+                if (mMotionRefMap::get(Physical_MotionAutoFlex, fid, Physical_MotionBody) == bodyId) {
+                    MxMotionExt::MotionPanelHub::instance()->openEditAutoFlex(fid);
+                    return;
+                }
+            }
+            for (const auto& v : rec.extDoc.collection(QStringLiteral("importedMnfBodies"))) {
+                const auto row = v.toObject();
+                if (row.value(QStringLiteral("targetBodyId")).toInt(-1) == bodyId) {
+                    MxMotionExt::MotionPanelHub::instance()->openEditExtendedEntity(
+                        QStringLiteral("importedMnfBodies"), row.value(QStringLiteral("id")).toInt(-1));
+                    return;
+                }
+            }
+        });
 
         m_mainLayout->addStretch();
 
@@ -772,6 +822,164 @@ namespace MechMainWindow
             const QSignalBlocker blockerIxz(m_leIxz); m_leIxz->setExpression(QString::number(inertia[4], 'g', 17));
             const QSignalBlocker blockerIyz(m_leIyz); m_leIyz->setExpression(QString::number(inertia[5], 'g', 17));
         }
+
+        refreshRigidFlexCouplingSection();
+    }
+
+    void mMotionBodyPanel::refreshRigidFlexCouplingSection()
+    {
+        if (!m_lblCouplingStatus || !m_btnToggleRigidFlex || !m_btnEditBoundFlex)
+            return;
+        if (!m_motionBodyData || !getCVM || !getCVM->getModelData()) {
+            m_lblCouplingStatus->setText(QStringLiteral("刚体构件"));
+            m_btnToggleRigidFlex->setText(QStringLiteral("切换为柔性体…"));
+            m_btnToggleRigidFlex->setEnabled(false);
+            m_btnEditBoundFlex->setVisible(false);
+            return;
+        }
+        ModelData::mModelData* md = getCVM->getModelData();
+        auto& rec = MxMotionExt::mxMotionRecord(md);
+        MxMotionExt::syncRecordToDocument(md, rec);
+        const int bodyId = m_motionBodyData->getId();
+        const bool isFixed = m_motionBodyData->getIsFixed();
+
+        int activeAutoFlexId = -1, anyAutoFlexId = -1;
+        QString autoFlexName;
+        for (int fid : rec.autoFlexes.getAllIDs()) {
+            if (mMotionRefMap::get(Physical_MotionAutoFlex, fid, Physical_MotionBody) == bodyId) {
+                if (auto* af = rec.autoFlexes.getData(fid)) {
+                    anyAutoFlexId = fid;
+                    autoFlexName = af->getName();
+                    if (af->isEnabled())
+                        activeAutoFlexId = fid;
+                }
+            }
+        }
+        int activeMnfId = -1, anyMnfId = -1;
+        QString mnfName;
+        for (const auto& v : rec.extDoc.collection(QStringLiteral("importedMnfBodies"))) {
+            const auto row = v.toObject();
+            if (row.value(QStringLiteral("targetBodyId")).toInt(-1) == bodyId) {
+                anyMnfId = row.value(QStringLiteral("id")).toInt(-1);
+                mnfName = row.value(QStringLiteral("name")).toString(QStringLiteral("MNF柔性体"));
+                if (row.value(QStringLiteral("enabled")).toBool(true))
+                    activeMnfId = anyMnfId;
+            }
+        }
+
+        m_btnToggleRigidFlex->setEnabled(!isFixed || activeAutoFlexId >= 0 || activeMnfId >= 0);
+        if (activeAutoFlexId >= 0) {
+            const QString anaMode = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), activeAutoFlexId)
+                                        .value(QStringLiteral("modalAnalysisMode")).toString();
+            const QString modeTag = (anaMode == QLatin1String("ResidualVector"))
+                                        ? QStringLiteral("残余矢量模态")
+                                        : QStringLiteral("常规模态");
+            m_lblCouplingStatus->setText(QStringLiteral("柔性耦合中 (%1 · %2)").arg(autoFlexName, modeTag));
+            m_btnToggleRigidFlex->setText(QStringLiteral("切换为刚体"));
+            m_btnToggleRigidFlex->setToolTip(QStringLiteral("一键停用柔性耦合退回刚体计算（保留全部运动副、载荷及柔性体参数不丢失）"));
+            m_btnEditBoundFlex->setVisible(true);
+        } else if (activeMnfId >= 0) {
+            m_lblCouplingStatus->setText(QStringLiteral("柔性耦合中 (%1 · 外部MNF)").arg(mnfName));
+            m_btnToggleRigidFlex->setText(QStringLiteral("切换为刚体"));
+            m_btnToggleRigidFlex->setToolTip(QStringLiteral("一键停用 MNF 柔性耦合退回刚体计算（保留全部运动副与载荷绑定）"));
+            m_btnEditBoundFlex->setVisible(true);
+        } else if (anyAutoFlexId >= 0 || anyMnfId >= 0) {
+            const QString savedName = (anyAutoFlexId >= 0) ? autoFlexName : mnfName;
+            m_lblCouplingStatus->setText(QStringLiteral("刚体构件（已挂起柔体：%1）").arg(savedName));
+            m_btnToggleRigidFlex->setText(QStringLiteral("切换为柔性体"));
+            m_btnToggleRigidFlex->setToolTip(QStringLiteral("一键恢复已有柔性体参与刚柔耦合计算（原运动副绑定自动复用）"));
+            m_btnEditBoundFlex->setVisible(true);
+        } else {
+            m_lblCouplingStatus->setText(isFixed ? QStringLiteral("固定刚体构件") : QStringLiteral("刚体构件"));
+            m_btnToggleRigidFlex->setText(QStringLiteral("切换为柔性体…"));
+            m_btnToggleRigidFlex->setToolTip(QStringLiteral("为当前运动体配置自动柔性体（保留既有运动副、驱动和力元连接）"));
+            m_btnEditBoundFlex->setVisible(false);
+        }
+    }
+
+    void mMotionBodyPanel::toggleBodyRigidFlexInteractive()
+    {
+        if (!m_motionBodyData || !getCVM || !getCVM->getModelData())
+            return;
+        ModelData::mModelData* md = getCVM->getModelData();
+        auto& rec = MxMotionExt::mxMotionRecord(md);
+        MxMotionExt::syncRecordToDocument(md, rec);
+        const int bodyId = m_motionBodyData->getId();
+
+        int activeAutoFlexId = -1, anyAutoFlexId = -1;
+        for (int fid : rec.autoFlexes.getAllIDs()) {
+            if (mMotionRefMap::get(Physical_MotionAutoFlex, fid, Physical_MotionBody) == bodyId) {
+                anyAutoFlexId = fid;
+                if (auto* af = rec.autoFlexes.getData(fid); af && af->isEnabled())
+                    activeAutoFlexId = fid;
+            }
+        }
+        int activeMnfId = -1, anyMnfId = -1;
+        for (const auto& v : rec.extDoc.collection(QStringLiteral("importedMnfBodies"))) {
+            const auto row = v.toObject();
+            if (row.value(QStringLiteral("targetBodyId")).toInt(-1) == bodyId) {
+                anyMnfId = row.value(QStringLiteral("id")).toInt(-1);
+                if (row.value(QStringLiteral("enabled")).toBool(true))
+                    activeMnfId = anyMnfId;
+            }
+        }
+
+        if (activeAutoFlexId >= 0) {
+            if (auto* af = rec.autoFlexes.getData(activeAutoFlexId)) {
+                af->setEnabled(false);
+                MxMotionExt::syncRecordToDocument(md, rec);
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, activeAutoFlexId);
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("构件“%1”已切换为刚体模式（柔性体配置已保留，可随时一键切回）。").arg(m_motionBodyData->getName()));
+            }
+            refreshRigidFlexCouplingSection();
+            return;
+        }
+        if (activeMnfId >= 0) {
+            QJsonObject row = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), activeMnfId);
+            if (!row.isEmpty()) {
+                row.insert(QStringLiteral("enabled"), false);
+                MxMotionExt::upsertExtendedEntity(md, rec, QStringLiteral("importedMnfBodies"), row);
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
+                    QStringLiteral("importedMnfBodies"), activeMnfId, false);
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("构件“%1”已切换为刚体模式（MNF 柔性绑定已保留，可随时一键切回）。").arg(m_motionBodyData->getName()));
+            }
+            refreshRigidFlexCouplingSection();
+            return;
+        }
+        if (m_motionBodyData->getIsFixed())
+            return;
+
+        if (anyAutoFlexId >= 0) {
+            if (auto* af = rec.autoFlexes.getData(anyAutoFlexId)) {
+                af->setEnabled(true);
+                MxMotionExt::enforceBodyFlexMutualExclusion(md, rec, bodyId, /*useImportedMnf=*/false, anyAutoFlexId);
+                MxMotionExt::syncRecordToDocument(md, rec);
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, anyAutoFlexId);
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("构件“%1”已切换为柔性耦合模式。").arg(m_motionBodyData->getName()));
+            }
+            refreshRigidFlexCouplingSection();
+            return;
+        }
+        if (anyMnfId >= 0) {
+            QJsonObject row = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), anyMnfId);
+            if (!row.isEmpty()) {
+                row.insert(QStringLiteral("enabled"), true);
+                MxMotionExt::upsertExtendedEntity(md, rec, QStringLiteral("importedMnfBodies"), row);
+                MxMotionExt::enforceBodyFlexMutualExclusion(md, rec, bodyId, /*useImportedMnf=*/true, anyMnfId);
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
+                    QStringLiteral("importedMnfBodies"), anyMnfId, false);
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    QStringLiteral("构件“%1”已切换为 MNF 柔性耦合模式。").arg(m_motionBodyData->getName()));
+            }
+            refreshRigidFlexCouplingSection();
+            return;
+        }
+
+        // 尚无柔性体定义：直接跳转到自动柔性体面板并预选中当前运动体
+        MxMotionExt::MotionPanelHub::instance()->openNewAutoFlex(bodyId);
     }
 
     void mMotionBodyPanel::connectSig()

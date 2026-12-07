@@ -157,6 +157,17 @@ namespace MechMainWindow
         QDoubleSpinBox* m_spbMaxStroke = nullptr;
         QDoubleSpinBox* m_spbMinEffortMargin = nullptr;
 
+        FoldSection* m_foldVibration = nullptr;
+        QComboBox* m_cmbVibOpMode = nullptr;
+        QComboBox* m_cmbVibInput = nullptr;
+        QComboBox* m_cmbVibOutput = nullptr;
+        QDoubleSpinBox* m_spbVibFreqMin = nullptr;
+        QDoubleSpinBox* m_spbVibFreqMax = nullptr;
+        QDoubleSpinBox* m_spbMaxPeakDb = nullptr;
+        QDoubleSpinBox* m_spbTargetExcFreq = nullptr;
+        QDoubleSpinBox* m_spbMinFreqSep = nullptr;
+        QDoubleSpinBox* m_spbWeightVib = nullptr;
+
         // Page 2: 试验设计 (DOE)
         QComboBox* m_cmbDoeMethod = nullptr;
         QSpinBox* m_spbDoeSamples = nullptr;

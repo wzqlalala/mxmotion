@@ -7,9 +7,11 @@
 #include "motion/functions/Function_Const.h"
 #include "motion/functions/Function_Expr.h"
 #include "motion/functions/Function_Table.h"
+#include "motion/modal/ModalAssembly.h"
 #include "motion/modal/StateSpaceAnalysis.h"
 #include "motion/physics/ElectricDrive.h"
 #include "motion/physics/ElectricMotor.h"
+#include "motion/physics/FlexBodyAuxRef.h"
 #include "motion/physics/HydraulicCircuit.h"
 #include "motion/physics/HydraulicCylinder.h"
 #include "motion/physics/HydraulicMotor.h"
@@ -1885,6 +1887,7 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
                 continue;
             }
             inputHooks.push_back(hook);
+            outResult.inputKeys.append(spec.key);
             outResult.inputNames.append(spec.label);
             outResult.inputUnits.append(spec.unit);
         }
@@ -1896,6 +1899,7 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
 
         const int ny = chosenOutputs.size();
         for (const auto& outSpec : chosenOutputs) {
+            outResult.outputKeys.append(outSpec.key);
             outResult.outputNames.append(outSpec.label);
             outResult.outputUnits.append(outSpec.unit);
         }
@@ -2287,6 +2291,387 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
             rawModes.push_back(std::move(mode));
         }
 
+        // ---------------- 7b. Modal Energy Distribution Across Rigid/Flex/Spring/Bushing Components ----------------
+        {
+            system.StateScatter(X0, V0, t0, true);
+            system.prepareStaticDescriptor();
+            system.ConstraintsLoadJacobians();
+
+            motion::MotionSparseMatrix mSparse, kSparse, rSparse;
+            system.GetMassMatrix(&mSparse);
+            system.GetStiffnessMatrix(&kSparse);
+            system.GetDampingMatrix(&rSparse);
+            const Eigen::MatrixXd Mfull(mSparse);
+            const Eigen::MatrixXd Kfull(kSparse);
+            const Eigen::MatrixXd Rfull(rSparse);
+            const bool hasM = (Mfull.rows() == nv && Mfull.cols() == nv);
+            const bool hasK = (Kfull.rows() == nv && Kfull.cols() == nv);
+            const bool hasR = (Rfull.rows() == nv && Rfull.cols() == nv);
+
+            Eigen::MatrixXd Mred = Eigen::MatrixXd::Zero(nInd, nInd);
+            Eigen::MatrixXd Keff = Eigen::MatrixXd::Zero(nInd, nInd);
+            Eigen::MatrixXd Reff = Eigen::MatrixXd::Zero(nInd, nInd);
+            if (hasM && nInd > 0) {
+                Eigen::MatrixXd Mmech = Eigen::MatrixXd::Zero(nMech, nMech);
+                for (int r = 0; r < nMech; ++r) {
+                    const int ir = mechIndices[static_cast<std::size_t>(r)];
+                    for (int c = 0; c < nMech; ++c)
+                        Mmech(r, c) = Mfull(ir, mechIndices[static_cast<std::size_t>(c)]);
+                }
+                Mred = N.transpose() * Mmech * N;
+                const Eigen::MatrixXd Avq = outResult.A.block(nInd, 0, nInd, nInd);
+                const Eigen::MatrixXd Avv = outResult.A.block(nInd, nInd, nInd, nInd);
+                const Eigen::MatrixXd rawK = -Mred * Avq;
+                const Eigen::MatrixXd rawR = -Mred * Avv;
+                Keff = 0.5 * (rawK + rawK.transpose());
+                Reff = 0.5 * (rawR + rawR.transpose());
+            }
+
+            const auto findMarkerAny = [&](const std::string& mId) -> std::shared_ptr<motion::MotionMarker> {
+                auto mk = system.SearchMarker(mId.c_str());
+                if (mk)
+                    return mk;
+                for (const auto& b : system.nativeBodies) {
+                    if (!b.second)
+                        continue;
+                    for (const auto& cand : b.second->GetMarkerList())
+                        if (cand && cand->GetNameString() == mId)
+                            return cand;
+                }
+                if (runtime.flex) {
+                    for (const auto& fr : *runtime.flex) {
+                        if (!fr.importedBody)
+                            continue;
+                        for (const auto& cand : fr.importedBody->GetMarkerList())
+                            if (cand && cand->GetNameString() == mId)
+                                return cand;
+                    }
+                }
+                return nullptr;
+            };
+
+            const auto evalMarkerVariation = [&](const motion::MotionMarker* mk,
+                                                 const Eigen::VectorXcd& vecFull,
+                                                 Eigen::Vector3cd& outTrans,
+                                                 Eigen::Vector3cd& outRotWorld) {
+                outTrans.setZero();
+                outRotWorld.setZero();
+                if (!mk)
+                    return;
+                auto* b = const_cast<motion::MotionMarker*>(mk)->GetBody();
+                if (!b || !b->Variables().IsActive())
+                    return;
+                const int off = static_cast<int>(b->GetOffset_w());
+                if (off >= 0 && off + 6 <= vecFull.size()) {
+                    const Eigen::Matrix3d Rb = b->GetA();
+                    const Eigen::Vector3cd dPos = vecFull.segment<3>(off);
+                    const Eigen::Vector3cd dRotLoc = vecFull.segment<3>(off + 3);
+                    const Eigen::Vector3cd dRotW = Rb * dRotLoc;
+                    const Eigen::Vector3d arm = (mk->GetAbsCoord().pos - b->GetCoord().pos).eigen();
+                    outRotWorld = dRotW;
+                    outTrans = dPos + Eigen::Vector3cd(
+                        dRotW.y() * arm.z() - dRotW.z() * arm.y(),
+                        dRotW.z() * arm.x() - dRotW.x() * arm.z(),
+                        dRotW.x() * arm.y() - dRotW.y() * arm.x());
+                }
+                if (const auto* fb = dynamic_cast<const motion::MotionFlexBodyAuxRef*>(b)) {
+                    const int nMod = const_cast<motion::MotionFlexBodyAuxRef*>(fb)->GetDOF_w() - 6;
+                    Eigen::MatrixXd Jpos, Jrot;
+                    if (nMod > 0 && off + 6 + nMod <= vecFull.size() && fb->GetModalMarkerJacobian(mk, Jpos, Jrot)) {
+                        const Eigen::VectorXcd qMod = vecFull.segment(off + 6, nMod);
+                        if (Jpos.rows() == 3 && Jpos.cols() == nMod)
+                            outTrans += Jpos.cast<std::complex<double>>() * qMod;
+                        if (Jrot.rows() == 3 && Jrot.cols() == nMod)
+                            outRotWorld += Jrot.cast<std::complex<double>>() * qMod;
+                    }
+                }
+            };
+
+            const auto quadHermitian = [](const Eigen::MatrixXd& blk, const Eigen::VectorXcd& v) -> double {
+                if (blk.rows() == 0 || blk.rows() != blk.cols() || blk.rows() != v.size())
+                    return 0.0;
+                const std::complex<double> val = v.adjoint() * (blk.cast<std::complex<double>>() * v);
+                return std::max(0.0, 0.5 * val.real());
+            };
+
+            struct RawEnergyRow {
+                QString name;
+                QString category;
+                double ke = 0.0;
+                double se = 0.0;
+                double de = 0.0;
+            };
+
+            const int nRawEig = static_cast<int>(outResult.rawEigenvalues.size());
+            for (auto& mode : rawModes) {
+                int bestCol = -1;
+                double bestDist = std::numeric_limits<double>::infinity();
+                for (int c = 0; c < nRawEig && c < eigRes.rightEigenvectors.cols(); ++c) {
+                    const auto& ev = outResult.rawEigenvalues[static_cast<std::size_t>(c)];
+                    const double dist = std::abs(ev.real() - mode.realPart)
+                                      + std::abs(std::abs(ev.imag()) - mode.imagPart);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        bestCol = c;
+                    }
+                }
+                if (bestCol < 0 || eigRes.rightEigenvectors.rows() != nx)
+                    continue;
+
+                const Eigen::VectorXcd psi = eigRes.rightEigenvectors.col(bestCol);
+                Eigen::VectorXcd eta = (nInd > 0) ? Eigen::VectorXcd(psi.head(nInd)) : Eigen::VectorXcd();
+                Eigen::VectorXcd etaDot = (nInd > 0) ? Eigen::VectorXcd(psi.segment(nInd, nInd)) : Eigen::VectorXcd();
+                const std::complex<double> lambdaEv = outResult.rawEigenvalues[static_cast<std::size_t>(bestCol)];
+                if (nInd > 0 && etaDot.norm() <= 1e-14 * std::max(1.0, eta.norm()) && std::abs(lambdaEv) > 1e-9)
+                    etaDot = lambdaEv * eta;
+
+                Eigen::VectorXcd qFull = Eigen::VectorXcd::Zero(nv);
+                Eigen::VectorXcd vFull = Eigen::VectorXcd::Zero(nv);
+                if (nInd > 0) {
+                    const Eigen::VectorXcd qMech = N.cast<std::complex<double>>() * eta;
+                    const Eigen::VectorXcd vMech = N.cast<std::complex<double>>() * etaDot;
+                    for (int k = 0; k < nMech; ++k) {
+                        const int idx = mechIndices[static_cast<std::size_t>(k)];
+                        qFull(idx) = qMech(k);
+                        vFull(idx) = vMech(k);
+                    }
+                }
+
+                std::vector<RawEnergyRow> rows;
+                std::vector<bool> dofClaimed(static_cast<std::size_t>(nv), false);
+                std::set<int> flexOwnedBodies;
+
+                // 1. Flexible bodies (Independent MNF/AutoFlex & SharedBody AutoFlex)
+                if (runtime.flex) {
+                    for (const auto& fr : *runtime.flex) {
+                        QString flexName;
+                        const auto afObj = doc.entity(QStringLiteral("autoFlexBodies"), fr.id);
+                        if (!afObj.isEmpty() && afObj.value("bodyId").toInt(-1) == fr.bodyId)
+                            flexName = afObj.value("name").toString().trimmed();
+                        if (flexName.isEmpty()) {
+                            const auto mnfObj = doc.entity(QStringLiteral("importedMnfBodies"), fr.id);
+                            if (!mnfObj.isEmpty())
+                                flexName = mnfObj.value("name").toString().trimmed();
+                        }
+                        if (flexName.isEmpty())
+                            flexName = entityDisplayName(doc, QStringLiteral("bodies"), fr.bodyId, QStringLiteral("柔性体"));
+
+                        if (fr.importedBody && fr.importedBody->IsActive()) {
+                            flexOwnedBodies.insert(fr.bodyId);
+                            const int off = static_cast<int>(fr.importedBody->GetOffset_w());
+                            const int ndof = static_cast<int>(fr.importedBody->GetDOF_w());
+                            if (off >= 0 && ndof > 0 && off + ndof <= nv) {
+                                for (int d = 0; d < ndof; ++d)
+                                    dofClaimed[static_cast<std::size_t>(off + d)] = true;
+                                RawEnergyRow r;
+                                r.name = flexName;
+                                r.category = QStringLiteral("柔性体");
+                                if (hasM)
+                                    r.ke = quadHermitian(Mfull.block(off, off, ndof, ndof), vFull.segment(off, ndof));
+                                if (hasK)
+                                    r.se = quadHermitian(Kfull.block(off, off, ndof, ndof), qFull.segment(off, ndof));
+                                if (hasR)
+                                    r.de = quadHermitian(Rfull.block(off, off, ndof, ndof), vFull.segment(off, ndof));
+                                rows.push_back(std::move(r));
+                            }
+                        } else if (fr.result.assembly && fr.result.assembly->IsActive()) {
+                            const int off = static_cast<int>(fr.result.assembly->GetOffset_w());
+                            const int ndof = static_cast<int>(fr.result.assembly->GetDOF_w());
+                            if (off >= 0 && ndof > 0 && off + ndof <= nv) {
+                                for (int d = 0; d < ndof; ++d)
+                                    dofClaimed[static_cast<std::size_t>(off + d)] = true;
+                                RawEnergyRow r;
+                                r.name = flexName;
+                                r.category = QStringLiteral("柔性体");
+                                if (hasM)
+                                    r.ke = quadHermitian(Mfull.block(off, off, ndof, ndof), vFull.segment(off, ndof));
+                                if (hasK)
+                                    r.se = quadHermitian(Kfull.block(off, off, ndof, ndof), qFull.segment(off, ndof));
+                                if (hasR)
+                                    r.de = quadHermitian(Rfull.block(off, off, ndof, ndof), vFull.segment(off, ndof));
+                                rows.push_back(std::move(r));
+                            }
+                        }
+                    }
+                }
+
+                // 2. Rigid bodies
+                for (const auto& kv : system.nativeBodies) {
+                    if (!kv.second || !kv.second->Variables().IsActive() || flexOwnedBodies.count(kv.first))
+                        continue;
+                    const int off = static_cast<int>(kv.second->GetOffset_w());
+                    if (off < 0 || off + 6 > nv || dofClaimed[static_cast<std::size_t>(off)])
+                        continue;
+                    for (int d = 0; d < 6; ++d)
+                        dofClaimed[static_cast<std::size_t>(off + d)] = true;
+                    RawEnergyRow r;
+                    r.name = entityDisplayName(doc, QStringLiteral("bodies"), kv.first, QStringLiteral("运动体"));
+                    r.category = QStringLiteral("刚体");
+                    if (hasM)
+                        r.ke = quadHermitian(Mfull.block(off, off, 6, 6), vFull.segment<6>(off));
+                    rows.push_back(std::move(r));
+                }
+
+                // 3. Springs / dampers
+                for (const auto& sv : doc.collection("springs")) {
+                    const auto o = sv.toObject();
+                    if (!o.value("enabled").toBool(true))
+                        continue;
+                    const int sid = o.value("id").toInt(-1);
+                    const std::string skey = std::to_string(sid);
+                    auto sit = system.springs_map.find(skey);
+                    if (sit == system.springs_map.end())
+                        continue;
+                    const auto& sp = sit->second;
+                    const auto ma = findMarkerAny(sp.marker_I);
+                    const auto mb = findMarkerAny(sp.marker_J);
+                    if (!ma || !mb)
+                        continue;
+
+                    Eigen::Vector3cd dqI, dthI, dqJ, dthJ;
+                    Eigen::Vector3cd dvI, dwI, dvJ, dwJ;
+                    evalMarkerVariation(ma.get(), qFull, dqI, dthI);
+                    evalMarkerVariation(mb.get(), qFull, dqJ, dthJ);
+                    evalMarkerVariation(ma.get(), vFull, dvI, dwI);
+                    evalMarkerVariation(mb.get(), vFull, dvJ, dwJ);
+
+                    RawEnergyRow r;
+                    r.name = entityDisplayName(doc, QStringLiteral("springs"), sid, QStringLiteral("弹簧"));
+                    r.category = QStringLiteral("弹簧阻尼");
+                    if (sp.dof_type == "TORSION") {
+                        const Eigen::Vector3d ax = ma->GetAbsCoord().rot.GetZaxis().eigen().normalized();
+                        const std::complex<double> dTheta = ax.cast<std::complex<double>>().dot(dthI - dthJ);
+                        const std::complex<double> dOmega = ax.cast<std::complex<double>>().dot(dwI - dwJ);
+                        r.se = 0.5 * std::max(0.0, sp.k) * std::norm(dTheta);
+                        r.de = 0.5 * std::max(0.0, sp.c_linear) * std::norm(dOmega);
+                    } else {
+                        Eigen::Vector3d dir = (ma->GetAbsCoord().pos - mb->GetAbsCoord().pos).eigen();
+                        if (dir.norm() > 1e-9)
+                            dir.normalize();
+                        else
+                            dir = ma->GetAbsCoord().rot.GetZaxis().eigen().normalized();
+                        const std::complex<double> dL = dir.cast<std::complex<double>>().dot(dqI - dqJ);
+                        const std::complex<double> dLdot = dir.cast<std::complex<double>>().dot(dvI - dvJ);
+                        r.se = 0.5 * std::max(0.0, sp.k) * std::norm(dL);
+                        r.de = 0.5 * std::max(0.0, sp.c_linear) * std::norm(dLdot);
+                    }
+                    rows.push_back(std::move(r));
+                }
+
+                // 4. 6-DOF Bushings (stored in vectorForces with loadType == "Bushing")
+                for (const auto& fv : doc.collection("vectorForces")) {
+                    const auto o = fv.toObject();
+                    if (!o.value("enabled").toBool(true) || o.value("loadType").toString() != QLatin1String("Bushing"))
+                        continue;
+                    const int bid = o.value("id").toInt(-1);
+                    const std::string bkey = std::to_string(bid);
+                    auto bit = system.bushings_map.find(bkey);
+                    if (bit == system.bushings_map.end())
+                        continue;
+                    const auto& bu = bit->second;
+                    const auto ma = findMarkerAny(bu.marker_I);
+                    const auto mb = findMarkerAny(bu.marker_J);
+                    if (!ma || !mb)
+                        continue;
+
+                    Eigen::Vector3cd dqI, dthI, dqJ, dthJ;
+                    Eigen::Vector3cd dvI, dwI, dvJ, dwJ;
+                    evalMarkerVariation(ma.get(), qFull, dqI, dthI);
+                    evalMarkerVariation(mb.get(), qFull, dqJ, dthJ);
+                    evalMarkerVariation(ma.get(), vFull, dvI, dwI);
+                    evalMarkerVariation(mb.get(), vFull, dvJ, dwJ);
+
+                    const Eigen::Matrix3d Rj = motion::MotionMatrix33<>(mb->GetAbsCoord().rot);
+                    const Eigen::Vector3cd duLoc = Rj.transpose().cast<std::complex<double>>() * (dqI - dqJ);
+                    const Eigen::Vector3cd dthLoc = Rj.transpose().cast<std::complex<double>>() * (dthI - dthJ);
+                    const Eigen::Vector3cd dvLoc = Rj.transpose().cast<std::complex<double>>() * (dvI - dvJ);
+                    const Eigen::Vector3cd dwLoc = Rj.transpose().cast<std::complex<double>>() * (dwI - dwJ);
+
+                    RawEnergyRow r;
+                    r.name = entityDisplayName(doc, QStringLiteral("vectorForces"), bid, QStringLiteral("衬套"));
+                    r.category = QStringLiteral("衬套");
+                    for (int d = 0; d < 3; ++d) {
+                        r.se += 0.5 * std::max(0.0, bu.K[d]) * std::norm(duLoc(d))
+                              + 0.5 * std::max(0.0, bu.K[3 + d]) * std::norm(dthLoc(d));
+                        r.de += 0.5 * std::max(0.0, bu.C[d]) * std::norm(dvLoc(d))
+                              + 0.5 * std::max(0.0, bu.C[3 + d]) * std::norm(dwLoc(d));
+                    }
+                    rows.push_back(std::move(r));
+                }
+
+                // 5. Effective field / servo / hydraulic / gravitational restoring & dissipative remainder
+                double sumKE = 0.0, sumSE = 0.0, sumDE = 0.0;
+                for (const auto& r : rows) {
+                    sumKE += r.ke;
+                    sumSE += r.se;
+                    sumDE += r.de;
+                }
+                if (nInd > 0) {
+                    const double uEff = quadHermitian(Keff, eta);
+                    const double dEff = quadHermitian(Reff, etaDot);
+                    const double remSE = (uEff > sumSE * 1.001 + 1e-14) ? (uEff - sumSE) : 0.0;
+                    const double remDE = (dEff > sumDE * 1.001 + 1e-14) ? (dEff - sumDE) : 0.0;
+                    if (remSE > 0.0 || remDE > 0.0) {
+                        RawEnergyRow r;
+                        r.name = QStringLiteral("重力/伺服/液电耦合场");
+                        r.category = QStringLiteral("等效耦合场");
+                        r.se = remSE;
+                        r.de = remDE;
+                        sumSE += remSE;
+                        sumDE += remDE;
+                        rows.push_back(std::move(r));
+                    }
+                }
+
+                // 6. Pure 1D electrical/hydraulic/PID modes (no mechanical motion)
+                if (sumKE <= 1e-18 && sumSE <= 1e-18 && sumDE <= 1e-18 && (n1D + nPid) > 0 &&
+                    eigRes.participationMatrix.rows() == nx && bestCol < eigRes.participationMatrix.cols()) {
+                    for (int sIdx = 2 * nInd; sIdx < nx; ++sIdx) {
+                        const double pVal = std::max(0.0, eigRes.participationMatrix(sIdx, bestCol));
+                        if (pVal <= 1e-6)
+                            continue;
+                        RawEnergyRow r;
+                        r.name = (sIdx < outResult.stateNames.size()) ? outResult.stateNames[sIdx] : QStringLiteral("一阶状态%1").arg(sIdx + 1);
+                        r.category = QStringLiteral("机电液一阶");
+                        r.de = pVal;
+                        sumDE += pVal;
+                        rows.push_back(std::move(r));
+                    }
+                }
+
+                QVector<ModalEnergyComponent> breakdown;
+                breakdown.reserve(static_cast<int>(rows.size()));
+                for (const auto& r : rows) {
+                    ModalEnergyComponent comp;
+                    comp.componentName = r.name;
+                    comp.category = r.category;
+                    comp.kineticEnergyPct = (sumKE > 1e-18) ? (100.0 * r.ke / sumKE) : 0.0;
+                    comp.strainEnergyPct = (sumSE > 1e-18) ? (100.0 * r.se / sumSE) : 0.0;
+                    comp.dampingEnergyPct = (sumDE > 1e-18) ? (100.0 * r.de / sumDE) : 0.0;
+                    if (comp.kineticEnergyPct >= 0.01 || comp.strainEnergyPct >= 0.01 || comp.dampingEnergyPct >= 0.01)
+                        breakdown.push_back(std::move(comp));
+                }
+
+                std::sort(breakdown.begin(), breakdown.end(), [](const ModalEnergyComponent& a, const ModalEnergyComponent& b) {
+                    const double sa = a.kineticEnergyPct + a.strainEnergyPct + 0.5 * a.dampingEnergyPct;
+                    const double sb = b.kineticEnergyPct + b.strainEnergyPct + 0.5 * b.dampingEnergyPct;
+                    return sa > sb;
+                });
+
+                for (const auto& comp : breakdown) {
+                    if (comp.kineticEnergyPct > mode.dominantKineticPct) {
+                        mode.dominantKineticPct = comp.kineticEnergyPct;
+                        mode.dominantKineticComponent = comp.componentName;
+                    }
+                    if (comp.strainEnergyPct > mode.dominantStrainPct) {
+                        mode.dominantStrainPct = comp.strainEnergyPct;
+                        mode.dominantStrainComponent = comp.componentName;
+                    }
+                }
+                mode.energyBreakdown = std::move(breakdown);
+            }
+        }
+
         outResult.modes = std::move(rawModes);
         outResult.valid = true;
         outResult.diagnostics.append(
@@ -2396,6 +2781,21 @@ QJsonObject LinearizedStateSpaceResult::toJsonObject() const
         mo.insert(QStringLiteral("dominantStateName"), m.dominantStateName);
         mo.insert(QStringLiteral("participationPct"), m.participationPct);
         mo.insert(QStringLiteral("stabilityStatus"), m.stabilityStatus);
+        mo.insert(QStringLiteral("dominantKineticComponent"), m.dominantKineticComponent);
+        mo.insert(QStringLiteral("dominantKineticPct"), m.dominantKineticPct);
+        mo.insert(QStringLiteral("dominantStrainComponent"), m.dominantStrainComponent);
+        mo.insert(QStringLiteral("dominantStrainPct"), m.dominantStrainPct);
+        QJsonArray ebArr;
+        for (const auto& eb : m.energyBreakdown) {
+            QJsonObject eo;
+            eo.insert(QStringLiteral("componentName"), eb.componentName);
+            eo.insert(QStringLiteral("category"), eb.category);
+            eo.insert(QStringLiteral("kineticEnergyPct"), eb.kineticEnergyPct);
+            eo.insert(QStringLiteral("strainEnergyPct"), eb.strainEnergyPct);
+            eo.insert(QStringLiteral("dampingEnergyPct"), eb.dampingEnergyPct);
+            ebArr.append(eo);
+        }
+        mo.insert(QStringLiteral("energyBreakdown"), ebArr);
         modesArr.append(mo);
     }
     for (const auto& d : diagnostics)
@@ -2465,7 +2865,7 @@ bool LinearizedStateSpaceResult::exportToCsv(const QString& filePath, QString& e
         << QStringLiteral(",输出维数 ny,") << C.rows() << QStringLiteral("\n\n");
 
     out << QStringLiteral("[系统复模态特征表]\n");
-    out << QStringLiteral("阶次,模态类型,特征值实部 (1/s),特征值虚部 (rad/s),有阻尼频率 (Hz),无阻尼频率 (Hz),阻尼比 (%),时间常数 (s),主导状态,参与因子 (%),稳定性\n");
+    out << QStringLiteral("阶次,模态类型,特征值实部 (1/s),特征值虚部 (rad/s),有阻尼频率 (Hz),无阻尼频率 (Hz),阻尼比 (%),时间常数 (s),主导状态,参与因子 (%),主导动能构件,动能占比 (%),主导应变能构件,应变能占比 (%),稳定性\n");
     for (const auto& m : modes) {
         out << m.modeIndex << QStringLiteral(",")
             << (m.isComplexPair ? QStringLiteral("振荡共轭对") : QStringLiteral("实根模态")) << QStringLiteral(",")
@@ -2477,7 +2877,26 @@ bool LinearizedStateSpaceResult::exportToCsv(const QString& filePath, QString& e
             << QString::number(m.timeConstantSec, 'g', 12) << QStringLiteral(",")
             << escapeCsvCell(m.dominantStateName) << QStringLiteral(",")
             << QString::number(m.participationPct, 'g', 8) << QStringLiteral(",")
+            << escapeCsvCell(m.dominantKineticComponent) << QStringLiteral(",")
+            << QString::number(m.dominantKineticPct, 'g', 6) << QStringLiteral(",")
+            << escapeCsvCell(m.dominantStrainComponent) << QStringLiteral(",")
+            << QString::number(m.dominantStrainPct, 'g', 6) << QStringLiteral(",")
             << m.stabilityStatus << QStringLiteral("\n");
+    }
+    out << QStringLiteral("\n");
+
+    out << QStringLiteral("[系统模态能量分布表]\n");
+    out << QStringLiteral("模态阶次,无阻尼频率 (Hz),构件/元件名称,类别,动能占比 (%),应变能占比 (%),耗散能占比 (%)\n");
+    for (const auto& m : modes) {
+        for (const auto& eb : m.energyBreakdown) {
+            out << m.modeIndex << QStringLiteral(",")
+                << QString::number(m.undampedFreqHz, 'g', 10) << QStringLiteral(",")
+                << escapeCsvCell(eb.componentName) << QStringLiteral(",")
+                << escapeCsvCell(eb.category) << QStringLiteral(",")
+                << QString::number(eb.kineticEnergyPct, 'f', 3) << QStringLiteral(",")
+                << QString::number(eb.strainEnergyPct, 'f', 3) << QStringLiteral(",")
+                << QString::number(eb.dampingEnergyPct, 'f', 3) << QStringLiteral("\n");
+        }
     }
     out << QStringLiteral("\n");
 
@@ -2594,6 +3013,235 @@ bool LinearizedStateSpaceResult::exportToMatlabScript(const QString& filePath, Q
     out << "eigenvalues = eig(A);\n";
 
     file.close();
+    error.clear();
+    return true;
+}
+
+const FrequencyChannelMetrics* FrequencyResponseResult::findMetrics(int inputIdx, int outputIdx) const
+{
+    for (const auto& m : channelMetrics) {
+        if (m.inputIndex == inputIdx && m.outputIndex == outputIdx)
+            return &m;
+    }
+    return nullptr;
+}
+
+bool FrequencyResponseResult::exportToCsv(const QString& filePath, QString& error) const
+{
+    if (!valid || frequenciesHz.empty() || H.size() != frequenciesHz.size()) {
+        error = QStringLiteral("尚无有效的频域强迫振动响应结果可供导出。");
+        return false;
+    }
+    QDir().mkpath(QFileInfo(filePath).absolutePath());
+    QFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        error = QStringLiteral("无法写入频响 CSV 文件：%1").arg(filePath);
+        return false;
+    }
+    file.write("\xEF\xBB\xBF", 3);
+    QTextStream out(&file);
+    out.setCodec("UTF-8");
+
+    const int ny = static_cast<int>(H.front().rows());
+    const int nu = static_cast<int>(H.front().cols());
+
+    out << QStringLiteral("# MxMotion 多工作状态频域强迫振动频响 (FRF) 分析报告\n");
+    out << QStringLiteral("工作点工况,") << escapeCsvCell(operatingLabel)
+        << QStringLiteral(",工作点时间 (s),") << QString::number(operatingTimeSec, 'g', 12)
+        << QStringLiteral(",简谐激励幅值 U0,") << QString::number(excitationAmplitude, 'g', 12)
+        << QStringLiteral(",频点数,") << frequenciesHz.size() << QStringLiteral("\n\n");
+
+    out << QStringLiteral("[通道峰值与隔振特征指标]\n");
+    out << QStringLiteral("激励输入通道,响应输出通道,准静态增益 (dB),共振峰频率 (Hz),峰值传递率 (线性),峰值增益 (dB),峰值强迫响应幅值,频带RMS增益,0dB隔振起始频率 (Hz)\n");
+    for (const auto& m : channelMetrics) {
+        const QString uName = (m.inputIndex >= 0 && m.inputIndex < inputNames.size()) ? inputNames[m.inputIndex] : QStringLiteral("u%1").arg(m.inputIndex + 1);
+        const QString yName = (m.outputIndex >= 0 && m.outputIndex < outputNames.size()) ? outputNames[m.outputIndex] : QStringLiteral("y%1").arg(m.outputIndex + 1);
+        out << escapeCsvCell(uName) << QStringLiteral(",")
+            << escapeCsvCell(yName) << QStringLiteral(",")
+            << QString::number(m.dcGainDb, 'f', 3) << QStringLiteral(",")
+            << QString::number(m.peakFreqHz, 'g', 8) << QStringLiteral(",")
+            << QString::number(m.peakGainLinear, 'g', 8) << QStringLiteral(",")
+            << QString::number(m.peakGainDb, 'f', 3) << QStringLiteral(",")
+            << QString::number(m.peakForcedAmplitude, 'g', 8) << QStringLiteral(",")
+            << QString::number(m.rmsGainLinear, 'g', 8) << QStringLiteral(",")
+            << (m.isolationStartFreqHz > 0.0 ? QString::number(m.isolationStartFreqHz, 'g', 8) : QStringLiteral("无")) << QStringLiteral("\n");
+    }
+    out << QStringLiteral("\n");
+
+    out << QStringLiteral("[频域传递函数与强迫稳态响应曲线]\n");
+    out << QStringLiteral("频率 (Hz)");
+    for (int u = 0; u < nu; ++u) {
+        const QString uName = (u < inputNames.size()) ? inputNames[u] : QStringLiteral("u%1").arg(u + 1);
+        for (int y = 0; y < ny; ++y) {
+            const QString yName = (y < outputNames.size()) ? outputNames[y] : QStringLiteral("y%1").arg(y + 1);
+            const QString pairTag = QStringLiteral("%1 -> %2").arg(uName, yName);
+            out << QStringLiteral(",") << escapeCsvCell(pairTag + QStringLiteral(" 幅值(线性)"))
+                << QStringLiteral(",") << escapeCsvCell(pairTag + QStringLiteral(" 增益(dB)"))
+                << QStringLiteral(",") << escapeCsvCell(pairTag + QStringLiteral(" 相位(°)"))
+                << QStringLiteral(",") << escapeCsvCell(pairTag + QStringLiteral(" 强迫幅值"));
+        }
+    }
+    out << QStringLiteral("\n");
+
+    const double u0 = std::abs(excitationAmplitude);
+    for (std::size_t k = 0; k < frequenciesHz.size(); ++k) {
+        out << QString::number(frequenciesHz[k], 'g', 12);
+        const auto& Hk = H[k];
+        for (int u = 0; u < nu; ++u) {
+            for (int y = 0; y < ny; ++y) {
+                const std::complex<double> h = Hk(y, u);
+                const double mag = std::abs(h);
+                const double db = 20.0 * std::log10(std::max(1.0e-12, mag));
+                const double phDeg = std::atan2(h.imag(), h.real()) * kRadToDeg;
+                out << QStringLiteral(",") << QString::number(mag, 'g', 12)
+                    << QStringLiteral(",") << QString::number(db, 'f', 4)
+                    << QStringLiteral(",") << QString::number(phDeg, 'f', 3)
+                    << QStringLiteral(",") << QString::number(mag * u0, 'g', 12);
+            }
+        }
+        out << QStringLiteral("\n");
+    }
+
+    file.close();
+    error.clear();
+    return true;
+}
+
+bool MotionLinearizationEngine::computeFrequencyResponse(const LinearizedStateSpaceResult& stateSpace,
+                                                         const FrequencyResponseConfig& config,
+                                                         FrequencyResponseResult& outFrf,
+                                                         QString& error)
+{
+    outFrf = FrequencyResponseResult{};
+    if (!stateSpace.valid || stateSpace.A.rows() <= 0) {
+        error = QStringLiteral("线性化状态空间模型无效，无法计算频域强迫振动频响。");
+        return false;
+    }
+    const int nu = static_cast<int>(stateSpace.B.cols());
+    const int ny = static_cast<int>(stateSpace.C.rows());
+    if (nu <= 0 || ny <= 0) {
+        error = QStringLiteral("频域强迫振动分析至少需要 1 个激励输入通道 u 与 1 个响应输出通道 y（当前 nu=%1, ny=%2）。")
+                    .arg(nu)
+                    .arg(ny);
+        return false;
+    }
+
+    const double fMin = std::max(1.0e-4, config.freqMinHz);
+    const double fMax = std::max(fMin * 1.001, config.freqMaxHz);
+    const int nBasePts = std::max(16, config.numPoints);
+
+    std::vector<motion::modal::StateSpaceEigenMode> modalModes;
+    if (config.adaptiveResonanceGrid) {
+        modalModes.reserve(static_cast<std::size_t>(stateSpace.modes.size()));
+        for (const auto& m : stateSpace.modes) {
+            motion::modal::StateSpaceEigenMode em;
+            em.modeIndex = m.modeIndex;
+            em.isComplexPair = m.isComplexPair;
+            em.realPart = m.realPart;
+            em.imagPart = m.imagPart;
+            em.dampedFreqHz = m.dampedFreqHz;
+            em.undampedFreqHz = m.undampedFreqHz;
+            em.dampingRatioPct = m.dampingRatioPct;
+            em.timeConstantSec = m.timeConstantSec;
+            modalModes.push_back(em);
+        }
+    }
+
+    outFrf.frequenciesHz = motion::modal::BuildAdaptiveFrequencyGrid(
+        fMin, fMax, nBasePts, config.logScale, modalModes);
+    if (outFrf.frequenciesHz.empty()) {
+        error = QStringLiteral("生成扫频网格失败。");
+        return false;
+    }
+
+    if (!motion::modal::EvaluateStateSpaceFRF(
+            stateSpace.A, stateSpace.B, stateSpace.C, stateSpace.D, outFrf.frequenciesHz, outFrf.H)) {
+        error = QStringLiteral("状态空间频响函数 H(jw) = C(jwI - A)^(-1)B + D 求解失败。");
+        return false;
+    }
+
+    outFrf.operatingPointMode = stateSpace.operatingPointMode;
+    outFrf.operatingTimeSec = stateSpace.operatingTimeSec;
+    outFrf.excitationAmplitude = std::abs(config.excitationAmplitude) > 1e-15 ? std::abs(config.excitationAmplitude) : 1.0;
+    if (stateSpace.operatingPointMode == LinearizationOperatingPointMode::StaticEquilibrium) {
+        outFrf.operatingLabel = QStringLiteral("静力平衡 (t=%1 s)").arg(stateSpace.operatingTimeSec, 0, 'g', 5);
+    } else if (stateSpace.operatingPointMode == LinearizationOperatingPointMode::SolvedFrame) {
+        outFrf.operatingLabel = QStringLiteral("求解帧 #%1 (t=%2 s)")
+                                    .arg(stateSpace.solvedFrameIndex)
+                                    .arg(stateSpace.operatingTimeSec, 0, 'g', 5);
+    } else {
+        outFrf.operatingLabel = QStringLiteral("初始装配 (t=%1 s)").arg(stateSpace.operatingTimeSec, 0, 'g', 5);
+    }
+
+    outFrf.inputKeys = stateSpace.inputKeys;
+    outFrf.inputNames = stateSpace.inputNames;
+    outFrf.inputUnits = stateSpace.inputUnits;
+    outFrf.outputKeys = stateSpace.outputKeys;
+    outFrf.outputNames = stateSpace.outputNames;
+    outFrf.outputUnits = stateSpace.outputUnits;
+
+    const std::size_t nFreq = outFrf.frequenciesHz.size();
+    outFrf.channelMetrics.reserve(nu * ny);
+    for (int u = 0; u < nu; ++u) {
+        for (int y = 0; y < ny; ++y) {
+            FrequencyChannelMetrics cm;
+            cm.inputIndex = u;
+            cm.outputIndex = y;
+
+            const double mag0 = std::abs(outFrf.H.front()(y, u));
+            cm.dcGainLinear = mag0;
+            cm.dcGainDb = 20.0 * std::log10(std::max(1.0e-12, mag0));
+
+            std::size_t peakIdx = 0;
+            double maxMag = -1.0;
+            double intSq = 0.0;
+            for (std::size_t k = 0; k < nFreq; ++k) {
+                const std::complex<double> h = outFrf.H[k](y, u);
+                const double mag = std::abs(h);
+                if (mag > maxMag) {
+                    maxMag = mag;
+                    peakIdx = k;
+                    cm.peakPhaseDeg = std::atan2(h.imag(), h.real()) * kRadToDeg;
+                }
+                if (k > 0) {
+                    const double magPrev = std::abs(outFrf.H[k - 1](y, u));
+                    const double df = outFrf.frequenciesHz[k] - outFrf.frequenciesHz[k - 1];
+                    intSq += 0.5 * (magPrev * magPrev + mag * mag) * std::max(0.0, df);
+                }
+            }
+
+            cm.peakGainLinear = std::max(0.0, maxMag);
+            cm.peakGainDb = 20.0 * std::log10(std::max(1.0e-12, cm.peakGainLinear));
+            cm.peakFreqHz = outFrf.frequenciesHz[peakIdx];
+            cm.peakForcedAmplitude = cm.peakGainLinear * outFrf.excitationAmplitude;
+            const double spanHz = std::max(1.0e-9, outFrf.frequenciesHz.back() - outFrf.frequenciesHz.front());
+            cm.rmsGainLinear = (nFreq >= 2) ? std::sqrt(intSq / spanHz) : cm.peakGainLinear;
+
+            // Detect 0 dB (|H| <= 1.0) vibration isolation crossover frequency above resonance peak
+            cm.isolationStartFreqHz = -1.0;
+            if (cm.peakGainLinear <= 1.0) {
+                cm.isolationStartFreqHz = outFrf.frequenciesHz.front();
+            } else if (std::abs(outFrf.H.back()(y, u)) <= 1.0) {
+                std::size_t isoIdx = nFreq - 1;
+                while (isoIdx > peakIdx && std::abs(outFrf.H[isoIdx - 1](y, u)) <= 1.0)
+                    --isoIdx;
+                if (isoIdx > 0) {
+                    const double mPrev = std::abs(outFrf.H[isoIdx - 1](y, u));
+                    const double mCur = std::abs(outFrf.H[isoIdx](y, u));
+                    const double fPrev = outFrf.frequenciesHz[isoIdx - 1];
+                    const double fCur = outFrf.frequenciesHz[isoIdx];
+                    const double alpha = (mPrev > mCur + 1e-12) ? ((mPrev - 1.0) / (mPrev - mCur)) : 1.0;
+                    cm.isolationStartFreqHz = fPrev + std::clamp(alpha, 0.0, 1.0) * (fCur - fPrev);
+                } else {
+                    cm.isolationStartFreqHz = outFrf.frequenciesHz[isoIdx];
+                }
+            }
+
+            outFrf.channelMetrics.push_back(cm);
+        }
+    }
+
+    outFrf.valid = true;
     error.clear();
     return true;
 }

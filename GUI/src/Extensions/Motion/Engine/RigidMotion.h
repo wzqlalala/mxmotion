@@ -140,7 +140,8 @@ struct ResultChannel {
 // rescaled. A fixed-interface basis is not the assembled mechanism's modes.
 struct FlexModalBasis {
     int requestedCount = 0;
-    QString kind; // "FixedInterface", "FreeBody" or "MNF".
+    int residualModeCount = 0; // Trailing columns in shapes/frequenciesHz that are static residual vector modes.
+    QString kind; // "FixedInterface", "FixedInterface+ResidualVector", "FreeBody" or "MNF".
     double cutoffHz = 0;
     std::vector<double> frequenciesHz;
     std::vector<double> shapes; // Row-major 3N x frequenciesHz.size().

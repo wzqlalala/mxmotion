@@ -71,6 +71,14 @@ struct LinearizationConfig {
     QVector<LinearizationChannelSpec> selectedOutputs;
 };
 
+struct ModalEnergyComponent {
+    QString componentName;       // e.g. "运动体1", "自动柔性体1", "弹簧1", "衬套1"
+    QString category;            // "刚体" / "柔性体" / "弹簧阻尼" / "衬套" / "等效耦合场" / "机电液一阶"
+    double kineticEnergyPct = 0.0;
+    double strainEnergyPct = 0.0;
+    double dampingEnergyPct = 0.0;
+};
+
 struct SystemEigenMode {
     int modeIndex = 0;
     bool isComplexPair = false;
@@ -84,6 +92,12 @@ struct SystemEigenMode {
     QString dominantStateName;
     double participationPct = 0.0;   // Scale-invariant participation [%]
     QString stabilityStatus;         // "稳定" / "临界" / "发散"
+
+    QString dominantKineticComponent;
+    double dominantKineticPct = 0.0;
+    QString dominantStrainComponent;
+    double dominantStrainPct = 0.0;
+    QVector<ModalEnergyComponent> energyBreakdown;
 };
 
 struct LinearizedStateSpaceResult {
@@ -107,10 +121,12 @@ struct LinearizedStateSpaceResult {
     QStringList stateUnits;
     Eigen::VectorXd operatingStateValues;
 
+    QStringList inputKeys;
     QStringList inputNames;
     QStringList inputUnits;
     Eigen::VectorXd operatingInputValues;
 
+    QStringList outputKeys;
     QStringList outputNames;
     QStringList outputUnits;
     Eigen::VectorXd operatingOutputValues;
@@ -131,6 +147,51 @@ struct LinearizedStateSpaceResult {
     MX_EXT_MOTION_EXPORT bool exportToJson(const QString& filePath, QString& error) const;
 };
 
+struct FrequencyResponseConfig {
+    double freqMinHz = 0.5;
+    double freqMaxHz = 200.0;
+    int numPoints = 240;
+    bool logScale = true;
+    bool adaptiveResonanceGrid = true;
+    double excitationAmplitude = 1.0; // Steady-state harmonic input amplitude U0
+};
+
+struct FrequencyChannelMetrics {
+    int inputIndex = 0;
+    int outputIndex = 0;
+    double dcGainLinear = 0.0;
+    double dcGainDb = -160.0;
+    double peakGainLinear = 0.0;
+    double peakGainDb = -160.0;
+    double peakPhaseDeg = 0.0;
+    double peakFreqHz = 0.0;
+    double peakForcedAmplitude = 0.0;
+    double rmsGainLinear = 0.0;
+    double isolationStartFreqHz = -1.0; // Lowest f > peakFreqHz above which |H(jw)| <= 1 (0 dB); -1 if none
+};
+
+struct FrequencyResponseResult {
+    bool valid = false;
+    QString operatingLabel;
+    LinearizationOperatingPointMode operatingPointMode = LinearizationOperatingPointMode::StaticEquilibrium;
+    double operatingTimeSec = 0.0;
+    double excitationAmplitude = 1.0;
+
+    QStringList inputKeys;
+    QStringList inputNames;
+    QStringList inputUnits;
+    QStringList outputKeys;
+    QStringList outputNames;
+    QStringList outputUnits;
+
+    std::vector<double> frequenciesHz;
+    std::vector<Eigen::MatrixXcd> H; // H[k] is (ny x nu) transfer matrix at frequenciesHz[k]
+    QVector<FrequencyChannelMetrics> channelMetrics;
+
+    MX_EXT_MOTION_EXPORT const FrequencyChannelMetrics* findMetrics(int inputIdx, int outputIdx) const;
+    MX_EXT_MOTION_EXPORT bool exportToCsv(const QString& filePath, QString& error) const;
+};
+
 class MX_EXT_MOTION_EXPORT MotionLinearizationEngine {
 public:
     // Auto-discover available excitation inputs u and sensor/response outputs y from a document.
@@ -138,13 +199,19 @@ public:
                                  QVector<LinearizationChannelSpec>& outInputs,
                                  QVector<LinearizationChannelSpec>& outOutputs);
 
-    // Linearize at the configured operating point and compute (A, B, C, D) + complex eigenmodes.
+    // Linearize at the configured operating point and compute (A, B, C, D), complex eigenmodes & modal energy distribution.
     static bool compute(const NativeMotionInput& input,
                         const LinearizationConfig& config,
                         LinearizedStateSpaceResult& outResult,
                         QString& error,
                         const RigidResult* solvedResult = nullptr,
                         const SolverCallbacks& callbacks = {});
+
+    // Compute MIMO frequency-domain forced vibration / FRF H(j*2*pi*f) = C (j*w*I - A)^{-1} B + D from a linearized state-space model.
+    static bool computeFrequencyResponse(const LinearizedStateSpaceResult& stateSpace,
+                                         const FrequencyResponseConfig& config,
+                                         FrequencyResponseResult& outFrf,
+                                         QString& error);
 };
 
 } // namespace MotionOcc

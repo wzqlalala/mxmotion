@@ -4,6 +4,7 @@
 
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
+#include "MotionLinearizationEngine.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -204,6 +205,7 @@ namespace MechMainWindow
                 case 1: return e.normalizedTransmissionGrad;
                 case 2: return e.normalizedTrajectoryGrad;
                 case 3: return e.normalizedEffortGrad;
+                case 4: return e.normalizedVibrationGrad;
                 default: return e.contributionPercent;
                 }
             };
@@ -232,10 +234,11 @@ namespace MechMainWindow
                 "归一化目标贡献率 (%)",
                 "最小传动角灵敏度 (°)",
                 "轨迹RMSE灵敏度 (mm)",
-                "峰值作动载荷灵敏度"};
+                "峰值作动载荷灵敏度",
+                "频带峰值传递增益灵敏度 (dB)"};
             p.setPen(MxFunctions::UiPalette::muted());
             p.drawText(QRect(6, 3, w - 12, 16), Qt::AlignCenter,
-                       QString::fromUtf8(kMetricTitles[std::clamp(m_metricMode, 0, 3)]));
+                       QString::fromUtf8(kMetricTitles[std::clamp(m_metricMode, 0, 4)]));
 
             // 辅助零轴与半幅网格虚线
             QPen gridPen(MxFunctions::UiPalette::border(), 1, Qt::DashLine);
@@ -567,6 +570,191 @@ namespace MechMainWindow
     };
 
     // =========================================================================
+    // 优化前后频域强迫振动传递函数 (FRF) 减振/隔振对比绘图控件
+    // =========================================================================
+    class MotionVibrationComparePlotWidget final : public QWidget
+    {
+    public:
+        explicit MotionVibrationComparePlotWidget(QWidget* parent = nullptr)
+            : QWidget(parent)
+        {
+            setMinimumSize(320, 240);
+        }
+
+        void setSeries(const std::vector<double>& initFreqHz,
+                       const std::vector<double>& initMagDb,
+                       const std::vector<double>& bestFreqHz,
+                       const std::vector<double>& bestMagDb,
+                       double bandMinHz,
+                       double bandMaxHz,
+                       double maxAllowedDb)
+        {
+            m_initFreq = initFreqHz;
+            m_initDb = initMagDb;
+            m_bestFreq = bestFreqHz;
+            m_bestDb = bestMagDb;
+            m_bandMin = bandMinHz;
+            m_bandMax = bandMaxHz;
+            m_maxAllowedDb = maxAllowedDb;
+            update();
+        }
+
+    protected:
+        void paintEvent(QPaintEvent*) override
+        {
+            QPainter p(this);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setRenderHint(QPainter::TextAntialiasing, true);
+
+            const QRect box = rect().adjusted(0, 0, -1, -1);
+            p.fillRect(box, MxFunctions::UiPalette::surface());
+            p.setPen(QPen(MxFunctions::UiPalette::border(), 1));
+            p.drawRect(box);
+
+            if (m_initFreq.size() < 2 && m_bestFreq.size() < 2)
+            {
+                p.setPen(MxFunctions::UiPalette::muted());
+                p.drawText(box, Qt::AlignCenter,
+                           QStringLiteral("勾选“频域减振与隔振约束”并运行寻优后，此处展示优化前后 FRF 幅频衰减对比"));
+                return;
+            }
+
+            double fMin = 1.0e18, fMax = 0.0;
+            double yMin = std::min(-10.0, m_maxAllowedDb - 6.0);
+            double yMax = std::max(6.0, m_maxAllowedDb + 6.0);
+            auto acc = [&](const std::vector<double>& fv, const std::vector<double>& dv) {
+                const std::size_t n = std::min(fv.size(), dv.size());
+                for (std::size_t i = 0; i < n; ++i)
+                {
+                    if (fv[i] <= 0.0)
+                        continue;
+                    fMin = std::min(fMin, fv[i]);
+                    fMax = std::max(fMax, fv[i]);
+                    yMin = std::min(yMin, dv[i]);
+                    yMax = std::max(yMax, dv[i]);
+                }
+            };
+            acc(m_initFreq, m_initDb);
+            acc(m_bestFreq, m_bestDb);
+            if (!(fMax > fMin))
+                return;
+
+            const double spanY = std::max(6.0, yMax - yMin);
+            yMin -= 0.08 * spanY;
+            yMax += 0.12 * spanY;
+
+            const int padL = 62, padR = 20, padT = 24, padB = 42;
+            const QRect plot(padL, padT, std::max(60, width() - padL - padR), std::max(60, height() - padT - padB));
+            const bool logX = (fMin > 0.0 && fMax / fMin > 1.3);
+            const double x0 = logX ? std::log10(fMin) : fMin;
+            const double x1 = logX ? std::log10(fMax) : fMax;
+
+            auto mapX = [&](double f) -> qreal {
+                const double xv = logX ? std::log10(std::max(1.0e-9, f)) : f;
+                return plot.left() + (xv - x0) / std::max(1.0e-9, x1 - x0) * plot.width();
+            };
+            auto mapY = [&](double db) -> qreal {
+                return plot.bottom() - (db - yMin) / std::max(1.0e-9, yMax - yMin) * plot.height();
+            };
+
+            // Shaded target assessment frequency band [m_bandMin, m_bandMax]
+            if (m_bandMax > m_bandMin)
+            {
+                const qreal bx0 = std::clamp(mapX(m_bandMin), static_cast<qreal>(plot.left()), static_cast<qreal>(plot.right()));
+                const qreal bx1 = std::clamp(mapX(m_bandMax), static_cast<qreal>(plot.left()), static_cast<qreal>(plot.right()));
+                if (bx1 > bx0 + 1.0)
+                {
+                    p.fillRect(QRectF(bx0, plot.top(), bx1 - bx0, plot.height()), QColor(37, 99, 235, 16));
+                }
+            }
+
+            // Grid lines
+            p.setPen(QPen(MxFunctions::UiPalette::border(), 1, Qt::DotLine));
+            for (int i = 0; i <= 4; ++i)
+            {
+                const qreal gy = plot.top() + (plot.height() * i) / 4.0;
+                p.drawLine(QPointF(plot.left(), gy), QPointF(plot.right(), gy));
+                const double val = yMax - (yMax - yMin) * (i / 4.0);
+                p.setPen(MxFunctions::UiPalette::muted());
+                p.drawText(QRectF(4, gy - 8, padL - 8, 16), Qt::AlignRight | Qt::AlignVCenter,
+                           QString::number(val, 'f', 1));
+                p.setPen(QPen(MxFunctions::UiPalette::border(), 1, Qt::DotLine));
+            }
+            for (int i = 0; i <= 5; ++i)
+            {
+                const qreal gx = plot.left() + (plot.width() * i) / 5.0;
+                p.drawLine(QPointF(gx, plot.top()), QPointF(gx, plot.bottom()));
+                const double xv = x0 + (x1 - x0) * (i / 5.0);
+                const double fTick = logX ? std::pow(10.0, xv) : xv;
+                p.setPen(MxFunctions::UiPalette::muted());
+                p.drawText(QRectF(gx - 34, plot.bottom() + 3, 68, 16), Qt::AlignCenter,
+                           QString::number(fTick, 'g', 3));
+                p.setPen(QPen(MxFunctions::UiPalette::border(), 1, Qt::DotLine));
+            }
+
+            // Allowed peak dB threshold line
+            const qreal yLim = mapY(m_maxAllowedDb);
+            if (yLim >= plot.top() && yLim <= plot.bottom())
+            {
+                p.setPen(QPen(MxFunctions::UiPalette::warning(), 1.3, Qt::DashLine));
+                p.drawLine(QPointF(plot.left(), yLim), QPointF(plot.right(), yLim));
+                p.drawText(QRectF(plot.right() - 128, yLim - 16, 124, 15), Qt::AlignRight | Qt::AlignVCenter,
+                           QStringLiteral("许用上限 %1 dB").arg(m_maxAllowedDb, 0, 'f', 1));
+            }
+
+            p.setPen(QPen(MxFunctions::UiPalette::border(), 1));
+            p.drawRect(plot);
+
+            auto drawSeries = [&](const std::vector<double>& fv, const std::vector<double>& dv,
+                                  const QColor& col, Qt::PenStyle st, qreal w) {
+                const std::size_t n = std::min(fv.size(), dv.size());
+                if (n < 2)
+                    return;
+                QPainterPath path;
+                bool started = false;
+                for (std::size_t k = 0; k < n; ++k)
+                {
+                    if (fv[k] <= 0.0)
+                        continue;
+                    const QPointF pt(mapX(fv[k]), mapY(dv[k]));
+                    if (!started)
+                    {
+                        path.moveTo(pt);
+                        started = true;
+                    }
+                    else
+                    {
+                        path.lineTo(pt);
+                    }
+                }
+                p.save();
+                p.setClipRect(plot);
+                p.setPen(QPen(col, w, st));
+                p.drawPath(path);
+                p.restore();
+            };
+
+            drawSeries(m_initFreq, m_initDb, QColor(220, 38, 38), Qt::DashLine, 1.7);
+            drawSeries(m_bestFreq, m_bestDb, QColor(5, 150, 105), Qt::SolidLine, 2.2);
+
+            p.setPen(MxFunctions::UiPalette::text());
+            p.drawText(QRect(plot.left(), height() - 18, plot.width(), 16), Qt::AlignCenter,
+                       logX ? QStringLiteral("激励频率 f (Hz, 对数)  |  红色虚线: 初始频响  |  绿色实线: 寻优后减振频响")
+                            : QStringLiteral("激励频率 f (Hz)  |  红色虚线: 初始频响  |  绿色实线: 寻优后减振频响"));
+            p.save();
+            p.translate(14, plot.center().y());
+            p.rotate(-90.0);
+            p.drawText(QRect(-80, -10, 160, 18), Qt::AlignCenter, QStringLiteral("传递增益 (dB)"));
+            p.restore();
+        }
+
+    private:
+        std::vector<double> m_initFreq, m_initDb;
+        std::vector<double> m_bestFreq, m_bestDb;
+        double m_bandMin = 5.0, m_bandMax = 200.0, m_maxAllowedDb = -3.0;
+    };
+
+    // =========================================================================
     // mMotionOptimizationPanel 主实现
     // =========================================================================
     mMotionOptimizationPanel::mMotionOptimizationPanel(QWidget* parent)
@@ -606,8 +794,8 @@ namespace MechMainWindow
 
         struct StageTabInfo { const char* shortLabel; const char* tip; };
         static const StageTabInfo kStages[5] = {
-            {"变量", "设计变量绑定与上下界"},
-            {"目标", "防死点传动角、空间轨迹与剩余能力约束"},
+            {"变量", "设计变量绑定与上下界（铰点、弹簧/衬套刚度阻尼等）"},
+            {"目标", "防死点传动角、空间轨迹、剩余能力与频域减振隔振约束"},
             {"试验", "拉丁超立方与正交试验设计 (DOE)"},
             {"灵敏", "归一化参数灵敏度与龙卷风图"},
             {"寻优", "非线性多目标约束寻优与参数写回"}};
@@ -978,10 +1166,43 @@ namespace MechMainWindow
         m_foldActuator->addRow(QStringLiteral("最小余量:"), m_spbMinEffortMargin);
         lay->addWidget(m_foldActuator);
 
+        // 4. 基于频域振动响应的减振与隔振约束
+        m_foldVibration = new FoldSection(QStringLiteral("频域减振与隔振约束"), page);
+        m_foldVibration->setObjectName(QStringLiteral("mxOptVibrationFold"));
+        m_foldVibration->setCheckable(true);
+        m_foldVibration->setChecked(false);
+
+        m_cmbVibOpMode = makeNarrowCombo(m_foldVibration);
+        m_cmbVibOpMode->addItem(QStringLiteral("静力平衡工作点"), 0);
+        m_cmbVibOpMode->addItem(QStringLiteral("已求解时刻帧"), 1);
+        m_cmbVibOpMode->addItem(QStringLiteral("初始装配构型"), 2);
+
+        m_cmbVibInput = makeNarrowCombo(m_foldVibration);
+        m_cmbVibOutput = makeNarrowCombo(m_foldVibration);
+        m_spbVibFreqMin = makeCompactDoubleSpin(0.01, 5000.0, 2, 5.0, QStringLiteral(" Hz"));
+        m_spbVibFreqMax = makeCompactDoubleSpin(0.1, 20000.0, 1, 200.0, QStringLiteral(" Hz"));
+        m_spbMaxPeakDb = makeCompactDoubleSpin(-120.0, 80.0, 1, -3.0, QStringLiteral(" dB"));
+        m_spbTargetExcFreq = makeCompactDoubleSpin(0.0, 20000.0, 1, 0.0, QStringLiteral(" Hz"));
+        m_spbTargetExcFreq->setToolTip(QStringLiteral("大于 0 时启用定频主激励固有频率避频约束；0 表示仅考核频带传递率峰值"));
+        m_spbMinFreqSep = makeCompactDoubleSpin(0.0, 95.0, 1, 15.0, QStringLiteral(" %"));
+        m_spbWeightVib = makeCompactDoubleSpin(0.0, 100.0, 2, 2.0);
+
+        m_foldVibration->addRow(QStringLiteral("工作状态:"), m_cmbVibOpMode);
+        m_foldVibration->addRow(QStringLiteral("激励输入:"), m_cmbVibInput);
+        m_foldVibration->addRow(QStringLiteral("响应输出:"), m_cmbVibOutput);
+        m_foldVibration->addRow(QStringLiteral("频带下限:"), m_spbVibFreqMin);
+        m_foldVibration->addRow(QStringLiteral("频带上限:"), m_spbVibFreqMax);
+        m_foldVibration->addRow(QStringLiteral("许用峰值:"), m_spbMaxPeakDb);
+        m_foldVibration->addRow(QStringLiteral("避频主频:"), m_spbTargetExcFreq);
+        m_foldVibration->addRow(QStringLiteral("避频裕度:"), m_spbMinFreqSep);
+        m_foldVibration->addRow(QStringLiteral("减振权重:"), m_spbWeightVib);
+        lay->addWidget(m_foldVibration);
+
         auto bindSync = [this] {
             if (!m_syncingUi)
             {
                 syncConfigFromObjectivesUi();
+                refreshOptimizationComparisonTable();
                 persistToActiveModel();
             }
         };
@@ -989,7 +1210,10 @@ namespace MechMainWindow
         connect(m_foldTrans, &FoldWidget::enabledChanged, this, [bindSync](bool) { bindSync(); });
         connect(m_foldTraj, &FoldWidget::enabledChanged, this, [bindSync](bool) { bindSync(); });
         connect(m_foldActuator, &FoldWidget::enabledChanged, this, [bindSync](bool) { bindSync(); });
-        for (QComboBox* c : {m_cmbJointA, m_cmbJointB, m_cmbJointO4, m_cmbTargetMarker, m_cmbTrajMode, m_cmbPrimaryActuator, m_cmbSecondaryActuator})
+        connect(m_foldVibration, &FoldWidget::enabledChanged, this, [bindSync](bool) { bindSync(); });
+        for (QComboBox* c : {m_cmbJointA, m_cmbJointB, m_cmbJointO4, m_cmbTargetMarker, m_cmbTrajMode,
+                             m_cmbPrimaryActuator, m_cmbSecondaryActuator,
+                             m_cmbVibOpMode, m_cmbVibInput, m_cmbVibOutput})
             connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [bindSync](int) { bindSync(); });
         connect(m_cmbActuatorType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_syncingUi)
@@ -1000,7 +1224,9 @@ namespace MechMainWindow
         });
         connect(m_chkDegradedCheck, &QCheckBox::toggled, this, [bindSync](bool) { bindSync(); });
         for (QDoubleSpinBox* s : {m_spbMinGamma, m_spbMinSigma, m_spbWeightTrans, m_spbMaxPosErr, m_spbWeightTraj,
-                                  m_spbJamLoad, m_spbRatedEffort, m_spbRatedPower, m_spbMaxStroke, m_spbMinEffortMargin})
+                                  m_spbJamLoad, m_spbRatedEffort, m_spbRatedPower, m_spbMaxStroke, m_spbMinEffortMargin,
+                                  m_spbVibFreqMin, m_spbVibFreqMax, m_spbMaxPeakDb,
+                                  m_spbTargetExcFreq, m_spbMinFreqSep, m_spbWeightVib})
             connect(s, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [bindSync](double) { bindSync(); });
 
         connect(m_btnImportTrajCsv, &QPushButton::clicked, this, &mMotionOptimizationPanel::importTrajectoryCsvInteractive);
@@ -1118,6 +1344,7 @@ namespace MechMainWindow
         m_cmbSensMetric->addItem(QStringLiteral("最小传动角 (°)"), 1);
         m_cmbSensMetric->addItem(QStringLiteral("空间轨迹RMSE (mm)"), 2);
         m_cmbSensMetric->addItem(QStringLiteral("峰值作动载荷"), 3);
+        m_cmbSensMetric->addItem(QStringLiteral("频带峰值增益 (dB)"), 4);
         m_btnRunSens = new QPushButton(QStringLiteral("计算参数灵敏度"), foldCfg);
         MxMotionExt::styleMotionPrimaryButton(m_btnRunSens);
         clampNarrowButton(m_btnRunSens, 64);
@@ -1445,6 +1672,33 @@ namespace MechMainWindow
             const int secIdx = m_cmbSecondaryActuator->findData(m_config.secondaryActuatorId);
             m_cmbSecondaryActuator->setCurrentIndex(secIdx >= 0 ? secIdx : 0);
         }
+
+        if (m_cmbVibInput && m_cmbVibOutput)
+        {
+            QVector<MotionOcc::LinearizationChannelSpec> inSpecs, outSpecs;
+            MotionOcc::MotionLinearizationEngine::discoverChannels(doc, inSpecs, outSpecs);
+
+            const QSignalBlocker bi(m_cmbVibInput);
+            const QSignalBlocker bo(m_cmbVibOutput);
+            m_cmbVibInput->clear();
+            m_cmbVibOutput->clear();
+            m_cmbVibInput->addItem(QStringLiteral("自动选择首激励通道"), QString());
+            for (const auto& sp : inSpecs)
+            {
+                const QString uTag = sp.unit.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(sp.unit);
+                m_cmbVibInput->addItem(sp.label + uTag, sp.key);
+            }
+            m_cmbVibOutput->addItem(QStringLiteral("自动选择首响应通道"), QString());
+            for (const auto& sp : outSpecs)
+            {
+                const QString uTag = sp.unit.isEmpty() ? QString() : QStringLiteral(" [%1]").arg(sp.unit);
+                m_cmbVibOutput->addItem(sp.label + uTag, sp.key);
+            }
+            const int inIdx = m_cmbVibInput->findData(m_config.vibInputChannelKey);
+            m_cmbVibInput->setCurrentIndex(inIdx >= 0 ? inIdx : 0);
+            const int outIdx = m_cmbVibOutput->findData(m_config.vibOutputChannelKey);
+            m_cmbVibOutput->setCurrentIndex(outIdx >= 0 ? outIdx : 0);
+        }
     }
 
     void mMotionOptimizationPanel::populateEntityComboForKind(MxMotionExt::DesignVariableKind kind)
@@ -1532,7 +1786,9 @@ namespace MechMainWindow
         case MxMotionExt::DesignVariableKind::BushingStiffness:
             m_cmbVarField->addItems({
                 QStringLiteral("stiffness.0"), QStringLiteral("stiffness.1"), QStringLiteral("stiffness.2"),
-                QStringLiteral("stiffness.3"), QStringLiteral("stiffness.4"), QStringLiteral("stiffness.5")});
+                QStringLiteral("stiffness.3"), QStringLiteral("stiffness.4"), QStringLiteral("stiffness.5"),
+                QStringLiteral("damping.0"), QStringLiteral("damping.1"), QStringLiteral("damping.2"),
+                QStringLiteral("damping.3"), QStringLiteral("damping.4"), QStringLiteral("damping.5")});
             break;
         case MxMotionExt::DesignVariableKind::ActuatorMount:
             m_cmbVarField->addItems({
@@ -1572,12 +1828,12 @@ namespace MechMainWindow
                                      .arg(v.name, v.collection).arg(v.entityId).arg(v.fieldPath));
             m_tblVars->setItem(i, 1, nameItem);
 
-            auto* initItem = new QTableWidgetItem(QString::number(v.initialValue, 'f', 1));
+            auto* initItem = new QTableWidgetItem(QString::number(v.initialValue, 'g', 4));
             initItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             m_tblVars->setItem(i, 2, initItem);
 
             auto* rangeItem = new QTableWidgetItem(
-                QStringLiteral("[%1,%2]").arg(v.lowerBound, 0, 'f', 0).arg(v.upperBound, 0, 'f', 0));
+                QStringLiteral("[%1,%2]").arg(v.lowerBound, 0, 'g', 3).arg(v.upperBound, 0, 'g', 3));
             rangeItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
             m_tblVars->setItem(i, 3, rangeItem);
         }
@@ -1727,6 +1983,23 @@ namespace MechMainWindow
         m_spbMaxStroke->setValue(m_config.maxStrokeLimit);
         m_spbMinEffortMargin->setValue(m_config.minEffortMarginPct);
 
+        if (m_foldVibration)
+        {
+            m_foldVibration->setChecked(m_config.enableVibrationIsolation);
+            const int opIdx = m_cmbVibOpMode->findData(m_config.vibOperatingPointMode);
+            m_cmbVibOpMode->setCurrentIndex(opIdx >= 0 ? opIdx : 0);
+            const int viIdx = m_cmbVibInput->findData(m_config.vibInputChannelKey);
+            m_cmbVibInput->setCurrentIndex(viIdx >= 0 ? viIdx : 0);
+            const int voIdx = m_cmbVibOutput->findData(m_config.vibOutputChannelKey);
+            m_cmbVibOutput->setCurrentIndex(voIdx >= 0 ? voIdx : 0);
+            m_spbVibFreqMin->setValue(m_config.vibFreqMinHz);
+            m_spbVibFreqMax->setValue(m_config.vibFreqMaxHz);
+            m_spbMaxPeakDb->setValue(m_config.maxAllowedPeakGainDb);
+            m_spbTargetExcFreq->setValue(m_config.targetExcitationFreqHz);
+            m_spbMinFreqSep->setValue(m_config.minFreqSeparationPct);
+            m_spbWeightVib->setValue(m_config.weightVibration);
+        }
+
         m_cmbDoeMethod->setCurrentIndex(m_config.doeMethod == MxMotionExt::DoeSamplingMethod::OrthogonalArray ? 1 : 0);
         m_spbDoeSamples->setValue(m_config.doeSampleCount);
         m_spbDoeSeed->setValue(m_config.randomSeed);
@@ -1765,6 +2038,20 @@ namespace MechMainWindow
         m_config.ratedPowerW = m_spbRatedPower->value();
         m_config.maxStrokeLimit = m_spbMaxStroke->value();
         m_config.minEffortMarginPct = m_spbMinEffortMargin->value();
+
+        if (m_foldVibration)
+        {
+            m_config.enableVibrationIsolation = m_foldVibration->isChecked();
+            m_config.vibOperatingPointMode = variantToIntOr(m_cmbVibOpMode->currentData(), 0);
+            m_config.vibInputChannelKey = m_cmbVibInput->currentData().toString();
+            m_config.vibOutputChannelKey = m_cmbVibOutput->currentData().toString();
+            m_config.vibFreqMinHz = m_spbVibFreqMin->value();
+            m_config.vibFreqMaxHz = std::max(m_config.vibFreqMinHz * 1.01, m_spbVibFreqMax->value());
+            m_config.maxAllowedPeakGainDb = m_spbMaxPeakDb->value();
+            m_config.targetExcitationFreqHz = m_spbTargetExcFreq->value();
+            m_config.minFreqSeparationPct = m_spbMinFreqSep->value();
+            m_config.weightVibration = m_spbWeightVib->value();
+        }
     }
 
     void mMotionOptimizationPanel::runDoeInteractive()
@@ -1916,12 +2203,24 @@ namespace MechMainWindow
         m_btnStopOpt->setEnabled(false);
         m_btnWriteBack->setEnabled(m_result.success && m_result.bestParameters.size() > 0);
 
-        const QString shortStat = m_result.success
-            ? QStringLiteral("完成: %1°→%2°, %3 mm")
-                  .arg(m_result.initialMetrics.minTransmissionDeg, 0, 'f', 1)
-                  .arg(m_result.bestMetrics.minTransmissionDeg, 0, 'f', 1)
-                  .arg(m_result.bestMetrics.trajectoryPosRmseMm, 0, 'f', 2)
-            : QStringLiteral("未找到可行改进方案");
+        QString shortStat;
+        if (!m_result.success)
+        {
+            shortStat = QStringLiteral("未找到可行改进方案");
+        }
+        else if (m_config.enableVibrationIsolation && m_result.bestMetrics.hasVibrationMetrics)
+        {
+            shortStat = QStringLiteral("完成: 峰值 %1→%2 dB")
+                            .arg(m_result.initialMetrics.vibBandPeakGainDb, 0, 'f', 1)
+                            .arg(m_result.bestMetrics.vibBandPeakGainDb, 0, 'f', 1);
+        }
+        else
+        {
+            shortStat = QStringLiteral("完成: %1°→%2°, %3 mm")
+                            .arg(m_result.initialMetrics.minTransmissionDeg, 0, 'f', 1)
+                            .arg(m_result.bestMetrics.minTransmissionDeg, 0, 'f', 1)
+                            .arg(m_result.bestMetrics.trajectoryPosRmseMm, 0, 'f', 2);
+        }
         m_lblRunStatus->setText(shortStat);
         m_lblRunStatus->setToolTip(m_result.summaryText);
 
@@ -2042,7 +2341,7 @@ namespace MechMainWindow
         if (!m_tblCompare)
             return;
         const QString effUnit = m_result.bestMetrics.actuatorIsRotational ? QStringLiteral("N·m") : QStringLiteral("N");
-        const QStringList labels{
+        QStringList labels{
             QStringLiteral("最小传动角 (°)"),
             QStringLiteral("奇异值裕度"),
             QStringLiteral("轨迹误差 (mm)"),
@@ -2054,8 +2353,9 @@ namespace MechMainWindow
         const bool hasRes = !m_result.history.empty() || m_result.totalEvaluations > 0;
         const auto& m0 = m_result.initialMetrics;
         const auto& m1 = m_result.bestMetrics;
+        const bool showVib = m_config.enableVibrationIsolation || m1.hasVibrationMetrics || m0.hasVibrationMetrics;
 
-        const QStringList initVals = hasRes ? QStringList{
+        QStringList initVals = hasRes ? QStringList{
             QString::number(m0.minTransmissionDeg, 'f', 1),
             QString::number(m0.minSingularValue, 'f', 3),
             QString::number(m0.trajectoryPosRmseMm, 'f', 2),
@@ -2065,7 +2365,7 @@ namespace MechMainWindow
             QString::number(m0.strokeMarginPct, 'f', 1)}
             : QStringList{"--", "--", "--", "--", "--", "--", "--"};
 
-        const QStringList bestVals = hasRes ? QStringList{
+        QStringList bestVals = hasRes ? QStringList{
             QString::number(m1.minTransmissionDeg, 'f', 1),
             QString::number(m1.minSingularValue, 'f', 3),
             QString::number(m1.trajectoryPosRmseMm, 'f', 2),
@@ -2075,8 +2375,34 @@ namespace MechMainWindow
             QString::number(m1.strokeMarginPct, 'f', 1)}
             : QStringList{"--", "--", "--", "--", "--", "--", "--"};
 
+        if (showVib)
+        {
+            labels << QStringLiteral("频带峰值增益 (dB)")
+                   << QStringLiteral("频带峰值频率 (Hz)")
+                   << QStringLiteral("一阶固有频率 (Hz)");
+            if (hasRes && (m0.hasVibrationMetrics || m1.hasVibrationMetrics))
+            {
+                initVals << QString::number(m0.vibBandPeakGainDb, 'f', 2)
+                         << QString::number(m0.vibPeakFreqHz, 'f', 2)
+                         << QString::number(m0.vibFirstNaturalFreqHz, 'f', 2);
+                bestVals << QString::number(m1.vibBandPeakGainDb, 'f', 2)
+                         << QString::number(m1.vibPeakFreqHz, 'f', 2)
+                         << QString::number(m1.vibFirstNaturalFreqHz, 'f', 2);
+            }
+            else
+            {
+                initVals << QStringLiteral("--") << QStringLiteral("--") << QStringLiteral("--");
+                bestVals << QStringLiteral("--") << QStringLiteral("--") << QStringLiteral("--");
+            }
+        }
+
+        const int nRows = labels.size();
         const QSignalBlocker b(m_tblCompare);
-        for (int r = 0; r < 7; ++r)
+        m_tblCompare->setRowCount(nRows);
+        const int targetH = std::max(216, (nRows + 1) * MxFunctions::UiMetrics::controlHeight() + 6);
+        m_tblCompare->setMinimumHeight(targetH);
+        m_tblCompare->setMaximumHeight(targetH);
+        for (int r = 0; r < nRows; ++r)
         {
             m_tblCompare->setItem(r, 0, new QTableWidgetItem(labels[r]));
             m_tblCompare->setItem(r, 1, new QTableWidgetItem(initVals[r]));
@@ -2392,7 +2718,24 @@ namespace MechMainWindow
         doeLay->addWidget(wideDoeTbl, 1);
         tabs->addTab(tabDoe, QStringLiteral("DOE 试验设计全表"));
 
-        tabs->setCurrentIndex(std::clamp(initialTab, 0, 3));
+        // Tab 4: 频域减振与隔振传递函数 (FRF) 优化前后对比
+        auto* tabVib = new QWidget(tabs);
+        auto* vibLay = new QVBoxLayout(tabVib);
+        auto* vibPlot = new MotionVibrationComparePlotWidget(tabVib);
+        vibPlot->setSeries(m_result.initialMetrics.vibFreqSeriesHz,
+                           m_result.initialMetrics.vibMagDbSeries,
+                           m_result.bestMetrics.vibFreqSeriesHz,
+                           m_result.bestMetrics.vibMagDbSeries,
+                           m_config.vibFreqMinHz,
+                           m_config.vibFreqMaxHz,
+                           m_config.maxAllowedPeakGainDb);
+        vibLay->addWidget(vibPlot, 1);
+        tabs->addTab(tabVib, QStringLiteral("频域减振频响对比 (FRF)"));
+
+        if (initialTab == 1 && m_config.enableVibrationIsolation && m_result.bestMetrics.hasVibrationMetrics)
+            tabs->setCurrentIndex(4);
+        else
+            tabs->setCurrentIndex(std::clamp(initialTab, 0, 4));
         vLay->addWidget(tabs, 1);
 
         auto* btmRow = new QHBoxLayout();

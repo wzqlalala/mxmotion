@@ -393,6 +393,7 @@ namespace MechMainWindow {
         m_newModeTempMeshedParts.clear();
         setProperty("mxFlexAttachmentSelectionEdited", false);
         setProperty("mxPendingInterfaceMode", QStringLiteral("Independent"));
+        setProperty("mxPendingModalAnalysisMode", QStringLiteral("NormalModes"));
         setProperty("mxLastSaveOk", false);
         setProperty("mxSavedAutoFlexId", -1);
         if (m_attachPickWidget)
@@ -1524,6 +1525,12 @@ namespace MechMainWindow {
         else if (!isNew)
             snapInterfaceMode = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), existingId).value(QStringLiteral("interfaceMode")).toString(QStringLiteral("SharedBody"));
 
+        QString snapModalAnalysisMode = property("mxPendingModalAnalysisMode").toString();
+        if (auto* anaCombo = findChild<QComboBox*>(QStringLiteral("mxAutoFlexModalAnalysisModeCombo")))
+            snapModalAnalysisMode = anaCombo->currentData().toString();
+        else if (!isNew)
+            snapModalAnalysisMode = rec.extDoc.entity(QStringLiteral("autoFlexBodies"), existingId).value(QStringLiteral("modalAnalysisMode")).toString(QStringLiteral("NormalModes"));
+
         QPointer<mMotionAutoFlexPanel> selfGuard(this);
         auto commitAfterMesh = [selfGuard, modelId, isNew, existingId, savedBodyId, prevBodyId, sizeChanged, bodyChanged,
                                 editsAttachments, hasEmbeddedMesh, savedPartIds, currentWidgetIds, manualAttachCoords,
@@ -1531,7 +1538,7 @@ namespace MechMainWindow {
                                 snapMeshType, snapMinElem, snapCurvRef, snapModeCount, snapSolverType,
                                 snapFreqLower, snapFreqUpper, snapRigidFilter, snapConnType, snapDofStr,
                                 snapOutModes, snapOutStress, snapOutFmt, snapDampType, snapModalRatio,
-                                snapRayMass, snapRayStiff, snapInterfaceMode, suppressAutoReenable, silentUi,
+                                snapRayMass, snapRayStiff, snapInterfaceMode, snapModalAnalysisMode, suppressAutoReenable, silentUi,
                                 onFinished = std::move(onFinished)](bool meshed) mutable {
             const auto done = [&](bool ok, int sid) {
                 if (onFinished)
@@ -1727,8 +1734,12 @@ namespace MechMainWindow {
             liveRec.inspectedModes.erase(id);
 
             emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(actualNew, id);
-            if (!snapInterfaceMode.isEmpty()) {
-                const QJsonObject fields{{QStringLiteral("interfaceMode"), snapInterfaceMode}};
+            if (!snapInterfaceMode.isEmpty() || !snapModalAnalysisMode.isEmpty()) {
+                QJsonObject fields;
+                if (!snapInterfaceMode.isEmpty())
+                    fields.insert(QStringLiteral("interfaceMode"), snapInterfaceMode);
+                if (!snapModalAnalysisMode.isEmpty())
+                    fields.insert(QStringLiteral("modalAnalysisMode"), snapModalAnalysisMode);
                 MxMotionExt::setRecordExtensionFields(liveModel, liveRec, QStringLiteral("autoFlexBodies"), id, fields);
             }
             if (flexObj->isEnabled() && savedBodyId >= 0) {
@@ -1742,6 +1753,15 @@ namespace MechMainWindow {
                     if (idx >= 0 && modeCombo->currentIndex() != idx) {
                         const QSignalBlocker bm(modeCombo);
                         modeCombo->setCurrentIndex(idx);
+                    }
+                }
+            }
+            if (!snapModalAnalysisMode.isEmpty()) {
+                if (auto* anaCombo = selfGuard->findChild<QComboBox*>(QStringLiteral("mxAutoFlexModalAnalysisModeCombo"))) {
+                    const int idx = anaCombo->findData(snapModalAnalysisMode);
+                    if (idx >= 0 && anaCombo->currentIndex() != idx) {
+                        const QSignalBlocker ba(anaCombo);
+                        anaCombo->setCurrentIndex(idx);
                     }
                 }
             }

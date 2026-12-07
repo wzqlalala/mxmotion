@@ -1,5 +1,6 @@
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
+#include "MotionOneDimModelBridge.h"
 #include "FemMesh.h"
 #include "NativeMotionGeometry.h"
 #include "mMotionFlexBridge.h"
@@ -1634,7 +1635,13 @@ namespace MxMotionExt
                     }
                 }
             }
-            const auto& document = rec.extDoc;
+            NativeMotionDocument workingDoc = rec.extDoc;
+            QStringList oneDimLogs;
+            const int syncedOneDim = MotionOneDimModelBridge::applyOneDimParametersToDocument(workingDoc, &oneDimLogs);
+            if (syncedOneDim > 0 && log) {
+                log(QStringLiteral("已同步 %1 项一维模型参数至三维机电求解器。").arg(syncedOneDim));
+            }
+            const auto& document = workingDoc;
 
             QStringList issues;
             if (!MotionOcc::validateNativeMotionDocument(document, issues))

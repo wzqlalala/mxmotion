@@ -310,6 +310,8 @@ namespace MxMotionExt
 
         QString basisKindLabel(const QString& kind)
         {
+            if (kind == QLatin1String("FixedInterface+ResidualVector") || kind == QLatin1String("MNF+ResidualVector"))
+                return QStringLiteral("固定接口 + 残余矢量增广模态基（Craig-Bampton + Residual Vector）");
             if (kind == QLatin1String("FixedInterface"))
                 return QStringLiteral("固定接口模态基（Craig-Bampton 附着区夹持）");
             if (kind == QLatin1String("FreeBody"))
@@ -519,18 +521,32 @@ namespace MxMotionExt
             }
 
             const auto& basis = res->modalBasis;
-            state->descLbl->setText(QStringLiteral("%1 · 节点 %2 个 · 共 %3 阶模态")
-                                        .arg(basisKindLabel(basis.kind))
-                                        .arg(res->referenceNodes.size() / 3)
-                                        .arg(basis.frequenciesHz.size()));
+            const int totalModes = static_cast<int>(basis.frequenciesHz.size());
+            const int resModes = std::clamp(basis.residualModeCount, 0, totalModes);
+            const int normalModes = totalModes - resModes;
+            state->descLbl->setText(resModes > 0
+                ? QStringLiteral("%1 · 节点 %2 个 · 共 %3 阶（主模态 %4 + 残余矢量 %5）")
+                      .arg(basisKindLabel(basis.kind))
+                      .arg(res->referenceNodes.size() / 3)
+                      .arg(totalModes)
+                      .arg(normalModes)
+                      .arg(resModes)
+                : QStringLiteral("%1 · 节点 %2 个 · 共 %3 阶模态")
+                      .arg(basisKindLabel(basis.kind))
+                      .arg(res->referenceNodes.size() / 3)
+                      .arg(totalModes));
 
             {
                 const QSignalBlocker bf(state->freqTable);
-                state->freqTable->setRowCount(static_cast<int>(basis.frequenciesHz.size()));
+                state->freqTable->setRowCount(totalModes);
                 for (int m = 0; m < state->freqTable->rowCount(); ++m) {
                     const double f = basis.frequenciesHz[std::size_t(m)];
                     const int modeId = std::size_t(m) < basis.sourceModeIds.size() ? basis.sourceModeIds[std::size_t(m)] : (m + 1);
-                    state->freqTable->setItem(m, 0, new QTableWidgetItem(QString::number(modeId)));
+                    const bool isRes = (resModes > 0 && m >= normalModes);
+                    const QString modeText = (resModes > 0)
+                        ? QStringLiteral("%1 [%2]").arg(modeId).arg(isRes ? QStringLiteral("残余矢量") : QStringLiteral("主模态"))
+                        : QString::number(modeId);
+                    state->freqTable->setItem(m, 0, new QTableWidgetItem(modeText));
                     state->freqTable->setItem(m, 1, new QTableWidgetItem(QString::number(f, 'g', 10)));
                     state->freqTable->setItem(m, 2, new QTableWidgetItem(f > 1e-12 ? QString::number(1.0 / f, 'g', 7) : QStringLiteral("—")));
                 }

@@ -5,6 +5,7 @@
 #include "MotionLinearizationEngine.h"
 #include "mPanelBase.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
 #include <QListWidget>
@@ -60,8 +61,14 @@ namespace MechMainWindow
         bool exportCsv(const QString& filePath) const;
         bool exportMatlab(const QString& filePath) const;
         bool exportJson(const QString& filePath) const;
+        bool exportFrfCsv(const QString& filePath) const;
+
+        void addCurrentFrfToMultiStateComparison();
+        void clearMultiStateComparison();
 
         const MotionOcc::LinearizedStateSpaceResult& lastResult() const { return m_lastResult; }
+        const MotionOcc::FrequencyResponseResult& lastFrequencyResponse() const { return m_lastFrfResult; }
+        const QVector<MotionOcc::FrequencyResponseResult>& savedOperatingFrfs() const { return m_savedOperatingFrfs; }
 
     private slots:
         void onScenarioChanged(int index);
@@ -72,6 +79,7 @@ namespace MechMainWindow
         void onExportCsvClicked();
         void onExportMatlabClicked();
         void onExportJsonClicked();
+        void onExportFrfCsvClicked();
 
     private:
         void applyEntryModeLayout();
@@ -80,6 +88,7 @@ namespace MechMainWindow
         void refreshChannelLists();
         void populateResultSummary();
         MotionOcc::LinearizationConfig collectConfig() const;
+        MotionOcc::FrequencyResponseConfig collectFrfConfig() const;
 
         EntryMode m_entryMode = EntryMode::Linearization;
         QVBoxLayout* m_mainLayout = nullptr;
@@ -103,13 +112,25 @@ namespace MechMainWindow
         QVector<MotionOcc::LinearizationChannelSpec> m_discoveredInputs;
         QVector<MotionOcc::LinearizationChannelSpec> m_discoveredOutputs;
 
-        // 3. 系统复模态摘要
+        // 3. 频域强迫振动与多工况频响对比
+        FoldSection* m_foldFreqResponse = nullptr;
+        MxFunctions::mCalcLineEdit* m_spbFreqMin = nullptr;
+        MxFunctions::mCalcLineEdit* m_spbFreqMax = nullptr;
+        QSpinBox* m_spbFreqPoints = nullptr;
+        MxFunctions::mCalcLineEdit* m_spbExcitationAmp = nullptr;
+        QCheckBox* m_chkLogSweep = nullptr;
+        QLabel* m_lblFrfSummary = nullptr;
+        QPushButton* m_btnPinOperatingFrf = nullptr;
+        QPushButton* m_btnClearOperatingFrfs = nullptr;
+        QPushButton* m_btnExportFrfCsv = nullptr;
+
+        // 4. 系统复模态摘要
         FoldSection* m_foldModes = nullptr;
         QLabel* m_lblDimensionSummary = nullptr;
         QLabel* m_lblStabilitySummary = nullptr;
         QTableWidget* m_tblModesCompact = nullptr;
 
-        // 4. 状态矩阵与模态导出
+        // 5. 状态矩阵与模态导出
         FoldSection* m_foldExport = nullptr;
         QPushButton* m_btnExportCsv = nullptr;
         QPushButton* m_btnExportMatlab = nullptr;
@@ -120,5 +141,7 @@ namespace MechMainWindow
         QPushButton* m_btnCompute = nullptr;
 
         MotionOcc::LinearizedStateSpaceResult m_lastResult;
+        MotionOcc::FrequencyResponseResult m_lastFrfResult;
+        QVector<MotionOcc::FrequencyResponseResult> m_savedOperatingFrfs;
     };
 } // namespace MechMainWindow

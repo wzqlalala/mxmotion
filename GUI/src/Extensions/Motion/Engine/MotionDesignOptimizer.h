@@ -130,7 +130,21 @@ namespace MxMotionExt
         double minStrokeMarginPct = 10.0;
         double weightActuatorLoad = 0.8;
 
-        // 4. DOE 与寻优控制参数
+        // 4. 基于频域振动响应的减振与隔振配置
+        bool enableVibrationIsolation = false;
+        int vibOperatingPointMode = 0;          // 0: StaticEquilibrium, 1: SolvedFrame, 2: InitialAssembled
+        double vibOperatingTimeSec = 0.0;       // 工作点时刻 (s)
+        QString vibInputChannelKey;             // 激励输入通道 key（空则取默认首通道）
+        QString vibOutputChannelKey;            // 响应输出通道 key（空则取默认首通道）
+        double vibFreqMinHz = 5.0;              // 目标考核频带下限 (Hz)
+        double vibFreqMaxHz = 200.0;            // 目标考核频带上限 (Hz)
+        int vibFreqPoints = 160;                // 频响基础采样点数
+        double maxAllowedPeakGainDb = -3.0;     // 考核频带最大许用传递增益 (dB)
+        double targetExcitationFreqHz = 0.0;    // >0 时开启定频主激励固有频率避频约束 (Hz)
+        double minFreqSeparationPct = 15.0;     // 固有频率相对主激励频率最小避频裕度 (%)
+        double weightVibration = 2.0;           // 频域减振目标权重
+
+        // 5. DOE 与寻优控制参数
         DoeSamplingMethod doeMethod = DoeSamplingMethod::LatinHypercube;
         int doeSampleCount = 16;
         int randomSeed = 2026;
@@ -176,6 +190,17 @@ namespace MxMotionExt
         double powerMarginPct = 0.0;        // 功率剩余裕度 (%)
         double strokeMarginPct = 0.0;       // 行程储备裕度 (%)
 
+        // 频域强迫振动与隔振传递指标（开启 enableVibrationIsolation 时填充）
+        bool hasVibrationMetrics = false;
+        double vibBandPeakGainDb = 0.0;         // 考核频带内峰值传递增益 (dB)
+        double vibBandPeakGainLinear = 0.0;     // 考核频带内峰值传递率 (线性)
+        double vibBandRmsGainDb = 0.0;          // 考核频带 RMS 传递增益 (dB)
+        double vibPeakFreqHz = 0.0;             // 考核频带峰值频率 (Hz)
+        double vibFirstNaturalFreqHz = 0.0;     // 系统一阶振荡固有频率 (Hz)
+        double vibMinFreqSeparationPct = 100.0; // 相对目标激励频率的最小避频裕度 (%)
+        std::vector<double> vibFreqSeriesHz;    // 全频段扫频点 (Hz，供优化前后 FRF 对比绘图)
+        std::vector<double> vibMagDbSeries;     // 全频段幅频增益曲线 (dB)
+
         // 时程与三维空间轨迹采样（供三维视口同屏叠加与图表渲染）
         std::vector<double> timeSeriesSec;
         std::vector<double> transmissionSeriesDeg;
@@ -208,6 +233,7 @@ namespace MxMotionExt
         double normalizedTransmissionGrad = 0.0;  // 归一化最小传动角灵敏度 (°)
         double normalizedTrajectoryGrad = 0.0;    // 归一化轨迹误差灵敏度 (mm)
         double normalizedEffortGrad = 0.0;        // 归一化峰值载荷灵敏度 (N·m 或 N)
+        double normalizedVibrationGrad = 0.0;     // 归一化频带峰值传递增益灵敏度 (dB)
         double contributionPercent = 0.0;         // 龙卷风图带符号归一化贡献率 [-100, +100] %
     };
 
@@ -221,6 +247,7 @@ namespace MxMotionExt
         double trajectoryPosRmseMm = 0.0;
         double governingPeakEffort = 0.0;
         double effortMarginPct = 0.0;
+        double vibBandPeakGainDb = 0.0;
         bool constraintsSatisfied = false;
         Eigen::VectorXd parameters;
     };

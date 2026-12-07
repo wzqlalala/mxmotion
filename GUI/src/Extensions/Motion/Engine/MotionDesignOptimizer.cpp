@@ -4,6 +4,7 @@
 
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
+#include "MotionLinearizationEngine.h"
 #include "MotionWorkbenchSignals.h"
 #include "NativeMotionGeometry.h"
 
@@ -1024,6 +1025,18 @@ namespace MxMotionExt
             {QStringLiteral("minPowerMarginPct"), minPowerMarginPct},
             {QStringLiteral("minStrokeMarginPct"), minStrokeMarginPct},
             {QStringLiteral("weightActuatorLoad"), weightActuatorLoad},
+            {QStringLiteral("enableVibrationIsolation"), enableVibrationIsolation},
+            {QStringLiteral("vibOperatingPointMode"), vibOperatingPointMode},
+            {QStringLiteral("vibOperatingTimeSec"), vibOperatingTimeSec},
+            {QStringLiteral("vibInputChannelKey"), vibInputChannelKey},
+            {QStringLiteral("vibOutputChannelKey"), vibOutputChannelKey},
+            {QStringLiteral("vibFreqMinHz"), vibFreqMinHz},
+            {QStringLiteral("vibFreqMaxHz"), vibFreqMaxHz},
+            {QStringLiteral("vibFreqPoints"), vibFreqPoints},
+            {QStringLiteral("maxAllowedPeakGainDb"), maxAllowedPeakGainDb},
+            {QStringLiteral("targetExcitationFreqHz"), targetExcitationFreqHz},
+            {QStringLiteral("minFreqSeparationPct"), minFreqSeparationPct},
+            {QStringLiteral("weightVibration"), weightVibration},
             {QStringLiteral("doeMethod"), doeMethod == DoeSamplingMethod::OrthogonalArray ? QStringLiteral("Orthogonal") : QStringLiteral("LHS")},
             {QStringLiteral("doeSampleCount"), doeSampleCount},
             {QStringLiteral("randomSeed"), randomSeed},
@@ -1077,6 +1090,19 @@ namespace MxMotionExt
         c.minStrokeMarginPct = obj.value(QStringLiteral("minStrokeMarginPct")).toDouble(c.minStrokeMarginPct);
         c.weightActuatorLoad = obj.value(QStringLiteral("weightActuatorLoad")).toDouble(c.weightActuatorLoad);
 
+        c.enableVibrationIsolation = obj.value(QStringLiteral("enableVibrationIsolation")).toBool(c.enableVibrationIsolation);
+        c.vibOperatingPointMode = std::clamp(obj.value(QStringLiteral("vibOperatingPointMode")).toInt(c.vibOperatingPointMode), 0, 2);
+        c.vibOperatingTimeSec = std::max(0.0, obj.value(QStringLiteral("vibOperatingTimeSec")).toDouble(c.vibOperatingTimeSec));
+        c.vibInputChannelKey = obj.value(QStringLiteral("vibInputChannelKey")).toString(c.vibInputChannelKey);
+        c.vibOutputChannelKey = obj.value(QStringLiteral("vibOutputChannelKey")).toString(c.vibOutputChannelKey);
+        c.vibFreqMinHz = std::max(1.0e-3, obj.value(QStringLiteral("vibFreqMinHz")).toDouble(c.vibFreqMinHz));
+        c.vibFreqMaxHz = std::max(c.vibFreqMinHz * 1.01, obj.value(QStringLiteral("vibFreqMaxHz")).toDouble(c.vibFreqMaxHz));
+        c.vibFreqPoints = std::clamp(obj.value(QStringLiteral("vibFreqPoints")).toInt(c.vibFreqPoints), 24, 2000);
+        c.maxAllowedPeakGainDb = obj.value(QStringLiteral("maxAllowedPeakGainDb")).toDouble(c.maxAllowedPeakGainDb);
+        c.targetExcitationFreqHz = std::max(0.0, obj.value(QStringLiteral("targetExcitationFreqHz")).toDouble(c.targetExcitationFreqHz));
+        c.minFreqSeparationPct = std::clamp(obj.value(QStringLiteral("minFreqSeparationPct")).toDouble(c.minFreqSeparationPct), 0.0, 95.0);
+        c.weightVibration = std::max(0.0, obj.value(QStringLiteral("weightVibration")).toDouble(c.weightVibration));
+
         const QString doeStr = obj.value(QStringLiteral("doeMethod")).toString();
         c.doeMethod = (doeStr == QLatin1String("Orthogonal"))
             ? DoeSamplingMethod::OrthogonalArray
@@ -1102,9 +1128,9 @@ namespace MxMotionExt
         case DesignVariableKind::JointOrigin:      return QStringLiteral("运动副坐标");
         case DesignVariableKind::MarkerPosition:   return QStringLiteral("标记点坐标");
         case DesignVariableKind::BodyPlacement:    return QStringLiteral("构件定位偏移");
-        case DesignVariableKind::SpringStiffness:  return QStringLiteral("弹簧刚度");
+        case DesignVariableKind::SpringStiffness:  return QStringLiteral("弹簧刚度/阻尼");
         case DesignVariableKind::SpringFreeLength: return QStringLiteral("弹簧自由值");
-        case DesignVariableKind::BushingStiffness: return QStringLiteral("衬套刚度");
+        case DesignVariableKind::BushingStiffness: return QStringLiteral("衬套刚度/阻尼");
         case DesignVariableKind::ActuatorMount:    return QStringLiteral("作动器安装点");
         case DesignVariableKind::ControllerGain:   return QStringLiteral("控制器增益");
         case DesignVariableKind::CustomField:      return QStringLiteral("通用参数");
@@ -1157,12 +1183,18 @@ namespace MxMotionExt
             return QStringLiteral("mm");
         case DesignVariableKind::SpringStiffness:
         {
-            const bool tors = doc.entity(collection, entityId).value(QStringLiteral("springType")).toString() == QLatin1String("Torsional");
+            const QString st = doc.entity(collection, entityId).value(QStringLiteral("springType")).toString();
+            const bool tors = (st == QLatin1String("Torsional") || st == QLatin1String("Torsion"));
+            if (fieldPath == QLatin1String("damping"))
+                return tors ? QStringLiteral("N·mm·s/°") : QStringLiteral("N·s/mm");
+            if (fieldPath == QLatin1String("preload"))
+                return tors ? QStringLiteral("N·mm") : QStringLiteral("N");
             return tors ? QStringLiteral("N·mm/°") : QStringLiteral("N/mm");
         }
         case DesignVariableKind::SpringFreeLength:
         {
-            const bool tors = doc.entity(collection, entityId).value(QStringLiteral("springType")).toString() == QLatin1String("Torsional");
+            const QString st = doc.entity(collection, entityId).value(QStringLiteral("springType")).toString();
+            const bool tors = (st == QLatin1String("Torsional") || st == QLatin1String("Torsion"));
             return tors ? QStringLiteral("°") : QStringLiteral("mm");
         }
         case DesignVariableKind::BushingStiffness:
@@ -1170,6 +1202,8 @@ namespace MxMotionExt
             const bool rot = fieldPath.endsWith(QLatin1String(".3"))
                           || fieldPath.endsWith(QLatin1String(".4"))
                           || fieldPath.endsWith(QLatin1String(".5"));
+            if (fieldPath.startsWith(QLatin1String("damping.")))
+                return rot ? QStringLiteral("N·mm·s/rad") : QStringLiteral("N·s/mm");
             return rot ? QStringLiteral("N·mm/rad") : QStringLiteral("N/mm");
         }
         case DesignVariableKind::ControllerGain:
@@ -1272,24 +1306,114 @@ namespace MxMotionExt
                 break;
         }
 
+        int enabledCount = 0;
+        for (const auto& item : list)
+            if (item.enabled)
+                ++enabledCount;
+
         for (const auto& v : doc.collection(QStringLiteral("springs")))
         {
             const QJsonObject sp = v.toObject();
             const int sid = sp.value(QStringLiteral("id")).toInt(-1);
+            const QString spName = sp.value(QStringLiteral("name")).toString(QStringLiteral("弹簧%1").arg(sid));
             const double kVal = sp.value(QStringLiteral("stiffness")).toDouble(100.0);
-            MotionDesignVariable dv;
-            dv.id = nextId++;
-            dv.name = QStringLiteral("%1_刚度").arg(sp.value(QStringLiteral("name")).toString(QStringLiteral("弹簧%1").arg(sid)));
-            dv.kind = DesignVariableKind::SpringStiffness;
-            dv.collection = QStringLiteral("springs");
-            dv.entityId = sid;
-            dv.fieldPath = QStringLiteral("stiffness");
-            dv.unit = defaultUnitForVariable(dv.kind, doc, dv.collection, sid, dv.fieldPath);
-            dv.initialValue = kVal;
-            dv.lowerBound = std::max(1e-3, 0.5 * kVal);
-            dv.upperBound = std::max(1.0, 1.5 * kVal);
-            dv.enabled = false;
-            list.push_back(dv);
+            {
+                MotionDesignVariable dv;
+                dv.id = nextId++;
+                dv.name = QStringLiteral("%1_刚度").arg(spName);
+                dv.kind = DesignVariableKind::SpringStiffness;
+                dv.collection = QStringLiteral("springs");
+                dv.entityId = sid;
+                dv.fieldPath = QStringLiteral("stiffness");
+                dv.unit = defaultUnitForVariable(dv.kind, doc, dv.collection, sid, dv.fieldPath);
+                dv.initialValue = kVal;
+                dv.lowerBound = std::max(1e-3, 0.2 * kVal);
+                dv.upperBound = std::max(1.0, 3.0 * kVal);
+                dv.enabled = (list.empty() || enabledCount < 2) && (enabledCount < 4);
+                if (dv.enabled)
+                    ++enabledCount;
+                list.push_back(dv);
+            }
+            if (sp.value(QStringLiteral("dampingEnabled")).toBool(true))
+            {
+                const double cVal = sp.value(QStringLiteral("damping")).toDouble(0.1);
+                MotionDesignVariable dvC;
+                dvC.id = nextId++;
+                dvC.name = QStringLiteral("%1_阻尼").arg(spName);
+                dvC.kind = DesignVariableKind::SpringStiffness;
+                dvC.collection = QStringLiteral("springs");
+                dvC.entityId = sid;
+                dvC.fieldPath = QStringLiteral("damping");
+                dvC.unit = defaultUnitForVariable(dvC.kind, doc, dvC.collection, sid, dvC.fieldPath);
+                dvC.initialValue = cVal;
+                dvC.lowerBound = std::max(1e-4, 0.2 * std::max(1e-3, cVal));
+                dvC.upperBound = std::max(0.5, 4.0 * std::max(0.05, cVal));
+                dvC.enabled = (enabledCount < 2);
+                if (dvC.enabled)
+                    ++enabledCount;
+                list.push_back(dvC);
+            }
+        }
+
+        const char* bushAxisLabels[6] = {"Kx", "Ky", "Kz", "Krx", "Kry", "Krz"};
+        const char* bushDampLabels[6] = {"Cx", "Cy", "Cz", "Crx", "Cry", "Crz"};
+        for (const auto& v : doc.collection(QStringLiteral("vectorForces")))
+        {
+            const QJsonObject bu = v.toObject();
+            if (bu.value(QStringLiteral("loadType")).toString() != QLatin1String("Bushing"))
+                continue;
+            const int bid = bu.value(QStringLiteral("id")).toInt(-1);
+            const QString bName = bu.value(QStringLiteral("name")).toString(QStringLiteral("衬套%1").arg(bid));
+            const QJsonArray kArr = bu.value(QStringLiteral("stiffness")).toArray();
+            const QJsonArray cArr = bu.value(QStringLiteral("damping")).toArray();
+
+            std::vector<int> candidateAxes;
+            for (int d = 0; d < 6; ++d)
+            {
+                const double kv = (d < kArr.size()) ? kArr[d].toDouble(0.0) : 0.0;
+                const double cv = (d < cArr.size()) ? cArr[d].toDouble(0.0) : 0.0;
+                if (kv > 1e-6 || cv > 1e-6)
+                    candidateAxes.push_back(d);
+            }
+            if (candidateAxes.empty())
+                candidateAxes.push_back(2); // 默认提取 Z 向隔振刚度/阻尼
+
+            for (int d : candidateAxes)
+            {
+                const double kv = (d < kArr.size()) ? kArr[d].toDouble(100.0) : 100.0;
+                MotionDesignVariable dvK;
+                dvK.id = nextId++;
+                dvK.name = QStringLiteral("%1_%2").arg(bName, QLatin1String(bushAxisLabels[d]));
+                dvK.kind = DesignVariableKind::BushingStiffness;
+                dvK.collection = QStringLiteral("vectorForces");
+                dvK.entityId = bid;
+                dvK.fieldPath = QStringLiteral("stiffness.%1").arg(d);
+                dvK.unit = defaultUnitForVariable(dvK.kind, doc, dvK.collection, bid, dvK.fieldPath);
+                dvK.initialValue = kv;
+                dvK.lowerBound = std::max(1e-3, 0.2 * std::max(1.0, kv));
+                dvK.upperBound = std::max(10.0, 3.0 * std::max(1.0, kv));
+                dvK.enabled = (enabledCount < 2);
+                if (dvK.enabled)
+                    ++enabledCount;
+                list.push_back(dvK);
+
+                const double cv = (d < cArr.size()) ? cArr[d].toDouble(0.1) : 0.1;
+                MotionDesignVariable dvC;
+                dvC.id = nextId++;
+                dvC.name = QStringLiteral("%1_%2").arg(bName, QLatin1String(bushDampLabels[d]));
+                dvC.kind = DesignVariableKind::BushingStiffness;
+                dvC.collection = QStringLiteral("vectorForces");
+                dvC.entityId = bid;
+                dvC.fieldPath = QStringLiteral("damping.%1").arg(d);
+                dvC.unit = defaultUnitForVariable(dvC.kind, doc, dvC.collection, bid, dvC.fieldPath);
+                dvC.initialValue = cv;
+                dvC.lowerBound = std::max(1e-4, 0.2 * std::max(1e-3, cv));
+                dvC.upperBound = std::max(0.5, 4.0 * std::max(0.05, cv));
+                dvC.enabled = (enabledCount < 2);
+                if (dvC.enabled)
+                    ++enabledCount;
+                list.push_back(dvC);
+            }
         }
 
         for (const auto& v : doc.collection(QStringLiteral("controllers")))
@@ -1673,274 +1797,444 @@ namespace MxMotionExt
         }
 
         MotionOcc::RigidResult res;
-        QString solveErr;
-        const MotionOcc::SolveStatus st = MotionOcc::solveNativeMotion(input, res, solveErr);
-        if (st != MotionOcc::SolveStatus::Completed || res.frames.empty())
+        const bool needTransientSolve =
+            config.enableTransmissionCheck
+            || config.enableTrajectoryFit
+            || config.enableActuatorCapability
+            || !config.enableVibrationIsolation
+            || (config.vibOperatingPointMode == 1);
+
+        if (needTransientSolve)
         {
-            m.feasible = false;
-            m.statusNote = solveErr.isEmpty() ? QStringLiteral("运动装配或死点奇异求解中断") : solveErr;
-            m.objective = 5.0e6;
-            return m;
-        }
-
-        const double totalDur = std::max(1e-6, input.scenario.duration);
-        m.completedStrokeFraction = std::clamp(res.frames.back().seconds / totalDur, 0.0, 1.0);
-        m.feasible = (m.completedStrokeFraction >= 0.995);
-        const std::size_t nF = res.frames.size();
-        m.timeSeriesSec.resize(nF);
-        for (std::size_t k = 0; k < nF; ++k)
-            m.timeSeriesSec[k] = res.frames[k].seconds;
-
-        // 1. 计算全行程空间传动角 gamma(t) 与从动雅可比最小奇异值 sigma_min(t)
-        int jA = config.couplerJointAId;
-        int jB = config.sharedJointBId;
-        int jO4 = config.followerPivotJointO4Id;
-        if (jA < 0 || jB < 0 || jO4 < 0)
-            autoDetectTransmissionChain(trialDoc, jA, jB, jO4);
-
-        const auto* chJA = (jA >= 0) ? findResultChannel(res, QStringLiteral("joints"), jA, QStringLiteral("Position")) : nullptr;
-        const auto* chJB = (jB >= 0) ? findResultChannel(res, QStringLiteral("joints"), jB, QStringLiteral("Position")) : nullptr;
-        const auto* chJO4 = (jO4 >= 0) ? findResultChannel(res, QStringLiteral("joints"), jO4, QStringLiteral("Position")) : nullptr;
-
-        if (chJA && chJB && chJO4
-            && chJA->values.size() >= 3 * nF
-            && chJB->values.size() >= 3 * nF
-            && chJO4->values.size() >= 3 * nF)
-        {
-            m.transmissionSeriesDeg.resize(nF);
-            double gMin = 90.0;
-            double gSum = 0.0;
-            for (std::size_t k = 0; k < nF; ++k)
+            QString solveErr;
+            const MotionOcc::SolveStatus st = MotionOcc::solveNativeMotion(input, res, solveErr);
+            if (st != MotionOcc::SolveStatus::Completed || res.frames.empty())
             {
-                const Eigen::Vector3d pA(chJA->values[3 * k], chJA->values[3 * k + 1], chJA->values[3 * k + 2]);
-                const Eigen::Vector3d pB(chJB->values[3 * k], chJB->values[3 * k + 1], chJB->values[3 * k + 2]);
-                const Eigen::Vector3d pO4(chJO4->values[3 * k], chJO4->values[3 * k + 1], chJO4->values[3 * k + 2]);
-                const double g = computeLinkageTransmissionAngleDeg(pA, pB, pO4);
-                m.transmissionSeriesDeg[k] = g;
-                gMin = std::min(gMin, g);
-                gSum += g;
+                m.feasible = false;
+                m.statusNote = solveErr.isEmpty() ? QStringLiteral("运动装配或死点奇异求解中断") : solveErr;
+                m.objective = 5.0e6;
+                return m;
             }
-            m.minTransmissionDeg = gMin;
-            m.meanTransmissionDeg = gSum / static_cast<double>(nF);
+
+            const double totalDur = std::max(1e-6, input.scenario.duration);
+            m.completedStrokeFraction = std::clamp(res.frames.back().seconds / totalDur, 0.0, 1.0);
+            m.feasible = (m.completedStrokeFraction >= 0.995);
+            const std::size_t nF = res.frames.size();
+            m.timeSeriesSec.resize(nF);
+            for (std::size_t k = 0; k < nF; ++k)
+                m.timeSeriesSec[k] = res.frames[k].seconds;
+
+            // 1. 计算全行程空间传动角 gamma(t) 与从动雅可比最小奇异值 sigma_min(t)
+            int jA = config.couplerJointAId;
+            int jB = config.sharedJointBId;
+            int jO4 = config.followerPivotJointO4Id;
+            if (jA < 0 || jB < 0 || jO4 < 0)
+                autoDetectTransmissionChain(trialDoc, jA, jB, jO4);
+
+            const auto* chJA = (jA >= 0) ? findResultChannel(res, QStringLiteral("joints"), jA, QStringLiteral("Position")) : nullptr;
+            const auto* chJB = (jB >= 0) ? findResultChannel(res, QStringLiteral("joints"), jB, QStringLiteral("Position")) : nullptr;
+            const auto* chJO4 = (jO4 >= 0) ? findResultChannel(res, QStringLiteral("joints"), jO4, QStringLiteral("Position")) : nullptr;
+
+            if (chJA && chJB && chJO4
+                && chJA->values.size() >= 3 * nF
+                && chJB->values.size() >= 3 * nF
+                && chJO4->values.size() >= 3 * nF)
+            {
+                m.transmissionSeriesDeg.resize(nF);
+                double gMin = 90.0;
+                double gSum = 0.0;
+                for (std::size_t k = 0; k < nF; ++k)
+                {
+                    const Eigen::Vector3d pA(chJA->values[3 * k], chJA->values[3 * k + 1], chJA->values[3 * k + 2]);
+                    const Eigen::Vector3d pB(chJB->values[3 * k], chJB->values[3 * k + 1], chJB->values[3 * k + 2]);
+                    const Eigen::Vector3d pO4(chJO4->values[3 * k], chJO4->values[3 * k + 1], chJO4->values[3 * k + 2]);
+                    const double g = computeLinkageTransmissionAngleDeg(pA, pB, pO4);
+                    m.transmissionSeriesDeg[k] = g;
+                    gMin = std::min(gMin, g);
+                    gSum += g;
+                }
+                m.minTransmissionDeg = gMin;
+                m.meanTransmissionDeg = gSum / static_cast<double>(nF);
+            }
+            else
+            {
+                m.minTransmissionDeg = 90.0;
+                m.meanTransmissionDeg = 90.0;
+            }
+
+            std::map<int, Eigen::Vector3d> initComs;
+            for (const auto& pb : input.bodies)
+                initComs[pb.body.id] = Eigen::Vector3d(pb.properties.centerMm[0], pb.properties.centerMm[1], pb.properties.centerMm[2]);
+
+            double charLengthMm = 120.0;
+            {
+                double sumR = 0.0;
+                int cntR = 0;
+                for (const auto& jv : trialDoc.collection(QStringLiteral("joints")))
+                {
+                    const double r = jsonToEigenVec3(jv.toObject().value(QStringLiteral("origin"))).norm();
+                    if (r > 1.0)
+                    {
+                        sumR += r;
+                        ++cntR;
+                    }
+                }
+                if (cntR > 0)
+                    charLengthMm = std::max(25.0, sumR / cntR);
+            }
+
+            // 在全行程关键采样帧（含首尾极限位姿）计算从动约束雅可比最小奇异值
+            const std::size_t maxJacSamples = (config.evalStepOverride > 1e-6) ? 18 : 36;
+            const std::size_t stride = std::max<std::size_t>(1, nF / maxJacSamples);
+            double minSigma = std::numeric_limits<double>::infinity();
+            m.singularValueSeries.assign(nF, 0.0);
+            std::size_t prevSampleIdx = 0;
+            double prevSigma = 0.0;
+            for (std::size_t k = 0; k < nF; k += stride)
+            {
+                const Eigen::MatrixXd cqDep = buildFrameDependentConstraintJacobian(trialDoc, res.frames[k], initComs, charLengthMm);
+                const double sig = computeDeadCenterSingularMargin(cqDep);
+                m.singularValueSeries[k] = sig;
+                minSigma = std::min(minSigma, sig);
+                if (k > prevSampleIdx)
+                {
+                    for (std::size_t mid = prevSampleIdx + 1; mid < k; ++mid)
+                    {
+                        const double alpha = static_cast<double>(mid - prevSampleIdx) / static_cast<double>(k - prevSampleIdx);
+                        m.singularValueSeries[mid] = (1.0 - alpha) * prevSigma + alpha * sig;
+                    }
+                }
+                prevSampleIdx = k;
+                prevSigma = sig;
+            }
+            if (prevSampleIdx != nF - 1)
+            {
+                const Eigen::MatrixXd cqEnd = buildFrameDependentConstraintJacobian(trialDoc, res.frames.back(), initComs, charLengthMm);
+                const double sigEnd = computeDeadCenterSingularMargin(cqEnd);
+                m.singularValueSeries.back() = sigEnd;
+                minSigma = std::min(minSigma, sigEnd);
+                for (std::size_t mid = prevSampleIdx + 1; mid + 1 < nF; ++mid)
+                {
+                    const double alpha = static_cast<double>(mid - prevSampleIdx) / static_cast<double>((nF - 1) - prevSampleIdx);
+                    m.singularValueSeries[mid] = (1.0 - alpha) * prevSigma + alpha * sigEnd;
+                }
+            }
+            m.minSingularValue = std::isfinite(minSigma) ? minSigma : 0.0;
+
+            // 2. 提取三维测点轨迹与期望空间轨迹拟合误差
+            int markerId = config.targetMarkerId;
+            if (markerId < 0)
+            {
+                const QJsonArray mkArr = trialDoc.collection(QStringLiteral("markers"));
+                if (!mkArr.isEmpty())
+                    markerId = mkArr.first().toObject().value(QStringLiteral("id")).toInt(-1);
+            }
+            if (markerId >= 0)
+            {
+                const auto* chPos = findResultChannel(res, QStringLiteral("markers"), markerId, QStringLiteral("Position"));
+                const auto* chRot = findResultChannel(res, QStringLiteral("markers"), markerId, QStringLiteral("Rotation"));
+                if (chPos && chPos->values.size() >= 3 * nF)
+                {
+                    m.simulatedPathMm.reserve(static_cast<int>(nF));
+                    for (std::size_t k = 0; k < nF; ++k)
+                    {
+                        m.simulatedPathMm.push_back(QVector3D(
+                            static_cast<float>(chPos->values[3 * k]),
+                            static_cast<float>(chPos->values[3 * k + 1]),
+                            static_cast<float>(chPos->values[3 * k + 2])));
+                    }
+                }
+                if (chRot && chRot->values.size() >= 3 * nF)
+                {
+                    m.simulatedEulerDeg.reserve(static_cast<int>(nF));
+                    for (std::size_t k = 0; k < nF; ++k)
+                    {
+                        m.simulatedEulerDeg.push_back(QVector3D(
+                            static_cast<float>(chRot->values[3 * k]),
+                            static_cast<float>(chRot->values[3 * k + 1]),
+                            static_cast<float>(chRot->values[3 * k + 2])));
+                    }
+                }
+            }
+
+            if (config.enableTrajectoryFit && !config.targetTrajectory.isEmpty() && !m.simulatedPathMm.isEmpty())
+            {
+                m.trajectoryPosRmseMm = computeTrajectoryPositionRmseMm(
+                    m.simulatedPathMm, config.targetTrajectory, m.timeSeriesSec,
+                    config.matchByProgress, &m.trajectoryMaxPosErrorMm);
+                if (config.matchOrientation && !m.simulatedEulerDeg.isEmpty())
+                {
+                    m.trajectoryRotRmseDeg = computeTrajectoryOrientationRmseDeg(
+                        m.simulatedEulerDeg, config.targetTrajectory, m.timeSeriesSec, config.matchByProgress);
+                }
+            }
+
+            // 3. 作动器正常双通道与单通道降级+不对称卡阻剩余能力校核
+            double signedDriveDelta = -1.0;
+            evaluateActuatorChannels(trialDoc, res, config.actuatorCollection, config.primaryActuatorId,
+                                     m.actuatorIsRotational, m.peakEffortNormal, m.peakPowerW, m.usedStroke,
+                                     &signedDriveDelta);
+            m.peakEffortDegraded = m.peakEffortNormal;
+
+            if (config.enableActuatorCapability && config.checkSingleChannelDegraded && config.secondaryActuatorId >= 0)
+            {
+                MotionOcc::NativeMotionDocument degDoc = trialDoc;
+                QJsonObject md = degDoc.root.value(QStringLiteral("motionData")).toObject();
+                QJsonArray drvArr = md.value(config.actuatorCollection).toArray();
+                QJsonArray keptDrv;
+                int secTargetJointId = -1;
+                for (const auto& dv : drvArr)
+                {
+                    const QJsonObject dobj = dv.toObject();
+                    if (dobj.value(QStringLiteral("id")).toInt(-1) == config.secondaryActuatorId)
+                    {
+                        secTargetJointId = dobj.value(QStringLiteral("targetJointId")).toInt(-1);
+                        continue; // 断开失效/降级副通道驱动
+                    }
+                    keptDrv.append(dobj);
+                }
+                md.insert(config.actuatorCollection, keptDrv);
+
+                // 同步清理引用已断开副驱动的传感器或控制器，避免单通道试算被关联校验拦截
+                if (config.actuatorCollection == QLatin1String("drives"))
+                {
+                    for (const char* refCol : {"sensors", "controllers"})
+                    {
+                        QJsonArray origArr = md.value(QLatin1String(refCol)).toArray();
+                        QJsonArray filteredArr;
+                        for (const auto& rv : origArr)
+                        {
+                            const QJsonObject ro = rv.toObject();
+                            if (ro.value(QStringLiteral("targetDriveId")).toInt(-1) == config.secondaryActuatorId)
+                                continue;
+                            filteredArr.append(ro);
+                        }
+                        md.insert(QLatin1String(refCol), filteredArr);
+                    }
+                }
+
+                // 在降级侧铰链施加反向不对称卡阻阻力矩/阻力，考核主通道单发驱动余量
+                if (std::abs(config.jamResistiveLoad) > 1e-6 && secTargetJointId >= 0)
+                {
+                    const QJsonObject secJoint = degDoc.entity(QStringLiteral("joints"), secTargetJointId);
+                    const int jamBodyId = secJoint.value(QStringLiteral("actionBodyId")).toInt(-1);
+                    if (jamBodyId >= 0)
+                    {
+                        int maxVfId = 0;
+                        for (const char* col : {"vectorForces", "scalarForces", "scalarTorques", "threePointForces", "threePointTorques"})
+                        {
+                            for (const auto& fv : md.value(QLatin1String(col)).toArray())
+                                maxVfId = std::max(maxVfId, fv.toObject().value(QStringLiteral("id")).toInt(0));
+                        }
+                        QJsonArray vfArr = md.value(QStringLiteral("vectorForces")).toArray();
+                        const bool isRot = (secJoint.value(QStringLiteral("jointType")).toString(QStringLiteral("Revolute")) != QLatin1String("Translational"));
+                        const QJsonObject jOrg = secJoint.value(QStringLiteral("origin")).isObject()
+                            ? secJoint.value(QStringLiteral("origin")).toObject()
+                            : QJsonObject{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("z"), 0.0}};
+                        const QJsonObject jAxis = secJoint.value(QStringLiteral("axis")).isObject()
+                            ? secJoint.value(QStringLiteral("axis")).toObject()
+                            : QJsonObject{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("z"), 1.0}};
+                        // 卡阻载荷始终与主驱动运动方向相反（阻碍运动）
+                        const double opposeSign = (signedDriveDelta > 1e-6) ? -1.0 : 1.0;
+                        const double signedJam = opposeSign * std::abs(config.jamResistiveLoad);
+                        QJsonObject jamLoad{
+                            {QStringLiteral("id"), maxVfId + 1},
+                            {QStringLiteral("name"), QStringLiteral("单通道降级不对称卡阻附加载荷")},
+                            {QStringLiteral("enabled"), true},
+                            {QStringLiteral("loadType"), isRot ? QStringLiteral("Torque") : QStringLiteral("Force")},
+                            {QStringLiteral("bodyId"), jamBodyId},
+                            {QStringLiteral("actionPoint"), jOrg},
+                            {QStringLiteral("direction"), jAxis},
+                            {QStringLiteral("directionMode"), QStringLiteral("GlobalFixed")},
+                            {QStringLiteral("magnitudeMode"), QStringLiteral("Constant")},
+                            // N·m 转为引擎输入 N·mm（内部再乘 1000 转为 mN·mm），即 JSON 中 Torque 单位为 N·mm
+                            {QStringLiteral("magnitude"), isRot ? (signedJam * 1000.0) : signedJam}};
+                        vfArr.append(jamLoad);
+                        md.insert(QStringLiteral("vectorForces"), vfArr);
+                    }
+                }
+                degDoc.root.insert(QStringLiteral("motionData"), md);
+
+                const double degStep = (config.evalStepOverride > 1e-6)
+                    ? std::max(config.evalStepOverride, totalDur / 16.0)
+                    : input.scenario.step;
+                MotionOcc::NativeMotionInput degInput;
+                QString degErr;
+                if (prepareTrialMotionInput(degDoc, config.scenarioId, degStep, preparedBaseline, degInput, degErr))
+                {
+                    MotionOcc::RigidResult degRes;
+                    if (MotionOcc::solveNativeMotion(degInput, degRes, degErr) == MotionOcc::SolveStatus::Completed
+                        && !degRes.frames.empty())
+                    {
+                        bool degRot = m.actuatorIsRotational;
+                        double degPow = 0.0, degStr = 0.0;
+                        evaluateActuatorChannels(degDoc, degRes, config.actuatorCollection, config.primaryActuatorId,
+                                                 degRot, m.peakEffortDegraded, degPow, degStr);
+                        m.peakPowerW = std::max(m.peakPowerW, degPow);
+                        m.usedStroke = std::max(m.usedStroke, degStr);
+                    }
+                }
+            }
         }
         else
         {
+            // 纯频域减振/隔振优化模式：免除瞬态时程积分，直接进入工作点切空间线性化与频响求解
+            m.completedStrokeFraction = 1.0;
+            m.feasible = true;
             m.minTransmissionDeg = 90.0;
             m.meanTransmissionDeg = 90.0;
+            m.minSingularValue = 1.0;
         }
 
-        std::map<int, Eigen::Vector3d> initComs;
-        for (const auto& pb : input.bodies)
-            initComs[pb.body.id] = Eigen::Vector3d(pb.properties.centerMm[0], pb.properties.centerMm[1], pb.properties.centerMm[2]);
-
-        double charLengthMm = 120.0;
+        // 3b. 频域强迫振动响应与减振/隔振传递特性评价
+        bool hasUnstableVibrationMode = false;
+        if (config.enableVibrationIsolation)
         {
-            double sumR = 0.0;
-            int cntR = 0;
-            for (const auto& jv : trialDoc.collection(QStringLiteral("joints")))
+            QVector<MotionOcc::LinearizationChannelSpec> allIn, allOut;
+            MotionOcc::MotionLinearizationEngine::discoverChannels(input.document, allIn, allOut);
+            if (allIn.isEmpty() || allOut.isEmpty())
             {
-                const double r = jsonToEigenVec3(jv.toObject().value(QStringLiteral("origin"))).norm();
-                if (r > 1.0)
+                m.feasible = false;
+                m.statusNote = QStringLiteral("频域减振优化缺少可用的激励输入或响应输出通道。");
+                m.objective = 5.0e6;
+                return m;
+            }
+
+            MotionOcc::LinearizationConfig linCfg;
+            linCfg.operatingPointMode = static_cast<MotionOcc::LinearizationOperatingPointMode>(
+                std::clamp(config.vibOperatingPointMode, 0, 2));
+            linCfg.operatingTimeSec = std::max(0.0, config.vibOperatingTimeSec);
+
+            int pickedIn = -1;
+            for (int i = 0; i < allIn.size(); ++i)
+            {
+                if (!config.vibInputChannelKey.isEmpty() && allIn[i].key == config.vibInputChannelKey)
                 {
-                    sumR += r;
-                    ++cntR;
+                    pickedIn = i;
+                    break;
                 }
+                if (pickedIn < 0 && allIn[i].defaultSelected)
+                    pickedIn = i;
             }
-            if (cntR > 0)
-                charLengthMm = std::max(25.0, sumR / cntR);
-        }
+            if (pickedIn < 0)
+                pickedIn = 0;
+            linCfg.selectedInputs.push_back(allIn[pickedIn]);
 
-        // 在全行程关键采样帧（含首尾极限位姿）计算从动约束雅可比最小奇异值
-        const std::size_t maxJacSamples = (config.evalStepOverride > 1e-6) ? 18 : 36;
-        const std::size_t stride = std::max<std::size_t>(1, nF / maxJacSamples);
-        double minSigma = std::numeric_limits<double>::infinity();
-        m.singularValueSeries.assign(nF, 0.0);
-        std::size_t prevSampleIdx = 0;
-        double prevSigma = 0.0;
-        for (std::size_t k = 0; k < nF; k += stride)
-        {
-            const Eigen::MatrixXd cqDep = buildFrameDependentConstraintJacobian(trialDoc, res.frames[k], initComs, charLengthMm);
-            const double sig = computeDeadCenterSingularMargin(cqDep);
-            m.singularValueSeries[k] = sig;
-            minSigma = std::min(minSigma, sig);
-            if (k > prevSampleIdx)
+            int pickedOut = -1;
+            for (int i = 0; i < allOut.size(); ++i)
             {
-                for (std::size_t mid = prevSampleIdx + 1; mid < k; ++mid)
+                if (!config.vibOutputChannelKey.isEmpty() && allOut[i].key == config.vibOutputChannelKey)
                 {
-                    const double alpha = static_cast<double>(mid - prevSampleIdx) / static_cast<double>(k - prevSampleIdx);
-                    m.singularValueSeries[mid] = (1.0 - alpha) * prevSigma + alpha * sig;
+                    pickedOut = i;
+                    break;
                 }
+                if (pickedOut < 0 && allOut[i].defaultSelected)
+                    pickedOut = i;
             }
-            prevSampleIdx = k;
-            prevSigma = sig;
-        }
-        if (prevSampleIdx != nF - 1)
-        {
-            const Eigen::MatrixXd cqEnd = buildFrameDependentConstraintJacobian(trialDoc, res.frames.back(), initComs, charLengthMm);
-            const double sigEnd = computeDeadCenterSingularMargin(cqEnd);
-            m.singularValueSeries.back() = sigEnd;
-            minSigma = std::min(minSigma, sigEnd);
-            for (std::size_t mid = prevSampleIdx + 1; mid + 1 < nF; ++mid)
-            {
-                const double alpha = static_cast<double>(mid - prevSampleIdx) / static_cast<double>((nF - 1) - prevSampleIdx);
-                m.singularValueSeries[mid] = (1.0 - alpha) * prevSigma + alpha * sigEnd;
-            }
-        }
-        m.minSingularValue = std::isfinite(minSigma) ? minSigma : 0.0;
+            if (pickedOut < 0)
+                pickedOut = 0;
+            linCfg.selectedOutputs.push_back(allOut[pickedOut]);
 
-        // 2. 提取三维测点轨迹与期望空间轨迹拟合误差
-        int markerId = config.targetMarkerId;
-        if (markerId < 0)
-        {
-            const QJsonArray mkArr = trialDoc.collection(QStringLiteral("markers"));
-            if (!mkArr.isEmpty())
-                markerId = mkArr.first().toObject().value(QStringLiteral("id")).toInt(-1);
-        }
-        if (markerId >= 0)
-        {
-            const auto* chPos = findResultChannel(res, QStringLiteral("markers"), markerId, QStringLiteral("Position"));
-            const auto* chRot = findResultChannel(res, QStringLiteral("markers"), markerId, QStringLiteral("Rotation"));
-            if (chPos && chPos->values.size() >= 3 * nF)
+            MotionOcc::LinearizedStateSpaceResult ssRes;
+            QString linErr;
+            if (!MotionOcc::MotionLinearizationEngine::compute(
+                    input, linCfg, ssRes, linErr, needTransientSolve ? &res : nullptr)
+                || !ssRes.valid)
             {
-                m.simulatedPathMm.reserve(static_cast<int>(nF));
-                for (std::size_t k = 0; k < nF; ++k)
+                m.feasible = false;
+                m.statusNote = linErr.isEmpty() ? QStringLiteral("工作点切空间线性化失败") : linErr;
+                m.objective = 5.0e6;
+                return m;
+            }
+
+            double firstFn = 0.0;
+            double minSepPct = 100.0;
+            for (const auto& em : ssRes.modes)
+            {
+                if (em.stabilityStatus == QLatin1String("发散"))
+                    hasUnstableVibrationMode = true;
+                if (em.undampedFreqHz > 1.0e-2)
                 {
-                    m.simulatedPathMm.push_back(QVector3D(
-                        static_cast<float>(chPos->values[3 * k]),
-                        static_cast<float>(chPos->values[3 * k + 1]),
-                        static_cast<float>(chPos->values[3 * k + 2])));
-                }
-            }
-            if (chRot && chRot->values.size() >= 3 * nF)
-            {
-                m.simulatedEulerDeg.reserve(static_cast<int>(nF));
-                for (std::size_t k = 0; k < nF; ++k)
-                {
-                    m.simulatedEulerDeg.push_back(QVector3D(
-                        static_cast<float>(chRot->values[3 * k]),
-                        static_cast<float>(chRot->values[3 * k + 1]),
-                        static_cast<float>(chRot->values[3 * k + 2])));
-                }
-            }
-        }
-
-        if (config.enableTrajectoryFit && !config.targetTrajectory.isEmpty() && !m.simulatedPathMm.isEmpty())
-        {
-            m.trajectoryPosRmseMm = computeTrajectoryPositionRmseMm(
-                m.simulatedPathMm, config.targetTrajectory, m.timeSeriesSec,
-                config.matchByProgress, &m.trajectoryMaxPosErrorMm);
-            if (config.matchOrientation && !m.simulatedEulerDeg.isEmpty())
-            {
-                m.trajectoryRotRmseDeg = computeTrajectoryOrientationRmseDeg(
-                    m.simulatedEulerDeg, config.targetTrajectory, m.timeSeriesSec, config.matchByProgress);
-            }
-        }
-
-        // 3. 作动器正常双通道与单通道降级+不对称卡阻剩余能力校核
-        double signedDriveDelta = -1.0;
-        evaluateActuatorChannels(trialDoc, res, config.actuatorCollection, config.primaryActuatorId,
-                                 m.actuatorIsRotational, m.peakEffortNormal, m.peakPowerW, m.usedStroke,
-                                 &signedDriveDelta);
-        m.peakEffortDegraded = m.peakEffortNormal;
-
-        if (config.enableActuatorCapability && config.checkSingleChannelDegraded && config.secondaryActuatorId >= 0)
-        {
-            MotionOcc::NativeMotionDocument degDoc = trialDoc;
-            QJsonObject md = degDoc.root.value(QStringLiteral("motionData")).toObject();
-            QJsonArray drvArr = md.value(config.actuatorCollection).toArray();
-            QJsonArray keptDrv;
-            int secTargetJointId = -1;
-            for (const auto& dv : drvArr)
-            {
-                const QJsonObject dobj = dv.toObject();
-                if (dobj.value(QStringLiteral("id")).toInt(-1) == config.secondaryActuatorId)
-                {
-                    secTargetJointId = dobj.value(QStringLiteral("targetJointId")).toInt(-1);
-                    continue; // 断开失效/降级副通道驱动
-                }
-                keptDrv.append(dobj);
-            }
-            md.insert(config.actuatorCollection, keptDrv);
-
-            // 同步清理引用已断开副驱动的传感器或控制器，避免单通道试算被关联校验拦截
-            if (config.actuatorCollection == QLatin1String("drives"))
-            {
-                for (const char* refCol : {"sensors", "controllers"})
-                {
-                    QJsonArray origArr = md.value(QLatin1String(refCol)).toArray();
-                    QJsonArray filteredArr;
-                    for (const auto& rv : origArr)
+                    if (firstFn <= 0.0 || em.undampedFreqHz < firstFn)
+                        firstFn = em.undampedFreqHz;
+                    if (config.targetExcitationFreqHz > 1.0e-3)
                     {
-                        const QJsonObject ro = rv.toObject();
-                        if (ro.value(QStringLiteral("targetDriveId")).toInt(-1) == config.secondaryActuatorId)
-                            continue;
-                        filteredArr.append(ro);
+                        const double sep = std::abs(em.undampedFreqHz - config.targetExcitationFreqHz)
+                                         / config.targetExcitationFreqHz * 100.0;
+                        minSepPct = std::min(minSepPct, sep);
                     }
-                    md.insert(QLatin1String(refCol), filteredArr);
                 }
             }
+            m.vibFirstNaturalFreqHz = firstFn;
+            m.vibMinFreqSeparationPct = minSepPct;
 
-            // 在降级侧铰链施加反向不对称卡阻阻力矩/阻力，考核主通道单发驱动余量
-            if (std::abs(config.jamResistiveLoad) > 1e-6 && secTargetJointId >= 0)
+            const double bandMin = std::max(1.0e-3, config.vibFreqMinHz);
+            const double bandMax = std::max(bandMin * 1.01, config.vibFreqMaxHz);
+
+            MotionOcc::FrequencyResponseConfig frfCfg;
+            frfCfg.freqMinHz = std::min(0.5, bandMin * 0.5);
+            frfCfg.freqMaxHz = bandMax;
+            frfCfg.numPoints = std::clamp(config.vibFreqPoints, 32, 1200);
+            frfCfg.logScale = true;
+            frfCfg.adaptiveResonanceGrid = true;
+            frfCfg.excitationAmplitude = 1.0;
+
+            MotionOcc::FrequencyResponseResult frfRes;
+            QString frfErr;
+            if (!MotionOcc::MotionLinearizationEngine::computeFrequencyResponse(ssRes, frfCfg, frfRes, frfErr)
+                || !frfRes.valid || frfRes.frequenciesHz.empty())
             {
-                const QJsonObject secJoint = degDoc.entity(QStringLiteral("joints"), secTargetJointId);
-                const int jamBodyId = secJoint.value(QStringLiteral("actionBodyId")).toInt(-1);
-                if (jamBodyId >= 0)
+                m.feasible = false;
+                m.statusNote = frfErr.isEmpty() ? QStringLiteral("频域传递函数求解失败") : frfErr;
+                m.objective = 5.0e6;
+                return m;
+            }
+
+            const std::size_t nFreq = frfRes.frequenciesHz.size();
+            m.vibFreqSeriesHz = frfRes.frequenciesHz;
+            m.vibMagDbSeries.resize(nFreq);
+
+            double bandPeakLin = 0.0;
+            double bandPeakFreq = bandMin;
+            double bandIntSq = 0.0;
+            double bandAccSpan = 0.0;
+            bool anyInBand = false;
+
+            for (std::size_t k = 0; k < nFreq; ++k)
+            {
+                const double f = frfRes.frequenciesHz[k];
+                const double mag = std::abs(frfRes.H[k](0, 0));
+                m.vibMagDbSeries[k] = 20.0 * std::log10(std::max(1.0e-12, mag));
+
+                if (f >= bandMin - 1.0e-9 && f <= bandMax + 1.0e-9)
                 {
-                    int maxVfId = 0;
-                    for (const char* col : {"vectorForces", "scalarForces", "scalarTorques", "threePointForces", "threePointTorques"})
+                    anyInBand = true;
+                    if (mag > bandPeakLin)
                     {
-                        for (const auto& fv : md.value(QLatin1String(col)).toArray())
-                            maxVfId = std::max(maxVfId, fv.toObject().value(QStringLiteral("id")).toInt(0));
+                        bandPeakLin = mag;
+                        bandPeakFreq = f;
                     }
-                    QJsonArray vfArr = md.value(QStringLiteral("vectorForces")).toArray();
-                    const bool isRot = (secJoint.value(QStringLiteral("jointType")).toString(QStringLiteral("Revolute")) != QLatin1String("Translational"));
-                    const QJsonObject jOrg = secJoint.value(QStringLiteral("origin")).isObject()
-                        ? secJoint.value(QStringLiteral("origin")).toObject()
-                        : QJsonObject{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("z"), 0.0}};
-                    const QJsonObject jAxis = secJoint.value(QStringLiteral("axis")).isObject()
-                        ? secJoint.value(QStringLiteral("axis")).toObject()
-                        : QJsonObject{{QStringLiteral("x"), 0.0}, {QStringLiteral("y"), 0.0}, {QStringLiteral("z"), 1.0}};
-                    // 卡阻载荷始终与主驱动运动方向相反（阻碍运动）
-                    const double opposeSign = (signedDriveDelta > 1e-6) ? -1.0 : 1.0;
-                    const double signedJam = opposeSign * std::abs(config.jamResistiveLoad);
-                    QJsonObject jamLoad{
-                        {QStringLiteral("id"), maxVfId + 1},
-                        {QStringLiteral("name"), QStringLiteral("单通道降级不对称卡阻附加载荷")},
-                        {QStringLiteral("enabled"), true},
-                        {QStringLiteral("loadType"), isRot ? QStringLiteral("Torque") : QStringLiteral("Force")},
-                        {QStringLiteral("bodyId"), jamBodyId},
-                        {QStringLiteral("actionPoint"), jOrg},
-                        {QStringLiteral("direction"), jAxis},
-                        {QStringLiteral("directionMode"), QStringLiteral("GlobalFixed")},
-                        {QStringLiteral("magnitudeMode"), QStringLiteral("Constant")},
-                        // N·m 转为引擎输入 N·mm（内部再乘 1000 转为 mN·mm），即 JSON 中 Torque 单位为 N·mm
-                        {QStringLiteral("magnitude"), isRot ? (signedJam * 1000.0) : signedJam}};
-                    vfArr.append(jamLoad);
-                    md.insert(QStringLiteral("vectorForces"), vfArr);
+                    if (k > 0 && frfRes.frequenciesHz[k - 1] >= bandMin - 1.0e-9)
+                    {
+                        const double magPrev = std::abs(frfRes.H[k - 1](0, 0));
+                        const double df = std::max(0.0, f - frfRes.frequenciesHz[k - 1]);
+                        bandIntSq += 0.5 * (magPrev * magPrev + mag * mag) * df;
+                        bandAccSpan += df;
+                    }
                 }
             }
-            degDoc.root.insert(QStringLiteral("motionData"), md);
-
-            const double degStep = (config.evalStepOverride > 1e-6)
-                ? std::max(config.evalStepOverride, totalDur / 16.0)
-                : input.scenario.step;
-            MotionOcc::NativeMotionInput degInput;
-            QString degErr;
-            if (prepareTrialMotionInput(degDoc, config.scenarioId, degStep, preparedBaseline, degInput, degErr))
+            if (!anyInBand && !frfRes.channelMetrics.isEmpty())
             {
-                MotionOcc::RigidResult degRes;
-                if (MotionOcc::solveNativeMotion(degInput, degRes, degErr) == MotionOcc::SolveStatus::Completed
-                    && !degRes.frames.empty())
-                {
-                    bool degRot = m.actuatorIsRotational;
-                    double degPow = 0.0, degStr = 0.0;
-                    evaluateActuatorChannels(degDoc, degRes, config.actuatorCollection, config.primaryActuatorId,
-                                             degRot, m.peakEffortDegraded, degPow, degStr);
-                    m.peakPowerW = std::max(m.peakPowerW, degPow);
-                    m.usedStroke = std::max(m.usedStroke, degStr);
-                }
+                bandPeakLin = frfRes.channelMetrics.front().peakGainLinear;
+                bandPeakFreq = frfRes.channelMetrics.front().peakFreqHz;
             }
+
+            m.hasVibrationMetrics = true;
+            m.vibBandPeakGainLinear = std::max(0.0, bandPeakLin);
+            m.vibBandPeakGainDb = 20.0 * std::log10(std::max(1.0e-12, m.vibBandPeakGainLinear));
+            const double rmsLin = (bandAccSpan > 1.0e-9) ? std::sqrt(bandIntSq / bandAccSpan) : m.vibBandPeakGainLinear;
+            m.vibBandRmsGainDb = 20.0 * std::log10(std::max(1.0e-12, rmsLin));
+            m.vibPeakFreqHz = bandPeakFreq;
         }
 
         m.governingPeakEffort = std::max(m.peakEffortNormal, m.peakEffortDegraded);
@@ -2027,12 +2321,39 @@ namespace MxMotionExt
             }
         }
 
+        if (config.enableVibrationIsolation && m.hasVibrationMetrics)
+        {
+            if (hasUnstableVibrationMode)
+            {
+                pen += 5.0e4;
+                allSatisfied = false;
+            }
+
+            // 平滑单调减振目标：同时压低考核频带峰值增益 (dB) 与频带 RMS 能量传递率
+            const double shiftedPeakDb = std::max(0.0, m.vibBandPeakGainDb + 60.0);
+            const double shiftedRmsDb = std::max(0.0, m.vibBandRmsGainDb + 60.0);
+            obj += config.weightVibration * (0.20 * shiftedPeakDb + 0.08 * shiftedRmsDb + 4.0 * m.vibBandPeakGainLinear);
+
+            if (m.vibBandPeakGainDb > config.maxAllowedPeakGainDb)
+            {
+                const double exDb = m.vibBandPeakGainDb - config.maxAllowedPeakGainDb;
+                pen += 18.0 * exDb * exDb;
+                allSatisfied = false;
+            }
+            if (config.targetExcitationFreqHz > 1.0e-3 && m.vibMinFreqSeparationPct < config.minFreqSeparationPct)
+            {
+                const double exSep = config.minFreqSeparationPct - m.vibMinFreqSeparationPct;
+                pen += 10.0 * exSep * exSep;
+                allSatisfied = false;
+            }
+        }
+
         m.penalty = pen;
         m.objective = obj + pen;
         m.constraintsSatisfied = allSatisfied;
         m.statusNote = allSatisfied ? QStringLiteral("满足全部约束")
-                     : (m.feasible ? QStringLiteral("越界惩罚（死点/轨迹/能力余量待改善）")
-                                   : QStringLiteral("机构卡死或行程中断"));
+                     : (m.feasible ? QStringLiteral("越界惩罚（死点/轨迹/能力/隔振峰值待改善）")
+                                   : QStringLiteral("机构卡死或求解中断"));
 
         if (outSolvedResult)
             *outSolvedResult = std::move(res);
@@ -2175,6 +2496,7 @@ namespace MxMotionExt
                     se.normalizedTransmissionGrad = (mp.minTransmissionDeg - mm.minTransmissionDeg) / dh * span;
                     se.normalizedTrajectoryGrad = (mp.trajectoryPosRmseMm - mm.trajectoryPosRmseMm) / dh * span;
                     se.normalizedEffortGrad = (mp.governingPeakEffort - mm.governingPeakEffort) / dh * span;
+                    se.normalizedVibrationGrad = (mp.vibBandPeakGainDb - mm.vibBandPeakGainDb) / dh * span;
                 }
                 else if (mp.feasible)
                 {
@@ -2183,6 +2505,7 @@ namespace MxMotionExt
                     se.normalizedTransmissionGrad = (mp.minTransmissionDeg - m0.minTransmissionDeg) / dhp * span;
                     se.normalizedTrajectoryGrad = (mp.trajectoryPosRmseMm - m0.trajectoryPosRmseMm) / dhp * span;
                     se.normalizedEffortGrad = (mp.governingPeakEffort - m0.governingPeakEffort) / dhp * span;
+                    se.normalizedVibrationGrad = (mp.vibBandPeakGainDb - m0.vibBandPeakGainDb) / dhp * span;
                 }
                 else if (mm.feasible)
                 {
@@ -2191,6 +2514,7 @@ namespace MxMotionExt
                     se.normalizedTransmissionGrad = (m0.minTransmissionDeg - mm.minTransmissionDeg) / dhm * span;
                     se.normalizedTrajectoryGrad = (m0.trajectoryPosRmseMm - mm.trajectoryPosRmseMm) / dhm * span;
                     se.normalizedEffortGrad = (m0.governingPeakEffort - mm.governingPeakEffort) / dhm * span;
+                    se.normalizedVibrationGrad = (m0.vibBandPeakGainDb - mm.vibBandPeakGainDb) / dhm * span;
                 }
             }
             entries.push_back(se);
@@ -2317,6 +2641,7 @@ namespace MxMotionExt
             it.trajectoryPosRmseMm = m.trajectoryPosRmseMm;
             it.governingPeakEffort = m.governingPeakEffort;
             it.effortMarginPct = m.effortMarginPct;
+            it.vibBandPeakGainDb = m.vibBandPeakGainDb;
             it.constraintsSatisfied = m.constraintsSatisfied;
             it.parameters = pt;
             result.history.push_back(it);
@@ -2372,6 +2697,7 @@ namespace MxMotionExt
                     bestX = curBestX;
                     recordIter(iterOffset + iter, bestX, bestFastM);
                     if (iter >= 8 && bestFastM.constraintsSatisfied
+                        && !config.enableVibrationIsolation
                         && (!config.enableTrajectoryFit || bestFastM.trajectoryPosRmseMm <= 0.40 * std::max(1.0, config.maxAllowedPosRmseMm))
                         && result.history.size() >= 6)
                     {
@@ -2405,16 +2731,31 @@ namespace MxMotionExt
         result.totalEvaluations = evalCount;
         result.bestParameters = bestX;
         result.bestMetrics = std::move(finalFullM);
-        result.summaryText = QStringLiteral(
-            "评估 %1 次 | 目标 J: %2 → %3 | 最小传动角: %4° → %5° | 轨迹误差: %6 → %7 mm | 峰值载荷余量: %8%")
-            .arg(result.totalEvaluations)
-            .arg(result.initialMetrics.objective, 0, 'f', 2)
-            .arg(result.bestMetrics.objective, 0, 'f', 2)
-            .arg(result.initialMetrics.minTransmissionDeg, 0, 'f', 1)
-            .arg(result.bestMetrics.minTransmissionDeg, 0, 'f', 1)
-            .arg(result.initialMetrics.trajectoryPosRmseMm, 0, 'f', 2)
-            .arg(result.bestMetrics.trajectoryPosRmseMm, 0, 'f', 2)
-            .arg(result.bestMetrics.effortMarginPct, 0, 'f', 1);
+        if (config.enableVibrationIsolation && result.bestMetrics.hasVibrationMetrics)
+        {
+            result.summaryText = QStringLiteral(
+                "评估 %1 次 | 目标 J: %2 → %3 | 频带峰值传递增益: %4 → %5 dB (共振峰 %6 Hz, 一阶固有频率 %7 Hz)")
+                .arg(result.totalEvaluations)
+                .arg(result.initialMetrics.objective, 0, 'f', 2)
+                .arg(result.bestMetrics.objective, 0, 'f', 2)
+                .arg(result.initialMetrics.vibBandPeakGainDb, 0, 'f', 2)
+                .arg(result.bestMetrics.vibBandPeakGainDb, 0, 'f', 2)
+                .arg(result.bestMetrics.vibPeakFreqHz, 0, 'f', 2)
+                .arg(result.bestMetrics.vibFirstNaturalFreqHz, 0, 'f', 2);
+        }
+        else
+        {
+            result.summaryText = QStringLiteral(
+                "评估 %1 次 | 目标 J: %2 → %3 | 最小传动角: %4° → %5° | 轨迹误差: %6 → %7 mm | 峰值载荷余量: %8%")
+                .arg(result.totalEvaluations)
+                .arg(result.initialMetrics.objective, 0, 'f', 2)
+                .arg(result.bestMetrics.objective, 0, 'f', 2)
+                .arg(result.initialMetrics.minTransmissionDeg, 0, 'f', 1)
+                .arg(result.bestMetrics.minTransmissionDeg, 0, 'f', 1)
+                .arg(result.initialMetrics.trajectoryPosRmseMm, 0, 'f', 2)
+                .arg(result.bestMetrics.trajectoryPosRmseMm, 0, 'f', 2)
+                .arg(result.bestMetrics.effortMarginPct, 0, 'f', 1);
+        }
         return result;
     }
 
@@ -2466,10 +2807,33 @@ namespace MxMotionExt
               .arg(result.initialMetrics.powerMarginPct, 0, 'f', 2)
               .arg(result.bestMetrics.powerMarginPct, 0, 'f', 2)
               .arg(config.minPowerMarginPct, 0, 'f', 1);
-        ts << QStringLiteral("行程储备裕度,%1,%2,>= %3,%\n\n")
+        ts << QStringLiteral("行程储备裕度,%1,%2,>= %3,%\n")
               .arg(result.initialMetrics.strokeMarginPct, 0, 'f', 2)
               .arg(result.bestMetrics.strokeMarginPct, 0, 'f', 2)
               .arg(config.minStrokeMarginPct, 0, 'f', 1);
+        if (config.enableVibrationIsolation || result.bestMetrics.hasVibrationMetrics)
+        {
+            ts << QStringLiteral("考核频带峰值传递增益,%1,%2,<= %3,dB\n")
+                  .arg(result.initialMetrics.vibBandPeakGainDb, 0, 'f', 3)
+                  .arg(result.bestMetrics.vibBandPeakGainDb, 0, 'f', 3)
+                  .arg(config.maxAllowedPeakGainDb, 0, 'f', 2);
+            ts << QStringLiteral("考核频带峰值频率,%1,%2,[%3..%4],Hz\n")
+                  .arg(result.initialMetrics.vibPeakFreqHz, 0, 'f', 3)
+                  .arg(result.bestMetrics.vibPeakFreqHz, 0, 'f', 3)
+                  .arg(config.vibFreqMinHz, 0, 'f', 1)
+                  .arg(config.vibFreqMaxHz, 0, 'f', 1);
+            ts << QStringLiteral("一阶振荡固有频率,%1,%2,--,Hz\n")
+                  .arg(result.initialMetrics.vibFirstNaturalFreqHz, 0, 'f', 3)
+                  .arg(result.bestMetrics.vibFirstNaturalFreqHz, 0, 'f', 3);
+            if (config.targetExcitationFreqHz > 1.0e-3)
+            {
+                ts << QStringLiteral("主激励频率避频裕度,%1,%2,>= %3,%\n")
+                      .arg(result.initialMetrics.vibMinFreqSeparationPct, 0, 'f', 2)
+                      .arg(result.bestMetrics.vibMinFreqSeparationPct, 0, 'f', 2)
+                      .arg(config.minFreqSeparationPct, 0, 'f', 1);
+            }
+        }
+        ts << QLatin1Char('\n');
 
         ts << QStringLiteral("[设计变量对比]\n");
         ts << QStringLiteral("编号,变量名称,绑定集合,实体ID,字段路径,下限,初始值,最优值,上限,单位,启用\n");
@@ -2492,7 +2856,7 @@ namespace MxMotionExt
         if (!result.sensitivities.empty())
         {
             ts << QStringLiteral("[归一化参数灵敏度龙卷风排序]\n");
-            ts << QStringLiteral("变量名称,基准值,目标梯度dJ,最小传动角灵敏度(deg),轨迹RMSE灵敏度(mm),峰值载荷灵敏度,归一化贡献率(%)\n");
+            ts << QStringLiteral("变量名称,基准值,目标梯度dJ,最小传动角灵敏度(deg),轨迹RMSE灵敏度(mm),峰值载荷灵敏度,频带峰值增益灵敏度(dB),归一化贡献率(%)\n");
             for (const auto& s : result.sensitivities)
             {
                 ts << s.variableName << QLatin1Char(',')
@@ -2501,6 +2865,7 @@ namespace MxMotionExt
                    << QString::number(s.normalizedTransmissionGrad, 'f', 4) << QLatin1Char(',')
                    << QString::number(s.normalizedTrajectoryGrad, 'f', 4) << QLatin1Char(',')
                    << QString::number(s.normalizedEffortGrad, 'f', 4) << QLatin1Char(',')
+                   << QString::number(s.normalizedVibrationGrad, 'f', 4) << QLatin1Char(',')
                    << QString::number(s.contributionPercent, 'f', 2) << QLatin1Char('\n');
             }
             ts << QLatin1Char('\n');

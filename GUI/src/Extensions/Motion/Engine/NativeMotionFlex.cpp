@@ -23,6 +23,182 @@
 #include <stdexcept>
 
 namespace MotionOcc {
+namespace {
+
+int augmentMnfDataWithResidualVectors(motion::utils::MnfData& data,
+                                      const NativeFlexGeometry& flexGeo)
+{
+    if (flexGeo.nodes.size() < 12 || flexGeo.tetrahedra.size() < 4)
+        return 0;
+    auto& matrices = data.matrices;
+    if (!matrices.count("SELNOD") || !matrices.count("SELMOD") ||
+        !matrices.count("T_MODE") || !matrices.count("R_MODE") ||
+        !matrices.count("INVAR6") || !matrices.count("GENSTIFF"))
+        return 0;
+
+    const std::size_t nTetNodes = flexGeo.nodes.size() / 3;
+    const auto& selNod = matrices.at("SELNOD").data;
+    const auto& oldSelMod = matrices.at("SELMOD").data;
+    const auto& oldTMode = matrices.at("T_MODE").data;
+    const auto& oldRMode = matrices.at("R_MODE").data;
+    const int nMnfNodes = static_cast<int>(selNod.rows());
+    const int m0 = static_cast<int>(oldSelMod.rows());
+    if (nMnfNodes <= 0 || m0 <= 0)
+        return 0;
+
+    const double massScale = data.units.si_mass > 0.0 ? data.units.si_mass : 1.0;
+    const double lengthScale = (1000.0 * data.units.si_length) > 0.0 ? (1000.0 * data.units.si_length) : 1.0;
+    const double inertiaScale = massScale * lengthScale * lengthScale;
+    const double energyScale = (1000.0 * data.units.si_force * lengthScale) > 0.0
+                                   ? (1000.0 * data.units.si_force * lengthScale)
+                                   : inertiaScale;
+
+    // 匹配网格节点在 MNF SELNOD 中的行索引（支持全量体节点 MNF 与仅含外表面+主节点的 MNF）
+    const auto jsonNodeIds = flexGeo.definition.value("mesh").toObject().value("nodeIds").toArray();
+    std::map<int, int> mnfIdToRow;
+    for (int r = 0; r < nMnfNodes; ++r)
+        mnfIdToRow[static_cast<int>(selNod(r, 0))] = r;
+
+    std::vector<int> tetToMnfRow(nTetNodes, -1);
+    int matchedById = 0;
+    for (std::size_t i = 0; i < nTetNodes; ++i) {
+        const int gid = (static_cast<int>(i) < jsonNodeIds.size()) ? jsonNodeIds[static_cast<int>(i)].toInt() : static_cast<int>(i + 1);
+        auto it = mnfIdToRow.find(gid);
+        if (it != mnfIdToRow.end()) {
+            tetToMnfRow[i] = it->second;
+            ++matchedById;
+        }
+    }
+    if (matchedById == 0) {
+        const std::size_t lim = std::min(nTetNodes, static_cast<std::size_t>(nMnfNodes));
+        for (std::size_t i = 0; i < lim; ++i)
+            tetToMnfRow[i] = static_cast<int>(i);
+    }
+
+    std::vector<double> existingShapesMm(3 * nTetNodes * static_cast<std::size_t>(m0), 0.0);
+    for (std::size_t i = 0; i < nTetNodes; ++i) {
+        const int mr = tetToMnfRow[i];
+        if (mr < 0 || (mr + 1) * m0 > oldTMode.cols())
+            continue;
+        for (int d = 0; d < 3; ++d) {
+            for (int m = 0; m < m0; ++m) {
+                existingShapesMm[(3 * i + static_cast<std::size_t>(d)) * static_cast<std::size_t>(m0) + static_cast<std::size_t>(m)] =
+                    oldTMode(d, mr * m0 + m) * lengthScale;
+            }
+        }
+    }
+
+    QStringList dummyDiag;
+    const auto groups = resolveFlexAttachmentGroups(flexGeo, dummyDiag);
+    std::vector<int> clamped;
+    for (const auto& g : groups)
+        clamped.insert(clamped.end(), g.begin(), g.end());
+
+    motion::modal::TetraResidualModeOutput resOut;
+    if (!motion::modal::ComputeTetraResidualVectorModes(
+            flexGeo.nodes, flexGeo.tetrahedra,
+            flexGeo.youngModulus, flexGeo.poissonRatio, flexGeo.density,
+            clamped, existingShapesMm, m0, resOut, 6))
+        return 0;
+
+    const int rAdd = static_cast<int>(resOut.frequencies_hz.size());
+    if (rAdd <= 0)
+        return 0;
+    const int mTotal = m0 + rAdd;
+
+    // 1. SELMOD: [mode_id, freq_in_file_time_unit]
+    Eigen::MatrixXd newSelMod = Eigen::MatrixXd::Zero(mTotal, std::max<Eigen::Index>(2, oldSelMod.cols()));
+    newSelMod.topRows(m0) = oldSelMod;
+    const int baseModeId = m0 > 0 ? static_cast<int>(oldSelMod(m0 - 1, 0)) : m0;
+    for (int k = 0; k < rAdd; ++k) {
+        newSelMod(m0 + k, 0) = baseModeId + k + 1;
+        newSelMod(m0 + k, 1) = resOut.frequencies_hz[static_cast<std::size_t>(k)] * data.units.si_time;
+    }
+    matrices["SELMOD"].data = std::move(newSelMod);
+
+    // 2. T_MODE & R_MODE: 3 x (nMnfNodes * mTotal)
+    std::vector<int> mnfRowToTet(static_cast<std::size_t>(nMnfNodes), -1);
+    for (std::size_t i = 0; i < nTetNodes; ++i) {
+        if (tetToMnfRow[i] >= 0 && tetToMnfRow[i] < nMnfNodes)
+            mnfRowToTet[static_cast<std::size_t>(tetToMnfRow[i])] = static_cast<int>(i);
+    }
+    Eigen::MatrixXd newTMode = Eigen::MatrixXd::Zero(3, nMnfNodes * mTotal);
+    Eigen::MatrixXd newRMode = Eigen::MatrixXd::Zero(3, nMnfNodes * mTotal);
+    for (int mr = 0; mr < nMnfNodes; ++mr) {
+        newTMode.middleCols(mr * mTotal, m0) = oldTMode.middleCols(mr * m0, m0);
+        newRMode.middleCols(mr * mTotal, m0) = oldRMode.middleCols(mr * m0, m0);
+        const int ti = mnfRowToTet[static_cast<std::size_t>(mr)];
+        if (ti >= 0) {
+            for (int k = 0; k < rAdd; ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    const double phiMm = resOut.shapes_row_major[(3 * static_cast<std::size_t>(ti) + static_cast<std::size_t>(d)) * static_cast<std::size_t>(rAdd) + static_cast<std::size_t>(k)];
+                    newTMode(d, mr * mTotal + m0 + k) = phiMm / lengthScale;
+                }
+            }
+        }
+    }
+    matrices["T_MODE"].data = std::move(newTMode);
+    matrices["R_MODE"].data = std::move(newRMode);
+
+    // 3. INVAR6 (模态质量矩阵) & GENSTIFF (广义刚度矩阵)
+    Eigen::MatrixXd newInvar6 = Eigen::MatrixXd::Zero(mTotal, mTotal);
+    newInvar6.topLeftCorner(m0, m0) = matrices.at("INVAR6").data;
+    Eigen::MatrixXd newGenStiff = Eigen::MatrixXd::Zero(mTotal, mTotal);
+    newGenStiff.topLeftCorner(m0, m0) = matrices.at("GENSTIFF").data;
+    for (int k = 0; k < rAdd; ++k) {
+        const double fk = resOut.frequencies_hz[static_cast<std::size_t>(k)];
+        const double omega2 = std::pow(2.0 * 3.14159265358979323846 * fk, 2);
+        newInvar6(m0 + k, m0 + k) = 1.0 / inertiaScale;
+        newGenStiff(m0 + k, m0 + k) = omega2 / energyScale;
+    }
+    matrices["INVAR6"].data = std::move(newInvar6);
+    matrices["GENSTIFF"].data = std::move(newGenStiff);
+
+    // 4. INVAR3 (平移-模态动量积分 3 x mTotal), INVAR4 (转动-模态动量积分 3 x mTotal), INVAR8 (线性惯量导数 mTotal x 9)
+    Eigen::MatrixXd newInvar3 = Eigen::MatrixXd::Zero(3, mTotal);
+    if (matrices.count("INVAR3") && matrices.at("INVAR3").data.cols() == m0)
+        newInvar3.leftCols(m0) = matrices.at("INVAR3").data;
+    Eigen::MatrixXd newInvar4 = Eigen::MatrixXd::Zero(3, mTotal);
+    if (matrices.count("INVAR4") && matrices.at("INVAR4").data.cols() == m0)
+        newInvar4.leftCols(m0) = matrices.at("INVAR4").data;
+    Eigen::MatrixXd newInvar8 = Eigen::MatrixXd::Zero(mTotal, 9);
+    if (matrices.count("INVAR8") && matrices.at("INVAR8").data.rows() == m0)
+        newInvar8.topRows(m0) = matrices.at("INVAR8").data;
+
+    for (int k = 0; k < rAdd; ++k) {
+        Eigen::Vector3d pInt = Eigen::Vector3d::Zero();
+        Eigen::Vector3d hInt = Eigen::Vector3d::Zero();
+        Eigen::Matrix3d uTen = Eigen::Matrix3d::Zero();
+        for (std::size_t i = 0; i < nTetNodes; ++i) {
+            const double mi = (i < resOut.lumped_node_mass.size()) ? resOut.lumped_node_mass[i] : 0.0;
+            if (mi <= 0.0)
+                continue;
+            const int mr = tetToMnfRow[i];
+            const Eigen::Vector3d xMm = (mr >= 0)
+                ? Eigen::Vector3d(selNod(mr, 1) * lengthScale, selNod(mr, 2) * lengthScale, selNod(mr, 3) * lengthScale)
+                : Eigen::Vector3d(flexGeo.nodes[3 * i], flexGeo.nodes[3 * i + 1], flexGeo.nodes[3 * i + 2]);
+            const Eigen::Vector3d phiMm(
+                resOut.shapes_row_major[(3 * i + 0) * static_cast<std::size_t>(rAdd) + static_cast<std::size_t>(k)],
+                resOut.shapes_row_major[(3 * i + 1) * static_cast<std::size_t>(rAdd) + static_cast<std::size_t>(k)],
+                resOut.shapes_row_major[(3 * i + 2) * static_cast<std::size_t>(rAdd) + static_cast<std::size_t>(k)]);
+            pInt += mi * phiMm;
+            hInt += mi * xMm.cross(phiMm);
+            uTen += mi * (xMm.dot(phiMm) * Eigen::Matrix3d::Identity() - phiMm * xMm.transpose());
+        }
+        newInvar3.col(m0 + k) = pInt / (massScale * lengthScale);
+        newInvar4.col(m0 + k) = hInt / inertiaScale;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                newInvar8(m0 + k, 3 * r + c) = uTen(r, c) / inertiaScale;
+    }
+    matrices["INVAR3"].data = std::move(newInvar3);
+    matrices["INVAR4"].data = std::move(newInvar4);
+    matrices["INVAR8"].data = std::move(newInvar8);
+    data.total_modes += rAdd;
+    return rAdd;
+}
+
+} // namespace
 
 NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const PreparedBody& target,
                                        const QJsonObject& definition, const QString& path,
@@ -37,7 +213,23 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     options.include_surface_topology = true;
     options.include_quadratic_invariants = quadraticInvariants;
     auto data = motion::utils::MotionParserMnf().Parse(path.toUtf8().toStdString(), options);
+    int augmentedResModes = 0;
+    if (definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector") &&
+        system.sourceInput && system.sourceInput->geometry) {
+        const int impId = definition.value("id").toInt(-1);
+        const auto srcIt = system.sourceInput->geometry->reducedAutoFlexSources.find(impId);
+        if (srcIt != system.sourceInput->geometry->reducedAutoFlexSources.end())
+            augmentedResModes = augmentMnfDataWithResidualVectors(data, srcIt->second);
+    }
     auto preview = makeMnfModePreview(data);
+    if (augmentedResModes > 0) {
+        preview.modalBasis.residualModeCount = augmentedResModes;
+        preview.modalBasis.kind = QStringLiteral("FixedInterface+ResidualVector");
+        preview.modalBasis.diagnostics.append(
+            QStringLiteral("残余矢量模态分析模式：在 %1 阶固定界面主模态基础上增广 %2 阶静力残余矢量模态。")
+                .arg(static_cast<int>(preview.modalBasis.frequenciesHz.size()) - augmentedResModes)
+                .arg(augmentedResModes));
+    }
     auto& matrices = data.matrices;
 
     const auto& nodes = matrices.at("SELNOD").data;
@@ -421,6 +613,7 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         p.rayleigh_alpha=source.definition.value("rayleighMass").toDouble(10);
         p.rayleigh_beta=source.definition.value("rayleighStiffness").toDouble(.0002);
         p.freq_cutoff_hz=source.definition.value("freqCutoff").toDouble();
+        p.include_residual_vectors = (source.definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector"));
         p.attach_groups = resolveFlexAttachmentGroups(source, attachmentDiagnostics);
         const auto body=system.SearchBody(std::to_string(source.bodyId).c_str());
         if(!body)throw std::runtime_error("柔性体目标运动体未创建。");
@@ -500,11 +693,18 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         }
         runtime.reducedDynamics=runtime.result.reduced_dynamics;
         runtime.modalBasis.requestedCount=p.n_modes;
-        runtime.modalBasis.kind=p.attach_groups.empty()?"FreeBody":"FixedInterface";
+        runtime.modalBasis.residualModeCount=runtime.result.n_residual_modes;
+        runtime.modalBasis.kind=p.attach_groups.empty()?"FreeBody":(runtime.result.n_residual_modes>0?"FixedInterface+ResidualVector":"FixedInterface");
         runtime.modalBasis.cutoffHz=p.freq_cutoff_hz;
         runtime.modalBasis.frequenciesHz=runtime.result.mode_frequencies_hz;
         runtime.modalBasis.attachmentGroups=p.attach_groups;
         runtime.modalBasis.diagnostics=attachmentDiagnostics;
+        if (runtime.result.n_residual_modes > 0) {
+            runtime.modalBasis.diagnostics.append(
+                QStringLiteral("残余矢量模态分析模式：保留 %1 阶固定界面主模态 + %2 阶静力残余矢量模态。")
+                    .arg(runtime.result.n_modes - runtime.result.n_residual_modes)
+                    .arg(runtime.result.n_residual_modes));
+        }
         const int modes=runtime.result.n_modes;
         const std::size_t boundary=6*runtime.result.interface_bodies.size(),columns=boundary+static_cast<std::size_t>(modes);
         if(modes>0&&runtime.result.psi_internal.size()!=source.nodes.size()*columns)
@@ -656,7 +856,25 @@ SolveStatus inspectNativeFlexModes(const NativeMotionInput& input,int flexId,Rig
             if (!prepareReducedAutoFlexInput(selected, reduced, callbacks)) { error.clear(); return SolveStatus::Stopped; }
             const auto imported = reduced.document.collection("importedMnfBodies").last().toObject();
             RigidFlexResult preview;
-            if (!readMnfModePreview(imported.value("mnfFile").toString(), preview, error)) return SolveStatus::Failed;
+            if (found->definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector")) {
+                motion::utils::MnfParseOptions options;
+                options.include_all_nodes = true;
+                options.include_surface_topology = true;
+                options.include_quadratic_invariants = false;
+                auto mnfData = motion::utils::MotionParserMnf().Parse(imported.value("mnfFile").toString().toUtf8().toStdString(), options);
+                const int resCnt = augmentMnfDataWithResidualVectors(mnfData, *found);
+                preview = makeMnfModePreview(mnfData);
+                if (resCnt > 0) {
+                    preview.modalBasis.residualModeCount = resCnt;
+                    preview.modalBasis.kind = QStringLiteral("FixedInterface+ResidualVector");
+                    preview.modalBasis.diagnostics.append(
+                        QStringLiteral("残余矢量模态分析模式：保留 %1 阶固定界面主模态 + %2 阶静力残余矢量模态。")
+                            .arg(static_cast<int>(preview.modalBasis.frequenciesHz.size()) - resCnt)
+                            .arg(resCnt));
+                }
+            } else {
+                if (!readMnfModePreview(imported.value("mnfFile").toString(), preview, error)) return SolveStatus::Failed;
+            }
             preview.flexId = found->id;
             preview.bodyId = found->bodyId;
             preview.reducedDynamics = true;

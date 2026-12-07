@@ -190,18 +190,23 @@ bool prepareReducedAutoFlexInput(const NativeMotionInput& source, NativeMotionIn
         while (ids.count(temporaryId)) ++temporaryId;
         ids.insert(temporaryId);
         const int damping = flex.definition.value("dampingType").toInt(2);
+        const QString modalAnalysisMode = flex.definition.value("modalAnalysisMode").toString(QStringLiteral("NormalModes"));
         QJsonObject row{{"id", temporaryId}, {"enabled", true},
                         {"targetBodyId", flex.bodyId}, {"name", flex.definition.value("name")},
                         {"mnfFile", path}, {"jointBindings", autoFlexJointBindings(flex, masterIds)},
                         {"quadraticInvariants", false}, {"useCustomModalDamping", true},
+                        {"modalAnalysisMode", modalAnalysisMode},
+                        {"sourceAutoFlexId", flex.id},
                         {"modalDampingRatio", damping == 1 ? flex.definition.value("modalDampingRatio").toDouble(.02) : 0.}};
         if (damping == 2) {
             row["rayleighMass"] = flex.definition.value("rayleighMass").toDouble(10.);
             row["rayleighStiffness"] = flex.definition.value("rayleighStiffness").toDouble(.0002);
         }
+        geometry->reducedAutoFlexSources.emplace(temporaryId, flex);
         imports.append(row);
-        geometry->diagnostics.append(QStringLiteral("自动柔性体 %1：%2模态缩减，%3 个接口组，%4 个广义模态。")
+        geometry->diagnostics.append(QStringLiteral("自动柔性体 %1：%2模态缩减（%3），%4 个接口组，%5 个广义主模态。")
             .arg(flex.id).arg(hit ? QStringLiteral("复用") : QStringLiteral("完成"))
+            .arg(modalAnalysisMode == QLatin1String("ResidualVector") ? QStringLiteral("含残余矢量增广") : QStringLiteral("常规模态"))
             .arg(flex.interfaceJointGroups.size()).arg(preview.modalBasis.frequenciesHz.size()));
     }
     data["importedMnfBodies"] = imports;

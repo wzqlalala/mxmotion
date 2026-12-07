@@ -79,6 +79,7 @@ struct NativeMotionGeometry {
     std::map<int, NativeTriangleMesh> bodyMeshes;
     std::map<int, NativeJointGeometry> joints;
     std::vector<NativeFlexGeometry> flexBodies;
+    std::map<int, NativeFlexGeometry> reducedAutoFlexSources; // Temporary importedMnfId -> original AutoFlex mesh/material
 };
 
 } // namespace MotionOcc

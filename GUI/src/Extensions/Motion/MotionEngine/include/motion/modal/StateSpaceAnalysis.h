@@ -53,6 +53,14 @@ MotionApiModal bool EvaluateStateSpaceFRF(const Eigen::MatrixXd& A,
                                           const std::vector<double>& frequenciesHz,
                                           std::vector<Eigen::MatrixXcd>& outTransferMatrices);
 
+/// 生成兼顾对数/线性均匀覆盖与低阻尼共振峰加密采样的自适应扫频网格（自动在 [fMinHz, fMaxHz] 内的系统特征频率附近加密采样点）。
+MotionApiModal std::vector<double> BuildAdaptiveFrequencyGrid(
+    double fMinHz,
+    double fMaxHz,
+    int basePoints,
+    bool logScale = true,
+    const std::vector<StateSpaceEigenMode>& modes = {});
+
 }  // namespace modal
 }  // namespace motion
 

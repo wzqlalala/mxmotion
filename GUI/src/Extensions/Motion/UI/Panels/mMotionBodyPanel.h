@@ -20,6 +20,7 @@
 #include <QMouseEvent>
 #include <QHash>
 #include <QLabel>
+#include <QPushButton>
 #include <QToolButton>
 #include <QTimer>
 #include <QMdiSubWindow>
@@ -111,6 +112,8 @@ namespace MechMainWindow
 
 
         void updateUIFromData();
+        void refreshRigidFlexCouplingSection();
+        void toggleBodyRigidFlexInteractive();
 
 		/*
 		* 连接信号
@@ -166,6 +169,11 @@ namespace MechMainWindow
         MxFunctions::mCalcLineEdit* m_leInitOmegaX; ///< 初始角速度X（全局系，°/s）
         MxFunctions::mCalcLineEdit* m_leInitOmegaY; ///< 初始角速度Y
         MxFunctions::mCalcLineEdit* m_leInitOmegaZ; ///< 初始角速度Z
+
+        // 4. 刚柔耦合构件状态与一键切换
+        QLabel* m_lblCouplingStatus = nullptr;
+        QPushButton* m_btnToggleRigidFlex = nullptr;
+        QPushButton* m_btnEditBoundFlex = nullptr;
 
 		//拾取高亮数据改变的连接
 		QMetaObject::Connection conn_geo;

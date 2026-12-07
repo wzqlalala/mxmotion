@@ -117,6 +117,7 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openOptimizationPanel(int pageIndex = 0);
         MX_EXT_MOTION_EXPORT void openElectroImport(int id = -1);
         MX_EXT_MOTION_EXPORT void openElectroExport(int id = -1);
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionElectroImportPanel* activeElectroImportPanel() const { return m_electroImportPanel.get(); }
         MX_EXT_MOTION_EXPORT void openLegacyHydraulic(int id = -1);
         MX_EXT_MOTION_EXPORT void openRLPanel(int id = -1);
         MX_EXT_MOTION_EXPORT void openMechanismPanel(int id = -1);

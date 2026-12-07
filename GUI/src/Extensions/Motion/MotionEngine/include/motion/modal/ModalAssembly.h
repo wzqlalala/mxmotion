@@ -57,6 +57,12 @@ class MotionApiModal MotionModalAssembly : public MotionAssembly {
     void SetModeCutoffAboveHz(double threshold_Hz) { mode_cutoff_above_Hz = threshold_Hz; }
     double GetModeCutoffAboveHz() const { return mode_cutoff_above_Hz; }
 
+    ///【残余矢量模态】在固定界面主模态基础上增广静力残余柔度矢量模态（Residual Vector Modes），
+    /// 补偿高频模态截断引起的局部惯性/界面柔度损失。默认 false 保持常规 Craig-Bampton 模态分析。
+    void SetResidualVectorMode(bool enable) { use_residual_vectors = enable; }
+    bool GetResidualVectorMode() const { return use_residual_vectors; }
+    int GetN_residual_modes() const { return n_residual_modes; }
+
     /// Compute the undamped modes for the current assembly.
     /// Later you can fetch results via Get_modes_V(), Get_modes_frequencies() etc.
     /// Usually done for the assembly in full mode, but can be done also SwitchModalReductionON()
@@ -599,6 +605,8 @@ public:
 
     double reduction_discard_below_Hz = -1.0; ///< see SetReductionDiscardModesBelow()
     double mode_cutoff_above_Hz = -1.0;       ///< see SetModeCutoffAboveHz()（截断频率）
+    bool use_residual_vectors = false;        ///< see SetResidualVectorMode()
+    int n_residual_modes = 0;                 ///< 实际增广保留的残余矢量模态阶数
     //【大转角·边界重力矩动态化】网格总质量和 COM 偏移（体系，相对参考体原点）——
     // 边界力矩行 τ = R·com_offset × m·g 随当前体姿态实时计算（预投影固定不换向
     // → 摆过竖直后仍受正扭矩 → 持续加速转圈，恒定扭矩是大幅摆动注能的根因）
