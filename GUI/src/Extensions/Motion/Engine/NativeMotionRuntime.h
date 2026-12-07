@@ -3,6 +3,7 @@
 #include "NativeMotionGeometry.h"
 #include "NativeMotionActuators.h"
 #include "motion/physics/SystemSMC.h"
+#include "motion/physics/ConstraintProjection.h"
 #include "motion/physics/LinkMotor.h"
 #include "motion/functions/Function_Setpoint.h"
 #include "motion/modal/FlexBodyBuilder.h"
@@ -89,13 +90,11 @@ public:
     void CustomEndOfStep() override;
 
 private:
-    struct PositionProjectionFactor;
-    bool tryFullRankPositionProjection(bool timeAdjusted);
-    std::shared_ptr<PositionProjectionFactor> m_positionProjectionFactor;
+    motion::MotionConstraintProjectionOptions buildConstraintProjectionOptions() const;
+    motion::MotionConstraintProjection m_constraintProjection;
     friend void validateNativeAcceptedConstraints(const NativeMotionSystem& system);
     struct AcceptedConstraintValidation;
     mutable std::shared_ptr<const AcceptedConstraintValidation> m_acceptedConstraintValidation;
-    std::shared_ptr<motion::MotionSolver> m_bilateralProjectionSolver;
 };
 
 std::shared_ptr<motion::MotionSolver> makeNativeEquilibratedQr(const NativeMotionSystem* sys = nullptr);

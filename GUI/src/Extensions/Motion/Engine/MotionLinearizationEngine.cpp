@@ -7,6 +7,7 @@
 #include "motion/functions/Function_Const.h"
 #include "motion/functions/Function_Expr.h"
 #include "motion/functions/Function_Table.h"
+#include "motion/modal/StateSpaceAnalysis.h"
 #include "motion/physics/ElectricDrive.h"
 #include "motion/physics/ElectricMotor.h"
 #include "motion/physics/HydraulicCircuit.h"
@@ -2253,119 +2254,38 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
         }
         resetInputDeltas();
 
-        // ---------------- 7. Complex Eigenvalue & Modal Participation Analysis ----------------
-        Eigen::EigenSolver<Eigen::MatrixXd> eigSolver(outResult.A, true);
-        if (eigSolver.info() != Eigen::Success)
+        // ---------------- 7. Complex Eigenvalue & Modal Participation Analysis (motionengine/modal) ----------------
+        motion::modal::StateSpaceEigenResult eigRes;
+        if (!motion::modal::AnalyzeStateSpaceModes(
+                outResult.A, eigRes, config.collapseConjugatePairs, config.stabilityRealTolerance))
             fail(QStringLiteral("状态矩阵 A 复特征值分解未收敛。"));
 
-        const Eigen::VectorXcd eigVals = eigSolver.eigenvalues();
-        const Eigen::MatrixXcd rightVecs = eigSolver.eigenvectors();
-
-        // Scale-invariant participation matrix P_{i,k} = |V_{i,k} * (V^{-1})_{k,i}|
-        Eigen::MatrixXd participation = Eigen::MatrixXd::Zero(nx, nx);
-        Eigen::FullPivLU<Eigen::MatrixXcd> luV(rightVecs);
-        if (luV.isInvertible()) {
-            const Eigen::MatrixXcd leftRows = luV.inverse();
-            for (int k = 0; k < nx; ++k) {
-                double colSum = 0.0;
-                for (int i = 0; i < nx; ++i) {
-                    const double p = std::abs(rightVecs(i, k) * leftRows(k, i));
-                    participation(i, k) = p;
-                    colSum += p;
-                }
-                if (colSum > 1e-15)
-                    participation.col(k) /= colSum;
-            }
-        } else {
-            for (int k = 0; k < nx; ++k) {
-                double colSum = 0.0;
-                for (int i = 0; i < nx; ++i) {
-                    const double p = std::norm(rightVecs(i, k));
-                    participation(i, k) = p;
-                    colSum += p;
-                }
-                if (colSum > 1e-15)
-                    participation.col(k) /= colSum;
-            }
-        }
-
-        outResult.rawEigenvalues.resize(static_cast<std::size_t>(nx));
-        std::vector<bool> consumed(static_cast<std::size_t>(nx), false);
-
-        for (int k = 0; k < nx; ++k)
-            outResult.rawEigenvalues[static_cast<std::size_t>(k)] = eigVals(k);
-
+        outResult.rawEigenvalues = std::move(eigRes.rawEigenvalues);
         QVector<SystemEigenMode> rawModes;
-        for (int k = 0; k < nx; ++k) {
-            if (consumed[static_cast<std::size_t>(k)])
-                continue;
-            const std::complex<double> lam = eigVals(k);
-            const double sigma = lam.real();
-            const double omega = lam.imag();
-            const double absOmega = std::abs(omega);
-            const double wn = std::hypot(sigma, absOmega);
-
-            bool isPair = false;
-            if (config.collapseConjugatePairs && absOmega > 1.0e-6 * std::max(1.0, wn)) {
-                // Find conjugate partner
-                int partner = -1;
-                double bestConjErr = std::numeric_limits<double>::infinity();
-                for (int mIdx = k + 1; mIdx < nx; ++mIdx) {
-                    if (consumed[static_cast<std::size_t>(mIdx)])
-                        continue;
-                    const double err = std::abs(eigVals(mIdx) - std::conj(lam));
-                    if (err < bestConjErr && err <= 1.0e-4 * std::max(1.0, wn)) {
-                        bestConjErr = err;
-                        partner = mIdx;
-                    }
-                }
-                if (partner >= 0) {
-                    consumed[static_cast<std::size_t>(partner)] = true;
-                    isPair = true;
-                }
-            }
-            consumed[static_cast<std::size_t>(k)] = true;
-
+        rawModes.reserve(static_cast<int>(eigRes.modes.size()));
+        for (const auto& em : eigRes.modes) {
             SystemEigenMode mode;
-            mode.isComplexPair = isPair || (absOmega > 1.0e-6 * std::max(1.0, wn));
-            mode.realPart = sigma;
-            mode.imagPart = absOmega;
-            mode.dampedFreqHz = absOmega / kTwoPi;
-            mode.undampedFreqHz = wn / kTwoPi;
-            if (wn > 1.0e-9) {
-                mode.dampingRatioPct = (-sigma / wn) * 100.0;
-            } else {
-                mode.dampingRatioPct = 0.0;
-            }
-            mode.timeConstantSec = (std::abs(sigma) > 1.0e-9) ? (-1.0 / sigma) : 0.0;
-
-            int domState = 0;
-            participation.col(k).maxCoeff(&domState);
-            mode.dominantStateIndex = domState;
-            mode.dominantStateName = (domState >= 0 && domState < outResult.stateNames.size())
-                                         ? outResult.stateNames[domState]
-                                         : QStringLiteral("x%1").arg(domState + 1);
-            mode.participationPct = participation(domState, k) * 100.0;
-
-            const double stabTol = std::max(1.0e-9, config.stabilityRealTolerance);
-            if (sigma < -stabTol)
+            mode.modeIndex = em.modeIndex;
+            mode.isComplexPair = em.isComplexPair;
+            mode.realPart = em.realPart;
+            mode.imagPart = em.imagPart;
+            mode.dampedFreqHz = em.dampedFreqHz;
+            mode.undampedFreqHz = em.undampedFreqHz;
+            mode.dampingRatioPct = em.dampingRatioPct;
+            mode.timeConstantSec = em.timeConstantSec;
+            mode.dominantStateIndex = em.dominantStateIndex;
+            mode.dominantStateName = (em.dominantStateIndex >= 0 && em.dominantStateIndex < outResult.stateNames.size())
+                                         ? outResult.stateNames[em.dominantStateIndex]
+                                         : QStringLiteral("x%1").arg(em.dominantStateIndex + 1);
+            mode.participationPct = em.participationPct;
+            if (em.stability == motion::modal::ModeStability::Stable)
                 mode.stabilityStatus = QStringLiteral("稳定");
-            else if (sigma > stabTol)
+            else if (em.stability == motion::modal::ModeStability::Unstable)
                 mode.stabilityStatus = QStringLiteral("发散");
             else
                 mode.stabilityStatus = QStringLiteral("临界");
-
-            rawModes.push_back(mode);
+            rawModes.push_back(std::move(mode));
         }
-
-        std::sort(rawModes.begin(), rawModes.end(), [](const SystemEigenMode& a, const SystemEigenMode& b) {
-            if (std::abs(a.undampedFreqHz - b.undampedFreqHz) > 1.0e-6)
-                return a.undampedFreqHz < b.undampedFreqHz;
-            return a.realPart > b.realPart;
-        });
-
-        for (int i = 0; i < rawModes.size(); ++i)
-            rawModes[i].modeIndex = i + 1;
 
         outResult.modes = std::move(rawModes);
         outResult.valid = true;

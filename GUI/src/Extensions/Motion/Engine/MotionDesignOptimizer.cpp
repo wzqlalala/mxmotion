@@ -8,6 +8,7 @@
 #include "NativeMotionGeometry.h"
 
 #include "mGlobalSignals.h"
+#include "motion/utils/BoundedOptimization.h"
 
 #include <Eigen/QR>
 #include <Eigen/SVD>
@@ -2044,10 +2045,9 @@ namespace MxMotionExt
         int requestedSamples,
         int randomSeed)
     {
-        std::vector<Eigen::VectorXd> samples;
         const int n = static_cast<int>(activeVars.size());
         if (n <= 0)
-            return samples;
+            return {};
 
         Eigen::VectorXd lb(n), ub(n), x0(n);
         for (int i = 0; i < n; ++i)
@@ -2057,69 +2057,10 @@ namespace MxMotionExt
             x0(i) = std::clamp(activeVars[static_cast<std::size_t>(i)].initialValue, lb(i), ub(i));
         }
 
-        if (method == DoeSamplingMethod::OrthogonalArray)
-        {
-            // 标准正交试验表：n <= 4 用 L9(3^4)，n <= 7 用 L18(3^7)，n > 7 用 L27(3^13)
-            static const int kL9[9][4] = {
-                {0,0,0,0}, {0,1,1,1}, {0,2,2,2},
-                {1,0,1,2}, {1,1,2,0}, {1,2,0,1},
-                {2,0,2,1}, {2,1,0,2}, {2,2,1,0}};
-            static const int kL18[18][7] = {
-                {0,0,0,0,0,0,0}, {0,1,1,1,1,1,1}, {0,2,2,2,2,2,2},
-                {1,0,0,1,1,2,2}, {1,1,1,2,2,0,0}, {1,2,2,0,0,1,1},
-                {2,0,1,0,2,1,2}, {2,1,2,1,0,2,0}, {2,2,0,2,1,0,1},
-                {0,0,2,2,1,1,0}, {0,1,0,0,2,2,1}, {0,2,1,1,0,0,2},
-                {1,0,1,2,0,2,1}, {1,1,2,0,1,0,2}, {1,2,0,1,2,1,0},
-                {2,0,2,1,2,0,1}, {2,1,0,2,0,1,2}, {2,2,1,0,1,2,0}};
-            static const int kL27[27][13] = {
-                {0,0,0,0,0,0,0,0,0,0,0,0,0}, {0,0,0,0,1,1,1,1,1,1,1,1,1}, {0,0,0,0,2,2,2,2,2,2,2,2,2},
-                {0,1,1,1,0,0,0,1,1,1,2,2,2}, {0,1,1,1,1,1,1,2,2,2,0,0,0}, {0,1,1,1,2,2,2,0,0,0,1,1,1},
-                {0,2,2,2,0,0,0,2,2,2,1,1,1}, {0,2,2,2,1,1,1,0,0,0,2,2,2}, {0,2,2,2,2,2,2,1,1,1,0,0,0},
-                {1,0,1,2,0,1,2,0,1,2,0,1,2}, {1,0,1,2,1,2,0,1,2,0,1,2,0}, {1,0,1,2,2,0,1,2,0,1,2,0,1},
-                {1,1,2,0,0,1,2,1,2,0,2,0,1}, {1,1,2,0,1,2,0,2,0,1,0,1,2}, {1,1,2,0,2,0,1,0,1,2,1,2,0},
-                {1,2,0,1,0,1,2,2,0,1,1,2,0}, {1,2,0,1,1,2,0,0,1,2,2,0,1}, {1,2,0,1,2,0,1,1,2,0,0,1,2},
-                {2,0,2,1,0,2,1,0,2,1,0,2,1}, {2,0,2,1,1,0,2,1,0,2,1,0,2}, {2,0,2,1,2,1,0,2,1,0,2,1,0},
-                {2,1,0,2,0,2,1,1,0,2,2,1,0}, {2,1,0,2,1,0,2,2,1,0,0,2,1}, {2,1,0,2,2,1,0,0,2,1,1,0,2},
-                {2,2,1,0,0,2,1,2,1,0,1,0,2}, {2,2,1,0,1,0,2,0,2,1,2,1,0}, {2,2,1,0,2,1,0,1,0,2,0,2,1}};
-
-            const double levels[3] = {0.15, 0.50, 0.85};
-            const int rows = (requestedSamples <= 9) ? 9 : ((n <= 7 && requestedSamples <= 20) ? 18 : 27);
-            samples.reserve(static_cast<std::size_t>(rows));
-            for (int r = 0; r < rows; ++r)
-            {
-                Eigen::VectorXd pt(n);
-                for (int c = 0; c < n; ++c)
-                {
-                    int lv = 1;
-                    if (rows == 9 && n <= 4) lv = kL9[r][c % 4];
-                    else if (rows <= 18 && n <= 7) lv = kL18[r][c % 7];
-                    else lv = kL27[r][c % 13];
-                    pt(c) = lb(c) + levels[lv] * (ub(c) - lb(c));
-                }
-                samples.push_back(pt);
-            }
-            return samples;
-        }
-
-        // 拉丁超立方分层采样 (LHS)：每维等概率分层随机置换，首点保留初始基准点以便对照
-        const int m = std::clamp(requestedSamples, 4, 256);
-        std::mt19937 rng(static_cast<std::uint32_t>(randomSeed));
-        std::uniform_real_distribution<double> uni(0.15, 0.85);
-
-        samples.resize(static_cast<std::size_t>(m), x0);
-        std::vector<int> perm(static_cast<std::size_t>(m));
-        for (int dim = 0; dim < n; ++dim)
-        {
-            std::iota(perm.begin(), perm.end(), 0);
-            std::shuffle(perm.begin(), perm.end(), rng);
-            for (int k = 0; k < m; ++k)
-            {
-                const double u = (static_cast<double>(perm[static_cast<std::size_t>(k)]) + uni(rng)) / static_cast<double>(m);
-                samples[static_cast<std::size_t>(k)](dim) = lb(dim) + u * (ub(dim) - lb(dim));
-            }
-        }
-        samples[0] = x0;
-        return samples;
+        const auto engineMethod = (method == DoeSamplingMethod::OrthogonalArray)
+            ? motion::utils::DoeMethod::OrthogonalArray
+            : motion::utils::DoeMethod::LatinHypercube;
+        return motion::utils::GenerateDoeSamples(lb, ub, x0, engineMethod, requestedSamples, randomSeed);
     }
 
     MotionDoeResult MotionDesignOptimizer::runDoeStudy(
@@ -2394,186 +2335,54 @@ namespace MxMotionExt
         const int iterOffset = static_cast<int>(result.history.size());
         const int maxIter = std::max(5, config.maxIterations);
 
+        auto evalObjectiveCached = [&](const Eigen::VectorXd& pt) -> double {
+            const MotionEvaluationMetrics m = evalFast(pt);
+            if (m.objective < bestFastM.objective)
+            {
+                bestFastM = m;
+                bestX = clampVec(pt);
+            }
+            return m.objective;
+        };
+
         if (config.algorithm == OptimizationAlgorithm::PowellDirection)
         {
-            // 有界 Powell 共轭方向法 + 黄金分割一维搜索
-            std::vector<Eigen::VectorXd> dirs(static_cast<std::size_t>(n), Eigen::VectorXd::Zero(n));
-            for (int i = 0; i < n; ++i)
-                dirs[static_cast<std::size_t>(i)](i) = std::max(1e-3, 0.2 * (ub(i) - lb(i)));
-
-            auto goldenLineSearch = [&](const Eigen::VectorXd& basePt, const Eigen::VectorXd& dir,
-                                        Eigen::VectorXd& outBestPt, MotionEvaluationMetrics& outBestM) {
-                double a = -1.0, b = 1.0;
-                const double gr = 0.6180339887498949;
-                double c = b - gr * (b - a);
-                double d = a + gr * (b - a);
-                MotionEvaluationMetrics mc = evalFast(basePt + c * dir);
-                MotionEvaluationMetrics md = evalFast(basePt + d * dir);
-                if (mc.objective < outBestM.objective) { outBestM = mc; outBestPt = clampVec(basePt + c * dir); }
-                if (md.objective < outBestM.objective) { outBestM = md; outBestPt = clampVec(basePt + d * dir); }
-
-                for (int ls = 0; ls < 8; ++ls)
-                {
-                    if (mc.objective < md.objective)
-                    {
-                        b = d;
-                        d = c;
-                        md = mc;
-                        c = b - gr * (b - a);
-                        mc = evalFast(basePt + c * dir);
-                        if (mc.objective < outBestM.objective) { outBestM = mc; outBestPt = clampVec(basePt + c * dir); }
-                    }
-                    else
-                    {
-                        a = c;
-                        c = d;
-                        mc = md;
-                        d = a + gr * (b - a);
-                        md = evalFast(basePt + d * dir);
-                        if (md.objective < outBestM.objective) { outBestM = md; outBestPt = clampVec(basePt + d * dir); }
-                    }
-                }
-            };
-
-            for (int iter = 0; iter < maxIter; ++iter)
-            {
-                if (callbacks.stopRequested && callbacks.stopRequested())
-                    break;
-                if (callbacks.progress)
-                    callbacks.progress(iter + 1, maxIter, QStringLiteral("Powell 方向寻优 %1/%2").arg(iter + 1).arg(maxIter));
-
-                const Eigen::VectorXd pStart = bestX;
-                const double fStart = bestFastM.objective;
-                int maxGainDir = 0;
-                double maxGain = 0.0;
-
-                for (int i = 0; i < n; ++i)
-                {
-                    const double fBefore = bestFastM.objective;
-                    goldenLineSearch(bestX, dirs[static_cast<std::size_t>(i)], bestX, bestFastM);
-                    const double gain = fBefore - bestFastM.objective;
-                    if (gain > maxGain)
-                    {
-                        maxGain = gain;
-                        maxGainDir = i;
-                    }
-                }
-
-                const Eigen::VectorXd conjugateDir = bestX - pStart;
-                if (conjugateDir.norm() > 1e-6)
-                {
-                    goldenLineSearch(bestX, conjugateDir, bestX, bestFastM);
-                    dirs[static_cast<std::size_t>(maxGainDir)] = 0.5 * conjugateDir;
-                }
-
-                recordIter(iterOffset + iter, bestX, bestFastM);
-                if (std::abs(fStart - bestFastM.objective) < config.functionTolerance)
-                {
-                    result.converged = true;
-                    break;
-                }
-            }
+            const auto optRes = motion::utils::SolveBoundedPowell(
+                bestX, bestFastM.objective, lb, ub, maxIter, config.functionTolerance,
+                evalObjectiveCached,
+                callbacks.stopRequested,
+                [&](int iter, const Eigen::VectorXd& curBestX, double) {
+                    if (callbacks.progress)
+                        callbacks.progress(iter + 1, maxIter, QStringLiteral("Powell 方向寻优 %1/%2").arg(iter + 1).arg(maxIter));
+                    bestX = curBestX;
+                    recordIter(iterOffset + iter, bestX, bestFastM);
+                });
+            result.converged = optRes.converged;
+            bestX = optRes.bestX;
         }
         else
         {
-            // 有界 Nelder-Mead 单纯形法
-            std::vector<Eigen::VectorXd> simplex(static_cast<std::size_t>(n + 1), bestX);
-            std::vector<MotionEvaluationMetrics> sMetrics(static_cast<std::size_t>(n + 1), bestFastM);
-            for (int i = 0; i < n; ++i)
-            {
-                Eigen::VectorXd pt = bestX;
-                const double step = std::max(1e-3, 0.14 * (ub(i) - lb(i)));
-                pt(i) = (pt(i) + step <= ub(i)) ? (pt(i) + step) : (pt(i) - step);
-                pt = clampVec(pt);
-                simplex[static_cast<std::size_t>(i + 1)] = pt;
-                sMetrics[static_cast<std::size_t>(i + 1)] = evalFast(pt);
-            }
-
-            std::vector<std::size_t> order(static_cast<std::size_t>(n + 1));
-            for (int iter = 0; iter < maxIter; ++iter)
-            {
-                if (callbacks.stopRequested && callbacks.stopRequested())
-                    break;
-                if (callbacks.progress)
-                    callbacks.progress(iter + 1, maxIter, QStringLiteral("Nelder-Mead 单纯形迭代 %1/%2").arg(iter + 1).arg(maxIter));
-
-                std::iota(order.begin(), order.end(), 0);
-                std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-                    return sMetrics[a].objective < sMetrics[b].objective;
+            const auto optRes = motion::utils::SolveBoundedNelderMead(
+                bestX, bestFastM.objective, lb, ub, maxIter, config.functionTolerance,
+                evalObjectiveCached,
+                callbacks.stopRequested,
+                [&](int iter, const Eigen::VectorXd& curBestX, double) -> bool {
+                    if (callbacks.progress)
+                        callbacks.progress(iter + 1, maxIter, QStringLiteral("Nelder-Mead 单纯形迭代 %1/%2").arg(iter + 1).arg(maxIter));
+                    bestX = curBestX;
+                    recordIter(iterOffset + iter, bestX, bestFastM);
+                    if (iter >= 8 && bestFastM.constraintsSatisfied
+                        && (!config.enableTrajectoryFit || bestFastM.trajectoryPosRmseMm <= 0.40 * std::max(1.0, config.maxAllowedPosRmseMm))
+                        && result.history.size() >= 6)
+                    {
+                        const double oldObj = result.history[result.history.size() - 6].objectiveValue;
+                        if (std::abs(oldObj - bestFastM.objective) < 0.35)
+                            return true;
+                    }
+                    return false;
                 });
-                std::vector<Eigen::VectorXd> sSorted(simplex.size());
-                std::vector<MotionEvaluationMetrics> mSorted(sMetrics.size());
-                for (std::size_t k = 0; k < order.size(); ++k)
-                {
-                    sSorted[k] = simplex[order[k]];
-                    mSorted[k] = sMetrics[order[k]];
-                }
-                simplex.swap(sSorted);
-                sMetrics.swap(mSorted);
-
-                bestX = simplex[0];
-                bestFastM = sMetrics[0];
-                recordIter(iterOffset + iter, bestX, bestFastM);
-
-                double maxParamSpan = 0.0;
-                for (std::size_t k = 1; k < simplex.size(); ++k)
-                    maxParamSpan = std::max(maxParamSpan, (simplex[k] - simplex[0]).lpNorm<Eigen::Infinity>());
-
-                if (std::abs(sMetrics.back().objective - sMetrics.front().objective) < config.functionTolerance
-                    && maxParamSpan < 1e-2)
-                {
-                    result.converged = true;
-                    break;
-                }
-                if (iter >= 8 && bestFastM.constraintsSatisfied
-                    && (!config.enableTrajectoryFit || bestFastM.trajectoryPosRmseMm <= 0.40 * std::max(1.0, config.maxAllowedPosRmseMm))
-                    && result.history.size() >= 6)
-                {
-                    const double oldObj = result.history[result.history.size() - 6].objectiveValue;
-                    if (std::abs(oldObj - bestFastM.objective) < 0.35)
-                    {
-                        result.converged = true;
-                        break;
-                    }
-                }
-
-                Eigen::VectorXd centroid = Eigen::VectorXd::Zero(n);
-                for (int i = 0; i < n; ++i)
-                    centroid += simplex[static_cast<std::size_t>(i)];
-                centroid /= static_cast<double>(n);
-
-                const Eigen::VectorXd xr = clampVec(centroid + (centroid - simplex.back()));
-                const MotionEvaluationMetrics mr = evalFast(xr);
-                if (sMetrics[0].objective <= mr.objective && mr.objective < sMetrics[static_cast<std::size_t>(n - 1)].objective)
-                {
-                    simplex.back() = xr;
-                    sMetrics.back() = mr;
-                    continue;
-                }
-                if (mr.objective < sMetrics[0].objective)
-                {
-                    const Eigen::VectorXd xe = clampVec(centroid + 2.0 * (xr - centroid));
-                    const MotionEvaluationMetrics me = evalFast(xe);
-                    simplex.back() = (me.objective < mr.objective) ? xe : xr;
-                    sMetrics.back() = (me.objective < mr.objective) ? me : mr;
-                    continue;
-                }
-                const Eigen::VectorXd xc = clampVec(centroid + 0.5 * (simplex.back() - centroid));
-                const MotionEvaluationMetrics mc = evalFast(xc);
-                if (mc.objective < sMetrics.back().objective)
-                {
-                    simplex.back() = xc;
-                    sMetrics.back() = mc;
-                }
-                else
-                {
-                    for (std::size_t k = 1; k < simplex.size(); ++k)
-                    {
-                        simplex[k] = clampVec(simplex[0] + 0.5 * (simplex[k] - simplex[0]));
-                        sMetrics[k] = evalFast(simplex[k]);
-                    }
-                }
-            }
+            result.converged = optRes.converged;
+            bestX = optRes.bestX;
         }
 
         // 4. 在最优解处执行一次原始步长全精度验证评估

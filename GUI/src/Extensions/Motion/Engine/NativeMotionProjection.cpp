@@ -6,9 +6,6 @@
 
 #include <QJsonArray>
 
-#include <Eigen/QR>
-#include <Eigen/SparseCholesky>
-
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -16,49 +13,11 @@
 
 namespace MotionOcc {
 
-struct NativeMotionSystem::PositionProjectionFactor {
-    using Sparse = Eigen::SparseMatrix<double>;
-
-    bool solve(motion::MotionSystemDescriptor& descriptor,
-               const motion::MotionVectorDynamic<>& constraints, motion::MotionStateDelta& correction);
-    void preparePattern(const motion::MotionSparseMatrix& jacobian);
-
-    motion::MotionSparseMatrix jacobianPattern;
-    Sparse gram;
-    std::vector<Eigen::Index> products;
-    Eigen::SimplicialLDLT<Sparse> factor;
-};
-
 namespace {
 
 using Vec=motion::MotionVector<>;
 constexpr double radToDeg=57.2957795130823208768;
 constexpr double positionTolerance = 1e-6;
-
-struct AssemblySettings {
-    NativeMotionSystem& system;
-    const std::shared_ptr<motion::MotionSolver> primary;
-    const int iterations;
-    const double tolerance,step;
-    AssemblySettings(NativeMotionSystem& value, const std::shared_ptr<motion::MotionSolver>& projectionSolver)
-        :system(value),primary(value.GetSolver()),iterations(value.GetSolverMaxIterations()),
-         tolerance(value.GetSolverTolerance()),step(value.GetStep())
-    {
-        if (projectionSolver) system.SetSolver(projectionSolver);
-        else {
-            system.SetSolverMaxIterations(std::max(iterations,300));
-            system.SetSolverTolerance(1e-10);
-        }
-        system.SetStep(1e-6);
-    }
-    ~AssemblySettings()
-    {
-        if (system.GetSolver() != primary) system.SetSolver(primary);
-        system.SetSolverMaxIterations(iterations);
-        system.SetSolverTolerance(tolerance);
-        system.SetStep(step);
-    }
-};
 
 Vec vector(const QJsonValue& value,Vec fallback=motion::VECT_Z)
 {
@@ -69,380 +28,55 @@ Vec vector(const QJsonValue& value,Vec fallback=motion::VECT_Z)
 
 } // namespace
 
-void NativeMotionSystem::PositionProjectionFactor::preparePattern(const motion::MotionSparseMatrix& jacobian)
+motion::MotionConstraintProjectionOptions NativeMotionSystem::buildConstraintProjectionOptions() const
 {
-    // 每个约束行只占用少量坐标。预存每一对系数在下三角矩阵中的落点。
-    const auto* rows = jacobian.outerIndexPtr();
-    const auto* columns = jacobian.innerIndexPtr();
-    std::vector<Eigen::Triplet<double>> entries;
-    for (Eigen::Index row = 0; row < jacobian.rows(); ++row) {
-        for (auto i = rows[row]; i < rows[row+1]; ++i) {
-            for (auto j = rows[row]; j <= i; ++j)
-                entries.emplace_back(columns[i], columns[j], 0.0);
+    motion::MotionConstraintProjectionOptions opts;
+    auto* mutSelf = const_cast<NativeMotionSystem*>(this);
+    for (int bid : importedMnfBodyIds) {
+        if (const auto flex = mutSelf->SearchFlex(std::to_string(bid).c_str())) {
+            const int off = static_cast<int>(flex->GetOffset_w()) + 6;
+            const int nm = flex->GetDOC_q();
+            if (nm > 0) opts.elasticDofRanges.emplace_back(off, nm);
         }
     }
-    gram.resize(jacobian.cols(), jacobian.cols());
-    gram.setFromTriplets(entries.begin(), entries.end());
-    factor.analyzePattern(gram);
-    products.clear();
-    products.reserve(entries.size());
-    for (const auto& entry : entries) {
-        const auto first = gram.innerIndexPtr() + gram.outerIndexPtr()[entry.col()];
-        const auto end = gram.innerIndexPtr() + gram.outerIndexPtr()[entry.col()+1];
-        products.push_back(std::lower_bound(first, end, entry.row()) - gram.innerIndexPtr());
-    }
-    jacobianPattern = jacobian;
-}
-
-bool NativeMotionSystem::PositionProjectionFactor::solve(motion::MotionSystemDescriptor& descriptor,
-                                                         const motion::MotionVectorDynamic<>& constraints,
-                                                         motion::MotionStateDelta& correction)
-{
-    if (constraints.size() < correction.size() || correction.size() == 0) return false;
-    motion::MotionSparseMatrix jacobian;
-    descriptor.ConvertToMatrixForm(&jacobian, nullptr, nullptr, nullptr, nullptr, nullptr);
-    if (jacobian.rows() != constraints.size() || jacobian.cols() != correction.size() || jacobian.nonZeros() == 0)
-        return false;
-    jacobian.makeCompressed();
-
-    const auto* rows = jacobian.outerIndexPtr();
-    const auto* columns = jacobian.innerIndexPtr();
-    auto* values = jacobian.valuePtr();
-    Eigen::VectorXd columnScale = Eigen::VectorXd::Zero(jacobian.cols());
-    for (Eigen::Index i = 0; i < jacobian.nonZeros(); ++i) {
-        if (!std::isfinite(values[i])) return false;
-        columnScale[columns[i]] = std::max(columnScale[columns[i]], std::abs(values[i]));
-    }
-    if (columnScale.minCoeff() == 0) return false;
-    columnScale = columnScale.cwiseInverse();
-    if (!columnScale.allFinite()) return false;
-
-    const bool samePattern = jacobianPattern.rows() == jacobian.rows() && jacobianPattern.cols() == jacobian.cols()
-        && jacobianPattern.nonZeros() == jacobian.nonZeros()
-        && std::equal(rows, rows+jacobian.rows()+1, jacobianPattern.outerIndexPtr())
-        && std::equal(columns, columns+jacobian.nonZeros(), jacobianPattern.innerIndexPtr());
-    if (!samePattern) preparePattern(jacobian);
-
-    // 用当前雅可比值组装 JᵀJ 和 -JᵀC。只复用结构和排序，每次都重算数值。
-    Eigen::VectorXd rhs = Eigen::VectorXd::Zero(jacobian.cols());
-    auto* gramValues = gram.valuePtr();
-    std::fill(gramValues, gramValues+gram.nonZeros(), 0.0);
-    std::size_t product = 0;
-    for (Eigen::Index row = 0; row < jacobian.rows(); ++row) {
-        for (auto i = rows[row]; i < rows[row+1]; ++i) {
-            values[i] *= columnScale[columns[i]];
-            rhs[columns[i]] -= values[i] * constraints[row];
-            for (auto j = rows[row]; j <= i; ++j)
-                gramValues[products[product++]] += values[i] * values[j];
+    for (const auto& item : mutSelf->Get_otherphysicslist()) {
+        if (const auto modalAsm = std::dynamic_pointer_cast<motion::modal::MotionModalAssembly>(item)) {
+            const int off = static_cast<int>(modalAsm->GetOffset_w() + modalAsm->GetN_boundary_coords_w());
+            const int nm = modalAsm->Get_n_modes_coords_w();
+            if (nm > 0) opts.elasticDofRanges.emplace_back(off, nm);
         }
     }
-    factor.factorize(gram);
-    // 法方程放大病态程度。只试用数值上满列秩的分解，其余情况交还原质量加权投影。
-    if (factor.info() != Eigen::Success || !factor.vectorD().allFinite() ||
-        factor.vectorD().minCoeff() <= 1e-12 * factor.vectorD().maxCoeff()) return false;
-    const Eigen::VectorXd scaled = factor.solve(rhs);
-    correction = (columnScale.array() * scaled.array()).matrix();
-    return factor.info() == Eigen::Success && correction.allFinite();
+    for (auto* assembly : rigidInterfaceFlex) {
+        if (!assembly) continue;
+        const int off = static_cast<int>(assembly->GetOffset_w() + assembly->GetN_boundary_coords_w());
+        const int nm = static_cast<int>(assembly->Get_n_modes_coords_w());
+        if (nm > 0) opts.rigidInterfaceModalRanges.emplace_back(off, nm);
+    }
+    opts.weightFlexWithStiffness = weightIndependentFlexProjectionWithStiffness;
+    opts.allowFullRankPositionProjection = allowFullRankPositionProjection;
+    opts.enableSchurForBilateralQr = importedMnfBodyIds.empty();
+    opts.acceptedStepSize = acceptedStepSize;
+    opts.positionIterations = positionIterations;
+    opts.positionTolerance = positionTolerance;
+    opts.prepareDescriptor = [mutSelf]() {
+        mutSelf->prepareStaticDescriptor();
+    };
+    return opts;
 }
 
 void NativeMotionSystem::projectConstraintVelocity(motion::MotionState& position,
                                                     motion::MotionStateDelta& velocity, double& time)
 {
-    position.setZero(GetNcoords_x(), this);
-    velocity.setZero(GetNcoords_v(), this);
-    StateGather(position, velocity, time);
-
-    const int nv = GetNcoords_v();
-    const int nc = GetNconstr();
-    if (nv <= 0 || nc <= 0) {
-        StateScatter(position, velocity, time, true);
-        return;
-    }
-
-    // 识别系统中所有降阶模态弹性坐标槽位（MNF 模态坐标与 ModalAssembly 模态坐标）。
-    // 当机构由规定速度/运动驱动起步（Ct != 0）而各运动体初速度为零时，纯质量度量会把刚体速度强行压入单位质量的弹性模态，
-    // 激起万倍初始弹性模态速度与瑞利阻尼加速度脉冲；此处优先在不激发弹性模态（Δq_dot_modal = 0）的前提下建立全链相容刚体速度。
-    std::vector<uint8_t> isElasticDof(static_cast<std::size_t>(nv), 0);
-    int elasticCount = 0;
-    for (int bid : importedMnfBodyIds) {
-        if (const auto flex = SearchFlex(std::to_string(bid).c_str())) {
-            const int off = static_cast<int>(flex->GetOffset_w()) + 6;
-            const int nm = flex->GetDOC_q();
-            for (int k = 0; k < nm && off + k < nv; ++k) {
-                if (off + k >= 0 && !isElasticDof[static_cast<std::size_t>(off + k)]) {
-                    isElasticDof[static_cast<std::size_t>(off + k)] = 1;
-                    ++elasticCount;
-                }
-            }
-        }
-    }
-    for (const auto& item : Get_otherphysicslist()) {
-        if (const auto modalAsm = std::dynamic_pointer_cast<motion::modal::MotionModalAssembly>(item)) {
-            const int off = static_cast<int>(modalAsm->GetOffset_w() + modalAsm->GetN_boundary_coords_w());
-            const int nm = modalAsm->Get_n_modes_coords_w();
-            for (int k = 0; k < nm && off + k < nv; ++k) {
-                if (off + k >= 0 && !isElasticDof[static_cast<std::size_t>(off + k)]) {
-                    isElasticDof[static_cast<std::size_t>(off + k)] = 1;
-                    ++elasticCount;
-                }
-            }
-        }
-    }
-
-    const bool hasFlex = (elasticCount > 0 || weightIndependentFlexProjectionWithStiffness);
-    DescriptorPrepareInject(*GetSystemDescriptor());
-    ConstraintsLoadJacobians();
-    const auto& rows = GetSystemDescriptor()->GetConstraintsList();
-    const bool allBilateralLinear = !rows.empty() && std::none_of(rows.begin(), rows.end(), [](const auto* row) {
-        return row->IsActive() && (row->IsUnilateral() || !row->IsLinear());
-    });
-
-    if (allBilateralLinear) {
-        auto ct = motion::MotionVectorDynamic<>::Zero(nc).eval();
-        LoadConstraint_Ct(ct, 1.0);
-        motion::MotionSparseMatrix Cq, Hmass;
-        GetSystemDescriptor()->ConvertToMatrixForm(&Cq, &Hmass, nullptr, nullptr, nullptr, nullptr);
-        if (Cq.rows() == nc && Cq.cols() == nv && ct.allFinite()) {
-            const Eigen::VectorXd viol = ct + Cq * velocity;
-            const double maxViol = viol.size() > 0 ? viol.cwiseAbs().maxCoeff() : 0.0;
-            // 若当前速度已精确满足速度约束（如从静止加速启动 Ct=0, v0=0，或用户已给出相容初速），直接保留原速度
-            if (std::isfinite(maxViol) && maxViol <= 1e-12) {
-                StateScatter(position, velocity, time, true);
-                return;
-            }
-
-            // 第一阶段（含柔性体）：保持弹性模态速度零增量（Δq_dot_modal = 0），按刚体质量/惯量度量求整条机构的相容刚体速度
-            const int nRigid = nv - elasticCount;
-            if (hasFlex && elasticCount > 0 && nRigid > 0 && nRigid <= 1024) {
-                std::vector<int> rigidCols;
-                rigidCols.reserve(static_cast<std::size_t>(nRigid));
-                std::vector<int> fullToRigid(static_cast<std::size_t>(nv), -1);
-                for (int j = 0; j < nv; ++j) {
-                    if (!isElasticDof[static_cast<std::size_t>(j)]) {
-                        fullToRigid[static_cast<std::size_t>(j)] = static_cast<int>(rigidCols.size());
-                        rigidCols.push_back(j);
-                    }
-                }
-
-                Eigen::MatrixXd CqR = Eigen::MatrixXd::Zero(nc, nRigid);
-                for (int outer = 0; outer < Cq.outerSize(); ++outer) {
-                    for (motion::MotionSparseMatrix::InnerIterator it(Cq, outer); it; ++it) {
-                        const int rCol = fullToRigid[static_cast<std::size_t>(it.col())];
-                        if (rCol >= 0)
-                            CqR(it.row(), rCol) += it.value();
-                    }
-                }
-
-                Eigen::VectorXd invSqrtM = Eigen::VectorXd::Ones(nRigid);
-                if (Hmass.rows() == nv && Hmass.cols() == nv) {
-                    const Eigen::VectorXd hDiag = Hmass.diagonal();
-                    for (int k = 0; k < nRigid; ++k) {
-                        const double mjj = hDiag[rigidCols[static_cast<std::size_t>(k)]];
-                        if (std::isfinite(mjj) && mjj > 1e-9)
-                            invSqrtM[k] = 1.0 / std::sqrt(mjj);
-                    }
-                }
-
-                const Eigen::MatrixXd Ar = CqR * invSqrtM.asDiagonal();
-                if (Ar.allFinite()) {
-                    Eigen::CompleteOrthogonalDecomposition<Eigen::MatrixXd> cod(Ar);
-                    cod.setThreshold(1e-10);
-                    const Eigen::VectorXd y = cod.solve(-viol);
-                    const Eigen::VectorXd dvRigid = invSqrtM.array() * y.array();
-                    if (dvRigid.allFinite()) {
-                        motion::MotionStateDelta deltaV(nv, this);
-                        deltaV.setZero(nv, this);
-                        for (int k = 0; k < nRigid; ++k)
-                            deltaV[rigidCols[static_cast<std::size_t>(k)]] = dvRigid[k];
-                        const Eigen::VectorXd rem = viol + Cq * deltaV;
-                        if (rem.allFinite() && rem.cwiseAbs().maxCoeff() <= 1e-7 * std::max(1.0, maxViol)) {
-                            velocity += deltaV;
-                            StateScatter(position, velocity, time, true);
-                            return;
-                        }
-                    }
-                }
-            }
-
-            // 纯刚体双边机构或闭环对顶驱动回退：使用平衡缩放直接法 QR 求质量（或 M + τ²K）度量下的精确速度修正，
-            // 避免 FAST 预设下少量 PSOR 迭代在 kg-mm-s 大惯量比闭环中遗留跨关节速度违约。
-            if (rigidInterfaceFlex.empty() && !m_bilateralProjectionSolver)
-                m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
-            AssemblySettings settings(*this, rigidInterfaceFlex.empty() ? m_bilateralProjectionSolver : nullptr);
-            auto zeroRes = motion::MotionVectorDynamic<>::Zero(nv).eval();
-            auto qcViol = motion::MotionVectorDynamic<>::Zero(nc).eval();
-            qcViol = viol;
-            auto reactions = motion::MotionVectorDynamic<>::Zero(nc).eval();
-            motion::MotionStateDelta deltaV(nv, this);
-            deltaV.setZero(nv, this);
-            const double stiffnessFactor = hasFlex ? -1.0 : 0.0;
-            if (StateSolveCorrection(deltaV, reactions, zeroRes, qcViol, 1.0, 0.0, stiffnessFactor,
-                                     position, velocity, time, false, false, true) && deltaV.allFinite()) {
-                velocity += deltaV;
-                StateScatter(position, velocity, time, true);
-                return;
-            }
-        }
-    }
-
-    AssemblySettings settings(*this, nullptr);
-    auto residual = motion::MotionVectorDynamic<>::Zero(nv).eval();
-    auto constraints = motion::MotionVectorDynamic<>::Zero(nc).eval();
-    auto reactions = motion::MotionVectorDynamic<>::Zero(nc).eval();
-    LoadResidual_Mv(residual, velocity, 1.0);
-    LoadConstraint_Ct(constraints, 1.0);
-    motion::MotionStateDelta compatible = velocity;
-    if (!StateSolveCorrection(compatible, reactions, residual, constraints, 1.0, 0.0, 0.0,
-                              position, velocity, time, false, false, true) || !compatible.allFinite())
-        throw std::runtime_error("速度约束投影求解失败。");
-    velocity = compatible;
-    StateScatter(position, velocity, time, true);
-}
-
-bool NativeMotionSystem::tryFullRankPositionProjection(bool timeAdjusted)
-{
-    if (!allowFullRankPositionProjection
-        || (GetSolver()->GetType() != motion::MotionSolver::Type::PSOR
-            && GetSolver()->GetType() != motion::MotionSolver::Type::SPARSE_QR)
-        || GetNconstr() < GetNcoords_v()
-        || GetNcoords_v() == 0)
-        return false;
-    auto& descriptor = *GetSystemDescriptor();
-    const auto& rows = descriptor.GetConstraintsList();
-    const auto invalid = [](const auto* row) {
-        return row->IsActive() && (row->IsUnilateral() || !row->IsLinear() || row->Get_cfm_i() != 0);
-    };
-    if (rows.empty() || std::any_of(rows.begin(), rows.end(), invalid)) return false;
-
-    // 复用隐式欧拉已更新的状态和描述符。若归一化改变了时间，
-    // 在精确输出时刻重新评价运动表和约束。
-    if (timeAdjusted) Update();
-    motion::MotionState position;
-    motion::MotionStateDelta velocity, correction;
-    position.setZero(GetNcoords_x(), this);
-    velocity.setZero(GetNcoords_v(), this);
-    correction.setZero(GetNcoords_v(), this);
-    double time = 0;
-    StateGather(position, velocity, time);
-    const auto integratedPosition = position;
-    motion::MotionVectorDynamic<> constraints(GetNconstr());
-    constraints.setZero();
-    LoadConstraint_C(constraints, 1.0, false);
-    if (constraints.allFinite() && (constraints.size() == 0 ||
-        constraints.cwiseAbs().maxCoeff() <= positionTolerance)) return true;
-
-    if (!m_positionProjectionFactor) m_positionProjectionFactor = std::make_shared<PositionProjectionFactor>();
-    // 多余约束的一阶方程不一定相容。只采用经实际更新后满足原阈值的位姿，
-    // 否则恢复积分位置并由原质量加权投影继续处理。
-    for (int iteration = 0; iteration < std::min(positionIterations, 5); ++iteration) {
-        if (!constraints.allFinite()) break;
-        const double previous = constraints.cwiseAbs().maxCoeff();
-        ConstraintsLoadJacobians();
-        if (!m_positionProjectionFactor->solve(descriptor, constraints, correction)) break;
-        position += correction;
-        StateScatter(position, velocity, time, true);
-        constraints.setZero();
-        LoadConstraint_C(constraints, 1.0, false);
-        if (!constraints.allFinite()) break;
-        const double actual = constraints.cwiseAbs().maxCoeff();
-        if (actual <= positionTolerance) {
-            usedFullRankPositionProjection = true;
-            return true;
-        }
-        if (actual > previous * 0.5) break;
-    }
-    StateScatter(integratedPosition, velocity, time, true);
-    return false;
+    const auto opts = buildConstraintProjectionOptions();
+    m_constraintProjection.ProjectConstraintVelocity(*this, position, velocity, time, opts);
 }
 
 void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
 {
-    if (tryFullRankPositionProjection(timeAdjusted)) return;
-    const bool fastSubStep = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness) &&
-        GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED &&
-        acceptedStepSize > 0.0 && acceptedStepSize <= 0.01;
-    const bool isHht = GetTimestepper() && GetTimestepper()->GetType() == motion::MotionTimestepper::Type::HHT;
-    if (GetNconstr() > 0) {
-        if (timeAdjusted)
-            Update();
-        const double quickTol = isHht ? 1e-3 : (fastSubStep ? 2e-5 : positionTolerance);
-        motion::MotionVectorDynamic<> cQuick(GetNconstr());
-        cQuick.setZero();
-        LoadConstraint_C(cQuick, 1.0, false);
-        if (cQuick.allFinite() && cQuick.cwiseAbs().maxCoeff() <= quickTol)
-            return;
-    }
-    auto& system=*this;
-    // Same equations as MotionAssemblyAnalysis::POSITION, with no force/time
-    // integration and no change to the user's solver or integrator. Prepare the
-    // descriptor once, not by repeating DoAssembly's complete setup per Newton
-    // iteration. The cap remains explicitly configurable in the scenario.
-    system.Setup();
-    if (!timeAdjusted || GetNconstr() == 0)
-        system.Update();
-    motion::MotionState position;
-    motion::MotionStateDelta velocity,correction;
-    position.setZero(system.GetNcoords_x(),&system);
-    velocity.setZero(system.GetNcoords_v(),&system);
-    correction.setZero(system.GetNcoords_v(),&system);
-    motion::MotionVectorDynamic<> residual(system.GetNcoords_v()),constraints(system.GetNconstr()),reactions(system.GetNconstr());
-    residual.setZero();
-    // 积分后以 M + Δt²K 闭合独立柔性接口，避免大惯量刚体与单位模态质量并存时将位置残差压入模态坐标产生人工弹性跳变。
-    const bool useFlexStiffness = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness);
-    const double projDt = (acceptedStepSize > 0.0 && std::isfinite(acceptedStepSize)) ? acceptedStepSize : 1e-3;
-    const double stiffnessFactor = useFlexStiffness ? -projDt * projDt : 0.0;
-    double time=0;
-    {
-        system.DescriptorPrepareInject(*system.GetSystemDescriptor());
-        const auto& rows = system.GetSystemDescriptor()->GetConstraintsList();
-        const bool useBilateralQr = system.rigidInterfaceFlex.empty() && !rows.empty() &&
-            std::none_of(rows.begin(), rows.end(), [](const auto* row) {
-                return row->IsActive() && (row->IsUnilateral() || !row->IsLinear());
-            });
-        // 位置级闭环是双边方程。大惯量差会使 PSOR 残差停滞，改用平衡缩放 QR
-        // 矫正本步坐标。单边约束与刚柔接口继续使用原投影策略。
-        if (useBilateralQr && !m_bilateralProjectionSolver) m_bilateralProjectionSolver = makeNativeEquilibratedQr(this);
-        AssemblySettings settings(system, useBilateralQr ? m_bilateralProjectionSolver : nullptr);
-        double prevMaxErr = std::numeric_limits<double>::infinity();
-        const int maxProjIters = (!importedMnfBodyIds.empty() && acceptedStepSize >= 0.01)
-            ? std::max(system.positionIterations, 12)
-            : system.positionIterations;
-        for(int iteration=0;iteration<maxProjIters;++iteration){
-            system.StateGather(position,velocity,time);
-            constraints.setZero();system.LoadConstraint_C(constraints,1.0,false);
-            if(!constraints.allFinite())throw std::runtime_error("位置约束残差不是有限数值。");
-            // Native residual rows mix mm and angular direction components.
-            // The acceptance check below reports each in its own unit.
-            const double effectiveTol = (iteration == 0 && useFlexStiffness && acceptedStepSize > 0.0 && acceptedStepSize <= 0.01)
-                ? 5e-5
-                : positionTolerance;
-            const double maxErr = constraints.size() == 0 ? 0.0 : constraints.cwiseAbs().maxCoeff();
-            if(maxErr <= effectiveTol)break;
-            // 超静定闭环机构存在最小二乘几何底噪；直接法 QR 三轮达底噪平台后立即退出，避免无谓空转
-            if(useBilateralQr && iteration >= 3 && maxErr <= 5e-3 && maxErr >= prevMaxErr * 0.99)break;
-            prevMaxErr = maxErr;
-            if (useBilateralQr) usedBilateralProjectionSolver = true;
-            correction.setZero(system.GetNcoords_v(),&system);reactions.setZero();
-            if(!system.StateSolveCorrection(correction,reactions,residual,constraints,1.0,0.0,stiffnessFactor,
-                                            position,velocity,time,false,false,true)||!correction.allFinite())
-                throw std::runtime_error("位置约束投影求解失败。请检查闭环约束与求解器设置。");
-            // A joint on the rigid reference has no elastic position
-            // coordinates. Closing it must preserve the computed deformation.
-            for (auto* assembly : rigidInterfaceFlex) {
-                const auto modalOffset = assembly->GetOffset_w() + assembly->GetN_boundary_coords_w();
-                correction.segment(modalOffset, assembly->Get_n_modes_coords_w()).setZero();
-            }
-            position+=correction;
-            system.StateScatter(position,velocity,time,true);
-        }
-    }
-    if (!rigidInterfaceFlex.empty() && system.GetNconstr() != 0) {
-        // Keep the velocity tangent to the constraints at the corrected
-        // pose, using the full mass matrix including modal coupling.
-        system.Setup();system.Update();
-        system.DescriptorPrepareInject(*system.GetSystemDescriptor());
-        system.projectConstraintVelocity(position,velocity,time);
-    }
+    const auto opts = buildConstraintProjectionOptions();
+    m_constraintProjection.ProjectAcceptedPositions(*this, timeAdjusted, opts);
+    usedFullRankPositionProjection = usedFullRankPositionProjection || m_constraintProjection.UsedFullRankPositionProjection();
+    usedBilateralProjectionSolver = usedBilateralProjectionSolver || m_constraintProjection.UsedBilateralProjectionSolver();
 }
 
 struct NativeMotionSystem::AcceptedConstraintValidation {

@@ -131,12 +131,6 @@ target_include_directories(MxExt_Motion PRIVATE
     ${MX_MOTIONENGINE_INCLUDE_DIRS}
     ${MX_EIGEN_INCLUDES}
 )
-list(GET MX_MOTIONENGINE_INCLUDE_DIRS 0 _MX_ME_INC_PRIMARY)
-set_source_files_properties(
-    "${CMAKE_CURRENT_SOURCE_DIR}/Engine/NativeMotionSolver.cpp"
-    PROPERTIES INCLUDE_DIRECTORIES
-    "${_MX_ME_INC_PRIMARY}/motion/third_party/HACD;${_MX_ME_INC_PRIMARY}/motion/third_party/HACDv2"
-)
 
 set(_EXT_DEPEND_TARGETS
     ${CurrentModel}Common
