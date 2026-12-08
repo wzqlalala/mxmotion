@@ -2733,6 +2733,11 @@ namespace MxMotionExt
                         entry.state.trialTime = timeSec;
                         entry.state.trialImpactSpeed = std::max(1.0, penSpeed);
                     }
+                    else if (penSpeed > entry.state.trialImpactSpeed)
+                    {
+                        // 多触点同帧接触时取最大法向闭合速度，避免首触点边缘轻擦锁存极小 v_imp
+                        entry.state.trialImpactSpeed = penSpeed;
+                    }
                     vImp = entry.state.trialImpactSpeed;
                 }
 
@@ -2763,9 +2768,12 @@ namespace MxMotionExt
                 if (entry.law.dampingMode == ContactVelocityCurveLaw::DampingMode::RestitutionVsSpeed
                     && entry.law.dampingCurve.isActive())
                 {
-                    const double eVal = entry.law.dampingCurve.evaluate(vImp, timeSec, delta);
+                    // Hunt-Crossley 滞回阻尼定义要求有效碰撞初速不小于当前闭合速度，
+                    // 正常单点撞击中 penSpeed <= vImp 保持精确恢复系数；多触点/首帧轻擦后主撞击到来时避免 penSpeed/vImp 异常放大。
+                    const double vEffImp = std::max(vImp, std::max(1.0, penSpeed));
+                    const double eVal = entry.law.dampingCurve.evaluate(vEffImp, timeSec, delta);
                     const double zStar = solveExactHystereticRestitutionFactor(eVal);
-                    const double beta = zStar / std::max(1.0, vImp);
+                    const double beta = zStar / vEffImp;
                     forceN = fElasticMn * (1.0 + beta * penSpeed);
                 }
                 else if (entry.law.dampingMode == ContactVelocityCurveLaw::DampingMode::DampingCoeffVsSpeed
@@ -2879,8 +2887,12 @@ namespace MxMotionExt
                         {
                             st.acceptedInContact = true;
                             st.acceptedImpactSpeed = st.trialLatched
-                                                         ? std::max(1.0, st.trialImpactSpeed)
+                                                         ? std::max(1.0, std::max(st.trialImpactSpeed, scanner->maxClosingSpeed[idx]))
                                                          : std::max(1.0, scanner->maxClosingSpeed[idx]);
+                        }
+                        else if (scanner->maxClosingSpeed[idx] > st.acceptedImpactSpeed)
+                        {
+                            st.acceptedImpactSpeed = scanner->maxClosingSpeed[idx];
                         }
                         st.trialLatched = false;
                     }

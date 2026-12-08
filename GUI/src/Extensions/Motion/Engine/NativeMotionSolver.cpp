@@ -620,7 +620,8 @@ public:
             const auto tsType = timestepper->GetType();
             if (tsType == motion::MotionTimestepper::Type::HHT ||
                 tsType == motion::MotionTimestepper::Type::NEWMARK ||
-                tsType == motion::MotionTimestepper::Type::TRAPEZOIDAL)
+                tsType == motion::MotionTimestepper::Type::TRAPEZOIDAL ||
+                tsType == motion::MotionTimestepper::Type::EULER_IMPLICIT)
                 ConstraintsLoadJacobians();
         }
     }
@@ -1953,21 +1954,52 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                 (projMode.isEmpty() || projMode == QStringLiteral("MASS_STIFFNESS"));
         }
 
+        if ((hasMnf || hasAutoFlex) && hasAny3DContact) {
+            // 柔体与三维冲击接触共存时必须保留刚性接触切线块（12x12 稀疏 K/R），
+            // 防止 use_preset=false 绕过 InitSolver 自动开启 SetStiffContact 而导致接触力退化为显式发散尖峰。
+            system.SetStiffContact(true);
+        }
+
         if (hasMnf) {
             // 旧工程继续使用 HHT；当同场混含自动柔性体或方案显式选用时自动切换至线性化隐式欧拉 + 平衡缩放稀疏 QR。
+            // 若同时存在三维接触且用户未显式强制线性化欧拉，采用隐式欧拉牛顿迭代 + 刚性接触切线，避免单步无迭代大穿透过冲。
             const bool wasPreset = config.use_preset;
+            const bool useIterativeContactEuler = hasAny3DContact
+                && system.linearizedMnf
+                && effMnfInt != QLatin1String("EULER_IMPLICIT_LINEARIZED");
             config.use_preset=false;
-            config.integrator.type=system.linearizedMnf ? motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED
-                                                       : motion::MotionTimestepper::Type::HHT;
+            if (useIterativeContactEuler) {
+                system.linearizedMnf = false;
+                system.forceAnalyticalMnfTangent = true;
+                config.integrator.type = motion::MotionTimestepper::Type::EULER_IMPLICIT;
+                config.integrator.max_iters = std::max(20, config.integrator.max_iters);
+                if (config.integrator.tol <= 0.0)
+                    config.integrator.tol = 1e-4;
+            } else {
+                config.integrator.type=system.linearizedMnf ? motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED
+                                                           : motion::MotionTimestepper::Type::HHT;
+            }
             config.solver.type=motion::MotionSolver::Type::SPARSE_QR;
-            if (wasPreset && !system.linearizedMnf) {
+            if (wasPreset && !system.linearizedMnf && !useIterativeContactEuler) {
                 config.integrator.tol = (config.preset == motion::SimulationConfig::Preset::HIGH_PRECISION) ? 1e-5 : 1e-4;
                 config.integrator.max_iters = std::max(30, config.integrator.max_iters);
             }
             if (hasAutoFlex) config.solver.max_iters=std::max(500,config.solver.max_iters);
         } else if(hasAutoFlex){
-            config.use_preset=false;config.integrator.type=motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
-            config.solver.type=hasIndependentFlex?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
+            config.use_preset=false;
+            if (hasAny3DContact) {
+                // 自动柔性体 + 三维接触：与刚体接触预设对齐，采用 EULER_IMPLICIT(20次牛顿迭代) + 解析模态块/刚性接触切线 + SPARSE_QR，
+                // 避免 EULER_IMPLICIT_LINEARIZED 无迭代显式接触步进在 1 ms 步长下击穿稳定极限产生异常高弹跳。
+                system.forceAnalyticalMnfTangent = true;
+                config.integrator.type = motion::MotionTimestepper::Type::EULER_IMPLICIT;
+                config.integrator.max_iters = std::max(20, config.integrator.max_iters);
+                if (config.integrator.tol <= 0.0)
+                    config.integrator.tol = 1e-4;
+                config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
+            } else {
+                config.integrator.type=motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
+                config.solver.type=hasIndependentFlex?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
+            }
             config.solver.max_iters=std::max(500,config.solver.max_iters);system.SetPositionAssemblyPerStep(true);
         } else if (system.hasNativeHydraulics()) {
             if (config.use_preset) {
@@ -2005,7 +2037,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         const bool hasContactCurves = MxMotionExt::installNativeContactCurveLaws(system, input);
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
-        system.syncNestedInterfaceLinks = hasIndependentFlex || hasMnf;
+        system.syncNestedInterfaceLinks = hasAutoFlex || hasMnf;
         const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static" || analysisType == "QuasiStatic") &&
             (system.linearizedMnf || assembly.hasMnfHubs()
                 || (hasMnf && !supportsModalTangentReuse(input, system))
@@ -2020,7 +2052,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             radauMnf ? NativeModalRadauDefaultStep : ImportedMnfTimestepper::defaultMaxStep);
         if (radauMnf && analysisType == "Dynamic") {
             system.SetTimestepper(std::make_shared<NativeModalRadau>(system, mnfMaxStep));
-        } else if (hasMnf && !system.linearizedMnf) {
+        } else if (hasMnf && !system.linearizedMnf && config.integrator.type == motion::MotionTimestepper::Type::HHT) {
             if (!std::isfinite(mnfMaxStep) || mnfMaxStep <= 0)
                 fail(QStringLiteral("MNF 最大内部步长必须为正的有限秒数。"));
             const auto hht = std::dynamic_pointer_cast<motion::MotionTimestepperHHT>(system.GetTimestepper());
@@ -2167,6 +2199,8 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         if(system.usedBilateralProjectionSolver)
             next.diagnostics.append(QStringLiteral("双边约束的位置投影使用平衡缩放稀疏 QR，动力学沿用方案指定算法。"));
         if (system.linearizedMnf) next.diagnostics.append(QStringLiteral("MNF 动力学使用线性化隐式欧拉、模态刚度加权位置投影和平衡缩放稀疏 QR。"));
+        else if ((hasMnf || hasAutoFlex) && hasAny3DContact && config.integrator.type == motion::MotionTimestepper::Type::EULER_IMPLICIT && !staticOnly)
+            next.diagnostics.append(QStringLiteral("柔体三维接触动力学使用刚性接触切线、隐式欧拉迭代（最多 %1 步）和平衡缩放稀疏 QR。").arg(config.integrator.max_iters));
         else if (radauMnf && !staticOnly) next.diagnostics.append(QStringLiteral("降阶柔体动力学使用 Radau IIA 五阶配点积分。内部步长上限 %1 ms，结果输出间隔 %2 ms。")
             .arg(1000 * mnfMaxStep, 0, 'g', 12).arg(1000 * config.step_size, 0, 'g', 12));
         else if (hasMnf && !staticOnly) next.diagnostics.append(QStringLiteral("MNF 动力学使用 HHT 自适应积分和稀疏 QR 求解。内部步长上限 %1 ms，结果输出间隔 %2 ms。")
