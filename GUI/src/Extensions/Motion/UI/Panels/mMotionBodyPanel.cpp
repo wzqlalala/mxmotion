@@ -458,12 +458,13 @@ namespace MechMainWindow
             m_cmPicker->pickController()->clearAllTempHighlight();
         }
 
+        m_suppressHighlightDuringInit = true;
         updateUIFromData();
+        m_suppressHighlightDuringInit = false;
 
         // 树节点或外部打开运动体面板时，默认激活“运动体对象”部件列表会话并使用与正常拾取一致的面高亮；
-        // 同时追加事件循环末尾同步，确保覆盖切面板时其他拾取器 0ms 延迟刷新的默认 PartAABB 线框。
+        // activatePartPick 内部已完成单次面高亮并挂载 0ms 去重同步定时器，避免连续触发多次整场景重绘。
         activatePartPick();
-        scheduleSurfaceHighlightSync();
     }
 
     //数据对象即将被删除（树删除前调用）：置空编辑指针防悬垂（周期边界同款约定）
@@ -778,7 +779,8 @@ namespace MechMainWindow
         const auto assignedNow = mMotionRefMap::getSet(Physical_MotionBody, m_motionBodyData->getId(), Physical_Part);
         m_lastPickPartData.assign(assignedNow.begin(), assignedNow.end());
 
-        refreshBodySurfaceHighlight();
+        if (!m_suppressHighlightDuringInit)
+            refreshBodySurfaceHighlight();
 
         // 部件高亮统一由拾取选择集负责（editMotionBodyPanel/highlightPart 一族），
         // 不直写共享 "red" 渲染——该渲染被接触面板/符号管理器共用，直写会互相覆盖产生残留
@@ -808,7 +810,8 @@ namespace MechMainWindow
                 //注意：本函数会被拾取信号链间接触发，清理拾取会误伤激活中的拾取会话
                 commonShapeRender->appendPoint("massPoint", { cmPos },
                     mMotionPanelColors::vec(mMotionPanelColors::pointA()));
-                getCVM->getPreRenderWidget()->updatePaint();
+                if (!m_suppressHighlightDuringInit)
+                    getCVM->getPreRenderWidget()->updatePaint();
             }
         }
 
@@ -839,7 +842,6 @@ namespace MechMainWindow
         }
         ModelData::mModelData* md = getCVM->getModelData();
         auto& rec = MxMotionExt::mxMotionRecord(md);
-        MxMotionExt::syncRecordToDocument(md, rec);
         const int bodyId = m_motionBodyData->getId();
         const bool isFixed = m_motionBodyData->getIsFixed();
 
@@ -903,7 +905,6 @@ namespace MechMainWindow
             return;
         ModelData::mModelData* md = getCVM->getModelData();
         auto& rec = MxMotionExt::mxMotionRecord(md);
-        MxMotionExt::syncRecordToDocument(md, rec);
         const int bodyId = m_motionBodyData->getId();
 
         int activeAutoFlexId = -1, anyAutoFlexId = -1;
@@ -1059,6 +1060,7 @@ namespace MechMainWindow
             }
             if (auto* w = getCVM->getPreRenderWidget())
             {
+                m_hasRenderedHighlight = false;
                 MxMotionExt::suppressDefaultPartBoxHighlight(w);
                 refreshBodySurfaceHighlight();
                 w->updatePaint();
@@ -1076,7 +1078,7 @@ namespace MechMainWindow
             auto* w = getCVM->getPreRenderWidget();
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             MechPreData::addPreWidgetSelectPartID(w, ids);
-            MechPreData::UpdatePreWidgetHighlight(w);
+            m_hasRenderedHighlight = false;
             MxMotionExt::suppressDefaultPartBoxHighlight(w);
             refreshBodySurfaceHighlight();
             w->updatePaint();
@@ -1094,7 +1096,7 @@ namespace MechMainWindow
             auto* w = getCVM->getPreRenderWidget();
             MechCommon::mMechGlobalSignals::getInstance()->activePickSig(9);
             MechPreData::reducePreWidgetSelectPartID(w, ids);
-            MechPreData::UpdatePreWidgetHighlight(w);
+            m_hasRenderedHighlight = false;
             MxMotionExt::suppressDefaultPartBoxHighlight(w);
             refreshBodySurfaceHighlight();
             w->updatePaint();
@@ -1151,17 +1153,25 @@ namespace MechMainWindow
             {
                 clearPartSelection();
                 if (!assigned.empty())
-                    highlightPart(std::vector<int>(assigned.begin(), assigned.end()));
+                {
+                    if (conn_geo)
+                        disconnect(conn_geo);
+                    MechPreData::addPreWidgetSelectPartID(w, std::vector<int>(assigned.begin(), assigned.end()));
+                    m_hasRenderedHighlight = false;
+                    MxMotionExt::suppressDefaultPartBoxHighlight(w);
+                    conn_geo = connect(w->getSelectionContainer(), &mxr::SelectionDataContainer::ReadyToReadContainer, this, &mMotionBodyPanel::slot_finishedPick);
+                    m_lastPickPartData = MechPreData::getPreWidgetSelectPartID(w);
+                }
             }
             else
             {
                 m_lastPickPartData.assign(assigned.begin(), assigned.end());
+                m_hasRenderedHighlight = false;
                 MxMotionExt::suppressDefaultPartBoxHighlight(w);
             }
 
             setPartPickActiveVisual(true);
             refreshBodySurfaceHighlight();
-            scheduleSurfaceHighlightSync();
         }
 
         void mMotionBodyPanel::setPartPickActiveVisual(bool active)
@@ -1194,10 +1204,6 @@ namespace MechMainWindow
                 return;
             if (m_surfaceSyncTimer)
                 m_surfaceSyncTimer->start(0);
-            QTimer::singleShot(25, this, [this]() {
-                if (isEditing() && m_motionBodyData)
-                    refreshBodySurfaceHighlight();
-                });
         }
 
         void mMotionBodyPanel::refreshBodySurfaceHighlight()
@@ -1237,6 +1243,16 @@ namespace MechMainWindow
                     bodyUnselectedIds.push_back(pid);
             }
 
+            // 渲染态完全一致时直接复用现有高亮缓冲，避免 Show 事件与延迟定时器二次重建大装配体面高亮
+            if (m_hasRenderedHighlight
+                && m_lastHighlightWidget == static_cast<void*>(widget)
+                && m_lastHighlightPickActive == m_partPickActive
+                && m_lastHighlightUnselectedIds == bodyUnselectedIds
+                && m_lastHighlightSelectedIds == listSelectedIds)
+            {
+                return;
+            }
+
             const QColor selectedSurfaceColor(0, 150, 255);
             if (m_partPickActive)
             {
@@ -1254,11 +1270,20 @@ namespace MechMainWindow
                 MxMotionExt::renderPartSurfaceHighlightLayer(
                     widget, "MotionBodyListSelectedSurface", listSelectedIds, selectedSurfaceColor, -2.5f);
             }
+            m_hasRenderedHighlight = true;
+            m_lastHighlightWidget = static_cast<void*>(widget);
+            m_lastHighlightPickActive = m_partPickActive;
+            m_lastHighlightUnselectedIds = bodyUnselectedIds;
+            m_lastHighlightSelectedIds = listSelectedIds;
             widget->updatePaint();
         }
 
         void mMotionBodyPanel::clearBodySurfaceHighlight()
         {
+            m_hasRenderedHighlight = false;
+            m_lastHighlightWidget = nullptr;
+            m_lastHighlightUnselectedIds.clear();
+            m_lastHighlightSelectedIds.clear();
             if (!getCVM || !getCVM->getPreRenderWidget())
                 return;
             auto* widget = getCVM->getPreRenderWidget();

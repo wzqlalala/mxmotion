@@ -5616,6 +5616,179 @@ namespace MxMotionExt
                     runTrack6MxCaeMxmresAssemblySelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
                 if (filter == QLatin1String("all") || filter.contains(QLatin1String("track7")) || filter.contains(QLatin1String("stageb")) || filter.contains(QLatin1String("vib")) || filter.contains(QLatin1String("resvec")))
                     runTrack7StageBVibrationAndResVecSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter.contains(QLatin1String("treeperf")))
+                {
+                    auto* treeView = MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree();
+                    auto* hub = MotionPanelHub::instance();
+                    auto* treeModel = treeView ? treeView->getTreeModel() : nullptr;
+                    const QString engineJson = QDir(resolveMotionRepoRoot()).filePath(
+                        QStringLiteral("航空算例/五缸星形发动机_刚柔耦合/engine-e19.motion.json"));
+                    QElapsedTimer tImp;
+                    tImp.start();
+                    hub->importMotionJsonInteractive(engineJson);
+                    const qint64 importMs = tImp.elapsed();
+                    pumpEventsMs(400);
+                    auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md = vm ? vm->getModelData() : nullptr;
+                    const int mid = md ? md->getModelDataID() : -1;
+                    auto& rec = MotionModelStore::instance().ensure(mid);
+                    recordCheck(md != nullptr && !rec.bodies.getAllIDs().empty(),
+                                QStringLiteral("treeperf_import"),
+                                QStringLiteral("importMs=%1 parts=%2 bodies=%3 joints=%4 scenarios=%5")
+                                    .arg(importMs)
+                                    .arg(md && md->getGeoManager() && md->getGeoManager()->getGeoPartMgr()
+                                             ? int(md->getGeoManager()->getGeoPartMgr()->getPartList().size()) : 0)
+                                    .arg(int(rec.bodies.getAllIDs().size()))
+                                    .arg(int(rec.joints.getAllIDs().size()))
+                                    .arg(int(rec.scenarios.getAllIDs().size())));
+
+                    auto measureItem = [&](const QString& label, MechPreData::mTreeItem* item) {
+                        if (!item)
+                        {
+                            recordCheck(false, label, QStringLiteral("item is null"));
+                            return;
+                        }
+                        QElapsedTimer tSel;
+                        tSel.start();
+                        treeView->selectedItem(item);
+                        const qint64 syncMs = tSel.elapsed();
+                        QElapsedTimer tPump;
+                        tPump.start();
+                        QApplication::processEvents(QEventLoop::AllEvents);
+                        const qint64 pump1Ms = tPump.elapsed();
+                        // 再给单拍 0ms QTimer + GL 绘制一次完整出队机会
+                        QElapsedTimer tPump2;
+                        tPump2.start();
+                        QApplication::processEvents(QEventLoop::AllEvents);
+                        const qint64 pump2Ms = tPump2.elapsed();
+                        recordCheck(true, label,
+                                    QStringLiteral("syncMs=%1 pump1Ms=%2 pump2Ms=%3 totalMs=%4")
+                                        .arg(syncMs).arg(pump1Ms).arg(pump2Ms).arg(syncMs + pump1Ms + pump2Ms));
+                    };
+
+                    // 直接递归扫描真实模型树，避免手工拼 mItemKey 漏掉 _caseID
+                    struct TreeEntry {
+                        MechPreData::mTreeItem* item = nullptr;
+                        int type = -1;
+                        int phy = -1;
+                        int caseId = -1;
+                        QString text;
+                    };
+                    QVector<TreeEntry> allItems;
+                    std::function<void(const QModelIndex&)> walkTree = [&](const QModelIndex& parentIdx) {
+                        if (!treeModel) return;
+                        const int rc = treeModel->rowCount(parentIdx);
+                        for (int r = 0; r < rc; ++r)
+                        {
+                            const QModelIndex idx = treeModel->index(r, 0, parentIdx);
+                            if (!idx.isValid()) continue;
+                            if (auto* it = treeModel->itemFromIndex(idx))
+                            {
+                                if (idx.data(MechPreData::Roles::ModelRole).toInt() == mid)
+                                {
+                                    allItems.push_back({
+                                        it,
+                                        idx.data(MechPreData::Roles::TypeRole).toInt(),
+                                        idx.data(MechPreData::Roles::PhyidRole).toInt(),
+                                        idx.data(MechPreData::Roles::CaseidRole).toInt(),
+                                        idx.data(Qt::DisplayRole).toString()
+                                    });
+                                }
+                            }
+                            walkTree(idx);
+                        }
+                    };
+                    walkTree(QModelIndex());
+
+                    auto findItem = [&](MxFunctions::BrowserTreeType ttype, int phyId = -999) -> MechPreData::mTreeItem* {
+                        for (const auto& e : allItems)
+                        {
+                            if (e.type == int(ttype) && (phyId == -999 || e.phy == phyId))
+                                return e.item;
+                        }
+                        return nullptr;
+                    };
+
+                    // 打印求解方案相关子树所有真实节点
+                    for (const auto& e : allItems)
+                    {
+                        if (e.type == int(MxFunctions::Motion_ScenarioParentItem)
+                            || e.type == int(MxFunctions::Motion_ScenarioChildItem)
+                            || e.type == int(MxFunctions::Motion_AnimationChildItem)
+                            || e.type == int(MxFunctions::Motion_CurveChildItem)
+                            || e.type == int(MxFunctions::Motion_LoadExportChildItem)
+                            || e.type == int(MxFunctions::ModelRootItem))
+                        {
+                            std::cout << "[TREE-NODE] type=" << e.type << " phy=" << e.phy
+                                      << " case=" << e.caseId << " text=" << e.text.toUtf8().constData() << std::endl;
+                        }
+                    }
+
+                    const int firstBodyId = rec.bodies.getAllIDs().empty() ? 1 : rec.bodies.getAllIDs().front();
+                    int bigBodyId = firstBodyId;
+                    int bigPartCnt = 0;
+                    for (int bid : rec.bodies.getAllIDs())
+                    {
+                        const int c = rec.extDoc.bodyPartBindings.value(bid).size();
+                        if (c > bigPartCnt) { bigPartCnt = c; bigBodyId = bid; }
+                    }
+                    const int firstJointId = rec.joints.getAllIDs().empty() ? 1 : rec.joints.getAllIDs().front();
+                    const int firstScenId = rec.scenarios.getAllIDs().empty() ? 1 : rec.scenarios.getAllIDs().front();
+
+                    measureItem(QStringLiteral("01_ModelRoot"), findItem(MxFunctions::ModelRootItem));
+                    measureItem(QStringLiteral("02_BodyParent"), findItem(MxFunctions::Motion_MovingBodyParentItem));
+                    measureItem(QStringLiteral("03_ScenarioParent_cold_g0"), findItem(MxFunctions::Motion_ScenarioParentItem));
+                    measureItem(QStringLiteral("04_ScenarioChild_1st"), findItem(MxFunctions::Motion_ScenarioChildItem, firstScenId));
+                    measureItem(QStringLiteral("05_ScenarioParent_fromScenChild"), findItem(MxFunctions::Motion_ScenarioParentItem));
+                    measureItem(QStringLiteral("06_ScenarioChild_2nd"), findItem(MxFunctions::Motion_ScenarioChildItem, firstScenId));
+                    measureItem(QStringLiteral("07_BodyChild_first"), findItem(MxFunctions::Motion_MovingBodyChildItem, firstBodyId));
+                    measureItem(QStringLiteral("08_BodyChild_biggest_%1parts").arg(bigPartCnt), findItem(MxFunctions::Motion_MovingBodyChildItem, bigBodyId));
+                    measureItem(QStringLiteral("09_ScenarioParent_fromBigBody"), findItem(MxFunctions::Motion_ScenarioParentItem));
+                    measureItem(QStringLiteral("10_FlexParent"), findItem(MxFunctions::Motion_AutoFlexParentItem));
+                    measureItem(QStringLiteral("11_JointParent"), findItem(MxFunctions::Motion_ConnectorParentItem));
+                    measureItem(QStringLiteral("12_JointChild_first"), findItem(MxFunctions::Motion_ConnectorChildItem, firstJointId));
+                    measureItem(QStringLiteral("13_DriveParent"), findItem(MxFunctions::Motion_DriveParentItem));
+                    measureItem(QStringLiteral("14_ForceParent"), findItem(MxFunctions::Motion_LiYuanParentItem));
+                    measureItem(QStringLiteral("15_AnimationLeaf"), findItem(MxFunctions::Motion_AnimationChildItem));
+                    measureItem(QStringLiteral("16_ScenarioParent_fromAnim"), findItem(MxFunctions::Motion_ScenarioParentItem));
+                    measureItem(QStringLiteral("17_CurveLeaf"), findItem(MxFunctions::Motion_CurveChildItem));
+                    measureItem(QStringLiteral("18_ScenarioParent_fromCurve"), findItem(MxFunctions::Motion_ScenarioParentItem));
+                    measureItem(QStringLiteral("19_LoadExportLeaf"), findItem(MxFunctions::Motion_LoadExportChildItem));
+                    measureItem(QStringLiteral("20_ScenarioParent_fromLoadExp"), findItem(MxFunctions::Motion_ScenarioParentItem));
+                    measureItem(QStringLiteral("21_PartParent"), findItem(MxFunctions::ModelParentItem));
+                    measureItem(QStringLiteral("22_PartChild_first"), findItem(MxFunctions::ModelChildItem));
+                    measureItem(QStringLiteral("23_ScenarioParent_fromPartChild"), findItem(MxFunctions::Motion_ScenarioParentItem));
+
+                    // 测试带非零重力时首次点击求解方案子节点与父节点
+                    if (auto* sc = rec.scenarios.getData(firstScenId))
+                        sc->setGravity(QVector3D(0.0f, -9810.0f, 0.0f));
+                    measureItem(QStringLiteral("24_ScenarioChild_gNonZero"), findItem(MxFunctions::Motion_ScenarioChildItem, firstScenId));
+                    measureItem(QStringLiteral("25_ScenarioParent_gNonZero"), findItem(MxFunctions::Motion_ScenarioParentItem));
+
+                    // 测试高部件数（169部件）下 GeoPart+PartALLFeatures vs GeoFace 高亮耗时对比
+                    if (vm && vm->getPreRenderWidget() && vm->getPreRenderWidget()->getHighlightController())
+                    {
+                        auto* w = vm->getPreRenderWidget();
+                        auto* hc = w->getHighlightController();
+                        const auto bigParts = rec.extDoc.bodyPartBindings.value(bigBodyId);
+                        std::vector<int> pids(bigParts.begin(), bigParts.end());
+
+                        QElapsedTimer tPartAll;
+                        tPartAll.start();
+                        mxr::mGeoSelectData partSel;
+                        partSel.UpdatePickData(mxr::SelectionOperate::ADD, mxr::SelectionInfoType::GeoPart, pids);
+                        hc->updateHighlightGeoModel(&partSel, mxr::HighStyle::PartALLFeatures);
+                        const qint64 partAllMs = tPartAll.elapsed();
+
+                        QElapsedTimer tPartBox;
+                        tPartBox.start();
+                        hc->updateHighlightGeoModel(&partSel, mxr::HighStyle::PartAABB);
+                        const qint64 partBoxMs = tPartBox.elapsed();
+
+                        recordCheck(true, QStringLiteral("26_HighlightBench_169parts"),
+                                    QStringLiteral("PartALLFeatures=%1ms PartAABB=%2ms").arg(partAllMs).arg(partBoxMs));
+                    }
+                }
 
                 const QString summary = QStringLiteral("=== MXMOTION SWARM SMOKE SUMMARY (%1): pass=%2 fail=%3 ===")
                                             .arg(filter).arg(passCount).arg(failCount);

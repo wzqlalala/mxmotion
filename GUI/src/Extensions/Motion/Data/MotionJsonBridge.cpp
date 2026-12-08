@@ -1327,94 +1327,136 @@ namespace MxMotionExt
             GeoServer::mGeoEngineHandle* geoEngine =
                 model->getGeoEngineDataMgr() ? &model->getGeoEngineDataMgr()->engine() : nullptr;
             const QJsonObject prevSigMap = data.value(QStringLiteral("assemblyBindingSignatures")).toObject();
-            const auto extractLeaf = [](const QString& raw) -> QString {
-                QString s = raw.trimmed();
-                static const QRegularExpression sepRe(QStringLiteral("(?:->|::|[/\\\\|])"));
-                const QStringList segs = s.split(sepRe, QString::SkipEmptyParts);
-                return segs.isEmpty() ? s : segs.back().trimmed();
-            };
-            mMeshData* meshData = model->getMeshData();
-            QMap<int, QJsonObject> partBaseSigCache;
-            for (int pid : allBoundPartIds) {
-                const QString pname = model->getNameByPhyID(Physical_Part, pid).trimmed();
-                QJsonObject sig;
-                sig.insert(QStringLiteral("partId"), pid);
-                sig.insert(QStringLiteral("name"), pname);
-                sig.insert(QStringLiteral("leafName"), extractLeaf(pname));
-                sig.insert(QStringLiteral("sigCached"), true);
 
-                // 查询真实世界离散网格包围盒（规避宿主异步几何属性缓存跨模型残留旧 PartID 数据）
-                bool gotBox = false;
-                {
-                    QVector3D dCenter, dSpan;
-                    if (queryReliableCadPartBBox(model, geoEngine, pid, dCenter, dSpan, allBoundPartIds.size() <= 128)) {
-                        sig.insert(QStringLiteral("bboxCx"), double(dCenter.x()));
-                        sig.insert(QStringLiteral("bboxCy"), double(dCenter.y()));
-                        sig.insert(QStringLiteral("bboxCz"), double(dCenter.z()));
-                        sig.insert(QStringLiteral("bboxDx"), double(dSpan.x()));
-                        sig.insert(QStringLiteral("bboxDy"), double(dSpan.y()));
-                        sig.insert(QStringLiteral("bboxDz"), double(dSpan.z()));
-                        gotBox = true;
+            // 快速路径：若所有绑定关系、零件名及缓存包围盒均未变化，直接复用已有签名，
+            // 避免切换树节点时反复遍历整台装配体数十万离散顶点或触发同步按需离散。
+            bool canReusePrevSigs = (!prevSigMap.isEmpty() && prevSigMap.size() == rec.extDoc.bodyPartBindings.size());
+            if (canReusePrevSigs) {
+                for (auto it = rec.extDoc.bodyPartBindings.constBegin(); it != rec.extDoc.bodyPartBindings.constEnd(); ++it) {
+                    const QJsonArray prevArr = prevSigMap.value(QString::number(it.key())).toArray();
+                    const QVector<int>& pids = it.value();
+                    if (prevArr.size() != pids.size()) {
+                        canReusePrevSigs = false;
+                        break;
                     }
-                }
-                if (!gotBox && meshData && !pname.isEmpty()) {
-                    const auto bb = meshData->getBoundBoxSamePart(pname);
-                    const QVector3D bSpan = bb.second - bb.first;
-                    if (bSpan.lengthSquared() > 1e-10f
-                        && std::isfinite(bSpan.x()) && std::isfinite(bSpan.y()) && std::isfinite(bSpan.z())) {
-                        const QVector3D bCenter = 0.5f * (bb.first + bb.second);
-                        sig.insert(QStringLiteral("bboxCx"), double(bCenter.x()));
-                        sig.insert(QStringLiteral("bboxCy"), double(bCenter.y()));
-                        sig.insert(QStringLiteral("bboxCz"), double(bCenter.z()));
-                        sig.insert(QStringLiteral("bboxDx"), double(std::abs(bSpan.x())));
-                        sig.insert(QStringLiteral("bboxDy"), double(std::abs(bSpan.y())));
-                        sig.insert(QStringLiteral("bboxDz"), double(std::abs(bSpan.z())));
-                    }
-                }
-                partBaseSigCache.insert(pid, sig);
-            }
-
-            QJsonObject bodySigsObj;
-            for (auto it = rec.extDoc.bodyPartBindings.constBegin(); it != rec.extDoc.bodyPartBindings.constEnd(); ++it) {
-                const QString bodyKey = QString::number(it.key());
-                const QJsonArray prevArr = prevSigMap.value(bodyKey).toArray();
-                QJsonArray arr;
-                const QVector<int>& pids = it.value();
-                for (int slotIdx = 0; slotIdx < pids.size(); ++slotIdx) {
-                    const int pid = pids[slotIdx];
-                    if (!partBaseSigCache.contains(pid))
-                        continue;
-                    QJsonObject sig = partBaseSigCache.value(pid);
-                    // 仅在同一 (bodyId, slotIdx) 槽位内继承历史体积/质心锚点，严禁跨运动体按旧 partId 混用
-                    if (slotIdx < prevArr.size()) {
-                        const QJsonObject prevSlot = prevArr[slotIdx].toObject();
-                        if (prevSlot.contains(QStringLiteral("volumeMm3"))) {
-                            bool sameGeom = (prevSlot.value(QStringLiteral("partId")).toInt(-1) == pid
-                                             && prevSlot.value(QStringLiteral("name")).toString().trimmed() == sig.value(QStringLiteral("name")).toString());
-                            if (!sameGeom && prevSlot.contains(QStringLiteral("bboxCx")) && sig.contains(QStringLiteral("bboxCx"))) {
-                                const QVector3D pBc(float(prevSlot.value(QStringLiteral("bboxCx")).toDouble()),
-                                                    float(prevSlot.value(QStringLiteral("bboxCy")).toDouble()),
-                                                    float(prevSlot.value(QStringLiteral("bboxCz")).toDouble()));
-                                const QVector3D nBc(float(sig.value(QStringLiteral("bboxCx")).toDouble()),
-                                                    float(sig.value(QStringLiteral("bboxCy")).toDouble()),
-                                                    float(sig.value(QStringLiteral("bboxCz")).toDouble()));
-                                sameGeom = ((pBc - nBc).length() <= 1.0f);
-                            }
-                            if (sameGeom) {
-                                sig.insert(QStringLiteral("volumeMm3"), prevSlot.value(QStringLiteral("volumeMm3")));
-                                sig.insert(QStringLiteral("cx"), prevSlot.value(QStringLiteral("cx")));
-                                sig.insert(QStringLiteral("cy"), prevSlot.value(QStringLiteral("cy")));
-                                sig.insert(QStringLiteral("cz"), prevSlot.value(QStringLiteral("cz")));
-                            }
+                    for (int k = 0; k < pids.size(); ++k) {
+                        const int pid = pids[k];
+                        const QJsonObject prevSlot = prevArr[k].toObject();
+                        const QString curName = model->getNameByPhyID(Physical_Part, pid).trimmed();
+                        if (prevSlot.value(QStringLiteral("partId")).toInt(-1) != pid
+                            || prevSlot.value(QStringLiteral("name")).toString().trimmed() != curName
+                            || !prevSlot.contains(QStringLiteral("bboxCx"))) {
+                            canReusePrevSigs = false;
+                            break;
                         }
                     }
-                    arr.append(sig);
+                    if (!canReusePrevSigs)
+                        break;
                 }
-                if (!arr.isEmpty())
-                    bodySigsObj.insert(bodyKey, arr);
             }
-            if (!bodySigsObj.isEmpty())
-                data.insert(QStringLiteral("assemblyBindingSignatures"), bodySigsObj);
+
+            if (!canReusePrevSigs) {
+                const auto extractLeaf = [](const QString& raw) -> QString {
+                    QString s = raw.trimmed();
+                    static const QRegularExpression sepRe(QStringLiteral("(?:->|::|[/\\\\|])"));
+                    const QStringList segs = s.split(sepRe, QString::SkipEmptyParts);
+                    return segs.isEmpty() ? s : segs.back().trimmed();
+                };
+                mMeshData* meshData = model->getMeshData();
+                QMap<int, QJsonObject> partBaseSigCache;
+                for (int pid : allBoundPartIds) {
+                    const QString pname = model->getNameByPhyID(Physical_Part, pid).trimmed();
+                    QJsonObject sig;
+                    sig.insert(QStringLiteral("partId"), pid);
+                    sig.insert(QStringLiteral("name"), pname);
+                    sig.insert(QStringLiteral("leafName"), extractLeaf(pname));
+                    sig.insert(QStringLiteral("sigCached"), true);
+
+                    bool gotBox = false;
+                    const auto cacheIt = rec.partBBoxSigCache.constFind(pid);
+                    if (cacheIt != rec.partBBoxSigCache.constEnd() && cacheIt->valid && cacheIt->name == pname) {
+                        sig.insert(QStringLiteral("bboxCx"), double(cacheIt->center.x()));
+                        sig.insert(QStringLiteral("bboxCy"), double(cacheIt->center.y()));
+                        sig.insert(QStringLiteral("bboxCz"), double(cacheIt->center.z()));
+                        sig.insert(QStringLiteral("bboxDx"), double(cacheIt->span.x()));
+                        sig.insert(QStringLiteral("bboxDy"), double(cacheIt->span.y()));
+                        sig.insert(QStringLiteral("bboxDz"), double(cacheIt->span.z()));
+                        gotBox = true;
+                    }
+                    if (!gotBox) {
+                        QVector3D dCenter, dSpan;
+                        if (queryReliableCadPartBBox(model, geoEngine, pid, dCenter, dSpan, allBoundPartIds.size() <= 128)) {
+                            sig.insert(QStringLiteral("bboxCx"), double(dCenter.x()));
+                            sig.insert(QStringLiteral("bboxCy"), double(dCenter.y()));
+                            sig.insert(QStringLiteral("bboxCz"), double(dCenter.z()));
+                            sig.insert(QStringLiteral("bboxDx"), double(dSpan.x()));
+                            sig.insert(QStringLiteral("bboxDy"), double(dSpan.y()));
+                            sig.insert(QStringLiteral("bboxDz"), double(dSpan.z()));
+                            rec.partBBoxSigCache.insert(pid, {pname, dCenter, dSpan, true});
+                            gotBox = true;
+                        }
+                    }
+                    if (!gotBox && meshData && !pname.isEmpty()) {
+                        const auto bb = meshData->getBoundBoxSamePart(pname);
+                        const QVector3D bSpan = bb.second - bb.first;
+                        if (bSpan.lengthSquared() > 1e-10f
+                            && std::isfinite(bSpan.x()) && std::isfinite(bSpan.y()) && std::isfinite(bSpan.z())) {
+                            const QVector3D bCenter = 0.5f * (bb.first + bb.second);
+                            const QVector3D absSpan(std::abs(bSpan.x()), std::abs(bSpan.y()), std::abs(bSpan.z()));
+                            sig.insert(QStringLiteral("bboxCx"), double(bCenter.x()));
+                            sig.insert(QStringLiteral("bboxCy"), double(bCenter.y()));
+                            sig.insert(QStringLiteral("bboxCz"), double(bCenter.z()));
+                            sig.insert(QStringLiteral("bboxDx"), double(absSpan.x()));
+                            sig.insert(QStringLiteral("bboxDy"), double(absSpan.y()));
+                            sig.insert(QStringLiteral("bboxDz"), double(absSpan.z()));
+                            rec.partBBoxSigCache.insert(pid, {pname, bCenter, absSpan, true});
+                        }
+                    }
+                    partBaseSigCache.insert(pid, sig);
+                }
+
+                QJsonObject bodySigsObj;
+                for (auto it = rec.extDoc.bodyPartBindings.constBegin(); it != rec.extDoc.bodyPartBindings.constEnd(); ++it) {
+                    const QString bodyKey = QString::number(it.key());
+                    const QJsonArray prevArr = prevSigMap.value(bodyKey).toArray();
+                    QJsonArray arr;
+                    const QVector<int>& pids = it.value();
+                    for (int slotIdx = 0; slotIdx < pids.size(); ++slotIdx) {
+                        const int pid = pids[slotIdx];
+                        if (!partBaseSigCache.contains(pid))
+                            continue;
+                        QJsonObject sig = partBaseSigCache.value(pid);
+                        // 仅在同一 (bodyId, slotIdx) 槽位内继承历史体积/质心锚点，严禁跨运动体按旧 partId 混用
+                        if (slotIdx < prevArr.size()) {
+                            const QJsonObject prevSlot = prevArr[slotIdx].toObject();
+                            if (prevSlot.contains(QStringLiteral("volumeMm3"))) {
+                                bool sameGeom = (prevSlot.value(QStringLiteral("partId")).toInt(-1) == pid
+                                                 && prevSlot.value(QStringLiteral("name")).toString().trimmed() == sig.value(QStringLiteral("name")).toString());
+                                if (!sameGeom && prevSlot.contains(QStringLiteral("bboxCx")) && sig.contains(QStringLiteral("bboxCx"))) {
+                                    const QVector3D pBc(float(prevSlot.value(QStringLiteral("bboxCx")).toDouble()),
+                                                        float(prevSlot.value(QStringLiteral("bboxCy")).toDouble()),
+                                                        float(prevSlot.value(QStringLiteral("bboxCz")).toDouble()));
+                                    const QVector3D nBc(float(sig.value(QStringLiteral("bboxCx")).toDouble()),
+                                                        float(sig.value(QStringLiteral("bboxCy")).toDouble()),
+                                                        float(sig.value(QStringLiteral("bboxCz")).toDouble()));
+                                    sameGeom = ((pBc - nBc).length() <= 1.0f);
+                                }
+                                if (sameGeom) {
+                                    sig.insert(QStringLiteral("volumeMm3"), prevSlot.value(QStringLiteral("volumeMm3")));
+                                    sig.insert(QStringLiteral("cx"), prevSlot.value(QStringLiteral("cx")));
+                                    sig.insert(QStringLiteral("cy"), prevSlot.value(QStringLiteral("cy")));
+                                    sig.insert(QStringLiteral("cz"), prevSlot.value(QStringLiteral("cz")));
+                                }
+                            }
+                        }
+                        arr.append(sig);
+                    }
+                    if (!arr.isEmpty())
+                        bodySigsObj.insert(bodyKey, arr);
+                }
+                if (!bodySigsObj.isEmpty())
+                    data.insert(QStringLiteral("assemblyBindingSignatures"), bodySigsObj);
+            }
         }
 
         rec.extDoc.root.insert("motionData", data);
@@ -1945,6 +1987,32 @@ namespace MxMotionExt
         rec.extDoc.root.insert("motionData", data);
     }
 
+    namespace
+    {
+        struct CadTransformCacheEntry
+        {
+            quint64 digest = 0;
+            int totalParts = 0;
+            int nonIdentityCount = 0;
+        };
+
+        QHash<int, CadTransformCacheEntry>& cadTransformCache()
+        {
+            static QHash<int, CadTransformCacheEntry> s_cache;
+            return s_cache;
+        }
+
+        inline void hashFnv64Bytes(quint64& h, const void* data, size_t len)
+        {
+            const auto* p = static_cast<const unsigned char*>(data);
+            for (size_t i = 0; i < len; ++i)
+            {
+                h ^= quint64(p[i]);
+                h *= 1099511628211ULL;
+            }
+        }
+    }
+
     bool captureCadAssemblyTransforms(ModelData::mModelData* model, MotionModelRecord& rec)
     {
         if (!model || !model->getGeoManager())
@@ -1954,25 +2022,39 @@ namespace MxMotionExt
         if (!partMgr || !dataMgr)
             return false;
 
-        const auto extractLeaf = [](const QString& raw) -> QString {
-            const QString s = raw.trimmed();
-            static const QRegularExpression sepRe(QStringLiteral("(?:->|::|[/\\\\|])"));
-            const QStringList segs = s.split(sepRe, QString::SkipEmptyParts);
-            return segs.isEmpty() ? s : segs.back().trimmed();
-        };
-
-        QJsonArray xfArr;
-        int occIdx = 0;
         const QList<int> allGnParts = partMgr->getPartList();
+        const int modelId = model->getModelDataID();
+
+        struct NonIdentityPartInfo
+        {
+            int occIdx = 0;
+            int pid = 0;
+            const GeoNeutralData::GN_Part* gnPart = nullptr;
+            Mat4d worldMat{};
+            QString pname;
+        };
+        QVector<NonIdentityPartInfo> nonIdentityParts;
+        nonIdentityParts.reserve(allGnParts.size());
+
+        // 快速计算 O(N_parts) 装配变换摘要（仅做矩阵与名称哈希，不遍历任何离散顶点）：
+        // 若部件集合与世界变换矩阵未变化且文档中已有 cadPartWorldTransforms，直接 O(1) 复用，
+        // 避免切树/打开求解方案面板时反复扫描整台大装配体数十万离散顶点。
+        quint64 digest = 14695981039346656037ULL;
+        const int totalParts = allGnParts.size();
+        hashFnv64Bytes(digest, &totalParts, sizeof(totalParts));
+
+        int occIdx = 0;
+        GeoServer::mGeoEngineHandle* geoEngine =
+            model->getGeoEngineDataMgr() ? &model->getGeoEngineDataMgr()->engine() : nullptr;
         for (int pid : allGnParts) {
             const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
             if (!gnPart)
                 continue;
             // 仅对含几何实体的叶子部件按序编号（与宿主 .mxcae 几何段导出/导入顺序严格一致）
             if (gnPart->getGeoDiscreteData().globalPoints.empty()) {
-                if (auto* ge = model->getGeoEngineDataMgr() ? &model->getGeoEngineDataMgr()->engine() : nullptr) {
-                    if (ge->geoCalculate().getAllGeoIDByPart(pid, 2).empty()
-                        && ge->geoCalculate().getAllGeoIDByPart(pid, 3).empty()) {
+                if (geoEngine) {
+                    if (geoEngine->geoCalculate().getAllGeoIDByPart(pid, 2).empty()
+                        && geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3).empty()) {
                         continue;
                     }
                 } else {
@@ -1988,19 +2070,61 @@ namespace MxMotionExt
             if (pname.isEmpty())
                 pname = model->getNameByPhyID(Physical_Part, pid).trimmed();
 
+            hashFnv64Bytes(digest, &curOcc, sizeof(curOcc));
+            hashFnv64Bytes(digest, &pid, sizeof(pid));
+            const QByteArray nameUtf8 = pname.toUtf8();
+            hashFnv64Bytes(digest, nameUtf8.constData(), size_t(nameUtf8.size()));
+            for (double v : worldMat) {
+                const qint64 qv = qint64(std::llround(v * 1e7));
+                hashFnv64Bytes(digest, &qv, sizeof(qv));
+            }
+            nonIdentityParts.push_back({curOcc, pid, gnPart, worldMat, pname});
+        }
+
+        QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+        const QJsonArray existingArr = motionData.value(QStringLiteral("cadPartWorldTransforms")).toArray();
+        const auto cacheIt = cadTransformCache().constFind(modelId);
+        if (cacheIt != cadTransformCache().constEnd()
+            && cacheIt->digest == digest
+            && cacheIt->totalParts == totalParts
+            && cacheIt->nonIdentityCount == nonIdentityParts.size()
+            && existingArr.size() == nonIdentityParts.size())
+        {
+            return !existingArr.isEmpty();
+        }
+
+        const auto extractLeaf = [](const QString& raw) -> QString {
+            const QString s = raw.trimmed();
+            static const QRegularExpression sepRe(QStringLiteral("(?:->|::|[/\\\\|])"));
+            const QStringList segs = s.split(sepRe, QString::SkipEmptyParts);
+            return segs.isEmpty() ? s : segs.back().trimmed();
+        };
+
+        QJsonArray xfArr;
+        for (const auto& info : nonIdentityParts) {
             QJsonArray matJson;
-            for (double v : worldMat)
+            for (double v : info.worldMat)
                 matJson.append(v);
 
             QJsonObject entry;
-            entry.insert(QStringLiteral("occIndex"), curOcc);
-            entry.insert(QStringLiteral("partId"), pid);
-            entry.insert(QStringLiteral("name"), pname);
-            entry.insert(QStringLiteral("leafName"), extractLeaf(pname));
+            entry.insert(QStringLiteral("occIndex"), info.occIdx);
+            entry.insert(QStringLiteral("partId"), info.pid);
+            entry.insert(QStringLiteral("name"), info.pname);
+            entry.insert(QStringLiteral("leafName"), extractLeaf(info.pname));
             entry.insert(QStringLiteral("matrix"), matJson);
 
             QVector3D bCenter, bSpan;
-            if (computeDiscretePartBBox(*gnPart, bCenter, bSpan)) {
+            bool gotBox = false;
+            const auto bbCacheIt = rec.partBBoxSigCache.constFind(info.pid);
+            if (bbCacheIt != rec.partBBoxSigCache.constEnd() && bbCacheIt->valid && bbCacheIt->name == info.pname) {
+                bCenter = bbCacheIt->center;
+                bSpan = bbCacheIt->span;
+                gotBox = true;
+            } else if (computeDiscretePartBBox(*info.gnPart, bCenter, bSpan)) {
+                rec.partBBoxSigCache.insert(info.pid, {info.pname, bCenter, bSpan, true});
+                gotBox = true;
+            }
+            if (gotBox) {
                 entry.insert(QStringLiteral("worldBboxCx"), double(bCenter.x()));
                 entry.insert(QStringLiteral("worldBboxCy"), double(bCenter.y()));
                 entry.insert(QStringLiteral("worldBboxCz"), double(bCenter.z()));
@@ -2011,7 +2135,7 @@ namespace MxMotionExt
             xfArr.append(entry);
         }
 
-        QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+        cadTransformCache().insert(modelId, {digest, totalParts, nonIdentityParts.size()});
         if (!xfArr.isEmpty()) {
             if (!rec.extDoc.root.contains(QStringLiteral("formatVersion")))
                 rec.extDoc.root.insert(QStringLiteral("formatVersion"), 1);
@@ -2019,7 +2143,7 @@ namespace MxMotionExt
             rec.extDoc.root.insert(QStringLiteral("motionData"), motionData);
             return true;
         }
-        return !motionData.value(QStringLiteral("cadPartWorldTransforms")).toArray().isEmpty();
+        return !existingArr.isEmpty();
     }
 
     bool restoreCadAssemblyTransforms(ModelData::mModelData* model,
@@ -2030,6 +2154,7 @@ namespace MxMotionExt
             *outPartTableChanged = false;
         if (!model || !model->getGeoManager())
             return false;
+        cadTransformCache().remove(model->getModelDataID());
 
         auto* geoMgr = model->getGeoManager();
         GeoNeutralData::mGeoPartManager* partMgr = geoMgr->getGeoPartMgr();

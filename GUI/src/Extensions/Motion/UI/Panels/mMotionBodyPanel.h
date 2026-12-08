@@ -178,8 +178,14 @@ namespace MechMainWindow
 		//拾取高亮数据改变的连接
 		QMetaObject::Connection conn_geo;
         QTimer* m_surfaceSyncTimer = nullptr;
+        bool m_suppressHighlightDuringInit = false;
         bool m_inPickSync = false;
         bool m_partPickActive = false;
+        bool m_hasRenderedHighlight = false;
+        void* m_lastHighlightWidget = nullptr;
+        bool m_lastHighlightPickActive = false;
+        std::vector<int> m_lastHighlightUnselectedIds;
+        std::vector<int> m_lastHighlightSelectedIds;
 
         // 上次视口拾取会话中的部件选择集（拾取增量/减量比对的基准，同 mPropertyPanel::_lastPickData）
         std::vector<int> m_lastPickPartData;

@@ -646,13 +646,20 @@ namespace {
         updateUIFromData();
 
         //恢复重力方向控件的拾取会话：延迟到事件循环下一拍（避开树点击链路后续清理），
-        //选择对象模式有拾取数据时重新激活（进面板即可继续拾取并显示高亮），并兜底确保三维重力符号默认可见
+        //选择对象模式有拾取数据时重新激活（进面板即可继续拾取并显示高亮）；重力符号若已在
+        //updateUIFromData 同步生成且仍在视口中，不再重复删除重建与触发二次重绘。
         QTimer::singleShot(0, this, [this]() {
             if (!isEditing() || !m_motionScenarioData)
                 return;
-            applyAnalysisTypeUiState(analysisType());
             restorePickSessionsOnEntry(QList<mPointPickerWidget*>(), { m_gravityDirSelector });
-            updateGravitySymbol();
+            if (m_motionScenarioData->getGravity().lengthSquared() > 1e-12f)
+            {
+                auto* rw = (getCVM && getCVM->getPreRenderWidget()) ? getCVM->getPreRenderWidget() : nullptr;
+                auto* sc = rw ? rw->GetSymbolController() : nullptr;
+                const QString symName = QStringLiteral("motionGravity_%1").arg(m_motionScenarioData->getId());
+                if (!sc || !sc->isExistSymbol(symName))
+                    updateGravitySymbol();
+            }
             });
     }
 

@@ -87,6 +87,14 @@ namespace MxMotionExt
         std::map<int, std::shared_ptr<MotionOcc::NativeMotionInput>> solvedInputs;
         std::map<int, MotionOcc::RigidFlexResult> inspectedModes;
         QMap<QString, QByteArray> embeddedAssets;
+        struct CachedPartBBoxSig
+        {
+            QString name;
+            QVector3D center;
+            QVector3D span;
+            bool valid = false;
+        };
+        QMap<int, CachedPartBBoxSig> partBBoxSigCache;
         QString sourceCadFilePath;
         QString lastProjectOrJsonPath;
         bool pendingCompanionMount = false;

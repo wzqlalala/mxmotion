@@ -12,6 +12,7 @@
 #include <mGeoPartManager.h>
 
 #include <QColor>
+#include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
@@ -23,8 +24,8 @@ namespace MxMotionExt
         inline void collectPartSurfacePrimitives(
             mxr::CCSMRendWidget* widget,
             const std::vector<int>& partIds,
-            std::set<int>& outFaceIds,
-            std::set<int>& outFallbackEdgeIds,
+            std::vector<int>& outFaceIds,
+            std::vector<int>& outFallbackEdgeIds,
             std::vector<mxr::MeshSelectInfoData>& outMeshElemInfos,
             std::vector<mxr::MeshSelectInfoData>& outFallbackMeshParts)
         {
@@ -39,30 +40,33 @@ namespace MxMotionExt
             auto* partMgr = modeldata.getGeoPartMgr();
             auto* meshData = mxr::refData<mMeshData>(modeldata._meshData);
 
+            outFaceIds.reserve(partIds.size() * 16);
             for (int partId : partIds)
             {
                 if (partId < 0)
                     continue;
 
                 bool hasGeoSurface = false;
-                if (partMgr && partMgr->containsPart(partId))
+                if (partMgr)
                 {
-                    const GeoNeutralData::GN_Part part = partMgr->getPartById(partId);
-                    const auto& disc = part.getGeoDiscreteData();
-                    for (const auto& kv : disc.facePoints)
+                    if (const GeoNeutralData::GN_Part* part = partMgr->getPartPtrById(partId))
                     {
-                        if (kv.first > 0 && !kv.second.empty())
+                        const auto& disc = part->getGeoDiscreteData();
+                        for (const auto& kv : disc.facePoints)
                         {
-                            outFaceIds.insert(kv.first);
-                            hasGeoSurface = true;
+                            if (kv.first > 0 && !kv.second.empty())
+                            {
+                                outFaceIds.push_back(kv.first);
+                                hasGeoSurface = true;
+                            }
                         }
-                    }
-                    for (const auto& kv : disc.isolatedFaces)
-                    {
-                        if (kv.first > 0 && !kv.second.empty())
+                        for (const auto& kv : disc.isolatedFaces)
                         {
-                            outFaceIds.insert(kv.first);
-                            hasGeoSurface = true;
+                            if (kv.first > 0 && !kv.second.empty())
+                            {
+                                outFaceIds.push_back(kv.first);
+                                hasGeoSurface = true;
+                            }
                         }
                     }
                 }
@@ -96,16 +100,29 @@ namespace MxMotionExt
                     }
                 }
 
-                if (!hasGeoSurface && !hasMeshSurface && partMgr && partMgr->containsPart(partId))
+                if (!hasGeoSurface && !hasMeshSurface && partMgr)
                 {
-                    const GeoNeutralData::GN_Part part = partMgr->getPartById(partId);
-                    const auto& disc = part.getGeoDiscreteData();
-                    for (const auto& kv : disc.edgePoints)
+                    if (const GeoNeutralData::GN_Part* part = partMgr->getPartPtrById(partId))
                     {
-                        if (kv.first > 0 && !kv.second.empty())
-                            outFallbackEdgeIds.insert(kv.first);
+                        const auto& disc = part->getGeoDiscreteData();
+                        for (const auto& kv : disc.edgePoints)
+                        {
+                            if (kv.first > 0 && !kv.second.empty())
+                                outFallbackEdgeIds.push_back(kv.first);
+                        }
                     }
                 }
+            }
+
+            if (outFaceIds.size() > 1)
+            {
+                std::sort(outFaceIds.begin(), outFaceIds.end());
+                outFaceIds.erase(std::unique(outFaceIds.begin(), outFaceIds.end()), outFaceIds.end());
+            }
+            if (outFallbackEdgeIds.size() > 1)
+            {
+                std::sort(outFallbackEdgeIds.begin(), outFallbackEdgeIds.end());
+                outFallbackEdgeIds.erase(std::unique(outFallbackEdgeIds.begin(), outFallbackEdgeIds.end()), outFallbackEdgeIds.end());
             }
         }
     } // namespace detail
@@ -167,8 +184,8 @@ namespace MxMotionExt
             return;
         }
 
-        std::set<int> faceIds;
-        std::set<int> fallbackEdgeIds;
+        std::vector<int> faceIds;
+        std::vector<int> fallbackEdgeIds;
         std::vector<mxr::MeshSelectInfoData> meshElemInfos;
         std::vector<mxr::MeshSelectInfoData> fallbackMeshParts;
         detail::collectPartSurfacePrimitives(
@@ -180,14 +197,14 @@ namespace MxMotionExt
             nativeGeoData.UpdatePickData(
                 mxr::SelectionOperate::ADD,
                 mxr::SelectionInfoType::GeoFace,
-                std::vector<int>(faceIds.begin(), faceIds.end()));
+                faceIds);
         }
         if (!fallbackEdgeIds.empty())
         {
             nativeGeoData.UpdatePickData(
                 mxr::SelectionOperate::ADD,
                 mxr::SelectionInfoType::GeoEdge,
-                std::vector<int>(fallbackEdgeIds.begin(), fallbackEdgeIds.end()));
+                fallbackEdgeIds);
         }
         hc->updateHighlightGeoModel(&nativeGeoData);
         if (faceIds.empty() && fallbackEdgeIds.empty())
@@ -249,8 +266,8 @@ namespace MxMotionExt
         if (!hc)
             return;
 
-        std::set<int> faceIds;
-        std::set<int> fallbackEdgeIds;
+        std::vector<int> faceIds;
+        std::vector<int> fallbackEdgeIds;
         std::vector<mxr::MeshSelectInfoData> meshElemInfos;
         std::vector<mxr::MeshSelectInfoData> fallbackMeshParts;
         detail::collectPartSurfacePrimitives(
@@ -267,14 +284,14 @@ namespace MxMotionExt
                     geoData.UpdatePickData(
                         mxr::SelectionOperate::ADD,
                         mxr::SelectionInfoType::GeoFace,
-                        std::vector<int>(faceIds.begin(), faceIds.end()));
+                        faceIds);
                 }
                 if (!fallbackEdgeIds.empty())
                 {
                     geoData.UpdatePickData(
                         mxr::SelectionOperate::ADD,
                         mxr::SelectionInfoType::GeoEdge,
-                        std::vector<int>(fallbackEdgeIds.begin(), fallbackEdgeIds.end()));
+                        fallbackEdgeIds);
                 }
                 geoRender->updateHighLightRender(&geoData);
             }

@@ -4387,8 +4387,10 @@ namespace MechMainWindow
                 QVector3D maxPt(0.0f, 0.0f, 0.0f);
                 for (int pid : partMgr->getPartList())
                 {
-                    const auto part = partMgr->getPartById(pid);
-                    const auto& pts = part.getGeoDiscreteData().globalPoints;
+                    const auto* part = partMgr->getPartPtrById(pid);
+                    if (!part)
+                        continue;
+                    const auto& pts = part->getGeoDiscreteData().globalPoints;
                     for (const auto& kv : pts)
                     {
                         const QVector3D p(kv.second.x(), kv.second.y(), kv.second.z());

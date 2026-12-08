@@ -82,6 +82,7 @@ namespace MxMotionExt
         solvedInputs.clear();
         inspectedModes.clear();
         embeddedAssets.clear();
+        partBBoxSigCache.clear();
         sourceCadFilePath.clear();
         lastProjectOrJsonPath.clear();
         pendingCompanionMount = false;

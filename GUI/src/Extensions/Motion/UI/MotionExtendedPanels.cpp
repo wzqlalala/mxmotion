@@ -141,6 +141,17 @@ namespace MxMotionExt
             return md;
         }
 
+        MotionModelRecord* currentRecordNoSync(ModelData::mModelData** outModel = nullptr)
+        {
+            int modelId = 0;
+            ModelData::mModelData* md = currentBaseModel(&modelId);
+            if (outModel)
+                *outModel = md;
+            if (!md)
+                return nullptr;
+            return &MotionModelStore::instance().ensure(modelId);
+        }
+
         MotionModelRecord* currentSyncedRecord(ModelData::mModelData** outModel = nullptr)
         {
             int modelId = 0;
@@ -227,8 +238,9 @@ namespace MxMotionExt
                                                  bool positive = false,
                                                  const QString& unit = {})
         {
-            ModelData::mModelData* md = nullptr;
-            MotionModelRecord* rec = currentSyncedRecord(&md);
+            // 调用方 appendMotionEngineExtensions 入口已完成一次 syncRecordToDocument，
+            // 此处初始化控件直接读取已同步文档，避免每增一个控件重复全量同步。
+            MotionModelRecord* rec = currentRecordNoSync(nullptr);
             const double value = rec ? rec->extDoc.entity(collection, id).value(key).toDouble(fallback) : fallback;
             auto* edit = new MxFunctions::mCalcLineEdit(
                 QString::number(value, 'g', 15),
@@ -262,8 +274,7 @@ namespace MxMotionExt
                                 const std::initializer_list<std::pair<const char*, const char*>>& items,
                                 const QString& fallback)
         {
-            ModelData::mModelData* md = nullptr;
-            MotionModelRecord* rec = currentSyncedRecord(&md);
+            MotionModelRecord* rec = currentRecordNoSync(nullptr);
             const QString currentVal = (rec && id >= 0)
                                            ? rec->extDoc.entity(collection, id).value(key).toString(fallback)
                                            : fallback;
@@ -1234,17 +1245,17 @@ namespace MxMotionExt
             auto* mnfStep = addExtNumber(projFold, collection, id, QStringLiteral("mnfMaxInternalStep"),
                                          QStringLiteral("最大内部步长:"), 0.002, true, QStringLiteral("s"));
             mnfStep->setToolTip(QStringLiteral("每个结果输出间隔内的积分步长上限。高频响应可用步长减半复核同一节点的幅值和相位。"));
-            const auto updateMnfStep = [mnfIntCmb, mnfStep, collection, id] {
+            const auto updateMnfStep = [mnfIntCmb, mnfStep, collection, id](bool needSync) {
                 const auto method = mnfIntCmb->currentData().toString();
                 mnfStep->setEnabled(method != QLatin1String("EULER_IMPLICIT_LINEARIZED"));
-                if (const auto* rec = currentSyncedRecord(nullptr)) {
+                if (const auto* rec = needSync ? currentSyncedRecord(nullptr) : currentRecordNoSync(nullptr)) {
                     if (!rec->extDoc.entity(collection, id).contains("mnfMaxInternalStep"))
                         mnfStep->setText(QString::number(method == QLatin1String("RADAU_IIA5") ?
                             MotionOcc::NativeModalRadauDefaultStep : 0.002, 'g', 15));
                 }
             };
-            QObject::connect(mnfIntCmb, qOverload<int>(&QComboBox::currentIndexChanged), mnfStep, updateMnfStep);
-            updateMnfStep();
+            QObject::connect(mnfIntCmb, qOverload<int>(&QComboBox::currentIndexChanged), mnfStep, [updateMnfStep] { updateMnfStep(true); });
+            updateMnfStep(false);
             addExtChoice(projFold, collection, id, QStringLiteral("independentPositionProjection"), QStringLiteral("接口投影权重:"),
                          {{"质量加权", "MASS"}, {"质量 + 刚度加权", "MASS_STIFFNESS"}}, QStringLiteral("MASS"));
 
@@ -1281,9 +1292,9 @@ namespace MxMotionExt
                     }
                 }
             });
-            const auto syncJointVisc = [=] {
+            const auto syncJointVisc = [=](bool needSync) {
                 ModelData::mModelData* liveMd = nullptr;
-                auto* liveRec = currentSyncedRecord(&liveMd);
+                auto* liveRec = needSync ? currentSyncedRecord(&liveMd) : currentRecordNoSync(&liveMd);
                 if (!liveRec)
                     return;
                 const auto jObj = liveRec->extDoc.entity(collection, id);
@@ -1301,8 +1312,8 @@ namespace MxMotionExt
                     : QStringLiteral("请先在上方“摩擦”栏勾选“启用摩擦”后再设置黏性阻尼系数"));
                 fold->refreshLayout();
             };
-            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionJointSig, container, [=](bool, int) { syncJointVisc(); });
-            syncJointVisc();
+            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionJointSig, container, [=](bool, int) { syncJointVisc(true); });
+            syncJointVisc(false);
         }
         else if (collection == QLatin1String("couplings"))
         {
@@ -1322,9 +1333,9 @@ namespace MxMotionExt
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"checkPhase", checked}});
             });
-            const auto syncCoupling = [=] {
+            const auto syncCoupling = [=](bool needSync) {
                 ModelData::mModelData* liveMd = nullptr;
-                auto* liveRec = currentSyncedRecord(&liveMd);
+                auto* liveRec = needSync ? currentSyncedRecord(&liveMd) : currentRecordNoSync(&liveMd);
                 if (!liveRec)
                     return;
                 const QString cType = liveRec->extDoc.entity(collection, id).value("couplingType").toString();
@@ -1337,8 +1348,8 @@ namespace MxMotionExt
                 if (gearLike)
                     fold->refreshLayout();
             };
-            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionCouplingSig, container, [=](bool, int) { syncCoupling(); });
-            syncCoupling();
+            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionCouplingSig, container, [=](bool, int) { syncCoupling(true); });
+            syncCoupling(false);
         }
         else if (collection == QLatin1String("springs"))
         {
@@ -1355,9 +1366,9 @@ namespace MxMotionExt
             btnLayout->addWidget(clearBtn);
             fold->addRow(btnRow);
 
-            const auto syncSpringTable = [=] {
+            const auto syncSpringTable = [=](bool needSync) {
                 ModelData::mModelData* liveMd = nullptr;
-                auto* liveRec = currentSyncedRecord(&liveMd);
+                auto* liveRec = needSync ? currentSyncedRecord(&liveMd) : currentRecordNoSync(&liveMd);
                 if (!liveRec)
                     return;
                 const auto sObj = liveRec->extDoc.entity(collection, id);
@@ -1375,7 +1386,7 @@ namespace MxMotionExt
             };
             QObject::connect(editBtn, &QPushButton::clicked, container, [=] {
                 editSpringLookupTableDialog(panel, id);
-                syncSpringTable();
+                syncSpringTable(true);
             });
             QObject::connect(clearBtn, &QPushButton::clicked, container, [=] {
                 ModelData::mModelData* liveMd = nullptr;
@@ -1385,12 +1396,12 @@ namespace MxMotionExt
                     {
                         sp->setTable({}, {});
                         syncRecordToDocument(liveMd, *liveRec);
-                        syncSpringTable();
+                        syncSpringTable(false);
                     }
                 }
             });
-            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionSpringSig, container, [=](bool, int) { syncSpringTable(); });
-            syncSpringTable();
+            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionSpringSig, container, [=](bool, int) { syncSpringTable(true); });
+            syncSpringTable(false);
         }
         else if (collection == QLatin1String("contacts"))
         {
