@@ -79,6 +79,12 @@ namespace MechMainWindow
 		double currentLegendMaxValue() const { return m_flexLegendShownMax; }
 
 		/*
+		* 读取或设置动画播放速度倍率（支持 0.001x ~ 1000x 任意自定义正数倍率）
+		*/
+		double playSpeedMultiplier() const { return m_playSpeedMultiplier; }
+		bool setPlaySpeedMultiplier(double speed);
+
+		/*
 		* 取消编辑方案
 		*/
 		void uneditAnimationPanel();
@@ -153,6 +159,7 @@ namespace MechMainWindow
         void onStopClicked();
         void onTimerTick();
         void onSliderMoved(int frameIndex);
+        bool applyPlaySpeedText(const QString& rawText);
 	protected:
 
         int m_id = -1;
@@ -170,7 +177,8 @@ namespace MechMainWindow
 
         QSlider* m_sliderTimeline;    ///< 时间轴进度条
         QLabel* m_lblTimeInfo;       ///< 显示 "当前时间 / 总时间"
-        QComboBox* m_cmbPlaySpeed;    ///< 播放速度 (1.0x, 2.0x 等)
+        QComboBox* m_cmbPlaySpeed;    ///< 播放速度（支持常用预设及自定义倍率输入）
+        double m_playSpeedMultiplier = 1.0; ///< 当前生效的播放速度倍率（0.001x ~ 1000x）
         QCheckBox* m_chkLoop;         ///< 循环播放复选框
         QCheckBox* m_chkFlexAdaptiveScale = nullptr; ///<【刚柔耦合】云图色标逐帧自适应（默认全程定标）
         QComboBox* m_cmbFlexContourRef = nullptr;    ///< 柔性体云图显示量

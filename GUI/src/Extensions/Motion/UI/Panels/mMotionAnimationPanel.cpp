@@ -64,6 +64,7 @@
 
 //Qt
 #include <QComboBox>
+#include <QLineEdit>
 #include <QFileInfo>
 #include <QFileDialog>
 #include <QDir>
@@ -91,6 +92,84 @@ namespace
 {
     // 动画当前时间在曲线上的标记线名
     const char* kCurveMarkerName = "动画当前帧";
+
+    constexpr double kMinPlaySpeed = 0.001;
+    constexpr double kMaxPlaySpeed = 1000.0;
+
+    struct PlaySpeedPreset {
+        const char* label;
+        double value;
+    };
+
+    constexpr PlaySpeedPreset kPlaySpeedPresets[] = {
+        { "0.05x",  0.05 },
+        { "0.1x",   0.1  },
+        { "0.25x",  0.25 },
+        { "0.5x",   0.5  },
+        { "1.0x",   1.0  },
+        { "2.0x",   2.0  },
+        { "5.0x",   5.0  },
+        { "10.0x",  10.0 },
+        { "50.0x",  50.0 },
+    };
+
+    QString formatPlaySpeedText(double speed)
+    {
+        const double clamped = qBound(kMinPlaySpeed, speed, kMaxPlaySpeed);
+        for (const auto& preset : kPlaySpeedPresets) {
+            if (std::abs(clamped - preset.value) <= 1e-9 * std::max(1.0, preset.value))
+                return QString::fromLatin1(preset.label);
+        }
+        int decimals = 2;
+        if (clamped < 0.01) decimals = 4;
+        else if (clamped < 0.1) decimals = 3;
+        else if (clamped >= 100.0) decimals = 1;
+        QString num = QString::number(clamped, 'f', decimals);
+        while (num.contains(QLatin1Char('.')) && num.endsWith(QLatin1Char('0')))
+            num.chop(1);
+        if (num.endsWith(QLatin1Char('.')))
+            num.chop(1);
+        return num + QLatin1Char('x');
+    }
+
+    bool parsePlaySpeedText(const QString& rawText, double& outSpeed)
+    {
+        QString s = rawText.trimmed();
+        if (s.isEmpty())
+            return false;
+        // 去除常见倍速后缀（如 x / X / × / 倍）
+        while (!s.isEmpty()) {
+            const QChar tail = s.at(s.size() - 1);
+            if (tail == QLatin1Char('x') || tail == QLatin1Char('X')
+                || tail == QChar(0x00D7) || tail == QChar(0x500D) || tail.isSpace()) {
+                s.chop(1);
+            } else {
+                break;
+            }
+        }
+        if (s.isEmpty())
+            return false;
+
+        double parsed = 0.0;
+        bool ok = false;
+        const int slashPos = s.indexOf(QLatin1Char('/'));
+        if (slashPos > 0 && slashPos + 1 < s.size() && s.indexOf(QLatin1Char('/'), slashPos + 1) < 0) {
+            bool okNum = false, okDen = false;
+            const double num = s.left(slashPos).trimmed().toDouble(&okNum);
+            const double den = s.mid(slashPos + 1).trimmed().toDouble(&okDen);
+            if (okNum && okDen && std::isfinite(num) && std::isfinite(den) && den > 0.0) {
+                parsed = num / den;
+                ok = true;
+            }
+        } else {
+            parsed = s.toDouble(&ok);
+        }
+
+        if (!ok || !std::isfinite(parsed) || parsed <= 0.0)
+            return false;
+        outSpeed = qBound(kMinPlaySpeed, parsed, kMaxPlaySpeed);
+        return true;
+    }
 
     bool canPlayResult(const MechMotionData::mMotionResultData* result)
     {
@@ -160,9 +239,25 @@ namespace MechMainWindow
         foldSettings->addRow(m_lblTimeInfo);
 
         m_cmbPlaySpeed = new QComboBox();
+        m_cmbPlaySpeed->setObjectName(QStringLiteral("motionPlaySpeedCombo"));
         m_cmbPlaySpeed->setMinimumWidth(48);
-        m_cmbPlaySpeed->addItems({ "0.5x", "1.0x", "2.0x", "5.0x", "50.0x" });
-        m_cmbPlaySpeed->setCurrentIndex(1); // 默认 1.0x
+        m_cmbPlaySpeed->setEditable(true);
+        m_cmbPlaySpeed->setInsertPolicy(QComboBox::NoInsert);
+        m_cmbPlaySpeed->setCompleter(nullptr);
+        int defaultSpeedIdx = 0;
+        for (const auto& preset : kPlaySpeedPresets) {
+            const int idx = m_cmbPlaySpeed->count();
+            m_cmbPlaySpeed->addItem(QString::fromLatin1(preset.label), preset.value);
+            if (std::abs(preset.value - 1.0) <= 1e-9)
+                defaultSpeedIdx = idx;
+        }
+        m_playSpeedMultiplier = 1.0;
+        m_cmbPlaySpeed->setCurrentIndex(defaultSpeedIdx);
+        if (QLineEdit* speedEdit = m_cmbPlaySpeed->lineEdit()) {
+            speedEdit->setPlaceholderText(QStringLiteral("如 0.1x / 1/20 / 3.5"));
+        }
+        m_cmbPlaySpeed->setToolTip(QString::fromUtf8(
+            "选择常用倍速或直接输入自定义正数倍率（范围 0.001x ~ 1000x，支持如 0.02、0.15x、1/20、3.5），回车或失焦立即生效"));
         foldSettings->addRow(new PanelLabel("播放速度:"), m_cmbPlaySpeed);
 
         m_chkLoop = new QCheckBox("循环播放");
@@ -292,13 +387,29 @@ namespace MechMainWindow
 
         connect(m_playTimer, &QTimer::timeout, this, &mMotionAnimationPanel::onTimerTick);
 
-        // 速度切换
-        connect(m_cmbPlaySpeed, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
-            Q_UNUSED(index);
-            if (m_isPlaying) {
-                onPlayClicked(); // 重新计算定时器间隔并启动
-            }
+        // 速度切换：下拉预设选择与自定义倍率输入均实时生效（播放中平滑切速不重置进度）
+        connect(m_cmbPlaySpeed, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
+            if (!m_cmbPlaySpeed || index < 0 || index >= m_cmbPlaySpeed->count())
+                return;
+            const QVariant v = m_cmbPlaySpeed->itemData(index);
+            if (v.isValid())
+                setPlaySpeedMultiplier(v.toDouble());
+            else
+                applyPlaySpeedText(m_cmbPlaySpeed->itemText(index));
+        });
+        if (QLineEdit* speedEdit = m_cmbPlaySpeed->lineEdit()) {
+            connect(speedEdit, &QLineEdit::editingFinished, this, [this]() {
+                if (m_cmbPlaySpeed)
+                    applyPlaySpeedText(m_cmbPlaySpeed->currentText());
             });
+            connect(speedEdit, &QLineEdit::returnPressed, this, [this]() {
+                if (m_cmbPlaySpeed) {
+                    applyPlaySpeedText(m_cmbPlaySpeed->currentText());
+                    if (QLineEdit* ed = m_cmbPlaySpeed->lineEdit())
+                        ed->selectAll();
+                }
+            });
+        }
 
         // 动画面板处于打开状态时若用户触发重求解（attachResult 会 delete 旧 mMotionResultData），
         // 必须在信号返回第一时间刷新结果指针与时间轴，彻底杜绝后续定时器/滑块/完成弹窗期间悬垂指针闪退。
@@ -723,10 +834,53 @@ namespace MechMainWindow
 
     // ==================== 播放控制逻辑 ====================
 
+    bool mMotionAnimationPanel::setPlaySpeedMultiplier(double speed)
+    {
+        if (!std::isfinite(speed) || speed <= 0.0)
+            return false;
+        m_playSpeedMultiplier = qBound(kMinPlaySpeed, speed, kMaxPlaySpeed);
+        if (m_cmbPlaySpeed) {
+            const QSignalBlocker block(m_cmbPlaySpeed);
+            int matchedIdx = -1;
+            for (int i = 0; i < m_cmbPlaySpeed->count(); ++i) {
+                const QVariant v = m_cmbPlaySpeed->itemData(i);
+                if (v.isValid() && std::abs(v.toDouble() - m_playSpeedMultiplier) <= 1e-9 * std::max(1.0, m_playSpeedMultiplier)) {
+                    matchedIdx = i;
+                    break;
+                }
+            }
+            if (matchedIdx >= 0) {
+                m_cmbPlaySpeed->setCurrentIndex(matchedIdx);
+            }
+            m_cmbPlaySpeed->setEditText(formatPlaySpeedText(m_playSpeedMultiplier));
+        }
+        if (m_isPlaying) {
+            m_lastUpdateTime = QDateTime::currentMSecsSinceEpoch();
+        }
+        return true;
+    }
+
+    bool mMotionAnimationPanel::applyPlaySpeedText(const QString& rawText)
+    {
+        double parsed = m_playSpeedMultiplier;
+        if (parsePlaySpeedText(rawText, parsed)) {
+            return setPlaySpeedMultiplier(parsed);
+        }
+        // 非法输入自动回退为当前有效倍速显示，避免影响回放
+        if (m_cmbPlaySpeed) {
+            const QSignalBlocker block(m_cmbPlaySpeed);
+            m_cmbPlaySpeed->setEditText(formatPlaySpeedText(m_playSpeedMultiplier));
+        }
+        return false;
+    }
+
     void mMotionAnimationPanel::onPlayClicked()
     {
         refreshLiveResultPointer();
         if (!canPlayResult(m_motionResultData)) return;
+        if (m_cmbPlaySpeed) {
+            applyPlaySpeedText(m_cmbPlaySpeed->currentText());
+        }
 
         double totalTime = m_motionResultData->getTotalTime();
         if (m_currentAnimTime >= totalTime) {
@@ -780,13 +934,8 @@ namespace MechMainWindow
             return;
         }
 
-        // 获取当前速度倍率
-        double speedMult = 1.0;
-        if (m_cmbPlaySpeed->currentIndex() == 0) speedMult = 0.5;
-        else if (m_cmbPlaySpeed->currentIndex() == 1) speedMult = 1.0;
-        else if (m_cmbPlaySpeed->currentIndex() == 2) speedMult = 2.0;
-        else if (m_cmbPlaySpeed->currentIndex() == 3) speedMult = 5.0;
-        else if (m_cmbPlaySpeed->currentIndex() == 4) speedMult = 50.0;
+        // 获取当前生效的速度倍率（支持预设及自定义正数倍率）
+        const double speedMult = qBound(kMinPlaySpeed, m_playSpeedMultiplier, kMaxPlaySpeed);
 
         // 计算真实世界流逝时间
         qint64 currentTime = QDateTime::currentMSecsSinceEpoch();
