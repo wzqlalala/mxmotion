@@ -336,13 +336,13 @@ namespace MechIOFile
     }
 
     static DriveSensorVariable stringToDriveSensorVariable(const QString& str) {
-        if (str == "ActuationForce")   return DriveSensorVariable::ActuationForce;
-        if (str == "ActuationTorque")  return DriveSensorVariable::ActuationTorque;
-        if (str == "ImposedValue")     return DriveSensorVariable::ImposedValue;
-        if (str == "ImposedSpeed")     return DriveSensorVariable::ImposedSpeed;
-        if (str == "ImposedAcc")       return DriveSensorVariable::ImposedAcc;
-        if (str == "ReactionForce")    return DriveSensorVariable::ReactionForce;
-        if (str == "ReactionTorque")   return DriveSensorVariable::ReactionTorque;
+        if (str == "ActuationForce")         return DriveSensorVariable::ActuationForce;
+        if (str == "ActuationTorque")        return DriveSensorVariable::ActuationTorque;
+        if (str == "ImposedValue" || str == "Coordinate") return DriveSensorVariable::ImposedValue;
+        if (str == "ImposedSpeed" || str == "Rate")       return DriveSensorVariable::ImposedSpeed;
+        if (str == "ImposedAcc" || str == "CoordinateAcceleration") return DriveSensorVariable::ImposedAcc;
+        if (str == "ReactionForce")          return DriveSensorVariable::ReactionForce;
+        if (str == "ReactionTorque")         return DriveSensorVariable::ReactionTorque;
         return DriveSensorVariable::ActuationForce;
     }
 
@@ -939,7 +939,9 @@ namespace MechIOFile
         spring->setDampingDirectionMode(stringToSpringDirectionMode(obj.value("dampingDirectionMode").toString()));
         spring->setFreeValue(obj.value("freeValue").toDouble(0.0));
         spring->setInstallValue(obj.value("installValue").toDouble(0.0));
-        spring->setDampingEnabled(obj.value("dampingEnabled").toBool(false));
+        const bool defaultDampOn = (obj.value("damping").toDouble(0.0) > 0.0)
+            || !obj.value("dampingFunction").toString().trimmed().isEmpty();
+        spring->setDampingEnabled(obj.value("dampingEnabled").toBool(defaultDampOn));
         spring->setForceFunction(obj.value("forceFunction").toString());
         spring->setDampingFunction(obj.value("dampingFunction").toString());
 
@@ -968,7 +970,9 @@ namespace MechIOFile
     {
         int id = obj.value("id").toInt(-1);
         QString name = obj.value("name").toString();
-        QString driveType = obj.value("driveType").toString();
+        QString driveType = obj.value("driveType").toString().trimmed();
+        if (driveType.isEmpty())
+            driveType = QStringLiteral("JointDrive");
         if (id < 0) return nullptr;
 
         mMotionDriveBase* drive = nullptr;
@@ -979,8 +983,11 @@ namespace MechIOFile
             drive = jointDrive;
         }
         else {
-            // 未知类型，默认创建 JointDrive
-            drive = new mMotionJointDrive(id, name);
+            // 未知类型，默认创建 JointDrive 并保留目标运动副绑定
+            auto* jointDrive = new mMotionJointDrive(id, name);
+            if (obj.contains("targetJointId"))
+                MxMotionExt::mxMotionModel(_modelData)->getMapRelationManager().appendMapRelation({ Physical_MotionDrive, jointDrive->getId() }, { Physical_MotionJoint, obj.value("targetJointId").toInt(-1) });
+            drive = jointDrive;
         }
 
         drive->setMotionType(stringToDriveMotionType(obj.value("motionType").toString()));
@@ -1303,9 +1310,9 @@ namespace MechIOFile
             contact->setUseConvexHullBase(obj.value("useConvexHullBase").toBool(false));
         }
         contact->setStiffness(obj.value("stiffness").toDouble(100000.0));
-        contact->setForceExponent(obj.value("forceExponent").toDouble(2.0));
-        contact->setMaterialDamping(obj.value("materialDamping").toDouble(10.0));
-        contact->setPenetrationDepth(obj.value("penetrationDepth").toDouble(0.0254));
+        contact->setForceExponent(obj.value("forceExponent").toDouble(1.5));
+        contact->setMaterialDamping(obj.value("materialDamping").toDouble(0.05));
+        contact->setPenetrationDepth(obj.value("penetrationDepth").toDouble(0.1));
         contact->setFrictionEnabled(obj.value("frictionEnabled").toBool(false));
         contact->setStaticFriction(obj.value("staticFriction").toDouble(0.3));
         contact->setDynamicFriction(obj.value("dynamicFriction").toDouble(0.2));

@@ -252,8 +252,11 @@ public:
             idArray(object, "geoEntityIds", where);
             if (object.contains("geoEntityNames")) {
                 const auto names = object.value("geoEntityNames").toArray();
-                if (!object.value("geoEntityNames").isArray() || names.size() != object.value("geoEntityIds").toArray().size())
-                    issue(where, QStringLiteral("geoEntityNames 必须与 geoEntityIds 逐项对应"));
+                const auto ids = object.value("geoEntityIds").toArray();
+                if (!object.value("geoEntityNames").isArray())
+                    issue(where, QStringLiteral("geoEntityNames 必须为文本数组"));
+                else if (!ids.isEmpty() && names.size() != ids.size())
+                    issue(where, QStringLiteral("geoEntityNames 必须与非空 geoEntityIds 逐项对应"));
                 for (const auto& name : names) if (!name.isString()) issue(where, QStringLiteral("几何名称必须为文本"));
             }
             number(object, "mass", where, 0); numericArray(object, "inertia", where, 6);

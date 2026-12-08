@@ -12,6 +12,7 @@
 #include "MotionModelStore.h"
 #include "MotionResultArchive.h"
 #include "MotionPanelHub.h"
+#include "MotionJsonTemplateExporter.h"
 #include "MotionSolverController.h"
 #include "MotionTreeIcons.h"
 #include "MotionWorkbenchSignals.h"
@@ -4566,6 +4567,8 @@ namespace MxMotionExt
                 expMenu->addSeparator();
                 QObject::connect(expMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据 (*.motion.json)…")),
                                  &QAction::triggered, this, [hub] { hub->exportMotionJsonInteractive(); });
+                QObject::connect(expMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据 JSON 模板与 Schema…")),
+                                 &QAction::triggered, this, [] { MxMotionExt::exportMotionJsonTemplatesInteractive(); });
                 QObject::connect(expMenu->addAction(iconRes("post/animation.png"), QStringLiteral("运动结果文件 (*.mxmres)…")),
                                  &QAction::triggered, this, [hub] { hub->exportMotionResultInteractive(); });
                 QObject::connect(expMenu->addAction(iconRes("BrowserTree/motion_solveParentItem.png"), QStringLiteral("特征载荷工况…")),

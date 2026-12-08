@@ -6,6 +6,7 @@
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "MotionPanelHub.h"
+#include "MotionJsonTemplateExporter.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "NativeMotionSolver.h"
@@ -280,13 +281,19 @@ namespace MechMainWindow
         impLay->setContentsMargins(0, 0, 0, 0);
         impLay->setSpacing(4);
         auto* btnImpJson = new QPushButton(QStringLiteral("导入算例…"), impRow);
+        auto* btnJsonTpl = new QPushButton(QStringLiteral("JSON 模板…"), impRow);
         auto* btnOpenBatch = new QPushButton(QStringLiteral("选件详设…"), impRow);
         MxMotionExt::styleMotionSecondaryButton(btnImpJson);
+        MxMotionExt::styleMotionSecondaryButton(btnJsonTpl);
         MxMotionExt::styleMotionSecondaryButton(btnOpenBatch);
-        btnImpJson->setMinimumWidth(52);
-        btnOpenBatch->setMinimumWidth(52);
-        impLay->addWidget(btnImpJson, 1);
-        impLay->addWidget(btnOpenBatch, 1);
+        for (QPushButton* b : { btnImpJson, btnJsonTpl, btnOpenBatch })
+        {
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setMinimumWidth(42);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            impLay->addWidget(b, 1);
+        }
+        btnJsonTpl->setToolTip(QStringLiteral("导出完整运动数据 JSON Schema、全量/分场景模板与离线校验脚本"));
         foldImport->addRow(impRow);
 
         m_cmbBodyGroupMode = new QComboBox(foldImport);
@@ -346,6 +353,9 @@ namespace MechMainWindow
         connect(btnImpJson, &QPushButton::clicked, this, [this]() {
             MxMotionExt::MotionPanelHub::instance()->importMotionJsonInteractive();
             refreshWizardState();
+        });
+        connect(btnJsonTpl, &QPushButton::clicked, this, [this]() {
+            MxMotionExt::exportMotionJsonTemplatesInteractive(this);
         });
         connect(btnOpenBatch, &QPushButton::clicked, this, []() {
             MxMotionExt::MotionPanelHub::instance()->openBodyBatch();

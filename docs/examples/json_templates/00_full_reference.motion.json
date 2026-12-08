@@ -1,0 +1,506 @@
+{
+  "$schema": "./motion-model.schema.json",
+  "formatVersion": 1,
+  "description": "模板 00：MxSim.Motion 全量字段总参考模板（覆盖全部 30+ 运动数据集合与非线性曲线/刚柔耦合/机电液/优化/间隙配置，全部 ID 相互自洽且通过原生校验器）。建议按需拷贝所需片段或直接选用 01~04 分场景模板。",
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "",
+    "parts": [
+      { "partId": 1, "name": "BasePlate", "occurrence": "BasePlate" },
+      { "partId": 2, "name": "MainRotor", "occurrence": "MainRotor" },
+      { "partId": 3, "name": "CouplerBar", "occurrence": "CouplerBar" },
+      { "partId": 4, "name": "OutputSlide", "occurrence": "OutputSlide" },
+      { "partId": 5, "name": "FreePayload", "occurrence": "FreePayload" }
+    ],
+    "bindings": [
+      { "bodyId": 1, "partIds": [1] },
+      { "bodyId": 2, "partIds": [2] },
+      { "bodyId": 3, "partIds": [3] },
+      { "bodyId": 4, "partIds": [4] },
+      { "bodyId": 5, "partIds": [5] }
+    ]
+  },
+  "clearanceInspection": {
+    "safetyThresholdMm": 10.0,
+    "frameStride": 1,
+    "groupABodyIds": [2, 3, 4],
+    "groupBBodyIds": [1]
+  },
+  "motionData": {
+    "materials": [
+      { "id": 1, "name": "结构钢", "youngModulus": 206000.0, "poissonRatio": 0.29, "density": 7.85e-6 },
+      { "id": 2, "name": "7075铝合金", "youngModulus": 71700.0, "poissonRatio": 0.33, "density": 2.81e-6 }
+    ],
+    "bodies": [
+      {
+        "id": 1,
+        "name": "固定基座",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [1],
+        "geoEntityNames": ["BasePlate"],
+        "inheritedMaterial": "结构钢",
+        "mass": 80.0,
+        "centerOfMass": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "inertia": [500000.0, 500000.0, 500000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "主动旋转构件",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [2],
+        "geoEntityNames": ["MainRotor"],
+        "inheritedMaterial": "结构钢",
+        "mass": 3.0,
+        "centerOfMass": { "x": 0.0, "y": 50.0, "z": 0.0 },
+        "inertia": [6000.0, 4000.0, 8000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor",
+        "initialVelocity": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "initialAngularVelocity": { "x": 0.0, "y": 0.0, "z": 0.0 }
+      },
+      {
+        "id": 3,
+        "name": "从动连杆构件",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [3],
+        "geoEntityNames": ["CouplerBar"],
+        "inheritedMaterial": "7075铝合金",
+        "mass": 1.6,
+        "centerOfMass": { "x": 150.0, "y": 50.0, "z": 0.0 },
+        "inertia": [2000.0, 7500.0, 7500.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "直线输出滑台",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [4],
+        "geoEntityNames": ["OutputSlide"],
+        "inheritedMaterial": "结构钢",
+        "mass": 5.0,
+        "centerOfMass": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "inertia": [9000.0, 9000.0, 9000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 5,
+        "name": "自由空间载荷体",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [5],
+        "geoEntityNames": ["FreePayload"],
+        "inheritedMaterial": "7075铝合金",
+        "mass": 2.0,
+        "centerOfMass": { "x": 0.0, "y": 260.0, "z": 0.0 },
+        "inertia": [3200.0, 3200.0, 3200.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "主动旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 },
+        "friction": { "enabled": true, "staticCoefficient": 0.1, "kineticCoefficient": 0.06, "viscousCoefficient": 5.0, "effectiveRadius": 15.0 },
+        "limit": { "enabled": false, "lowerEnabled": false, "upperEnabled": false, "lowerValue": -180.0, "upperValue": 180.0, "penaltyOnly": true, "lowerCushion": 2.0, "upperCushion": 2.0, "lowerStiffness": 1000.0, "upperStiffness": 1000.0, "lowerDamping": 10.0, "upperDamping": 10.0 }
+      },
+      {
+        "id": 2,
+        "name": "连杆旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      },
+      {
+        "id": 3,
+        "name": "直线滑台移动副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "origin": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 1.0, "z": 0.0 }
+      }
+    ],
+    "couplings": [
+      {
+        "id": 1,
+        "name": "定轴齿轮耦合",
+        "couplingType": "Gear",
+        "firstJointId": 1,
+        "secondJointId": 2,
+        "gearRatio": 2.0,
+        "toothCount1": 20,
+        "toothCount2": 40,
+        "pitchRadius1": 50.0,
+        "pitchRadius2": 100.0,
+        "pressureAngleDeg": 20.0,
+        "helixAngleDeg": 0.0
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "主动旋转副速度驱动",
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Torque",
+        "expression": "0.0",
+        "effortLimit": 15000.0,
+        "powerLimit": 500.0
+      }
+    ],
+    "bodyDrives": [
+      {
+        "id": 1,
+        "name": "空间载荷体单轴引导驱动",
+        "enabled": true,
+        "bodyDriveMode": "LinearPosition",
+        "targetBodyId": 5,
+        "referenceBodyId": 1,
+        "origin": { "x": 0.0, "y": 260.0, "z": 0.0 },
+        "guide": true,
+        "axis": { "x": 0.0, "y": 1.0, "z": 0.0 },
+        "channels": {
+          "X": { "expression": "15.0 * sin(6.28318 * t)" }
+        }
+      }
+    ],
+    "markers": [
+      {
+        "id": 1,
+        "name": "滑台参考点M1",
+        "bodyId": 4,
+        "localPosition": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "localRotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 },
+        "color": { "r": 255, "g": 64, "b": 64, "a": 255 },
+        "size": 8.0,
+        "visible": true
+      },
+      {
+        "id": 2,
+        "name": "基座参考点M2",
+        "bodyId": 1,
+        "localPosition": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "localRotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 },
+        "color": { "r": 64, "g": 128, "b": 255, "a": 255 },
+        "size": 8.0,
+        "visible": true
+      }
+    ],
+    "springs": [
+      {
+        "id": 1,
+        "name": "滑台速度硬化拉压弹簧",
+        "springType": "Translational",
+        "jointId": 3,
+        "freeValue": 0.0,
+        "installValue": 0.0,
+        "stiffness": 50.0,
+        "dampingEnabled": true,
+        "damping": 0.5,
+        "preload": 0.0,
+        "springDirectionMode": "Bidirectional",
+        "dampingDirectionMode": "Bidirectional",
+        "velocityCurve": {
+          "enabled": true,
+          "unilateralCompressionOnly": false,
+          "dampingCurveIsForce": false,
+          "stiffnessCurve": { "mode": "Table", "useAbsInput": true, "extrapolation": "Clamp", "xs": [0.0, 200.0, 800.0], "ys": [50.0, 75.0, 120.0], "expression": "" },
+          "dampingCurve": { "mode": "Table", "useAbsInput": true, "extrapolation": "Clamp", "xs": [0.0, 200.0, 800.0], "ys": [0.5, 1.0, 2.0], "expression": "" }
+        }
+      },
+      {
+        "id": 2,
+        "name": "体点斜拉弹簧",
+        "springType": "BodyPoint",
+        "bodyIId": 4,
+        "bodyJId": 1,
+        "localI": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "localJ": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "freeValue": 120.0,
+        "installValue": 120.0,
+        "stiffness": 20.0,
+        "dampingEnabled": true,
+        "damping": 0.2
+      }
+    ],
+    "vectorForces": [
+      {
+        "id": 1,
+        "name": "单体矢量外力（含速度曲线）",
+        "loadType": "Force",
+        "bodyId": 4,
+        "actionPoint": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "direction": { "x": 0.0, "y": -1.0, "z": 0.0 },
+        "directionMode": "GlobalFixed",
+        "magnitudeMode": "Constant",
+        "magnitude": 50.0,
+        "velocityCurve": {
+          "enabled": false,
+          "polarity": "RepulsionPositive",
+          "includeBaseMagnitude": true,
+          "gapCurveUsesStroke": false,
+          "refBodyId": 1,
+          "loadVsRelVelCurve": { "mode": "None", "xs": [], "ys": [], "expression": "" },
+          "loadVsGapCurve": { "mode": "None", "xs": [], "ys": [], "expression": "" },
+          "stateFormula": ""
+        }
+      },
+      {
+        "id": 2,
+        "name": "六自由度弹性衬套",
+        "loadType": "Bushing",
+        "bodyId": 3,
+        "baseBodyId": 1,
+        "actionPoint": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "stiffness": [100.0, 100.0, 100.0, 5000.0, 5000.0, 0.0],
+        "damping": [0.5, 0.5, 0.5, 20.0, 20.0, 0.0],
+        "applyOffset": false,
+        "offset": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "preloadForce": [0.0, 0.0, 0.0],
+        "preloadTorque": [0.0, 0.0, 0.0]
+      }
+    ],
+    "scalarForces": [
+      {
+        "id": 3,
+        "name": "两点非线性缓冲力元",
+        "bodyIId": 4,
+        "bodyJId": 1,
+        "localI": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "localJ": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "directionMode": 0,
+        "fixedDirection": { "x": 0.0, "y": 1.0, "z": 0.0 },
+        "magnitude": 0.0,
+        "actionOnly": false,
+        "velocityCurve": {
+          "enabled": true,
+          "polarity": "RepulsionPositive",
+          "includeBaseMagnitude": false,
+          "gapCurveUsesStroke": true,
+          "loadVsRelVelCurve": { "mode": "Table", "useAbsInput": false, "extrapolation": "Clamp", "xs": [-500.0, 0.0, 500.0], "ys": [-60.0, 0.0, 120.0], "expression": "" },
+          "loadVsGapCurve": { "mode": "Table", "useAbsInput": false, "extrapolation": "Clamp", "xs": [0.0, 20.0, 60.0], "ys": [0.0, 100.0, 450.0], "expression": "" },
+          "stateFormula": "curve_d(stroke) + curve_v(v_rel)"
+        }
+      }
+    ],
+    "scalarTorques": [
+      {
+        "id": 4,
+        "name": "两点标量阻尼力矩",
+        "bodyIId": 3,
+        "bodyJId": 1,
+        "localI": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "localJ": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "axisMode": 1,
+        "fixedAxis": { "x": 0.0, "y": 0.0, "z": 1.0 },
+        "magnitude": 0.0,
+        "torqueFunction": "0",
+        "actionOnly": false
+      }
+    ],
+    "threePointForces": [
+      {
+        "id": 5,
+        "name": "三点定向作用力",
+        "bodyIId": 4,
+        "localI": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "targetBodyId": 1,
+        "localTarget": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "originBodyId": 4,
+        "localOrigin": { "x": 300.0, "y": 120.0, "z": 0.0 },
+        "magnitude": 0.0,
+        "forceFunction": "0"
+      }
+    ],
+    "threePointTorques": [
+      {
+        "id": 6,
+        "name": "三点定向作用力矩",
+        "bodyIId": 2,
+        "localI": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "targetBodyId": 1,
+        "localTarget": { "x": 0.0, "y": 0.0, "z": 100.0 },
+        "originBodyId": 1,
+        "localOrigin": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "magnitude": 0.0,
+        "torqueFunction": "0"
+      }
+    ],
+    "tensionCables": [
+      {
+        "id": 1,
+        "name": "限位牵引拉索",
+        "enabled": true,
+        "markerIId": 1,
+        "markerJId": 2,
+        "freeLength": 140.0,
+        "stiffness": 300.0,
+        "damping": 1.0,
+        "engagementWidth": 0.5
+      }
+    ],
+    "softStops": [
+      {
+        "id": 1,
+        "name": "下极限行程软止挡",
+        "enabled": true,
+        "markerIId": 1,
+        "markerJId": 2,
+        "direction": { "x": 0.0, "y": 1.0, "z": 0.0 },
+        "directionMode": 1,
+        "side": -1,
+        "stopPosition": 40.0,
+        "stiffness": 1500.0,
+        "exponent": 1.5,
+        "damping": 8.0,
+        "dampingDepth": 0.5,
+        "hasTable": false
+      }
+    ],
+    "contacts": [
+      {
+        "id": 1,
+        "name": "滑台与基座解析接触（含恢复系数曲线）",
+        "contactType": "CADContact",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "geometryMode": "Auto",
+        "stiffness": 2000.0,
+        "forceExponent": 1.5,
+        "materialDamping": 0.5,
+        "penetrationDepth": 0.5,
+        "frictionEnabled": true,
+        "staticFriction": 0.3,
+        "dynamicFriction": 0.2,
+        "analyticContact": {
+          "actionShape": { "kind": "Sphere", "center": { "x": 300.0, "y": 120.0, "z": 0.0 }, "radius": 20.0 },
+          "baseShape": { "kind": "Box", "center": { "x": 300.0, "y": 0.0, "z": 0.0 }, "size": { "x": 200.0, "y": 20.0, "z": 200.0 } },
+          "tangentialStiffness": 100.0,
+          "normalDampingRate": 20.0,
+          "tangentialDampingRate": 20.0,
+          "collisionMargin": 0.5
+        },
+        "contactCurve": {
+          "enabled": true,
+          "latchImpactSpeedPerBounce": true,
+          "stiffnessMode": "ForceVsPenetration",
+          "dampingMode": "RestitutionVsSpeed",
+          "stiffnessCurve": { "mode": "Table", "useAbsInput": true, "extrapolation": "Linear", "xs": [0.0, 0.5, 2.0], "ys": [0.0, 600.0, 4200.0], "expression": "" },
+          "dampingCurve": { "mode": "Table", "useAbsInput": true, "extrapolation": "Clamp", "xs": [0.0, 1000.0, 3000.0], "ys": [0.55, 0.40, 0.25], "expression": "" }
+        }
+      }
+    ],
+    "autoFlexBodies": [
+      {
+        "id": 1,
+        "name": "自动柔性体示例（无实体网格时默认禁用）",
+        "enabled": false,
+        "targetBodyId": 3,
+        "interfaceMode": "Independent",
+        "modalAnalysisMode": "NormalModes",
+        "elementSize": 10.0,
+        "modeCount": 10,
+        "connectionRadius": 0.0,
+        "dampingType": 1,
+        "modalDampingRatio": 0.02,
+        "material": { "id": 2, "name": "7075铝合金", "youngModulus": 71700.0, "poissonRatio": 0.33, "density": 2.81e-6 }
+      }
+    ],
+    "importedMnfBodies": [
+      {
+        "id": 1,
+        "name": "导入MNF柔体示例（替换真实路径后开启）",
+        "enabled": false,
+        "targetBodyId": 2,
+        "mnfFile": "replace_with_rotor.mnf",
+        "referenceTranslationMm": [0.0, 0.0, 0.0],
+        "referenceEuler321Deg": [0.0, 0.0, 0.0],
+        "jointBindings": { "1": 1001 },
+        "quadraticInvariants": false,
+        "useCustomModalDamping": true,
+        "modalDampingRatio": 0.02
+      }
+    ],
+    "sensors": [
+      { "id": 1, "name": "滑台位移传感器", "sensorType": "BodyDisplacement", "targetBodyId": 4, "referencePoint": { "x": 300.0, "y": 120.0, "z": 0.0 }, "variable": "Position", "coordSystem": "GlobalFixed", "referenceBodyId": -1, "componentMode": "Y" },
+      { "id": 2, "name": "旋转副反力传感器", "sensorType": "JointReaction", "targetJointId": 1, "variable": "ReactionForce", "componentMode": "Magnitude" },
+      { "id": 3, "name": "驱动转角传感器", "sensorType": "DriveActuation", "targetDriveId": 1, "variable": "Coordinate", "componentMode": "Magnitude" },
+      { "id": 4, "name": "滑台距地高度传感器", "sensorType": "Distance", "pointA": { "bodyId": 4, "localPos": { "x": 300.0, "y": 120.0, "z": 0.0 } }, "pointB": { "bodyId": 1, "localPos": { "x": 300.0, "y": 0.0, "z": 0.0 } }, "variable": "Distance", "componentMode": "Magnitude" }
+    ],
+    "controlInputs": [
+      { "id": 1, "name": "阶跃转角目标信号", "inputType": "CustomCurve", "timeStart": 0.0, "timeEnd": 1.0, "curvePoints": [[0.0, 0.0], [0.2, 45.0], [1.0, 45.0]] }
+    ],
+    "controllers": [
+      { "id": 1, "name": "主动轴位置PID控制器", "controllerType": "PID", "enabled": true, "targetDriveId": 1, "feedbackType": "Position", "targetValue": 45.0, "targetInputId": 1, "feedbackSource": "DriveDof", "feedbackSensorId": -1, "feedbackSign": 1.0, "kp": 300.0, "ki": 20.0, "kd": 25.0, "outputLimit": 15000.0 }
+    ],
+    "hydraulicFluid": { "bulkModulus": 1400.0, "density": 860.0, "kinematicViscosity": 46.0, "supplyPressure": 21.0, "tankPressure": 0.1, "vaporPressure": 0.02 },
+    "hydraulicNodes": [
+      { "id": 1, "name": "油箱T", "nodeType": "Tank", "pressureMPa": 0.1 },
+      { "id": 2, "name": "高压供油腔P", "nodeType": "Chamber", "volumeMl": 150.0, "initialPressureMPa": 10.0 },
+      { "id": 3, "name": "作动缸A腔", "nodeType": "Chamber", "volumeMl": 80.0, "initialPressureMPa": 2.0 },
+      { "id": 4, "name": "作动缸B腔", "nodeType": "Chamber", "volumeMl": 80.0, "initialPressureMPa": 2.0 }
+    ],
+    "hydraulicComponents": [
+      { "id": 1, "name": "柱塞泵", "componentType": "Pump", "suctionNodeId": 1, "deliveryNodeId": 2, "displacementCcRev": 20.0, "speedExpression": "1500", "volumetricEfficiency": 0.95, "mechanicalEfficiency": 0.90, "ratedPressureMPa": 21.0 },
+      { "id": 2, "name": "溢流阀", "componentType": "ReliefValve", "inletNodeId": 2, "outletNodeId": 1, "crackingPressureMPa": 18.0, "pressureOverrideMPa": 1.0, "ratedFlowLpm": 60.0 },
+      { "id": 3, "name": "伺服阀", "componentType": "ServoValve", "portPNodeId": 2, "portTNodeId": 1, "portANodeId": 3, "portBNodeId": 4, "ratedFlowLpm": 40.0, "ratedPressureDropMPa": 3.5, "centerMode": "ClosedCenter", "responseTimeMs": 10.0, "underlap": 0.01, "commandExpression": "0.2" }
+    ],
+    "hydraulicCylinders": [
+      { "id": 1, "name": "滑台液压缸", "enabled": true, "mountMode": "Joint", "targetJointId": 3, "pistonDiameter": 50.0, "rodDiameter": 28.0, "stroke": 200.0, "initialStroke": 100.0, "deadVolumeA": 50000.0, "deadVolumeB": 50000.0, "viscousFriction": 1.0, "internalLeakage": 0.01, "supplyMode": "ExternalCircuit", "portANodeId": 3, "portBNodeId": 4, "ratedFlowLpm": 40.0, "ratedPressureDrop": 3.5, "initialPressureA": 2.0, "initialPressureB": 2.0 }
+    ],
+    "hydraulicMotors": [
+      { "id": 1, "name": "备用液压马达示例", "enabled": false, "targetJointId": 2, "displacementCcRev": 40.0, "mechanicalEfficiency": 0.95, "chamberVolumeA": 50000.0, "chamberVolumeB": 50000.0, "viscousDamping": 80.0, "internalLeakage": 0.0, "supplyMode": "ClosedPort", "initialPressureA": 1.0, "initialPressureB": 1.0 }
+    ],
+    "powerSupplies": [
+      { "id": 1, "name": "270V直流电源", "enabled": true, "nominalVoltage": 270.0, "internalResistance": 0.05, "capacitanceMf": 4.7, "maxCurrent": 100.0, "chopperVoltage": 310.0, "chopperResistance": 8.0 }
+    ],
+    "inverters": [
+      { "id": 1, "name": "逆变器", "enabled": true, "supplyId": 1, "nominalBusVoltage": 270.0, "controlMode": "SpeedClosedLoop", "efficiency": 0.96, "maxCurrent": 50.0, "kpPosition": 8.0, "kpSpeed": 0.3, "kiSpeed": 2.0, "kpCurrent": 5.0, "commandExpression": "60.0" }
+    ],
+    "electricMotors": [
+      { "id": 1, "name": "辅助伺服电机示例", "enabled": false, "targetJointId": 2, "resistance": 0.45, "inductanceMh": 3.0, "torqueConstant": 0.85, "backEmfConstant": 0.85, "gearRatio": 2.0, "gearEfficiency": 0.96, "viscousDamping": 10.0, "busVoltage": 270.0, "maxCurrent": 50.0, "controlMode": "ExternalInverter", "inverterId": 1 }
+    ],
+    "ehaActuators": [
+      { "id": 1, "name": "EHA作动器示例", "enabled": false, "mountMode": "Joint", "targetJointId": 3, "stroke": 200.0, "initialStroke": 100.0, "pistonDiameter": 60.0, "rodDiameter": 32.0, "pumpDisplacementCcRev": 4.0, "resistance": 0.35, "torqueConstant": 0.55, "backEmfConstant": 0.55, "controlMode": "PositionServo", "commandExpression": "100.0" }
+    ],
+    "emaActuators": [
+      { "id": 1, "name": "EMA作动器示例", "enabled": false, "mountMode": "Joint", "targetJointId": 3, "stroke": 200.0, "initialStroke": 100.0, "screwLead": 10.0, "gearRatio": 2.0, "resistance": 0.40, "torqueConstant": 0.65, "backEmfConstant": 0.65, "controlMode": "PositionServo", "commandExpression": "100.0" }
+    ],
+    "electroImports": [],
+    "electroExports": [],
+    "hydraulics": [],
+    "rlTasks": [],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "全要素参考仿真方案",
+        "analysisType": "Dynamic",
+        "endTime": 1.0,
+        "stepSize": 0.002,
+        "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "hydraulicSteadyInit": false,
+        "trackedMarkerIds": [1],
+        "xAxisCurveRequestId": -1,
+        "curveRequests": [
+          { "id": 1, "name": "滑台垂向位移 (mm)", "sourceType": "bodies", "sourceId": 4, "variable": "Displacement", "component": 1, "color": "#1F77B4", "visible": true },
+          { "id": 2, "name": "液压缸推力 (N)", "sourceType": "hydraulicCylinders", "sourceId": 1, "variable": "Force", "component": 0, "color": "#D62728", "visible": true }
+        ]
+      }
+    ]
+  }
+}

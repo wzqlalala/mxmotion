@@ -1,0 +1,256 @@
+{
+  "$schema": "./motion-model.schema.json",
+  "formatVersion": 1,
+  "description": "模板 01：基础刚体机构（运动副、限位/摩擦、齿轮与线缆耦合、表达式/查表驱动、运动体驱动、标记点、传感器与预设结果曲线）。未提供 STEP 时亦可按自定义质量惯量直接验证动力学，挂接真实 CAD 时填写 geometryExchange.stepFile 与 geoEntityNames 即可。",
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "",
+    "parts": [
+      { "partId": 1, "name": "FrameBase", "occurrence": "FrameBase" },
+      { "partId": 2, "name": "DriveCrank", "occurrence": "DriveCrank" },
+      { "partId": 3, "name": "FollowerGear", "occurrence": "FollowerGear" },
+      { "partId": 4, "name": "OutputSlider", "occurrence": "OutputSlider" }
+    ],
+    "bindings": [
+      { "bodyId": 1, "partIds": [1] },
+      { "bodyId": 2, "partIds": [2] },
+      { "bodyId": 3, "partIds": [3] },
+      { "bodyId": 4, "partIds": [4] }
+    ]
+  },
+  "motionData": {
+    "materials": [
+      {
+        "id": 1,
+        "name": "45号结构钢",
+        "youngModulus": 206000.0,
+        "poissonRatio": 0.28,
+        "density": 7.85e-6
+      }
+    ],
+    "bodies": [
+      {
+        "id": 1,
+        "name": "固定机架",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [1],
+        "geoEntityNames": ["FrameBase"],
+        "inheritedMaterial": "45号结构钢",
+        "mass": 50.0,
+        "centerOfMass": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "inertia": [500000.0, 500000.0, 500000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "主动旋转轴齿轮",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [2],
+        "geoEntityNames": ["DriveCrank"],
+        "inheritedMaterial": "45号结构钢",
+        "mass": 2.4,
+        "centerOfMass": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "inertia": [4500.0, 4500.0, 8200.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor",
+        "initialVelocity": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "initialAngularVelocity": { "x": 0.0, "y": 0.0, "z": 0.0 }
+      },
+      {
+        "id": 3,
+        "name": "从动齿轮",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [3],
+        "geoEntityNames": ["FollowerGear"],
+        "inheritedMaterial": "45号结构钢",
+        "mass": 4.2,
+        "centerOfMass": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "inertia": [9800.0, 9800.0, 18500.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "输出直线滑块",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [4],
+        "geoEntityNames": ["OutputSlider"],
+        "inheritedMaterial": "45号结构钢",
+        "mass": 1.8,
+        "centerOfMass": { "x": 150.0, "y": 100.0, "z": 0.0 },
+        "inertia": [3200.0, 3200.0, 3200.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "主动轴旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 },
+        "friction": {
+          "enabled": true,
+          "staticCoefficient": 0.08,
+          "kineticCoefficient": 0.05,
+          "viscousCoefficient": 12.0,
+          "effectiveRadius": 18.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "从动齿轮旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      },
+      {
+        "id": 3,
+        "name": "输出滑块导轨移动副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "origin": { "x": 150.0, "y": 100.0, "z": 0.0 },
+        "axis": { "x": 1.0, "y": 0.0, "z": 0.0 },
+        "limit": {
+          "enabled": true,
+          "lowerEnabled": true,
+          "upperEnabled": true,
+          "lowerValue": -250.0,
+          "upperValue": 250.0,
+          "penaltyOnly": true,
+          "lowerCushion": 5.0,
+          "upperCushion": 5.0,
+          "lowerStiffness": 2000.0,
+          "upperStiffness": 2000.0,
+          "lowerDamping": 20.0,
+          "upperDamping": 20.0
+        }
+      }
+    ],
+    "couplings": [
+      {
+        "id": 1,
+        "name": "一级定轴齿轮副",
+        "couplingType": "Gear",
+        "firstJointId": 1,
+        "secondJointId": 2,
+        "gearRatio": 2.0,
+        "toothCount1": 20,
+        "toothCount2": 40,
+        "pitchRadius1": 50.0,
+        "pitchRadius2": 100.0,
+        "pressureAngleDeg": 20.0,
+        "helixAngleDeg": 0.0
+      },
+      {
+        "id": 2,
+        "name": "齿轮齿条输出副",
+        "couplingType": "GearRack",
+        "firstJointId": 2,
+        "secondJointId": 3,
+        "radius": 60.0,
+        "pressureAngleDeg": 20.0
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "主动轴梯形速度驱动",
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Velocity",
+        "expression": "90.0",
+        "driveTableX": [0.0, 0.25, 1.5, 2.0],
+        "driveTableY": [0.0, 120.0, 120.0, 0.0]
+      }
+    ],
+    "markers": [
+      {
+        "id": 1,
+        "name": "滑块末端追踪点",
+        "bodyId": 4,
+        "localPosition": { "x": 150.0, "y": 100.0, "z": 20.0 },
+        "localRotation": { "w": 1.0, "x": 0.0, "y": 0.0, "z": 0.0 },
+        "color": { "r": 255, "g": 80, "b": 40, "a": 255 },
+        "size": 8.0,
+        "visible": true
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "输出滑块X向位移传感器",
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 4,
+        "referencePoint": { "x": 150.0, "y": 100.0, "z": 0.0 },
+        "variable": "Position",
+        "coordSystem": "GlobalFixed",
+        "referenceBodyId": -1,
+        "componentMode": "X"
+      },
+      {
+        "id": 2,
+        "name": "主动轴驱动扭矩传感器",
+        "sensorType": "DriveActuation",
+        "targetDriveId": 1,
+        "variable": "ActuationTorque",
+        "componentMode": "Magnitude"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "刚体机构常规动力学",
+        "analysisType": "Dynamic",
+        "endTime": 2.0,
+        "stepSize": 0.005,
+        "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
+        "usePreset": true,
+        "presetMode": "FAST",
+        "trackedMarkerIds": [1],
+        "xAxisCurveRequestId": -1,
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "从动齿轮角速度 (deg/s)",
+            "sourceType": "bodies",
+            "sourceId": 3,
+            "variable": "AngularVelocity",
+            "component": 2,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "输出滑块X向位移 (mm)",
+            "sourceType": "bodies",
+            "sourceId": 4,
+            "variable": "Displacement",
+            "component": 0,
+            "color": "#FF7F0E",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "主动轴驱动力矩 (N·mm)",
+            "sourceType": "drives",
+            "sourceId": 1,
+            "variable": "Torque",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

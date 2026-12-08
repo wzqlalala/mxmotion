@@ -1,0 +1,231 @@
+{
+  "$schema": "./motion-model.schema.json",
+  "formatVersion": 1,
+  "description": "模板 03：刚柔耦合与动应力分析（同时示范自动柔性体 SharedBody / Independent+残余矢量模态、外部 MNF 柔体导入、热点虚拟应变片曲线及全行程干涉间隙校核配置）。实际求解前请将 geometryExchange.stepFile 与 importedMnfBodies[].mnfFile 指向您的真实 CAD/MNF 文件。",
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "replace_with_your_assembly.step",
+    "parts": [
+      { "partId": 1, "name": "BaseFrame", "occurrence": "BaseFrame" },
+      { "partId": 2, "name": "DriveCrank", "occurrence": "DriveCrank" },
+      { "partId": 3, "name": "FlexCouplerLink", "occurrence": "FlexCouplerLink" },
+      { "partId": 4, "name": "FlexRockerArm", "occurrence": "FlexRockerArm" }
+    ],
+    "bindings": [
+      { "bodyId": 1, "partIds": [1] },
+      { "bodyId": 2, "partIds": [2] },
+      { "bodyId": 3, "partIds": [3] },
+      { "bodyId": 4, "partIds": [4] }
+    ]
+  },
+  "clearanceInspection": {
+    "safetyThresholdMm": 8.0,
+    "frameStride": 2,
+    "groupABodyIds": [3, 4],
+    "groupBBodyIds": [1]
+  },
+  "motionData": {
+    "materials": [
+      {
+        "id": 1,
+        "name": "7075航空铝合金",
+        "youngModulus": 71700.0,
+        "poissonRatio": 0.33,
+        "density": 2.81e-6
+      },
+      {
+        "id": 2,
+        "name": "TC4钛合金",
+        "youngModulus": 110000.0,
+        "poissonRatio": 0.34,
+        "density": 4.43e-6
+      }
+    ],
+    "bodies": [
+      {
+        "id": 1,
+        "name": "固定机座",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [1],
+        "geoEntityNames": ["BaseFrame"],
+        "mass": 40.0,
+        "centerOfMass": { "x": 150.0, "y": 0.0, "z": 0.0 },
+        "inertia": [400000.0, 400000.0, 400000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "刚性主动曲柄",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [2],
+        "geoEntityNames": ["DriveCrank"],
+        "mass": 1.2,
+        "centerOfMass": { "x": 0.0, "y": 50.0, "z": 0.0 },
+        "inertia": [1800.0, 400.0, 1800.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "自动柔性连杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [3],
+        "geoEntityNames": ["FlexCouplerLink"],
+        "inheritedMaterial": "7075航空铝合金",
+        "mass": 0.9,
+        "centerOfMass": { "x": 150.0, "y": 100.0, "z": 0.0 },
+        "inertia": [350.0, 8200.0, 8200.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "外部MNF柔性摇杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [4],
+        "geoEntityNames": ["FlexRockerArm"],
+        "inheritedMaterial": "TC4钛合金",
+        "mass": 1.1,
+        "centerOfMass": { "x": 300.0, "y": 50.0, "z": 0.0 },
+        "inertia": [2200.0, 500.0, 2200.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "曲柄机座铰链",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      },
+      {
+        "id": 2,
+        "name": "曲柄连杆铰链",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "origin": { "x": 0.0, "y": 100.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      },
+      {
+        "id": 3,
+        "name": "连杆摇杆铰链",
+        "jointType": "Revolute",
+        "actionBodyId": 4,
+        "baseBodyId": 3,
+        "origin": { "x": 300.0, "y": 100.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      },
+      {
+        "id": 4,
+        "name": "摇杆机座铰链",
+        "jointType": "Revolute",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "origin": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "曲柄恒速转动驱动",
+        "driveType": "JointDrive",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Velocity",
+        "expression": "180.0"
+      }
+    ],
+    "autoFlexBodies": [
+      {
+        "id": 1,
+        "name": "自动柔性连杆_独立接口残余矢量",
+        "enabled": true,
+        "targetBodyId": 3,
+        "interfaceMode": "Independent",
+        "modalAnalysisMode": "ResidualVector",
+        "elementSize": 10.0,
+        "meshType": 0,
+        "modeCount": 10,
+        "freqCutoff": 0.0,
+        "connectionType": 0,
+        "interfaceDofs": 63,
+        "connectionRadius": 0.0,
+        "dampingType": 1,
+        "modalDampingRatio": 0.02,
+        "rayleighMass": 0.0,
+        "rayleighStiffness": 0.0,
+        "outputModeShapes": true,
+        "outputStressStrain": true,
+        "material": {
+          "id": 1,
+          "name": "7075航空铝合金",
+          "youngModulus": 71700.0,
+          "poissonRatio": 0.33,
+          "density": 2.81e-6
+        }
+      }
+    ],
+    "importedMnfBodies": [
+      {
+        "id": 1,
+        "name": "摇杆外部MNF柔体示例（默认禁用，替换真实路径后开启）",
+        "enabled": false,
+        "targetBodyId": 4,
+        "mnfFile": "replace_with_rocker.mnf",
+        "referenceTranslationMm": [0.0, 0.0, 0.0],
+        "referenceEuler321Deg": [0.0, 0.0, 0.0],
+        "jointBindings": {
+          "3": 1001,
+          "4": 1002
+        },
+        "quadraticInvariants": false,
+        "useCustomModalDamping": true,
+        "modalDampingRatio": 0.02
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "刚柔耦合动力学与热点动应力",
+        "analysisType": "Dynamic",
+        "endTime": 1.0,
+        "stepSize": 0.002,
+        "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
+        "usePreset": true,
+        "presetMode": "FAST",
+        "mnfIntegratorType": "HHT",
+        "mnfMaxInternalStep": 0.002,
+        "independentPositionProjection": "MASS_STIFFNESS",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "连杆全场热点 Von Mises 动应力 (MPa)",
+            "sourceType": "FlexStrainGauge",
+            "sourceId": 3,
+            "variable": "VonMisesStress",
+            "component": -1,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "曲柄驱动反力矩 (N·mm)",
+            "sourceType": "drives",
+            "sourceId": 1,
+            "variable": "Torque",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

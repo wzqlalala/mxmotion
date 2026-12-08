@@ -2026,6 +2026,14 @@ namespace MxMotionExt
 
         motion::MotionVector<> readVec3(const QJsonValue& val, const motion::MotionVector<>& fallback = motion::MotionVector<>(0, 0, 1))
         {
+            if (val.isObject())
+            {
+                const auto obj = val.toObject();
+                if (obj.contains(QStringLiteral("x")) || obj.contains(QStringLiteral("y")) || obj.contains(QStringLiteral("z")))
+                    return motion::MotionVector<>(obj.value(QStringLiteral("x")).toDouble(),
+                                                  obj.value(QStringLiteral("y")).toDouble(),
+                                                  obj.value(QStringLiteral("z")).toDouble());
+            }
             const auto arr = val.toArray();
             if (arr.size() < 3)
                 return fallback;
@@ -2520,8 +2528,9 @@ namespace MxMotionExt
             fun->bodyI = resolveSolverBody(system, o.value(QStringLiteral("bodyIId")).toInt(-1));
             fun->bodyJ = resolveSolverBody(system, o.value(QStringLiteral("originBodyId")).toInt(-1));
             {
-                const auto locApp = readVec3(o.value(QStringLiteral("localApplication")),
-                                             readVec3(o.value(QStringLiteral("actionPoint")), motion::MotionVector<>(0, 0, 0)));
+                const auto locApp = readVec3(o.value(QStringLiteral("localI")),
+                                             readVec3(o.value(QStringLiteral("localApplication")),
+                                                      readVec3(o.value(QStringLiteral("actionPoint")), motion::MotionVector<>(0, 0, 0))));
                 const auto locOrg = readVec3(o.value(QStringLiteral("localOrigin")),
                                              readVec3(o.value(QStringLiteral("originPoint")), motion::MotionVector<>(0, 0, 0)));
                 const auto wApp = (fun->bodyI && !fun->bodyI->GetBodyFixed())
@@ -2579,7 +2588,8 @@ namespace MxMotionExt
             mod->refWorldOrigin = refOriginWorld;
 
             const QString dirModeStr = o.value(QStringLiteral("directionMode")).toString();
-            const bool followBody = (dirModeStr.compare(QStringLiteral("FollowBody"), Qt::CaseInsensitive) == 0)
+            const bool followBody = (dirModeStr.compare(QStringLiteral("BodyFixed"), Qt::CaseInsensitive) == 0)
+                                 || (dirModeStr.compare(QStringLiteral("FollowBody"), Qt::CaseInsensitive) == 0)
                                  || (o.value(QStringLiteral("directionMode")).toInt(0) == 1)
                                  || (targetForce->GetAlign() == motion::MotionForce::BODY_DIR);
             motion::MotionVector<> dir = readVec3(o.value(QStringLiteral("direction")), motion::MotionVector<>(0, 0, 1));

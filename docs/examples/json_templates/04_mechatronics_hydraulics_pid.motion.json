@@ -1,0 +1,399 @@
+{
+  "$schema": "./motion-model.schema.json",
+  "formatVersion": 1,
+  "description": "模板 04：机电液一体化与 PID 闭环控制（液压油液与多元件回路 + 液压作动缸/马达 + 直流电源/逆变器/电机/EMA/EHA + 参考信号与 PID 闭环 + 参数化寻优配置）。",
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "固定台架",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 100.0,
+        "centerOfMass": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "inertia": [800000.0, 800000.0, 800000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "液压作动负载滑台",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 15.0,
+        "centerOfMass": { "x": 0.0, "y": 200.0, "z": 0.0 },
+        "inertia": [35000.0, 35000.0, 35000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "伺服电机旋转负载盘",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 6.0,
+        "centerOfMass": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "inertia": [12000.0, 12000.0, 24000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "EMA直线推杆负载",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 8.0,
+        "centerOfMass": { "x": -300.0, "y": 150.0, "z": 0.0 },
+        "inertia": [15000.0, 15000.0, 15000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 5,
+        "name": "PID力矩伺服摆臂",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 3.5,
+        "centerOfMass": { "x": 0.0, "y": -120.0, "z": 0.0 },
+        "inertia": [18000.0, 4000.0, 18000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "液压滑台竖直导轨副",
+        "jointType": "Translational",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": { "x": 0.0, "y": 200.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 1.0, "z": 0.0 }
+      },
+      {
+        "id": 2,
+        "name": "电机负载旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": { "x": 300.0, "y": 0.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      },
+      {
+        "id": 3,
+        "name": "EMA推杆导轨副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "origin": { "x": -300.0, "y": 150.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 1.0, "z": 0.0 }
+      },
+      {
+        "id": 4,
+        "name": "PID摆臂旋转铰链",
+        "jointType": "Revolute",
+        "actionBodyId": 5,
+        "baseBodyId": 1,
+        "origin": { "x": 0.0, "y": -120.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 0.0, "z": 1.0 }
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "PID摆臂力矩执行器",
+        "driveType": "JointDrive",
+        "targetJointId": 4,
+        "motionType": "Rotation",
+        "controlMode": "Torque",
+        "expression": "0.0",
+        "effortLimit": 25000.0,
+        "powerLimit": 800.0
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "PID摆臂转角反馈传感器",
+        "sensorType": "DriveActuation",
+        "targetDriveId": 1,
+        "variable": "Coordinate",
+        "componentMode": "Magnitude"
+      }
+    ],
+    "controlInputs": [
+      {
+        "id": 1,
+        "name": "摆臂目标转角阶跃曲线",
+        "inputType": "CustomCurve",
+        "timeStart": 0.0,
+        "timeEnd": 2.0,
+        "curvePoints": [
+          [0.0, 0.0],
+          [0.3, 30.0],
+          [1.2, 30.0],
+          [1.6, 0.0],
+          [2.0, 0.0]
+        ]
+      }
+    ],
+    "controllers": [
+      {
+        "id": 1,
+        "name": "摆臂位置闭环PID控制器",
+        "controllerType": "PID",
+        "enabled": true,
+        "targetDriveId": 1,
+        "feedbackType": "Position",
+        "targetValue": 30.0,
+        "targetInputId": 1,
+        "feedbackSource": "DriveDof",
+        "feedbackSensorId": -1,
+        "feedbackSign": 1.0,
+        "kp": 450.0,
+        "ki": 40.0,
+        "kd": 35.0,
+        "outputLimit": 25000.0
+      }
+    ],
+    "hydraulicFluid": {
+      "bulkModulus": 1400.0,
+      "density": 860.0,
+      "kinematicViscosity": 46.0,
+      "supplyPressure": 21.0,
+      "tankPressure": 0.1,
+      "vaporPressure": 0.02
+    },
+    "hydraulicNodes": [
+      { "id": 1, "name": "油箱节点T", "nodeType": "Tank", "pressureMPa": 0.1 },
+      { "id": 2, "name": "泵出口高压容腔P", "nodeType": "Chamber", "volumeMl": 180.0, "initialPressureMPa": 12.0 },
+      { "id": 3, "name": "作动缸A腔容腔", "nodeType": "Chamber", "volumeMl": 90.0, "initialPressureMPa": 2.0 },
+      { "id": 4, "name": "作动缸B腔容腔", "nodeType": "Chamber", "volumeMl": 90.0, "initialPressureMPa": 2.0 }
+    ],
+    "hydraulicComponents": [
+      {
+        "id": 1,
+        "name": "定量柱塞泵",
+        "componentType": "Pump",
+        "suctionNodeId": 1,
+        "deliveryNodeId": 2,
+        "displacementCcRev": 25.0,
+        "speedExpression": "1500.0",
+        "volumetricEfficiency": 0.95,
+        "mechanicalEfficiency": 0.90,
+        "ratedPressureMPa": 21.0
+      },
+      {
+        "id": 2,
+        "name": "系统安全溢流阀",
+        "componentType": "ReliefValve",
+        "inletNodeId": 2,
+        "outletNodeId": 1,
+        "crackingPressureMPa": 18.0,
+        "pressureOverrideMPa": 1.5,
+        "ratedFlowLpm": 60.0
+      },
+      {
+        "id": 3,
+        "name": "高压蓄能器",
+        "componentType": "Accumulator",
+        "targetNodeId": 2,
+        "prechargePressureMPa": 8.0,
+        "gasVolumeL": 1.5,
+        "polytropicGamma": 1.4
+      },
+      {
+        "id": 4,
+        "name": "四通电液伺服阀",
+        "componentType": "ServoValve",
+        "portPNodeId": 2,
+        "portTNodeId": 1,
+        "portANodeId": 3,
+        "portBNodeId": 4,
+        "ratedFlowLpm": 40.0,
+        "ratedPressureDropMPa": 3.5,
+        "centerMode": "ClosedCenter",
+        "responseTimeMs": 12.0,
+        "underlap": 0.02,
+        "commandExpression": "0.4 * sin(3.14159 * t)"
+      }
+    ],
+    "hydraulicCylinders": [
+      {
+        "id": 1,
+        "name": "主液压作动缸",
+        "enabled": true,
+        "mountMode": "Joint",
+        "targetJointId": 1,
+        "pistonDiameter": 63.0,
+        "rodDiameter": 36.0,
+        "stroke": 300.0,
+        "initialStroke": 150.0,
+        "deadVolumeA": 50000.0,
+        "deadVolumeB": 50000.0,
+        "viscousFriction": 1.5,
+        "internalLeakage": 0.01,
+        "supplyMode": "ExternalCircuit",
+        "portANodeId": 3,
+        "portBNodeId": 4,
+        "ratedFlowLpm": 40.0,
+        "ratedPressureDrop": 3.5,
+        "initialPressureA": 2.0,
+        "initialPressureB": 2.0
+      }
+    ],
+    "powerSupplies": [
+      {
+        "id": 1,
+        "name": "270V直流航空母线",
+        "enabled": true,
+        "nominalVoltage": 270.0,
+        "internalResistance": 0.05,
+        "capacitanceMf": 4.7,
+        "maxCurrent": 120.0,
+        "chopperVoltage": 310.0,
+        "chopperResistance": 8.0
+      }
+    ],
+    "inverters": [
+      {
+        "id": 1,
+        "name": "电机伺服逆变器",
+        "enabled": true,
+        "supplyId": 1,
+        "nominalBusVoltage": 270.0,
+        "controlMode": "SpeedClosedLoop",
+        "efficiency": 0.96,
+        "maxCurrent": 60.0,
+        "kpPosition": 8.0,
+        "kpSpeed": 0.30,
+        "kiSpeed": 2.5,
+        "kpCurrent": 5.0,
+        "commandExpression": "300.0"
+      }
+    ],
+    "electricMotors": [
+      {
+        "id": 1,
+        "name": "永磁同步旋转电机",
+        "enabled": true,
+        "targetJointId": 2,
+        "resistance": 0.45,
+        "inductanceMh": 3.0,
+        "torqueConstant": 0.85,
+        "backEmfConstant": 0.85,
+        "gearRatio": 4.0,
+        "gearEfficiency": 0.96,
+        "viscousDamping": 10.0,
+        "busVoltage": 270.0,
+        "maxCurrent": 60.0,
+        "controlMode": "ExternalInverter",
+        "inverterId": 1
+      }
+    ],
+    "emaActuators": [
+      {
+        "id": 1,
+        "name": "滚珠丝杠机电作动器EMA",
+        "enabled": true,
+        "mountMode": "Joint",
+        "targetJointId": 3,
+        "stroke": 260.0,
+        "initialStroke": 130.0,
+        "screwLead": 10.0,
+        "gearRatio": 2.5,
+        "mechanicalEfficiency": 0.90,
+        "resistance": 0.40,
+        "inductanceMh": 2.5,
+        "torqueConstant": 0.65,
+        "backEmfConstant": 0.65,
+        "busVoltage": 270.0,
+        "maxCurrent": 45.0,
+        "viscousFriction": 2.5,
+        "controlMode": "PositionServo",
+        "inverterId": -1,
+        "kpPosition": 12.0,
+        "kpSpeed": 0.35,
+        "kiSpeed": 2.0,
+        "kpCurrent": 5.0,
+        "commandExpression": "130.0 + 40.0 * sin(3.14159 * t)"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "机电液耦合闭环联合动力学",
+        "analysisType": "Dynamic",
+        "endTime": 2.0,
+        "stepSize": 0.002,
+        "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "hydraulicSteadyInit": true,
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "液压缸推力 (N)",
+            "sourceType": "hydraulicCylinders",
+            "sourceId": 1,
+            "variable": "Force",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "泵出口油压 (MPa)",
+            "sourceType": "hydraulicNodes",
+            "sourceId": 2,
+            "variable": "Pressure",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "电机相电流 (A)",
+            "sourceType": "electricMotors",
+            "sourceId": 1,
+            "variable": "Current",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          },
+          {
+            "id": 4,
+            "name": "EMA推杆位移 (mm)",
+            "sourceType": "bodies",
+            "sourceId": 4,
+            "variable": "Displacement",
+            "component": 1,
+            "color": "#FF7F0E",
+            "visible": true
+          }
+        ]
+      }
+    ],
+    "designOptimization": {
+      "variables": [
+        {
+          "id": 1,
+          "name": "PID比例增益kp",
+          "kind": "ControllerGain",
+          "collection": "controllers",
+          "entityId": 1,
+          "fieldPath": "kp",
+          "unit": "N·mm/°",
+          "lowerBound": 100.0,
+          "initialValue": 450.0,
+          "upperBound": 1200.0,
+          "enabled": true
+        }
+      ],
+      "config": {
+        "scenarioId": 1,
+        "doeMethod": "LHS",
+        "doeSampleCount": 8,
+        "algorithm": "NelderMead",
+        "maxIterations": 40,
+        "functionTolerance": 1e-4,
+        "warmStartFromDoe": true
+      }
+    }
+  }
+}

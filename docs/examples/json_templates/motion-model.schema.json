@@ -1,0 +1,1371 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://mxsim.motion/schemas/motion-model.v1.schema.json",
+  "title": "MxSim.Motion 运动数据模型规范 (formatVersion 1)",
+  "description": "MxSim.Motion 多体动力学、刚柔耦合与机电液一体化开放 JSON 接口规范。默认工程单位制：长度 mm、质量 kg、时间 s、角度 °、力 N、力矩 N·mm、转动惯量 kg·mm²、弹性模量/压力 MPa、密度 kg/mm³（液压油密度 kg/m³）、流量 L/min、电压 V、电流 A、功率 W。",
+  "type": "object",
+  "required": ["motionData"],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema 路径（如 ./motion-model.schema.json），用于编辑器自动补全与校验，导入时自动忽略。"
+    },
+    "formatVersion": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "运动数据格式版本号，当前固定为 1。"
+    },
+    "exportTime": {
+      "type": "string",
+      "description": "导出时间戳（ISO-8601 字符串，可选）。"
+    },
+    "description": {
+      "type": "string",
+      "description": "算例说明与备注（可选元数据，导入时安全忽略）。"
+    },
+    "geometryExchange": {
+      "type": "object",
+      "description": "CAD 装配几何交换与部件绑定表（用于关联外部 STEP 文件并建立 partId 与 bodyId 映射）。",
+      "properties": {
+        "version": { "type": "integer", "const": 1, "default": 1 },
+        "stepFile": { "type": "string", "description": "关联 STEP 几何文件的相对路径（推荐相对于本 JSON 目录）或绝对路径。" },
+        "sourceCadHint": { "type": "string", "description": "源 CAD 文件路径提示（可选）。" },
+        "parts": {
+          "type": "array",
+          "description": "STEP 装配中各部件的编号与名称清单。",
+          "items": {
+            "type": "object",
+            "required": ["partId", "name"],
+            "properties": {
+              "partId": { "type": "integer", "minimum": 1, "description": "几何部件 ID（从 1 开始）。" },
+              "name": { "type": "string", "description": "几何部件名称。" },
+              "occurrence": { "type": "string", "description": "装配实例名或层级路径。" }
+            }
+          }
+        },
+        "bindings": {
+          "type": "array",
+          "description": "运动体 ID 与几何部件 ID 列表的绑定关系。",
+          "items": {
+            "type": "object",
+            "required": ["bodyId", "partIds"],
+            "properties": {
+              "bodyId": { "type": "integer", "minimum": 0, "description": "运动体 ID。" },
+              "partIds": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "绑定的几何部件 ID 列表。" }
+            }
+          }
+        }
+      }
+    },
+    "clearanceInspection": {
+      "$ref": "#/definitions/ClearanceInspection",
+      "description": "全行程干涉与间隙校核默认配置（也可置于 motionData.clearanceInspection）。"
+    },
+    "motionData": {
+      "type": "object",
+      "description": "多体动力学与机电液实体主容器。",
+      "additionalProperties": true,
+      "properties": {
+        "materials": {
+          "type": "array",
+          "description": "各向同性线弹性材料库（供柔性体与运动体继承使用）。",
+          "items": { "$ref": "#/definitions/Material" }
+        },
+        "bodies": {
+          "type": "array",
+          "description": "刚体 / 运动体定义集合。",
+          "items": { "$ref": "#/definitions/Body" }
+        },
+        "joints": {
+          "type": "array",
+          "description": "运动副与几何约束集合（支持限位与摩擦）。",
+          "items": { "$ref": "#/definitions/Joint" }
+        },
+        "couplings": {
+          "type": "array",
+          "description": "运动副比例耦合集合（齿轮、齿轮齿条、线缆/皮带）。",
+          "items": { "$ref": "#/definitions/Coupling" }
+        },
+        "drives": {
+          "type": "array",
+          "description": "运动副驱动集合（位移/速度/力/力矩，支持表达式与查表）。",
+          "items": { "$ref": "#/definitions/Drive" }
+        },
+        "bodyDrives": {
+          "type": "array",
+          "description": "空间运动体 6-DOF / 单轴驱动集合。",
+          "items": { "$ref": "#/definitions/BodyDrive" }
+        },
+        "markers": {
+          "type": "array",
+          "description": "附着于运动体或大地的标记点（用于轨迹追踪、拉索/软限位端点及优化目标）。",
+          "items": { "$ref": "#/definitions/Marker" }
+        },
+        "springs": {
+          "type": "array",
+          "description": "拉压/扭转/体点弹簧阻尼器集合（支持速度硬化曲线）。",
+          "items": { "$ref": "#/definitions/Spring" }
+        },
+        "vectorForces": {
+          "type": "array",
+          "description": "单体矢量力/力矩与 6-DOF 衬套（Bushing）集合（与其余 4 类力元共用 ID 空间）。",
+          "items": { "$ref": "#/definitions/VectorForce" }
+        },
+        "scalarForces": {
+          "type": "array",
+          "description": "两点标量力集合（支持相对速度/行程查表与状态公式）。",
+          "items": { "$ref": "#/definitions/ScalarForce" }
+        },
+        "scalarTorques": {
+          "type": "array",
+          "description": "两点标量力矩集合。",
+          "items": { "$ref": "#/definitions/ScalarTorque" }
+        },
+        "threePointForces": {
+          "type": "array",
+          "description": "三点定向作用力集合。",
+          "items": { "$ref": "#/definitions/ThreePointForce" }
+        },
+        "threePointTorques": {
+          "type": "array",
+          "description": "三点定向作用力矩集合。",
+          "items": { "$ref": "#/definitions/ThreePointTorque" }
+        },
+        "tensionCables": {
+          "type": "array",
+          "description": "仅受拉非线性拉索/牵引绳集合。",
+          "items": { "$ref": "#/definitions/TensionCable" }
+        },
+        "softStops": {
+          "type": "array",
+          "description": "单向行程软限位/缓冲止挡集合。",
+          "items": { "$ref": "#/definitions/SoftStop" }
+        },
+        "contacts": {
+          "type": "array",
+          "description": "三维几何接触与解析接触集合（支持非线性力-穿透及恢复系数-冲击速度曲线）。",
+          "items": { "$ref": "#/definitions/Contact" }
+        },
+        "autoFlexBodies": {
+          "type": "array",
+          "description": "自动四面体剖分与模态缩减柔性体集合（支持 SharedBody 与 Independent 接口模式）。",
+          "items": { "$ref": "#/definitions/AutoFlexBody" }
+        },
+        "importedMnfBodies": {
+          "type": "array",
+          "description": "外部导入模态中性文件（*.mnf）柔性体集合。",
+          "items": { "$ref": "#/definitions/ImportedMnfBody" }
+        },
+        "sensors": {
+          "type": "array",
+          "description": "位移/速度/加速度/关节反力/驱动输出/距离/角度传感器集合。",
+          "items": { "$ref": "#/definitions/Sensor" }
+        },
+        "controllers": {
+          "type": "array",
+          "description": "闭环 PID 控制器集合。",
+          "items": { "$ref": "#/definitions/Controller" }
+        },
+        "controlInputs": {
+          "type": "array",
+          "description": "控制目标参考信号集合（常值/多项式/自定义曲线）。",
+          "items": { "$ref": "#/definitions/ControlInput" }
+        },
+        "hydraulicFluid": {
+          "$ref": "#/definitions/HydraulicFluid",
+          "description": "全局液压油液物性及油源/油箱基准压力。"
+        },
+        "hydraulicNodes": {
+          "type": "array",
+          "description": "液压回路压力节点集合（油箱/恒压源/容腔）。",
+          "items": { "$ref": "#/definitions/HydraulicNode" }
+        },
+        "hydraulicComponents": {
+          "type": "array",
+          "description": "液压回路元件集合（泵/流量源/方向阀/伺服阀/溢流阀/减压阀/顺序阀/单向阀/节流阀/管路/过滤器/蓄能器/执行器接口）。",
+          "items": { "$ref": "#/definitions/HydraulicComponent" }
+        },
+        "hydraulicCylinders": {
+          "type": "array",
+          "description": "液压作动缸集合。",
+          "items": { "$ref": "#/definitions/HydraulicCylinder" }
+        },
+        "hydraulicMotors": {
+          "type": "array",
+          "description": "液压马达集合。",
+          "items": { "$ref": "#/definitions/HydraulicMotor" }
+        },
+        "powerSupplies": {
+          "type": "array",
+          "description": "直流母线电源与制动斩波器集合。",
+          "items": { "$ref": "#/definitions/PowerSupply" }
+        },
+        "inverters": {
+          "type": "array",
+          "description": "逆变器/伺服驱动器集合。",
+          "items": { "$ref": "#/definitions/Inverter" }
+        },
+        "electricMotors": {
+          "type": "array",
+          "description": "旋转伺服电机集合。",
+          "items": { "$ref": "#/definitions/ElectricMotor" }
+        },
+        "ehaActuators": {
+          "type": "array",
+          "description": "电动静液作动器（EHA）集合。",
+          "items": { "$ref": "#/definitions/EhaActuator" }
+        },
+        "emaActuators": {
+          "type": "array",
+          "description": "机电作动器（EMA）集合。",
+          "items": { "$ref": "#/definitions/EmaActuator" }
+        },
+        "electroImports": {
+          "type": "array",
+          "description": "外部一维机电液/FMU 联合仿真导入配置集合。",
+          "items": { "$ref": "#/definitions/ElectroImport" }
+        },
+        "electroExports": {
+          "type": "array",
+          "description": "外部联合仿真端口导出配置集合。",
+          "items": { "$ref": "#/definitions/ElectroExport" }
+        },
+        "hydraulics": {
+          "type": "array",
+          "description": "外部液压模型联合接口配置集合。",
+          "items": { "$ref": "#/definitions/LegacyHydraulicInterface" }
+        },
+        "rlTasks": {
+          "type": "array",
+          "description": "强化学习训练任务配置集合。",
+          "items": { "$ref": "#/definitions/RlTask" }
+        },
+        "scenarios": {
+          "type": "array",
+          "description": "求解方案集合（动力学/静力平衡/预载动力学/准静态及预设结果曲线）。",
+          "items": { "$ref": "#/definitions/Scenario" }
+        },
+        "designOptimization": {
+          "$ref": "#/definitions/DesignOptimization",
+          "description": "参数化 DOE、灵敏度分析与多目标减振/轨迹/传动角设计寻优配置。"
+        },
+        "clearanceInspection": {
+          "$ref": "#/definitions/ClearanceInspection",
+          "description": "全行程干涉与间隙校核默认配置。"
+        }
+      }
+    }
+  },
+  "definitions": {
+    "Vec3": {
+      "type": "object",
+      "required": ["x", "y", "z"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" }
+      }
+    },
+    "Quat": {
+      "type": "object",
+      "required": ["w", "x", "y", "z"],
+      "properties": {
+        "w": { "type": "number", "default": 1.0 },
+        "x": { "type": "number", "default": 0.0 },
+        "y": { "type": "number", "default": 0.0 },
+        "z": { "type": "number", "default": 0.0 }
+      }
+    },
+    "ColorRgba": {
+      "type": "object",
+      "properties": {
+        "r": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "g": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "b": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "a": { "type": "integer", "minimum": 0, "maximum": 255, "default": 255 }
+      }
+    },
+    "PiecewiseCurve1D": {
+      "type": "object",
+      "description": "一维非线性本构曲线（支持查表插值与解析表达式）。",
+      "properties": {
+        "mode": { "type": "string", "enum": ["None", "Table", "Expression"], "default": "None", "description": "曲线模式：None=禁用，Table=分段线性查表，Expression=公式求值。" },
+        "useAbsInput": { "type": "boolean", "default": false, "description": "是否对输入自变量取绝对值后再查表/求值。" },
+        "extrapolation": { "type": "string", "enum": ["Clamp", "Linear"], "default": "Clamp", "description": "表外延拓策略：Clamp=端点钳位，Linear=线性外推。" },
+        "xs": { "type": "array", "items": { "type": "number" }, "description": "自变量采样点（mode=Table 时须严格递增且不少于 2 点）。" },
+        "ys": { "type": "array", "items": { "type": "number" }, "description": "因变量采样点（长度与 xs 相同）。" },
+        "expression": { "type": "string", "default": "", "description": "解析公式字符串（支持 t, x/d/stroke, v/v_rel/v_comp, curve_v(x), curve_d(x), clamp, pos, exp 等）。" }
+      }
+    },
+    "SpringVelocityCurveLaw": {
+      "type": "object",
+      "description": "弹簧速度硬化/非线性刚度阻尼本构（挂于 springs[].velocityCurve）。",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "unilateralCompressionOnly": { "type": "boolean", "default": false, "description": "是否仅在压缩方向生效（单向缓冲）。" },
+        "dampingCurveIsForce": { "type": "boolean", "default": false, "description": "false=阻尼系数曲线 c(v)（再乘以速度），true=直接阻尼力/力矩曲线 Fd(v)。" },
+        "stiffnessCurve": { "$ref": "#/definitions/PiecewiseCurve1D", "description": "刚度随速度变化曲线 k(|v|)（N/mm 或 N·mm/°）。" },
+        "dampingCurve": { "$ref": "#/definitions/PiecewiseCurve1D", "description": "阻尼系数或阻尼力随速度变化曲线。" }
+      }
+    },
+    "ForceVelocityCurveLaw": {
+      "type": "object",
+      "description": "力元相对速度/行程查表与状态公式本构（挂于 scalarForces/threePointForces/vectorForces[].velocityCurve）。",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "polarity": { "type": "string", "enum": ["RepulsionPositive", "TensionPositive"], "default": "RepulsionPositive", "description": "正力方向约定：RepulsionPositive=排斥/撑开为正，TensionPositive=拉近为正。" },
+        "includeBaseMagnitude": { "type": "boolean", "default": false, "description": "是否叠加实体基础 magnitude 常值。" },
+        "gapCurveUsesStroke": { "type": "boolean", "default": false, "description": "true=loadVsGapCurve 自变量为压缩行程 stroke=d0-d，false=当前间距 d。" },
+        "refBodyId": { "type": "integer", "default": -1, "description": "仅 vectorForces 使用：参考运动体 ID（-1 表示大地）。" },
+        "loadVsRelVelCurve": { "$ref": "#/definitions/PiecewiseCurve1D", "description": "力-相对接近速度曲线 curve_v(v_rel)（N vs mm/s）。" },
+        "loadVsGapCurve": { "$ref": "#/definitions/PiecewiseCurve1D", "description": "力-行程/间距曲线 curve_d(stroke 或 d)（N vs mm）。" },
+        "stateFormula": { "type": "string", "default": "", "description": "复合状态公式（可引用 stroke, v_rel, v_comp, g_i, curve_d(stroke), curve_v(v_rel) 等）。" }
+      }
+    },
+    "ContactVelocityCurveLaw": {
+      "type": "object",
+      "description": "三维接触非线性法向刚度、阻尼与恢复系数本构（挂于 contacts[].contactCurve）。",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "latchImpactSpeedPerBounce": { "type": "boolean", "default": true, "description": "单次碰撞周期内是否锁存峰值冲击初速度 v_imp。" },
+        "stiffnessMode": {
+          "type": "string",
+          "enum": ["BaseConstant", "StiffnessVsImpactSpeed", "ForceVsPenetration"],
+          "default": "StiffnessVsImpactSpeed",
+          "description": "法向弹性模式：BaseConstant=常刚度，StiffnessVsImpactSpeed=刚度随冲击速度变化，ForceVsPenetration=非线性力-穿透曲线 F(δ)。"
+        },
+        "dampingMode": {
+          "type": "string",
+          "enum": ["BaseConstant", "DampingCoeffVsSpeed", "DampingForceVsSpeed", "RestitutionVsSpeed"],
+          "default": "DampingCoeffVsSpeed",
+          "description": "法向阻尼模式：BaseConstant / DampingCoeffVsSpeed / DampingForceVsSpeed / RestitutionVsSpeed（精确恢复系数 e(v_imp)∈(0,1]）。"
+        },
+        "stiffnessCurve": { "$ref": "#/definitions/PiecewiseCurve1D" },
+        "dampingCurve": { "$ref": "#/definitions/PiecewiseCurve1D" }
+      }
+    },
+    "Material": {
+      "type": "object",
+      "required": ["youngModulus", "poissonRatio", "density"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "youngModulus": { "type": "number", "exclusiveMinimum": 0, "description": "弹性模量 E (MPa，1 MPa = 1 N/mm²)。" },
+        "poissonRatio": { "type": "number", "exclusiveMinimum": -1, "exclusiveMaximum": 0.5, "description": "泊松比 ν。" },
+        "density": { "type": "number", "exclusiveMinimum": 0, "description": "密度 ρ (kg/mm³，例如钢为 7.85e-6，铝合金为 2.81e-6)。" }
+      }
+    },
+    "Body": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "isFixed": { "type": "boolean", "default": false, "description": "true 表示固定机架/大地基座。" },
+        "isCustomMassProps": { "type": "boolean", "default": false, "description": "true 表示采用自定义质量、质心与惯量张量，不从几何自动重算。" },
+        "geoEntityIds": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "description": "绑定的几何部件 ID 列表（手写 JSON 可省略而仅填 geoEntityNames）。" },
+        "geoEntityNames": { "type": "array", "items": { "type": "string" }, "description": "绑定的几何部件名称列表（优先按名匹配 STEP 部件）。" },
+        "assemblyGroup": { "type": "string", "description": "装配分组标签（可选）。" },
+        "inheritedMaterial": { "type": "string", "description": "关联材料名（可选）。" },
+        "densityKgMm3": { "type": "number", "exclusiveMinimum": 0, "description": "当 isCustomMassProps=false 时的材料密度 (kg/mm³)。" },
+        "mass": { "type": "number", "minimum": 0, "default": 0, "description": "质量 (kg)。" },
+        "centerOfMass": { "$ref": "#/definitions/Vec3", "description": "初始质心全局坐标 (mm)。" },
+        "inertia": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "type": "number" },
+          "description": "惯量 6 分量 [Ixx, Iyy, Izz, Ixy, Ixz, Iyz] (kg·mm²)。"
+        },
+        "inertiaConvention": {
+          "type": "string",
+          "enum": ["auto", "tensor", "products"],
+          "default": "auto",
+          "description": "非对角惯量符号约定：tensor=标准惯量张量分量（Ixy=-∫xy dm），products=惯性积（+∫xy dm），auto=自动推断。"
+        },
+        "initialVelocity": { "$ref": "#/definitions/Vec3", "description": "初始质心线速度 (mm/s)。" },
+        "initialAngularVelocity": { "$ref": "#/definitions/Vec3", "description": "初始角速度 (°/s)。" }
+      }
+    },
+    "Joint": {
+      "type": "object",
+      "required": ["id", "name", "jointType", "actionBodyId", "baseBodyId", "origin"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "jointType": {
+          "type": "string",
+          "enum": [
+            "Revolute", "Translational", "Cylindrical", "Spherical", "Fixed",
+            "Universal", "Hooke", "Screw", "Planar",
+            "PointLine", "PointPlane", "Parallel", "Perpendicular", "Direction", "ConstantVelocity",
+            "PointOnCurve", "PointOnSurface", "CurveOnCurve"
+          ],
+          "description": "运动副类型。"
+        },
+        "actionBodyId": { "type": "integer", "minimum": -1, "description": "作用体 ID（-1 表示大地）。" },
+        "baseBodyId": { "type": "integer", "minimum": -1, "description": "基体 ID（-1 表示大地）。" },
+        "origin": { "$ref": "#/definitions/Vec3", "description": "运动副原点全局坐标 (mm)。" },
+        "axis": { "$ref": "#/definitions/Vec3", "description": "主轴方向向量（非零）。" },
+        "actionSpin": { "$ref": "#/definitions/Vec3", "description": "万向节作用侧自旋轴。" },
+        "actionPin": { "$ref": "#/definitions/Vec3", "description": "万向节作用侧销轴。" },
+        "baseSpin": { "$ref": "#/definitions/Vec3", "description": "万向节基体侧自旋轴。" },
+        "basePin": { "$ref": "#/definitions/Vec3", "description": "万向节基体侧销轴。" },
+        "actionVector": { "$ref": "#/definitions/Vec3", "description": "垂直/等速副作用侧参考向量。" },
+        "baseVector": { "$ref": "#/definitions/Vec3", "description": "垂直/等速副基体侧参考向量。" },
+        "lead": { "type": "number", "description": "螺旋副（Screw）导程 (mm/rev)。" },
+        "surfaceFaceIds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "点在面上副（PointOnSurface）几何面 ID 列表。" },
+        "curveEdgeIds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "点在曲线上副（PointOnCurve）几何边 ID 列表。" },
+        "curveIEdgeIds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "曲线-曲线副作用侧几何边 ID 列表。" },
+        "curveJEdgeIds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "曲线-曲线副基体侧几何边 ID 列表。" },
+        "allowSliding": { "type": "boolean", "default": false, "description": "曲线-曲线副是否允许相对滑动。" },
+        "friction": {
+          "type": "object",
+          "description": "运动副干摩擦与粘性阻尼配置。",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "staticCoefficient": { "type": "number", "minimum": 0, "default": 0.3 },
+            "kineticCoefficient": { "type": "number", "minimum": 0, "default": 0.1 },
+            "viscousCoefficient": { "type": "number", "minimum": 0, "default": 0, "description": "粘性阻尼系数 (N·s/mm 或 N·mm·s/rad)。" },
+            "effectiveRadius": { "type": "number", "minimum": 0, "default": 0, "description": "旋转副摩擦等效半径 (mm)。" }
+          }
+        },
+        "limit": {
+          "type": "object",
+          "description": "旋转副（单位 °、N·mm/°、N·mm·s/°）或移动副（单位 mm、N/mm、N·s/mm）行程限位。",
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "lowerEnabled": { "type": "boolean", "default": false },
+            "upperEnabled": { "type": "boolean", "default": false },
+            "lowerValue": { "type": "number" },
+            "upperValue": { "type": "number" },
+            "penaltyOnly": { "type": "boolean", "default": true, "description": "true=纯软惩罚限位（兼容稀疏线性求解器），false=硬单边限位（需 PSOR 等投影求解器）。" },
+            "lowerCushion": { "type": "number", "minimum": 0, "default": 0 },
+            "upperCushion": { "type": "number", "minimum": 0, "default": 0 },
+            "lowerStiffness": { "type": "number", "minimum": 0, "default": 0 },
+            "upperStiffness": { "type": "number", "minimum": 0, "default": 0 },
+            "lowerDamping": { "type": "number", "minimum": 0, "default": 0 },
+            "upperDamping": { "type": "number", "minimum": 0, "default": 0 }
+          }
+        },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "Coupling": {
+      "type": "object",
+      "required": ["id", "name", "couplingType", "firstJointId", "secondJointId"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "couplingType": { "type": "string", "enum": ["Gear", "GearRack", "Cable"] },
+        "firstJointId": { "type": "integer", "minimum": 0 },
+        "secondJointId": { "type": "integer", "minimum": 0 },
+        "gearRatio": { "type": "number", "default": 1.0, "description": "齿轮副传动比。" },
+        "toothCount1": { "type": "integer", "minimum": 0, "default": 20 },
+        "toothCount2": { "type": "integer", "minimum": 0, "default": 20 },
+        "pitchRadius1": { "type": "number", "minimum": 0, "default": 100.0, "description": "齿轮 1 分度圆半径 (mm)。" },
+        "pitchRadius2": { "type": "number", "minimum": 0, "default": 100.0, "description": "齿轮 2 分度圆半径 (mm)。" },
+        "radius": { "type": "number", "minimum": 0, "default": 1.0, "description": "齿轮齿条小齿轮分度圆半径 (mm)。" },
+        "ratio": { "type": "number", "default": 1.0, "description": "线缆/皮带比例系数。" },
+        "reverse": { "type": "boolean", "default": false, "description": "线缆反向标志。" },
+        "pressureAngleDeg": { "type": "number", "exclusiveMinimum": -85, "exclusiveMaximum": 85, "default": 0, "description": "压力角 (°)。" },
+        "helixAngleDeg": { "type": "number", "exclusiveMinimum": -85, "exclusiveMaximum": 85, "default": 0, "description": "螺旋角 (°)。" },
+        "phaseDeg": { "type": "number", "default": 0, "description": "初始相位角 (°)。" },
+        "checkPhase": { "type": "boolean", "default": false }
+      }
+    },
+    "Drive": {
+      "type": "object",
+      "required": ["id", "name", "targetJointId", "motionType", "controlMode"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "driveType": { "type": "string", "enum": ["JointDrive"], "default": "JointDrive" },
+        "targetType": { "type": "string", "enum": ["Joint", "Body"], "default": "Joint" },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "motionType": { "type": "string", "enum": ["Rotation", "Translation"], "default": "Translation" },
+        "controlMode": { "type": "string", "enum": ["Position", "Velocity", "Force", "Torque"], "default": "Position" },
+        "expression": { "type": "string", "default": "0", "description": "时间函数表达式（自变量 t 为秒；单位分别为 °、°/s、mm、mm/s、N、N·mm）。" },
+        "driveTableX": { "type": "array", "items": { "type": "number" }, "description": "查表驱动时间点数组 (s)，非空时优先于 expression。" },
+        "driveTableY": { "type": "array", "items": { "type": "number" }, "description": "查表驱动目标值数组（与 driveTableX 等长）。" },
+        "effortLimit": { "type": "number", "minimum": 0, "default": 0, "description": "力/力矩驱动输出限幅 (N 或 N·mm，0 表示不限幅)。" },
+        "powerLimit": { "type": "number", "minimum": 0, "default": 0, "description": "功率上限 (W，0 表示不限)。" },
+        "noLoadSpeed": { "type": "number", "minimum": 0, "default": 0, "description": "空载极限速度 (mm/s 或 °/s，需配合 effortLimit>0)。" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "BodyDrive": {
+      "type": "object",
+      "required": ["id", "name", "bodyDriveMode", "targetBodyId", "origin", "channels"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "bodyDriveMode": { "type": "string", "enum": ["LinearPosition", "LinearSpeed", "RotationAngle", "RotationSpeed", "Pose"] },
+        "targetBodyId": { "type": "integer", "minimum": 0 },
+        "referenceBodyId": { "type": "integer", "minimum": -1, "default": -1 },
+        "origin": { "$ref": "#/definitions/Vec3" },
+        "guide": { "type": "boolean", "default": true },
+        "axis": { "$ref": "#/definitions/Vec3" },
+        "frameAngles": { "$ref": "#/definitions/Vec3", "description": "Pose 模式的局部参考系欧拉角 (°)。" },
+        "channels": {
+          "type": "object",
+          "description": "非 Pose 模式仅含键 X；Pose 模式可含键 X/Y/Z/A/B/C。",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "expression": { "type": "string" },
+              "driveTableX": { "type": "array", "items": { "type": "number" } },
+              "driveTableY": { "type": "array", "items": { "type": "number" } }
+            }
+          }
+        }
+      }
+    },
+    "Marker": {
+      "type": "object",
+      "required": ["id", "name", "bodyId", "localPosition"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "bodyId": { "type": "integer", "minimum": -1, "description": "所属运动体 ID（-1 表示大地）。" },
+        "localPosition": { "$ref": "#/definitions/Vec3", "description": "初始参考坐标 (mm)。" },
+        "localRotation": { "$ref": "#/definitions/Quat" },
+        "color": { "$ref": "#/definitions/ColorRgba" },
+        "size": { "type": "number", "minimum": 0, "default": 5.0, "description": "显示尺寸 (mm)。" },
+        "visible": { "type": "boolean", "default": true }
+      }
+    },
+    "Spring": {
+      "type": "object",
+      "required": ["id", "name", "springType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "springType": { "type": "string", "enum": ["Translational", "Torsional", "BodyPoint"] },
+        "jointId": { "type": "integer", "minimum": -1, "description": "Translational/Torsional 弹簧挂载的运动副 ID。" },
+        "bodyIId": { "type": "integer", "minimum": -1, "description": "BodyPoint 弹簧 I 端运动体 ID（-1 表示大地）。" },
+        "bodyJId": { "type": "integer", "minimum": -1, "description": "BodyPoint 弹簧 J 端运动体 ID（-1 表示大地）。" },
+        "localI": { "$ref": "#/definitions/Vec3", "description": "BodyPoint 弹簧 I 端初始位置 (mm)。" },
+        "localJ": { "$ref": "#/definitions/Vec3", "description": "BodyPoint 弹簧 J 端初始位置 (mm)。" },
+        "localRotI": { "$ref": "#/definitions/Quat" },
+        "localRotJ": { "$ref": "#/definitions/Quat" },
+        "stiffness": { "type": "number", "minimum": 0, "default": 0, "description": "刚度 (N/mm 或 N·mm/°)。" },
+        "dampingEnabled": { "type": "boolean", "default": true },
+        "damping": { "type": "number", "minimum": 0, "default": 0, "description": "阻尼 (N·s/mm 或 N·mm·s/°)。" },
+        "preload": { "type": "number", "default": 0, "description": "预紧力/预紧力矩 (N 或 N·mm)。" },
+        "freeValue": { "type": "number", "minimum": 0, "default": 0, "description": "自由长度/角度 (mm 或 °)。" },
+        "installValue": { "type": "number", "minimum": 0, "default": 0, "description": "安装长度/角度 (mm 或 °)。" },
+        "springDirectionMode": { "type": "string", "enum": ["Bidirectional"], "default": "Bidirectional" },
+        "dampingDirectionMode": { "type": "string", "enum": ["Bidirectional"], "default": "Bidirectional" },
+        "forceFunction": { "type": "string", "default": "" },
+        "dampingFunction": { "type": "string", "default": "" },
+        "tableX": { "type": "array", "items": { "type": "number" } },
+        "tableY": { "type": "array", "items": { "type": "number" } },
+        "velocityCurve": { "$ref": "#/definitions/SpringVelocityCurveLaw" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "VectorForce": {
+      "type": "object",
+      "required": ["id", "name", "loadType", "bodyId"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "loadType": { "type": "string", "enum": ["Force", "Torque", "Bushing"] },
+        "bodyId": { "type": "integer", "minimum": -1 },
+        "baseBodyId": { "type": "integer", "minimum": -1, "description": "仅 Bushing 使用：基体 ID（-1 表示大地）。" },
+        "actionPoint": { "$ref": "#/definitions/Vec3", "description": "作用点全局坐标 (mm)。" },
+        "direction": { "$ref": "#/definitions/Vec3", "description": "力/力矩方向向量。" },
+        "directionMode": { "type": "string", "enum": ["GlobalFixed", "BodyFixed"], "default": "GlobalFixed" },
+        "magnitudeMode": { "type": "string", "enum": ["Constant", "Expression"], "default": "Constant" },
+        "magnitude": { "type": "number", "default": 0, "description": "常值幅值 (N 或 N·mm)。" },
+        "expression": { "type": "string", "default": "" },
+        "stiffness": { "type": "array", "minItems": 6, "maxItems": 6, "items": { "type": "number", "minimum": 0 }, "description": "Bushing 6 自由度刚度 [Kx,Ky,Kz(N/mm), Ktx,Kty,Ktz(N·mm/rad)]。" },
+        "damping": { "type": "array", "minItems": 6, "maxItems": 6, "items": { "type": "number", "minimum": 0 }, "description": "Bushing 6 自由度阻尼 [Cx,Cy,Cz(N·s/mm), Ctx,Cty,Ctz(N·mm·s/rad)]。" },
+        "applyOffset": { "type": "boolean", "default": false },
+        "offset": { "$ref": "#/definitions/Vec3" },
+        "preloadForce": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+        "preloadTorque": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+        "velocityCurve": { "$ref": "#/definitions/ForceVelocityCurveLaw" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "ScalarForce": {
+      "type": "object",
+      "required": ["id", "name", "bodyIId", "bodyJId", "localI", "localJ"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3", "description": "作用端初始位置 (mm)。" },
+        "localJ": { "$ref": "#/definitions/Vec3", "description": "反作用端初始位置 (mm)。" },
+        "directionMode": { "type": "integer", "enum": [0, 1, 2, 3], "default": 0, "description": "0=沿两点连线，1=全局固定方向，2=随体 I，3=随体 J。" },
+        "fixedDirection": { "$ref": "#/definitions/Vec3" },
+        "magnitude": { "type": "number", "default": 0, "description": "力幅值 (N)。" },
+        "forceFunction": { "type": "string", "default": "" },
+        "actionOnly": { "type": "boolean", "default": false },
+        "velocityCurve": { "$ref": "#/definitions/ForceVelocityCurveLaw" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "ScalarTorque": {
+      "type": "object",
+      "required": ["id", "name", "bodyIId", "bodyJId", "localI", "localJ"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "localJ": { "$ref": "#/definitions/Vec3" },
+        "axisMode": { "type": "integer", "enum": [0, 1, 2, 3], "default": 0 },
+        "fixedAxis": { "$ref": "#/definitions/Vec3" },
+        "magnitude": { "type": "number", "default": 0, "description": "力矩幅值 (N·mm)。" },
+        "torqueFunction": { "type": "string", "default": "" },
+        "actionOnly": { "type": "boolean", "default": false },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "ThreePointForce": {
+      "type": "object",
+      "required": ["id", "name", "bodyIId", "targetBodyId", "originBodyId", "localI", "localTarget", "localOrigin"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "targetBodyId": { "type": "integer", "minimum": -1 },
+        "localTarget": { "$ref": "#/definitions/Vec3" },
+        "originBodyId": { "type": "integer", "minimum": -1 },
+        "localOrigin": { "$ref": "#/definitions/Vec3" },
+        "magnitude": { "type": "number", "default": 0, "description": "力幅值 (N)。" },
+        "forceFunction": { "type": "string", "default": "" },
+        "velocityCurve": { "$ref": "#/definitions/ForceVelocityCurveLaw" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "ThreePointTorque": {
+      "type": "object",
+      "required": ["id", "name", "bodyIId", "targetBodyId", "originBodyId", "localI", "localTarget", "localOrigin"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "targetBodyId": { "type": "integer", "minimum": -1 },
+        "localTarget": { "$ref": "#/definitions/Vec3" },
+        "originBodyId": { "type": "integer", "minimum": -1 },
+        "localOrigin": { "$ref": "#/definitions/Vec3" },
+        "magnitude": { "type": "number", "default": 0, "description": "力矩幅值 (N·mm)。" },
+        "torqueFunction": { "type": "string", "default": "" },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "TensionCable": {
+      "type": "object",
+      "required": ["id", "name", "freeLength", "stiffness"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "markerIId": { "type": "integer", "minimum": 0 },
+        "markerJId": { "type": "integer", "minimum": 0 },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "localJ": { "$ref": "#/definitions/Vec3" },
+        "freeLength": { "type": "number", "exclusiveMinimum": 0, "description": "拉索松弛临界原长 (mm)。" },
+        "stiffness": { "type": "number", "exclusiveMinimum": 0, "description": "抗拉刚度 (N/mm)。" },
+        "damping": { "type": "number", "minimum": 0, "default": 0, "description": "拉紧阻尼 (N·s/mm)。" },
+        "engagementWidth": { "type": "number", "minimum": 0, "default": 0, "description": "平滑拉紧过渡区宽度 (mm)。" }
+      }
+    },
+    "SoftStop": {
+      "type": "object",
+      "required": ["id", "name", "direction", "directionMode", "side", "stopPosition"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "markerIId": { "type": "integer", "minimum": 0 },
+        "markerJId": { "type": "integer", "minimum": 0 },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "localJ": { "$ref": "#/definitions/Vec3" },
+        "direction": { "$ref": "#/definitions/Vec3", "description": "限位投影方向（非零）。" },
+        "directionMode": { "type": "integer", "enum": [1, 2, 3], "default": 1, "description": "1=全局固定，2=随体 I，3=随体 J。" },
+        "side": { "type": "integer", "enum": [-1, 1], "default": 1, "description": "1=上限阻挡，-1=下限阻挡。" },
+        "stopPosition": { "type": "number", "description": "限位触发坐标阈值 (mm)。" },
+        "stiffness": { "type": "number", "exclusiveMinimum": 0, "default": 100, "description": "止挡刚度 (N/mm)。" },
+        "exponent": { "type": "number", "minimum": 1.0, "default": 1.5, "description": "接触力指数。" },
+        "damping": { "type": "number", "minimum": 0, "default": 1.0, "description": "止挡阻尼 (N·s/mm)。" },
+        "dampingDepth": { "type": "number", "minimum": 0, "default": 0.1, "description": "阻尼满载过渡穿透深度 (mm)。" },
+        "hasTable": { "type": "boolean", "default": false },
+        "tableX": { "type": "array", "items": { "type": "number", "minimum": 0 } },
+        "tableY": { "type": "array", "items": { "type": "number", "minimum": 0 } }
+      }
+    },
+    "AnalyticShape": {
+      "type": "object",
+      "required": ["kind", "center"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["Sphere", "Box"] },
+        "center": { "$ref": "#/definitions/Vec3", "description": "初始球心/盒心全局坐标 (mm)。" },
+        "radius": { "type": "number", "exclusiveMinimum": 0, "description": "Sphere 半径 (mm)。" },
+        "size": { "$ref": "#/definitions/Vec3", "description": "Box 全尺寸 [Lx, Ly, Lz] (mm)。" }
+      }
+    },
+    "Contact": {
+      "type": "object",
+      "required": ["id", "name", "actionBodyId", "baseBodyId"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "contactType": { "type": "string", "enum": ["CADContact", "FacetContact"], "default": "CADContact" },
+        "actionBodyId": { "type": "integer", "minimum": 0 },
+        "baseBodyId": { "type": "integer", "minimum": 0 },
+        "geometryMode": { "type": "string", "enum": ["Auto", "ExactMesh", "ConvexHull"], "default": "Auto", "description": "碰撞几何模式：Auto=自动凸分解/分层棱柱，ExactMesh=精确三角网格，ConvexHull=凸包。" },
+        "stiffness": { "type": "number", "minimum": 0, "default": 100000, "description": "接触法向刚度 (N/mm)。" },
+        "forceExponent": { "type": "number", "minimum": 0, "default": 1.5, "description": "接触力非线性指数。" },
+        "materialDamping": { "type": "number", "minimum": 0, "default": 0.05, "description": "接触法向阻尼系数 (N·s/mm)。" },
+        "penetrationDepth": { "type": "number", "minimum": 0, "default": 0.1, "description": "阻尼饱和穿透深度 (mm)。" },
+        "restitution": { "type": "number", "minimum": 0, "maximum": 1, "description": "参考恢复系数（0~1，可选）。" },
+        "materialPreset": { "type": "string", "description": "接触材料预设名（可选）。" },
+        "frictionEnabled": { "type": "boolean", "default": false },
+        "staticFriction": { "type": "number", "minimum": 0, "default": 0.3 },
+        "dynamicFriction": { "type": "number", "minimum": 0, "default": 0.2 },
+        "contactCurve": { "$ref": "#/definitions/ContactVelocityCurveLaw" },
+        "analyticContact": {
+          "type": "object",
+          "description": "规则球/盒解析接触几何定义（优先于网格接触）。",
+          "required": ["actionShape", "baseShape"],
+          "properties": {
+            "actionShape": { "$ref": "#/definitions/AnalyticShape" },
+            "baseShape": { "$ref": "#/definitions/AnalyticShape" },
+            "tangentialStiffness": { "type": "number", "minimum": 0, "default": 50 },
+            "normalDampingRate": { "type": "number", "minimum": 0, "default": 20 },
+            "tangentialDampingRate": { "type": "number", "minimum": 0, "default": 20 },
+            "collisionMargin": { "type": "number", "minimum": 0, "default": 1.0 }
+          }
+        },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "AutoFlexBody": {
+      "type": "object",
+      "required": ["id", "name", "targetBodyId"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "targetBodyId": { "type": "integer", "minimum": 0 },
+        "interfaceMode": { "type": "string", "enum": ["SharedBody", "Independent"], "default": "SharedBody", "description": "SharedBody=共用参考体缩减，Independent=各运动副独立接口缩减（支持静定/超静定传力变形）。" },
+        "modalAnalysisMode": { "type": "string", "enum": ["NormalModes", "ResidualVector"], "default": "NormalModes", "description": "NormalModes=常规模态，ResidualVector=附加载荷残余矢量模态。" },
+        "materialId": { "type": "integer", "default": -1 },
+        "material": { "$ref": "#/definitions/Material", "description": "内嵌材料定义（导入时自动注册到材料库）。" },
+        "elementSize": { "type": "number", "exclusiveMinimum": 0, "default": 10.0, "description": "自动四面体网格目标单元尺寸 (mm)。" },
+        "meshType": { "type": "integer", "enum": [0, 1], "default": 0, "description": "0=线性四面体，1=二次单元。" },
+        "modeCount": { "type": "integer", "minimum": 1, "default": 10, "description": "提取弹性模态阶数。" },
+        "freqCutoff": { "type": "number", "minimum": 0, "default": 0, "description": "截止频率 (Hz，0 表示不限)。" },
+        "connectionType": { "type": "integer", "enum": [0, 1, 2], "default": 0, "description": "0=RBE2，1=RBE3，2=Weld。" },
+        "connectionRadius": { "type": "number", "minimum": 0, "default": 0, "description": "接口影响半径 (mm；推荐填 0 表示自动最近邻节点耦合)。" },
+        "interfaceDofs": { "type": "integer", "minimum": 1, "maximum": 63, "default": 63 },
+        "interfaceJointGroups": { "type": "array", "items": { "type": "array", "items": { "type": "integer", "minimum": 0 } }, "description": "Independent 模式下的运动副接口分组（可选）。" },
+        "dampingType": { "type": "integer", "enum": [0, 1, 2], "default": 1, "description": "0=无阻尼，1=模态阻尼，2=瑞利阻尼。" },
+        "modalDampingRatio": { "type": "number", "minimum": 0, "default": 0.02 },
+        "rayleighMass": { "type": "number", "minimum": 0, "default": 0, "description": "瑞利质量比例系数 α (1/s)。" },
+        "rayleighStiffness": { "type": "number", "minimum": 0, "default": 0, "description": "瑞利刚度比例系数 β (s)。" },
+        "outputModeShapes": { "type": "boolean", "default": true },
+        "outputStressStrain": { "type": "boolean", "default": true },
+        "meshFile": { "type": "string", "description": "外部四面体体网格文件（*.vol）路径（可选）。" }
+      }
+    },
+    "ImportedMnfBody": {
+      "type": "object",
+      "required": ["id", "name", "targetBodyId", "mnfFile"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "targetBodyId": { "type": "integer", "minimum": 0 },
+        "mnfFile": { "type": "string", "description": "外部模态中性文件（*.mnf）相对或绝对路径。" },
+        "referenceTranslationMm": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" }, "default": [0, 0, 0], "description": "MNF 参考原点平移 [x, y, z] (mm)。" },
+        "referenceEuler321Deg": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" }, "default": [0, 0, 0], "description": "MNF 参考系 Z-Y-X 欧拉角 [rz, ry, rx] (°)。" },
+        "jointBindings": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "description": "运动副 ID 字符串到 MNF 接口节点号映射，例如 {\"2\": 1001}。" },
+        "quadraticInvariants": { "type": "boolean", "default": false },
+        "useCustomModalDamping": { "type": "boolean", "default": true },
+        "modalDampingRatio": { "type": "number", "minimum": 0, "default": 0.02 },
+        "rayleighMass": { "type": "number", "minimum": 0 },
+        "rayleighStiffness": { "type": "number", "minimum": 0 }
+      }
+    },
+    "SensorPointRef": {
+      "type": "object",
+      "required": ["bodyId", "localPos"],
+      "properties": {
+        "bodyId": { "type": "integer", "minimum": -1 },
+        "localPos": { "$ref": "#/definitions/Vec3" }
+      }
+    },
+    "Sensor": {
+      "type": "object",
+      "required": ["id", "name", "sensorType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "sensorType": { "type": "string", "enum": ["BodyDisplacement", "BodyVelocity", "BodyAcceleration", "JointReaction", "DriveActuation", "Distance", "Angle"] },
+        "coordSystem": { "type": "string", "enum": ["GlobalFixed", "BodyFixed"], "default": "GlobalFixed" },
+        "referenceBodyId": { "type": "integer", "minimum": -1, "default": -1 },
+        "componentMode": { "type": "string", "enum": ["X", "Y", "Z", "Magnitude", "All"], "default": "X" },
+        "targetBodyId": { "type": "integer", "minimum": 0 },
+        "referencePoint": { "$ref": "#/definitions/Vec3" },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "targetDriveId": { "type": "integer", "minimum": 0 },
+        "variable": {
+          "type": "string",
+          "enum": [
+            "Position", "Velocity", "Acceleration", "AngularVelocity", "AngularAcceleration", "Rotation",
+            "ReactionForce", "ReactionTorque",
+            "ActuationForce", "ActuationTorque", "ImposedValue", "ImposedSpeed", "ImposedAcc",
+            "Coordinate", "Rate", "CoordinateAcceleration",
+            "Distance", "RelVelocity", "RelAcceleration"
+          ]
+        },
+        "pointA": { "$ref": "#/definitions/SensorPointRef" },
+        "pointB": { "$ref": "#/definitions/SensorPointRef" },
+        "axisBodyId": { "type": "integer", "minimum": -1 },
+        "axisDirection": { "$ref": "#/definitions/Vec3" },
+        "bodyAId": { "type": "integer", "minimum": -1 },
+        "bodyBId": { "type": "integer", "minimum": -1 },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    },
+    "Controller": {
+      "type": "object",
+      "required": ["id", "name", "controllerType", "targetDriveId"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "controllerType": { "type": "string", "enum": ["PID"], "default": "PID" },
+        "enabled": { "type": "boolean", "default": true },
+        "targetDriveId": { "type": "integer", "minimum": 0 },
+        "feedbackType": { "type": "string", "enum": ["Position", "Velocity"], "default": "Position" },
+        "targetValue": { "type": "number", "default": 0 },
+        "targetInputId": { "type": "integer", "minimum": -1, "default": -1 },
+        "feedbackSource": { "type": "string", "enum": ["DriveDof", "Sensor"], "default": "DriveDof" },
+        "feedbackSensorId": { "type": "integer", "minimum": -1, "default": -1 },
+        "feedbackSign": { "type": "number", "default": 1.0 },
+        "kp": { "type": "number", "default": 1.0 },
+        "ki": { "type": "number", "default": 0.0 },
+        "kd": { "type": "number", "default": 0.0 },
+        "outputLimit": { "type": "number", "minimum": 0, "default": 0.0 }
+      }
+    },
+    "ControlInput": {
+      "type": "object",
+      "required": ["id", "name", "inputType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "inputType": { "type": "string", "enum": ["Constant", "Linear", "Quadratic", "Cubic", "CustomCurve"] },
+        "timeStart": { "type": "number", "default": 0.0, "description": "起始时间 (s)。" },
+        "timeEnd": { "type": "number", "default": 1.0, "description": "结束时间 (s)。" },
+        "polyCoeffs": { "type": "array", "items": { "type": "number" }, "description": "多项式系数 [c0, c1, c2, c3]。" },
+        "curvePoints": {
+          "type": "array",
+          "description": "CustomCurve 模式的 [time_s, value] 二元组数组（时间严格递增）。",
+          "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+        }
+      }
+    },
+    "HydraulicFluid": {
+      "type": "object",
+      "properties": {
+        "bulkModulus": { "type": "number", "exclusiveMinimum": 0, "default": 1400, "description": "油液体积弹性模量 (MPa)。" },
+        "density": { "type": "number", "exclusiveMinimum": 0, "default": 860, "description": "油液密度 (kg/m³)。" },
+        "kinematicViscosity": { "type": "number", "exclusiveMinimum": 0, "default": 46, "description": "运动粘度 (mm²/s)。" },
+        "supplyPressure": { "type": "number", "minimum": 0, "default": 21, "description": "默认供油压力 (MPa)。" },
+        "tankPressure": { "type": "number", "minimum": 0, "default": 0.1, "description": "默认油箱压力 (MPa)。" },
+        "vaporPressure": { "type": "number", "minimum": 0, "default": 0.02, "description": "饱和蒸汽压 (MPa)。" }
+      }
+    },
+    "HydraulicNode": {
+      "type": "object",
+      "required": ["id", "name", "nodeType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "nodeType": { "type": "string", "enum": ["Tank", "PressureSource", "Chamber"] },
+        "pressureMPa": { "type": "number", "minimum": 0, "default": 0.1 },
+        "pressureExpression": { "type": "string" },
+        "pressureTableX": { "type": "array", "items": { "type": "number" } },
+        "pressureTableY": { "type": "array", "items": { "type": "number" } },
+        "volumeMl": { "type": "number", "exclusiveMinimum": 0, "default": 100, "description": "容腔体积 (mL)。" },
+        "initialPressureMPa": { "type": "number", "minimum": 0, "default": 1.0 }
+      }
+    },
+    "HydraulicComponent": {
+      "type": "object",
+      "required": ["id", "name", "componentType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "componentType": {
+          "type": "string",
+          "enum": [
+            "Pump", "FlowSource", "DirectionalValve", "ServoValve",
+            "ReliefValve", "PressureReducingValve", "SequenceValve",
+            "CheckValve", "ThrottleValve", "Pipe", "Filter", "Accumulator", "PortConnection"
+          ]
+        },
+        "suctionNodeId": { "type": "integer", "minimum": -1 },
+        "deliveryNodeId": { "type": "integer", "minimum": -1 },
+        "portPNodeId": { "type": "integer", "minimum": -1 },
+        "portTNodeId": { "type": "integer", "minimum": -1 },
+        "portANodeId": { "type": "integer", "minimum": -1 },
+        "portBNodeId": { "type": "integer", "minimum": -1 },
+        "inletNodeId": { "type": "integer", "minimum": -1 },
+        "outletNodeId": { "type": "integer", "minimum": -1 },
+        "targetNodeId": { "type": "integer", "minimum": -1 },
+        "displacementCcRev": { "type": "number", "exclusiveMinimum": 0 },
+        "speedExpression": { "type": "string" },
+        "volumetricEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "mechanicalEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "ratedPressureMPa": { "type": "number", "exclusiveMinimum": 0 },
+        "flowExpression": { "type": "string" },
+        "ratedFlowLpm": { "type": "number", "exclusiveMinimum": 0 },
+        "ratedPressureDropMPa": { "type": "number", "exclusiveMinimum": 0 },
+        "centerMode": { "type": "string", "enum": ["ClosedCenter", "TandemUnload", "FloatAB"] },
+        "responseTimeMs": { "type": "number", "minimum": 0 },
+        "underlap": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "commandExpression": { "type": "string" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } },
+        "crackingPressureMPa": { "type": "number", "minimum": 0 },
+        "pressureOverrideMPa": { "type": "number", "exclusiveMinimum": 0 },
+        "regulatedPressureMPa": { "type": "number", "minimum": 0 },
+        "sequencePressureMPa": { "type": "number", "minimum": 0 },
+        "pressureBandMPa": { "type": "number", "exclusiveMinimum": 0 },
+        "lengthMm": { "type": "number", "exclusiveMinimum": 0 },
+        "diameterMm": { "type": "number", "exclusiveMinimum": 0 },
+        "localLossCoeff": { "type": "number", "minimum": 0 },
+        "cleanPressureDropMPa": { "type": "number", "exclusiveMinimum": 0 },
+        "foulingFactor": { "type": "number", "minimum": 1.0 },
+        "prechargePressureMPa": { "type": "number", "exclusiveMinimum": 0 },
+        "gasVolumeL": { "type": "number", "exclusiveMinimum": 0 },
+        "polytropicGamma": { "type": "number", "minimum": 1.0, "maximum": 2.0 },
+        "actuatorType": { "type": "string", "enum": ["Cylinder", "Motor"] },
+        "actuatorId": { "type": "integer", "minimum": 0 },
+        "actuatorPort": { "type": "string", "enum": ["A", "B"] },
+        "conductanceLpm": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "HydraulicCylinder": {
+      "type": "object",
+      "required": ["id", "name", "mountMode", "pistonDiameter", "rodDiameter", "stroke", "initialStroke", "supplyMode"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "mountMode": { "type": "string", "enum": ["Points", "Joint"] },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "localJ": { "$ref": "#/definitions/Vec3" },
+        "pistonDiameter": { "type": "number", "exclusiveMinimum": 0, "description": "缸径 (mm)。" },
+        "rodDiameter": { "type": "number", "minimum": 0, "description": "活塞杆径 (mm，须小于缸径)。" },
+        "stroke": { "type": "number", "exclusiveMinimum": 0, "description": "总行程 (mm)。" },
+        "initialStroke": { "type": "number", "minimum": 0, "description": "初始伸出行程 (mm)。" },
+        "deadVolumeA": { "type": "number", "exclusiveMinimum": 0, "default": 50000, "description": "无杆腔死区体积 (mm³)。" },
+        "deadVolumeB": { "type": "number", "exclusiveMinimum": 0, "default": 50000, "description": "有杆腔死区体积 (mm³)。" },
+        "viscousFriction": { "type": "number", "minimum": 0, "default": 1.0 },
+        "internalLeakage": { "type": "number", "minimum": 0, "default": 0 },
+        "supplyMode": { "type": "string", "enum": ["DirectionalValve", "FlowCommand", "ClosedPort", "ExternalCircuit"] },
+        "portANodeId": { "type": "integer", "minimum": -1, "default": -1 },
+        "portBNodeId": { "type": "integer", "minimum": -1, "default": -1 },
+        "ratedFlowLpm": { "type": "number", "exclusiveMinimum": 0, "default": 40 },
+        "ratedPressureDrop": { "type": "number", "exclusiveMinimum": 0, "default": 3.5 },
+        "initialPressureA": { "type": "number", "minimum": 0, "default": 1.0 },
+        "initialPressureB": { "type": "number", "minimum": 0, "default": 1.0 },
+        "commandExpression": { "type": "string", "default": "0" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "HydraulicMotor": {
+      "type": "object",
+      "required": ["id", "name", "targetJointId", "displacementCcRev", "supplyMode"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "displacementCcRev": { "type": "number", "exclusiveMinimum": 0, "description": "排量 (cc/rev)。" },
+        "mechanicalEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.95 },
+        "chamberVolumeA": { "type": "number", "exclusiveMinimum": 0, "default": 50000 },
+        "chamberVolumeB": { "type": "number", "exclusiveMinimum": 0, "default": 50000 },
+        "viscousDamping": { "type": "number", "minimum": 0, "default": 100 },
+        "internalLeakage": { "type": "number", "minimum": 0, "default": 0 },
+        "supplyMode": { "type": "string", "enum": ["DirectionalValve", "FlowCommand", "ClosedPort", "ExternalCircuit"] },
+        "portANodeId": { "type": "integer", "minimum": -1, "default": -1 },
+        "portBNodeId": { "type": "integer", "minimum": -1, "default": -1 },
+        "ratedFlowLpm": { "type": "number", "exclusiveMinimum": 0, "default": 40 },
+        "ratedPressureDrop": { "type": "number", "exclusiveMinimum": 0, "default": 3.5 },
+        "initialPressureA": { "type": "number", "minimum": 0, "default": 1.0 },
+        "initialPressureB": { "type": "number", "minimum": 0, "default": 1.0 },
+        "commandExpression": { "type": "string", "default": "0" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "PowerSupply": {
+      "type": "object",
+      "required": ["id", "name", "nominalVoltage", "internalResistance", "capacitanceMf", "maxCurrent"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "nominalVoltage": { "type": "number", "exclusiveMinimum": 0, "default": 270, "description": "标称母线电压 (V)。" },
+        "voltageExpression": { "type": "string" },
+        "voltageTableX": { "type": "array", "items": { "type": "number" } },
+        "voltageTableY": { "type": "array", "items": { "type": "number" } },
+        "internalResistance": { "type": "number", "exclusiveMinimum": 0, "default": 0.05, "description": "电源内阻 (Ω)。" },
+        "capacitanceMf": { "type": "number", "exclusiveMinimum": 0, "default": 4.7, "description": "直流母线支撑电容 (mF)。" },
+        "maxCurrent": { "type": "number", "exclusiveMinimum": 0, "default": 120, "description": "最大输出电流 (A)。" },
+        "chopperVoltage": { "type": "number", "minimum": 0, "default": 310, "description": "制动斩波导通电压 (V，0=禁用)。" },
+        "chopperResistance": { "type": "number", "exclusiveMinimum": 0, "default": 8.0, "description": "卸荷电阻 (Ω)。" }
+      }
+    },
+    "Inverter": {
+      "type": "object",
+      "required": ["id", "name", "nominalBusVoltage", "controlMode", "efficiency", "maxCurrent"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "supplyId": { "type": "integer", "minimum": -1, "default": -1 },
+        "nominalBusVoltage": { "type": "number", "exclusiveMinimum": 0, "default": 270 },
+        "controlMode": { "type": "string", "enum": ["DutyCommand", "CurrentClosedLoop", "SpeedClosedLoop", "PositionClosedLoop"] },
+        "efficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.96 },
+        "maxCurrent": { "type": "number", "exclusiveMinimum": 0, "default": 60 },
+        "kpPosition": { "type": "number", "minimum": 0, "default": 8.0 },
+        "kpSpeed": { "type": "number", "minimum": 0, "default": 0.30 },
+        "kiSpeed": { "type": "number", "minimum": 0, "default": 2.5 },
+        "kpCurrent": { "type": "number", "minimum": 0, "default": 5.0 },
+        "commandExpression": { "type": "string", "default": "0" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "ElectricMotor": {
+      "type": "object",
+      "required": ["id", "name", "targetJointId", "resistance", "inductanceMh", "torqueConstant", "backEmfConstant", "gearRatio", "controlMode"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "resistance": { "type": "number", "exclusiveMinimum": 0, "description": "绕组电阻 (Ω)。" },
+        "inductanceMh": { "type": "number", "minimum": 0, "description": "绕组电感 (mH)。" },
+        "torqueConstant": { "type": "number", "exclusiveMinimum": 0, "description": "转矩常数 Kt (N·m/A)。" },
+        "backEmfConstant": { "type": "number", "exclusiveMinimum": 0, "description": "反电势常数 Ke (V·s/rad)。" },
+        "gearRatio": { "type": "number", "description": "减速比（非零）。" },
+        "gearEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.96 },
+        "viscousDamping": { "type": "number", "minimum": 0, "default": 10 },
+        "busVoltage": { "type": "number", "exclusiveMinimum": 0, "default": 48 },
+        "maxCurrent": { "type": "number", "exclusiveMinimum": 0, "default": 60 },
+        "controlMode": { "type": "string", "enum": ["SpeedClosedLoop", "PositionClosedLoop", "CurrentClosedLoop", "VoltageCommand", "ExternalInverter"] },
+        "inverterId": { "type": "integer", "minimum": -1, "default": -1 },
+        "kpPosition": { "type": "number", "minimum": 0, "default": 8.0 },
+        "kpSpeed": { "type": "number", "minimum": 0, "default": 0.25 },
+        "kiSpeed": { "type": "number", "minimum": 0, "default": 2.5 },
+        "kpCurrent": { "type": "number", "minimum": 0, "default": 6.0 },
+        "commandExpression": { "type": "string", "default": "0" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "EhaActuator": {
+      "type": "object",
+      "required": ["id", "name", "mountMode", "stroke", "initialStroke", "pistonDiameter", "rodDiameter", "pumpDisplacementCcRev", "resistance", "torqueConstant", "backEmfConstant", "controlMode"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "mountMode": { "type": "string", "enum": ["Points", "Joint"] },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "localJ": { "$ref": "#/definitions/Vec3" },
+        "stroke": { "type": "number", "exclusiveMinimum": 0 },
+        "initialStroke": { "type": "number", "minimum": 0 },
+        "pistonDiameter": { "type": "number", "exclusiveMinimum": 0 },
+        "rodDiameter": { "type": "number", "minimum": 0 },
+        "deadVolume": { "type": "number", "exclusiveMinimum": 0, "default": 50000 },
+        "pumpDisplacementCcRev": { "type": "number", "exclusiveMinimum": 0 },
+        "boostPressureMPa": { "type": "number", "minimum": 0, "default": 1.5 },
+        "maxReliefPressureMPa": { "type": "number", "exclusiveMinimum": 0, "default": 28 },
+        "internalLeakage": { "type": "number", "minimum": 0, "default": 0.02 },
+        "pumpEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.92 },
+        "resistance": { "type": "number", "exclusiveMinimum": 0, "default": 0.35 },
+        "torqueConstant": { "type": "number", "exclusiveMinimum": 0, "default": 0.55 },
+        "backEmfConstant": { "type": "number", "exclusiveMinimum": 0, "default": 0.55 },
+        "rotorInertia": { "type": "number", "exclusiveMinimum": 0, "default": 800 },
+        "busVoltage": { "type": "number", "exclusiveMinimum": 0, "default": 270 },
+        "maxCurrent": { "type": "number", "exclusiveMinimum": 0, "default": 55 },
+        "viscousFriction": { "type": "number", "minimum": 0, "default": 3.0 },
+        "controlMode": { "type": "string", "enum": ["PositionServo", "SpeedCommand", "VoltageCommand", "ExternalInverter"] },
+        "inverterId": { "type": "integer", "minimum": -1, "default": -1 },
+        "kpPosition": { "type": "number", "minimum": 0, "default": 60 },
+        "kpSpeed": { "type": "number", "minimum": 0, "default": 0.25 },
+        "kiSpeed": { "type": "number", "minimum": 0, "default": 3.0 },
+        "commandExpression": { "type": "string", "default": "0" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "EmaActuator": {
+      "type": "object",
+      "required": ["id", "name", "mountMode", "stroke", "initialStroke", "screwLead", "gearRatio", "resistance", "torqueConstant", "backEmfConstant", "controlMode"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "mountMode": { "type": "string", "enum": ["Points", "Joint"] },
+        "targetJointId": { "type": "integer", "minimum": 0 },
+        "bodyIId": { "type": "integer", "minimum": -1 },
+        "bodyJId": { "type": "integer", "minimum": -1 },
+        "localI": { "$ref": "#/definitions/Vec3" },
+        "localJ": { "$ref": "#/definitions/Vec3" },
+        "stroke": { "type": "number", "exclusiveMinimum": 0 },
+        "initialStroke": { "type": "number", "minimum": 0 },
+        "screwLead": { "type": "number", "exclusiveMinimum": 0, "description": "滚珠丝杠导程 (mm/rev)。" },
+        "gearRatio": { "type": "number", "exclusiveMinimum": 0 },
+        "mechanicalEfficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.90 },
+        "resistance": { "type": "number", "exclusiveMinimum": 0, "default": 0.40 },
+        "inductanceMh": { "type": "number", "minimum": 0, "default": 2.5 },
+        "torqueConstant": { "type": "number", "exclusiveMinimum": 0, "default": 0.65 },
+        "backEmfConstant": { "type": "number", "exclusiveMinimum": 0, "default": 0.65 },
+        "busVoltage": { "type": "number", "exclusiveMinimum": 0, "default": 270 },
+        "maxCurrent": { "type": "number", "exclusiveMinimum": 0, "default": 45 },
+        "viscousFriction": { "type": "number", "minimum": 0, "default": 2.5 },
+        "controlMode": { "type": "string", "enum": ["PositionServo", "VelocityServo", "VoltageCommand", "ExternalInverter"] },
+        "inverterId": { "type": "integer", "minimum": -1, "default": -1 },
+        "kpPosition": { "type": "number", "minimum": 0, "default": 12 },
+        "kpSpeed": { "type": "number", "minimum": 0, "default": 0.35 },
+        "kiSpeed": { "type": "number", "minimum": 0, "default": 2.0 },
+        "kpCurrent": { "type": "number", "minimum": 0, "default": 5.0 },
+        "commandExpression": { "type": "string", "default": "0" },
+        "commandTableX": { "type": "array", "items": { "type": "number" } },
+        "commandTableY": { "type": "array", "items": { "type": "number" } }
+      }
+    },
+    "ElectroImport": {
+      "type": "object",
+      "required": ["id", "name", "coSimType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "enabled": { "type": "boolean", "default": true },
+        "autoSyncToSolver": { "type": "boolean", "default": true },
+        "coSimType": { "type": "string", "enum": ["Mechatronics", "Simulink", "FMU", "Custom"] },
+        "platform": { "type": "string" },
+        "modelFile": { "type": "string" },
+        "headerFile": { "type": "string" },
+        "inputPorts": { "type": "array", "items": { "type": "object", "properties": { "portName": { "type": "string" }, "motionPort": { "type": "string" } } } },
+        "outputPorts": { "type": "array", "items": { "type": "object", "properties": { "portName": { "type": "string" }, "motionPort": { "type": "string" } } } },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "valueType": { "type": "string" },
+              "defaultValue": {},
+              "currentValue": {},
+              "unit": { "type": "string" },
+              "targetBinding": { "type": "string" }
+            }
+          }
+        },
+        "parameterOverrides": { "type": "object" }
+      }
+    },
+    "ElectroExport": {
+      "type": "object",
+      "required": ["id", "name", "exportType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "exportType": { "type": "string", "enum": ["PortList", "Signal"] },
+        "portListFile": { "type": "string" },
+        "inputPorts": { "type": "array", "items": { "type": "object" } },
+        "outputPorts": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "LegacyHydraulicInterface": {
+      "type": "object",
+      "required": ["id", "name", "hydraulicType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "hydraulicType": { "type": "string", "enum": ["ValveControl", "PumpControl", "Custom"] },
+        "modelFile": { "type": "string" },
+        "fluidDensity": { "type": "number" },
+        "fluidViscosity": { "type": "number" },
+        "bulkModulus": { "type": "number" },
+        "ports": { "type": "array", "items": { "type": "object" } },
+        "pipes": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "RlTask": {
+      "type": "object",
+      "required": ["id", "name", "algorithm", "environmentType"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "algorithm": { "type": "string", "enum": ["PPO", "SAC", "DDPG", "TD3", "A3C"] },
+        "environmentType": { "type": "string", "enum": ["Motion", "Trajectory", "Force", "Hybrid"] },
+        "stateSpace": { "type": "array", "items": { "type": "string" } },
+        "actionSpace": { "type": "array", "items": { "type": "string" } },
+        "hiddenLayers": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
+        "learningRate": { "type": "number", "exclusiveMinimum": 0 },
+        "discountFactor": { "type": "number", "minimum": 0, "maximum": 1 },
+        "maxEpisodes": { "type": "integer", "minimum": 1 },
+        "maxSteps": { "type": "integer", "minimum": 1 },
+        "datasetPath": { "type": "string" },
+        "modelSavePath": { "type": "string" }
+      }
+    },
+    "CurveRequest": {
+      "type": "object",
+      "required": ["sourceType", "sourceId", "variable"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "requestId": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "requestName": { "type": "string" },
+        "sourceType": {
+          "type": "string",
+          "description": "结果源类型（支持集合键如 bodies/joints/springs/scalarForces/contacts/sensors/hydraulicCylinders/electricMotors 及 FlexStrainGauge）。"
+        },
+        "sourceId": { "type": "integer", "minimum": 0 },
+        "sourceName": { "type": "string" },
+        "variable": { "type": "string", "description": "通道变量名（如 Position/Displacement/Velocity/Magnitude/NormalForce/Penetration/VonMisesStress 等）。" },
+        "component": {
+          "oneOf": [
+            { "type": "integer", "minimum": -2 },
+            { "type": "string", "enum": ["X", "Y", "Z", "Magnitude"] }
+          ],
+          "description": "分量索引（0=X, 1=Y, 2=Z, 3=幅值；FlexStrainGauge 时 -1=全场热点节点，≥0=外部节点号）。"
+        },
+        "color": {
+          "oneOf": [
+            { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$" },
+            { "$ref": "#/definitions/ColorRgba" }
+          ]
+        },
+        "visible": { "type": "boolean", "default": true }
+      }
+    },
+    "Scenario": {
+      "type": "object",
+      "required": ["id", "name", "endTime", "stepSize"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string" },
+        "analysisType": { "type": "string", "enum": ["Dynamic", "Static", "PreloadedDynamics", "QuasiStatic"], "default": "Dynamic" },
+        "endTime": { "type": "number", "exclusiveMinimum": 0, "description": "求解终止时间 (s)。" },
+        "stepSize": { "type": "number", "exclusiveMinimum": 0, "description": "输出时间步长 (s)。" },
+        "gravity": { "$ref": "#/definitions/Vec3", "description": "重力加速度矢量 (mm/s²，例如 {x:0, y:-9810, z:0} 或 {x:0, y:0, z:-9810})。" },
+        "usePreset": { "type": "boolean", "default": true },
+        "presetMode": { "type": "string", "enum": ["FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"], "default": "FAST" },
+        "integratorType": {
+          "type": "string",
+          "enum": [
+            "EULER_IMPLICIT_LINEARIZED", "EULER_IMPLICIT_PROJECTED", "EULER_IMPLICIT",
+            "TRAPEZOIDAL", "TRAPEZOIDAL_LINEARIZED", "HHT", "NEWMARK",
+            "HEUN", "RUNGEKUTTA45", "EULER_EXPLICIT", "LEAPFROG"
+          ]
+        },
+        "integratorAlpha": { "type": "number", "default": -0.2 },
+        "integratorBeta": { "type": "number", "default": 0.25 },
+        "integratorGamma": { "type": "number", "default": 0.5 },
+        "integratorMaxIters": { "type": "integer", "minimum": 1, "default": 50 },
+        "integratorTol": { "type": "number", "exclusiveMinimum": 0, "default": 1e-8 },
+        "solverType": { "type": "string", "enum": ["SPARSE_QR", "SPARSE_LU", "PSOR", "PSSOR", "PJACOBI", "PMINRES", "BARZILAIBORWEIN", "APGD", "GMRES", "MINRES"] },
+        "solverMaxIters": { "type": "integer", "minimum": 1, "default": 100 },
+        "solverTolerance": { "type": "number", "exclusiveMinimum": 0, "default": 1e-8 },
+        "solverVerbose": { "type": "boolean", "default": false },
+        "positionAssemblyPerStep": { "type": "boolean", "default": true },
+        "positionAssemblyIterations": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50 },
+        "staticMaxIterations": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100 },
+        "staticTolerance": { "type": "number", "exclusiveMinimum": 0, "default": 1e-8 },
+        "staticConstraintTolerance": { "type": "number", "exclusiveMinimum": 0, "default": 1e-7 },
+        "staticStepDamping": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 1.0 },
+        "mnfIntegratorType": { "type": "string", "enum": ["HHT", "EULER_IMPLICIT_LINEARIZED", "RADAU_IIA5"], "default": "HHT" },
+        "mnfMaxInternalStep": { "type": "number", "exclusiveMinimum": 0, "default": 0.002 },
+        "independentPositionProjection": { "type": "string", "enum": ["MASS", "MASS_STIFFNESS"], "default": "MASS_STIFFNESS" },
+        "hydraulicSteadyInit": { "type": "boolean", "default": false },
+        "trackedMarkerIds": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "xAxisCurveRequestId": { "type": "integer", "minimum": -1, "default": -1, "description": "曲线面板自定义横轴通道 ID（-1 表示默认以时间 s 为横轴，≥0 表示以该 curveRequest ID 作为横轴绘制 X-Y 示功图）。" },
+        "curveRequests": { "type": "array", "items": { "$ref": "#/definitions/CurveRequest" } }
+      }
+    },
+    "ClearanceInspection": {
+      "type": "object",
+      "properties": {
+        "safetyThresholdMm": { "type": "number", "minimum": 0, "default": 15.0, "description": "安全间隙预警阈值 (mm)。" },
+        "frameStride": { "type": "integer", "minimum": 1, "default": 1, "description": "帧抽样步长（1=逐帧检查）。" },
+        "groupABodyIds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "A 组待校核运动体 ID 列表。" },
+        "groupBBodyIds": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "B 组目标运动体 ID 列表。" }
+      }
+    },
+    "DesignOptimization": {
+      "type": "object",
+      "properties": {
+        "variables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "kind", "collection", "entityId", "fieldPath", "lowerBound", "initialValue", "upperBound"],
+            "properties": {
+              "id": { "type": "integer", "minimum": 1 },
+              "name": { "type": "string" },
+              "kind": { "type": "string", "enum": ["JointOrigin", "MarkerPosition", "BodyPlacement", "SpringStiffness", "SpringFreeLength", "BushingStiffness", "ActuatorMount", "ControllerGain", "CustomField"] },
+              "collection": { "type": "string" },
+              "entityId": { "type": "integer" },
+              "fieldPath": { "type": "string" },
+              "unit": { "type": "string" },
+              "lowerBound": { "type": "number" },
+              "initialValue": { "type": "number" },
+              "upperBound": { "type": "number" },
+              "enabled": { "type": "boolean", "default": true }
+            }
+          }
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "scenarioId": { "type": "integer", "default": -1 },
+            "doeMethod": { "type": "string", "enum": ["LHS", "Orthogonal"], "default": "LHS" },
+            "doeSampleCount": { "type": "integer", "minimum": 2, "default": 16 },
+            "algorithm": { "type": "string", "enum": ["NelderMead", "Powell"], "default": "NelderMead" },
+            "maxIterations": { "type": "integer", "minimum": 1, "default": 60 },
+            "functionTolerance": { "type": "number", "exclusiveMinimum": 0, "default": 1e-4 },
+            "warmStartFromDoe": { "type": "boolean", "default": true }
+          }
+        }
+      }
+    }
+  }
+}

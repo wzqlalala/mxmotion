@@ -2,6 +2,7 @@
 
 #include "mMotionCurvePanel.h"
 #include "MotionModelStore.h"
+#include "MotionJsonBridge.h"
 #include "MotionPanelHub.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -684,6 +685,12 @@ namespace MechMainWindow
         connect(m_comboXAxis, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_scenarioId < 0 || m_restoringRequest)
                 return;
+            if (getCVM && getCVM->getModelData()) {
+                auto* md = getCVM->getModelData();
+                auto& rec = MxMotionExt::MotionModelStore::instance().ensure(md->getModelDataID());
+                MxMotionExt::setRecordExtensionFields(md, rec, QStringLiteral("scenarios"), m_scenarioId,
+                                                      QJsonObject{{QStringLiteral("xAxisCurveRequestId"), xAxisCurveRequestId()}});
+            }
             refreshPlotCurves();
         });
         connect(m_editTimeStart, &QLineEdit::editingFinished, this, &mMotionCurvePanel::onTimeRangeChanged);
@@ -823,6 +830,15 @@ namespace MechMainWindow
         }
 
         rebuildCurveList();
+        if (m_comboXAxis && getCVM && getCVM->getModelData()) {
+            auto* md = getCVM->getModelData();
+            const auto& rec = MxMotionExt::MotionModelStore::instance().ensure(md->getModelDataID());
+            const int savedXId = rec.extDoc.entity(QStringLiteral("scenarios"), m_scenarioId)
+                                     .value(QStringLiteral("xAxisCurveRequestId")).toInt(-1);
+            const int idx = m_comboXAxis->findData(savedXId);
+            const QSignalBlocker blkX(m_comboXAxis);
+            m_comboXAxis->setCurrentIndex(idx >= 0 ? idx : 0);
+        }
         refreshVirtualGaugeSection();
         // 切换后自动显示该方案的曲线列表
         refreshPlotCurves();

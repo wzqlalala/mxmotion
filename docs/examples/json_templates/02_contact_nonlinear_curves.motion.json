@@ -1,0 +1,289 @@
+{
+  "$schema": "./motion-model.schema.json",
+  "formatVersion": 1,
+  "description": "模板 02：三维冲击接触与非线性本构曲线（解析球-盒接触 + 接触力-穿透/恢复系数曲线 + 速度硬化弹簧 + 相对速度/行程状态公式力元 + 6-DOF 衬套 + 仅受拉拉索 + 单向软限位 + 示功图自定义横轴）。",
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "固定冲击承台",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 100.0,
+        "centerOfMass": { "x": 0.0, "y": -20.0, "z": 0.0 },
+        "inertia": [500000.0, 500000.0, 500000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "落震缓冲质量块",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 12.0,
+        "centerOfMass": { "x": 0.0, "y": 140.0, "z": 0.0 },
+        "inertia": [48000.0, 48000.0, 48000.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor",
+        "initialVelocity": { "x": 0.0, "y": -2200.0, "z": 0.0 }
+      },
+      {
+        "id": 3,
+        "name": "下端缓冲触地球体",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 1.5,
+        "centerOfMass": { "x": 0.0, "y": 55.0, "z": 0.0 },
+        "inertia": [2400.0, 2400.0, 2400.0, 0.0, 0.0, 0.0],
+        "inertiaConvention": "tensor",
+        "initialVelocity": { "x": 0.0, "y": -2200.0, "z": 0.0 }
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "主质量竖直导轨副",
+        "jointType": "Translational",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": { "x": 0.0, "y": 140.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 1.0, "z": 0.0 }
+      },
+      {
+        "id": 2,
+        "name": "触地球体相对缓冲导轨副",
+        "jointType": "Translational",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "origin": { "x": 0.0, "y": 55.0, "z": 0.0 },
+        "axis": { "x": 0.0, "y": 1.0, "z": 0.0 }
+      }
+    ],
+    "springs": [
+      {
+        "id": 1,
+        "name": "主缓冲速度硬化拉压弹簧",
+        "springType": "Translational",
+        "jointId": 2,
+        "freeValue": 0.0,
+        "installValue": 0.0,
+        "stiffness": 120.0,
+        "dampingEnabled": true,
+        "damping": 0.8,
+        "preload": 0.0,
+        "springDirectionMode": "Bidirectional",
+        "dampingDirectionMode": "Bidirectional",
+        "velocityCurve": {
+          "enabled": true,
+          "unilateralCompressionOnly": false,
+          "dampingCurveIsForce": false,
+          "stiffnessCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [0.0, 300.0, 1000.0, 2500.0],
+            "ys": [120.0, 165.0, 240.0, 360.0],
+            "expression": ""
+          },
+          "dampingCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [0.0, 300.0, 1000.0, 2500.0],
+            "ys": [0.8, 1.4, 2.6, 4.2],
+            "expression": ""
+          }
+        }
+      }
+    ],
+    "vectorForces": [
+      {
+        "id": 1,
+        "name": "弹性限位衬套",
+        "loadType": "Bushing",
+        "bodyId": 2,
+        "baseBodyId": 1,
+        "actionPoint": { "x": 0.0, "y": 140.0, "z": 0.0 },
+        "stiffness": [500.0, 0.0, 500.0, 10000.0, 10000.0, 10000.0],
+        "damping": [2.0, 0.0, 2.0, 50.0, 50.0, 50.0],
+        "applyOffset": false,
+        "offset": { "x": 0.0, "y": 0.0, "z": 0.0 },
+        "preloadForce": [0.0, 0.0, 0.0],
+        "preloadTorque": [0.0, 0.0, 0.0]
+      }
+    ],
+    "scalarForces": [
+      {
+        "id": 2,
+        "name": "等效变油孔缓冲与状态反馈力元",
+        "bodyIId": 2,
+        "bodyJId": 3,
+        "localI": { "x": 0.0, "y": 140.0, "z": 0.0 },
+        "localJ": { "x": 0.0, "y": 55.0, "z": 0.0 },
+        "directionMode": 0,
+        "fixedDirection": { "x": 0.0, "y": 1.0, "z": 0.0 },
+        "magnitude": 0.0,
+        "forceFunction": "",
+        "actionOnly": false,
+        "velocityCurve": {
+          "enabled": true,
+          "polarity": "RepulsionPositive",
+          "includeBaseMagnitude": false,
+          "gapCurveUsesStroke": true,
+          "refBodyId": -1,
+          "loadVsRelVelCurve": {
+            "mode": "Table",
+            "useAbsInput": false,
+            "extrapolation": "Linear",
+            "xs": [-2000.0, -500.0, 0.0, 500.0, 1500.0, 3000.0],
+            "ys": [-160.0, -45.0, 0.0, 150.0, 580.0, 1450.0],
+            "expression": ""
+          },
+          "loadVsGapCurve": {
+            "mode": "Table",
+            "useAbsInput": false,
+            "extrapolation": "Linear",
+            "xs": [-10.0, 0.0, 20.0, 45.0, 65.0],
+            "ys": [0.0, 0.0, 180.0, 620.0, 1600.0],
+            "expression": ""
+          },
+          "stateFormula": "curve_d(stroke) + (1.0 + 0.35 * clamp(stroke / 50.0, 0.0, 1.5)) * curve_v(v_rel)"
+        }
+      }
+    ],
+    "tensionCables": [
+      {
+        "id": 1,
+        "name": "防反弹拉索",
+        "enabled": true,
+        "bodyIId": 2,
+        "bodyJId": 3,
+        "localI": { "x": 0.0, "y": 140.0, "z": 0.0 },
+        "localJ": { "x": 0.0, "y": 55.0, "z": 0.0 },
+        "freeLength": 92.0,
+        "stiffness": 800.0,
+        "damping": 3.0,
+        "engagementWidth": 1.0
+      }
+    ],
+    "softStops": [
+      {
+        "id": 1,
+        "name": "满行程缓冲止挡",
+        "enabled": true,
+        "bodyIId": 3,
+        "bodyJId": 2,
+        "localI": { "x": 0.0, "y": 55.0, "z": 0.0 },
+        "localJ": { "x": 0.0, "y": 140.0, "z": 0.0 },
+        "direction": { "x": 0.0, "y": 1.0, "z": 0.0 },
+        "directionMode": 1,
+        "side": 1,
+        "stopPosition": -25.0,
+        "stiffness": 3000.0,
+        "exponent": 1.5,
+        "damping": 15.0,
+        "dampingDepth": 0.5,
+        "hasTable": false
+      }
+    ],
+    "contacts": [
+      {
+        "id": 1,
+        "name": "球体与承台非线性曲线解析接触",
+        "contactType": "CADContact",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "geometryMode": "Auto",
+        "stiffness": 1500.0,
+        "forceExponent": 1.35,
+        "materialDamping": 1.2,
+        "penetrationDepth": 1.0,
+        "restitution": 0.38,
+        "frictionEnabled": true,
+        "staticFriction": 0.65,
+        "dynamicFriction": 0.5,
+        "analyticContact": {
+          "actionShape": {
+            "kind": "Sphere",
+            "center": { "x": 0.0, "y": 55.0, "z": 0.0 },
+            "radius": 25.0
+          },
+          "baseShape": {
+            "kind": "Box",
+            "center": { "x": 0.0, "y": -20.0, "z": 0.0 },
+            "size": { "x": 400.0, "y": 40.0, "z": 400.0 }
+          },
+          "tangentialStiffness": 150.0,
+          "normalDampingRate": 20.0,
+          "tangentialDampingRate": 20.0,
+          "collisionMargin": 0.5
+        },
+        "contactCurve": {
+          "enabled": true,
+          "latchImpactSpeedPerBounce": true,
+          "stiffnessMode": "ForceVsPenetration",
+          "dampingMode": "RestitutionVsSpeed",
+          "stiffnessCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Linear",
+            "xs": [0.0, 0.4, 1.0, 2.0, 4.0],
+            "ys": [0.0, 480.0, 1850.0, 5600.0, 15200.0],
+            "expression": ""
+          },
+          "dampingCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [0.0, 600.0, 1800.0, 3500.0],
+            "ys": [0.60, 0.48, 0.36, 0.28],
+            "expression": ""
+          }
+        }
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "落震冲击接触与非线性缓冲",
+        "analysisType": "Dynamic",
+        "endTime": 0.4,
+        "stepSize": 0.001,
+        "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
+        "usePreset": true,
+        "presetMode": "CONTACT",
+        "xAxisCurveRequestId": 1,
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "缓冲相对压缩行程 (mm)",
+            "sourceType": "scalarForces",
+            "sourceId": 2,
+            "variable": "Coordinate",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "缓冲本构合力 F_buf (N)",
+            "sourceType": "scalarForces",
+            "sourceId": 2,
+            "variable": "Magnitude",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "触地法向接触力 (N)",
+            "sourceType": "contacts",
+            "sourceId": 1,
+            "variable": "NormalForce",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

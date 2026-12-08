@@ -906,10 +906,8 @@ namespace MxMotionExt
             }
         }
 
-        // 若工程此前未建立 geometryExchange.parts / bindings（例如用户直接“导入几何”建模），自动补齐交换表元数据
-        if (md && !rec.extDoc.bodyPartBindings.isEmpty()
-            && (gx.value(QStringLiteral("bindings")).toArray().isEmpty()
-                || gx.value(QStringLiteral("parts")).toArray().isEmpty()))
+        // 同步刷新 geometryExchange.parts / bindings，确保对运动体绑定进行增删改后导出 JSON 不残留过期映射
+        if (md && !rec.extDoc.bodyPartBindings.isEmpty())
         {
             QJsonArray bindingsArr;
             QSet<int> usedPids;
