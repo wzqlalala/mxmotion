@@ -107,7 +107,12 @@ namespace MechMainWindow
         m_surfaceSyncTimer->setInterval(0);
         connect(m_surfaceSyncTimer, &QTimer::timeout, this, [this]() {
             if (isEditing() && m_motionBodyData)
+            {
+                m_hasRenderedHighlight = false;
+                if (getCVM && getCVM->getPreRenderWidget())
+                    MxMotionExt::suppressDefaultPartBoxHighlight(getCVM->getPreRenderWidget());
                 refreshBodySurfaceHighlight();
+            }
             });
         connect(m_listAssignPart, &QListWidget::itemSelectionChanged, this, [this]() {
             if (isEditing())
@@ -460,11 +465,14 @@ namespace MechMainWindow
 
         m_suppressHighlightDuringInit = true;
         updateUIFromData();
-        m_suppressHighlightDuringInit = false;
 
         // 树节点或外部打开运动体面板时，默认激活“运动体对象”部件列表会话并使用与正常拾取一致的面高亮；
-        // activatePartPick 内部已完成单次面高亮并挂载 0ms 去重同步定时器，避免连续触发多次整场景重绘。
+        // 将首次三维面高亮合并至事件循环末尾的 m_surfaceSyncTimer（严格排在 mPickWidgetHighlightServiceBase 0ms 定时器之后），
+        // 既彻底覆盖宿主延迟刷出的默认 PartAABB 包围盒线框，又避免大装配体连续两次重建面高亮。
         activatePartPick();
+        m_suppressHighlightDuringInit = false;
+        m_hasRenderedHighlight = false;
+        scheduleSurfaceHighlightSync();
     }
 
     //数据对象即将被删除（树删除前调用）：置空编辑指针防悬垂（周期边界同款约定）
@@ -1171,7 +1179,11 @@ namespace MechMainWindow
             }
 
             setPartPickActiveVisual(true);
-            refreshBodySurfaceHighlight();
+            if (!m_suppressHighlightDuringInit)
+            {
+                refreshBodySurfaceHighlight();
+                scheduleSurfaceHighlightSync();
+            }
         }
 
         void mMotionBodyPanel::setPartPickActiveVisual(bool active)
@@ -1203,7 +1215,10 @@ namespace MechMainWindow
             if (!isEditing() || !m_motionBodyData)
                 return;
             if (m_surfaceSyncTimer)
+            {
+                m_surfaceSyncTimer->stop();
                 m_surfaceSyncTimer->start(0);
+            }
         }
 
         void mMotionBodyPanel::refreshBodySurfaceHighlight()
