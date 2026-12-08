@@ -15,6 +15,7 @@
 #include <QVector3D>
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <limits>
 #include <vector>
@@ -56,6 +57,7 @@ namespace MxMotionExt
         int rightChild = -1;
         int startPrim = 0;
         int primCount = 0;
+        int ownerSolidSlot = -1; // >= 0 表示该子树整体归属于 solidBounds[ownerSolidSlot]
     };
 
     // 子实体局部紧致轴向包围盒与闭合流形标记，用于多部件刚体的逐子实体精确内外判定与体积积分
@@ -65,6 +67,9 @@ namespace MxMotionExt
         bool isClosedManifold = false;
         Eigen::Vector3d aabbMin = Eigen::Vector3d::Zero();
         Eigen::Vector3d aabbMax = Eigen::Vector3d::Zero();
+        int bvhRoot = -1;         // 该子实体专属局部子 BVH 根节点下标
+        int triCount = 0;         // 该子实体包含的三角面片数
+        int sampleVertexIdx = -1; // 代表顶点下标（用于完全包含型干涉 O(1) 判定）
     };
 
     // 运动体中性表面网格与空间加速结构
@@ -125,6 +130,7 @@ namespace MxMotionExt
         bool computeInterferencePreview = true;
         double exactRefineMarginMm = 25.0;
         int maxHighlightTriangles = 4500;
+        const std::atomic<bool>* cancelFlag = nullptr;
     };
 
     // 全行程动态干涉与最小间隙检查汇总报告

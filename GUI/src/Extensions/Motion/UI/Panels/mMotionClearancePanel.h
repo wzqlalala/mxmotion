@@ -18,6 +18,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <atomic>
 #include <set>
 #include <vector>
 
@@ -128,6 +129,8 @@ namespace MechMainWindow
         int m_currentSampleIndex = -1;
         bool m_updatingLists = false;
         bool m_updatingTable = false;
+        bool m_isRunningCheck = false;
+        std::atomic<bool> m_cancelRequested{false};
         std::set<int> m_tempHiddenPartIds;
         QPointer<MechPreData::mViewportModel> m_boundViewport;
     };

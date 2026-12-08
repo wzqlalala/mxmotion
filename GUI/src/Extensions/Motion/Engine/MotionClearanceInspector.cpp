@@ -10,7 +10,9 @@
 #include "mMotionResultQueryService.h"
 
 #include "mGeoEngineData.h"
+#include "mGeoManager.h"
 #include "mGeoNPDPart.h"
+#include "mGeoNeutralDataManager.h"
 #include "mGeoPartManager.h"
 #include "mMeshData.h"
 #include "mModelData.h"
@@ -26,17 +28,109 @@
 #include <QTextStream>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <set>
+#include <thread>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace MxMotionExt
 {
     namespace
     {
         constexpr double kEps = 1e-12;
+        constexpr int kSyntheticPartSolidBase = 100000000;
+
+        inline bool isRealOccSolidId(int sid) noexcept
+        {
+            return sid > 0 && sid < kSyntheticPartSolidBase;
+        }
+
+        struct QuantizedVertKey
+        {
+            long long x = 0;
+            long long y = 0;
+            long long z = 0;
+            bool operator==(const QuantizedVertKey& o) const noexcept
+            {
+                return x == o.x && y == o.y && z == o.z;
+            }
+        };
+
+        struct QuantizedVertKeyHash
+        {
+            std::size_t operator()(const QuantizedVertKey& k) const noexcept
+            {
+                std::uint64_t h = static_cast<std::uint64_t>(k.x) * 0x9E3779B185EBCA87ULL;
+                h ^= static_cast<std::uint64_t>(k.y) * 0xC2B2AE3D27D4EB4FULL + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+                h ^= static_cast<std::uint64_t>(k.z) * 0x165667B19E3779F9ULL + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2);
+                return static_cast<std::size_t>(h);
+            }
+        };
+
+        inline std::uint64_t packUndirectedEdgeKey(int u, int v) noexcept
+        {
+            const std::uint32_t lo = static_cast<std::uint32_t>(std::min(u, v));
+            const std::uint32_t hi = static_cast<std::uint32_t>(std::max(u, v));
+            return (static_cast<std::uint64_t>(lo) << 32) | static_cast<std::uint64_t>(hi);
+        }
+
+        // 刚体表面网格与双层 BVH 进程内缓存（按模型指针+部件离散网格签名校验，修改几何或重载工程自动失效）
+        struct CachedRigidBodyMeshEntry
+        {
+            const ModelData::mModelData* modelPtr = nullptr;
+            int modelId = -1;
+            int bodyId = -1;
+            std::vector<int> partIds;
+            std::uint64_t discreteSignature = 0;
+            NeutralSurfaceMesh mesh;
+        };
+
+        std::mutex g_rigidMeshCacheMutex;
+        std::vector<CachedRigidBodyMeshEntry> g_rigidMeshCache;
+
+        std::uint64_t computePartDiscreteSignature(ModelData::mModelData* model, const std::vector<int>& partIds)
+        {
+            if (!model || !model->getGeoManager() || !model->getGeoManager()->getGeoPartMgr() || partIds.empty())
+                return 0;
+            auto* partMgr = model->getGeoManager()->getGeoPartMgr();
+            std::uint64_t sig = 0xCBF29CE484222325ULL;
+            auto mix = [&](std::uint64_t v) {
+                sig ^= v;
+                sig *= 0x100000001B3ULL;
+            };
+            for (int pid : partIds)
+            {
+                mix(static_cast<std::uint64_t>(pid));
+                if (GeoNeutralData::GN_Part* gp = partMgr->getPartPtrById(pid))
+                {
+                    const auto& d = gp->getGeoDiscreteData();
+                    mix(static_cast<std::uint64_t>(gp->getShape()));
+                    mix(static_cast<std::uint64_t>(d.globalPoints.size()));
+                    mix(static_cast<std::uint64_t>(d.facePoints.size()));
+                    mix(static_cast<std::uint64_t>(d.isolatedFaces.size()));
+                    if (!d.globalPoints.empty())
+                    {
+                        const auto& pFirst = d.globalPoints.begin()->second;
+                        const auto& pLast = d.globalPoints.rbegin()->second;
+                        mix(static_cast<std::uint64_t>(std::llround(pFirst.x() * 1000.0)));
+                        mix(static_cast<std::uint64_t>(std::llround(pLast.z() * 1000.0)));
+                    }
+                }
+                else
+                {
+                    return 0;
+                }
+            }
+            return sig;
+        }
 
         inline GeoNeutralData::GN_Point toGnPoint(const Eigen::Vector3d& p)
         {
@@ -177,24 +271,56 @@ namespace MxMotionExt
         int countRayMeshHitsBvh(const NeutralSurfaceMesh& mesh,
                                 const Eigen::Vector3d& orig,
                                 const Eigen::Vector3d& dir,
-                                int filterSolidId = -1)
+                                int filterSolidId = -1,
+                                int rootNodeIdx = 0)
         {
-            if (mesh.bvhNodes.empty() || mesh.triangles.empty())
+            if (mesh.bvhNodes.empty() || mesh.triangles.empty()
+                || rootNodeIdx < 0 || static_cast<std::size_t>(rootNodeIdx) >= mesh.bvhNodes.size())
+            {
                 return 0;
+            }
 
             Eigen::Vector3d invDir;
             for (int k = 0; k < 3; ++k)
                 invDir[k] = (std::abs(dir[k]) > 1e-15) ? (1.0 / dir[k]) : 1e15;
 
-            std::vector<double> hitTs;
-            std::vector<int> stack;
-            stack.reserve(64);
-            stack.push_back(0);
+            double hitTsInline[64];
+            int hitCount = 0;
+            std::vector<double> hitTsOverflow;
 
-            while (!stack.empty())
+            int stackInline[128];
+            int stackSize = 0;
+            std::vector<int> stackOverflow;
+            auto pushNode = [&](int idx) {
+                if (stackOverflow.empty())
+                {
+                    if (stackSize < 128)
+                    {
+                        stackInline[stackSize++] = idx;
+                        return;
+                    }
+                    stackOverflow.assign(stackInline, stackInline + stackSize);
+                }
+                stackOverflow.push_back(idx);
+            };
+            auto popNode = [&]() -> int {
+                if (!stackOverflow.empty())
+                {
+                    const int v = stackOverflow.back();
+                    stackOverflow.pop_back();
+                    return v;
+                }
+                return stackInline[--stackSize];
+            };
+            auto hasNodes = [&]() -> bool {
+                return !stackOverflow.empty() || stackSize > 0;
+            };
+
+            pushNode(rootNodeIdx);
+
+            while (hasNodes())
             {
-                const int nodeIdx = stack.back();
-                stack.pop_back();
+                const int nodeIdx = popNode();
                 const ClearanceBvhNode& node = mesh.bvhNodes[static_cast<std::size_t>(nodeIdx)];
                 if (!rayHitsAabb(orig, invDir, node.aabbMin, node.aabbMax))
                     continue;
@@ -214,30 +340,47 @@ namespace MxMotionExt
                                                   mesh.vertices[static_cast<std::size_t>(tri[2])],
                                                   t))
                         {
-                            hitTs.push_back(t);
+                            if (hitTsOverflow.empty())
+                            {
+                                if (hitCount < 64)
+                                    hitTsInline[hitCount++] = t;
+                                else
+                                {
+                                    hitTsOverflow.assign(hitTsInline, hitTsInline + hitCount);
+                                    hitTsOverflow.push_back(t);
+                                }
+                            }
+                            else
+                            {
+                                hitTsOverflow.push_back(t);
+                            }
                         }
                     }
                 }
                 else
                 {
-                    if (node.leftChild >= 0) stack.push_back(node.leftChild);
-                    if (node.rightChild >= 0) stack.push_back(node.rightChild);
+                    if (node.leftChild >= 0) pushNode(node.leftChild);
+                    if (node.rightChild >= 0) pushNode(node.rightChild);
                 }
             }
 
-            if (hitTs.empty())
+            double* tsPtr = hitTsOverflow.empty() ? hitTsInline : hitTsOverflow.data();
+            const std::size_t nHits = hitTsOverflow.empty() ? static_cast<std::size_t>(hitCount) : hitTsOverflow.size();
+            if (nHits == 0)
                 return 0;
-            std::sort(hitTs.begin(), hitTs.end());
+            if (nHits == 1)
+                return 1;
+            std::sort(tsPtr, tsPtr + nHits);
             int uniqueHits = 1;
-            for (std::size_t i = 1; i < hitTs.size(); ++i)
+            for (std::size_t i = 1; i < nHits; ++i)
             {
-                if (hitTs[i] - hitTs[i - 1] > 1e-4)
+                if (tsPtr[i] - tsPtr[i - 1] > 1e-4)
                     ++uniqueHits;
             }
             return uniqueHits;
         }
 
-        // 严格针对单个闭合子实体（SolidLocalBound）执行紧致包围盒裁剪与奇偶射线内点判定，杜绝开放蒙皮/跨部件空腔误判
+        // 严格针对单个闭合子实体（SolidLocalBound）执行紧致包围盒裁剪与专属子 BVH 奇偶射线内点判定，杜绝跨部件遍历与开放蒙皮误判
         bool isPointInsideClosedSolid(const NeutralSurfaceMesh& mesh,
                                       const SolidLocalBound& sb,
                                       const Eigen::Vector3d& localPt)
@@ -256,12 +399,32 @@ namespace MxMotionExt
                 Eigen::Vector3d(0.29814240, -0.48154341, 0.82403703).normalized()
             };
 
-            const int h0 = countRayMeshHitsBvh(mesh, localPt, kDirs[0], sb.solidId) & 1;
-            const int h1 = countRayMeshHitsBvh(mesh, localPt, kDirs[1], sb.solidId) & 1;
+            const int rootIdx = (sb.bvhRoot >= 0) ? sb.bvhRoot : 0;
+            const int filterId = (sb.bvhRoot >= 0) ? -1 : sb.solidId;
+
+            const int h0 = countRayMeshHitsBvh(mesh, localPt, kDirs[0], filterId, rootIdx) & 1;
+            const int h1 = countRayMeshHitsBvh(mesh, localPt, kDirs[1], filterId, rootIdx) & 1;
             if (h0 == h1)
                 return h0 == 1;
-            const int h2 = countRayMeshHitsBvh(mesh, localPt, kDirs[2], sb.solidId) & 1;
+            const int h2 = countRayMeshHitsBvh(mesh, localPt, kDirs[2], filterId, rootIdx) & 1;
             return (h0 + h1 + h2) >= 2;
+        }
+
+        bool isPointInsideSelectedSolids(const NeutralSurfaceMesh& mesh,
+                                         const std::vector<int>& solidBoundIndices,
+                                         const Eigen::Vector3d& localPt)
+        {
+            if (mesh.empty() || solidBoundIndices.empty())
+                return false;
+            for (int sbIdx : solidBoundIndices)
+            {
+                if (sbIdx >= 0 && static_cast<std::size_t>(sbIdx) < mesh.solidBounds.size())
+                {
+                    if (isPointInsideClosedSolid(mesh, mesh.solidBounds[static_cast<std::size_t>(sbIdx)], localPt))
+                        return true;
+                }
+            }
+            return false;
         }
 
         // 仅当点落入某一个闭合流形子实体内部时才判定为浸入内部点
@@ -282,85 +445,101 @@ namespace MxMotionExt
             return false;
         }
 
-        // 严格按两刚体各自闭合子实体的重叠子盒逐对积分相交体积，彻底杜绝多部件大跨度包围盒虚增体积
-        double computePerSolidOverlapVolumeMm3(const NeutralSurfaceMesh& meshA,
-                                               const NeutralSurfaceMesh& meshB,
-                                               const Eigen::Matrix3d& rotBA,
-                                               const Eigen::Matrix3d& absRotBA,
-                                               const Eigen::Vector3d& transBAClip,
-                                               const Eigen::Matrix3d& rotAB,
-                                               const Eigen::Vector3d& transABClip,
-                                               int gridRes)
+        // 仅针对确认发生边界相交或完全包含的闭合子实体对积分相交体积（消除大机匣多部件外包盒冗余体素射线）
+        double computeSelectedSolidPairsOverlapVolumeMm3(
+            const NeutralSurfaceMesh& meshA,
+            const NeutralSurfaceMesh& meshB,
+            const std::vector<std::pair<int, int>>& activeClosedPairs,
+            const Eigen::Matrix3d& rotBA,
+            const Eigen::Matrix3d& absRotBA,
+            const Eigen::Vector3d& transBAClip,
+            const Eigen::Matrix3d& rotAB,
+            const Eigen::Vector3d& transABClip,
+            int gridRes)
         {
-            if (meshA.solidBounds.empty() || meshB.solidBounds.empty() || gridRes < 2)
+            if (activeClosedPairs.empty() || gridRes < 2)
                 return 0.0;
 
             double totalVolMm3 = 0.0;
-            for (const auto& sbA : meshA.solidBounds)
+            for (const auto& pr : activeClosedPairs)
             {
-                if (!sbA.isClosedManifold)
+                const auto& sbA = meshA.solidBounds[static_cast<std::size_t>(pr.first)];
+                const auto& sbB = meshB.solidBounds[static_cast<std::size_t>(pr.second)];
+                if (!sbA.isClosedManifold || !sbB.isClosedManifold)
                     continue;
+
                 Eigen::Vector3d aMinInB, aMaxInB;
                 transformAabbToTargetFrame(sbA.aabbMin, sbA.aabbMax, rotBA, absRotBA, transBAClip, aMinInB, aMaxInB);
 
-                for (const auto& sbB : meshB.solidBounds)
+                const Eigen::Vector3d pMinB = aMinInB.cwiseMax(sbB.aabbMin);
+                const Eigen::Vector3d pMaxB = aMaxInB.cwiseMin(sbB.aabbMax);
+                const Eigen::Vector3d span = pMaxB - pMinB;
+                if ((span.array() <= 1e-5).any())
+                    continue;
+
+                const double pairBoxVol = span.x() * span.y() * span.z();
+                if (pairBoxVol <= 1e-6)
+                    continue;
+
+                const bool testAFirst = (sbA.triCount > 0 && sbB.triCount > 0) ? (sbA.triCount <= sbB.triCount) : true;
+                int inBothCnt = 0;
+                for (int ix = 0; ix < gridRes; ++ix)
                 {
-                    if (!sbB.isClosedManifold)
-                        continue;
-                    const Eigen::Vector3d pMinB = aMinInB.cwiseMax(sbB.aabbMin);
-                    const Eigen::Vector3d pMaxB = aMaxInB.cwiseMin(sbB.aabbMax);
-                    const Eigen::Vector3d span = pMaxB - pMinB;
-                    if ((span.array() <= 1e-5).any())
-                        continue;
-
-                    const double pairBoxVol = span.x() * span.y() * span.z();
-                    if (pairBoxVol <= 1e-6)
-                        continue;
-
-                    int inBothCnt = 0;
-                    for (int ix = 0; ix < gridRes; ++ix)
+                    const double px = pMinB.x() + (ix + 0.5) / gridRes * span.x();
+                    for (int iy = 0; iy < gridRes; ++iy)
                     {
-                        const double px = pMinB.x() + (ix + 0.5) / gridRes * span.x();
-                        for (int iy = 0; iy < gridRes; ++iy)
+                        const double py = pMinB.y() + (iy + 0.5) / gridRes * span.y();
+                        for (int iz = 0; iz < gridRes; ++iz)
                         {
-                            const double py = pMinB.y() + (iy + 0.5) / gridRes * span.y();
-                            for (int iz = 0; iz < gridRes; ++iz)
+                            const Eigen::Vector3d pB(px, py, pMinB.z() + (iz + 0.5) / gridRes * span.z());
+                            const Eigen::Vector3d pA = rotAB * pB + transABClip;
+                            // 先以双方紧致局部 AABB 零射线开销剔除旋转角点外部体素，再优先查询面片数更少的子实体
+                            if ((pA.array() < sbA.aabbMin.array() - 1e-5).any()
+                                || (pA.array() > sbA.aabbMax.array() + 1e-5).any())
                             {
-                                const Eigen::Vector3d pB(px, py, pMinB.z() + (iz + 0.5) / gridRes * span.z());
+                                continue;
+                            }
+                            if (testAFirst)
+                            {
+                                if (isPointInsideClosedSolid(meshA, sbA, pA)
+                                    && isPointInsideClosedSolid(meshB, sbB, pB))
+                                {
+                                    ++inBothCnt;
+                                }
+                            }
+                            else
+                            {
                                 if (isPointInsideClosedSolid(meshB, sbB, pB)
-                                    && isPointInsideClosedSolid(meshA, sbA, rotAB * pB + transABClip))
+                                    && isPointInsideClosedSolid(meshA, sbA, pA))
                                 {
                                     ++inBothCnt;
                                 }
                             }
                         }
                     }
-                    if (inBothCnt > 0)
-                    {
-                        totalVolMm3 += pairBoxVol * (static_cast<double>(inBothCnt)
-                                     / static_cast<double>(gridRes * gridRes * gridRes));
-                    }
+                }
+                if (inBothCnt > 0)
+                {
+                    totalVolMm3 += pairBoxVol * (static_cast<double>(inBothCnt)
+                                 / static_cast<double>(gridRes * gridRes * gridRes));
                 }
             }
             return totalVolMm3;
         }
 
-        // 查询局部点到网格 BVH 的精确最短表面距离及最近点
-        double closestPointOnLocalMeshBvh(const NeutralSurfaceMesh& mesh,
-                                          const Eigen::Vector3d& localPt,
-                                          Eigen::Vector3d& outClosest,
-                                          int* outTriIdx = nullptr)
+        // 在指定子 BVH 根节点下查询局部点到网格的最短表面距离及最近点（零堆内存分配）
+        void closestPointOnSubtreeBvh(const NeutralSurfaceMesh& mesh,
+                                      int rootNodeIdx,
+                                      const Eigen::Vector3d& localPt,
+                                      double& ioBestDistSq,
+                                      Eigen::Vector3d& ioBestQ,
+                                      int& ioBestTri)
         {
-            if (mesh.bvhNodes.empty() || mesh.triangles.empty())
+            if (mesh.bvhNodes.empty() || mesh.triangles.empty()
+                || rootNodeIdx < 0 || static_cast<std::size_t>(rootNodeIdx) >= mesh.bvhNodes.size())
             {
-                outClosest = localPt;
-                if (outTriIdx) *outTriIdx = -1;
-                return std::numeric_limits<double>::infinity();
+                return;
             }
-
-            double bestDistSq = std::numeric_limits<double>::infinity();
-            Eigen::Vector3d bestQ = mesh.vertices.front();
-            int bestTri = -1;
 
             auto pointBoxDistSq = [](const Eigen::Vector3d& p, const Eigen::Vector3d& lo, const Eigen::Vector3d& hi) {
                 double d2 = 0.0;
@@ -372,15 +551,29 @@ namespace MxMotionExt
                 return d2;
             };
 
-            std::vector<int> stack;
-            stack.reserve(64);
-            stack.push_back(0);
-            while (!stack.empty())
+            int stackInline[128];
+            int stackSize = 0;
+            std::vector<int> stackOverflow;
+            auto pushNode = [&](int idx) {
+                if (stackOverflow.empty())
+                {
+                    if (stackSize < 128) { stackInline[stackSize++] = idx; return; }
+                    stackOverflow.assign(stackInline, stackInline + stackSize);
+                }
+                stackOverflow.push_back(idx);
+            };
+            auto popNode = [&]() -> int {
+                if (!stackOverflow.empty()) { const int v = stackOverflow.back(); stackOverflow.pop_back(); return v; }
+                return stackInline[--stackSize];
+            };
+            auto hasNodes = [&]() -> bool { return !stackOverflow.empty() || stackSize > 0; };
+
+            pushNode(rootNodeIdx);
+            while (hasNodes())
             {
-                const int idx = stack.back();
-                stack.pop_back();
+                const int idx = popNode();
                 const ClearanceBvhNode& node = mesh.bvhNodes[static_cast<std::size_t>(idx)];
-                if (pointBoxDistSq(localPt, node.aabbMin, node.aabbMax) > bestDistSq)
+                if (pointBoxDistSq(localPt, node.aabbMin, node.aabbMax) > ioBestDistSq)
                     continue;
 
                 if (node.primCount > 0)
@@ -395,11 +588,11 @@ namespace MxMotionExt
                             mesh.vertices[static_cast<std::size_t>(t[1])],
                             mesh.vertices[static_cast<std::size_t>(t[2])]);
                         const double d2 = (localPt - q).squaredNorm();
-                        if (d2 < bestDistSq)
+                        if (d2 < ioBestDistSq)
                         {
-                            bestDistSq = d2;
-                            bestQ = q;
-                            bestTri = tIdx;
+                            ioBestDistSq = d2;
+                            ioBestQ = q;
+                            ioBestTri = tIdx;
                         }
                     }
                 }
@@ -417,20 +610,75 @@ namespace MxMotionExt
                             mesh.bvhNodes[static_cast<std::size_t>(rc)].aabbMax);
                         if (dl < dr)
                         {
-                            if (dr <= bestDistSq) stack.push_back(rc);
-                            if (dl <= bestDistSq) stack.push_back(lc);
+                            if (dr <= ioBestDistSq) pushNode(rc);
+                            if (dl <= ioBestDistSq) pushNode(lc);
                         }
                         else
                         {
-                            if (dl <= bestDistSq) stack.push_back(lc);
-                            if (dr <= bestDistSq) stack.push_back(rc);
+                            if (dl <= ioBestDistSq) pushNode(lc);
+                            if (dr <= ioBestDistSq) pushNode(rc);
                         }
                     }
-                    else if (lc >= 0) stack.push_back(lc);
-                    else if (rc >= 0) stack.push_back(rc);
+                    else if (lc >= 0) pushNode(lc);
+                    else if (rc >= 0) pushNode(rc);
                 }
             }
+        }
 
+        double closestPointOnSelectedSolidsBvh(const NeutralSurfaceMesh& mesh,
+                                               const std::vector<int>& solidBoundIndices,
+                                               const Eigen::Vector3d& localPt,
+                                               Eigen::Vector3d& outClosest,
+                                               int* outTriIdx = nullptr)
+        {
+            if (mesh.bvhNodes.empty() || mesh.triangles.empty())
+            {
+                outClosest = localPt;
+                if (outTriIdx) *outTriIdx = -1;
+                return std::numeric_limits<double>::infinity();
+            }
+
+            double bestDistSq = std::numeric_limits<double>::infinity();
+            Eigen::Vector3d bestQ = mesh.vertices.front();
+            int bestTri = -1;
+
+            bool usedSubtrees = false;
+            for (int sbIdx : solidBoundIndices)
+            {
+                if (sbIdx >= 0 && static_cast<std::size_t>(sbIdx) < mesh.solidBounds.size())
+                {
+                    const int root = mesh.solidBounds[static_cast<std::size_t>(sbIdx)].bvhRoot;
+                    if (root >= 0)
+                    {
+                        closestPointOnSubtreeBvh(mesh, root, localPt, bestDistSq, bestQ, bestTri);
+                        usedSubtrees = true;
+                    }
+                }
+            }
+            if (!usedSubtrees)
+                closestPointOnSubtreeBvh(mesh, 0, localPt, bestDistSq, bestQ, bestTri);
+
+            outClosest = bestQ;
+            if (outTriIdx) *outTriIdx = bestTri;
+            return std::sqrt(bestDistSq);
+        }
+
+        // 查询局部点到网格 BVH 的精确最短表面距离及最近点
+        double closestPointOnLocalMeshBvh(const NeutralSurfaceMesh& mesh,
+                                          const Eigen::Vector3d& localPt,
+                                          Eigen::Vector3d& outClosest,
+                                          int* outTriIdx = nullptr)
+        {
+            if (mesh.bvhNodes.empty() || mesh.triangles.empty())
+            {
+                outClosest = localPt;
+                if (outTriIdx) *outTriIdx = -1;
+                return std::numeric_limits<double>::infinity();
+            }
+            double bestDistSq = std::numeric_limits<double>::infinity();
+            Eigen::Vector3d bestQ = mesh.vertices.front();
+            int bestTri = -1;
+            closestPointOnSubtreeBvh(mesh, 0, localPt, bestDistSq, bestQ, bestTri);
             outClosest = bestQ;
             if (outTriIdx) *outTriIdx = bestTri;
             return std::sqrt(bestDistSq);
@@ -534,7 +782,7 @@ namespace MxMotionExt
                 try
                 {
                     const GeoNeutralData::GN_Point gnPt = toGnPoint(localPt);
-                    if (preferredSolidId > 0)
+                    if (isRealOccSolidId(preferredSolidId))
                     {
                         if (!pointInSolidLocalBound(mesh, preferredSolidId, localPt))
                             return false;
@@ -546,7 +794,7 @@ namespace MxMotionExt
                     {
                         for (int sid : mesh.geoSolidIds)
                         {
-                            if (sid <= 0 || !pointInSolidLocalBound(mesh, sid, localPt))
+                            if (!isRealOccSolidId(sid) || !pointInSolidLocalBound(mesh, sid, localPt))
                                 continue;
                             const EventDispatcher::mGeoObjectRef sRef(GeoNeutralData::GN_ShapeType::Solid, sid);
                             const auto cls = engine->classifyPointInSolid(sRef, gnPt, 1e-5);
@@ -563,23 +811,40 @@ namespace MxMotionExt
             return true;
         }
 
-        // 收集网格中与给定局部包围盒重叠的三角形索引
-        void collectTrianglesInAabb(const NeutralSurfaceMesh& mesh,
-                                    const Eigen::Vector3d& boxMin,
-                                    const Eigen::Vector3d& boxMax,
-                                    std::vector<int>& outTriIndices)
+        // 在指定子 BVH 根节点下收集与给定局部包围盒重叠的三角形索引
+        void collectTrianglesInAabbSubtree(const NeutralSurfaceMesh& mesh,
+                                           int rootNodeIdx,
+                                           const Eigen::Vector3d& boxMin,
+                                           const Eigen::Vector3d& boxMax,
+                                           std::vector<int>& ioTriIndices)
         {
-            outTriIndices.clear();
-            if (mesh.bvhNodes.empty())
-                return;
-
-            std::vector<int> stack;
-            stack.reserve(64);
-            stack.push_back(0);
-            while (!stack.empty())
+            if (mesh.bvhNodes.empty() || rootNodeIdx < 0
+                || static_cast<std::size_t>(rootNodeIdx) >= mesh.bvhNodes.size())
             {
-                const int nIdx = stack.back();
-                stack.pop_back();
+                return;
+            }
+
+            int stackInline[128];
+            int stackSize = 0;
+            std::vector<int> stackOverflow;
+            auto pushNode = [&](int idx) {
+                if (stackOverflow.empty())
+                {
+                    if (stackSize < 128) { stackInline[stackSize++] = idx; return; }
+                    stackOverflow.assign(stackInline, stackInline + stackSize);
+                }
+                stackOverflow.push_back(idx);
+            };
+            auto popNode = [&]() -> int {
+                if (!stackOverflow.empty()) { const int v = stackOverflow.back(); stackOverflow.pop_back(); return v; }
+                return stackInline[--stackSize];
+            };
+            auto hasNodes = [&]() -> bool { return !stackOverflow.empty() || stackSize > 0; };
+
+            pushNode(rootNodeIdx);
+            while (hasNodes())
+            {
+                const int nIdx = popNode();
                 const ClearanceBvhNode& node = mesh.bvhNodes[static_cast<std::size_t>(nIdx)];
                 if (aabbGapSq(node.aabbMin, node.aabbMax, boxMin, boxMax) > 0.0)
                     continue;
@@ -595,15 +860,50 @@ namespace MxMotionExt
                         const Eigen::Vector3d tmin = v0.cwiseMin(v1).cwiseMin(v2);
                         const Eigen::Vector3d tmax = v0.cwiseMax(v1).cwiseMax(v2);
                         if (aabbGapSq(tmin, tmax, boxMin, boxMax) <= 0.0)
-                            outTriIndices.push_back(tIdx);
+                            ioTriIndices.push_back(tIdx);
                     }
                 }
                 else
                 {
-                    if (node.leftChild >= 0) stack.push_back(node.leftChild);
-                    if (node.rightChild >= 0) stack.push_back(node.rightChild);
+                    if (node.leftChild >= 0) pushNode(node.leftChild);
+                    if (node.rightChild >= 0) pushNode(node.rightChild);
                 }
             }
+        }
+
+        // 收集网格中与给定局部包围盒重叠的三角形索引
+        void collectTrianglesInAabb(const NeutralSurfaceMesh& mesh,
+                                    const Eigen::Vector3d& boxMin,
+                                    const Eigen::Vector3d& boxMax,
+                                    std::vector<int>& outTriIndices)
+        {
+            outTriIndices.clear();
+            collectTrianglesInAabbSubtree(mesh, 0, boxMin, boxMax, outTriIndices);
+        }
+
+        void collectTrianglesInAabbForSolids(const NeutralSurfaceMesh& mesh,
+                                             const std::vector<int>& solidBoundIndices,
+                                             const Eigen::Vector3d& boxMin,
+                                             const Eigen::Vector3d& boxMax,
+                                             std::vector<int>& outTriIndices)
+        {
+            outTriIndices.clear();
+            bool usedSubtree = false;
+            for (int sbIdx : solidBoundIndices)
+            {
+                if (sbIdx >= 0 && static_cast<std::size_t>(sbIdx) < mesh.solidBounds.size())
+                {
+                    const auto& sb = mesh.solidBounds[static_cast<std::size_t>(sbIdx)];
+                    if (sb.bvhRoot >= 0)
+                    {
+                        if (aabbGapSq(sb.aabbMin, sb.aabbMax, boxMin, boxMax) <= 0.0)
+                            collectTrianglesInAabbSubtree(mesh, sb.bvhRoot, boxMin, boxMax, outTriIndices);
+                        usedSubtree = true;
+                    }
+                }
+            }
+            if (!usedSubtree)
+                collectTrianglesInAabbSubtree(mesh, 0, boxMin, boxMax, outTriIndices);
         }
 
         // 求线段 p->q 与网格首次相交点（用于精确裁剪穿过相交边界的三角片）
@@ -819,17 +1119,19 @@ namespace MxMotionExt
                 Eigen::Vector3d bmin = Eigen::Vector3d::Constant(1e300);
                 Eigen::Vector3d bmax = Eigen::Vector3d::Constant(-1e300);
                 int triCount = 0;
-                std::map<std::pair<int, int>, int> edgeUseCount;
+                int sampleVertIdx = -1;
+                std::unordered_map<std::uint64_t, int> edgeUseCount;
             };
 
-            // 使用 0.02 mm 容差量化顶点键用于闭合边共享统计，兼容 STEP 面缝微公差
+            // 使用 0.02 mm 容差哈希量化顶点键用于闭合边共享统计（O(N) 无红黑树分配），兼容 STEP 面缝微公差
             std::vector<int> coarseVertId(vertices.size(), 0);
             {
-                std::map<std::array<long long, 3>, int> cMap;
+                std::unordered_map<QuantizedVertKey, int, QuantizedVertKeyHash> cMap;
+                cMap.reserve(vertices.size());
                 for (std::size_t vi = 0; vi < vertices.size(); ++vi)
                 {
                     const auto& v = vertices[vi];
-                    const std::array<long long, 3> key{
+                    const QuantizedVertKey key{
                         std::llround(v.x() * 50.0),
                         std::llround(v.y() * 50.0),
                         std::llround(v.z() * 50.0)
@@ -850,6 +1152,11 @@ namespace MxMotionExt
                 const Eigen::Vector3d& p2 = vertices[static_cast<std::size_t>(tri[2])];
 
                 auto& acc = sbMap[sid];
+                if (acc.triCount == 0)
+                {
+                    acc.sampleVertIdx = tri[0];
+                    acc.edgeUseCount.reserve(64);
+                }
                 acc.bmin = acc.bmin.cwiseMin(p0.cwiseMin(p1).cwiseMin(p2));
                 acc.bmax = acc.bmax.cwiseMax(p0.cwiseMax(p1).cwiseMax(p2));
                 ++acc.triCount;
@@ -859,13 +1166,14 @@ namespace MxMotionExt
                 const int c2 = coarseVertId[static_cast<std::size_t>(tri[2])];
                 if (c0 != c1 && c1 != c2 && c2 != c0)
                 {
-                    ++acc.edgeUseCount[std::minmax(c0, c1)];
-                    ++acc.edgeUseCount[std::minmax(c1, c2)];
-                    ++acc.edgeUseCount[std::minmax(c2, c0)];
+                    ++acc.edgeUseCount[packUndirectedEdgeKey(c0, c1)];
+                    ++acc.edgeUseCount[packUndirectedEdgeKey(c1, c2)];
+                    ++acc.edgeUseCount[packUndirectedEdgeKey(c2, c0)];
                 }
             }
 
             solidBounds.reserve(sbMap.size());
+            const int defaultRoot = (!bvhNodes.empty() && sbMap.size() == 1) ? 0 : -1;
             for (const auto& kv : sbMap)
             {
                 const auto& acc = kv.second;
@@ -880,7 +1188,7 @@ namespace MxMotionExt
                 const bool closed = (acc.triCount >= 4 && !acc.edgeUseCount.empty())
                                  && (boundaryEdges == 0
                                      || (diag <= 3500.0 && boundaryEdges * 25 <= static_cast<int>(acc.edgeUseCount.size())));
-                solidBounds.push_back({kv.first, closed, acc.bmin, acc.bmax});
+                solidBounds.push_back({kv.first, closed, acc.bmin, acc.bmax, defaultRoot, acc.triCount, acc.sampleVertIdx});
             }
         }
 
@@ -920,15 +1228,14 @@ namespace MxMotionExt
 
     void NeutralSurfaceMesh::buildSpatialAcceleration()
     {
-        updateBounds();
         bvhNodes.clear();
         primIndices.clear();
+        updateBounds();
         if (triangles.empty() || vertices.empty())
             return;
 
         const int nTris = static_cast<int>(triangles.size());
         primIndices.resize(static_cast<std::size_t>(nTris));
-        std::iota(primIndices.begin(), primIndices.end(), 0);
 
         std::vector<Eigen::Vector3d> centroids(static_cast<std::size_t>(nTris));
         std::vector<Eigen::Vector3d> triMin(static_cast<std::size_t>(nTris));
@@ -944,12 +1251,13 @@ namespace MxMotionExt
             triMax[static_cast<std::size_t>(i)] = v0.cwiseMax(v1).cwiseMax(v2);
         }
 
-        bvhNodes.reserve(static_cast<std::size_t>(2 * nTris));
+        bvhNodes.reserve(static_cast<std::size_t>(2 * nTris + solidBounds.size() * 2 + 4));
         constexpr int kMaxLeafPrims = 6;
 
-        std::function<int(int, int)> buildRecursive = [&](int begin, int end) -> int {
+        auto buildTriRecursive = [&](auto& self, int begin, int end, int ownerSlot) -> int {
             const int nodeIdx = static_cast<int>(bvhNodes.size());
             bvhNodes.push_back(ClearanceBvhNode{});
+            bvhNodes[static_cast<std::size_t>(nodeIdx)].ownerSolidSlot = ownerSlot;
 
             Eigen::Vector3d bmin(1e300, 1e300, 1e300);
             Eigen::Vector3d bmax(-1e300, -1e300, -1e300);
@@ -990,14 +1298,133 @@ namespace MxMotionExt
                     });
             }
 
-            const int left = buildRecursive(begin, mid);
-            const int right = buildRecursive(mid, end);
+            const int left = self(self, begin, mid, ownerSlot);
+            const int right = self(self, mid, end, ownerSlot);
             bvhNodes[static_cast<std::size_t>(nodeIdx)].leftChild = left;
             bvhNodes[static_cast<std::size_t>(nodeIdx)].rightChild = right;
             return nodeIdx;
         };
 
-        buildRecursive(0, nTris);
+        // 单子实体直接构建单层三角网 BVH；多子实体总成按“顶层子实体层次树 + 底层独立子实体三角网树”构建双层 BVH，
+        // 既保持 bvhNodes[0] 为全总成根节点且父下标恒小于子下标（兼容 O(N) 变形重拟合），又令各子实体拥有专属子 BVH 根节点
+        if (solidBounds.size() <= 1)
+        {
+            std::iota(primIndices.begin(), primIndices.end(), 0);
+            const int ownerSlot = solidBounds.empty() ? -1 : 0;
+            const int root = buildTriRecursive(buildTriRecursive, 0, nTris, ownerSlot);
+            if (!solidBounds.empty())
+                solidBounds[0].bvhRoot = root;
+            return;
+        }
+
+        const int nSolids = static_cast<int>(solidBounds.size());
+        std::unordered_map<int, int> sidToSlot;
+        sidToSlot.reserve(static_cast<std::size_t>(nSolids * 2));
+        for (int s = 0; s < nSolids; ++s)
+            sidToSlot[solidBounds[static_cast<std::size_t>(s)].solidId] = s;
+
+        std::vector<int> solidCounts(static_cast<std::size_t>(nSolids), 0);
+        std::vector<int> triSlot(static_cast<std::size_t>(nTris), 0);
+        for (int ti = 0; ti < nTris; ++ti)
+        {
+            const int sid = (static_cast<std::size_t>(ti) < triangleSolidIds.size()
+                          && triangleSolidIds[static_cast<std::size_t>(ti)] > 0)
+                ? triangleSolidIds[static_cast<std::size_t>(ti)] : 0;
+            const auto it = sidToSlot.find(sid);
+            const int slot = (it != sidToSlot.end()) ? it->second : 0;
+            triSlot[static_cast<std::size_t>(ti)] = slot;
+            ++solidCounts[static_cast<std::size_t>(slot)];
+        }
+
+        std::vector<int> solidBegin(static_cast<std::size_t>(nSolids), 0);
+        std::vector<int> solidEnd(static_cast<std::size_t>(nSolids), 0);
+        int running = 0;
+        for (int s = 0; s < nSolids; ++s)
+        {
+            solidBegin[static_cast<std::size_t>(s)] = running;
+            running += solidCounts[static_cast<std::size_t>(s)];
+            solidEnd[static_cast<std::size_t>(s)] = running;
+        }
+        std::vector<int> writeCursor = solidBegin;
+        for (int ti = 0; ti < nTris; ++ti)
+        {
+            const int slot = triSlot[static_cast<std::size_t>(ti)];
+            primIndices[static_cast<std::size_t>(writeCursor[static_cast<std::size_t>(slot)]++)] = ti;
+        }
+
+        std::vector<int> activeSolidOrder;
+        activeSolidOrder.reserve(static_cast<std::size_t>(nSolids));
+        for (int s = 0; s < nSolids; ++s)
+        {
+            if (solidEnd[static_cast<std::size_t>(s)] > solidBegin[static_cast<std::size_t>(s)])
+                activeSolidOrder.push_back(s);
+        }
+
+        if (activeSolidOrder.empty())
+        {
+            std::iota(primIndices.begin(), primIndices.end(), 0);
+            buildTriRecursive(buildTriRecursive, 0, nTris, -1);
+            return;
+        }
+
+        auto buildSolidHierarchy = [&](auto& self, int sLo, int sHi) -> int {
+            const int sCount = sHi - sLo;
+            if (sCount == 1)
+            {
+                const int s = activeSolidOrder[static_cast<std::size_t>(sLo)];
+                const int subRoot = buildTriRecursive(
+                    buildTriRecursive,
+                    solidBegin[static_cast<std::size_t>(s)],
+                    solidEnd[static_cast<std::size_t>(s)],
+                    s);
+                solidBounds[static_cast<std::size_t>(s)].bvhRoot = subRoot;
+                return subRoot;
+            }
+
+            const int nodeIdx = static_cast<int>(bvhNodes.size());
+            bvhNodes.push_back(ClearanceBvhNode{});
+
+            Eigen::Vector3d bmin(1e300, 1e300, 1e300);
+            Eigen::Vector3d bmax(-1e300, -1e300, -1e300);
+            Eigen::Vector3d cmin(1e300, 1e300, 1e300);
+            Eigen::Vector3d cmax(-1e300, -1e300, -1e300);
+            for (int k = sLo; k < sHi; ++k)
+            {
+                const auto& sb = solidBounds[static_cast<std::size_t>(activeSolidOrder[static_cast<std::size_t>(k)])];
+                bmin = bmin.cwiseMin(sb.aabbMin);
+                bmax = bmax.cwiseMax(sb.aabbMax);
+                const Eigen::Vector3d sc = 0.5 * (sb.aabbMin + sb.aabbMax);
+                cmin = cmin.cwiseMin(sc);
+                cmax = cmax.cwiseMax(sc);
+            }
+
+            int splitAxis = 0;
+            (cmax - cmin).maxCoeff(&splitAxis);
+            const int sMid = sLo + sCount / 2;
+            if (cmax[splitAxis] - cmin[splitAxis] > 1e-12)
+            {
+                std::nth_element(
+                    activeSolidOrder.begin() + sLo,
+                    activeSolidOrder.begin() + sMid,
+                    activeSolidOrder.begin() + sHi,
+                    [&](int lhs, int rhs) {
+                        const auto& sl = solidBounds[static_cast<std::size_t>(lhs)];
+                        const auto& sr = solidBounds[static_cast<std::size_t>(rhs)];
+                        return (sl.aabbMin[splitAxis] + sl.aabbMax[splitAxis])
+                             < (sr.aabbMin[splitAxis] + sr.aabbMax[splitAxis]);
+                    });
+            }
+
+            const int left = self(self, sLo, sMid);
+            const int right = self(self, sMid, sHi);
+            bvhNodes[static_cast<std::size_t>(nodeIdx)].aabbMin = bmin;
+            bvhNodes[static_cast<std::size_t>(nodeIdx)].aabbMax = bmax;
+            bvhNodes[static_cast<std::size_t>(nodeIdx)].leftChild = left;
+            bvhNodes[static_cast<std::size_t>(nodeIdx)].rightChild = right;
+            return nodeIdx;
+        };
+
+        buildSolidHierarchy(buildSolidHierarchy, 0, static_cast<int>(activeSolidOrder.size()));
     }
 
     bool NeutralSurfaceMesh::refitDeformedVertices(const QVector<double>& worldNodeCoords)
@@ -1027,37 +1454,11 @@ namespace MxMotionExt
         localAabbMax = bmax;
         mean /= static_cast<double>(nVerts);
 
-        // 更新子实体局部包围盒（保持闭合流形拓扑属性不变，零重算边邻接开销）
-        if (!solidBounds.empty() && !triangles.empty())
+        // 更新子实体局部包围盒（单子实体直接 O(1) 同步全局包围盒，多子实体复用已构建的子 BVH 根节点零遍历更新）
+        if (solidBounds.size() == 1)
         {
-            std::map<int, std::pair<Eigen::Vector3d, Eigen::Vector3d>> sbBoxes;
-            for (const auto& sb : solidBounds)
-                sbBoxes[sb.solidId] = {Eigen::Vector3d::Constant(1e300), Eigen::Vector3d::Constant(-1e300)};
-
-            for (std::size_t ti = 0; ti < triangles.size(); ++ti)
-            {
-                const int sid = (ti < triangleSolidIds.size() && triangleSolidIds[ti] > 0)
-                                    ? triangleSolidIds[ti]
-                                    : 0;
-                auto it = sbBoxes.find(sid);
-                if (it == sbBoxes.end())
-                    continue;
-                const auto& tri = triangles[ti];
-                const Eigen::Vector3d& p0 = vertices[static_cast<std::size_t>(tri[0])];
-                const Eigen::Vector3d& p1 = vertices[static_cast<std::size_t>(tri[1])];
-                const Eigen::Vector3d& p2 = vertices[static_cast<std::size_t>(tri[2])];
-                it->second.first = it->second.first.cwiseMin(p0.cwiseMin(p1).cwiseMin(p2));
-                it->second.second = it->second.second.cwiseMax(p0.cwiseMax(p1).cwiseMax(p2));
-            }
-            for (auto& sb : solidBounds)
-            {
-                const auto it = sbBoxes.find(sb.solidId);
-                if (it != sbBoxes.end() && it->second.first.x() <= it->second.second.x())
-                {
-                    sb.aabbMin = it->second.first;
-                    sb.aabbMax = it->second.second;
-                }
-            }
+            solidBounds[0].aabbMin = localAabbMin;
+            solidBounds[0].aabbMax = localAabbMax;
         }
 
         // 快速重拟合紧致 OBB
@@ -1123,6 +1524,17 @@ namespace MxMotionExt
                 }
                 node.aabbMin = nMin;
                 node.aabbMax = nMax;
+            }
+        }
+        if (solidBounds.size() > 1)
+        {
+            for (auto& sb : solidBounds)
+            {
+                if (sb.bvhRoot >= 0 && static_cast<std::size_t>(sb.bvhRoot) < bvhNodes.size())
+                {
+                    sb.aabbMin = bvhNodes[static_cast<std::size_t>(sb.bvhRoot)].aabbMin;
+                    sb.aabbMax = bvhNodes[static_cast<std::size_t>(sb.bvhRoot)].aabbMax;
+                }
             }
         }
         return true;
@@ -1451,9 +1863,34 @@ namespace MxMotionExt
         }
         outMesh.partIds.assign(partSet.begin(), partSet.end());
 
-        std::map<std::array<long long, 3>, int> welded;
+        // 优先命中进程内刚体网格与双层 BVH 缓存（部件集合与离散网格签名完全一致时 O(1) 零重提秒开）
+        const int modelIdForCache = model ? model->getModelDataID() : -1;
+        const std::uint64_t partSig = computePartDiscreteSignature(model, outMesh.partIds);
+        if (model && partSig != 0 && !outMesh.partIds.empty())
+        {
+            std::lock_guard<std::mutex> lk(g_rigidMeshCacheMutex);
+            for (const auto& entry : g_rigidMeshCache)
+            {
+                if (entry.modelPtr == model
+                    && entry.modelId == modelIdForCache
+                    && entry.bodyId == bodyId
+                    && entry.discreteSignature == partSig
+                    && entry.partIds == outMesh.partIds
+                    && !entry.mesh.empty())
+                {
+                    const QString curName = outMesh.bodyName;
+                    outMesh = entry.mesh;
+                    if (!curName.isEmpty())
+                        outMesh.bodyName = curName;
+                    return true;
+                }
+            }
+        }
+
+        std::unordered_map<QuantizedVertKey, int, QuantizedVertKeyHash> welded;
+        welded.reserve(4096);
         auto addVertex = [&](double x, double y, double z) -> int {
-            const std::array<long long, 3> key{
+            const QuantizedVertKey key{
                 std::llround(x * 1e5),
                 std::llround(y * 1e5),
                 std::llround(z * 1e5)
@@ -1462,6 +1899,19 @@ namespace MxMotionExt
             if (ins.second)
                 outMesh.vertices.emplace_back(x, y, z);
             return ins.first->second;
+        };
+
+        auto addWeldedIdxTriangle = [&](int ia, int ib, int ic, int faceId, int solidId) {
+            if (ia < 0 || ib < 0 || ic < 0 || ia == ib || ib == ic || ic == ia)
+                return;
+            const Eigen::Vector3d& a = outMesh.vertices[static_cast<std::size_t>(ia)];
+            const Eigen::Vector3d& b = outMesh.vertices[static_cast<std::size_t>(ib)];
+            const Eigen::Vector3d& c = outMesh.vertices[static_cast<std::size_t>(ic)];
+            if ((b - a).cross(c - a).squaredNorm() <= 1e-22)
+                return;
+            outMesh.triangles.push_back({ia, ib, ic});
+            outMesh.triangleFaceIds.push_back(faceId);
+            outMesh.triangleSolidIds.push_back(solidId);
         };
 
         auto addTriangle = [&](const GeoNeutralData::GN_Point& p0,
@@ -1493,54 +1943,30 @@ namespace MxMotionExt
 
         GeoServer::mGeoEngineHandle* geoEngine =
             (model && model->getGeoEngineDataMgr()) ? &model->getGeoEngineDataMgr()->engine() : nullptr;
+        auto* modelPartMgr = (model && model->getGeoManager()) ? model->getGeoManager()->getGeoPartMgr() : nullptr;
 
         std::set<int> uniqueSolids;
         std::set<int> uniqueFaces;
 
-        if (geoEngine && !outMesh.partIds.empty())
+        if ((geoEngine || modelPartMgr) && !outMesh.partIds.empty())
         {
-            auto& partMgr = geoEngine->context().PartManager();
             for (int pid : outMesh.partIds)
             {
                 if (pid <= 0)
                     continue;
-                try
-                {
-                    for (int sid : geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3))
-                        if (sid > 0) uniqueSolids.insert(sid);
-                    for (int fid : geoEngine->geoCalculate().getAllGeoIDByPart(pid, 2))
-                        if (fid > 0) uniqueFaces.insert(fid);
-                }
-                catch (...)
-                {
-                }
 
-                std::map<int, std::vector<int>> faceSolidMap;
-                GeoNeutralData::GN_TessellationMesh disc;
-                bool hasDisc = false;
-                try
-                {
-                    GeoNeutralData::GN_Part gnPart = partMgr.getPartById(pid);
-                    faceSolidMap = gnPart.getFaceSolidMap();
-                    disc = gnPart.getGeoDiscreteData();
-                    hasDisc = !disc.facePoints.empty() || !disc.isolatedFaces.empty();
-                }
-                catch (...)
-                {
-                }
-
-                if (!hasDisc)
+                std::vector<int> partSolids;
+                if (geoEngine)
                 {
                     try
                     {
-                        EventDispatcher::mGeoTessellationRequest req;
-                        req.partID = static_cast<uint64_t>(pid);
-                        req.linearDeflection = 0.08;
-                        const auto res = geoEngine->partTessellation(req);
-                        if (res.succeeded())
+                        for (int sid : geoEngine->geoCalculate().getAllGeoIDByPart(pid, 3))
                         {
-                            disc = res.mesh;
-                            hasDisc = !disc.facePoints.empty() || !disc.isolatedFaces.empty();
+                            if (sid > 0)
+                            {
+                                partSolids.push_back(sid);
+                                uniqueSolids.insert(sid);
+                            }
                         }
                     }
                     catch (...)
@@ -1548,34 +1974,147 @@ namespace MxMotionExt
                     }
                 }
 
-                if (hasDisc)
+                // 优先通过部件指针零拷贝读取离散网格（避免 70MB+ STEP 大总成按值深拷贝 std::map 顶点表）
+                const GeoNeutralData::GN_Part* zeroCopyPart = modelPartMgr ? modelPartMgr->getPartPtrById(pid) : nullptr;
+                const GeoNeutralData::GN_TessellationMesh* discPtr = nullptr;
+                const std::map<int, std::vector<int>>* faceSolidMapPtr = nullptr;
+
+                GeoNeutralData::GN_Part fallbackPartCopy;
+                GeoNeutralData::GN_TessellationMesh fallbackDisc;
+                std::map<int, std::vector<int>> fallbackFaceSolidMap;
+
+                if (zeroCopyPart)
                 {
+                    const auto& d = zeroCopyPart->getGeoDiscreteData();
+                    if (!d.facePoints.empty() || !d.isolatedFaces.empty())
+                    {
+                        discPtr = &d;
+                        fallbackFaceSolidMap = zeroCopyPart->getFaceSolidMap();
+                        faceSolidMapPtr = &fallbackFaceSolidMap;
+                    }
+                }
+
+                if (!discPtr && geoEngine)
+                {
+                    try
+                    {
+                        fallbackPartCopy = geoEngine->context().PartManager().getPartById(pid);
+                        fallbackFaceSolidMap = fallbackPartCopy.getFaceSolidMap();
+                        faceSolidMapPtr = &fallbackFaceSolidMap;
+                        const auto& d = fallbackPartCopy.getGeoDiscreteData();
+                        if (!d.facePoints.empty() || !d.isolatedFaces.empty())
+                            discPtr = &d;
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+
+                if (!discPtr && geoEngine)
+                {
+                    try
+                    {
+                        EventDispatcher::mGeoTessellationRequest req;
+                        req.partID = static_cast<uint64_t>(pid);
+                        req.linearDeflection = 0.08;
+                        const auto res = geoEngine->partTessellation(req);
+                        if (res.succeeded() && (!res.mesh.facePoints.empty() || !res.mesh.isolatedFaces.empty()))
+                        {
+                            fallbackDisc = res.mesh;
+                            discPtr = &fallbackDisc;
+                        }
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+
+                if (!discPtr && geoEngine)
+                {
+                    try
+                    {
+                        for (int fid : geoEngine->geoCalculate().getAllGeoIDByPart(pid, 2))
+                            if (fid > 0) uniqueFaces.insert(fid);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+
+                if (discPtr && !discPtr->globalPoints.empty())
+                {
+                    // 按单个部件局部重置顶点焊接哈希表（驻留 L2 缓存，且彻底防止同刚体内紧贴轴承/缸盖部件跨零件误焊接）
+                    const auto& gpts = discPtr->globalPoints;
+                    welded.clear();
+                    welded.reserve(gpts.size());
+
+                    const int minPtId = gpts.begin()->first;
+                    const int maxPtId = gpts.rbegin()->first;
+                    const long long idSpan = static_cast<long long>(maxPtId) - static_cast<long long>(minPtId) + 1;
+                    const bool useFlatTable = (idSpan > 0 && idSpan <= static_cast<long long>(gpts.size()) * 4 + 128);
+
+                    std::vector<int> flatPtMap;
+                    std::unordered_map<int, int> hashPtMap;
+                    if (useFlatTable)
+                        flatPtMap.assign(static_cast<std::size_t>(idSpan), -1);
+                    else
+                        hashPtMap.reserve(gpts.size());
+
+                    for (const auto& pkv : gpts)
+                    {
+                        const auto& gp = pkv.second;
+                        if (!std::isfinite(gp.x()) || !std::isfinite(gp.y()) || !std::isfinite(gp.z()))
+                            continue;
+                        const int vIdx = addVertex(gp.x(), gp.y(), gp.z());
+                        if (useFlatTable)
+                            flatPtMap[static_cast<std::size_t>(pkv.first - minPtId)] = vIdx;
+                        else
+                            hashPtMap.emplace(pkv.first, vIdx);
+                    }
+
+                    auto lookupWeldedVert = [&](int gpId) -> int {
+                        if (useFlatTable)
+                        {
+                            if (gpId < minPtId || gpId > maxPtId)
+                                return -1;
+                            return flatPtMap[static_cast<std::size_t>(gpId - minPtId)];
+                        }
+                        const auto it = hashPtMap.find(gpId);
+                        return (it != hashPtMap.end()) ? it->second : -1;
+                    };
+
+                    // 为当前部件赋予严格独立的非零子实体 ID（杜绝 168 部件机匣因 faceSolidMap 为空而坍缩合并为同一 solidId=0）
+                    const int defaultPartSolidId = (partSolids.size() == 1)
+                        ? partSolids.front()
+                        : (kSyntheticPartSolidBase + pid);
+
                     auto ingestFaceMap = [&](const std::map<int, std::vector<int>>& fmap) {
                         for (const auto& kv : fmap)
                         {
                             const int fid = kv.first;
+                            if (fid > 0)
+                                uniqueFaces.insert(fid);
                             int sid = -1;
-                            const auto fsIt = faceSolidMap.find(fid);
-                            if (fsIt != faceSolidMap.end() && !fsIt->second.empty())
-                                sid = fsIt->second.front();
+                            if (faceSolidMapPtr)
+                            {
+                                const auto fsIt = faceSolidMapPtr->find(fid);
+                                if (fsIt != faceSolidMapPtr->end() && !fsIt->second.empty())
+                                    sid = fsIt->second.front();
+                            }
+                            if (sid <= 0)
+                                sid = defaultPartSolidId;
                             const auto& idx = kv.second;
                             for (std::size_t i = 0; i + 2 < idx.size(); i += 3)
                             {
-                                const auto p0 = disc.globalPoints.find(idx[i]);
-                                const auto p1 = disc.globalPoints.find(idx[i + 1]);
-                                const auto p2 = disc.globalPoints.find(idx[i + 2]);
-                                if (p0 == disc.globalPoints.end()
-                                    || p1 == disc.globalPoints.end()
-                                    || p2 == disc.globalPoints.end())
-                                {
-                                    continue;
-                                }
-                                addTriangle(p0->second, p1->second, p2->second, fid, sid);
+                                const int ia = lookupWeldedVert(idx[i]);
+                                const int ib = lookupWeldedVert(idx[i + 1]);
+                                const int ic = lookupWeldedVert(idx[i + 2]);
+                                addWeldedIdxTriangle(ia, ib, ic, fid, sid);
                             }
                         }
                     };
-                    ingestFaceMap(disc.facePoints);
-                    ingestFaceMap(disc.isolatedFaces);
+                    ingestFaceMap(discPtr->facePoints);
+                    ingestFaceMap(discPtr->isolatedFaces);
                 }
             }
         }
@@ -1664,8 +2203,10 @@ namespace MxMotionExt
         outMesh.geoFaceIds.assign(uniqueFaces.begin(), uniqueFaces.end());
         outMesh.buildSpatialAcceleration();
 
-        // 融合几何引擎紧致包围盒（optimalBoundingBox），对紧凑实体补充解析曲面极值边界
-        if (geoEngine && !outMesh.geoSolidIds.empty() && outMesh.geoSolidIds.size() <= 8)
+        // 仅对低面片解析简模补充几何引擎紧致包围盒（精细离散 CAD 零件顶点已具备 <=0.08mm 紧致包络，跳过重型 NURBS 极值求解）
+        if (geoEngine && !outMesh.geoSolidIds.empty()
+            && outMesh.geoSolidIds.size() <= 4
+            && outMesh.triangles.size() <= 400)
         {
             for (int sid : outMesh.geoSolidIds)
             {
@@ -1700,6 +2241,29 @@ namespace MxMotionExt
             if (outError)
                 *outError = QStringLiteral("运动体“%1”未找到可用于空间间隙检查的几何表面网格。").arg(outMesh.bodyName);
             return false;
+        }
+
+        if (model && partSig != 0 && !outMesh.partIds.empty())
+        {
+            std::lock_guard<std::mutex> lk(g_rigidMeshCacheMutex);
+            bool updated = false;
+            for (auto& entry : g_rigidMeshCache)
+            {
+                if (entry.modelPtr == model && entry.modelId == modelIdForCache && entry.bodyId == bodyId)
+                {
+                    entry.partIds = outMesh.partIds;
+                    entry.discreteSignature = partSig;
+                    entry.mesh = outMesh;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated)
+            {
+                if (g_rigidMeshCache.size() >= 48)
+                    g_rigidMeshCache.erase(g_rigidMeshCache.begin());
+                g_rigidMeshCache.push_back({model, modelIdForCache, bodyId, outMesh.partIds, partSig, outMesh});
+            }
         }
         return true;
     }
@@ -1753,6 +2317,24 @@ namespace MxMotionExt
         }
     }
 
+    namespace
+    {
+        FrameClearanceSample evaluateFramePairWithPrune(
+            int frameIdx,
+            double timeSec,
+            const NeutralSurfaceMesh& meshA,
+            const Eigen::Isometry3d& poseA,
+            const NeutralSurfaceMesh& meshB,
+            const Eigen::Isometry3d& poseB,
+            GeoServer::mGeoEngineHandle* engineHandle,
+            bool refineExactCad,
+            bool buildInterferencePreview,
+            int maxHighlightTriangles,
+            double initialDistUpperMm,
+            bool allowHitSaturation,
+            int sweepVoxelRes);
+    }
+
     FrameClearanceSample MotionClearanceInspector::evaluateFramePair(
         int frameIdx,
         double timeSec,
@@ -1764,6 +2346,39 @@ namespace MxMotionExt
         bool refineExactCad,
         bool buildInterferencePreview,
         int maxHighlightTriangles)
+    {
+        return evaluateFramePairWithPrune(
+            frameIdx,
+            timeSec,
+            meshA,
+            poseA,
+            meshB,
+            poseB,
+            engineHandle,
+            refineExactCad,
+            buildInterferencePreview,
+            maxHighlightTriangles,
+            std::numeric_limits<double>::infinity(),
+            false,
+            7);
+    }
+
+    namespace
+    {
+        FrameClearanceSample evaluateFramePairWithPrune(
+            int frameIdx,
+            double timeSec,
+            const NeutralSurfaceMesh& meshA,
+            const Eigen::Isometry3d& poseA,
+            const NeutralSurfaceMesh& meshB,
+            const Eigen::Isometry3d& poseB,
+            GeoServer::mGeoEngineHandle* engineHandle,
+            bool refineExactCad,
+            bool buildInterferencePreview,
+            int maxHighlightTriangles,
+            double initialDistUpperMm,
+            bool allowHitSaturation,
+            int sweepVoxelRes)
     {
         FrameClearanceSample out;
         out.frameIndex = frameIdx;
@@ -1781,7 +2396,12 @@ namespace MxMotionExt
         }
 
         // 1) 宽相 OBB 分离轴距离下界
-        out.bvhLowerBoundMm = obbDistanceLowerBound(meshA.obb, poseA, meshB.obb, poseB);
+        out.bvhLowerBoundMm = MotionClearanceInspector::obbDistanceLowerBound(meshA.obb, poseA, meshB.obb, poseB);
+        if (std::isfinite(initialDistUpperMm) && out.bvhLowerBoundMm > std::max(0.0, initialDistUpperMm) + 1e-6)
+        {
+            out.minDistanceMm = out.bvhLowerBoundMm;
+            return out;
+        }
 
         // 2) 在 B 的局部参考系下执行双 BVH 分支定界遍历（避免逐帧对全量网格顶点做世界系重变换）
         const Eigen::Isometry3d poseBInv = poseB.inverse();
@@ -1791,7 +2411,13 @@ namespace MxMotionExt
         const Eigen::Matrix3d absRotBA = rotBA.cwiseAbs();
         const Eigen::Vector3d transBA = relBA.translation();
 
-        double bestDistSq = std::numeric_limits<double>::infinity();
+        const bool onlyInterference = (initialDistUpperMm <= 0.0);
+        double bestDistSq = onlyInterference
+            ? 0.0
+            : (std::isfinite(initialDistUpperMm)
+                ? initialDistUpperMm * initialDistUpperMm
+                : std::numeric_limits<double>::infinity());
+        bool foundDistanceWitness = false;
         Eigen::Vector3d bestAInB = rotBA * meshA.vertices.front() + transBA;
         Eigen::Vector3d bestBInB = meshB.vertices.front();
         int bestTriA = 0;
@@ -1799,8 +2425,104 @@ namespace MxMotionExt
         double maxMeshPenEst = 0.0;
         double intersectPatchAreaMm2 = 0.0;
 
-        std::set<int> hitTriSetA;
-        std::set<int> hitTriSetB;
+        std::vector<int> hitTrisA;
+        std::vector<int> hitTrisB;
+        std::unordered_set<int> hitTriSetA;
+        std::unordered_set<int> hitTriSetB;
+        const int sweepTriCap = buildInterferencePreview
+            ? std::max(300, maxHighlightTriangles)
+            : std::clamp(maxHighlightTriangles, 60, 240);
+        if (buildInterferencePreview)
+        {
+            hitTriSetA.reserve(128);
+            hitTriSetB.reserve(128);
+        }
+        else
+        {
+            hitTrisA.reserve(static_cast<std::size_t>(sweepTriCap));
+            hitTrisB.reserve(static_cast<std::size_t>(sweepTriCap));
+        }
+
+        std::vector<std::pair<int, int>> rawHitSolidPairs;
+        rawHitSolidPairs.reserve(8);
+        auto recordHitSolidPair = [&](int sidA, int sidB) {
+            for (const auto& sp : rawHitSolidPairs)
+            {
+                if (sp.first == sidA && sp.second == sidB)
+                    return;
+            }
+            rawHitSolidPairs.emplace_back(sidA, sidB);
+        };
+
+        struct SolidPairHitCounter
+        {
+            int slotA = -1;
+            int slotB = -1;
+            int hits = 0;
+            int leafVisits = 0;
+        };
+        constexpr int kSweepPairHitCap = 24;
+        constexpr int kSweepPairLeafCap = 96;
+        constexpr int kOnlyInterfNonHitLeafCap = 256;
+        std::vector<SolidPairHitCounter> pairHitCounts;
+        pairHitCounts.reserve(12);
+        bool anyPairSaturated = false;
+
+        // 大帧数快速扫掠态（allowHitSaturation=true）对每子实体对启用叶节点预算，阻断同轴活塞-缸套 360° 曲面 O(T^2) 穷举；
+        // 极值精修态（allowHitSaturation=false）在已检出他处干涉（onlyInterference=true）时亦对零命中同轴滑动副在 256 叶对后安全止损
+        auto isSolidPairSaturated = [&](int slotA, int slotB) -> bool {
+            if (buildInterferencePreview || slotA < 0 || slotB < 0)
+                return false;
+            const bool enforceCap = allowHitSaturation || onlyInterference;
+            if (!enforceCap)
+                return false;
+            for (const auto& c : pairHitCounts)
+            {
+                if (c.slotA == slotA && c.slotB == slotB)
+                {
+                    if (allowHitSaturation)
+                        return c.hits >= kSweepPairHitCap || c.leafVisits >= kSweepPairLeafCap;
+                    return c.hits == 0 && c.leafVisits >= kOnlyInterfNonHitLeafCap;
+                }
+            }
+            return false;
+        };
+        auto bumpSolidPairLeafVisits = [&](int slotA, int slotB) -> int {
+            if (buildInterferencePreview || slotA < 0 || slotB < 0 || (!allowHitSaturation && !onlyInterference))
+                return 0;
+            for (auto& c : pairHitCounts)
+            {
+                if (c.slotA == slotA && c.slotB == slotB)
+                {
+                    ++c.leafVisits;
+                    if (allowHitSaturation && c.leafVisits >= kSweepPairLeafCap)
+                        anyPairSaturated = true;
+                    return c.leafVisits;
+                }
+            }
+            pairHitCounts.push_back({slotA, slotB, 0, 1});
+            return 1;
+        };
+        auto bumpSolidPairHits = [&](int slotA, int slotB) -> bool {
+            if (!allowHitSaturation || buildInterferencePreview || slotA < 0 || slotB < 0)
+                return false;
+            for (auto& c : pairHitCounts)
+            {
+                if (c.slotA == slotA && c.slotB == slotB)
+                {
+                    ++c.hits;
+                    if (c.hits >= kSweepPairHitCap)
+                    {
+                        anyPairSaturated = true;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            pairHitCounts.push_back({slotA, slotB, 1, 1});
+            return false;
+        };
+
         Eigen::Vector3d interMinInB(1e300, 1e300, 1e300);
         Eigen::Vector3d interMaxInB(-1e300, -1e300, -1e300);
 
@@ -1808,20 +2530,42 @@ namespace MxMotionExt
         {
             int idxA = 0;
             int idxB = 0;
-            double gapSq = 0.0;
+            double gapKey = 0.0; // >0 为距离平方 gapSq；<=0 为 -minAxisOverlap（重叠越深键值越小，优先出栈）
         };
 
-        auto pairGapSq = [&](int ia, int ib) {
+        auto pairGapKey = [&](int ia, int ib) -> double {
             const ClearanceBvhNode& na = meshA.bvhNodes[static_cast<std::size_t>(ia)];
             const ClearanceBvhNode& nb = meshB.bvhNodes[static_cast<std::size_t>(ib)];
             Eigen::Vector3d aminB, amaxB;
             transformAabbToTargetFrame(na.aabbMin, na.aabbMax, rotBA, absRotBA, transBA, aminB, amaxB);
-            return aabbGapSq(aminB, amaxB, nb.aabbMin, nb.aabbMax);
+            double d2 = 0.0;
+            double minOverlap = std::numeric_limits<double>::infinity();
+            for (int k = 0; k < 3; ++k)
+            {
+                if (amaxB[k] < nb.aabbMin[k])
+                {
+                    const double d = nb.aabbMin[k] - amaxB[k];
+                    d2 += d * d;
+                }
+                else if (nb.aabbMax[k] < aminB[k])
+                {
+                    const double d = aminB[k] - nb.aabbMax[k];
+                    d2 += d * d;
+                }
+                else
+                {
+                    const double ov = std::min(amaxB[k], nb.aabbMax[k]) - std::max(aminB[k], nb.aabbMin[k]);
+                    minOverlap = std::min(minOverlap, ov);
+                }
+            }
+            if (d2 > 0.0)
+                return d2;
+            return -std::max(0.0, minOverlap);
         };
 
         std::vector<NodePair> stack;
         stack.reserve(128);
-        stack.push_back({0, 0, pairGapSq(0, 0)});
+        stack.push_back({0, 0, pairGapKey(0, 0)});
 
         while (!stack.empty())
         {
@@ -1829,17 +2573,24 @@ namespace MxMotionExt
             stack.pop_back();
 
             const double pruneLimit = out.hasInterference ? 0.0 : bestDistSq;
-            if (cur.gapSq > pruneLimit)
+            if (cur.gapKey > pruneLimit)
                 continue;
 
             const ClearanceBvhNode& na = meshA.bvhNodes[static_cast<std::size_t>(cur.idxA)];
             const ClearanceBvhNode& nb = meshB.bvhNodes[static_cast<std::size_t>(cur.idxB)];
+            if (isSolidPairSaturated(na.ownerSolidSlot, nb.ownerSolidSlot))
+                continue;
+
             const bool leafA = (na.primCount > 0);
             const bool leafB = (nb.primCount > 0);
 
             if (leafA && leafB)
             {
-                for (int i = 0; i < na.primCount; ++i)
+                const int curLeafVisits = bumpSolidPairLeafVisits(na.ownerSolidSlot, nb.ownerSolidSlot);
+                const bool skipSubMicronDist = onlyInterference
+                    || (allowHitSaturation && bestDistSq <= 1e-4 && curLeafVisits > 192);
+                bool leafPairSaturated = false;
+                for (int i = 0; i < na.primCount && !leafPairSaturated; ++i)
                 {
                     const int taIdx = meshA.primIndices[static_cast<std::size_t>(na.startPrim + i)];
                     const auto& ta = meshA.triangles[static_cast<std::size_t>(taIdx)];
@@ -1866,26 +2617,43 @@ namespace MxMotionExt
                         if (triGapSq <= 0.0)
                         {
                             double pen = 0.0;
-                            if (trianglesIntersect(a0, a1, a2, b0, b1, b2, pen))
+                            if (MotionClearanceInspector::trianglesIntersect(a0, a1, a2, b0, b1, b2, pen))
                             {
                                 out.hasInterference = true;
                                 bestDistSq = 0.0;
+                                recordHitSolidPair(normalizedSolidId(meshA, taIdx),
+                                                   normalizedSolidId(meshB, tbIdx));
                                 const Eigen::Vector3d ovMin = amin.cwiseMax(bmin);
                                 const Eigen::Vector3d ovMax = amax.cwiseMin(bmax);
                                 const Eigen::Vector3d ovSpan = (ovMax - ovMin).cwiseMax(Eigen::Vector3d::Zero());
                                 const double localPen = std::min(pen, ovSpan.maxCoeff());
-                                if (localPen >= maxMeshPenEst)
+                                if (localPen > maxMeshPenEst || bestTriA < 0)
                                 {
                                     maxMeshPenEst = localPen;
-                                    Eigen::Vector3d hitPa, hitPb;
-                                    closestPointsTriangleTriangle(a0, a1, a2, b0, b1, b2, hitPa, hitPb);
-                                    bestAInB = hitPa;
-                                    bestBInB = hitPb;
+                                    const Eigen::Vector3d hitCenter = 0.5 * (ovMin + ovMax);
+                                    bestAInB = hitCenter;
+                                    bestBInB = hitCenter;
                                     bestTriA = taIdx;
                                     bestTriB = tbIdx;
                                 }
-                                hitTriSetA.insert(taIdx);
-                                hitTriSetB.insert(tbIdx);
+                                if (buildInterferencePreview)
+                                {
+                                    hitTriSetA.insert(taIdx);
+                                    hitTriSetB.insert(tbIdx);
+                                }
+                                else
+                                {
+                                    if (static_cast<int>(hitTrisA.size()) < sweepTriCap
+                                        && (hitTrisA.empty() || hitTrisA.back() != taIdx))
+                                    {
+                                        hitTrisA.push_back(taIdx);
+                                    }
+                                    if (static_cast<int>(hitTrisB.size()) < sweepTriCap
+                                        && (hitTrisB.empty() || hitTrisB.back() != tbIdx))
+                                    {
+                                        hitTrisB.push_back(tbIdx);
+                                    }
+                                }
                                 interMinInB = interMinInB.cwiseMin(ovMin);
                                 interMaxInB = interMaxInB.cwiseMax(ovMax);
                                 const double rawTriArea = 0.25 * ((a1 - a0).cross(a2 - a0).norm()
@@ -1894,17 +2662,23 @@ namespace MxMotionExt
                                                           + ovSpan.y() * ovSpan.z()
                                                           + ovSpan.z() * ovSpan.x();
                                 intersectPatchAreaMm2 += std::min(rawTriArea, std::max(1e-2, 0.5 * boxCrossArea));
+                                if (bumpSolidPairHits(na.ownerSolidSlot, nb.ownerSolidSlot))
+                                {
+                                    leafPairSaturated = true;
+                                    break;
+                                }
                                 continue;
                             }
                         }
 
-                        if (!out.hasInterference)
+                        if (!out.hasInterference && !skipSubMicronDist)
                         {
                             Eigen::Vector3d pa, pb;
-                            const double d2 = closestPointsTriangleTriangle(a0, a1, a2, b0, b1, b2, pa, pb);
+                            const double d2 = MotionClearanceInspector::closestPointsTriangleTriangle(a0, a1, a2, b0, b1, b2, pa, pb);
                             if (d2 < bestDistSq)
                             {
                                 bestDistSq = d2;
+                                foundDistanceWitness = true;
                                 bestAInB = pa;
                                 bestBInB = pb;
                                 bestTriA = taIdx;
@@ -1934,8 +2708,8 @@ namespace MxMotionExt
                 c1B = nb.rightChild;
             }
 
-            const double g0 = (c0A >= 0 && c0B >= 0) ? pairGapSq(c0A, c0B) : std::numeric_limits<double>::infinity();
-            const double g1 = (c1A >= 0 && c1B >= 0) ? pairGapSq(c1A, c1B) : std::numeric_limits<double>::infinity();
+            const double g0 = (c0A >= 0 && c0B >= 0) ? pairGapKey(c0A, c0B) : std::numeric_limits<double>::infinity();
+            const double g1 = (c1A >= 0 && c1B >= 0) ? pairGapKey(c1A, c1B) : std::numeric_limits<double>::infinity();
             const double limitNow = out.hasInterference ? 0.0 : bestDistSq;
             if (g0 < g1)
             {
@@ -1952,6 +2726,11 @@ namespace MxMotionExt
         // 3) 分离态下进一步检验完全包含型干涉，并用精确曲面投影与点-体距离精化极小间隙
         if (!out.hasInterference)
         {
+            if (onlyInterference && !foundDistanceWitness)
+            {
+                out.minDistanceMm = std::max(0.001, out.bvhLowerBoundMm);
+                return out;
+            }
             const Eigen::Vector3d bestAInA = relAB * bestAInB;
             const int solidA = (bestTriA >= 0 && static_cast<std::size_t>(bestTriA) < meshA.triangleSolidIds.size())
                 ? meshA.triangleSolidIds[static_cast<std::size_t>(bestTriA)] : -1;
@@ -2079,7 +2858,7 @@ namespace MxMotionExt
                     }
 
                     // 仅当局部面投影未命中且目标实体为紧凑简单几何时回退实体级点到形状距离（避免大机身全实体极值遍历）
-                    if (!out.refinedByExactProximity && solidB > 0 && meshB.triangles.size() <= 250)
+                    if (!out.refinedByExactProximity && isRealOccSolidId(solidB) && meshB.triangles.size() <= 250)
                     {
                         try
                         {
@@ -2133,12 +2912,12 @@ namespace MxMotionExt
             std::vector<int> activeSolidsB;
             for (const auto& sb : meshA.solidBounds)
             {
-                if (aabbGapSq(sb.aabbMin, sb.aabbMax, overlapMinInB, overlapMaxInB) <= 1e-3)
+                if (isRealOccSolidId(sb.solidId) && aabbGapSq(sb.aabbMin, sb.aabbMax, overlapMinInB, overlapMaxInB) <= 1e-3)
                     activeSolidsA.push_back(sb.solidId);
             }
             for (const auto& sb : meshB.solidBounds)
             {
-                if (aabbGapSq(sb.aabbMin, sb.aabbMax, overlapMinInB, overlapMaxInB) <= 1e-3)
+                if (isRealOccSolidId(sb.solidId) && aabbGapSq(sb.aabbMin, sb.aabbMax, overlapMinInB, overlapMaxInB) <= 1e-3)
                     activeSolidsB.push_back(sb.solidId);
             }
             if (activeSolidsA.empty()) activeSolidsA = meshA.geoSolidIds;
@@ -2146,8 +2925,8 @@ namespace MxMotionExt
 
             QVector<QVector3D> boolPreviewTris;
             double boolVolMm3 = 0.0;
-            if (computeStaticBooleanCommonPreview(*engineHandle, activeSolidsA, activeSolidsB,
-                                                  boolPreviewTris, boolVolMm3))
+            if (MotionClearanceInspector::computeStaticBooleanCommonPreview(*engineHandle, activeSolidsA, activeSolidsB,
+                                                                            boolPreviewTris, boolVolMm3))
             {
                 out.highlightTriangles = std::move(boolPreviewTris);
                 out.interferenceVolumeMm3 = boolVolMm3;
@@ -2157,12 +2936,88 @@ namespace MxMotionExt
 
         std::vector<Eigen::Vector3d> submergedAInB;
         std::vector<Eigen::Vector3d> submergedBInA;
+        std::vector<int> activeSolidIndicesA;
+        std::vector<int> activeSolidIndicesB;
+        std::vector<std::pair<int, int>> activeClosedPairs;
 
         if ((overlapMaxInB.array() >= overlapMinInB.array()).all())
         {
             // 引入亚微米级非对称消歧微扰，彻底消除两刚体共面边界面在奇偶射线裁剪下的漏判与重计
             const Eigen::Vector3d kCsgTieBreakInB(1.13e-4, 1.79e-4, 2.31e-4);
             const Eigen::Vector3d transBAClip = transBA + kCsgTieBreakInB;
+
+            const Eigen::Matrix3d rotAB = relAB.linear();
+            const Eigen::Matrix3d absRotAB = rotAB.cwiseAbs();
+            const Eigen::Vector3d transAB = relAB.translation();
+            const Eigen::Vector3d transABClip = rotAB * (-kCsgTieBreakInB) + transAB;
+
+            // 基于拓扑边界相交与单代表点包含准则精确筛选真正发生干涉的子实体对，彻底跳过机匣等外包空腔中的无关零件
+            auto addUniqueIdx = [](std::vector<int>& vec, int v) {
+                if (std::find(vec.begin(), vec.end(), v) == vec.end())
+                    vec.push_back(v);
+            };
+            auto isRawHitPair = [&](int sidA, int sidB) {
+                for (const auto& sp : rawHitSolidPairs)
+                {
+                    if (sp.first == sidA && sp.second == sidB)
+                        return true;
+                }
+                return false;
+            };
+
+            const bool checkNonCrossingContainment = rawHitSolidPairs.empty() || buildInterferencePreview;
+            for (int ia = 0; ia < static_cast<int>(meshA.solidBounds.size()); ++ia)
+            {
+                const auto& sbA = meshA.solidBounds[static_cast<std::size_t>(ia)];
+                Eigen::Vector3d aMinInB, aMaxInB;
+                transformAabbToTargetFrame(sbA.aabbMin, sbA.aabbMax, rotBA, absRotBA, transBAClip, aMinInB, aMaxInB);
+                for (int ib = 0; ib < static_cast<int>(meshB.solidBounds.size()); ++ib)
+                {
+                    const auto& sbB = meshB.solidBounds[static_cast<std::size_t>(ib)];
+                    const Eigen::Vector3d pMinB = aMinInB.cwiseMax(sbB.aabbMin);
+                    const Eigen::Vector3d pMaxB = aMaxInB.cwiseMin(sbB.aabbMax);
+                    if ((pMaxB.array() - pMinB.array() <= 1e-5).any())
+                        continue;
+
+                    bool pairCollides = isRawHitPair(sbA.solidId, sbB.solidId);
+                    if (!pairCollides && checkNonCrossingContainment && sbA.isClosedManifold && sbB.isClosedManifold)
+                    {
+                        // 检测完全内含情形（一方紧致包围盒落在对方包围盒内，且其代表顶点严格位于对方闭合实体内部）
+                        if ((aMinInB.array() >= sbB.aabbMin.array() - 1e-2).all()
+                            && (aMaxInB.array() <= sbB.aabbMax.array() + 1e-2).all()
+                            && sbA.sampleVertexIdx >= 0
+                            && static_cast<std::size_t>(sbA.sampleVertexIdx) < meshA.vertices.size())
+                        {
+                            const Eigen::Vector3d vInB =
+                                rotBA * meshA.vertices[static_cast<std::size_t>(sbA.sampleVertexIdx)] + transBAClip;
+                            pairCollides = isPointInsideClosedSolid(meshB, sbB, vInB);
+                        }
+                        if (!pairCollides
+                            && (sbB.aabbMin.array() >= aMinInB.array() - 1e-2).all()
+                            && (sbB.aabbMax.array() <= aMaxInB.array() + 1e-2).all()
+                            && sbB.sampleVertexIdx >= 0
+                            && static_cast<std::size_t>(sbB.sampleVertexIdx) < meshB.vertices.size())
+                        {
+                            const Eigen::Vector3d vInA =
+                                rotAB * meshB.vertices[static_cast<std::size_t>(sbB.sampleVertexIdx)] + transABClip;
+                            pairCollides = isPointInsideClosedSolid(meshA, sbA, vInA);
+                        }
+                    }
+
+                    if (pairCollides)
+                    {
+                        addUniqueIdx(activeSolidIndicesA, ia);
+                        addUniqueIdx(activeSolidIndicesB, ib);
+                        if (sbA.isClosedManifold && sbB.isClosedManifold)
+                            activeClosedPairs.emplace_back(ia, ib);
+                        if (anyPairSaturated)
+                        {
+                            interMinInB = interMinInB.cwiseMin(pMinB);
+                            interMaxInB = interMaxInB.cwiseMax(pMaxB);
+                        }
+                    }
+                }
+            }
 
             const double queryPad = buildInterferencePreview
                 ? std::clamp(maxMeshPenEst * 2.0 + 12.0, 15.0, 45.0)
@@ -2174,11 +3029,6 @@ namespace MxMotionExt
                 ? overlapMaxInB.cwiseMin(interMaxInB + Eigen::Vector3d::Constant(queryPad))
                 : overlapMaxInB;
 
-            const Eigen::Matrix3d rotAB = relAB.linear();
-            const Eigen::Matrix3d absRotAB = rotAB.cwiseAbs();
-            const Eigen::Vector3d transAB = relAB.translation();
-            const Eigen::Vector3d transABClip = rotAB * (-kCsgTieBreakInB) + transAB;
-
             Eigen::Vector3d queryMinA, queryMaxA;
             transformAabbToTargetFrame(queryMinB, queryMaxB, rotAB, absRotAB, transABClip, queryMinA, queryMaxA);
             Eigen::Vector3d overlapMinInA, overlapMaxInA;
@@ -2186,39 +3036,74 @@ namespace MxMotionExt
 
             std::vector<int> candTrisA;
             std::vector<int> candTrisB;
-            collectTrianglesInAabb(meshA, queryMinA, queryMaxA, candTrisA);
-            collectTrianglesInAabb(meshB, queryMinB, queryMaxB, candTrisB);
+            collectTrianglesInAabbForSolids(meshA, activeSolidIndicesA, queryMinA, queryMaxA, candTrisA);
+            collectTrianglesInAabbForSolids(meshB, activeSolidIndicesB, queryMinB, queryMaxB, candTrisB);
 
             if (!buildInterferencePreview)
             {
-                // 全帧快速扫掠态：跳过闭体三角网重剖分，仅抽样少量交界邻域顶点获取浸入点与快速相交高亮片（单帧亚毫秒级）
-                const std::size_t stepA = std::max<std::size_t>(1, candTrisA.size() / 24);
-                for (std::size_t idx = 0; idx < candTrisA.size(); idx += stepA)
+                // 全帧快速扫掠态：优先检验双 BVH 真实命中相交片顶点 + 活跃碰撞子实体邻域顶点获取精确浸入深度，并按 sweepVoxelRes 积分体积
+                const std::size_t hitSampleBudget = allowHitSaturation ? 28 : 160;
+                const std::size_t candSampleBudget = allowHitSaturation ? 32 : 260;
+                if (!activeSolidIndicesB.empty())
                 {
-                    const auto& t = meshA.triangles[static_cast<std::size_t>(candTrisA[idx])];
-                    const Eigen::Vector3d a0 = rotBA * meshA.vertices[static_cast<std::size_t>(t[0])] + transBAClip;
-                    const Eigen::Vector3d a1 = rotBA * meshA.vertices[static_cast<std::size_t>(t[1])] + transBAClip;
-                    const Eigen::Vector3d a2 = rotBA * meshA.vertices[static_cast<std::size_t>(t[2])] + transBAClip;
-                    const Eigen::Vector3d mid = (a0 + a1 + a2) / 3.0;
-                    if (isPointInsideLocalMesh(meshB, a0)) submergedAInB.push_back(a0);
-                    if (isPointInsideLocalMesh(meshB, mid)) submergedAInB.push_back(mid);
+                    const std::size_t hitStepA = std::max<std::size_t>(1, hitTrisA.size() / hitSampleBudget);
+                    for (std::size_t idx = 0; idx < hitTrisA.size(); idx += hitStepA)
+                    {
+                        const auto& t = meshA.triangles[static_cast<std::size_t>(hitTrisA[idx])];
+                        for (int vk = 0; vk < 3; ++vk)
+                        {
+                            const Eigen::Vector3d av = rotBA * meshA.vertices[static_cast<std::size_t>(t[vk])] + transBAClip;
+                            if (isPointInsideSelectedSolids(meshB, activeSolidIndicesB, av))
+                                submergedAInB.push_back(av);
+                        }
+                    }
+                    const std::size_t stepA = std::max<std::size_t>(1, candTrisA.size() / candSampleBudget);
+                    for (std::size_t idx = 0; idx < candTrisA.size(); idx += stepA)
+                    {
+                        const auto& t = meshA.triangles[static_cast<std::size_t>(candTrisA[idx])];
+                        const Eigen::Vector3d a0 = rotBA * meshA.vertices[static_cast<std::size_t>(t[0])] + transBAClip;
+                        const Eigen::Vector3d a1 = rotBA * meshA.vertices[static_cast<std::size_t>(t[1])] + transBAClip;
+                        const Eigen::Vector3d a2 = rotBA * meshA.vertices[static_cast<std::size_t>(t[2])] + transBAClip;
+                        const Eigen::Vector3d mid = (a0 + a1 + a2) / 3.0;
+                        if (isPointInsideSelectedSolids(meshB, activeSolidIndicesB, a0)) submergedAInB.push_back(a0);
+                        if (isPointInsideSelectedSolids(meshB, activeSolidIndicesB, a1)) submergedAInB.push_back(a1);
+                        if (isPointInsideSelectedSolids(meshB, activeSolidIndicesB, a2)) submergedAInB.push_back(a2);
+                        if (isPointInsideSelectedSolids(meshB, activeSolidIndicesB, mid)) submergedAInB.push_back(mid);
+                    }
                 }
-                const std::size_t stepB = std::max<std::size_t>(1, candTrisB.size() / 24);
-                for (std::size_t idx = 0; idx < candTrisB.size(); idx += stepB)
+                if (!activeSolidIndicesA.empty())
                 {
-                    const auto& t = meshB.triangles[static_cast<std::size_t>(candTrisB[idx])];
-                    const Eigen::Vector3d b0 = rotAB * meshB.vertices[static_cast<std::size_t>(t[0])] + transABClip;
-                    const Eigen::Vector3d b1 = rotAB * meshB.vertices[static_cast<std::size_t>(t[1])] + transABClip;
-                    const Eigen::Vector3d b2 = rotAB * meshB.vertices[static_cast<std::size_t>(t[2])] + transABClip;
-                    const Eigen::Vector3d mid = (b0 + b1 + b2) / 3.0;
-                    if (isPointInsideLocalMesh(meshA, b0)) submergedBInA.push_back(b0);
-                    if (isPointInsideLocalMesh(meshA, mid)) submergedBInA.push_back(mid);
+                    const std::size_t hitStepB = std::max<std::size_t>(1, hitTrisB.size() / hitSampleBudget);
+                    for (std::size_t idx = 0; idx < hitTrisB.size(); idx += hitStepB)
+                    {
+                        const auto& t = meshB.triangles[static_cast<std::size_t>(hitTrisB[idx])];
+                        for (int vk = 0; vk < 3; ++vk)
+                        {
+                            const Eigen::Vector3d bv = rotAB * meshB.vertices[static_cast<std::size_t>(t[vk])] + transABClip;
+                            if (isPointInsideSelectedSolids(meshA, activeSolidIndicesA, bv))
+                                submergedBInA.push_back(bv);
+                        }
+                    }
+                    const std::size_t stepB = std::max<std::size_t>(1, candTrisB.size() / candSampleBudget);
+                    for (std::size_t idx = 0; idx < candTrisB.size(); idx += stepB)
+                    {
+                        const auto& t = meshB.triangles[static_cast<std::size_t>(candTrisB[idx])];
+                        const Eigen::Vector3d b0 = rotAB * meshB.vertices[static_cast<std::size_t>(t[0])] + transABClip;
+                        const Eigen::Vector3d b1 = rotAB * meshB.vertices[static_cast<std::size_t>(t[1])] + transABClip;
+                        const Eigen::Vector3d b2 = rotAB * meshB.vertices[static_cast<std::size_t>(t[2])] + transABClip;
+                        const Eigen::Vector3d mid = (b0 + b1 + b2) / 3.0;
+                        if (isPointInsideSelectedSolids(meshA, activeSolidIndicesA, b0)) submergedBInA.push_back(b0);
+                        if (isPointInsideSelectedSolids(meshA, activeSolidIndicesA, b1)) submergedBInA.push_back(b1);
+                        if (isPointInsideSelectedSolids(meshA, activeSolidIndicesA, b2)) submergedBInA.push_back(b2);
+                        if (isPointInsideSelectedSolids(meshA, activeSolidIndicesA, mid)) submergedBInA.push_back(mid);
+                    }
                 }
 
                 if (!out.usedBooleanPreview)
                 {
-                    out.interferenceVolumeMm3 = computePerSolidOverlapVolumeMm3(
-                        meshA, meshB, rotBA, absRotBA, transBAClip, rotAB, transABClip, 7);
+                    out.interferenceVolumeMm3 = computeSelectedSolidPairsOverlapVolumeMm3(
+                        meshA, meshB, activeClosedPairs, rotBA, absRotBA, transBAClip, rotAB, transABClip,
+                        std::max(3, sweepVoxelRes));
                 }
             }
             else
@@ -2268,11 +3153,11 @@ namespace MxMotionExt
                     });
                 }
 
-                // 严格按闭合子实体重叠对执行 12x12x12 体素体积积分（无视开放蒙皮与远距多触点跨度）
+                // 严格按活跃闭合子实体重叠对执行 12x12x12 高精度体素体积积分
                 if (!out.usedBooleanPreview)
                 {
-                    out.interferenceVolumeMm3 = computePerSolidOverlapVolumeMm3(
-                        meshA, meshB, rotBA, absRotBA, transBAClip, rotAB, transABClip, 12);
+                    out.interferenceVolumeMm3 = computeSelectedSolidPairsOverlapVolumeMm3(
+                        meshA, meshB, activeClosedPairs, rotBA, absRotBA, transBAClip, rotAB, transABClip, 12);
                 }
 
                 // 统一将相交体表面法向校准为朝向交集体外部，生成高精度半透明红区预览网格
@@ -2300,10 +3185,10 @@ namespace MxMotionExt
                             const double probeStep = std::clamp(0.02 * std::sqrt(crLen), 5e-4, 0.08);
                             const Eigen::Vector3d pPlusB = mid + probeStep * n;
                             const Eigen::Vector3d pMinusB = mid - probeStep * n;
-                            const bool plusInBoth = isPointInsideLocalMesh(meshB, pPlusB)
-                                                 && isPointInsideLocalMesh(meshA, rotAB * pPlusB + transABClip);
-                            const bool minusInBoth = isPointInsideLocalMesh(meshB, pMinusB)
-                                                  && isPointInsideLocalMesh(meshA, rotAB * pMinusB + transABClip);
+                            const bool plusInBoth = isPointInsideSelectedSolids(meshB, activeSolidIndicesB, pPlusB)
+                                                 && isPointInsideSelectedSolids(meshA, activeSolidIndicesA, rotAB * pPlusB + transABClip);
+                            const bool minusInBoth = isPointInsideSelectedSolids(meshB, activeSolidIndicesB, pMinusB)
+                                                  && isPointInsideSelectedSolids(meshA, activeSolidIndicesA, rotAB * pMinusB + transABClip);
                             if (plusInBoth && !minusInBoth)
                                 flip = true;
                             else if (plusInBoth == minusInBoth && n.dot(mid - centerB) < 0.0)
@@ -2348,40 +3233,54 @@ namespace MxMotionExt
         }
 
         // 快速扫掠态或开放薄壳下直接复用双 BVH 已命中的相交三角片生成即时红区高亮（零额外射线开销）
-        if (out.highlightTriangles.isEmpty() && (!hitTriSetA.empty() || !hitTriSetB.empty()))
+        if (out.highlightTriangles.isEmpty())
         {
-            for (int taIdx : hitTriSetA)
-            {
-                if (out.highlightTriangles.size() >= maxHighlightTriangles * 3)
-                    break;
+            const int maxOutVerts = sweepTriCap * 3;
+            auto appendHitTriA = [&](int taIdx) {
+                if (out.highlightTriangles.size() >= maxOutVerts)
+                    return false;
                 const auto& t = meshA.triangles[static_cast<std::size_t>(taIdx)];
                 out.highlightTriangles.append(toQVec3(poseA * meshA.vertices[static_cast<std::size_t>(t[0])]));
                 out.highlightTriangles.append(toQVec3(poseA * meshA.vertices[static_cast<std::size_t>(t[1])]));
                 out.highlightTriangles.append(toQVec3(poseA * meshA.vertices[static_cast<std::size_t>(t[2])]));
-            }
-            for (int tbIdx : hitTriSetB)
-            {
-                if (out.highlightTriangles.size() >= maxHighlightTriangles * 3)
-                    break;
+                return true;
+            };
+            auto appendHitTriB = [&](int tbIdx) {
+                if (out.highlightTriangles.size() >= maxOutVerts)
+                    return false;
                 const auto& t = meshB.triangles[static_cast<std::size_t>(tbIdx)];
                 out.highlightTriangles.append(toQVec3(poseB * meshB.vertices[static_cast<std::size_t>(t[0])]));
                 out.highlightTriangles.append(toQVec3(poseB * meshB.vertices[static_cast<std::size_t>(t[1])]));
                 out.highlightTriangles.append(toQVec3(poseB * meshB.vertices[static_cast<std::size_t>(t[2])]));
+                return true;
+            };
+
+            if (buildInterferencePreview)
+            {
+                for (int taIdx : hitTriSetA) { if (!appendHitTriA(taIdx)) break; }
+                for (int tbIdx : hitTriSetB) { if (!appendHitTriB(tbIdx)) break; }
+            }
+            else
+            {
+                for (int taIdx : hitTrisA) { if (!appendHitTriA(taIdx)) break; }
+                for (int tbIdx : hitTrisB) { if (!appendHitTriB(tbIdx)) break; }
             }
         }
 
-        // 5) 求最深穿透点对与精确穿透深度（基于浸入点到边界最短距离 + 精确修剪曲面法向投影，开放薄壳才回退相交片估计）
+        // 5) 求最深穿透点对与精确穿透深度（基于浸入点到活跃对偶子实体边界最短距离 + 精确修剪曲面法向投影）
         double deepestPenMm = 0.0;
         Eigen::Vector3d witnessWorldA = poseB * bestAInB;
         Eigen::Vector3d witnessWorldB = poseB * bestBInB;
 
         auto evalSubmergedCandidates = [&](const std::vector<Eigen::Vector3d>& ptsInOpp,
                                            const NeutralSurfaceMesh& oppMesh,
+                                           const std::vector<int>& activeOppSolids,
                                            const Eigen::Isometry3d& poseOpp,
                                            bool ptsBelongToA) {
             if (ptsInOpp.empty())
                 return;
-            const std::size_t stride = std::max<std::size_t>(1, ptsInOpp.size() / 256);
+            const std::size_t maxEvalPts = allowHitSaturation ? 160 : 1024;
+            const std::size_t stride = std::max<std::size_t>(1, ptsInOpp.size() / maxEvalPts);
             int bestCandIdx = -1;
             double bestMeshDepth = deepestPenMm;
             Eigen::Vector3d bestOppSurface = Eigen::Vector3d::Zero();
@@ -2391,7 +3290,8 @@ namespace MxMotionExt
             {
                 Eigen::Vector3d qSurf;
                 int tIdx = -1;
-                const double d = closestPointOnLocalMeshBvh(oppMesh, ptsInOpp[idx], qSurf, &tIdx);
+                const double d = closestPointOnSelectedSolidsBvh(
+                    oppMesh, activeOppSolids, ptsInOpp[idx], qSurf, &tIdx);
                 if (std::isfinite(d) && d > bestMeshDepth)
                 {
                     bestMeshDepth = d;
@@ -2417,7 +3317,7 @@ namespace MxMotionExt
 
                 const double depthTol = std::max(1.5, 0.25 * bestMeshDepth);
                 bool insideConfirmed = true;
-                if (sid > 0 && oppMesh.triangles.size() <= 300 && pointInSolidLocalBound(oppMesh, sid, deepPt))
+                if (isRealOccSolidId(sid) && oppMesh.triangles.size() <= 300 && pointInSolidLocalBound(oppMesh, sid, deepPt))
                 {
                     try
                     {
@@ -2449,7 +3349,7 @@ namespace MxMotionExt
                     }
 
                     // 仅当单面投影未命中且实体面片规模紧凑时回退实体距离求值
-                    if (!faceRefined && sid > 0 && oppMesh.triangles.size() <= 250)
+                    if (!faceRefined && isRealOccSolidId(sid) && oppMesh.triangles.size() <= 250)
                     {
                         try
                         {
@@ -2489,8 +3389,8 @@ namespace MxMotionExt
             }
         };
 
-        evalSubmergedCandidates(submergedAInB, meshB, poseB, true);
-        evalSubmergedCandidates(submergedBInA, meshA, poseA, false);
+        evalSubmergedCandidates(submergedAInB, meshB, activeSolidIndicesB, poseB, true);
+        evalSubmergedCandidates(submergedBInA, meshA, activeSolidIndicesA, poseA, false);
 
         if (deepestPenMm <= 1e-6)
         {
@@ -2519,6 +3419,7 @@ namespace MxMotionExt
         out.witnessPointB = toQVec3(witnessWorldB);
         return out;
     }
+    } // namespace
 
     bool MotionClearanceInspector::runDynamicCheck(
         ModelData::mModelData* model,
@@ -2677,16 +3578,20 @@ namespace MxMotionExt
             if (tfIt != frame.m_bodyTransforms.end())
                 return qMatrixToIsometry(tfIt->second);
 
+            const auto comIt = initialComMap.find(bid);
+            const QVector3D initCom = (comIt != initialComMap.end()) ? comIt->second : QVector3D(0.0f, 0.0f, 0.0f);
             QMatrix4x4 mat;
             if (MechMainWindow::mMotionResultQueryService::getBodyMatrix(
-                    resultData, bid, initialComMap[bid], frame.m_time, mat))
+                    resultData, bid, initCom, frame.m_time, mat))
             {
                 return qMatrixToIsometry(mat);
             }
             return Eigen::Isometry3d::Identity();
         };
 
-        auto syncFrameBodyStates = [&](int frameIdx, std::map<int, Eigen::Isometry3d>& outPoses) {
+        auto syncFrameBodyStatesForThread = [&](int frameIdx,
+                                                std::map<int, NeutralSurfaceMesh>& flexMeshesSlot,
+                                                std::map<int, Eigen::Isometry3d>& outPoses) {
             outPoses.clear();
             for (int bid : allBodyIds)
             {
@@ -2697,10 +3602,15 @@ namespace MxMotionExt
                 {
                     const auto& fb = *fbIt->second;
                     const auto& ff = fb.m_frames[frameIdx];
-                    if (flexNodeMeshBodies.count(bid) && bodyMeshes.at(bid).refitDeformedVertices(ff.m_nodePositions))
+                    if (flexNodeMeshBodies.count(bid))
                     {
-                        outPoses[bid] = Eigen::Isometry3d::Identity();
-                        continue;
+                        auto flexMeshIt = flexMeshesSlot.find(bid);
+                        if (flexMeshIt != flexMeshesSlot.end()
+                            && flexMeshIt->second.refitDeformedVertices(ff.m_nodePositions))
+                        {
+                            outPoses[bid] = Eigen::Isometry3d::Identity();
+                            continue;
+                        }
                     }
                     if (ff.m_interfacePose.size() >= 7 && fb.m_interfacePose0.size() >= 7)
                     {
@@ -2724,31 +3634,59 @@ namespace MxMotionExt
             }
         };
 
+        auto cloneFlexMeshes = [&]() -> std::map<int, NeutralSurfaceMesh> {
+            std::map<int, NeutralSurfaceMesh> copy;
+            for (int bid : flexNodeMeshBodies)
+            {
+                const auto it = bodyMeshes.find(bid);
+                if (it != bodyMeshes.end())
+                    copy.emplace(bid, it->second);
+            }
+            return copy;
+        };
+
         outReport.scenarioId = scenarioId;
         outReport.groupABodyIds = activeA;
         outReport.groupBBodyIds = activeB;
         outReport.safetyThresholdMm = options.safetyThresholdMm;
         outReport.frameStride = stride;
         outReport.totalSampledFrames = static_cast<int>(frameIndices.size());
-        outReport.samples.reserve(frameIndices.size());
+
+        const std::size_t nSamples = frameIndices.size();
+        outReport.samples.resize(nSamples);
 
         const double refineDistanceCutoff = std::max(
             options.safetyThresholdMm * 2.5,
             options.safetyThresholdMm + options.exactRefineMarginMm);
 
-        // 2) 逐采样帧执行多体对 OBB 宽相剪枝 -> 双 BVH 快速距离与干涉扫描 -> 候选帧精确曲面邻近度精化
-        for (std::size_t sIdx = 0; sIdx < frameIndices.size(); ++sIdx)
-        {
+        const bool useSweepSaturation = (nSamples >= 160);
+        const int fastSweepVoxelRes = (nSamples > 400) ? 4 : 7;
+
+        auto evaluateSampleAt = [&](std::size_t sIdx,
+                                    std::map<int, NeutralSurfaceMesh>& flexMeshesSlot,
+                                    std::map<int, Eigen::Isometry3d>& framePoses,
+                                    GeoServer::mGeoEngineHandle* engineForEval,
+                                    bool allowExactCad,
+                                    bool buildPreview,
+                                    bool allowSaturation,
+                                    int voxelRes,
+                                    int& ioHintA,
+                                    int& ioHintB) -> FrameClearanceSample {
             const int fIdx = frameIndices[sIdx];
             const double tSec = resultData->m_frames[static_cast<std::size_t>(fIdx)].m_time;
 
-            if (progressCallback)
-                progressCallback(static_cast<int>(sIdx), static_cast<int>(frameIndices.size()));
+            syncFrameBodyStatesForThread(fIdx, flexMeshesSlot, framePoses);
 
-            std::map<int, Eigen::Isometry3d> framePoses;
-            syncFrameBodyStates(fIdx, framePoses);
+            auto meshOf = [&](int bid) -> const NeutralSurfaceMesh& {
+                if (flexNodeMeshBodies.count(bid))
+                {
+                    const auto fit = flexMeshesSlot.find(bid);
+                    if (fit != flexMeshesSlot.end())
+                        return fit->second;
+                }
+                return bodyMeshes.at(bid);
+            };
 
-            // 按 OBB 下界由近到远排序构件对，使最近对率先收缩全局距离上界，剪掉远离构件对
             struct CandidateBodyPair
             {
                 int idA = -1;
@@ -2764,13 +3702,20 @@ namespace MxMotionExt
                     if (idA == idB)
                         continue;
                     const double lb = obbDistanceLowerBound(
-                        bodyMeshes.at(idA).obb, framePoses.at(idA),
-                        bodyMeshes.at(idB).obb, framePoses.at(idB));
+                        meshOf(idA).obb, framePoses.at(idA),
+                        meshOf(idB).obb, framePoses.at(idB));
                     pairs.push_back({idA, idB, lb});
                 }
             }
-            std::sort(pairs.begin(), pairs.end(), [](const CandidateBodyPair& l, const CandidateBodyPair& r) {
-                return l.obbLowerMm < r.obbLowerMm;
+            // 按 OBB 下界排序，并在 OBB 等距重叠时优先检测上一帧最近/发生干涉的构件对，以最早收缩全帧距离上界至 0
+            std::sort(pairs.begin(), pairs.end(), [&](const CandidateBodyPair& l, const CandidateBodyPair& r) {
+                if (std::abs(l.obbLowerMm - r.obbLowerMm) > 1e-4)
+                    return l.obbLowerMm < r.obbLowerMm;
+                const bool lHint = (l.idA == ioHintA && l.idB == ioHintB);
+                const bool rHint = (r.idA == ioHintA && r.idB == ioHintB);
+                if (lHint != rHint)
+                    return lHint;
+                return (l.idA != r.idA) ? (l.idA < r.idA) : (l.idB < r.idB);
             });
 
             FrameClearanceSample frameBest;
@@ -2779,43 +3724,47 @@ namespace MxMotionExt
             frameBest.minDistanceMm = std::numeric_limits<double>::infinity();
             frameBest.bvhLowerBoundMm = pairs.empty() ? 0.0 : pairs.front().obbLowerMm;
 
+            const int triCap = buildPreview
+                ? std::max(300, options.maxHighlightTriangles)
+                : std::clamp(options.maxHighlightTriangles, 60, 240);
             QVector<QVector3D> mergedHighlightTris;
             double totalInterferenceVolMm3 = 0.0;
             bool anyInterference = false;
 
             for (const auto& pr : pairs)
             {
-                // 若已有安全最近距离且当前构件对 OBB 下界严格大于当前最优距离，直接跳过
                 if (!anyInterference && pr.obbLowerMm > frameBest.minDistanceMm)
                     continue;
-                // 若本帧已确认存在干涉，仅需继续检查 OBB 发生重叠（obbLowerMm <= 0）的构件对以累加全部相交红区
                 if (anyInterference && pr.obbLowerMm > 1e-3)
                     continue;
 
-                const bool doExact = options.refineCloseFramesWithExactCad
+                const bool doExact = allowExactCad
+                                  && engineForEval != nullptr
                                   && (pr.obbLowerMm <= refineDistanceCutoff);
+                const double distUpperMm = anyInterference ? 0.0 : frameBest.minDistanceMm;
 
-                // 全帧扫掠期间使用轻量级即时相交面收集以保证百帧秒级完成，峰值危险帧在循环结束后执行完整闭体裁剪精化
-                FrameClearanceSample cand = evaluateFramePair(
+                FrameClearanceSample cand = evaluateFramePairWithPrune(
                     fIdx,
                     tSec,
-                    bodyMeshes.at(pr.idA),
+                    meshOf(pr.idA),
                     framePoses.at(pr.idA),
-                    bodyMeshes.at(pr.idB),
+                    meshOf(pr.idB),
                     framePoses.at(pr.idB),
-                    geoEngine,
+                    engineForEval,
                     doExact,
-                    false,
-                    options.maxHighlightTriangles);
+                    buildPreview,
+                    options.maxHighlightTriangles,
+                    distUpperMm,
+                    allowSaturation,
+                    voxelRes);
 
                 if (cand.hasInterference)
                 {
                     anyInterference = true;
                     totalInterferenceVolMm3 += cand.interferenceVolumeMm3;
-                    if (mergedHighlightTris.size() < options.maxHighlightTriangles * 3
-                        && !cand.highlightTriangles.isEmpty())
+                    if (mergedHighlightTris.size() < triCap * 3 && !cand.highlightTriangles.isEmpty())
                     {
-                        const int remain = options.maxHighlightTriangles * 3 - mergedHighlightTris.size();
+                        const int remain = triCap * 3 - mergedHighlightTris.size();
                         for (int k = 0; k < std::min(remain, cand.highlightTriangles.size()); ++k)
                             mergedHighlightTris.append(cand.highlightTriangles[k]);
                     }
@@ -2846,52 +3795,270 @@ namespace MxMotionExt
             if (!std::isfinite(frameBest.minDistanceMm))
                 frameBest.minDistanceMm = 0.0;
 
+            if (frameBest.closestBodyAId >= 0 && frameBest.closestBodyBId >= 0)
+            {
+                ioHintA = frameBest.closestBodyAId;
+                ioHintB = frameBest.closestBodyBId;
+            }
+
             frameBest.isWarning = frameBest.hasInterference
                                || (frameBest.minDistanceMm <= options.safetyThresholdMm);
+            return frameBest;
+        };
 
-            if (frameBest.hasInterference)
-                ++outReport.interferenceFrameCount;
-            if (frameBest.isWarning)
-                ++outReport.warningFrameCount;
+        auto isCancelled = [&]() -> bool {
+            return options.cancelFlag && options.cancelFlag->load(std::memory_order_relaxed);
+        };
 
-            if (frameBest.minDistanceMm < outReport.globalMinClearanceMm)
+        std::map<int, NeutralSurfaceMesh> mainFlexMeshes = cloneFlexMeshes();
+        std::map<int, Eigen::Isometry3d> mainPoses;
+        int mainHintA = -1;
+        int mainHintB = -1;
+
+        // 2) 全行程扫掠：少帧工况单线程直通；多帧工况启动多线程无锁双层 BVH 并行扫掠 + 主线程关键极值帧精确 B-Rep 精化
+        if (nSamples < 24)
+        {
+            for (std::size_t sIdx = 0; sIdx < nSamples; ++sIdx)
             {
-                outReport.globalMinClearanceMm = frameBest.minDistanceMm;
-                outReport.worstFrameIndex = fIdx;
-                outReport.worstSampleIndex = static_cast<int>(outReport.samples.size());
-                outReport.worstTimeSec = tSec;
+                if (isCancelled())
+                {
+                    outError = QStringLiteral("已取消干涉与间隙检查。");
+                    return false;
+                }
+                if (progressCallback)
+                    progressCallback(static_cast<int>(sIdx), static_cast<int>(nSamples));
+                outReport.samples[sIdx] = evaluateSampleAt(
+                    sIdx, mainFlexMeshes, mainPoses, geoEngine,
+                    options.refineCloseFramesWithExactCad, false, false, 7, mainHintA, mainHintB);
             }
-            outReport.maxPenetrationDepthMm = std::max(outReport.maxPenetrationDepthMm, frameBest.penetrationDepthMm);
-            outReport.maxInterferenceVolumeMm3 = std::max(outReport.maxInterferenceVolumeMm3, frameBest.interferenceVolumeMm3);
+        }
+        else
+        {
+            const int hwConcurrency = static_cast<int>(std::thread::hardware_concurrency());
+            const int totalThreads = std::clamp(hwConcurrency > 0 ? hwConcurrency : 4, 2, 12);
+            const int numWorkers = std::min<int>(totalThreads - 1, static_cast<int>((nSamples + 7) / 8));
 
-            outReport.samples.push_back(std::move(frameBest));
+            std::atomic<std::size_t> nextSample{0};
+            std::atomic<int> completedSamples{0};
+
+            std::vector<std::thread> workers;
+            workers.reserve(static_cast<std::size_t>(std::max(0, numWorkers)));
+            for (int w = 0; w < numWorkers; ++w)
+            {
+                workers.emplace_back([&, localFlex = cloneFlexMeshes()]() mutable {
+                    std::map<int, Eigen::Isometry3d> localPoses;
+                    int hintA = -1;
+                    int hintB = -1;
+                    constexpr std::size_t kWorkerChunk = 4;
+                    while (!isCancelled())
+                    {
+                        const std::size_t start = nextSample.fetch_add(kWorkerChunk, std::memory_order_relaxed);
+                        if (start >= nSamples)
+                            break;
+                        const std::size_t stop = std::min(nSamples, start + kWorkerChunk);
+                        for (std::size_t idx = start; idx < stop; ++idx)
+                        {
+                            if (isCancelled())
+                                break;
+                            outReport.samples[idx] = evaluateSampleAt(
+                                idx, localFlex, localPoses, nullptr,
+                                false, false, useSweepSaturation, fastSweepVoxelRes, hintA, hintB);
+                            completedSamples.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                });
+            }
+
+            // 主线程协同分担计算并安全触发 UI 进度回调（绝不跨线程访问 Qt 控件或几何内核句柄）
+            constexpr std::size_t kMainChunk = 2;
+            while (!isCancelled())
+            {
+                if (progressCallback)
+                    progressCallback(completedSamples.load(std::memory_order_relaxed), static_cast<int>(nSamples));
+                const std::size_t start = nextSample.fetch_add(kMainChunk, std::memory_order_relaxed);
+                if (start >= nSamples)
+                    break;
+                const std::size_t stop = std::min(nSamples, start + kMainChunk);
+                for (std::size_t idx = start; idx < stop; ++idx)
+                {
+                    if (isCancelled())
+                        break;
+                    outReport.samples[idx] = evaluateSampleAt(
+                        idx, mainFlexMeshes, mainPoses, nullptr,
+                        false, false, useSweepSaturation, fastSweepVoxelRes, mainHintA, mainHintB);
+                    completedSamples.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+
+            while (!isCancelled() && completedSamples.load(std::memory_order_relaxed) < static_cast<int>(nSamples))
+            {
+                if (progressCallback)
+                    progressCallback(completedSamples.load(std::memory_order_relaxed), static_cast<int>(nSamples));
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
+
+            for (auto& th : workers)
+            {
+                if (th.joinable())
+                    th.join();
+            }
+
+            if (isCancelled())
+            {
+                outError = QStringLiteral("已取消干涉与间隙检查。");
+                return false;
+            }
+
+            // 2b) 主线程对全局极小值与局部波谷/最深穿透与峰值体积关键帧执行无截断精细复核及精确 B-Rep 邻近度精化
+            {
+                double bestSafeDist = std::numeric_limits<double>::infinity();
+                for (const auto& s : outReport.samples)
+                {
+                    if (!s.hasInterference && s.minDistanceMm < bestSafeDist)
+                        bestSafeDist = s.minDistanceMm;
+                }
+
+                std::vector<std::size_t> safeCandidates;
+                std::vector<std::size_t> penCandidates;
+                std::vector<std::size_t> volCandidates;
+                const double safeWindow = std::isfinite(bestSafeDist)
+                    ? std::min(refineDistanceCutoff, bestSafeDist + std::max(2.0, 0.25 * std::abs(bestSafeDist)))
+                    : refineDistanceCutoff;
+
+                for (std::size_t i = 0; i < nSamples; ++i)
+                {
+                    const auto& s = outReport.samples[i];
+                    const bool isLocalMin =
+                        (i == 0 || s.minDistanceMm <= outReport.samples[i - 1].minDistanceMm + 1e-6)
+                        && (i + 1 == nSamples || s.minDistanceMm <= outReport.samples[i + 1].minDistanceMm + 1e-6);
+                    if (!s.hasInterference)
+                    {
+                        if (options.refineCloseFramesWithExactCad && geoEngine != nullptr
+                            && s.minDistanceMm <= safeWindow && (isLocalMin || s.minDistanceMm <= bestSafeDist + 0.5))
+                        {
+                            safeCandidates.push_back(i);
+                        }
+                    }
+                    else
+                    {
+                        if (isLocalMin)
+                            penCandidates.push_back(i);
+                        const bool isLocalVolMax =
+                            (i == 0 || s.interferenceVolumeMm3 >= outReport.samples[i - 1].interferenceVolumeMm3 - 1e-6)
+                            && (i + 1 == nSamples || s.interferenceVolumeMm3 >= outReport.samples[i + 1].interferenceVolumeMm3 - 1e-6);
+                        if (isLocalVolMax)
+                            volCandidates.push_back(i);
+                    }
+                }
+
+                std::sort(safeCandidates.begin(), safeCandidates.end(), [&](std::size_t a, std::size_t b) {
+                    return outReport.samples[a].minDistanceMm < outReport.samples[b].minDistanceMm;
+                });
+                if (safeCandidates.size() > 16)
+                    safeCandidates.resize(16);
+
+                std::sort(penCandidates.begin(), penCandidates.end(), [&](std::size_t a, std::size_t b) {
+                    return outReport.samples[a].minDistanceMm < outReport.samples[b].minDistanceMm;
+                });
+                if (penCandidates.size() > 8)
+                    penCandidates.resize(8);
+
+                std::sort(volCandidates.begin(), volCandidates.end(), [&](std::size_t a, std::size_t b) {
+                    return outReport.samples[a].interferenceVolumeMm3 > outReport.samples[b].interferenceVolumeMm3;
+                });
+                if (volCandidates.size() > 6)
+                    volCandidates.resize(6);
+
+                std::vector<std::size_t> criticalIndices;
+                auto appendUnique = [&](const std::vector<std::size_t>& src) {
+                    for (std::size_t v : src)
+                    {
+                        if (std::find(criticalIndices.begin(), criticalIndices.end(), v) == criticalIndices.end())
+                            criticalIndices.push_back(v);
+                    }
+                };
+                appendUnique(safeCandidates);
+                if (useSweepSaturation || (options.refineCloseFramesWithExactCad && geoEngine != nullptr))
+                {
+                    appendUnique(penCandidates);
+                    if (useSweepSaturation)
+                        appendUnique(volCandidates);
+                }
+
+                GeoServer::mGeoEngineHandle* refineEng =
+                    options.refineCloseFramesWithExactCad ? geoEngine : nullptr;
+                const int criticalVoxelRes = (nSamples > 400) ? 12 : fastSweepVoxelRes;
+                for (std::size_t cIdx : criticalIndices)
+                {
+                    if (isCancelled())
+                    {
+                        outError = QStringLiteral("已取消干涉与间隙检查。");
+                        return false;
+                    }
+                    FrameClearanceSample refined = evaluateSampleAt(
+                        cIdx, mainFlexMeshes, mainPoses, refineEng,
+                        options.refineCloseFramesWithExactCad, false, false, criticalVoxelRes, mainHintA, mainHintB);
+                    if (!useSweepSaturation && outReport.samples[cIdx].hasInterference && refined.hasInterference)
+                    {
+                        refined.interferenceVolumeMm3 =
+                            std::max(outReport.samples[cIdx].interferenceVolumeMm3, refined.interferenceVolumeMm3);
+                    }
+                    outReport.samples[cIdx] = std::move(refined);
+                }
+            }
         }
 
-        // 3) 对最危险干涉帧执行一次精确交集体裁剪，补齐高精度相交体预览网格并校准峰值体积
+        // 汇总全行程统计指标（按采样时间顺序严格确定性归约）
+        for (std::size_t sIdx = 0; sIdx < nSamples; ++sIdx)
+        {
+            const auto& s = outReport.samples[sIdx];
+            if (s.hasInterference)
+                ++outReport.interferenceFrameCount;
+            if (s.isWarning)
+                ++outReport.warningFrameCount;
+            if (s.minDistanceMm < outReport.globalMinClearanceMm)
+            {
+                outReport.globalMinClearanceMm = s.minDistanceMm;
+                outReport.worstFrameIndex = s.frameIndex;
+                outReport.worstSampleIndex = static_cast<int>(sIdx);
+                outReport.worstTimeSec = s.timeSec;
+            }
+            outReport.maxPenetrationDepthMm = std::max(outReport.maxPenetrationDepthMm, s.penetrationDepthMm);
+            outReport.maxInterferenceVolumeMm3 = std::max(outReport.maxInterferenceVolumeMm3, s.interferenceVolumeMm3);
+        }
+
+        // 3) 对最危险干涉帧执行一次精确交集体裁剪，补齐全多体对高精度相交体预览网格并校准 12^3 峰值体积
         if (options.computeInterferencePreview
             && outReport.worstSampleIndex >= 0
             && static_cast<std::size_t>(outReport.worstSampleIndex) < outReport.samples.size())
         {
             auto& worstSample = outReport.samples[static_cast<std::size_t>(outReport.worstSampleIndex)];
-            if (worstSample.hasInterference
-                && bodyMeshes.count(worstSample.closestBodyAId)
-                && bodyMeshes.count(worstSample.closestBodyBId))
+            if (worstSample.hasInterference)
             {
-                std::map<int, Eigen::Isometry3d> worstPoses;
-                syncFrameBodyStates(worstSample.frameIndex, worstPoses);
-                const FrameClearanceSample refinedWorst = evaluateFramePair(
-                    worstSample.frameIndex,
-                    worstSample.timeSec,
-                    bodyMeshes.at(worstSample.closestBodyAId),
-                    worstPoses.at(worstSample.closestBodyAId),
-                    bodyMeshes.at(worstSample.closestBodyBId),
-                    worstPoses.at(worstSample.closestBodyBId),
+                const FrameClearanceSample refinedWorst = evaluateSampleAt(
+                    static_cast<std::size_t>(outReport.worstSampleIndex),
+                    mainFlexMeshes,
+                    mainPoses,
                     geoEngine,
                     options.refineCloseFramesWithExactCad,
                     true,
-                    options.maxHighlightTriangles);
+                    false,
+                    12,
+                    mainHintA,
+                    mainHintB);
                 if (!refinedWorst.highlightTriangles.isEmpty())
                     worstSample.highlightTriangles = refinedWorst.highlightTriangles;
+                if (refinedWorst.minDistanceMm < worstSample.minDistanceMm)
+                {
+                    worstSample.minDistanceMm = refinedWorst.minDistanceMm;
+                    worstSample.penetrationDepthMm = refinedWorst.penetrationDepthMm;
+                    worstSample.witnessPointA = refinedWorst.witnessPointA;
+                    worstSample.witnessPointB = refinedWorst.witnessPointB;
+                    outReport.globalMinClearanceMm =
+                        std::min(outReport.globalMinClearanceMm, worstSample.minDistanceMm);
+                    outReport.maxPenetrationDepthMm =
+                        std::max(outReport.maxPenetrationDepthMm, worstSample.penetrationDepthMm);
+                }
                 if (refinedWorst.interferenceVolumeMm3 > worstSample.interferenceVolumeMm3)
                 {
                     worstSample.interferenceVolumeMm3 = refinedWorst.interferenceVolumeMm3;

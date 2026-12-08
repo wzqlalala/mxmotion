@@ -35,6 +35,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QCursor>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -808,6 +809,8 @@ namespace MechMainWindow
 
     void mMotionClearancePanel::uneditClearancePanel()
     {
+        if (m_isRunningCheck)
+            m_cancelRequested.store(true, std::memory_order_relaxed);
         if (!isEditing())
             return;
         setEditing(false);
@@ -922,10 +925,16 @@ namespace MechMainWindow
         }
         m_updatingLists = false;
 
-        if (applyDefaultPresetIfEmpty && prevA.empty() && prevB.empty() && m_listGroupA->count() >= 2)
+        if (applyDefaultPresetIfEmpty
+            && (selectedGroupABodyIds().empty() || selectedGroupBBodyIds().empty())
+            && m_listGroupA->count() >= 2)
+        {
             onAutoPresetClicked();
+        }
         else
+        {
             updateGroupCounters();
+        }
 
         if (m_edtBodyFilter && !m_edtBodyFilter->text().isEmpty())
             onFilterTextChanged(m_edtBodyFilter->text());
@@ -1103,8 +1112,16 @@ namespace MechMainWindow
 
     void mMotionClearancePanel::onRunCheckClicked()
     {
+        if (m_isRunningCheck)
+        {
+            m_cancelRequested.store(true, std::memory_order_relaxed);
+            if (m_btnRunCheck)
+                m_btnRunCheck->setText(QStringLiteral("正在停止..."));
+            return;
+        }
+
         const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
-        if (!runCheck() && !silentUi)
+        if (!runCheck() && !silentUi && !m_cancelRequested.load(std::memory_order_relaxed))
         {
             // 错误信息已通过全局消息栏输出，交互态弹窗提示
             int modelId = 0;
@@ -1126,6 +1143,9 @@ namespace MechMainWindow
 
     bool mMotionClearancePanel::runCheck()
     {
+        if (m_isRunningCheck)
+            return false;
+
         int modelId = 0;
         ModelData::mModelData* md = currentModelData(&modelId);
         if (!md)
@@ -1146,6 +1166,7 @@ namespace MechMainWindow
             return false;
         }
 
+        m_cancelRequested.store(false, std::memory_order_relaxed);
         MxMotionExt::ClearanceCheckOptions opts;
         opts.groupABodyIds = selectedGroupABodyIds();
         opts.groupBBodyIds = selectedGroupBBodyIds();
@@ -1153,6 +1174,7 @@ namespace MechMainWindow
         opts.frameStride = frameStride();
         opts.refineCloseFramesWithExactCad = m_chkExactProximity ? m_chkExactProximity->isChecked() : true;
         opts.computeInterferencePreview = true;
+        opts.cancelFlag = &m_cancelRequested;
 
         // 持久化本次检查对象与阈值设置
         {
@@ -1168,17 +1190,90 @@ namespace MechMainWindow
             MxMotionExt::setDocumentObjectField(md, rec, QStringLiteral("clearanceInspection"), cfgObj);
         }
 
-        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+        m_isRunningCheck = true;
+        auto setInputsEnabled = [this](bool en) {
+            if (m_cmbScenario) m_cmbScenario->setEnabled(en);
+            if (m_spbThreshold) m_spbThreshold->setEnabled(en);
+            if (m_spbStride) m_spbStride->setEnabled(en);
+            if (m_chkExactProximity) m_chkExactProximity->setEnabled(en);
+            if (m_listGroupA) m_listGroupA->setEnabled(en);
+            if (m_listGroupB) m_listGroupB->setEnabled(en);
+            if (m_btnAllA) m_btnAllA->setEnabled(en);
+            if (m_btnClearA) m_btnClearA->setEnabled(en);
+            if (m_btnAllB) m_btnAllB->setEnabled(en);
+            if (m_btnClearB) m_btnClearB->setEnabled(en);
+            if (m_btnAutoPreset) m_btnAutoPreset->setEnabled(en);
+            if (m_btnSwapGroups) m_btnSwapGroups->setEnabled(en);
+        };
+        setInputsEnabled(false);
+        if (m_btnRunCheck)
+            m_btnRunCheck->setText(QStringLiteral("停止检查 (0%)"));
+        if (m_lblSummaryMin)
+        {
+            m_lblSummaryMin->setStyleSheet(QString());
+            m_lblSummaryMin->setText(QStringLiteral("正在构建几何空间加速树..."));
+        }
+        if (!silentUi && isVisible())
+            QCoreApplication::processEvents();
+
+        struct RunStateGuard
+        {
+            mMotionClearancePanel* self = nullptr;
+            std::function<void(bool)> restoreFn;
+            ~RunStateGuard()
+            {
+                if (self)
+                {
+                    self->m_isRunningCheck = false;
+                    if (self->m_btnRunCheck)
+                        self->m_btnRunCheck->setText(QStringLiteral("开始检查"));
+                }
+                if (restoreFn)
+                    restoreFn(true);
+            }
+        } runGuard{this, setInputsEnabled};
+
+        QElapsedTimer wallTimer;
+        wallTimer.start();
+        QElapsedTimer uiTickTimer;
+        uiTickTimer.start();
+
+        QPointer<mMotionClearancePanel> guardThis(this);
+        auto onProgress = [&](int done, int total) {
+            if (!guardThis || total <= 0)
+                return;
+            if (done < total && uiTickTimer.elapsed() < 40)
+                return;
+            uiTickTimer.restart();
+            const int pct = std::clamp((done * 100) / std::max(1, total), 0, 100);
+            if (m_btnRunCheck && !m_cancelRequested.load(std::memory_order_relaxed))
+                m_btnRunCheck->setText(QStringLiteral("停止检查 (%1%)").arg(pct));
+            if (m_lblSummaryMin)
+                m_lblSummaryMin->setText(QStringLiteral("正在检查: %1 / %2 帧").arg(done).arg(total));
+            if (!silentUi && isVisible())
+                QCoreApplication::processEvents();
+        };
+
         MxMotionExt::DynamicClearanceReport newReport;
         QString err;
         const bool ok = MxMotionExt::MotionClearanceInspector::runDynamicCheck(
-            md, rec, scenId, resData, opts, newReport, err);
-        QApplication::restoreOverrideCursor();
+            md, rec, scenId, resData, opts, newReport, err, onProgress);
+        const double elapsedSec = static_cast<double>(wallTimer.elapsed()) / 1000.0;
+
+        if (!guardThis)
+            return false;
 
         if (!ok)
         {
+            populateReportUi();
+            const int msgLevel = m_cancelRequested.load(std::memory_order_relaxed) ? 0 : 1;
             MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                1, QStringLiteral("干涉与间隙检查失败：%1").arg(err), true);
+                msgLevel,
+                m_cancelRequested.load(std::memory_order_relaxed)
+                    ? QStringLiteral("干涉与间隙检查已停止。")
+                    : QStringLiteral("干涉与间隙检查失败：%1").arg(err),
+                !m_cancelRequested.load(std::memory_order_relaxed));
             return false;
         }
 
@@ -1187,18 +1282,20 @@ namespace MechMainWindow
         populateReportUi();
 
         const QString msg = (m_report.interferenceFrameCount > 0)
-            ? QStringLiteral("干涉与间隙检查完成：共采样 %1 帧，检出干涉 %2 帧、安全预警 %3 帧，最深穿透 %4 mm（t = %5 s），最大干涉体积 %6 mm³。")
+            ? QStringLiteral("干涉与间隙检查完成：共采样 %1 帧，检出干涉 %2 帧、安全预警 %3 帧，最深穿透 %4 mm（t = %5 s），最大干涉体积 %6 mm³（耗时 %7 s）。")
                   .arg(m_report.totalSampledFrames)
                   .arg(m_report.interferenceFrameCount)
                   .arg(m_report.warningFrameCount)
                   .arg(m_report.maxPenetrationDepthMm, 0, 'f', 3)
                   .arg(m_report.worstTimeSec, 0, 'f', 3)
                   .arg(m_report.maxInterferenceVolumeMm3, 0, 'f', 2)
-            : QStringLiteral("干涉与间隙检查完成：共采样 %1 帧，全行程无干涉，最小安全间隙 %2 mm（t = %3 s），低于阈值预警 %4 帧。")
+                  .arg(elapsedSec, 0, 'f', 2)
+            : QStringLiteral("干涉与间隙检查完成：共采样 %1 帧，全行程无干涉，最小安全间隙 %2 mm（t = %3 s），低于阈值预警 %4 帧（耗时 %5 s）。")
                   .arg(m_report.totalSampledFrames)
                   .arg(m_report.globalMinClearanceMm, 0, 'f', 3)
                   .arg(m_report.worstTimeSec, 0, 'f', 3)
-                  .arg(m_report.warningFrameCount);
+                  .arg(m_report.warningFrameCount)
+                  .arg(elapsedSec, 0, 'f', 2);
         MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(0, msg, false);
 
         if (m_report.worstSampleIndex >= 0)
@@ -1277,11 +1374,14 @@ namespace MechMainWindow
             return;
 
         m_updatingTable = true;
+        const QSignalBlocker tblBlocker(m_tblFrames);
+        m_tblFrames->setUpdatesEnabled(false);
         m_tblFrames->setRowCount(0);
         m_tableRowToSampleIndex.clear();
 
         if (!m_report.isValid())
         {
+            m_tblFrames->setUpdatesEnabled(true);
             m_updatingTable = false;
             return;
         }
@@ -1290,6 +1390,8 @@ namespace MechMainWindow
         // 若当前勾选了“仅显示预警与干涉帧”但全行程零预警，展示最接近的极值帧便于定位核查
         const bool fallbackAll = onlyWarn && (m_report.warningFrameCount == 0);
 
+        m_tableRowToSampleIndex.reserve(m_report.samples.size());
+        int maxFrameIdx = 0;
         for (int i = 0; i < static_cast<int>(m_report.samples.size()); ++i)
         {
             const auto& s = m_report.samples[static_cast<std::size_t>(i)];
@@ -1297,10 +1399,23 @@ namespace MechMainWindow
                 continue;
             if (fallbackAll && i != m_report.worstSampleIndex && (i % std::max(1, static_cast<int>(m_report.samples.size()) / 12) != 0))
                 continue;
-
-            const int r = m_tblFrames->rowCount();
-            m_tblFrames->insertRow(r);
             m_tableRowToSampleIndex.push_back(i);
+            maxFrameIdx = std::max(maxFrameIdx, s.frameIndex);
+        }
+
+        const int totalRows = static_cast<int>(m_tableRowToSampleIndex.size());
+        if (auto* hh = m_tblFrames->horizontalHeader())
+        {
+            // 批量插入前切换为固定列宽，彻底规避数千行插入期间 QHeaderView::ResizeToContents 的 O(N^2) 重排卡顿
+            hh->setSectionResizeMode(0, QHeaderView::Fixed);
+            hh->setSectionResizeMode(3, QHeaderView::Fixed);
+        }
+        m_tblFrames->setRowCount(totalRows);
+
+        for (int r = 0; r < totalRows; ++r)
+        {
+            const int i = m_tableRowToSampleIndex[static_cast<std::size_t>(r)];
+            const auto& s = m_report.samples[static_cast<std::size_t>(i)];
 
             const QString stateStr = s.hasInterference
                 ? QStringLiteral("干涉")
@@ -1338,10 +1453,27 @@ namespace MechMainWindow
             m_tblFrames->setItem(r, 3, makeCell(stateStr, Qt::AlignCenter, true));
         }
 
+        if (auto* hh = m_tblFrames->horizontalHeader())
+        {
+            if (totalRows <= 300)
+            {
+                hh->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+                hh->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+            }
+            else
+            {
+                const QFontMetrics fm(m_tblFrames->font());
+                const int col0W = std::max(38, fm.horizontalAdvance(QString::number(std::max(999, maxFrameIdx))) + 18);
+                const int col3W = std::max(42, fm.horizontalAdvance(QStringLiteral("干涉")) + 18);
+                m_tblFrames->setColumnWidth(0, col0W);
+                m_tblFrames->setColumnWidth(3, col3W);
+            }
+        }
+
         // 同步高亮当前选中的采样帧行
         if (m_currentSampleIndex >= 0)
         {
-            for (int r = 0; r < static_cast<int>(m_tableRowToSampleIndex.size()); ++r)
+            for (int r = 0; r < totalRows; ++r)
             {
                 if (m_tableRowToSampleIndex[static_cast<std::size_t>(r)] == m_currentSampleIndex)
                 {
@@ -1350,6 +1482,7 @@ namespace MechMainWindow
                 }
             }
         }
+        m_tblFrames->setUpdatesEnabled(true);
         m_updatingTable = false;
     }
 
