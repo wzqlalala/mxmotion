@@ -124,7 +124,8 @@ namespace MxMotionExt
             ExtTree_EmaChild           = 20027,
             ExtTree_NativeExportChild  = 20028,
             ExtTree_ElectroImportParent = 20029,
-            ExtTree_ElectroImportChild  = 20030
+            ExtTree_ElectroImportChild  = 20030,
+            ExtTree_ElectroExportChild  = 20031
         };
 
         QString iconResPath(const char* rel)
@@ -254,6 +255,7 @@ namespace MxMotionExt
             if (collection == QLatin1String("ehaActuators")) return iconResPath("Motion/mp_eha_actuator.svg");
             if (collection == QLatin1String("emaActuators")) return iconResPath("Motion/mp_ema_actuator.svg");
             if (collection == QLatin1String("electroImports")) return iconResPath("Motion/mech_electro_import.png");
+            if (collection == QLatin1String("electroExports")) return iconResPath("Motion/mech_electro_export.png");
             if (collection == QLatin1String("scenarios")) return iconResPath("BrowserTree/motion_solveParentItem.png");
             return iconResPath("BrowserTree/motion.png");
         }
@@ -306,6 +308,7 @@ namespace MxMotionExt
             if (col == QLatin1String("ehaActuators")) return ExtTree_EhaChild;
             if (col == QLatin1String("emaActuators")) return ExtTree_EmaChild;
             if (col == QLatin1String("electroImports")) return ExtTree_ElectroImportChild;
+            if (col == QLatin1String("electroExports")) return ExtTree_ElectroExportChild;
             return 0;
         }
 
@@ -745,6 +748,7 @@ namespace MxMotionExt
             case ExtTree_EhaChild: return QStringLiteral("ehaActuators");
             case ExtTree_EmaChild: return QStringLiteral("emaActuators");
             case ExtTree_ElectroImportChild: return QStringLiteral("electroImports");
+            case ExtTree_ElectroExportChild: return QStringLiteral("electroExports");
             default: return {};
             }
         }
@@ -796,6 +800,7 @@ namespace MxMotionExt
             case MxFunctions::Motion_ControllerChildItem: return MxFunctions::Physical_MotionController;
             case MxFunctions::Motion_ControlInputChildItem: return MxFunctions::Physical_MotionControlInput;
             case ExtTree_ElectroImportChild: return MxFunctions::Physical_MotionElectroImport;
+            case ExtTree_ElectroExportChild: return MxFunctions::Physical_MotionElectroExport;
             case MxFunctions::Motion_ScenarioChildItem: return MxFunctions::Physical_MotionScenario;
             default: return MxFunctions::Physical_Error;
             }
@@ -915,7 +920,7 @@ namespace MxMotionExt
                 {ExtTree_InverterParent,    ExtTree_InverterChild,    "伺服逆变器",     "Motion/mp_inverter.svg",       {"inverters"},           false},
                 {ExtTree_EhaParent,         ExtTree_EhaChild,         "电液作动器 EHA", "Motion/mp_eha_actuator.svg",   {"ehaActuators"},        false},
                 {ExtTree_EmaParent,         ExtTree_EmaChild,         "机电作动器 EMA", "Motion/mp_ema_actuator.svg",   {"emaActuators"},        false},
-                {ExtTree_ElectroImportParent, ExtTree_ElectroImportChild, "一维联合模型", "Motion/mech_electro_import.png", {"electroImports"},    false}
+                {ExtTree_ElectroImportParent, ExtTree_ElectroImportChild, "一维联合模型", "Motion/mech_electro_import.png", {"electroImports", "electroExports"}, false}
             };
             return specs;
         }
@@ -1038,6 +1043,12 @@ namespace MxMotionExt
                         syncSingleEntityTreeItem(ExtTree_ElectroImportParent,
                                                  ExtTree_ElectroImportChild,
                                                  {QStringLiteral("electroImports")}, id, isCreate);
+                    });
+            connect(bus, &MotionWorkbenchSignals::createUpdateMotionElectroExportSig, this,
+                    [this](bool isCreate, int id) {
+                        syncSingleEntityTreeItem(ExtTree_ElectroImportParent,
+                                                 ExtTree_ElectroExportChild,
+                                                 {QStringLiteral("electroExports")}, id, isCreate);
                     });
             connect(bus, &MotionWorkbenchSignals::createUpdateExtendedEntitySig, this,
                     [this](const QString& col, int id, bool isCreate) {
@@ -1883,6 +1894,10 @@ namespace MxMotionExt
                 outRibbonTabName = QStringLiteral("机电液");
                 hub->openElectroImport(phyID);
                 return true;
+            case ExtTree_ElectroExportChild:
+                outRibbonTabName = QStringLiteral("机电液");
+                hub->openElectroExport(phyID);
+                return true;
             case MxFunctions::Motion_ScenarioParentItem:
             {
                 if (symbolController && rendWidget)
@@ -2135,6 +2150,7 @@ namespace MxMotionExt
                 break;
             case ExtTree_ElectroImportParent:
                 addAct("Motion/mech_electro_import.png", QStringLiteral("导入/审查一维模型参数 (.fmu / .xml / .json)…"), [hub] { hub->openElectroImport(-1); });
+                addAct("Motion/mech_electro_export.png", QStringLiteral("新建 Simulink 联合仿真配置…"), [hub] { hub->openElectroExport(-1, true); });
                 break;
             default:
                 isGroupMenu = false;
@@ -2146,11 +2162,27 @@ namespace MxMotionExt
                 return true;
             }
 
-            // 结果子节点快捷操作（动画回放、结果曲线、载荷与工况导出；单击本身已打开对应面板，右键仅保留实用快捷动作）
+            // 结果子节点快捷操作（动画回放、结果曲线、载荷与工况导出；单击本身已打开对应面板，右键提供快捷导出与重求解）
             if (treeType == MxFunctions::Motion_AnimationChildItem || treeType == MxFunctions::Motion_CurveChildItem
                 || treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
             {
-                if (treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
+                if (treeType == MxFunctions::Motion_AnimationChildItem)
+                {
+                    addAct("post/animation.png", QStringLiteral("导出运动动画 (*.mp4 / *.gif / *.avi)…"), [hub, phyID] {
+                        hub->exportAnimationInteractive(phyID);
+                    });
+                    addAct("post/kuaisujieping.png", QStringLiteral("导出当前帧高清图片 (*.png / *.pdf)…"), [hub, phyID] {
+                        hub->openAnimation(phyID);
+                        hub->exportViewportImageInteractive();
+                    });
+                }
+                else if (treeType == MxFunctions::Motion_CurveChildItem)
+                {
+                    addAct("BrowserTree/motion_curveChildItem.png", QStringLiteral("导出高清曲线图 (*.png / *.svg / *.pdf)…"), [hub, phyID] {
+                        hub->exportCurveImageInteractive(phyID);
+                    });
+                }
+                else if (treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
                 {
                     addAct("homepage/daoru3x.png", QStringLiteral("导入特征工况载荷…"), [hub] {
                         hub->openLoadImportPanel();
@@ -3947,6 +3979,7 @@ namespace MxMotionExt
             bindMenuAction(elecSub, "Motion/mp_ema_actuator.svg", QStringLiteral("机电作动器 EMA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
             elecSub->addSeparator();
             bindMenuAction(elecSub, "Motion/mech_electro_import.png", QStringLiteral("一维模型参数导入与直编 (.fmu)…"), [hub] { hub->openElectroImport(-1); });
+            bindMenuAction(elecSub, "Motion/mech_electro_export.png", QStringLiteral("MATLAB/Simulink 联合仿真导出…"), [hub] { hub->openElectroExport(-1); });
             mpSub->addMenu(elecSub);
 
             mpSub->addSeparator();
@@ -4954,6 +4987,8 @@ namespace MxMotionExt
             {
                 addBtn(grpRes, QStringLiteral("动画与柔性云图"), "post/animation.png", [hub] { hub->openAnimation(); }, 0, 0, true);
                 addBtn(grpRes, QStringLiteral("结果曲线"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openCurvePanel(); }, 0, 1, true);
+                addBtn(grpRes, QStringLiteral("导出动画"), "post/animation.png", [hub] { hub->exportAnimationInteractive(); }, 0, 2, true);
+                addBtn(grpRes, QStringLiteral("导出图片"), "post/kuaisujieping.png", [hub] { hub->exportViewportImageInteractive(); }, 0, 3, true);
                 grpRes->updateLayout();
             }
             if (auto* grpExp = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("载荷传递与数据导出")))

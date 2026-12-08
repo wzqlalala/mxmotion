@@ -3,6 +3,7 @@
 #include "mMotionLinearizationPanel.h"
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
+#include "MotionMediaExporter.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -900,10 +901,21 @@ namespace MechMainWindow
                     r);
             }
             energyTop->addWidget(cmbEnergyMode, 1);
+            auto* btnExpEnergyImg = new QPushButton(QStringLiteral("导出能量图"), energyPage);
+            MxMotionExt::styleMotionSecondaryButton(btnExpEnergyImg, true);
+            btnExpEnergyImg->setToolTip(QStringLiteral("将当前阶构件/弹簧/衬套模态能量分布柱状图导出为高清 PNG、SVG 矢量或 PDF"));
+            energyTop->addWidget(btnExpEnergyImg);
             energyLay->addLayout(energyTop);
 
             auto* energyBarWidget = new ModalEnergyBarWidget(energyPage);
             energyLay->addWidget(energyBarWidget, 1);
+            QObject::connect(btnExpEnergyImg, &QPushButton::clicked, &dlg, [&, energyBarWidget, cmbEnergyMode]() {
+                MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                    &dlg,
+                    energyBarWidget,
+                    QStringLiteral("modal_energy_distribution"),
+                    QStringLiteral("系统模态能量分布 — %1").arg(cmbEnergyMode->currentText()));
+            });
 
             auto* energyTable = new QTableWidget(0, 5, energyPage);
             energyTable->setHorizontalHeaderLabels({
@@ -1007,8 +1019,13 @@ namespace MechMainWindow
             frfCtrlRow->addWidget(chkFrfLog);
 
             auto* btnDlgExpFrf = new QPushButton(QStringLiteral("导出频响 CSV"), frfPage);
+            auto* btnDlgExpFrfImg = new QPushButton(QStringLiteral("导出频响图"), frfPage);
             MxMotionExt::styleMotionSecondaryButton(btnDlgExpFrf, true);
+            MxMotionExt::styleMotionPrimaryButton(btnDlgExpFrfImg, true);
             btnDlgExpFrf->setEnabled(currentFrf.valid);
+            btnDlgExpFrfImg->setEnabled(!allOverlayFrfs.isEmpty());
+            btnDlgExpFrfImg->setToolTip(QStringLiteral("将多工作状态频域强迫振动 Bode 幅相/传递率曲线导出为高清 PNG、SVG 矢量图或 PDF"));
+            frfCtrlRow->addWidget(btnDlgExpFrfImg);
             frfCtrlRow->addWidget(btnDlgExpFrf);
             frfLay->addLayout(frfCtrlRow);
 
@@ -1065,6 +1082,14 @@ namespace MechMainWindow
                 if (!currentFrf.exportToCsv(path, err))
                     mFramelessMessageBox::warning(&dlg, QStringLiteral("导出失败"), err);
             });
+            QObject::connect(btnDlgExpFrfImg, &QPushButton::clicked, &dlg, [&, bodePlot, cmbFrfU, cmbFrfY, cmbFrfView]() {
+                MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                    &dlg,
+                    bodePlot,
+                    QStringLiteral("forced_vibration_bode"),
+                    QStringLiteral("%1 (%2 → %3)")
+                        .arg(cmbFrfView->currentText(), cmbFrfU->currentText(), cmbFrfY->currentText()));
+            });
             refreshBodeView();
             tabs->addTab(frfPage, QStringLiteral("频域强迫振动 (FRF / Bode)"));
 
@@ -1080,7 +1105,8 @@ namespace MechMainWindow
             auto* plotPage = new QWidget(&dlg);
             auto* plotLay = new QVBoxLayout(plotPage);
             plotLay->setContentsMargins(6, 6, 6, 6);
-            plotLay->addWidget(new SPlaneEigenPlotWidget(res, plotPage), 1);
+            auto* sPlanePlot = new SPlaneEigenPlotWidget(res, plotPage);
+            plotLay->addWidget(sPlanePlot, 1);
             tabs->addTab(plotPage, QStringLiteral("复平面特征根 (S平面)"));
 
             // --- Tab 3: State-Space Matrices (A, B, C, D) ---
@@ -1165,14 +1191,31 @@ namespace MechMainWindow
 
             // Footer buttons
             auto* footerRow = new QHBoxLayout();
+            auto* btnExpChartImg = new QPushButton(QStringLiteral("导出当前图表"), &dlg);
             auto* btnExpCsv = new QPushButton(QStringLiteral("导出 CSV"), &dlg);
             auto* btnExpM = new QPushButton(QStringLiteral("导出 MATLAB (.m)"), &dlg);
             auto* btnExpJson = new QPushButton(QStringLiteral("导出 JSON"), &dlg);
             auto* btnClose = new QPushButton(QStringLiteral("关闭"), &dlg);
+            MxMotionExt::styleMotionSecondaryButton(btnExpChartImg, true);
             MxMotionExt::styleMotionSecondaryButton(btnExpCsv, true);
             MxMotionExt::styleMotionSecondaryButton(btnExpM, true);
             MxMotionExt::styleMotionSecondaryButton(btnExpJson, true);
             MxMotionExt::styleMotionPrimaryButton(btnClose, true);
+
+            QObject::connect(btnExpChartImg, &QPushButton::clicked, &dlg, [&, tabs, energyPage, energyBarWidget, frfPage, bodePlot, plotPage, sPlanePlot]() {
+                QWidget* cur = tabs->currentWidget();
+                if (cur == energyPage) {
+                    MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                        &dlg, energyBarWidget, QStringLiteral("modal_energy_distribution"), QStringLiteral("系统模态能量分布"));
+                } else if (cur == plotPage) {
+                    MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                        &dlg, sPlanePlot, QStringLiteral("s_plane_eigenvalues"), QStringLiteral("系统复平面特征根分布"));
+                } else {
+                    tabs->setCurrentWidget(frfPage);
+                    MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                        &dlg, bodePlot, QStringLiteral("forced_vibration_bode"), QStringLiteral("频域强迫振动频响曲线"));
+                }
+            });
 
             QObject::connect(btnExpCsv, &QPushButton::clicked, &dlg, [&]() {
                 const QString path = QFileDialog::getSaveFileName(&dlg, QStringLiteral("导出状态空间与模态表 (CSV)"),
@@ -1203,6 +1246,7 @@ namespace MechMainWindow
             });
             QObject::connect(btnClose, &QPushButton::clicked, &dlg, &QDialog::accept);
 
+            footerRow->addWidget(btnExpChartImg);
             footerRow->addWidget(btnExpCsv);
             footerRow->addWidget(btnExpM);
             footerRow->addWidget(btnExpJson);

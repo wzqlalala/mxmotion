@@ -85,6 +85,24 @@ namespace MechMainWindow
 		bool setPlaySpeedMultiplier(double speed);
 
 		/*
+		* 导出当前帧高清三维视图图片 (.png / .jpg / .bmp / .pdf) 与全行程高性能动画视频 (.mp4 / .gif / .avi / 序列帧)
+		*/
+		bool exportCurrentFrameImage(
+			const QString& filePath,
+			double scaleFactor = 1.0,
+			bool overlayTimeStamp = true,
+			QString* outError = nullptr);
+		bool exportAnimationToFile(
+			const QString& filePath,
+			int fps = 25,
+			int maxOutputFrames = 90,
+			double scaleFactor = 1.0,
+			bool overlayTimeStamp = true,
+			QString* outError = nullptr);
+		void onExportImageClicked();
+		void onExportAnimationClicked();
+
+		/*
 		* 取消编辑方案
 		*/
 		void uneditAnimationPanel();
@@ -185,6 +203,8 @@ namespace MechMainWindow
         QComboBox* m_cmbFlexScope = nullptr;         ///< 多柔体云图色标量程范围
         QLabel* m_lblFlexPeakInfo = nullptr;         ///< 全程极值与主导模态参与度摘要
         QPushButton* m_btnJumpFlexPeak = nullptr;    ///< 一键跳转至全程极值帧按钮
+        QPushButton* m_btnExportImage = nullptr;     ///< 导出当前帧高清视图图片按钮
+        QPushButton* m_btnExportAnim = nullptr;      ///< 导出运动与云图动画视频按钮
 
         // ==================== Marker 追踪 ====================
         FoldSection* m_foldMarkerTrace;

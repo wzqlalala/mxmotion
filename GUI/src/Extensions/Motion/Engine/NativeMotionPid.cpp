@@ -202,6 +202,7 @@ void NativeMotionSystem::CustomEndOfStep()
     validateNativeAcceptedConstraints(*this);
     if(captureFlexState)captureFlexState(time);
     for(auto& controller:controllers)update(controller,*this,time);
+    if(onAcceptedStepCosim)onAcceptedStepCosim(*this,time);
 }
 
 } // namespace MotionOcc

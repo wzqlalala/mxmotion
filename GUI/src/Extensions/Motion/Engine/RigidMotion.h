@@ -209,9 +209,19 @@ struct RigidResult {
     QStringList diagnostics;
 };
 
+class NativeMotionSystem;
+
+struct NativeCosimRuntimeHooks {
+    std::function<void(NativeMotionSystem&, const NativeMotionInput&)> preBuildActuators;
+    std::function<void(NativeMotionSystem&, const NativeMotionInput&)> postAssembleInitial;
+    std::function<void(NativeMotionSystem&, double)> onAcceptedStep;
+    std::function<void(RigidResult&)> appendResultChannels;
+};
+
 struct SolverCallbacks {
     std::function<bool()> stopRequested;
     std::function<void(double)> progress; // fraction [0,1], called from the worker thread.
+    std::shared_ptr<NativeCosimRuntimeHooks> cosimHooks;
 };
 
 enum class SolveStatus { Completed, Stopped, Failed };

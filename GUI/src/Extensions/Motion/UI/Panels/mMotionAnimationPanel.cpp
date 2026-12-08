@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "mMotionAnimationPanel.h"
+#include "MotionMediaExporter.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -31,6 +32,12 @@
 #include "mxr/view/ZsEngine_NephogramWindow.h"
 #endif
 #include <QVector4D>
+#include <QDialog>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFormLayout>
+#include <QProgressDialog>
+#include <QSpinBox>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -338,6 +345,38 @@ namespace MechMainWindow
         connect(m_btnJumpFlexPeak, &QPushButton::clicked, this, &mMotionAnimationPanel::jumpToPeakFlexFrame);
 
         m_mainLayout->addWidget(foldSettings);
+
+        // 3.2 图像与动画输出（支持高清 PNG/JPG/PDF 截图与无外部依赖 MP4/GIF/AVI/序列帧动画视频输出）
+        FoldSection* foldExportMedia = new FoldSection("图像与动画输出", this);
+        auto* mediaRow = new QWidget(foldExportMedia);
+        mediaRow->setMinimumWidth(0);
+        mediaRow->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        auto* mediaLay = new QHBoxLayout(mediaRow);
+        mediaLay->setContentsMargins(0, 0, 0, 0);
+        mediaLay->setSpacing(4);
+        m_btnExportImage = new QPushButton(QStringLiteral("导出图片"), mediaRow);
+        m_btnExportImage->setObjectName(QStringLiteral("motionExportViewportImageBtn"));
+        m_btnExportAnim = new QPushButton(QStringLiteral("导出动画"), mediaRow);
+        m_btnExportAnim->setObjectName(QStringLiteral("motionExportAnimationVideoBtn"));
+        MxMotionExt::styleMotionSecondaryButton(m_btnExportImage);
+        MxMotionExt::styleMotionPrimaryButton(m_btnExportAnim);
+        for (QPushButton* b : { m_btnExportImage, m_btnExportAnim })
+        {
+            b->setProperty("mxBtnNoTheme", true);
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 4px; }"));
+            b->setMinimumWidth(46);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            mediaLay->addWidget(b, 1);
+        }
+        m_btnExportImage->setToolTip(QStringLiteral("将当前三维视口（含变形/动应力云图及色标图例）导出为高清 PNG、JPG、BMP 或 PDF 图片"));
+        m_btnExportAnim->setToolTip(QStringLiteral("将运动回放与动态应力云图编码输出为高性能 MP4 (H.264)、GIF 动图、无损 AVI 或 PNG 序列帧"));
+        m_btnExportAnim->setEnabled(false);
+        foldExportMedia->addRow(mediaRow);
+        m_mainLayout->addWidget(foldExportMedia);
+
+        connect(m_btnExportImage, &QPushButton::clicked, this, &mMotionAnimationPanel::onExportImageClicked);
+        connect(m_btnExportAnim, &QPushButton::clicked, this, &mMotionAnimationPanel::onExportAnimationClicked);
 
         // 3.5 曲线联动（曲线面板负责配置画哪些曲线，这里负责动画与曲线的联动）
         FoldSection* foldCurveLink = new FoldSection("曲线联动", this);
@@ -657,6 +696,8 @@ namespace MechMainWindow
         m_btnPause->setEnabled(false);
         m_cmbPlaySpeed->setEnabled(playable);
         m_chkLoop->setEnabled(playable);
+        if (m_btnExportAnim)
+            m_btnExportAnim->setEnabled(playable);
         if (m_playTimer && m_playTimer->isActive()) {
             m_playTimer->stop();
         }
@@ -2933,5 +2974,274 @@ namespace MechMainWindow
         }
 
         getCVM->getPreRenderWidget()->updatePaint();
+    }
+
+    bool mMotionAnimationPanel::exportCurrentFrameImage(
+        const QString& filePath,
+        double scaleFactor,
+        bool overlayTimeStamp,
+        QString* outError)
+    {
+        renderCurrentFrame();
+        QString stamp;
+        if (overlayTimeStamp)
+        {
+            QString scenName;
+            if (m_id >= 0 && getCVM && MxMotionExt::mxMotionModel(getCVM->getModelData()))
+            {
+                if (auto* sc = MxMotionExt::mxMotionModel(getCVM->getModelData())
+                                   ->getManager<MechMotionData::mMotionScenarioManager>(Physical_MotionScenario)
+                                   .getData(m_id))
+                {
+                    scenName = sc->getName().trimmed();
+                }
+            }
+            const bool hasFlex = m_motionResultData && !m_motionResultData->m_flexBodies.isEmpty();
+            const QString qtyText = (hasFlex && m_cmbFlexContourRef) ? m_cmbFlexContourRef->currentText().trimmed() : QString();
+            QStringList parts;
+            if (!scenName.isEmpty()) parts << scenName;
+            if (!qtyText.isEmpty()) parts << qtyText;
+            parts << QStringLiteral("t = %1 s").arg(m_currentAnimTime, 0, 'f', 3);
+            stamp = parts.join(QStringLiteral("  |  "));
+        }
+        return MxMotionExt::MotionMediaExporter::exportViewportImageToFile(
+            filePath, scaleFactor, stamp, outError);
+    }
+
+    bool mMotionAnimationPanel::exportAnimationToFile(
+        const QString& filePath,
+        int fps,
+        int maxOutputFrames,
+        double scaleFactor,
+        bool overlayTimeStamp,
+        QString* outError)
+    {
+        auto* liveRes = refreshLiveResultPointer();
+        if (!canPlayResult(liveRes))
+        {
+            if (outError)
+                *outError = QStringLiteral("当前求解方案尚无有效的多帧运动结果，请先完成动力学或运动学求解。");
+            return false;
+        }
+
+        const bool wasPlaying = m_isPlaying;
+        onPauseClicked();
+        const double savedAnimTime = m_currentAnimTime;
+
+        QString prefix;
+        if (m_id >= 0 && getCVM && MxMotionExt::mxMotionModel(getCVM->getModelData()))
+        {
+            if (auto* sc = MxMotionExt::mxMotionModel(getCVM->getModelData())
+                               ->getManager<MechMotionData::mMotionScenarioManager>(Physical_MotionScenario)
+                               .getData(m_id))
+            {
+                prefix = sc->getName().trimmed();
+            }
+        }
+        if (!liveRes->m_flexBodies.isEmpty() && m_cmbFlexContourRef)
+        {
+            const QString qty = m_cmbFlexContourRef->currentText().trimmed();
+            if (!qty.isEmpty())
+                prefix = prefix.isEmpty() ? qty : (prefix + QStringLiteral(" | ") + qty);
+        }
+
+        MxMotionExt::AnimationExportOptions opts;
+        opts.filePath = filePath;
+        opts.fps = std::clamp(fps, 1, 60);
+        opts.totalOutputFrames = std::clamp(maxOutputFrames, 2, std::max(2, liveRes->getFrameCount()));
+        opts.scaleFactor = std::clamp(scaleFactor, 0.5, 4.0);
+        opts.startTimeSec = liveRes->m_frames.front().m_time;
+        opts.endTimeSec = liveRes->m_frames.back().m_time;
+        opts.overlayTimeStamp = overlayTimeStamp;
+        opts.overlayPrefix = prefix;
+
+        const bool silentUi = qApp && qApp->property("mxmotion_silent_ui").toBool();
+        std::unique_ptr<QProgressDialog> prog;
+        if (!silentUi)
+        {
+            prog = std::make_unique<QProgressDialog>(
+                QStringLiteral("正在逐帧渲染三维运动与云图并编码动画..."),
+                QStringLiteral("取消"),
+                0,
+                opts.totalOutputFrames,
+                MxMotionExt::motionDialogParent(this));
+            prog->setWindowTitle(QStringLiteral("导出高性能动画"));
+            prog->setWindowModality(Qt::WindowModal);
+            prog->setMinimumDuration(0);
+        }
+
+        const bool ok = MxMotionExt::MotionMediaExporter::exportAnimationSequence(
+            opts,
+            [this, &opts](double simT, int, int) -> QImage {
+                setCurrentTime(simT);
+                return MxMotionExt::MotionMediaExporter::captureActiveViewportImage(
+                    opts.scaleFactor, opts.targetWidth, opts.targetHeight, QString());
+            },
+            outError,
+            [&prog](int done, int total) -> bool {
+                if (!prog)
+                    return true;
+                prog->setMaximum(total);
+                prog->setValue(done);
+                QCoreApplication::processEvents();
+                return !prog->wasCanceled();
+            });
+
+        setCurrentTime(savedAnimTime);
+        if (wasPlaying)
+            onPlayClicked();
+        return ok;
+    }
+
+    void mMotionAnimationPanel::onExportImageClicked()
+    {
+        onPauseClicked();
+        QString scenName;
+        if (m_id >= 0 && getCVM && MxMotionExt::mxMotionModel(getCVM->getModelData()))
+        {
+            if (auto* sc = MxMotionExt::mxMotionModel(getCVM->getModelData())
+                               ->getManager<MechMotionData::mMotionScenarioManager>(Physical_MotionScenario)
+                               .getData(m_id))
+            {
+                scenName = sc->getName().trimmed();
+            }
+        }
+        const bool hasFlex = m_motionResultData && !m_motionResultData->m_flexBodies.isEmpty();
+        const QString qtyText = (hasFlex && m_cmbFlexContourRef) ? m_cmbFlexContourRef->currentText().trimmed() : QString();
+        QStringList parts;
+        if (!scenName.isEmpty()) parts << scenName;
+        if (!qtyText.isEmpty()) parts << qtyText;
+        if (m_motionResultData && m_motionResultData->getFrameCount() > 0)
+            parts << QStringLiteral("t = %1 s").arg(m_currentAnimTime, 0, 'f', 3);
+
+        MxMotionExt::MotionMediaExporter::exportViewportImageInteractive(
+            this,
+            scenName.isEmpty() ? QStringLiteral("motion_viewport") : scenName,
+            parts.join(QStringLiteral("  |  ")));
+    }
+
+    void mMotionAnimationPanel::onExportAnimationClicked()
+    {
+        auto* liveRes = refreshLiveResultPointer();
+        QWidget* hostParent = MxMotionExt::motionDialogParent(this);
+        if (!canPlayResult(liveRes))
+        {
+            MechMainWindow::mFramelessMessageBox::information(
+                hostParent,
+                QStringLiteral("导出动画"),
+                QStringLiteral("当前求解方案尚无多帧运动结果，请先完成求解后再导出动画。"));
+            return;
+        }
+
+        onPauseClicked();
+
+        QDialog dlg(hostParent);
+        dlg.setWindowTitle(QStringLiteral("导出高性能运动与云图动画"));
+        dlg.setModal(true);
+        dlg.setMinimumWidth(430);
+
+        auto* rootLay = new QVBoxLayout(&dlg);
+        rootLay->setContentsMargins(14, 12, 14, 12);
+        rootLay->setSpacing(10);
+
+        auto* form = new QFormLayout();
+        form->setSpacing(8);
+
+        auto* cmbFmt = new QComboBox(&dlg);
+        cmbFmt->addItem(QStringLiteral("MP4 高清视频 — H.264 编码 (*.mp4)"), QStringLiteral("mp4"));
+        cmbFmt->addItem(QStringLiteral("GIF 动态演示图 — 汇报/文档内嵌 (*.gif)"), QStringLiteral("gif"));
+        cmbFmt->addItem(QStringLiteral("AVI 无损未压缩视频 (*.avi)"), QStringLiteral("avi"));
+        cmbFmt->addItem(QStringLiteral("PNG 无损逐帧图集 (*.png)"), QStringLiteral("png"));
+        form->addRow(QStringLiteral("输出格式:"), cmbFmt);
+
+        auto* cmbFps = new QComboBox(&dlg);
+        for (int f : {15, 24, 25, 30, 60})
+            cmbFps->addItem(QStringLiteral("%1 fps").arg(f), f);
+        cmbFps->setCurrentIndex(2); // 25 fps
+        form->addRow(QStringLiteral("视频帧率:"), cmbFps);
+
+        const int totalSimFrames = liveRes->getFrameCount();
+        auto* spbFrames = new QSpinBox(&dlg);
+        spbFrames->setRange(2, std::min(1800, std::max(2, totalSimFrames)));
+        spbFrames->setValue(std::clamp(totalSimFrames, 2, 120));
+        spbFrames->setSuffix(QStringLiteral(" 帧（共 %1 求解帧）").arg(totalSimFrames));
+        form->addRow(QStringLiteral("导出采样帧数:"), spbFrames);
+
+        auto* cmbScale = new QComboBox(&dlg);
+        cmbScale->addItem(QStringLiteral("1.0× 当前视口原生分辨率"), 1.0);
+        cmbScale->addItem(QStringLiteral("1.5× 高清增强采样"), 1.5);
+        cmbScale->addItem(QStringLiteral("2.0× 双倍超清采样"), 2.0);
+        form->addRow(QStringLiteral("画面清晰度:"), cmbScale);
+
+        auto* chkStamp = new QCheckBox(QStringLiteral("叠加物理时间、工况名称与云图物理量水印"), &dlg);
+        chkStamp->setChecked(true);
+        form->addRow(chkStamp);
+
+        auto* lblEst = new QLabel(&dlg);
+        auto updateEst = [lblEst, cmbFps, spbFrames]() {
+            const int fps = std::max(1, cmbFps->currentData().toInt());
+            const double sec = static_cast<double>(spbFrames->value()) / static_cast<double>(fps);
+            lblEst->setText(QStringLiteral("预计输出视频时长：约 %1 秒").arg(sec, 0, 'f', 1));
+        };
+        QObject::connect(cmbFps, qOverload<int>(&QComboBox::currentIndexChanged), &dlg, updateEst);
+        QObject::connect(spbFrames, qOverload<int>(&QSpinBox::valueChanged), &dlg, updateEst);
+        updateEst();
+        form->addRow(QString(), lblEst);
+
+        rootLay->addLayout(form);
+
+        auto* btnRow = new QHBoxLayout();
+        btnRow->addStretch();
+        auto* btnOk = new QPushButton(QStringLiteral("选择路径并导出…"), &dlg);
+        auto* btnCancel = new QPushButton(QStringLiteral("取消"), &dlg);
+        MxMotionExt::styleMotionPrimaryButton(btnOk, true);
+        MxMotionExt::styleMotionSecondaryButton(btnCancel, true);
+        btnRow->addWidget(btnOk);
+        btnRow->addWidget(btnCancel);
+        rootLay->addLayout(btnRow);
+
+        QObject::connect(btnOk, &QPushButton::clicked, &dlg, &QDialog::accept);
+        QObject::connect(btnCancel, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+
+        const QString ext = cmbFmt->currentData().toString();
+        const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
+        const QString suggested = QStringLiteral("motion_animation_%1.%2").arg(stamp, ext);
+        const QString filter = QStringLiteral(
+            "MP4 高清视频 (*.mp4);;GIF 动态图像 (*.gif);;AVI 无损视频 (*.avi);;PNG 序列帧首文件 (*.png)");
+        QString selectedFilter;
+        if (ext == QLatin1String("gif")) selectedFilter = QStringLiteral("GIF 动态图像 (*.gif)");
+        else if (ext == QLatin1String("avi")) selectedFilter = QStringLiteral("AVI 无损视频 (*.avi)");
+        else if (ext == QLatin1String("png")) selectedFilter = QStringLiteral("PNG 序列帧首文件 (*.png)");
+        else selectedFilter = QStringLiteral("MP4 高清视频 (*.mp4)");
+
+        const QString savePath = QFileDialog::getSaveFileName(
+            hostParent, QStringLiteral("保存运动与云图动画文件"), suggested, filter, &selectedFilter);
+        if (savePath.isEmpty())
+            return;
+
+        QString err;
+        if (!exportAnimationToFile(savePath,
+                                   cmbFps->currentData().toInt(),
+                                   spbFrames->value(),
+                                   cmbScale->currentData().toDouble(),
+                                   chkStamp->isChecked(),
+                                   &err))
+        {
+            if (!err.contains(QStringLiteral("已取消")))
+                MechMainWindow::mFramelessMessageBox::warning(hostParent, QStringLiteral("导出动画失败"), err);
+            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(2, err, true);
+            return;
+        }
+
+        MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
+            0,
+            QStringLiteral("已导出运动动画：%1（%2 帧 @ %3 fps）")
+                .arg(savePath)
+                .arg(spbFrames->value())
+                .arg(cmbFps->currentData().toInt()),
+            false);
     }
 }

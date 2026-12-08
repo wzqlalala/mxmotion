@@ -2,6 +2,7 @@
 
 #include "mMotionClearancePanel.h"
 #include "MotionJsonBridge.h"
+#include "MotionMediaExporter.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -608,16 +609,22 @@ namespace MechMainWindow
         {
             auto* rowChartBtns = new QHBoxLayout();
             rowChartBtns->setContentsMargins(0, 0, 0, 0);
-            rowChartBtns->setSpacing(MxFunctions::UiMetrics::rowGap());
+            rowChartBtns->setSpacing(4);
             m_btnJumpWorst = new QPushButton(QStringLiteral("最危险帧"), this);
+            m_btnExportImg = new QPushButton(QStringLiteral("导出图片"), this);
             m_btnExportCsv = new QPushButton(QStringLiteral("导出CSV"), this);
             m_btnJumpWorst->setObjectName(QStringLiteral("mxClearanceJumpWorstButton"));
+            m_btnExportImg->setObjectName(QStringLiteral("mxClearanceExportImageButton"));
             m_btnExportCsv->setObjectName(QStringLiteral("mxClearanceExportCsvButton"));
-            styleCompactActionBtn(m_btnJumpWorst, 52);
-            styleCompactActionBtn(m_btnExportCsv, 52);
+            styleCompactActionBtn(m_btnJumpWorst, 42);
+            styleCompactActionBtn(m_btnExportImg, 42);
+            styleCompactActionBtn(m_btnExportCsv, 42);
+            m_btnExportImg->setToolTip(QStringLiteral("将全行程最小间隙与干涉体积曲线导出为 PNG / SVG 矢量 / PDF 图表"));
             m_btnJumpWorst->setEnabled(false);
+            m_btnExportImg->setEnabled(false);
             m_btnExportCsv->setEnabled(false);
             rowChartBtns->addWidget(m_btnJumpWorst, 1);
+            rowChartBtns->addWidget(m_btnExportImg, 1);
             rowChartBtns->addWidget(m_btnExportCsv, 1);
             foldChart->addRow(rowChartBtns);
         }
@@ -719,6 +726,8 @@ namespace MechMainWindow
                 this, &mMotionClearancePanel::onRunCheckClicked);
         connect(m_btnJumpWorst, &QPushButton::clicked,
                 this, &mMotionClearancePanel::onJumpWorstClicked);
+        connect(m_btnExportImg, &QPushButton::clicked,
+                this, &mMotionClearancePanel::onExportChartImageClicked);
         connect(m_btnExportCsv, &QPushButton::clicked,
                 this, &mMotionClearancePanel::onExportCsvClicked);
         connect(m_chkOnlyWarnings, &QCheckBox::toggled,
@@ -1309,6 +1318,8 @@ namespace MechMainWindow
         const bool valid = m_report.isValid();
         if (m_btnJumpWorst)
             m_btnJumpWorst->setEnabled(valid && m_report.worstSampleIndex >= 0);
+        if (m_btnExportImg)
+            m_btnExportImg->setEnabled(valid);
         if (m_btnExportCsv)
             m_btnExportCsv->setEnabled(valid);
 
@@ -1527,6 +1538,24 @@ namespace MechMainWindow
     {
         QString err;
         return MxMotionExt::MotionClearanceInspector::exportReportCsv(filePath, m_report, err);
+    }
+
+    bool mMotionClearancePanel::exportChartImage(const QString& filePath) const
+    {
+        return MxMotionExt::MotionMediaExporter::exportWidgetChartToFile(
+            m_chartWidget,
+            filePath,
+            QStringLiteral("全行程最小间隙与干涉体积历程"),
+            2.5);
+    }
+
+    void mMotionClearancePanel::onExportChartImageClicked()
+    {
+        MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+            const_cast<mMotionClearancePanel*>(this),
+            m_chartWidget,
+            QStringLiteral("clearance_curve"),
+            QStringLiteral("全行程最小间隙与干涉体积历程"));
     }
 
     void mMotionClearancePanel::onWarningFilterToggled(bool)

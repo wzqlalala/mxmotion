@@ -58,6 +58,7 @@ namespace MechMainWindow
         bool runCheck();
         bool jumpToSampleIndex(int sampleIndex);
         bool exportReportCsv(const QString& filePath) const;
+        bool exportChartImage(const QString& filePath) const;
 
         const MxMotionExt::DynamicClearanceReport& lastReport() const { return m_report; }
 
@@ -68,6 +69,7 @@ namespace MechMainWindow
         void onSwapGroupsClicked();
         void onRunCheckClicked();
         void onJumpWorstClicked();
+        void onExportChartImageClicked();
         void onExportCsvClicked();
         void onWarningFilterToggled(bool checked);
         void onTranslucentToggled(bool checked);
@@ -117,6 +119,7 @@ namespace MechMainWindow
         QLabel* m_lblSummaryMin = nullptr;
         QLabel* m_lblSummaryVol = nullptr;
         QPushButton* m_btnJumpWorst = nullptr;
+        QPushButton* m_btnExportImg = nullptr;
         QPushButton* m_btnExportCsv = nullptr;
 
         // 预警与干涉帧表格

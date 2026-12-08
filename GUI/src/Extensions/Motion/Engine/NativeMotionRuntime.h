@@ -81,6 +81,8 @@ public:
     bool usedBilateralProjectionSolver=false;
     std::function<void(double)> validateFlexState;
     std::function<void(double)> captureFlexState;
+    std::map<QString, std::shared_ptr<motion::MotionFunction_Setpoint>> cosimSetpoints;
+    std::function<void(NativeMotionSystem&, double)> onAcceptedStepCosim;
     int positionIterations=50;
     std::vector<motion::modal::MotionModalAssembly*> rigidInterfaceFlex;
     void configureControllers(const NativeMotionInput& input);

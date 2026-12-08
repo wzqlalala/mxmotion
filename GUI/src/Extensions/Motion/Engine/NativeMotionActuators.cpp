@@ -229,6 +229,11 @@ void createNativeHydraulicCylinders(NativeMotionSystem& system, const NativeMoti
     const double supplyPressure = fluid.value("supplyPressure").toDouble(21.0);
     const double tankPressure = fluid.value("tankPressure").toDouble(0.1);
 
+    const auto findCosimSp = [&system](const QString& key) -> std::shared_ptr<motion::MotionFunction> {
+        const auto it = system.cosimSetpoints.find(key);
+        return (it != system.cosimSetpoints.end()) ? std::static_pointer_cast<motion::MotionFunction>(it->second) : nullptr;
+    };
+
     for (const auto& value : input.document.collection("hydraulicCylinders")) {
         const auto row = value.toObject();
         if (!row.value("enabled").toBool(true)) continue;
@@ -300,8 +305,11 @@ void createNativeHydraulicCylinders(NativeMotionSystem& system, const NativeMoti
                                  row.value("initialPressureB").toDouble(1.0));
 
         double constCmd = 0.0;
-        auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                            QStringLiteral("0"), QStringLiteral("液压缸 %1").arg(id), constCmd, true);
+        auto cmdFn = findCosimSp(QStringLiteral("hydraulicCylinders:%1:Command").arg(id));
+        if (!cmdFn) {
+            cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                           QStringLiteral("0"), QStringLiteral("液压缸 %1").arg(id), constCmd, true);
+        }
         cyl->SetCommandFunction(cmdFn);
 
         cyl->Initialize(bodyI, bodyJ, false, worldI, worldJ);
@@ -322,6 +330,11 @@ void createNativeHydraulicMotors(NativeMotionSystem& system, const NativeMotionI
     const double density = fluid.value("density").toDouble(860.0);
     const double supplyPressure = fluid.value("supplyPressure").toDouble(21.0);
     const double tankPressure = fluid.value("tankPressure").toDouble(0.1);
+
+    const auto findCosimSp = [&system](const QString& key) -> std::shared_ptr<motion::MotionFunction> {
+        const auto it = system.cosimSetpoints.find(key);
+        return (it != system.cosimSetpoints.end()) ? std::static_pointer_cast<motion::MotionFunction>(it->second) : nullptr;
+    };
 
     for (const auto& value : input.document.collection("hydraulicMotors")) {
         const auto row = value.toObject();
@@ -374,8 +387,11 @@ void createNativeHydraulicMotors(NativeMotionSystem& system, const NativeMotionI
                                    row.value("initialPressureB").toDouble(1.0));
 
         double constCmd = 0.0;
-        auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                            QStringLiteral("0"), QStringLiteral("液压马达 %1").arg(id), constCmd, true);
+        auto cmdFn = findCosimSp(QStringLiteral("hydraulicMotors:%1:Command").arg(id));
+        if (!cmdFn) {
+            cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                           QStringLiteral("0"), QStringLiteral("液压马达 %1").arg(id), constCmd, true);
+        }
         motor->SetCommandFunction(cmdFn);
 
         motor->Initialize(bodyI, bodyJ, false, markerI->GetAbsCoord(), markerJ->GetAbsCoord());
@@ -562,8 +578,10 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             const int suc = requireNode(cid, cname, row, "suctionNodeId");
             const int del = requireNode(cid, cname, row, "deliveryNodeId");
             double constRpm = 1500.0;
-            auto rpmFn = parseHydraulicFunction(row, "speedExpression", "commandTableX", "commandTableY",
-                                                QStringLiteral("1500"), QStringLiteral("液压泵 %1").arg(cid), constRpm, false);
+            auto rpmFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
+                ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
+                : parseHydraulicFunction(row, "speedExpression", "commandTableX", "commandTableY",
+                                         QStringLiteral("1500"), QStringLiteral("液压泵 %1").arg(cid), constRpm, false);
             circuit->AddPump(cid, suc, del,
                              row.value("displacementCcRev").toDouble(25.0),
                              constRpm, rpmFn,
@@ -574,8 +592,10 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             const int inNode = requireNode(cid, cname, row, "inletNodeId");
             const int outNode = requireNode(cid, cname, row, "outletNodeId");
             double constFlow = 20.0;
-            auto flowFn = parseHydraulicFunction(row, "flowExpression", "commandTableX", "commandTableY",
-                                                 QStringLiteral("20"), QStringLiteral("流量源 %1").arg(cid), constFlow, false);
+            auto flowFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
+                ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
+                : parseHydraulicFunction(row, "flowExpression", "commandTableX", "commandTableY",
+                                         QStringLiteral("20"), QStringLiteral("流量源 %1").arg(cid), constFlow, false);
             circuit->AddFlowSource(cid, inNode, outNode, constFlow, flowFn);
         } else if (ctype == QLatin1String("ReliefValve")) {
             const int inNode = requireNode(cid, cname, row, "inletNodeId");
@@ -611,8 +631,10 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             const int inNode = requireNode(cid, cname, row, "inletNodeId");
             const int outNode = requireNode(cid, cname, row, "outletNodeId");
             double constOpen = 1.0;
-            auto openFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                                 QStringLiteral("1"), QStringLiteral("节流阀 %1").arg(cid), constOpen, false);
+            auto openFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
+                ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
+                : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                         QStringLiteral("1"), QStringLiteral("节流阀 %1").arg(cid), constOpen, false);
             circuit->AddThrottleValve(cid, inNode, outNode,
                                       row.value("ratedFlowLpm").toDouble(40.0),
                                       row.value("ratedPressureDropMPa").toDouble(1.0),
@@ -646,8 +668,10 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
                 ? std::max(0.0, row.value("responseTimeMs").toDouble(15.0)) * 0.001
                 : std::max(0.0, row.value("responseTimeMs").toDouble(0.0)) * 0.001;
             double constCmd = 0.0;
-            auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                                QStringLiteral("0"), QStringLiteral("控制阀 %1").arg(cid), constCmd, false);
+            auto cmdFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
+                ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
+                : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                         QStringLiteral("0"), QStringLiteral("控制阀 %1").arg(cid), constCmd, false);
             circuit->AddFourWayValve(cid, np, nt, na, nb,
                                      row.value("ratedFlowLpm").toDouble(40.0),
                                      row.value("ratedPressureDropMPa").toDouble(3.5),
@@ -773,8 +797,10 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         }
 
         double constCmd = 0.0;
-        auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                            QStringLiteral("0"), QStringLiteral("伺服电机 %1").arg(id), constCmd, true);
+        auto cmdFn = system.cosimSetpoints.count(QStringLiteral("electricMotors:%1:Command").arg(id))
+            ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("electricMotors:%1:Command").arg(id)))
+            : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                     QStringLiteral("0"), QStringLiteral("伺服电机 %1").arg(id), constCmd, true);
         motor->SetCommandFunction(cmdFn);
         motor->Initialize(bodyI, bodyJ, false, markerI->GetAbsCoord(), markerJ->GetAbsCoord());
         system.AddLink(motor);
@@ -840,9 +866,11 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         }
 
         double constCmd = 0.0;
-        auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                            QString::number(initialStroke, 'g', 12),
-                                            QStringLiteral("EHA 作动器 %1").arg(id), constCmd, true);
+        auto cmdFn = system.cosimSetpoints.count(QStringLiteral("ehaActuators:%1:Command").arg(id))
+            ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("ehaActuators:%1:Command").arg(id)))
+            : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                     QString::number(initialStroke, 'g', 12),
+                                     QStringLiteral("EHA 作动器 %1").arg(id), constCmd, true);
         eha->SetCommandFunction(cmdFn);
         eha->Initialize(bodyI, bodyJ, false, worldI, worldJ);
         system.AddLink(eha);
@@ -903,9 +931,11 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         }
 
         double constCmd = 0.0;
-        auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                            QString::number(initialStroke, 'g', 12),
-                                            QStringLiteral("EMA 作动器 %1").arg(id), constCmd, true);
+        auto cmdFn = system.cosimSetpoints.count(QStringLiteral("emaActuators:%1:Command").arg(id))
+            ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("emaActuators:%1:Command").arg(id)))
+            : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                     QString::number(initialStroke, 'g', 12),
+                                     QStringLiteral("EMA 作动器 %1").arg(id), constCmd, true);
         ema->SetCommandFunction(cmdFn);
         ema->Initialize(bodyI, bodyJ, false, worldI, worldJ);
         system.AddLink(ema);
@@ -965,9 +995,11 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
                 imode = motion::MotionElectricDriveNetwork::InverterMode::PositionClosedLoop;
 
             double constCmd = 0.0;
-            auto cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                                QStringLiteral("0"),
-                                                QStringLiteral("伺服逆变器 %1").arg(iid), constCmd);
+            auto cmdFn = system.cosimSetpoints.count(QStringLiteral("inverters:%1:Command").arg(iid))
+                ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("inverters:%1:Command").arg(iid)))
+                : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                                         QStringLiteral("0"),
+                                         QStringLiteral("伺服逆变器 %1").arg(iid), constCmd);
             net->AddInverter(iid, sid,
                              row.value("nominalBusVoltage").toDouble(270.0),
                              imode,

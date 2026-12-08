@@ -82,6 +82,11 @@ namespace MechMainWindow
         bool setXAxisCurveRequestId(int requestId);
         int xAxisCurveRequestId() const;
         bool exportVisibleSeriesToCsv(const QString& fileName) const;
+        bool exportVisibleSeriesToImage(
+            const QString& fileName,
+            QSize pixelSize = QSize(1800, 1080),
+            QString* outError = nullptr) const;
+        void onExportCurveImage();
 
         /**
          * @brief 把方案配置的曲线显示到曲线窗（全时间范围，无时间窗过滤）
@@ -189,6 +194,7 @@ namespace MechMainWindow
         MxFunctions::mCalcLineEdit* m_editTimeStart = nullptr;
         MxFunctions::mCalcLineEdit* m_editTimeEnd = nullptr;
         QPushButton* m_btnExport = nullptr;
+        QPushButton* m_btnExportImage = nullptr;
         QSpinBox* m_spinExportInterval = nullptr;
     };
 

@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "mMotionCurvePanel.h"
+#include "MotionMediaExporter.h"
 #include "MotionModelStore.h"
 #include "MotionJsonBridge.h"
 #include "MotionPanelHub.h"
@@ -626,12 +627,27 @@ namespace MechMainWindow
         m_spinExportInterval->setToolTip("0 表示全部导出；N 表示每隔 N 个点取一个");
         foldExport->addRow(new PanelLabel("抽样间隔:"), m_spinExportInterval);
 
-        m_btnExport = new QPushButton("导出数据");
+        m_btnExportImage = new QPushButton(QStringLiteral("导出图片"));
+        m_btnExportImage->setObjectName(QStringLiteral("motionExportCurveImageBtn"));
+        m_btnExport = new QPushButton(QStringLiteral("导出数据"));
+        m_btnExport->setObjectName(QStringLiteral("motionExportCurveCsvBtn"));
+        MxMotionExt::styleMotionPrimaryButton(m_btnExportImage);
         MxMotionExt::styleMotionSecondaryButton(m_btnExport);
+        for (QPushButton* b : { m_btnExportImage, m_btnExport })
+        {
+            b->setProperty("mxBtnNoTheme", true);
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 4px; }"));
+            b->setMinimumWidth(46);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        }
+        m_btnExportImage->setToolTip(QStringLiteral("将当前可见曲线导出为高清白底 PNG、无损矢量 SVG 或 PDF 报告插图"));
+        m_btnExport->setToolTip(QStringLiteral("将当前可见曲线导出为 CSV 或 TXT 数据表"));
         QHBoxLayout* exportRow = new QHBoxLayout();
         exportRow->setContentsMargins(0, 0, 0, 0);
-        exportRow->addStretch();
-        exportRow->addWidget(m_btnExport);
+        exportRow->setSpacing(4);
+        exportRow->addWidget(m_btnExportImage, 1);
+        exportRow->addWidget(m_btnExport, 1);
         foldExport->addRow(exportRow);
         m_mainLayout->addWidget(foldExport);
 
@@ -682,6 +698,7 @@ namespace MechMainWindow
         connect(m_btnAddCurve, &QPushButton::clicked, this, &mMotionCurvePanel::onAddCurve);
         connect(m_btnClearCurves, &QPushButton::clicked, this, &mMotionCurvePanel::onClearCurves);
         connect(m_btnExport, &QPushButton::clicked, this, &mMotionCurvePanel::onExportCurve);
+        connect(m_btnExportImage, &QPushButton::clicked, this, &mMotionCurvePanel::onExportCurveImage);
         connect(m_comboXAxis, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_scenarioId < 0 || m_restoringRequest)
                 return;
@@ -1950,6 +1967,53 @@ namespace MechMainWindow
         if (fileName.isEmpty()) return;
         MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(fileName).absolutePath();
         exportVisibleSeriesToCsv(fileName);
+    }
+
+    bool mMotionCurvePanel::exportVisibleSeriesToImage(
+        const QString& fileName,
+        QSize pixelSize,
+        QString* outError) const
+    {
+        const auto visible = collectVisibleSeries();
+        if (!visible.isValid())
+        {
+            if (outError)
+                *outError = QStringLiteral("曲线列表为空或没有可见曲线，无法导出曲线图片。");
+            return false;
+        }
+
+        MxMotionExt::PublicationCurveSeries pub;
+        if (auto* sc = getScenario())
+            pub.chartTitle = sc->getName().trimmed();
+        pub.xAxisTitle = visible.xAxisTitle.isEmpty() ? QStringLiteral("时间 (s)") : visible.xAxisTitle;
+        pub.yAxisTitle = (visible.titles.size() == 1) ? visible.titles.first() : QStringLiteral("响应量");
+        pub.xs = visible.xs;
+        pub.ys = visible.ys;
+        pub.titles = visible.titles;
+        pub.colors = visible.colors;
+        pub.showPeakAnnotations = !visible.isXYMode;
+        return MxMotionExt::MotionMediaExporter::exportPublicationSeriesToFile(fileName, pub, pixelSize, outError);
+    }
+
+    void mMotionCurvePanel::onExportCurveImage()
+    {
+        const auto visible = collectVisibleSeries();
+        MxMotionExt::PublicationCurveSeries pub;
+        QString baseName = QStringLiteral("motion_curve");
+        if (auto* sc = getScenario())
+        {
+            pub.chartTitle = sc->getName().trimmed();
+            if (!pub.chartTitle.isEmpty())
+                baseName = pub.chartTitle;
+        }
+        pub.xAxisTitle = visible.xAxisTitle.isEmpty() ? QStringLiteral("时间 (s)") : visible.xAxisTitle;
+        pub.yAxisTitle = (visible.titles.size() == 1) ? visible.titles.first() : QStringLiteral("响应量");
+        pub.xs = visible.xs;
+        pub.ys = visible.ys;
+        pub.titles = visible.titles;
+        pub.colors = visible.colors;
+        pub.showPeakAnnotations = !visible.isXYMode;
+        MxMotionExt::MotionMediaExporter::exportPublicationSeriesInteractive(this, pub, baseName);
     }
 
     void mMotionCurvePanel::onTimeRangeChanged()

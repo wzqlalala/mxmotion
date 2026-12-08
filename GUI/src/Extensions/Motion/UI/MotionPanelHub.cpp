@@ -2,6 +2,7 @@
 
 #include "MotionPanelHub.h"
 #include "MotionJsonBridge.h"
+#include "MotionMediaExporter.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionModelStore.h"
 #include "MotionResultArchive.h"
@@ -1005,6 +1006,32 @@ namespace MxMotionExt
             p->newMotionCurvePanel();
     }
 
+    void MotionPanelHub::exportViewportImageInteractive()
+    {
+        if (m_animationPanel && m_animationPanel->isEditing())
+        {
+            m_animationPanel->onExportImageClicked();
+            return;
+        }
+        MotionMediaExporter::exportViewportImageInteractive(nullptr, QStringLiteral("motion_viewport"));
+    }
+
+    void MotionPanelHub::exportAnimationInteractive(int scenarioId)
+    {
+        if (!m_animationPanel || !m_animationPanel->isEditing() || scenarioId >= 0)
+            openAnimation(scenarioId);
+        if (m_animationPanel)
+            m_animationPanel->onExportAnimationClicked();
+    }
+
+    void MotionPanelHub::exportCurveImageInteractive(int scenarioId)
+    {
+        if (!m_curvePanel || !m_curvePanel->isEditing() || scenarioId >= 0)
+            openCurvePanel(scenarioId);
+        if (m_curvePanel)
+            m_curvePanel->onExportCurveImage();
+    }
+
     void MotionPanelHub::openLoadExportPanel(int scenarioId)
     {
         if (scenarioId < 0)
@@ -1050,13 +1077,31 @@ namespace MxMotionExt
         else p->newElectroImportPanel();
     }
 
-    void MotionPanelHub::openElectroExport(int id)
+    void MotionPanelHub::openElectroExport(int id, bool forceNew)
     {
+        int modelId = 0;
+        ModelData::mModelData* md = activeModelData(&modelId);
+        if (!md)
+            return;
         if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
         auto* p = ensurePanelPtr(m_electroExportPanel);
         mountPanel(p);
-        if (id >= 0) p->editElectroExportPanel(id);
-        else p->newElectroExportPanel();
+        if (id >= 0)
+        {
+            p->editElectroExportPanel(id);
+            return;
+        }
+        if (!forceNew)
+        {
+            auto& rec = MotionModelStore::instance().ensure(modelId);
+            const auto ids = rec.electroExports.getAllIDs();
+            if (!ids.empty())
+            {
+                p->editElectroExportPanel(ids.back());
+                return;
+            }
+        }
+        p->newElectroExportPanel();
     }
 
     void MotionPanelHub::openLegacyHydraulic(int id)

@@ -109,6 +109,11 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openStressContour(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openClearancePanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openCurvePanel(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void exportViewportImageInteractive();
+        MX_EXT_MOTION_EXPORT void exportAnimationInteractive(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void exportCurveImageInteractive(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionAnimationPanel* activeAnimationPanel() const { return m_animationPanel.get(); }
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionCurvePanel* activeCurvePanel() const { return m_curvePanel.get(); }
         MX_EXT_MOTION_EXPORT void openLoadExportPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openNativeLoadExportPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openLoadImportPanel(const QString& path = {});
@@ -116,8 +121,9 @@ namespace MxMotionExt
         // 协同与行业面板
         MX_EXT_MOTION_EXPORT void openOptimizationPanel(int pageIndex = 0);
         MX_EXT_MOTION_EXPORT void openElectroImport(int id = -1);
-        MX_EXT_MOTION_EXPORT void openElectroExport(int id = -1);
+        MX_EXT_MOTION_EXPORT void openElectroExport(int id = -1, bool forceNew = false);
         MX_EXT_MOTION_EXPORT MechMainWindow::mMotionElectroImportPanel* activeElectroImportPanel() const { return m_electroImportPanel.get(); }
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionElectroExportPanel* activeElectroExportPanel() const { return m_electroExportPanel.get(); }
         MX_EXT_MOTION_EXPORT void openLegacyHydraulic(int id = -1);
         MX_EXT_MOTION_EXPORT void openRLPanel(int id = -1);
         MX_EXT_MOTION_EXPORT void openMechanismPanel(int id = -1);

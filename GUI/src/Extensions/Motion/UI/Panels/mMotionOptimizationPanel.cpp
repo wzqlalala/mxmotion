@@ -5,6 +5,7 @@
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
 #include "MotionLinearizationEngine.h"
+#include "MotionMediaExporter.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
@@ -1364,16 +1365,26 @@ namespace MechMainWindow
         auto* sensBtns = new QHBoxLayout(sensBtnsHost);
         sensBtns->setContentsMargins(0, 0, 0, 0);
         sensBtns->setSpacing(4);
-        m_btnPopSens = new QPushButton(QStringLiteral("放大龙卷风图"), sensBtnsHost);
+        m_btnPopSens = new QPushButton(QStringLiteral("放大图"), sensBtnsHost);
+        auto* btnExpSensImg = new QPushButton(QStringLiteral("导出图"), sensBtnsHost);
         m_btnExportSensCsv = new QPushButton(QStringLiteral("导出CSV"), sensBtnsHost);
         MxMotionExt::styleMotionSecondaryButton(m_btnPopSens);
+        MxMotionExt::styleMotionSecondaryButton(btnExpSensImg);
         MxMotionExt::styleMotionSecondaryButton(m_btnExportSensCsv);
-        clampNarrowButton(m_btnPopSens, 52);
-        clampNarrowButton(m_btnExportSensCsv, 44);
+        clampNarrowButton(m_btnPopSens, 42);
+        clampNarrowButton(btnExpSensImg, 42);
+        clampNarrowButton(m_btnExportSensCsv, 42);
+        btnExpSensImg->setToolTip(QStringLiteral("将归一化灵敏度龙卷风图导出为 PNG / SVG 矢量 / PDF"));
         sensBtns->addWidget(m_btnPopSens, 1);
+        sensBtns->addWidget(btnExpSensImg, 1);
         sensBtns->addWidget(m_btnExportSensCsv, 1);
         foldChart->addRow(sensBtnsHost);
         lay->addWidget(foldChart);
+
+        connect(btnExpSensImg, &QPushButton::clicked, this, [this] {
+            MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                this, m_tornadoChart, QStringLiteral("sensitivity_tornado"), QStringLiteral("归一化灵敏度龙卷风图"));
+        });
 
         connect(m_spbSensPerturb, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
             if (m_syncingUi) return;
@@ -1489,15 +1500,25 @@ namespace MechMainWindow
         auto* reportRow = new QHBoxLayout(reportRowHost);
         reportRow->setContentsMargins(0, 0, 0, 0);
         reportRow->setSpacing(4);
-        m_btnPopReport = new QPushButton(QStringLiteral("分析报告窗"), reportRowHost);
-        m_btnExportOptCsv = new QPushButton(QStringLiteral("导出报告CSV"), reportRowHost);
+        m_btnPopReport = new QPushButton(QStringLiteral("报告窗"), reportRowHost);
+        auto* btnExpConvImg = new QPushButton(QStringLiteral("导出图"), reportRowHost);
+        m_btnExportOptCsv = new QPushButton(QStringLiteral("导出CSV"), reportRowHost);
         MxMotionExt::styleMotionSecondaryButton(m_btnPopReport);
+        MxMotionExt::styleMotionSecondaryButton(btnExpConvImg);
         MxMotionExt::styleMotionSecondaryButton(m_btnExportOptCsv);
-        clampNarrowButton(m_btnPopReport, 52);
-        clampNarrowButton(m_btnExportOptCsv, 52);
+        clampNarrowButton(m_btnPopReport, 42);
+        clampNarrowButton(btnExpConvImg, 42);
+        clampNarrowButton(m_btnExportOptCsv, 42);
+        btnExpConvImg->setToolTip(QStringLiteral("将寻优收敛曲线导出为 PNG / SVG 矢量 / PDF"));
         reportRow->addWidget(m_btnPopReport, 1);
+        reportRow->addWidget(btnExpConvImg, 1);
         reportRow->addWidget(m_btnExportOptCsv, 1);
         foldRes->addRow(reportRowHost);
+
+        connect(btnExpConvImg, &QPushButton::clicked, this, [this] {
+            MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                this, m_convChart, QStringLiteral("optimization_convergence"), QStringLiteral("设计寻优迭代收敛曲线"));
+        });
 
         lay->addWidget(foldRes);
 
@@ -2740,14 +2761,34 @@ namespace MechMainWindow
 
         auto* btmRow = new QHBoxLayout();
         btmRow->addStretch(1);
+        auto* btnExpChart = new QPushButton(QStringLiteral("导出当前图表 (PNG/SVG/PDF)"), dlg);
         auto* btnExp = new QPushButton(QStringLiteral("导出完整CSV报告"), dlg);
         auto* btnClose = new QPushButton(QStringLiteral("关闭"), dlg);
+        MxMotionExt::styleMotionSecondaryButton(btnExpChart, true);
         MxMotionExt::styleMotionPrimaryButton(btnExp, true);
         MxMotionExt::styleMotionSecondaryButton(btnClose, true);
+        btmRow->addWidget(btnExpChart);
         btmRow->addWidget(btnExp);
         btmRow->addWidget(btnClose);
         vLay->addLayout(btmRow);
 
+        connect(btnExpChart, &QPushButton::clicked, dlg, [=]() {
+            const int idx = tabs->currentIndex();
+            if (idx == 0) {
+                MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                    dlg, wideTornado, QStringLiteral("sensitivity_tornado"), QStringLiteral("归一化灵敏度龙卷风图"));
+            } else if (idx == 1) {
+                MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                    dlg, wideConv, QStringLiteral("optimization_convergence"), QStringLiteral("寻优迭代收敛曲线"));
+            } else if (idx == 2) {
+                MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                    dlg, trajPlot, QStringLiteral("trajectory_comparison"), QStringLiteral("空间轨迹拟合对比"));
+            } else {
+                tabs->setCurrentIndex(4);
+                MxMotionExt::MotionMediaExporter::exportWidgetChartInteractive(
+                    dlg, vibPlot, QStringLiteral("vibration_isolation_frf_compare"), QStringLiteral("频域减振隔振优化前后传递函数对比"));
+            }
+        });
         connect(btnExp, &QPushButton::clicked, this, &mMotionOptimizationPanel::exportResultCsvInteractive);
         connect(btnClose, &QPushButton::clicked, dlg, &QDialog::close);
 

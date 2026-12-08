@@ -115,7 +115,7 @@
 | `.mxses` | 宿主保存工作会话，并在相应模型中读写运动扩展数据。恢复会话涉及会话内的多个模型。 |
 | `.motion.json` 与 STEP | 自描述 JSON 用于交换机构及工况定义，同时作为 `.mxcae` 的同目录可读备份以抵御宿主底层几何/装配树二进制演进。日常保存 `.mxcae` 时通过 `prepareCompanionCadReference(..., false)` 自动记录相对于工程目录的源 STEP 路径（跨盘符写绝对路径，软件内自建中小型几何则自动导出同目录同名 `.step`）；显式执行“导出运动数据”时通过 `prepareCompanionCadReference(..., true)` 将几何与外部 MNF 资产便携打包至目标目录；空视口导入缺失几何时弹出交互式文件定位框兜底。 |
 | `.mnf` | 模态中性文件，承载柔性体节点、模态、惯量及接口数据。有效接口信息、单位及参考位姿决定其在装配中的使用方式。 |
-| `.fmu`、`modelDescription.xml`、`.json`、`.m`/`.h` | 一维控制与机电联合仿真模型及参数卡。`MotionOneDimModelBridge` 内置免外部依赖的 ZIP（Stored / DEFLATE）与 FMI 2.0/3.0 XML 解析器，提取标量参数、物理范围、单位及 I/O 端口，在 `electroImports` 中持久化 `parameterOverrides` 与三维实体字段绑定路径，并支持将修改后的 `start` 参数值原位重打包输出为保留 `binaries/` 的标准 `.fmu` 归档。 |
+| `.fmu`、`modelDescription.xml`、`.json`、`.m`/`.h` | 一维控制与机电联合仿真模型、参数卡及 Simulink 联合仿真工程包。`MotionOneDimModelBridge` 内置免外部依赖的 ZIP（Stored / DEFLATE）与 FMI 2.0/3.0 XML 解析器，支持标量参数三维审查映射与原位重打包 `.fmu`；`MotionSimulinkCosimEngine` 基于跨进程低延迟 TCP 双精度协议导出自包含 `_plant.motion.json`、Level-2 MATLAB S-Function 与自动建图脚本，实现跨版本免编译实时步进联合仿真。 |
 
 运动工程扩展块以 `QDataStream` 编码，先写标识和格式版本，再写运动对象集合与关联表。附加数据包括紧凑 UTF-8 JSON 字节、运动体与部件映射、基准目录和内嵌资源。嵌入的 MNF 可按需恢复到本地临时文件，供要求文件路径的模态读取接口使用。
 
@@ -297,6 +297,14 @@ EHA 和 EMA 均使用两端安装点或移动副、柱面副的平移轴传力�
 启用方案中的液压稳态初始化时，求解器根据 t = 0 的机械载荷、约束和启用执行器的作用方向，求取初始支承力或转矩，并据此设置相应执行器的初始腔压、电流或控制器预置量。该步骤处理机械静载分配。管路各节点的流量平衡、阀芯过渡以及母线充电状态仍须从瞬态结果核对。采用规定源或阀命令时，应同时核对 t = 0 的输入值与初始状态。
 
 比较功率时须统一正方向和单位。缸的机械功率以输出力（N）乘伸缩速度（mm/s）再除以 1000 得到 W。旋转轴的机械功率以转矩（N·mm）乘角速度（rad/s）再除以 1000 得到 W。电端功率由端电压与电流得到。启动、换向和再生阶段同时存在油液压缩、母线储能变化及损耗，单个时刻的电输入、液压输入与机械输出可以不同。应在相同输出帧上对照命令、实际状态、各端功率及相应的储能变化。
+
+#### 7.4.6 跨进程 TCP 联合仿真与 MATLAB/Simulink 接口架构
+
+与外部控制仿真软件（MATLAB / Simulink）开展闭环步进联合仿真时，为彻底消除宿主进程间 Qt、TBB、OpenMP 及 C++ 运行库版本冲突，并免除客户端 C-MEX 编译器配置与特定年份版本绑定，`MotionSimulinkCosimEngine` 采用跨进程二进制 TCP 同步架构：
+
+1. **求解器步内非侵入挂接**：`SolverCallbacks` 通过 `NativeCosimRuntimeHooks` 在执行器实例化前向 `NativeMotionSystem::cosimSetpoints` 注册 `MotionFunction_Setpoint`，接管目标伺服逆变器、伺服电机、EHA/EMA、液压缸/马达、液压控制阀、运动副驱动或直接在被动关节上挂载 `MotionLinkMotorRotationTorque` / `MotionLinkMotorLinearForce`；在 `CustomEndOfStep()` 到达同步通信时刻 $t_k = k \Delta t_c$ 时采样传感器、关节、刚体与机电状态量并更新下一通信步控制设定值。
+2. **零代数环因果时序与低延迟帧协议**：连接建立时服务端立即启用 `TCP_NODELAY` 并发送 32 字节握手头 `[20260808.0, N_in, N_out, dt_c]` 及 $t=0$ 初始观测帧 `[1.0, 0.0, y(0)]`；Simulink 侧 Level-2 MATLAB S-Function（`mxmotion_cosim_sfunc.m`）将全部输入端口设为 `DirectFeedthrough = false`，在 $t_k$ 先由 `Outputs` 输出已缓存的 $y(t_k)$ 驱动外部控制器求取 $u(t_k)$，再于 `Update` 发送 `[1.0, t_k, u(t_k)]` 并阻塞接收多体推进 $\Delta t_c$ 后的 $y(t_{k+1})$，通信层内置 `java.net.Socket` 与 `tcpclient` 双路自动兜底，不依赖额外付费工具箱。
+3. **双运行态与结果归档**：既支持前台 GUI 监听态下按约 25 FPS 节流向三维 OpenGL 视口实时推送刚体变换矩阵，也支持由 S-Function `Start` 阶段按需自动拉起后台无头服务 `--motion-cosim-serve`，并在协同结束时将全通道刚柔结果连同 `cosimInputs`、`cosimOutputs` 时程曲线一并封装落盘至 `.mxmres` 结果数据库。[MATLAB/Simulink 跨进程联合仿真](MxSim_Motion_操作手册.md#mp-simulink-cosim)
 
 ### 7.5 动画、模态动应力与结果曲线
 

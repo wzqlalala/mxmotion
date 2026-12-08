@@ -1905,6 +1905,9 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         QStringList contactHullDiagnostics;
         buildSmartContactCollisionShapes(&contactHullDiagnostics);
 
+        if (callbacks.cosimHooks && callbacks.cosimHooks->preBuildActuators)
+            callbacks.cosimHooks->preBuildActuators(system, input);
+
         createNativeEffortMotors(system,input);
         createNativeHydraulicCylinders(system,input);
         createNativeHydraulicMotors(system,input);
@@ -2170,6 +2173,12 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
                 fail(QStringLiteral("柔性体 %1 的初始状态无效：%2；没有可保存的有效初始帧。")
                     .arg(initial.flexId).arg(initial.reason));
             }
+            if (callbacks.cosimHooks) {
+                if (callbacks.cosimHooks->onAcceptedStep)
+                    system.onAcceptedStepCosim = callbacks.cosimHooks->onAcceptedStep;
+                if (callbacks.cosimHooks->postAssembleInitial)
+                    callbacks.cosimHooks->postAssembleInitial(system, input);
+            }
             system.RecordStepResults(); recordNestedBodies(system);
             if (recordContacts) contactHistory->sample(contactHistory, system);
             if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
@@ -2191,6 +2200,8 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         if(stopped||(callbacks.stopRequested&&callbacks.stopRequested())){error.clear();return SolveStatus::Stopped;}
         RigidResult next;extractNativeResults(input,system,flex,next);
         if (recordContacts) contactHistory->transfer(next);
+        if (callbacks.cosimHooks && callbacks.cosimHooks->appendResultChannels)
+            callbacks.cosimHooks->appendResultChannels(next);
         next.diagnostics=input.geometry->diagnostics;
         next.diagnostics.append(contactHullDiagnostics);
         if (equilibratedQr) next.diagnostics.append(QStringLiteral("双边位置驱动使用平衡缩放稀疏 QR。"));
