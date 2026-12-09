@@ -4,6 +4,7 @@
 #include "MotionBaseCompat.h"
 #include "mPanelBase.h"
 
+#include <QComboBox>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -37,11 +38,18 @@ namespace MechMainWindow
             double newValue,
             QString* outError = nullptr);
 
-        // 执行批处理自动化脚本（支持 set / clone_scenario / solve / export_loads / export_report）
+        // 执行自动化脚本（自动识别或按所选模式运行 Python 3.7 命令流 / 批处理指令）
         bool executeAutomationScript(
             const QString& scriptText,
             QStringList* outExecutionLogs = nullptr,
             QString* outError = nullptr);
+
+        // 显式通过内嵌 Python 3.7 解释器执行多体命令流脚本
+        bool executePythonScript(
+            const QString& pythonCode,
+            QString* outStdout = nullptr,
+            QString* outError = nullptr,
+            const QString& scriptFilename = QStringLiteral("<mxmotion_console>"));
 
         // 导出工程定制 Python 批处理与参数扫描脚本 (*.py)
         bool exportPythonBatchScript(
@@ -65,8 +73,11 @@ namespace MechMainWindow
         QPushButton* m_btnMacroFromParams = nullptr;
 
         FoldSection* m_foldScriptConsole = nullptr;
+        QComboBox* m_cmbScriptMode = nullptr;
         QPlainTextEdit* m_editScript = nullptr;
         QPushButton* m_btnRunScript = nullptr;
+        QPushButton* m_btnLoadScript = nullptr;
+        QPushButton* m_btnInsertPyDemo = nullptr;
         QPushButton* m_btnExportPython = nullptr;
         QLabel* m_lblConsoleOutput = nullptr;
     };

@@ -181,4 +181,7 @@
         <file alias="Icon/start_Motion.png">resource/Icon/start_Motion.png</file>
         <file alias="Icon/关于_Motion.png">resource/Icon/about_Motion.png</file>
     </qresource>
+    <qresource prefix="/Motion">
+        <file>Python/mxmotion.py</file>
+    </qresource>
 </RCC>

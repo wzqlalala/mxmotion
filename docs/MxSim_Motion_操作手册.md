@@ -2075,14 +2075,22 @@ MxSim.Motion 采用“轻量模型工程 + 同名伴生运动定义备份 + 独�
 1. **全局参数表原位直编与宏快照生成**（**自动化 → 参数化 → 参数表**）：
    - 面板自动汇总当前多体模型中所有活动刚体质量、弹簧刚度/阻尼/预载、载荷力元幅值、齿轮/齿条传动比与节圆半径、驱动限幅、电机转矩常数/绕组电阻、液压缸有效面积以及各求解方案的时长与输出步长。
    - 双击任意参数的 **数值** 单元格即可原位修改：系统立即执行模型完整性校验并将新参数写回多体实体，同时自动记录 `set <集合>.<ID>.<字段> = <新值>` 宏指令；单击 **生成快照宏** 可将全表当前参数一键导出为可复现批处理脚本。
-2. **自动化脚本控制台与无界面批处理指令**（**自动化 → 脚本与宏 → 脚本控制台**）：
-   - 控制台支持按行顺序执行以下参数化建模、多工况求解与自动交付指令（`#` 或 `//` 开头为注释行）：
+2. **Python 3.7 命令流与自动化脚本控制台**（**自动化 → 脚本与宏 → 脚本控制台**）：
+   - 控制台支持在 **自动识别 (Python / 批处理)**、**Python 3.7 命令流** 与 **批处理指令 (DSL)** 三种模式间切换，并提供 **打开脚本…** 与 **Python示例** 按钮；同时兼容 Windows 7 SP1 x64、Windows 10 与 Windows 11（随包内置独立 Python 3.7 与 `numpy`，无需用户另装 Python 环境）。
+   - **内置 Python 3.7 命令流（`mxmotion` 模块）**：可直接在控制台或底部命令行编写标准 Python 语法（循环、条件判断、函数与 `numpy` 数值统计），调用以下多体核心接口：
+     - 模型查询与读写：`mxmotion.info()`、`mxmotion.import_json(path, new_model=False)`、`mxmotion.export_json(path)`、`mxmotion.refresh_ui()`；
+     - 实体增删改查：`mxmotion.list_entities(col)`、`mxmotion.get_entity(col, id)`、`mxmotion.get_param(col, id, field)`、`mxmotion.set_param(col, id, field, value)`、`mxmotion.add_entity(col, data)`、`mxmotion.delete_entity(col, id)`，以及 `add_body` / `add_joint` / `add_spring` / `add_drive` / `add_scenario` 等快捷建模接口；
+     - 工况求解与后处理：`mxmotion.clone_scenario(base_id, analysis_type, name)`、`mxmotion.solve(scenario_id=None)`、`mxmotion.list_channels(scenario_id)`、`mxmotion.get_channel(scenario_id, query)`（自动返回时程数组与最小/最大/幅值峰值/均值/RMS/峰峰值统计）、`mxmotion.export_csv(scenario_id, path)`、`mxmotion.export_mxmres(path)`、`mxmotion.export_loads(...)`、`mxmotion.export_report(...)` 及 `mxmotion.run_dsl(text)`。
+   - **批处理指令 (DSL)**：仍完全兼容按行顺序执行的精简指令（`#` 或 `//` 开头为注释行）：
      - `set <集合名>.<实体ID>.<字段名> = <数值或文本>`：无损改写任意几何、物理、控制或求解参数；
      - `clone_scenario <基准方案ID> <Kinematic|Dynamic|Static|QuasiStatic> <新方案名称>`：一键派生对比工况；
      - `solve <方案ID | all>`：执行指定方案或全量工况顺序求解并同步挂载三维结果；
-     - `export_loads <方案ID> <csv|bdf|inp|cdb> <运动副ID> <有限元节点ID> <输出路径>`：自动提取峰值连接载荷并输出为表格或主流有限元载荷卡片；
+     - `export_loads <方案ID> <csv|mx|bdf|inp|cdb> <运动副ID> <有限元节点ID> <输出路径>`：自动提取峰值连接载荷并输出为表格或主流有限元载荷卡片；
      - `export_report <方案ID> <输出路径.pdf|.html>`：自动生成完整 PDF 或 HTML 后处理仿真分析报告。
-   - 单击 **导出Python…**，可将当前模型的参数化操作与定制流程一键导出为独立的 Python 3 批处理开发脚本（`.py`），便于与企业外部优化平台、参数扫描管线或自动化测试系统集成。
+   - **外部 Python 批算 SDK 与无界面命令行入口**：
+     - 单击 **导出Python…** 可导出独立的 `mxsim_motion_batch_sdk.py`（兼容 Python 3.7～3.13，可直接用安装包内 `bin/python/python.exe` 运行），其中的 `MxMotionBatchModel.solve(...)` 与 `run_in_app_python(...)` 可直接拉起无界面批算并回读 JSON 统计摘要与 CSV 时程结果；
+     - 命令行无界面批算：`bin\MxMotion.exe --motion-solve <模型.motion.json> --scenario all --out-dir <输出目录> --summary <摘要.json> --export-csv --export-mxmres <结果.mxmres>`；
+     - 命令行直接运行内置 Python 命令流：`bin\MxMotion.exe --motion-run-py <脚本.py> --model <模型.motion.json> --out-log <日志.txt>`。
 
 ---
 
@@ -2117,7 +2125,7 @@ MxSim.Motion 采用“轻量模型工程 + 同名伴生运动定义备份 + 独�
 | 15 | **机器人** | — | 机械臂模板/轨迹/末端定位/挠度、足地接触/稳定性分析 |
 | 16 | **振动耐久** | 系统模态（机电液全耦合复特征值、频率、阻尼比与模态能量分布）、**试验数据关联**（外部试验 CSV/TXT 同图叠加与 RMSE/相关系数 R 误差对比） | 振动传递、功率谱密度（PSD）、阶次分析、载荷谱、应力时程、疲劳分析 |
 | 17 | **设计分析** | 设计变量（铰点、驱动、弹簧与衬套参数提取）、目标与约束（传动角、空间轨迹、作动余量、频域减振与隔振）、试验设计（LHS/正交表）、灵敏度分析（龙卷风图）、设计优化（Nelder-Mead/Powell 寻优与参数写回） | 蒙特卡洛分析、公差分析 |
-| 18 | **自动化** | **脚本控制台**（批处理指令执行与 Python 定制脚本导出）、**参数表**（全局关键参数原位直编与快照宏生成）、**批量求解**（多工况队列顺序求解） | 宏录制/回放独立卡、参数关联、任务队列/并行运行、导入/导出 FMU 独立卡及协同诊断 |
+| 18 | **自动化** | **脚本控制台**（内置 Python 3.7 `mxmotion` 命令流、批处理指令执行、外部 Python 批算 SDK 导出与 `--motion-solve`/`--motion-run-py` 无界面批算）、**参数表**（全局关键参数原位直编与快照宏生成）、**批量求解**（多工况队列顺序求解） | 宏录制/回放独立卡、参数关联、任务队列/并行运行、导入/导出 FMU 独立卡及协同诊断 |
 | 19 | **显示** | 视图控制、几何与部件显隐/着色/透明度控制 | — |
 | 20 | **选择** | 几何选择的扩展、特征、位置尺寸、转换及批量操作；视口快捷工具栏另提供几何、部件与网格[拾取模式](#pick-modes) | — |
 

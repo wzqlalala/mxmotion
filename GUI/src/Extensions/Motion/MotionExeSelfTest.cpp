@@ -10,6 +10,7 @@
 #include "MotionResultArchive.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionMediaExporter.h"
+#include "MotionPythonBridge.h"
 #include "MotionSimulinkCosimEngine.h"
 #include "MotionPanelHub.h"
 #include "MotionSolverController.h"
@@ -5556,6 +5557,9 @@ namespace MxMotionExt
             });
             return;
         }
+
+        if (MotionPythonBridge::tryScheduleCliMode(mainWindow, args))
+            return;
 
         const int cosimServeIdx = args.indexOf(QStringLiteral("--motion-cosim-serve"));
         if (cosimServeIdx >= 0)

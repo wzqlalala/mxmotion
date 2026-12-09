@@ -7,6 +7,7 @@
 #include "MotionModelStore.h"
 #include "MotionPanelHub.h"
 #include "MotionPostSignalAnalyzer.h"
+#include "MotionPythonBridge.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "NativeMotionDocument.h"
@@ -151,38 +152,61 @@ namespace MechMainWindow
         m_foldParamTable->addRow(wrapNarrowRow(paramBtnRow));
         m_mainLayout->addWidget(m_foldParamTable);
 
-        // --- 2. 自动化定制脚本控制台与 Python 批处理导出 ---
-        m_foldScriptConsole = new FoldSection(QStringLiteral("自动化脚本与定制开发控制台"), this);
+        // --- 2. 自动化定制脚本控制台与 Python 3.7 命令流 ---
+        m_foldScriptConsole = new FoldSection(QStringLiteral("Python 3.7 命令流与自动化控制台"), this);
         m_foldScriptConsole->setObjectName(QStringLiteral("motionScriptConsoleSection"));
+
+        m_cmbScriptMode = new QComboBox(this);
+        m_cmbScriptMode->setObjectName(QStringLiteral("motionScriptModeCombo"));
+        m_cmbScriptMode->addItem(QStringLiteral("自动识别 (Python / 批处理)"), 0);
+        m_cmbScriptMode->addItem(QStringLiteral("Python 3.7 命令流"), 1);
+        m_cmbScriptMode->addItem(QStringLiteral("批处理指令 (DSL)"), 2);
+        MxMotionExt::makeComboCompactShrinkable(m_cmbScriptMode, 4);
+        m_foldScriptConsole->addRow(m_cmbScriptMode);
 
         m_editScript = new QPlainTextEdit(this);
         m_editScript->setObjectName(QStringLiteral("motionAutomationScriptEdit"));
         m_editScript->setMinimumWidth(64);
-        m_editScript->setMinimumHeight(120);
-        m_editScript->setMaximumHeight(180);
+        m_editScript->setMinimumHeight(130);
+        m_editScript->setMaximumHeight(200);
         m_editScript->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_editScript->setPlainText(QStringLiteral(
-            "# 多体参数化与批处理脚本示例:\n"
-            "# set bodies.2.mass = 0.8\n"
-            "# clone_scenario 1 Kinematic 运动学对比工况\n"
-            "solve all"));
+            "# 支持直接运行 Python 3.7 命令流（内置 mxmotion 与 numpy）或旧版批处理指令:\n"
+            "import mxmotion\n"
+            "print(mxmotion.info())\n"
+            "# mxmotion.set_param('bodies', 2, 'mass', 0.8)\n"
+            "# res = mxmotion.solve()\n"
+            "# print(res)"));
         m_foldScriptConsole->addRow(m_editScript);
 
         m_btnRunScript = new QPushButton(QStringLiteral("运行脚本"), this);
         m_btnRunScript->setObjectName(QStringLiteral("motionRunAutomationScriptBtn"));
+        m_btnLoadScript = new QPushButton(QStringLiteral("打开脚本…"), this);
+        m_btnLoadScript->setObjectName(QStringLiteral("motionLoadScriptBtn"));
+        m_btnInsertPyDemo = new QPushButton(QStringLiteral("Python示例"), this);
+        m_btnInsertPyDemo->setObjectName(QStringLiteral("motionInsertPyDemoBtn"));
         m_btnExportPython = new QPushButton(QStringLiteral("导出Python…"), this);
         m_btnExportPython->setObjectName(QStringLiteral("motionExportPythonScriptBtn"));
         styleCompactBtn(m_btnRunScript, true);
+        styleCompactBtn(m_btnLoadScript, false);
+        styleCompactBtn(m_btnInsertPyDemo, false);
         styleCompactBtn(m_btnExportPython, false);
 
         auto* scriptBtnRow = new QHBoxLayout();
         scriptBtnRow->setContentsMargins(0, 0, 0, 0);
         scriptBtnRow->setSpacing(4);
         scriptBtnRow->addWidget(m_btnRunScript, 1);
-        scriptBtnRow->addWidget(m_btnExportPython, 1);
+        scriptBtnRow->addWidget(m_btnLoadScript, 1);
         m_foldScriptConsole->addRow(wrapNarrowRow(scriptBtnRow));
 
-        m_lblConsoleOutput = new QLabel(QStringLiteral("支持 set / clone_scenario / solve / export_loads / export_report 批处理指令。"), this);
+        auto* scriptBtnRow2 = new QHBoxLayout();
+        scriptBtnRow2->setContentsMargins(0, 0, 0, 0);
+        scriptBtnRow2->setSpacing(4);
+        scriptBtnRow2->addWidget(m_btnInsertPyDemo, 1);
+        scriptBtnRow2->addWidget(m_btnExportPython, 1);
+        m_foldScriptConsole->addRow(wrapNarrowRow(scriptBtnRow2));
+
+        m_lblConsoleOutput = new QLabel(QStringLiteral("内置 Python 3.7 (Win7~Win11 跨平台) 与批处理指令就绪；可直接使用 mxmotion API。"), this);
         m_lblConsoleOutput->setObjectName(QStringLiteral("motionConsoleOutputLabel"));
         m_lblConsoleOutput->setWordWrap(true);
         m_lblConsoleOutput->setMinimumWidth(0);
@@ -243,6 +267,8 @@ namespace MechMainWindow
             {
                 if (m_lblConsoleOutput)
                     m_lblConsoleOutput->setText(QStringLiteral("执行失败：%1").arg(err));
+                mGlobalSignals::getInstance()->outputMessageSig(
+                    ErrorMessage, QStringLiteral("[脚本控制台] 执行失败：\n%1").arg(err), false);
                 mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this), QStringLiteral("脚本执行失败"), err);
                 return;
             }
@@ -252,7 +278,52 @@ namespace MechMainWindow
                 m_lblConsoleOutput->setText(summary);
                 m_lblConsoleOutput->setToolTip(summary);
             }
+            mGlobalSignals::getInstance()->outputMessageSig(
+                NormalMessage, QStringLiteral("[脚本控制台] 执行完成：\n%1").arg(summary), false);
             refreshParameterTable();
+        });
+
+        connect(m_btnLoadScript, &QPushButton::clicked, this, [this]() {
+            QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+            if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
+                defaultDir = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir")).absolutePath();
+            const QString filePath = QFileDialog::getOpenFileName(
+                MxMotionExt::motionDialogParent(this),
+                QStringLiteral("打开 Python 或批处理脚本"),
+                defaultDir,
+                QStringLiteral("脚本文件 (*.py *.txt);;所有文件 (*.*)"));
+            if (filePath.isEmpty())
+                return;
+            QFile f(filePath);
+            if (!f.open(QIODevice::ReadOnly))
+            {
+                mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this),
+                                              QStringLiteral("读取脚本失败"),
+                                              QStringLiteral("无法打开文件：%1").arg(filePath));
+                return;
+            }
+            m_editScript->setPlainText(QString::fromUtf8(f.readAll()));
+            if (filePath.endsWith(QStringLiteral(".py"), Qt::CaseInsensitive) && m_cmbScriptMode)
+                m_cmbScriptMode->setCurrentIndex(1);
+            if (m_lblConsoleOutput)
+                m_lblConsoleOutput->setText(QStringLiteral("已载入脚本：%1").arg(QFileInfo(filePath).fileName()));
+        });
+
+        connect(m_btnInsertPyDemo, &QPushButton::clicked, this, [this]() {
+            if (m_cmbScriptMode)
+                m_cmbScriptMode->setCurrentIndex(1);
+            m_editScript->setPlainText(QStringLiteral(
+                "import mxmotion\n"
+                "info = mxmotion.info()\n"
+                "print('模型:', info['modelName'], '统计:', info['counts'])\n"
+                "res = mxmotion.solve()\n"
+                "for s in res['solved']:\n"
+                "    sid = s['scenarioId']\n"
+                "    chs = mxmotion.list_channels(sid)\n"
+                "    print('方案 #%d (%s): %d 帧, %d 通道' % (sid, s['name'], s['frames'], len(chs)))\n"
+                "    if chs:\n"
+                "        c0 = chs[0]\n"
+                "        print('  首通道:', c0['name'], '峰值=', c0['stats'].get('absPeak'))\n"));
         });
 
         connect(m_btnExportPython, &QPushButton::clicked, this, [this]() {
@@ -443,11 +514,48 @@ namespace MechMainWindow
         return true;
     }
 
+    bool mMotionScriptAutomationPanel::executePythonScript(
+        const QString& pythonCode,
+        QString* outStdout,
+        QString* outError,
+        const QString& scriptFilename)
+    {
+        return MxMotionExt::MotionPythonBridge::executeEmbeddedPython(pythonCode, outStdout, outError, scriptFilename);
+    }
+
     bool mMotionScriptAutomationPanel::executeAutomationScript(
         const QString& scriptText,
         QStringList* outExecutionLogs,
         QString* outError)
     {
+        const int modeIdx = m_cmbScriptMode ? m_cmbScriptMode->currentData().toInt() : 0;
+        const bool runAsPython = (modeIdx == 1)
+            || (modeIdx == 0 && MxMotionExt::MotionPythonBridge::looksLikePythonScript(scriptText));
+        if (runAsPython)
+        {
+            QString pyStdout, pyErr;
+            if (!executePythonScript(scriptText, &pyStdout, &pyErr))
+            {
+                if (outError)
+                    *outError = pyErr;
+                return false;
+            }
+            if (outExecutionLogs)
+            {
+                const QString trimmed = pyStdout.trimmed();
+                if (!trimmed.isEmpty())
+                {
+                    for (const QString& l : trimmed.split(QRegularExpression(QStringLiteral("[\\r\\n]+"))))
+                        outExecutionLogs->push_back(l);
+                }
+                else
+                {
+                    outExecutionLogs->push_back(QStringLiteral("[OK] Python 3.7 命令流执行完成。"));
+                }
+            }
+            return true;
+        }
+
         ModelData::mModelData* md = activeAutomationModel();
         if (!md)
         {
@@ -677,21 +785,47 @@ namespace MechMainWindow
         QString py;
         py += QStringLiteral("#!/usr/bin/env python3\n");
         py += QStringLiteral("# -*- coding: utf-8 -*-\n");
-        py += QStringLiteral("\"\"\"\nMxSim.Motion 多体系统动力学定制开发与参数扫描批处理脚本\n"
-                             "自动生成：支持 JSON 模型参数化改写、多工况派生与无界面批量求解后处理。\n\"\"\"\n\n");
-        py += QStringLiteral("import json\nimport pathlib\nimport subprocess\nfrom typing import Any, Dict, List\n\n");
+        py += QStringLiteral("\"\"\"\nMxSim.Motion 多体系统动力学 Python 3.7+ 定制开发与无界面批算 SDK\n"
+                             "兼容 Windows 7 SP1 / Windows 10 / Windows 11（可直接使用安装包内置 bin/python/python.exe 运行）。\n"
+                             "支持 JSON 参数化建模、多工况派生、调用 MxMotion.exe --motion-solve 无界面批算及 --motion-run-py 内嵌命令流。\n\"\"\"\n\n");
+        py += QStringLiteral("import json\nimport os\nimport pathlib\nimport subprocess\nimport tempfile\nfrom typing import Any, Dict, List, Optional\n\n");
         py += QStringLiteral("MXMOTION_EXE = r\"%1\"\n\n").arg(exePath);
         py += QStringLiteral(
+            "def resolve_mxmotion_exe(explicit_exe: Optional[str] = None) -> str:\n"
+            "    candidates = []\n"
+            "    if explicit_exe:\n"
+            "        candidates.append(explicit_exe)\n"
+            "    env_exe = os.environ.get('MXMOTION_EXE')\n"
+            "    if env_exe:\n"
+            "        candidates.append(env_exe)\n"
+            "    candidates.append(MXMOTION_EXE)\n"
+            "    here = pathlib.Path(__file__).resolve().parent\n"
+            "    candidates.append(str(here / 'MxMotion.exe'))\n"
+            "    candidates.append(str(here.parent / 'bin' / 'MxMotion.exe'))\n"
+            "    for c in candidates:\n"
+            "        if c and os.path.isfile(c):\n"
+            "            return c\n"
+            "    raise FileNotFoundError('未找到 MxMotion.exe，请设置环境变量 MXMOTION_EXE 或传入 exe_path 参数。')\n\n"
             "class MxMotionBatchModel:\n"
-            "    def __init__(self, json_path: str) -> None:\n"
-            "        self.path = pathlib.Path(json_path)\n"
+            "    def __init__(self, json_path: str, exe_path: Optional[str] = None) -> None:\n"
+            "        self.path = pathlib.Path(json_path).resolve()\n"
+            "        self.exe_path = exe_path\n"
             "        self.doc: Dict[str, Any] = json.loads(self.path.read_text(encoding='utf-8'))\n\n"
             "    def set_param(self, collection: str, entity_id: int, field: str, value: Any) -> None:\n"
             "        for item in self.doc.setdefault('motionData', {}).get(collection, []):\n"
             "            if int(item.get('id', -1)) == int(entity_id):\n"
             "                item[field] = value\n"
+            "                if collection == 'bodies' and field == 'mass':\n"
+            "                    item['isCustomMassProps'] = True\n"
             "                return\n"
-            "        raise KeyError(f'{collection}[{entity_id}].{field} not found')\n\n"
+            "        raise KeyError('%s[%s].%s not found' % (collection, entity_id, field))\n\n"
+            "    def add_entity(self, collection: str, entity: Dict[str, Any]) -> int:\n"
+            "        arr: List[Dict[str, Any]] = self.doc.setdefault('motionData', {}).setdefault(collection, [])\n"
+            "        row = json.loads(json.dumps(entity))\n"
+            "        if 'id' not in row or int(row['id']) <= 0:\n"
+            "            row['id'] = max((int(x.get('id', 0)) for x in arr), default=0) + 1\n"
+            "        arr.append(row)\n"
+            "        return int(row['id'])\n\n"
             "    def clone_scenario(self, base_id: int, analysis_type: str, new_name: str) -> int:\n"
             "        scenarios: List[Dict[str, Any]] = self.doc.setdefault('motionData', {}).setdefault('scenarios', [])\n"
             "        src = next(s for s in scenarios if int(s.get('id', -1)) == int(base_id))\n"
@@ -703,10 +837,74 @@ namespace MechMainWindow
             "        scenarios.append(cloned)\n"
             "        return new_id\n\n"
             "    def save_variant(self, out_path: str) -> pathlib.Path:\n"
-            "        dst = pathlib.Path(out_path)\n"
+            "        dst = pathlib.Path(out_path).resolve()\n"
             "        dst.parent.mkdir(parents=True, exist_ok=True)\n"
             "        dst.write_text(json.dumps(self.doc, ensure_ascii=False, indent=2), encoding='utf-8')\n"
             "        return dst\n\n"
+            "    def solve(\n"
+            "        self,\n"
+            "        scenario: Any = 'all',\n"
+            "        out_dir: Optional[str] = None,\n"
+            "        export_csv: bool = True,\n"
+            "        export_mxmres: Optional[str] = None,\n"
+            "        timeout: int = 600,\n"
+            "    ) -> Dict[str, Any]:\n"
+            "        exe = resolve_mxmotion_exe(self.exe_path)\n"
+            "        work_dir = pathlib.Path(out_dir).resolve() if out_dir else self.path.parent\n"
+            "        work_dir.mkdir(parents=True, exist_ok=True)\n"
+            "        variant_json = work_dir / (self.path.stem + '_batch_run.motion.json')\n"
+            "        self.save_variant(str(variant_json))\n"
+            "        summary_json = work_dir / (self.path.stem + '_summary.json')\n"
+            "        cmd = [\n"
+            "            exe,\n"
+            "            '--motion-solve', str(variant_json),\n"
+            "            '--scenario', str(scenario),\n"
+            "            '--out-dir', str(work_dir),\n"
+            "            '--summary', str(summary_json),\n"
+            "        ]\n"
+            "        if export_csv:\n"
+            "            cmd.append('--export-csv')\n"
+            "        if export_mxmres:\n"
+            "            cmd.extend(['--export-mxmres', str(pathlib.Path(export_mxmres).resolve())])\n"
+            "        proc = subprocess.run(\n"
+            "            cmd,\n"
+            "            cwd=str(pathlib.Path(exe).parent),\n"
+            "            stdout=subprocess.PIPE,\n"
+            "            stderr=subprocess.PIPE,\n"
+            "            timeout=timeout,\n"
+            "        )\n"
+            "        if summary_json.is_file():\n"
+            "            summary = json.loads(summary_json.read_text(encoding='utf-8'))\n"
+            "        else:\n"
+            "            summary = {'ok': False, 'error': proc.stderr.decode('utf-8', errors='replace')}\n"
+            "        if proc.returncode != 0 or not summary.get('ok', False):\n"
+            "            raise RuntimeError('MxMotion 批算失败 (rc=%d): %s' % (proc.returncode, summary.get('error', '')))\n"
+            "        return summary\n\n"
+            "def run_in_app_python(\n"
+            "    py_script_path: str,\n"
+            "    model_json: Optional[str] = None,\n"
+            "    out_log: Optional[str] = None,\n"
+            "    exe_path: Optional[str] = None,\n"
+            "    timeout: int = 600,\n"
+            ") -> str:\n"
+            "    exe = resolve_mxmotion_exe(exe_path)\n"
+            "    cmd = [exe, '--motion-run-py', str(pathlib.Path(py_script_path).resolve())]\n"
+            "    if model_json:\n"
+            "        cmd.extend(['--model', str(pathlib.Path(model_json).resolve())])\n"
+            "    if out_log:\n"
+            "        cmd.extend(['--out-log', str(pathlib.Path(out_log).resolve())])\n"
+            "    proc = subprocess.run(\n"
+            "        cmd,\n"
+            "        cwd=str(pathlib.Path(exe).parent),\n"
+            "        stdout=subprocess.PIPE,\n"
+            "        stderr=subprocess.PIPE,\n"
+            "        timeout=timeout,\n"
+            "    )\n"
+            "    out_txt = proc.stdout.decode('utf-8', errors='replace')\n"
+            "    err_txt = proc.stderr.decode('utf-8', errors='replace')\n"
+            "    if proc.returncode != 0:\n"
+            "        raise RuntimeError('内嵌 Python 脚本失败 (rc=%d): %s' % (proc.returncode, err_txt or out_txt))\n"
+            "    return out_txt\n\n"
             "# 当前控制台脚本记录:\n"
             "RECORDED_AUTOMATION_COMMANDS = \"\"\"\n%1\n\"\"\"\n\n"
             "if __name__ == '__main__':\n"

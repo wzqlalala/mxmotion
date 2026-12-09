@@ -33,7 +33,7 @@
 | 桌面宿主 | `MxMotion.exe`、模型树、视口、参数停靠窗 | 提供窗口、工程会话、几何与网格访问、显示和拾取服务。 |
 | 运动工作台 | `MxExt_Motion.dll` | 注册功能区命令和树节点。将用户对机构、载荷和回路的编辑写入当前模型。 |
 | 运动数据 | `MotionModelStore`、`MotionJsonBridge`、`MotionOneDimModelBridge`、`MotionFeaMeshExchange` | 按模型管理运动对象、部件绑定、内嵌资源、一维 FMU/参数卡映射及 MxSim/Abaqus/ANSYS/Nastran 四面体有限元体网格交换，完成界面数据、参数表与运动文档之间的双向同步。 |
-| 求解适配 | `MotionSolverController`、`NativeMotionInput`、`mMotionBatchScenarioPanel`、`mMotionScriptAutomationPanel` | 准备单工况或多工况批量队列求解输入（支持动力学、运动学与逆动力学、准静态、静平衡及预载后动力学），提供参数化宏脚本批处理与进度调度。 |
+| 求解适配 | `MotionSolverController`、`NativeMotionInput`、`mMotionBatchScenarioPanel`、`mMotionScriptAutomationPanel`、`MotionPythonBridge` | 准备单工况或多工况批量队列求解输入（支持动力学、运动学与逆动力学、准静态、静平衡及预载后动力学），提供内置 Python 3.7 `mxmotion` 命令流桥接、参数化宏脚本批处理、无界面 CLI 批算（`--motion-solve` / `--motion-run-py`）与进度调度。 |
 | 数值求解与后处理分析 | `motionengine.dll`、`MotionEngine_modal.dll`、`NativeMotionKinematics`、`MotionPostSignalAnalyzer` | 装配运动约束与载荷，求解刚体、模态柔性体、纯运动学/逆动力学和机电液系统，并提供常规模态/残余矢量模态缩减、状态空间频响以及瞬态 FFT 频谱、振动噪声级 dB(A)、试验 CSV 误差对齐与 PDF/HTML 报告生成。 |
 | 结构模态与交换 | `MxSim.exe`、MNF | 依据结构网格、材料和附着组生成模态数据。导入或导出的模态中性文件可供多体动力学分析使用。 |
 
@@ -387,5 +387,6 @@ EHA 和 EMA 均使用两端安装点或移动副、柱面副的平移轴传力�
 | 模型或面板扩展 | 新对象应建立稳定的类别和 ID 关联，定义单位和持久化字段，完成复制、删除、导入、保存重开与结果通道的处理。 |
 | 求解与结果接口 | 求解输入标明模型、方案、物理量及单位。返回结果应保留时间轴、对象标识、参考系和作用端，供曲线、动画及载荷映射共用。 |
 | 开放 JSON Schema 与模板接口 | `docs/examples/json_templates/motion-model.schema.json`（Draft-07）与 `validate_motion_json.py` 定义面向外部程序化建模的完整 `formatVersion: 1` 契约，覆盖全部 30+ 实体集合、非线性曲线本构、刚柔/机电液配置及 `xAxisCurveRequestId`、`clearanceInspection`、`designOptimization` 扩展块。导入链路安全忽略 `$schema`/`description` 等元数据，支持 `bodies` 仅凭 `geoEntityNames` 绑定几何、`drives` 省略 `driveType` 自动按 `JointDrive` 关联目标副、力元曲线兼容 `{x,y,z}` 与数组向量两种形式，并在导出时实时刷新 `geometryExchange.parts`/`bindings`。软件通过 `MotionJsonTemplateExporter` 提供一键导出模板与 Schema 的界面入口。[运动数据开放 JSON 接口](MxSim_Motion_操作手册.md#json-open-interface) |
+| Python 3.7 命令流与无界面批算接口 | `MotionPythonBridge` 通过 `MxExt_Motion.dll` 导出的 C ABI 接口 `mxMotionPyInvoke` / `mxMotionPyFree` 采用 UTF-8 JSON-RPC 协议与内嵌 Python 3.7（`bin/python`，含 `numpy`）通过 `ctypes` 解耦通信，无 CPython 版本 ABI 绑定；启动时自动加载 `bin/py/mxmotion.py`（并内置 Qt 资源兜底），向脚本控制台与命令行暴露模型读写、实体增删改查、工况克隆、同步求解、通道统计读取及 CSV/`.mxmres`/载荷/报告导出能力。命令行侧提供 `--motion-solve`（无界面批量求解并输出结构化 JSON 摘要、CSV 与 `.mxmres`）与 `--motion-run-py`（无界面执行内嵌 Python 3.7 命令流）。发布包在 `bin/python/` 下同步配备 Windows 7 SP1 App-Local UCRT（`10.0.10240.16384`）与匹配版本的 `vcruntime140*.dll`，确保进程内嵌与独立命令行模式均可免配置跨 Windows 7 SP1 / Windows 10 / Windows 11 运行。[自动化脚本与 Python 定制开发](MxSim_Motion_操作手册.md#ch15-script-automation) |
 
 跨系统交换优先采用运动 JSON、配套几何和模态资源。工程文件包含宿主的模型及会话信息。其兼容范围取决于宿主工程协议、几何数据和可加载的扩展数据格式。更换引擎时，应以可识别的几何特征、接口位置及物理结果核验模型等价性。
