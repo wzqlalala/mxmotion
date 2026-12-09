@@ -7,6 +7,7 @@
 #include "MotionExeSelfTest.h"
 #include "MotionExtendedPanels.h"
 #include "MotionFeatureVisibilityConfig.h"
+#include "MotionFloatingTheme.h"
 #include "MotionJsonBridge.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionModelStore.h"
@@ -16,6 +17,7 @@
 #include "MotionSolverController.h"
 #include "MotionTreeIcons.h"
 #include "MotionWorkbenchSignals.h"
+#include "MotionXiaoMaiController.h"
 #include "NativeMotionTypedPanels.h"
 #include "mMotionCouplingBase.h"
 #include "mMotionCouplingGear.h"
@@ -4685,7 +4687,7 @@ namespace MxMotionExt
                                  &QAction::triggered, this, [hub] { hub->exportMotionResultInteractive(); });
                 QObject::connect(expMenu->addAction(iconRes("BrowserTree/motion_solveParentItem.png"), QStringLiteral("特征载荷工况…")),
                                  &QAction::triggered, this, [hub] { hub->openNativeLoadExportPanel(); });
-                QObject::connect(expMenu->addAction(iconRes("Motion/aircraftReport.png"), QStringLiteral("后处理分析报告 (*.pdf / *.html)…")),
+                QObject::connect(expMenu->addAction(iconRes("Motion/aircraftReport.png"), QStringLiteral("后处理分析报告 (*.docx / *.pdf / *.html)…")),
                                  &QAction::triggered, this, [hub] { hub->exportAnalysisReportInteractive(); });
             }
 
@@ -5178,13 +5180,19 @@ namespace MxMotionExt
             addPlannedGroup(QStringLiteral("设计分析"), QStringLiteral("不确定性"), "Motion/aircraftReport.png",
                             {"蒙特卡洛分析", "公差分析"});
 
-            // 17) 自动化页（脚本控制台、全局参数表、批量工况求解与规划联合仿真模块）
+            // 17) 自动化页（脚本控制台、小迈 AI 智能体、全局参数表、批量工况求解与规划联合仿真模块）
             ribbonHost->createRibbonPage(QStringLiteral("自动化"));
             if (auto* grpAutoScript = ribbonHost->addGroup(QStringLiteral("自动化"), QStringLiteral("脚本与宏")))
             {
                 addBtn(grpAutoScript, QStringLiteral("脚本控制台"), "Motion/custom.png", [hub] { hub->openScriptAutomationPanel(0); }, 0, 0, true);
-                addPlannedBtn(grpAutoScript, QStringLiteral("宏录制"), "Motion/custom.png", 0, 1, false);
-                addPlannedBtn(grpAutoScript, QStringLiteral("宏回放"), "Motion/custom.png", 1, 1, false);
+                addBtn(grpAutoScript, QStringLiteral("小迈助手"), "Motion/XiaoMai/xiaomai_avatar.png", [] {
+                    MotionXiaoMaiController::instance()->showAndOpenChat();
+                }, 0, 1, false);
+                addBtn(grpAutoScript, QStringLiteral("AI 模型配置"), "Motion/controlCalculation.png", [mainWindow] {
+                    MotionXiaoMaiController::instance()->openConfigDialog(mainWindow);
+                }, 1, 1, false);
+                addPlannedBtn(grpAutoScript, QStringLiteral("宏录制"), "Motion/custom.png", 0, 2, false);
+                addPlannedBtn(grpAutoScript, QStringLiteral("宏回放"), "Motion/custom.png", 1, 2, false);
                 grpAutoScript->updateLayout();
             }
             if (auto* grpAutoParam = ribbonHost->addGroup(QStringLiteral("自动化"), QStringLiteral("参数化")))
@@ -5206,6 +5214,10 @@ namespace MxMotionExt
             // 按 MotionFeatureVisibilityConfig 中的显隐判断开关应用禁用规划功能显隐，并在左上角“视图”菜单挂载即时切换项
             const bool initialHideDisabled = shouldHideDisabledPlannedFeatures();
             applyPlannedFeatureVisibility(initialHideDisabled);
+
+            // 整窗悬浮岛美化暂不启用（保留 MotionFloatingTheme 源码供后续专项规划）；
+            // 「小迈」改为纯按需懒加载（启动零构造、零开销，点击自动化→小迈助手或按 F2 时创建）
+            MotionXiaoMaiController::instance()->install(mainWindow);
 
             if (auto* ribbonWidget = dynamic_cast<QWidget*>(ribbonHost))
             {

@@ -2,6 +2,7 @@
 
 #include "mMotionCurvePanel.h"
 #include "MotionMediaExporter.h"
+#include "MotionReportBuilderDialog.h"
 #include "MotionModelStore.h"
 #include "MotionJsonBridge.h"
 #include "MotionPanelHub.h"
@@ -2734,8 +2735,8 @@ namespace MechMainWindow
         return true;
     }
 
-    bool mMotionCurvePanel::exportScenarioAnalysisReport(
-        const QString& reportFilePath,
+    bool mMotionCurvePanel::buildAnalysisReportPayload(
+        MxMotionExt::AnalysisReportPayload& payload,
         QString* outError)
     {
         auto* scenario = getScenario();
@@ -2746,7 +2747,7 @@ namespace MechMainWindow
             return false;
         }
 
-        MxMotionExt::AnalysisReportPayload payload;
+        payload = MxMotionExt::AnalysisReportPayload{};
         payload.scenarioName = scenario->getName().trimmed();
         payload.totalTimeSec = scenario->getResult()->getTotalTime();
         payload.frameCount = static_cast<int>(scenario->getResult()->getFrameCount());
@@ -2862,6 +2863,16 @@ namespace MechMainWindow
         if (m_lastGaugeSummary.valid && m_lblGaugeSummary)
             payload.flexHotspotSummary = m_lblGaugeSummary->text();
 
+        return true;
+    }
+
+    bool mMotionCurvePanel::exportScenarioAnalysisReport(
+        const QString& reportFilePath,
+        QString* outError)
+    {
+        MxMotionExt::AnalysisReportPayload payload;
+        if (!buildAnalysisReportPayload(payload, outError))
+            return false;
         return MxMotionExt::MotionPostSignalAnalyzer::exportAnalysisReport(reportFilePath, payload, outError);
     }
 
@@ -2920,45 +2931,19 @@ namespace MechMainWindow
 
     void mMotionCurvePanel::onExportAnalysisReportInteractive()
     {
-        auto* scenario = getScenario();
-        if (!scenario || !scenario->hasResult())
+        MxMotionExt::AnalysisReportPayload payload;
+        QString err;
+        if (!buildAnalysisReportPayload(payload, &err))
         {
             MechMainWindow::mFramelessMessageBox::warning(
                 MxMotionExt::motionDialogParent(this),
                 tr("生成分析报告"),
-                tr("当前方案尚未求解，请先完成求解后再导出后处理分析报告。"));
+                err.isEmpty() ? tr("当前方案尚未求解，请先完成求解后再导出后处理分析报告。") : err);
             return;
         }
 
-        QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
-        if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
-            defaultDir = QDir(qApp->applicationDirPath() + "/../WorkingDir").absolutePath();
-
-        const QString baseName = scenario->getName().trimmed().isEmpty()
-            ? QStringLiteral("多体动力学分析报告")
-            : (scenario->getName().trimmed() + QStringLiteral("_分析报告"));
-        const QString filePath = QFileDialog::getSaveFileName(
-            MxMotionExt::motionDialogParent(this),
-            tr("导出多体动力学后处理分析报告"),
-            QDir(defaultDir).filePath(baseName + QStringLiteral(".pdf")),
-            tr("PDF 矢量分析报告 (*.pdf);;自包含 HTML 网页报告 (*.html)"));
-        if (filePath.isEmpty())
-            return;
-
-        MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(filePath).absolutePath();
-        QString err;
-        if (!exportScenarioAnalysisReport(filePath, &err))
-        {
-            MechMainWindow::mFramelessMessageBox::warning(
-                MxMotionExt::motionDialogParent(this),
-                tr("报告导出失败"),
-                err);
-            return;
-        }
-        MechMainWindow::mFramelessMessageBox::information(
-            MxMotionExt::motionDialogParent(this),
-            tr("分析报告已导出"),
-            QStringLiteral("后处理分析报告已成功生成：\n%1").arg(QDir::toNativeSeparators(filePath)));
+        MxMotionExt::MotionReportBuilderDialog dlg(payload, MxMotionExt::motionDialogParent(this));
+        dlg.exec();
     }
 
 }

@@ -101,6 +101,9 @@ namespace MechMainWindow
             int valueColumnIndex = 1,
             MxMotionExt::TestDataComparisonResult* outResult = nullptr,
             QString* outError = nullptr);
+        bool buildAnalysisReportPayload(
+            MxMotionExt::AnalysisReportPayload& outPayload,
+            QString* outError = nullptr);
         bool exportScenarioAnalysisReport(
             const QString& reportFilePath,
             QString* outError = nullptr);

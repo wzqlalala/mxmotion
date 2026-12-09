@@ -5,9 +5,15 @@
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
+#include "MotionFloatingTheme.h"
+#include "MotionMediaExporter.h"
 #include "MotionPanelHub.h"
+#include "MotionReportBuilderDialog.h"
 #include "MotionResultArchive.h"
 #include "MotionWorkbenchSignals.h"
+#include "MotionXiaoMaiAssistant.h"
+#include "MotionXiaoMaiController.h"
+#include "MotionLlmConfigDialog.h"
 #include "NativeMotionDocument.h"
 #include "NativeMotionLoadExport.h"
 #include "NativeMotionSolver.h"
@@ -23,6 +29,7 @@
 #include "mViewTreeFunction.h"
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
+#include "mxr/view/CCSMRendWidget.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -36,6 +43,8 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMainWindow>
+#include <QOpenGLWidget>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTextStream>
@@ -1415,6 +1424,184 @@ namespace MxMotionExt
                 }
                 writeLog(pyStdout);
                 std::_Exit(0);
+            });
+            return true;
+        }
+
+        // 3. A 档界面美化 + 小迈助手 + Word 报告生成器实机抓图与闭环验收：--motion-tierA-showcase <outDir> <caseJson>
+        const int showIdx = args.indexOf(QStringLiteral("--motion-tierA-showcase"));
+        if (showIdx >= 0)
+        {
+            const QString outDir = (showIdx + 1 < args.size() && !args[showIdx + 1].startsWith(QLatin1String("--")))
+                ? QDir(args[showIdx + 1]).absolutePath()
+                : QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/tierA_showcase")).absolutePath();
+            const QString caseJson = (showIdx + 2 < args.size() && !args[showIdx + 2].startsWith(QLatin1String("--")))
+                ? QFileInfo(args[showIdx + 2]).absoluteFilePath()
+                : QString();
+
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(350, mainWindow, [=]() {
+                QDir().mkpath(outDir);
+                if (mainWindow)
+                {
+                    mainWindow->resize(1600, 960);
+                    mainWindow->show();
+                    MotionFloatingTheme::applyToMainWindow(mainWindow);
+                }
+                pumpEventsMs(250);
+
+                if (!caseJson.isEmpty() && QFileInfo::exists(caseJson))
+                {
+                    dispatchJsonCommand(QJsonObject{
+                        {QStringLiteral("cmd"), QStringLiteral("import_json")},
+                        {QStringLiteral("args"), QJsonObject{{QStringLiteral("path"), caseJson}, {QStringLiteral("newModel"), true}}}
+                    });
+                    dispatchJsonCommand(QJsonObject{
+                        {QStringLiteral("cmd"), QStringLiteral("solve")},
+                        {QStringLiteral("args"), QJsonObject{{QStringLiteral("scenarioId"), 1}}}
+                    });
+                    pumpEventsMs(250);
+                }
+
+                // 辅助全窗合成抓图（规避 OpenGL 预乘 Alpha 问题）
+                auto grabWindowClean = [&]() -> QImage {
+                    QImage canvas = mainWindow->grab().toImage().convertToFormat(QImage::Format_RGB32);
+                    const qreal dpr = mainWindow->devicePixelRatioF();
+                    if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                    {
+                        if (auto* pre = vm->getPreRenderWidget())
+                        {
+                            if (auto* glw = qobject_cast<QOpenGLWidget*>(pre->getOsgWidget()))
+                            {
+                                if (glw->isVisible() && glw->width() > 10 && glw->height() > 10)
+                                {
+                                    QImage glImg = MotionMediaExporter::captureActiveViewportImage(1.0, glw->width(), glw->height());
+                                    if (!glImg.isNull())
+                                    {
+                                        const QPoint tl = glw->mapTo(mainWindow, QPoint(0, 0));
+                                        QPainter p(&canvas);
+                                        p.drawImage(QRect(qRound(tl.x() * dpr), qRound(tl.y() * dpr),
+                                                          qRound(glw->width() * dpr), qRound(glw->height() * dpr)), glImg);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return canvas;
+                };
+
+                // 图 1：悬浮岛主工作区 + 接触/曲线面板
+                MotionPanelHub::instance()->openCurvePanel(1);
+                MotionFloatingTheme::applyToMainWindow(mainWindow);
+                pumpEventsMs(300);
+                grabWindowClean().save(QDir(outDir).filePath(QStringLiteral("after_01_floating_workspace.png")));
+
+                // 图 2：小迈 6 关节悬浮助手 + 对话抽屉（真实运行离线模型体检与结果解读 + 定位/拖拽校验）
+                MotionXiaoMaiController::instance()->showAndOpenChat();
+                pumpEventsMs(180);
+                bool xmUxOk = false;
+                if (auto* xm = MotionXiaoMaiController::instance()->assistant())
+                {
+                    const QRect hostClient(mainWindow->mapToGlobal(QPoint(0, 0)), mainWindow->size());
+                    const QPoint xmCenter = xm->geometry().center();
+                    const bool bottomRightOk = (xmCenter.x() > hostClient.center().x())
+                        && (xmCenter.y() > hostClient.center().y());
+
+                    // 进程内模拟拖拽对话窗标题栏 (-120, -80)，校验真正可拖动且 syncToHostGeometry 不会弹回
+                    bool drawerDragOk = false;
+                    if (QWidget* cw = xm->chatWindow())
+                    {
+                        if (QFrame* hdr = cw->findChild<QFrame*>(QStringLiteral("XiaoMaiHeaderBand")))
+                        {
+                            const QPoint beforePos = cw->pos();
+                            const QPoint hdrPt(78, hdr->height() / 2);
+                            const QPoint localStart = hdr->mapTo(cw, hdrPt);
+                            const QPoint globalStart = cw->mapToGlobal(localStart);
+                            const QPoint globalEnd = globalStart + QPoint(-120, -80);
+                            QMouseEvent evPress(QEvent::MouseButtonPress, localStart, globalStart, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent evMove(QEvent::MouseMove, localStart + QPoint(-120, -80), globalEnd, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent evRel(QEvent::MouseButtonRelease, localStart + QPoint(-120, -80), globalEnd, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(cw, &evPress);
+                            QCoreApplication::sendEvent(cw, &evMove);
+                            QCoreApplication::sendEvent(cw, &evRel);
+                            const QPoint afterDrag = cw->pos();
+                            xm->syncToHostGeometry();
+                            const QPoint afterSync = cw->pos();
+                            drawerDragOk = ((afterDrag - beforePos).manhattanLength() >= 100)
+                                && ((afterSync - afterDrag).manhattanLength() <= 2);
+                            // 归位后截标准图
+                            xm->resetDefaultAnchor();
+                        }
+                    }
+
+                    xm->sendProgrammaticPrompt(QStringLiteral("diagnose"));
+                    pumpEventsMs(150);
+                    xm->sendProgrammaticPrompt(QStringLiteral("interpret"));
+                    pumpEventsMs(250);
+                    QImage xmCanvas = grabWindowClean();
+                    {
+                        QPainter p(&xmCanvas);
+                        xm->compositeOnto(p, mainWindow->mapToGlobal(QPoint(0, 0)));
+                    }
+                    xmCanvas.save(QDir(outDir).filePath(QStringLiteral("after_02_xiaomai_chat.png")));
+                    xm->setUserEnabled(false);
+                    xm->setChatOpen(false);
+                    xm->hide();
+
+                    xmUxOk = bottomRightOk && drawerDragOk;
+                    QFile uxFile(QDir(outDir).filePath(QStringLiteral("xiaomai_ux_check.json")));
+                    if (uxFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    {
+                        const QJsonObject rep{
+                            {QStringLiteral("bottomRightOk"), bottomRightOk},
+                            {QStringLiteral("drawerDragOk"), drawerDragOk},
+                            {QStringLiteral("xmPos"), QStringLiteral("%1,%2").arg(xm->x()).arg(xm->y())},
+                            {QStringLiteral("hostClient"), QStringLiteral("%1,%2 %3x%4").arg(hostClient.x()).arg(hostClient.y()).arg(hostClient.width()).arg(hostClient.height())}
+                        };
+                        uxFile.write(QJsonDocument(rep).toJson(QJsonDocument::Indented));
+                    }
+                }
+
+                // 图 3：多模板签审报告生成器弹窗 + 真实导出 Word (.docx)
+                AnalysisReportPayload payload;
+                QString rErr;
+                bool docxOk = false;
+                if (auto* cp = MotionPanelHub::instance()->activeCurvePanel())
+                {
+                    if (cp->buildAnalysisReportPayload(payload, &rErr))
+                    {
+                        MotionReportBuilderDialog dlg(payload, mainWindow);
+                        dlg.show();
+                        pumpEventsMs(250);
+                        dlg.grab().save(QDir(outDir).filePath(QStringLiteral("after_03_report_builder.png")));
+
+                        MotionReportBuildOptions opts;
+                        opts.templateId = MotionReportTemplateId::InstituteSignoff;
+                        opts.projectNumber = QStringLiteral("MXM-2026-001");
+                        opts.assemblyTag = payload.modelName;
+                        opts.companyName = QStringLiteral("迈曦软件 MxSim.Motion");
+                        opts.author = QStringLiteral("仿真工程师");
+                        opts.checker = QStringLiteral("技术主管");
+                        opts.approver = QStringLiteral("总设计师");
+                        opts.conclusionNote = QStringLiteral("模型求解收敛稳定，关键接触冲击与缓冲响应满足工程设计要求。");
+                        const QString docxPath = QDir(outDir).filePath(QStringLiteral("sample_multibody_report.docx"));
+                        docxOk = MotionReportBuilderDialog::exportTemplatedDocx(payload, opts, docxPath, &rErr);
+                        dlg.hide();
+                    }
+                }
+
+                // 图 4：新版 AI 模型与工具配置现代卡片弹窗
+                {
+                    LlmConfigDialog cfgDlg(mainWindow);
+                    cfgDlg.show();
+                    pumpEventsMs(220);
+                    cfgDlg.grab().save(QDir(outDir).filePath(QStringLiteral("after_04_llm_config.png")));
+                    cfgDlg.hide();
+                }
+
+                std::cout << "[TIERA-SHOWCASE] DONE docxOk=" << (docxOk ? 1 : 0) << std::endl;
+                std::cout.flush();
+                std::_Exit(docxOk ? 0 : 1);
             });
             return true;
         }

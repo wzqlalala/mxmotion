@@ -180,8 +180,17 @@
         <file alias="Icon/fanxiang2@3x.png">resource/Icon/fanxiang2@3x.png</file>
         <file alias="Icon/start_Motion.png">resource/Icon/start_Motion.png</file>
         <file alias="Icon/关于_Motion.png">resource/Icon/about_Motion.png</file>
+        <file alias="Icon/Motion/XiaoMai/xiaomai_avatar.png">resource/Icon/XiaoMai/xiaomai_avatar.png</file>
     </qresource>
     <qresource prefix="/Motion">
         <file>Python/mxmotion.py</file>
+        <file alias="XiaoMai/xiaomai_avatar.png">resource/Icon/XiaoMai/xiaomai_avatar.png</file>
+        <file alias="XiaoMai/xiaomai_avatar_blankface.png">resource/Icon/XiaoMai/xiaomai_avatar_blankface.png</file>
+        <file alias="XiaoMai/xiaomai_head.png">resource/Icon/XiaoMai/xiaomai_head.png</file>
+        <file alias="XiaoMai/xiaomai_torso.png">resource/Icon/XiaoMai/xiaomai_torso.png</file>
+        <file alias="XiaoMai/xiaomai_arm_l.png">resource/Icon/XiaoMai/xiaomai_arm_l.png</file>
+        <file alias="XiaoMai/xiaomai_arm_r.png">resource/Icon/XiaoMai/xiaomai_arm_r.png</file>
+        <file alias="XiaoMai/xiaomai_leg_l.png">resource/Icon/XiaoMai/xiaomai_leg_l.png</file>
+        <file alias="XiaoMai/xiaomai_leg_r.png">resource/Icon/XiaoMai/xiaomai_leg_r.png</file>
     </qresource>
 </RCC>

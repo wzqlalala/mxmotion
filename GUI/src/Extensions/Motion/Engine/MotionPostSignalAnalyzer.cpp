@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionPostSignalAnalyzer.h"
+#include "MotionReportBuilderDialog.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
@@ -931,6 +932,16 @@ namespace MxMotionExt
         QDir().mkpath(fi.absolutePath());
         const QString html = buildAnalysisReportHtml(payload);
         const QString ext = fi.suffix().trimmed().toLower();
+
+        if (ext == QLatin1String("docx"))
+        {
+            MotionReportBuildOptions opts;
+            opts.templateId = MotionReportTemplateId::StandardMultibody;
+            opts.assemblyTag = payload.modelName;
+            opts.companyName = QStringLiteral("迈曦软件 MxSim.Motion");
+            opts.author = QStringLiteral("仿真工程师");
+            return MotionReportBuilderDialog::exportTemplatedDocx(payload, opts, outputFilePath, outError);
+        }
 
         if (ext == QLatin1String("pdf"))
         {

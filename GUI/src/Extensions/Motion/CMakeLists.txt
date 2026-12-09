@@ -86,6 +86,8 @@ file(GLOB _EXT_UI_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/UI/XiaoMai/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/UI/XiaoMai/*.cpp"
 )
 
 add_library(MxExt_Motion SHARED
@@ -117,6 +119,7 @@ target_include_directories(MxExt_Motion PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/Engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels"
+    "${CMAKE_CURRENT_SOURCE_DIR}/UI/XiaoMai"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../Common"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../CommonWidgets"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../GUIFoundation"
@@ -186,6 +189,10 @@ target_link_libraries(MxExt_Motion PRIVATE
     GeoAdapter
     GeoEngineData
 )
+
+if(WIN32)
+    target_link_libraries(MxExt_Motion PRIVATE winhttp)
+endif()
 
 add_dependencies(MxExt_Motion ${_EXT_DEPEND_TARGETS})
 
