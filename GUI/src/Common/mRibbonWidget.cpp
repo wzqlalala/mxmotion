@@ -540,7 +540,7 @@ namespace MechMainWindow
 		const auto groups = m_page_->groups();
 		for (mGroupWidget* g : groups)
 		{
-			if (!g || !g->drawsSeparator())
+			if (!g || g->isHidden() || !g->isVisible() || !g->drawsSeparator())
 				continue;
 			// 组在 viewport 内的 x：用 content 坐标减去滚动值
 			const int x = g->x() + g->width() - 2
@@ -662,6 +662,26 @@ namespace MechMainWindow
 
 	void RibbonPage::updateMenuGeometry()
 	{
+		// 按当前可见分组重算组间分隔线：隐藏组一律关闭分隔线，末尾可见组不画尾线，
+		// 避免扩展工作台隐藏部分功能组后在原位置残留孤立竖线。
+		mGroupWidget* lastVisibleGroup = nullptr;
+		for (mGroupWidget* g : groupList)
+		{
+			if (!g)
+				continue;
+			if (g->isHidden())
+			{
+				g->setDrawSeparator(false);
+			}
+			else
+			{
+				g->setDrawSeparator(true);
+				lastVisibleGroup = g;
+			}
+		}
+		if (lastVisibleGroup)
+			lastVisibleGroup->setDrawSeparator(false);
+
 		m_totalWidth_ = totalWidth();
 		m_widget_->setMinimumWidth(m_totalWidth_);
 		m_widget_->updateGeometry();
