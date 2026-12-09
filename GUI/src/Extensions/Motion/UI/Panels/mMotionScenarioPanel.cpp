@@ -109,6 +109,7 @@ namespace {
         m_cmbAnalysisType->setObjectName(QStringLiteral("mxScenarioAnalysisTypeCmb"));
         m_cmbAnalysisType->setMinimumWidth(48);
         m_cmbAnalysisType->addItem(QStringLiteral("动力学"), QStringLiteral("Dynamic"));
+        m_cmbAnalysisType->addItem(QStringLiteral("运动学分析"), QStringLiteral("Kinematic"));
         m_cmbAnalysisType->addItem(QStringLiteral("准静态分析"), QStringLiteral("QuasiStatic"));
         m_cmbAnalysisType->addItem(QStringLiteral("静力平衡"), QStringLiteral("Static"));
         m_cmbAnalysisType->addItem(QStringLiteral("预载后动力学"), QStringLiteral("PreloadedDynamics"));
@@ -748,8 +749,9 @@ namespace {
     {
         const bool isStaticOnly = (type == QLatin1String("Static"));
         const bool isQuasiStatic = (type == QLatin1String("QuasiStatic"));
+        const bool isKinematic = (type == QLatin1String("Kinematic"));
         const bool isPreloaded = (type == QLatin1String("PreloadedDynamics"));
-        const bool usesTimeIntegration = !isStaticOnly && !isQuasiStatic;
+        const bool usesTimeIntegration = !isStaticOnly && !isQuasiStatic && !isKinematic;
 
         if (m_foldTime)
             m_foldTime->setEnabled(!isStaticOnly);
@@ -763,7 +765,10 @@ namespace {
         if (m_lblAnalysisHint) {
             QString shortText;
             QString tipText;
-            if (isQuasiStatic) {
+            if (isKinematic) {
+                shortText = QStringLiteral("纯几何约束步进与逆动力学反力求解");
+                tipText = QStringLiteral("免时间积分器，在 [0, 结束时间] 内按步长逐帧精确求解几何位置、速度、加速度约束方程，并由逆动力学同步反求关节支反力与所需驱动力/力矩。");
+            } else if (isQuasiStatic) {
                 shortText = QStringLiteral("逐时刻求解静力与伺服稳态平衡");
                 tipText = QStringLiteral("忽略惯性力与瞬态速度，在 [0, 结束时间] 内按步长逐帧求解外载、位置驱动与机电液执行器的静力平衡构型、支反力及平衡推力。");
             } else if (isStaticOnly) {
@@ -791,7 +796,9 @@ namespace {
                 const int frames = static_cast<int>(std::ceil(endT / step)) + 1;
                 m_lblTotalSteps->setText(isQuasiStatic
                                              ? QStringLiteral("预计平衡步数: %1 帧").arg(frames)
-                                             : QStringLiteral("预计输出帧数: %1 帧").arg(frames));
+                                             : (isKinematic
+                                                    ? QStringLiteral("预计运动学帧数: %1 帧").arg(frames)
+                                                    : QStringLiteral("预计输出帧数: %1 帧").arg(frames)));
             }
         }
 

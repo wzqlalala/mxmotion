@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 平行约束：双平行轴杆与几何平行度红标 -->
+  <line x1="5" y1="22" x2="21.5" y2="5.5" stroke="#1E293B" stroke-width="4.8" stroke-linecap="round"/>
+  <line x1="5" y1="22" x2="21.5" y2="5.5" stroke="#3B82F6" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="10.5" y1="27" x2="27" y2="10.5" stroke="#1E293B" stroke-width="4.8" stroke-linecap="round"/>
+  <line x1="10.5" y1="27" x2="27" y2="10.5" stroke="#CBD5E1" stroke-width="2.4" stroke-linecap="round"/>
+  <line x1="10.5" y1="11.5" x2="15" y2="16" stroke="#EF4444" stroke-width="1.6" stroke-dasharray="1.8,1.4"/>
+  <line x1="16" y1="16" x2="20.5" y2="20.5" stroke="#EF4444" stroke-width="1.6" stroke-dasharray="1.8,1.4"/>
+  <rect x="20.5" y="19.5" width="9" height="9" rx="1.8" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.4"/>
+  <line x1="23.5" y1="26.5" x2="25" y2="21.5" stroke="#EF4444" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="26" y1="26.5" x2="27.5" y2="21.5" stroke="#EF4444" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

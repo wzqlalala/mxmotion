@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 点在线上副：空间S形样条曲线轨道 + 蓝色连杆触点沿曲线滑动 -->
+  <path d="M3 24.5 C8.5 12 16 26.5 29 9.5" fill="none" stroke="#1E293B" stroke-width="3.6" stroke-linecap="round"/>
+  <path d="M3 24.5 C8.5 12 16 26.5 29 9.5" fill="none" stroke="#93C5FD" stroke-width="1.6" stroke-linecap="round"/>
+  <line x1="16" y1="19" x2="10.5" y2="5.5" stroke="#1E293B" stroke-width="4.4" stroke-linecap="round"/>
+  <line x1="16" y1="19" x2="10.5" y2="5.5" stroke="#3B82F6" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="10.5" cy="5.5" r="2.4" fill="#93C5FD" stroke="#1E293B" stroke-width="1.5"/>
+  <circle cx="16" cy="19" r="3.4" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.6"/>
+  <circle cx="16" cy="19" r="1.6" fill="#EF4444"/>
+  <path d="M20.5 22.5 C23.5 20.5 26 17.5 28 14.5" fill="none" stroke="#EF4444" stroke-width="1.8" stroke-linecap="round"/>
+  <polygon points="25.8,14.5 29.4,12.5 28.8,16.6" fill="#EF4444"/>
+</svg>

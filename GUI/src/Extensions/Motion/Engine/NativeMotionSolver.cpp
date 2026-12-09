@@ -2,6 +2,7 @@
 
 #include "NativeReducedAutoFlex.h"
 #include "NativeModalRadau.h"
+#include "NativeMotionKinematics.h"
 #include "NativeMotionRuntime.h"
 #include "NativeMotionStatics.h"
 #include "MotionLinearizationEngine.h"
@@ -2041,7 +2042,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         if(system.GetSolver()->GetType()!=system.config.solver.type||system.GetTimestepper()->GetType()!=system.config.integrator.type)
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
         system.syncNestedInterfaceLinks = hasAutoFlex || hasMnf;
-        const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "PreloadedDynamics" || analysisType == "Static" || analysisType == "QuasiStatic") &&
+        const bool equilibratedQr = (analysisType == "Dynamic" || analysisType == "Kinematic" || analysisType == "PreloadedDynamics" || analysisType == "Static" || analysisType == "QuasiStatic") &&
             (system.linearizedMnf || assembly.hasMnfHubs()
                 || (hasMnf && !supportsModalTangentReuse(input, system))
                 || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
@@ -2109,16 +2110,17 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         system.SetMaxiter(50);
         const bool staticOnly = analysisType == "Static";
         const bool quasiStatic = analysisType == "QuasiStatic";
+        const bool kinematicOnly = analysisType == "Kinematic";
         const bool preload = staticOnly || analysisType == "PreloadedDynamics";
         if (staticOnly) for (const auto& value : input.document.collection("controllers"))
             if (value.toObject().value("enabled").toBool(true)) fail("静力方案不能运行离散 PID 反馈；请选择“预载后动力学”或“准静态分析”。");
         assembleInitialState(system);
         std::optional<NativeStaticReport> staticReport;
         if (preload) staticReport = equilibrateNativeMotion(system, scenario, callbacks);
-        const QString hydraulicSteadyReport = initializeSteadyNativeHydraulics(system, scenario);
+        const QString hydraulicSteadyReport = kinematicOnly ? QString() : initializeSteadyNativeHydraulics(system, scenario);
         if (!staticOnly) {
             system.configureControllers(input);
-            if (!quasiStatic && (!system.controllers.empty() || preload || !hydraulicSteadyReport.isEmpty()))
+            if (!quasiStatic && !kinematicOnly && (!system.controllers.empty() || preload || !hydraulicSteadyReport.isEmpty()))
                 assembleInitialState(system);
         }
         const bool projectPositions = scenario.value("positionAssemblyPerStep").toBool(!system.joints_map.empty()) || !flex.empty();
@@ -2133,11 +2135,44 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
         system.positionIterations = std::clamp(scenario.value("positionAssemblyIterations").toInt(50), 1, 50);
 
         std::optional<NativeQuasiStaticReport> quasiStaticReport;
+        std::optional<NativeKinematicReport> kinematicReport;
         std::optional<NativeGeometryBoundary> boundary;
         std::optional<NativeFlexDivergence> divergence;
         bool stopped = false;
 
-        if (quasiStatic) {
+        if (kinematicOnly) {
+            try {
+                if (callbacks.cosimHooks) {
+                    if (callbacks.cosimHooks->onAcceptedStep)
+                        system.onAcceptedStepCosim = callbacks.cosimHooks->onAcceptedStep;
+                    if (callbacks.cosimHooks->postAssembleInitial)
+                        callbacks.cosimHooks->postAssembleInitial(system, input);
+                }
+                kinematicReport = solveKinematicNativeMotion(
+                    system, scenario, config.total_time, config.step_size, callbacks,
+                    [&](double time, int stepIdx) {
+                        validateNativeAcceptedConstraints(system);
+                        rejectNativeGeometryBoundary(system);
+                        captureNativeFlex(flex, time);
+                        if (stepIdx > 0 && system.onAcceptedStepCosim)
+                            system.onAcceptedStepCosim(system, time);
+                        system.RecordStepResults();
+                        recordNestedBodies(system);
+                        if (recordContacts) contactHistory->sample(contactHistory, system);
+                        if (hasContactCurves) MxMotionExt::notifyAcceptedStepForContactCurves(system);
+                        (void)stepIdx;
+                    });
+            } catch (const NativeGeometryBoundary& reached) {
+                if (system.body_results.empty() || system.body_results.begin()->second.data.empty())
+                    fail(QStringLiteral("%1副 %2 的初始运动学构型已在有限几何之外（%3 mm）。")
+                        .arg(reached.kind, reached.jointId).arg(reached.distanceMm, 0, 'g', 10));
+                boundary = reached;
+            } catch (const NativeFlexDivergence& rejected) {
+                if (system.body_results.empty() || system.body_results.begin()->second.data.empty())
+                    fail(QStringLiteral("柔性体 %1 的初始运动学状态无效：%2。").arg(rejected.flexId).arg(rejected.reason));
+                divergence = rejected;
+            }
+        } else if (quasiStatic) {
             try {
                 quasiStaticReport = solveQuasiStaticNativeMotion(
                     system, scenario, config.total_time, config.step_size, callbacks,
@@ -2218,6 +2253,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& source,RigidResult& resul
             .arg(1000 * mnfMaxStep, 0, 'g', 12).arg(1000 * config.step_size, 0, 'g', 12));
         if(staticReport)next.diagnostics.append(staticReport->description());
         if(quasiStaticReport)next.diagnostics.append(quasiStaticReport->description());
+        if(kinematicReport)next.diagnostics.append(kinematicReport->description());
         if(!hydraulicSteadyReport.isEmpty())next.diagnostics.append(hydraulicSteadyReport);
         if(staticOnly){next.termination=ResultTermination::StaticEquilibrium;if(callbacks.progress)callbacks.progress(1);}
         if(next.frames.empty())fail("引擎未生成任何有效结果帧。");

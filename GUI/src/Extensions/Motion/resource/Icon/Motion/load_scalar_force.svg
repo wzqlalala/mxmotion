@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 标量力：两构件连线方向成对作用力与反作用力 -->
+  <line x1="6" y1="26" x2="26" y2="6" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="2.2,1.8"/>
+  <circle cx="6" cy="26" r="3.4" fill="#3B82F6" stroke="#1E293B" stroke-width="1.6"/>
+  <circle cx="26" cy="6" r="3.4" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6"/>
+  <line x1="8.8" y1="23.2" x2="14.5" y2="17.5" stroke="#EF4444" stroke-width="2.3" stroke-linecap="round"/>
+  <polygon points="11.8,16.8 16.5,15.5 15.2,20.2" fill="#EF4444"/>
+  <line x1="23.2" y1="8.8" x2="17.5" y2="14.5" stroke="#EF4444" stroke-width="2.3" stroke-linecap="round"/>
+  <polygon points="20.2,15.2 15.5,16.5 16.8,11.8" fill="#EF4444"/>
+</svg>

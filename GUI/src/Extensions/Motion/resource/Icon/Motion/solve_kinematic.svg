@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 运动学分析：平面四连杆闭环机构与轨迹圆弧 -->
+  <path d="M5 24 L27 24" stroke="#64748B" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M7 24 L12 10 L25 12 L25 24" fill="none" stroke="#2563EB" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M6.5 8.5 A9.5 9.5 0 0 1 17.5 6.5" fill="none" stroke="#EF4444" stroke-width="1.8" stroke-dasharray="2.2,1.6" stroke-linecap="round"/>
+  <polygon points="16.8,4.2 20,7.2 15.8,8.2" fill="#EF4444"/>
+  <circle cx="7" cy="24" r="2.5" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.7"/>
+  <circle cx="12" cy="10" r="2.4" fill="#93C5FD" stroke="#1E293B" stroke-width="1.7"/>
+  <circle cx="25" cy="12" r="2.4" fill="#93C5FD" stroke="#1E293B" stroke-width="1.7"/>
+  <circle cx="25" cy="24" r="2.5" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.7"/>
+</svg>

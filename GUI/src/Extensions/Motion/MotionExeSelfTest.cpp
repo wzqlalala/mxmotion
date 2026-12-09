@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionExeSelfTest.h"
+#include "MotionTenderClosureSelfTest.h"
 #include "MotionFullQaSuite.h"
 #include "MotionFeatureVisibilityConfig.h"
 #include "MotionJsonBridge.h"
@@ -6124,6 +6125,10 @@ namespace MxMotionExt
                             .arg(mxmrMagicOk)
                             .arg(QFileInfo(outMxmres).size()));
                 }
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("tender")) || filter.contains(QLatin1String("track10")))
+                {
+                    runMotionTenderClosureSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                }
                 if (filter.contains(QLatin1String("treeperf")))
                 {
                     auto* treeView = MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree();
@@ -7799,6 +7804,11 @@ namespace MxMotionExt
             // 第十八项：Track 7 (Stage B) 残余矢量刚柔模态、频域强迫振动 FRF/模态能量分布与频域减振隔振优化核验
             // =========================================================================
             runTrack7StageBVibrationAndResVecSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+
+            // =========================================================================
+            // 第二十一项：招标论证报告全量能力闭环核验（运动学/多工况对比/统计频谱报告/主流有限元接口/参数化模型库与脚本控制台）
+            // =========================================================================
+            runMotionTenderClosureSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
 
             // 写出完整测试报告并干净退出
             const QString summary = QStringLiteral("=== MXMOTION EXE SELF-TEST SUMMARY: pass=%1 fail=%2 ===")

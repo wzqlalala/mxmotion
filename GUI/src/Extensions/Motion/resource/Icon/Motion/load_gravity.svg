@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 重力：质量球体与全局平行重力场加速度矢量 -->
+  <line x1="4" y1="27.5" x2="28" y2="27.5" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="16" cy="10" r="5.5" fill="#3B82F6" stroke="#1E293B" stroke-width="1.7"/>
+  <line x1="8" y1="13" x2="8" y2="23.5" stroke="#EF4444" stroke-width="1.9" stroke-linecap="round"/>
+  <polygon points="6,22 8,25.8 10,22" fill="#EF4444"/>
+  <line x1="16" y1="16" x2="16" y2="24" stroke="#EF4444" stroke-width="2.1" stroke-linecap="round"/>
+  <polygon points="13.8,22.2 16,26.2 18.2,22.2" fill="#EF4444"/>
+  <line x1="24" y1="13" x2="24" y2="23.5" stroke="#EF4444" stroke-width="1.9" stroke-linecap="round"/>
+  <polygon points="22,22 24,25.8 26,22" fill="#EF4444"/>
+</svg>

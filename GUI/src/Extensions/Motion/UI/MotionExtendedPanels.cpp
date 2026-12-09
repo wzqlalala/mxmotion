@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionExtendedPanels.h"
+#include "MotionFeaMeshExchange.h"
 #include "MotionJsonBridge.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionPanelHub.h"
@@ -1192,9 +1193,9 @@ namespace MxMotionExt
         {
             auto* fold = addExtensionSection(container, QStringLiteral("静力平衡与预载"));
             auto* mode = addExtChoice(fold, collection, id, QStringLiteral("analysisType"), QStringLiteral("分析类型:"),
-                                      {{"动力学", "Dynamic"}, {"准静态分析", "QuasiStatic"}, {"静力平衡", "Static"}, {"预载后动力学", "PreloadedDynamics"}},
+                                      {{"动力学", "Dynamic"}, {"运动学分析", "Kinematic"}, {"准静态分析", "QuasiStatic"}, {"静力平衡", "Static"}, {"预载后动力学", "PreloadedDynamics"}},
                                       QStringLiteral("Dynamic"));
-            mode->setToolTip(QStringLiteral("准静态分析逐步求解平衡序列；预载后动力学先建立预载静平衡构型再启动瞬态积分。"));
+            mode->setToolTip(QStringLiteral("运动学分析直接求解几何约束与逆动力学反力；准静态分析逐步求解静平衡序列；预载后动力学先建立预载静平衡构型再启动瞬态积分。"));
             QList<QWidget*> fields;
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticMaxIterations"), QStringLiteral("最大迭代数:"), 100, true);
             fields << addExtNumber(fold, collection, id, QStringLiteral("staticTolerance"), QStringLiteral("平衡容差:"), 1e-8, true);
@@ -3362,7 +3363,7 @@ namespace MxMotionExt
         }
     }
 
-    void MotionNativeLoadExportPanel::openExportPanel(int scenarioId)
+    void MotionNativeLoadExportPanel::openExportPanel(int scenarioId, const QString& preferredVendor)
     {
         uneditExportPanel();
         ModelData::mModelData* md = nullptr;
@@ -3394,6 +3395,96 @@ namespace MxMotionExt
         bodyLayout->setSpacing(MxFunctions::UiMetrics::rowGap());
         m_outerLayout->addWidget(m_bodyContainer);
         m_outerLayout->addStretch(1);
+
+        // --- 0. 自研及主流有限元体网格导入为柔性体 / 导出柔性体网格 (MxSim / Abaqus / ANSYS / Nastran) ---
+        {
+            const QString vendorTitle = preferredVendor.trimmed().isEmpty()
+                ? QStringLiteral("有限元模型接口 (MxSim / Abaqus / ANSYS / Nastran)")
+                : QStringLiteral("%1 有限元模型与载荷接口").arg(preferredVendor.trimmed());
+            auto* feaSec = new FoldSection(vendorTitle, m_bodyContainer);
+
+            auto* feaBodyCombo = new QComboBox(feaSec);
+            makeComboCompactShrinkable(feaBodyCombo, 4);
+            feaBodyCombo->addItem(QStringLiteral("<按网格自动新建运动体>"), -1);
+            for (int bid : rec->bodies.getAllIDs())
+            {
+                if (auto* b = rec->bodies.getData(bid))
+                    feaBodyCombo->addItem(b->getName(), bid);
+            }
+            feaSec->addRow(new PanelLabel(QStringLiteral("绑定运动体:")), feaBodyCombo);
+
+            auto* feaModesSpin = new QSpinBox(feaSec);
+            feaModesSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            feaModesSpin->setRange(1, 48);
+            feaModesSpin->setValue(6);
+            feaSec->addRow(new PanelLabel(QStringLiteral("提取模态阶数:")), feaModesSpin);
+
+            auto* btnImportFeaMesh = new QPushButton(QStringLiteral("导入有限元网格为柔性体…"), feaSec);
+            styleMotionPrimaryButton(btnImportFeaMesh);
+            btnImportFeaMesh->setProperty("mxBtnNoTheme", true);
+            btnImportFeaMesh->setProperty("mxBtnNoMinCap", true);
+            btnImportFeaMesh->setStyleSheet(btnImportFeaMesh->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 6px; }"));
+            feaSec->addRow(btnImportFeaMesh);
+
+            connect(btnImportFeaMesh, &QPushButton::clicked, m_bodyContainer, [=] {
+                QString filter = QStringLiteral(
+                    "有限元体网格模型 (*.mx *.inp *.cdb *.ans *.bdf *.nas);;"
+                    "MxSim 结构输入模型 (*.mx);;"
+                    "Abaqus 输入模型 (*.inp);;"
+                    "ANSYS 归档模型 (*.cdb *.ans);;"
+                    "Nastran 模型卡片 (*.bdf *.nas)");
+                QString selectedFilter;
+                if (preferredVendor.compare(QStringLiteral("MxSim"), Qt::CaseInsensitive) == 0)
+                    selectedFilter = QStringLiteral("MxSim 结构输入模型 (*.mx)");
+                else if (preferredVendor.compare(QStringLiteral("Abaqus"), Qt::CaseInsensitive) == 0)
+                    selectedFilter = QStringLiteral("Abaqus 输入模型 (*.inp)");
+                else if (preferredVendor.compare(QStringLiteral("ANSYS"), Qt::CaseInsensitive) == 0)
+                    selectedFilter = QStringLiteral("ANSYS 归档模型 (*.cdb *.ans)");
+                else if (preferredVendor.compare(QStringLiteral("Nastran"), Qt::CaseInsensitive) == 0)
+                    selectedFilter = QStringLiteral("Nastran 模型卡片 (*.bdf *.nas)");
+
+                const QString meshPath = QFileDialog::getOpenFileName(
+                    motionDialogParent(this),
+                    QStringLiteral("导入主流有限元四面体网格创建柔性体"),
+                    QString(),
+                    filter,
+                    selectedFilter.isEmpty() ? nullptr : &selectedFilter);
+                if (meshPath.isEmpty())
+                    return;
+
+                ModelData::mModelData* liveMd = nullptr;
+                auto* liveRec = currentSyncedRecord(&liveMd);
+                if (!liveMd || !liveRec)
+                    return;
+
+                FeaTetraMeshData parsedMesh;
+                QString err;
+                if (!MotionFeaMeshExchange::importFeaTetraMesh(meshPath, parsedMesh, &err))
+                {
+                    MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("有限元网格导入失败"), err);
+                    return;
+                }
+                const int targetBody = feaBodyCombo->currentData().isValid() ? feaBodyCombo->currentData().toInt() : -1;
+                const int flexId = MotionFeaMeshExchange::bindFeaMeshToAutoFlexBody(
+                    liveMd, *liveRec, parsedMesh, targetBody, feaModesSpin->value(), QString(), &err);
+                if (flexId < 0)
+                {
+                    MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("绑定柔性体失败"), err);
+                    return;
+                }
+                MechMainWindow::mFramelessMessageBox::information(
+                    motionDialogParent(this),
+                    QStringLiteral("有限元柔性体导入成功"),
+                    QStringLiteral("已成功从 %1 模型导入 %2 个节点、%3 个四面体单元，并绑定为自动柔性体 #%4。")
+                        .arg(parsedMesh.vendorFormat)
+                        .arg(parsedMesh.nodeCount())
+                        .arg(parsedMesh.elementCount())
+                        .arg(flexId));
+                openExportPanel(scenarioId, preferredVendor);
+            });
+
+            bodyLayout->addWidget(feaSec);
+        }
 
         const auto foundRes = rec->solvedResults.find(scenarioId);
         const auto foundInp = rec->solvedInputs.find(scenarioId);
@@ -3476,8 +3567,9 @@ namespace MxMotionExt
             MechMainWindow::mFramelessMessageBox::information(motionDialogParent(this), QStringLiteral("导出成功"), QStringLiteral("已导出全部求解结果至：\n%1").arg(path));
         });
 
-        auto* manualSec = new FoldSection(QStringLiteral("单连接载荷提取 (CSV / Nastran BDF)"), m_bodyContainer);
+        auto* manualSec = new FoldSection(QStringLiteral("单连接载荷提取 (CSV / MxSim / BDF / Abaqus / ANSYS)"), m_bodyContainer);
         auto* sourceCombo = new QComboBox(manualSec);
+        makeComboCompactShrinkable(sourceCombo, 4);
         for (const char* col : {"joints", "couplings", "drives"})
         {
             const QString colName = extendedCollectionLabel(QLatin1String(col));
@@ -3509,7 +3601,22 @@ namespace MxMotionExt
         manualSec->addRow(new PanelLabel(QStringLiteral("载荷缩放:")), scaleEdit);
 
         auto* fmtCombo = new QComboBox(manualSec);
-        fmtCombo->addItems({QStringLiteral("CSV"), QStringLiteral("Nastran BDF")});
+        makeComboCompactShrinkable(fmtCombo, 4);
+        fmtCombo->addItems({
+            QStringLiteral("CSV 时间历程 (.csv)"),
+            QStringLiteral("MxSim 结构载荷卡片 (.mx)"),
+            QStringLiteral("Nastran 载荷卡片 (.bdf)"),
+            QStringLiteral("Abaqus 集中载荷步 (.inp)"),
+            QStringLiteral("ANSYS APDL 载荷步 (.cdb)")
+        });
+        if (preferredVendor.compare(QStringLiteral("MxSim"), Qt::CaseInsensitive) == 0)
+            fmtCombo->setCurrentIndex(1);
+        else if (preferredVendor.compare(QStringLiteral("Nastran"), Qt::CaseInsensitive) == 0)
+            fmtCombo->setCurrentIndex(2);
+        else if (preferredVendor.compare(QStringLiteral("Abaqus"), Qt::CaseInsensitive) == 0)
+            fmtCombo->setCurrentIndex(3);
+        else if (preferredVendor.compare(QStringLiteral("ANSYS"), Qt::CaseInsensitive) == 0)
+            fmtCombo->setCurrentIndex(4);
         manualSec->addRow(new PanelLabel(QStringLiteral("导出格式:")), fmtCombo);
 
         auto* gridSpin = new QSpinBox(manualSec);
@@ -3563,7 +3670,14 @@ namespace MxMotionExt
             opts.frameIndex = std::size_t(frameSpin->value());
             opts.scale = evalMotionCalcOrDefault(scaleEdit, 1.0);
             opts.nodeId = gridSpin->value();
-            opts.format = (fmtCombo->currentIndex() == 0) ? MotionOcc::NativeLoadFormat::Csv : MotionOcc::NativeLoadFormat::NastranBdf;
+            switch (fmtCombo->currentIndex())
+            {
+            case 1: opts.format = MotionOcc::NativeLoadFormat::MxSimMx; break;
+            case 2: opts.format = MotionOcc::NativeLoadFormat::NastranBdf; break;
+            case 3: opts.format = MotionOcc::NativeLoadFormat::AbaqusInp; break;
+            case 4: opts.format = MotionOcc::NativeLoadFormat::AnsysCdb; break;
+            default: opts.format = MotionOcc::NativeLoadFormat::Csv; break;
+            }
             opts.useTargetPoint = useTargetChk->isChecked();
             for (int i = 0; i < 6; ++i)
                 opts.components[i] = compChecks[i]->isChecked();
@@ -3572,10 +3686,34 @@ namespace MxMotionExt
                 const QVector3D pt = m_targetPointPicker->coordinate();
                 opts.targetPointMm = {pt.x(), pt.y(), pt.z()};
             }
-            const bool isBdf = (opts.format == MotionOcc::NativeLoadFormat::NastranBdf);
-            const QString path = chooseDest(isBdf ? QStringLiteral("loads.bdf") : QStringLiteral("loads.csv"),
-                                            isBdf ? QStringLiteral("Nastran BDF (*.bdf)") : QStringLiteral("CSV 表格 (*.csv)"),
-                                            isBdf ? QStringLiteral(".bdf") : QStringLiteral(".csv"));
+            QString defFile = QStringLiteral("loads.csv");
+            QString filterStr = QStringLiteral("CSV 表格 (*.csv)");
+            QString extSuffix = QStringLiteral(".csv");
+            if (opts.format == MotionOcc::NativeLoadFormat::MxSimMx)
+            {
+                defFile = QStringLiteral("loads_mxsim.mx");
+                filterStr = QStringLiteral("MxSim 结构输入卡片 (*.mx)");
+                extSuffix = QStringLiteral(".mx");
+            }
+            else if (opts.format == MotionOcc::NativeLoadFormat::NastranBdf)
+            {
+                defFile = QStringLiteral("loads.bdf");
+                filterStr = QStringLiteral("Nastran BDF (*.bdf)");
+                extSuffix = QStringLiteral(".bdf");
+            }
+            else if (opts.format == MotionOcc::NativeLoadFormat::AbaqusInp)
+            {
+                defFile = QStringLiteral("loads_abaqus.inp");
+                filterStr = QStringLiteral("Abaqus 输入卡片 (*.inp)");
+                extSuffix = QStringLiteral(".inp");
+            }
+            else if (opts.format == MotionOcc::NativeLoadFormat::AnsysCdb)
+            {
+                defFile = QStringLiteral("loads_ansys.cdb");
+                filterStr = QStringLiteral("ANSYS APDL 载荷文件 (*.cdb)");
+                extSuffix = QStringLiteral(".cdb");
+            }
+            const QString path = chooseDest(defFile, filterStr, extSuffix);
             if (path.isEmpty())
                 return;
             QString error;
@@ -3585,7 +3723,7 @@ namespace MxMotionExt
                 MechMainWindow::mFramelessMessageBox::information(motionDialogParent(this), QStringLiteral("导出成功"), QStringLiteral("已导出提取载荷至：\n%1").arg(path));
         });
 
-        auto* caseSec = new FoldSection(QStringLiteral("特征工况 / 连杆同步工况 JSON"), m_bodyContainer);
+        auto* caseSec = new FoldSection(QStringLiteral("连杆特征工况跨软件导出 (MxSim .mx / JSON)"), m_bodyContainer);
         auto* bodyCombo = new QComboBox(caseSec);
         for (const auto& v : document.collection("bodies"))
         {
@@ -3629,13 +3767,20 @@ namespace MxMotionExt
         syncChk->setChecked(true);
         caseSec->addRow(syncChk);
 
+        auto* refNodeSpin = new QSpinBox(caseSec);
+        refNodeSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        refNodeSpin->setRange(1, 2147483000);
+        refNodeSpin->setValue(900001);
+        refNodeSpin->setToolTip(QStringLiteral("导出 .mx 多工况静力卡片时，为所选构件各连接铰自动分配的起始参考节点 ID"));
+        caseSec->addRow(new PanelLabel(QStringLiteral("参考节点起始 ID:")), refNodeSpin);
+
+        auto* exportMxCaseBtn = new QPushButton(QStringLiteral("导出 MxSim 特征静力工况 (.mx)…"), caseSec);
+        styleMotionPrimaryButton(exportMxCaseBtn);
+        caseSec->addRow(exportMxCaseBtn);
+
         auto* exportCaseBtn = new QPushButton(QStringLiteral("导出特征载荷工况 JSON…"), caseSec);
         styleMotionSecondaryButton(exportCaseBtn);
         caseSec->addRow(exportCaseBtn);
-
-        auto* mapStaticBtn = new QPushButton(QStringLiteral("映射生成结构静力工况…"), caseSec);
-        styleMotionPrimaryButton(mapStaticBtn);
-        caseSec->addRow(mapStaticBtn);
         bodyLayout->addWidget(caseSec);
 
         const auto buildCurrentCaseOpts = [=]() {
@@ -3649,6 +3794,30 @@ namespace MxMotionExt
                     opts.jointIds.push_back(jointList->item(i)->data(Qt::UserRole).toInt());
             return opts;
         };
+
+        connect(exportMxCaseBtn, &QPushButton::clicked, m_bodyContainer, [=] {
+            const MotionOcc::NativeLoadCaseOptions opts = buildCurrentCaseOpts();
+            QJsonObject preview;
+            QString error;
+            if (!MotionOcc::buildNativeLoadCases(nativeInput, solvedResult, opts, preview, error))
+            {
+                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("MxSim 特征静力工况导出"), error);
+                return;
+            }
+            const QString path = chooseDest(QStringLiteral("motion-static-cases.mx"), QStringLiteral("MxSim 结构静力工况卡片 (*.mx)"), QStringLiteral(".mx"));
+            if (path.isEmpty())
+                return;
+            if (!MotionOcc::exportNativeLoadCasesMx(path, nativeInput, solvedResult, opts, refNodeSpin->value(), error))
+                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("导出失败"), error);
+            else
+            {
+                emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(path);
+                MechMainWindow::mFramelessMessageBox::information(
+                    motionDialogParent(this),
+                    QStringLiteral("导出成功"),
+                    QStringLiteral("已按 MxSim 关键字规范导出多工况特征静力卡片（含自动惯性释放 inrel=-2 与节点载荷）至：\n%1").arg(path));
+            }
+        });
 
         connect(exportCaseBtn, &QPushButton::clicked, m_bodyContainer, [=] {
             const MotionOcc::NativeLoadCaseOptions opts = buildCurrentCaseOpts();
@@ -3669,27 +3838,6 @@ namespace MxMotionExt
                 emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(path);
                 MechMainWindow::mFramelessMessageBox::information(motionDialogParent(this), QStringLiteral("导出成功"), QStringLiteral("已导出特征载荷工况至：\n%1").arg(path));
             }
-        });
-
-        connect(mapStaticBtn, &QPushButton::clicked, m_bodyContainer, [=] {
-            const MotionOcc::NativeLoadCaseOptions opts = buildCurrentCaseOpts();
-            QJsonObject preview;
-            QString error;
-            if (!MotionOcc::buildNativeLoadCases(nativeInput, solvedResult, opts, preview, error))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("结构载荷映射"), error);
-                return;
-            }
-            const QString workDir = MAppConfiguration::mAppConfiguration::getInstance()->_workingDir;
-            QDir().mkpath(workDir);
-            const QString tempPath = QDir(workDir).filePath(QStringLiteral("motion_auto_map_cases.json"));
-            if (!MotionOcc::exportNativeLoadCases(tempPath, nativeInput, solvedResult, opts, error))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("结构载荷映射"), error);
-                return;
-            }
-            emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(tempPath);
-            MotionPanelHub::instance()->openLoadImportPanel(tempPath);
         });
 
         for (auto* cb : m_bodyContainer->findChildren<QComboBox*>())

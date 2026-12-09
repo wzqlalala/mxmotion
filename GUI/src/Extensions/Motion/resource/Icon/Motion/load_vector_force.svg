@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 矢量力：受载刚体块 + 作用点 + 空间定向集中力红矢量 -->
+  <polygon points="11,14 20,18.5 11,23 2,18.5" fill="#93C5FD" stroke="#1E293B" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="2,18.5 11,23 11,29 2,24.5" fill="#3B82F6" stroke="#1E293B" stroke-width="1.5" stroke-linejoin="round"/>
+  <polygon points="20,18.5 11,23 11,29 20,24.5" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.5" stroke-linejoin="round"/>
+  <line x1="11" y1="18.5" x2="26.5" y2="5.5" stroke="#EF4444" stroke-width="2.6" stroke-linecap="round"/>
+  <polygon points="22.8,4.6 28.8,3.6 26.8,9.4" fill="#EF4444"/>
+  <circle cx="11" cy="18.5" r="2.4" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.5"/>
+</svg>

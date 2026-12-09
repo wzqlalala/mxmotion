@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 衬套：外钢套 + 蓝色橡胶弹性层 + 内芯套 + 多向刚度阻尼红箭头 -->
+  <circle cx="15.5" cy="16.5" r="10.5" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.7"/>
+  <circle cx="15.5" cy="16.5" r="7.5" fill="#3B82F6" stroke="#1E293B" stroke-width="1.5"/>
+  <line x1="15.5" y1="9" x2="15.5" y2="12.5" stroke="#93C5FD" stroke-width="1.4"/>
+  <line x1="15.5" y1="20.5" x2="15.5" y2="24" stroke="#93C5FD" stroke-width="1.4"/>
+  <line x1="8" y1="16.5" x2="11.5" y2="16.5" stroke="#93C5FD" stroke-width="1.4"/>
+  <line x1="19.5" y1="16.5" x2="23" y2="16.5" stroke="#93C5FD" stroke-width="1.4"/>
+  <circle cx="15.5" cy="16.5" r="3.8" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.6"/>
+  <line x1="15.5" y1="1.8" x2="15.5" y2="5.5" stroke="#EF4444" stroke-width="1.8" stroke-linecap="round"/>
+  <polygon points="13.5,3.8 15.5,0.8 17.5,3.8" fill="#EF4444"/>
+  <line x1="26.2" y1="16.5" x2="29.8" y2="16.5" stroke="#EF4444" stroke-width="1.8" stroke-linecap="round"/>
+  <polygon points="28,14.5 31,16.5 28,18.5" fill="#EF4444"/>
+</svg>

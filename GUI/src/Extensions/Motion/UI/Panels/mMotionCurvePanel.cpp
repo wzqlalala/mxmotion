@@ -57,6 +57,7 @@
 #include "mDockLayoutManager.h"
 
 #include <QHeaderView>
+#include <QPainter>
 #include <QCoreApplication>
 #include <QScopedValueRollback>
 #include <QSet>
@@ -463,26 +464,35 @@ namespace MechMainWindow
         m_mainLayout->setContentsMargins(0, 0, 0, 0);
         m_mainLayout->setSpacing(MxFunctions::UiMetrics::rowGap());
 
+        auto wrapNarrowRow = [this](QHBoxLayout* rowLayout) -> QWidget* {
+            QWidget* host = new QWidget(this);
+            host->setMinimumWidth(0);
+            host->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            host->setLayout(rowLayout);
+            return host;
+        };
+
         // --- 1. 曲线配置 ---
         FoldSection* foldConfig = new FoldSection("曲线配置", this);
 
         m_comboSourceType = new QComboBox();
-        m_comboSourceType->setMinimumWidth(48);
+        MxMotionExt::makeComboCompactShrinkable(m_comboSourceType, 4);
         m_comboSourceType->setMaxVisibleItems(12);
         foldConfig->addRow(new PanelLabel("源类型:"), m_comboSourceType);
 
         m_comboObject = new QComboBox();
-        m_comboObject->setMinimumWidth(48);
+        MxMotionExt::makeComboCompactShrinkable(m_comboObject, 4);
         m_comboObject->setMaxVisibleItems(16);
         foldConfig->addRow(new PanelLabel("对象:"), m_comboObject);
 
         m_comboVarComp = new QComboBox();
-        m_comboVarComp->setMinimumWidth(48);
+        MxMotionExt::makeComboCompactShrinkable(m_comboVarComp, 4);
         m_comboVarComp->setMaxVisibleItems(16);
         foldConfig->addRow(new PanelLabel("变量分量:"), m_comboVarComp);
 
         m_editCurveName = new QLineEdit();
-        m_editCurveName->setMinimumWidth(56);
+        m_editCurveName->setMinimumWidth(48);
+        m_editCurveName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_editCurveName->setPlaceholderText("留空使用默认名称");
         foldConfig->addRow(new PanelLabel("曲线名称:"), m_editCurveName);
 
@@ -493,15 +503,17 @@ namespace MechMainWindow
         for (QPushButton* b : { m_btnClearCurves, m_btnAddCurve })
         {
             b->setProperty("mxBtnNoTheme", true);
-            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { min-width: 0px; padding: 0px 8px; }"));
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 6px; }"));
+            b->setMinimumWidth(42);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         }
         QHBoxLayout* addRow = new QHBoxLayout();
         addRow->setContentsMargins(0, 0, 0, 0);
         addRow->setSpacing(MxFunctions::UiMetrics::rowGap());
-        addRow->addStretch();
-        addRow->addWidget(m_btnClearCurves);
-        addRow->addWidget(m_btnAddCurve);
-        foldConfig->addRow(addRow);
+        addRow->addWidget(m_btnClearCurves, 1);
+        addRow->addWidget(m_btnAddCurve, 2);
+        foldConfig->addRow(wrapNarrowRow(addRow));
 
         m_mainLayout->addWidget(foldConfig);
 
@@ -511,12 +523,12 @@ namespace MechMainWindow
 
         m_comboGaugeBody = new QComboBox();
         m_comboGaugeBody->setObjectName(QStringLiteral("motionGaugeBodyCombo"));
-        m_comboGaugeBody->setMinimumWidth(48);
+        MxMotionExt::makeComboCompactShrinkable(m_comboGaugeBody, 4);
         m_foldVirtualGauge->addRow(new PanelLabel("柔性体:"), m_comboGaugeBody);
 
         m_comboGaugeQty = new QComboBox();
         m_comboGaugeQty->setObjectName(QStringLiteral("motionGaugeQtyCombo"));
-        m_comboGaugeQty->setMinimumWidth(48);
+        MxMotionExt::makeComboCompactShrinkable(m_comboGaugeQty, 4);
         for (MxMotionExt::FlexDynamicQuantity qty : MxMotionExt::allStressAndStrainQuantities())
         {
             const QString lbl = MxMotionExt::flexQuantityComboLabel(qty);
@@ -528,7 +540,7 @@ namespace MechMainWindow
 
         m_comboGaugeMode = new QComboBox();
         m_comboGaugeMode->setObjectName(QStringLiteral("motionGaugeModeCombo"));
-        m_comboGaugeMode->setMinimumWidth(48);
+        MxMotionExt::makeComboCompactShrinkable(m_comboGaugeMode, 4);
         m_comboGaugeMode->addItem(QStringLiteral("自动热点 (峰值)"), mMotionResultQueryService::kAutoPeakHotspotNode);
         m_comboGaugeMode->addItem(QStringLiteral("指定网格节点"), 0);
         m_foldVirtualGauge->addRow(new PanelLabel("测点模式:"), m_comboGaugeMode);
@@ -571,15 +583,17 @@ namespace MechMainWindow
         for (QPushButton* b : { m_btnJumpGaugePeak, m_btnAddGaugeCurve })
         {
             b->setProperty("mxBtnNoTheme", true);
-            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { min-width: 0px; padding: 0px 8px; }"));
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 6px; }"));
+            b->setMinimumWidth(44);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         }
         QHBoxLayout* gaugeBtnRow = new QHBoxLayout();
         gaugeBtnRow->setContentsMargins(0, 0, 0, 0);
         gaugeBtnRow->setSpacing(MxFunctions::UiMetrics::rowGap());
-        gaugeBtnRow->addStretch();
-        gaugeBtnRow->addWidget(m_btnJumpGaugePeak);
-        gaugeBtnRow->addWidget(m_btnAddGaugeCurve);
-        m_foldVirtualGauge->addRow(gaugeBtnRow);
+        gaugeBtnRow->addWidget(m_btnJumpGaugePeak, 1);
+        gaugeBtnRow->addWidget(m_btnAddGaugeCurve, 1);
+        m_foldVirtualGauge->addRow(wrapNarrowRow(gaugeBtnRow));
 
         m_foldVirtualGauge->hide();
         m_mainLayout->addWidget(m_foldVirtualGauge);
@@ -619,6 +633,92 @@ namespace MechMainWindow
 
         m_mainLayout->addWidget(foldDisplay);
 
+        // --- 3.5 统计结果、频谱与试验对比 ---
+        m_foldSignalAnalysis = new FoldSection("统计、频谱与试验对比", this);
+        m_foldSignalAnalysis->setObjectName(QStringLiteral("motionSignalAnalysisSection"));
+
+        m_tableCurveStats = new QTableWidget(0, 6, this);
+        m_tableCurveStats->setObjectName(QStringLiteral("motionCurveStatsTable"));
+        m_tableCurveStats->setHorizontalHeaderLabels({
+            QStringLiteral("曲线"),
+            QStringLiteral("最小"),
+            QStringLiteral("最大"),
+            QStringLiteral("均值"),
+            QStringLiteral("RMS"),
+            QStringLiteral("峰峰")
+        });
+        m_tableCurveStats->verticalHeader()->setVisible(false);
+        m_tableCurveStats->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        m_tableCurveStats->setSelectionBehavior(QAbstractItemView::SelectRows);
+        m_tableCurveStats->setSelectionMode(QAbstractItemView::SingleSelection);
+        m_tableCurveStats->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+        m_tableCurveStats->horizontalHeader()->setStretchLastSection(true);
+        m_tableCurveStats->setMinimumWidth(64);
+        m_tableCurveStats->setMinimumHeight(76);
+        m_tableCurveStats->setMaximumHeight(120);
+        m_tableCurveStats->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_foldSignalAnalysis->addRow(m_tableCurveStats);
+
+        m_comboSignalTarget = new QComboBox(this);
+        m_comboSignalTarget->setObjectName(QStringLiteral("motionSignalTargetCombo"));
+        MxMotionExt::makeComboCompactShrinkable(m_comboSignalTarget, 4);
+        m_comboSignalTarget->setToolTip(QStringLiteral("选择开展 FFT 频谱与噪声评估或外部试验 CSV 对齐比较的目标可见曲线"));
+        m_foldSignalAnalysis->addRow(new PanelLabel("目标曲线:"), m_comboSignalTarget);
+
+        m_btnFftSpectrum = new QPushButton(QStringLiteral("FFT频谱"), this);
+        m_btnFftSpectrum->setObjectName(QStringLiteral("motionCurveFftBtn"));
+        m_btnRestoreTimePlot = new QPushButton(QStringLiteral("返回时域"), this);
+        m_btnRestoreTimePlot->setObjectName(QStringLiteral("motionCurveRestoreTimeBtn"));
+        m_btnImportTestCsv = new QPushButton(QStringLiteral("试验对比"), this);
+        m_btnImportTestCsv->setObjectName(QStringLiteral("motionCurveTestCsvBtn"));
+        m_btnAnalysisReport = new QPushButton(QStringLiteral("分析报告"), this);
+        m_btnAnalysisReport->setObjectName(QStringLiteral("motionCurveReportBtn"));
+
+        MxMotionExt::styleMotionPrimaryButton(m_btnFftSpectrum);
+        MxMotionExt::styleMotionSecondaryButton(m_btnRestoreTimePlot);
+        MxMotionExt::styleMotionSecondaryButton(m_btnImportTestCsv);
+        MxMotionExt::styleMotionPrimaryButton(m_btnAnalysisReport);
+        for (QPushButton* b : { m_btnFftSpectrum, m_btnRestoreTimePlot, m_btnImportTestCsv, m_btnAnalysisReport })
+        {
+            b->setProperty("mxBtnNoTheme", true);
+            b->setProperty("mxBtnNoMinCap", true);
+            b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { width: auto; min-width: 0px; padding: 0px 4px; }"));
+            b->setMinimumWidth(42);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        }
+        m_btnFftSpectrum->setToolTip(QStringLiteral("对所选瞬态非线性曲线做等步长重采样、Hann 窗 FFT 频谱与振动噪声级 dB/dB(A) 评估"));
+        m_btnRestoreTimePlot->setToolTip(QStringLiteral("从频谱视图或试验叠加视图恢复标准时域结果曲线"));
+        m_btnImportTestCsv->setToolTip(QStringLiteral("导入外部试验 CSV/TXT 数据同屏叠绘，并计算 RMSE、峰值偏差与相关系数 R"));
+        m_btnAnalysisReport->setToolTip(QStringLiteral("一键导出包含拓扑概况、曲线统计表、频谱噪声级与图表快照的 HTML / PDF 仿真分析报告"));
+
+        QHBoxLayout* sigRow1 = new QHBoxLayout();
+        sigRow1->setContentsMargins(0, 0, 0, 0);
+        sigRow1->setSpacing(4);
+        sigRow1->addWidget(m_btnFftSpectrum, 1);
+        sigRow1->addWidget(m_btnRestoreTimePlot, 1);
+        m_foldSignalAnalysis->addRow(wrapNarrowRow(sigRow1));
+
+        QHBoxLayout* sigRow2 = new QHBoxLayout();
+        sigRow2->setContentsMargins(0, 0, 0, 0);
+        sigRow2->setSpacing(4);
+        sigRow2->addWidget(m_btnImportTestCsv, 1);
+        sigRow2->addWidget(m_btnAnalysisReport, 1);
+        m_foldSignalAnalysis->addRow(wrapNarrowRow(sigRow2));
+
+        m_lblSignalDiagnostics = new QLabel(QStringLiteral("添加可见曲线后自动刷新统计值；可一键做 FFT 频谱、试验 CSV 对齐及报告输出。"), this);
+        m_lblSignalDiagnostics->setObjectName(QStringLiteral("motionSignalDiagnosticsLabel"));
+        m_lblSignalDiagnostics->setWordWrap(true);
+        m_lblSignalDiagnostics->setMinimumWidth(0);
+        m_lblSignalDiagnostics->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        m_lblSignalDiagnostics->setStyleSheet(QStringLiteral(
+            "QLabel { font-size: 11px; color: %1; background-color: %2; border: 1px solid %3; "
+            "border-radius: 4px; padding: 4px 6px; }")
+            .arg(MxFunctions::UiPalette::textHex(),
+                 MxFunctions::UiPalette::panelHex(),
+                 MxFunctions::UiPalette::borderHex()));
+        m_foldSignalAnalysis->addRow(m_lblSignalDiagnostics);
+        m_mainLayout->addWidget(m_foldSignalAnalysis);
+
         // --- 4. 导出设置 ---
         FoldSection* foldExport = new FoldSection("导出", this);
         m_spinExportInterval = new QSpinBox();
@@ -648,7 +748,7 @@ namespace MechMainWindow
         exportRow->setSpacing(4);
         exportRow->addWidget(m_btnExportImage, 1);
         exportRow->addWidget(m_btnExport, 1);
-        foldExport->addRow(exportRow);
+        foldExport->addRow(wrapNarrowRow(exportRow));
         m_mainLayout->addWidget(foldExport);
 
         m_mainLayout->addStretch();
@@ -699,6 +799,12 @@ namespace MechMainWindow
         connect(m_btnClearCurves, &QPushButton::clicked, this, &mMotionCurvePanel::onClearCurves);
         connect(m_btnExport, &QPushButton::clicked, this, &mMotionCurvePanel::onExportCurve);
         connect(m_btnExportImage, &QPushButton::clicked, this, &mMotionCurvePanel::onExportCurveImage);
+        connect(m_btnFftSpectrum, &QPushButton::clicked, this, &mMotionCurvePanel::onPlotFftSpectrum);
+        connect(m_btnRestoreTimePlot, &QPushButton::clicked, this, [this]() {
+            refreshPlotCurves();
+        });
+        connect(m_btnImportTestCsv, &QPushButton::clicked, this, &mMotionCurvePanel::onImportTestCsvInteractive);
+        connect(m_btnAnalysisReport, &QPushButton::clicked, this, &mMotionCurvePanel::onExportAnalysisReportInteractive);
         connect(m_comboXAxis, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_scenarioId < 0 || m_restoringRequest)
                 return;
@@ -1771,6 +1877,7 @@ namespace MechMainWindow
     {
         auto* scenario = getScenario();
         const auto visible = collectVisibleSeries();
+        refreshSignalAnalysisTable();
 
         if (!scenario || !scenario->hasResult() || !visible.isValid()) {
             mCurveWindow::getInstance()->clearAllPlot();
@@ -2451,6 +2558,407 @@ namespace MechMainWindow
             commonShape->deletePoint(QStringLiteral("virtualStrainGauge_probe"));
             getCVM->getPreRenderWidget()->updatePaint();
         }
+    }
+
+    QVector<MxMotionExt::CurveStatisticalSummary> mMotionCurvePanel::currentVisibleStatistics() const
+    {
+        QVector<MxMotionExt::CurveStatisticalSummary> list;
+        const auto visible = collectVisibleSeries();
+        if (!visible.isValid())
+            return list;
+        list.reserve(visible.titles.size());
+        for (int i = 0; i < visible.titles.size(); ++i)
+        {
+            list.push_back(MxMotionExt::MotionPostSignalAnalyzer::computeCurveStatistics(
+                visible.xs[i], visible.ys[i], visible.titles[i]));
+        }
+        return list;
+    }
+
+    void mMotionCurvePanel::refreshSignalAnalysisTable()
+    {
+        if (!m_tableCurveStats || !m_comboSignalTarget)
+            return;
+
+        const auto stats = currentVisibleStatistics();
+        const int prevIdx = m_comboSignalTarget->currentIndex();
+        {
+            const QSignalBlocker blk(m_comboSignalTarget);
+            m_comboSignalTarget->clear();
+            for (int i = 0; i < stats.size(); ++i)
+                m_comboSignalTarget->addItem(stats[i].seriesTitle, i);
+            if (prevIdx >= 0 && prevIdx < m_comboSignalTarget->count())
+                m_comboSignalTarget->setCurrentIndex(prevIdx);
+        }
+
+        m_tableCurveStats->setRowCount(stats.size());
+        auto fmtCell = [](double v) -> QString {
+            if (!std::isfinite(v))
+                return QStringLiteral("0");
+            const double av = std::abs(v);
+            if (av > 0.0 && (av < 1e-2 || av >= 1e5))
+                return QString::number(v, 'e', 2);
+            return QString::number(v, 'f', 3);
+        };
+
+        for (int r = 0; r < stats.size(); ++r)
+        {
+            const auto& st = stats[r];
+            const QString tip = QStringLiteral(
+                "%1\n点数: %2\n最小值: %3 @ %4 s\n最大值: %5 @ %6 s\n均值: %7 | RMS: %8\n标准差: %9 | 峰峰值: %10")
+                .arg(st.seriesTitle)
+                .arg(st.sampleCount)
+                .arg(QString::number(st.minVal, 'g', 6), QString::number(st.minTime, 'f', 3),
+                     QString::number(st.maxVal, 'g', 6), QString::number(st.maxTime, 'f', 3),
+                     QString::number(st.meanVal, 'g', 6), QString::number(st.rmsVal, 'g', 6),
+                     QString::number(st.stdDev, 'g', 6), QString::number(st.peakToPeak, 'g', 6));
+
+            const QStringList cols = {
+                st.seriesTitle,
+                fmtCell(st.minVal),
+                fmtCell(st.maxVal),
+                fmtCell(st.meanVal),
+                fmtCell(st.rmsVal),
+                fmtCell(st.peakToPeak)
+            };
+            for (int c = 0; c < cols.size(); ++c)
+            {
+                auto* item = new QTableWidgetItem(cols[c]);
+                item->setToolTip(tip);
+                if (c > 0)
+                    item->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+                m_tableCurveStats->setItem(r, c, item);
+            }
+        }
+    }
+
+    bool mMotionCurvePanel::plotActiveCurveFftSpectrum(
+        int visibleCurveIndex,
+        MxMotionExt::FftVibroAcousticResult* outResult,
+        QString* outError)
+    {
+        const auto visible = collectVisibleSeries();
+        if (!visible.isValid())
+        {
+            if (outError)
+                *outError = QStringLiteral("当前没有可见的结果曲线，请先添加至少一条时程曲线。");
+            return false;
+        }
+
+        int idx = visibleCurveIndex;
+        if (idx < 0 && m_comboSignalTarget)
+            idx = m_comboSignalTarget->currentIndex();
+        if (idx < 0 || idx >= visible.titles.size())
+            idx = 0;
+
+        QString err;
+        const auto fft = MxMotionExt::MotionPostSignalAnalyzer::computeFftAndVibroAcoustics(
+            visible.xs[idx], visible.ys[idx], visible.titles[idx], 0.04, 0.65, &err);
+        if (!fft.valid)
+        {
+            if (outError)
+                *outError = err;
+            return false;
+        }
+
+        m_lastFftResult = fft;
+        if (outResult)
+            *outResult = fft;
+
+        VisibleSeries specSeries;
+        specSeries.xs.push_back(fft.freqHz);
+        specSeries.ys.push_back(fft.amplitude);
+        specSeries.titles.push_back(QStringLiteral("[FFT幅值谱] %1").arg(visible.titles[idx]));
+        specSeries.colors.push_back(QColor(220, 38, 38));
+        specSeries.xAxisTitle = QStringLiteral("频率 (Hz)");
+        specSeries.isXYMode = true;
+        applySeriesToPlot(specSeries);
+
+        if (m_lblSignalDiagnostics)
+        {
+            const QString diag = fft.summaryLine();
+            m_lblSignalDiagnostics->setText(diag);
+            m_lblSignalDiagnostics->setToolTip(diag);
+        }
+        return true;
+    }
+
+    bool mMotionCurvePanel::importTestCsvAndOverlay(
+        const QString& csvFilePath,
+        int visibleCurveIndex,
+        int valueColumnIndex,
+        MxMotionExt::TestDataComparisonResult* outResult,
+        QString* outError)
+    {
+        const auto visible = collectVisibleSeries();
+        if (!visible.isValid())
+        {
+            if (outError)
+                *outError = QStringLiteral("当前没有可见的仿真曲线，请先添加目标仿真通道后再导入试验数据对比。");
+            return false;
+        }
+
+        int idx = visibleCurveIndex;
+        if (idx < 0 && m_comboSignalTarget)
+            idx = m_comboSignalTarget->currentIndex();
+        if (idx < 0 || idx >= visible.titles.size())
+            idx = 0;
+
+        QString err;
+        const auto cmp = MxMotionExt::MotionPostSignalAnalyzer::compareWithExternalCsv(
+            visible.xs[idx], visible.ys[idx], csvFilePath, valueColumnIndex, &err);
+        if (!cmp.valid)
+        {
+            if (outError)
+                *outError = err;
+            return false;
+        }
+
+        m_lastTestCompare = cmp;
+        if (outResult)
+            *outResult = cmp;
+
+        VisibleSeries overlay = visible;
+        overlay.xs.push_back(cmp.expT);
+        overlay.ys.push_back(cmp.expY);
+        overlay.titles.push_back(cmp.seriesName);
+        overlay.colors.push_back(QColor(16, 185, 129));
+        applySeriesToPlot(overlay);
+
+        if (m_lblSignalDiagnostics)
+        {
+            const QString diag = cmp.summaryLine();
+            m_lblSignalDiagnostics->setText(diag);
+            m_lblSignalDiagnostics->setToolTip(diag);
+        }
+        return true;
+    }
+
+    bool mMotionCurvePanel::exportScenarioAnalysisReport(
+        const QString& reportFilePath,
+        QString* outError)
+    {
+        auto* scenario = getScenario();
+        if (!scenario || !scenario->hasResult())
+        {
+            if (outError)
+                *outError = QStringLiteral("当前方案尚未求解，无法生成仿真分析报告。");
+            return false;
+        }
+
+        MxMotionExt::AnalysisReportPayload payload;
+        payload.scenarioName = scenario->getName().trimmed();
+        payload.totalTimeSec = scenario->getResult()->getTotalTime();
+        payload.frameCount = static_cast<int>(scenario->getResult()->getFrameCount());
+        payload.stepSizeSec = (payload.frameCount > 1)
+            ? (payload.totalTimeSec / static_cast<double>(payload.frameCount - 1))
+            : scenario->getStepSize();
+
+        if (getCVM && getCVM->getModelData())
+        {
+            auto* md = getCVM->getModelData();
+            payload.modelName = md->getModelDataName().trimmed();
+            auto& rec = MxMotionExt::MotionModelStore::instance().ensure(md->getModelDataID());
+            const QJsonObject scExt = rec.extDoc.entity(QStringLiteral("scenarios"), m_scenarioId);
+            const QString aType = scExt.value(QStringLiteral("analysisType")).toString(QStringLiteral("Dynamic"));
+            if (aType == QLatin1String("Kinematic"))
+                payload.analysisTypeLabel = QStringLiteral("运动学与逆动力学分析");
+            else if (aType == QLatin1String("Static"))
+                payload.analysisTypeLabel = QStringLiteral("静平衡分析");
+            else if (aType == QLatin1String("QuasiStatic"))
+                payload.analysisTypeLabel = QStringLiteral("准静态分析");
+            else if (aType == QLatin1String("LinearEigen"))
+                payload.analysisTypeLabel = QStringLiteral("线性化特征值分析");
+            else
+                payload.analysisTypeLabel = QStringLiteral("瞬态动力学分析");
+
+            const auto itRes = rec.solvedResults.find(m_scenarioId);
+            if (itRes != rec.solvedResults.end() && itRes->second)
+                payload.solverDiagnostics = itRes->second->diagnostics.join(QStringLiteral("\n"));
+
+            const auto& edoc = rec.extDoc;
+            payload.topologySummary = {
+                {QStringLiteral("运动体（刚体/地面）"), QString::number(edoc.collection(QStringLiteral("bodies")).size())},
+                {QStringLiteral("柔性体（模态/有限元）"), QString::number(
+                    edoc.collection(QStringLiteral("autoFlexBodies")).size() +
+                    edoc.collection(QStringLiteral("importedMnfBodies")).size())},
+                {QStringLiteral("运动副与耦合副"), QString::number(
+                    edoc.collection(QStringLiteral("joints")).size() +
+                    edoc.collection(QStringLiteral("couplings")).size())},
+                {QStringLiteral("驱动与轨迹约束"), QString::number(
+                    edoc.collection(QStringLiteral("drives")).size() +
+                    edoc.collection(QStringLiteral("bodyDrives")).size())},
+                {QStringLiteral("弹簧/止挡/载荷力元"), QString::number(
+                    edoc.collection(QStringLiteral("springs")).size() +
+                    edoc.collection(QStringLiteral("softStops")).size() +
+                    edoc.collection(QStringLiteral("vectorForces")).size() +
+                    edoc.collection(QStringLiteral("scalarForces")).size() +
+                    edoc.collection(QStringLiteral("scalarTorques")).size())},
+                {QStringLiteral("接触与机电液元件"), QString::number(
+                    edoc.collection(QStringLiteral("contacts")).size() +
+                    edoc.collection(QStringLiteral("electricMotors")).size() +
+                    edoc.collection(QStringLiteral("hydraulicCylinders")).size() +
+                    edoc.collection(QStringLiteral("ehaActuators")).size() +
+                    edoc.collection(QStringLiteral("emaActuators")).size())}
+            };
+        }
+
+        payload.curveStats = currentVisibleStatistics();
+        payload.viewportSnapshot = MxMotionExt::MotionMediaExporter::captureActiveViewportImage(
+            1.0, 960, 540, payload.scenarioName);
+
+        const auto visible = collectVisibleSeries();
+        if (visible.isValid())
+        {
+            MxMotionExt::PublicationCurveSeries pub;
+            pub.chartTitle = payload.scenarioName;
+            pub.xAxisTitle = visible.xAxisTitle.isEmpty() ? QStringLiteral("时间 (s)") : visible.xAxisTitle;
+            pub.yAxisTitle = (visible.titles.size() == 1) ? visible.titles.first() : QStringLiteral("响应量");
+            pub.xs = visible.xs;
+            pub.ys = visible.ys;
+            pub.titles = visible.titles;
+            pub.colors = visible.colors;
+            pub.showPeakAnnotations = !visible.isXYMode;
+
+            QImage chartImg(1200, 680, QImage::Format_ARGB32_Premultiplied);
+            chartImg.fill(Qt::white);
+            {
+                QPainter p(&chartImg);
+                MxMotionExt::MotionMediaExporter::renderPublicationSeriesChart(p, QRectF(0, 0, 1200, 680), pub);
+            }
+            payload.curveChartImage = chartImg;
+
+            if (m_lastFftResult.valid)
+                payload.fftResult = m_lastFftResult;
+            else
+                payload.fftResult = MxMotionExt::MotionPostSignalAnalyzer::computeFftAndVibroAcoustics(
+                    visible.xs.first(), visible.ys.first(), visible.titles.first());
+
+            if (payload.fftResult.valid && !payload.fftResult.freqHz.isEmpty())
+            {
+                MxMotionExt::PublicationCurveSeries fftPub;
+                fftPub.chartTitle = QStringLiteral("%1 - 单边幅值频谱").arg(payload.fftResult.sourceSeriesTitle);
+                fftPub.subtitle = payload.fftResult.summaryLine();
+                fftPub.xAxisTitle = QStringLiteral("频率 (Hz)");
+                fftPub.yAxisTitle = QStringLiteral("单边幅值");
+                fftPub.xs.push_back(payload.fftResult.freqHz);
+                fftPub.ys.push_back(payload.fftResult.amplitude);
+                fftPub.titles.push_back(QStringLiteral("FFT 幅值谱"));
+                fftPub.colors.push_back(QColor(220, 38, 38));
+                fftPub.showPeakAnnotations = true;
+
+                QImage fftImg(1200, 620, QImage::Format_ARGB32_Premultiplied);
+                fftImg.fill(Qt::white);
+                {
+                    QPainter p(&fftImg);
+                    MxMotionExt::MotionMediaExporter::renderPublicationSeriesChart(p, QRectF(0, 0, 1200, 620), fftPub);
+                }
+                payload.spectrumChartImage = fftImg;
+            }
+        }
+
+        if (m_lastTestCompare.valid)
+            payload.testComparison = m_lastTestCompare;
+        if (m_lastGaugeSummary.valid && m_lblGaugeSummary)
+            payload.flexHotspotSummary = m_lblGaugeSummary->text();
+
+        return MxMotionExt::MotionPostSignalAnalyzer::exportAnalysisReport(reportFilePath, payload, outError);
+    }
+
+    void mMotionCurvePanel::onPlotFftSpectrum()
+    {
+        QString err;
+        if (!plotActiveCurveFftSpectrum(-1, nullptr, &err))
+        {
+            MechMainWindow::mFramelessMessageBox::warning(
+                MxMotionExt::motionDialogParent(this),
+                tr("频谱与振动噪声评估"),
+                err.isEmpty() ? tr("无法生成 FFT 频谱，请先添加并显示至少一条时程曲线。") : err);
+        }
+    }
+
+    void mMotionCurvePanel::onImportTestCsvInteractive()
+    {
+        const auto visible = collectVisibleSeries();
+        if (!visible.isValid())
+        {
+            MechMainWindow::mFramelessMessageBox::warning(
+                MxMotionExt::motionDialogParent(this),
+                tr("导入试验数据对比"),
+                tr("请先在曲线列表中添加至少一条仿真结果曲线，再导入外部试验 CSV/TXT 数据做同图对比。"));
+            return;
+        }
+
+        QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+        if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
+            defaultDir = QDir(qApp->applicationDirPath() + "/../WorkingDir").absolutePath();
+
+        const QString csvPath = QFileDialog::getOpenFileName(
+            MxMotionExt::motionDialogParent(this),
+            tr("选择外部试验实测数据文件 (时间, 响应列)"),
+            defaultDir,
+            tr("试验数据文件 (*.csv *.txt *.dat);;所有文件 (*.*)"));
+        if (csvPath.isEmpty())
+            return;
+
+        MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(csvPath).absolutePath();
+        QString err;
+        MxMotionExt::TestDataComparisonResult cmp;
+        if (!importTestCsvAndOverlay(csvPath, -1, 1, &cmp, &err))
+        {
+            MechMainWindow::mFramelessMessageBox::warning(
+                MxMotionExt::motionDialogParent(this),
+                tr("试验数据对比失败"),
+                err);
+            return;
+        }
+        MechMainWindow::mFramelessMessageBox::information(
+            MxMotionExt::motionDialogParent(this),
+            tr("试验数据同屏对比完成"),
+            cmp.summaryLine());
+    }
+
+    void mMotionCurvePanel::onExportAnalysisReportInteractive()
+    {
+        auto* scenario = getScenario();
+        if (!scenario || !scenario->hasResult())
+        {
+            MechMainWindow::mFramelessMessageBox::warning(
+                MxMotionExt::motionDialogParent(this),
+                tr("生成分析报告"),
+                tr("当前方案尚未求解，请先完成求解后再导出后处理分析报告。"));
+            return;
+        }
+
+        QString defaultDir = MAppConfiguration::mAppConfiguration::getInstance()->_recentDir;
+        if (defaultDir.isEmpty() || !QFileInfo::exists(defaultDir))
+            defaultDir = QDir(qApp->applicationDirPath() + "/../WorkingDir").absolutePath();
+
+        const QString baseName = scenario->getName().trimmed().isEmpty()
+            ? QStringLiteral("多体动力学分析报告")
+            : (scenario->getName().trimmed() + QStringLiteral("_分析报告"));
+        const QString filePath = QFileDialog::getSaveFileName(
+            MxMotionExt::motionDialogParent(this),
+            tr("导出多体动力学后处理分析报告"),
+            QDir(defaultDir).filePath(baseName + QStringLiteral(".pdf")),
+            tr("PDF 矢量分析报告 (*.pdf);;自包含 HTML 网页报告 (*.html)"));
+        if (filePath.isEmpty())
+            return;
+
+        MAppConfiguration::mAppConfiguration::getInstance()->_recentDir = QFileInfo(filePath).absolutePath();
+        QString err;
+        if (!exportScenarioAnalysisReport(filePath, &err))
+        {
+            MechMainWindow::mFramelessMessageBox::warning(
+                MxMotionExt::motionDialogParent(this),
+                tr("报告导出失败"),
+                err);
+            return;
+        }
+        MechMainWindow::mFramelessMessageBox::information(
+            MxMotionExt::motionDialogParent(this),
+            tr("分析报告已导出"),
+            QStringLiteral("后处理分析报告已成功生成：\n%1").arg(QDir::toNativeSeparators(filePath)));
     }
 
 }

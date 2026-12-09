@@ -34,12 +34,12 @@ inline QIcon item(const QString& type)
         {"inverters", "Motion/mp_inverter.svg"},
         {"ehaActuators", "Motion/mp_eha_actuator.svg"},
         {"emaActuators", "Motion/mp_ema_actuator.svg"},
-        {"springs", "Motion/force_spring.png"},
+        {"springs", "Motion/conn_spring_point.svg"},
         {"forceElements", "BrowserTree/motion_liYuanParentItem.png"},
         {"sensors", "Motion/sensor.png"},
         {"controllers", "Motion/controlCalculation.png"},
         {"markers", "caotu/dian.png"},
-        {"contacts", "Motion/contact.png"},
+        {"contacts", "Motion/load_contact.svg"},
         {"controlInputs", "BrowserTree/motion_driveParentItem.png"},
         {"electroImports", "BrowserTree/motion.png"},
         {"electroExports", "BrowserTree/motion.png"},
@@ -61,28 +61,28 @@ inline QIcon body(bool fixed)
 inline QIcon joint(const QString& type)
 {
     static const QMap<QString, const char*> paths{
-        {"Revolute", "Motion/joint_revolute.png"},
-        {"Translational", "Motion/joint_prismatic.png"},
-        {"Cylindrical", "Motion/joint_cylindrical.png"},
-        {"Spherical", "Motion/joint_spherical.png"},
-        {"Fixed", "Motion/joint_fixed.png"},
-        {"Universal", "Motion/joint_universal.png"},
-        {"PointPlane", "Motion/joint_pointPlane.png"},
-        {"Line", "Motion/joint_line.png"},
-        {"Parallel", "Motion/joint_parallel.png"},
-        {"Perpendicular", "Motion/joint_perpendicular.png"},
-        {"Direction", "Motion/joint_direction.png"},
-        {"Centripetal", "Motion/joint_centripetal.png"},
-        {"ConstantVelocity", "Motion/joint_cv.png"},
-        {"Hooke", "Motion/joint_hooke.png"},
-        {"Screw", "Motion/joint_screw.png"},
-        {"Planar", "Motion/joint_planar.png"},
-        {"Coupling", "Motion/joint_coupling.png"},
-        {"Gear", "Motion/joint_gear.png"},
-        {"PointLine", "Motion/joint_pointLine.png"},
-        {"PointOnCurve", "Motion/joint_pointOnCurve.png"},
-        {"PointOnSurface", "Motion/joint_pointOnSurface.png"},
-        {"CurveOnCurve", "Motion/joint_curveOnCurve.png"}
+        {"Revolute", "Motion/joint_revolute.svg"},
+        {"Translational", "Motion/joint_prismatic.svg"},
+        {"Cylindrical", "Motion/joint_cylindrical.svg"},
+        {"Spherical", "Motion/joint_spherical.svg"},
+        {"Fixed", "Motion/joint_fixed.svg"},
+        {"Universal", "Motion/joint_universal.svg"},
+        {"PointPlane", "Motion/joint_pointPlane.svg"},
+        {"Line", "Motion/joint_pointLine.svg"},
+        {"Parallel", "Motion/joint_parallel.svg"},
+        {"Perpendicular", "Motion/joint_perpendicular.svg"},
+        {"Direction", "Motion/joint_direction.svg"},
+        {"Centripetal", "Motion/joint_direction.svg"},
+        {"ConstantVelocity", "Motion/joint_cv.svg"},
+        {"Hooke", "Motion/joint_universal.svg"},
+        {"Screw", "Motion/joint_screw.svg"},
+        {"Planar", "Motion/joint_planar.svg"},
+        {"Coupling", "Motion/coupling_cable.svg"},
+        {"Gear", "Motion/coupling_gear.svg"},
+        {"PointLine", "Motion/joint_pointLine.svg"},
+        {"PointOnCurve", "Motion/joint_pointOnCurve.svg"},
+        {"PointOnSurface", "Motion/joint_pointOnSurface.svg"},
+        {"CurveOnCurve", "Motion/joint_curveOnCurve.svg"}
     };
     return resource(paths.value(type, "BrowserTree/motion_connectorParentItem.png"));
 }
@@ -94,15 +94,15 @@ inline QIcon entity(const QString& collection, const QJsonObject& row)
     if (collection == "drives" || collection == "bodyDrives") return resource("Motion/drive.png");
     if (collection == "couplings") {
         static const QMap<QString, const char*> paths{
-            {"Gear", "Motion/coupling_gear.png"}, {"GearRack", "Motion/coupling_gearRack.png"},
-            {"Cable", "Motion/coupling_cable.png"}, {"Cam", "Motion/coupling_cam.svg"}
+            {"Gear", "Motion/coupling_gear.svg"}, {"GearRack", "Motion/coupling_gearRack.svg"},
+            {"Cable", "Motion/coupling_cable.svg"}, {"Cam", "Motion/coupling_cam.svg"}
         };
         return resource(paths.value(row.value("couplingType").toString(), "BrowserTree/motion_couplingParentItem.png"));
     }
     if (collection == "springs") {
         const auto type = row.value("springType").toString();
-        return resource(type == "Translational" ? "Motion/tcSpring.png" :
-            type == "Torsional" ? "Motion/torsionSpring.png" : "Motion/force_spring.png");
+        return resource(type == "Translational" ? "Motion/conn_spring_axial.svg" :
+            type == "Torsional" ? "Motion/conn_spring_torsion.svg" : "Motion/conn_spring_point.svg");
     }
     if (collection == "sensors") {
         static const QMap<QString, const char*> paths{
@@ -118,23 +118,22 @@ inline QIcon entity(const QString& collection, const QJsonObject& row)
     }
     if (collection == "vectorForces") {
         static const QMap<QString, const char*> paths{
-            {"Force", "Motion/force_vector.png"}, {"Torque", "Motion/force_torque.png"},
-            {"UniForce", "Motion/force_vector.png"}, {"UniTorque", "Motion/force_torque.png"},
-            {"TriForce", "Motion/force_tri.png"}, {"TriTorque", "Motion/force_tri_torque.png"},
-            {"GeneralForce", "Motion/force_general.png"}, {"Gravity", "Motion/force_gravity.png"},
-            {"ForceField", "Motion/force_field.png"}, {"LinearSpringDamper", "Motion/force_spring.png"},
-            {"TireForce", "Motion/force_tire.png"}, {"Bushing", "Motion/bush.png"},
-            {"ScalarForce", "Motion/force.png"}, {"ScalarTorque", "Motion/moment.png"}
+            {"Force", "Motion/load_vector_force.svg"}, {"Torque", "Motion/load_vector_torque.svg"},
+            {"UniForce", "Motion/load_vector_force.svg"}, {"UniTorque", "Motion/load_vector_torque.svg"},
+            {"TriForce", "Motion/load_tri_force.svg"}, {"TriTorque", "Motion/load_tri_torque.svg"},
+            {"GeneralForce", "Motion/load_general.svg"}, {"Gravity", "Motion/load_gravity.svg"},
+            {"ForceField", "Motion/load_field.svg"}, {"LinearSpringDamper", "Motion/load_spring_damper.svg"},
+            {"TireForce", "Motion/load_tire.svg"}, {"Bushing", "Motion/conn_bushing.svg"},
+            {"ScalarForce", "Motion/load_scalar_force.svg"}, {"ScalarTorque", "Motion/load_scalar_torque.svg"}
         };
         return resource(paths.value(row.value("loadType").toString(), "BrowserTree/motion_liYuanParentItem.png"));
     }
-    if (collection == "scalarForces") return resource("Motion/force.png");
-    if (collection == "scalarTorques") return resource("Motion/moment.png");
-    if (collection == "threePointForces") return resource("Motion/force_tri.png");
-    if (collection == "threePointTorques") return resource("Motion/force_tri_torque.png");
-    // New engine force elements reuse the existing cable and unilateral-force artwork.
-    if (collection == "tensionCables") return resource("Motion/coupling_cable.png");
-    if (collection == "softStops") return resource("Motion/force_uni.png");
+    if (collection == "scalarForces") return resource("Motion/load_scalar_force.svg");
+    if (collection == "scalarTorques") return resource("Motion/load_scalar_torque.svg");
+    if (collection == "threePointForces") return resource("Motion/load_tri_force.svg");
+    if (collection == "threePointTorques") return resource("Motion/load_tri_torque.svg");
+    if (collection == "tensionCables") return resource("Motion/conn_tension_cable.svg");
+    if (collection == "softStops") return resource("Motion/conn_soft_stop.svg");
     if (collection == "hydraulicCylinders") return resource("Motion/mp_hyd_cylinder.svg");
     if (collection == "hydraulicMotors") return resource("Motion/mp_hyd_motor.svg");
     if (collection == "hydraulicNodes") {

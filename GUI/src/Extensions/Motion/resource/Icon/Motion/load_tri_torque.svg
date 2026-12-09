@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 三点力矩：参考起点O与目标点T定义轴向，在作用点I施加定向力矩 -->
+  <line x1="6" y1="26" x2="26.5" y2="18.5" stroke="#64748B" stroke-width="1.6" stroke-dasharray="2.4,1.8" stroke-linecap="round"/>
+  <circle cx="6" cy="26" r="2.6" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.5"/>
+  <circle cx="26.5" cy="18.5" r="2.6" fill="#93C5FD" stroke="#1E293B" stroke-width="1.5"/>
+  <line x1="7.5" y1="13.5" x2="26" y2="6.8" stroke="#2563EB" stroke-width="1.8" stroke-dasharray="2.2,1.6" stroke-linecap="round"/>
+  <path d="M15.5 4.8 C19.5 3.5 22.8 8.5 20.5 13.5 C18.8 17.2 14.5 17.2 13.5 14"
+        fill="none" stroke="#EF4444" stroke-width="2.1" stroke-linecap="round"/>
+  <polygon points="15.8,13.5 12.2,11.5 12,15.8" fill="#EF4444"/>
+  <circle cx="8.5" cy="13.2" r="3" fill="#3B82F6" stroke="#1E293B" stroke-width="1.6"/>
+</svg>

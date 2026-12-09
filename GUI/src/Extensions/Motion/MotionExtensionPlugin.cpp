@@ -35,6 +35,7 @@
 #include "ThemeManager.h"
 #include "UiPalette.h"
 #include "mAppConfiguration.h"
+#include "mFoldSection.h"
 #include "mFramelessMessageBox.h"
 #include "mGeoManager.h"
 #include "mGlobalSignals.h"
@@ -60,6 +61,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QIcon>
 #include <QItemSelectionModel>
 #include <QJsonArray>
@@ -145,37 +147,37 @@ namespace MxMotionExt
             if (collection == QLatin1String("joints"))
             {
                 static const QMap<QString, const char*> jp{
-                    {"Revolute", "Motion/joint_revolute.png"},
-                    {"Translational", "Motion/joint_prismatic.png"},
-                    {"Cylindrical", "Motion/joint_cylindrical.png"},
-                    {"Spherical", "Motion/joint_spherical.png"},
-                    {"Fixed", "Motion/joint_fixed.png"},
-                    {"Universal", "Motion/joint_universal.png"},
-                    {"PointPlane", "Motion/joint_pointPlane.png"},
-                    {"Line", "Motion/joint_line.png"},
-                    {"Parallel", "Motion/joint_parallel.png"},
-                    {"Perpendicular", "Motion/joint_perpendicular.png"},
-                    {"Direction", "Motion/joint_direction.png"},
-                    {"Centripetal", "Motion/joint_centripetal.png"},
-                    {"ConstantVelocity", "Motion/joint_cv.png"},
-                    {"Hooke", "Motion/joint_hooke.png"},
-                    {"Screw", "Motion/joint_screw.png"},
-                    {"Planar", "Motion/joint_planar.png"},
-                    {"Coupling", "Motion/joint_coupling.png"},
-                    {"Gear", "Motion/joint_gear.png"},
-                    {"PointLine", "Motion/joint_pointLine.png"},
-                    {"PointOnCurve", "Motion/joint_pointOnCurve.png"},
-                    {"PointOnSurface", "Motion/joint_pointOnSurface.png"},
-                    {"CurveOnCurve", "Motion/joint_curveOnCurve.png"}
+                    {"Revolute", "Motion/joint_revolute.svg"},
+                    {"Translational", "Motion/joint_prismatic.svg"},
+                    {"Cylindrical", "Motion/joint_cylindrical.svg"},
+                    {"Spherical", "Motion/joint_spherical.svg"},
+                    {"Fixed", "Motion/joint_fixed.svg"},
+                    {"Universal", "Motion/joint_universal.svg"},
+                    {"PointPlane", "Motion/joint_pointPlane.svg"},
+                    {"Line", "Motion/joint_pointLine.svg"},
+                    {"Parallel", "Motion/joint_parallel.svg"},
+                    {"Perpendicular", "Motion/joint_perpendicular.svg"},
+                    {"Direction", "Motion/joint_direction.svg"},
+                    {"Centripetal", "Motion/joint_direction.svg"},
+                    {"ConstantVelocity", "Motion/joint_cv.svg"},
+                    {"Hooke", "Motion/joint_universal.svg"},
+                    {"Screw", "Motion/joint_screw.svg"},
+                    {"Planar", "Motion/joint_planar.svg"},
+                    {"Coupling", "Motion/coupling_cable.svg"},
+                    {"Gear", "Motion/coupling_gear.svg"},
+                    {"PointLine", "Motion/joint_pointLine.svg"},
+                    {"PointOnCurve", "Motion/joint_pointOnCurve.svg"},
+                    {"PointOnSurface", "Motion/joint_pointOnSurface.svg"},
+                    {"CurveOnCurve", "Motion/joint_curveOnCurve.svg"}
                 };
                 return iconResPath(jp.value(row.value("jointType").toString(), "BrowserTree/motion_connectorParentItem.png"));
             }
             if (collection == QLatin1String("couplings"))
             {
                 const QString ct = row.value("couplingType").toString();
-                if (ct == QLatin1String("Gear")) return iconResPath("Motion/coupling_gear.png");
-                if (ct == QLatin1String("GearRack")) return iconResPath("Motion/coupling_gearRack.png");
-                if (ct == QLatin1String("Cable")) return iconResPath("Motion/coupling_cable.png");
+                if (ct == QLatin1String("Gear")) return iconResPath("Motion/coupling_gear.svg");
+                if (ct == QLatin1String("GearRack")) return iconResPath("Motion/coupling_gearRack.svg");
+                if (ct == QLatin1String("Cable")) return iconResPath("Motion/coupling_cable.svg");
                 return iconResPath("Motion/coupling_cam.svg");
             }
             if (collection == QLatin1String("drives") || collection == QLatin1String("bodyDrives"))
@@ -183,26 +185,26 @@ namespace MxMotionExt
             if (collection == QLatin1String("springs"))
             {
                 const QString st = row.value("springType").toString();
-                if (st == QLatin1String("Translational")) return iconResPath("Motion/tcSpring.png");
-                if (st == QLatin1String("Torsional")) return iconResPath("Motion/torsionSpring.png");
-                return iconResPath("Motion/force_spring.png");
+                if (st == QLatin1String("Translational")) return iconResPath("Motion/conn_spring_axial.svg");
+                if (st == QLatin1String("Torsional")) return iconResPath("Motion/conn_spring_torsion.svg");
+                return iconResPath("Motion/conn_spring_point.svg");
             }
-            if (collection == QLatin1String("softStops")) return iconResPath("Motion/force_uni.png");
-            if (collection == QLatin1String("tensionCables")) return iconResPath("Motion/coupling_cable.png");
+            if (collection == QLatin1String("softStops")) return iconResPath("Motion/conn_soft_stop.svg");
+            if (collection == QLatin1String("tensionCables")) return iconResPath("Motion/conn_tension_cable.svg");
             if (collection == QLatin1String("vectorForces"))
             {
                 static const QMap<QString, const char*> fp{
-                    {"Force", "Motion/force_vector.png"}, {"Torque", "Motion/force_torque.png"},
-                    {"TriForce", "Motion/force_tri.png"}, {"TriTorque", "Motion/force_tri_torque.png"},
-                    {"Bushing", "Motion/bush.png"}, {"ScalarForce", "Motion/force.png"}, {"ScalarTorque", "Motion/moment.png"}
+                    {"Force", "Motion/load_vector_force.svg"}, {"Torque", "Motion/load_vector_torque.svg"},
+                    {"TriForce", "Motion/load_tri_force.svg"}, {"TriTorque", "Motion/load_tri_torque.svg"},
+                    {"Bushing", "Motion/conn_bushing.svg"}, {"ScalarForce", "Motion/load_scalar_force.svg"}, {"ScalarTorque", "Motion/load_scalar_torque.svg"}
                 };
-                return iconResPath(fp.value(row.value("loadType").toString(), "Motion/force_vector.png"));
+                return iconResPath(fp.value(row.value("loadType").toString(), "Motion/load_vector_force.svg"));
             }
-            if (collection == QLatin1String("scalarForces")) return iconResPath("Motion/force.png");
-            if (collection == QLatin1String("scalarTorques")) return iconResPath("Motion/moment.png");
-            if (collection == QLatin1String("threePointForces")) return iconResPath("Motion/force_tri.png");
-            if (collection == QLatin1String("threePointTorques")) return iconResPath("Motion/force_tri_torque.png");
-            if (collection == QLatin1String("contacts")) return iconResPath("Motion/contact.png");
+            if (collection == QLatin1String("scalarForces")) return iconResPath("Motion/load_scalar_force.svg");
+            if (collection == QLatin1String("scalarTorques")) return iconResPath("Motion/load_scalar_torque.svg");
+            if (collection == QLatin1String("threePointForces")) return iconResPath("Motion/load_tri_force.svg");
+            if (collection == QLatin1String("threePointTorques")) return iconResPath("Motion/load_tri_torque.svg");
+            if (collection == QLatin1String("contacts")) return iconResPath("Motion/load_contact.svg");
             if (collection == QLatin1String("markers")) return iconResPath("caotu/dian.png");
             if (collection == QLatin1String("sensors"))
             {
@@ -883,6 +885,76 @@ namespace MxMotionExt
             return true;
         }
 
+        // 兜底摘除宿主部件属性面板（mGeoInfoPanel）“设置”栏中的结构残留“截面属性”与“材料”行，保留可见性、透明度与颜色
+        void sanitizeActiveGeoInfoPanel()
+        {
+            auto* host = MechCommon::panelHostRef();
+            QWidget* panel = host ? host->mainWidget() : nullptr;
+            if (!panel || panel->property("mxMotionGeoInfoCleaned").toBool())
+                return;
+            const QString clsName = QString::fromLatin1(panel->metaObject()->className());
+            if (!clsName.endsWith(QLatin1String("mGeoInfoPanel")))
+                return;
+
+            for (auto* fold : panel->findChildren<MechMainWindow::FoldSection*>())
+            {
+                if (!fold || fold->title().trimmed() != QStringLiteral("设置"))
+                    continue;
+                QFormLayout* form = fold->layout();
+                if (!form)
+                    continue;
+                bool removedAny = false;
+                for (int row = form->rowCount() - 1; row >= 0; --row)
+                {
+                    QLayoutItem* lblItem = form->itemAt(row, QFormLayout::LabelRole);
+                    auto* lbl = lblItem ? qobject_cast<QLabel*>(lblItem->widget()) : nullptr;
+                    if (!lbl)
+                        continue;
+                    const QString labelText = lbl->text().trimmed();
+                    if (labelText != QStringLiteral("截面属性") && labelText != QStringLiteral("材料"))
+                        continue;
+
+                    QFormLayout::TakeRowResult taken = form->takeRow(row);
+                    if (taken.labelItem)
+                    {
+                        if (QWidget* w = taken.labelItem->widget())
+                            w->hide();
+                        delete taken.labelItem;
+                    }
+                    if (taken.fieldItem)
+                    {
+                        if (QWidget* w = taken.fieldItem->widget())
+                        {
+                            w->hide();
+                        }
+                        else if (QLayout* subLayout = taken.fieldItem->layout())
+                        {
+                            while (QLayoutItem* subItem = subLayout->takeAt(0))
+                            {
+                                if (QWidget* subW = subItem->widget())
+                                    subW->hide();
+                                delete subItem;
+                            }
+                        }
+                        delete taken.fieldItem;
+                    }
+                    removedAny = true;
+                }
+                if (removedAny)
+                {
+                    form->invalidate();
+                    form->activate();
+                    if (QWidget* cw = fold->contentWidget())
+                    {
+                        cw->updateGeometry();
+                        if (fold->isExpanded())
+                            cw->setMaximumHeight(cw->sizeHint().height());
+                    }
+                }
+            }
+            panel->setProperty("mxMotionGeoInfoCleaned", true);
+        }
+
         struct MotionGroupSpec
         {
             int parentType;
@@ -1130,6 +1202,10 @@ namespace MxMotionExt
             }
             if (auto* mechSig = MechCommon::mMechGlobalSignals::getInstance())
             {
+                connect(mechSig, &MechCommon::mMechGlobalSignals::browsertreeSelectedChanged,
+                        this, [](const QList<mItemKey>&, bool) {
+                            sanitizeActiveGeoInfoPanel();
+                        });
                 // 后台写工程线程 (mOMxCaeFile::run) 序列化前在主线程预先刷新完整运动文档、装配树多锚点签名与伴生几何引用
                 connect(mechSig, &MechCommon::mMechGlobalSignals::requestPrepareWriteFile,
                         this, [this]() {
@@ -2184,8 +2260,8 @@ namespace MxMotionExt
                 }
                 else if (treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
                 {
-                    addAct("homepage/daoru3x.png", QStringLiteral("导入特征工况载荷…"), [hub] {
-                        hub->openLoadImportPanel();
+                    addAct("Motion/fea_mxsim.svg", QStringLiteral("导出 MxSim 结构载荷与工况 (.mx)…"), [hub, phyID] {
+                        hub->openNativeLoadExportPanel(phyID, QStringLiteral("MxSim"));
                         emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("运动结果"));
                     });
                 }
@@ -2802,6 +2878,7 @@ namespace MxMotionExt
 
         void onTreeSelectionUpdated(int /*modelID*/, const QList<mItemKey>& /*selectedKeys*/) override
         {
+            sanitizeActiveGeoInfoPanel();
             MechMainWindow::mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport();
         }
 
@@ -3746,25 +3823,25 @@ namespace MxMotionExt
                 return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
             };
             // 11 种基本运动副（与功能区“运动副与约束 -> 基本运动副”严格对齐）
-            bindMenuAction(target, "Motion/joint_revolute.png",      fmt(QStringLiteral("旋转副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
-            bindMenuAction(target, "Motion/joint_prismatic.png",     fmt(QStringLiteral("移动副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
-            bindMenuAction(target, "Motion/joint_cylindrical.png",   fmt(QStringLiteral("柱面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); });
-            bindMenuAction(target, "Motion/joint_spherical.png",     fmt(QStringLiteral("球面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); });
-            bindMenuAction(target, "Motion/joint_fixed.png",         fmt(QStringLiteral("固定副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); });
-            bindMenuAction(target, "Motion/joint_universal.png",     fmt(QStringLiteral("万向节")), [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); });
-            bindMenuAction(target, "Motion/joint_cv.png",            fmt(QStringLiteral("恒速副")), [hub] { hub->openNewJoint(MxFunctions::JointType::ConstantVelocity); });
-            bindMenuAction(target, "Motion/joint_screw.png",         fmt(QStringLiteral("螺纹副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Screw); });
-            bindMenuAction(target, "Motion/joint_planar.png",        fmt(QStringLiteral("平面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Planar); });
-            bindMenuAction(target, "Motion/joint_pointLine.png",     fmt(QStringLiteral("点线副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointLine); });
-            bindMenuAction(target, "Motion/joint_pointPlane.png",    fmt(QStringLiteral("点面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointPlane); });
+            bindMenuAction(target, "Motion/joint_revolute.svg",      fmt(QStringLiteral("旋转副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
+            bindMenuAction(target, "Motion/joint_prismatic.svg",     fmt(QStringLiteral("移动副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
+            bindMenuAction(target, "Motion/joint_cylindrical.svg",   fmt(QStringLiteral("柱面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); });
+            bindMenuAction(target, "Motion/joint_spherical.svg",     fmt(QStringLiteral("球面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); });
+            bindMenuAction(target, "Motion/joint_fixed.svg",         fmt(QStringLiteral("固定副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); });
+            bindMenuAction(target, "Motion/joint_universal.svg",     fmt(QStringLiteral("万向节")), [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); });
+            bindMenuAction(target, "Motion/joint_cv.svg",            fmt(QStringLiteral("恒速副")), [hub] { hub->openNewJoint(MxFunctions::JointType::ConstantVelocity); });
+            bindMenuAction(target, "Motion/joint_screw.svg",         fmt(QStringLiteral("螺纹副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Screw); });
+            bindMenuAction(target, "Motion/joint_planar.svg",        fmt(QStringLiteral("平面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Planar); });
+            bindMenuAction(target, "Motion/joint_pointLine.svg",     fmt(QStringLiteral("点线副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointLine); });
+            bindMenuAction(target, "Motion/joint_pointPlane.svg",    fmt(QStringLiteral("点面副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointPlane); });
             target->addSeparator();
             // 6 种几何与姿态约束（与功能区“运动副与约束 -> 几何约束”严格对齐）
-            bindMenuAction(target, "Motion/joint_pointOnSurface.png", fmt(QStringLiteral("点在面上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnSurface); });
-            bindMenuAction(target, "Motion/joint_pointOnCurve.png",   fmt(QStringLiteral("点在线上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnCurve); });
-            bindMenuAction(target, "Motion/joint_curveOnCurve.png",   fmt(QStringLiteral("线在线上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::CurveOnCurve); });
-            bindMenuAction(target, "Motion/joint_parallel.png",       fmt(QStringLiteral("平行约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Parallel); });
-            bindMenuAction(target, "Motion/joint_perpendicular.png",  fmt(QStringLiteral("垂直约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Perpendicular); });
-            bindMenuAction(target, "Motion/joint_direction.png",      fmt(QStringLiteral("方向约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Direction); });
+            bindMenuAction(target, "Motion/joint_pointOnSurface.svg", fmt(QStringLiteral("点在面上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnSurface); });
+            bindMenuAction(target, "Motion/joint_pointOnCurve.svg",   fmt(QStringLiteral("点在线上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnCurve); });
+            bindMenuAction(target, "Motion/joint_curveOnCurve.svg",   fmt(QStringLiteral("线在线上副")), [hub] { hub->openNewJoint(MxFunctions::JointType::CurveOnCurve); });
+            bindMenuAction(target, "Motion/joint_parallel.svg",       fmt(QStringLiteral("平行约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Parallel); });
+            bindMenuAction(target, "Motion/joint_perpendicular.svg",  fmt(QStringLiteral("垂直约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Perpendicular); });
+            bindMenuAction(target, "Motion/joint_direction.svg",      fmt(QStringLiteral("方向约束")),   [hub] { hub->openNewJoint(MxFunctions::JointType::Direction); });
         }
 
         static void appendAllCouplingActions(QMenu* target, bool withNewPrefix)
@@ -3773,9 +3850,9 @@ namespace MxMotionExt
             const auto fmt = [withNewPrefix](const QString& base) {
                 return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
             };
-            bindMenuAction(target, "Motion/coupling_gear.png",     fmt(QStringLiteral("齿轮副")),     [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); });
-            bindMenuAction(target, "Motion/coupling_gearRack.png", fmt(QStringLiteral("齿轮齿条副")), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); });
-            bindMenuAction(target, "Motion/coupling_cable.png",    fmt(QStringLiteral("线缆副")),     [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); });
+            bindMenuAction(target, "Motion/coupling_gear.svg",     fmt(QStringLiteral("齿轮副")),     [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); });
+            bindMenuAction(target, "Motion/coupling_gearRack.svg", fmt(QStringLiteral("齿轮齿条副")), [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); });
+            bindMenuAction(target, "Motion/coupling_cable.svg",    fmt(QStringLiteral("线缆副")),     [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); });
         }
 
         static void appendAllDriveActions(QMenu* target, bool includeJointDrives, bool withNewPrefix)
@@ -3786,15 +3863,15 @@ namespace MxMotionExt
             };
             if (includeJointDrives)
             {
-                bindMenuAction(target, "Motion/drive.png",           fmt(QStringLiteral("关节位置驱动")),   [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Position); });
-                bindMenuAction(target, "Motion/sensor_velocity.png", fmt(QStringLiteral("关节速度驱动")),   [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); });
-                bindMenuAction(target, "Motion/force_torque.png",    fmt(QStringLiteral("关节力/力矩驱动")), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Force); });
+                bindMenuAction(target, "Motion/drive.png",              fmt(QStringLiteral("关节位置驱动")),   [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Position); });
+                bindMenuAction(target, "Motion/sensor_velocity.png",    fmt(QStringLiteral("关节速度驱动")),   [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); });
+                bindMenuAction(target, "Motion/load_vector_torque.svg", fmt(QStringLiteral("关节力/力矩驱动")), [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Force); });
                 target->addSeparator();
             }
             const QString bodyPrefix = includeJointDrives ? QStringLiteral("运动体") : QString();
-            bindMenuAction(target, "Motion/joint_prismatic.png", fmt(bodyPrefix + QStringLiteral("平移位移驱动")),     [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); });
+            bindMenuAction(target, "Motion/joint_prismatic.svg", fmt(bodyPrefix + QStringLiteral("平移位移驱动")),     [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); });
             bindMenuAction(target, "Motion/direction.png",       fmt(bodyPrefix + QStringLiteral("线速度驱动")),       [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearSpeed")); });
-            bindMenuAction(target, "Motion/joint_revolute.png",  fmt(bodyPrefix + QStringLiteral("转角驱动")),         [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); });
+            bindMenuAction(target, "Motion/joint_revolute.svg",  fmt(bodyPrefix + QStringLiteral("转角驱动")),         [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); });
             bindMenuAction(target, "Motion/rotaryJoint.png",     fmt(bodyPrefix + QStringLiteral("角速度驱动")),       [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationSpeed")); });
             bindMenuAction(target, "Motion/parallel.png",        fmt(bodyPrefix + QStringLiteral("六自由度位姿驱动")), [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("Pose")); });
         }
@@ -3805,9 +3882,9 @@ namespace MxMotionExt
             const auto fmt = [withNewPrefix](const QString& base) {
                 return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
             };
-            bindMenuAction(target, "Motion/force_spring.png",  fmt(QStringLiteral("体点弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); });
-            bindMenuAction(target, "Motion/tcSpring.png",      fmt(QStringLiteral("拉压弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::Translational); });
-            bindMenuAction(target, "Motion/torsionSpring.png", fmt(QStringLiteral("扭转弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); });
+            bindMenuAction(target, "Motion/conn_spring_point.svg",   fmt(QStringLiteral("体点弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); });
+            bindMenuAction(target, "Motion/conn_spring_axial.svg",   fmt(QStringLiteral("拉压弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::Translational); });
+            bindMenuAction(target, "Motion/conn_spring_torsion.svg", fmt(QStringLiteral("扭转弹簧")), [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); });
         }
 
         static void appendAllForceAndConnActions(QMenu* target, bool withNewPrefix, bool includeSpringsAndContact)
@@ -3822,22 +3899,22 @@ namespace MxMotionExt
                 target->addSeparator();
             }
             // 6 种加载力/力矩（矢量力、矢量力矩、三点力、三点力矩、标量力、标量力矩）
-            bindMenuAction(target, "Motion/force_vector.png",     fmt(QStringLiteral("矢量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
-            bindMenuAction(target, "Motion/force_torque.png",     fmt(QStringLiteral("矢量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); });
-            bindMenuAction(target, "Motion/force_tri.png",        fmt(QStringLiteral("三点力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriForce); });
-            bindMenuAction(target, "Motion/force_tri_torque.png", fmt(QStringLiteral("三点力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriTorque); });
-            bindMenuAction(target, "Motion/force.png",            fmt(QStringLiteral("标量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarForce); });
-            bindMenuAction(target, "Motion/moment.png",           fmt(QStringLiteral("标量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarTorque); });
+            bindMenuAction(target, "Motion/load_vector_force.svg",  fmt(QStringLiteral("矢量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
+            bindMenuAction(target, "Motion/load_vector_torque.svg", fmt(QStringLiteral("矢量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); });
+            bindMenuAction(target, "Motion/load_tri_force.svg",     fmt(QStringLiteral("三点力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriForce); });
+            bindMenuAction(target, "Motion/load_tri_torque.svg",    fmt(QStringLiteral("三点力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriTorque); });
+            bindMenuAction(target, "Motion/load_scalar_force.svg",  fmt(QStringLiteral("标量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarForce); });
+            bindMenuAction(target, "Motion/load_scalar_torque.svg", fmt(QStringLiteral("标量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarTorque); });
             target->addSeparator();
             // 柔性衬套与单边连接力元
-            bindMenuAction(target, "Motion/bush.png",           fmt(QStringLiteral("衬套力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); });
-            bindMenuAction(target, "Motion/force_uni.png",      fmt(QStringLiteral("单边止挡")), [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); });
-            bindMenuAction(target, "Motion/coupling_cable.png", fmt(QStringLiteral("只拉绳索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); });
+            bindMenuAction(target, "Motion/conn_bushing.svg",       fmt(QStringLiteral("衬套力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); });
+            bindMenuAction(target, "Motion/conn_soft_stop.svg",     fmt(QStringLiteral("单边止挡")), [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); });
+            bindMenuAction(target, "Motion/conn_tension_cable.svg", fmt(QStringLiteral("只拉绳索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); });
             if (includeSpringsAndContact)
             {
                 target->addSeparator();
-                bindMenuAction(target, "Motion/contact.png", fmt(QStringLiteral("接触力")), [hub] { hub->openNewContact(); });
-                bindMenuAction(target, "Motion/contact.png", QStringLiteral("批量创建接触…"), [hub] { hub->openBatchContactPanel(); });
+                bindMenuAction(target, "Motion/load_contact.svg",       fmt(QStringLiteral("接触力")), [hub] { hub->openNewContact(); });
+                bindMenuAction(target, "Motion/load_contact_batch.svg", QStringLiteral("批量创建接触…"), [hub] { hub->openBatchContactPanel(); });
             }
         }
 
@@ -4586,6 +4663,8 @@ namespace MxMotionExt
                                  &QAction::triggered, this, [hub] { hub->importMotionResultInteractive(); });
                 QObject::connect(impMenu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("外部模态中性文件 (*.mnf)…")),
                                  &QAction::triggered, this, [hub] { hub->importMnf(); });
+                QObject::connect(impMenu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("有限元柔性体网格 (*.inp / *.cdb / *.bdf)…")),
+                                 &QAction::triggered, this, [hub] { hub->openNativeLoadExportPanel(-1); });
             }
             if (QMenu* expMenu = ribbonHost->fileExportMenu())
             {
@@ -4606,6 +4685,8 @@ namespace MxMotionExt
                                  &QAction::triggered, this, [hub] { hub->exportMotionResultInteractive(); });
                 QObject::connect(expMenu->addAction(iconRes("BrowserTree/motion_solveParentItem.png"), QStringLiteral("特征载荷工况…")),
                                  &QAction::triggered, this, [hub] { hub->openNativeLoadExportPanel(); });
+                QObject::connect(expMenu->addAction(iconRes("Motion/aircraftReport.png"), QStringLiteral("后处理分析报告 (*.pdf / *.html)…")),
+                                 &QAction::triggered, this, [hub] { hub->exportAnalysisReportInteractive(); });
             }
 
             // 主页 -> 文件组：隐藏隐式后处理/计算模型/网格模型按钮，紧随几何模型后并排放置运动数据导入导出
@@ -4769,42 +4850,48 @@ namespace MxMotionExt
                             {"MNF 生成向导", "模态参与度", "有效模态质量", "预应力模态"});
             addPlannedGroup(QStringLiteral("柔性体"), QStringLiteral("柔性单元"), "Motion/beam.png",
                             {"ANCF 梁", "应力恢复"});
-            addPlannedGroup(QStringLiteral("柔性体"), QStringLiteral("有限元模型与结果接口"), "Motion/mnf.png",
-                            {"Abaqus 接口", "ANSYS 接口", "Nastran 模型接口"});
+            if (auto* grpFeaIo = ribbonHost->addGroup(QStringLiteral("柔性体"), QStringLiteral("有限元模型与结果接口")))
+            {
+                addBtn(grpFeaIo, QStringLiteral("MxSim 接口"), "Motion/fea_mxsim.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("MxSim")); }, 0, 0, true);
+                addBtn(grpFeaIo, QStringLiteral("Abaqus 接口"), "Motion/fea_abaqus.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("Abaqus")); }, 0, 1, true);
+                addBtn(grpFeaIo, QStringLiteral("ANSYS 接口"), "Motion/fea_ansys.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("ANSYS")); }, 0, 2, true);
+                addBtn(grpFeaIo, QStringLiteral("Nastran 模型接口"), "Motion/fea_nastran.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("Nastran")); }, 0, 3, true);
+                grpFeaIo->updateLayout();
+            }
 
             // 4) 运动副与约束页
             ribbonHost->createRibbonPage(QStringLiteral("运动副与约束"));
             if (auto* grpJoints = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("基本运动副")))
             {
-                addBtn(grpJoints, QStringLiteral("旋转副"), "Motion/joint_revolute.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); }, 0, 0, true);
-                addBtn(grpJoints, QStringLiteral("移动副"), "Motion/joint_prismatic.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); }, 0, 1, true);
-                addBtn(grpJoints, QStringLiteral("柱面副"), "Motion/joint_cylindrical.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); }, 0, 2, true);
-                addBtn(grpJoints, QStringLiteral("球面副"), "Motion/joint_spherical.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); }, 0, 3, true);
+                addBtn(grpJoints, QStringLiteral("旋转副"), "Motion/joint_revolute.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); }, 0, 0, true);
+                addBtn(grpJoints, QStringLiteral("移动副"), "Motion/joint_prismatic.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); }, 0, 1, true);
+                addBtn(grpJoints, QStringLiteral("柱面副"), "Motion/joint_cylindrical.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Cylindrical); }, 0, 2, true);
+                addBtn(grpJoints, QStringLiteral("球面副"), "Motion/joint_spherical.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Spherical); }, 0, 3, true);
 
-                addBtn(grpJoints, QStringLiteral("固定副"), "Motion/joint_fixed.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); }, 0, 4, false);
-                addBtn(grpJoints, QStringLiteral("万向节"), "Motion/joint_universal.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); }, 1, 4, false);
-                addBtn(grpJoints, QStringLiteral("恒速副"), "Motion/joint_cv.png", [hub] { hub->openNewJoint(MxFunctions::JointType::ConstantVelocity); }, 0, 5, false);
-                addBtn(grpJoints, QStringLiteral("螺纹副"), "Motion/joint_screw.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Screw); }, 1, 5, false);
-                addBtn(grpJoints, QStringLiteral("平面副"), "Motion/joint_planar.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Planar); }, 0, 6, false);
-                addBtn(grpJoints, QStringLiteral("点线副"), "Motion/joint_pointLine.png", [hub] { hub->openNewJoint(MxFunctions::JointType::PointLine); }, 1, 6, false);
-                addBtn(grpJoints, QStringLiteral("点面副"), "Motion/joint_pointPlane.png", [hub] { hub->openNewJoint(MxFunctions::JointType::PointPlane); }, 0, 7, false);
+                addBtn(grpJoints, QStringLiteral("固定副"), "Motion/joint_fixed.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Fixed); }, 0, 4, false);
+                addBtn(grpJoints, QStringLiteral("万向节"), "Motion/joint_universal.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Universal); }, 1, 4, false);
+                addBtn(grpJoints, QStringLiteral("恒速副"), "Motion/joint_cv.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::ConstantVelocity); }, 0, 5, false);
+                addBtn(grpJoints, QStringLiteral("螺纹副"), "Motion/joint_screw.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Screw); }, 1, 5, false);
+                addBtn(grpJoints, QStringLiteral("平面副"), "Motion/joint_planar.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Planar); }, 0, 6, false);
+                addBtn(grpJoints, QStringLiteral("点线副"), "Motion/joint_pointLine.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::PointLine); }, 1, 6, false);
+                addBtn(grpJoints, QStringLiteral("点面副"), "Motion/joint_pointPlane.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::PointPlane); }, 0, 7, false);
                 grpJoints->updateLayout();
             }
             if (auto* grpGeoC = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("几何约束")))
             {
-                addBtn(grpGeoC, QStringLiteral("点在面上副"), "Motion/joint_pointOnSurface.png", [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnSurface); }, 0, 0, false);
-                addBtn(grpGeoC, QStringLiteral("点在线上副"), "Motion/joint_pointOnCurve.png", [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnCurve); }, 1, 0, false);
-                addBtn(grpGeoC, QStringLiteral("线在线上副"), "Motion/joint_curveOnCurve.png", [hub] { hub->openNewJoint(MxFunctions::JointType::CurveOnCurve); }, 0, 1, false);
-                addBtn(grpGeoC, QStringLiteral("平行约束"), "Motion/joint_parallel.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Parallel); }, 1, 1, false);
-                addBtn(grpGeoC, QStringLiteral("垂直约束"), "Motion/joint_perpendicular.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Perpendicular); }, 0, 2, false);
-                addBtn(grpGeoC, QStringLiteral("方向约束"), "Motion/joint_direction.png", [hub] { hub->openNewJoint(MxFunctions::JointType::Direction); }, 1, 2, false);
+                addBtn(grpGeoC, QStringLiteral("点在面上副"), "Motion/joint_pointOnSurface.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnSurface); }, 0, 0, false);
+                addBtn(grpGeoC, QStringLiteral("点在线上副"), "Motion/joint_pointOnCurve.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::PointOnCurve); }, 1, 0, false);
+                addBtn(grpGeoC, QStringLiteral("线在线上副"), "Motion/joint_curveOnCurve.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::CurveOnCurve); }, 0, 1, false);
+                addBtn(grpGeoC, QStringLiteral("平行约束"), "Motion/joint_parallel.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Parallel); }, 1, 1, false);
+                addBtn(grpGeoC, QStringLiteral("垂直约束"), "Motion/joint_perpendicular.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Perpendicular); }, 0, 2, false);
+                addBtn(grpGeoC, QStringLiteral("方向约束"), "Motion/joint_direction.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Direction); }, 1, 2, false);
                 grpGeoC->updateLayout();
             }
             if (auto* grpCpl = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("耦合副")))
             {
-                addBtn(grpCpl, QStringLiteral("齿轮副"), "Motion/coupling_gear.png", [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); }, 0, 0, true);
-                addBtn(grpCpl, QStringLiteral("齿轮齿条副"), "Motion/coupling_gearRack.png", [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); }, 0, 1, true);
-                addBtn(grpCpl, QStringLiteral("线缆副"), "Motion/coupling_cable.png", [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); }, 0, 2, true);
+                addBtn(grpCpl, QStringLiteral("齿轮副"), "Motion/coupling_gear.svg", [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Gear); }, 0, 0, true);
+                addBtn(grpCpl, QStringLiteral("齿轮齿条副"), "Motion/coupling_gearRack.svg", [hub] { hub->openNewCoupling(MxFunctions::CouplingType::GearRack); }, 0, 1, true);
+                addBtn(grpCpl, QStringLiteral("线缆副"), "Motion/coupling_cable.svg", [hub] { hub->openNewCoupling(MxFunctions::CouplingType::Cable); }, 0, 2, true);
                 addPlannedBtn(grpCpl, QStringLiteral("凸轮副"), "Motion/coupling_cam.svg", 0, 3, true);
                 grpCpl->updateLayout();
             }
@@ -4815,15 +4902,15 @@ namespace MxMotionExt
             {
                 addBtn(grpJDrv, QStringLiteral("位置驱动"), "Motion/drive.png", [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Position); }, 0, 0, true);
                 addBtn(grpJDrv, QStringLiteral("速度驱动"), "Motion/sensor_velocity.png", [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Velocity); }, 0, 1, true);
-                addBtn(grpJDrv, QStringLiteral("力/力矩驱动"), "Motion/force_torque.png", [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Force); }, 0, 2, true);
+                addBtn(grpJDrv, QStringLiteral("力/力矩驱动"), "Motion/load_vector_torque.svg", [hub] { hub->openNewDrive(MxFunctions::DriveTargetType::Joint, MechMotionData::DriveControlMode::Force); }, 0, 2, true);
                 addPlannedBtn(grpJDrv, QStringLiteral("加速度驱动"), "Motion/sensor_acceleration.png", 0, 3, true);
                 grpJDrv->updateLayout();
             }
             if (auto* grpBDrv = ribbonHost->addGroup(QStringLiteral("驱动"), QStringLiteral("运动体驱动")))
             {
-                addBtn(grpBDrv, QStringLiteral("平移位移"), "Motion/joint_prismatic.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); }, 0, 0, false);
+                addBtn(grpBDrv, QStringLiteral("平移位移"), "Motion/joint_prismatic.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearPosition")); }, 0, 0, false);
                 addBtn(grpBDrv, QStringLiteral("线速度"), "Motion/direction.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("LinearSpeed")); }, 1, 0, false);
-                addBtn(grpBDrv, QStringLiteral("转角"), "Motion/joint_revolute.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); }, 0, 1, false);
+                addBtn(grpBDrv, QStringLiteral("转角"), "Motion/joint_revolute.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationAngle")); }, 0, 1, false);
                 addBtn(grpBDrv, QStringLiteral("角速度"), "Motion/rotaryJoint.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("RotationSpeed")); }, 1, 1, false);
                 addBtn(grpBDrv, QStringLiteral("六自由度位姿"), "Motion/parallel.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("bodyDrives"), QStringLiteral("Pose")); }, 0, 2, true);
                 grpBDrv->updateLayout();
@@ -4833,34 +4920,34 @@ namespace MxMotionExt
             ribbonHost->createRibbonPage(QStringLiteral("连接与力元"));
             if (auto* grpSpr = ribbonHost->addGroup(QStringLiteral("连接与力元"), QStringLiteral("柔性连接")))
             {
-                addBtn(grpSpr, QStringLiteral("体点弹簧"), "Motion/force_spring.png", [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); }, 0, 0, false);
-                addBtn(grpSpr, QStringLiteral("拉压弹簧"), "Motion/tcSpring.png", [hub] { hub->openNewSpring(MechMotionData::SpringType::Translational); }, 1, 0, false);
-                addBtn(grpSpr, QStringLiteral("扭转弹簧"), "Motion/torsionSpring.png", [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); }, 0, 1, false);
-                addBtn(grpSpr, QStringLiteral("衬套"), "Motion/bush.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); }, 1, 1, false);
-                addBtn(grpSpr, QStringLiteral("止挡"), "Motion/force_uni.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); }, 0, 2, false);
-                addBtn(grpSpr, QStringLiteral("只拉绳索"), "Motion/coupling_cable.png", [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); }, 1, 2, false);
-                addPlannedBtn(grpSpr, QStringLiteral("梁单元"), "Motion/beam.png", 0, 3, false);
-                addPlannedBtn(grpSpr, QStringLiteral("轴承"), "Motion/axletree.png", 1, 3, false);
+                addBtn(grpSpr, QStringLiteral("体点弹簧"), "Motion/conn_spring_point.svg", [hub] { hub->openNewSpring(MechMotionData::SpringType::BodyPoint); }, 0, 0, false);
+                addBtn(grpSpr, QStringLiteral("拉压弹簧"), "Motion/conn_spring_axial.svg", [hub] { hub->openNewSpring(MechMotionData::SpringType::Translational); }, 1, 0, false);
+                addBtn(grpSpr, QStringLiteral("扭转弹簧"), "Motion/conn_spring_torsion.svg", [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); }, 0, 1, false);
+                addBtn(grpSpr, QStringLiteral("衬套"), "Motion/conn_bushing.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); }, 1, 1, false);
+                addBtn(grpSpr, QStringLiteral("止挡"), "Motion/conn_soft_stop.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); }, 0, 2, false);
+                addBtn(grpSpr, QStringLiteral("只拉绳索"), "Motion/conn_tension_cable.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); }, 1, 2, false);
+                addPlannedBtn(grpSpr, QStringLiteral("梁单元"), "Motion/conn_beam.svg", 0, 3, false);
+                addPlannedBtn(grpSpr, QStringLiteral("轴承"), "Motion/conn_bearing.svg", 1, 3, false);
                 grpSpr->updateLayout();
             }
             if (auto* grpLoads = ribbonHost->addGroup(QStringLiteral("连接与力元"), QStringLiteral("加载力")))
             {
-                addBtn(grpLoads, QStringLiteral("矢量力"), "Motion/force_vector.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); }, 0, 0, false);
-                addBtn(grpLoads, QStringLiteral("矢量力矩"), "Motion/force_torque.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); }, 0, 1, false);
-                addBtn(grpLoads, QStringLiteral("三点力"), "Motion/force_tri.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriForce); }, 0, 2, false);
-                addBtn(grpLoads, QStringLiteral("三点力矩"), "Motion/force_tri_torque.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriTorque); }, 0, 3, false);
-                addBtn(grpLoads, QStringLiteral("标量力"), "Motion/force.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarForce); }, 0, 4, false);
-                addBtn(grpLoads, QStringLiteral("标量力矩"), "Motion/moment.png", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarTorque); }, 0, 5, false);
-                addBtn(grpLoads, QStringLiteral("接触力"), "Motion/contact.png", [hub] { hub->openNewContact(); }, 0, 6, false);
-                addBtn(grpLoads, QStringLiteral("批量创建接触"), "Motion/contact.png", [hub] { hub->openBatchContactPanel(); }, 0, 7, false);
+                addBtn(grpLoads, QStringLiteral("矢量力"), "Motion/load_vector_force.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); }, 0, 0, false);
+                addBtn(grpLoads, QStringLiteral("矢量力矩"), "Motion/load_vector_torque.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); }, 0, 1, false);
+                addBtn(grpLoads, QStringLiteral("三点力"), "Motion/load_tri_force.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriForce); }, 0, 2, false);
+                addBtn(grpLoads, QStringLiteral("三点力矩"), "Motion/load_tri_torque.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::TriTorque); }, 0, 3, false);
+                addBtn(grpLoads, QStringLiteral("标量力"), "Motion/load_scalar_force.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarForce); }, 0, 4, false);
+                addBtn(grpLoads, QStringLiteral("标量力矩"), "Motion/load_scalar_torque.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::ScalarTorque); }, 0, 5, false);
+                addBtn(grpLoads, QStringLiteral("接触力"), "Motion/load_contact.svg", [hub] { hub->openNewContact(); }, 0, 6, false);
+                addBtn(grpLoads, QStringLiteral("批量创建接触"), "Motion/load_contact_batch.svg", [hub] { hub->openBatchContactPanel(); }, 0, 7, false);
 
-                addPlannedBtn(grpLoads, QStringLiteral("重力"), "Motion/force_gravity.png", 1, 0, false);
-                addPlannedBtn(grpLoads, QStringLiteral("力场"), "Motion/force_field.png", 1, 1, false);
-                addPlannedBtn(grpLoads, QStringLiteral("一般作用力"), "Motion/force_general.png", 1, 2, false);
-                addPlannedBtn(grpLoads, QStringLiteral("线性弹簧阻尼"), "Motion/force_spring.png", 1, 3, false);
-                addPlannedBtn(grpLoads, QStringLiteral("轮胎力"), "Motion/force_tire.png", 1, 4, false);
-                addPlannedBtn(grpLoads, QStringLiteral("电磁力"), "Motion/electromagnetism.png", 1, 5, false);
-                addPlannedBtn(grpLoads, QStringLiteral("自定义力"), "Motion/custom.png", 1, 6, false);
+                addPlannedBtn(grpLoads, QStringLiteral("重力"), "Motion/load_gravity.svg", 1, 0, false);
+                addPlannedBtn(grpLoads, QStringLiteral("力场"), "Motion/load_field.svg", 1, 1, false);
+                addPlannedBtn(grpLoads, QStringLiteral("一般作用力"), "Motion/load_general.svg", 1, 2, false);
+                addPlannedBtn(grpLoads, QStringLiteral("线性弹簧阻尼"), "Motion/load_spring_damper.svg", 1, 3, false);
+                addPlannedBtn(grpLoads, QStringLiteral("轮胎力"), "Motion/load_tire.svg", 1, 4, false);
+                addPlannedBtn(grpLoads, QStringLiteral("电磁力"), "Motion/load_electromagnetic.svg", 1, 5, false);
+                addPlannedBtn(grpLoads, QStringLiteral("自定义力"), "Motion/load_custom.svg", 1, 6, false);
                 grpLoads->updateLayout();
             }
 
@@ -4966,18 +5053,19 @@ namespace MxMotionExt
             }
             if (auto* grpDiag = ribbonHost->addGroup(QStringLiteral("求解"), QStringLiteral("工况与检查")))
             {
-                addBtn(grpDiag, QStringLiteral("约束自由度诊断"), "Motion/joint_fixed.png", [solver, mainWindow] { solver->showDiagnosticsDialog(mainWindow, -1, QStringLiteral("约束与自由度")); }, 0, 0, true);
+                addBtn(grpDiag, QStringLiteral("约束自由度诊断"), "Motion/joint_fixed.svg", [solver, mainWindow] { solver->showDiagnosticsDialog(mainWindow, -1, QStringLiteral("约束与自由度")); }, 0, 0, true);
                 addBtn(grpDiag, QStringLiteral("全模型检查"), "Motion/mp_circuit_check.svg", [solver, mainWindow] { solver->showDiagnosticsDialog(mainWindow, -1, QString()); }, 0, 1, true);
-                addPlannedBtn(grpDiag, QStringLiteral("工况库"), "Motion/concurrent.png", 0, 2, false);
-                addPlannedBtn(grpDiag, QStringLiteral("模板向导"), "Motion/aircraftReport.png", 1, 2, false);
+                addBtn(grpDiag, QStringLiteral("工况库"), "Motion/concurrent.png", [hub] { hub->openBatchScenarioPanel(0); }, 0, 2, false);
+                addBtn(grpDiag, QStringLiteral("模板向导"), "Motion/aircraftReport.png", [hub] { hub->openTemplateLibraryPanel(0); }, 1, 2, false);
                 grpDiag->updateLayout();
             }
             if (auto* grpSolveTools = ribbonHost->addGroup(QStringLiteral("求解"), QStringLiteral("分析工具")))
             {
-                addBtn(grpSolveTools, QStringLiteral("准静态分析"), "Motion/solve.png", [hub] { hub->openQuasiStaticScenario(); }, 0, 0, true);
-                addBtn(grpSolveTools, QStringLiteral("线性化"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openLinearizationPanel(); }, 0, 1, true);
-                addPlannedBtn(grpSolveTools, QStringLiteral("线性动力学"), "Motion/solve.png", 0, 2, false);
-                addBtn(grpSolveTools, QStringLiteral("频率响应"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openLinearizationPanel(); }, 1, 2, false);
+                addBtn(grpSolveTools, QStringLiteral("运动学分析"), "Motion/solve_kinematic.svg", [hub] { hub->openKinematicScenario(); }, 0, 0, true);
+                addBtn(grpSolveTools, QStringLiteral("准静态分析"), "Motion/solve.png", [hub] { hub->openQuasiStaticScenario(); }, 0, 1, true);
+                addBtn(grpSolveTools, QStringLiteral("线性化"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openLinearizationPanel(); }, 0, 2, true);
+                addPlannedBtn(grpSolveTools, QStringLiteral("线性动力学"), "Motion/solve.png", 0, 3, false);
+                addBtn(grpSolveTools, QStringLiteral("频率响应"), "Motion/solve_frf.svg", [hub] { hub->openLinearizationPanel(); }, 1, 3, false);
                 grpSolveTools->updateLayout();
             }
 
@@ -4987,14 +5075,14 @@ namespace MxMotionExt
             {
                 addBtn(grpRes, QStringLiteral("动画与柔性云图"), "post/animation.png", [hub] { hub->openAnimation(); }, 0, 0, true);
                 addBtn(grpRes, QStringLiteral("结果曲线"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openCurvePanel(); }, 0, 1, true);
-                addBtn(grpRes, QStringLiteral("导出动画"), "post/animation.png", [hub] { hub->exportAnimationInteractive(); }, 0, 2, true);
+                addBtn(grpRes, QStringLiteral("导出动画"), "Motion/export_video.svg", [hub] { hub->exportAnimationInteractive(); }, 0, 2, true);
                 addBtn(grpRes, QStringLiteral("导出图片"), "post/kuaisujieping.png", [hub] { hub->exportViewportImageInteractive(); }, 0, 3, true);
                 grpRes->updateLayout();
             }
             if (auto* grpExp = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("载荷传递与数据导出")))
             {
                 addBtn(grpExp, QStringLiteral("载荷与工况导出"), "Motion/mech_electro_export.png", [hub] { hub->openNativeLoadExportPanel(); }, 0, 0, true);
-                addBtn(grpExp, QStringLiteral("导入特征工况载荷"), "homepage/daoru3x.png", [hub] { hub->openLoadImportPanel(); }, 0, 1, true);
+                addBtn(grpExp, QStringLiteral("MxSim 载荷导出"), "Motion/fea_mxsim.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("MxSim")); }, 0, 1, true);
                 grpExp->updateLayout();
             }
             if (auto* grpResAna = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("结果分析")))
@@ -5003,12 +5091,17 @@ namespace MxMotionExt
                 addBtn(grpResAna, QStringLiteral("干涉与间隙检查"), "Motion/sensor_distance.png", [hub] { hub->openClearancePanel(); }, 0, 1, true);
                 addPlannedBtn(grpResAna, QStringLiteral("速度云图"), "BrowserTree/motion_curveChildItem.png", 0, 2, false);
                 addPlannedBtn(grpResAna, QStringLiteral("加速度云图"), "BrowserTree/motion_curveChildItem.png", 1, 2, false);
-                addPlannedBtn(grpResAna, QStringLiteral("多工况对比"), "BrowserTree/motion_curveChildItem.png", 0, 3, false);
-                addPlannedBtn(grpResAna, QStringLiteral("频谱分析"), "BrowserTree/motion_curveChildItem.png", 1, 3, false);
+                addBtn(grpResAna, QStringLiteral("多工况对比"), "Motion/post_multi_compare.svg", [hub] { hub->openBatchScenarioPanel(1); }, 0, 3, false);
+                addBtn(grpResAna, QStringLiteral("频谱分析"), "Motion/post_fft_spectrum.svg", [hub] { hub->openCurveSpectrumAnalysis(); }, 1, 3, false);
                 grpResAna->updateLayout();
             }
-            addPlannedGroup(QStringLiteral("运动结果"), QStringLiteral("交换与报告"), "Motion/aircraftReport.png",
-                            {"Excel 接口", "MATLAB 接口", "分析报告"});
+            if (auto* grpReportIo = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("交换与报告")))
+            {
+                addBtn(grpReportIo, QStringLiteral("Excel 接口"), "Motion/io_excel_csv.svg", [hub] { hub->openNativeLoadExportPanel(); }, 0, 0, false);
+                addBtn(grpReportIo, QStringLiteral("MATLAB 接口"), "Motion/electromechanicalCoupling.png", [hub] { hub->openElectroExport(-1); }, 1, 0, false);
+                addBtn(grpReportIo, QStringLiteral("分析报告"), "Motion/aircraftReport.png", [hub] { hub->exportAnalysisReportInteractive(); }, 0, 1, true);
+                grpReportIo->updateLayout();
+            }
 
             // 11) 航空页（原规划行业模块）
             addPlannedGroup(QStringLiteral("航空"), QStringLiteral("起落架"), "Motion/undercart.png",
@@ -5030,9 +5123,15 @@ namespace MxMotionExt
             addPlannedGroup(QStringLiteral("车辆"), QStringLiteral("整车分析"), "Motion/automobileReport.png",
                             {"平顺性", "操纵稳定性", "制动"});
 
-            // 13) 传动页（原规划行业模块；基础齿轮副/齿条副统一在“运动副与约束”页定义，避免跨页重复）
-            addPlannedGroup(QStringLiteral("传动"), QStringLiteral("传动建模"), "Motion/GearPair.png",
-                            {"齿轮传动模板", "带传动模板", "链传动模板"});
+            // 13) 传动页（精密齿轮/减速器参数化建模 + 原规划行业模块；基础齿轮副/齿条副统一在“运动副与约束”页定义，避免跨页重复）
+            ribbonHost->createRibbonPage(QStringLiteral("传动"));
+            if (auto* grpGearTpl = ribbonHost->addGroup(QStringLiteral("传动"), QStringLiteral("传动建模")))
+            {
+                addBtn(grpGearTpl, QStringLiteral("齿轮传动模板"), "Motion/coupling_gear.svg", [hub] { hub->openTemplateLibraryPanel(2); }, 0, 0, true);
+                addPlannedBtn(grpGearTpl, QStringLiteral("带传动模板"), "Motion/GearPair.png", 0, 1, false);
+                addPlannedBtn(grpGearTpl, QStringLiteral("链传动模板"), "Motion/GearPair.png", 1, 1, false);
+                grpGearTpl->updateLayout();
+            }
             addPlannedGroup(QStringLiteral("传动"), QStringLiteral("传动分析"), "Motion/GearPair.png",
                             {"传递误差", "传动载荷", "传动效率"});
 
@@ -5052,8 +5151,14 @@ namespace MxMotionExt
                 addPlannedBtn(grpVib, QStringLiteral("阶次分析"), "BrowserTree/motion_curveChildItem.png", 0, 2, false);
                 grpVib->updateLayout();
             }
-            addPlannedGroup(QStringLiteral("振动耐久"), QStringLiteral("耐久分析"), "Motion/aircraftReport.png",
-                            {"载荷谱", "应力时程", "疲劳分析", "试验数据关联"});
+            if (auto* grpDur = ribbonHost->addGroup(QStringLiteral("振动耐久"), QStringLiteral("耐久分析")))
+            {
+                addBtn(grpDur, QStringLiteral("试验数据关联"), "Motion/aircraftReport.png", [hub] { hub->openCurveTestCsvCompare(); }, 0, 0, true);
+                addPlannedBtn(grpDur, QStringLiteral("载荷谱"), "Motion/aircraftReport.png", 0, 1, false);
+                addPlannedBtn(grpDur, QStringLiteral("应力时程"), "Motion/aircraftReport.png", 1, 1, false);
+                addPlannedBtn(grpDur, QStringLiteral("疲劳分析"), "Motion/aircraftReport.png", 0, 2, false);
+                grpDur->updateLayout();
+            }
 
             // 16) 设计分析页（参数化设计变量、防死点与轨迹约束、DOE、灵敏度与非线性寻优）
             ribbonHost->createRibbonPage(QStringLiteral("设计分析"));
@@ -5073,13 +5178,28 @@ namespace MxMotionExt
             addPlannedGroup(QStringLiteral("设计分析"), QStringLiteral("不确定性"), "Motion/aircraftReport.png",
                             {"蒙特卡洛分析", "公差分析"});
 
-            // 17) 自动化页（原规划脚本与联合仿真模块）
-            addPlannedGroup(QStringLiteral("自动化"), QStringLiteral("脚本与宏"), "Motion/custom.png",
-                            {"脚本控制台", "宏录制", "宏回放"});
-            addPlannedGroup(QStringLiteral("自动化"), QStringLiteral("参数化"), "Motion/controlInput.png",
-                            {"参数表", "参数关联"});
-            addPlannedGroup(QStringLiteral("自动化"), QStringLiteral("批量工况"), "Motion/concurrent.png",
-                            {"批量求解", "任务队列", "并行运行"});
+            // 17) 自动化页（脚本控制台、全局参数表、批量工况求解与规划联合仿真模块）
+            ribbonHost->createRibbonPage(QStringLiteral("自动化"));
+            if (auto* grpAutoScript = ribbonHost->addGroup(QStringLiteral("自动化"), QStringLiteral("脚本与宏")))
+            {
+                addBtn(grpAutoScript, QStringLiteral("脚本控制台"), "Motion/custom.png", [hub] { hub->openScriptAutomationPanel(0); }, 0, 0, true);
+                addPlannedBtn(grpAutoScript, QStringLiteral("宏录制"), "Motion/custom.png", 0, 1, false);
+                addPlannedBtn(grpAutoScript, QStringLiteral("宏回放"), "Motion/custom.png", 1, 1, false);
+                grpAutoScript->updateLayout();
+            }
+            if (auto* grpAutoParam = ribbonHost->addGroup(QStringLiteral("自动化"), QStringLiteral("参数化")))
+            {
+                addBtn(grpAutoParam, QStringLiteral("参数表"), "Motion/controlInput.png", [hub] { hub->openScriptAutomationPanel(1); }, 0, 0, true);
+                addPlannedBtn(grpAutoParam, QStringLiteral("参数关联"), "Motion/controlInput.png", 0, 1, false);
+                grpAutoParam->updateLayout();
+            }
+            if (auto* grpAutoBatch = ribbonHost->addGroup(QStringLiteral("自动化"), QStringLiteral("批量工况")))
+            {
+                addBtn(grpAutoBatch, QStringLiteral("批量求解"), "Motion/concurrent.png", [hub] { hub->openBatchScenarioPanel(0); }, 0, 0, true);
+                addPlannedBtn(grpAutoBatch, QStringLiteral("任务队列"), "Motion/concurrent.png", 0, 1, false);
+                addPlannedBtn(grpAutoBatch, QStringLiteral("并行运行"), "Motion/concurrent.png", 1, 1, false);
+                grpAutoBatch->updateLayout();
+            }
             addPlannedGroup(QStringLiteral("自动化"), QStringLiteral("联合仿真接口"), "Motion/electromechanicalCoupling.png",
                             {"导入 FMU（ME）", "导出 FMU（CS）", "协同变量", "协同诊断"});
 

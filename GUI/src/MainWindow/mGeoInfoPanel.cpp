@@ -199,17 +199,8 @@ namespace MechMainWindow
 		diaphaneitySlider = new QSlider(Qt::Horizontal, this);
 		diaphaneitySpinBox = new QDoubleSpinBox(this);
 		colorBtn = new QPushButton(this);
-		propertieCombo = new QComboBox(this);
-		createProperty = new QToolButton(this);
-		createProperty->setIcon(QIcon(":/mMainWidgets/Icon/BrowserTree/jiemianshuxing.png"));
-		createProperty->setToolTip("新建截面属性");
-		connect(createProperty, &QToolButton::clicked, this, [this]() {
-			MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow("截面属性");
-			});
-
-		connect(propertieCombo, QOverload<int>::of(&QComboBox::activated), [this](int index) {
-			setPartsProperty(selPartIds);
-			});
+		propertieCombo = nullptr;
+		createProperty = nullptr;
 
 		diaphaneitySlider->setRange(0, 100);
 		diaphaneitySpinBox->setRange(0, 1.00);
@@ -236,9 +227,9 @@ namespace MechMainWindow
 		// 安装事件过滤器
 		diaphaneitySlider->installEventFilter(this);
 
-		propertyLayout = new QHBoxLayout(this);
+		propertyLayout = nullptr;
+		materialLine = nullptr;
 
-		materialLine = new QLineEdit(this);
 		childlenX = new QLineEdit(this);
 		childlenY = new QLineEdit(this);
 		childlenZ = new QLineEdit(this);
@@ -249,7 +240,6 @@ namespace MechMainWindow
 		childElementCount = new QLineEdit(this);
 		childNoteCount = new QLineEdit(this);
 
-		materialLine->setDisabled(true);
 		childlenX->setDisabled(true);
 		childlenY->setDisabled(true);
 		childlenZ->setDisabled(true);
@@ -266,8 +256,6 @@ namespace MechMainWindow
 		childNodeFold_1->addRow(new QLabel("可见"), visibleCombo);
 		childNodeFold_1->addRow(new QLabel("透明度"), diaphaneitySlider, diaphaneitySpinBox);
 		childNodeFold_1->addRow(new QLabel("颜色"), colorBtn);
-		childNodeFold_1->addRow(new QLabel("截面属性"), propertieCombo, createProperty);
-		childNodeFold_1->addRow(new QLabel("材料"), materialLine);
 
 		m_foldWidgets.append(childNodeFold_1);
 		_mainLayout->addWidget(childNodeFold_1);
@@ -437,36 +425,6 @@ namespace MechMainWindow
 		QPair<int, int> pElementNodes = getPartsElementNodeCount(aggregateIds);
 		childNoteCount->setText(MxFunctions::mNumberToString(pElementNodes.first));
 		childElementCount->setText(MxFunctions::mNumberToString(pElementNodes.second));
-
-
-		//截面属性
-		propertieCombo->clear();
-		propertieCombo->addItems(getCVM->getModelData()->getManager<mPropertyManager>(Physical_Property).getAllPropertyNames());
-		std::vector<QString> vecPropName = getPartsProperty(partIds);
-		if (vecPropName.size() == 1)
-		{
-			propertieCombo->setCurrentText(vecPropName[0]);
-		}
-		else
-		{
-			propertieCombo->setCurrentIndex(-1);
-		}
-
-		//材料
-		propMatMap.clear();
-		propMatMap = getPartsPropertyMat();
-
-		//if (propMatMap.isEmpty())
-		//	propMatMap = getPartsPropertyMat(partIds);
-
-	    //显示材料
-		QString matName = "";
-		for (auto name : propMatMap[propertieCombo->currentText()])
-		{
-			matName += name + ";";
-		}
-		matName.chop(1);
-		materialLine->setText(matName);
 	}
 
 //收集部件及其全部递归子节点；选中父节点时属性值汇总所有子节点
@@ -927,7 +885,7 @@ int mGeoInfoPanel::getPartsVisible(const std::vector<int> partIds)
 	//设置当所选部件的截面属性并显示截面属性对应的材料
 	void mGeoInfoPanel::setPartsProperty(const std::vector<int> ids)
 	{
-		if (propertieCombo->currentText().isEmpty() || getCVM == nullptr)
+		if (!propertieCombo || propertieCombo->currentText().isEmpty() || getCVM == nullptr)
 		{
 			return;
 		}
@@ -954,7 +912,10 @@ int mGeoInfoPanel::getPartsVisible(const std::vector<int> partIds)
 			matName += name + ";";
 		}
 		matName.chop(1);
-		materialLine->setText(matName);
+		if (materialLine)
+		{
+			materialLine->setText(matName);
+		}
 
 	}
 }

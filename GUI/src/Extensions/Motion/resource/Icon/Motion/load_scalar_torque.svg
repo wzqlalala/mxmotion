@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 标量力矩：两构件共轴成对作用力矩与反作用力矩 -->
+  <line x1="3" y1="16" x2="29" y2="16" stroke="#94A3B8" stroke-width="1.7" stroke-dasharray="2.2,1.6"/>
+  <ellipse cx="9.5" cy="16" rx="3.2" ry="7.5" fill="#3B82F6" stroke="#1E293B" stroke-width="1.6"/>
+  <ellipse cx="22.5" cy="16" rx="3.2" ry="7.5" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6"/>
+  <path d="M7 6.2 C10.5 3.5 14 5.5 14.5 9.8" fill="none" stroke="#EF4444" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="12.2,9 15,12.2 16.5,8.2" fill="#EF4444"/>
+  <path d="M25 25.8 C21.5 28.5 18 26.5 17.5 22.2" fill="none" stroke="#EF4444" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="19.8,23 17,19.8 15.5,23.8" fill="#EF4444"/>
+</svg>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 螺纹副：螺旋丝杠轴 + 蓝色螺母滑套 + 旋转推进耦合箭头 -->
+  <rect x="2.5" y="14.2" width="27" height="6" rx="2" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6"/>
+  <line x1="5.5" y1="20" x2="8" y2="14.4" stroke="#1E293B" stroke-width="1.35"/>
+  <line x1="9.5" y1="20" x2="12" y2="14.4" stroke="#1E293B" stroke-width="1.35"/>
+  <line x1="21" y1="20" x2="23.5" y2="14.4" stroke="#1E293B" stroke-width="1.35"/>
+  <line x1="25" y1="20" x2="27.5" y2="14.4" stroke="#1E293B" stroke-width="1.35"/>
+  <rect x="12" y="10.5" width="8.5" height="13.5" rx="1.8" fill="#3B82F6" stroke="#1E293B" stroke-width="1.7"/>
+  <rect x="13.5" y="12" width="5.5" height="3" rx="0.8" fill="#93C5FD"/>
+  <line x1="12" y1="5.8" x2="24.5" y2="5.8" stroke="#EF4444" stroke-width="1.9" stroke-linecap="round"/>
+  <polygon points="22.5,3.5 26.8,5.8 22.5,8.1" fill="#EF4444"/>
+  <path d="M5.5 25.5 C7.5 28.8 11.5 28.8 13.5 25.5" fill="none" stroke="#EF4444" stroke-width="1.8" stroke-linecap="round"/>
+  <polygon points="11.8,25.2 15.2,23.8 14.6,27.5" fill="#EF4444"/>
+</svg>

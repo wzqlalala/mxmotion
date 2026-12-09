@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 球面副：C形球窝座 + 蓝色球头连杆 + 多向球摆箭头 -->
+  <rect x="11" y="23.5" width="10" height="4.5" rx="1.2" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6"/>
+  <path d="M7.2 14.2 A9.2 9.2 0 1 0 24.8 14.2 L21.8 14.2 A6.2 6.2 0 1 1 10.2 14.2 Z"
+        fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6" stroke-linejoin="round"/>
+  <line x1="16" y1="14.5" x2="23.5" y2="5.2" stroke="#1E293B" stroke-width="4.2" stroke-linecap="round"/>
+  <line x1="16" y1="14.5" x2="23.5" y2="5.2" stroke="#93C5FD" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="16" cy="15.2" r="5.8" fill="#3B82F6" stroke="#1E293B" stroke-width="1.7"/>
+  <path d="M13.2 12.8 A3.5 3.5 0 0 1 17.5 11.5" fill="none" stroke="#DBEAFE" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M7.5 6.8 A11 11 0 0 1 18.5 3.2" fill="none" stroke="#EF4444" stroke-width="1.8" stroke-linecap="round"/>
+  <polygon points="8.8,8.8 5.4,8.2 7.2,4.8" fill="#EF4444"/>
+  <polygon points="17.6,1.2 21,3.5 17.2,5.1" fill="#EF4444"/>
+</svg>

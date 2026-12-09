@@ -500,7 +500,7 @@ public:
             number(object, "modalDampingRatio", where, 0.0);
         } else if (kind == "scenarios") {
             positive(object, "endTime", where); positive(object, "stepSize", where); vector(object, "gravity", where);
-            enumeration(object,"analysisType",{"Dynamic","Static","PreloadedDynamics","QuasiStatic"},where);
+            enumeration(object,"analysisType",{"Dynamic","Kinematic","Static","PreloadedDynamics","QuasiStatic"},where);
             for(const auto* key:{"staticMaxIterations","staticTolerance","staticConstraintTolerance","staticStepDamping"})positive(object,key,where);
             if(object.value("staticMaxIterations").toDouble(100)>1000||std::floor(object.value("staticMaxIterations").toDouble(100))!=object.value("staticMaxIterations").toDouble(100))
                 issue(where,QStringLiteral("staticMaxIterations 必须为 1…1000 的整数"));

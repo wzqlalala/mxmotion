@@ -299,12 +299,13 @@ namespace MechMainWindow
         pageLayout->addWidget(paramSection);
 
         ctx.chkAutoGenerate = new QCheckBox(QStringLiteral("直接生成静力工况"));
-        ctx.chkAutoGenerate->setToolTip(QStringLiteral(
-            "勾选后导出时直接在当前模型生成隐式静力工况，需先为每个勾选运动副拾取几何面"));
+        ctx.chkAutoGenerate->setChecked(false);
+        ctx.chkAutoGenerate->setVisible(false);
         pageLayout->addWidget(ctx.chkAutoGenerate);
 
         ctx.chkExportJson = new QCheckBox(QStringLiteral("同时导出工况 JSON"));
         ctx.chkExportJson->setChecked(true);
+        ctx.chkExportJson->setVisible(false);
         pageLayout->addWidget(ctx.chkExportJson);
 
         // 按钮文案随选择联动：只生成不导 JSON 时不再叫"导出 JSON"

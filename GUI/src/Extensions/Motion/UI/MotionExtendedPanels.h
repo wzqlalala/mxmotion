@@ -98,7 +98,7 @@ namespace MxMotionExt
         QPointer<QWidget> m_bodyContainer;
     };
 
-    // 原生多体结果与载荷工况（CSV / Nastran BDF / 连杆同步特征工况 JSON）导出面板
+    // 原生多体结果、主流有限元接口（Abaqus INP / ANSYS CDB / Nastran BDF）与特征载荷工况导出面板
     class MX_EXT_MOTION_EXPORT MotionNativeLoadExportPanel final : public MechMainWindow::mPanelBase
     {
         Q_OBJECT
@@ -106,7 +106,7 @@ namespace MxMotionExt
         explicit MotionNativeLoadExportPanel(QWidget* parent = nullptr);
         ~MotionNativeLoadExportPanel() override;
 
-        void openExportPanel(int scenarioId = -1);
+        void openExportPanel(int scenarioId = -1, const QString& preferredVendor = {});
         void uneditExportPanel();
 
     private:

@@ -56,6 +56,9 @@
 #include "mMotionOptimizationPanel.h"
 #include "mMotionRLPanel.h"
 #include "mMotionScenarioPanel.h"
+#include "mMotionBatchScenarioPanel.h"
+#include "mMotionTemplateLibraryPanel.h"
+#include "mMotionScriptAutomationPanel.h"
 #include "mMotionSensorPanel.h"
 #include "mMotionSpringPanel.h"
 #include "mMotionTransmissionPanel.h"
@@ -260,6 +263,9 @@ namespace MxMotionExt
         detach(m_extendedPanel.get());
         detach(m_fluidPanel.get());
         detach(m_nativeLoadExportPanel.get());
+        detach(m_batchScenarioPanel.get());
+        detach(m_templateLibraryPanel.get());
+        detach(m_scriptAutomationPanel.get());
     }
 
     void MotionPanelHub::uneditAll(bool clearPicked)
@@ -304,6 +310,9 @@ namespace MxMotionExt
         if (m_extendedPanel) m_extendedPanel->uneditExtendedPanel();
         if (m_fluidPanel) m_fluidPanel->uneditFluidPanel();
         if (m_nativeLoadExportPanel) m_nativeLoadExportPanel->uneditExportPanel();
+        if (m_batchScenarioPanel) m_batchScenarioPanel->setEditing(false);
+        if (m_templateLibraryPanel) m_templateLibraryPanel->uneditTemplatePanel();
+        if (m_scriptAutomationPanel) m_scriptAutomationPanel->uneditAutomationPanel();
 
         // 对齐原版 mInfoWindow::unEditInfoWindow(clearPicked)：退出多体面板时清理 "red"/"blue" 等额外部件高亮层
         if (clearPicked)
@@ -917,6 +926,20 @@ namespace MxMotionExt
         appendMotionEngineExtensions(p, QStringLiteral("scenarios"), id);
     }
 
+    void MotionPanelHub::openKinematicScenario(int scenarioId)
+    {
+        if (scenarioId < 0)
+            scenarioId = defaultScenarioId();
+        if (scenarioId < 0) {
+            openNewScenario();
+            scenarioId = m_lastScenarioId;
+        } else {
+            openEditScenario(scenarioId);
+        }
+        if (m_scenarioPanel && scenarioId >= 0)
+            m_scenarioPanel->setAnalysisType(QStringLiteral("Kinematic"));
+    }
+
     void MotionPanelHub::openQuasiStaticScenario(int scenarioId)
     {
         if (scenarioId < 0)
@@ -929,6 +952,30 @@ namespace MxMotionExt
         }
         if (m_scenarioPanel && scenarioId >= 0)
             m_scenarioPanel->setAnalysisType(QStringLiteral("QuasiStatic"));
+    }
+
+    void MotionPanelHub::openBatchScenarioPanel(int modePage)
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_batchScenarioPanel);
+        mountPanel(p);
+        p->openBatchPanel(modePage);
+    }
+
+    void MotionPanelHub::openTemplateLibraryPanel(int preferredTemplateIndex)
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_templateLibraryPanel);
+        mountPanel(p);
+        p->openTemplatePanel(preferredTemplateIndex);
+    }
+
+    void MotionPanelHub::openScriptAutomationPanel(int focusSection)
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_scriptAutomationPanel);
+        mountPanel(p);
+        p->openAutomationPanel(focusSection);
     }
 
     void MotionPanelHub::openLinearizationPanel(int scenarioId)
@@ -1006,6 +1053,27 @@ namespace MxMotionExt
             p->newMotionCurvePanel();
     }
 
+    void MotionPanelHub::openCurveSpectrumAnalysis(int scenarioId)
+    {
+        openCurvePanel(scenarioId);
+        if (m_curvePanel)
+            m_curvePanel->onPlotFftSpectrum();
+    }
+
+    void MotionPanelHub::openCurveTestCsvCompare(int scenarioId)
+    {
+        openCurvePanel(scenarioId);
+        if (m_curvePanel)
+            m_curvePanel->onImportTestCsvInteractive();
+    }
+
+    void MotionPanelHub::exportAnalysisReportInteractive(int scenarioId)
+    {
+        openCurvePanel(scenarioId);
+        if (m_curvePanel)
+            m_curvePanel->onExportAnalysisReportInteractive();
+    }
+
     void MotionPanelHub::exportViewportImageInteractive()
     {
         if (m_animationPanel && m_animationPanel->isEditing())
@@ -1042,13 +1110,13 @@ namespace MxMotionExt
         p->editLoadExportPanel(std::max(0, scenarioId));
     }
 
-    void MotionPanelHub::openNativeLoadExportPanel(int scenarioId)
+    void MotionPanelHub::openNativeLoadExportPanel(int scenarioId, const QString& preferredVendor)
     {
         if (scenarioId < 0)
             scenarioId = defaultScenarioId();
         if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
         auto* p = ensurePanelPtr(m_nativeLoadExportPanel);
-        p->openExportPanel(scenarioId);
+        p->openExportPanel(scenarioId, preferredVendor);
         mountPanel(p);
     }
 

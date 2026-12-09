@@ -4,6 +4,7 @@
 
 #include "MotionBaseCompat.h"
 #include "FlexStressRecovery.h"
+#include "MotionPostSignalAnalyzer.h"
 #include "mPanelBase.h"
 #include "mMotionCurveRequest.h"
 #include "mCalcLineEdit.h"
@@ -15,6 +16,7 @@
 #include <QSpinBox>
 #include <QCheckBox>
 #include <QListWidget>
+#include <QTableWidget>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QMetaType>
@@ -45,7 +47,7 @@ namespace MechMainWindow
         static constexpr int kVirtualGaugeSourceUiCode = -100;
 
         /**
-         * @brief 对标主流多体商软（ADAMS/RecurDyn/Ansys Motion）的结果曲线源大类
+         * @brief 按物理域聚合的多体结果曲线源大类
          * @details 按物理域聚合对象类型，并按当前模型/方案结果动态过滤空大类；
          *          各对象条目仍保留精确的底层 CurveSourceType，100% 兼容已有 JSON/MXMRES。
          */
@@ -87,6 +89,25 @@ namespace MechMainWindow
             QSize pixelSize = QSize(1800, 1080),
             QString* outError = nullptr) const;
         void onExportCurveImage();
+
+        QVector<MxMotionExt::CurveStatisticalSummary> currentVisibleStatistics() const;
+        bool plotActiveCurveFftSpectrum(
+            int visibleCurveIndex = -1,
+            MxMotionExt::FftVibroAcousticResult* outResult = nullptr,
+            QString* outError = nullptr);
+        bool importTestCsvAndOverlay(
+            const QString& csvFilePath,
+            int visibleCurveIndex = -1,
+            int valueColumnIndex = 1,
+            MxMotionExt::TestDataComparisonResult* outResult = nullptr,
+            QString* outError = nullptr);
+        bool exportScenarioAnalysisReport(
+            const QString& reportFilePath,
+            QString* outError = nullptr);
+
+        void onPlotFftSpectrum();
+        void onImportTestCsvInteractive();
+        void onExportAnalysisReportInteractive();
 
         /**
          * @brief 把方案配置的曲线显示到曲线窗（全时间范围，无时间窗过滤）
@@ -166,11 +187,14 @@ namespace MechMainWindow
         void refreshVirtualGaugeSection();
         void updateVirtualGauge3dProbe(int bodyId, int nodeIdx, double time);
         void clearVirtualGauge3dProbe();
+        void refreshSignalAnalysisTable();
 
         int m_scenarioId = -1;
         bool m_restoringRequest = false;
         bool m_curveNameEditedByUser = false;
         MxMotionExt::FlexVirtualGaugeSummary m_lastGaugeSummary;
+        MxMotionExt::FftVibroAcousticResult m_lastFftResult;
+        MxMotionExt::TestDataComparisonResult m_lastTestCompare;
 
         // UI
         QVBoxLayout* m_mainLayout = nullptr;
@@ -196,6 +220,14 @@ namespace MechMainWindow
         QPushButton* m_btnExport = nullptr;
         QPushButton* m_btnExportImage = nullptr;
         QSpinBox* m_spinExportInterval = nullptr;
+        FoldSection* m_foldSignalAnalysis = nullptr;
+        QTableWidget* m_tableCurveStats = nullptr;
+        QComboBox* m_comboSignalTarget = nullptr;
+        QPushButton* m_btnFftSpectrum = nullptr;
+        QPushButton* m_btnRestoreTimePlot = nullptr;
+        QPushButton* m_btnImportTestCsv = nullptr;
+        QPushButton* m_btnAnalysisReport = nullptr;
+        QLabel* m_lblSignalDiagnostics = nullptr;
     };
 
 }

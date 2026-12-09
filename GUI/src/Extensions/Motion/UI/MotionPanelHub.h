@@ -34,6 +34,9 @@ namespace MechMainWindow
     class mMotionControllerPanel;
     class mMotionControlInputPanel;
     class mMotionScenarioPanel;
+    class mMotionBatchScenarioPanel;
+    class mMotionTemplateLibraryPanel;
+    class mMotionScriptAutomationPanel;
     class mMotionLinearizationPanel;
     class mMotionAnimationPanel;
     class mMotionClearancePanel;
@@ -102,20 +105,30 @@ namespace MxMotionExt
         // 求解与结果
         MX_EXT_MOTION_EXPORT void openNewScenario();
         MX_EXT_MOTION_EXPORT void openEditScenario(int id);
+        MX_EXT_MOTION_EXPORT void openKinematicScenario(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openQuasiStaticScenario(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openBatchScenarioPanel(int modePage = 0);
+        MX_EXT_MOTION_EXPORT void openTemplateLibraryPanel(int preferredTemplateIndex = 0);
+        MX_EXT_MOTION_EXPORT void openScriptAutomationPanel(int focusSection = 0);
         MX_EXT_MOTION_EXPORT void openLinearizationPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openSystemModalPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openAnimation(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openStressContour(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openClearancePanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openCurvePanel(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openCurveSpectrumAnalysis(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openCurveTestCsvCompare(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void exportAnalysisReportInteractive(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void exportViewportImageInteractive();
         MX_EXT_MOTION_EXPORT void exportAnimationInteractive(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void exportCurveImageInteractive(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT MechMainWindow::mMotionAnimationPanel* activeAnimationPanel() const { return m_animationPanel.get(); }
         MX_EXT_MOTION_EXPORT MechMainWindow::mMotionCurvePanel* activeCurvePanel() const { return m_curvePanel.get(); }
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionBatchScenarioPanel* activeBatchScenarioPanel() const { return m_batchScenarioPanel.get(); }
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionTemplateLibraryPanel* activeTemplateLibraryPanel() const { return m_templateLibraryPanel.get(); }
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionScriptAutomationPanel* activeScriptAutomationPanel() const { return m_scriptAutomationPanel.get(); }
         MX_EXT_MOTION_EXPORT void openLoadExportPanel(int scenarioId = -1);
-        MX_EXT_MOTION_EXPORT void openNativeLoadExportPanel(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openNativeLoadExportPanel(int scenarioId = -1, const QString& preferredVendor = {});
         MX_EXT_MOTION_EXPORT void openLoadImportPanel(const QString& path = {});
 
         // 协同与行业面板
@@ -176,6 +189,9 @@ namespace MxMotionExt
         std::unique_ptr<MechMainWindow::mMotionControllerPanel> m_controllerPanel;
         std::unique_ptr<MechMainWindow::mMotionControlInputPanel> m_controlInputPanel;
         std::unique_ptr<MechMainWindow::mMotionScenarioPanel> m_scenarioPanel;
+        std::unique_ptr<MechMainWindow::mMotionBatchScenarioPanel> m_batchScenarioPanel;
+        std::unique_ptr<MechMainWindow::mMotionTemplateLibraryPanel> m_templateLibraryPanel;
+        std::unique_ptr<MechMainWindow::mMotionScriptAutomationPanel> m_scriptAutomationPanel;
         std::unique_ptr<MechMainWindow::mMotionLinearizationPanel> m_linearizationPanel;
         std::unique_ptr<MechMainWindow::mMotionAnimationPanel> m_animationPanel;
         std::unique_ptr<MechMainWindow::mMotionClearancePanel> m_clearancePanel;

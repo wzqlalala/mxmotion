@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 三点力：参考起点O与目标点T定义方向，在作用点I施加平行定向力 -->
+  <line x1="6.5" y1="25.5" x2="26.5" y2="17.5" stroke="#64748B" stroke-width="1.6" stroke-dasharray="2.4,1.8" stroke-linecap="round"/>
+  <line x1="6.5" y1="25.5" x2="8.5" y2="12.5" stroke="#94A3B8" stroke-width="1.4" stroke-linecap="round"/>
+  <circle cx="6.5" cy="25.5" r="2.8" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6"/>
+  <circle cx="26.5" cy="17.5" r="2.8" fill="#93C5FD" stroke="#1E293B" stroke-width="1.6"/>
+  <line x1="8.5" y1="12.5" x2="25.5" y2="5.7" stroke="#EF4444" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="22.8,4 28.2,4.6 24.8,9" fill="#EF4444"/>
+  <circle cx="8.5" cy="12.5" r="3.1" fill="#3B82F6" stroke="#1E293B" stroke-width="1.6"/>
+</svg>

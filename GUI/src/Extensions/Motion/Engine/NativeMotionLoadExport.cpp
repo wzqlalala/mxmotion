@@ -167,7 +167,8 @@ bool exportNativeLoads(const QString& path,const NativeMotionInput& input,const 
     try{
         if(!std::isfinite(options.scale)||!std::any_of(options.components.begin(),options.components.end(),[](bool enabled){return enabled;}))
             fail(QStringLiteral("载荷缩放系数无效或未选择任何分量。"));
-        if(options.format==NativeLoadFormat::NastranBdf&&options.nodeId<=0)fail(QStringLiteral("BDF 载荷导出需要正的有限元节点编号。"));
+        if((options.format==NativeLoadFormat::NastranBdf||options.format==NativeLoadFormat::AbaqusInp||options.format==NativeLoadFormat::AnsysCdb||options.format==NativeLoadFormat::MxSimMx)&&options.nodeId<=0)
+            fail(QStringLiteral("有限元载荷卡片导出（MX / BDF / INP / CDB）需要正的有限元节点编号。"));
         if(options.useTargetPoint&&!vector(options.targetPointMm).allFinite())fail(QStringLiteral("载荷目标点坐标无效。"));
         if(options.targetBodyId < -1 || (options.targetBodyId>=0&&!options.useTargetPoint))
             fail(QStringLiteral("随体载荷目标需要有效的初始节点坐标和运动体编号。"));
@@ -225,6 +226,100 @@ bool exportNativeLoads(const QString& path,const NativeMotionInput& input,const 
                     output<<"MOMENT,"<<sid<<','<<options.nodeId<<",0,1.0,"<<number(value.torqueNmm[0])<<','<<number(value.torqueNmm[1])<<','<<number(value.torqueNmm[2])<<'\n';
             }
             output<<"ENDDATA\n";
+        }else if(options.format==NativeLoadFormat::AbaqusInp){
+            QString name=options.name;name.replace('\r',' ');name.replace('\n',' ');
+            output<<"** MxSim.Motion constraint loads for Abaqus\n"
+                <<"** LoadCase: "<<name<<" | Source: "<<sourceName<<" | End: "<<end<<"\n"
+                <<"** Units: N, mm, N*mm, s\n"
+                <<"*HEADING\n"
+                <<"MxSim.Motion Load Export - "<<name<<"\n";
+            std::size_t stepNo=1;
+            for(auto frame:frames){
+                const auto& value=values[frame];
+                output<<"** Frame "<<frame<<" Time "<<number(value.seconds)<<" s Point_mm ("
+                    <<number(value.pointMm[0])<<", "<<number(value.pointMm[1])<<", "<<number(value.pointMm[2])<<")\n"
+                    <<"*STEP, NAME=LOAD_STEP_"<<stepNo++<<"\n"
+                    <<"*STATIC\n"
+                    <<"*CLOAD, OP=NEW\n";
+                for(int dof=0;dof<3;++dof){
+                    if(options.components[dof])
+                        output<<options.nodeId<<", "<<(dof+1)<<", "<<number(value.forceN[dof])<<"\n";
+                }
+                for(int dof=0;dof<3;++dof){
+                    if(options.components[dof+3])
+                        output<<options.nodeId<<", "<<(dof+4)<<", "<<number(value.torqueNmm[dof])<<"\n";
+                }
+                output<<"*END STEP\n";
+            }
+        }else if(options.format==NativeLoadFormat::AnsysCdb){
+            QString name=options.name;name.replace('\r',' ');name.replace('\n',' ');
+            output<<"! MxSim.Motion constraint loads for ANSYS Mechanical / APDL\n"
+                <<"! LoadCase: "<<name<<" | Source: "<<sourceName<<" | End: "<<end<<"\n"
+                <<"! Units: N, mm, N*mm, s\n"
+                <<"/SOLU\n"
+                <<"ANTYPE,0\n";
+            const char* ansysDof[6]={"FX","FY","FZ","MX","MY","MZ"};
+            std::size_t stepNo=1;
+            double lastAnsysTime=0.0;
+            for(auto frame:frames){
+                const auto& value=values[frame];
+                double stepTime=(value.seconds>lastAnsysTime)?value.seconds:(lastAnsysTime+1e-3);
+                lastAnsysTime=stepTime;
+                output<<"! Frame "<<frame<<" SimTime "<<number(value.seconds)<<" s Point_mm ("
+                    <<number(value.pointMm[0])<<", "<<number(value.pointMm[1])<<", "<<number(value.pointMm[2])<<")\n"
+                    <<"TIME,"<<number(stepTime)<<"\n"
+                    <<"FDELE,"<<options.nodeId<<",ALL\n";
+                for(int dof=0;dof<3;++dof){
+                    if(options.components[dof])
+                        output<<"F,"<<options.nodeId<<","<<ansysDof[dof]<<","<<number(value.forceN[dof])<<"\n";
+                }
+                for(int dof=0;dof<3;++dof){
+                    if(options.components[dof+3])
+                        output<<"F,"<<options.nodeId<<","<<ansysDof[dof+3]<<","<<number(value.torqueNmm[dof])<<"\n";
+                }
+                output<<"LSWRITE,"<<stepNo++<<"\n";
+            }
+            output<<"FINISH\n";
+        }else if(options.format==NativeLoadFormat::MxSimMx){
+            const bool hasForce = std::any_of(options.components.begin(), options.components.begin() + 3, [](bool s) { return s; });
+            const bool hasMoment = std::any_of(options.components.begin() + 3, options.components.end(), [](bool s) { return s; });
+            output<<"*implicit_analysis\r\n";
+            std::size_t stepNo = 1;
+            for(auto frame : frames){
+                const auto& value = values[frame];
+                const QString subName = QStringLiteral("MB_%1_t%2s").arg(stepNo).arg(value.seconds, 0, 'f', 4);
+                output<<"*subcase, name = \""<<subName<<"\"\r\n"
+                      <<"*analysis, type = linearstatic, inrel = -2\r\n"
+                      <<"*load\r\n";
+                if(hasForce)
+                    output<<"\"MB_Force_"<<stepNo<<"\", 1\r\n";
+                if(hasMoment)
+                    output<<"\"MB_Moment_"<<stepNo<<"\", 1\r\n";
+                output<<"\r\n";
+                ++stepNo;
+            }
+            stepNo = 1;
+            for(auto frame : frames){
+                const auto& value = values[frame];
+                if(hasForce){
+                    output<<"*nodalload, type = force, name = \"MB_Force_"<<stepNo<<"\"\r\n";
+                    for(int dof = 0; dof < 3; ++dof){
+                        if(options.components[dof])
+                            output<<options.nodeId<<", "<<(dof + 1)<<", "<<number(value.forceN[dof])<<"\r\n";
+                    }
+                    output<<"\r\n";
+                }
+                if(hasMoment){
+                    output<<"*nodalload, type = moment, name = \"MB_Moment_"<<stepNo<<"\"\r\n";
+                    for(int dof = 0; dof < 3; ++dof){
+                        if(options.components[dof + 3])
+                            output<<options.nodeId<<", "<<(dof + 4)<<", "<<number(value.torqueNmm[dof])<<"\r\n";
+                    }
+                    output<<"\r\n";
+                }
+                ++stepNo;
+            }
+            output<<"*end*\r\n";
         }else fail(QStringLiteral("未知载荷输出格式。"));
         output.flush();writeAtomic(path,text.toUtf8());error.clear();return true;
     }catch(const std::exception& exception){error=QString::fromUtf8(exception.what());return false;}
@@ -330,6 +425,106 @@ bool exportNativeLoadCases(const QString& path,const NativeMotionInput& input,co
     QJsonObject document;if(!buildNativeLoadCases(input,result,options,document,error))return false;
     try{writeAtomic(path,QJsonDocument(document).toJson(QJsonDocument::Indented));error.clear();return true;}
     catch(const std::exception& exception){error=QString::fromUtf8(exception.what());return false;}
+}
+
+bool exportNativeLoadCasesMx(const QString& path,const NativeMotionInput& input,const RigidResult& result,
+                             const NativeLoadCaseOptions& options,int baseRefNodeId,QString& error)
+{
+    QJsonObject document;
+    if(!buildNativeLoadCases(input,result,options,document,error))
+        return false;
+    try{
+        const QJsonArray casesArr = document.value(QStringLiteral("cases")).toArray();
+        const QJsonArray jointsArr = document.value(QStringLiteral("joints")).toArray();
+        if(casesArr.isEmpty())
+            fail(QStringLiteral("未筛选出可导出的特征载荷工况。"));
+
+        const int startNid = std::max(1, baseRefNodeId);
+        std::map<int, int> refNodeByJoint;
+        struct RefNodeRow { int nid; double x, y, z; };
+        std::vector<RefNodeRow> refNodes;
+        int offset = 0;
+        for(const auto& jv : jointsArr){
+            const QJsonObject jo = jv.toObject();
+            const int jid = jo.value(QStringLiteral("id")).toInt(-1);
+            if(jid < 0 || refNodeByJoint.count(jid))
+                continue;
+            const QJsonObject pt = jo.value(QStringLiteral("actionPoint")).toObject();
+            const int nid = startNid + (offset++);
+            refNodeByJoint[jid] = nid;
+            refNodes.push_back({nid, pt.value(QStringLiteral("x")).toDouble(),
+                                     pt.value(QStringLiteral("y")).toDouble(),
+                                     pt.value(QStringLiteral("z")).toDouble()});
+        }
+
+        QString text;
+        QTextStream out(&text);
+        out << "*implicit_analysis\r\n";
+
+        // 1) 逐特征时刻写出线性静力分析步 (*subcase + inrel = -2 自动惯性释放)
+        for(int ci = 0; ci < casesArr.size(); ++ci){
+            const QJsonObject co = casesArr[ci].toObject();
+            const double tSec = co.value(QStringLiteral("timeSeconds")).toDouble();
+            const QJsonArray loads = co.value(QStringLiteral("loads")).toArray();
+            if(loads.isEmpty())
+                continue;
+            const QString caseName = QStringLiteral("MB_%1_t%2s").arg(ci + 1).arg(tSec, 0, 'f', 4);
+            out << "*subcase, name = \"" << caseName << "\"\r\n"
+                << "*analysis, type = linearstatic, inrel = -2\r\n"
+                << "*load\r\n";
+            for(int li = 0; li < loads.size(); ++li){
+                const QJsonObject lo = loads[li].toObject();
+                const int jid = lo.value(QStringLiteral("jointId")).toInt(-1);
+                out << "\"MB_C" << (ci + 1) << "_J" << jid << "_F\", 1\r\n"
+                    << "\"MB_C" << (ci + 1) << "_J" << jid << "_M\", 1\r\n";
+            }
+            out << "\r\n";
+        }
+
+        // 2) 写出各连接运动副在构件初始构型下的参考节点 (*node)，供结构侧耦合或合并
+        if(!refNodes.empty()){
+            out << "*node\r\n";
+            for(const auto& rn : refNodes){
+                out << rn.nid << ", "
+                    << number(rn.x) << ", "
+                    << number(rn.y) << ", "
+                    << number(rn.z) << "\r\n";
+            }
+            out << "\r\n";
+        }
+
+        // 3) 写出离散节点集中力与集中力矩 (*nodalload, type = force / moment)
+        for(int ci = 0; ci < casesArr.size(); ++ci){
+            const QJsonObject co = casesArr[ci].toObject();
+            const QJsonArray loads = co.value(QStringLiteral("loads")).toArray();
+            for(int li = 0; li < loads.size(); ++li){
+                const QJsonObject lo = loads[li].toObject();
+                const int jid = lo.value(QStringLiteral("jointId")).toInt(-1);
+                const auto itNid = refNodeByJoint.find(jid);
+                const int nid = (itNid != refNodeByJoint.end()) ? itNid->second : startNid;
+                const QJsonObject comp = lo.value(QStringLiteral("components")).toObject();
+
+                out << "*nodalload, type = force, name = \"MB_C" << (ci + 1) << "_J" << jid << "_F\"\r\n"
+                    << nid << ", 1, " << number(comp.value(QStringLiteral("FX")).toDouble()) << "\r\n"
+                    << nid << ", 2, " << number(comp.value(QStringLiteral("FY")).toDouble()) << "\r\n"
+                    << nid << ", 3, " << number(comp.value(QStringLiteral("FZ")).toDouble()) << "\r\n\r\n";
+
+                out << "*nodalload, type = moment, name = \"MB_C" << (ci + 1) << "_J" << jid << "_M\"\r\n"
+                    << nid << ", 4, " << number(comp.value(QStringLiteral("TX")).toDouble()) << "\r\n"
+                    << nid << ", 5, " << number(comp.value(QStringLiteral("TY")).toDouble()) << "\r\n"
+                    << nid << ", 6, " << number(comp.value(QStringLiteral("TZ")).toDouble()) << "\r\n\r\n";
+            }
+        }
+
+        out << "*end*\r\n";
+        out.flush();
+        writeAtomic(path, text.toUtf8());
+        error.clear();
+        return true;
+    }catch(const std::exception& exception){
+        error = QString::fromUtf8(exception.what());
+        return false;
+    }
 }
 
 } // namespace MotionOcc

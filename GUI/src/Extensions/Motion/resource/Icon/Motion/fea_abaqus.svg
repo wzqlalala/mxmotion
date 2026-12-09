@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- Abaqus (.inp) 弯曲应力云图块体 + *CLOAD 集中力箭头 + INP 徽标 -->
+  <path d="M3,8 C8.5,5.2 14.5,5.2 20,8 L20,17.5 C14.5,14.8 8.5,14.8 3,17.5 Z" fill="#FCA5A5" stroke="#1E293B" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M8.5,6.1 L8.5,15.6 M14.5,6.1 L14.5,15.6 M3,12.7 C8.5,10 14.5,10 20,12.7" fill="none" stroke="#1E293B" stroke-width="1.15"/>
+  <line x1="11.5" y1="1.5" x2="11.5" y2="6.2" stroke="#DC2626" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="9.2,4.6 11.5,8.2 13.8,4.6" fill="#DC2626"/>
+  <rect x="12" y="19" width="18.5" height="11" rx="2.2" fill="#DC2626" stroke="#1E293B" stroke-width="1.4"/>
+  <path d="M14.8 21.8 L14.8 27.2 M17.6 27.2 L17.6 21.8 L21.5 27.2 L21.5 21.8 M24.3 27.2 L24.3 21.8 L27.0 21.8 A1.35 1.35 0 0 1 27.0 24.5 L24.3 24.5"
+        fill="none" stroke="#FFFFFF" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

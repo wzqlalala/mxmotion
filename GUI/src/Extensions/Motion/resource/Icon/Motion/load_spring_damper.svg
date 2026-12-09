@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 线性弹簧阻尼：并联弹簧 k 与粘性阻尼器 c -->
+  <line x1="16" y1="2.5" x2="16" y2="6" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <line x1="9" y1="6" x2="23" y2="6" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <line x1="9" y1="26" x2="23" y2="26" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <line x1="16" y1="26" x2="16" y2="29.5" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <polyline points="9,6 9,9 6,11.2 12,14.5 6,17.8 12,21 9,23.2 9,26"
+            fill="none" stroke="#3B82F6" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="19.2" y="11" width="7.6" height="10" rx="1" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.6"/>
+  <line x1="23" y1="6" x2="23" y2="16" stroke="#1E293B" stroke-width="1.8"/>
+  <line x1="20.6" y1="16" x2="25.4" y2="16" stroke="#EF4444" stroke-width="2.2" stroke-linecap="round"/>
+  <line x1="23" y1="21" x2="23" y2="26" stroke="#1E293B" stroke-width="1.8"/>
+</svg>

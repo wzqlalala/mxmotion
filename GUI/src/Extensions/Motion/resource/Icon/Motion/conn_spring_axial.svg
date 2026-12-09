@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 拉压弹簧：关联移动副的轴向螺旋拉压弹簧 -->
+  <rect x="7" y="3" width="14" height="3.2" rx="1" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="7" y="25.8" width="14" height="3.2" rx="1" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.5"/>
+  <polyline points="14,6.2 14,8 9,10.2 19,13.2 9,16.2 19,19.2 9,22.2 14,24.2 14,25.8"
+            fill="none" stroke="#1E293B" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <polyline points="14,6.2 14,8 9,10.2 19,13.2 9,16.2 19,19.2 9,22.2 14,24.2 14,25.8"
+            fill="none" stroke="#3B82F6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="25.5" y1="7.5" x2="25.5" y2="24.5" stroke="#EF4444" stroke-width="1.9" stroke-linecap="round"/>
+  <polygon points="23.3,9.5 25.5,5.2 27.7,9.5" fill="#EF4444"/>
+  <polygon points="23.3,22.5 25.5,26.8 27.7,22.5" fill="#EF4444"/>
+</svg>

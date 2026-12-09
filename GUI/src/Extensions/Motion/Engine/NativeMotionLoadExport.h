@@ -12,7 +12,7 @@ struct NativeLoadSource {
 };
 enum class NativeLoadEnd { I, J };
 enum class NativeLoadFrames { Maximum, Specified, All };
-enum class NativeLoadFormat { Csv, NastranBdf };
+enum class NativeLoadFormat { Csv, NastranBdf, AbaqusInp, AnsysCdb, MxSimMx };
 
 struct NativeLoadExportOptions {
     QString name = QStringLiteral("LoadCase_1");
@@ -64,5 +64,10 @@ MX_EXT_MOTION_EXPORT bool buildNativeLoadCases(const NativeMotionInput& input, c
                           const NativeLoadCaseOptions& options, QJsonObject& output, QString& error);
 MX_EXT_MOTION_EXPORT bool exportNativeLoadCases(const QString& path, const NativeMotionInput& input,
                            const RigidResult& result, const NativeLoadCaseOptions& options, QString& error);
+
+// 直接按迈曦结构求解器 (.mx) 关键字规范导出连杆极值特征静力工况（含 *subcase、linearstatic inrel=-2 惯性释放、铰点参考 *node 与 *nodalload）
+MX_EXT_MOTION_EXPORT bool exportNativeLoadCasesMx(const QString& path, const NativeMotionInput& input,
+                             const RigidResult& result, const NativeLoadCaseOptions& options,
+                             int baseRefNodeId, QString& error);
 
 } // namespace MotionOcc

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 点面副：等轴测基准平面 + 蓝色连杆点接触约束 -->
+  <polygon points="16,13.5 29.5,20.5 16,28.5 2.5,20.5" fill="#DBEAFE" stroke="#1E293B" stroke-width="1.6" stroke-linejoin="round"/>
+  <ellipse cx="16" cy="20.8" rx="4.6" ry="2.3" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.2"/>
+  <line x1="16" y1="20.5" x2="21.5" y2="5" stroke="#1E293B" stroke-width="4.6" stroke-linecap="round"/>
+  <line x1="16" y1="20.5" x2="21.5" y2="5" stroke="#3B82F6" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="21.5" cy="5" r="2.5" fill="#93C5FD" stroke="#1E293B" stroke-width="1.5"/>
+  <circle cx="16" cy="20.5" r="3.1" fill="#FFFFFF" stroke="#1E293B" stroke-width="1.6"/>
+  <circle cx="16" cy="20.5" r="1.5" fill="#EF4444"/>
+</svg>
