@@ -273,6 +273,7 @@ namespace MxMotionExt
                                                PresetDomain domain,
                                                QWidget* parent = nullptr);
 
+        void setTitle(const QString& titleText);
         void setAxisLabels(const QString& xHeaderUnit, const QString& yHeaderUnit);
         void setPresetDomain(PresetDomain domain);
         void setAllowAbsToggle(bool allow);

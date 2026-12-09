@@ -606,6 +606,7 @@ namespace MechMainWindow
                 sm != MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::BaseConstant);
             if (sm == MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::ForceVsPenetration)
             {
+                m_contactStiffCurveEditor->setTitle(QStringLiteral("弹力—穿透深度 Fs(δ)"));
                 m_contactStiffCurveEditor->setAllowAbsToggle(false);
                 m_contactStiffCurveEditor->setPresetDomain(
                     MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactForceVsPenetration);
@@ -613,6 +614,7 @@ namespace MechMainWindow
             }
             else if (sm == MxMotionExt::ContactVelocityCurveLaw::StiffnessMode::StiffnessVsImpactSpeed)
             {
+                m_contactStiffCurveEditor->setTitle(QStringLiteral("冲击速度—刚度 K(v)"));
                 m_contactStiffCurveEditor->setAllowAbsToggle(true);
                 m_contactStiffCurveEditor->setPresetDomain(
                     MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactStiffnessVsSpeed);
@@ -628,6 +630,7 @@ namespace MechMainWindow
                 dm != MxMotionExt::ContactVelocityCurveLaw::DampingMode::BaseConstant);
             if (dm == MxMotionExt::ContactVelocityCurveLaw::DampingMode::DampingCoeffVsSpeed)
             {
+                m_contactDampCurveEditor->setTitle(QStringLiteral("冲击速度—阻尼 C(v)"));
                 m_contactDampCurveEditor->setAllowAbsToggle(true);
                 m_contactDampCurveEditor->setPresetDomain(
                     MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactDampingCoeffVsSpeed);
@@ -635,6 +638,7 @@ namespace MechMainWindow
             }
             else if (dm == MxMotionExt::ContactVelocityCurveLaw::DampingMode::DampingForceVsSpeed)
             {
+                m_contactDampCurveEditor->setTitle(QStringLiteral("阻尼力—穿透速度 Fd(v)"));
                 m_contactDampCurveEditor->setAllowAbsToggle(true);
                 m_contactDampCurveEditor->setPresetDomain(
                     MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::SpringDampingForce);
@@ -642,6 +646,7 @@ namespace MechMainWindow
             }
             else if (dm == MxMotionExt::ContactVelocityCurveLaw::DampingMode::RestitutionVsSpeed)
             {
+                m_contactDampCurveEditor->setTitle(QStringLiteral("恢复系数—冲击速度 e(v)"));
                 m_contactDampCurveEditor->setAllowAbsToggle(true);
                 m_contactDampCurveEditor->setPresetDomain(
                     MxMotionExt::VelocityCurveMiniEditorWidget::PresetDomain::ContactRestitutionVsSpeed);

@@ -1724,6 +1724,12 @@ namespace MxMotionExt
         });
     }
 
+    void VelocityCurveMiniEditorWidget::setTitle(const QString& titleText)
+    {
+        if (m_lblTitle)
+            m_lblTitle->setText(titleText);
+    }
+
     void VelocityCurveMiniEditorWidget::setAxisLabels(const QString& xHeaderUnit, const QString& yHeaderUnit)
     {
         m_xHeader = xHeaderUnit;

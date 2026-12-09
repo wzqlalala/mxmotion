@@ -31,6 +31,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -338,17 +339,6 @@ namespace MechMainWindow
                 return;
             }
 
-            const bool compact = (width() < 290);
-            const int leftPad = compact ? 34 : 52;
-            const int rightPad = compact ? 30 : 46;
-            const int topPad = 12;
-            const int bottomPad = 36;
-            const QRect plot(leftPad, topPad, std::max(40, width() - leftPad - rightPad),
-                             std::max(44, height() - topPad - bottomPad));
-
-            p.setPen(QPen(MxFunctions::UiPalette::border(), 1));
-            p.drawRect(plot);
-
             double minJ = m_history.front().objectiveValue, maxJ = minJ;
             double minG = m_history.front().minTransmissionDeg, maxG = minG;
             for (const auto& h : m_history)
@@ -368,6 +358,34 @@ namespace MechMainWindow
             const double spanG = std::max(1.0, maxG - minG);
             minG -= 0.06 * spanG;
             maxG += 0.06 * spanG;
+
+            const bool compact = (width() < 290);
+            const QString txtMaxJ = QString::number(maxJ, 'g', compact ? 3 : 4);
+            const QString txtMinJ = QString::number(minJ, 'g', compact ? 3 : 4);
+            const QString txtMaxG = QString::number(maxG, 'f', 0) + QStringLiteral("°");
+            const QString txtMinG = QString::number(minG, 'f', 0) + QStringLiteral("°");
+
+            // 按实际刻度文字宽度动态预留左右边距，避免科学计数法（如 1.724e+04）左侧被裁切
+            const QFontMetrics fm(f);
+            const int leftTextW = std::max(fm.horizontalAdvance(txtMaxJ), fm.horizontalAdvance(txtMinJ));
+            const int rightTextW = std::max(fm.horizontalAdvance(txtMaxG), fm.horizontalAdvance(txtMinG));
+            int leftPad = std::max(compact ? 36 : 52, leftTextW + 8);
+            int rightPad = std::max(compact ? 30 : 42, rightTextW + 8);
+            constexpr int kMinPlotW = 48;
+            if (width() - leftPad - rightPad < kMinPlotW)
+            {
+                const int avail = std::max(0, width() - kMinPlotW);
+                const int total = std::max(1, leftPad + rightPad);
+                leftPad = std::max(28, avail * leftPad / total);
+                rightPad = std::max(24, avail - leftPad);
+            }
+            const int topPad = 12;
+            const int bottomPad = 36;
+            const QRect plot(leftPad, topPad, std::max(40, width() - leftPad - rightPad),
+                             std::max(44, height() - topPad - bottomPad));
+
+            p.setPen(QPen(MxFunctions::UiPalette::border(), 1));
+            p.drawRect(plot);
 
             auto mapX = [&](std::size_t idx) -> qreal {
                 if (m_history.size() <= 1)
@@ -429,16 +447,12 @@ namespace MechMainWindow
 
             // 刻度文字（左 Y1 蓝色，右 Y2 绿色，底部居中图例）
             p.setPen(colJ);
-            p.drawText(QRect(2, plot.top() - 2, leftPad - 4, 14), Qt::AlignRight | Qt::AlignVCenter,
-                       QString::number(maxJ, 'g', compact ? 3 : 4));
-            p.drawText(QRect(2, plot.bottom() - 12, leftPad - 4, 14), Qt::AlignRight | Qt::AlignVCenter,
-                       QString::number(minJ, 'g', compact ? 3 : 4));
+            p.drawText(QRect(2, plot.top() - 2, leftPad - 5, 14), Qt::AlignRight | Qt::AlignVCenter, txtMaxJ);
+            p.drawText(QRect(2, plot.bottom() - 12, leftPad - 5, 14), Qt::AlignRight | Qt::AlignVCenter, txtMinJ);
 
             p.setPen(colG);
-            p.drawText(QRect(plot.right() + 3, plot.top() - 2, rightPad - 4, 14), Qt::AlignLeft | Qt::AlignVCenter,
-                       QString::number(maxG, 'f', 0) + QStringLiteral("°"));
-            p.drawText(QRect(plot.right() + 3, plot.bottom() - 12, rightPad - 4, 14), Qt::AlignLeft | Qt::AlignVCenter,
-                       QString::number(minG, 'f', 0) + QStringLiteral("°"));
+            p.drawText(QRect(plot.right() + 3, plot.top() - 2, rightPad - 4, 14), Qt::AlignLeft | Qt::AlignVCenter, txtMaxG);
+            p.drawText(QRect(plot.right() + 3, plot.bottom() - 12, rightPad - 4, 14), Qt::AlignLeft | Qt::AlignVCenter, txtMinG);
 
             // 底部居中实线图例（符合 D9 图例规则）
             const int legY = height() - 15;
