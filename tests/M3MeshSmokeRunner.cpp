@@ -462,8 +462,9 @@ namespace MxTests
         // =====================================================================
         // 10. D3D11 双视口三维锯齿整单元体剖切 (Crinkle Volume Slice) + 单元质量云图复合整窗截图
         // =====================================================================
+        // 10. 生成 D3D11 浅色有限元网格+RBE2蜘蛛网 与 深色三维锯齿整单元剖切+质量云图 复合整窗截图
         {
-            window.setActiveRibbonTab(6); // 切换展示“网格剖分”功能区页签
+            window.setActiveRibbonTab(3); // 切换展示“网格”功能区页签
             window.sceneSelection().selectedHits.clear();
 
             // 右侧剖切视口沿 Z = 16 mm 水平切开全部三维四面体零件，直接显露内部立体四面体棱锥晶格与孔壁加密层！
@@ -490,14 +491,18 @@ namespace MxTests
             const QString lightPath = outDir.filePath(QStringLiteral("m3_crinkle_tet_mesh_and_rbe_light.png"));
             const bool okLight = !shotLight.isNull() && shotLight.save(lightPath);
 
-            // 截图 2：深色暗夜主题 + 开启单元质量云图（翠绿高质晶格与黄橙过渡在内外锯齿四面体剖面上实时染色）
+            // 截图 2：深色暗夜主题 + 主视口开启三维四面体锯齿整单元剖切与单元质量云图（翠绿高质晶格与黄橙过渡在锯齿四面体剖面上实时染色）
             window.switchUiTheme(1);
             window.setMeshQualityColorMode(true);
+            window.primaryViewport()->renderSettings().sectionEnabled = true;
+            window.primaryViewport()->renderSettings().sectionNormal  = QVector3D(0.0f, 0.0f, 1.0f);
+            window.primaryViewport()->renderSettings().sectionOffset  = 16.0f;
             pumpEvents(6);
             const QImage shotDark = window.captureCompositeScreenshot();
             const QString darkPath = outDir.filePath(QStringLiteral("m3_quality_colormap_crinkle_dark.png"));
             const bool okDark = !shotDark.isNull() && shotDark.save(darkPath);
 
+            window.primaryViewport()->renderSettings().sectionEnabled = false;
             window.setMeshQualityColorMode(false);
             window.switchUiTheme(0);
             pumpEvents(3);

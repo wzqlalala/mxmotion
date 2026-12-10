@@ -12,33 +12,45 @@ uniform vec4 u_highlightColor;
 
 vec3 shadeStudioCad(vec3 baseAlbedo, vec3 N, vec3 V, float metallic)
 {
-    // 工业 CAE Studio 三灯照明（主顶前暖白光 + 侧冷蓝补光 + 底部环境反光）
-    vec3 L1 = normalize(vec3(0.45, -0.55, 0.70));
-    vec3 L2 = normalize(vec3(-0.65, 0.35, 0.55));
-    vec3 L3 = normalize(vec3(0.05, 0.80, -0.55));
-
     // 双面法向修正，保证薄壳与剖切内壁同样清晰受光
     if (dot(N, V) < 0.0)
         N = -N;
 
-    float ndl1 = max(dot(N, L1), 0.0);
-    float ndl2 = max(dot(N, L2), 0.0);
-    float ndl3 = max(dot(N, L3), 0.0);
+    // 构造相机相对正交基（工业 CAD/CAE 头灯跟随三点柔光棚，确保任意旋转视角下曲面均细腻通透）
+    vec3 refUp = (abs(V.z) < 0.94) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 camRight = normalize(cross(refUp, V));
+    vec3 camUp    = normalize(cross(V, camRight));
 
-    vec3 H1 = normalize(L1 + V);
-    vec3 H2 = normalize(L2 + V);
-    float specPower = mix(28.0, 72.0, metallic);
-    float spec1 = pow(max(dot(N, H1), 0.0), specPower) * mix(0.22, 0.48, metallic);
-    float spec2 = pow(max(dot(N, H2), 0.0), specPower * 0.6) * 0.12;
+    vec3 Lkey  = normalize(V * 0.62 - camRight * 0.46 + camUp * 0.64);
+    vec3 Lfill = normalize(V * 0.48 + camRight * 0.68 - camUp * 0.32);
+    vec3 Lrim  = normalize(-V * 0.25 + camUp * 0.88 - camRight * 0.20);
 
-    // 菲涅尔轮廓微增亮，增强圆柱/圆角特征空间层次
-    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.5) * 0.10;
+    float ndlKey  = max(dot(N, Lkey),  0.0);
+    float ndlFill = max(dot(N, Lfill), 0.0);
+    float ndlRim  = max(dot(N, Lrim),  0.0);
 
-    vec3 ambient = baseAlbedo * vec3(0.28, 0.30, 0.33);
-    vec3 diffuse = baseAlbedo * (ndl1 * vec3(0.62, 0.61, 0.59)
-                               + ndl2 * vec3(0.24, 0.27, 0.32)
-                               + ndl3 * vec3(0.12, 0.13, 0.15));
-    vec3 spec    = vec3_splat(spec1 + spec2 + fresnel);
+    // 柔和半兰伯特漫反射包络，消除背光死黑折带
+    float wrapKey = ndlKey * 0.82 + 0.18;
+
+    // 世界空间天顶-地面微弱半球冷暖环境光，维持上下空间方位感
+    float hemi = clamp(N.z * 0.5 + 0.5, 0.0, 1.0);
+    vec3 hemiAmb = mix(vec3(0.24, 0.26, 0.30), vec3(0.34, 0.37, 0.41), hemi);
+
+    // 双瓣高光（宽柔缎面光泽 + 紧致金属镜面高光）
+    vec3 Hkey = normalize(Lkey + V);
+    float ndh = max(dot(N, Hkey), 0.0);
+    float broadSheen = pow(ndh, 18.0) * mix(0.08, 0.16, metallic);
+    float crispSpec  = pow(ndh, mix(46.0, 96.0, metallic)) * mix(0.14, 0.34, metallic);
+
+    // 掠射角微菲涅尔边缘提亮，强化圆柱/圆角过渡立体感
+    float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0) * 0.075;
+
+    vec3 ambient = baseAlbedo * hemiAmb;
+    vec3 diffuse = baseAlbedo * (wrapKey * vec3(0.56, 0.56, 0.55)
+                               + ndlFill * vec3(0.20, 0.22, 0.26)
+                               + ndlRim  * vec3(0.08, 0.09, 0.11));
+    vec3 spec = mix(vec3_splat(1.0), baseAlbedo * 0.35 + vec3_splat(0.65), metallic * 0.4)
+              * (broadSheen + crispSpec + fresnel);
     return clamp(ambient + diffuse + spec, 0.0, 1.0);
 }
 
@@ -56,13 +68,13 @@ void main()
 
     if (mode > 1.5)
     {
-        // 机械工程剖切封盖面：45° 斜线剖面阴影纹理
+        // 机械工程剖切封盖面：清爽 45° 斜线剖面阴影纹理
         float scale = max(u_sectionStyle.y, 0.15);
         float coord = (v_worldPos.x + v_worldPos.y + v_worldPos.z) * scale;
         float stripe = abs(fract(coord) - 0.5);
-        vec3 capBase = mix(albedo * 0.88, vec3(0.96, 0.52, 0.22), 0.35);
-        vec3 capLine = capBase * 0.68;
-        vec3 capCol  = mix(capLine, capBase, smoothstep(0.06, 0.14, stripe));
+        vec3 capBase = mix(albedo * 0.90, vec3(0.88, 0.66, 0.38), 0.26);
+        vec3 capLine = capBase * 0.76;
+        vec3 capCol  = mix(capLine, capBase, smoothstep(0.05, 0.13, stripe));
         gl_FragColor = vec4(capCol, 1.0);
         return;
     }

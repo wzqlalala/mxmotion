@@ -7,6 +7,7 @@
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Face.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -43,6 +44,7 @@
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Sphere.hxx>
 #include <gp_Torus.hxx>
 #include <gp_Trsf.hxx>
@@ -414,8 +416,8 @@ namespace MxGeo
         const double diag = std::max(1.0, std::sqrt((xmax - xmin) * (xmax - xmin)
                                                   + (ymax - ymin) * (ymax - ymin)
                                                   + (zmax - zmin) * (zmax - zmin)));
-        const double linDefl = std::clamp(diag * 0.0022, 0.03, 1.5);
-        BRepMesh_IncrementalMesh mesher(shape, linDefl, false, 0.22, true);
+        const double linDefl = std::clamp(diag * 0.0012, 0.015, 0.85);
+        BRepMesh_IncrementalMesh mesher(shape, linDefl, false, 0.11, true);
         (void)mesher;
 
         TopExp::MapShapes(shape, TopAbs_VERTEX, proto.vertexMap);
@@ -580,14 +582,41 @@ namespace MxGeo
                 proto.triFaceIds.push_back(static_cast<uint32_t>(fi));
             }
 
+            const bool hasUvNodes = tri->HasUVNodes();
+            BRepGProp_Face propFace(face);
+
             for (int ni = 1; ni <= tri->NbNodes(); ++ni)
             {
                 const QVector3D& qp = localPts[static_cast<std::size_t>(ni)];
-                QVector3D qn = accumNrms[static_cast<std::size_t>(ni)];
-                if (qn.lengthSquared() > 1e-16f)
-                    qn.normalize();
+                QVector3D fallbackN = accumNrms[static_cast<std::size_t>(ni)];
+                if (fallbackN.lengthSquared() > 1e-16f)
+                    fallbackN.normalize();
                 else
-                    qn = QVector3D(0.0f, 0.0f, 1.0f);
+                    fallbackN = QVector3D(0.0f, 0.0f, 1.0f);
+
+                QVector3D qn = fallbackN;
+                if (hasUvNodes)
+                {
+                    try
+                    {
+                        const gp_Pnt2d uv = tri->UVNode(ni);
+                        gp_Pnt sPnt;
+                        gp_Vec sVec;
+                        propFace.Normal(uv.X(), uv.Y(), sPnt, sVec);
+                        if (sVec.SquareMagnitude() > 1e-18)
+                        {
+                            QVector3D analyticN(float(sVec.X()), float(sVec.Y()), float(sVec.Z()));
+                            analyticN.normalize();
+                            if (accumNrms[static_cast<std::size_t>(ni)].lengthSquared() > 1e-16f
+                                && QVector3D::dotProduct(analyticN, fallbackN) < -0.05f)
+                            {
+                                analyticN = -analyticN;
+                            }
+                            qn = analyticN;
+                        }
+                    }
+                    catch (...) {}
+                }
                 proto.triVertices.push_back({qp.x(), qp.y(), qp.z(), qn.x(), qn.y(), qn.z(), abgr, 0.0f, encodedSub});
             }
         }
@@ -635,7 +664,7 @@ namespace MxGeo
                     emeta.spanLength = (q1 - q0).length();
                 }
 
-                GCPnts_QuasiUniformDeflection discretizer(crv, linDefl * 0.8);
+                GCPnts_QuasiUniformDeflection discretizer(crv, linDefl * 0.55);
                 if (discretizer.IsDone() && discretizer.NbPoints() >= 2)
                 {
                     polyline.reserve(static_cast<std::size_t>(discretizer.NbPoints()));
@@ -774,7 +803,7 @@ namespace MxGeo
             TopoDS_Shape boltHole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(hx, hy, -32.0), gp_Dir(0, 0, 1)), 5.0, 34.0).Shape();
             baseFlange = BRepAlgoAPI_Cut(baseFlange, boltHole).Shape();
         }
-        const uint32_t protoHousing = addPrototypeFromShape(QStringLiteral("下箱体法兰壳体_Proto"), baseFlange, QColor(148, 163, 184));
+        const uint32_t protoHousing = addPrototypeFromShape(QStringLiteral("下箱体法兰壳体_Proto"), baseFlange, QColor(136, 152, 172));
 
         // 2. 半透明观察上盖（OIT 顺序无关半透明验证壳体，带中心输出轴承孔）
         TopoDS_Shape topCover = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0.0), gp_Dir(0, 0, 1)), 74.0, 22.0).Shape();
@@ -782,13 +811,13 @@ namespace MxGeo
         TopoDS_Shape coverBore  = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -2.0), gp_Dir(0, 0, 1)), 18.0, 28.0).Shape();
         topCover = BRepAlgoAPI_Cut(topCover, coverInner).Shape();
         topCover = BRepAlgoAPI_Cut(topCover, coverBore).Shape();
-        const uint32_t protoCover = addPrototypeFromShape(QStringLiteral("半透明观察上盖_Proto"), topCover, QColor(125, 185, 245));
+        const uint32_t protoCover = addPrototypeFromShape(QStringLiteral("半透明观察上盖_Proto"), topCover, QColor(132, 182, 232));
 
         // 3. 固定内齿圈（带内壁分度槽特征）
         TopoDS_Shape ringGear = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -8.0), gp_Dir(0, 0, 1)), 61.5, 28.0).Shape();
         TopoDS_Shape ringBore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -10.0), gp_Dir(0, 0, 1)), 53.0, 32.0).Shape();
         ringGear = BRepAlgoAPI_Cut(ringGear, ringBore).Shape();
-        const uint32_t protoRing = addPrototypeFromShape(QStringLiteral("固定内齿圈_Proto"), ringGear, QColor(100, 116, 139));
+        const uint32_t protoRing = addPrototypeFromShape(QStringLiteral("固定内齿圈_Proto"), ringGear, QColor(98, 114, 134));
 
         // 4. 中心太阳轮与输入传动轴
         TopoDS_Shape sunGear = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -7.0), gp_Dir(0, 0, 1)), 19.0, 26.0).Shape();
@@ -802,20 +831,20 @@ namespace MxGeo
             tr.SetTranslation(gp_Vec(19.0 * std::cos(ang), 19.0 * std::sin(ang), 0.0));
             sunGear = BRepAlgoAPI_Fuse(sunGear, BRepBuilderAPI_Transform(tooth, tr, true).Shape()).Shape();
         }
-        const uint32_t protoSun = addPrototypeFromShape(QStringLiteral("中心太阳轮_Proto"), sunGear, QColor(245, 158, 11));
+        const uint32_t protoSun = addPrototypeFromShape(QStringLiteral("中心太阳轮_Proto"), sunGear, QColor(214, 158, 72));
 
         TopoDS_Shape inputShaft = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -48.0), gp_Dir(0, 0, 1)), 9.8, 68.0).Shape();
-        const uint32_t protoShaft = addPrototypeFromShape(QStringLiteral("输入传动轴_Proto"), inputShaft, QColor(203, 213, 225));
+        const uint32_t protoShaft = addPrototypeFromShape(QStringLiteral("输入传动轴_Proto"), inputShaft, QColor(196, 206, 218));
 
         // 5. 行星轮享元原型（1 份几何原型 -> 4 个行星轮实例共享 GPU Instancing！）
         TopoDS_Shape planetGear = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -6.0), gp_Dir(0, 0, 1)), 16.5, 24.0).Shape();
         TopoDS_Shape planetBore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -8.0), gp_Dir(0, 0, 1)), 6.5, 28.0).Shape();
         planetGear = BRepAlgoAPI_Cut(planetGear, planetBore).Shape();
-        const uint32_t protoPlanet = addPrototypeFromShape(QStringLiteral("行星齿轮_享元Proto"), planetGear, QColor(59, 130, 246));
+        const uint32_t protoPlanet = addPrototypeFromShape(QStringLiteral("行星齿轮_享元Proto"), planetGear, QColor(84, 136, 196));
 
         // 6. 行星销轴享元原型（1 份几何原型 -> 4 根销轴实例共享！）
         TopoDS_Shape planetPin = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -10.0), gp_Dir(0, 0, 1)), 6.4, 38.0).Shape();
-        const uint32_t protoPin = addPrototypeFromShape(QStringLiteral("行星销轴_享元Proto"), planetPin, QColor(226, 232, 240));
+        const uint32_t protoPin = addPrototypeFromShape(QStringLiteral("行星销轴_享元Proto"), planetPin, QColor(214, 222, 232));
 
         // 7. 行星架输出托盘（带 4 个 Ø13 mm 销轴孔与输出轴颈）
         TopoDS_Shape carrier = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 20.0), gp_Dir(0, 0, 1)), 46.0, 8.0).Shape();
@@ -828,14 +857,14 @@ namespace MxGeo
                 gp_Ax2(gp_Pnt(36.0 * std::cos(ang), 36.0 * std::sin(ang), 18.0), gp_Dir(0, 0, 1)), 6.5, 12.0).Shape();
             carrier = BRepAlgoAPI_Cut(carrier, pinHole).Shape();
         }
-        const uint32_t protoCarrier = addPrototypeFromShape(QStringLiteral("行星架输出轴_Proto"), carrier, QColor(16, 185, 129));
+        const uint32_t protoCarrier = addPrototypeFromShape(QStringLiteral("行星架输出轴_Proto"), carrier, QColor(92, 158, 146));
 
         // 8. M8 内六角安装螺栓享元原型（1 份几何原型 -> 8 颗法兰螺栓实例共享！）
         TopoDS_Shape boltShank = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, -26.0), gp_Dir(0, 0, 1)), 4.6, 26.0).Shape();
         TopoDS_Shape boltHead  = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 0.0), gp_Dir(0, 0, 1)), 7.5, 7.5).Shape();
         TopoDS_Shape boltHex   = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(0, 0, 3.0), gp_Dir(0, 0, 1)), 3.5, 6.0).Shape();
         TopoDS_Shape bolt      = BRepAlgoAPI_Cut(BRepAlgoAPI_Fuse(boltShank, boltHead).Shape(), boltHex).Shape();
-        const uint32_t protoBolt = addPrototypeFromShape(QStringLiteral("M8内六角螺栓_享元Proto"), bolt, QColor(71, 85, 105));
+        const uint32_t protoBolt = addPrototypeFromShape(QStringLiteral("M8内六角螺栓_享元Proto"), bolt, QColor(82, 96, 114));
 
         // ================= 构建多级 XCAF 风格装配树 =================
         QMatrix4x4 ident;

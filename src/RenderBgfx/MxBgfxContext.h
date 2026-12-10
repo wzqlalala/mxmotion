@@ -49,8 +49,9 @@ namespace MxRender
     struct ViewportRenderSettings
     {
         DisplayMode displayMode = DisplayMode::ShadedWithEdges;
-        bool showGroundGrid = true;
+        bool showGroundGrid = false;               // 默认关闭地面重网格（对齐 MxSim 清爽视口，可在显示页一键开关）
         bool showViewCube = true;
+        bool showCoordTriad = true;                // 左下角 MxSim 标准三维 X/Y/Z 坐标轴指示器
         bool sectionEnabled = false;
         QVector3D sectionNormal{0.0f, 1.0f, 0.0f}; // 指向被裁掉半空间的单位法向
         float sectionOffset = 0.0f;                // 剖切平面过 sectionNormal * sectionOffset

@@ -173,6 +173,9 @@ namespace MxTests
 
         // 5. QtADS 连续 20 次视口浮动脱坞与重新停靠 (含 WinIdChange D3D11 SwapChain 销毁重建压力测试)
         {
+            window.setDualViewportVisible(true);
+            pumpEvents(4);
+
             ads::CDockWidget* secDock  = window.secondaryViewportDock();
             ads::CDockWidget* mainDock = window.primaryViewportDock();
             MxRender::MxBgfxViewport* secVp = window.secondaryViewport();
@@ -213,6 +216,10 @@ namespace MxTests
                   cycleOk && verifiedFloatCycles == 20 && (afterRebuilds >= beforeRebuilds + 20) && postBuckets >= 25,
                   QStringLiteral("verifiedFloatCycles=%1/20, swapChainRebuilds=%2->%3, postColorBuckets=%4")
                       .arg(verifiedFloatCycles).arg(beforeRebuilds).arg(afterRebuilds).arg(postBuckets));
+
+            // 恢复 MxSim 标准单大视口工作布局
+            window.setDualViewportVisible(false);
+            pumpEvents(4);
         }
 
         // 6. GPU 17x17 MRT 子拓扑拾取 + 多层隔壳深度穿透 + 同径法兰孔阵列批量扩展 + 同轴运动副自动推荐 + 平行轴惯量合成
@@ -306,6 +313,9 @@ namespace MxTests
 
         // 7. 三套工业主题（浅色 Light / 深色 Dark 爆炸剖切 / 护眼 EyeCare）复合整窗截图输出
         {
+            window.sceneSelection().hoveredHit = MxGeo::SmartPickHit{};
+            window.sceneSelection().selectedHits.clear();
+            window.refreshPropertyAndSemanticPanels();
             window.switchUiTheme(0);
             window.setExplosionPercent(0);
             pumpEvents(5);
@@ -314,6 +324,7 @@ namespace MxTests
             const bool okLight = !shotLight.isNull() && shotLight.save(lightPath);
 
             window.switchUiTheme(1);
+            window.setDualViewportVisible(true);
             window.setExplosionPercent(55);
             window.primaryViewport()->fitAll();
             window.secondaryViewport()->fitAll();
@@ -322,6 +333,7 @@ namespace MxTests
             const QString darkPath = outDir.filePath(QStringLiteral("m0_dark_exploded_section.png"));
             const bool okDark = !shotDark.isNull() && shotDark.save(darkPath);
 
+            window.setDualViewportVisible(false);
             window.switchUiTheme(2);
             window.setExplosionPercent(25);
             window.primaryViewport()->fitAll();

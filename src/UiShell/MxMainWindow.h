@@ -24,6 +24,7 @@ class QSlider;
 class QTabBar;
 class QTableWidget;
 class QTextEdit;
+class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -147,6 +148,8 @@ namespace MxUi
         QWidget* buildAssemblyTreePanel();
         QWidget* buildPrototypeLibraryPanel();
         QWidget* buildPropertyInspectorPanel();
+        void updateViewportDockChrome();
+        void toggleNodeVisibilityWithUndo(uint32_t nodeId);
         void populateTreeNodeRecursive(uint32_t nodeId, QTreeWidgetItem* parentItem, const QString& filterText);
         uint32_t currentSelectedTreeNodeId() const;
         void selectTreeNodeById(uint32_t nodeId);
@@ -160,6 +163,7 @@ namespace MxUi
         std::unordered_map<uint32_t, MxMesh::PartMeshData> m_prototypeMeshes;
 
         MechMainWindow::mWindowTitleBar* m_titleBar = nullptr;
+        QToolButton* m_fileMenuBtn = nullptr;
         QWidget* m_ribbonWidget = nullptr;
         QTabBar* m_ribbonTabBar = nullptr;
 
@@ -176,10 +180,13 @@ namespace MxUi
         MxRender::MxBgfxViewport* m_activeViewport = nullptr;
 
         // 左侧装配树与享元原型表
-        QLineEdit*    m_treeSearchEdit = nullptr;
-        QTreeWidget*  m_assemblyTree = nullptr;
-        QTableWidget* m_protoTable = nullptr;
-        bool          m_syncingTree = false;
+        QLineEdit*    m_treeSearchEdit      = nullptr;
+        QComboBox*    m_treeFilterTypeCombo = nullptr;
+        QComboBox*    m_treeSortCombo       = nullptr;
+        QTreeWidget*  m_assemblyTree        = nullptr;
+        QTableWidget* m_protoTable          = nullptr;
+        bool          m_syncingTree         = false;
+        std::vector<MxGeo::InferredJointCandidate> m_cachedJointCandidates;
 
         // 左下属性与智能语义折叠面板控件
         MechMainWindow::FoldSection* m_appearanceSection = nullptr;
@@ -220,6 +227,7 @@ namespace MxUi
         QLabel*      m_analyticFeatureLbl = nullptr;
         QLabel*      m_inferredCenterLbl  = nullptr;
         QLabel*      m_inferredAxisLbl    = nullptr;
+        QPushButton* m_pickSummaryPillBtn = nullptr;
         QPushButton* m_expandHolesBtn     = nullptr;
 
         QLabel*      m_massVolumeLbl      = nullptr;
@@ -232,5 +240,7 @@ namespace MxUi
         QLabel*      m_statusBackendLbl   = nullptr;
         QLabel*      m_statusFlyweightLbl = nullptr;
         QLabel*      m_statusPickLbl      = nullptr;
+        QLabel*      m_statusUnitLbl      = nullptr;
+        QToolButton* m_statusLogBtn       = nullptr;
     };
 } // namespace MxUi

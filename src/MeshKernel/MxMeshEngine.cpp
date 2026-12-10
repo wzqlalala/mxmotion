@@ -2727,7 +2727,8 @@ namespace MxMesh
             worldPts[i] = worldTransform.map(mesh.nodes[i].pos);
 
         const QVector3D secN = sectionNormal.normalized();
-        const uint32_t wireDark = packAbgr(QColor(22, 32, 48), 230);
+        const uint32_t wireDark    = packAbgr(QColor(38, 52, 70), 104);
+        const uint32_t wireCutDark = packAbgr(QColor(30, 44, 62), 136);
 
         auto pushTri = [&](const QVector3D& a, const QVector3D& b, const QVector3D& c, uint32_t col) {
             const QVector3D n = QVector3D::crossProduct(b - a, c - a).normalized();
@@ -2800,9 +2801,9 @@ namespace MxMesh
                 const ExposedFace& ef = kv.second;
                 const QColor fCol = qualityColorMode ? qualityToColormap(ef.quality) : basePartColor;
                 pushTri(worldPts[ef.a - 1], worldPts[ef.b - 1], worldPts[ef.c - 1], packAbgr(fCol, 255));
-                pushUniqueEdge(ef.a, ef.b, wireDark);
-                pushUniqueEdge(ef.b, ef.c, wireDark);
-                pushUniqueEdge(ef.c, ef.a, wireDark);
+                pushUniqueEdge(ef.a, ef.b, wireCutDark);
+                pushUniqueEdge(ef.b, ef.c, wireCutDark);
+                pushUniqueEdge(ef.c, ef.a, wireCutDark);
             }
         }
         else
@@ -2866,24 +2867,45 @@ namespace MxMesh
             }
         }
 
-        // 绘制多体柔性体 RBE2（亮洋红）/ RBE3（青紫）蜘蛛网主从连接辐射线
+        // 绘制多体柔性体 RBE2（亮洋红）/ RBE3（青紫）蜘蛛网主从连接辐射线（高密度孔自动视觉均匀抽稀，保留全部计算节点不堆积成色块）
         for (const RbeSpiderCoupling& rbe : mesh.rbeSpiders)
         {
             if (rbe.masterNodeId == 0 || rbe.masterNodeId > N)
                 continue;
             const QVector3D& masterW = worldPts[rbe.masterNodeId - 1];
             const uint32_t spiderCol = rbe.isRbe3
-                ? packAbgr(QColor(168, 85, 247), 255)
-                : packAbgr(QColor(236, 72, 153), 255);
-            for (uint32_t sn : rbe.slaveNodeIds)
+                ? packAbgr(QColor(154, 78, 232), 150)
+                : packAbgr(QColor(225, 62, 138), 150);
+            const uint32_t masterCol = packAbgr(QColor(250, 204, 21), 240);
+
+            const std::size_t totalSlaves = rbe.slaveNodeIds.size();
+            const std::size_t visStride = std::max<std::size_t>(1, totalSlaves / 48);
+            float avgRadius = 3.0f;
+            float rSum = 0.0f;
+            int rCnt = 0;
+
+            for (std::size_t si = 0; si < totalSlaves; si += visStride)
             {
+                const uint32_t sn = rbe.slaveNodeIds[si];
                 if (sn == 0 || sn > N)
                     continue;
                 const QVector3D& slaveW = worldPts[sn - 1];
                 const float len = (slaveW - masterW).length();
+                rSum += len;
+                ++rCnt;
                 outWireLines.push_back({masterW.x(), masterW.y(), masterW.z(), spiderCol, 0.0f, 0.0f});
                 outWireLines.push_back({slaveW.x(),  slaveW.y(),  slaveW.z(),  spiderCol, len,  0.0f});
             }
+            if (rCnt > 0)
+                avgRadius = std::clamp(rSum / float(rCnt) * 0.22f, 1.5f, 6.0f);
+
+            const QVector3D dx(avgRadius, 0, 0), dy(0, avgRadius, 0), dz(0, 0, avgRadius);
+            outWireLines.push_back({masterW.x() - dx.x(), masterW.y(), masterW.z(), masterCol, 0.0f, 0.0f});
+            outWireLines.push_back({masterW.x() + dx.x(), masterW.y(), masterW.z(), masterCol, avgRadius * 2.0f, 0.0f});
+            outWireLines.push_back({masterW.x(), masterW.y() - dy.y(), masterW.z(), masterCol, 0.0f, 0.0f});
+            outWireLines.push_back({masterW.x(), masterW.y() + dy.y(), masterW.z(), masterCol, avgRadius * 2.0f, 0.0f});
+            outWireLines.push_back({masterW.x(), masterW.y(), masterW.z() - dz.z(), masterCol, 0.0f, 0.0f});
+            outWireLines.push_back({masterW.x(), masterW.y(), masterW.z() + dz.z(), masterCol, avgRadius * 2.0f, 0.0f});
         }
     }
 } // namespace MxMesh

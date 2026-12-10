@@ -14,10 +14,12 @@
 #include "mUiMenu.h"
 #include "mWindowTitleBar.h"
 
+#include <DockAreaTitleBar.h>
 #include <DockAreaWidget.h>
 #include <DockManager.h>
 #include <DockWidget.h>
 
+#include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
 #include <QColorDialog>
@@ -27,10 +29,12 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScreen>
@@ -40,6 +44,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStyledItemDelegate>
 #include <QTableWidget>
 #include <QTextEdit>
 #include <QTimer>
@@ -66,23 +71,257 @@ namespace MxUi
 {
     namespace
     {
-        constexpr int kTreeNodeIdRole = Qt::UserRole + 1;
+        constexpr int kTreeNodeIdRole     = Qt::UserRole + 1;
+        constexpr int kTreeIsLeafPartRole = Qt::UserRole + 2;
+        constexpr int kTreeNodeVisRole    = Qt::UserRole + 3;
+        constexpr int kTreeBadgeRole      = Qt::UserRole + 4;
+        constexpr int kTreeSketchIdxRole  = Qt::UserRole + 5;
 
         QIcon resIcon(const QString& relPath)
         {
             return QIcon(QStringLiteral(":/mMainWidgets/Icon/") + relPath);
         }
 
+        QIcon makeColorSwatchIcon(const QColor& col, int px = 14)
+        {
+            QPixmap pm(px, px);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(QPen(UiPalette::border().darker(115), 1.0));
+            p.setBrush(col);
+            p.drawRoundedRect(QRectF(0.5, 0.5, px - 1.0, px - 1.0), 2.5, 2.5);
+            return QIcon(pm);
+        }
+
+        // 1:1 复刻 MxSim 左上角“≡ 文件”三横线菜单图标（随浅色/深色/护眼主题自动着色）
+        QIcon makeHamburgerMenuIcon(const QColor& color, int px = 16)
+        {
+            QPixmap pm(px, px);
+            pm.fill(Qt::transparent);
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            QPen pen(color, 1.5, Qt::SolidLine, Qt::RoundCap);
+            p.setPen(pen);
+            p.drawLine(QPointF(2.5, 4.0),  QPointF(px - 2.5, 4.0));
+            p.drawLine(QPointF(2.5, 8.0),  QPointF(px - 2.5, 8.0));
+            p.drawLine(QPointF(2.5, 12.0), QPointF(px - 2.5, 12.0));
+            return QIcon(pm);
+        }
+
+        // 1:1 复刻 MxSim 单列无表头虚线引导分支模型树
+        class MxSimModelTreeWidget final : public QTreeWidget
+        {
+        public:
+            explicit MxSimModelTreeWidget(QWidget* parent = nullptr)
+                : QTreeWidget(parent)
+            {
+            }
+
+        protected:
+            void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override
+            {
+                if (!index.isValid() || rect.width() <= 0)
+                    return;
+
+                painter->save();
+                const int indent = std::max(indentation(), 16);
+
+                // 统计当前节点层级并记录祖先序列
+                QVector<QModelIndex> chain;
+                for (QModelIndex cur = index; cur.isValid(); cur = cur.parent())
+                    chain.prepend(cur);
+                const int depth = chain.size() - 1; // 0 = 根总成
+
+                QColor guideCol = UiPalette::muted();
+                guideCol.setAlpha(105);
+                QPen dashPen(guideCol, 1.0, Qt::CustomDashLine);
+                dashPen.setDashPattern({3.0, 2.0});
+                painter->setPen(dashPen);
+                painter->setRenderHint(QPainter::Antialiasing, false);
+
+                // 绘制祖先未结束兄弟分支的竖向虚线延续线
+                for (int lvl = 1; lvl < depth; ++lvl)
+                {
+                    const QModelIndex& anc = chain[lvl];
+                    const bool ancHasNext = anc.sibling(anc.row() + 1, 0).isValid();
+                    if (ancHasNext)
+                    {
+                        const int x = rect.right() - (depth - lvl) * indent - indent / 2;
+                        painter->drawLine(x, rect.top(), x, rect.bottom());
+                    }
+                }
+
+                // 绘制当前节点自身的 L 形或 T 形虚线连接分支
+                if (depth >= 1)
+                {
+                    const bool hasNext = index.sibling(index.row() + 1, 0).isValid();
+                    const int cx = rect.right() - indent / 2;
+                    const int cy = rect.center().y();
+                    painter->drawLine(cx, rect.top(), cx, hasNext ? rect.bottom() : cy);
+                    painter->drawLine(cx, cy, rect.right() - 2, cy);
+                }
+
+                // 若当前节点拥有子项，绘制清爽折叠三角箭头（▾ 展开 / ▸ 收起）
+                if (model() && model()->rowCount(index) > 0)
+                {
+                    const int cx = rect.right() - indent / 2;
+                    const int cy = rect.center().y();
+                    painter->setRenderHint(QPainter::Antialiasing, true);
+
+                    // 先以面板背景微擦除箭头底层虚线，保持三角干净锐利
+                    painter->setPen(Qt::NoPen);
+                    painter->setBrush(UiPalette::surface());
+                    painter->drawEllipse(QPoint(cx, cy), 5, 5);
+
+                    QPolygonF tri;
+                    if (isExpanded(index))
+                    {
+                        tri << QPointF(cx - 3.5, cy - 1.8)
+                            << QPointF(cx + 3.5, cy - 1.8)
+                            << QPointF(cx,       cy + 2.6);
+                    }
+                    else
+                    {
+                        tri << QPointF(cx - 1.8, cy - 3.5)
+                            << QPointF(cx + 2.6, cy)
+                            << QPointF(cx - 1.8, cy + 3.5);
+                    }
+                    painter->setBrush(UiPalette::label());
+                    painter->drawPolygon(tri);
+                }
+                painter->restore();
+            }
+        };
+
+        // 1:1 复刻 MxSim 模型树行委托：26px 标准行高 + ✓ 勾选显隐图标 + 几何/网格类型图标 + 轻量享元徽标
+        class MxSimTreeItemDelegate final : public QStyledItemDelegate
+        {
+        public:
+            std::function<void(uint32_t)> onToggleVisibility;
+
+            explicit MxSimTreeItemDelegate(QObject* parent = nullptr)
+                : QStyledItemDelegate(parent)
+                , m_iconChecked(resIcon(QStringLiteral("check3x.png")))
+                , m_iconUnchecked(resIcon(QStringLiteral("uncheck3x.png")))
+            {
+            }
+
+            QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+            {
+                QSize sz = QStyledItemDelegate::sizeHint(option, index);
+                sz.setHeight(UiMetrics::controlHeight());
+                return sz;
+            }
+
+            void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+            {
+                painter->save();
+                painter->setRenderHint(QPainter::Antialiasing, true);
+                painter->setRenderHint(QPainter::TextAntialiasing, true);
+
+                const bool selected = (option.state & QStyle::State_Selected) != 0;
+                const bool hovered  = (option.state & QStyle::State_MouseOver) != 0;
+
+                if (selected || hovered)
+                {
+                    const QRect rowFill(0, option.rect.top(), option.widget ? option.widget->width() : option.rect.right(), option.rect.height());
+                    painter->fillRect(rowFill, selected ? UiPalette::selected() : UiPalette::hover());
+                }
+
+                int x = option.rect.left() + 2;
+                const int cy = option.rect.center().y();
+
+                const uint32_t nodeId = index.data(kTreeNodeIdRole).toUInt();
+                const bool hasVisToggle = index.data(kTreeIsLeafPartRole).toBool();
+                const bool nodeVis = index.data(kTreeNodeVisRole).isValid() ? index.data(kTreeNodeVisRole).toBool() : true;
+
+                if (hasVisToggle && nodeId != 0)
+                {
+                    const QRect chkRect(x, cy - 7, 14, 14);
+                    const QIcon& chkIcon = nodeVis ? m_iconChecked : m_iconUnchecked;
+                    chkIcon.paint(painter, chkRect, Qt::AlignCenter);
+                    x += 18;
+                }
+
+                const QIcon itemIcon = index.data(Qt::DecorationRole).value<QIcon>();
+                if (!itemIcon.isNull())
+                {
+                    const QRect icoRect(x, cy - 8, 16, 16);
+                    itemIcon.paint(painter, icoRect, Qt::AlignCenter, nodeVis ? QIcon::Normal : QIcon::Disabled);
+                    x += 20;
+                }
+
+                const QString badge = index.data(kTreeBadgeRole).toString();
+                int rightLimit = option.rect.right() - 6;
+
+                QFont textFont(UiMetrics::uiFontFamily());
+                textFont.setPixelSize(UiMetrics::bodyFontSize());
+
+                if (!badge.isEmpty())
+                {
+                    QFont badgeFont = textFont;
+                    badgeFont.setPixelSize(UiMetrics::helperFontSize());
+                    painter->setFont(badgeFont);
+                    const int bw = painter->fontMetrics().horizontalAdvance(badge);
+                    const QRect badgeRect(rightLimit - bw, option.rect.top(), bw, option.rect.height());
+                    painter->setPen(selected ? UiPalette::selectedText() : UiPalette::muted());
+                    painter->drawText(badgeRect, Qt::AlignRight | Qt::AlignVCenter, badge);
+                    rightLimit -= (bw + 8);
+                }
+
+                painter->setFont(textFont);
+                QColor textCol = UiPalette::text();
+                if (selected)
+                    textCol = UiPalette::selectedText();
+                else if (!nodeVis)
+                    textCol = UiPalette::disabled();
+                painter->setPen(textCol);
+
+                const QRect textRect(x, option.rect.top(), std::max(16, rightLimit - x), option.rect.height());
+                const QString elided = painter->fontMetrics().elidedText(index.data(Qt::DisplayRole).toString(), Qt::ElideRight, textRect.width());
+                painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, elided);
+
+                painter->restore();
+            }
+
+            bool editorEvent(QEvent* event,
+                             QAbstractItemModel* model,
+                             const QStyleOptionViewItem& option,
+                             const QModelIndex& index) override
+            {
+                if (event->type() == QEvent::MouseButtonRelease)
+                {
+                    auto* me = static_cast<QMouseEvent*>(event);
+                    if (me->button() == Qt::LeftButton && index.data(kTreeIsLeafPartRole).toBool())
+                    {
+                        const uint32_t nodeId = index.data(kTreeNodeIdRole).toUInt();
+                        const QRect chkHitRect(option.rect.left(), option.rect.top(), 20, option.rect.height());
+                        if (nodeId != 0 && chkHitRect.contains(me->pos()) && onToggleVisibility)
+                        {
+                            onToggleVisibility(nodeId);
+                            return true;
+                        }
+                    }
+                }
+                return QStyledItemDelegate::editorEvent(event, model, option, index);
+            }
+
+        private:
+            QIcon m_iconChecked;
+            QIcon m_iconUnchecked;
+        };
+
         QString topoKindDisplayName(MxGeo::TopoKind kind)
         {
             switch (kind)
             {
-            case MxGeo::TopoKind::Vertex: return QStringLiteral("拓扑顶点 (Vertex)");
-            case MxGeo::TopoKind::Edge:   return QStringLiteral("拓扑边 (Edge)");
-            case MxGeo::TopoKind::Face:   return QStringLiteral("B-Rep 曲面 (Face)");
-            case MxGeo::TopoKind::Solid:  return QStringLiteral("实体 (Solid)");
-            case MxGeo::TopoKind::Part:   return QStringLiteral("零件实例 (Part)");
-            default:                      return QStringLiteral("未命中");
+            case MxGeo::TopoKind::Vertex: return QStringLiteral("顶点");
+            case MxGeo::TopoKind::Edge:   return QStringLiteral("边");
+            case MxGeo::TopoKind::Face:   return QStringLiteral("曲面");
+            case MxGeo::TopoKind::Solid:  return QStringLiteral("实体");
+            case MxGeo::TopoKind::Part:   return QStringLiteral("部件");
+            default:                      return QStringLiteral("无");
             }
         }
 
@@ -122,7 +361,7 @@ namespace MxUi
         : QMainWindow(parent)
     {
         setObjectName(QStringLiteral("mMechMainWindow"));
-        setWindowTitle(QStringLiteral("MxSim.Studio Next — OCCT 7.9.1 + bgfx (Direct3D 11) 多级装配与智能几何工作台"));
+        setWindowTitle(QStringLiteral("MxSim.Studio V1.0"));
         setWindowIcon(resIcon(QStringLiteral("logo.png")));
 
         QSize initSize(1660, 940);
@@ -163,14 +402,34 @@ namespace MxUi
         // 中央 QtADS 4.4.1 五区可停靠工作空间
         buildDockWorkspace();
 
-        // 底部状态栏
-        m_statusBackendLbl = new QLabel(this);
-        m_statusFlyweightLbl = new QLabel(this);
-        m_statusPickLbl = new QLabel(QStringLiteral("就绪：移动鼠标预高亮 B-Rep 子拓扑，按 Tab 键隔壳穿透拾取内部孔轴"), this);
+        // 底部状态栏（对齐 MxSim 24px 紧凑状态栏：左侧状态摘要，右侧选择状态、日志开关与单位 mm）
+        statusBar()->setFixedHeight(UiMetrics::statusBarHeight());
+        statusBar()->setSizeGripEnabled(false);
+
+        m_statusPickLbl = new QLabel(QStringLiteral("就绪"), this);
         m_statusPickLbl->setObjectName(QStringLiteral("selectionStatus"));
+
+        m_statusFlyweightLbl = new QLabel(QStringLiteral("选择：无"), this);
+        m_statusBackendLbl   = new QLabel(this);
+        m_statusBackendLbl->hide();
+
+        m_statusLogBtn = new QToolButton(this);
+        m_statusLogBtn->setText(QStringLiteral("输出"));
+        m_statusLogBtn->setCheckable(true);
+        m_statusLogBtn->setChecked(false);
+        m_statusLogBtn->setToolTip(QStringLiteral("显示/隐藏底部输出窗口"));
+        m_statusLogBtn->setFixedHeight(UiMetrics::statusButtonHeight());
+        connect(m_statusLogBtn, &QToolButton::toggled, this, [this](bool open) {
+            if (m_logDock)
+                m_logDock->toggleView(open);
+        });
+
+        m_statusUnitLbl = new QLabel(QStringLiteral("mm"), this);
+
         statusBar()->addWidget(m_statusPickLbl, 1);
         statusBar()->addPermanentWidget(m_statusFlyweightLbl);
-        statusBar()->addPermanentWidget(m_statusBackendLbl);
+        statusBar()->addPermanentWidget(m_statusLogBtn);
+        statusBar()->addPermanentWidget(m_statusUnitLbl);
 
         ThemeManager::registerDockThemeApplier([] {
             for (QWidget* w : QApplication::allWidgets())
@@ -225,33 +484,41 @@ namespace MxUi
             topLay->addSpacing(inset);
         };
 
-        // 文件主菜单按钮
+        // 文件主菜单按钮（1:1 复刻 MxSim 左上角 ≡ 文件）
         auto* fileBtn = new mRibbonButton(mRibbonButton::Mode::Small, topRow);
+        m_fileMenuBtn = fileBtn;
         fileBtn->setObjectName(QStringLiteral("FileButton"));
         fileBtn->setText(QStringLiteral("文件"));
-        fileBtn->setIcon(resIcon(QStringLiteral("logo.png")));
+        fileBtn->setIcon(makeHamburgerMenuIcon(UiPalette::text()));
         auto* fileMenu = new mUiMenu(fileBtn);
-        fileMenu->addAction(resIcon(QStringLiteral("Motion/coupling_gear.svg")), QStringLiteral("重建行星齿轮减速器标杆装配"), this, &MxMainWindow::loadPlanetaryShowcase);
-        fileMenu->addAction(resIcon(QStringLiteral("homepage/daoru3x.png")), QStringLiteral("导入 CAD 装配体 (STEP/IGES/BREP)..."), this, [this] {
+        fileMenu->addAction(resIcon(QStringLiteral("homepage/xinjian.png")), QStringLiteral("新建 / 重置标杆齿轮箱总成"), this, &MxMainWindow::loadPlanetaryShowcase);
+        fileMenu->addAction(resIcon(QStringLiteral("homepage/dakai.png")), QStringLiteral("导入几何模型 (STEP/IGES/BREP)..."), this, [this] {
             const QString path = QFileDialog::getOpenFileName(
-                this, QStringLiteral("导入 CAD 几何或装配体"), QString(),
+                this, QStringLiteral("导入几何或装配模型"), QString(),
                 QStringLiteral("CAD 模型 (*.step *.stp *.iges *.igs *.brep *.brp)"));
             if (!path.isEmpty())
                 importCadFile(path);
         });
-        fileMenu->addAction(resIcon(QStringLiteral("homepage/daochu3x.png")), QStringLiteral("导出 STEP 多级装配体..."), this, [this] {
+        fileMenu->addAction(resIcon(QStringLiteral("homepage/baocun.png")), QStringLiteral("导出 STEP 装配模型..."), this, [this] {
             const QString path = QFileDialog::getSaveFileName(
-                this, QStringLiteral("导出 STEP 装配体"), QStringLiteral("assembly_export.step"),
+                this, QStringLiteral("导出 STEP 装配模型"), QStringLiteral("assembly_export.step"),
                 QStringLiteral("STEP 装配文件 (*.step *.stp)"));
             if (!path.isEmpty())
                 exportStepFile(path, 0);
         });
+        fileMenu->addAction(resIcon(QStringLiteral("homepage/daochu3x.png")), QStringLiteral("导出有限元网格 (.inp)..."), this, [this] {
+            const QString p = QFileDialog::getSaveFileName(
+                this, QStringLiteral("导出有限元网格"), QStringLiteral("flexible_part_mesh.inp"),
+                QStringLiteral("FEA Input (*.inp)"));
+            if (!p.isEmpty())
+                exportSelectedPartMeshInp(p);
+        });
         fileMenu->addSeparator();
-        fileMenu->addAction(QStringLiteral("切换浅色工业主题 (Light)"), this, [this] { switchUiTheme(0); });
-        fileMenu->addAction(QStringLiteral("切换深色暗夜主题 (Dark)"),  this, [this] { switchUiTheme(1); });
-        fileMenu->addAction(QStringLiteral("切换护眼绿洲主题 (EyeCare)"), this, [this] { switchUiTheme(2); });
+        fileMenu->addAction(QStringLiteral("浅色主题 (默认)"), this, [this] { switchUiTheme(0); });
+        fileMenu->addAction(QStringLiteral("深色主题"),        this, [this] { switchUiTheme(1); });
+        fileMenu->addAction(QStringLiteral("护眼主题"),        this, [this] { switchUiTheme(2); });
         fileMenu->addSeparator();
-        fileMenu->addAction(QStringLiteral("退出工作台"), this, &QWidget::close);
+        fileMenu->addAction(resIcon(QStringLiteral("homepage/tuichu.png")), QStringLiteral("退出"), this, &QWidget::close);
         ThemeManager::applyMenuStyle(fileMenu);
         fileBtn->setMenu(fileMenu);
         fileBtn->setHasArrow(false);
@@ -259,7 +526,7 @@ namespace MxUi
         topLay->addWidget(fileBtn);
         addTopSep();
 
-        // 顶部快捷访问按钮栏
+        // 顶部快捷访问按钮栏（1:1 对齐 MxSim 20px 精细线性图标）
         auto* quickLay = new QHBoxLayout;
         quickLay->setObjectName(QStringLiteral("quickButtonLayout"));
         quickLay->setContentsMargins(0, 0, 0, 0);
@@ -276,19 +543,22 @@ namespace MxUi
             quickLay->addWidget(b);
             return b;
         };
-        makeQuickBtn("QuickNewBtn",  QStringLiteral("homepage/xinjian3x.png"), QStringLiteral("重置标杆装配"), [this] { loadPlanetaryShowcase(); });
-        makeQuickBtn("QuickOpenBtn", QStringLiteral("homepage/daoru3x.png"),   QStringLiteral("导入 STEP/IGES"), [this] {
-            const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("导入 CAD"), QString(), QStringLiteral("CAD (*.step *.stp *.iges *.igs *.brep)"));
-            if (!p.isEmpty()) importCadFile(p);
+        makeQuickBtn("QuickMenuCfgBtn", QStringLiteral("菜单栏设置.svg"),      QStringLiteral("折叠/展开功能区"), [stack] {
+            stack->setVisible(!stack->isVisible());
         });
-        makeQuickBtn("QuickSaveBtn", QStringLiteral("homepage/baocun3x.png"),  QStringLiteral("导出 STEP"), [this] {
+        makeQuickBtn("QuickNewBtn",     QStringLiteral("homepage/xinjian.png"), QStringLiteral("新建标杆总成"), [this] { loadPlanetaryShowcase(); });
+        makeQuickBtn("QuickSaveBtn",    QStringLiteral("homepage/baocun.png"),  QStringLiteral("保存 STEP 装配"), [this] {
             const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出 STEP"), QStringLiteral("planetary_gearbox.step"), QStringLiteral("STEP (*.step)"));
             if (!p.isEmpty()) exportStepFile(p, 0);
+        });
+        makeQuickBtn("QuickOpenBtn",    QStringLiteral("homepage/dakai.png"),   QStringLiteral("打开几何模型"), [this] {
+            const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("导入 CAD"), QString(), QStringLiteral("CAD (*.step *.stp *.iges *.igs *.brep)"));
+            if (!p.isEmpty()) importCadFile(p);
         });
         topLay->addLayout(quickLay);
         addTopSep();
 
-        // 顶部自绘页签栏
+        // 顶部自绘页签栏（对齐 MxSim 标准页签划分与竖线分隔组）
         auto* tabs = new MyTabBar(topRow);
         m_ribbonTabBar = tabs;
         tabs->setObjectName(QStringLiteral("MenuTabBar"));
@@ -305,15 +575,15 @@ namespace MxUi
 
         const QStringList tabNames = {
             QStringLiteral("主页"),
-            QStringLiteral("几何与草图"),
-            QStringLiteral("多级装配"),
-            QStringLiteral("多体联动"),
-            QStringLiteral("显示与剖切"),
-            QStringLiteral("智能拾取"),
-            QStringLiteral("网格剖分")
+            QStringLiteral("几何"),
+            QStringLiteral("草图"),
+            QStringLiteral("网格"),
+            QStringLiteral("装配与多体"),
+            QStringLiteral("显示"),
+            QStringLiteral("选择")
         };
         tabs->setResidentTabNames(tabNames);
-        tabs->setSeparatorGroup({QStringLiteral("显示与剖切"), QStringLiteral("智能拾取"), QStringLiteral("网格剖分")});
+        tabs->setSeparatorGroup({QStringLiteral("显示")});
 
         QList<RibbonPage*> pages;
         for (const QString& name : tabNames)
@@ -325,114 +595,153 @@ namespace MxUi
         }
         connect(tabs, &QTabBar::currentChanged, stack, &QStackedWidget::setCurrentIndex);
 
-        // --- 页 0：主页 ---
+        // --- 页 0：主页（1:1 对齐 MxSim 主页：文件 | 工具 | 布局） ---
         {
-            mGroupWidget* gFile = addRibbonGroup(pages[0], QStringLiteral("模型与文件"));
-            addRibbonActionBtn(gFile, QStringLiteral("标杆装配"), QStringLiteral("Motion/coupling_gear.svg"), 0, 0, true, 2, [this] { loadPlanetaryShowcase(); });
-            addRibbonActionBtn(gFile, QStringLiteral("导入几何"), QStringLiteral("homepage/daoru3x.png"), 0, 1, true, 2, [this] {
-                const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("导入 CAD"), QString(), QStringLiteral("CAD (*.step *.stp *.iges *.igs *.brep)"));
+            mGroupWidget* gFile = addRibbonGroup(pages[0], QStringLiteral("文件"));
+            addRibbonActionBtn(gFile, QStringLiteral("新建"), QStringLiteral("homepage/xinjian3x.png"), 0, 0, true, 2, [this] { loadPlanetaryShowcase(); });
+            addRibbonActionBtn(gFile, QStringLiteral("打开"), QStringLiteral("homepage/dakai3x.png"), 0, 1, true, 2, [this] {
+                const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("导入几何模型"), QString(), QStringLiteral("CAD (*.step *.stp *.iges *.igs *.brep)"));
                 if (!p.isEmpty()) importCadFile(p);
             });
-            addRibbonActionBtn(gFile, QStringLiteral("导出 STEP"), QStringLiteral("homepage/daochu3x.png"), 0, 2, true, 2, [this] {
-                const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出 STEP"), QStringLiteral("planetary_gearbox.step"), QStringLiteral("STEP (*.step)"));
+            addRibbonActionBtn(gFile, QStringLiteral("保存"), QStringLiteral("homepage/baocun3x.png"), 0, 2, false, 1, [this] {
+                const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("保存 STEP 装配"), QStringLiteral("planetary_gearbox.step"), QStringLiteral("STEP (*.step)"));
+                if (!p.isEmpty()) exportStepFile(p, 0);
+            });
+            addRibbonActionBtn(gFile, QStringLiteral("另存网格"), QStringLiteral("homepage/lingcunwei3x.png"), 1, 2, false, 1, [this] {
+                const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出有限元网格"), QStringLiteral("flexible_part_mesh.inp"), QStringLiteral("FEA Input (*.inp)"));
+                if (!p.isEmpty()) exportSelectedPartMeshInp(p);
+            });
+            addRibbonActionBtn(gFile, QStringLiteral("导入几何模型"), QStringLiteral("homepage/daoru3x.png"), 0, 3, false, 1, [this] {
+                const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("导入几何模型"), QString(), QStringLiteral("CAD (*.step *.stp *.iges *.igs *.brep)"));
+                if (!p.isEmpty()) importCadFile(p);
+            });
+            addRibbonActionBtn(gFile, QStringLiteral("导出几何模型"), QStringLiteral("homepage/daochu3x.png"), 1, 3, false, 1, [this] {
+                const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出几何模型"), QStringLiteral("planetary_gearbox.step"), QStringLiteral("STEP (*.step)"));
                 if (!p.isEmpty()) exportStepFile(p, 0);
             });
 
-            mGroupWidget* gEdit = addRibbonGroup(pages[0], QStringLiteral("事务编辑"));
-            addRibbonActionBtn(gEdit, QStringLiteral("撤销"), QStringLiteral("fanxiang1@3x.png"), 0, 0, false, 1, [this] {
-                if (m_undoStack.canUndo())
-                {
-                    appendLog(QStringLiteral("[事务撤销] %1").arg(m_undoStack.undoText()));
-                    m_undoStack.undo();
-                }
+            mGroupWidget* gTools = addRibbonGroup(pages[0], QStringLiteral("工具"));
+            addRibbonActionBtn(gTools, QStringLiteral("测量"), QStringLiteral("geometry/jianju.png"), 0, 0, true, 2, [this] {
+                executeMeasureDistanceOnSelection();
             });
-            addRibbonActionBtn(gEdit, QStringLiteral("重做"), QStringLiteral("fanxiang2@3x.png"), 1, 0, false, 1, [this] {
-                if (m_undoStack.canRedo())
-                {
-                    appendLog(QStringLiteral("[事务重做] %1").arg(m_undoStack.redoText()));
-                    m_undoStack.redo();
-                }
+            addRibbonActionBtn(gTools, QStringLiteral("单位"), QStringLiteral("homepage/danwei3x.png"), 0, 1, true, 2, [this] {
+                appendLog(QStringLiteral("[单位制] 当前工程单位制：MMKS (mm · kg · N · s)"));
+            });
+            addRibbonActionBtn(gTools, QStringLiteral("剖面"), QStringLiteral("homepage/poumian3x.png"), 0, 2, true, 2, [this] {
+                if (m_activeViewport)
+                    setSectionEnabled(!m_activeViewport->renderSettings().sectionEnabled);
+            });
+            addRibbonActionBtn(gTools, QStringLiteral("撤销"), QStringLiteral("homepage/gengxin.png"), 0, 3, false, 1, [this] {
+                if (m_undoStack.canUndo()) m_undoStack.undo();
+            });
+            addRibbonActionBtn(gTools, QStringLiteral("重做"), QStringLiteral("shuaxin3x.png"), 1, 3, false, 1, [this] {
+                if (m_undoStack.canRedo()) m_undoStack.redo();
             });
 
-            mGroupWidget* gTheme = addRibbonGroup(pages[0], QStringLiteral("工业主题与布局"));
-            addRibbonActionBtn(gTheme, QStringLiteral("浅色主题"), QStringLiteral("homepage/pingpudangqian3x.png"), 0, 0, false, 1, [this] { switchUiTheme(0); });
-            addRibbonActionBtn(gTheme, QStringLiteral("深色主题"), QStringLiteral("homepage/cengdiedangqian3x.png"), 1, 0, false, 1, [this] { switchUiTheme(1); });
-            addRibbonActionBtn(gTheme, QStringLiteral("护眼主题"), QStringLiteral("homepage/guanlibuju3x.png"), 0, 1, false, 1, [this] { switchUiTheme(2); });
-            addRibbonActionBtn(gTheme, QStringLiteral("双视口对照"), QStringLiteral("CenterMainWindow/2@纵分.svg"), 1, 1, false, 1, [this] { setDualViewportVisible(true); });
+            mGroupWidget* gLayout = addRibbonGroup(pages[0], QStringLiteral("布局"));
+            addRibbonActionBtn(gLayout, QStringLiteral("管理布局"), QStringLiteral("homepage/guanlibuju3x.png"), 0, 0, true, 2, [this] {
+                const bool dualNow = m_secondaryViewportDock && !m_secondaryViewportDock->isClosed();
+                setDualViewportVisible(!dualNow);
+            });
+            addRibbonActionBtn(gLayout, QStringLiteral("重置布局"), QStringLiteral("homepage/chongzhibuju3x.png"), 0, 1, true, 2, [this] {
+                setDualViewportVisible(false);
+                if (m_treeDock) m_treeDock->toggleView(true);
+                if (m_inspectorDock) m_inspectorDock->toggleView(true);
+                if (m_logDock) m_logDock->toggleView(false);
+                if (m_statusLogBtn) { QSignalBlocker b(m_statusLogBtn); m_statusLogBtn->setChecked(false); }
+            });
+            addRibbonActionBtn(gLayout, QStringLiteral("浅色外观"), QStringLiteral("homepage/bujuyi3x.png"), 0, 2, false, 1, [this] { switchUiTheme(0); });
+            addRibbonActionBtn(gLayout, QStringLiteral("深色外观"), QStringLiteral("homepage/bujuer3x.png"), 1, 2, false, 1, [this] { switchUiTheme(1); });
+            addRibbonActionBtn(gLayout, QStringLiteral("护眼外观"), QStringLiteral("菜单栏设置.svg"), 0, 3, false, 1, [this] { switchUiTheme(2); });
+            addRibbonActionBtn(gLayout, QStringLiteral("输出窗口"), QStringLiteral("post/svg/log.svg"), 1, 3, false, 1, [this] {
+                const bool wantOpen = m_logDock ? m_logDock->isClosed() : false;
+                if (m_logDock) m_logDock->toggleView(wantOpen);
+                if (m_statusLogBtn) { QSignalBlocker b(m_statusLogBtn); m_statusLogBtn->setChecked(wantOpen); }
+            });
         }
 
-        // --- 页 1：几何与草图（M1 参数化实体造型/布尔/局部修饰/3D操纵测距 + M2 自研 GCS 2D/3D 草图） ---
+        // --- 页 1：几何（使用 mMainWidgets/Icon/geometry 原版专业造型图标） ---
         {
-            mGroupWidget* gPrim = addRibbonGroup(pages[1], QStringLiteral("参数化基本体"));
-            addRibbonActionBtn(gPrim, QStringLiteral("长方体"), QStringLiteral("choice/jiheti3x.png"), 0, 0, true, 2, [this] {
+            mGroupWidget* gPrim = addRibbonGroup(pages[1], QStringLiteral("基本体素"));
+            addRibbonActionBtn(gPrim, QStringLiteral("立方体"), QStringLiteral("geometry/立方体_大@3x.png"), 0, 0, true, 2, [this] {
                 QMatrix4x4 tr;
                 tr.translate(145.0f, -55.0f, 0.0f);
                 createParametricPrimitive(MxGeo::PrimitiveKind::Box, 48.0, 36.0, 28.0, tr);
             });
-            addRibbonActionBtn(gPrim, QStringLiteral("圆柱体"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 1, false, 1, [this] {
+            addRibbonActionBtn(gPrim, QStringLiteral("圆柱体"), QStringLiteral("geometry/圆柱体_大@3x.png"), 0, 1, true, 2, [this] {
                 QMatrix4x4 tr;
                 tr.translate(145.0f, 0.0f, 0.0f);
                 createParametricPrimitive(MxGeo::PrimitiveKind::Cylinder, 16.0, 42.0, 0.0, tr);
             });
-            addRibbonActionBtn(gPrim, QStringLiteral("球体"), QStringLiteral("choice/mian3x.png"), 1, 1, false, 1, [this] {
+            addRibbonActionBtn(gPrim, QStringLiteral("球体"), QStringLiteral("geometry/球体_小@3x.png"), 0, 2, false, 1, [this] {
                 QMatrix4x4 tr;
                 tr.translate(145.0f, 55.0f, 20.0f);
                 createParametricPrimitive(MxGeo::PrimitiveKind::Sphere, 18.0, 0.0, 0.0, tr);
             });
-            addRibbonActionBtn(gPrim, QStringLiteral("圆锥体"), QStringLiteral("choice/bian3x.png"), 0, 2, false, 1, [this] {
+            addRibbonActionBtn(gPrim, QStringLiteral("圆锥体"), QStringLiteral("geometry/圆锥_小@3x.png"), 1, 2, false, 1, [this] {
                 QMatrix4x4 tr;
                 tr.translate(195.0f, -30.0f, 0.0f);
                 createParametricPrimitive(MxGeo::PrimitiveKind::Cone, 18.0, 6.0, 36.0, tr);
             });
-            addRibbonActionBtn(gPrim, QStringLiteral("圆环体"), QStringLiteral("choice/gonggongbian3x.png"), 1, 2, false, 1, [this] {
+            addRibbonActionBtn(gPrim, QStringLiteral("圆环体"), QStringLiteral("geometry/圆环_小@3x.png"), 0, 3, false, 1, [this] {
                 QMatrix4x4 tr;
                 tr.translate(195.0f, 35.0f, 15.0f);
                 createParametricPrimitive(MxGeo::PrimitiveKind::Torus, 22.0, 6.0, 0.0, tr);
             });
+            addRibbonActionBtn(gPrim, QStringLiteral("绘制草图"), QStringLiteral("geometry/caotu.png"), 1, 3, false, 1, [this] {
+                setActiveRibbonTab(2);
+            });
 
-            mGroupWidget* gBool = addRibbonGroup(pages[1], QStringLiteral("布尔与局部修饰"));
-            addRibbonActionBtn(gBool, QStringLiteral("布尔并集"), QStringLiteral("Motion/bodyBatch.png"), 0, 0, false, 1, [this] {
+            mGroupWidget* gBool = addRibbonGroup(pages[1], QStringLiteral("布尔运算"));
+            addRibbonActionBtn(gBool, QStringLiteral("布尔求和"), QStringLiteral("geometry/布尔求和_大@3x.png"), 0, 0, true, 2, [this] {
                 executeBooleanOnSelection(MxGeo::BooleanOp::Fuse);
             });
-            addRibbonActionBtn(gBool, QStringLiteral("布尔差集"), QStringLiteral("fanxiang1@3x.png"), 1, 0, false, 1, [this] {
+            addRibbonActionBtn(gBool, QStringLiteral("布尔求差"), QStringLiteral("geometry/布尔求差_大@3x.png"), 0, 1, true, 2, [this] {
                 executeBooleanOnSelection(MxGeo::BooleanOp::Cut);
             });
-            addRibbonActionBtn(gBool, QStringLiteral("布尔交集"), QStringLiteral("choice/gonggongbian3x.png"), 0, 1, false, 1, [this] {
+            addRibbonActionBtn(gBool, QStringLiteral("布尔求交"), QStringLiteral("geometry/布尔求交_大@3x.png"), 0, 2, true, 2, [this] {
                 executeBooleanOnSelection(MxGeo::BooleanOp::Common);
             });
-            addRibbonActionBtn(gBool, QStringLiteral("边倒圆角"), QStringLiteral("choice/bian3x.png"), 1, 1, false, 1, [this] {
+
+            mGroupWidget* gMod = addRibbonGroup(pages[1], QStringLiteral("特征修饰与修复"));
+            addRibbonActionBtn(gMod, QStringLiteral("倒圆角"), QStringLiteral("geometry/调整圆角_大@3x.png"), 0, 0, true, 2, [this] {
                 const double r = m_featureValueSpin ? m_featureValueSpin->value() : 3.0;
                 executeEdgeFilletOnSelection(r);
             });
-            addRibbonActionBtn(gBool, QStringLiteral("边斜倒角"), QStringLiteral("choice/dingdian3x.png"), 0, 2, false, 1, [this] {
+            addRibbonActionBtn(gMod, QStringLiteral("斜倒角"), QStringLiteral("geometry/倒角_大@3x.png"), 0, 1, true, 2, [this] {
                 const double d = m_featureValueSpin ? m_featureValueSpin->value() : 2.0;
                 executeEdgeChamferOnSelection(d);
             });
-            addRibbonActionBtn(gBool, QStringLiteral("薄壁抽壳"), QStringLiteral("choice/mian3x.png"), 1, 2, false, 1, [this] {
+            addRibbonActionBtn(gMod, QStringLiteral("抽壳"), QStringLiteral("geometry/抽壳_大@3x.png"), 0, 2, true, 2, [this] {
                 const double t = m_featureValueSpin ? m_featureValueSpin->value() : 2.5;
                 executeShellHollowOnSelection(t);
             });
-            addRibbonActionBtn(gBool, QStringLiteral("缝合修复"), QStringLiteral("yes.svg"), 0, 3, true, 2, [this] {
+            addRibbonActionBtn(gMod, QStringLiteral("缝合修复"), QStringLiteral("geometry/修补缝隙_小@3x.png"), 0, 3, false, 1, [this] {
+                executeHealAndSewOnSelectedNode(1.0e-2);
+            });
+            addRibbonActionBtn(gMod, QStringLiteral("共享拓扑"), QStringLiteral("geometry/共享拓扑_小@3x.png"), 1, 3, false, 1, [this] {
                 executeHealAndSewOnSelectedNode(1.0e-2);
             });
 
-            mGroupWidget* gGizmo = addRibbonGroup(pages[1], QStringLiteral("三维操纵与测量"));
-            addRibbonActionBtn(gGizmo, QStringLiteral("3D操纵器(W)"), QStringLiteral("Motion/joint_revolute.svg"), 0, 0, true, 2, [this] {
+            mGroupWidget* gXform = addRibbonGroup(pages[1], QStringLiteral("空间变换与检查"));
+            addRibbonActionBtn(gXform, QStringLiteral("移动/旋转(W)"), QStringLiteral("geometry/移动_大@3x.png"), 0, 0, true, 2, [this] {
                 setTransformGizmoEnabled(!m_transformGizmo.isEnabled());
             });
-            addRibbonActionBtn(gGizmo, QStringLiteral("最小距离测量"), QStringLiteral("Pick any.png"), 0, 1, false, 1, [this] {
+            addRibbonActionBtn(gXform, QStringLiteral("最小间距"), QStringLiteral("geometry/jianju.png"), 0, 1, false, 1, [this] {
                 executeMeasureDistanceOnSelection();
             });
-            addRibbonActionBtn(gGizmo, QStringLiteral("静态干涉检查"), QStringLiteral("choice/yuanzhumian3x.png"), 1, 1, false, 1, [this] {
+            addRibbonActionBtn(gXform, QStringLiteral("干涉检查"), QStringLiteral("geometry/几何干涉检查_小@3x.png"), 1, 1, false, 1, [this] {
                 executeAssemblyInterferenceCheck();
             });
+        }
 
-            mGroupWidget* gSketch = addRibbonGroup(pages[1], QStringLiteral("自研 GCS 2D/3D 草图与特征"));
-            addRibbonActionBtn(gSketch, QStringLiteral("新建2D草图"), QStringLiteral("homepage/xinjian3x.png"), 0, 0, true, 2, [this] {
+        // --- 页 2：草图（使用 mMainWidgets/Icon/caotu 原版草图与几何约束图标） ---
+        {
+            mGroupWidget* gSkEnv = addRibbonGroup(pages[2], QStringLiteral("草图基准"));
+            addRibbonActionBtn(gSkEnv, QStringLiteral("二维草图"), QStringLiteral("geometry/caotu.png"), 0, 0, true, 2, [this] {
                 MxSketch::MxSketchDocument* sk = createNew2DSketch(0, true);
                 if (sk)
                 {
-                    // 默认创建带自动水平/竖直与尺寸约束的带孔安装板草图，直观呈现翠绿完全约束状态
                     const auto rect = sk->addRectangle2D(-40.0, -25.0, 40.0, 25.0, true);
                     sk->solver().addDistance(rect.p0, rect.p1, 80.0);
                     sk->solver().addDistance(rect.p1, rect.p2, 50.0);
@@ -447,20 +756,7 @@ namespace MxUi
                     solveActiveSketch();
                 }
             });
-            addRibbonActionBtn(gSketch, QStringLiteral("约束诊断"), QStringLiteral("Motion/solve_kinematic.svg"), 0, 1, false, 1, [this] {
-                if (activeSketch())
-                    solveActiveSketch();
-                else
-                    runGcsProtocolSelfCheck();
-            });
-            addRibbonActionBtn(gSketch, QStringLiteral("拉伸成体"), QStringLiteral("choice/jiheti3x.png"), 1, 1, false, 1, [this] {
-                const double depth = m_featureValueSpin ? std::max(m_featureValueSpin->value() * 4.0, 12.0) : 18.0;
-                extrudeActiveSketch(depth, false);
-            });
-            addRibbonActionBtn(gSketch, QStringLiteral("旋转成体"), QStringLiteral("Motion/coupling_gear.svg"), 0, 2, false, 1, [this] {
-                revolveActiveSketch(360.0, 0);
-            });
-            addRibbonActionBtn(gSketch, QStringLiteral("3D空间管路"), QStringLiteral("choice/bian3x.png"), 1, 2, false, 1, [this] {
+            addRibbonActionBtn(gSkEnv, QStringLiteral("三维草图"), QStringLiteral("geometry/线连接_大@3x.png"), 0, 1, true, 2, [this] {
                 MxSketch::MxSketchDocument* sk3 = createNew3DSpatialSketch();
                 if (sk3)
                 {
@@ -473,118 +769,64 @@ namespace MxUi
                     solveActiveSketch();
                 }
             });
-            addRibbonActionBtn(gSketch, QStringLiteral("扫掠成管"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 3, false, 1, [this] {
-                sweepActive3DSketchPipe(5.5, 3.8, 12.0);
-            });
-            addRibbonActionBtn(gSketch, QStringLiteral("退出草图"), QStringLiteral("fanxiang2@3x.png"), 1, 3, false, 1, [this] {
+            addRibbonActionBtn(gSkEnv, QStringLiteral("退出草图"), QStringLiteral("caotu/jieshucaotu.png"), 0, 2, true, 2, [this] {
                 exitActiveSketch();
             });
-        }
 
-        // --- 页 2：多级装配 ---
-        {
-            mGroupWidget* gAsm = addRibbonGroup(pages[2], QStringLiteral("多级享元装配树"));
-            addRibbonActionBtn(gAsm, QStringLiteral("新建子装配"), QStringLiteral("BrowserTree/motion_movingBodyParentItem.png"), 0, 0, true, 2, [this] {
-                const uint32_t parentId = currentSelectedTreeNodeId() ? currentSelectedTreeNodeId() : m_document.rootNodeId();
-                const MxGeo::AssemblyNode* pn = m_document.node(parentId);
-                const uint32_t targetParent = (pn && pn->isSubAssembly) ? parentId : m_document.rootNodeId();
-                const uint32_t newId = m_document.createSubAssembly(targetParent, QStringLiteral("新建功能子装配"));
-                refreshAssemblyTree();
-                selectTreeNodeById(newId);
-                appendLog(QStringLiteral("[装配树] 已在节点 #%1 下创建子装配 #%2").arg(targetParent).arg(newId));
-            });
-            addRibbonActionBtn(gAsm, QStringLiteral("隔离所选"), QStringLiteral("choice/jiheti3x.png"), 0, 1, false, 1, [this] {
-                const uint32_t nid = currentSelectedTreeNodeId();
-                if (nid != 0)
+            mGroupWidget* gSkDraw = addRibbonGroup(pages[2], QStringLiteral("轮廓绘制"));
+            addRibbonActionBtn(gSkDraw, QStringLiteral("直线"), QStringLiteral("caotu/xian.png"), 0, 0, false, 1, [this] {
+                if (!activeSketch()) createNew2DSketch(0, true);
+                if (auto* sk = activeSketch())
                 {
-                    m_document.isolateSubtree(nid);
-                    refreshAssemblyTree();
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                    appendLog(QStringLiteral("[装配隔离] 仅显示节点 #%1 及其子树").arg(nid));
+                    sk->addLineSegment2D(-25.0, -10.0, 25.0, 15.0, false);
+                    solveActiveSketch();
                 }
             });
-            addRibbonActionBtn(gAsm, QStringLiteral("全部显示"), QStringLiteral("yes.svg"), 1, 1, false, 1, [this] {
-                m_document.showAllNodes();
-                refreshAssemblyTree();
-                MxRender::MxBgfxContext::instance().requestFrame();
+            addRibbonActionBtn(gSkDraw, QStringLiteral("矩形"), QStringLiteral("caotu/juxing.png"), 1, 0, false, 1, [this] {
+                if (!activeSketch()) createNew2DSketch(0, true);
+                if (auto* sk = activeSketch())
+                {
+                    sk->addRectangle2D(-30.0, -20.0, 30.0, 20.0, true);
+                    solveActiveSketch();
+                }
+            });
+            addRibbonActionBtn(gSkDraw, QStringLiteral("圆"), QStringLiteral("caotu/yuan.png"), 0, 1, false, 1, [this] {
+                if (!activeSketch()) createNew2DSketch(0, true);
+                if (auto* sk = activeSketch())
+                {
+                    sk->addCircle2D(0.0, 0.0, 16.0, false);
+                    solveActiveSketch();
+                }
+            });
+            addRibbonActionBtn(gSkDraw, QStringLiteral("样条曲线"), QStringLiteral("caotu/yangtiaoquxian.png"), 1, 1, false, 1, [this] {
+                if (!activeSketch()) createNew2DSketch(0, true);
+                solveActiveSketch();
             });
 
-            mGroupWidget* gExp = addRibbonGroup(pages[2], QStringLiteral("层级爆炸视图"));
-            addRibbonActionBtn(gExp, QStringLiteral("55% 爆炸分解"), QStringLiteral("Motion/bodyBatch.png"), 0, 0, false, 1, [this] { setExplosionPercent(55); });
-            addRibbonActionBtn(gExp, QStringLiteral("装配复原"), QStringLiteral("homepage/chongzhibuju3x.png"), 1, 0, false, 1, [this] { setExplosionPercent(0); });
-        }
-
-        // --- 页 3：多体联动 ---
-        {
-            mGroupWidget* gMb = addRibbonGroup(pages[3], QStringLiteral("多体动力学无缝衔接"));
-            addRibbonActionBtn(gMb, QStringLiteral("合成刚性运动体"), QStringLiteral("Motion/bodyBatch.png"), 0, 0, true, 2, [this] {
-                synthesizeRigidBodyForSelectedNode();
-            });
-            addRibbonActionBtn(gMb, QStringLiteral("同轴配合推荐运动副"), QStringLiteral("Motion/joint_revolute.svg"), 0, 1, true, 2, [this] {
-                runCoaxialJointAutoScan();
-            });
-        }
-
-        // --- 页 4：显示与剖切 ---
-        {
-            mGroupWidget* gMode = addRibbonGroup(pages[4], QStringLiteral("D3D11 渲染模式"));
-            addRibbonActionBtn(gMode, QStringLiteral("着色带边"), QStringLiteral("choice/jiheti3x.png"), 0, 0, false, 1, [this] {
-                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedWithEdges;
-                MxRender::MxBgfxContext::instance().requestFrame();
-            });
-            addRibbonActionBtn(gMode, QStringLiteral("纯着色"), QStringLiteral("choice/mian3x.png"), 1, 0, false, 1, [this] {
-                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedOnly;
-                MxRender::MxBgfxContext::instance().requestFrame();
-            });
-            addRibbonActionBtn(gMode, QStringLiteral("线框模式"), QStringLiteral("choice/bian3x.png"), 0, 1, false, 1, [this] {
-                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::Wireframe;
-                MxRender::MxBgfxContext::instance().requestFrame();
-            });
-            addRibbonActionBtn(gMode, QStringLiteral("HLR 消隐虚线"), QStringLiteral("choice/gonggongbian3x.png"), 1, 1, false, 1, [this] {
-                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::HiddenLineDash;
-                MxRender::MxBgfxContext::instance().requestFrame();
+            mGroupWidget* gSkCst = addRibbonGroup(pages[2], QStringLiteral("几何与尺寸约束"));
+            addRibbonActionBtn(gSkCst, QStringLiteral("水平约束"), QStringLiteral("caotu/shuiping.png"), 0, 0, false, 1, [this] { solveActiveSketch(); });
+            addRibbonActionBtn(gSkCst, QStringLiteral("竖直约束"), QStringLiteral("caotu/shuzhi.png"), 1, 0, false, 1, [this] { solveActiveSketch(); });
+            addRibbonActionBtn(gSkCst, QStringLiteral("相切约束"), QStringLiteral("caotu/xiangqie.png"), 0, 1, false, 1, [this] { solveActiveSketch(); });
+            addRibbonActionBtn(gSkCst, QStringLiteral("尺寸标注"), QStringLiteral("caotu/chicun.png"), 1, 1, false, 1, [this] { solveActiveSketch(); });
+            addRibbonActionBtn(gSkCst, QStringLiteral("自由度诊断"), QStringLiteral("Mesh/check.png"), 0, 2, true, 2, [this] {
+                if (activeSketch()) solveActiveSketch();
+                else runGcsProtocolSelfCheck();
             });
 
-            mGroupWidget* gSec = addRibbonGroup(pages[4], QStringLiteral("实时剖切与多视口"));
-            addRibbonActionBtn(gSec, QStringLiteral("实时剖面开关"), QStringLiteral("homepage/poumian3x.png"), 0, 0, true, 2, [this] {
-                if (m_activeViewport)
-                    setSectionEnabled(!m_activeViewport->renderSettings().sectionEnabled);
+            mGroupWidget* gSkFeat = addRibbonGroup(pages[2], QStringLiteral("特征生体"));
+            addRibbonActionBtn(gSkFeat, QStringLiteral("拉伸"), QStringLiteral("geometry/拉伸_大@3x.png"), 0, 0, true, 2, [this] {
+                const double depth = m_featureValueSpin ? std::max(m_featureValueSpin->value() * 4.0, 12.0) : 18.0;
+                extrudeActiveSketch(depth, false);
             });
-            addRibbonActionBtn(gSec, QStringLiteral("单视口"), QStringLiteral("CenterMainWindow/1.svg"), 0, 1, false, 1, [this] { setDualViewportVisible(false); });
-            addRibbonActionBtn(gSec, QStringLiteral("双视口"), QStringLiteral("CenterMainWindow/2@纵分.svg"), 1, 1, false, 1, [this] { setDualViewportVisible(true); });
-        }
-
-        // --- 页 5：智能拾取 ---
-        {
-            auto setFilterAll = [this](MxRender::PickFilterMode mode, const QString& label) {
-                if (m_primaryViewport)   m_primaryViewport->setPickFilterMode(mode);
-                if (m_secondaryViewport) m_secondaryViewport->setPickFilterMode(mode);
-                appendLog(QStringLiteral("[拾取过滤器] 已切换为：%1").arg(label));
-            };
-            mGroupWidget* gPick = addRibbonGroup(pages[5], QStringLiteral("子拓扑拾取过滤器"));
-            addRibbonActionBtn(gPick, QStringLiteral("智能全拓扑"), QStringLiteral("Pick any.png"), 0, 0, true, 2, [setFilterAll] {
-                setFilterAll(MxRender::PickFilterMode::SmartAll, QStringLiteral("智能全拓扑 (点8px > 边6px > 面)"));
+            addRibbonActionBtn(gSkFeat, QStringLiteral("旋转"), QStringLiteral("geometry/旋转_大@3x.png"), 0, 1, true, 2, [this] {
+                revolveActiveSketch(360.0, 0);
             });
-            addRibbonActionBtn(gPick, QStringLiteral("仅几何面"), QStringLiteral("choice/mian3x.png"), 0, 1, false, 1, [setFilterAll] {
-                setFilterAll(MxRender::PickFilterMode::FaceOnly, QStringLiteral("仅 B-Rep 曲面"));
-            });
-            addRibbonActionBtn(gPick, QStringLiteral("仅拓扑边"), QStringLiteral("choice/bian3x.png"), 1, 1, false, 1, [setFilterAll] {
-                setFilterAll(MxRender::PickFilterMode::EdgeOnly, QStringLiteral("仅 B-Rep 拓扑边"));
-            });
-            addRibbonActionBtn(gPick, QStringLiteral("仅拓扑点"), QStringLiteral("choice/dingdian3x.png"), 0, 2, false, 1, [setFilterAll] {
-                setFilterAll(MxRender::PickFilterMode::VertexOnly, QStringLiteral("仅拓扑顶点"));
-            });
-            addRibbonActionBtn(gPick, QStringLiteral("零件整选"), QStringLiteral("choice/jiheti3x.png"), 1, 2, false, 1, [setFilterAll] {
-                setFilterAll(MxRender::PickFilterMode::PartOnly, QStringLiteral("零件级整选"));
-            });
-
-            mGroupWidget* gSmart = addRibbonGroup(pages[5], QStringLiteral("解析语义增强"));
-            addRibbonActionBtn(gSmart, QStringLiteral("同径孔批量扩展"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 0, true, 2, [this] {
-                expandCoplanarHoleArraySelection();
+            addRibbonActionBtn(gSkFeat, QStringLiteral("扫掠管路"), QStringLiteral("geometry/扫掠_大@3x.png"), 0, 2, true, 2, [this] {
+                sweepActive3DSketchPipe(5.5, 3.8, 12.0);
             });
         }
 
-        // --- 页 6：网格剖分（M3 全自研无全局状态 1D/2D/3D 网格内核、质量云图、RBE 柔性体蜘蛛网与 .inp 导出） ---
+        // --- 页 3：网格（使用 mMainWidgets/Icon/Mesh 原版有限元网格图标） ---
         {
             auto readBaseMeshCfg = [this]() {
                 MxMesh::MeshSizingConfig cfg;
@@ -593,72 +835,178 @@ namespace MxUi
                 return cfg;
             };
 
-            mGroupWidget* gMeshGen = addRibbonGroup(pages[6], QStringLiteral("自研体网格与壳网格"));
-            addRibbonActionBtn(gMeshGen, QStringLiteral("3D四面体(Tet4)"), QStringLiteral("choice/jiheti3x.png"), 0, 0, true, 2, [this, readBaseMeshCfg] {
+            mGroupWidget* gMeshGen = addRibbonGroup(pages[3], QStringLiteral("网格生成"));
+            addRibbonActionBtn(gMeshGen, QStringLiteral("四面体网格"), QStringLiteral("Mesh/ti.png"), 0, 0, true, 2, [this, readBaseMeshCfg] {
                 auto cfg = readBaseMeshCfg();
                 cfg.generateVolumeTetMesh = true;
                 cfg.elementOrder = MxMesh::MeshElementOrder::LinearFirstOrder;
                 meshSelectedPart(cfg);
             });
-            addRibbonActionBtn(gMeshGen, QStringLiteral("二阶曲边(Tet10)"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 1, false, 1, [this, readBaseMeshCfg] {
+            addRibbonActionBtn(gMeshGen, QStringLiteral("二阶曲边Tet10"), QStringLiteral("Mesh/changeOrder.png"), 0, 1, true, 2, [this, readBaseMeshCfg] {
                 auto cfg = readBaseMeshCfg();
                 cfg.generateVolumeTetMesh = true;
                 cfg.elementOrder = MxMesh::MeshElementOrder::QuadraticSecondOrder;
                 meshSelectedPart(cfg);
             });
-            addRibbonActionBtn(gMeshGen, QStringLiteral("全装配并行剖分"), QStringLiteral("Motion/bodyBatch.png"), 1, 1, false, 1, [this, readBaseMeshCfg] {
+            addRibbonActionBtn(gMeshGen, QStringLiteral("全装配并行"), QStringLiteral("Mesh/shengcheng.png"), 0, 2, true, 2, [this, readBaseMeshCfg] {
                 auto cfg = readBaseMeshCfg();
                 cfg.generateVolumeTetMesh = true;
                 meshEntireAssemblyParallel(cfg);
             });
-            addRibbonActionBtn(gMeshGen, QStringLiteral("2D三角壳(Tri3)"), QStringLiteral("choice/mian3x.png"), 0, 2, false, 1, [this, readBaseMeshCfg] {
+            addRibbonActionBtn(gMeshGen, QStringLiteral("三角形面网格"), QStringLiteral("Mesh/mian.png"), 0, 3, false, 1, [this, readBaseMeshCfg] {
                 auto cfg = readBaseMeshCfg();
                 cfg.generateVolumeTetMesh = false;
                 cfg.surfacePolicy = MxMesh::SurfaceMeshPolicy::PureTriangle;
                 meshSelectedPart(cfg);
             });
-            addRibbonActionBtn(gMeshGen, QStringLiteral("2D四边壳(Quad4)"), QStringLiteral("choice/gonggongbian3x.png"), 1, 2, false, 1, [this, readBaseMeshCfg] {
+            addRibbonActionBtn(gMeshGen, QStringLiteral("四边形面网格"), QStringLiteral("Mesh/04.png"), 1, 3, false, 1, [this, readBaseMeshCfg] {
                 auto cfg = readBaseMeshCfg();
                 cfg.generateVolumeTetMesh = false;
                 cfg.surfacePolicy = MxMesh::SurfaceMeshPolicy::QuadDominant;
                 meshSelectedPart(cfg);
             });
 
-            mGroupWidget* gMeshCtrl = addRibbonGroup(pages[6], QStringLiteral("局部加密与质量自愈"));
-            addRibbonActionBtn(gMeshCtrl, QStringLiteral("拾取面局部加密"), QStringLiteral("Pick any.png"), 0, 0, true, 2, [this] {
+            mGroupWidget* gMeshCtrl = addRibbonGroup(pages[3], QStringLiteral("尺寸控制与质量"));
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("局部面加密"), QStringLiteral("Mesh/jubuchicun.png"), 0, 0, true, 2, [this] {
                 const double hLocal = m_meshMinSizeSpin ? m_meshMinSizeSpin->value() : 1.6;
                 refineSelectedFacesAndRemesh(hLocal);
             });
-            addRibbonActionBtn(gMeshCtrl, QStringLiteral("劣质单元自愈"), QStringLiteral("yes.svg"), 0, 1, false, 1, [this] {
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("质量光顺自愈"), QStringLiteral("Mesh/meshSmooth.png"), 0, 1, true, 2, [this] {
                 autoFixSelectedPartPoorElements(0.32);
             });
-            addRibbonActionBtn(gMeshCtrl, QStringLiteral("清空网格"), QStringLiteral("fanxiang1@3x.png"), 1, 1, false, 1, [this] {
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("质量云图"), QStringLiteral("Mesh/check.png"), 0, 2, false, 1, [this] {
+                const bool cur = m_primaryViewport ? m_primaryViewport->renderSettings().meshQualityColorMode : false;
+                setMeshQualityColorMode(!cur);
+            });
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("删除网格"), QStringLiteral("Mesh/shanchu.png"), 1, 2, false, 1, [this] {
                 clearAllMeshes();
             });
 
-            mGroupWidget* gFlex = addRibbonGroup(pages[6], QStringLiteral("多体柔性体耦合与导出"));
-            addRibbonActionBtn(gFlex, QStringLiteral("孔心RBE2刚性网"), QStringLiteral("Motion/joint_revolute.svg"), 0, 0, false, 1, [this] {
+            mGroupWidget* gFlex = addRibbonGroup(pages[3], QStringLiteral("多体耦合与导出"));
+            addRibbonActionBtn(gFlex, QStringLiteral("刚性连接RBE2"), QStringLiteral("Connector/gangxinglianjie.png"), 0, 0, false, 1, [this] {
                 addRbeSpiderOnSelectedFace(false);
             });
-            addRibbonActionBtn(gFlex, QStringLiteral("孔心RBE3分布网"), QStringLiteral("Motion/coupling_gear.svg"), 1, 0, false, 1, [this] {
+            addRibbonActionBtn(gFlex, QStringLiteral("柔性耦合RBE3"), QStringLiteral("Connector/rouxinglianjie.png"), 1, 0, false, 1, [this] {
                 addRbeSpiderOnSelectedFace(true);
             });
-            addRibbonActionBtn(gFlex, QStringLiteral("导出 .inp 网格"), QStringLiteral("homepage/daochu3x.png"), 0, 1, true, 2, [this] {
+            addRibbonActionBtn(gFlex, QStringLiteral("导出 .inp"), QStringLiteral("homepage/daochu3x.png"), 0, 1, true, 2, [this] {
                 const QString p = QFileDialog::getSaveFileName(
-                    this, QStringLiteral("导出 CalculiX/Abaqus 有限元网格"), QStringLiteral("flexible_part_mesh.inp"),
+                    this, QStringLiteral("导出有限元网格"), QStringLiteral("flexible_part_mesh.inp"),
                     QStringLiteral("FEA Input (*.inp)"));
                 if (!p.isEmpty())
                     exportSelectedPartMeshInp(p);
             });
+        }
 
-            mGroupWidget* gMeshVis = addRibbonGroup(pages[6], QStringLiteral("网格质量与体剖切视检"));
-            addRibbonActionBtn(gMeshVis, QStringLiteral("单元质量云图"), QStringLiteral("homepage/poumian3x.png"), 0, 0, true, 2, [this] {
-                const bool cur = m_primaryViewport ? m_primaryViewport->renderSettings().meshQualityColorMode : false;
-                setMeshQualityColorMode(!cur);
+        // --- 页 4：装配与多体 ---
+        {
+            mGroupWidget* gAsm = addRibbonGroup(pages[4], QStringLiteral("装配结构管理"));
+            addRibbonActionBtn(gAsm, QStringLiteral("新建子装配"), QStringLiteral("BrowserTree/moxing3x.png"), 0, 0, true, 2, [this] {
+                const uint32_t parentId = currentSelectedTreeNodeId() ? currentSelectedTreeNodeId() : m_document.rootNodeId();
+                const MxGeo::AssemblyNode* pn = m_document.node(parentId);
+                const uint32_t targetParent = (pn && pn->isSubAssembly) ? parentId : m_document.rootNodeId();
+                const uint32_t newId = m_document.createSubAssembly(targetParent, QStringLiteral("新建子装配"));
+                refreshAssemblyTree();
+                selectTreeNodeById(newId);
             });
-            addRibbonActionBtn(gMeshVis, QStringLiteral("网格显隐切换"), QStringLiteral("CenterMainWindow/2@纵分.svg"), 0, 1, true, 2, [this] {
+            addRibbonActionBtn(gAsm, QStringLiteral("隔离显示"), QStringLiteral("BrowserTree/xianshibujian.png"), 0, 1, false, 1, [this] {
+                const uint32_t nid = currentSelectedTreeNodeId();
+                if (nid != 0)
+                {
+                    m_document.isolateSubtree(nid);
+                    refreshAssemblyTree();
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                }
+            });
+            addRibbonActionBtn(gAsm, QStringLiteral("显示全部"), QStringLiteral("BrowserTree/xianshiquanbu.png"), 1, 1, false, 1, [this] {
+                m_document.showAllNodes();
+                refreshAssemblyTree();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+            addRibbonActionBtn(gAsm, QStringLiteral("爆炸视图"), QStringLiteral("post/baozhashitu.png"), 0, 2, false, 1, [this] { setExplosionPercent(55); });
+            addRibbonActionBtn(gAsm, QStringLiteral("装配复原"), QStringLiteral("homepage/chongzhibuju3x.png"), 1, 2, false, 1, [this] { setExplosionPercent(0); });
+
+            mGroupWidget* gMb = addRibbonGroup(pages[4], QStringLiteral("多体动力学接口"));
+            addRibbonActionBtn(gMb, QStringLiteral("合成运动体惯量"), QStringLiteral("Motion/bodyBatch.png"), 0, 0, true, 2, [this] {
+                synthesizeRigidBodyForSelectedNode();
+            });
+            addRibbonActionBtn(gMb, QStringLiteral("识别同轴运动副"), QStringLiteral("Motion/joint_revolute.svg"), 0, 1, true, 2, [this] {
+                runCoaxialJointAutoScan();
+            });
+        }
+
+        // --- 页 5：显示 ---
+        {
+            mGroupWidget* gMode = addRibbonGroup(pages[5], QStringLiteral("模型样式"));
+            addRibbonActionBtn(gMode, QStringLiteral("着色带边"), QStringLiteral("CenterMainWindow/wanggemoxing.png"), 0, 0, true, 2, [this] {
+                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedWithEdges;
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+            addRibbonActionBtn(gMode, QStringLiteral("纯着色"), QStringLiteral("CenterMainWindow/lunkuoxian.png"), 0, 1, true, 2, [this] {
+                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedOnly;
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+            addRibbonActionBtn(gMode, QStringLiteral("线框模式"), QStringLiteral("CenterMainWindow/xiankuangmoxing.png"), 0, 2, false, 1, [this] {
+                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::Wireframe;
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+            addRibbonActionBtn(gMode, QStringLiteral("消隐虚线"), QStringLiteral("CenterMainWindow/yincangxianmoxing.png"), 1, 2, false, 1, [this] {
+                if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::HiddenLineDash;
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+
+            mGroupWidget* gSec = addRibbonGroup(pages[5], QStringLiteral("视口与辅助显示"));
+            addRibbonActionBtn(gSec, QStringLiteral("实时剖面"), QStringLiteral("homepage/poumian3x.png"), 0, 0, true, 2, [this] {
+                if (m_activeViewport)
+                    setSectionEnabled(!m_activeViewport->renderSettings().sectionEnabled);
+            });
+            addRibbonActionBtn(gSec, QStringLiteral("基准网格"), QStringLiteral("BrowserTree/wangge3x.png"), 0, 1, false, 1, [this] {
+                if (m_activeViewport)
+                {
+                    m_activeViewport->renderSettings().showGroundGrid = !m_activeViewport->renderSettings().showGroundGrid;
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                }
+            });
+            addRibbonActionBtn(gSec, QStringLiteral("网格显隐"), QStringLiteral("CenterMainWindow/wanggexianshi3x.png"), 1, 1, false, 1, [this] {
                 const bool cur = m_primaryViewport ? m_primaryViewport->renderSettings().showFiniteElementMesh : true;
                 setShowFiniteElementMesh(!cur);
+            });
+            addRibbonActionBtn(gSec, QStringLiteral("单视口"), QStringLiteral("CenterMainWindow/1.svg"), 0, 2, false, 1, [this] { setDualViewportVisible(false); });
+            addRibbonActionBtn(gSec, QStringLiteral("双视口对照"), QStringLiteral("CenterMainWindow/2@纵分.svg"), 1, 2, false, 1, [this] { setDualViewportVisible(true); });
+        }
+
+        // --- 页 6：选择 ---
+        {
+            auto setFilterAll = [this](MxRender::PickFilterMode mode, const QString& label) {
+                if (m_primaryViewport)   m_primaryViewport->setPickFilterMode(mode);
+                if (m_secondaryViewport) m_secondaryViewport->setPickFilterMode(mode);
+                m_statusPickLbl->setText(QStringLiteral("拾取过滤：%1").arg(label));
+            };
+            mGroupWidget* gPick = addRibbonGroup(pages[6], QStringLiteral("拓扑拾取过滤"));
+            addRibbonActionBtn(gPick, QStringLiteral("智能拾取"), QStringLiteral("CenterMainWindow/zhinengxuanze3x.png"), 0, 0, true, 2, [setFilterAll] {
+                setFilterAll(MxRender::PickFilterMode::SmartAll, QStringLiteral("智能拾取 (顶点 > 边 > 面)"));
+            });
+            addRibbonActionBtn(gPick, QStringLiteral("拾取面"), QStringLiteral("CenterMainWindow/shiqumian3x.png"), 0, 1, false, 1, [setFilterAll] {
+                setFilterAll(MxRender::PickFilterMode::FaceOnly, QStringLiteral("仅拾取曲面"));
+            });
+            addRibbonActionBtn(gPick, QStringLiteral("拾取边"), QStringLiteral("CenterMainWindow/shiqubian3x.png"), 1, 1, false, 1, [setFilterAll] {
+                setFilterAll(MxRender::PickFilterMode::EdgeOnly, QStringLiteral("仅拾取边"));
+            });
+            addRibbonActionBtn(gPick, QStringLiteral("拾取顶点"), QStringLiteral("CenterMainWindow/shiqudingdian3x.png"), 0, 2, false, 1, [setFilterAll] {
+                setFilterAll(MxRender::PickFilterMode::VertexOnly, QStringLiteral("仅拾取顶点"));
+            });
+            addRibbonActionBtn(gPick, QStringLiteral("拾取部件"), QStringLiteral("CenterMainWindow/shiqubujian3x.png"), 1, 2, false, 1, [setFilterAll] {
+                setFilterAll(MxRender::PickFilterMode::PartOnly, QStringLiteral("拾取整个部件"));
+            });
+
+            mGroupWidget* gSmart = addRibbonGroup(pages[6], QStringLiteral("特征扩展"));
+            addRibbonActionBtn(gSmart, QStringLiteral("同径孔阵列"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 0, true, 2, [this] {
+                expandCoplanarHoleArraySelection();
+            });
+            addRibbonActionBtn(gSmart, QStringLiteral("清空选择"), QStringLiteral("choice/clear.png"), 0, 1, true, 2, [this] {
+                m_selectionState.selectedHits.clear();
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
             });
         }
 
@@ -674,71 +1022,75 @@ namespace MxUi
     void MxMainWindow::buildDockWorkspace()
     {
         ads::CDockManager::setConfigFlag(ads::CDockManager::OpaqueSplitterResize, true);
-        ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, true);
+        ads::CDockManager::setConfigFlag(ads::CDockManager::FocusHighlighting, false);
         ads::CDockManager::setConfigFlag(ads::CDockManager::AllTabsHaveCloseButton, false);
 
         m_dockManager = new ads::CDockManager(this);
         MechMainWindow::mFloatingDockFrameless::attach(m_dockManager);
         setCentralWidget(m_dockManager);
 
-        // 1. 中央主三维视口（D3D11 Studio PBR + Weighted Blended OIT）
-        m_primaryViewport = new MxRender::MxBgfxViewport(QStringLiteral("主三维视口 [D3D11 OIT 透视]"), this);
+        // 1. 中央主三维工作视口（无 ADS 标题栏遮挡，白色图标顶栏直接紧贴功能区下缘，1:1 对齐 MxSim）
+        m_primaryViewport = new MxRender::MxBgfxViewport(QStringLiteral("视图页 1"), this);
         m_primaryViewport->setDocument(&m_document);
         m_primaryViewport->setSharedSelection(&m_selectionState);
         m_activeViewport = m_primaryViewport;
 
-        m_primaryViewportDock = new ads::CDockWidget(QStringLiteral("主三维视口 [D3D11 Studio OIT]"));
+        m_primaryViewportDock = new ads::CDockWidget(QStringLiteral("视图页 1"));
         m_primaryViewportDock->setWidget(buildViewportContainer(m_primaryViewport, false), ads::CDockWidget::ForceNoScrollArea);
         m_primaryViewportDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
         ads::CDockAreaWidget* centerArea = m_dockManager->addDockWidget(ads::CenterDockWidgetArea, m_primaryViewportDock);
 
-        // 2. 右侧实时 45° 斜线剖切对照视口（独立 D3D11 SwapChain，可随时拖出浮动与吸回！）
-        m_secondaryViewport = new MxRender::MxBgfxViewport(QStringLiteral("实时剖切视口 [D3D11 45°剖面阴影]"), this);
+        // 2. 副剖切对照视口（默认关闭保持单大视口清爽布局；点击视口顶栏右侧 [分屏] 按钮或运行双视口对比时一键开启）
+        m_secondaryViewport = new MxRender::MxBgfxViewport(QStringLiteral("剖切视图"), this);
+        m_secondaryViewport->resize(680, 560);
         m_secondaryViewport->setDocument(&m_document);
         m_secondaryViewport->setSharedSelection(&m_selectionState);
         m_secondaryViewport->renderSettings().sectionEnabled = true;
         m_secondaryViewport->renderSettings().sectionNormal  = QVector3D(0.0f, -1.0f, 0.0f);
         m_secondaryViewport->renderSettings().sectionOffset  = 0.0f;
 
-        m_secondaryViewportDock = new ads::CDockWidget(QStringLiteral("剖切对照视口 [D3D11 实时剖面]"));
+        m_secondaryViewportDock = new ads::CDockWidget(QStringLiteral("剖切视图"));
         m_secondaryViewportDock->setWidget(buildViewportContainer(m_secondaryViewport, true), ads::CDockWidget::ForceNoScrollArea);
-        ads::CDockAreaWidget* rightVpArea = m_dockManager->addDockWidget(ads::RightDockWidgetArea, m_secondaryViewportDock, centerArea);
+        m_dockManager->addDockWidget(ads::RightDockWidgetArea, m_secondaryViewportDock, centerArea);
+        m_secondaryViewportDock->toggleView(false);
 
-        // 3. 底部诊断控制台（仅置于中央双视口下方，保留约 20% 紧凑高度，把 80% 黄金画幅留给双 D3D11 三维视口）
+        // 3. 底部输出窗口（对齐 applyPreset1：默认收起不侵占三维视口画幅，可从状态栏 [输出] 或主页随时唤出）
         m_logConsole = new QTextEdit(this);
         m_logConsole->setObjectName(QStringLiteral("motionOutput"));
         m_logConsole->setReadOnly(true);
         m_logConsole->setMinimumHeight(90);
-        m_logDock = new ads::CDockWidget(QStringLiteral("内核诊断与多体联动日志"));
+        m_logDock = new ads::CDockWidget(QStringLiteral("信息输出"));
         m_logDock->setWidget(m_logConsole, ads::CDockWidget::ForceNoScrollArea);
-        m_logDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
-        m_dockManager->addDockWidget(ads::BottomDockWidgetArea, m_logDock);
+        m_dockManager->addDockWidget(ads::BottomDockWidgetArea, m_logDock, centerArea);
+        m_logDock->toggleView(false);
 
-        // 4. 左上区域：多级享元装配树 + 原型享元库双页签
-        m_treeDock = new ads::CDockWidget(QStringLiteral("装配导航树"));
-        m_treeDock->setWidget(buildAssemblyTreePanel(), ads::CDockWidget::ForceNoScrollArea);
-        m_treeDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
-        ads::CDockAreaWidget* leftTopArea = m_dockManager->addDockWidget(ads::LeftDockWidgetArea, m_treeDock);
-
-        m_protoDock = new ads::CDockWidget(QStringLiteral("享元原型库"));
-        m_protoDock->setWidget(buildPrototypeLibraryPanel(), ads::CDockWidget::ForceNoScrollArea);
-        m_protoDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
-        m_dockManager->addDockWidgetTabToArea(m_protoDock, leftTopArea);
-        leftTopArea->setCurrentDockWidget(m_treeDock);
-
-        // 5. 左下区域：属性外观、智能孔轴语义推理与平行轴惯量折叠面板
-        m_inspectorDock = new ads::CDockWidget(QStringLiteral("属性与智能语义"));
+        // 4. 左侧两列停靠拓扑（严格按先内列 [参数 300px]、再外列 [视图|模型 240px] 停靠，确保两级 ADS 分割器宽度精准生效）
+        m_inspectorDock = new ads::CDockWidget(QStringLiteral("参数"));
         m_inspectorDock->setWidget(buildPropertyInspectorPanel());
         m_inspectorDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
-        m_dockManager->addDockWidget(ads::BottomDockWidgetArea, m_inspectorDock, leftTopArea);
+        ads::CDockAreaWidget* paramArea = m_dockManager->addDockWidget(ads::LeftDockWidgetArea, m_inspectorDock);
 
-        // 设定黄金工业分割比例：左树 310px : 双三维视口 1350px (50%:50%)，上视口 620px : 下日志 165px
-        m_dockManager->setSplitterSizes(leftTopArea, {310, 1350});
-        m_dockManager->setSplitterSizes(centerArea, {675, 675});
-        m_dockManager->setSplitterSizes(m_logDock->dockAreaWidget(), {620, 165});
-        (void)rightVpArea;
+        m_protoDock = new ads::CDockWidget(QStringLiteral("视图"));
+        m_protoDock->setWidget(buildPrototypeLibraryPanel(), ads::CDockWidget::ForceNoScrollArea);
+        m_protoDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
+        ads::CDockAreaWidget* leftBrowserArea = m_dockManager->addDockWidget(ads::LeftDockWidgetArea, m_protoDock);
 
-        // 绑定双视口信号联动
+        m_treeDock = new ads::CDockWidget(QStringLiteral("模型"));
+        m_treeDock->setWidget(buildAssemblyTreePanel(), ads::CDockWidget::ForceNoScrollArea);
+        m_treeDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
+        m_dockManager->addDockWidgetTabToArea(m_treeDock, leftBrowserArea);
+        leftBrowserArea->setCurrentDockWidget(m_treeDock);
+
+        // 精确设定双级分割比例：外侧 [视图|模型] 240px | 内侧 [参数] 300px | 右侧三维主视口 ~1120px
+        m_dockManager->setSplitterSizes(paramArea, {300, 1120});
+        m_dockManager->setSplitterSizes(leftBrowserArea, {240, 1420});
+        updateViewportDockChrome();
+
+        connect(m_dockManager, &ads::CDockManager::focusedDockWidgetChanged, this, [this] {
+            updateViewportDockChrome();
+        });
+
+        // 绑定视口交互信号联动
         auto bindViewportSignals = [this](MxRender::MxBgfxViewport* vp) {
             connect(vp, &MxRender::MxBgfxViewport::viewportActivated, this, [this](MxRender::MxBgfxViewport* active) {
                 m_activeViewport = active;
@@ -747,16 +1099,16 @@ namespace MxUi
                     [this](const MxGeo::SmartPickHit& hit, int layerIdx, int totalLayers) {
                 if (!hit.isValid())
                 {
-                    m_statusPickLbl->setText(QStringLiteral("就绪：移动鼠标预高亮 B-Rep 子拓扑，按 Tab 键隔壳穿透拾取内部孔轴"));
+                    m_statusPickLbl->setText(QStringLiteral("就绪"));
                 }
                 else
                 {
                     const MxGeo::AssemblyNode* n = m_document.node(hit.instanceNodeId);
                     const QString partName = n ? n->name : QStringLiteral("#%1").arg(hit.instanceNodeId);
-                    QString msg = QStringLiteral("预高亮：%1 | %2 #%3")
+                    QString msg = QStringLiteral("预高亮：%1 · %2 #%3")
                         .arg(partName, topoKindDisplayName(hit.topoKind)).arg(hit.subShapeIndex);
                     if (totalLayers > 1)
-                        msg += QStringLiteral("  [可穿透深度层 %1/%2，按 Tab 切换内部遮挡层]").arg(layerIdx).arg(totalLayers);
+                        msg += QStringLiteral("  (深度层 %1/%2，按 Tab 穿透)").arg(layerIdx).arg(totalLayers);
                     if (hit.hasAnalyticInference)
                         msg += QStringLiteral("  |  ") + hit.worldFeature.summaryText(QMatrix4x4());
                     m_statusPickLbl->setText(msg);
@@ -770,7 +1122,7 @@ namespace MxUi
                 refreshPropertyAndSemanticPanels();
             });
             connect(vp, &MxRender::MxBgfxViewport::gizmoDragging, this, [this](const QString& liveStatus) {
-                m_statusPickLbl->setText(QStringLiteral("[3D Transform Gizmo] %1 (按住 Shift 启用 5mm/15° 步进吸附)").arg(liveStatus));
+                m_statusPickLbl->setText(QStringLiteral("三维变换：%1  (Shift 步进吸附)").arg(liveStatus));
                 if (m_measureStatusLbl)
                     m_measureStatusLbl->setText(liveStatus);
             });
@@ -779,7 +1131,7 @@ namespace MxUi
                 const MxGeo::AssemblyNode* n = m_document.node(nodeId);
                 const QString partName = n ? n->name : QStringLiteral("#%1").arg(nodeId);
                 m_undoStack.push(
-                    QStringLiteral("3D操纵器变换: %1").arg(partName),
+                    QStringLiteral("空间变换: %1").arg(partName),
                     [this, nodeId, finalWorldMtx] {
                         m_document.setNodeWorldTransform(nodeId, finalWorldMtx);
                         syncTransformGizmoToSelection();
@@ -792,7 +1144,7 @@ namespace MxUi
                         refreshPropertyAndSemanticPanels();
                         MxRender::MxBgfxContext::instance().requestFrame();
                     });
-                appendLog(QStringLiteral("[3D Transform Gizmo] 已提交《%1》空间位姿变换（已计入撤销/重做事务栈）").arg(partName));
+                appendLog(QStringLiteral("[空间变换] 已提交《%1》位姿变换").arg(partName));
             });
             connect(vp, &MxRender::MxBgfxViewport::sketchModified, this, [this] {
                 if (auto* sk = activeSketch())
@@ -808,6 +1160,21 @@ namespace MxUi
         bindViewportSignals(m_secondaryViewport);
     }
 
+    void MxMainWindow::updateViewportDockChrome()
+    {
+        auto syncAreaTitle = [](ads::CDockWidget* dw) {
+            if (!dw)
+                return;
+            if (ads::CDockAreaWidget* area = dw->dockAreaWidget())
+            {
+                if (auto* tb = area->titleBar())
+                    tb->setVisible(dw->isInFloatingContainer());
+            }
+        };
+        syncAreaTitle(m_primaryViewportDock);
+        syncAreaTitle(m_secondaryViewportDock);
+    }
+
     QWidget* MxMainWindow::buildViewportContainer(MxRender::MxBgfxViewport* viewport, bool isSecondarySectionView)
     {
         auto* host = new QWidget(this);
@@ -817,75 +1184,300 @@ namespace MxUi
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(0);
 
-        // 视口顶部紧凑工具条（对齐 MxSim 视口工具栏规范）
-        auto* bar = new QToolBar(host);
-        bar->setObjectName(QStringLiteral("viewToolBar"));
-        bar->setIconSize(QSize(16, 16));
-        bar->setMovable(false);
+        // 1:1 复刻 MxSim mCenterMainWindow 视口顶栏：30px 纯白底板 + 20x20 原版彩色轴向/显示图标按钮 + 右侧拾取/视图页控制簇
+        auto* topStrip = new QWidget(host);
+        topStrip->setObjectName(QStringLiteral("mxViewportTopBar"));
+        topStrip->setFixedHeight(30);
+        auto* barLay = new QHBoxLayout(topStrip);
+        barLay->setContentsMargins(6, 2, 8, 2);
+        barLay->setSpacing(2);
 
-        auto* tagLbl = new QLabel(isSecondarySectionView
-            ? QStringLiteral("  [D3D11 剖切对照视口] ")
-            : QStringLiteral("  [D3D11 主装配视口] "), bar);
-        bar->addWidget(tagLbl);
+        auto addIconBtn = [&](const QString& iconRel, const QString& tip, bool checkable = false) -> QToolButton* {
+            auto* b = new QToolButton(topStrip);
+            b->setObjectName(QStringLiteral("mxVpIconBtn"));
+            b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            b->setIcon(resIcon(iconRel));
+            b->setIconSize(QSize(20, 20));
+            b->setFixedSize(26, 24);
+            b->setToolTip(tip);
+            b->setCheckable(checkable);
+            barLay->addWidget(b);
+            return b;
+        };
 
-        bar->addAction(resIcon(QStringLiteral("CenterMainWindow/1.svg")), QStringLiteral("自适应(F)"), viewport, &MxRender::MxBgfxViewport::fitAll);
-        bar->addAction(QStringLiteral("轴测"), viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Isometric); });
-        bar->addAction(QStringLiteral("前视"), viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Front); });
-        bar->addAction(QStringLiteral("俯视"), viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Top); });
-        bar->addAction(QStringLiteral("右视"), viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Right); });
-        bar->addSeparator();
-        bar->addAction(QStringLiteral("着色带边"), viewport, [viewport] {
-            viewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedWithEdges;
+        auto addBarSep = [&] {
+            auto* sep = new QFrame(topStrip);
+            sep->setObjectName(QStringLiteral("mxVpBarSep"));
+            sep->setFrameShape(QFrame::VLine);
+            sep->setFixedSize(1, 16);
+            barLay->addSpacing(3);
+            barLay->addWidget(sep);
+            barLay->addSpacing(3);
+        };
+
+        // 组 1：自适应 / 缩放 / 屏幕旋转
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/zishiyingshitu.png"), QStringLiteral("自适应视图 (F)")),
+                &QToolButton::clicked, viewport, &MxRender::MxBgfxViewport::fitAll);
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/suoxiaoyibei.png"), QStringLiteral("缩小视图")),
+                &QToolButton::clicked, viewport, [viewport] {
+            viewport->camera().zoomAtPixel(-1.6f, viewport->width() * 0.5f, viewport->height() * 0.5f, viewport->width(), viewport->height());
             MxRender::MxBgfxContext::instance().requestFrame();
         });
-        bar->addAction(QStringLiteral("HLR虚线"), viewport, [viewport] {
-            viewport->renderSettings().displayMode = MxRender::DisplayMode::HiddenLineDash;
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/fangdayibei.png"), QStringLiteral("放大视图")),
+                &QToolButton::clicked, viewport, [viewport] {
+            viewport->camera().zoomAtPixel(1.6f, viewport->width() * 0.5f, viewport->height() * 0.5f, viewport->width(), viewport->height());
             MxRender::MxBgfxContext::instance().requestFrame();
         });
-        bar->addAction(resIcon(QStringLiteral("homepage/poumian3x.png")), QStringLiteral("剖切"), viewport, [this, viewport] {
-            viewport->renderSettings().sectionEnabled = !viewport->renderSettings().sectionEnabled;
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/nishizhenxuanzhuan.png"), QStringLiteral("逆时针旋转 15°")),
+                &QToolButton::clicked, viewport, [viewport] {
+            viewport->camera().setOrientation(viewport->camera().orientation() * QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), 15.0f));
+            MxRender::MxBgfxContext::instance().requestFrame();
+        });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/shunshizhenxuanzhuan.png"), QStringLiteral("顺时针旋转 15°")),
+                &QToolButton::clicked, viewport, [viewport] {
+            viewport->camera().setOrientation(viewport->camera().orientation() * QQuaternion::fromAxisAndAngle(QVector3D(0, 0, 1), -15.0f));
+            MxRender::MxBgfxContext::instance().requestFrame();
+        });
+        addBarSep();
+
+        // 组 2：MxSim 原版彩色正交标准方位视角图标
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/qianshitu.png"),  QStringLiteral("前视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Front); });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/houshitu.png"),   QStringLiteral("后视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Back); });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/zuoshitu.png"),   QStringLiteral("左视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Left); });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/youshitu.png"),   QStringLiteral("右视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Right); });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/shangshitu.png"), QStringLiteral("俯视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Top); });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/xiashitu.png"),   QStringLiteral("仰视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Bottom); });
+        connect(addIconBtn(QStringLiteral("CenterMainWindow/zhouceshitu.png"), QStringLiteral("等轴测视图")),
+                &QToolButton::clicked, viewport, [viewport] { viewport->setStandardView(MxRender::StandardView::Isometric); });
+        addBarSep();
+
+        // 组 3：模型显示样式（线框 / 着色带边 / 纯着色 / 消隐线）+ 网格显隐 + 颜色模式 + 剖切 + 三维操纵
+        auto* btnWire      = addIconBtn(QStringLiteral("CenterMainWindow/xiankuangmoxing.png"),   QStringLiteral("线框模式"), true);
+        auto* btnShadeEdge = addIconBtn(QStringLiteral("CenterMainWindow/wanggemoxing.png"),      QStringLiteral("着色带边"), true);
+        auto* btnShaded    = addIconBtn(QStringLiteral("CenterMainWindow/lunkuoxian.png"),        QStringLiteral("纯着色"), true);
+        auto* btnHlr       = addIconBtn(QStringLiteral("CenterMainWindow/yincangxianmoxing.png"), QStringLiteral("消隐虚线"), true);
+        btnShadeEdge->setChecked(true);
+
+        auto syncStyleBtns = [=](MxRender::DisplayMode m) {
+            btnWire->setChecked(m == MxRender::DisplayMode::Wireframe);
+            btnShadeEdge->setChecked(m == MxRender::DisplayMode::ShadedWithEdges);
+            btnShaded->setChecked(m == MxRender::DisplayMode::ShadedOnly);
+            btnHlr->setChecked(m == MxRender::DisplayMode::HiddenLineDash);
+            viewport->renderSettings().displayMode = m;
+            MxRender::MxBgfxContext::instance().requestFrame();
+        };
+        connect(btnWire,      &QToolButton::clicked, viewport, [=] { syncStyleBtns(MxRender::DisplayMode::Wireframe); });
+        connect(btnShadeEdge, &QToolButton::clicked, viewport, [=] { syncStyleBtns(MxRender::DisplayMode::ShadedWithEdges); });
+        connect(btnShaded,    &QToolButton::clicked, viewport, [=] { syncStyleBtns(MxRender::DisplayMode::ShadedOnly); });
+        connect(btnHlr,       &QToolButton::clicked, viewport, [=] { syncStyleBtns(MxRender::DisplayMode::HiddenLineDash); });
+
+        auto* btnMeshVis = addIconBtn(QStringLiteral("CenterMainWindow/wanggexianshi3x.png"), QStringLiteral("显示/隐藏有限元网格"), true);
+        btnMeshVis->setChecked(true);
+        connect(btnMeshVis, &QToolButton::toggled, viewport, [viewport](bool on) {
+            viewport->renderSettings().showFiniteElementMesh = on;
+            MxRender::MxBgfxContext::instance().requestFrame();
+        });
+
+        auto* btnColorMode = addIconBtn(QStringLiteral("post/svg/moxingyanse.svg"), QStringLiteral("切换部件颜色 / 单元质量云图"), true);
+        connect(btnColorMode, &QToolButton::toggled, this, &MxMainWindow::setMeshQualityColorMode);
+
+        auto* btnSection = addIconBtn(QStringLiteral("homepage/pouqiemian3x.png"), QStringLiteral("启用/关闭实时剖面"), true);
+        btnSection->setChecked(isSecondarySectionView);
+        connect(btnSection, &QToolButton::toggled, viewport, [this, viewport](bool on) {
+            viewport->renderSettings().sectionEnabled = on;
             refreshPropertyAndSemanticPanels();
             MxRender::MxBgfxContext::instance().requestFrame();
         });
-        bar->addAction(QStringLiteral("3D操纵(W)"), viewport, [this] {
+
+        auto* btnGizmo = addIconBtn(QStringLiteral("geometry/移动_小@3x.png"), QStringLiteral("三维变换操纵器 (W)"), true);
+        connect(btnGizmo, &QToolButton::clicked, this, [this] {
             setTransformGizmoEnabled(!m_transformGizmo.isEnabled());
         });
 
-        lay->addWidget(bar);
+        barLay->addStretch(1);
+        addBarSep();
+
+        // 组 4：右侧对齐拾取过滤下拉框 + 视图页选择框 + 视口分屏切换按钮 + 页码（1:1 复刻 MxSim 右上簇）
+        auto* pickCombo = new QComboBox(topStrip);
+        pickCombo->setObjectName(QStringLiteral("mxVpToolbarCombo"));
+        pickCombo->setFixedHeight(22);
+        pickCombo->setMinimumWidth(104);
+        pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/zhinengxuanze3x.png")), QStringLiteral("智能拾取"));
+        pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqumian3x.png")),     QStringLiteral("拾取曲面"));
+        pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqubian3x.png")),     QStringLiteral("拾取拓扑边"));
+        pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqudingdian3x.png")), QStringLiteral("拾取顶点"));
+        pickCombo->addItem(resIcon(QStringLiteral("CenterMainWindow/shiqubujian3x.png")),   QStringLiteral("拾取部件"));
+        connect(pickCombo, qOverload<int>(&QComboBox::currentIndexChanged), viewport, [viewport](int idx) {
+            const MxRender::PickFilterMode modes[] = {
+                MxRender::PickFilterMode::SmartAll,
+                MxRender::PickFilterMode::FaceOnly,
+                MxRender::PickFilterMode::EdgeOnly,
+                MxRender::PickFilterMode::VertexOnly,
+                MxRender::PickFilterMode::PartOnly
+            };
+            if (idx >= 0 && idx < 5)
+                viewport->setPickFilterMode(modes[idx]);
+        });
+        barLay->addWidget(pickCombo);
+        barLay->addSpacing(4);
+
+        auto* pageCombo = new QComboBox(topStrip);
+        pageCombo->setObjectName(QStringLiteral("mxVpToolbarCombo"));
+        pageCombo->setFixedHeight(22);
+        pageCombo->setMinimumWidth(92);
+        pageCombo->addItem(isSecondarySectionView ? QStringLiteral("剖切视图") : QStringLiteral("视图页 1"));
+        barLay->addWidget(pageCombo);
+        barLay->addSpacing(4);
+
+        auto* splitBtn = addIconBtn(isSecondarySectionView
+            ? QStringLiteral("CenterMainWindow/2@纵分.svg")
+            : QStringLiteral("CenterMainWindow/1.svg"),
+            QStringLiteral("切换单视口 / 双视口剖切分屏"));
+        connect(splitBtn, &QToolButton::clicked, this, [this, splitBtn] {
+            const bool dualNow = m_secondaryViewportDock && !m_secondaryViewportDock->isClosed();
+            const bool nextDual = !dualNow;
+            setDualViewportVisible(nextDual);
+            splitBtn->setIcon(resIcon(nextDual ? QStringLiteral("CenterMainWindow/2@纵分.svg")
+                                               : QStringLiteral("CenterMainWindow/1.svg")));
+        });
+
+        auto* pageIdxLbl = new QLabel(isSecondarySectionView ? QStringLiteral("2/2") : QStringLiteral("1/1"), topStrip);
+        pageIdxLbl->setObjectName(QStringLiteral("mxVpPageLabel"));
+        barLay->addWidget(pageIdxLbl);
+
+        lay->addWidget(topStrip);
         lay->addWidget(viewport, 1);
         return host;
+    }
+
+    void MxMainWindow::toggleNodeVisibilityWithUndo(uint32_t nodeId)
+    {
+        MxGeo::AssemblyNode* n = m_document.mutableNode(nodeId);
+        if (!n)
+            return;
+        const bool oldVis = n->visible;
+        const bool newVis = !oldVis;
+        m_undoStack.push(
+            QStringLiteral("切换显隐: %1").arg(n->name),
+            [this, nodeId, newVis] {
+                if (auto* target = m_document.mutableNode(nodeId)) target->visible = newVis;
+                refreshAssemblyTree();
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            },
+            [this, nodeId, oldVis] {
+                if (auto* target = m_document.mutableNode(nodeId)) target->visible = oldVis;
+                refreshAssemblyTree();
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
     }
 
     QWidget* MxMainWindow::buildAssemblyTreePanel()
     {
         auto* host = new QWidget(this);
         host->setProperty("mxSurface", true);
+        host->setAttribute(Qt::WA_StyledBackground, true);
         auto* lay = new QVBoxLayout(host);
-        lay->setContentsMargins(6, 6, 6, 6);
-        lay->setSpacing(6);
+        lay->setContentsMargins(0, 0, 0, 0);
+        lay->setSpacing(0);
 
-        m_treeSearchEdit = new QLineEdit(host);
-        m_treeSearchEdit->setPlaceholderText(QStringLiteral("搜索子装配或享元零件名称..."));
+        // 1:1 复刻 MxSim mBrowserWindow 顶部过滤/排序紧凑双行区
+        auto* filterHost = new QWidget(host);
+        filterHost->setObjectName(QStringLiteral("mxTreeFilterBar"));
+        auto* grid = new QGridLayout(filterHost);
+        const int inset = UiMetrics::fieldInset();
+        const int rGap  = UiMetrics::rowGap();
+        grid->setContentsMargins(inset, rGap, inset, rGap);
+        grid->setHorizontalSpacing(rGap);
+        grid->setVerticalSpacing(rGap);
+
+        auto* filterLbl = new QLabel(QStringLiteral("过滤:"), filterHost);
+        m_treeSearchEdit = new QLineEdit(filterHost);
+        m_treeSearchEdit->setPlaceholderText(QStringLiteral("搜索概要"));
         m_treeSearchEdit->setClearButtonEnabled(true);
-        connect(m_treeSearchEdit, &QLineEdit::textChanged, this, [this] { refreshAssemblyTree(); });
-        lay->addWidget(m_treeSearchEdit);
+        m_treeSearchEdit->setFixedHeight(UiMetrics::controlHeight());
 
-        m_assemblyTree = new QTreeWidget(host);
-        m_assemblyTree->setColumnCount(2);
-        m_assemblyTree->setHeaderLabels({QStringLiteral("多级装配结构树"), QStringLiteral("享元/状态")});
-        m_assemblyTree->header()->setStretchLastSection(false);
-        m_assemblyTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-        m_assemblyTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        m_treeFilterTypeCombo = new QComboBox(filterHost);
+        m_treeFilterTypeCombo->addItems({
+            QStringLiteral("全部"),
+            QStringLiteral("部件"),
+            QStringLiteral("草图"),
+            QStringLiteral("网格"),
+            QStringLiteral("运动副")
+        });
+        m_treeFilterTypeCombo->setFixedHeight(UiMetrics::controlHeight());
+        m_treeFilterTypeCombo->setFixedWidth(68);
+
+        auto* sortLbl = new QLabel(QStringLiteral("排序:"), filterHost);
+        m_treeSortCombo = new QComboBox(filterHost);
+        m_treeSortCombo->addItems({
+            QStringLiteral("创建顺序"),
+            QStringLiteral("名称升序"),
+            QStringLiteral("享元实例数")
+        });
+        m_treeSortCombo->setFixedHeight(UiMetrics::controlHeight());
+
+        grid->addWidget(filterLbl,             0, 0);
+        grid->addWidget(m_treeSearchEdit,      0, 1);
+        grid->addWidget(m_treeFilterTypeCombo, 0, 2);
+        grid->addWidget(sortLbl,               1, 0);
+        grid->addWidget(m_treeSortCombo,       1, 1, 1, 2);
+        grid->setColumnStretch(1, 1);
+        lay->addWidget(filterHost);
+
+        connect(m_treeSearchEdit, &QLineEdit::textChanged, this, [this] { refreshAssemblyTree(); });
+        connect(m_treeFilterTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshAssemblyTree(); });
+        connect(m_treeSortCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshAssemblyTree(); });
+
+        // 无表头单列虚线分支模型树
+        m_assemblyTree = new MxSimModelTreeWidget(host);
+        m_assemblyTree->setObjectName(QStringLiteral("mxModelTree"));
+        m_assemblyTree->setColumnCount(1);
+        m_assemblyTree->setHeaderHidden(true);
+        m_assemblyTree->setFrameShape(QFrame::NoFrame);
+        m_assemblyTree->setIndentation(18);
+        m_assemblyTree->setMouseTracking(true);
         m_assemblyTree->setContextMenuPolicy(Qt::CustomContextMenu);
         m_assemblyTree->setUniformRowHeights(true);
-        m_assemblyTree->setMinimumWidth(280);
+        m_assemblyTree->setMinimumWidth(210);
+
+        auto* treeDelegate = new MxSimTreeItemDelegate(m_assemblyTree);
+        treeDelegate->onToggleVisibility = [this](uint32_t nodeId) {
+            toggleNodeVisibilityWithUndo(nodeId);
+        };
+        m_assemblyTree->setItemDelegate(treeDelegate);
         lay->addWidget(m_assemblyTree, 1);
 
-        // 点击树节点联动三维视口零件高亮与属性面板
+        // 点击树节点联动三维视口部件高亮、草图激活与右侧参数面板
         connect(m_assemblyTree, &QTreeWidget::currentItemChanged, this,
                 [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
             if (m_syncingTree || !current)
                 return;
+
+            const QVariant skVar = current->data(0, kTreeSketchIdxRole);
+            if (skVar.isValid())
+            {
+                const int skIdx = skVar.toInt();
+                if (skIdx >= 0 && skIdx < static_cast<int>(m_sketches.size()))
+                {
+                    for (auto& s : m_sketches) s->setActiveInViewport(false);
+                    m_activeSketchIndex = skIdx;
+                    m_selectionState.activeSketch = m_sketches[static_cast<std::size_t>(skIdx)].get();
+                    m_selectionState.activeSketch->setActiveInViewport(true);
+                    if (m_sketchSection) m_sketchSection->setExpanded(true);
+                    refreshPropertyAndSemanticPanels();
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                    return;
+                }
+            }
+
             const uint32_t nodeId = current->data(0, kTreeNodeIdRole).toUInt();
             const MxGeo::AssemblyNode* n = m_document.node(nodeId);
             if (n && !n->isSubAssembly)
@@ -903,34 +1495,6 @@ namespace MxUi
             refreshPropertyAndSemanticPanels();
         });
 
-        // 勾选框切换节点/子装配显隐（接入 Undo 栈）
-        connect(m_assemblyTree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* item, int column) {
-            if (m_syncingTree || !item || column != 0)
-                return;
-            const uint32_t nodeId = item->data(0, kTreeNodeIdRole).toUInt();
-            MxGeo::AssemblyNode* n = m_document.mutableNode(nodeId);
-            if (!n)
-                return;
-            const bool newVis = (item->checkState(0) == Qt::Checked);
-            if (n->visible == newVis)
-                return;
-            const bool oldVis = n->visible;
-            m_undoStack.push(
-                QStringLiteral("切换显隐: %1").arg(n->name),
-                [this, nodeId, newVis] {
-                    if (auto* target = m_document.mutableNode(nodeId)) target->visible = newVis;
-                    refreshAssemblyTree();
-                    refreshPropertyAndSemanticPanels();
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                },
-                [this, nodeId, oldVis] {
-                    if (auto* target = m_document.mutableNode(nodeId)) target->visible = oldVis;
-                    refreshAssemblyTree();
-                    refreshPropertyAndSemanticPanels();
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                });
-        });
-
         // 装配树右键菜单（使用 MxSim 标准自绘 mUiMenu）
         connect(m_assemblyTree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
             QTreeWidgetItem* item = m_assemblyTree->itemAt(pos);
@@ -938,16 +1502,23 @@ namespace MxUi
             const MxGeo::AssemblyNode* n = m_document.node(nodeId);
 
             mUiMenu menu(this);
-            menu.addAction(resIcon(QStringLiteral("BrowserTree/motion_movingBodyParentItem.png")),
-                           QStringLiteral("在此节点下新建子装配"), this, [this, nodeId, n] {
+            if (n)
+            {
+                menu.addAction(resIcon(n->visible ? QStringLiteral("mSectionWindow/biyan@3x.png")
+                                                  : QStringLiteral("mSectionWindow/kaiyan@3x.png")),
+                               n->visible ? QStringLiteral("隐藏所选对象") : QStringLiteral("显示所选对象"),
+                               this, [this, nodeId] { toggleNodeVisibilityWithUndo(nodeId); });
+            }
+            menu.addAction(resIcon(QStringLiteral("BrowserTree/moxing3x.png")),
+                           QStringLiteral("新建子装配"), this, [this, nodeId, n] {
                 const uint32_t pid = (n && n->isSubAssembly) ? nodeId : m_document.rootNodeId();
-                const uint32_t created = m_document.createSubAssembly(pid, QStringLiteral("新建子装配组"));
+                const uint32_t created = m_document.createSubAssembly(pid, QStringLiteral("新建子装配"));
                 refreshAssemblyTree();
                 selectTreeNodeById(created);
             });
             if (n && n->parentNodeId != 0 && n->parentNodeId != m_document.rootNodeId())
             {
-                menu.addAction(QStringLiteral("提升至总装配根级"), this, [this, nodeId] {
+                menu.addAction(QStringLiteral("提升至总成根级"), this, [this, nodeId] {
                     if (m_document.reparentNode(nodeId, m_document.rootNodeId()))
                     {
                         refreshAssemblyTree();
@@ -957,28 +1528,38 @@ namespace MxUi
                 });
             }
             menu.addSeparator();
-            menu.addAction(QStringLiteral("隔离显示所选子树"), this, [this, nodeId] {
-                m_document.isolateSubtree(nodeId);
-                refreshAssemblyTree();
-                MxRender::MxBgfxContext::instance().requestFrame();
+            menu.addAction(resIcon(QStringLiteral("BrowserTree/xianshibujian.png")), QStringLiteral("仅显示所选子树"), this, [this, nodeId] {
+                if (nodeId != 0)
+                {
+                    m_document.isolateSubtree(nodeId);
+                    refreshAssemblyTree();
+                    MxRender::MxBgfxContext::instance().requestFrame();
+                }
             });
-            menu.addAction(QStringLiteral("恢复全部显示"), this, [this] {
+            menu.addAction(resIcon(QStringLiteral("BrowserTree/xianshiquanbu.png")), QStringLiteral("显示全部部件"), this, [this] {
                 m_document.showAllNodes();
                 refreshAssemblyTree();
                 MxRender::MxBgfxContext::instance().requestFrame();
             });
             menu.addSeparator();
+            menu.addAction(resIcon(QStringLiteral("Mesh/ti.png")),
+                           QStringLiteral("生成四面体网格"), this, [this, nodeId] {
+                MxMesh::MeshSizingConfig cfg;
+                cfg.globalMaxSizeMm = m_meshMaxSizeSpin ? m_meshMaxSizeSpin->value() : 6.5;
+                cfg.globalMinSizeMm = m_meshMinSizeSpin ? m_meshMinSizeSpin->value() : 1.8;
+                meshSelectedPart(cfg, nodeId);
+            });
             menu.addAction(resIcon(QStringLiteral("Motion/bodyBatch.png")),
-                           QStringLiteral("平行轴定理合成刚性运动体属性"), this, [this] {
+                           QStringLiteral("合成刚性运动体质量惯量"), this, [this] {
                 synthesizeRigidBodyForSelectedNode();
             });
             menu.addAction(resIcon(QStringLiteral("Motion/joint_revolute.svg")),
-                           QStringLiteral("自动扫描同轴配合推荐运动副"), this, [this] {
+                           QStringLiteral("自动识别同轴配合运动副"), this, [this] {
                 runCoaxialJointAutoScan();
             });
             menu.addSeparator();
             menu.addAction(resIcon(QStringLiteral("homepage/daochu3x.png")),
-                           QStringLiteral("导出此子树为 STEP 文件..."), this, [this, nodeId] {
+                           QStringLiteral("导出此子树为 STEP..."), this, [this, nodeId] {
                 const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("导出子树 STEP"), QStringLiteral("subassembly.step"), QStringLiteral("STEP (*.step)"));
                 if (!p.isEmpty()) exportStepFile(p, nodeId);
             });
@@ -1022,148 +1603,191 @@ namespace MxUi
         auto* scroll = new QScrollArea(this);
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
         auto* content = new QWidget(scroll);
         content->setProperty("mxSurface", true);
+        content->setAttribute(Qt::WA_StyledBackground, true);
+        content->setMinimumWidth(0);
         auto* mainLay = new QVBoxLayout(content);
         const int gap = UiMetrics::foldSideGap();
-        mainLay->setContentsMargins(gap, gap, gap, gap);
+        mainLay->setContentsMargins(gap, gap, gap, gap + 2);
         mainLay->setSpacing(gap);
 
-        // --- 折叠分组 1：几何外观与装配爆炸/剖切 ---
-        m_appearanceSection = new FoldSection(QStringLiteral("几何外观与爆炸剖切"), content);
-        m_nodeNameLabel      = new QLabel(QStringLiteral("-"), m_appearanceSection);
-        m_flyweightStatLabel = new QLabel(QStringLiteral("-"), m_appearanceSection);
-        m_visibleCheck       = new QCheckBox(QStringLiteral("在视口中显示"), m_appearanceSection);
-        m_visibleCheck->setChecked(true);
-
-        auto* transRow = new QWidget(m_appearanceSection);
-        auto* transLay = new QHBoxLayout(transRow);
-        transLay->setContentsMargins(0, 0, 0, 0);
-        m_transparencySlider = new QSlider(Qt::Horizontal, transRow);
-        m_transparencySlider->setRange(0, 88);
-        m_transparencyValLbl = new QLabel(QStringLiteral("0%"), transRow);
-        m_transparencyValLbl->setFixedWidth(36);
-        transLay->addWidget(m_transparencySlider, 1);
-        transLay->addWidget(m_transparencyValLbl);
-
-        m_colorBtn = new QPushButton(QStringLiteral("选择表面颜色..."), m_appearanceSection);
-
-        auto* expRow = new QWidget(m_appearanceSection);
-        auto* expLay = new QHBoxLayout(expRow);
-        expLay->setContentsMargins(0, 0, 0, 0);
-        m_explodeSlider = new QSlider(Qt::Horizontal, expRow);
-        m_explodeSlider->setRange(0, 100);
-        m_explodeValLbl = new QLabel(QStringLiteral("0%"), expRow);
-        m_explodeValLbl->setFixedWidth(36);
-        expLay->addWidget(m_explodeSlider, 1);
-        expLay->addWidget(m_explodeValLbl);
-
-        m_sectionCheck = new QCheckBox(QStringLiteral("启用主视口实时剖切面"), m_appearanceSection);
-        m_sectionAxisCombo = new QComboBox(m_appearanceSection);
-        m_sectionAxisCombo->addItems({
-            QStringLiteral("Y 轴纵剖面 (0, -1, 0)"),
-            QStringLiteral("X 轴横剖面 (1, 0, 0)"),
-            QStringLiteral("Z 轴水平剖面 (0, 0, 1)")
-        });
-        m_sectionOffsetSlider = new QSlider(Qt::Horizontal, m_appearanceSection);
-        m_sectionOffsetSlider->setRange(-95, 95);
-        m_sectionOffsetSlider->setValue(0);
-
-        m_appearanceSection->addRow(QStringLiteral("当前节点"), m_nodeNameLabel);
-        m_appearanceSection->addRow(QStringLiteral("享元统计"), m_flyweightStatLabel);
-        m_appearanceSection->addRow(QStringLiteral("可见"),     m_visibleCheck);
-        m_appearanceSection->addRow(QStringLiteral("透明度"),   transRow);
-        m_appearanceSection->addRow(QStringLiteral("颜色"),     m_colorBtn);
-        m_appearanceSection->addRow(QStringLiteral("爆炸视图"), expRow);
-        m_appearanceSection->addRow(QStringLiteral("实时剖切"), m_sectionCheck);
-        m_appearanceSection->addRow(QStringLiteral("剖切法向"), m_sectionAxisCombo);
-        m_appearanceSection->addRow(QStringLiteral("剖切偏移"), m_sectionOffsetSlider);
-        mainLay->addWidget(m_appearanceSection);
-
-        // --- 折叠分组 1B：M1 参数化造型重参、局部特征参数与 3D Transform Gizmo ---
-        m_modelingSection = new FoldSection(QStringLiteral("参数化造型与三维操纵器"), content);
-        m_primKindLabel = new QLabel(QStringLiteral("非基本体 / 自定义 B-Rep"), m_modelingSection);
-        auto makeParamSpin = [](QWidget* p, double val) {
+        const int ctrlH = UiMetrics::controlHeight();
+        auto makeParamSpin = [ctrlH](QWidget* p, double val) {
             auto* sp = new QDoubleSpinBox(p);
             sp->setRange(0.2, 5000.0);
             sp->setDecimals(2);
             sp->setSingleStep(2.0);
             sp->setSuffix(QStringLiteral(" mm"));
             sp->setValue(val);
+            sp->setFixedHeight(ctrlH);
+            sp->setMinimumWidth(50);
+            sp->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             return sp;
         };
+        auto makeElasticLabel = [](const QString& text, QWidget* p) {
+            auto* lbl = new QLabel(text, p);
+            lbl->setWordWrap(true);
+            lbl->setMinimumWidth(40);
+            lbl->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            return lbl;
+        };
+
+        // --- 折叠分组 1：对象属性与视图剖切 ---
+        m_appearanceSection = new FoldSection(QStringLiteral("基本属性"), content);
+        m_nodeNameLabel      = makeElasticLabel(QStringLiteral("-"), m_appearanceSection);
+        m_flyweightStatLabel = makeElasticLabel(QStringLiteral("-"), m_appearanceSection);
+        m_visibleCheck       = new QCheckBox(QStringLiteral("视口可见"), m_appearanceSection);
+        m_visibleCheck->setChecked(true);
+
+        auto* transRow = new QWidget(m_appearanceSection);
+        auto* transLay = new QHBoxLayout(transRow);
+        transLay->setContentsMargins(0, 0, 0, 0);
+        transLay->setSpacing(6);
+        m_transparencySlider = new QSlider(Qt::Horizontal, transRow);
+        m_transparencySlider->setRange(0, 88);
+        m_transparencyValLbl = new QLabel(QStringLiteral("0%"), transRow);
+        m_transparencyValLbl->setFixedWidth(34);
+        transLay->addWidget(m_transparencySlider, 1);
+        transLay->addWidget(m_transparencyValLbl);
+
+        m_colorBtn = new QPushButton(QStringLiteral("表面颜色"), m_appearanceSection);
+        m_colorBtn->setObjectName(QStringLiteral("mxSwatchBtn"));
+        m_colorBtn->setFixedHeight(ctrlH);
+
+        auto* expRow = new QWidget(m_appearanceSection);
+        auto* expLay = new QHBoxLayout(expRow);
+        expLay->setContentsMargins(0, 0, 0, 0);
+        expLay->setSpacing(6);
+        m_explodeSlider = new QSlider(Qt::Horizontal, expRow);
+        m_explodeSlider->setRange(0, 100);
+        m_explodeValLbl = new QLabel(QStringLiteral("0%"), expRow);
+        m_explodeValLbl->setFixedWidth(34);
+        expLay->addWidget(m_explodeSlider, 1);
+        expLay->addWidget(m_explodeValLbl);
+
+        m_sectionCheck = new QCheckBox(QStringLiteral("启用实时剖面"), m_appearanceSection);
+        m_sectionAxisCombo = new QComboBox(m_appearanceSection);
+        m_sectionAxisCombo->setFixedHeight(ctrlH);
+        m_sectionAxisCombo->setMinimumWidth(50);
+        m_sectionAxisCombo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        m_sectionAxisCombo->addItems({
+            QStringLiteral("Y 轴纵剖面"),
+            QStringLiteral("X 轴横剖面"),
+            QStringLiteral("Z 轴水平剖面")
+        });
+        m_sectionOffsetSlider = new QSlider(Qt::Horizontal, m_appearanceSection);
+        m_sectionOffsetSlider->setRange(-95, 95);
+        m_sectionOffsetSlider->setValue(0);
+
+        m_appearanceSection->addRow(QStringLiteral("对象名称:"), m_nodeNameLabel);
+        m_appearanceSection->addRow(QStringLiteral("享元引用:"), m_flyweightStatLabel);
+        m_appearanceSection->addRow(QStringLiteral("显示状态:"), m_visibleCheck);
+        m_appearanceSection->addRow(QStringLiteral("部件颜色:"), m_colorBtn);
+        m_appearanceSection->addRow(QStringLiteral("半透明度:"), transRow);
+        m_appearanceSection->addRow(QStringLiteral("装配爆炸:"), expRow);
+        m_appearanceSection->addRow(QStringLiteral("剖切视图:"), m_sectionCheck);
+        m_appearanceSection->addRow(QStringLiteral("剖切方向:"), m_sectionAxisCombo);
+        m_appearanceSection->addRow(QStringLiteral("剖面位置:"), m_sectionOffsetSlider);
+        mainLay->addWidget(m_appearanceSection);
+
+        // --- 折叠分组 2：模型拾取与孔轴几何定位（1:1 对齐 MxSim 蓝色模型拾取交互条） ---
+        m_semanticSection = new FoldSection(QStringLiteral("特征拾取与定位"), content);
+
+        auto* pickBarHost = new QWidget(m_semanticSection);
+        auto* pickBarLay  = new QHBoxLayout(pickBarHost);
+        pickBarLay->setContentsMargins(0, 0, 0, 0);
+        pickBarLay->setSpacing(6);
+
+        m_pickSummaryPillBtn = new QPushButton(QStringLiteral("请选择"), pickBarHost);
+        m_pickSummaryPillBtn->setObjectName(QStringLiteral("mxPickPillBtn"));
+        m_pickSummaryPillBtn->setFixedHeight(ctrlH);
+        m_pickSummaryPillBtn->setMinimumWidth(50);
+        m_pickSummaryPillBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+
+        m_expandHolesBtn = new QPushButton(QStringLiteral("同径孔"), pickBarHost);
+        m_expandHolesBtn->setObjectName(QStringLiteral("mxActionBtn"));
+        m_expandHolesBtn->setFixedHeight(ctrlH);
+        m_expandHolesBtn->setFixedWidth(54);
+        m_expandHolesBtn->setToolTip(QStringLiteral("由当前拾取内孔一键扩展选中同平面等径孔阵列"));
+
+        pickBarLay->addWidget(m_pickSummaryPillBtn, 1);
+        pickBarLay->addWidget(m_expandHolesBtn);
+
+        m_pickTargetLabel    = new QLabel(QStringLiteral("-"), m_semanticSection);
+        m_pickTargetLabel->hide();
+        m_pickDepthLabel     = makeElasticLabel(QStringLiteral("第 1 层 (按 Tab 穿透)"), m_semanticSection);
+        m_analyticFeatureLbl = makeElasticLabel(QStringLiteral("-"), m_semanticSection);
+        m_inferredCenterLbl  = makeElasticLabel(QStringLiteral("0, 0, 0"), m_semanticSection);
+        m_inferredAxisLbl    = makeElasticLabel(QStringLiteral("0, 0, 1"), m_semanticSection);
+
+        m_semanticSection->addRow(QStringLiteral("模型拾取:"), pickBarHost);
+        m_semanticSection->addRow(QStringLiteral("穿透层级:"), m_pickDepthLabel);
+        m_semanticSection->addRow(QStringLiteral("几何特征:"), m_analyticFeatureLbl);
+        m_semanticSection->addRow(QStringLiteral("特征原点:"), m_inferredCenterLbl);
+        m_semanticSection->addRow(QStringLiteral("方向向量:"), m_inferredAxisLbl);
+        mainLay->addWidget(m_semanticSection);
+
+        // --- 折叠分组 3：参数化造型与空间操纵 ---
+        m_modelingSection = new FoldSection(QStringLiteral("造型参数"), content);
+        m_primKindLabel = makeElasticLabel(QStringLiteral("B-Rep 实体"), m_modelingSection);
         m_primP1Spin = makeParamSpin(m_modelingSection, 40.0);
         m_primP2Spin = makeParamSpin(m_modelingSection, 30.0);
         m_primP3Spin = makeParamSpin(m_modelingSection, 25.0);
-        m_applyPrimParamBtn = new QPushButton(QStringLiteral("原位更新享元基本体尺寸"), m_modelingSection);
-        m_featureValueSpin  = makeParamSpin(m_modelingSection, 3.0);
-        m_gizmoEnableCheck  = new QCheckBox(QStringLiteral("显示 3D Transform Gizmo (快捷键 W)"), m_modelingSection);
-        m_measureStatusLbl  = new QLabel(QStringLiteral("未测量"), m_modelingSection);
-        m_measureStatusLbl->setWordWrap(true);
+        m_applyPrimParamBtn = new QPushButton(QStringLiteral("应用尺寸修改"), m_modelingSection);
+        m_applyPrimParamBtn->setObjectName(QStringLiteral("mxActionBtn"));
+        m_applyPrimParamBtn->setFixedHeight(ctrlH);
+        m_applyPrimParamBtn->setMinimumWidth(50);
+        m_applyPrimParamBtn->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
-        m_modelingSection->addRow(QStringLiteral("原型配方"), m_primKindLabel);
-        m_modelingSection->addRow(QStringLiteral("参数 P1"),  m_primP1Spin);
-        m_modelingSection->addRow(QStringLiteral("参数 P2"),  m_primP2Spin);
-        m_modelingSection->addRow(QStringLiteral("参数 P3"),  m_primP3Spin);
-        m_modelingSection->addRow(m_applyPrimParamBtn);
-        m_modelingSection->addRow(QStringLiteral("倒角/抽壳值"), m_featureValueSpin);
-        m_modelingSection->addRow(QStringLiteral("空间操纵"), m_gizmoEnableCheck);
-        m_modelingSection->addRow(QStringLiteral("测距/操纵"), m_measureStatusLbl);
+        m_featureValueSpin  = makeParamSpin(m_modelingSection, 3.0);
+        m_gizmoEnableCheck  = new QCheckBox(QStringLiteral("启用三维操纵器 (W)"), m_modelingSection);
+        m_measureStatusLbl  = makeElasticLabel(QStringLiteral("-"), m_modelingSection);
+
+        m_modelingSection->addRow(QStringLiteral("体素类型:"), m_primKindLabel);
+        m_modelingSection->addRow(QStringLiteral("尺寸 P1:"),  m_primP1Spin);
+        m_modelingSection->addRow(QStringLiteral("尺寸 P2:"),  m_primP2Spin);
+        m_modelingSection->addRow(QStringLiteral("尺寸 P3:"),  m_primP3Spin);
+        m_modelingSection->addRow(QStringLiteral(""),          m_applyPrimParamBtn);
+        m_modelingSection->addRow(QStringLiteral("特征半径:"), m_featureValueSpin);
+        m_modelingSection->addRow(QStringLiteral("空间变换:"), m_gizmoEnableCheck);
+        m_modelingSection->addRow(QStringLiteral("测量结果:"), m_measureStatusLbl);
         mainLay->addWidget(m_modelingSection);
 
-        // --- 折叠分组 1C：M2 自研 GCS 2D/3D 草图约束诊断状态 ---
-        m_sketchSection = new FoldSection(QStringLiteral("2D/3D 草图与 GCS 自由度诊断"), content);
-        m_sketchStatusLbl = new QLabel(QStringLiteral("当前无激活草图（天蓝=欠约束 / 翠绿=完全约束 / 警示红=过约束）"), m_sketchSection);
-        m_sketchStatusLbl->setWordWrap(true);
-        m_sketchSection->addRow(QStringLiteral("草图状态"), m_sketchStatusLbl);
-        mainLay->addWidget(m_sketchSection);
-
-        // --- 折叠分组 1D：M3 自研无状态 1D/2D/3D 网格控制与单元质量诊断 ---
-        m_meshSection = new FoldSection(QStringLiteral("自研网格控制与单元质量诊断"), content);
+        // --- 折叠分组 4：网格控制 ---
+        m_meshSection = new FoldSection(QStringLiteral("网格参数"), content, QColor(), false);
         m_meshMaxSizeSpin  = makeParamSpin(m_meshSection, 6.5);
         m_meshMinSizeSpin  = makeParamSpin(m_meshSection, 1.8);
-        m_meshQualityCheck = new QCheckBox(QStringLiteral("启用单元质量云图 (红->黄->翠绿)"), m_meshSection);
-        m_meshReportLbl    = new QLabel(QStringLiteral("尚未剖分（零全局状态线程安全内核就绪）"), m_meshSection);
+        m_meshQualityCheck = new QCheckBox(QStringLiteral("显示单元质量云图"), m_meshSection);
+        m_meshReportLbl    = new QLabel(QStringLiteral("未剖分"), m_meshSection);
         m_meshReportLbl->setWordWrap(true);
-        m_meshSection->addRow(QStringLiteral("全局最大尺寸"), m_meshMaxSizeSpin);
-        m_meshSection->addRow(QStringLiteral("曲率/局部最小"), m_meshMinSizeSpin);
-        m_meshSection->addRow(QStringLiteral("质量着色"), m_meshQualityCheck);
-        m_meshSection->addRow(QStringLiteral("质量统计"), m_meshReportLbl);
+        m_meshSection->addRow(QStringLiteral("最大尺寸:"), m_meshMaxSizeSpin);
+        m_meshSection->addRow(QStringLiteral("最小尺寸:"), m_meshMinSizeSpin);
+        m_meshSection->addRow(QStringLiteral("质量着色:"), m_meshQualityCheck);
+        m_meshSection->addRow(QStringLiteral("网格统计:"), m_meshReportLbl);
         mainLay->addWidget(m_meshSection);
 
-        // --- 折叠分组 2：GPU 智能拾取与孔轴几何语义推理 ---
-        m_semanticSection = new FoldSection(QStringLiteral("智能拾取与孔轴语义推理"), content);
-        m_pickTargetLabel    = new QLabel(QStringLiteral("未拾取"), m_semanticSection);
-        m_pickTargetLabel->setWordWrap(true);
-        m_pickDepthLabel     = new QLabel(QStringLiteral("表层 (按 Tab 键可隔壳穿透拾取内部层)"), m_semanticSection);
-        m_analyticFeatureLbl = new QLabel(QStringLiteral("-"), m_semanticSection);
-        m_analyticFeatureLbl->setWordWrap(true);
-        m_inferredCenterLbl  = new QLabel(QStringLiteral("-"), m_semanticSection);
-        m_inferredAxisLbl    = new QLabel(QStringLiteral("-"), m_semanticSection);
-        m_expandHolesBtn     = new QPushButton(resIcon(QStringLiteral("choice/yuanzhumian3x.png")),
-                                               QStringLiteral("一键扩展同平面同直径孔阵列"), m_semanticSection);
+        // --- 折叠分组 5：草图约束诊断（默认收起，进入草图时自动展开） ---
+        m_sketchSection = new FoldSection(QStringLiteral("草图约束"), content, QColor(), false);
+        m_sketchStatusLbl = new QLabel(QStringLiteral("无激活草图"), m_sketchSection);
+        m_sketchStatusLbl->setWordWrap(true);
+        m_sketchSection->addRow(QStringLiteral("求解状态:"), m_sketchStatusLbl);
+        mainLay->addWidget(m_sketchSection);
 
-        m_semanticSection->addRow(QStringLiteral("命中拓扑"), m_pickTargetLabel);
-        m_semanticSection->addRow(QStringLiteral("深度穿透"), m_pickDepthLabel);
-        m_semanticSection->addRow(QStringLiteral("解析曲面"), m_analyticFeatureLbl);
-        m_semanticSection->addRow(QStringLiteral("推理圆心"), m_inferredCenterLbl);
-        m_semanticSection->addRow(QStringLiteral("推理轴向"), m_inferredAxisLbl);
-        m_semanticSection->addRow(m_expandHolesBtn);
-        mainLay->addWidget(m_semanticSection);
-
-        // --- 折叠分组 3：平行轴定理组合刚体质量与惯量 ---
-        m_massSection = new FoldSection(QStringLiteral("组合质量与惯量张量 (平行轴定理)"), content);
+        // --- 折叠分组 6：质量与转动惯量（默认收起） ---
+        m_massSection = new FoldSection(QStringLiteral("质量与惯量"), content, QColor(), false);
         m_massVolumeLbl   = new QLabel(QStringLiteral("-"), m_massSection);
         m_massTotalLbl    = new QLabel(QStringLiteral("-"), m_massSection);
         m_massCentroidLbl = new QLabel(QStringLiteral("-"), m_massSection);
         m_massInertiaLbl  = new QLabel(QStringLiteral("-"), m_massSection);
         m_massInertiaLbl->setWordWrap(true);
 
-        m_massSection->addRow(QStringLiteral("总体积"),   m_massVolumeLbl);
-        m_massSection->addRow(QStringLiteral("总质量"),   m_massTotalLbl);
-        m_massSection->addRow(QStringLiteral("全局质心"), m_massCentroidLbl);
-        m_massSection->addRow(QStringLiteral("主惯量矩"), m_massInertiaLbl);
+        m_massSection->addRow(QStringLiteral("总体积:"),   m_massVolumeLbl);
+        m_massSection->addRow(QStringLiteral("总质量:"),   m_massTotalLbl);
+        m_massSection->addRow(QStringLiteral("质心坐标:"), m_massCentroidLbl);
+        m_massSection->addRow(QStringLiteral("主惯量矩:"), m_massInertiaLbl);
         mainLay->addWidget(m_massSection);
         mainLay->addStretch(1);
 
@@ -1172,9 +1796,8 @@ namespace MxUi
             const uint32_t nid = currentSelectedTreeNodeId();
             if (auto* n = m_document.mutableNode(nid))
             {
-                n->visible = vis;
-                refreshAssemblyTree();
-                MxRender::MxBgfxContext::instance().requestFrame();
+                if (n->visible != vis)
+                    toggleNodeVisibilityWithUndo(nid);
             }
         });
 
@@ -1226,6 +1849,11 @@ namespace MxUi
         connect(m_sectionOffsetSlider, &QSlider::valueChanged, this, [this](int val) {
             setSectionOffsetMm(static_cast<float>(val));
         });
+        connect(m_pickSummaryPillBtn, &QPushButton::clicked, this, [this] {
+            m_selectionState.selectedHits.clear();
+            refreshPropertyAndSemanticPanels();
+            MxRender::MxBgfxContext::instance().requestFrame();
+        });
         connect(m_expandHolesBtn, &QPushButton::clicked, this, [this] {
             expandCoplanarHoleArraySelection();
         });
@@ -1249,6 +1877,7 @@ namespace MxUi
         m_sketches.clear();
         m_activeSketchIndex = -1;
         m_prototypeMeshes.clear();
+        m_cachedJointCandidates.clear();
         m_transformGizmo.setEnabled(false);
         m_transformGizmo.clearTargetNode();
         m_undoStack.clear();
@@ -1273,11 +1902,10 @@ namespace MxUi
         selectTreeNodeById(m_document.rootNodeId());
         refreshPropertyAndSemanticPanels();
 
-        m_statusBackendLbl->setText(QStringLiteral("渲染后端：bgfx [%1]  |  几何内核：OpenCASCADE 7.9.1")
-                                    .arg(MxRender::MxBgfxContext::instance().rendererName()));
-        m_statusFlyweightLbl->setText(QStringLiteral("享元实例化：%1 原型 -> %2 实例")
-                                      .arg(m_document.uniquePrototypeCount())
-                                      .arg(m_document.totalLeafInstanceCount()));
+        m_statusPickLbl->setText(QStringLiteral("已加载精密行星齿轮减速器总成：%1 个享元原型 / %2 个部件实例")
+                                 .arg(m_document.uniquePrototypeCount())
+                                 .arg(m_document.totalLeafInstanceCount()));
+        m_statusFlyweightLbl->setText(QStringLiteral("选择：无"));
 
         appendLog(QStringLiteral("===================================================================="));
         appendLog(QStringLiteral("[内核就绪] bgfx 渲染后端 = %1 (零闭源黑盒库依赖)").arg(MxRender::MxBgfxContext::instance().rendererName()));
@@ -1354,23 +1982,52 @@ namespace MxUi
         if (styleFile.open(QIODevice::ReadOnly))
             css = QString::fromUtf8(styleFile.readAll());
 
+        if (m_fileMenuBtn)
+            m_fileMenuBtn->setIcon(makeHamburgerMenuIcon(UiPalette::text()));
+
+        const QString vpTopBg = (UiPalette::theme() == UiPalette::Theme::Dark)
+            ? UiPalette::headerHex()
+            : UiPalette::surfaceHex();
+
+        // 严格遵循 MxSimMechanical V1.3 规范：停靠页签激活态使用与面板主体连续的 surface 底色，彻底压掉 default.css 浅色残余白框
         css += QStringLiteral(
-            "ads--CDockAreaTitleBar,ads--CDockAreaTabBar,ads--CDockWidgetTab { background:%1; border:none; }"
-            "ads--CDockAreaTitleBar { border-bottom:1px solid %2; }"
-            "ads--CDockWidgetTab { height:%3px; padding:0 8px; }"
-            "ads--CDockWidgetTab QLabel { font-family:'%8'; color:%4; font-size:%5px; background:transparent; }"
-            "ads--CDockWidgetTab[activeTab=\"true\"] { background:%6; border-bottom:2px solid %9; }"
-            "ads--CDockWidgetTab:hover { background:%7; }"
-            "QWidget[mxSurface=\"true\"], QToolBar#viewToolBar { background:%6; color:%4; }"
-            "QToolBar#viewToolBar { border-bottom:1px solid %2; spacing:3px; padding:2px 6px; }"
-            "QToolBar#viewToolBar QToolButton { width:auto; min-width:28px; height:22px; padding:1px 7px; color:%4; background:transparent; border:1px solid transparent; border-radius:3px; font-family:'%8'; font-size:%5px; }"
-            "QToolBar#viewToolBar QToolButton:hover { background:%7; border-color:%2; }"
-            "QTreeWidget, QTableWidget { background:%6; color:%4; border:1px solid %2; font-family:'%8'; font-size:%5px; }"
-            "QTreeWidget::item, QTableWidget::item { color:%4; }"
-            "QTreeWidget::item:selected, QTableWidget::item:selected { background:%10; color:%11; }"
-            "QHeaderView::section { background:%1; color:%4; border:none; border-bottom:1px solid %2; padding:4px; }"
+            "ads--CDockContainerWidget, ads--CDockSplitter, ads--CDockAreaWidget, ads--CDockWidget { background:%6; border:none; }"
+            "QScrollArea, QScrollArea > QWidget > QWidget { background:%6; border:none; }"
+            "ads--CDockAreaTitleBar, ads--CDockAreaTabBar { background:%1; border:none; }"
+            "ads--CDockAreaTitleBar { border-bottom:1px solid %2; min-height:%3px; }"
+            "ads--CTitleBarButton, ads--CDockAreaTitleBar QAbstractButton, ads--CDockWidgetTab QAbstractButton {"
+            "  background:transparent; border:none; border-radius:3px; padding:2px; }"
+            "ads--CTitleBarButton:hover, ads--CDockAreaTitleBar QAbstractButton:hover, ads--CDockWidgetTab QAbstractButton:hover {"
+            "  background:%7; }"
+            "ads--CDockWidgetTab { background:%1; height:%3px; padding:0 10px; border:none; border-right:1px solid %2; }"
+            "ads--CDockWidgetTab QLabel { font-family:'%8'; color:%4; font-size:%5px; font-weight:400; background:transparent; border:none; }"
+            "ads--CDockWidgetTab[activeTab=\"true\"] { background:%6; border-bottom:1px solid %6; }"
+            "ads--CDockWidgetTab[activeTab=\"true\"]:hover { background:%6; }"
+            "ads--CDockWidgetTab[activeTab=\"false\"] { background:%1; }"
+            "ads--CDockWidgetTab[activeTab=\"false\"]:hover { background:%7; }"
+            "QWidget[mxSurface=\"true\"], QWidget#mxTreeFilterBar { background:%6; color:%4; border:none; }"
+            "QWidget#mxViewportTopBar { background:%13; color:%4; border:none; border-bottom:1px solid %2; }"
+            "QFrame#mxVpBarSep { background:%2; color:%2; border:none; }"
+            "QToolButton#mxVpIconBtn { background:transparent; border:1px solid transparent; border-radius:4px; padding:2px; }"
+            "QToolButton#mxVpIconBtn:hover { background:%7; border-color:%2; }"
+            "QToolButton#mxVpIconBtn:checked { background:%10; border-color:%9; }"
+            "QComboBox#mxVpToolbarCombo { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:1px 6px; font-family:'%8'; font-size:%5px; }"
+            "QLabel#mxVpPageLabel { color:%12; font-family:'%8'; font-size:%5px; padding:0 4px; }"
+            "QTreeWidget#mxModelTree { background:%6; color:%4; border:none; outline:none; font-family:'%8'; font-size:%5px; }"
+            "QTableWidget { background:%6; color:%4; border:1px solid %2; gridline-color:%2; font-family:'%8'; font-size:%5px; }"
+            "QTableWidget::item:selected { background:%10; color:%11; }"
+            "QHeaderView::section { background:%1; color:%4; border:none; border-bottom:1px solid %2; border-right:1px solid %2; padding:4px; }"
             "QLabel, QCheckBox { color:%4; background:transparent; font-family:'%8'; font-size:%5px; }"
-            "QLineEdit, QComboBox, QDoubleSpinBox { background:%6; color:%4; border:1px solid %2; border-radius:3px; padding:2px 6px; font-family:'%8'; font-size:%5px; }"
+            "QLineEdit, QComboBox, QDoubleSpinBox { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:1px 6px; font-family:'%8'; font-size:%5px; }"
+            "QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus { border:1px solid %9; }"
+            "QPushButton#mxActionBtn, QPushButton#mxSwatchBtn { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:2px 8px; font-family:'%8'; font-size:%5px; }"
+            "QPushButton#mxActionBtn:hover, QPushButton#mxSwatchBtn:hover { background:%7; border-color:%9; }"
+            "QPushButton#mxPickPillBtn { background:%10; color:%9; border:1px solid %9; border-radius:4px; padding:2px 8px; text-align:left; font-family:'%8'; font-size:%5px; }"
+            "QPushButton#mxPickPillBtn:hover { background:%7; }"
+            "QScrollBar:vertical { background:transparent; width:6px; margin:2px 0; border:none; }"
+            "QScrollBar::handle:vertical { background:%2; min-height:24px; border-radius:3px; }"
+            "QScrollBar::handle:vertical:hover { background:%12; }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical, QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:none; height:0px; }"
             "ads--CDockSplitter::handle { background:%2; }"
             "ads--CDockSplitter::handle:horizontal { width:1px; }"
             "ads--CDockSplitter::handle:vertical { height:1px; }")
@@ -1379,23 +2036,28 @@ namespace MxUi
             .arg(UiPalette::textHex())
             .arg(UiMetrics::bodyFontSize())
             .arg(UiPalette::surfaceHex(), UiPalette::hoverHex(), UiMetrics::uiFontFamily(), UiPalette::primaryHex(),
-                 UiPalette::selectedHex(), UiPalette::selectedTextHex());
+                 UiPalette::selectedHex(), UiPalette::selectedTextHex(), UiPalette::labelHex(), vpTopBg);
 
         m_dockManager->setStyleSheet(css);
+        updateViewportDockChrome();
 
         if (m_logConsole)
         {
             m_logConsole->setStyleSheet(QStringLiteral(
-                "QTextEdit#motionOutput { background:%1; color:%2; border:1px solid %3; font-family:'Consolas','%4'; font-size:12px; }")
+                "QTextEdit#motionOutput { background:%1; color:%2; border:none; border-top:1px solid %3; font-family:'Consolas','%4'; font-size:12px; padding:4px; }")
                 .arg(UiPalette::surfaceHex(), UiPalette::textHex(), UiPalette::borderHex(), UiMetrics::uiFontFamily()));
         }
 
         statusBar()->setStyleSheet(QStringLiteral(
             "QStatusBar { font-family:'%4'; font-size:%5px; background:%1; color:%2; border-top:1px solid %3; }"
             "QStatusBar::item { border:none; }"
-            "QLabel { color:%2; padding:0 6px; }")
-            .arg(UiPalette::surfaceHex(), UiPalette::textHex(), UiPalette::borderHex(), UiMetrics::uiFontFamily())
-            .arg(UiMetrics::bodyFontSize()));
+            "QLabel { color:%2; padding:0 6px; }"
+            "QToolButton { background:transparent; color:%6; border:1px solid transparent; border-radius:3px; padding:0 6px; font-family:'%4'; font-size:%5px; }"
+            "QToolButton:hover { background:%7; border-color:%3; }"
+            "QToolButton:checked { background:%8; color:%9; border-color:%9; }")
+            .arg(UiPalette::workspaceHex(), UiPalette::textHex(), UiPalette::borderHex(), UiMetrics::uiFontFamily())
+            .arg(UiMetrics::bodyFontSize())
+            .arg(UiPalette::labelHex(), UiPalette::hoverHex(), UiPalette::selectedHex(), UiPalette::primaryHex()));
     }
 
     void MxMainWindow::setExplosionPercent(int percent)
@@ -1438,7 +2100,15 @@ namespace MxUi
     void MxMainWindow::setDualViewportVisible(bool dual)
     {
         if (m_secondaryViewportDock)
+        {
             m_secondaryViewportDock->toggleView(dual);
+            if (dual && m_primaryViewportDock)
+            {
+                if (ads::CDockAreaWidget* mainArea = m_primaryViewportDock->dockAreaWidget())
+                    m_dockManager->setSplitterSizes(mainArea, {570, 570});
+            }
+        }
+        updateViewportDockChrome();
         MxRender::MxBgfxContext::instance().requestFrame();
     }
 
@@ -1471,6 +2141,8 @@ namespace MxUi
     {
         const float expFactor = m_primaryViewport ? m_primaryViewport->renderSettings().explosionFactor : 0.0f;
         const auto candidates = m_document.scanCoaxialJointCandidates(expFactor);
+        m_cachedJointCandidates = candidates;
+        refreshAssemblyTree();
         appendLog(QStringLiteral("[配合自动识别] 扫描全装配共发现 %1 组同轴孔-轴运动副推荐：").arg(candidates.size()));
         for (std::size_t i = 0; i < candidates.size(); ++i)
         {
@@ -1532,10 +2204,132 @@ namespace MxUi
         m_assemblyTree->clear();
 
         const QString filter = m_treeSearchEdit ? m_treeSearchEdit->text().trimmed() : QString();
-        if (m_document.rootNodeId() != 0)
-            populateTreeNodeRecursive(m_document.rootNodeId(), nullptr, filter);
+        const int filterType = m_treeFilterTypeCombo ? m_treeFilterTypeCombo->currentIndex() : 0;
 
-        m_assemblyTree->expandAll();
+        const MxGeo::AssemblyNode* rootNode = m_document.node(m_document.rootNodeId());
+        auto* rootItem = new QTreeWidgetItem();
+        rootItem->setText(0, rootNode ? rootNode->name : QStringLiteral("装配与多体工程-1"));
+        rootItem->setIcon(0, resIcon(QStringLiteral("BrowserTree/moxing3x.png")));
+        rootItem->setData(0, kTreeNodeIdRole, m_document.rootNodeId());
+        rootItem->setData(0, kTreeNodeVisRole, true);
+        m_assemblyTree->addTopLevelItem(rootItem);
+
+        // 分类 1：部件（含多级享元子装配与部件实例）
+        if (filterType == 0 || filterType == 1)
+        {
+            auto* partsFolder = new QTreeWidgetItem(rootItem);
+            partsFolder->setText(0, QStringLiteral("部件"));
+            partsFolder->setIcon(0, resIcon(QStringLiteral("BrowserTree/jihe3x.png")));
+            partsFolder->setData(0, kTreeNodeIdRole, m_document.rootNodeId());
+            partsFolder->setData(0, kTreeBadgeRole, QString::number(m_document.totalLeafInstanceCount()));
+            if (rootNode)
+            {
+                std::vector<uint32_t> childIds = rootNode->childIds;
+                const int sortMode = m_treeSortCombo ? m_treeSortCombo->currentIndex() : 0;
+                if (sortMode == 1)
+                {
+                    std::sort(childIds.begin(), childIds.end(), [this](uint32_t a, uint32_t b) {
+                        const auto* na = m_document.node(a);
+                        const auto* nb = m_document.node(b);
+                        return (na ? na->name : QString()) < (nb ? nb->name : QString());
+                    });
+                }
+                for (uint32_t cid : childIds)
+                    populateTreeNodeRecursive(cid, partsFolder, filter);
+            }
+            partsFolder->setExpanded(true);
+        }
+
+        // 分类 2：草图特征
+        if (filterType == 0 || filterType == 2)
+        {
+            auto* sketchFolder = new QTreeWidgetItem(rootItem);
+            sketchFolder->setText(0, QStringLiteral("草图特征"));
+            sketchFolder->setIcon(0, resIcon(QStringLiteral("geometry/caotu.png")));
+            if (!m_sketches.empty())
+                sketchFolder->setData(0, kTreeBadgeRole, QString::number(m_sketches.size()));
+
+            for (int si = 0; si < static_cast<int>(m_sketches.size()); ++si)
+            {
+                const auto& sk = m_sketches[static_cast<std::size_t>(si)];
+                if (!filter.isEmpty() && !sk->name().contains(filter, Qt::CaseInsensitive))
+                    continue;
+                auto* skItem = new QTreeWidgetItem(sketchFolder);
+                skItem->setText(0, sk->name());
+                skItem->setIcon(0, resIcon(sk->is3DSketch() ? QStringLiteral("caotu/yangtiaoquxian.png")
+                                                            : QStringLiteral("geometry/caotu.png")));
+                skItem->setData(0, kTreeSketchIdxRole, si);
+                skItem->setData(0, kTreeBadgeRole, sk->lastDiagnosis().status == MxGcs::SolveStatus::FullyConstrained
+                    ? QStringLiteral("完全约束")
+                    : QStringLiteral("DOF=%1").arg(sk->lastDiagnosis().remainingDofs));
+            }
+            sketchFolder->setExpanded(!m_sketches.empty());
+        }
+
+        // 分类 3：有限元网格与柔性体耦合
+        if (filterType == 0 || filterType == 3)
+        {
+            auto* meshFolder = new QTreeWidgetItem(rootItem);
+            meshFolder->setText(0, QStringLiteral("网格与柔性体"));
+            meshFolder->setIcon(0, resIcon(QStringLiteral("BrowserTree/wangge3x.png")));
+            if (!m_prototypeMeshes.empty())
+                meshFolder->setData(0, kTreeBadgeRole, QString::number(m_prototypeMeshes.size()));
+
+            for (const auto& proto : m_document.prototypes())
+            {
+                auto itM = m_prototypeMeshes.find(proto.protoId);
+                if (itM == m_prototypeMeshes.end() || itM->second.isEmpty())
+                    continue;
+                if (!filter.isEmpty() && !proto.name.contains(filter, Qt::CaseInsensitive))
+                    continue;
+                const auto& rep = itM->second.report;
+                auto* mItem = new QTreeWidgetItem(meshFolder);
+                QString cleanName = proto.name;
+                cleanName.remove(QStringLiteral("_Proto"));
+                cleanName.remove(QStringLiteral("_享元Proto"));
+                mItem->setText(0, cleanName);
+                mItem->setIcon(0, resIcon(QStringLiteral("BrowserTree/wangge3x.png")));
+                mItem->setData(0, kTreeBadgeRole, rep.tetCount > 0
+                    ? QStringLiteral("%1 单元").arg(rep.tetCount)
+                    : QStringLiteral("%1 壳单元").arg(rep.triCount + rep.quadCount));
+
+                for (const auto& rbe : itM->second.rbeSpiders)
+                {
+                    auto* rItem = new QTreeWidgetItem(mItem);
+                    rItem->setText(0, rbe.name);
+                    rItem->setIcon(0, resIcon(rbe.isRbe3 ? QStringLiteral("Connector/rouxinglianjie.png")
+                                                         : QStringLiteral("Connector/gangxinglianjie.png")));
+                    rItem->setData(0, kTreeBadgeRole, QStringLiteral("%1 节点").arg(rbe.slaveNodeIds.size()));
+                }
+                mItem->setExpanded(true);
+            }
+            meshFolder->setExpanded(!m_prototypeMeshes.empty());
+        }
+
+        // 分类 4：运动副与同轴配合
+        if (filterType == 0 || filterType == 4)
+        {
+            auto* jointFolder = new QTreeWidgetItem(rootItem);
+            jointFolder->setText(0, QStringLiteral("运动副"));
+            jointFolder->setIcon(0, resIcon(QStringLiteral("BrowserTree/lianjie3x.png")));
+            if (!m_cachedJointCandidates.empty())
+                jointFolder->setData(0, kTreeBadgeRole, QString::number(m_cachedJointCandidates.size()));
+
+            for (std::size_t ji = 0; ji < m_cachedJointCandidates.size(); ++ji)
+            {
+                const auto& jc = m_cachedJointCandidates[ji];
+                const QString jTitle = QStringLiteral("%1 (%2-%3)").arg(jc.suggestedType, jc.partNameA, jc.partNameB);
+                if (!filter.isEmpty() && !jTitle.contains(filter, Qt::CaseInsensitive))
+                    continue;
+                auto* jItem = new QTreeWidgetItem(jointFolder);
+                jItem->setText(0, jTitle);
+                jItem->setIcon(0, resIcon(QStringLiteral("Motion/joint_revolute.svg")));
+                jItem->setData(0, kTreeBadgeRole, QStringLiteral("Ø%1").arg(jc.diameterMm, 0, 'f', 1));
+            }
+            jointFolder->setExpanded(false);
+        }
+
+        rootItem->setExpanded(true);
         m_syncingTree = false;
 
         if (prevSelected != 0)
@@ -1551,26 +2345,26 @@ namespace MxUi
         auto* item = new QTreeWidgetItem();
         item->setText(0, n->name);
         item->setData(0, kTreeNodeIdRole, n->nodeId);
-        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-        item->setCheckState(0, n->visible ? Qt::Checked : Qt::Unchecked);
+        item->setData(0, kTreeIsLeafPartRole, true);
+        item->setData(0, kTreeNodeVisRole, m_document.isNodeEffectivelyVisible(n->nodeId));
 
         if (n->isSubAssembly)
         {
-            item->setIcon(0, resIcon(nodeId == m_document.rootNodeId()
-                ? QStringLiteral("BrowserTree/motion.png")
-                : QStringLiteral("BrowserTree/motion_movingBodyParentItem.png")));
-            item->setText(1, QStringLiteral("子装配 (%1)").arg(n->childIds.size()));
+            item->setIcon(0, resIcon(QStringLiteral("BrowserTree/moxing3x.png")));
+            item->setData(0, kTreeBadgeRole, QString::number(n->childIds.size()));
         }
         else
         {
-            item->setIcon(0, resIcon(QStringLiteral("choice/jiheti3x.png")));
+            const bool hasMesh = (m_prototypeMeshes.count(n->protoId) > 0 && !m_prototypeMeshes.at(n->protoId).isEmpty());
+            item->setIcon(0, resIcon(hasMesh ? QStringLiteral("BrowserTree/wangge3x.png")
+                                             : QStringLiteral("BrowserTree/jihe3x.png")));
             const int instCnt = m_document.prototypeInstanceCount(n->protoId);
-            QString badge = (instCnt > 1)
-                ? QStringLiteral("享元 ×%1").arg(instCnt)
-                : QStringLiteral("独立件");
+            QString badge;
+            if (instCnt > 1)
+                badge = QStringLiteral("×%1").arg(instCnt);
             if (n->transparencyPercent > 0)
-                badge += QStringLiteral(" | OIT %1%").arg(n->transparencyPercent);
-            item->setText(1, badge);
+                badge += (badge.isEmpty() ? QString() : QStringLiteral(" ")) + QStringLiteral("%1%").arg(n->transparencyPercent);
+            item->setData(0, kTreeBadgeRole, badge);
         }
 
         if (parentItem)
@@ -1578,9 +2372,31 @@ namespace MxUi
         else
             m_assemblyTree->addTopLevelItem(item);
 
-        for (uint32_t cid : n->childIds)
+        std::vector<uint32_t> sortedChildren = n->childIds;
+        const int sortMode = m_treeSortCombo ? m_treeSortCombo->currentIndex() : 0;
+        if (sortMode == 1)
+        {
+            std::sort(sortedChildren.begin(), sortedChildren.end(), [this](uint32_t a, uint32_t b) {
+                const auto* na = m_document.node(a);
+                const auto* nb = m_document.node(b);
+                return (na ? na->name : QString()) < (nb ? nb->name : QString());
+            });
+        }
+        else if (sortMode == 2)
+        {
+            std::sort(sortedChildren.begin(), sortedChildren.end(), [this](uint32_t a, uint32_t b) {
+                const auto* na = m_document.node(a);
+                const auto* nb = m_document.node(b);
+                const int ca = (na && !na->isSubAssembly) ? m_document.prototypeInstanceCount(na->protoId) : 999;
+                const int cb = (nb && !nb->isSubAssembly) ? m_document.prototypeInstanceCount(nb->protoId) : 999;
+                return ca > cb;
+            });
+        }
+
+        for (uint32_t cid : sortedChildren)
             populateTreeNodeRecursive(cid, item, filterText);
 
+        item->setExpanded(true);
         if (!filterText.isEmpty() && !n->isSubAssembly)
         {
             const bool match = n->name.contains(filterText, Qt::CaseInsensitive);
@@ -1637,11 +2453,8 @@ namespace MxUi
                 m_transparencyValLbl->setText(QStringLiteral("%1%").arg(n->transparencyPercent));
             }
             const QColor effCol = m_document.effectiveNodeColor(nid);
+            m_colorBtn->setIcon(makeColorSwatchIcon(effCol, 14));
             m_colorBtn->setText(effCol.name().toUpper());
-            m_colorBtn->setStyleSheet(QStringLiteral(
-                "QPushButton { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:2px 8px; }")
-                .arg(effCol.name(), effCol.lightness() > 140 ? QStringLiteral("#1e293b") : QStringLiteral("#f8fafc"),
-                     UiPalette::borderHex()));
 
             // 更新平行轴定理组合刚体质量与惯量
             const float expFactor = m_primaryViewport ? m_primaryViewport->renderSettings().explosionFactor : 0.0f;
@@ -1734,54 +2547,68 @@ namespace MxUi
         if (!activeHit.isValid() && !m_selectionState.selectedHits.empty())
             activeHit = m_selectionState.selectedHits.back();
 
+        if (m_statusFlyweightLbl)
+        {
+            if (m_selectionState.selectedHits.empty())
+                m_statusFlyweightLbl->setText(QStringLiteral("选择：无"));
+            else
+                m_statusFlyweightLbl->setText(QStringLiteral("选择：%1 项").arg(m_selectionState.selectedHits.size()));
+        }
+
         if (!activeHit.isValid())
         {
-            m_pickTargetLabel->setText(QStringLiteral("无命中（已选 %1 项）").arg(m_selectionState.selectedHits.size()));
-            m_pickDepthLabel->setText(QStringLiteral("表层 (支持 Tab 隔壳穿透)"));
+            if (m_pickSummaryPillBtn)
+                m_pickSummaryPillBtn->setText(QStringLiteral("请选择"));
+            m_pickDepthLabel->setText(QStringLiteral("第 1 层 (按 Tab 穿透)"));
             m_analyticFeatureLbl->setText(QStringLiteral("-"));
-            m_inferredCenterLbl->setText(QStringLiteral("-"));
-            m_inferredAxisLbl->setText(QStringLiteral("-"));
+            m_inferredCenterLbl->setText(QStringLiteral("0, 0, 0"));
+            m_inferredAxisLbl->setText(QStringLiteral("0, 0, 1"));
         }
         else
         {
             const MxGeo::AssemblyNode* hn = m_document.node(activeHit.instanceNodeId);
-            m_pickTargetLabel->setText(QStringLiteral("%1 | %2 #%3 (共选 %4 项)")
-                                       .arg(hn ? hn->name : QStringLiteral("#%1").arg(activeHit.instanceNodeId),
-                                            topoKindDisplayName(activeHit.topoKind))
-                                       .arg(activeHit.subShapeIndex)
-                                       .arg(m_selectionState.selectedHits.size()));
+            const QString shortHit = QStringLiteral("%1 · %2 #%3")
+                .arg(hn ? hn->name : QStringLiteral("#%1").arg(activeHit.instanceNodeId),
+                     topoKindDisplayName(activeHit.topoKind))
+                .arg(activeHit.subShapeIndex);
+            if (m_pickSummaryPillBtn)
+            {
+                m_pickSummaryPillBtn->setText(m_selectionState.selectedHits.size() > 1
+                    ? QStringLiteral("%1 (+%2)").arg(shortHit).arg(m_selectionState.selectedHits.size() - 1)
+                    : shortHit);
+            }
 
             if (m_activeViewport && m_activeViewport->depthLayerCountAtCursor() > 1)
             {
-                m_pickDepthLabel->setText(QStringLiteral("第 %1 / %2 穿透层 (按 Tab 轮换)")
+                m_pickDepthLabel->setText(QStringLiteral("第 %1 / %2 层 (Tab 穿透)")
                                           .arg(m_activeViewport->currentDepthLayerIndex() + 1)
                                           .arg(m_activeViewport->depthLayerCountAtCursor()));
             }
             else
             {
-                m_pickDepthLabel->setText(QStringLiteral("第 1 层表层命中"));
+                m_pickDepthLabel->setText(QStringLiteral("表层命中"));
             }
 
             if (activeHit.hasAnalyticInference)
             {
                 m_analyticFeatureLbl->setText(activeHit.worldFeature.summaryText(QMatrix4x4()));
-                m_inferredCenterLbl->setText(QStringLiteral("(%1, %2, %3) mm")
+                m_inferredCenterLbl->setText(QStringLiteral("%1, %2, %3")
                                              .arg(activeHit.snappedWorldCenter.x(), 0, 'f', 2)
                                              .arg(activeHit.snappedWorldCenter.y(), 0, 'f', 2)
                                              .arg(activeHit.snappedWorldCenter.z(), 0, 'f', 2));
-                m_inferredAxisLbl->setText(QStringLiteral("(%1, %2, %3)")
+                m_inferredAxisLbl->setText(QStringLiteral("%1, %2, %3")
                                            .arg(activeHit.worldFeature.axis.x(), 0, 'f', 3)
                                            .arg(activeHit.worldFeature.axis.y(), 0, 'f', 3)
                                            .arg(activeHit.worldFeature.axis.z(), 0, 'f', 3));
             }
             else
             {
-                m_analyticFeatureLbl->setText(QStringLiteral("自由 B-Rep 拓扑"));
-                m_inferredCenterLbl->setText(QStringLiteral("(%1, %2, %3) mm")
+                m_analyticFeatureLbl->setText(QStringLiteral("自由曲面/拓扑"));
+                m_inferredCenterLbl->setText(QStringLiteral("%1, %2, %3")
                                              .arg(activeHit.worldHitPoint.x(), 0, 'f', 2)
                                              .arg(activeHit.worldHitPoint.y(), 0, 'f', 2)
                                              .arg(activeHit.worldHitPoint.z(), 0, 'f', 2));
-                m_inferredAxisLbl->setText(QStringLiteral("-"));
+                m_inferredAxisLbl->setText(QStringLiteral("0, 0, 1"));
             }
         }
     }
@@ -1800,7 +2627,7 @@ namespace MxUi
         std::function<QTreeWidgetItem*(QTreeWidgetItem*)> findRec = [&](QTreeWidgetItem* item) -> QTreeWidgetItem* {
             if (!item)
                 return nullptr;
-            if (item->data(0, kTreeNodeIdRole).toUInt() == nodeId)
+            if (item->data(0, kTreeNodeIdRole).toUInt() == nodeId && item->data(0, kTreeIsLeafPartRole).toBool())
                 return item;
             for (int i = 0; i < item->childCount(); ++i)
             {
@@ -1894,11 +2721,11 @@ namespace MxUi
             const int seq = m_document.totalLeafInstanceCount() + 1;
             switch (kind)
             {
-            case MxGeo::PrimitiveKind::Box:      defaultName = QStringLiteral("参数化长方体_%1").arg(seq); color = QColor(96, 165, 250);  break;
-            case MxGeo::PrimitiveKind::Cylinder: defaultName = QStringLiteral("参数化圆柱体_%1").arg(seq); color = QColor(52, 211, 153);  break;
-            case MxGeo::PrimitiveKind::Sphere:   defaultName = QStringLiteral("参数化球体_%1").arg(seq);   color = QColor(251, 191, 36);  break;
-            case MxGeo::PrimitiveKind::Cone:     defaultName = QStringLiteral("参数化圆锥体_%1").arg(seq); color = QColor(244, 114, 182); break;
-            case MxGeo::PrimitiveKind::Torus:    defaultName = QStringLiteral("参数化圆环体_%1").arg(seq); color = QColor(167, 139, 250); break;
+            case MxGeo::PrimitiveKind::Box:      defaultName = QStringLiteral("参数化长方体_%1").arg(seq); color = QColor(92, 136, 188);  break;
+            case MxGeo::PrimitiveKind::Cylinder: defaultName = QStringLiteral("参数化圆柱体_%1").arg(seq); color = QColor(96, 158, 144);  break;
+            case MxGeo::PrimitiveKind::Sphere:   defaultName = QStringLiteral("参数化球体_%1").arg(seq);   color = QColor(204, 156, 84);  break;
+            case MxGeo::PrimitiveKind::Cone:     defaultName = QStringLiteral("参数化圆锥体_%1").arg(seq); color = QColor(142, 128, 178); break;
+            case MxGeo::PrimitiveKind::Torus:    defaultName = QStringLiteral("参数化圆环体_%1").arg(seq); color = QColor(126, 152, 178); break;
             default:                             defaultName = QStringLiteral("参数化零件_%1").arg(seq);   break;
             }
         }
@@ -2406,6 +3233,9 @@ namespace MxUi
             m_activeViewport->alignCameraToPlane(pl.origin, pl.xAxis, pl.yAxis, pl.normal);
         }
 
+        if (m_sketchSection)
+            m_sketchSection->setExpanded(true);
+        refreshAssemblyTree();
         refreshPropertyAndSemanticPanels();
         MxRender::MxBgfxContext::instance().requestFrame();
         appendLog(QStringLiteral("[M2 二维平面草图] 已激活《%1》(%2)")
@@ -2428,6 +3258,9 @@ namespace MxUi
         m_activeSketchIndex = static_cast<int>(m_sketches.size()) - 1;
         m_selectionState.activeSketch = rawPtr;
 
+        if (m_sketchSection)
+            m_sketchSection->setExpanded(true);
+        refreshAssemblyTree();
         refreshPropertyAndSemanticPanels();
         MxRender::MxBgfxContext::instance().requestFrame();
         appendLog(QStringLiteral("[M2 三维空间草图] 已激活《%1》（支持正交三轴锁定空间折线与 3D B 样条路径）").arg(rawPtr->name()));
@@ -2483,7 +3316,7 @@ namespace MxUi
             ? QStringLiteral("拉伸特征体_%1").arg(m_document.totalLeafInstanceCount() + 1)
             : partName;
         const uint32_t nodeId = m_document.addCustomShapePart(
-            m_document.rootNodeId(), name, solid, QMatrix4x4(), QColor(56, 189, 248), 0);
+            m_document.rootNodeId(), name, solid, QMatrix4x4(), QColor(98, 152, 204), 0);
 
         m_undoStack.push(
             QStringLiteral("草图拉伸: %1").arg(name),
@@ -2536,7 +3369,7 @@ namespace MxUi
             ? QStringLiteral("旋转回转体_%1").arg(m_document.totalLeafInstanceCount() + 1)
             : partName;
         const uint32_t nodeId = m_document.addCustomShapePart(
-            m_document.rootNodeId(), name, solid, QMatrix4x4(), QColor(251, 146, 60), 0);
+            m_document.rootNodeId(), name, solid, QMatrix4x4(), QColor(204, 146, 86), 0);
 
         m_undoStack.push(
             QStringLiteral("草图旋转: %1").arg(name),
@@ -2592,7 +3425,7 @@ namespace MxUi
             ? QStringLiteral("三维空间管路_%1").arg(m_document.totalLeafInstanceCount() + 1)
             : partName;
         const uint32_t nodeId = m_document.addCustomShapePart(
-            m_document.rootNodeId(), name, pipeSolid, QMatrix4x4(), QColor(34, 197, 94), 0);
+            m_document.rootNodeId(), name, pipeSolid, QMatrix4x4(), QColor(92, 162, 138), 0);
 
         m_undoStack.push(
             QStringLiteral("三维管路扫掠: %1").arg(name),
@@ -2662,16 +3495,20 @@ namespace MxUi
         const bool hadPrev = (m_prototypeMeshes.count(protoId) > 0);
         const MxMesh::PartMeshData prevMesh = hadPrev ? m_prototypeMeshes.at(protoId) : MxMesh::PartMeshData{};
 
+        if (m_meshSection)
+            m_meshSection->setExpanded(true);
         m_undoStack.push(
             QStringLiteral("网格剖分: %1").arg(n->name),
             [this, protoId, newMesh] {
                 m_prototypeMeshes[protoId] = newMesh;
+                refreshAssemblyTree();
                 refreshPropertyAndSemanticPanels();
                 MxRender::MxBgfxContext::instance().requestFrame();
             },
             [this, protoId, hadPrev, prevMesh] {
                 if (hadPrev) m_prototypeMeshes[protoId] = prevMesh;
                 else         m_prototypeMeshes.erase(protoId);
+                refreshAssemblyTree();
                 refreshPropertyAndSemanticPanels();
                 MxRender::MxBgfxContext::instance().requestFrame();
             });
@@ -2693,16 +3530,20 @@ namespace MxUi
             return false;
         }
 
+        if (m_meshSection)
+            m_meshSection->setExpanded(true);
         const auto prevMeshes = m_prototypeMeshes;
         m_undoStack.push(
             QStringLiteral("全装配多线程并行网格剖分"),
             [this, newMeshes] {
                 m_prototypeMeshes = newMeshes;
+                refreshAssemblyTree();
                 refreshPropertyAndSemanticPanels();
                 MxRender::MxBgfxContext::instance().requestFrame();
             },
             [this, prevMeshes] {
                 m_prototypeMeshes = prevMeshes;
+                refreshAssemblyTree();
                 refreshPropertyAndSemanticPanels();
                 MxRender::MxBgfxContext::instance().requestFrame();
             });
@@ -2821,6 +3662,7 @@ namespace MxUi
         }
 
         const auto& rbe = itMesh->second.rbeSpiders.back();
+        refreshAssemblyTree();
         refreshPropertyAndSemanticPanels();
         MxRender::MxBgfxContext::instance().requestFrame();
         appendLog(QStringLiteral("[M3 多体柔性体耦合] 已在《%1》曲面 #%2 轴心生成 %3《%4》(主节点 #%5 -> 耦合 %6 个表面节点)")
