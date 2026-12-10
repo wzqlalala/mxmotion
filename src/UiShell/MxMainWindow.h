@@ -4,16 +4,23 @@
 #include "GeoKernel/MxAssemblyDocument.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxBgfxViewport.h"
+#include "RenderBgfx/MxTransformGizmo.h"
+#include "Sketch/MxSketchDocument.h"
 
 #include <QImage>
 #include <QMainWindow>
 
+#include <memory>
+#include <vector>
+
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSlider;
+class QTabBar;
 class QTableWidget;
 class QTextEdit;
 class QTreeWidget;
@@ -46,6 +53,9 @@ namespace MxUi
 
         MxFound::MxUndoStack& undoStack() { return m_undoStack; }
         MxRender::SceneSelectionState& sceneSelection() { return m_selectionState; }
+        MxRender::MxTransformGizmo& transformGizmo() { return m_transformGizmo; }
+        MxSketch::MxSketchDocument* activeSketch() const;
+        const std::vector<std::unique_ptr<MxSketch::MxSketchDocument>>& sketches() const { return m_sketches; }
 
         MxRender::MxBgfxViewport* primaryViewport() const { return m_primaryViewport; }
         MxRender::MxBgfxViewport* secondaryViewport() const { return m_secondaryViewport; }
@@ -60,6 +70,7 @@ namespace MxUi
 
         void switchUiTheme(int themeIndex); // 0=Light, 1=Dark, 2=EyeCare
         void applyDockTheme();
+        void setActiveRibbonTab(int tabIndex);
 
         void setExplosionPercent(int percent);
         void setSectionEnabled(bool enabled);
@@ -70,6 +81,39 @@ namespace MxUi
         std::vector<MxGeo::InferredJointCandidate> runCoaxialJointAutoScan();
         MxGeo::MassProperties synthesizeRigidBodyForSelectedNode();
         bool runGcsProtocolSelfCheck();
+
+        // ==================== M1: 参数化造型、布尔、局部修饰、3D Gizmo 与精确测量 ====================
+        uint32_t createParametricPrimitive(MxGeo::PrimitiveKind kind,
+                                           double p1,
+                                           double p2,
+                                           double p3,
+                                           const QMatrix4x4& localTr = QMatrix4x4(),
+                                           const QString& customName = QString());
+        bool updateSelectedPrimitiveParameters(double p1, double p2, double p3);
+        bool executeBooleanOnSelection(MxGeo::BooleanOp op,
+                                       uint32_t explicitTargetNodeId = 0,
+                                       uint32_t explicitToolNodeId = 0);
+        bool executeEdgeFilletOnSelection(double radiusMm);
+        bool executeEdgeChamferOnSelection(double distanceMm);
+        bool executeShellHollowOnSelection(double wallThicknessMm);
+        bool executeHealAndSewOnSelectedNode(double toleranceMm = 1.0e-2);
+
+        void setTransformGizmoEnabled(bool enabled);
+        void syncTransformGizmoToSelection();
+        MxGeo::MinDistanceMeasurement executeMeasureDistanceOnSelection();
+        std::vector<MxGeo::InterferencePair> executeAssemblyInterferenceCheck();
+
+        // ==================== M2: 自研 GCS 2D/3D 草图与三维特征生成 ====================
+        MxSketch::MxSketchDocument* createNew2DSketch(int fallbackDatumIndex = 0, bool alignCamera = true);
+        MxSketch::MxSketchDocument* createNew3DSpatialSketch();
+        void exitActiveSketch();
+        MxGcs::SolveDiagnosis solveActiveSketch();
+        uint32_t extrudeActiveSketch(double depthMm, bool symmetricMidplane = false, const QString& partName = QString());
+        uint32_t revolveActiveSketch(double angleDeg = 360.0, MxGcs::EntityId axisLineId = 0, const QString& partName = QString());
+        uint32_t sweepActive3DSketchPipe(double outerRadiusMm,
+                                         double innerRadiusMm,
+                                         double bendFilletRadiusMm,
+                                         const QString& partName = QString());
 
         void refreshAssemblyTree();
         void refreshPrototypeTable();
@@ -96,9 +140,13 @@ namespace MxUi
         MxGeo::MxAssemblyDocument m_document;
         MxFound::MxUndoStack m_undoStack;
         MxRender::SceneSelectionState m_selectionState;
+        MxRender::MxTransformGizmo m_transformGizmo;
+        std::vector<std::unique_ptr<MxSketch::MxSketchDocument>> m_sketches;
+        int m_activeSketchIndex = -1;
 
         MechMainWindow::mWindowTitleBar* m_titleBar = nullptr;
         QWidget* m_ribbonWidget = nullptr;
+        QTabBar* m_ribbonTabBar = nullptr;
 
         ads::CDockManager* m_dockManager = nullptr;
         ads::CDockWidget*  m_treeDock = nullptr;
@@ -120,8 +168,20 @@ namespace MxUi
 
         // 左下属性与智能语义折叠面板控件
         MechMainWindow::FoldSection* m_appearanceSection = nullptr;
+        MechMainWindow::FoldSection* m_modelingSection   = nullptr;
+        MechMainWindow::FoldSection* m_sketchSection     = nullptr;
         MechMainWindow::FoldSection* m_semanticSection   = nullptr;
         MechMainWindow::FoldSection* m_massSection       = nullptr;
+
+        QLabel*         m_primKindLabel      = nullptr;
+        QDoubleSpinBox* m_primP1Spin         = nullptr;
+        QDoubleSpinBox* m_primP2Spin         = nullptr;
+        QDoubleSpinBox* m_primP3Spin         = nullptr;
+        QPushButton*    m_applyPrimParamBtn  = nullptr;
+        QDoubleSpinBox* m_featureValueSpin   = nullptr;
+        QCheckBox*      m_gizmoEnableCheck   = nullptr;
+        QLabel*         m_measureStatusLbl   = nullptr;
+        QLabel*         m_sketchStatusLbl    = nullptr;
 
         QLabel*      m_nodeNameLabel      = nullptr;
         QLabel*      m_flyweightStatLabel = nullptr;

@@ -14,9 +14,15 @@
 #include <unordered_map>
 #include <vector>
 
+namespace MxSketch
+{
+    class MxSketchDocument;
+}
+
 namespace MxRender
 {
     class MxBgfxViewport;
+    class MxTransformGizmo;
 
     enum class DisplayMode : uint8_t
     {
@@ -50,6 +56,9 @@ namespace MxRender
     {
         MxGeo::SmartPickHit hoveredHit;
         std::vector<MxGeo::SmartPickHit> selectedHits;
+        MxGeo::MinDistanceMeasurement activeMeasurement;
+        MxSketch::MxSketchDocument* activeSketch = nullptr;
+        MxTransformGizmo* transformGizmo = nullptr;
 
         bool isSelected(const MxGeo::SmartPickHit& h) const
         {

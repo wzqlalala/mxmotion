@@ -105,12 +105,60 @@ namespace MxGeo
         float diagonal() const { return isValid() ? (maxPt - minPt).length() : 100.0f; }
     };
 
+    // 参数化基本体配方（支持非破坏性重参重建原型 B-Rep 并自动同步全部享元实例）
+    enum class PrimitiveKind : uint8_t
+    {
+        None = 0,
+        Box,      // p1=长(dx), p2=宽(dy), p3=高(dz) [mm]
+        Cylinder, // p1=半径(R), p2=高(H) [mm]
+        Sphere,   // p1=半径(R) [mm]
+        Cone,     // p1=底半径(R1), p2=顶半径(R2), p3=高(H) [mm]
+        Torus     // p1=主半径(R_major), p2=截面管半径(R_minor) [mm]
+    };
+
+    struct ParametricPrimitiveSpec
+    {
+        PrimitiveKind kind = PrimitiveKind::None;
+        double p1 = 40.0;
+        double p2 = 30.0;
+        double p3 = 25.0;
+    };
+
+    enum class BooleanOp : uint8_t
+    {
+        Fuse = 0, // 布尔并集 (Union)
+        Cut,      // 布尔差集 (Subtract: Target - Tool)
+        Common    // 布尔交集 (Intersect)
+    };
+
+    // 精确 B-Rep 空间最小距离测量结果
+    struct MinDistanceMeasurement
+    {
+        bool valid = false;
+        double distanceMm = 0.0;
+        QVector3D worldPointA{0.0f, 0.0f, 0.0f};
+        QVector3D worldPointB{0.0f, 0.0f, 0.0f};
+        QString labelA;
+        QString labelB;
+    };
+
+    // 零件装配静态体积干涉检测条目
+    struct InterferencePair
+    {
+        uint32_t nodeA = 0;
+        uint32_t nodeB = 0;
+        QString partNameA;
+        QString partNameB;
+        double overlapVolumeMm3 = 0.0;
+    };
+
     // 享元几何原型：多实例共享唯一 B-Rep、拓扑表、解析语义缓存与离散网格数据
     struct PartPrototype
     {
         uint32_t protoId = 0;
         QString name;
         TopoDS_Shape shape;
+        ParametricPrimitiveSpec primitiveSpec;
         TopTools_IndexedMapOfShape vertexMap;
         TopTools_IndexedMapOfShape edgeMap;
         TopTools_IndexedMapOfShape faceMap;
@@ -250,10 +298,80 @@ namespace MxGeo
         // 扫描装配树中同轴内孔-外轴配合对，自动推荐旋转副/圆柱副
         std::vector<InferredJointCandidate> scanCoaxialJointCandidates(float explosionFactor = 0.0f) const;
 
+        // ==================== M1: 参数化造型、布尔、局部修饰、位姿编辑与精确测量 ====================
+        static TopoDS_Shape buildPrimitiveShape(const ParametricPrimitiveSpec& spec, QString& outError);
+
+        // 创建参数化基本体零件并挂载到装配树
+        uint32_t createPrimitivePart(uint32_t parentNodeId,
+                                     const QString& name,
+                                     const ParametricPrimitiveSpec& spec,
+                                     const QMatrix4x4& localTr,
+                                     const QColor& color,
+                                     QString& outError);
+
+        // 原位重参更新参数化原型（所有共享该原型的享元实例同步更新几何与 GPU 缓冲！）
+        bool updatePrimitiveParameters(uint32_t protoId,
+                                       const ParametricPrimitiveSpec& newSpec,
+                                       QString& outError);
+
+        // 将自定义 B-Rep 实体（如 2D 草图拉伸/旋转、3D 管路扫掠结果）加入装配树
+        uint32_t addCustomShapePart(uint32_t parentNodeId,
+                                    const QString& name,
+                                    const TopoDS_Shape& shape,
+                                    const QMatrix4x4& localTr,
+                                    const QColor& color,
+                                    int transparencyPct = 0);
+
+        // 替换指定节点的原型 ID（供 O(1) 撤销/重做直接切换前后 B-Rep 原型快照）
+        bool setNodePrototypeId(uint32_t nodeId, uint32_t protoId);
+
+        // 更新零件或子装配节点的局部/世界空间位姿（供 3D Transform Gizmo 拖拽驱动）
+        bool setNodeLocalTransform(uint32_t nodeId, const QMatrix4x4& newLocalTr);
+        bool setNodeWorldTransform(uint32_t nodeId, const QMatrix4x4& newWorldTr);
+
+        // 三维布尔运算（并集/差集/交集）：结果生成新原型赋给 targetNodeId，返回新 protoId (0 表示失败)
+        uint32_t applyBooleanOperation(BooleanOp op,
+                                       uint32_t targetNodeId,
+                                       uint32_t toolNodeId,
+                                       bool hideToolNode,
+                                       QString& outError);
+
+        // 局部修饰特征：边倒圆角、边斜倒角、开口面薄壁抽壳、脏几何缝合修复（返回生成的新 protoId）
+        uint32_t applyEdgeFillet(uint32_t nodeId,
+                                 const std::vector<uint32_t>& edgeSubIndices,
+                                 double radiusMm,
+                                 QString& outError);
+
+        uint32_t applyEdgeChamfer(uint32_t nodeId,
+                                  const std::vector<uint32_t>& edgeSubIndices,
+                                  double distanceMm,
+                                  QString& outError);
+
+        uint32_t applyFaceShellHollow(uint32_t nodeId,
+                                      const std::vector<uint32_t>& openFaceSubIndices,
+                                      double wallThicknessMm,
+                                      QString& outError);
+
+        uint32_t healAndSewShape(uint32_t nodeId,
+                                 double sewingToleranceMm,
+                                 QString& outError);
+
+        // 精确 B-Rep 最小空间距离测量（支持 点/边/面/零件 任意组合）
+        MinDistanceMeasurement measureMinimumDistance(const SmartPickHit& hitA,
+                                                      const SmartPickHit& hitB,
+                                                      float explosionFactor = 0.0f) const;
+
+        // 全装配零件静态体积干涉检查
+        std::vector<InterferencePair> checkAssemblyInterferences(float explosionFactor = 0.0f) const;
+
         uint64_t revision() const { return m_revision; }
         void bumpRevision() { ++m_revision; }
 
     private:
+        void rebuildPrototypeInPlace(PartPrototype& proto,
+                                     const TopoDS_Shape& rawShape,
+                                     const QColor& defaultColor,
+                                     const std::vector<QColor>& faceColors = {});
         uint32_t addPrototypeFromShape(const QString& name,
                                        const TopoDS_Shape& shape,
                                        const QColor& defaultColor,

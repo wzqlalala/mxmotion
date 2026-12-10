@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Foundation/MxGcsTypes.h"
 #include "GeoKernel/MxAssemblyDocument.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxCamera.h"
@@ -41,6 +42,10 @@ namespace MxRender
 
         void fitAll();
         void setStandardView(StandardView view);
+        void alignCameraToPlane(const QVector3D& origin,
+                                const QVector3D& xAxis,
+                                const QVector3D& yAxis,
+                                const QVector3D& normal);
 
         // 供 MxBgfxContext 在帧渲染循环中调用
         bool prepareAndSubmit(bgfx::ViewId baseViewId);
@@ -60,6 +65,9 @@ namespace MxRender
         void hoverHitChanged(const MxGeo::SmartPickHit& hit, int depthLayerIdx, int totalDepthLayers);
         void selectionChanged();
         void viewportActivated(MxBgfxViewport* vp);
+        void gizmoDragging(const QString& liveStatusText);
+        void gizmoTransformCommitted(uint32_t nodeId, const QMatrix4x4& startWorldMtx, const QMatrix4x4& finalWorldMtx);
+        void sketchModified();
 
     protected:
         bool event(QEvent* ev) override;
@@ -99,8 +107,9 @@ namespace MxRender
         bgfx::TextureHandle     m_depthTex     = BGFX_INVALID_HANDLE;
 
         // 鼠标交互与深度穿透拾取缓存
-        enum class DragMode : uint8_t { None = 0, Orbit, Pan };
+        enum class DragMode : uint8_t { None = 0, Orbit, Pan, GizmoDrag, SketchPointDrag };
         DragMode m_dragMode = DragMode::None;
+        MxGcs::EntityId m_draggedSketchPt = 0;
         QPoint m_pressPos;
         QPoint m_lastMousePos;
         bool m_dragMoved = false;

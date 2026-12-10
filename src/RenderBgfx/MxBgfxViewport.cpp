@@ -1,5 +1,8 @@
 #include "RenderBgfx/MxBgfxViewport.h"
+#include "RenderBgfx/MxTransformGizmo.h"
+#include "Sketch/MxSketchDocument.h"
 
+#include <QCursor>
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -66,6 +69,19 @@ namespace MxRender
         {
             m_camera.setStandardView(view, nullptr);
         }
+        MxBgfxContext::instance().requestFrame();
+    }
+
+    void MxBgfxViewport::alignCameraToPlane(const QVector3D& origin,
+                                            const QVector3D& xAxis,
+                                            const QVector3D& yAxis,
+                                            const QVector3D& normal)
+    {
+        const QVector3D u = xAxis.normalized();
+        const QVector3D v = yAxis.normalized();
+        const QVector3D n = normal.normalized();
+        m_camera.setTarget(origin);
+        m_camera.setOrientation(QQuaternion::fromAxes(u, v, n));
         MxBgfxContext::instance().requestFrame();
     }
 
@@ -334,21 +350,63 @@ namespace MxRender
         }
         else if (ev->button() == Qt::LeftButton)
         {
-            // 先检测右上角 ViewCube 标准视角点击
             const qreal dpr = std::max(devicePixelRatioF(), 1.0);
+            const int physW = std::max(static_cast<int>(std::lround(width()  * dpr)), 16);
+            const int physH = std::max(static_cast<int>(std::lround(height() * dpr)), 16);
+            const int px    = static_cast<int>(std::lround(ev->pos().x() * dpr));
+            const int py    = static_cast<int>(std::lround(ev->pos().y() * dpr));
+
+            // 1. 先检测右上角 ViewCube 标准视角点击
             StandardView hitStdView = StandardView::Isometric;
             if (m_settings.showViewCube && MxBgfxContext::instance().hitTestViewCube(
-                    m_camera,
-                    static_cast<int>(std::lround(ev->pos().x() * dpr)),
-                    static_cast<int>(std::lround(ev->pos().y() * dpr)),
-                    static_cast<int>(std::lround(width() * dpr)),
-                    static_cast<int>(std::lround(height() * dpr)),
-                    hitStdView))
+                    m_camera, px, py, physW, physH, hitStdView))
             {
                 setStandardView(hitStdView);
                 m_dragMode = DragMode::None;
                 return;
             }
+
+            QVector3D rayO, rayD;
+            m_camera.screenRay(static_cast<float>(px), static_cast<float>(py),
+                               physW, physH, rayO, rayD, MxBgfxContext::instance().homogeneousDepth());
+
+            // 2. 检测 3D Transform Gizmo 三轴箭头 / 平面滑块 / 旋转圆环操纵手柄
+            if (m_doc && m_selection && m_selection->transformGizmo
+                && m_selection->transformGizmo->isEnabled()
+                && m_selection->transformGizmo->targetNodeId() != 0)
+            {
+                MxTransformGizmo* gizmo = m_selection->transformGizmo;
+                const float worldScale = gizmo->computeWorldScale(m_camera, physH);
+                const GizmoHandle handle = gizmo->hitTest(rayO, rayD, worldScale);
+                if (handle != GizmoHandle::None)
+                {
+                    const QMatrix4x4 startWorld = m_doc->effectiveWorldMatrix(gizmo->targetNodeId(), 0.0f);
+                    if (gizmo->beginDrag(handle, startWorld, rayO, rayD))
+                    {
+                        m_dragMode = DragMode::GizmoDrag;
+                        m_dragMoved = true;
+                        setCursor(Qt::ClosedHandCursor);
+                        MxBgfxContext::instance().requestFrame();
+                        return;
+                    }
+                }
+            }
+
+            // 3. 检测激活的 2D/3D 草图控制点零空间流形拖拽
+            if (m_selection && m_selection->activeSketch && m_selection->activeSketch->isActiveInViewport())
+            {
+                const float tolMm = std::max(m_camera.distance() * 0.025f, 4.0f);
+                const MxGcs::EntityId hitPt = m_selection->activeSketch->pickNearestSketchPoint(rayO, rayD, tolMm);
+                if (hitPt != 0)
+                {
+                    m_draggedSketchPt = hitPt;
+                    m_dragMode = DragMode::SketchPointDrag;
+                    m_dragMoved = true;
+                    setCursor(Qt::CrossCursor);
+                    return;
+                }
+            }
+
             m_dragMode = DragMode::Orbit;
         }
     }
@@ -358,10 +416,75 @@ namespace MxRender
         const QPoint delta = ev->pos() - m_lastMousePos;
         m_lastMousePos = ev->pos();
 
+        const qreal dpr = std::max(devicePixelRatioF(), 1.0);
+        const int physW = std::max(static_cast<int>(std::lround(width()  * dpr)), 16);
+        const int physH = std::max(static_cast<int>(std::lround(height() * dpr)), 16);
+        const int px    = static_cast<int>(std::lround(ev->pos().x() * dpr));
+        const int py    = static_cast<int>(std::lround(ev->pos().y() * dpr));
+
         if (m_dragMode != DragMode::None && (ev->buttons() != Qt::NoButton))
         {
             if ((ev->pos() - m_pressPos).manhattanLength() > 3)
                 m_dragMoved = true;
+
+            if (m_dragMode == DragMode::GizmoDrag)
+            {
+                if (m_doc && m_selection && m_selection->transformGizmo)
+                {
+                    QVector3D rayO, rayD;
+                    m_camera.screenRay(static_cast<float>(px), static_cast<float>(py),
+                                       physW, physH, rayO, rayD, MxBgfxContext::instance().homogeneousDepth());
+                    QMatrix4x4 newWorldMtx;
+                    QString statusText;
+                    const bool snap = (ev->modifiers() & Qt::ShiftModifier) != 0;
+                    if (m_selection->transformGizmo->updateDrag(rayO, rayD, snap, newWorldMtx, &statusText))
+                    {
+                        m_doc->setNodeWorldTransform(m_selection->transformGizmo->targetNodeId(), newWorldMtx);
+                        emit gizmoDragging(statusText);
+                    }
+                }
+                MxBgfxContext::instance().requestFrame();
+                return;
+            }
+
+            if (m_dragMode == DragMode::SketchPointDrag)
+            {
+                if (m_selection && m_selection->activeSketch && m_draggedSketchPt != 0)
+                {
+                    MxSketch::MxSketchDocument* sk = m_selection->activeSketch;
+                    QVector3D rayO, rayD;
+                    m_camera.screenRay(static_cast<float>(px), static_cast<float>(py),
+                                       physW, physH, rayO, rayD, MxBgfxContext::instance().homogeneousDepth());
+                    if (!sk->is3DSketch())
+                    {
+                        QVector2D targetUv;
+                        if (sk->sketchPlane().intersectRay(rayO, rayD, targetUv))
+                        {
+                            sk->solver().solveWithDrag2D(m_draggedSketchPt, targetUv);
+                            sk->solveAndDiagnose();
+                            emit sketchModified();
+                        }
+                    }
+                    else
+                    {
+                        const QVector3D curPt = sk->solver().getPoint3D(m_draggedSketchPt);
+                        const QVector3D camFwd = m_camera.forwardDir();
+                        const float denom = QVector3D::dotProduct(rayD, camFwd);
+                        if (std::abs(denom) > 1e-5f)
+                        {
+                            const float t = QVector3D::dotProduct(curPt - rayO, camFwd) / denom;
+                            if (t > 0.0f)
+                            {
+                                sk->solver().solveWithDrag3D(m_draggedSketchPt, rayO + rayD * t);
+                                sk->solveAndDiagnose();
+                                emit sketchModified();
+                            }
+                        }
+                    }
+                }
+                MxBgfxContext::instance().requestFrame();
+                return;
+            }
 
             if (m_dragMode == DragMode::Orbit)
                 m_camera.orbit(static_cast<float>(delta.x()), static_cast<float>(delta.y()));
@@ -372,12 +495,59 @@ namespace MxRender
             return;
         }
 
+        // 无按键时：优先检测 3D Transform Gizmo 手柄悬停高亮
+        if (m_selection && m_selection->transformGizmo
+            && m_selection->transformGizmo->isEnabled()
+            && m_selection->transformGizmo->targetNodeId() != 0)
+        {
+            QVector3D rayO, rayD;
+            m_camera.screenRay(static_cast<float>(px), static_cast<float>(py),
+                               physW, physH, rayO, rayD, MxBgfxContext::instance().homogeneousDepth());
+            const float worldScale = m_selection->transformGizmo->computeWorldScale(m_camera, physH);
+            const GizmoHandle hov = m_selection->transformGizmo->hitTest(rayO, rayD, worldScale);
+            if (hov != m_selection->transformGizmo->hoveredHandle())
+            {
+                m_selection->transformGizmo->setHoveredHandle(hov);
+                MxBgfxContext::instance().requestFrame();
+            }
+            if (hov != GizmoHandle::None)
+            {
+                setCursor(Qt::OpenHandCursor);
+                return;
+            }
+        }
+        unsetCursor();
+
         // 无拖拽时执行实时 GPU 子拓扑智能悬停预高亮与解析孔轴推理
         performSmartPickAt(ev->pos(), false);
     }
 
     void MxBgfxViewport::mouseReleaseEvent(QMouseEvent* ev)
     {
+        if (m_dragMode == DragMode::GizmoDrag && ev->button() == Qt::LeftButton)
+        {
+            unsetCursor();
+            if (m_selection && m_selection->transformGizmo)
+            {
+                const uint32_t targetId = m_selection->transformGizmo->targetNodeId();
+                QMatrix4x4 startWorldMtx, finalWorldMtx;
+                m_selection->transformGizmo->endDrag(startWorldMtx, finalWorldMtx);
+                m_dragMode = DragMode::None;
+                emit gizmoTransformCommitted(targetId, startWorldMtx, finalWorldMtx);
+                MxBgfxContext::instance().requestFrame();
+                return;
+            }
+        }
+        if (m_dragMode == DragMode::SketchPointDrag && ev->button() == Qt::LeftButton)
+        {
+            unsetCursor();
+            m_draggedSketchPt = 0;
+            m_dragMode = DragMode::None;
+            emit sketchModified();
+            MxBgfxContext::instance().requestFrame();
+            return;
+        }
+
         if (ev->button() == Qt::LeftButton && !m_dragMoved)
         {
             // 若刚刚已通过 Tab 穿透到内部层，直接采纳当前悬停命中，否则执行实时拾取

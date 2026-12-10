@@ -380,15 +380,26 @@ namespace MxGeo
         return box;
     }
 
-    uint32_t MxAssemblyDocument::addPrototypeFromShape(const QString& name,
-                                                       const TopoDS_Shape& rawShape,
-                                                       const QColor& defaultColor,
-                                                       const std::vector<QColor>& faceColors)
+    void MxAssemblyDocument::rebuildPrototypeInPlace(PartPrototype& proto,
+                                                     const TopoDS_Shape& rawShape,
+                                                     const QColor& defaultColor,
+                                                     const std::vector<QColor>& faceColors)
     {
-        PartPrototype proto;
-        proto.protoId = static_cast<uint32_t>(m_prototypes.size() + 1);
-        proto.name = name;
         proto.defaultColor = defaultColor;
+        proto.vertexMap.Clear();
+        proto.edgeMap.Clear();
+        proto.faceMap.Clear();
+        proto.solidMap.Clear();
+        proto.faceMeta.clear();
+        proto.edgeMeta.clear();
+        proto.triVertices.clear();
+        proto.triIndices.clear();
+        proto.triFaceIds.clear();
+        proto.edgeVertices.clear();
+        proto.edgeIndices.clear();
+        proto.segEdgeIds.clear();
+        proto.topoVertexPoints.clear();
+        proto.localBounds = BBox3D{};
 
         // 剥离顶层位移，保证原型本身驻留纯净局部坐标系
         TopoDS_Shape shape = rawShape;
@@ -655,7 +666,17 @@ namespace MxGeo
                 prevIdx = curIdx;
             }
         }
+    }
 
+    uint32_t MxAssemblyDocument::addPrototypeFromShape(const QString& name,
+                                                       const TopoDS_Shape& rawShape,
+                                                       const QColor& defaultColor,
+                                                       const std::vector<QColor>& faceColors)
+    {
+        PartPrototype proto;
+        proto.protoId = static_cast<uint32_t>(m_prototypes.size() + 1);
+        proto.name = name;
+        rebuildPrototypeInPlace(proto, rawShape, defaultColor, faceColors);
         m_prototypes.push_back(std::move(proto));
         return m_prototypes.back().protoId;
     }

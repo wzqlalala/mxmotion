@@ -1,6 +1,7 @@
 #include "RenderBgfx/MxBgfxContext.h"
 #include "UiShell/MxMainWindow.h"
 #include "M0SmokeRunner.h"
+#include "M1M2SmokeRunner.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -24,15 +25,23 @@ int main(int argc, char* argv[])
     if (QFileInfo::exists(rccPath))
         QResource::registerResource(rccPath);
 
-    QString smokeOutDir;
+    QString m0SmokeOutDir;
+    QString m1m2SmokeOutDir;
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i)
     {
         if (args[i] == QStringLiteral("--m0-smoke"))
         {
-            smokeOutDir = (i + 1 < args.size())
+            m0SmokeOutDir = (i + 1 < args.size())
                 ? args[i + 1]
                 : QDir(appDir).filePath(QStringLiteral("m0_smoke_out"));
+            break;
+        }
+        if (args[i] == QStringLiteral("--m1-m2-smoke"))
+        {
+            m1m2SmokeOutDir = (i + 1 < args.size())
+                ? args[i + 1]
+                : QDir(appDir).filePath(QStringLiteral("m1_m2_smoke_out"));
             break;
         }
     }
@@ -41,10 +50,21 @@ int main(int argc, char* argv[])
     mainWin.show();
 
     int exitCode = 0;
-    if (!smokeOutDir.isEmpty())
+    if (!m0SmokeOutDir.isEmpty())
     {
-        QTimer::singleShot(120, &mainWin, [&mainWin, &app, smokeOutDir, &exitCode] {
-            exitCode = MxTests::runM0SmokeSuite(mainWin, smokeOutDir);
+        QTimer::singleShot(120, &mainWin, [&mainWin, &app, m0SmokeOutDir, &exitCode] {
+            exitCode = MxTests::runM0SmokeSuite(mainWin, m0SmokeOutDir);
+            MxRender::MxBgfxContext::instance().shutdown();
+            app.exit(exitCode);
+        });
+        const int rc = app.exec();
+        return (exitCode != 0) ? exitCode : rc;
+    }
+
+    if (!m1m2SmokeOutDir.isEmpty())
+    {
+        QTimer::singleShot(120, &mainWin, [&mainWin, &app, m1m2SmokeOutDir, &exitCode] {
+            exitCode = MxTests::runM1M2SmokeSuite(mainWin, m1m2SmokeOutDir);
             MxRender::MxBgfxContext::instance().shutdown();
             app.exit(exitCode);
         });

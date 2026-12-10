@@ -1,5 +1,7 @@
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxBgfxViewport.h"
+#include "RenderBgfx/MxTransformGizmo.h"
+#include "Sketch/MxSketchDocument.h"
 
 #include "UiPalette.h"
 
@@ -450,7 +452,8 @@ namespace MxRender
         const bgfx::ViewId vEdges    = static_cast<bgfx::ViewId>(baseViewId + 1);
         const bgfx::ViewId vOitAccum = static_cast<bgfx::ViewId>(baseViewId + 2);
         const bgfx::ViewId vOitComp  = static_cast<bgfx::ViewId>(baseViewId + 3);
-        const bgfx::ViewId vViewCube = static_cast<bgfx::ViewId>(baseViewId + 4);
+        const bgfx::ViewId vGizmo    = static_cast<bgfx::ViewId>(baseViewId + 4);
+        const bgfx::ViewId vViewCube = static_cast<bgfx::ViewId>(baseViewId + 5);
 
         // 1. 按当前 UiPalette 主题设定视口渐变天空色
         float skyTop[4]    = {0.89f, 0.92f, 0.96f, 1.0f};
@@ -526,6 +529,7 @@ namespace MxRender
         bgfx::setViewMode(vEdges,    bgfx::ViewMode::Sequential);
         bgfx::setViewMode(vOitAccum, bgfx::ViewMode::Sequential);
         bgfx::setViewMode(vOitComp,  bgfx::ViewMode::Sequential);
+        bgfx::setViewMode(vGizmo,    bgfx::ViewMode::Sequential);
         bgfx::setViewMode(vViewCube, bgfx::ViewMode::Sequential);
 
         // ================= View 0: 天空背景 + 基准网格 + 不透明实体与剖切封盖面 =================
@@ -964,7 +968,91 @@ namespace MxRender
             }
         }
 
-        // ================= View 4: 右上角 3D 交互导航立方体 (ViewCube) =================
+        // ================= View 4: 2D/3D 草图自由度实时着色 + 空间最小距离标尺 + 3D Transform Gizmo =================
+        {
+            std::vector<MxGeo::RenderSolidVertex> gizmoTris;
+            std::vector<MxGeo::RenderEdgeVertex>  gizmoLines;
+
+            if (selection.activeSketch && selection.activeSketch->isActiveInViewport())
+            {
+                selection.activeSketch->buildViewportOverlayLines(gizmoLines, true);
+            }
+
+            if (selection.activeMeasurement.valid)
+            {
+                const uint32_t dimCol = packAbgrColor(236, 72, 153, 255);  // 醒目品红空间测距连线
+                const uint32_t endCol = packAbgrColor(250, 204, 21, 255);  // 金色端点十字靶标
+                appendLineSeg(gizmoLines,
+                              selection.activeMeasurement.worldPointA,
+                              selection.activeMeasurement.worldPointB,
+                              dimCol);
+                append3DCrossMarker(gizmoLines, selection.activeMeasurement.worldPointA, 3.8f, endCol);
+                append3DCrossMarker(gizmoLines, selection.activeMeasurement.worldPointB, 3.8f, endCol);
+            }
+
+            if (selection.transformGizmo && selection.transformGizmo->isEnabled()
+                && selection.transformGizmo->targetNodeId() != 0)
+            {
+                const float worldScale = selection.transformGizmo->computeWorldScale(camera, targets.height);
+                selection.transformGizmo->buildRenderGeometry(worldScale, gizmoTris, gizmoLines);
+            }
+
+            if (!gizmoTris.empty() || !gizmoLines.empty())
+            {
+                bgfx::setViewFrameBuffer(vGizmo, targets.targetFb);
+                bgfx::setViewRect(vGizmo, 0, 0, vpW, vpH);
+                // 仅清除深度缓冲使三维操纵器、草图与测距标尺始终清晰透视呈现于实体与 OIT 半透明层之上
+                bgfx::setViewClear(vGizmo, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
+                bgfx::setViewTransform(vGizmo, viewMtx.constData(), projMtx.constData());
+                bgfx::touch(vGizmo);
+
+                QMatrix4x4 ident;
+                const float white[4]  = {1.0f, 1.0f, 1.0f, 1.0f};
+                const float noSec[4]  = {0.0f, 0.40f, 0.0f, 0.28f};
+                const float zeroHl[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+                const uint32_t nGzTri = static_cast<uint32_t>(gizmoTris.size());
+                if (nGzTri > 0 && bgfx::getAvailTransientVertexBuffer(nGzTri, m_solidLayout) >= nGzTri)
+                {
+                    bgfx::TransientVertexBuffer tvb{};
+                    bgfx::allocTransientVertexBuffer(&tvb, nGzTri, m_solidLayout);
+                    std::memcpy(tvb.data, gizmoTris.data(), nGzTri * sizeof(MxGeo::RenderSolidVertex));
+
+                    const float camFlags[4] = {eyePos.x(), eyePos.y(), eyePos.z(), 0.0f};
+                    bgfx::setTransform(ident.constData());
+                    bgfx::setVertexBuffer(0, &tvb, 0, nGzTri);
+                    bgfx::setUniform(m_uBaseColor, white);
+                    bgfx::setUniform(m_uCameraAndFlags, camFlags);
+                    bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
+                    bgfx::setUniform(m_uSectionStyle, noSec);
+                    bgfx::setUniform(m_uHighlightColor, zeroHl);
+                    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
+                                 | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA);
+                    bgfx::submit(vGizmo, m_progSolid);
+                }
+
+                const uint32_t nGzLine = static_cast<uint32_t>(gizmoLines.size());
+                if (nGzLine > 0 && bgfx::getAvailTransientVertexBuffer(nGzLine, m_edgeLayout) >= nGzLine)
+                {
+                    bgfx::TransientVertexBuffer tvb{};
+                    bgfx::allocTransientVertexBuffer(&tvb, nGzLine, m_edgeLayout);
+                    std::memcpy(tvb.data, gizmoLines.data(), nGzLine * sizeof(MxGeo::RenderEdgeVertex));
+
+                    const float edgeP[4] = {0.001f, 0.0f, 1.0f, 0.0f};
+                    bgfx::setTransform(ident.constData());
+                    bgfx::setVertexBuffer(0, &tvb, 0, nGzLine);
+                    bgfx::setUniform(m_uBaseColor, white);
+                    bgfx::setUniform(m_uEdgeParams, edgeP);
+                    bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
+                    bgfx::setUniform(m_uSectionStyle, noSec);
+                    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+                                 | BGFX_STATE_DEPTH_TEST_LEQUAL | BGFX_STATE_PT_LINES | BGFX_STATE_BLEND_ALPHA);
+                    bgfx::submit(vGizmo, m_progEdge);
+                }
+            }
+        }
+
+        // ================= View 5: 右上角 3D 交互导航立方体 (ViewCube) =================
         if (settings.showViewCube && vpW > 180 && vpH > 180)
         {
             const int16_t vcX = static_cast<int16_t>(vpW - kViewCubeSizePx - kViewCubeMarginPx);
@@ -1400,7 +1488,7 @@ namespace MxRender
         targets.height       = height;
 
         const bgfx::ViewId baseView = 220;
-        const bgfx::ViewId blitView = 226;
+        const bgfx::ViewId blitView = 228;
         submitViewportPasses(baseView, targets, doc, camera, settings, selection);
 
         bgfx::setViewRect(blitView, 0, 0, w, h);

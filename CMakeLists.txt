@@ -193,6 +193,7 @@ endforeach()
 add_library(MxGeoKernel STATIC
     src/GeoKernel/MxAssemblyDocument.h
     src/GeoKernel/MxAssemblyDocument.cpp
+    src/GeoKernel/MxParametricModeling.cpp
 )
 target_include_directories(MxGeoKernel PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -205,11 +206,30 @@ target_link_libraries(MxGeoKernel PUBLIC
 )
 
 # ==============================================================================
+# 4B. MxGcsSolver & MxSketch — Self-Developed 2D/3D Constraint Solver & Sketch-to-BRep
+# ==============================================================================
+add_library(MxGcsSolver STATIC
+    src/GcsSolver/MxGcsSolver.h
+    src/GcsSolver/MxGcsSolver.cpp
+)
+target_include_directories(MxGcsSolver PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(MxGcsSolver PUBLIC MxFoundation)
+
+add_library(MxSketch STATIC
+    src/Sketch/MxSketchDocument.h
+    src/Sketch/MxSketchDocument.cpp
+)
+target_include_directories(MxSketch PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(MxSketch PUBLIC MxGcsSolver MxGeoKernel)
+
+# ==============================================================================
 # 5. MxRenderBgfx — Multi-Viewport D3D11 SwapChain, Weighted OIT, Instancing & GPU ID Pick
 # ==============================================================================
 add_library(MxRenderBgfx STATIC
     src/RenderBgfx/MxCamera.h
     src/RenderBgfx/MxCamera.cpp
+    src/RenderBgfx/MxTransformGizmo.h
+    src/RenderBgfx/MxTransformGizmo.cpp
     src/RenderBgfx/MxBgfxContext.h
     src/RenderBgfx/MxBgfxContext.cpp
     src/RenderBgfx/MxBgfxViewport.h
@@ -224,6 +244,8 @@ target_include_directories(MxRenderBgfx PUBLIC
 target_link_libraries(MxRenderBgfx
     PUBLIC
         bgfx_headers
+        MxSketch
+        MxGcsSolver
         MxGeoKernel
         MxFoundation
     PRIVATE
@@ -249,6 +271,8 @@ add_executable(MxStudio WIN32
     src/UiShell/MxMainWindow.cpp
     tests/M0SmokeRunner.h
     tests/M0SmokeRunner.cpp
+    tests/M1M2SmokeRunner.h
+    tests/M1M2SmokeRunner.cpp
     src/main.cpp
     GUI/src/Extensions/Motion/MotionResources.qrc
 )
@@ -260,6 +284,8 @@ target_include_directories(MxStudio PRIVATE
 )
 target_link_libraries(MxStudio PRIVATE
     MxRenderBgfx
+    MxSketch
+    MxGcsSolver
     MxGeoKernel
     MxFoundation
     psapi
@@ -302,3 +328,9 @@ add_test(
     COMMAND MxStudio --m0-smoke "${CMAKE_BINARY_DIR}/m0_smoke_out"
 )
 set_tests_properties(m0_next_arch_smoke PROPERTIES LABELS "desktop;m0")
+
+add_test(
+    NAME m1_m2_modeling_sketch_smoke
+    COMMAND MxStudio --m1-m2-smoke "${CMAKE_BINARY_DIR}/m1_m2_smoke_out"
+)
+set_tests_properties(m1_m2_modeling_sketch_smoke PROPERTIES LABELS "desktop;m1;m2")
