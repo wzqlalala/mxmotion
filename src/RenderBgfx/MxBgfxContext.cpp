@@ -14,12 +14,16 @@
 #include "vs_fullscreen.bin.h"
 #include "fs_oit_blit.bin.h"
 #include "fs_sky_bg.bin.h"
+#include "fs_hud_logo.bin.h"
 #include "vs_cad_edge.bin.h"
 #include "vs_cad_edge_instanced.bin.h"
 #include "fs_cad_edge.bin.h"
 #include "vs_pick_id.bin.h"
 #include "vs_pick_id_instanced.bin.h"
 #include "fs_pick_id.bin.h"
+
+#include <QCoreApplication>
+#include <QFileInfo>
 
 #include <algorithm>
 #include <array>
@@ -34,12 +38,62 @@ namespace MxRender
         constexpr int kPickHalfRadius = 8;
         constexpr uint16_t kInstanceStride = 80; // 5 x vec4 (64B worldMtx + 16B color/id)
 
-        void computeViewCubeMetrics(int vpW, int vpH, int& outX, int& outY, int& outSize)
+        void computeCoordTriadMetrics(int vpW, int vpH, int& outX, int& outY, int& outSize)
         {
-            outSize = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.115)), 72, 200);
-            const int margin = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.018)), 10, 32);
-            outX = vpW - outSize - margin;
-            outY = margin;
+            outSize = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.135)), 84, 240);
+            const int margin = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.016)), 10, 32);
+            outX = margin;
+            outY = vpH - outSize - margin;
+        }
+
+        MxCamera makeCoordTriadCamera(const MxCamera& mainCam)
+        {
+            MxCamera triadCam;
+            triadCam.setTarget(QVector3D(0.18f, 0.18f, 0.18f));
+            triadCam.setOrientation(mainCam.orientation());
+            triadCam.setDistance(3.35f);
+            return triadCam;
+        }
+
+        void appendSolidSphere(std::vector<MxGeo::RenderSolidVertex>& outTris,
+                               const QVector3D& center,
+                               float radius,
+                               uint32_t abgr,
+                               int latSegs = 12,
+                               int lonSegs = 18)
+        {
+            constexpr float kPiF = 3.14159265359f;
+            for (int i = 0; i < latSegs; ++i)
+            {
+                const float th0 = kPiF * (float(i) / float(latSegs) - 0.5f);
+                const float th1 = kPiF * (float(i + 1) / float(latSegs) - 0.5f);
+                const float c0 = std::cos(th0), s0 = std::sin(th0);
+                const float c1 = std::cos(th1), s1 = std::sin(th1);
+
+                for (int j = 0; j < lonSegs; ++j)
+                {
+                    const float ph0 = 2.0f * kPiF * (float(j) / float(lonSegs));
+                    const float ph1 = 2.0f * kPiF * (float(j + 1) / float(lonSegs));
+
+                    const QVector3D n00(c0 * std::cos(ph0), c0 * std::sin(ph0), s0);
+                    const QVector3D n10(c0 * std::cos(ph1), c0 * std::sin(ph1), s0);
+                    const QVector3D n11(c1 * std::cos(ph1), c1 * std::sin(ph1), s1);
+                    const QVector3D n01(c1 * std::cos(ph0), c1 * std::sin(ph0), s1);
+
+                    const QVector3D p00 = center + n00 * radius;
+                    const QVector3D p10 = center + n10 * radius;
+                    const QVector3D p11 = center + n11 * radius;
+                    const QVector3D p01 = center + n01 * radius;
+
+                    outTris.push_back({p00.x(), p00.y(), p00.z(), n00.x(), n00.y(), n00.z(), abgr, 0, 0});
+                    outTris.push_back({p10.x(), p10.y(), p10.z(), n10.x(), n10.y(), n10.z(), abgr, 0, 0});
+                    outTris.push_back({p11.x(), p11.y(), p11.z(), n11.x(), n11.y(), n11.z(), abgr, 0, 0});
+
+                    outTris.push_back({p00.x(), p00.y(), p00.z(), n00.x(), n00.y(), n00.z(), abgr, 0, 0});
+                    outTris.push_back({p11.x(), p11.y(), p11.z(), n11.x(), n11.y(), n11.z(), abgr, 0, 0});
+                    outTris.push_back({p01.x(), p01.y(), p01.z(), n01.x(), n01.y(), n01.z(), abgr, 0, 0});
+                }
+            }
         }
 
         void appendSolidConeArrow(std::vector<MxGeo::RenderSolidVertex>& outTris,
@@ -263,6 +317,7 @@ namespace MxRender
         m_progOitAccumInst   = createEmbeddedProgram(g_vs_cad_instanced,      g_fs_oit_accum);
         m_progOitBlit        = createEmbeddedProgram(g_vs_fullscreen,         g_fs_oit_blit);
         m_progSkyBg          = createEmbeddedProgram(g_vs_fullscreen,         g_fs_sky_bg);
+        m_progHudLogo        = createEmbeddedProgram(g_vs_fullscreen,         g_fs_hud_logo);
         m_progEdge           = createEmbeddedProgram(g_vs_cad_edge,           g_fs_cad_edge);
         m_progEdgeInstanced  = createEmbeddedProgram(g_vs_cad_edge_instanced, g_fs_cad_edge);
         m_progPick           = createEmbeddedProgram(g_vs_pick_id,            g_fs_pick_id);
@@ -280,6 +335,8 @@ namespace MxRender
         m_uPickEntity     = bgfx::createUniform("u_pickEntity",     bgfx::UniformType::Vec4);
         m_sOitAccum       = bgfx::createUniform("s_oitAccum",       bgfx::UniformType::Sampler);
         m_sOitReveal      = bgfx::createUniform("s_oitReveal",      bgfx::UniformType::Sampler);
+        m_sLogoTex        = bgfx::createUniform("s_logoTex",        bgfx::UniformType::Sampler);
+        m_uLogoParams     = bgfx::createUniform("u_logoParams",     bgfx::UniformType::Vec4);
 
         // 预建 17x17 局部拾取 CPU 回读暂存纹理
         const uint64_t rbFlags = BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK;
@@ -311,6 +368,7 @@ namespace MxRender
         };
         safeDestroyTex(m_pickReadback0);
         safeDestroyTex(m_pickReadback1);
+        safeDestroyTex(m_brandLogoTex);
 
         auto safeDestroyProg = [](bgfx::ProgramHandle& h) {
             if (bgfx::isValid(h)) { bgfx::destroy(h); h = BGFX_INVALID_HANDLE; }
@@ -320,6 +378,7 @@ namespace MxRender
         safeDestroyProg(m_progOitAccumInst);
         safeDestroyProg(m_progOitBlit);
         safeDestroyProg(m_progSkyBg);
+        safeDestroyProg(m_progHudLogo);
         safeDestroyProg(m_progEdge);
         safeDestroyProg(m_progEdgeInstanced);
         safeDestroyProg(m_progPick);
@@ -339,6 +398,8 @@ namespace MxRender
         safeDestroyUni(m_uPickEntity);
         safeDestroyUni(m_sOitAccum);
         safeDestroyUni(m_sOitReveal);
+        safeDestroyUni(m_sLogoTex);
+        safeDestroyUni(m_uLogoParams);
 
         bgfx::shutdown();
         m_initialized = false;
@@ -403,6 +464,41 @@ namespace MxRender
                 m_lastDrawCalls = st->numDraw;
         }
         m_renderingFrame = false;
+    }
+
+    void MxBgfxContext::ensureBrandLogoTexture()
+    {
+        if (!m_initialized || bgfx::isValid(m_brandLogoTex))
+            return;
+
+        QImage img(QStringLiteral(":/mMainWidgets/Icon/mxsim_viewport_logo.png"));
+        if (img.isNull())
+        {
+            const QString fallback = QCoreApplication::applicationDirPath() + QStringLiteral("/../../GUI/resource/Icon/mxsim_viewport_logo.png");
+            if (QFileInfo::exists(fallback))
+                img.load(fallback);
+        }
+        if (img.isNull())
+            return;
+
+        QImage rgba = img.convertToFormat(QImage::Format_RGBA8888);
+        m_brandLogoWidth  = rgba.width();
+        m_brandLogoHeight = rgba.height();
+        const uint32_t byteSize = static_cast<uint32_t>(rgba.width() * rgba.height() * 4);
+        const bgfx::Memory* mem = bgfx::alloc(byteSize);
+        for (int y = 0; y < rgba.height(); ++y)
+        {
+            std::memcpy(mem->data + static_cast<std::size_t>(y * rgba.width() * 4),
+                        rgba.constScanLine(y),
+                        static_cast<std::size_t>(rgba.width() * 4));
+        }
+        m_brandLogoTex = bgfx::createTexture2D(
+            static_cast<uint16_t>(rgba.width()),
+            static_cast<uint16_t>(rgba.height()),
+            false, 1,
+            bgfx::TextureFormat::RGBA8,
+            BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
+            mem);
     }
 
     void MxBgfxContext::clearProtoGpuCache()
@@ -1212,144 +1308,89 @@ namespace MxRender
             }
         }
 
-        // ================= View 5: 右上角 3D 交互导航立方体 (ViewCube) =================
-        if (settings.showViewCube && vpW > 180 && vpH > 180)
+        // ================= View 5: 右上角 MxSim 原版半透明品牌水印 (替代旧方块 ViewCube) =================
+        ensureBrandLogoTexture();
+        if (settings.showBrandLogo && bgfx::isValid(m_brandLogoTex) && vpW > 200 && vpH > 160)
         {
-            int vcXi = 0, vcYi = 0, vcSizeI = 88;
-            computeViewCubeMetrics(vpW, vpH, vcXi, vcYi, vcSizeI);
-            const int16_t vcX = static_cast<int16_t>(vcXi);
-            const int16_t vcY = static_cast<int16_t>(vcYi);
-            const uint16_t vcSize = static_cast<uint16_t>(vcSizeI);
+            const int logoH = std::clamp(static_cast<int>(std::lround(vpH * 0.036)), 30, 118);
+            const double aspect = (m_brandLogoHeight > 0)
+                ? (static_cast<double>(m_brandLogoWidth) / static_cast<double>(m_brandLogoHeight))
+                : (444.0 / 138.0);
+            const int logoW = std::max(48, static_cast<int>(std::lround(logoH * aspect)));
+            const int marginR = std::clamp(static_cast<int>(std::lround(vpH * 0.018)), 12, 42);
+            const int marginT = std::clamp(static_cast<int>(std::lround(vpH * 0.015)), 10, 36);
+            const int16_t lx = static_cast<int16_t>(std::max(0, int(vpW) - logoW - marginR));
+            const int16_t ly = static_cast<int16_t>(marginT);
+
             bgfx::setViewFrameBuffer(vViewCube, targets.targetFb);
-            bgfx::setViewRect(vViewCube, vcX, vcY, vcSize, vcSize);
-            bgfx::setViewClear(vViewCube, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
+            bgfx::setViewRect(vViewCube, lx, ly, static_cast<uint16_t>(logoW), static_cast<uint16_t>(logoH));
+            bgfx::setViewClear(vViewCube, BGFX_CLEAR_NONE);
 
-            MxCamera cubeCam;
-            cubeCam.setTarget(QVector3D(0.0f, 0.0f, 0.0f));
-            cubeCam.setOrientation(camera.orientation());
-            cubeCam.setDistance(4.4f);
-            const QMatrix4x4 vcView = cubeCam.viewMatrix();
-            const QMatrix4x4 vcProj = cubeCam.projectionMatrix(vcSizeI, vcSizeI, m_homogeneousDepth);
-            const QVector3D vcEye   = cubeCam.eyePosition();
-            bgfx::setViewTransform(vViewCube, vcView.constData(), vcProj.constData());
-
-            // 清爽工业灰蓝磨砂导航立方体
-            struct FaceDef { QVector3D n, u, v; uint32_t col; };
-            const float h = 0.78f;
-            const std::array<FaceDef, 6> faces = {{
-                {QVector3D( 1, 0, 0), QVector3D(0, 1, 0), QVector3D(0, 0, 1), packAbgrColor(214, 224, 236)}, // +X 右
-                {QVector3D(-1, 0, 0), QVector3D(0,-1, 0), QVector3D(0, 0, 1), packAbgrColor(198, 210, 224)}, // -X 左
-                {QVector3D( 0, 1, 0), QVector3D(-1,0, 0), QVector3D(0, 0, 1), packAbgrColor(206, 218, 232)}, // +Y 后
-                {QVector3D( 0,-1, 0), QVector3D( 1,0, 0), QVector3D(0, 0, 1), packAbgrColor(222, 231, 242)}, // -Y 前
-                {QVector3D( 0, 0, 1), QVector3D( 1,0, 0), QVector3D(0, 1, 0), packAbgrColor(235, 242, 250)}, // +Z 上
-                {QVector3D( 0, 0,-1), QVector3D( 1,0, 0), QVector3D(0,-1, 0), packAbgrColor(182, 196, 214)}  // -Z 下
-            }};
-
-            if (bgfx::getAvailTransientVertexBuffer(36, m_solidLayout) >= 36)
-            {
-                bgfx::TransientVertexBuffer tvb{};
-                bgfx::allocTransientVertexBuffer(&tvb, 36, m_solidLayout);
-                auto* sv = reinterpret_cast<MxGeo::RenderSolidVertex*>(tvb.data);
-                int idx = 0;
-                for (const auto& f : faces)
-                {
-                    const QVector3D c  = f.n * h;
-                    const QVector3D p0 = c - f.u * h - f.v * h;
-                    const QVector3D p1 = c + f.u * h - f.v * h;
-                    const QVector3D p2 = c + f.u * h + f.v * h;
-                    const QVector3D p3 = c - f.u * h + f.v * h;
-                    sv[idx++] = {p0.x(), p0.y(), p0.z(), f.n.x(), f.n.y(), f.n.z(), f.col, 0, 0};
-                    sv[idx++] = {p1.x(), p1.y(), p1.z(), f.n.x(), f.n.y(), f.n.z(), f.col, 0, 0};
-                    sv[idx++] = {p2.x(), p2.y(), p2.z(), f.n.x(), f.n.y(), f.n.z(), f.col, 0, 0};
-                    sv[idx++] = {p0.x(), p0.y(), p0.z(), f.n.x(), f.n.y(), f.n.z(), f.col, 0, 0};
-                    sv[idx++] = {p2.x(), p2.y(), p2.z(), f.n.x(), f.n.y(), f.n.z(), f.col, 0, 0};
-                    sv[idx++] = {p3.x(), p3.y(), p3.z(), f.n.x(), f.n.y(), f.n.z(), f.col, 0, 0};
-                }
-
-                QMatrix4x4 ident;
-                const float white[4]    = {1.0f, 1.0f, 1.0f, 0.94f};
-                const float camFlags[4] = {vcEye.x(), vcEye.y(), vcEye.z(), 0.0f};
-                const float noSec[4]    = {0.0f, 0.4f, 0.0f, 0.15f};
-                const float zeroHl[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
-                bgfx::setTransform(ident.constData());
-                bgfx::setVertexBuffer(0, &tvb, 0, 36);
-                bgfx::setUniform(m_uBaseColor, white);
-                bgfx::setUniform(m_uCameraAndFlags, camFlags);
-                bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
-                bgfx::setUniform(m_uSectionStyle, noSec);
-                bgfx::setUniform(m_uHighlightColor, zeroHl);
-                bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
-                             | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_BLEND_ALPHA);
-                bgfx::submit(vViewCube, m_progSolid);
-            }
-
-            // ViewCube 柔和金属边框与底部基准圆环
-            std::vector<MxGeo::RenderEdgeVertex> vcEdges;
-            const uint32_t borderCol = packAbgrColor(100, 116, 139, 190);
-            const QVector3D corners[8] = {
-                {-h,-h,-h}, { h,-h,-h}, { h, h,-h}, {-h, h,-h},
-                {-h,-h, h}, { h,-h, h}, { h, h, h}, {-h, h, h}
+            submitFullscreenQuad(m_screenQuadLayout);
+            const float logoParams[4] = {
+                (curTheme == MxFunctions::UiPalette::Theme::Dark) ? 1.0f : 0.0f,
+                1.0f,
+                0.0f,
+                0.0f
             };
-            const int ePairs[12][2] = {
-                {0,1},{1,2},{2,3},{3,0}, {4,5},{5,6},{6,7},{7,4}, {0,4},{1,5},{2,6},{3,7}
-            };
-            for (const auto& ep : ePairs)
-                appendLineSeg(vcEdges, corners[ep[0]], corners[ep[1]], borderCol);
-            append3DCircleRing(vcEdges, QVector3D(0.0f, 0.0f, -h * 1.02f), QVector3D(0.0f, 0.0f, 1.0f), 1.18f, packAbgrColor(120, 138, 162, 145), 36);
-
-            const uint32_t nVcE = static_cast<uint32_t>(vcEdges.size());
-            if (bgfx::getAvailTransientVertexBuffer(nVcE, m_edgeLayout) >= nVcE)
-            {
-                bgfx::TransientVertexBuffer tvb{};
-                bgfx::allocTransientVertexBuffer(&tvb, nVcE, m_edgeLayout);
-                std::memcpy(tvb.data, vcEdges.data(), nVcE * sizeof(MxGeo::RenderEdgeVertex));
-                QMatrix4x4 ident;
-                const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-                const float edgeP[4] = {0.002f, 0.0f, 1.0f, 0.0f};
-                const float noSec[4] = {0.0f, 0.4f, 0.0f, 0.2f};
-                bgfx::setTransform(ident.constData());
-                bgfx::setVertexBuffer(0, &tvb, 0, nVcE);
-                bgfx::setUniform(m_uBaseColor, white);
-                bgfx::setUniform(m_uEdgeParams, edgeP);
-                bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
-                bgfx::setUniform(m_uSectionStyle, noSec);
-                bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
-                             | BGFX_STATE_DEPTH_TEST_LEQUAL | BGFX_STATE_PT_LINES | BGFX_STATE_BLEND_ALPHA);
-                bgfx::submit(vViewCube, m_progEdge);
-            }
+            bgfx::setTexture(0, m_sLogoTex, m_brandLogoTex);
+            bgfx::setUniform(m_uLogoParams, logoParams);
+            bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+                         | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+            bgfx::submit(vViewCube, m_progHudLogo);
         }
 
-        // ================= View 6: 左下角 MxSim 原版三维 X/Y/Z 坐标轴指示器 (Coordinate Triad) =================
+        // ================= View 6: 左下角 MxSim 原版可点击交互式三维 X/Y/Z 坐标轴与等轴测青色球 =================
         if (settings.showCoordTriad && vpW > 160 && vpH > 160)
         {
-            const int triadSizeI = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.125)), 74, 210);
-            const int triadMargin = std::clamp(static_cast<int>(std::lround(std::min(vpW, vpH) * 0.018)), 10, 32);
-            const int16_t trX = static_cast<int16_t>(triadMargin);
-            const int16_t trY = static_cast<int16_t>(vpH - triadSizeI - triadMargin);
+            int trXi = 0, trYi = 0, triadSizeI = 96;
+            computeCoordTriadMetrics(vpW, vpH, trXi, trYi, triadSizeI);
+            const int16_t trX = static_cast<int16_t>(trXi);
+            const int16_t trY = static_cast<int16_t>(trYi);
             const uint16_t trS = static_cast<uint16_t>(triadSizeI);
 
             bgfx::setViewFrameBuffer(vTriad, targets.targetFb);
             bgfx::setViewRect(vTriad, trX, trY, trS, trS);
             bgfx::setViewClear(vTriad, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
 
-            MxCamera triadCam;
-            triadCam.setTarget(QVector3D(0.24f, 0.24f, 0.24f));
-            triadCam.setOrientation(camera.orientation());
-            triadCam.setDistance(3.15f);
+            const MxCamera triadCam = makeCoordTriadCamera(camera);
             const QMatrix4x4 trView = triadCam.viewMatrix();
             const QMatrix4x4 trProj = triadCam.projectionMatrix(triadSizeI, triadSizeI, m_homogeneousDepth);
             const QVector3D trEye   = triadCam.eyePosition();
             bgfx::setViewTransform(vTriad, trView.constData(), trProj.constData());
 
-            const uint32_t colX = packAbgrColor(220, 62, 54, 255);  // X 红
-            const uint32_t colY = packAbgrColor(58, 166, 82, 255);  // Y 绿
-            const uint32_t colZ = packAbgrColor(44, 116, 216, 255); // Z 蓝
+            const TriadHitZone hov = settings.hoveredTriadZone;
+            const uint32_t colX    = (hov == TriadHitZone::PosX) ? packAbgrColor(255, 96, 86, 255)  : packAbgrColor(220, 62, 54, 255);
+            const uint32_t colY    = (hov == TriadHitZone::PosY) ? packAbgrColor(76, 214, 106, 255) : packAbgrColor(48, 168, 78, 255);
+            const uint32_t colZ    = (hov == TriadHitZone::PosZ) ? packAbgrColor(82, 158, 255, 255) : packAbgrColor(42, 118, 222, 255);
+            const uint32_t colNegX = (hov == TriadHitZone::NegX) ? packAbgrColor(255, 118, 108, 255) : packAbgrColor(208, 108, 102, 235);
+            const uint32_t colNegY = (hov == TriadHitZone::NegY) ? packAbgrColor(96, 224, 126, 255) : packAbgrColor(102, 178, 120, 235);
+            const uint32_t colNegZ = (hov == TriadHitZone::NegZ) ? packAbgrColor(112, 176, 255, 255) : packAbgrColor(102, 146, 212, 235);
+            const uint32_t colIso  = (hov == TriadHitZone::Isometric) ? packAbgrColor(64, 226, 238, 255) : packAbgrColor(32, 168, 184, 255);
+            const uint32_t colHub  = packAbgrColor(186, 196, 210, 255);
 
             std::vector<MxGeo::RenderSolidVertex> triadTris;
-            triadTris.reserve(600);
-            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(1, 0, 0), 0.88f, 0.036f, 0.26f, 0.095f, colX);
-            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(0, 1, 0), 0.88f, 0.036f, 0.26f, 0.095f, colY);
-            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(0, 0, 1), 0.88f, 0.036f, 0.26f, 0.095f, colZ);
+            triadTris.reserve(4200);
+            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(1, 0, 0), 0.86f,
+                                 (hov == TriadHitZone::PosX) ? 0.046f : 0.038f, 0.27f,
+                                 (hov == TriadHitZone::PosX) ? 0.115f : 0.098f, colX);
+            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(0, 1, 0), 0.86f,
+                                 (hov == TriadHitZone::PosY) ? 0.046f : 0.038f, 0.27f,
+                                 (hov == TriadHitZone::PosY) ? 0.115f : 0.098f, colY);
+            appendSolidConeArrow(triadTris, QVector3D(0, 0, 0), QVector3D(0, 0, 1), 0.86f,
+                                 (hov == TriadHitZone::PosZ) ? 0.046f : 0.038f, 0.27f,
+                                 (hov == TriadHitZone::PosZ) ? 0.115f : 0.098f, colZ);
+
+            // 原点球 + 等轴测青色交互圆球 (0.46, 0.46, 0.46) + 负向 -X/-Y/-Z 反向视角圆球
+            appendSolidSphere(triadTris, QVector3D(0.0f, 0.0f, 0.0f), 0.075f, colHub, 10, 14);
+            appendSolidSphere(triadTris, QVector3D(0.46f, 0.46f, 0.46f),
+                              (hov == TriadHitZone::Isometric) ? 0.160f : 0.136f, colIso, 14, 20);
+            appendSolidSphere(triadTris, QVector3D(-0.36f, 0.0f, 0.0f),
+                              (hov == TriadHitZone::NegX) ? 0.105f : 0.082f, colNegX, 10, 14);
+            appendSolidSphere(triadTris, QVector3D(0.0f, -0.36f, 0.0f),
+                              (hov == TriadHitZone::NegY) ? 0.105f : 0.082f, colNegY, 10, 14);
+            appendSolidSphere(triadTris, QVector3D(0.0f, 0.0f, -0.36f),
+                              (hov == TriadHitZone::NegZ) ? 0.105f : 0.082f, colNegZ, 10, 14);
 
             const uint32_t nTrTri = static_cast<uint32_t>(triadTris.size());
             if (nTrTri > 0 && bgfx::getAvailTransientVertexBuffer(nTrTri, m_solidLayout) >= nTrTri)
@@ -1374,26 +1415,15 @@ namespace MxRender
                 bgfx::submit(vTriad, m_progSolid);
             }
 
-            // 原点参考灰线框小正方体 + 朝向屏幕的 X / Y / Z 字母矢量描边（1:1 复刻 MxSim 左下角坐标轴样式）
+            // 负向轴细连杆 + 朝向屏幕的 X / Y / Z 字母矢量标签
             std::vector<MxGeo::RenderEdgeVertex> triadLines;
-            const float cb = 0.44f;
-            const uint32_t boxCol = (curTheme == MxFunctions::UiPalette::Theme::Dark)
-                ? packAbgrColor(138, 152, 172, 165)
-                : packAbgrColor(142, 154, 170, 185);
-            const QVector3D bc[8] = {
-                {0,0,0}, {cb,0,0}, {cb,cb,0}, {0,cb,0},
-                {0,0,cb}, {cb,0,cb}, {cb,cb,cb}, {0,cb,cb}
-            };
-            const int bEdges[12][2] = {
-                {0,1},{1,2},{2,3},{3,0}, {4,5},{5,6},{6,7},{7,4}, {0,4},{1,5},{2,6},{3,7}
-            };
-            for (const auto& ep : bEdges)
-                appendLineSeg(triadLines, bc[ep[0]], bc[ep[1]], boxCol);
+            appendLineSeg(triadLines, QVector3D(0, 0, 0), QVector3D(-0.36f, 0, 0), colNegX);
+            appendLineSeg(triadLines, QVector3D(0, 0, 0), QVector3D(0, -0.36f, 0), colNegY);
+            appendLineSeg(triadLines, QVector3D(0, 0, 0), QVector3D(0, 0, -0.36f), colNegZ);
 
-            // 使用当前相机屏幕右/上基向量绘制始终正对读者的 X / Y / Z 矢量标签
             const QVector3D camR = triadCam.rightDir();
             const QVector3D camU = triadCam.upDir();
-            const float ls = 0.13f;
+            const float ls = 0.135f;
 
             // 'X'
             {
@@ -1737,9 +1767,9 @@ namespace MxRender
         if (!m_initialized || width < 8 || height < 8)
             return QImage();
 
-        // 2x2 超采样离屏抗锯齿 (2x SSAA)：彻底消除轮廓边、特征线、网格线、三维坐标轴与操纵器锯齿
-        const int ssWidth  = std::clamp(width  * 2, 16, 4096);
-        const int ssHeight = std::clamp(height * 2, 16, 4096);
+        // 2x2 超采样离屏抗锯齿 (2x SSAA)：上限提升至 8192 支持 2560x1600 / 4K 视口完整 2x 超采样
+        const int ssWidth  = std::clamp(width  * 2, 16, 8192);
+        const int ssHeight = std::clamp(height * 2, 16, 8192);
         const uint16_t w = static_cast<uint16_t>(ssWidth);
         const uint16_t h = static_cast<uint16_t>(ssHeight);
 
@@ -1802,75 +1832,116 @@ namespace MxRender
         return resolved;
     }
 
-    bool MxBgfxContext::hitTestViewCube(const MxCamera& camera,
-                                        int pixelX,
-                                        int pixelY,
-                                        int viewportWidth,
-                                        int viewportHeight,
-                                        StandardView& outView) const
+    bool MxBgfxContext::hitTestCoordTriad(const MxCamera& camera,
+                                          int pixelX,
+                                          int pixelY,
+                                          int viewportWidth,
+                                          int viewportHeight,
+                                          StandardView& outView,
+                                          TriadHitZone* outZone) const
     {
-        if (viewportWidth <= 180 || viewportHeight <= 180)
-            return false;
-        int vcX = 0, vcY = 0, vcSize = 88;
-        computeViewCubeMetrics(viewportWidth, viewportHeight, vcX, vcY, vcSize);
-        if (pixelX < vcX || pixelX >= vcX + vcSize || pixelY < vcY || pixelY >= vcY + vcSize)
+        if (outZone)
+            *outZone = TriadHitZone::None;
+        if (viewportWidth <= 160 || viewportHeight <= 160)
             return false;
 
-        MxCamera cubeCam;
-        cubeCam.setTarget(QVector3D(0.0f, 0.0f, 0.0f));
-        cubeCam.setOrientation(camera.orientation());
-        cubeCam.setDistance(4.4f);
+        int trX = 0, trY = 0, trSize = 96;
+        computeCoordTriadMetrics(viewportWidth, viewportHeight, trX, trY, trSize);
+        if (pixelX < trX || pixelX >= trX + trSize || pixelY < trY || pixelY >= trY + trSize)
+            return false;
 
-        QVector3D rayO, rayD;
-        cubeCam.screenRay(static_cast<float>(pixelX - vcX),
-                          static_cast<float>(pixelY - vcY),
-                          vcSize, vcSize,
-                          rayO, rayD, m_homogeneousDepth);
+        const float localX = static_cast<float>(pixelX - trX);
+        const float localY = static_cast<float>(pixelY - trY);
+        const MxCamera triadCam = makeCoordTriadCamera(camera);
 
-        // 与 [-0.78, +0.78]^3 AABB 求最近命中面法向
-        const float h = 0.78f;
-        float tMin = -1e30f;
-        float tMax =  1e30f;
-        int hitAxis = -1;
-        int hitSign = 0;
+        auto pointToSegDist2 = [](float px, float py, const QPointF& a, const QPointF& b) -> float {
+            const float vx = float(b.x() - a.x());
+            const float vy = float(b.y() - a.y());
+            const float len2 = vx * vx + vy * vy;
+            float t = 0.0f;
+            if (len2 > 1e-4f)
+                t = std::clamp(((px - float(a.x())) * vx + (py - float(a.y())) * vy) / len2, 0.0f, 1.0f);
+            const float dx = px - (float(a.x()) + t * vx);
+            const float dy = py - (float(a.y()) + t * vy);
+            return dx * dx + dy * dy;
+        };
 
-        const float orig[3] = {rayO.x(), rayO.y(), rayO.z()};
-        const float dir[3]  = {rayD.x(), rayD.y(), rayD.z()};
-        for (int a = 0; a < 3; ++a)
+        struct Candidate
         {
-            if (std::abs(dir[a]) < 1e-6f)
+            TriadHitZone zone;
+            QVector3D anchorA;
+            QVector3D anchorB;
+            float tolFactor;
+        };
+
+        const std::array<Candidate, 7> cands = {{
+            {TriadHitZone::Isometric, QVector3D(0.46f, 0.46f, 0.46f), QVector3D(0.46f, 0.46f, 0.46f), 0.14f},
+            {TriadHitZone::PosX,      QVector3D(0.28f, 0.0f, 0.0f),   QVector3D(1.38f, 0.0f, 0.0f),   0.12f},
+            {TriadHitZone::PosY,      QVector3D(0.0f, 0.28f, 0.0f),   QVector3D(0.0f, 1.38f, 0.0f),   0.12f},
+            {TriadHitZone::PosZ,      QVector3D(0.0f, 0.0f, 0.28f),   QVector3D(0.0f, 0.0f, 1.38f),   0.12f},
+            {TriadHitZone::NegX,      QVector3D(-0.36f, 0.0f, 0.0f),  QVector3D(-0.36f, 0.0f, 0.0f),  0.11f},
+            {TriadHitZone::NegY,      QVector3D(0.0f, -0.36f, 0.0f),  QVector3D(0.0f, -0.36f, 0.0f),  0.11f},
+            {TriadHitZone::NegZ,      QVector3D(0.0f, 0.0f, -0.36f),  QVector3D(0.0f, 0.0f, -0.36f),  0.11f}
+        }};
+
+        TriadHitZone bestZone = TriadHitZone::None;
+        float bestScore = 1.0e30f;
+
+        for (const auto& c : cands)
+        {
+            QPointF spA, spB;
+            float ndcA = 0.5f, ndcB = 0.5f;
+            if (!triadCam.worldToScreen(c.anchorA, trSize, trSize, spA, &ndcA, m_homogeneousDepth))
+                continue;
+            if (!triadCam.worldToScreen(c.anchorB, trSize, trSize, spB, &ndcB, m_homogeneousDepth))
+                continue;
+
+            const float tolPx = std::max(8.0f, static_cast<float>(trSize) * c.tolFactor);
+            const float d2 = pointToSegDist2(localX, localY, spA, spB);
+            if (d2 <= tolPx * tolPx)
             {
-                if (orig[a] < -h || orig[a] > h)
-                    return false;
-            }
-            else
-            {
-                float t1 = (-h - orig[a]) / dir[a];
-                float t2 = ( h - orig[a]) / dir[a];
-                int s1 = -1;
-                if (t1 > t2)
+                const float normScore = std::sqrt(d2) + std::min(ndcA, ndcB) * 2.5f;
+                if (normScore < bestScore)
                 {
-                    std::swap(t1, t2);
-                    s1 = 1;
+                    bestScore = normScore;
+                    bestZone  = c.zone;
                 }
-                if (t1 > tMin)
-                {
-                    tMin = t1;
-                    hitAxis = a;
-                    hitSign = s1;
-                }
-                tMax = std::min(tMax, t2);
-                if (tMin > tMax)
-                    return false;
             }
         }
 
-        if (hitAxis < 0 || tMax < 0.0f)
+        if (bestZone == TriadHitZone::None)
             return false;
 
-        if (hitAxis == 0)      outView = (hitSign > 0) ? StandardView::Right : StandardView::Left;
-        else if (hitAxis == 1) outView = (hitSign > 0) ? StandardView::Back  : StandardView::Front;
-        else                   outView = (hitSign > 0) ? StandardView::Top   : StandardView::Bottom;
+        if (outZone)
+            *outZone = bestZone;
+
+        // 视线正对某正轴时再次点击该正轴，自动在正/负向之间翻转（如右视 <-> 左视、俯视 <-> 仰视）
+        const QVector3D eyeDir = (camera.eyePosition() - camera.target()).normalized();
+        switch (bestZone)
+        {
+        case TriadHitZone::PosX:
+            outView = (eyeDir.x() > 0.96f) ? StandardView::Left : StandardView::Right;
+            break;
+        case TriadHitZone::NegX:
+            outView = StandardView::Left;
+            break;
+        case TriadHitZone::PosY:
+            outView = (eyeDir.y() > 0.96f) ? StandardView::Front : StandardView::Back;
+            break;
+        case TriadHitZone::NegY:
+            outView = StandardView::Front;
+            break;
+        case TriadHitZone::PosZ:
+            outView = (eyeDir.z() > 0.96f) ? StandardView::Bottom : StandardView::Top;
+            break;
+        case TriadHitZone::NegZ:
+            outView = StandardView::Bottom;
+            break;
+        case TriadHitZone::Isometric:
+        default:
+            outView = StandardView::Isometric;
+            break;
+        }
         return true;
     }
 } // namespace MxRender

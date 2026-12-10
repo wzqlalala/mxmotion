@@ -10,6 +10,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QMouseEvent>
 #include <QSet>
 #include <QTextStream>
 
@@ -109,6 +110,7 @@ namespace MxTests
             window.appendLog(line);
         };
 
+        window.setSnapshotCanvasSize(2560, 1600);
         pumpEvents(6);
         MxRender::MxBgfxContext::instance().renderAllViewportsNow();
         pumpEvents(4);
@@ -227,15 +229,59 @@ namespace MxTests
             auto* vp = window.primaryViewport();
             auto& doc = window.assemblyDocument();
 
-            // 6a. 中心屏幕 GPU ID 拾取
+            // 6a. 中心屏幕 GPU ID 拾取 + 左下角三维交互式坐标系点击切换视角校验
             const QPoint centerPt(vp->width() / 2, vp->height() / 2);
             const MxGeo::SmartPickHit gpuHit = vp->performSmartPickAt(centerPt, false);
-            check(QStringLiteral("06a_GpuSubShapeIdPick"),
-                  gpuHit.isValid(),
-                  QStringLiteral("hitNode=%1, topoKind=%2, subIndex=%3")
+
+            // 验证左下角三维坐标系命中与点击切视角（测试青色等轴测球与 +Z 轴箭头命中）
+            bool triadIsoOk = false;
+            bool triadPosZOk = false;
+            {
+                const qreal dpr = std::max(vp->devicePixelRatioF(), 1.0);
+                const int physW = static_cast<int>(std::lround(vp->width() * dpr));
+                const int physH = static_cast<int>(std::lround(vp->height() * dpr));
+                const int trSize = std::clamp(static_cast<int>(std::lround(std::min(physW, physH) * 0.135)), 84, 240);
+                const int margin = std::clamp(static_cast<int>(std::lround(std::min(physW, physH) * 0.016)), 10, 32);
+                const int trX = margin;
+                const int trY = physH - trSize - margin;
+
+                for (int sy = trY; sy < trY + trSize; sy += 4)
+                {
+                    for (int sx = trX; sx < trX + trSize; sx += 4)
+                    {
+                        MxRender::StandardView sv = MxRender::StandardView::Front;
+                        MxRender::TriadHitZone hz = MxRender::TriadHitZone::None;
+                        if (MxRender::MxBgfxContext::instance().hitTestCoordTriad(
+                                vp->camera(), sx, sy, physW, physH, sv, &hz))
+                        {
+                            if (hz == MxRender::TriadHitZone::Isometric && sv == MxRender::StandardView::Isometric)
+                                triadIsoOk = true;
+                            if (hz == MxRender::TriadHitZone::PosZ)
+                            {
+                                // 真实投递鼠标点击事件到左下角坐标系 +Z 箭头，验证相机立即切换至俯视图 (+Z)
+                                const QPoint clickLogical(static_cast<int>(std::lround(sx / dpr)),
+                                                          static_cast<int>(std::lround(sy / dpr)));
+                                QMouseEvent pressEv(QEvent::MouseButtonPress, clickLogical, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QMouseEvent relEv(QEvent::MouseButtonRelease, clickLogical, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QApplication::sendEvent(vp, &pressEv);
+                                QApplication::sendEvent(vp, &relEv);
+                                const QVector3D eyeDir = (vp->camera().eyePosition() - vp->camera().target()).normalized();
+                                triadPosZOk = (eyeDir.z() > 0.96f);
+                                vp->setStandardView(MxRender::StandardView::Isometric);
+                            }
+                        }
+                    }
+                }
+            }
+
+            check(QStringLiteral("06a_GpuSubShapeIdPickAndClickableTriad"),
+                  gpuHit.isValid() && triadIsoOk && triadPosZOk,
+                  QStringLiteral("hitNode=%1, topoKind=%2, subIndex=%3, triadIsoHit=%4, triadClickTopView=%5")
                       .arg(gpuHit.instanceNodeId)
                       .arg(static_cast<int>(gpuHit.topoKind))
-                      .arg(gpuHit.subShapeIndex));
+                      .arg(gpuHit.subShapeIndex)
+                      .arg(triadIsoOk)
+                      .arg(triadPosZOk));
 
             // 6b. 穿过齿轮箱中心轴线的隔壳多层深度穿透拾取
             const auto depthLayers = doc.raycastDepthLayers(
@@ -349,8 +395,11 @@ namespace MxTests
             window.secondaryViewport()->fitAll();
             pumpEvents(3);
 
-            check(QStringLiteral("07_MultiThemeCompositeScreenshots"),
-                  okLight && okDark && okEye,
+            check(QStringLiteral("07_MultiThemeCompositeScreenshots_2560x1600"),
+                  okLight && okDark && okEye
+                  && shotLight.size() == QSize(2560, 1600)
+                  && shotDark.size() == QSize(2560, 1600)
+                  && shotEye.size() == QSize(2560, 1600),
                   QStringLiteral("saved Light(%1x%2), DarkExploded(%3x%4), EyeCare(%5x%6)")
                       .arg(shotLight.width()).arg(shotLight.height())
                       .arg(shotDark.width()).arg(shotDark.height())

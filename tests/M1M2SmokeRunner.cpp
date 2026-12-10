@@ -77,6 +77,7 @@ namespace MxTests
             window.appendLog(line);
         };
 
+        window.setSnapshotCanvasSize(2560, 1600);
         auto& doc = window.assemblyDocument();
         doc.clear();
         window.undoStack().clear();
@@ -517,7 +518,7 @@ namespace MxTests
             faceSk->solver().addRadius(h2, 5.0, false);
             const auto skDiag = window.solveActiveSketch();
 
-            const uint32_t extNodeId = window.extrudeActiveSketch(15.0, false, QStringLiteral("M2_双孔拉伸支座"));
+            const uint32_t extNodeId = window.extrudeActiveSketch(15.0, false, QStringLiteral("双孔安装支座"));
             const double vExtruded = nodeVolumeMm3(doc, extNodeId);
             const double expArea   = (50.0 * 26.0) - 2.0 * (kPi * 5.0 * 5.0); // 1300 - 157.07963 = 1142.92037 mm²
             const double expVol    = expArea * 15.0;                          // 17143.8055 mm³
@@ -551,7 +552,7 @@ namespace MxTests
             revSk->solver().addDistance(prof.p1, prof.p2, 30.0);
             window.solveActiveSketch();
 
-            revNodeId = window.revolveActiveSketch(360.0, axisLine, QStringLiteral("M2_360度回转轴套"));
+            revNodeId = window.revolveActiveSketch(360.0, axisLine, QStringLiteral("回转法兰轴套"));
             const double vRev   = nodeVolumeMm3(doc, revNodeId);
             const double expRev = kPi * (22.0 * 22.0 - 12.0 * 12.0) * 30.0; // 32044.245 mm³
 
@@ -575,7 +576,7 @@ namespace MxTests
             const auto diag3d = window.solveActiveSketch();
 
             const uint32_t pipeNodeId = window.sweepActive3DSketchPipe(
-                6.0 /*外半径*/, 4.0 /*内半径*/, 14.0 /*折弯圆弧半径*/, QStringLiteral("M2_三维空心液压弯管"));
+                6.0 /*外半径*/, 4.0 /*内半径*/, 14.0 /*折弯圆弧半径*/, QStringLiteral("高压液压弯管"));
             const double vPipe = nodeVolumeMm3(doc, pipeNodeId);
 
             // 理论空心环截面积 = π*(6² - 4²) = 20π = 62.83185 mm²
@@ -645,8 +646,10 @@ namespace MxTests
             window.switchUiTheme(0);
             pumpEvents(3);
 
-            check(QStringLiteral("10_M1M2_D3D11GizmoAndSketchCompositeScreenshots"),
-                  buckets >= 30 && okLight && okDark,
+            check(QStringLiteral("10_M1M2_D3D11GizmoAndSketchCompositeScreenshots_2560x1600"),
+                  buckets >= 30 && okLight && okDark
+                  && shotLight.size() == QSize(2560, 1600)
+                  && shotDark.size() == QSize(2560, 1600),
                   QStringLiteral("primaryColorBuckets=%1, saved Light(%2x%3) & Dark(%4x%5)")
                       .arg(buckets)
                       .arg(shotLight.width()).arg(shotLight.height())

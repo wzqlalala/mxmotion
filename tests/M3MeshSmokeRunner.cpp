@@ -107,6 +107,7 @@ namespace MxTests
             window.appendLog(line);
         };
 
+        window.setSnapshotCanvasSize(2560, 1600);
         // =====================================================================
         // 1. 零黑盒网格模块审计 + 9 原型 -> 22 实例行星齿轮减速器全装配多线程并行无状态剖分
         // =====================================================================
@@ -160,7 +161,7 @@ namespace MxTests
             QMatrix4x4 trQ;
             trQ.translate(-85.0f, -45.0f, 0.0f);
             quadShellPartId = window.createParametricPrimitive(
-                MxGeo::PrimitiveKind::Box, 56.0, 42.0, 26.0, trQ, QStringLiteral("M3_四边形占优壳体"));
+                MxGeo::PrimitiveKind::Box, 56.0, 42.0, 26.0, trQ, QStringLiteral("薄壁加强壳体"));
 
             MxMesh::MeshSizingConfig qCfg;
             qCfg.globalMaxSizeMm = 6.2;
@@ -200,9 +201,9 @@ namespace MxTests
             trBase.translate(-10.0f, -45.0f, 0.0f);
             trBore.translate(-10.0f, -45.0f, -5.0f);
             bearingBlockId = window.createParametricPrimitive(
-                MxGeo::PrimitiveKind::Box, 54.0, 50.0, 32.0, trBase, QStringLiteral("M3_柔性体带孔轴承座"));
+                MxGeo::PrimitiveKind::Box, 54.0, 50.0, 32.0, trBase, QStringLiteral("主轴承安装座"));
             const uint32_t toolCyl = window.createParametricPrimitive(
-                MxGeo::PrimitiveKind::Cylinder, 11.0, 44.0, 0.0, trBore, QStringLiteral("M3_内孔镗刀"));
+                MxGeo::PrimitiveKind::Cylinder, 11.0, 44.0, 0.0, trBore, QStringLiteral("内孔成形芯轴"));
             window.executeBooleanOnSelection(MxGeo::BooleanOp::Cut, bearingBlockId, toolCyl);
 
             // 查找 Ø22 (R=11 mm) 圆柱内孔面 subShapeIndex
@@ -369,7 +370,7 @@ namespace MxTests
             boreHit.subShapeIndex = boreFaceSubIdx;
             window.sceneSelection().selectedHits = {boreHit};
 
-            const bool rbeOk = window.addRbeSpiderOnSelectedFace(false, QStringLiteral("主轴承孔_RBE2刚性副接口"));
+            const bool rbeOk = window.addRbeSpiderOnSelectedFace(false, QStringLiteral("主轴承孔刚性连接"));
             const auto& m10 = window.prototypeMeshes().at(bProtoId);
             bool centerAccurate = false;
             std::size_t slaveCnt = 0;
@@ -422,9 +423,9 @@ namespace MxTests
             trFillet.translate(-50.0f, 28.0f, 0.0f);
 
             const uint32_t sphId = window.createParametricPrimitive(
-                MxGeo::PrimitiveKind::Sphere, 18.0, 0.0, 0.0, trSphere, QStringLiteral("M3_球铰四面体"));
+                MxGeo::PrimitiveKind::Sphere, 18.0, 0.0, 0.0, trSphere, QStringLiteral("球铰连接头"));
             const uint32_t filBoxId = window.createParametricPrimitive(
-                MxGeo::PrimitiveKind::Box, 48.0, 38.0, 28.0, trFillet, QStringLiteral("M3_圆角支座四面体"));
+                MxGeo::PrimitiveKind::Box, 48.0, 38.0, 28.0, trFillet, QStringLiteral("圆角支撑底座"));
             QString fErr;
             doc.applyEdgeFillet(filBoxId, {1, 2, 3, 4}, 4.0, fErr);
 
@@ -436,7 +437,7 @@ namespace MxTests
                 QVector3D(72.0f, 18.0f, 44.0f)
             }, true, true);
             window.solveActiveSketch();
-            const uint32_t pipeId = window.sweepActive3DSketchPipe(7.5, 4.2, 14.0, QStringLiteral("M3_空心弯管体网格"));
+            const uint32_t pipeId = window.sweepActive3DSketchPipe(7.5, 4.2, 14.0, QStringLiteral("液压输送管路"));
             window.exitActiveSketch();
 
             MxMesh::MeshSizingConfig subCfg;
@@ -464,8 +465,10 @@ namespace MxTests
         // =====================================================================
         // 10. 生成 D3D11 浅色有限元网格+RBE2蜘蛛网 与 深色三维锯齿整单元剖切+质量云图 复合整窗截图
         {
+            window.exitActiveSketch();
             window.setActiveRibbonTab(3); // 切换展示“网格”功能区页签
             window.sceneSelection().selectedHits.clear();
+            window.refreshPropertyAndSemanticPanels();
 
             // 右侧剖切视口沿 Z = 16 mm 水平切开全部三维四面体零件，直接显露内部立体四面体棱锥晶格与孔壁加密层！
             window.primaryViewport()->renderSettings().sectionEnabled = false;
@@ -507,8 +510,10 @@ namespace MxTests
             window.switchUiTheme(0);
             pumpEvents(3);
 
-            check(QStringLiteral("10_M3_D3D11CrinkleVolumeSectionAndQualityColormapScreenshots"),
-                  buckets1 >= 30 && buckets2 >= 30 && okLight && okDark,
+            check(QStringLiteral("10_M3_D3D11CrinkleVolumeSectionAndQualityColormapScreenshots_2560x1600"),
+                  buckets1 >= 30 && buckets2 >= 30 && okLight && okDark
+                  && shotLight.size() == QSize(2560, 1600)
+                  && shotDark.size() == QSize(2560, 1600),
                   QStringLiteral("primaryBuckets=%1, crinkleSectionBuckets=%2, saved Light(%3x%4) & QualityDark(%5x%6)")
                       .arg(buckets1).arg(buckets2)
                       .arg(shotLight.width()).arg(shotLight.height())

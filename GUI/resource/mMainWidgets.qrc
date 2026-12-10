@@ -1057,5 +1057,6 @@
         <file>Icon/pickIcon/unfold.png</file>
         <file>Icon/pickIcon/unfold_disable.png</file>
         <file>Icon/pickIcon/unfold_hover.png</file>
+        <file>Icon/mxsim_viewport_logo.png</file>
     </qresource>
 </RCC>

@@ -356,11 +356,13 @@ namespace MxRender
             const int px    = static_cast<int>(std::lround(ev->pos().x() * dpr));
             const int py    = static_cast<int>(std::lround(ev->pos().y() * dpr));
 
-            // 1. 先检测右上角 ViewCube 标准视角点击
+            // 1. 先检测左下角三维交互式坐标系 (X/Y/Z 轴箭头、负向圆点、青色等轴测球) 点击切视角
             StandardView hitStdView = StandardView::Isometric;
-            if (m_settings.showViewCube && MxBgfxContext::instance().hitTestViewCube(
-                    m_camera, px, py, physW, physH, hitStdView))
+            TriadHitZone hitZone = TriadHitZone::None;
+            if (m_settings.showCoordTriad && MxBgfxContext::instance().hitTestCoordTriad(
+                    m_camera, px, py, physW, physH, hitStdView, &hitZone))
             {
+                m_settings.hoveredTriadZone = hitZone;
                 setStandardView(hitStdView);
                 m_dragMode = DragMode::None;
                 return;
@@ -495,7 +497,25 @@ namespace MxRender
             return;
         }
 
-        // 无按键时：优先检测 3D Transform Gizmo 手柄悬停高亮
+        // 无按键时：先检测左下角交互式三维坐标系悬停高亮与手型光标
+        if (m_settings.showCoordTriad)
+        {
+            StandardView dummyView = StandardView::Isometric;
+            TriadHitZone zone = TriadHitZone::None;
+            MxBgfxContext::instance().hitTestCoordTriad(m_camera, px, py, physW, physH, dummyView, &zone);
+            if (zone != m_settings.hoveredTriadZone)
+            {
+                m_settings.hoveredTriadZone = zone;
+                MxBgfxContext::instance().requestFrame();
+            }
+            if (zone != TriadHitZone::None)
+            {
+                setCursor(Qt::PointingHandCursor);
+                return;
+            }
+        }
+
+        // 其次检测 3D Transform Gizmo 手柄悬停高亮
         if (m_selection && m_selection->transformGizmo
             && m_selection->transformGizmo->isEnabled()
             && m_selection->transformGizmo->targetNodeId() != 0)
@@ -623,11 +643,19 @@ namespace MxRender
     void MxBgfxViewport::leaveEvent(QEvent* ev)
     {
         QWidget::leaveEvent(ev);
+        bool dirty = false;
+        if (m_settings.hoveredTriadZone != TriadHitZone::None)
+        {
+            m_settings.hoveredTriadZone = TriadHitZone::None;
+            dirty = true;
+        }
         if (m_selection->hoveredHit.isValid())
         {
             m_selection->hoveredHit = MxGeo::SmartPickHit{};
             emit hoverHitChanged(m_selection->hoveredHit, 0, 0);
-            MxBgfxContext::instance().requestFrame();
+            dirty = true;
         }
+        if (dirty)
+            MxBgfxContext::instance().requestFrame();
     }
 } // namespace MxRender

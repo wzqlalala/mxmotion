@@ -46,12 +46,25 @@ namespace MxRender
         PartOnly             // 零件级整选
     };
 
+    enum class TriadHitZone : uint8_t
+    {
+        None = 0,
+        PosX,
+        NegX,
+        PosY,
+        NegY,
+        PosZ,
+        NegZ,
+        Isometric
+    };
+
     struct ViewportRenderSettings
     {
         DisplayMode displayMode = DisplayMode::ShadedWithEdges;
-        bool showGroundGrid = false;               // 默认关闭地面重网格（对齐 MxSim 清爽视口，可在显示页一键开关）
-        bool showViewCube = true;
-        bool showCoordTriad = true;                // 左下角 MxSim 标准三维 X/Y/Z 坐标轴指示器
+        bool showGroundGrid = false;               // 默认关闭地面重网格（对齐 MxSim 清爽视口）
+        bool showBrandLogo  = true;                // 右上角 MxSim 半透明品牌水印
+        bool showCoordTriad = true;                // 左下角可点击交互式三维 X/Y/Z 坐标轴
+        TriadHitZone hoveredTriadZone = TriadHitZone::None;
         bool sectionEnabled = false;
         QVector3D sectionNormal{0.0f, 1.0f, 0.0f}; // 指向被裁掉半空间的单位法向
         float sectionOffset = 0.0f;                // 剖切平面过 sectionNormal * sectionOffset
@@ -138,13 +151,14 @@ namespace MxRender
                                     int width,
                                     int height);
 
-        // ViewCube 右上角点击命中判定：返回命中的标准视角
-        bool hitTestViewCube(const MxCamera& camera,
-                             int pixelX,
-                             int pixelY,
-                             int viewportWidth,
-                             int viewportHeight,
-                             StandardView& outView) const;
+        // 左下角三维坐标系点击/悬停命中判定：支持点击 X/Y/Z 正负轴与青色等轴测球切换标准视角（再次点击同一正轴自动翻转正负向）
+        bool hitTestCoordTriad(const MxCamera& camera,
+                               int pixelX,
+                               int pixelY,
+                               int viewportWidth,
+                               int viewportHeight,
+                               StandardView& outView,
+                               TriadHitZone* outZone = nullptr) const;
 
         uint32_t lastFrameDrawCalls() const { return m_lastDrawCalls; }
         uint32_t cachedPrototypeBufferCount() const { return static_cast<uint32_t>(m_protoCache.size()); }
@@ -175,6 +189,7 @@ namespace MxRender
         };
 
         void clearProtoGpuCache();
+        void ensureBrandLogoTexture();
         void ensurePickTargets(int minWidth, int minHeight);
         void destroyPickTargets();
 
@@ -194,6 +209,7 @@ namespace MxRender
         bgfx::ProgramHandle m_progOitAccumInst   = BGFX_INVALID_HANDLE;
         bgfx::ProgramHandle m_progOitBlit        = BGFX_INVALID_HANDLE;
         bgfx::ProgramHandle m_progSkyBg          = BGFX_INVALID_HANDLE;
+        bgfx::ProgramHandle m_progHudLogo        = BGFX_INVALID_HANDLE;
         bgfx::ProgramHandle m_progEdge           = BGFX_INVALID_HANDLE;
         bgfx::ProgramHandle m_progEdgeInstanced  = BGFX_INVALID_HANDLE;
         bgfx::ProgramHandle m_progPick           = BGFX_INVALID_HANDLE;
@@ -211,6 +227,13 @@ namespace MxRender
         bgfx::UniformHandle m_uPickEntity       = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle m_sOitAccum         = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle m_sOitReveal        = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle m_sLogoTex          = BGFX_INVALID_HANDLE;
+        bgfx::UniformHandle m_uLogoParams       = BGFX_INVALID_HANDLE;
+
+        // 右上角 MxSim 品牌水印 GPU 纹理
+        bgfx::TextureHandle m_brandLogoTex      = BGFX_INVALID_HANDLE;
+        int m_brandLogoWidth  = 444;
+        int m_brandLogoHeight = 138;
 
         // 享元原型 GPU 缓冲池
         uint64_t m_cachedDocRevision = 0;

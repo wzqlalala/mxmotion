@@ -135,6 +135,9 @@ namespace MxUi
         void refreshPropertyAndSemanticPanels();
         void appendLog(const QString& message);
 
+        // 设定窗口像素级画布尺寸（突破单显示器尺寸限制，供 2560x1600 高分整窗回归截图使用）
+        void setSnapshotCanvasSize(int pixelWidth, int pixelHeight);
+
         // 复合整窗截图：将 Qt 无边框主窗/Ribbon/ADS 面板截图与真实 D3D11 GPU 帧缓冲图像精确合成
         QImage captureCompositeScreenshot();
 
@@ -188,15 +191,18 @@ namespace MxUi
         bool          m_syncingTree         = false;
         std::vector<MxGeo::InferredJointCandidate> m_cachedJointCandidates;
 
-        // 左下属性与智能语义折叠面板控件
-        MechMainWindow::FoldSection* m_appearanceSection = nullptr;
-        MechMainWindow::FoldSection* m_modelingSection   = nullptr;
-        MechMainWindow::FoldSection* m_sketchSection     = nullptr;
-        MechMainWindow::FoldSection* m_meshSection       = nullptr;
-        MechMainWindow::FoldSection* m_semanticSection   = nullptr;
-        MechMainWindow::FoldSection* m_massSection       = nullptr;
+        // 右侧参数面板折叠分组（面向最终客户业务属性，零内部调试字段）
+        MechMainWindow::FoldSection* m_appearanceSection  = nullptr;
+        MechMainWindow::FoldSection* m_semanticSection    = nullptr;
+        MechMainWindow::FoldSection* m_modelingSection    = nullptr;
+        MechMainWindow::FoldSection* m_meshSection        = nullptr;
+        MechMainWindow::FoldSection* m_sectionViewSection = nullptr;
+        MechMainWindow::FoldSection* m_sketchSection      = nullptr;
+        MechMainWindow::FoldSection* m_massSection        = nullptr;
 
-        QLabel*         m_primKindLabel      = nullptr;
+        QLabel*         m_primP1Label        = nullptr;
+        QLabel*         m_primP2Label        = nullptr;
+        QLabel*         m_primP3Label        = nullptr;
         QDoubleSpinBox* m_primP1Spin         = nullptr;
         QDoubleSpinBox* m_primP2Spin         = nullptr;
         QDoubleSpinBox* m_primP3Spin         = nullptr;
@@ -210,8 +216,8 @@ namespace MxUi
         QCheckBox*      m_meshQualityCheck   = nullptr;
         QLabel*         m_meshReportLbl      = nullptr;
 
-        QLabel*      m_nodeNameLabel      = nullptr;
-        QLabel*      m_flyweightStatLabel = nullptr;
+        QLineEdit*   m_nodeNameEdit       = nullptr;
+        QComboBox*   m_materialCombo      = nullptr;
         QCheckBox*   m_visibleCheck       = nullptr;
         QSlider*     m_transparencySlider = nullptr;
         QLabel*      m_transparencyValLbl = nullptr;
@@ -222,11 +228,8 @@ namespace MxUi
         QComboBox*   m_sectionAxisCombo   = nullptr;
         QSlider*     m_sectionOffsetSlider= nullptr;
 
-        QLabel*      m_pickTargetLabel    = nullptr;
-        QLabel*      m_pickDepthLabel     = nullptr;
-        QLabel*      m_analyticFeatureLbl = nullptr;
-        QLabel*      m_inferredCenterLbl  = nullptr;
-        QLabel*      m_inferredAxisLbl    = nullptr;
+        QLineEdit*   m_originCoordEdit    = nullptr;
+        QLineEdit*   m_axisDirEdit        = nullptr;
         QPushButton* m_pickSummaryPillBtn = nullptr;
         QPushButton* m_expandHolesBtn     = nullptr;
 
