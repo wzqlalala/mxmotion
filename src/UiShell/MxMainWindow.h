@@ -3,13 +3,17 @@
 #include "Foundation/MxUndoStack.h"
 #include "GeoKernel/MxAssemblyDocument.h"
 #include "MeshKernel/MxMeshEngine.h"
+#include "MotionWorkbench/MxMotionWorkbench.h"
+#include "PluginBridge/MxHostProviders.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxBgfxViewport.h"
+#include "RenderBgfx/MxPostOverlayTypes.h"
 #include "RenderBgfx/MxTransformGizmo.h"
 #include "Sketch/MxSketchDocument.h"
 
 #include <QImage>
 #include <QMainWindow>
+#include <QMap>
 
 #include <memory>
 #include <vector>
@@ -21,6 +25,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSlider;
+class QStackedWidget;
 class QTabBar;
 class QTableWidget;
 class QTextEdit;
@@ -42,12 +47,37 @@ namespace MechMainWindow
 
 namespace MxUi
 {
-    class MxMainWindow : public QMainWindow
+    class MxMainWindow : public QMainWindow,
+                         public MechMainWindow::IRibbonHost,
+                         public MechCommon::IPanelHost
     {
         Q_OBJECT
     public:
         explicit MxMainWindow(QWidget* parent = nullptr);
         ~MxMainWindow() override;
+
+        // ==================== IRibbonHost & IPanelHost 插件兼容门面实现 ====================
+        MechMainWindow::RibbonPage* createRibbonPage(const QString& name) override;
+        MechMainWindow::mGroupWidget* addGroup(QString menuName, QString txtGroupTitle) override;
+        void setQToolButton(QToolButton* btn, QString name, QString image, QString describe,
+                            Qt::ToolButtonStyle style = Qt::ToolButtonTextUnderIcon) override;
+        void switchToPage(const QString& name) override;
+        void installTooltip(QWidget* target, const QString& name, const QString& image,
+                            const QString& describe, int msec = 200) override;
+        QString currentTabText() const override;
+        QStringList tabTexts() const override;
+        QMenu* fileMenu() const override { return m_mainFileMenu; }
+        QMenu* fileImportMenu() const override { return m_fileImportSubMenu; }
+        QMenu* fileExportMenu() const override { return m_fileExportSubMenu; }
+
+        void setMainWidget(QWidget* w) override;
+        QWidget* mainWidget() const override;
+        void unEditInfoWindow() override;
+        void activatePanelDock() override;
+
+        MxMotionUi::MxMotionWorkbench* motionWorkbench() const { return m_motionWorkbench.get(); }
+        MxRender::UnifiedPostRenderState& postRenderState() { return m_postRenderState; }
+        const MxPlugin::ExtensionRuntimeSummary& pluginSummary() const { return m_pluginSummary; }
 
         // 核心对象公开访问器（供自动化冒烟回归与交互测试直接驱动）
         MxGeo::MxAssemblyDocument& assemblyDocument() { return m_document; }
@@ -164,11 +194,22 @@ namespace MxUi
         std::vector<std::unique_ptr<MxSketch::MxSketchDocument>> m_sketches;
         int m_activeSketchIndex = -1;
         std::unordered_map<uint32_t, MxMesh::PartMeshData> m_prototypeMeshes;
+        MxRender::UnifiedPostRenderState m_postRenderState;
+        std::unique_ptr<MxMotionUi::MxMotionWorkbench> m_motionWorkbench;
+        MxPlugin::ExtensionRuntimeSummary m_pluginSummary;
 
         MechMainWindow::mWindowTitleBar* m_titleBar = nullptr;
         QToolButton* m_fileMenuBtn = nullptr;
+        QMenu* m_mainFileMenu = nullptr;
+        QMenu* m_fileImportSubMenu = nullptr;
+        QMenu* m_fileExportSubMenu = nullptr;
         QWidget* m_ribbonWidget = nullptr;
         QTabBar* m_ribbonTabBar = nullptr;
+        QStackedWidget* m_ribbonStack = nullptr;
+        QMap<QString, MechMainWindow::RibbonPage*> m_ribbonPagesByName;
+        QStackedWidget* m_inspectorStack = nullptr;
+        QWidget* m_defaultInspectorWidget = nullptr;
+        QWidget* m_activeExtensionPanel = nullptr;
 
         ads::CDockManager* m_dockManager = nullptr;
         ads::CDockWidget*  m_treeDock = nullptr;

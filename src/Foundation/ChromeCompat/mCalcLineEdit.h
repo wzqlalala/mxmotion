@@ -11,6 +11,7 @@ namespace MxFunctions {
 
 class mCalcLineEdit : public QLineEdit
 {
+    Q_OBJECT
 public:
     enum class CalcMode { Standard, NonNegative, NoEmptyAndPositive };
     explicit mCalcLineEdit(QWidget* parent = nullptr) : mCalcLineEdit(CalcMode::Standard, parent) {}

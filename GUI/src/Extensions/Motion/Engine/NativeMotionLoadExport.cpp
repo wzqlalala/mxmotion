@@ -1,5 +1,6 @@
 #include "NativeMotionLoadExport.h"
 #include "NativeMotionSolver.h"
+#include "motion/core/Matrix.h"
 
 #include <Eigen/Geometry>
 #include <QJsonArray>

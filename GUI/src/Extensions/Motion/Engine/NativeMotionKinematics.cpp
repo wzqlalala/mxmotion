@@ -488,6 +488,7 @@ NativeKinematicReport solveKinematicNativeMotion(NativeMotionSystem& system,
                 system.StateScatterReactions(lambdaFull);
             }
             system.Update(t, false);
+            system.markAccelerationReadyForRecord();
         }
 
         recordKinematicPidStep(system, t);

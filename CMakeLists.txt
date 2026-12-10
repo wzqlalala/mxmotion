@@ -36,10 +36,14 @@ set(MX_OCCT_ROOT  "${MX_THIRDPARTY_ROOT}/OpenCASCADE_1"     CACHE PATH "OpenCASC
 set(MX_TBB_ROOT   "${MX_THIRDPARTY_ROOT}/oneTBB"            CACHE PATH "oneTBB prefix")
 set(MX_FT_ROOT    "${MX_THIRDPARTY_ROOT}/FreeType"          CACHE PATH "FreeType prefix")
 set(MX_RPRED_ROOT "${MX_THIRDPARTY_ROOT}/RobustPredicates"  CACHE PATH "Shewchuk RobustPredicates prefix")
-set(MX_EIGEN_DIR  "D:/Program Files/Siemens/ChronoDev/eigen/include/eigen3" CACHE PATH "Eigen3 include dir")
+set(_MX_DEFAULT_EIGEN_DIR "E:/codex/UG/mxmotion/motionengine/packages/eigen")
+if(NOT EXISTS "${_MX_DEFAULT_EIGEN_DIR}/Eigen/Core")
+    set(_MX_DEFAULT_EIGEN_DIR "D:/Program Files/Siemens/ChronoDev/eigen/include/eigen3")
+endif()
+set(MX_EIGEN_DIR "${_MX_DEFAULT_EIGEN_DIR}" CACHE PATH "Eigen3 3.4.0 include dir (ABI-matched with motionengine.dll)" FORCE)
 
 list(PREPEND CMAKE_PREFIX_PATH "${MX_QT_ROOT}")
-find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Svg)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport)
 
 if(NOT EXISTS "${MX_OCCT_ROOT}/include/STEPCAFControl_Reader.hxx")
     message(FATAL_ERROR "OpenCASCADE 7.9.1 headers not found at ${MX_OCCT_ROOT}/include")
@@ -101,6 +105,11 @@ add_library(MxFoundation STATIC
     src/Foundation/MxUndoStack.h
     src/Foundation/MxUndoStack.cpp
     src/Foundation/MxGcsTypes.h
+    src/Foundation/ChromeCompat/mModelStruct.h
+    src/PluginBridge/MxHostProviders.h
+    src/PluginBridge/MxHostProviders.cpp
+    GUI/src/Common/mWorkbenchExtensionProvider.h
+    GUI/src/Common/mWorkbenchExtensionProvider.cpp
     src/Foundation/ChromeCompat/UiMetrics.h
     src/Foundation/ChromeCompat/UiPalette.h
     src/Foundation/ChromeCompat/mAppConfiguration.h
@@ -242,11 +251,79 @@ target_link_libraries(MxMeshKernel PUBLIC
 )
 
 # ==============================================================================
+# 4D. MxMotionCore — Unified Multibody Dynamics, Multiphysics, CMS Modal & Stress Recovery Core
+# ==============================================================================
+set(MX_MOTION_EXT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/GUI/src/Extensions/Motion")
+set(MX_MOTIONENGINE_DIR "${MX_MOTION_EXT_DIR}/MotionEngine")
+if(NOT EXISTS "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib")
+    set(MX_MOTIONENGINE_DIR "E:/codex/UG/mxmotion/GUI/src/Extensions/Motion/MotionEngine")
+endif()
+
+add_library(MxMotionCore STATIC
+    src/MotionCore/MxInMemoryAutoFlexReduction.cpp
+    src/MotionCore/MxFlexStressRecovery.h
+    src/MotionCore/MxFlexStressRecovery.cpp
+    src/MotionCore/MxNextMotionBridge.h
+    src/MotionCore/MxNextMotionBridge.cpp
+    "${MX_MOTION_EXT_DIR}/Engine/FemMesh.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/FlexModalBasis.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/FlexResultScalars.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/MotionLinearizationEngine.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/MotionPostSignalAnalyzer.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/MotionVelocityCurveForce.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMnfPreview.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeModalRadau.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionActuators.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionDiagnostics.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionDocument.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionFlex.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionKinematics.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionLoadExport.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionPid.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionProjection.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionResults.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionSensors.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionSolver.cpp"
+    "${MX_MOTION_EXT_DIR}/Engine/NativeMotionStatics.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/MotionFloatingTheme.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/MotionReportBuilderDialog.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/MultiphysicsSchematicDialog.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/NativeMotionTypedPanels.cpp"
+)
+set_target_properties(MxMotionCore PROPERTIES AUTOMOC ON)
+target_compile_options(MxMotionCore PRIVATE /bigobj /Zc:__cplusplus /wd4828 /wd4819)
+target_compile_definitions(MxMotionCore PUBLIC
+    MX_EXT_MOTION_LIB
+    MX_HAS_BODY_DRIVES=1
+    EIGEN_DONT_PARALLELIZE
+    _ENABLE_EXTENDED_ALIGNED_STORAGE
+    _USE_MATH_DEFINES
+)
+target_include_directories(MxMotionCore PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${MX_MOTION_EXT_DIR}"
+    "${MX_MOTION_EXT_DIR}/Data"
+    "${MX_MOTION_EXT_DIR}/Engine"
+    "${MX_MOTION_EXT_DIR}/UI"
+    "${MX_MOTIONENGINE_DIR}/include"
+)
+target_link_libraries(MxMotionCore PUBLIC
+    MxMeshKernel
+    MxGeoKernel
+    MxFoundation
+    Qt5::PrintSupport
+    "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib"
+    "${MX_MOTIONENGINE_DIR}/lib/MotionEngine_modal.lib"
+)
+
+# ==============================================================================
 # 5. MxRenderBgfx — Multi-Viewport D3D11 SwapChain, Weighted OIT, Instancing & GPU ID Pick
 # ==============================================================================
 add_library(MxRenderBgfx STATIC
     src/RenderBgfx/MxCamera.h
     src/RenderBgfx/MxCamera.cpp
+    src/RenderBgfx/MxPostOverlayTypes.h
+    src/RenderBgfx/MxPostOverlayBuilder.cpp
     src/RenderBgfx/MxTransformGizmo.h
     src/RenderBgfx/MxTransformGizmo.cpp
     src/RenderBgfx/MxBgfxContext.h
@@ -289,22 +366,34 @@ add_custom_target(mx_main_rcc DEPENDS "${MX_MAIN_RCC_OUT}")
 add_executable(MxStudio WIN32
     src/UiShell/MxMainWindow.h
     src/UiShell/MxMainWindow.cpp
+    src/MotionWorkbench/MxMotionPlotDockWidget.h
+    src/MotionWorkbench/MxMotionPlotDockWidget.cpp
+    src/MotionWorkbench/MxMotionWorkbench.h
+    src/MotionWorkbench/MxMotionWorkbench.cpp
+    src/MotionWorkbench/MxMotionWorkbenchPanels.cpp
     tests/M0SmokeRunner.h
     tests/M0SmokeRunner.cpp
     tests/M1M2SmokeRunner.h
     tests/M1M2SmokeRunner.cpp
     tests/M3MeshSmokeRunner.h
     tests/M3MeshSmokeRunner.cpp
+    tests/M4MotionSmokeRunner.h
+    tests/M4MotionSmokeRunner.cpp
     src/main.cpp
     GUI/src/Extensions/Motion/MotionResources.qrc
 )
-set_target_properties(MxStudio PROPERTIES AUTOMOC ON AUTORCC ON)
-add_dependencies(MxStudio mx_main_rcc)
+set_target_properties(MxStudio PROPERTIES AUTOMOC ON AUTORCC ON ENABLE_EXPORTS ON)
+
+add_library(MxExt_MotionNext SHARED
+    src/PluginBridge/MxExtMotionNextDll.cpp
+)
+add_dependencies(MxStudio mx_main_rcc MxExt_MotionNext)
 target_include_directories(MxStudio PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
 )
 target_link_libraries(MxStudio PRIVATE
+    MxMotionCore
     MxRenderBgfx
     MxMeshKernel
     MxSketch
@@ -323,8 +412,11 @@ add_custom_command(TARGET MxStudio POST_BUILD
         "$<TARGET_FILE:Qt5::Gui>"
         "$<TARGET_FILE:Qt5::Widgets>"
         "$<TARGET_FILE:Qt5::Svg>"
+        "$<TARGET_FILE:Qt5::PrintSupport>"
         "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
         "${MX_RPRED_ROOT}/bin/RobustPredicates.dll"
+        "${MX_MOTIONENGINE_DIR}/bin/motionengine.dll"
+        "${MX_MOTIONENGINE_DIR}/bin/MotionEngine_modal.dll"
         "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE_DIR:Qt5::Core>/../plugins/platforms/qwindows.dll"
@@ -364,3 +456,9 @@ add_test(
     COMMAND MxStudio --m3-mesh-smoke "${CMAKE_BINARY_DIR}/m3_mesh_smoke_out"
 )
 set_tests_properties(m3_self_meshing_smoke PROPERTIES LABELS "desktop;m3")
+
+add_test(
+    NAME m4_multibody_post_unification_smoke
+    COMMAND MxStudio --m4-motion-smoke "${CMAKE_BINARY_DIR}/m4_motion_smoke_out"
+)
+set_tests_properties(m4_multibody_post_unification_smoke PROPERTIES LABELS "desktop;m4")

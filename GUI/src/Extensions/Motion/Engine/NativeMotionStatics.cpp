@@ -1376,21 +1376,9 @@ NativeQuasiStaticReport solveQuasiStaticNativeMotion(NativeMotionSystem& system,
             spring->IsStiff(true);
     }
 
-    // Ensure initial_acceleration_status is marked READY so RecordStepResults()
-    // never triggers a dynamic acceleration solve overwriting quasi-static reactions.
-    {
-        motion::MotionState savedX(system.GetNcoords_x(), &system);
-        motion::MotionStateDelta savedV(system.GetNcoords_v(), &system);
-        savedX.setZero(system.GetNcoords_x(), &system);
-        savedV.setZero(system.GetNcoords_v(), &system);
-        double t0 = 0.0;
-        system.StateGather(savedX, savedV, t0);
-        try {
-            system.InitializeInitialAcceleration();
-        } catch (...) {
-        }
-        system.StateScatter(savedX, savedV, 0.0, true);
-    }
+    // Ensure initial_acceleration_status stays READY across every quasi-static step so
+    // RecordStepResults() never triggers a dynamic acceleration solve on zero-velocity states.
+    system.markAccelerationReadyForRecord();
 
     for (auto& rt : system.controllers) {
         rt.history.clear();
@@ -1471,6 +1459,7 @@ NativeQuasiStaticReport solveQuasiStaticNativeMotion(NativeMotionSystem& system,
             system.StateScatter(convX, convV, t, true);
             system.StateScatterReactions(prevMultipliers);
             system.StateScatterAcceleration(zeroAcc);
+            system.markAccelerationReadyForRecord();
         }
 
         recordQuasiStaticPidStep(system, t);

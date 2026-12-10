@@ -2,6 +2,7 @@
 
 #include "GeoKernel/MxAssemblyDocument.h"
 #include "RenderBgfx/MxCamera.h"
+#include "RenderBgfx/MxPostOverlayTypes.h"
 
 #include <bgfx/bgfx.h>
 
@@ -81,6 +82,7 @@ namespace MxRender
         MxSketch::MxSketchDocument* activeSketch = nullptr;
         MxTransformGizmo* transformGizmo = nullptr;
         const std::unordered_map<uint32_t, MxMesh::PartMeshData>* prototypeMeshes = nullptr;
+        const UnifiedPostRenderState* postState = nullptr;
 
         bool isSelected(const MxGeo::SmartPickHit& h) const
         {
@@ -190,6 +192,7 @@ namespace MxRender
 
         void clearProtoGpuCache();
         void ensureBrandLogoTexture();
+        void syncHudLegendTexture(const ContourLegendHudState& hud, bool darkTheme, int vpHeight);
         void ensurePickTargets(int minWidth, int minHeight);
         void destroyPickTargets();
 
@@ -230,10 +233,14 @@ namespace MxRender
         bgfx::UniformHandle m_sLogoTex          = BGFX_INVALID_HANDLE;
         bgfx::UniformHandle m_uLogoParams       = BGFX_INVALID_HANDLE;
 
-        // 右上角 MxSim 品牌水印 GPU 纹理
+        // 右上角 MxSim 品牌水印 GPU 纹理与左上角后处理科学色标 HUD 纹理
         bgfx::TextureHandle m_brandLogoTex      = BGFX_INVALID_HANDLE;
         int m_brandLogoWidth  = 444;
         int m_brandLogoHeight = 138;
+        bgfx::TextureHandle m_hudLegendTex      = BGFX_INVALID_HANDLE;
+        int m_hudLegendWidth  = 0;
+        int m_hudLegendHeight = 0;
+        uint64_t m_hudLegendHash = 0;
 
         // 享元原型 GPU 缓冲池
         uint64_t m_cachedDocRevision = 0;

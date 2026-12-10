@@ -23,6 +23,7 @@ public:
     static int labelWidth() { return 7 * bodyFontSize(); }
     static int fieldInset() { return baseG() + 2; }
     static int inputTextPadding() { return baseG(); }
+    static int pushbuttonInner() { return baseG() + 2; }
     static int foldSideGap() { return baseG(); }
     static int columnGap() { return baseG() + 2; }
     static int rowGap() { return baseG(); }

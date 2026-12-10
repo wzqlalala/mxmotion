@@ -3,8 +3,7 @@
 
 #include "MotionBaseCompat.h"
 #include "NativeMotionSolver.h"
-
-#include <Eigen/Core>
+#include "motion/core/Matrix.h"
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>

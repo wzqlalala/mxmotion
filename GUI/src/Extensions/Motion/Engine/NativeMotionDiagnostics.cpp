@@ -1,5 +1,5 @@
 #include "NativeMotionDiagnostics.h"
-
+#include "motion/core/Matrix.h"
 
 #include <Eigen/Eigenvalues>
 

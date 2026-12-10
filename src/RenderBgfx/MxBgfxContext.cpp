@@ -400,6 +400,12 @@ namespace MxRender
         safeDestroyUni(m_sOitReveal);
         safeDestroyUni(m_sLogoTex);
         safeDestroyUni(m_uLogoParams);
+        if (bgfx::isValid(m_hudLegendTex))
+        {
+            bgfx::destroy(m_hudLegendTex);
+            m_hudLegendTex = BGFX_INVALID_HANDLE;
+        }
+        m_hudLegendHash = 0;
 
         bgfx::shutdown();
         m_initialized = false;
@@ -493,6 +499,48 @@ namespace MxRender
                         static_cast<std::size_t>(rgba.width() * 4));
         }
         m_brandLogoTex = bgfx::createTexture2D(
+            static_cast<uint16_t>(rgba.width()),
+            static_cast<uint16_t>(rgba.height()),
+            false, 1,
+            bgfx::TextureFormat::RGBA8,
+            BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP,
+            mem);
+    }
+
+    void MxBgfxContext::syncHudLegendTexture(const ContourLegendHudState& hud, bool darkTheme, int vpHeight)
+    {
+        if (!m_initialized || !hud.visible)
+            return;
+
+        const uint64_t nextHash = hud.contentHash(darkTheme, vpHeight);
+        if (bgfx::isValid(m_hudLegendTex) && m_hudLegendHash == nextHash)
+            return;
+
+        QImage rgba = MxPostOverlayBuilder::renderLegendHudImage(hud, darkTheme, vpHeight);
+        if (rgba.isNull())
+            return;
+        if (rgba.format() != QImage::Format_RGBA8888)
+            rgba = rgba.convertToFormat(QImage::Format_RGBA8888);
+
+        if (bgfx::isValid(m_hudLegendTex))
+        {
+            bgfx::destroy(m_hudLegendTex);
+            m_hudLegendTex = BGFX_INVALID_HANDLE;
+        }
+
+        m_hudLegendWidth  = rgba.width();
+        m_hudLegendHeight = rgba.height();
+        m_hudLegendHash   = nextHash;
+
+        const uint32_t byteSize = static_cast<uint32_t>(rgba.width() * rgba.height() * 4);
+        const bgfx::Memory* mem = bgfx::alloc(byteSize);
+        for (int y = 0; y < rgba.height(); ++y)
+        {
+            std::memcpy(mem->data + static_cast<std::size_t>(y * rgba.width() * 4),
+                        rgba.constScanLine(y),
+                        static_cast<std::size_t>(rgba.width() * 4));
+        }
+        m_hudLegendTex = bgfx::createTexture2D(
             static_cast<uint16_t>(rgba.width()),
             static_cast<uint16_t>(rgba.height()),
             false, 1,
@@ -611,9 +659,10 @@ namespace MxRender
         const bgfx::ViewId vEdges    = static_cast<bgfx::ViewId>(baseViewId + 1);
         const bgfx::ViewId vOitAccum = static_cast<bgfx::ViewId>(baseViewId + 2);
         const bgfx::ViewId vOitComp  = static_cast<bgfx::ViewId>(baseViewId + 3);
-        const bgfx::ViewId vGizmo    = static_cast<bgfx::ViewId>(baseViewId + 4);
-        const bgfx::ViewId vViewCube = static_cast<bgfx::ViewId>(baseViewId + 5);
-        const bgfx::ViewId vTriad    = static_cast<bgfx::ViewId>(baseViewId + 6);
+        const bgfx::ViewId vGizmo     = static_cast<bgfx::ViewId>(baseViewId + 4);
+        const bgfx::ViewId vViewCube  = static_cast<bgfx::ViewId>(baseViewId + 5);
+        const bgfx::ViewId vTriad     = static_cast<bgfx::ViewId>(baseViewId + 6);
+        const bgfx::ViewId vHudLegend = static_cast<bgfx::ViewId>(baseViewId + 7);
 
         // 1. 按当前 UiPalette 主题设定视口渐变天空色（1:1 还原 MxSim 清爽工程冰蓝渐变背景）
         float skyTop[4]    = {0.812f, 0.878f, 0.945f, 1.0f}; // #CFE0F1
@@ -655,12 +704,24 @@ namespace MxRender
         std::vector<MxGeo::RenderSolidVertex> femSolidTris;
         std::vector<MxGeo::RenderEdgeVertex>  femWireLines;
 
+        auto resolveNodeWorldMatrix = [&](uint32_t nodeId) -> QMatrix4x4 {
+            if (selection.postState && selection.postState->postAnimationActive)
+            {
+                auto it = selection.postState->postNodeWorldMatrices.find(nodeId);
+                if (it != selection.postState->postNodeWorldMatrices.end())
+                    return it->second;
+            }
+            return doc.effectiveWorldMatrix(nodeId, settings.explosionFactor);
+        };
+
         for (const MxGeo::AssemblyNode& n : doc.nodes())
         {
             if (n.isSubAssembly || n.protoId == 0 || !doc.isNodeEffectivelyVisible(n.nodeId))
                 continue;
+            if (selection.postState && selection.postState->hiddenRigidNodeIds.count(n.nodeId))
+                continue;
 
-            const QMatrix4x4 worldMtx = doc.effectiveWorldMatrix(n.nodeId, settings.explosionFactor);
+            const QMatrix4x4 worldMtx = resolveNodeWorldMatrix(n.nodeId);
             const QColor effColor     = doc.effectiveNodeColor(n.nodeId);
 
             // 若该享元原型已生成有限元网格且开启网格显示：走自研 CAE 网格渲染通道（支持质量云图与 3D 四面体锯齿整单元剖切！）
@@ -696,6 +757,19 @@ namespace MxRender
                 opaqueBatches[n.protoId].push_back(entry);
         }
 
+        // 前后处理大一统叠加：柔性体动态变形云图网格 + 三维多体运动副/伸缩螺旋弹簧/载荷矢量/空间轨迹线
+        if (selection.postState)
+        {
+            for (const auto& fb : selection.postState->deformedFlexBatches)
+            {
+                femSolidTris.insert(femSolidTris.end(), fb.solidTris.begin(), fb.solidTris.end());
+                if (selection.postState->showDeformedWireframe)
+                    femWireLines.insert(femWireLines.end(), fb.wireLines.begin(), fb.wireLines.end());
+            }
+            MxPostOverlayBuilder::buildMultibodySymbolPrimitives(
+                *selection.postState, femSolidTris, femWireLines);
+        }
+
         auto fillInstanceBuffer = [](const std::vector<InstanceEntry>& list, bgfx::InstanceDataBuffer& outIdb) -> uint32_t {
             const uint32_t avail = bgfx::getAvailInstanceDataBuffer(static_cast<uint32_t>(list.size()), kInstanceStride);
             if (avail == 0)
@@ -720,8 +794,9 @@ namespace MxRender
         bgfx::setViewMode(vOitAccum, bgfx::ViewMode::Sequential);
         bgfx::setViewMode(vOitComp,  bgfx::ViewMode::Sequential);
         bgfx::setViewMode(vGizmo,    bgfx::ViewMode::Sequential);
-        bgfx::setViewMode(vViewCube, bgfx::ViewMode::Sequential);
-        bgfx::setViewMode(vTriad,    bgfx::ViewMode::Sequential);
+        bgfx::setViewMode(vViewCube,  bgfx::ViewMode::Sequential);
+        bgfx::setViewMode(vTriad,     bgfx::ViewMode::Sequential);
+        bgfx::setViewMode(vHudLegend, bgfx::ViewMode::Sequential);
 
         // ================= View 0: 天空背景 + 基准网格 + 不透明实体与剖切封盖面 =================
         bgfx::setViewFrameBuffer(vOpaque, targets.targetFb);
@@ -880,7 +955,7 @@ namespace MxRender
                         return;
                 }
 
-                const QMatrix4x4 worldMtx = doc.effectiveWorldMatrix(n->nodeId, settings.explosionFactor);
+                const QMatrix4x4 worldMtx = resolveNodeWorldMatrix(n->nodeId);
                 const float baseWhite[4] = {1.0f, 1.0f, 1.0f, 0.88f};
                 const float camFlags[4]  = {eyePos.x(), eyePos.y(), eyePos.z(), 0.0f};
                 const float secStyle[4]  = {sectionOn, 0.42f, mixRatio, 0.55f};
@@ -1057,7 +1132,7 @@ namespace MxRender
                 if (r.numIndices == 0)
                     return;
 
-                const QMatrix4x4 worldMtx = doc.effectiveWorldMatrix(n->nodeId, settings.explosionFactor);
+                const QMatrix4x4 worldMtx = resolveNodeWorldMatrix(n->nodeId);
                 const float edgeP[4] = {0.0012f, 0.0f, 1.0f, 0.0f};
                 const float secS[4]  = {sectionOn, 0.42f, 0.0f, 0.35f};
                 bgfx::setTransform(worldMtx.constData());
@@ -1465,6 +1540,32 @@ namespace MxRender
                 bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
                              | BGFX_STATE_DEPTH_TEST_LEQUAL | BGFX_STATE_PT_LINES | BGFX_STATE_BLEND_ALPHA);
                 bgfx::submit(vTriad, m_progEdge);
+            }
+        }
+
+        // ================= View 7: 左上角前后处理统一科学色标图例与时间步/峰值热点 HUD =================
+        if (selection.postState && selection.postState->legendHud.visible && vpW > 280 && vpH > 260)
+        {
+            const bool isDark = (curTheme == MxFunctions::UiPalette::Theme::Dark);
+            syncHudLegendTexture(selection.postState->legendHud, isDark, vpH);
+            if (bgfx::isValid(m_hudLegendTex) && m_hudLegendWidth > 0 && m_hudLegendHeight > 0)
+            {
+                const int16_t hx = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(vpH * 0.016)), 10, 32));
+                const int16_t hy = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(vpH * 0.016)), 10, 32));
+                const uint16_t hw = static_cast<uint16_t>(std::min<int>(m_hudLegendWidth,  vpW - hx));
+                const uint16_t hh = static_cast<uint16_t>(std::min<int>(m_hudLegendHeight, vpH - hy));
+
+                bgfx::setViewFrameBuffer(vHudLegend, targets.targetFb);
+                bgfx::setViewRect(vHudLegend, hx, hy, hw, hh);
+                bgfx::setViewClear(vHudLegend, BGFX_CLEAR_NONE);
+
+                submitFullscreenQuad(m_screenQuadLayout);
+                const float hudParams[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+                bgfx::setTexture(0, m_sLogoTex, m_hudLegendTex);
+                bgfx::setUniform(m_uLogoParams, hudParams);
+                bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+                             | BGFX_STATE_BLEND_FUNC(BGFX_STATE_BLEND_SRC_ALPHA, BGFX_STATE_BLEND_INV_SRC_ALPHA));
+                bgfx::submit(vHudLegend, m_progHudLogo);
             }
         }
     }

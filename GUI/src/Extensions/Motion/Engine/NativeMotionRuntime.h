@@ -87,6 +87,7 @@ public:
     std::vector<motion::modal::MotionModalAssembly*> rigidInterfaceFlex;
     void configureControllers(const NativeMotionInput& input);
     void prepareStaticDescriptor(){DescriptorPrepareInject(*GetSystemDescriptor());}
+    void markAccelerationReadyForRecord(){initial_acceleration_status = InitialAccelerationStatus::READY;}
     void projectConstraintVelocity(motion::MotionState& position, motion::MotionStateDelta& velocity, double& time);
     void projectAcceptedPositions(bool timeAdjusted);
     void CustomEndOfStep() override;

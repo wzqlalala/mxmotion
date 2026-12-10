@@ -426,10 +426,15 @@ namespace MxUi
 
         MechMainWindow::FramelessWindowHelper::installFrameless(this);
 
-        // 初始化 bgfx Direct3D 11 全局设备与三维操纵器/自研网格共享状态绑定
+        // 初始化 bgfx Direct3D 11 全局设备与三维操纵器/自研网格/前后处理云图共享状态绑定
         MxRender::MxBgfxContext::instance().initialize();
         m_selectionState.transformGizmo  = &m_transformGizmo;
         m_selectionState.prototypeMeshes = &m_prototypeMeshes;
+        m_selectionState.postState       = &m_postRenderState;
+
+        // 注册插件兼容门面宿主全局引用（IRibbonHost + IPanelHost）
+        MechMainWindow::ribbonHostRef() = this;
+        MechCommon::panelHostRef()      = this;
 
         auto* gizmoShortcut = new QShortcut(QKeySequence(Qt::Key_W), this);
         connect(gizmoShortcut, &QShortcut::activated, this, [this] {
@@ -485,6 +490,42 @@ namespace MxUi
         statusBar()->addPermanentWidget(m_statusLogBtn);
         statusBar()->addPermanentWidget(m_statusUnitLbl);
 
+        // 挂载多体动力学与前后处理云图大一统工作台模块，并扫描加载外部 MxExt_*.dll 动态扩展插件
+        m_motionWorkbench = std::make_unique<MxMotionUi::MxMotionWorkbench>(this);
+        MxMotionUi::HostWorkspaceBindings wbHost;
+        wbHost.mainWindow          = this;
+        wbHost.assemblyDoc         = &m_document;
+        wbHost.prototypeMeshes     = &m_prototypeMeshes;
+        wbHost.undoStack           = &m_undoStack;
+        wbHost.primaryViewport     = m_primaryViewport;
+        wbHost.secondaryViewport   = m_secondaryViewport;
+        wbHost.postRenderState     = &m_postRenderState;
+        wbHost.dockManager         = m_dockManager;
+        wbHost.centralViewportDock = m_primaryViewportDock;
+        wbHost.appendLog           = [this](const QString& msg) { appendLog(msg); };
+        wbHost.requestTreeRefresh  = [this] { refreshAssemblyTree(); };
+        wbHost.setStatusBanner     = [this](const QString& msg) {
+            if (m_statusPickLbl) m_statusPickLbl->setText(msg);
+        };
+        m_motionWorkbench->bindHostWorkspace(wbHost);
+
+        MechCommon::registerWorkbenchModule(m_motionWorkbench.get());
+        MechCommon::registerModelStreamParticipant(m_motionWorkbench.get());
+        m_pluginSummary = MxPlugin::initializeAndQueryExtensions();
+        for (auto* mod : MechCommon::workbenchModules())
+        {
+            if (mod)
+                mod->onMainWindowCreated(this, this);
+        }
+        for (auto* page : m_ribbonPagesByName)
+        {
+            if (!page)
+                continue;
+            for (auto* grp : page->groups())
+                grp->updateLayout();
+            page->updateMenuGeometry();
+        }
+
         ThemeManager::registerDockThemeApplier([] {
             for (QWidget* w : QApplication::allWidgets())
             {
@@ -499,7 +540,161 @@ namespace MxUi
         loadPlanetaryShowcase();
     }
 
-    MxMainWindow::~MxMainWindow() = default;
+    MxMainWindow::~MxMainWindow()
+    {
+        if (MechMainWindow::ribbonHostRef() == this)
+            MechMainWindow::ribbonHostRef() = nullptr;
+        if (MechCommon::panelHostRef() == this)
+            MechCommon::panelHostRef() = nullptr;
+    }
+
+    // ==================== IRibbonHost & IPanelHost 插件门面实现 ====================
+    MechMainWindow::RibbonPage* MxMainWindow::createRibbonPage(const QString& name)
+    {
+        if (m_ribbonPagesByName.contains(name))
+            return m_ribbonPagesByName.value(name);
+        if (!m_ribbonStack || !m_ribbonTabBar)
+            return nullptr;
+
+        auto* page = new RibbonPage(m_ribbonStack);
+        m_ribbonPagesByName.insert(name, page);
+
+        // 将业务扩展页插入在右侧固定辅助页（“显示” | “选择”）之前，保持与原版 MxSim.Motion 一致的页签语序
+        int insertIdx = m_ribbonTabBar->count();
+        for (int i = 0; i < m_ribbonTabBar->count(); ++i)
+        {
+            if (m_ribbonTabBar->tabText(i) == QLatin1String("显示"))
+            {
+                insertIdx = i;
+                break;
+            }
+        }
+        m_ribbonStack->insertWidget(insertIdx, page);
+        m_ribbonTabBar->insertTab(insertIdx, name);
+
+        if (auto* myTabs = dynamic_cast<MyTabBar*>(m_ribbonTabBar))
+        {
+            myTabs->setResidentTabNames(tabTexts());
+            myTabs->setSeparatorGroup({QStringLiteral("显示")});
+        }
+        return page;
+    }
+
+    MechMainWindow::mGroupWidget* MxMainWindow::addGroup(QString menuName, QString txtGroupTitle)
+    {
+        RibbonPage* page = createRibbonPage(menuName);
+        return page ? addRibbonGroup(page, txtGroupTitle) : nullptr;
+    }
+
+    void MxMainWindow::setQToolButton(QToolButton* btn, QString name, QString image, QString describe,
+                                      Qt::ToolButtonStyle style)
+    {
+        if (!btn)
+            return;
+        const bool isLarge = (style == Qt::ToolButtonTextUnderIcon);
+        btn->setText(name);
+        btn->setToolTip(describe.isEmpty() ? name : describe);
+        btn->setAccessibleName(name);
+        btn->setToolButtonStyle(style);
+        btn->setObjectName(isLarge ? QStringLiteral("narrowButton") : QStringLiteral("wideButton"));
+        if (!image.isEmpty())
+            btn->setIcon(QIcon(image));
+        if (isLarge)
+        {
+            btn->setIconSize(QSize(UiMetrics::menuLargeIconSize(), UiMetrics::menuLargeIconSize()));
+            btn->setFixedHeight(UiMetrics::bigButtonHeight());
+            btn->setMinimumWidth(UiMetrics::menuFullMinWidth());
+        }
+        else
+        {
+            btn->setIconSize(QSize(UiMetrics::menuIconSize(), UiMetrics::menuIconSize()));
+            btn->setFixedHeight(UiMetrics::halfButtonHeight());
+        }
+        btn->setAutoRaise(true);
+    }
+
+    void MxMainWindow::switchToPage(const QString& name)
+    {
+        if (!m_ribbonTabBar)
+            return;
+        for (int i = 0; i < m_ribbonTabBar->count(); ++i)
+        {
+            if (m_ribbonTabBar->tabText(i) == name)
+            {
+                m_ribbonTabBar->setCurrentIndex(i);
+                return;
+            }
+        }
+    }
+
+    void MxMainWindow::installTooltip(QWidget* target, const QString& name, const QString& /*image*/,
+                                      const QString& describe, int /*msec*/)
+    {
+        if (target)
+            target->setToolTip(describe.isEmpty() ? name : describe);
+    }
+
+    QString MxMainWindow::currentTabText() const
+    {
+        if (!m_ribbonTabBar || m_ribbonTabBar->currentIndex() < 0)
+            return QString();
+        return m_ribbonTabBar->tabText(m_ribbonTabBar->currentIndex());
+    }
+
+    QStringList MxMainWindow::tabTexts() const
+    {
+        QStringList out;
+        if (!m_ribbonTabBar)
+            return out;
+        for (int i = 0; i < m_ribbonTabBar->count(); ++i)
+            out.push_back(m_ribbonTabBar->tabText(i));
+        return out;
+    }
+
+    void MxMainWindow::setMainWidget(QWidget* w)
+    {
+        if (!m_inspectorStack || !w)
+            return;
+        if (m_activeExtensionPanel && m_activeExtensionPanel != w)
+        {
+            m_inspectorStack->removeWidget(m_activeExtensionPanel);
+            m_activeExtensionPanel->deleteLater();
+            m_activeExtensionPanel = nullptr;
+        }
+        m_activeExtensionPanel = w;
+        if (m_inspectorStack->indexOf(w) < 0)
+            m_inspectorStack->addWidget(w);
+        m_inspectorStack->setCurrentWidget(w);
+        MechMainWindow::FoldWidget::applyThemeToAll();
+    }
+
+    QWidget* MxMainWindow::mainWidget() const
+    {
+        return m_inspectorStack ? m_inspectorStack->currentWidget() : nullptr;
+    }
+
+    void MxMainWindow::unEditInfoWindow()
+    {
+        MechCommon::notifyPanelUneditCallbacks(true);
+        if (m_inspectorStack && m_defaultInspectorWidget)
+            m_inspectorStack->setCurrentWidget(m_defaultInspectorWidget);
+        if (m_activeExtensionPanel)
+        {
+            if (m_inspectorStack)
+                m_inspectorStack->removeWidget(m_activeExtensionPanel);
+            m_activeExtensionPanel->deleteLater();
+            m_activeExtensionPanel = nullptr;
+        }
+    }
+
+    void MxMainWindow::activatePanelDock()
+    {
+        if (m_inspectorDock)
+        {
+            m_inspectorDock->toggleView(true);
+            m_inspectorDock->raise();
+        }
+    }
 
     bool MxMainWindow::nativeEvent(const QByteArray& eventType, void* message, long* result)
     {
@@ -534,6 +729,7 @@ namespace MxUi
         rows->addWidget(topRow);
 
         auto* stack = new QStackedWidget(ribbon);
+        m_ribbonStack = stack;
         stack->setObjectName(QStringLiteral("RibbonMenuStackeWidget"));
         stack->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Maximum);
         rows->addWidget(stack, 1);
@@ -555,22 +751,25 @@ namespace MxUi
         fileBtn->setText(QStringLiteral("文件"));
         fileBtn->setIcon(makeHamburgerMenuIcon(UiPalette::text()));
         auto* fileMenu = new mUiMenu(fileBtn);
+        m_mainFileMenu = fileMenu;
         fileMenu->addAction(resIcon(QStringLiteral("homepage/xinjian.png")), QStringLiteral("新建 / 重置标杆齿轮箱总成"), this, &MxMainWindow::loadPlanetaryShowcase);
-        fileMenu->addAction(resIcon(QStringLiteral("homepage/dakai.png")), QStringLiteral("导入几何模型 (STEP/IGES/BREP)..."), this, [this] {
+        m_fileImportSubMenu = fileMenu->addMenu(resIcon(QStringLiteral("homepage/daoru3x.png")), QStringLiteral("导入"));
+        m_fileExportSubMenu = fileMenu->addMenu(resIcon(QStringLiteral("homepage/daochu3x.png")), QStringLiteral("导出"));
+        m_fileImportSubMenu->addAction(resIcon(QStringLiteral("homepage/dakai.png")), QStringLiteral("几何模型 (STEP/IGES/BREP)..."), this, [this] {
             const QString path = QFileDialog::getOpenFileName(
                 this, QStringLiteral("导入几何或装配模型"), QString(),
                 QStringLiteral("CAD 模型 (*.step *.stp *.iges *.igs *.brep *.brp)"));
             if (!path.isEmpty())
                 importCadFile(path);
         });
-        fileMenu->addAction(resIcon(QStringLiteral("homepage/baocun.png")), QStringLiteral("导出 STEP 装配模型..."), this, [this] {
+        m_fileExportSubMenu->addAction(resIcon(QStringLiteral("homepage/baocun.png")), QStringLiteral("STEP 装配模型..."), this, [this] {
             const QString path = QFileDialog::getSaveFileName(
                 this, QStringLiteral("导出 STEP 装配模型"), QStringLiteral("assembly_export.step"),
                 QStringLiteral("STEP 装配文件 (*.step *.stp)"));
             if (!path.isEmpty())
                 exportStepFile(path, 0);
         });
-        fileMenu->addAction(resIcon(QStringLiteral("homepage/daochu3x.png")), QStringLiteral("导出有限元网格 (.inp)..."), this, [this] {
+        m_fileExportSubMenu->addAction(resIcon(QStringLiteral("Mesh/ti.png")), QStringLiteral("有限元网格 (.inp)..."), this, [this] {
             const QString p = QFileDialog::getSaveFileName(
                 this, QStringLiteral("导出有限元网格"), QStringLiteral("flexible_part_mesh.inp"),
                 QStringLiteral("FEA Input (*.inp)"));
@@ -642,7 +841,6 @@ namespace MxUi
             QStringLiteral("几何"),
             QStringLiteral("草图"),
             QStringLiteral("网格"),
-            QStringLiteral("装配与多体"),
             QStringLiteral("显示"),
             QStringLiteral("选择")
         };
@@ -654,6 +852,7 @@ namespace MxUi
         {
             auto* page = new RibbonPage(stack);
             pages.push_back(page);
+            m_ribbonPagesByName.insert(name, page);
             stack->addWidget(page);
             tabs->addTab(name);
         }
@@ -962,46 +1161,9 @@ namespace MxUi
             });
         }
 
-        // --- 页 4：装配与多体 ---
+        // --- 页 4：显示（多体与机电液完整业务页签由 IWorkbenchModule 插件架构自动按序插入在本页之前） ---
         {
-            mGroupWidget* gAsm = addRibbonGroup(pages[4], QStringLiteral("装配结构管理"));
-            addRibbonActionBtn(gAsm, QStringLiteral("新建子装配"), QStringLiteral("BrowserTree/moxing3x.png"), 0, 0, true, 2, [this] {
-                const uint32_t parentId = currentSelectedTreeNodeId() ? currentSelectedTreeNodeId() : m_document.rootNodeId();
-                const MxGeo::AssemblyNode* pn = m_document.node(parentId);
-                const uint32_t targetParent = (pn && pn->isSubAssembly) ? parentId : m_document.rootNodeId();
-                const uint32_t newId = m_document.createSubAssembly(targetParent, QStringLiteral("新建子装配"));
-                refreshAssemblyTree();
-                selectTreeNodeById(newId);
-            });
-            addRibbonActionBtn(gAsm, QStringLiteral("隔离显示"), QStringLiteral("BrowserTree/xianshibujian.png"), 0, 1, false, 1, [this] {
-                const uint32_t nid = currentSelectedTreeNodeId();
-                if (nid != 0)
-                {
-                    m_document.isolateSubtree(nid);
-                    refreshAssemblyTree();
-                    MxRender::MxBgfxContext::instance().requestFrame();
-                }
-            });
-            addRibbonActionBtn(gAsm, QStringLiteral("显示全部"), QStringLiteral("BrowserTree/xianshiquanbu.png"), 1, 1, false, 1, [this] {
-                m_document.showAllNodes();
-                refreshAssemblyTree();
-                MxRender::MxBgfxContext::instance().requestFrame();
-            });
-            addRibbonActionBtn(gAsm, QStringLiteral("爆炸视图"), QStringLiteral("post/baozhashitu.png"), 0, 2, false, 1, [this] { setExplosionPercent(55); });
-            addRibbonActionBtn(gAsm, QStringLiteral("装配复原"), QStringLiteral("homepage/chongzhibuju3x.png"), 1, 2, false, 1, [this] { setExplosionPercent(0); });
-
-            mGroupWidget* gMb = addRibbonGroup(pages[4], QStringLiteral("多体动力学接口"));
-            addRibbonActionBtn(gMb, QStringLiteral("合成运动体惯量"), QStringLiteral("Motion/bodyBatch.png"), 0, 0, true, 2, [this] {
-                synthesizeRigidBodyForSelectedNode();
-            });
-            addRibbonActionBtn(gMb, QStringLiteral("识别同轴运动副"), QStringLiteral("Motion/joint_revolute.svg"), 0, 1, true, 2, [this] {
-                runCoaxialJointAutoScan();
-            });
-        }
-
-        // --- 页 5：显示 ---
-        {
-            mGroupWidget* gMode = addRibbonGroup(pages[5], QStringLiteral("模型样式"));
+            mGroupWidget* gMode = addRibbonGroup(pages[4], QStringLiteral("模型样式"));
             addRibbonActionBtn(gMode, QStringLiteral("着色带边"), QStringLiteral("CenterMainWindow/wanggemoxing.png"), 0, 0, true, 2, [this] {
                 if (m_activeViewport) m_activeViewport->renderSettings().displayMode = MxRender::DisplayMode::ShadedWithEdges;
                 MxRender::MxBgfxContext::instance().requestFrame();
@@ -1019,7 +1181,7 @@ namespace MxUi
                 MxRender::MxBgfxContext::instance().requestFrame();
             });
 
-            mGroupWidget* gSec = addRibbonGroup(pages[5], QStringLiteral("视口与辅助显示"));
+            mGroupWidget* gSec = addRibbonGroup(pages[4], QStringLiteral("视口与辅助显示"));
             addRibbonActionBtn(gSec, QStringLiteral("实时剖面"), QStringLiteral("homepage/poumian3x.png"), 0, 0, true, 2, [this] {
                 if (m_activeViewport)
                     setSectionEnabled(!m_activeViewport->renderSettings().sectionEnabled);
@@ -1039,14 +1201,14 @@ namespace MxUi
             addRibbonActionBtn(gSec, QStringLiteral("双视口对照"), QStringLiteral("CenterMainWindow/2@纵分.svg"), 1, 2, false, 1, [this] { setDualViewportVisible(true); });
         }
 
-        // --- 页 6：选择 ---
+        // --- 页 5：选择 ---
         {
             auto setFilterAll = [this](MxRender::PickFilterMode mode, const QString& label) {
                 if (m_primaryViewport)   m_primaryViewport->setPickFilterMode(mode);
                 if (m_secondaryViewport) m_secondaryViewport->setPickFilterMode(mode);
                 m_statusPickLbl->setText(QStringLiteral("拾取过滤：%1").arg(label));
             };
-            mGroupWidget* gPick = addRibbonGroup(pages[6], QStringLiteral("拓扑拾取过滤"));
+            mGroupWidget* gPick = addRibbonGroup(pages[5], QStringLiteral("拓扑拾取过滤"));
             addRibbonActionBtn(gPick, QStringLiteral("智能拾取"), QStringLiteral("CenterMainWindow/zhinengxuanze3x.png"), 0, 0, true, 2, [setFilterAll] {
                 setFilterAll(MxRender::PickFilterMode::SmartAll, QStringLiteral("智能拾取 (顶点 > 边 > 面)"));
             });
@@ -1063,7 +1225,7 @@ namespace MxUi
                 setFilterAll(MxRender::PickFilterMode::PartOnly, QStringLiteral("拾取整个部件"));
             });
 
-            mGroupWidget* gSmart = addRibbonGroup(pages[6], QStringLiteral("特征扩展"));
+            mGroupWidget* gSmart = addRibbonGroup(pages[5], QStringLiteral("特征扩展"));
             addRibbonActionBtn(gSmart, QStringLiteral("同径孔阵列"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 0, true, 2, [this] {
                 expandCoplanarHoleArraySelection();
             });
@@ -1130,7 +1292,12 @@ namespace MxUi
 
         // 4. 左侧两列停靠拓扑（严格按先内列 [参数 300px]、再外列 [视图|模型 240px] 停靠，确保两级 ADS 分割器宽度精准生效）
         m_inspectorDock = new ads::CDockWidget(QStringLiteral("参数"));
-        m_inspectorDock->setWidget(buildPropertyInspectorPanel());
+        m_inspectorStack = new QStackedWidget(this);
+        m_inspectorStack->setMinimumWidth(180);
+        m_inspectorStack->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+        m_defaultInspectorWidget = buildPropertyInspectorPanel();
+        m_inspectorStack->addWidget(m_defaultInspectorWidget);
+        m_inspectorDock->setWidget(m_inspectorStack, ads::CDockWidget::ForceNoScrollArea);
         m_inspectorDock->setFeature(ads::CDockWidget::DockWidgetClosable, false);
         ads::CDockAreaWidget* paramArea = m_dockManager->addDockWidget(ads::LeftDockWidgetArea, m_inspectorDock);
 
@@ -1145,9 +1312,9 @@ namespace MxUi
         m_dockManager->addDockWidgetTabToArea(m_treeDock, leftBrowserArea);
         leftBrowserArea->setCurrentDockWidget(m_treeDock);
 
-        // 精确设定双级分割比例：外侧 [视图|模型] 240px | 内侧 [参数] 300px | 右侧三维主视口 ~1120px
-        m_dockManager->setSplitterSizes(paramArea, {300, 1120});
-        m_dockManager->setSplitterSizes(leftBrowserArea, {240, 1420});
+        // 精确设定双级分割比例：外侧 [视图|模型] 245px | 内侧 [参数] 335px | 右侧三维主视口 ~1120px
+        m_dockManager->setSplitterSizes(paramArea, {335, 1120});
+        m_dockManager->setSplitterSizes(leftBrowserArea, {245, 1455});
         updateViewportDockChrome();
 
         connect(m_dockManager, &ads::CDockManager::focusedDockWidgetChanged, this, [this] {
@@ -1180,7 +1347,15 @@ namespace MxUi
             });
             connect(vp, &MxRender::MxBgfxViewport::selectionChanged, this, [this] {
                 if (!m_selectionState.selectedHits.empty())
+                {
+                    if (m_motionWorkbench &&
+                        m_motionWorkbench->onViewportPickForActivePanel(m_selectionState.selectedHits.back()))
+                    {
+                        MxRender::MxBgfxContext::instance().requestFrame();
+                        return;
+                    }
                     selectTreeNodeById(m_selectionState.selectedHits.back().instanceNodeId);
+                }
                 syncTransformGizmoToSelection();
                 refreshPropertyAndSemanticPanels();
             });
@@ -1518,11 +1693,18 @@ namespace MxUi
         m_assemblyTree->setItemDelegate(treeDelegate);
         lay->addWidget(m_assemblyTree, 1);
 
-        // 点击树节点联动三维视口部件高亮、草图激活与右侧参数面板
+        // 点击树节点联动三维视口部件高亮、草图激活、多体实体参数面板与右侧几何属性栏
         connect(m_assemblyTree, &QTreeWidget::currentItemChanged, this,
                 [this](QTreeWidgetItem* current, QTreeWidgetItem*) {
             if (m_syncingTree || !current)
                 return;
+
+            if (m_motionWorkbench && m_motionWorkbench->handleMotionTreeItemClicked(current))
+                return;
+
+            // 切回普通几何/草图/网格节点时复位扩展面板，显示标准属性面板
+            if (m_activeExtensionPanel)
+                unEditInfoWindow();
 
             const QVariant skVar = current->data(0, kTreeSketchIdxRole);
             if (skVar.isValid())
@@ -1561,10 +1743,15 @@ namespace MxUi
         // 装配树右键菜单（使用 MxSim 标准自绘 mUiMenu）
         connect(m_assemblyTree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
             QTreeWidgetItem* item = m_assemblyTree->itemAt(pos);
+            mUiMenu menu(this);
+            if (item && m_motionWorkbench && m_motionWorkbench->buildMotionTreeContextMenu(item, &menu))
+            {
+                ThemeManager::applyMenuStyle(&menu);
+                menu.exec(m_assemblyTree->viewport()->mapToGlobal(pos));
+                return;
+            }
             const uint32_t nodeId = item ? item->data(0, kTreeNodeIdRole).toUInt() : m_document.rootNodeId();
             const MxGeo::AssemblyNode* n = m_document.node(nodeId);
-
-            mUiMenu menu(this);
             if (n)
             {
                 menu.addAction(resIcon(n->visible ? QStringLiteral("mSectionWindow/biyan@3x.png")
@@ -2057,6 +2244,11 @@ namespace MxUi
         m_transformGizmo.setEnabled(false);
         m_transformGizmo.clearTargetNode();
         m_undoStack.clear();
+        m_postRenderState.clearPostResults();
+        if (m_motionWorkbench)
+            m_motionWorkbench->clearModel(1);
+        if (m_activeExtensionPanel)
+            unEditInfoWindow();
 
         m_document.buildPlanetaryGearboxShowcase();
         MxRender::MxBgfxContext::instance().syncDocumentGpuCache(m_document);
@@ -2171,8 +2363,8 @@ namespace MxUi
             "  background:transparent; border:none; border-radius:3px; padding:2px; }"
             "ads--CTitleBarButton:hover, ads--CDockAreaTitleBar QAbstractButton:hover, ads--CDockWidgetTab QAbstractButton:hover {"
             "  background:%7; }"
-            "ads--CDockWidgetTab { background:%1; height:%3px; padding:0 10px; border:none; border-right:1px solid %2; }"
-            "ads--CDockWidgetTab QLabel { font-family:'%8'; color:%4; font-size:%5px; font-weight:400; background:transparent; border:none; }"
+            "ads--CDockWidgetTab { background:%1; height:%3px; padding:0; border:none; border-right:1px solid %2; }"
+            "ads--CDockWidgetTab ads--CElidingLabel, ads--CDockWidgetTab QLabel { font-family:'%8'; color:%4; font-size:%5px; font-weight:400; background:transparent; border:none; }"
             "ads--CDockWidgetTab[activeTab=\"true\"] { background:%6; border-bottom:1px solid %6; }"
             "ads--CDockWidgetTab[activeTab=\"true\"]:hover { background:%6; }"
             "ads--CDockWidgetTab[activeTab=\"false\"] { background:%1; }"
@@ -2190,10 +2382,11 @@ namespace MxUi
             "QTableWidget::item:selected { background:%10; color:%11; }"
             "QHeaderView::section { background:%1; color:%4; border:none; border-bottom:1px solid %2; border-right:1px solid %2; padding:4px; }"
             "QLabel, QCheckBox { color:%4; background:transparent; font-family:'%8'; font-size:%5px; }"
-            "QLineEdit, QComboBox, QDoubleSpinBox { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:1px 6px; font-family:'%8'; font-size:%5px; }"
-            "QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus { border:1px solid %9; }"
-            "QPushButton#mxActionBtn, QPushButton#mxSwatchBtn { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:2px 8px; font-family:'%8'; font-size:%5px; }"
-            "QPushButton#mxActionBtn:hover, QPushButton#mxSwatchBtn:hover { background:%7; border-color:%9; }"
+            "QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:1px 6px; font-family:'%8'; font-size:%5px; }"
+            "QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QSpinBox:focus { border:1px solid %9; }"
+            "QPushButton, QPushButton#mxActionBtn, QPushButton#mxSwatchBtn { background:%6; color:%4; border:1px solid %2; border-radius:4px; padding:2px 8px; min-width:30px; font-family:'%8'; font-size:%5px; }"
+            "QPushButton:hover, QPushButton#mxActionBtn:hover, QPushButton#mxSwatchBtn:hover { background:%7; border-color:%9; }"
+            "QPushButton:checked { background:%10; color:%9; border-color:%9; font-weight:600; }"
             "QPushButton#mxPickPillBtn { background:%10; color:%9; border:1px solid %9; border-radius:4px; padding:2px 8px; text-align:left; font-family:'%8'; font-size:%5px; }"
             "QPushButton#mxPickPillBtn:hover { background:%7; }"
             "QScrollBar:vertical { background:transparent; width:6px; margin:2px 0; border:none; }"
@@ -2480,24 +2673,13 @@ namespace MxUi
             meshFolder->setExpanded(!m_prototypeMeshes.empty());
         }
 
-        // 分类 4：运动副
+        // 分类 4：多体动力学、机电液系统与求解结果完整子树（由 MxMotionWorkbench 统一贡献）
         if (filterType == 0 || filterType == 4)
         {
-            auto* jointFolder = new QTreeWidgetItem(rootItem);
-            jointFolder->setText(0, QStringLiteral("运动副"));
-            jointFolder->setIcon(0, resIcon(QStringLiteral("BrowserTree/lianjie3x.png")));
-
-            for (std::size_t ji = 0; ji < m_cachedJointCandidates.size(); ++ji)
+            if (m_motionWorkbench)
             {
-                const auto& jc = m_cachedJointCandidates[ji];
-                const QString jTitle = QStringLiteral("%1-%2").arg(jc.suggestedType).arg(ji + 1);
-                if (!filter.isEmpty() && !jTitle.contains(filter, Qt::CaseInsensitive))
-                    continue;
-                auto* jItem = new QTreeWidgetItem(jointFolder);
-                jItem->setText(0, jTitle);
-                jItem->setIcon(0, resIcon(QStringLiteral("Motion/joint_revolute.svg")));
+                m_motionWorkbench->populateMotionTreeNodes(rootItem, filter);
             }
-            jointFolder->setExpanded(false);
         }
 
         rootItem->setExpanded(true);

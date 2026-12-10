@@ -1,6 +1,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "RigidMotion.h"
+#include "motion/core/Matrix.h"
 
 #include <Eigen/Eigenvalues>
 #include <Eigen/Geometry>
