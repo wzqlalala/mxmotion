@@ -1,0 +1,58 @@
+#include "RenderBgfx/MxBgfxContext.h"
+#include "UiShell/MxMainWindow.h"
+#include "M0SmokeRunner.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QResource>
+#include <QTimer>
+
+int main(int argc, char* argv[])
+{
+    QCoreApplication::setAttribute(Qt::AA_EnableHighDpiScaling, true);
+    QCoreApplication::setAttribute(Qt::AA_UseHighDpiPixmaps, true);
+
+    QApplication app(argc, argv);
+    app.setOrganizationName(QStringLiteral("MxSim"));
+    app.setApplicationName(QStringLiteral("MxStudioNext"));
+
+    // 动态挂载编译为二进制的 mMainWidgets.rcc 大型图标/QSS 资源包（避免巨型 qrc 拖慢 C++ 编译）
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QString rccPath = QDir(appDir).filePath(QStringLiteral("mMainWidgets.rcc"));
+    if (QFileInfo::exists(rccPath))
+        QResource::registerResource(rccPath);
+
+    QString smokeOutDir;
+    const QStringList args = QCoreApplication::arguments();
+    for (int i = 1; i < args.size(); ++i)
+    {
+        if (args[i] == QStringLiteral("--m0-smoke"))
+        {
+            smokeOutDir = (i + 1 < args.size())
+                ? args[i + 1]
+                : QDir(appDir).filePath(QStringLiteral("m0_smoke_out"));
+            break;
+        }
+    }
+
+    MxUi::MxMainWindow mainWin;
+    mainWin.show();
+
+    int exitCode = 0;
+    if (!smokeOutDir.isEmpty())
+    {
+        QTimer::singleShot(120, &mainWin, [&mainWin, &app, smokeOutDir, &exitCode] {
+            exitCode = MxTests::runM0SmokeSuite(mainWin, smokeOutDir);
+            MxRender::MxBgfxContext::instance().shutdown();
+            app.exit(exitCode);
+        });
+        const int rc = app.exec();
+        return (exitCode != 0) ? exitCode : rc;
+    }
+
+    const int rc = app.exec();
+    MxRender::MxBgfxContext::instance().shutdown();
+    return rc;
+}
