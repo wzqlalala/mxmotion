@@ -1517,9 +1517,10 @@ namespace MxMotionExt
                         auto* r = MotionModelStore::instance().findRecord(modelID);
                         if (!md || !r)
                             return;
-                        const bool poseFixed = restoreCadAssemblyTransforms(md, *r);
+                        bool partTableChanged = false;
+                        const bool poseFixed = restoreCadAssemblyTransforms(md, *r, &partTableChanged);
                         const bool rebound = reconcileAssemblyPartBindings(md, *r);
-                        if (poseFixed)
+                        if (poseFixed || partTableChanged)
                         {
                             if (auto* vmm = MechPreData::mViewportModelManager::getInstance())
                             {
@@ -1527,7 +1528,7 @@ namespace MxMotionExt
                                     vm->updateAllModelOperate();
                             }
                         }
-                        if (poseFixed || rebound)
+                        if (poseFixed || partTableChanged || rebound)
                             queueSubtreeRefresh();
                     });
                 }

@@ -4640,6 +4640,134 @@ namespace MxMotionExt
         std::function<void(bool)> setHideDisabledCallback)
     {
         const QStringList args = QCoreApplication::arguments();
+        const int verifyMxcaeFlexIdx = args.indexOf(QStringLiteral("--verify-mxcae-flex"));
+        if (verifyMxcaeFlexIdx >= 0 && verifyMxcaeFlexIdx + 1 < args.size())
+        {
+            const QString mxcaePath = QFileInfo(args[verifyMxcaeFlexIdx + 1]).absoluteFilePath();
+            qApp->setProperty("mxmotion_silent_ui", true);
+            QTimer::singleShot(300, mainWindow, [mainWindow, mxcaePath]() {
+                if (mainWindow)
+                {
+                    mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
+                    mainWindow->resize(1440, 900);
+                    mainWindow->showNormal();
+                    mainWindow->lower();
+                    pumpEventsMs(250);
+                }
+
+                auto* ioMgr = MechIOFile::mIOFileManager::getInstance();
+                auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                    ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree() : nullptr;
+                auto* hub = MotionPanelHub::instance();
+
+                auto loadAndInspect = [&](const QString& targetMxcae, const QString& tag,
+                                          int& outPartCount, int& outGnPartCount, int& outFlexNodes,
+                                          int& outFlexTets, bool& outPreviewOk, int& outBoundPid,
+                                          int& outInternalPartId) -> bool {
+                    outPartCount = 0; outGnPartCount = 0; outFlexNodes = 0; outFlexTets = 0;
+                    outPreviewOk = false; outBoundPid = -1; outInternalPartId = -1;
+                    if (!ioMgr || !treeView)
+                        return false;
+                    // 复刻用户步骤：新建一个模型并在新模型中打开 .mxcae
+                    QMetaObject::invokeMethod(treeView, "newModelBrowserTree", Qt::DirectConnection);
+                    pumpEventsMs(120);
+                    treeView->clearCurrentModelData();
+                    pumpEventsMs(120);
+                    {
+                        QEventLoop rLoop;
+                        QMetaObject::Connection rConn = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::readMxcaeFinishedSig, &rLoop, &QEventLoop::quit);
+                        ioMgr->readMxcaeFile(targetMxcae);
+                        QTimer::singleShot(60000, &rLoop, &QEventLoop::quit);
+                        rLoop.exec();
+                        QObject::disconnect(rConn);
+                    }
+                    pumpEventsMs(400);
+
+                    auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md = vm ? vm->getModelData() : nullptr;
+                    if (!md || !md->getMeshData())
+                        return false;
+                    auto* meshData = md->getMeshData();
+                    outPartCount = static_cast<int>(meshData->getAllPartIds().size());
+                    if (md->getGeoManager() && md->getGeoManager()->getGeoPartMgr())
+                        outGnPartCount = md->getGeoManager()->getGeoPartMgr()->getPartSize();
+
+                    auto& rec = mxMotionRecord(md);
+                    const auto afIds = rec.autoFlexes.getAllIDs();
+                    if (afIds.empty())
+                        return false;
+                    const int afId = afIds.front();
+                    const int bodyId = MechMainWindow::mMotionRefMap::get(
+                        MxFunctions::Physical_MotionAutoFlex, afId, MxFunctions::Physical_MotionBody);
+                    std::set<int> partIds = rec.relationMap.getSet(
+                        MxFunctions::Physical_MotionBody, bodyId, MxFunctions::Physical_Part, MxFunctions::MapRelation_None);
+                    if (!partIds.empty())
+                    {
+                        outBoundPid = *partIds.begin();
+                        if (mPartData* pd = meshData->getPartData(outBoundPid))
+                            outInternalPartId = static_cast<int>(pd->getPartID());
+                    }
+
+                    std::vector<double> coords;
+                    std::vector<int> tets;
+                    std::map<int, int> g2l;
+                    const bool hasTet = mMotionFlexBridge::collectExistingPartTetraMesh(md, partIds, coords, tets, g2l);
+                    outFlexNodes = static_cast<int>(coords.size() / 3);
+                    outFlexTets = static_cast<int>(tets.size() / 4);
+
+                    if (hub)
+                    {
+                        hub->openEditAutoFlex(afId);
+                        pumpEventsMs(150);
+                    }
+                    outPreviewOk = mMotionFlexBridge::previewFlexBodyMesh(md, bodyId, QStringLiteral("__flex_preview__"));
+                    std::cout << QStringLiteral("[VERIFY-MXCAE-FLEX][%1] parts=%2 gnParts=%3 afId=%4 bodyId=%5 boundPid=%6 internalPartId=%7 hasTet=%8 nodes=%9 tets=%10 previewOk=%11")
+                                     .arg(tag).arg(outPartCount).arg(outGnPartCount).arg(afId).arg(bodyId)
+                                     .arg(outBoundPid).arg(outInternalPartId).arg(hasTet ? 1 : 0)
+                                     .arg(outFlexNodes).arg(outFlexTets).arg(outPreviewOk ? 1 : 0)
+                                     .toUtf8().constData() << std::endl;
+                    return hasTet && outFlexNodes > 0 && outFlexTets > 0 && outPreviewOk
+                        && outBoundPid > 0 && outInternalPartId == outBoundPid
+                        && outPartCount == outGnPartCount;
+                };
+
+                int p1 = 0, g1 = 0, n1 = 0, t1 = 0, bp1 = -1, ip1 = -1;
+                bool pv1 = false;
+                const bool ok1 = loadAndInspect(mxcaePath, QStringLiteral("open_orig"), p1, g1, n1, t1, pv1, bp1, ip1);
+
+                // 二次保存至临时目录再新建模型重开，验证迁移后的内部 _partID 与网格持久化完全闭环
+                bool ok2 = false;
+                if (ok1)
+                {
+                    const QString tmpDir = QDir::temp().filePath(QStringLiteral("mxmotion_verify_mxcae_flex"));
+                    QDir().mkpath(tmpDir);
+                    const QString resavePath = QDir(tmpDir).filePath(QStringLiteral("resaved_flex.mxcae"));
+                    if (auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel())
+                        vm->setMxcaePath(resavePath);
+                    {
+                        QEventLoop wLoop;
+                        QMetaObject::Connection wConn = QObject::connect(
+                            ioMgr, &MechIOFile::mIOFileManager::writeMxcaeFinishedSig, &wLoop, &QEventLoop::quit);
+                        ioMgr->writeMxcaeFile(resavePath);
+                        QTimer::singleShot(60000, &wLoop, &QEventLoop::quit);
+                        wLoop.exec();
+                        QObject::disconnect(wConn);
+                    }
+                    pumpEventsMs(200);
+                    int p2 = 0, g2 = 0, n2 = 0, t2 = 0, bp2 = -1, ip2 = -1;
+                    bool pv2 = false;
+                    ok2 = loadAndInspect(resavePath, QStringLiteral("reopen_resaved"), p2, g2, n2, t2, pv2, bp2, ip2)
+                        && (n2 == n1) && (t2 == t1);
+                    QDir(tmpDir).removeRecursively();
+                }
+
+                std::cout << QStringLiteral("[VERIFY-MXCAE-FLEX][RESULT] ok1=%1 ok2=%2").arg(ok1 ? 1 : 0).arg(ok2 ? 1 : 0).toUtf8().constData() << std::endl;
+                std::_Exit((ok1 && ok2) ? 0 : 1);
+            });
+            return;
+        }
+
         const int asyncIdx = args.indexOf(QStringLiteral("--verify-async-import"));
         if (asyncIdx >= 0 && asyncIdx + 2 < args.size())
         {

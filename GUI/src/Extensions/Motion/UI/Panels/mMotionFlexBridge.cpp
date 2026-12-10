@@ -862,12 +862,19 @@ void invalidateFlexPreviewCache(int modelId, int bodyId)
     s_uploadedPreviewSig = PreviewUploadSig{};
     if (modelId < 0) {
         s_autoFlexSurfaceCache.clear();
+        s_lastMeshedElemSize.clear();
         return;
     }
     if (bodyId < 0) {
         for (auto it = s_autoFlexSurfaceCache.begin(); it != s_autoFlexSurfaceCache.end(); ) {
             if (it->first.first == modelId)
                 it = s_autoFlexSurfaceCache.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = s_lastMeshedElemSize.begin(); it != s_lastMeshedElemSize.end(); ) {
+            if (it->first.first == modelId)
+                it = s_lastMeshedElemSize.erase(it);
             else
                 ++it;
         }

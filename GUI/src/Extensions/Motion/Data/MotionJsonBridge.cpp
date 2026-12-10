@@ -2,6 +2,10 @@
 #include "mIMotionJsonFile.h"
 #include "mOMotionJsonFile.h"
 #include "mMeshData.h"
+#include "mGlobalVarible.h"
+#include "mMeshDataInStream.h"
+#include "mMeshDataOutStream.h"
+#include "mMotionFlexBridge.h"
 #include "mGeoManager.h"
 #include "mGeoPartManager.h"
 #include "mGeoNeutralDataManager.h"
@@ -16,6 +20,8 @@
 #include "mMotionThreePointForce.h"
 #include "mMotionThreePointTorque.h"
 
+#include <QBuffer>
+#include <QDataStream>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -2170,78 +2176,49 @@ namespace MxMotionExt
         if (allGnParts.isEmpty())
             return false;
 
-        // 1) 对齐 mMeshData::_partdata 与 mGeoPartManager：
-        //    当原 STEP 含顶层空装配容器（如 partId=1 IndustrialAssembly，叶部件为 2..9）时，
-        //    .mxcae 反序列化先读入 _meshData(2..9)，再由 loadEngineGeometrySection 导入扁平叶部件，
-        //    可能导致无 GN_Part 的空壳残留条目或编号错位名。清理无单元且不在 PartManager 中的纯几何残留，并同步真实名称与颜色。
+        // 收集当前几何叶子部件（同时在重排前还原被导入器追加 _1/_2 后缀的部件名）
+        static const QRegularExpression kAutoSuffixRe(QStringLiteral("^(.+)_(\\d+)$"));
         if (meshData) {
-            struct SavedPartVisual {
-                QColor partColor;
-                QColor innerColor;
-                ushort alpha = 255;
-                bool geoMask = false;
-            };
-            QHash<QString, SavedPartVisual> visualByName;
-            QSet<QString> removedStaleNames;
-            std::set<int> staleIds;
-            for (auto it = meshData->_partdata.begin(); it != meshData->_partdata.end(); ++it) {
-                mPartData* pd = it.value();
-                if (!pd)
-                    continue;
-                const QString nm = pd->getPartName().trimmed();
-                if (!nm.isEmpty() && !visualByName.contains(nm)) {
-                    visualByName.insert(nm, {pd->getPartColor(), pd->getPartInnerColor(), pd->getPartAlpha(), pd->getGeoPartMask()});
-                }
-                if (!partMgr->containsPart(it.key())
-                    && pd->_parteledata.currentelenum == 0
-                    && pd->_partfacedata.currentelenum == 0
-                    && pd->_partedgedata.nodesurfaceids.empty()) {
-                    staleIds.insert(it.key());
-                    if (!nm.isEmpty())
-                        removedStaleNames.insert(nm);
+            QSet<QString> staleOldNames;
+            for (auto it = meshData->_partdata.constBegin(); it != meshData->_partdata.constEnd(); ++it) {
+                if (mPartData* pd = it.value()) {
+                    if (!partMgr->containsPart(it.key())) {
+                        const QString nm = pd->getPartName().trimmed();
+                        if (!nm.isEmpty())
+                            staleOldNames.insert(nm);
+                    }
                 }
             }
-            if (!staleIds.empty()) {
-                for (int sid : staleIds) {
-                    if (mPartData* stale = meshData->_partdata.take(sid))
-                        delete stale;
+            if (!staleOldNames.isEmpty()) {
+                QSet<QString> existingGnExactNames;
+                for (int pid : allGnParts) {
+                    if (const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid)) {
+                        if (gnPart->getShape() > 0) {
+                            const QString nm = gnPart->metadata().name().trimmed();
+                            if (!nm.isEmpty())
+                                existingGnExactNames.insert(nm);
+                        }
+                    }
                 }
-                if (outPartTableChanged)
-                    *outPartTableChanged = true;
-
-                static const QRegularExpression kAutoSuffixRe(QStringLiteral("^(.+)_(\\d+)$"));
                 for (int pid : allGnParts) {
                     const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
                     if (!gnPart || gnPart->getShape() <= 0)
                         continue;
-                    QString gnName = gnPart->metadata().name().trimmed();
-                    if (gnName.isEmpty())
-                        continue;
+                    const QString gnName = gnPart->metadata().name().trimmed();
                     const QRegularExpressionMatch sm = kAutoSuffixRe.match(gnName);
                     if (sm.hasMatch()) {
                         const QString baseCandidate = sm.captured(1).trimmed();
-                        if (removedStaleNames.contains(baseCandidate) && partMgr->renamePartById(pid, baseCandidate))
-                            gnName = baseCandidate;
-                    }
-                    mPartData* pd = meshData->getPartData(pid);
-                    if (!pd) {
-                        pd = new mPartData(gnName, static_cast<uint64_t>(pid), 1);
-                        meshData->_partdata.insert(pid, pd);
-                    } else if (pd->getPartName().trimmed() != gnName) {
-                        pd->setPartName(gnName);
-                    }
-                    if (visualByName.contains(gnName)) {
-                        const auto& vis = visualByName[gnName];
-                        pd->setPartColor(vis.partColor);
-                        pd->setPartInnerColor(vis.innerColor);
-                        pd->setPartAlpha(vis.alpha);
-                        pd->setGeoPartMask(vis.geoMask);
+                        if (staleOldNames.contains(baseCandidate)
+                            && !existingGnExactNames.contains(baseCandidate)
+                            && partMgr->renamePartById(pid, baseCandidate)) {
+                            existingGnExactNames.insert(baseCandidate);
+                        }
                     }
                 }
             }
         }
 
-        // 收集当前几何叶子部件（保持与 .mxcae 几何段一致的导入次序）
+        // 1) 收集当前几何叶子部件（保持与 .mxcae 几何段一致的导入次序）
         struct LiveLeafPart {
             int pid = 0;
             int occIndex = 0;
@@ -2286,180 +2263,547 @@ namespace MxMotionExt
             lp.baseLeafNorm = stripDupSuffix(lp.leafNorm);
             liveLeaves.append(lp);
         }
-        if (liveLeaves.isEmpty())
-            return false;
 
-        QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
-        QJsonArray xfArr = motionData.value(QStringLiteral("cadPartWorldTransforms")).toArray();
-
-        // 2) 兼容历史已保存的 .mxcae（尚未写入 cadPartWorldTransforms）：从引用的源 STEP 装配关系极速提取世界变换矩阵
-        if (xfArr.isEmpty()) {
-            QString stepPath = MotionModelStore::resolveSourceCadPath(rec).trimmed();
-            if (stepPath.isEmpty()) {
-                const QJsonObject gx = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
-                const QString hint = gx.value(QStringLiteral("sourceCadHint")).toString().trimmed();
-                const QString relStep = gx.value(QStringLiteral("stepFile")).toString().trimmed();
-                const QString projDir = !rec.lastProjectOrJsonPath.trimmed().isEmpty()
-                    ? QFileInfo(rec.lastProjectOrJsonPath).absolutePath()
-                    : rec.extDoc.baseDirectory;
-                if (!relStep.isEmpty() && !projDir.isEmpty()) {
-                    const QString cand = QDir(projDir).filePath(relStep);
-                    if (QFileInfo::exists(cand))
-                        stepPath = QFileInfo(cand).absoluteFilePath();
-                }
-                if (stepPath.isEmpty() && !hint.isEmpty() && QFileInfo::exists(hint))
-                    stepPath = QFileInfo(hint).absoluteFilePath();
-            }
-            if (!stepPath.isEmpty()
-                && (stepPath.endsWith(QStringLiteral(".step"), Qt::CaseInsensitive)
-                    || stepPath.endsWith(QStringLiteral(".stp"), Qt::CaseInsensitive))
-                && QFileInfo::exists(stepPath)) {
-                QVector<StepLeafOccurrenceTransform> stepLeaves;
-                if (extractStepAssemblyWorldTransforms(stepPath, stepLeaves)) {
-                    for (const auto& sl : stepLeaves) {
-                        if (isIdentityMat4d(sl.worldMatrix, 1e-7))
-                            continue;
-                        QJsonArray matJson;
-                        for (double v : sl.worldMatrix)
-                            matJson.append(v);
-                        QJsonObject entry;
-                        entry.insert(QStringLiteral("occIndex"), sl.occIndex);
-                        entry.insert(QStringLiteral("name"), sl.occName);
-                        entry.insert(QStringLiteral("leafName"), extractLeaf(sl.occName.isEmpty() ? sl.productName : sl.occName));
-                        entry.insert(QStringLiteral("productName"), sl.productName);
-                        entry.insert(QStringLiteral("matrix"), matJson);
-                        xfArr.append(entry);
-                    }
-                    if (!xfArr.isEmpty()) {
-                        motionData.insert(QStringLiteral("cadPartWorldTransforms"), xfArr);
-                        rec.extDoc.root.insert(QStringLiteral("motionData"), motionData);
-                    }
-                }
-            }
-        }
-
-        if (xfArr.isEmpty())
-            return false;
-
-        // 收集已记录的部件世界包围盒锚点（防未来宿主直接在定义形状烘焙 Location 时重复叠加变换）
-        const QJsonObject sigMap = motionData.value(QStringLiteral("assemblyBindingSignatures")).toObject();
-        QHash<QString, QVector3D> sigWorldCenterByLeaf;
-        for (auto sit = sigMap.constBegin(); sit != sigMap.constEnd(); ++sit) {
-            for (const auto& sv : sit.value().toArray()) {
-                const QJsonObject so = sv.toObject();
-                if (so.contains(QStringLiteral("bboxCx"))) {
-                    const QString ln = extractLeaf(so.value(QStringLiteral("name")).toString()).toLower();
-                    if (!ln.isEmpty() && !sigWorldCenterByLeaf.contains(ln)) {
-                        sigWorldCenterByLeaf.insert(ln, QVector3D(
-                            float(so.value(QStringLiteral("bboxCx")).toDouble()),
-                            float(so.value(QStringLiteral("bboxCy")).toDouble()),
-                            float(so.value(QStringLiteral("bboxCz")).toDouble())));
-                    }
-                }
-            }
-        }
-
-        // 3) 逐条匹配并恢复 GN_Part::localTransform + 重新烘焙离散网格
-        QSet<int> claimedLiveIdx;
         bool anyTransformed = false;
-        for (const auto& xv : xfArr) {
-            const QJsonObject xo = xv.toObject();
-            const QJsonArray matArr = xo.value(QStringLiteral("matrix")).toArray();
-            if (matArr.size() != 16)
-                continue;
-            Mat4d targetWorld = identityMat4d();
-            for (int k = 0; k < 16; ++k)
-                targetWorld[static_cast<size_t>(k)] = matArr[k].toDouble(targetWorld[static_cast<size_t>(k)]);
-            if (isIdentityMat4d(targetWorld, 1e-7))
-                continue;
+        if (!liveLeaves.isEmpty()) {
+            QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
+            QJsonArray xfArr = motionData.value(QStringLiteral("cadPartWorldTransforms")).toArray();
 
-            const int expOcc = xo.value(QStringLiteral("occIndex")).toInt(-1);
-            const QString expName = xo.value(QStringLiteral("name")).toString().trimmed();
-            const QString expNorm = expName.toLower();
-            const QString expLeaf = extractLeaf(!xo.value(QStringLiteral("leafName")).toString().trimmed().isEmpty()
-                                                    ? xo.value(QStringLiteral("leafName")).toString()
-                                                    : expName).toLower();
-            const QString expProdLeaf = extractLeaf(xo.value(QStringLiteral("productName")).toString()).toLower();
-            const QString expBase = stripDupSuffix(expLeaf);
-            const QString expProdBase = stripDupSuffix(expProdLeaf);
-
-            int matchedIdx = -1;
-            if (expOcc >= 0 && expOcc < liveLeaves.size() && !claimedLiveIdx.contains(expOcc)) {
-                const auto& cand = liveLeaves[expOcc];
-                if (expLeaf.isEmpty()
-                    || cand.leafNorm == expLeaf
-                    || cand.baseLeafNorm == expBase
-                    || (!expProdBase.isEmpty() && cand.baseLeafNorm == expProdBase)) {
-                    matchedIdx = expOcc;
+            // 2) 兼容历史已保存的 .mxcae（尚未写入 cadPartWorldTransforms）：从引用的源 STEP 装配关系极速提取世界变换矩阵
+            if (xfArr.isEmpty()) {
+                QString stepPath = MotionModelStore::resolveSourceCadPath(rec).trimmed();
+                if (stepPath.isEmpty()) {
+                    const QJsonObject gx = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
+                    const QString hint = gx.value(QStringLiteral("sourceCadHint")).toString().trimmed();
+                    const QString relStep = gx.value(QStringLiteral("stepFile")).toString().trimmed();
+                    const QString projDir = !rec.lastProjectOrJsonPath.trimmed().isEmpty()
+                        ? QFileInfo(rec.lastProjectOrJsonPath).absolutePath()
+                        : rec.extDoc.baseDirectory;
+                    if (!relStep.isEmpty() && !projDir.isEmpty()) {
+                        const QString cand = QDir(projDir).filePath(relStep);
+                        if (QFileInfo::exists(cand))
+                            stepPath = QFileInfo(cand).absoluteFilePath();
+                    }
+                    if (stepPath.isEmpty() && !hint.isEmpty() && QFileInfo::exists(hint))
+                        stepPath = QFileInfo(hint).absoluteFilePath();
+                }
+                if (!stepPath.isEmpty()
+                    && (stepPath.endsWith(QStringLiteral(".step"), Qt::CaseInsensitive)
+                        || stepPath.endsWith(QStringLiteral(".stp"), Qt::CaseInsensitive))
+                    && QFileInfo::exists(stepPath)) {
+                    QVector<StepLeafOccurrenceTransform> stepLeaves;
+                    if (extractStepAssemblyWorldTransforms(stepPath, stepLeaves)) {
+                        for (const auto& sl : stepLeaves) {
+                            if (isIdentityMat4d(sl.worldMatrix, 1e-7))
+                                continue;
+                            QJsonArray matJson;
+                            for (double v : sl.worldMatrix)
+                                matJson.append(v);
+                            QJsonObject entry;
+                            entry.insert(QStringLiteral("occIndex"), sl.occIndex);
+                            entry.insert(QStringLiteral("name"), sl.occName);
+                            entry.insert(QStringLiteral("leafName"), extractLeaf(sl.occName.isEmpty() ? sl.productName : sl.occName));
+                            entry.insert(QStringLiteral("productName"), sl.productName);
+                            entry.insert(QStringLiteral("matrix"), matJson);
+                            xfArr.append(entry);
+                        }
+                        if (!xfArr.isEmpty()) {
+                            motionData.insert(QStringLiteral("cadPartWorldTransforms"), xfArr);
+                            rec.extDoc.root.insert(QStringLiteral("motionData"), motionData);
+                        }
+                    }
                 }
             }
-            if (matchedIdx < 0 && !expNorm.isEmpty()) {
-                for (int pass = 0; pass < 3 && matchedIdx < 0; ++pass) {
-                    for (int i = 0; i < liveLeaves.size(); ++i) {
-                        if (claimedLiveIdx.contains(i))
+
+            if (!xfArr.isEmpty()) {
+                // 收集已记录的部件世界包围盒锚点（防未来宿主直接在定义形状烘焙 Location 时重复叠加变换）
+                const QJsonObject sigMap = motionData.value(QStringLiteral("assemblyBindingSignatures")).toObject();
+                QHash<QString, QVector3D> sigWorldCenterByLeaf;
+                for (auto sit = sigMap.constBegin(); sit != sigMap.constEnd(); ++sit) {
+                    for (const auto& sv : sit.value().toArray()) {
+                        const QJsonObject so = sv.toObject();
+                        if (so.contains(QStringLiteral("bboxCx"))) {
+                            const QString ln = extractLeaf(so.value(QStringLiteral("name")).toString()).toLower();
+                            if (!ln.isEmpty() && !sigWorldCenterByLeaf.contains(ln)) {
+                                sigWorldCenterByLeaf.insert(ln, QVector3D(
+                                    float(so.value(QStringLiteral("bboxCx")).toDouble()),
+                                    float(so.value(QStringLiteral("bboxCy")).toDouble()),
+                                    float(so.value(QStringLiteral("bboxCz")).toDouble())));
+                            }
+                        }
+                    }
+                }
+
+                // 3) 逐条匹配并恢复 GN_Part::localTransform + 重新烘焙离散网格
+                QSet<int> claimedLiveIdx;
+                for (const auto& xv : xfArr) {
+                    const QJsonObject xo = xv.toObject();
+                    const QJsonArray matArr = xo.value(QStringLiteral("matrix")).toArray();
+                    if (matArr.size() != 16)
+                        continue;
+                    Mat4d targetWorld = identityMat4d();
+                    for (int k = 0; k < 16; ++k)
+                        targetWorld[static_cast<size_t>(k)] = matArr[k].toDouble(targetWorld[static_cast<size_t>(k)]);
+                    if (isIdentityMat4d(targetWorld, 1e-7))
+                        continue;
+
+                    const int expOcc = xo.value(QStringLiteral("occIndex")).toInt(-1);
+                    const QString expName = xo.value(QStringLiteral("name")).toString().trimmed();
+                    const QString expNorm = expName.toLower();
+                    const QString expLeaf = extractLeaf(!xo.value(QStringLiteral("leafName")).toString().trimmed().isEmpty()
+                                                            ? xo.value(QStringLiteral("leafName")).toString()
+                                                            : expName).toLower();
+                    const QString expProdLeaf = extractLeaf(xo.value(QStringLiteral("productName")).toString()).toLower();
+                    const QString expBase = stripDupSuffix(expLeaf);
+                    const QString expProdBase = stripDupSuffix(expProdLeaf);
+
+                    int matchedIdx = -1;
+                    if (expOcc >= 0 && expOcc < liveLeaves.size() && !claimedLiveIdx.contains(expOcc)) {
+                        const auto& cand = liveLeaves[expOcc];
+                        if (expLeaf.isEmpty()
+                            || cand.leafNorm == expLeaf
+                            || cand.baseLeafNorm == expBase
+                            || (!expProdBase.isEmpty() && cand.baseLeafNorm == expProdBase)) {
+                            matchedIdx = expOcc;
+                        }
+                    }
+                    if (matchedIdx < 0 && !expNorm.isEmpty()) {
+                        for (int pass = 0; pass < 3 && matchedIdx < 0; ++pass) {
+                            for (int i = 0; i < liveLeaves.size(); ++i) {
+                                if (claimedLiveIdx.contains(i))
+                                    continue;
+                                const auto& cand = liveLeaves[i];
+                                const bool ok = (pass == 0) ? (cand.normName == expNorm)
+                                              : (pass == 1) ? (!expLeaf.isEmpty() && cand.leafNorm == expLeaf)
+                                                            : ((!expBase.isEmpty() && cand.baseLeafNorm == expBase)
+                                                               || (!expProdBase.isEmpty() && cand.baseLeafNorm == expProdBase));
+                                if (ok) {
+                                    matchedIdx = i;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (matchedIdx < 0)
+                        continue;
+                    claimedLiveIdx.insert(matchedIdx);
+
+                    const int pid = liveLeaves[matchedIdx].pid;
+                    GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
+                    if (!gnPart)
+                        continue;
+
+                    const Mat4d curWorld = computeGnPartWorldTransform(*dataMgr, pid);
+                    if (maxAbsDiffMat4d(curWorld, targetWorld) <= 1e-6)
+                        continue;
+
+                    // 防重复叠加保护：若当前离散网格已经在世界位姿则跳过
+                    QVector3D curCenter, curSpan;
+                    const bool hasCurBbox = computeDiscretePartBBox(*gnPart, curCenter, curSpan);
+                    if (hasCurBbox) {
+                        if (xo.contains(QStringLiteral("worldBboxCx"))) {
+                            const QVector3D expCenter(float(xo.value(QStringLiteral("worldBboxCx")).toDouble()),
+                                                      float(xo.value(QStringLiteral("worldBboxCy")).toDouble()),
+                                                      float(xo.value(QStringLiteral("worldBboxCz")).toDouble()));
+                            if ((curCenter - expCenter).length() <= 0.5f)
+                                continue;
+                        } else if (sigWorldCenterByLeaf.contains(liveLeaves[matchedIdx].leafNorm)) {
+                            const QVector3D sigCenter = sigWorldCenterByLeaf.value(liveLeaves[matchedIdx].leafNorm);
+                            QVector3D movedCenter, movedSpan;
+                            computeDiscretePartBBox(*gnPart, movedCenter, movedSpan, &targetWorld);
+                            if ((curCenter - sigCenter).length() <= 0.5f
+                                && (movedCenter - sigCenter).length() > 2.0f) {
+                                continue;
+                            }
+                        }
+                    }
+
+                    const Mat4d parentWorld = computeGnPartParentWorldTransform(*dataMgr, pid);
+                    const Mat4d localMat = mulMat4d(invertRigidOrAffineMat4d(parentWorld), targetWorld);
+                    gnPart->setLocalTransform(GeoNeutralData::GN_Transform(localMat));
+
+                    if (geoEngine) {
+                        EventDispatcher::mGeoTessellationRequest req;
+                        req.partID = static_cast<uint64_t>(pid);
+                        req.forceUpdate = true;
+                        const auto tessRes = geoEngine->partTessellation(req);
+                        if (tessRes.succeeded() && gnPart->getGeoDiscreteData().globalPoints.empty()
+                            && !tessRes.mesh.globalPoints.empty()) {
+                            gnPart->setGeoDiscreteData(tessRes.mesh);
+                        }
+                    }
+                    geoMgr->syncMeshEntityFromGN(pid, true);
+                    anyTransformed = true;
+                }
+            }
+        }
+
+        // 4) 对齐 mMeshData::_partdata 与 mGeoPartManager，并将旧 partID 下已划分的有限元网格无损迁移到重排后的新 partID：
+        //    当原 STEP 含装配父容器（如叶部件原 ID 为 5..25）时，.mxcae 反序列化先读入 _meshData(5..25)，
+        //    再由 loadEngineGeometrySection 导入扁平叶部件（1..21），导致旧 partID（如 22 的柔性体四面体网格）
+        //    与新 GN_Part ID（如 18）错位。此处基于部件名 + 世界空间包围盒进行一对一匹配并重构新 ID 的 mPartData。
+        if (meshData) {
+            auto partHasMeshData = [](const mPartData* pd) -> bool {
+                if (!pd)
+                    return false;
+                return pd->_parteledata.currentelenum > 0
+                    || pd->_partfacedata.currentelenum > 0
+                    || !pd->_partedgedata.nodesurfaceids.empty();
+            };
+
+            auto computePartMeshBBox = [meshData](const mPartData* pd, QVector3D& outCenter, QVector3D& outSpan) -> bool {
+                if (!meshData || !pd)
+                    return false;
+                float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+                float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+                int validPts = 0;
+                if (pd->_parteledata._ele_node_count > 0 && pd->_parteledata.nodeids) {
+                    const long long int nIds = pd->_parteledata._ele_node_count;
+                    for (long long int i = 0; i < nIds; ++i) {
+                        const QVector3D p = meshData->getVectorById(pd->_parteledata.nodeids[i]);
+                        if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z()))
                             continue;
-                        const auto& cand = liveLeaves[i];
-                        const bool ok = (pass == 0) ? (cand.normName == expNorm)
-                                      : (pass == 1) ? (!expLeaf.isEmpty() && cand.leafNorm == expLeaf)
-                                                    : ((!expBase.isEmpty() && cand.baseLeafNorm == expBase)
-                                                       || (!expProdBase.isEmpty() && cand.baseLeafNorm == expProdBase));
-                        if (ok) {
-                            matchedIdx = i;
+                        minX = std::min(minX, p.x()); maxX = std::max(maxX, p.x());
+                        minY = std::min(minY, p.y()); maxY = std::max(maxY, p.y());
+                        minZ = std::min(minZ, p.z()); maxZ = std::max(maxZ, p.z());
+                        ++validPts;
+                    }
+                }
+                if (validPts < 2)
+                    return false;
+                outCenter = QVector3D(0.5f * (minX + maxX), 0.5f * (minY + maxY), 0.5f * (minZ + maxZ));
+                outSpan = QVector3D(maxX - minX, maxY - minY, maxZ - minZ);
+                return true;
+            };
+
+            auto clonePartDataWithNewId = [](mPartData* src, const QString& newName, int newPid, int newPartType) -> mPartData* {
+                if (!src)
+                    return nullptr;
+                QByteArray raw;
+                {
+                    QBuffer wbuf(&raw);
+                    wbuf.open(QIODevice::WriteOnly);
+                    QDataStream out(&wbuf);
+                    out.setVersion(QDataStream::Qt_5_13);
+                    out << *src;
+                }
+                auto* dst = new mPartData(newName, static_cast<uint64_t>(newPid), newPartType);
+                {
+                    QBuffer rbuf(&raw);
+                    rbuf.open(QIODevice::ReadOnly);
+                    QDataStream in(&rbuf);
+                    in.setVersion(QDataStream::Qt_5_13);
+                    InStreammPartDataV3(in, *dst);
+                }
+                dst->setPartName(newName);
+                dst->setPartType(newPartType);
+                return dst;
+            };
+
+            struct LiveGeoPartInfo {
+                int pid = -1;
+                QString name;
+                QString normName;
+                QString leafNorm;
+                QString baseLeafNorm;
+                bool hasBbox = false;
+                QVector3D center;
+                QVector3D span;
+            };
+            QVector<LiveGeoPartInfo> geoInfos;
+            QHash<int, int> geoIdxByPid;
+            for (int pid : allGnParts) {
+                const GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
+                if (!gnPart || gnPart->getShape() <= 0)
+                    continue;
+                LiveGeoPartInfo gi;
+                gi.pid = pid;
+                gi.name = gnPart->metadata().name().trimmed();
+                gi.normName = gi.name.toLower();
+                gi.leafNorm = extractLeaf(gi.name).toLower();
+                gi.baseLeafNorm = stripDupSuffix(gi.leafNorm);
+                if (computeDiscretePartBBox(*gnPart, gi.center, gi.span)) {
+                    gi.hasBbox = true;
+                } else if (geoEngine) {
+                    try {
+                        const auto bb = geoEngine->geoCalculate().getBoundingBox(pid);
+                        if (std::isfinite(bb.first.x()) && std::isfinite(bb.second.x())
+                            && (bb.second - bb.first).lengthSquared() > 1e-10f) {
+                            gi.center = 0.5f * (bb.first + bb.second);
+                            gi.span = QVector3D(std::abs(bb.second.x() - bb.first.x()),
+                                                std::abs(bb.second.y() - bb.first.y()),
+                                                std::abs(bb.second.z() - bb.first.z()));
+                            gi.hasBbox = true;
+                        }
+                    } catch (...) {
+                    }
+                }
+                geoIdxByPid.insert(pid, geoInfos.size());
+                geoInfos.append(gi);
+            }
+
+            struct OldPartInfo {
+                int oldPid = -1;
+                QString name;
+                QString normName;
+                QString leafNorm;
+                QString baseLeafNorm;
+                bool hasMesh = false;
+                bool hasBbox = false;
+                QVector3D meshCenter;
+                QVector3D meshSpan;
+            };
+            struct SavedPartVisual {
+                QColor partColor;
+                QColor innerColor;
+                ushort alpha = 255;
+                bool geoMask = false;
+            };
+
+            QVector<OldPartInfo> oldInfos;
+            QHash<int, OldPartInfo> oldInfoByPid;
+            QHash<QString, SavedPartVisual> visualByName;
+            for (auto it = meshData->_partdata.constBegin(); it != meshData->_partdata.constEnd(); ++it) {
+                mPartData* pd = it.value();
+                if (!pd)
+                    continue;
+                OldPartInfo oi;
+                oi.oldPid = it.key();
+                oi.name = pd->getPartName().trimmed();
+                oi.normName = oi.name.toLower();
+                oi.leafNorm = extractLeaf(oi.name).toLower();
+                oi.baseLeafNorm = stripDupSuffix(oi.leafNorm);
+                oi.hasMesh = partHasMeshData(pd);
+                if (oi.hasMesh)
+                    oi.hasBbox = computePartMeshBBox(pd, oi.meshCenter, oi.meshSpan);
+                if (!oi.name.isEmpty() && !visualByName.contains(oi.name)) {
+                    visualByName.insert(oi.name, {pd->getPartColor(), pd->getPartInnerColor(), pd->getPartAlpha(), pd->getGeoPartMask()});
+                }
+                oldInfoByPid.insert(oi.oldPid, oi);
+                oldInfos.append(oi);
+            }
+
+            auto bboxMatches = [](const QVector3D& c1, const QVector3D& s1,
+                                  const QVector3D& c2, const QVector3D& s2,
+                                  float ratio, float minMm) -> bool {
+                const float diag = std::max(s1.length(), s2.length());
+                const float tol = std::max(minMm, ratio * diag);
+                return (c1 - c2).length() <= tol
+                    && (s1 - s2).length() <= std::max(tol, 0.18f * diag);
+            };
+
+            // 幂等快检：若全部部件 ID、内部 _partID、名称及网格空间包围盒已完全对齐，直接跳过
+            bool needsAlign = false;
+            for (const auto& oi : oldInfos) {
+                if (!partMgr->containsPart(oi.oldPid)) {
+                    if (!oi.hasMesh) {
+                        needsAlign = true;
+                        break;
+                    }
+                    // 检查不在 PartManager 的有网格部件是否能匹配到某个活几何部件
+                    for (const auto& gi : geoInfos) {
+                        const bool nameHit = (!oi.normName.isEmpty() && (oi.normName == gi.normName || oi.leafNorm == gi.leafNorm));
+                        const bool boxHit = (oi.hasBbox && gi.hasBbox && bboxMatches(oi.meshCenter, oi.meshSpan, gi.center, gi.span, 0.15f, 3.0f));
+                        if (nameHit || boxHit) {
+                            needsAlign = true;
+                            break;
+                        }
+                    }
+                    if (needsAlign)
+                        break;
+                }
+            }
+            if (!needsAlign) {
+                for (const auto& gi : geoInfos) {
+                    mPartData* pd = meshData->getPartData(gi.pid);
+                    if (!pd || pd->getPartID() != static_cast<uint64_t>(gi.pid)) {
+                        needsAlign = true;
+                        break;
+                    }
+                    if (!gi.name.isEmpty() && pd->getPartName().trimmed() != gi.name) {
+                        needsAlign = true;
+                        break;
+                    }
+                    if (oldInfoByPid.contains(gi.pid)) {
+                        const auto& oi = oldInfoByPid[gi.pid];
+                        if (oi.hasMesh && oi.hasBbox && gi.hasBbox
+                            && !bboxMatches(oi.meshCenter, oi.meshSpan, gi.center, gi.span, 0.25f, 5.0f)) {
+                            needsAlign = true;
                             break;
                         }
                     }
                 }
             }
-            if (matchedIdx < 0)
-                continue;
-            claimedLiveIdx.insert(matchedIdx);
 
-            const int pid = liveLeaves[matchedIdx].pid;
-            GeoNeutralData::GN_Part* gnPart = dataMgr->findPart(pid);
-            if (!gnPart)
-                continue;
+            if (needsAlign && !geoInfos.isEmpty()) {
+                // 为每个有网格的旧 mPartData 寻找唯一对应的活几何部件 gnPid
+                QHash<int, int> geoPidToMeshedOldPid;
+                QSet<int> claimedMeshedOldPids;
 
-            const Mat4d curWorld = computeGnPartWorldTransform(*dataMgr, pid);
-            if (maxAbsDiffMat4d(curWorld, targetWorld) <= 1e-6)
-                continue;
+                auto tryClaim = [&](int gPid, int oPid) {
+                    geoPidToMeshedOldPid.insert(gPid, oPid);
+                    claimedMeshedOldPids.insert(oPid);
+                };
 
-            // 防重复叠加保护：若当前离散网格已经在世界位姿则跳过
-            QVector3D curCenter, curSpan;
-            const bool hasCurBbox = computeDiscretePartBBox(*gnPart, curCenter, curSpan);
-            if (hasCurBbox) {
-                if (xo.contains(QStringLiteral("worldBboxCx"))) {
-                    const QVector3D expCenter(float(xo.value(QStringLiteral("worldBboxCx")).toDouble()),
-                                              float(xo.value(QStringLiteral("worldBboxCy")).toDouble()),
-                                              float(xo.value(QStringLiteral("worldBboxCz")).toDouble()));
-                    if ((curCenter - expCenter).length() <= 0.5f)
+                // Pass 0：原 ID 相同且名称与包围盒均吻合，优先原地锁定
+                for (const auto& oi : oldInfos) {
+                    if (!oi.hasMesh || !geoIdxByPid.contains(oi.oldPid))
                         continue;
-                } else if (sigWorldCenterByLeaf.contains(liveLeaves[matchedIdx].leafNorm)) {
-                    const QVector3D sigCenter = sigWorldCenterByLeaf.value(liveLeaves[matchedIdx].leafNorm);
-                    QVector3D movedCenter, movedSpan;
-                    computeDiscretePartBBox(*gnPart, movedCenter, movedSpan, &targetWorld);
-                    if ((curCenter - sigCenter).length() <= 0.5f
-                        && (movedCenter - sigCenter).length() > 2.0f) {
+                    const auto& gi = geoInfos[geoIdxByPid[oi.oldPid]];
+                    const bool nameOk = (oi.normName.isEmpty() || gi.normName.isEmpty()
+                                         || oi.normName == gi.normName || oi.leafNorm == gi.leafNorm);
+                    const bool boxOk = (!oi.hasBbox || !gi.hasBbox
+                                        || bboxMatches(oi.meshCenter, oi.meshSpan, gi.center, gi.span, 0.18f, 3.0f));
+                    if (nameOk && boxOk)
+                        tryClaim(gi.pid, oi.oldPid);
+                }
+
+                // Pass 1：名称匹配（精确/规范/叶名/去后缀）+ 世界空间包围盒吻合
+                for (const auto& oi : oldInfos) {
+                    if (!oi.hasMesh || claimedMeshedOldPids.contains(oi.oldPid))
                         continue;
+                    int bestGeoPid = -1;
+                    float bestDist = 1e30f;
+                    for (const auto& gi : geoInfos) {
+                        if (geoPidToMeshedOldPid.contains(gi.pid))
+                            continue;
+                        const bool nameHit = (!oi.normName.isEmpty() && (oi.normName == gi.normName
+                                              || oi.leafNorm == gi.leafNorm
+                                              || (!oi.baseLeafNorm.isEmpty() && oi.baseLeafNorm == gi.baseLeafNorm)));
+                        if (!nameHit)
+                            continue;
+                        if (oi.hasBbox && gi.hasBbox) {
+                            if (!bboxMatches(oi.meshCenter, oi.meshSpan, gi.center, gi.span, 0.18f, 3.0f))
+                                continue;
+                            const float d = (oi.meshCenter - gi.center).length();
+                            if (d < bestDist) {
+                                bestDist = d;
+                                bestGeoPid = gi.pid;
+                            }
+                        } else if (bestGeoPid < 0) {
+                            bestGeoPid = gi.pid;
+                        }
+                    }
+                    if (bestGeoPid >= 0)
+                        tryClaim(bestGeoPid, oi.oldPid);
+                }
+
+                // Pass 2：纯三维世界空间包围盒最近匹配（兜底重命名或重名子件）
+                for (const auto& oi : oldInfos) {
+                    if (!oi.hasMesh || claimedMeshedOldPids.contains(oi.oldPid) || !oi.hasBbox)
+                        continue;
+                    int bestGeoPid = -1;
+                    float bestDist = 1e30f;
+                    for (const auto& gi : geoInfos) {
+                        if (geoPidToMeshedOldPid.contains(gi.pid) || !gi.hasBbox)
+                            continue;
+                        if (!bboxMatches(oi.meshCenter, oi.meshSpan, gi.center, gi.span, 0.12f, 2.0f))
+                            continue;
+                        const float d = (oi.meshCenter - gi.center).length();
+                        if (d < bestDist) {
+                            bestDist = d;
+                            bestGeoPid = gi.pid;
+                        }
+                    }
+                    if (bestGeoPid >= 0)
+                        tryClaim(bestGeoPid, oi.oldPid);
+                }
+
+                // Pass 3：无包围盒时的精确名称兜底
+                for (const auto& oi : oldInfos) {
+                    if (!oi.hasMesh || claimedMeshedOldPids.contains(oi.oldPid) || oi.normName.isEmpty())
+                        continue;
+                    for (const auto& gi : geoInfos) {
+                        if (geoPidToMeshedOldPid.contains(gi.pid))
+                            continue;
+                        if (oi.normName == gi.normName || oi.leafNorm == gi.leafNorm) {
+                            tryClaim(gi.pid, oi.oldPid);
+                            break;
+                        }
                     }
                 }
-            }
 
-            const Mat4d parentWorld = computeGnPartParentWorldTransform(*dataMgr, pid);
-            const Mat4d localMat = mulMat4d(invertRigidOrAffineMat4d(parentWorld), targetWorld);
-            gnPart->setLocalTransform(GeoNeutralData::GN_Transform(localMat));
-
-            if (geoEngine) {
-                EventDispatcher::mGeoTessellationRequest req;
-                req.partID = static_cast<uint64_t>(pid);
-                req.forceUpdate = true;
-                const auto tessRes = geoEngine->partTessellation(req);
-                if (tessRes.succeeded() && gnPart->getGeoDiscreteData().globalPoints.empty()
-                    && !tessRes.mesh.globalPoints.empty()) {
-                    gnPart->setGeoDiscreteData(tessRes.mesh);
+                // 原子摘除旧 _partdata 并按新 GN_Part ID 无冲突重建（彻底避免交叉重叠覆盖）
+                QHash<int, mPartData*> detached;
+                const QList<int> oldKeys = meshData->_partdata.keys();
+                for (int k : oldKeys) {
+                    if (mPartData* pd = meshData->_partdata.take(k))
+                        detached.insert(k, pd);
                 }
+
+                int maxAssignedPid = 0;
+                for (const auto& gi : geoInfos) {
+                    maxAssignedPid = std::max(maxAssignedPid, gi.pid);
+                    const QString targetName = !gi.name.isEmpty() ? gi.name : QStringLiteral("Part_%1").arg(gi.pid);
+                    if (geoPidToMeshedOldPid.contains(gi.pid)) {
+                        const int srcOldPid = geoPidToMeshedOldPid.value(gi.pid);
+                        mPartData* srcPd = detached.take(srcOldPid);
+                        if (srcPd) {
+                            if (srcOldPid == gi.pid && srcPd->getPartID() == static_cast<uint64_t>(gi.pid)) {
+                                srcPd->setPartName(targetName);
+                                srcPd->setPartType(3);
+                                meshData->_partdata.insert(gi.pid, srcPd);
+                            } else {
+                                mPartData* migrated = clonePartDataWithNewId(srcPd, targetName, gi.pid, 3);
+                                meshData->_partdata.insert(gi.pid, migrated);
+                                delete srcPd;
+                            }
+                            continue;
+                        }
+                    }
+
+                    mPartData* dstPd = nullptr;
+                    if (detached.contains(gi.pid)) {
+                        mPartData* cand = detached.value(gi.pid);
+                        if (cand && !partHasMeshData(cand) && cand->getPartID() == static_cast<uint64_t>(gi.pid)) {
+                            dstPd = detached.take(gi.pid);
+                            dstPd->setPartName(targetName);
+                            dstPd->setPartType(1);
+                        }
+                    }
+                    if (!dstPd)
+                        dstPd = new mPartData(targetName, static_cast<uint64_t>(gi.pid), 1);
+                    if (visualByName.contains(targetName)) {
+                        const auto& vis = visualByName[targetName];
+                        dstPd->setPartColor(vis.partColor);
+                        dstPd->setPartInnerColor(vis.innerColor);
+                        dstPd->setPartAlpha(vis.alpha);
+                        dstPd->setGeoPartMask(vis.geoMask);
+                    }
+                    meshData->_partdata.insert(gi.pid, dstPd);
+                }
+
+                // 处理剩余条目：保留无几何对应的纯外部有限元网格部件（遇 ID 碰撞自动顺延新号），清理无网格残留空壳
+                for (auto it = detached.begin(); it != detached.end(); ++it) {
+                    const int remPid = it.key();
+                    mPartData* remPd = it.value();
+                    if (!remPd)
+                        continue;
+                    if (partHasMeshData(remPd)) {
+                        if (!meshData->_partdata.contains(remPid) && remPd->getPartID() == static_cast<uint64_t>(remPid)) {
+                            meshData->_partdata.insert(remPid, remPd);
+                            maxAssignedPid = std::max(maxAssignedPid, remPid);
+                        } else {
+                            const int freePid = ++maxAssignedPid;
+                            const QString nm = remPd->getPartName().trimmed().isEmpty()
+                                ? QStringLiteral("MeshPart_%1").arg(freePid)
+                                : remPd->getPartName().trimmed();
+                            mPartData* relocated = clonePartDataWithNewId(remPd, nm, freePid, 2);
+                            meshData->_partdata.insert(freePid, relocated);
+                            delete remPd;
+                        }
+                    } else if (partMgr->containsPart(remPid) && !meshData->_partdata.contains(remPid)) {
+                        meshData->_partdata.insert(remPid, remPd);
+                        maxAssignedPid = std::max(maxAssignedPid, remPid);
+                    } else {
+                        delete remPd;
+                    }
+                }
+
+                if (outPartTableChanged)
+                    *outPartTableChanged = true;
+                mMotionFlexBridge::invalidateFlexPreviewCache(model->getModelDataID(), -1);
             }
-            geoMgr->syncMeshEntityFromGN(pid, true);
-            anyTransformed = true;
         }
 
         return anyTransformed;
