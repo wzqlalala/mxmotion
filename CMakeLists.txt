@@ -35,6 +35,7 @@ set(MX_QTADS_ROOT "${MX_THIRDPARTY_ROOT}/QtAdvancedDocking" CACHE PATH "QtADS 4.
 set(MX_OCCT_ROOT  "${MX_THIRDPARTY_ROOT}/OpenCASCADE_1"     CACHE PATH "OpenCASCADE 7.9.1 prefix")
 set(MX_TBB_ROOT   "${MX_THIRDPARTY_ROOT}/oneTBB"            CACHE PATH "oneTBB prefix")
 set(MX_FT_ROOT    "${MX_THIRDPARTY_ROOT}/FreeType"          CACHE PATH "FreeType prefix")
+set(MX_RPRED_ROOT "${MX_THIRDPARTY_ROOT}/RobustPredicates"  CACHE PATH "Shewchuk RobustPredicates prefix")
 set(MX_EIGEN_DIR  "D:/Program Files/Siemens/ChronoDev/eigen/include/eigen3" CACHE PATH "Eigen3 include dir")
 
 list(PREPEND CMAKE_PREFIX_PATH "${MX_QT_ROOT}")
@@ -223,6 +224,23 @@ target_include_directories(MxSketch PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(MxSketch PUBLIC MxGcsSolver MxGeoKernel)
 
 # ==============================================================================
+# 4C. MxMeshKernel — Self-Developed Stateless 1D/2D/3D Meshing, Tet10 Untangling & RBE Engine
+# ==============================================================================
+add_library(MxMeshKernel STATIC
+    src/MeshKernel/MxMeshTypes.h
+    src/MeshKernel/MxMeshEngine.h
+    src/MeshKernel/MxMeshEngine.cpp
+)
+target_include_directories(MxMeshKernel PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${MX_RPRED_ROOT}/include"
+)
+target_link_libraries(MxMeshKernel PUBLIC
+    MxGeoKernel
+    "${MX_RPRED_ROOT}/lib/RobustPredicates.lib"
+)
+
+# ==============================================================================
 # 5. MxRenderBgfx — Multi-Viewport D3D11 SwapChain, Weighted OIT, Instancing & GPU ID Pick
 # ==============================================================================
 add_library(MxRenderBgfx STATIC
@@ -244,6 +262,7 @@ target_include_directories(MxRenderBgfx PUBLIC
 target_link_libraries(MxRenderBgfx
     PUBLIC
         bgfx_headers
+        MxMeshKernel
         MxSketch
         MxGcsSolver
         MxGeoKernel
@@ -273,6 +292,8 @@ add_executable(MxStudio WIN32
     tests/M0SmokeRunner.cpp
     tests/M1M2SmokeRunner.h
     tests/M1M2SmokeRunner.cpp
+    tests/M3MeshSmokeRunner.h
+    tests/M3MeshSmokeRunner.cpp
     src/main.cpp
     GUI/src/Extensions/Motion/MotionResources.qrc
 )
@@ -284,6 +305,7 @@ target_include_directories(MxStudio PRIVATE
 )
 target_link_libraries(MxStudio PRIVATE
     MxRenderBgfx
+    MxMeshKernel
     MxSketch
     MxGcsSolver
     MxGeoKernel
@@ -301,6 +323,7 @@ add_custom_command(TARGET MxStudio POST_BUILD
         "$<TARGET_FILE:Qt5::Widgets>"
         "$<TARGET_FILE:Qt5::Svg>"
         "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
+        "${MX_RPRED_ROOT}/bin/RobustPredicates.dll"
         "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "$<TARGET_FILE_DIR:Qt5::Core>/../plugins/platforms/qwindows.dll"
@@ -334,3 +357,9 @@ add_test(
     COMMAND MxStudio --m1-m2-smoke "${CMAKE_BINARY_DIR}/m1_m2_smoke_out"
 )
 set_tests_properties(m1_m2_modeling_sketch_smoke PROPERTIES LABELS "desktop;m1;m2")
+
+add_test(
+    NAME m3_self_meshing_smoke
+    COMMAND MxStudio --m3-mesh-smoke "${CMAKE_BINARY_DIR}/m3_mesh_smoke_out"
+)
+set_tests_properties(m3_self_meshing_smoke PROPERTIES LABELS "desktop;m3")

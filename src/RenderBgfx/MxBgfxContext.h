@@ -19,6 +19,11 @@ namespace MxSketch
     class MxSketchDocument;
 }
 
+namespace MxMesh
+{
+    struct PartMeshData;
+}
+
 namespace MxRender
 {
     class MxBgfxViewport;
@@ -50,6 +55,8 @@ namespace MxRender
         QVector3D sectionNormal{0.0f, 1.0f, 0.0f}; // 指向被裁掉半空间的单位法向
         float sectionOffset = 0.0f;                // 剖切平面过 sectionNormal * sectionOffset
         float explosionFactor = 0.0f;              // 0.0 .. 1.0 装配爆炸系数
+        bool showFiniteElementMesh = true;         // 显示自研有限元网格及 RBE 蜘蛛网
+        bool meshQualityColorMode  = false;        // 按单元质量云图着色（红/橙/黄/翠绿）
     };
 
     struct SceneSelectionState
@@ -59,6 +66,7 @@ namespace MxRender
         MxGeo::MinDistanceMeasurement activeMeasurement;
         MxSketch::MxSketchDocument* activeSketch = nullptr;
         MxTransformGizmo* transformGizmo = nullptr;
+        const std::unordered_map<uint32_t, MxMesh::PartMeshData>* prototypeMeshes = nullptr;
 
         bool isSelected(const MxGeo::SmartPickHit& h) const
         {

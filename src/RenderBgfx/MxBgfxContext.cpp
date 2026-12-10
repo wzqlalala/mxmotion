@@ -1,3 +1,4 @@
+#include "MeshKernel/MxMeshEngine.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxBgfxViewport.h"
 #include "RenderBgfx/MxTransformGizmo.h"
@@ -161,8 +162,8 @@ namespace MxRender
         init.swapChain.height = 0;
         init.swapChain.formatColor = bgfx::TextureFormat::BGRA8;
         init.swapChain.formatDepthStencil = bgfx::TextureFormat::D24S8;
-        init.limits.minTransientVbSize = 8 * 1024 * 1024;
-        init.limits.minTransientIbSize = 4 * 1024 * 1024;
+        init.limits.minTransientVbSize = 24 * 1024 * 1024;
+        init.limits.minTransientIbSize = 6 * 1024 * 1024;
 
         if (!bgfx::init(init))
             return false;
@@ -488,15 +489,41 @@ namespace MxRender
         };
         std::unordered_map<uint32_t, std::vector<InstanceEntry>> opaqueBatches;
         std::unordered_map<uint32_t, std::vector<InstanceEntry>> transBatches;
+        std::vector<MxGeo::RenderSolidVertex> femSolidTris;
+        std::vector<MxGeo::RenderEdgeVertex>  femWireLines;
 
         for (const MxGeo::AssemblyNode& n : doc.nodes())
         {
             if (n.isSubAssembly || n.protoId == 0 || !doc.isNodeEffectivelyVisible(n.nodeId))
                 continue;
+
+            const QMatrix4x4 worldMtx = doc.effectiveWorldMatrix(n.nodeId, settings.explosionFactor);
+            const QColor effColor     = doc.effectiveNodeColor(n.nodeId);
+
+            // 若该享元原型已生成有限元网格且开启网格显示：走自研 CAE 网格渲染通道（支持质量云图与 3D 四面体锯齿整单元剖切！）
+            if (settings.showFiniteElementMesh && selection.prototypeMeshes)
+            {
+                auto itMesh = selection.prototypeMeshes->find(n.protoId);
+                if (itMesh != selection.prototypeMeshes->end() && !itMesh->second.isEmpty())
+                {
+                    MxMesh::MxMeshEngine::buildViewportMeshPrimitives(
+                        itMesh->second,
+                        worldMtx,
+                        effColor,
+                        settings.meshQualityColorMode,
+                        settings.sectionEnabled,
+                        secN,
+                        settings.sectionOffset,
+                        femSolidTris,
+                        femWireLines);
+                    continue;
+                }
+            }
+
             InstanceEntry entry;
             entry.nodeId   = n.nodeId;
-            entry.worldMtx = doc.effectiveWorldMatrix(n.nodeId, settings.explosionFactor);
-            entry.color    = doc.effectiveNodeColor(n.nodeId);
+            entry.worldMtx = worldMtx;
+            entry.color    = effColor;
             entry.hasColorOverride = n.colorOverride.has_value();
             entry.alpha    = std::clamp(1.0f - static_cast<float>(n.transparencyPercent) / 100.0f, 0.08f, 1.0f);
 
@@ -714,6 +741,39 @@ namespace MxRender
                 const float hoverCyan[4] = {0.14f, 0.78f, 0.98f, 1.0f};
                 drawFaceHighlight(selection.hoveredHit, hoverCyan, 0.52f);
             }
+
+            // 0.6 自研有限元网格实体表面与三维四面体锯齿整单元剖切面渲染（支持质量云图染色，分块提交防缓冲溢出）
+            if (!femSolidTris.empty())
+            {
+                QMatrix4x4 ident;
+                const float white[4]    = {1.0f, 1.0f, 1.0f, 1.0f};
+                const float camFlags[4] = {eyePos.x(), eyePos.y(), eyePos.z(), 0.0f};
+                // buildViewportMeshPrimitives 已精确完成整单元锯齿剖切，此处禁用逐像素裁剪以完整保留剖断面立体四面体棱锥！
+                const float noSec[4]    = {0.0f, 0.42f, 0.0f, settings.meshQualityColorMode ? 0.16f : 0.30f};
+                const float zeroHl[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+
+                constexpr uint32_t kTriChunkVerts = 54000; // 3 的整数倍
+                for (uint32_t offset = 0; offset < static_cast<uint32_t>(femSolidTris.size()); offset += kTriChunkVerts)
+                {
+                    const uint32_t cnt = std::min(kTriChunkVerts, static_cast<uint32_t>(femSolidTris.size()) - offset);
+                    if (bgfx::getAvailTransientVertexBuffer(cnt, m_solidLayout) < cnt)
+                        break;
+                    bgfx::TransientVertexBuffer tvb{};
+                    bgfx::allocTransientVertexBuffer(&tvb, cnt, m_solidLayout);
+                    std::memcpy(tvb.data, femSolidTris.data() + offset, cnt * sizeof(MxGeo::RenderSolidVertex));
+
+                    bgfx::setTransform(ident.constData());
+                    bgfx::setVertexBuffer(0, &tvb, 0, cnt);
+                    bgfx::setUniform(m_uBaseColor, white);
+                    bgfx::setUniform(m_uCameraAndFlags, camFlags);
+                    bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
+                    bgfx::setUniform(m_uSectionStyle, noSec);
+                    bgfx::setUniform(m_uHighlightColor, zeroHl);
+                    bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A | BGFX_STATE_WRITE_Z
+                                 | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA);
+                    bgfx::submit(vOpaque, m_progSolid);
+                }
+            }
         }
 
         // ================= View 1: Z-Biased B-Rep 拓扑边线 + HLR 消隐虚线 + 智能推理轴心叠加 =================
@@ -780,6 +840,36 @@ namespace MxRender
                         bgfx::submit(vEdges, m_progEdgeInstanced);
                     }
                 }
+            }
+        }
+
+        // 1.1B 自研有限元单元网格边线与多体柔性体 RBE2/RBE3 蜘蛛网耦合线（Z-Bias 防闪烁，分块提交）
+        if (!femWireLines.empty())
+        {
+            QMatrix4x4 ident;
+            const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+            const float edgeP[4] = {0.00055f, 0.0f, 1.0f, 0.0f};
+            const float noSec[4] = {0.0f, 0.42f, 0.0f, 0.35f};
+
+            constexpr uint32_t kLineChunkVerts = 60000; // 2 的整数倍
+            for (uint32_t offset = 0; offset < static_cast<uint32_t>(femWireLines.size()); offset += kLineChunkVerts)
+            {
+                const uint32_t cnt = std::min(kLineChunkVerts, static_cast<uint32_t>(femWireLines.size()) - offset);
+                if (bgfx::getAvailTransientVertexBuffer(cnt, m_edgeLayout) < cnt)
+                    break;
+                bgfx::TransientVertexBuffer tvb{};
+                bgfx::allocTransientVertexBuffer(&tvb, cnt, m_edgeLayout);
+                std::memcpy(tvb.data, femWireLines.data() + offset, cnt * sizeof(MxGeo::RenderEdgeVertex));
+
+                bgfx::setTransform(ident.constData());
+                bgfx::setVertexBuffer(0, &tvb, 0, cnt);
+                bgfx::setUniform(m_uBaseColor, white);
+                bgfx::setUniform(m_uEdgeParams, edgeP);
+                bgfx::setUniform(m_uSectionPlane, sectionPlaneVec);
+                bgfx::setUniform(m_uSectionStyle, noSec);
+                bgfx::setState(BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A
+                             | BGFX_STATE_DEPTH_TEST_LEQUAL | BGFX_STATE_PT_LINES | BGFX_STATE_BLEND_ALPHA);
+                bgfx::submit(vEdges, m_progEdge);
             }
         }
 

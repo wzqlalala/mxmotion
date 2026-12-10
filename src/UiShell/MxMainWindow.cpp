@@ -133,9 +133,10 @@ namespace MxUi
 
         MechMainWindow::FramelessWindowHelper::installFrameless(this);
 
-        // 初始化 bgfx Direct3D 11 全局设备与三维操纵器共享状态绑定
+        // 初始化 bgfx Direct3D 11 全局设备与三维操纵器/自研网格共享状态绑定
         MxRender::MxBgfxContext::instance().initialize();
-        m_selectionState.transformGizmo = &m_transformGizmo;
+        m_selectionState.transformGizmo  = &m_transformGizmo;
+        m_selectionState.prototypeMeshes = &m_prototypeMeshes;
 
         auto* gizmoShortcut = new QShortcut(QKeySequence(Qt::Key_W), this);
         connect(gizmoShortcut, &QShortcut::activated, this, [this] {
@@ -263,7 +264,7 @@ namespace MxUi
         quickLay->setObjectName(QStringLiteral("quickButtonLayout"));
         quickLay->setContentsMargins(0, 0, 0, 0);
         quickLay->setSpacing(UiMetrics::quickGap());
-        auto makeQuickBtn = [quickLay, topRow](const char* objName, const QString& iconRel, const QString& tip, const std::function<void()>& fn) {
+        auto makeQuickBtn = [this, quickLay, topRow](const char* objName, const QString& iconRel, const QString& tip, const std::function<void()>& fn) {
             auto* b = new mRibbonButton(mRibbonButton::Mode::Small, topRow);
             b->setObjectName(QString::fromLatin1(objName));
             b->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -308,10 +309,11 @@ namespace MxUi
             QStringLiteral("多级装配"),
             QStringLiteral("多体联动"),
             QStringLiteral("显示与剖切"),
-            QStringLiteral("智能拾取")
+            QStringLiteral("智能拾取"),
+            QStringLiteral("网格剖分")
         };
         tabs->setResidentTabNames(tabNames);
-        tabs->setSeparatorGroup({QStringLiteral("显示与剖切"), QStringLiteral("智能拾取")});
+        tabs->setSeparatorGroup({QStringLiteral("显示与剖切"), QStringLiteral("智能拾取"), QStringLiteral("网格剖分")});
 
         QList<RibbonPage*> pages;
         for (const QString& name : tabNames)
@@ -579,6 +581,84 @@ namespace MxUi
             mGroupWidget* gSmart = addRibbonGroup(pages[5], QStringLiteral("解析语义增强"));
             addRibbonActionBtn(gSmart, QStringLiteral("同径孔批量扩展"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 0, true, 2, [this] {
                 expandCoplanarHoleArraySelection();
+            });
+        }
+
+        // --- 页 6：网格剖分（M3 全自研无全局状态 1D/2D/3D 网格内核、质量云图、RBE 柔性体蜘蛛网与 .inp 导出） ---
+        {
+            auto readBaseMeshCfg = [this]() {
+                MxMesh::MeshSizingConfig cfg;
+                cfg.globalMaxSizeMm = m_meshMaxSizeSpin ? m_meshMaxSizeSpin->value() : 6.5;
+                cfg.globalMinSizeMm = m_meshMinSizeSpin ? m_meshMinSizeSpin->value() : 1.8;
+                return cfg;
+            };
+
+            mGroupWidget* gMeshGen = addRibbonGroup(pages[6], QStringLiteral("自研体网格与壳网格"));
+            addRibbonActionBtn(gMeshGen, QStringLiteral("3D四面体(Tet4)"), QStringLiteral("choice/jiheti3x.png"), 0, 0, true, 2, [this, readBaseMeshCfg] {
+                auto cfg = readBaseMeshCfg();
+                cfg.generateVolumeTetMesh = true;
+                cfg.elementOrder = MxMesh::MeshElementOrder::LinearFirstOrder;
+                meshSelectedPart(cfg);
+            });
+            addRibbonActionBtn(gMeshGen, QStringLiteral("二阶曲边(Tet10)"), QStringLiteral("choice/yuanzhumian3x.png"), 0, 1, false, 1, [this, readBaseMeshCfg] {
+                auto cfg = readBaseMeshCfg();
+                cfg.generateVolumeTetMesh = true;
+                cfg.elementOrder = MxMesh::MeshElementOrder::QuadraticSecondOrder;
+                meshSelectedPart(cfg);
+            });
+            addRibbonActionBtn(gMeshGen, QStringLiteral("全装配并行剖分"), QStringLiteral("Motion/bodyBatch.png"), 1, 1, false, 1, [this, readBaseMeshCfg] {
+                auto cfg = readBaseMeshCfg();
+                cfg.generateVolumeTetMesh = true;
+                meshEntireAssemblyParallel(cfg);
+            });
+            addRibbonActionBtn(gMeshGen, QStringLiteral("2D三角壳(Tri3)"), QStringLiteral("choice/mian3x.png"), 0, 2, false, 1, [this, readBaseMeshCfg] {
+                auto cfg = readBaseMeshCfg();
+                cfg.generateVolumeTetMesh = false;
+                cfg.surfacePolicy = MxMesh::SurfaceMeshPolicy::PureTriangle;
+                meshSelectedPart(cfg);
+            });
+            addRibbonActionBtn(gMeshGen, QStringLiteral("2D四边壳(Quad4)"), QStringLiteral("choice/gonggongbian3x.png"), 1, 2, false, 1, [this, readBaseMeshCfg] {
+                auto cfg = readBaseMeshCfg();
+                cfg.generateVolumeTetMesh = false;
+                cfg.surfacePolicy = MxMesh::SurfaceMeshPolicy::QuadDominant;
+                meshSelectedPart(cfg);
+            });
+
+            mGroupWidget* gMeshCtrl = addRibbonGroup(pages[6], QStringLiteral("局部加密与质量自愈"));
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("拾取面局部加密"), QStringLiteral("Pick any.png"), 0, 0, true, 2, [this] {
+                const double hLocal = m_meshMinSizeSpin ? m_meshMinSizeSpin->value() : 1.6;
+                refineSelectedFacesAndRemesh(hLocal);
+            });
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("劣质单元自愈"), QStringLiteral("yes.svg"), 0, 1, false, 1, [this] {
+                autoFixSelectedPartPoorElements(0.32);
+            });
+            addRibbonActionBtn(gMeshCtrl, QStringLiteral("清空网格"), QStringLiteral("fanxiang1@3x.png"), 1, 1, false, 1, [this] {
+                clearAllMeshes();
+            });
+
+            mGroupWidget* gFlex = addRibbonGroup(pages[6], QStringLiteral("多体柔性体耦合与导出"));
+            addRibbonActionBtn(gFlex, QStringLiteral("孔心RBE2刚性网"), QStringLiteral("Motion/joint_revolute.svg"), 0, 0, false, 1, [this] {
+                addRbeSpiderOnSelectedFace(false);
+            });
+            addRibbonActionBtn(gFlex, QStringLiteral("孔心RBE3分布网"), QStringLiteral("Motion/coupling_gear.svg"), 1, 0, false, 1, [this] {
+                addRbeSpiderOnSelectedFace(true);
+            });
+            addRibbonActionBtn(gFlex, QStringLiteral("导出 .inp 网格"), QStringLiteral("homepage/daochu3x.png"), 0, 1, true, 2, [this] {
+                const QString p = QFileDialog::getSaveFileName(
+                    this, QStringLiteral("导出 CalculiX/Abaqus 有限元网格"), QStringLiteral("flexible_part_mesh.inp"),
+                    QStringLiteral("FEA Input (*.inp)"));
+                if (!p.isEmpty())
+                    exportSelectedPartMeshInp(p);
+            });
+
+            mGroupWidget* gMeshVis = addRibbonGroup(pages[6], QStringLiteral("网格质量与体剖切视检"));
+            addRibbonActionBtn(gMeshVis, QStringLiteral("单元质量云图"), QStringLiteral("homepage/poumian3x.png"), 0, 0, true, 2, [this] {
+                const bool cur = m_primaryViewport ? m_primaryViewport->renderSettings().meshQualityColorMode : false;
+                setMeshQualityColorMode(!cur);
+            });
+            addRibbonActionBtn(gMeshVis, QStringLiteral("网格显隐切换"), QStringLiteral("CenterMainWindow/2@纵分.svg"), 0, 1, true, 2, [this] {
+                const bool cur = m_primaryViewport ? m_primaryViewport->renderSettings().showFiniteElementMesh : true;
+                setShowFiniteElementMesh(!cur);
             });
         }
 
@@ -1039,6 +1119,19 @@ namespace MxUi
         m_sketchSection->addRow(QStringLiteral("草图状态"), m_sketchStatusLbl);
         mainLay->addWidget(m_sketchSection);
 
+        // --- 折叠分组 1D：M3 自研无状态 1D/2D/3D 网格控制与单元质量诊断 ---
+        m_meshSection = new FoldSection(QStringLiteral("自研网格控制与单元质量诊断"), content);
+        m_meshMaxSizeSpin  = makeParamSpin(m_meshSection, 6.5);
+        m_meshMinSizeSpin  = makeParamSpin(m_meshSection, 1.8);
+        m_meshQualityCheck = new QCheckBox(QStringLiteral("启用单元质量云图 (红->黄->翠绿)"), m_meshSection);
+        m_meshReportLbl    = new QLabel(QStringLiteral("尚未剖分（零全局状态线程安全内核就绪）"), m_meshSection);
+        m_meshReportLbl->setWordWrap(true);
+        m_meshSection->addRow(QStringLiteral("全局最大尺寸"), m_meshMaxSizeSpin);
+        m_meshSection->addRow(QStringLiteral("曲率/局部最小"), m_meshMinSizeSpin);
+        m_meshSection->addRow(QStringLiteral("质量着色"), m_meshQualityCheck);
+        m_meshSection->addRow(QStringLiteral("质量统计"), m_meshReportLbl);
+        mainLay->addWidget(m_meshSection);
+
         // --- 折叠分组 2：GPU 智能拾取与孔轴几何语义推理 ---
         m_semanticSection = new FoldSection(QStringLiteral("智能拾取与孔轴语义推理"), content);
         m_pickTargetLabel    = new QLabel(QStringLiteral("未拾取"), m_semanticSection);
@@ -1141,6 +1234,7 @@ namespace MxUi
                 updateSelectedPrimitiveParameters(m_primP1Spin->value(), m_primP2Spin->value(), m_primP3Spin->value());
         });
         connect(m_gizmoEnableCheck, &QCheckBox::toggled, this, &MxMainWindow::setTransformGizmoEnabled);
+        connect(m_meshQualityCheck, &QCheckBox::toggled, this, &MxMainWindow::setMeshQualityColorMode);
 
         scroll->setWidget(content);
         return scroll;
@@ -1154,6 +1248,7 @@ namespace MxUi
         m_selectionState.activeSketch = nullptr;
         m_sketches.clear();
         m_activeSketchIndex = -1;
+        m_prototypeMeshes.clear();
         m_transformGizmo.setEnabled(false);
         m_transformGizmo.clearTargetNode();
         m_undoStack.clear();
@@ -1201,6 +1296,7 @@ namespace MxUi
         }
         m_selectionState.hoveredHit = MxGeo::SmartPickHit{};
         m_selectionState.selectedHits.clear();
+        m_prototypeMeshes.clear();
         MxRender::MxBgfxContext::instance().syncDocumentGpuCache(m_document);
         if (m_primaryViewport)   m_primaryViewport->fitAll();
         if (m_secondaryViewport) m_secondaryViewport->fitAll();
@@ -1601,6 +1697,36 @@ namespace MxUi
                 m_sketchStatusLbl->setText(sk->statusSummaryText());
             else
                 m_sketchStatusLbl->setText(QStringLiteral("当前无激活草图（天蓝=欠约束 / 翠绿=完全约束 / 警示红=过约束）"));
+        }
+        if (m_meshQualityCheck && m_primaryViewport)
+        {
+            QSignalBlocker bmq(m_meshQualityCheck);
+            m_meshQualityCheck->setChecked(m_primaryViewport->renderSettings().meshQualityColorMode);
+        }
+        if (m_meshReportLbl)
+        {
+            if (n && !n->isSubAssembly && m_prototypeMeshes.count(n->protoId))
+            {
+                m_meshReportLbl->setText(m_prototypeMeshes.at(n->protoId).report.summaryLine());
+            }
+            else if (!m_prototypeMeshes.empty())
+            {
+                uint32_t totalNodes = 0, totalTets = 0, totalSurf = 0, totalRbe = 0;
+                for (const auto& kv : m_prototypeMeshes)
+                {
+                    totalNodes += kv.second.report.nodeCount;
+                    totalTets  += kv.second.report.tetCount;
+                    totalSurf  += kv.second.report.triCount + kv.second.report.quadCount;
+                    totalRbe   += kv.second.report.rbeCount;
+                }
+                m_meshReportLbl->setText(QStringLiteral("已剖分 %1 份享元原型：总节点=%2，面单元=%3，四面体=%4，RBE=%5")
+                                         .arg(m_prototypeMeshes.size())
+                                         .arg(totalNodes).arg(totalSurf).arg(totalTets).arg(totalRbe));
+            }
+            else
+            {
+                m_meshReportLbl->setText(QStringLiteral("尚未剖分（零全局状态线程安全内核就绪）"));
+            }
         }
 
         // 更新智能拾取与解析孔轴推理区（优先显示悬停命中，否则显示最新选中项）
@@ -2499,5 +2625,274 @@ namespace MxUi
                   .arg(innerRadiusMm * 2.0, 0, 'f', 1)
                   .arg(bendFilletRadiusMm, 0, 'f', 1));
         return nodeId;
+    }
+
+    // =========================================================================
+    // M3: 全自研无全局状态 1D/2D/3D 网格剖分、质量自愈、孔心 RBE 耦合与 .inp 导出实现
+    // =========================================================================
+
+    bool MxMainWindow::meshSelectedPart(const MxMesh::MeshSizingConfig& cfg, uint32_t explicitNodeId)
+    {
+        uint32_t targetId = explicitNodeId;
+        if (targetId == 0 && !m_selectionState.selectedHits.empty())
+            targetId = m_selectionState.selectedHits.back().instanceNodeId;
+        if (targetId == 0)
+            targetId = currentSelectedTreeNodeId();
+
+        const MxGeo::AssemblyNode* n = m_document.node(targetId);
+        if (!n || n->isSubAssembly)
+        {
+            // 若选中根节点或子装配，自动升级为并行剖分全装配！
+            return meshEntireAssemblyParallel(cfg);
+        }
+
+        const MxGeo::PartPrototype* proto = m_document.prototype(n->protoId);
+        if (!proto)
+            return false;
+
+        MxMesh::PartMeshData newMesh;
+        QString err;
+        if (!MxMesh::MxMeshEngine::generatePrototypeMesh(*proto, cfg, newMesh, err))
+        {
+            appendLog(QStringLiteral("[自研网格剖分失败] 《%1》— %2").arg(n->name, err));
+            return false;
+        }
+
+        const uint32_t protoId = proto->protoId;
+        const bool hadPrev = (m_prototypeMeshes.count(protoId) > 0);
+        const MxMesh::PartMeshData prevMesh = hadPrev ? m_prototypeMeshes.at(protoId) : MxMesh::PartMeshData{};
+
+        m_undoStack.push(
+            QStringLiteral("网格剖分: %1").arg(n->name),
+            [this, protoId, newMesh] {
+                m_prototypeMeshes[protoId] = newMesh;
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            },
+            [this, protoId, hadPrev, prevMesh] {
+                if (hadPrev) m_prototypeMeshes[protoId] = prevMesh;
+                else         m_prototypeMeshes.erase(protoId);
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+
+        appendLog(QStringLiteral("[M3 自研网格剖分] 《%1》(享元 ×%2) -> %3")
+                  .arg(n->name)
+                  .arg(m_document.prototypeInstanceCount(protoId))
+                  .arg(newMesh.report.summaryLine()));
+        return true;
+    }
+
+    bool MxMainWindow::meshEntireAssemblyParallel(const MxMesh::MeshSizingConfig& cfg)
+    {
+        std::unordered_map<uint32_t, MxMesh::PartMeshData> newMeshes;
+        QString err;
+        if (!MxMesh::MxMeshEngine::generateAssemblyMeshesParallel(m_document, cfg, newMeshes, err))
+        {
+            appendLog(QStringLiteral("[全装配并行剖分失败] %1").arg(err));
+            return false;
+        }
+
+        const auto prevMeshes = m_prototypeMeshes;
+        m_undoStack.push(
+            QStringLiteral("全装配多线程并行网格剖分"),
+            [this, newMeshes] {
+                m_prototypeMeshes = newMeshes;
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            },
+            [this, prevMeshes] {
+                m_prototypeMeshes = prevMeshes;
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+
+        uint32_t sumNodes = 0, sumTets = 0, sumFreeEdges = 0, sumInverted = 0;
+        for (const auto& kv : newMeshes)
+        {
+            sumNodes     += kv.second.report.nodeCount;
+            sumTets      += kv.second.report.tetCount;
+            sumFreeEdges += kv.second.report.freeBoundaryEdgeCount;
+            sumInverted  += kv.second.report.invertedElementCount;
+        }
+        appendLog(QStringLiteral("[M3 多线程并行享元剖分] 并发完成 %1 份唯一原型网格（驱动 %2 个装配实例）：原型总节点=%3，总四面体=%4，水密自由边=%5，反转单元=%6")
+                  .arg(newMeshes.size())
+                  .arg(m_document.totalLeafInstanceCount())
+                  .arg(sumNodes).arg(sumTets).arg(sumFreeEdges).arg(sumInverted));
+        return true;
+    }
+
+    bool MxMainWindow::refineSelectedFacesAndRemesh(double localFaceSizeMm)
+    {
+        uint32_t targetNodeId = 0;
+        MxMesh::MeshSizingConfig cfg;
+        cfg.globalMaxSizeMm = m_meshMaxSizeSpin ? m_meshMaxSizeSpin->value() : 7.0;
+        cfg.globalMinSizeMm = std::min(localFaceSizeMm, m_meshMinSizeSpin ? m_meshMinSizeSpin->value() : 1.5);
+        cfg.generateVolumeTetMesh = true;
+
+        for (const auto& h : m_selectionState.selectedHits)
+        {
+            if (!h.isValid()) continue;
+            if (targetNodeId == 0)
+                targetNodeId = h.instanceNodeId;
+            if (h.instanceNodeId == targetNodeId && h.topoKind == MxGeo::TopoKind::Face && h.subShapeIndex > 0)
+                cfg.localFaceSizesMm[h.subShapeIndex] = localFaceSizeMm;
+        }
+
+        if (targetNodeId == 0 || cfg.localFaceSizesMm.empty())
+        {
+            appendLog(QStringLiteral("[局部面加密提示] 请先在零件上拾取 1 个或多个目标 B-Rep 曲面（如轴承内孔或接触齿面）"));
+            return false;
+        }
+
+        appendLog(QStringLiteral("[M3 局部尺寸场加密] 对节点 #%1 的 %2 个选中曲面施加 h=%3 mm 局部加密并平滑过渡重剖分...")
+                  .arg(targetNodeId).arg(cfg.localFaceSizesMm.size()).arg(localFaceSizeMm, 0, 'f', 2));
+        return meshSelectedPart(cfg, targetNodeId);
+    }
+
+    int MxMainWindow::autoFixSelectedPartPoorElements(double qualityThreshold)
+    {
+        uint32_t nid = currentSelectedTreeNodeId();
+        if (nid == 0 && !m_selectionState.selectedHits.empty())
+            nid = m_selectionState.selectedHits.back().instanceNodeId;
+        const MxGeo::AssemblyNode* n = m_document.node(nid);
+        if (!n || n->isSubAssembly || !m_prototypeMeshes.count(n->protoId))
+        {
+            appendLog(QStringLiteral("[劣质单元自愈提示] 请先选中一个已完成网格剖分的零件"));
+            return 0;
+        }
+
+        MxMesh::PartMeshData& mesh = m_prototypeMeshes[n->protoId];
+        const double minBefore = mesh.report.minTetMeanRatio;
+        const int fixed = MxMesh::MxMeshEngine::autoFixPoorElements(mesh, qualityThreshold);
+        refreshPropertyAndSemanticPanels();
+        MxRender::MxBgfxContext::instance().requestFrame();
+        appendLog(QStringLiteral("[M3 劣质单元局部自愈] 《%1》已优化 %2 处内部节点，最差均值比 η_min: %3 -> %4")
+                  .arg(n->name).arg(fixed).arg(minBefore, 0, 'f', 3).arg(mesh.report.minTetMeanRatio, 0, 'f', 3));
+        return fixed;
+    }
+
+    bool MxMainWindow::addRbeSpiderOnSelectedFace(bool isRbe3, const QString& customName)
+    {
+        MxGeo::SmartPickHit faceHit;
+        for (auto it = m_selectionState.selectedHits.rbegin(); it != m_selectionState.selectedHits.rend(); ++it)
+        {
+            if (it->isValid() && it->topoKind == MxGeo::TopoKind::Face && it->subShapeIndex > 0)
+            {
+                faceHit = *it;
+                break;
+            }
+        }
+        if (!faceHit.isValid() && m_selectionState.hoveredHit.isValid()
+            && m_selectionState.hoveredHit.topoKind == MxGeo::TopoKind::Face)
+        {
+            faceHit = m_selectionState.hoveredHit;
+        }
+
+        if (!faceHit.isValid())
+        {
+            appendLog(QStringLiteral("[RBE 蜘蛛网提示] 请先在已剖分零件上拾取一个安装孔或配合曲面"));
+            return false;
+        }
+
+        const MxGeo::AssemblyNode* n = m_document.node(faceHit.instanceNodeId);
+        const MxGeo::PartPrototype* proto = n ? m_document.prototype(n->protoId) : nullptr;
+        if (!n || !proto)
+            return false;
+
+        if (!m_prototypeMeshes.count(proto->protoId))
+        {
+            MxMesh::MeshSizingConfig autoCfg;
+            autoCfg.globalMaxSizeMm = m_meshMaxSizeSpin ? m_meshMaxSizeSpin->value() : 6.5;
+            autoCfg.globalMinSizeMm = m_meshMinSizeSpin ? m_meshMinSizeSpin->value() : 1.8;
+            meshSelectedPart(autoCfg, n->nodeId);
+        }
+
+        auto itMesh = m_prototypeMeshes.find(proto->protoId);
+        if (itMesh == m_prototypeMeshes.end())
+            return false;
+
+        QString err;
+        if (!MxMesh::MxMeshEngine::createRbeSpiderOnFace(
+                itMesh->second, *proto, faceHit.subShapeIndex, isRbe3, customName, err))
+        {
+            appendLog(QStringLiteral("[RBE 蜘蛛网失败] %1").arg(err));
+            return false;
+        }
+
+        const auto& rbe = itMesh->second.rbeSpiders.back();
+        refreshPropertyAndSemanticPanels();
+        MxRender::MxBgfxContext::instance().requestFrame();
+        appendLog(QStringLiteral("[M3 多体柔性体耦合] 已在《%1》曲面 #%2 轴心生成 %3《%4》(主节点 #%5 -> 耦合 %6 个表面节点)")
+                  .arg(n->name)
+                  .arg(faceHit.subShapeIndex)
+                  .arg(isRbe3 ? QStringLiteral("RBE3 分布式耦合") : QStringLiteral("RBE2 刚性运动副耦合"), rbe.name)
+                  .arg(rbe.masterNodeId)
+                  .arg(rbe.slaveNodeIds.size()));
+        return true;
+    }
+
+    bool MxMainWindow::exportSelectedPartMeshInp(const QString& filePath, uint32_t explicitNodeId)
+    {
+        uint32_t nid = explicitNodeId;
+        if (nid == 0 && !m_selectionState.selectedHits.empty())
+            nid = m_selectionState.selectedHits.back().instanceNodeId;
+        if (nid == 0)
+            nid = currentSelectedTreeNodeId();
+
+        const MxGeo::AssemblyNode* n = m_document.node(nid);
+        if (!n || n->isSubAssembly || !m_prototypeMeshes.count(n->protoId))
+        {
+            appendLog(QStringLiteral("[FEA 导出提示] 请先选中一个已完成有限元网格剖分的零件"));
+            return false;
+        }
+
+        QString err;
+        const QMatrix4x4 worldMtx = m_document.effectiveWorldMatrix(n->nodeId, 0.0f);
+        if (!MxMesh::MxMeshEngine::exportPartMeshToInp(m_prototypeMeshes.at(n->protoId), worldMtx, n->name, filePath, err))
+        {
+            appendLog(QStringLiteral("[.inp 导出失败] %1").arg(err));
+            return false;
+        }
+        appendLog(QStringLiteral("[M3 有限元/柔性体网格导出] 已将《%1》网格与 RBE 耦合卡片写入 %2").arg(n->name, filePath));
+        return true;
+    }
+
+    void MxMainWindow::setMeshQualityColorMode(bool enabled)
+    {
+        if (m_primaryViewport)   m_primaryViewport->renderSettings().meshQualityColorMode = enabled;
+        if (m_secondaryViewport) m_secondaryViewport->renderSettings().meshQualityColorMode = enabled;
+        refreshPropertyAndSemanticPanels();
+        MxRender::MxBgfxContext::instance().requestFrame();
+        appendLog(enabled
+            ? QStringLiteral("[网格质量云图] 已开启单元质量实时染色（深红<0.25 -> 琥珀橙 -> 柠檬黄 -> 翠绿>0.75）")
+            : QStringLiteral("[网格质量云图] 已恢复按零件自身材质色显示网格"));
+    }
+
+    void MxMainWindow::setShowFiniteElementMesh(bool visible)
+    {
+        if (m_primaryViewport)   m_primaryViewport->renderSettings().showFiniteElementMesh = visible;
+        if (m_secondaryViewport) m_secondaryViewport->renderSettings().showFiniteElementMesh = visible;
+        MxRender::MxBgfxContext::instance().requestFrame();
+    }
+
+    void MxMainWindow::clearAllMeshes()
+    {
+        if (m_prototypeMeshes.empty())
+            return;
+        const auto prev = m_prototypeMeshes;
+        m_undoStack.push(
+            QStringLiteral("清空全部有限元网格"),
+            [this] {
+                m_prototypeMeshes.clear();
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            },
+            [this, prev] {
+                m_prototypeMeshes = prev;
+                refreshPropertyAndSemanticPanels();
+                MxRender::MxBgfxContext::instance().requestFrame();
+            });
+        appendLog(QStringLiteral("[自研网格] 已清空当前有限元网格缓存"));
     }
 } // namespace MxUi

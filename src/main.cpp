@@ -2,6 +2,7 @@
 #include "UiShell/MxMainWindow.h"
 #include "M0SmokeRunner.h"
 #include "M1M2SmokeRunner.h"
+#include "M3MeshSmokeRunner.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -27,6 +28,7 @@ int main(int argc, char* argv[])
 
     QString m0SmokeOutDir;
     QString m1m2SmokeOutDir;
+    QString m3SmokeOutDir;
     const QStringList args = QCoreApplication::arguments();
     for (int i = 1; i < args.size(); ++i)
     {
@@ -42,6 +44,13 @@ int main(int argc, char* argv[])
             m1m2SmokeOutDir = (i + 1 < args.size())
                 ? args[i + 1]
                 : QDir(appDir).filePath(QStringLiteral("m1_m2_smoke_out"));
+            break;
+        }
+        if (args[i] == QStringLiteral("--m3-mesh-smoke"))
+        {
+            m3SmokeOutDir = (i + 1 < args.size())
+                ? args[i + 1]
+                : QDir(appDir).filePath(QStringLiteral("m3_mesh_smoke_out"));
             break;
         }
     }
@@ -65,6 +74,17 @@ int main(int argc, char* argv[])
     {
         QTimer::singleShot(120, &mainWin, [&mainWin, &app, m1m2SmokeOutDir, &exitCode] {
             exitCode = MxTests::runM1M2SmokeSuite(mainWin, m1m2SmokeOutDir);
+            MxRender::MxBgfxContext::instance().shutdown();
+            app.exit(exitCode);
+        });
+        const int rc = app.exec();
+        return (exitCode != 0) ? exitCode : rc;
+    }
+
+    if (!m3SmokeOutDir.isEmpty())
+    {
+        QTimer::singleShot(120, &mainWin, [&mainWin, &app, m3SmokeOutDir, &exitCode] {
+            exitCode = MxTests::runM3MeshSmokeSuite(mainWin, m3SmokeOutDir);
             MxRender::MxBgfxContext::instance().shutdown();
             app.exit(exitCode);
         });

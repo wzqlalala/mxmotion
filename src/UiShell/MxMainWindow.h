@@ -2,6 +2,7 @@
 
 #include "Foundation/MxUndoStack.h"
 #include "GeoKernel/MxAssemblyDocument.h"
+#include "MeshKernel/MxMeshEngine.h"
 #include "RenderBgfx/MxBgfxContext.h"
 #include "RenderBgfx/MxBgfxViewport.h"
 #include "RenderBgfx/MxTransformGizmo.h"
@@ -56,6 +57,8 @@ namespace MxUi
         MxRender::MxTransformGizmo& transformGizmo() { return m_transformGizmo; }
         MxSketch::MxSketchDocument* activeSketch() const;
         const std::vector<std::unique_ptr<MxSketch::MxSketchDocument>>& sketches() const { return m_sketches; }
+        std::unordered_map<uint32_t, MxMesh::PartMeshData>& prototypeMeshes() { return m_prototypeMeshes; }
+        const std::unordered_map<uint32_t, MxMesh::PartMeshData>& prototypeMeshes() const { return m_prototypeMeshes; }
 
         MxRender::MxBgfxViewport* primaryViewport() const { return m_primaryViewport; }
         MxRender::MxBgfxViewport* secondaryViewport() const { return m_secondaryViewport; }
@@ -115,6 +118,17 @@ namespace MxUi
                                          double bendFilletRadiusMm,
                                          const QString& partName = QString());
 
+        // ==================== M3: 自研无状态 1D/2D/3D 网格剖分、质量诊断、RBE 耦合与 FEA 导出 ====================
+        bool meshSelectedPart(const MxMesh::MeshSizingConfig& cfg, uint32_t explicitNodeId = 0);
+        bool meshEntireAssemblyParallel(const MxMesh::MeshSizingConfig& cfg);
+        bool refineSelectedFacesAndRemesh(double localFaceSizeMm);
+        int  autoFixSelectedPartPoorElements(double qualityThreshold = 0.30);
+        bool addRbeSpiderOnSelectedFace(bool isRbe3, const QString& customName = QString());
+        bool exportSelectedPartMeshInp(const QString& filePath, uint32_t explicitNodeId = 0);
+        void setMeshQualityColorMode(bool enabled);
+        void setShowFiniteElementMesh(bool visible);
+        void clearAllMeshes();
+
         void refreshAssemblyTree();
         void refreshPrototypeTable();
         void refreshPropertyAndSemanticPanels();
@@ -143,6 +157,7 @@ namespace MxUi
         MxRender::MxTransformGizmo m_transformGizmo;
         std::vector<std::unique_ptr<MxSketch::MxSketchDocument>> m_sketches;
         int m_activeSketchIndex = -1;
+        std::unordered_map<uint32_t, MxMesh::PartMeshData> m_prototypeMeshes;
 
         MechMainWindow::mWindowTitleBar* m_titleBar = nullptr;
         QWidget* m_ribbonWidget = nullptr;
@@ -170,6 +185,7 @@ namespace MxUi
         MechMainWindow::FoldSection* m_appearanceSection = nullptr;
         MechMainWindow::FoldSection* m_modelingSection   = nullptr;
         MechMainWindow::FoldSection* m_sketchSection     = nullptr;
+        MechMainWindow::FoldSection* m_meshSection       = nullptr;
         MechMainWindow::FoldSection* m_semanticSection   = nullptr;
         MechMainWindow::FoldSection* m_massSection       = nullptr;
 
@@ -182,6 +198,10 @@ namespace MxUi
         QCheckBox*      m_gizmoEnableCheck   = nullptr;
         QLabel*         m_measureStatusLbl   = nullptr;
         QLabel*         m_sketchStatusLbl    = nullptr;
+        QDoubleSpinBox* m_meshMaxSizeSpin    = nullptr;
+        QDoubleSpinBox* m_meshMinSizeSpin    = nullptr;
+        QCheckBox*      m_meshQualityCheck   = nullptr;
+        QLabel*         m_meshReportLbl      = nullptr;
 
         QLabel*      m_nodeNameLabel      = nullptr;
         QLabel*      m_flyweightStatLabel = nullptr;
