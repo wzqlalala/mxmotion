@@ -75,6 +75,7 @@ public:
     std::uint64_t acceptedStepIndex=0;
     const NativeMotionInput* sourceInput=nullptr;
     bool projectPositions=false;
+    bool inInternalSubstep=false;
     bool weightIndependentFlexProjectionWithStiffness=false;
     bool allowFullRankPositionProjection=false;
     bool usedFullRankPositionProjection=false;

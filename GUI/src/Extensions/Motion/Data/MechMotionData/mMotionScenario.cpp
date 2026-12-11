@@ -14,14 +14,14 @@ namespace MechMotionData {
         m_stepSize(0.01),                 // 默认步长0.1秒
         m_gravity(0.0, 0.0, -9810.0),   // mm/s²（mm-tonne-s 自洽制：9810 mm/s² = 9.81 m/s²，方向 -Z）
         m_usePreset(true),
-        m_presetMode(PresetMode::FAST),
-        m_integratorType(IntegratorType::HHT),
+        m_presetMode(PresetMode::AUTO),
+        m_integratorType(IntegratorType::EULER_IMPLICIT),
         m_integratorAlpha(-0.2),
         m_integratorBeta(0.25),
         m_integratorGamma(0.5),
         m_integratorMaxIters(50),
         m_integratorTol(1e-8),
-        m_solverType(SolverType::PSOR),
+        m_solverType(SolverType::SPARSE_QR),
         m_solverMaxIters(100),
         m_solverTolerance(1e-10),
         m_solverVerbose(false)

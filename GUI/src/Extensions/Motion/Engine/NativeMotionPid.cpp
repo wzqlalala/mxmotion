@@ -180,6 +180,14 @@ void NativeMotionSystem::configureControllers(const NativeMotionInput& input)
 
 void NativeMotionSystem::CustomEndOfStep()
 {
+    if (inInternalSubstep) {
+        // 内部加密子步：仅执行柔性体发散监测与轻量位置流形投影，防止大转角装配分支翻转；
+        // 不推进外部输出帧计数、不重复采集柔体帧、不干扰离散 PID/协同通信周期。
+        const double time = GetMotionTime();
+        if (validateFlexState) validateFlexState(time);
+        if (projectPositions) projectAcceptedPositions(false);
+        return;
+    }
     // The native fixed-output-step loop adds dt repeatedly. Thousands of steps
     // can accumulate a larger error than its end tolerance and trigger an
     // artificial ~1e-12 s final dynamics step. Normalize accepted times before

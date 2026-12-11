@@ -235,8 +235,15 @@ namespace MxMotionExt
                 if (!unavailable.isEmpty()) {
                     logOutput(QStringLiteral("提示：部分结果通道不可用：%1").arg(unavailable.join(QStringLiteral(", "))), false);
                 }
-                logOutput(QStringLiteral("求解完成：共生成 %1 帧结果。")
-                              .arg(worker->result.frames.size()));
+                if (worker->result.termination == MotionOcc::ResultTermination::NumericalTermination) {
+                    const double lastT = worker->result.frames.empty() ? 0.0 : worker->result.frames.back().seconds;
+                    logOutput(QStringLiteral("求解部分完成（数值终止）：已保留截至 t=%1 s 的 %2 帧有效结果，可回放动画与曲线排查原因。")
+                                  .arg(lastT, 0, 'g', 8)
+                                  .arg(worker->result.frames.size()), true);
+                } else {
+                    logOutput(QStringLiteral("求解完成：共生成 %1 帧结果。")
+                                  .arg(worker->result.frames.size()));
+                }
             } else if (worker->status == MotionOcc::SolveStatus::Stopped) {
                 logOutput(QStringLiteral("用户已中止求解。"), true);
             } else {
@@ -250,8 +257,22 @@ namespace MxMotionExt
 
             if (!fromMpcomm) {
                 if (ok) {
-                    MechMainWindow::mFramelessMessageBox::information(
-                        hostWin, QStringLiteral("求解完成"), QStringLiteral("计算完成。"));
+                    if (worker->result.termination == MotionOcc::ResultTermination::NumericalTermination) {
+                        const double lastT = worker->result.frames.empty() ? 0.0 : worker->result.frames.back().seconds;
+                        const QString lastDiag = worker->result.diagnostics.isEmpty()
+                            ? QStringLiteral("请在信息输出窗口查看详细诊断。")
+                            : worker->result.diagnostics.last();
+                        MechMainWindow::mFramelessMessageBox::warning(
+                            hostWin,
+                            QStringLiteral("求解部分完成（数值终止）"),
+                            QStringLiteral("求解在 t=%1 s 附近遇到模型数值困难已提前停止，已保留前 %2 帧有效结果供动画回放与曲线排查。\n\n%3")
+                                .arg(lastT, 0, 'g', 8)
+                                .arg(worker->result.frames.size())
+                                .arg(lastDiag));
+                    } else {
+                        MechMainWindow::mFramelessMessageBox::information(
+                            hostWin, QStringLiteral("求解完成"), QStringLiteral("计算完成。"));
+                    }
                 } else if (worker->status != MotionOcc::SolveStatus::Stopped) {
                     MechMainWindow::mFramelessMessageBox::warning(hostWin, QStringLiteral("求解未完成"), worker->error);
                 }

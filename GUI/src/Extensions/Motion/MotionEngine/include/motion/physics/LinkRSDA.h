@@ -4,6 +4,7 @@
 #include "motion/physics/Link.h"
 #include "motion/physics/Body.h"
 #include "motion/assets/PointPointShape.h"
+#include <cmath>
 
 namespace motion {
 
@@ -41,6 +42,14 @@ class MotionApi MotionLinkRSDA : public MotionLink {
     /// 设置 number of initial RSDA revolutions (default: 0).
     /// This number can be either positive or negative.
     void SetNumInitRevolutions(int n);
+
+    /// 读取与恢复多圈角度追踪状态（供步级回滚自愈还原，避免被拒绝试算污染圈数）
+    int GetNumRevolutions() const { return m_turns; }
+    double GetLastAngle() const { return m_last_angle; }
+    void RestoreAngleTracking(int turns, double last_angle) {
+        m_turns = turns;
+        m_last_angle = std::isfinite(last_angle) ? last_angle : 0.0;
+    }
 
     /// 类： be used as a callback interface for calculating the general spring-damper torque.
     /// A derived class must implement the virtual operator().

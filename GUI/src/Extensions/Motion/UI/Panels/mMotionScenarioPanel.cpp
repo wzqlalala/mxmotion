@@ -144,7 +144,11 @@ namespace {
         m_lblTotalSteps->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
 
         foldTime->addRow(new PanelLabel("结束时间:"), m_spbEndTime);
-        foldTime->addRow(new PanelLabel("积分步长:"), m_spbStepSize);
+        auto* lblStepSize = new PanelLabel("输出步长:");
+        const QString stepTip = QStringLiteral("结果输出与曲线采样间隔（s）。求解引擎会根据机构转速与数值状态自动在内部加密子步并启用自愈保护。");
+        lblStepSize->setToolTip(stepTip);
+        m_spbStepSize->setToolTip(stepTip);
+        foldTime->addRow(lblStepSize, m_spbStepSize);
         foldTime->addRow(m_lblTotalSteps); // 放在输入框下面
         m_mainLayout->addWidget(foldTime);
 
@@ -177,49 +181,53 @@ namespace {
         refreshGravityUnitLabel();
         m_mainLayout->addWidget(foldEnv);
 
-        // ==================== 求解模式设置 ====================
-        FoldSection* foldPreset = new FoldSection("求解模式", this);
+        // ==================== 求解策略设置 ====================
+        FoldSection* foldPreset = new FoldSection("求解策略", this);
         m_foldPreset = foldPreset;
 
-        // 使用预设开关
-        m_chkUsePreset = new QCheckBox("使用预设");
+        // 默认开启智能求解策略，专家算法区默认折叠隐藏
+        m_chkUsePreset = new QCheckBox("智能自动推荐（取消勾选展开专家参数）");
         m_chkUsePreset->setChecked(true);
+        m_chkUsePreset->setToolTip(QStringLiteral("根据模型中的接触、柔性体、限位与机电液特征自动匹配算法并消解冲突，无需手动调参。"));
         foldPreset->addRow(m_chkUsePreset);
 
-        m_lblPresetMode = new PanelLabel("预设模式:");
+        m_lblPresetMode = new PanelLabel("求解策略:");
         m_cmbPresetMode = new QComboBox();
         m_cmbPresetMode->setMinimumWidth(48);
         auto addPresetModeItem = [this](const QString& text, MechMotionData::PresetMode mode) {
             m_cmbPresetMode->addItem(text, static_cast<int>(mode));
             };
-        addPresetModeItem("快速求解", MechMotionData::PresetMode::FAST);
-        addPresetModeItem("接触优化", MechMotionData::PresetMode::CONTACT);
-        addPresetModeItem("稳健求解", MechMotionData::PresetMode::ROBUST);
+        addPresetModeItem("自动推荐（智能自适应）", MechMotionData::PresetMode::AUTO);
+        addPresetModeItem("快速预览", MechMotionData::PresetMode::FAST);
         addPresetModeItem("高精度求解", MechMotionData::PresetMode::HIGH_PRECISION);
+        m_cmbPresetMode->setToolTip(QStringLiteral(
+            "自动推荐：按模型特征自动路由至最优算法，并启用自适应子步与三级数值自愈；\n"
+            "快速预览：更宽松的子步与迭代控制，适合初期方案验证；\n"
+            "高精度求解：二阶高精度时间积分与更细转角步长控制。"));
         foldPreset->addRow(m_lblPresetMode, m_cmbPresetMode);
 
         m_mainLayout->addWidget(foldPreset);
 
-        // ==================== 积分器设置 ====================
-        auto foldIntegrator = new FoldSection("积分器设置", this); foldIntegrator->setParent(nullptr);
+        // ==================== 专家积分器设置 ====================
+        auto foldIntegrator = new FoldSection("积分器设置（专家）", this); foldIntegrator->setParent(nullptr);
         m_foldIntegrator = foldIntegrator;
 
         m_cmbIntegratorAdv = new QComboBox();
         m_cmbIntegratorAdv->setMinimumWidth(48);
-        m_cmbIntegratorAdv->addItems({
-            "线性化隐式欧拉",
-            "投影隐式欧拉",
-            "隐式欧拉",
-            "隐式梯形法",
-            "线性化梯形法",
-            "广义 α 法 (HHT)",
-            "显式 Heun 法",
-            "四五阶龙格-库塔 (RK45)",
-            "显式欧拉",
-            "蛙跳法 (Leapfrog)",
-            "Newmark-β 法",
-            "自定义积分器"
-        });
+        auto addIntegratorItem = [this](const QString& text, MechMotionData::IntegratorType type) {
+            m_cmbIntegratorAdv->addItem(text, static_cast<int>(type));
+        };
+        addIntegratorItem("隐式欧拉（推荐）", MechMotionData::IntegratorType::EULER_IMPLICIT);
+        addIntegratorItem("线性化隐式欧拉", MechMotionData::IntegratorType::EULER_IMPLICIT_LINEARIZED);
+        addIntegratorItem("投影隐式欧拉", MechMotionData::IntegratorType::EULER_IMPLICIT_PROJECTED);
+        addIntegratorItem("广义 α 法 (HHT)", MechMotionData::IntegratorType::HHT);
+        addIntegratorItem("Newmark-β 法", MechMotionData::IntegratorType::NEWMARK);
+        addIntegratorItem("隐式梯形法", MechMotionData::IntegratorType::TRAPEZOIDAL);
+        addIntegratorItem("线性化梯形法", MechMotionData::IntegratorType::TRAPEZOIDAL_LINEARIZED);
+        addIntegratorItem("显式 Heun 法", MechMotionData::IntegratorType::HEUN);
+        addIntegratorItem("四五阶龙格-库塔 (RK45)", MechMotionData::IntegratorType::RUNGEKUTTA45);
+        addIntegratorItem("显式欧拉", MechMotionData::IntegratorType::EULER_EXPLICIT);
+        addIntegratorItem("蛙跳法 (Leapfrog)", MechMotionData::IntegratorType::LEAPFROG);
         foldIntegrator->addRow(new PanelLabel("积分方法:"), m_cmbIntegratorAdv);
 
         // HHT Alpha / Newmark Gamma & Beta 标签与控件（根据方法动态 addRow/remove）
@@ -248,30 +256,25 @@ namespace {
         foldIntegrator->addRow(new PanelLabel("最大迭代数:"), m_spbIntegMaxIters);
         foldIntegrator->addRow(new PanelLabel("收敛容差:"), m_spbIntegTol);
 
-        // ==================== 求解器设置 ====================
-        auto foldSolver = new FoldSection("求解器设置", this); foldSolver->setParent(nullptr);
+        // ==================== 专家求解器设置 ====================
+        auto foldSolver = new FoldSection("求解器设置（专家）", this); foldSolver->setParent(nullptr);
         m_foldSolver = foldSolver;
 
         m_cmbSolverType = new QComboBox();
         m_cmbSolverType->setMinimumWidth(48);
-        m_cmbSolverType->addItems({
-            "投影超松弛迭代 (PSOR)",
-            "对称超松弛迭代 (PSSOR)",
-            "投影雅可比迭代 (PJACOBI)",
-            "投影最小残差法 (PMINRES)",
-            "Barzilai-Borwein 梯度法",
-            "加速投影梯度法 (APGD)",
-            "交替方向乘子法 (ADDM)",
-            "稀疏 LU 直接法",
-            "稀疏 QR 直接法",
-            "PARDISO MKL 直接法",
-            "PARDISO Project 直接法",
-            "MUMPS 并行直接法",
-            "广义极小残差法 (GMRES)",
-            "最小残差法 (MINRES)",
-            "双共轭梯度稳定法 (BiCGSTAB)",
-            "自定义求解器"
-        });
+        auto addSolverItem = [this](const QString& text, MechMotionData::SolverType type) {
+            m_cmbSolverType->addItem(text, static_cast<int>(type));
+        };
+        addSolverItem("稀疏 QR 直接法（推荐）", MechMotionData::SolverType::SPARSE_QR);
+        addSolverItem("稀疏 LU 直接法", MechMotionData::SolverType::SPARSE_LU);
+        addSolverItem("广义极小残差法 (GMRES)", MechMotionData::SolverType::GMRES);
+        addSolverItem("最小残差法 (MINRES)", MechMotionData::SolverType::MINRES);
+        addSolverItem("投影超松弛迭代 (PSOR)", MechMotionData::SolverType::PSOR);
+        addSolverItem("加速投影梯度法 (APGD)", MechMotionData::SolverType::APGD);
+        addSolverItem("对称超松弛迭代 (PSSOR)", MechMotionData::SolverType::PSSOR);
+        addSolverItem("投影雅可比迭代 (PJACOBI)", MechMotionData::SolverType::PJACOBI);
+        addSolverItem("投影最小残差法 (PMINRES)", MechMotionData::SolverType::PMINRES);
+        addSolverItem("Barzilai-Borwein 梯度法", MechMotionData::SolverType::BARZILAIBORWEIN);
         foldSolver->addRow(new PanelLabel("求解器类型:"), m_cmbSolverType);
 
         m_spbSolverMaxIters = new QSpinBox();
@@ -421,11 +424,13 @@ namespace {
                 m_motionScenarioData->setPresetMode(static_cast<MechMotionData::PresetMode>(m_cmbPresetMode->itemData(index).toInt()));
             });
 
-        // --- 积分器高级设置同步 ---
+        // --- 积分器高级设置同步（按 itemData 枚举值存取，避免受列表顺序影响） ---
         connect(m_cmbIntegratorAdv, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            if (index < 0 || !m_cmbIntegratorAdv) return;
+            const int enumVal = m_cmbIntegratorAdv->itemData(index).toInt();
             if (m_motionScenarioData)
-                m_motionScenarioData->setIntegratorType(static_cast<MechMotionData::IntegratorType>(index));
-            syncIntegratorParamRows(index);
+                m_motionScenarioData->setIntegratorType(static_cast<MechMotionData::IntegratorType>(enumVal));
+            syncIntegratorParamRows(enumVal);
             });
 
         connect(m_spbAlpha, &QLineEdit::editingFinished, this, [this]() {
@@ -457,10 +462,12 @@ namespace {
                 m_motionScenarioData->setIntegratorTol(std::max(1e-16, MxMotionExt::evalMotionCalcOrDefault(m_spbIntegTol, m_motionScenarioData->getIntegratorTol())));
             });
 
-        // --- 求解器高级设置同步 ---
+        // --- 求解器高级设置同步（按 itemData 枚举值存取，兼容已移除的未实现项） ---
         connect(m_cmbSolverType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            if (index < 0 || !m_cmbSolverType) return;
+            const int enumVal = m_cmbSolverType->itemData(index).toInt();
             if (m_motionScenarioData)
-                m_motionScenarioData->setSolverType(static_cast<MechMotionData::SolverType>(index));
+                m_motionScenarioData->setSolverType(static_cast<MechMotionData::SolverType>(enumVal));
             });
 
         connect(m_spbSolverMaxIters, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int val) {
@@ -589,10 +596,10 @@ namespace {
         m_lblBeta->setParent(nullptr);
         m_spbBeta->setParent(nullptr);
 
-        if (index == 5) { // HHT
+        if (index == static_cast<int>(MechMotionData::IntegratorType::HHT)) { // HHT
             m_foldIntegrator->addRow(m_lblAlpha, m_spbAlpha);
         }
-        else if (index == 10) { // NEWMARK
+        else if (index == static_cast<int>(MechMotionData::IntegratorType::NEWMARK)) { // NEWMARK
             if (m_lblGamma && m_spbGamma)
                 m_foldIntegrator->addRow(m_lblGamma, m_spbGamma);
             m_foldIntegrator->addRow(m_lblBeta, m_spbBeta);
@@ -935,14 +942,24 @@ namespace {
         updateGravitySymbol();
 
         const QSignalBlocker bPresetMode(m_cmbPresetMode);
-        // 按枚举值定位条目，避免依赖顺序
-        int presetIndex = m_cmbPresetMode->findData(static_cast<int>(m_motionScenarioData->getPresetMode()));
-        if (presetIndex >= 0)
-            m_cmbPresetMode->setCurrentIndex(presetIndex);
+        // 按枚举值定位条目；旧工程若保存了 CONTACT/ROBUST 兼容策略则动态补显，避免打开即被改动
+        const auto curPreset = m_motionScenarioData->getPresetMode();
+        int presetIndex = m_cmbPresetMode->findData(static_cast<int>(curPreset));
+        if (presetIndex < 0) {
+            if (curPreset == MechMotionData::PresetMode::CONTACT)
+                m_cmbPresetMode->addItem(QStringLiteral("接触优化（旧版兼容）"), static_cast<int>(curPreset));
+            else if (curPreset == MechMotionData::PresetMode::ROBUST)
+                m_cmbPresetMode->addItem(QStringLiteral("稳健求解（旧版兼容）"), static_cast<int>(curPreset));
+            presetIndex = m_cmbPresetMode->findData(static_cast<int>(curPreset));
+        }
+        m_cmbPresetMode->setCurrentIndex(presetIndex >= 0 ? presetIndex : 0);
 
         const QSignalBlocker bIntegAdv(m_cmbIntegratorAdv);
-        const int integIndex = static_cast<int>(m_motionScenarioData->getIntegratorType());
-        m_cmbIntegratorAdv->setCurrentIndex(integIndex);
+        const int integEnumVal = static_cast<int>(m_motionScenarioData->getIntegratorType());
+        int integComboIdx = m_cmbIntegratorAdv->findData(integEnumVal);
+        if (integComboIdx < 0)
+            integComboIdx = m_cmbIntegratorAdv->findData(static_cast<int>(MechMotionData::IntegratorType::EULER_IMPLICIT));
+        m_cmbIntegratorAdv->setCurrentIndex(std::max(0, integComboIdx));
 
         const QSignalBlocker bAlpha(m_spbAlpha);
         m_spbAlpha->setExpression(QString::number(m_motionScenarioData->getIntegratorAlpha()));
@@ -953,7 +970,7 @@ namespace {
         const QSignalBlocker bBeta(m_spbBeta);
         m_spbBeta->setExpression(QString::number(m_motionScenarioData->getIntegratorBeta()));
 
-        syncIntegratorParamRows(integIndex);
+        syncIntegratorParamRows(m_cmbIntegratorAdv->currentData().toInt());
 
         const QSignalBlocker bIntegIters(m_spbIntegMaxIters);
         m_spbIntegMaxIters->setValue(m_motionScenarioData->getIntegratorMaxIters());
@@ -962,7 +979,11 @@ namespace {
         m_spbIntegTol->setExpression(QString::number(m_motionScenarioData->getIntegratorTol()));
 
         const QSignalBlocker bSolverType(m_cmbSolverType);
-        m_cmbSolverType->setCurrentIndex(static_cast<int>(m_motionScenarioData->getSolverType()));
+        const int solverEnumVal = static_cast<int>(m_motionScenarioData->getSolverType());
+        int solverComboIdx = m_cmbSolverType->findData(solverEnumVal);
+        if (solverComboIdx < 0)
+            solverComboIdx = m_cmbSolverType->findData(static_cast<int>(MechMotionData::SolverType::SPARSE_QR));
+        m_cmbSolverType->setCurrentIndex(std::max(0, solverComboIdx));
 
         const QSignalBlocker bSolverIters(m_spbSolverMaxIters);
         m_spbSolverMaxIters->setValue(m_motionScenarioData->getSolverMaxIters());

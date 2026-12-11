@@ -2432,6 +2432,7 @@ namespace MxMotionExt
                         tsda->SetActuatorForce(0.0);
                         tsda->RegisterForceFunctor(fun);
                         tsda->IsStiff(true);
+                        break;
                     }
                 }
                 else
@@ -2453,9 +2454,9 @@ namespace MxMotionExt
                         rsda->SetDampingCoefficient(0.0);
                         rsda->SetActuatorTorque(0.0);
                         rsda->RegisterTorqueFunctor(fun);
+                        break;
                     }
                 }
-                break;
             }
         }
 

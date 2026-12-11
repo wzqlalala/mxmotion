@@ -65,7 +65,8 @@ namespace MechMotionData {
         FAST = 0,
         CONTACT = 1,
         ROBUST = 2,
-        HIGH_PRECISION = 3
+        HIGH_PRECISION = 3,
+        AUTO = 4
     };
 
     //class mMotionResultData;
@@ -82,9 +83,9 @@ namespace MechMotionData {
         mMotionScenario()
             : m_id(0), m_endTime(1.0), m_stepSize(0.01),
             m_gravity(0.0, -9810.0, 0.0),
-            m_usePreset(true), m_presetMode(PresetMode::FAST),
-            m_integratorType(IntegratorType::HHT), m_integratorAlpha(-0.2), m_integratorBeta(0.25), m_integratorGamma(0.5), m_integratorMaxIters(50),
-            m_integratorTol(1e-8), m_solverType(SolverType::PSOR), m_solverMaxIters(100),
+            m_usePreset(true), m_presetMode(PresetMode::AUTO),
+            m_integratorType(IntegratorType::EULER_IMPLICIT), m_integratorAlpha(-0.2), m_integratorBeta(0.25), m_integratorGamma(0.5), m_integratorMaxIters(50),
+            m_integratorTol(1e-8), m_solverType(SolverType::SPARSE_QR), m_solverMaxIters(100),
             m_solverTolerance(1e-10), m_solverVerbose(false), m_result(nullptr)
         {};
 

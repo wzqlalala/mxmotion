@@ -1,9 +1,6 @@
 #ifndef MOTION_SPARSITYPATTERNLEARNER_H
 #define MOTION_SPARSITYPATTERNLEARNER_H
 
-#include <algorithm>
-#include <vector>
-
 #include "motion/core/Matrix.h"
 
 namespace motion {
@@ -20,9 +17,6 @@ class MotionSparsityPatternLearner : public Eigen::SparseMatrix<double, Eigen::R
         // RowMajor: outerSize == nrows
         // ColMajor: outerSize == ncols
         innerVectors.resize(outerSize());
-        const size_t reserve_per_vec = static_cast<size_t>(std::min(ncols, 16));
-        for (auto& vec : innerVectors)
-            vec.reserve(reserve_per_vec);
     }
 
     ~MotionSparsityPatternLearner() {}
@@ -53,9 +47,9 @@ class MotionSparsityPatternLearner : public Eigen::SparseMatrix<double, Eigen::R
   private:
     void process() {
         // Find the unique indices of non-zero elements in each inner vector
-        for (auto& vec : innerVectors) {
-            std::sort(vec.begin(), vec.end());
-            vec.erase(std::unique(vec.begin(), vec.end()), vec.end());
+        for (auto vec = innerVectors.begin(); vec != innerVectors.end(); ++vec) {
+            vec->sort();
+            vec->unique();
         }
 
         // Cache the number of non-zero elements in each inner vector
@@ -70,7 +64,7 @@ class MotionSparsityPatternLearner : public Eigen::SparseMatrix<double, Eigen::R
 
     // RowMajor:  innerVectors[i] contains the column indices of non-zero elements in row i
     // ColMajor:  innerVectors[i] contains the row indices of non-zero elements in column i
-    std::vector<std::vector<int>> innerVectors;
+    std::vector<std::list<int>> innerVectors;
 
     // RowMajor: innerVectors_size[i] contains the number of non-zero elements in row i
     // ColMajor: innerVectors_size[i] contains the number of non-zero elements in column i

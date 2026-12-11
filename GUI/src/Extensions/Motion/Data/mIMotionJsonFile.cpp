@@ -187,11 +187,12 @@ namespace MechIOFile
     }
 
     static PresetMode stringToPresetMode(const QString& str) {
+        if (str == "AUTO")            return PresetMode::AUTO;
         if (str == "FAST")            return PresetMode::FAST;
         if (str == "CONTACT")         return PresetMode::CONTACT;
         if (str == "ROBUST")          return PresetMode::ROBUST;
         if (str == "HIGH_PRECISION")  return PresetMode::HIGH_PRECISION;
-        return PresetMode::FAST;
+        return PresetMode::AUTO;
     }
 
     static CurveSourceType stringToCurveSourceType(const QString& str) {

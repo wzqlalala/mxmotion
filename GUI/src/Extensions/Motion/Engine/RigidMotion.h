@@ -198,7 +198,7 @@ MX_EXT_MOTION_EXPORT bool flexNodeScalars(const RigidFlexResult& result, std::si
 bool flexNodeScalarsAt(const RigidFlexResult& result, std::size_t left, std::size_t right,
                        double fraction, FlexContourKind kind, std::vector<double>& values, QString& error);
 
-enum class ResultTermination { EndTime, GeometryBoundary, FlexDivergence, StaticEquilibrium };
+enum class ResultTermination { EndTime, GeometryBoundary, FlexDivergence, StaticEquilibrium, NumericalTermination };
 
 struct RigidResult {
     int scenarioId = 0;

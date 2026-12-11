@@ -5,10 +5,7 @@
 #include "motion/core/Timer.h"
 #include "motion/solver/SolverLS.h"
 
-#include <Eigen/LU>
-#include <Eigen/QR>
 #include <Eigen/SparseLU>
-#include <vector>
 
 namespace motion {
 
@@ -199,9 +196,6 @@ class MotionApi MotionDirectSolverLS : public MotionSolverLS {
     MotionTimer<> m_timer_solve_assembly;    ///< timer for RHS assembly
     MotionTimer<> m_timer_solve_solvercall;  ///< timer for solution
 
-    bool m_use_dense = false;
-    Eigen::MatrixXd m_dense;
-
   private:
     void WriteMatrix(const std::string& filename, const MotionSparseMatrix& M);
     void WriteVector(const std::string& filename, const MotionVectorDynamic<double>& v);
@@ -232,10 +226,6 @@ class MotionApi MotionSolverSparseLU : public MotionDirectSolverLS {
     virtual void PrintErrorMessage() override;
 
     Eigen::SparseLU<MotionSparseMatrix, Eigen::COLAMDOrdering<int>> m_engine;  ///< Eigen SparseLU 求解器
-    Eigen::PartialPivLU<Eigen::MatrixXd> m_dense_lu;
-    Eigen::SparseMatrix<double, Eigen::ColMajor, int> m_col_mat;
-    std::vector<int> m_cached_outer;
-    std::vector<int> m_cached_inner;
 };
 
 /// Sparse QR direct 求解器.\n
@@ -261,10 +251,6 @@ class MotionApi MotionSolverSparseQR : public MotionDirectSolverLS {
     virtual void PrintErrorMessage() override;
 
     Eigen::SparseQR<MotionSparseMatrix, Eigen::COLAMDOrdering<int>> m_engine;  ///< Eigen SparseQR 求解器
-    Eigen::ColPivHouseholderQR<Eigen::MatrixXd> m_dense_qr;
-    Eigen::SparseMatrix<double, Eigen::ColMajor, int> m_col_mat;
-    std::vector<int> m_cached_outer;
-    std::vector<int> m_cached_inner;
 };
 
 /// @} motion_求解器

@@ -505,7 +505,7 @@ public:
             if(object.value("staticMaxIterations").toDouble(100)>1000||std::floor(object.value("staticMaxIterations").toDouble(100))!=object.value("staticMaxIterations").toDouble(100))
                 issue(where,QStringLiteral("staticMaxIterations 必须为 1…1000 的整数"));
             if(object.value("staticStepDamping").toDouble(1)>1)issue(where,QStringLiteral("staticStepDamping 不能大于 1"));
-            enumeration(object, "presetMode", {"FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"}, where);
+            enumeration(object, "presetMode", {"AUTO", "FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"}, where);
             enumeration(object, "integratorType", {"EULER_IMPLICIT_LINEARIZED", "EULER_IMPLICIT_PROJECTED", "EULER_IMPLICIT",
                 "TRAPEZOIDAL", "TRAPEZOIDAL_LINEARIZED", "HHT", "HEUN", "RUNGEKUTTA45", "EULER_EXPLICIT", "LEAPFROG", "NEWMARK", "CUSTOM_INTEGRATOR"}, where);
             enumeration(object, "mnfIntegratorType", {"HHT", "EULER_IMPLICIT_LINEARIZED", "RADAU_IIA5"}, where);

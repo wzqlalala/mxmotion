@@ -257,7 +257,7 @@ void completeNativeTypedRecord(QJsonObject& row, const QString& collection, cons
         defaults = {{"endTime", 1.0}, {"stepSize", .001}, {"gravity", vector(0,0,-9806.65)},
             {"analysisType", "Dynamic"}, {"staticMaxIterations", 100}, {"staticTolerance", 1e-8},
             {"staticConstraintTolerance", 1e-7}, {"staticStepDamping", 1.0},
-            {"usePreset", true}, {"presetMode", "FAST"}, {"solverType", "SPARSE_QR"},
+            {"usePreset", true}, {"presetMode", "AUTO"}, {"solverType", "SPARSE_QR"},
             {"solverTolerance", 1e-8}, {"solverMaxIters", 100}, {"integratorType", "EULER_IMPLICIT_LINEARIZED"},
             {"integratorTol", 1e-8}, {"integratorMaxIters", 50}, {"integratorAlpha", -.2}, {"integratorBeta", .25},
             {"trackedMarkerIds", QJsonArray{}}};
@@ -335,13 +335,6 @@ QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection
             for (const auto& value : document.collection("controllers"))
                 if (value.toObject().value("enabled").toBool(true))
                     return QStringLiteral("静力平衡请停用 PID 或选预载动力学");
-        if (row.value("usePreset").toBool(true) && row.value("presetMode").toString("FAST") == "CONTACT") {
-            const auto flex = document.collection("autoFlexBodies");
-            const bool hasFlex = std::any_of(flex.begin(),flex.end(),[](const QJsonValue& v){return v.toObject().value("enabled").toBool(true);});
-            if (!hasFlex) for (const auto& value : document.collection("joints"))
-                if (value.toObject().value("jointType").toString() == "CurveOnCurve")
-                    return QStringLiteral("线在线上副请选 ROBUST 或直接求解器");
-        }
         if (row.value("analysisType").toString("Dynamic") != "Dynamic") {
             const double iterations=row.value("staticMaxIterations").toDouble(100), damping=row.value("staticStepDamping").toDouble(1);
             if (iterations<1 || iterations>1000 || std::trunc(iterations)!=iterations)

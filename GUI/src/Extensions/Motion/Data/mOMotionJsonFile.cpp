@@ -198,11 +198,12 @@ namespace MechIOFile
 
     static QString presetModeToString(PresetMode mode) {
         switch (mode) {
+        case PresetMode::AUTO:           return "AUTO";
         case PresetMode::FAST:           return "FAST";
         case PresetMode::CONTACT:        return "CONTACT";
         case PresetMode::ROBUST:         return "ROBUST";
         case PresetMode::HIGH_PRECISION: return "HIGH_PRECISION";
-        default:                         return "Unknown";
+        default:                         return "AUTO";
         }
     }
 

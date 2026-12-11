@@ -1288,7 +1288,7 @@
         "stepSize": { "type": "number", "exclusiveMinimum": 0, "description": "输出时间步长 (s)。" },
         "gravity": { "$ref": "#/definitions/Vec3", "description": "重力加速度矢量 (mm/s²，例如 {x:0, y:-9810, z:0} 或 {x:0, y:0, z:-9810})。" },
         "usePreset": { "type": "boolean", "default": true },
-        "presetMode": { "type": "string", "enum": ["FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"], "default": "FAST" },
+        "presetMode": { "type": "string", "enum": ["AUTO", "FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"], "default": "AUTO" },
         "integratorType": {
           "type": "string",
           "enum": [
