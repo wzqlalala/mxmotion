@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace MxMesh
@@ -40,6 +41,7 @@ namespace MxMesh
         double curvatureAngleDeg = 18.0;  // 曲率自适应加密弦角阈值 (deg)
         bool generateVolumeTetMesh = true;
         bool optimizeRcmNumbering  = true;
+        bool autoScalePerPrototype = false; // 全装配一键快速剖分时按各零件包围盒对角线自适应匹配工程尺寸
         SurfaceMeshPolicy surfacePolicy = SurfaceMeshPolicy::PureTriangle;
         MeshElementOrder  elementOrder  = MeshElementOrder::LinearFirstOrder;
 
@@ -160,4 +162,29 @@ namespace MxMesh
             return &nodes[static_cast<std::size_t>(oneBasedId - 1)];
         }
     };
+
+    // 统一按「部件实例 nodeId 优先 -> 未被单件移除时回退至全装配享元 protoId」解析零件有限元网格
+    inline const PartMeshData* resolveNodeMesh(
+        uint32_t nodeId,
+        uint32_t protoId,
+        const std::unordered_map<uint32_t, PartMeshData>* instanceMeshes,
+        const std::unordered_map<uint32_t, PartMeshData>* prototypeMeshes,
+        const std::unordered_set<uint32_t>* protoMeshExcludedNodes = nullptr)
+    {
+        if (nodeId != 0 && instanceMeshes)
+        {
+            auto itInst = instanceMeshes->find(nodeId);
+            if (itInst != instanceMeshes->end() && !itInst->second.isEmpty())
+                return &itInst->second;
+        }
+        if (nodeId != 0 && protoMeshExcludedNodes && protoMeshExcludedNodes->count(nodeId) > 0)
+            return nullptr;
+        if (protoId != 0 && prototypeMeshes)
+        {
+            auto itProto = prototypeMeshes->find(protoId);
+            if (itProto != prototypeMeshes->end() && !itProto->second.isEmpty())
+                return &itProto->second;
+        }
+        return nullptr;
+    }
 } // namespace MxMesh

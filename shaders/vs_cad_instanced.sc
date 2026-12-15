@@ -1,5 +1,5 @@
 $input a_position, a_normal, a_color0, a_texcoord0, i_data0, i_data1, i_data2, i_data3, i_data4
-$output v_worldPos, v_worldNormal, v_clipPos, v_color0, v_texcoord0
+$output v_worldPos, v_worldNormal, v_clipPos, v_color0, v_texcoord0, v_femBary
 
 #include <bgfx_shader.sh>
 
@@ -18,4 +18,9 @@ void main()
     float alpha   = abs(i_data4.a);
     v_color0      = vec4(rgb, alpha);
     v_texcoord0   = a_texcoord0;
+
+    float femMask = floor((max(a_texcoord0.x, 0.0) + 0.1) * 0.25);
+    float femB0   = a_texcoord0.x - femMask * 4.0;
+    float femB1   = a_texcoord0.y;
+    v_femBary     = vec4(femB0, femB1, 1.0 - femB0 - femB1, femMask);
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "GeoKernel/MxCadAdvancedTypes.h"
+
 #include <QColor>
 #include <QMatrix4x4>
 #include <QString>
@@ -9,8 +11,11 @@
 #include <TopTools_IndexedMapOfShape.hxx>
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace MxGeo
@@ -131,6 +136,73 @@ namespace MxGeo
         Common    // 布尔交集 (Intersect)
     };
 
+    // 设计特征内嵌布尔模式（新建独立零件 / 与目标体合并 / 从目标体减去 / 与目标体求交）
+    enum class FeatureBoolMode : uint8_t
+    {
+        CreateNew = 0,
+        Unite     = 1,
+        Subtract  = 2,
+        Intersect = 3
+    };
+
+    enum class HoleFormKind : uint8_t
+    {
+        Simple       = 0, // 简单直孔
+        Counterbored = 1, // 沉头孔 (D_cb, H_cb, d, H)
+        Countersunk  = 2  // 埋头锥孔 (D_cs, Angle_cs, d, H)
+    };
+
+    enum class ChamferMode : uint8_t
+    {
+        Symmetric     = 0, // 对称倒斜角 D
+        TwoDistances  = 1, // 非对称双距 D1 × D2
+        OffsetAndAngle= 2  // 偏置与角度 D × θ°
+    };
+
+    struct ExtrudeFeatureSpec
+    {
+        TopoDS_Shape sectionWorldShape;            // 2D 草图闭合面或直接拾取的零件表面（世界坐标系）
+        QVector3D directionWorld{0.0f, 0.0f, 1.0f};
+        double startOffsetMm = 0.0;
+        double endDepthMm    = 25.0;
+        bool symmetric       = false;
+        bool throughAll      = false;
+        double draftAngleDeg = 0.0;                // 侧面拔模斜度 (°)
+        double thinWallMm    = 0.0;                // >0 时生成薄壁拉伸特征
+        FeatureBoolMode boolMode = FeatureBoolMode::CreateNew;
+        uint32_t targetNodeId = 0;
+        QString featureName = QStringLiteral("拉伸特征");
+    };
+
+    struct RevolveFeatureSpec
+    {
+        TopoDS_Shape sectionWorldShape;
+        QVector3D axisOriginWorld{0.0f, 0.0f, 0.0f};
+        QVector3D axisDirWorld{0.0f, 0.0f, 1.0f};
+        double startAngleDeg = 0.0;
+        double sweepAngleDeg = 360.0;
+        FeatureBoolMode boolMode = FeatureBoolMode::CreateNew;
+        uint32_t targetNodeId = 0;
+        QString featureName = QStringLiteral("旋转特征");
+    };
+
+    struct HoleFeatureSpec
+    {
+        HoleFormKind form    = HoleFormKind::Simple;
+        QVector3D positionWorld{0.0f, 0.0f, 0.0f}; // 孔口基准点（世界坐标）
+        QVector3D drillDirWorld{0.0f, 0.0f, -1.0f};// 钻入方向（指向实体内部，默认取拾取面外法向反方向）
+        double diameterMm      = 10.0;
+        double depthMm         = 24.0;
+        bool throughAll        = false;
+        double tipAngleDeg     = 118.0;            // 118° 标准麻花钻尖角，>=179.9° 为平底盲孔
+        double cboreDiameterMm = 18.0;
+        double cboreDepthMm    = 6.0;
+        double csinkDiameterMm = 18.0;
+        double csinkAngleDeg   = 90.0;
+        uint32_t targetNodeId  = 0;
+        QString featureName    = QStringLiteral("孔特征");
+    };
+
     // 精确 B-Rep 空间最小距离测量结果
     struct MinDistanceMeasurement
     {
@@ -171,14 +243,18 @@ namespace MxGeo
         std::vector<RenderSolidVertex> triVertices;
         std::vector<uint32_t> triIndices;
         std::vector<uint32_t> triFaceIds;          // 每个三角形对应的 1-based faceId
+        std::vector<uint32_t> faceTriOffset;       // 1-based faceId 在 triFaceIds 中的起始三角形下标 (O(1) 子曲面射线定位)
+        std::vector<uint32_t> faceTriCount;        // 1-based faceId 的三角形数量
 
         std::vector<RenderEdgeVertex> edgeVertices;
         std::vector<uint32_t> edgeIndices;
         std::vector<uint32_t> segEdgeIds;          // 每条离散线段对应的 1-based edgeId
+        std::vector<uint32_t> edgeSegOffset;       // 1-based edgeId 在 segEdgeIds 中的起始线段下标 (O(1) 子边拾取定位)
+        std::vector<uint32_t> edgeSegCount;        // 1-based edgeId 的离散线段数量
 
         std::vector<QVector3D> topoVertexPoints;   // 1-based 拓扑顶点坐标 (index 0 占位)
         BBox3D localBounds;
-        QColor defaultColor{182, 196, 214};
+        QColor defaultColor{0xD5, 0x8F, 0x8F};
     };
 
     // 多级装配树节点（子装配或叶子零件实例）
@@ -197,6 +273,9 @@ namespace MxGeo
         int transparencyPercent = 0;               // 0 = 不透明，1..90 = OIT 半透明
         bool visible = true;
         double densityKgPerMm3 = 7.85e-6;          // 默认结构钢密度
+        CadMaterialInfo material;                  // CAD 导入或工程指定的完整材料属性
+        bool cadGrounded = false;                  // CAD 装配中标记为固定或机架基准的部件
+        QString cadSourceId;                       // CAD 原始产品或实例标识
     };
 
     // 智能拾取命中结果（GPU ID 缓冲与 CPU 深度穿透射线拾取统一结构）
@@ -236,15 +315,63 @@ namespace MxGeo
         double diameterMm = 0.0;
     };
 
+    // 装配几何文档完整值快照（供部件/子装配级联删除、清空模型及新建工程的 O(1) 原子撤销/重做使用）
+    struct AssemblyDocumentSnapshot
+    {
+        std::vector<PartPrototype> prototypes;
+        std::vector<AssemblyNode> nodes;
+        uint32_t nextProtoId = 1;
+        uint32_t nextNodeId = 1;
+        std::vector<DatumObject> datums;
+        uint32_t nextDatumId = 1;
+        std::unordered_map<uint32_t, PartFeatureTimeline> featureTimelines;
+        uint32_t nextFeatureId = 1;
+        std::vector<AssemblyMateConstraint> assemblyMates;
+        uint32_t nextMateId = 1;
+        std::vector<CadMaterialInfo> materials;
+        uint32_t nextMaterialId = 1;
+        uint32_t rootNodeId = 0;
+    };
+
     class MxAssemblyDocument
     {
     public:
         MxAssemblyDocument();
 
         void clear();
+        void resetToEmptyAssembly(const QString& rootName = QStringLiteral("新建装配总成"));
 
-        // 导入 STEP / IGES / BREP 文件（完整保留 XCAF 多级装配树、共享原型享元与表面颜色）
+        AssemblyDocumentSnapshot captureSnapshot() const;
+        void restoreSnapshot(const AssemblyDocumentSnapshot& snapshot);
+
+        // 导入国产三维 CAD (中望3D / CAXA / 皇冠CAD / 华天SINOVATION / 新迪天工) 与 STEP / IGES / glTF / OBJ / STL / BREP 模型
+        // 完整保留部件中文名称、多级父子装配层级、表面颜色、工程材料物性及装配运动约束
         bool importCadFile(const QString& filePath, QString& outError);
+        const CadImportReport& lastCadImportReport() const { return m_lastCadImportReport; }
+        static CadMaterialInfo lookupEngineeringMaterialByName(const QString& rawMaterialName,
+                                                               double explicitDensityKgPerMm3 = 0.0);
+        static const std::vector<CadMaterialInfo>& standardMaterialLibrary();
+
+        // ==================== 工程材料目录管理与部件材料批量指派 ====================
+        void initDefaultProjectMaterials();
+        const std::vector<CadMaterialInfo>& materials() const { return m_materials; }
+        const CadMaterialInfo* findMaterialById(uint32_t materialId) const;
+        const CadMaterialInfo* findMaterialByName(const QString& name) const;
+        uint32_t upsertProjectMaterial(const CadMaterialInfo& mat, QString* outError = nullptr);
+        bool removeProjectMaterial(uint32_t materialId, QString* outError = nullptr);
+        int assignMaterialToNodes(uint32_t materialId, const std::vector<uint32_t>& targetNodeIds);
+        int countLeafPartsUsingMaterial(uint32_t materialId) const;
+        std::vector<uint32_t> leafNodesUsingMaterial(uint32_t materialId) const;
+        void registerAllNodeMaterialsInCatalog();
+        bool exportMaterialLibraryJson(const QString& filePath, QString& outError) const;
+        int importMaterialLibraryJson(const QString& filePath, QString& outError);
+        static QString supportedCadOpenDialogFilter();
+        // 在不清空现有装配的前提下将单个 BREP / STEP 零件追加挂载到指定父装配节点下（供内嵌多部件工程解包使用）
+        uint32_t appendCadPartToParent(uint32_t parentNodeId,
+                                       const QString& filePath,
+                                       const QString& preferredName,
+                                       int transparencyPct,
+                                       QString& outError);
         // 导出整个装配或指定节点子树为 STEP 文件
         bool exportStepFile(const QString& filePath, uint32_t rootNodeId, QString& outError) const;
 
@@ -269,11 +396,19 @@ namespace MxGeo
         bool isNodeEffectivelyVisible(uint32_t nodeId) const;
         QColor effectiveNodeColor(uint32_t nodeId) const;
 
-        // 装配树结构编辑（支持新建子装配、拖拽变更父节点、隔离显示）
+        // 1:1 对齐原版 MxSim.Motion (PartColorLoop) 八色工业部件轮换色板
+        static QColor partColorFromLoop(std::size_t zeroBasedIndex);
+        void applyUniformPrototypeColor(uint32_t protoId, const QColor& color);
+
+        // 装配树结构编辑（支持新建子装配、拖拽变更父节点、隔离显示、子树级联删除）
         uint32_t createSubAssembly(uint32_t parentNodeId, const QString& name);
         bool reparentNode(uint32_t nodeId, uint32_t newParentNodeId);
         void isolateSubtree(uint32_t targetNodeId);
         void showAllNodes();
+        std::vector<uint32_t> collectSubtreeNodeIds(uint32_t rootId) const;
+        bool removeNodesAndSubtrees(const std::vector<uint32_t>& targetNodeIds,
+                                    std::vector<uint32_t>* outRemovedNodeIds = nullptr,
+                                    std::vector<uint32_t>* outOrphanedProtoIds = nullptr);
 
         // 平行轴定理精确合成任意零件或子装配树的总质量、世界质心与全局惯量张量
         MassProperties computeSubtreeRigidMassProperties(uint32_t nodeId, float explosionFactor = 0.0f) const;
@@ -364,10 +499,343 @@ namespace MxGeo
         // 全装配零件静态体积干涉检查
         std::vector<InterferencePair> checkAssemblyInterferences(float explosionFactor = 0.0f) const;
 
+        // ==================== 高级设计特征、实时预览三角化与无历史同步建模 ====================
+        static void tessellatePreviewShape(const TopoDS_Shape& worldShape,
+                                           std::vector<RenderSolidVertex>& outSolidTris,
+                                           std::vector<RenderEdgeVertex>& outEdgeLines,
+                                           double linearDeflection = 0.45);
+
+        TopoDS_Shape extractSubShapeInWorld(uint32_t nodeId,
+                                            TopoKind kind,
+                                            uint32_t subIndex,
+                                            float explosionFactor = 0.0f) const;
+
+        std::vector<uint32_t> findTangentConnectedEdges(uint32_t nodeId,
+                                                        uint32_t seedEdgeSubIndex,
+                                                        double maxAngleTolDeg = 6.0) const;
+
+        uint32_t commitFeatureToolShape(const TopoDS_Shape& worldToolShape,
+                                        FeatureBoolMode boolMode,
+                                        uint32_t targetNodeId,
+                                        const QString& featureName,
+                                        const QColor& newPartColor,
+                                        QString& outError,
+                                        uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildExtrudeToolShape(const ExtrudeFeatureSpec& spec, QString& outError) const;
+        uint32_t applyExtrudeFeature(const ExtrudeFeatureSpec& spec,
+                                     QString& outError,
+                                     uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildRevolveToolShape(const RevolveFeatureSpec& spec, QString& outError) const;
+        uint32_t applyRevolveFeature(const RevolveFeatureSpec& spec,
+                                     QString& outError,
+                                     uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildHoleToolShape(const HoleFeatureSpec& spec, QString& outError) const;
+        uint32_t applyHoleFeature(const HoleFeatureSpec& spec,
+                                  QString& outError,
+                                  uint32_t* outAffectedNodeId = nullptr);
+
+        static TopoDS_Shape buildPositionedPrimitiveWorldShape(const ParametricPrimitiveSpec& spec,
+                                                               const QVector3D& originWorld,
+                                                               const QVector3D& axisDirWorld,
+                                                               QString& outError);
+        uint32_t applyPositionedPrimitiveFeature(const ParametricPrimitiveSpec& spec,
+                                                 const QVector3D& originWorld,
+                                                 const QVector3D& axisDirWorld,
+                                                 FeatureBoolMode boolMode,
+                                                 uint32_t targetNodeId,
+                                                 const QString& featureName,
+                                                 const QColor& color,
+                                                 QString& outError,
+                                                 uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildTubeAlongEdgesShape(uint32_t pathNodeId,
+                                              const std::vector<uint32_t>& edgeSubIndices,
+                                              double outerDiameterMm,
+                                              double innerDiameterMm,
+                                              QString& outError) const;
+        uint32_t applyTubeAlongEdgesFeature(uint32_t pathNodeId,
+                                            const std::vector<uint32_t>& edgeSubIndices,
+                                            double outerDiameterMm,
+                                            double innerDiameterMm,
+                                            FeatureBoolMode boolMode,
+                                            uint32_t targetNodeId,
+                                            const QString& featureName,
+                                            QString& outError,
+                                            uint32_t* outAffectedNodeId = nullptr);
+
+        static TopoDS_Shape buildLoftThroughSectionsShape(const std::vector<TopoDS_Shape>& sectionWorldShapes,
+                                                          bool ruledStraight,
+                                                          QString& outError);
+        uint32_t applyLoftThroughSectionsFeature(const std::vector<TopoDS_Shape>& sectionWorldShapes,
+                                                 bool ruledStraight,
+                                                 FeatureBoolMode boolMode,
+                                                 uint32_t targetNodeId,
+                                                 const QString& featureName,
+                                                 QString& outError,
+                                                 uint32_t* outAffectedNodeId = nullptr);
+
+        uint32_t applyAdvancedChamfer(uint32_t nodeId,
+                                      const std::vector<uint32_t>& edgeSubIndices,
+                                      ChamferMode mode,
+                                      double dist1Mm,
+                                      double dist2OrAngle,
+                                      QString& outError);
+
+        uint32_t applyDraftFaces(uint32_t nodeId,
+                                 const std::vector<uint32_t>& faceSubIndices,
+                                 const QVector3D& pullDirWorld,
+                                 const QVector3D& neutralPointWorld,
+                                 double draftAngleDeg,
+                                 QString& outError);
+
+        uint32_t applyOffsetOrThickenShape(uint32_t nodeId,
+                                           double offsetThicknessMm,
+                                           QString& outError);
+
+        std::vector<uint32_t> applyLinearPattern(uint32_t sourceNodeId,
+                                                 const QVector3D& dir1World,
+                                                 int count1,
+                                                 double pitch1Mm,
+                                                 const QVector3D& dir2World,
+                                                 int count2,
+                                                 double pitch2Mm,
+                                                 bool uniteIntoSingleSolid,
+                                                 QString& outError);
+
+        std::vector<uint32_t> applyCircularPattern(uint32_t sourceNodeId,
+                                                   const QVector3D& axisOriginWorld,
+                                                   const QVector3D& axisDirWorld,
+                                                   int totalCount,
+                                                   double totalSpanDeg,
+                                                   bool uniteIntoSingleSolid,
+                                                   QString& outError);
+
+        uint32_t applyMirrorBody(uint32_t sourceNodeId,
+                                 const QVector3D& planeOriginWorld,
+                                 const QVector3D& planeNormalWorld,
+                                 bool uniteWithOriginal,
+                                 QString& outError);
+
+        std::vector<uint32_t> applySplitBodyByPlane(uint32_t targetNodeId,
+                                                    const QVector3D& planeOriginWorld,
+                                                    const QVector3D& planeNormalWorld,
+                                                    QString& outError);
+
+        // 无历史同步直接建模 (Synchronous Direct Modeling)
+        TopoDS_Shape buildSyncPullFacePreviewTool(uint32_t nodeId,
+                                                  const std::vector<uint32_t>& faceSubIndices,
+                                                  double signedDistanceMm,
+                                                  const QVector3D& customDirWorld,
+                                                  bool& outIsSubtractCut,
+                                                  QString& outError) const;
+        uint32_t applySyncPullOrOffsetFaces(uint32_t nodeId,
+                                            const std::vector<uint32_t>& faceSubIndices,
+                                            double signedDistanceMm,
+                                            const QVector3D& customDirWorld,
+                                            QString& outError);
+        uint32_t applySyncDeleteFacesAndHeal(uint32_t nodeId,
+                                             const std::vector<uint32_t>& faceSubIndices,
+                                             QString& outError);
+        uint32_t applySyncResizeHole(uint32_t nodeId,
+                                     const std::vector<uint32_t>& holeFaceSubIndices,
+                                     double newDiameterMm,
+                                     QString& outError);
+
+        // 非破坏性世界空间特征实时预览形体构建器（供细节/布尔/阵列/镜像/拆分/同步建模面板提交前实时预览）
+        TopoDS_Shape buildEdgeFilletPreviewWorldShape(uint32_t nodeId,
+                                                      const std::vector<uint32_t>& edgeSubIndices,
+                                                      double radiusMm,
+                                                      QString& outError) const;
+        TopoDS_Shape buildAdvancedChamferPreviewWorldShape(uint32_t nodeId,
+                                                           const std::vector<uint32_t>& edgeSubIndices,
+                                                           ChamferMode mode,
+                                                           double dist1Mm,
+                                                           double dist2OrAngle,
+                                                           QString& outError) const;
+        TopoDS_Shape buildShellHollowPreviewWorldShape(uint32_t nodeId,
+                                                       const std::vector<uint32_t>& openFaceSubIndices,
+                                                       double wallThicknessMm,
+                                                       QString& outError) const;
+        TopoDS_Shape buildDraftFacesPreviewWorldShape(uint32_t nodeId,
+                                                      const std::vector<uint32_t>& faceSubIndices,
+                                                      const QVector3D& pullDirWorld,
+                                                      const QVector3D& neutralPointWorld,
+                                                      double draftAngleDeg,
+                                                      QString& outError) const;
+        TopoDS_Shape buildOffsetThickenPreviewWorldShape(uint32_t nodeId,
+                                                         double offsetThicknessMm,
+                                                         QString& outError) const;
+        TopoDS_Shape buildBooleanPreviewWorldShape(BooleanOp op,
+                                                   uint32_t targetNodeId,
+                                                   uint32_t toolNodeId,
+                                                   QString& outError) const;
+        TopoDS_Shape buildLinearPatternPreviewWorldShape(uint32_t sourceNodeId,
+                                                         const QVector3D& dir1World,
+                                                         int count1,
+                                                         double pitch1Mm,
+                                                         const QVector3D& dir2World,
+                                                         int count2,
+                                                         double pitch2Mm,
+                                                         QString& outError) const;
+        TopoDS_Shape buildCircularPatternPreviewWorldShape(uint32_t sourceNodeId,
+                                                           const QVector3D& axisOriginWorld,
+                                                           const QVector3D& axisDirWorld,
+                                                           int totalCount,
+                                                           double totalSpanDeg,
+                                                           QString& outError) const;
+        TopoDS_Shape buildMirrorBodyPreviewWorldShape(uint32_t sourceNodeId,
+                                                      const QVector3D& planeOriginWorld,
+                                                      const QVector3D& planeNormalWorld,
+                                                      QString& outError) const;
+        TopoDS_Shape buildSplitPlaneCutterPreviewWorldShape(uint32_t targetNodeId,
+                                                            const QVector3D& planeOriginWorld,
+                                                            const QVector3D& planeNormalWorld) const;
+        TopoDS_Shape buildSyncDeleteFacesPreviewWorldShape(uint32_t nodeId,
+                                                           const std::vector<uint32_t>& faceSubIndices,
+                                                           QString& outError) const;
+        TopoDS_Shape buildSyncResizeHolePreviewWorldShape(uint32_t nodeId,
+                                                          const std::vector<uint32_t>& holeFaceSubIndices,
+                                                          double newDiameterMm,
+                                                          QString& outError) const;
+
+        // ==================== 独立基准图元（基准平面 / 基准轴 / 基准坐标系） ====================
+        const std::vector<DatumObject>& datums() const { return m_datums; }
+        const DatumObject* datum(uint32_t datumId) const;
+        uint32_t addDatumObject(const DatumObject& spec);
+        bool updateDatumObject(uint32_t datumId, const DatumObject& updated);
+        bool removeDatumObject(uint32_t datumId);
+        bool setDatumVisible(uint32_t datumId, bool visible);
+
+        static bool computeDatumPlane(DatumPlaneMethod method,
+                                      const QVector3D& p1World,
+                                      const QVector3D& n1OrP2World,
+                                      const QVector3D& p2OrP3World,
+                                      const QVector3D& n2OrEdgeDirWorld,
+                                      double offsetMm,
+                                      double angleDeg,
+                                      DatumObject& outDatum,
+                                      QString& outError);
+
+        static bool computeDatumAxis(DatumAxisMethod method,
+                                     const QVector3D& p1World,
+                                     const QVector3D& d1OrP2World,
+                                     const QVector3D& p2World,
+                                     const QVector3D& n2World,
+                                     DatumObject& outDatum,
+                                     QString& outError);
+
+        static DatumObject makeDatumCsys(const QVector3D& originWorld,
+                                         const QVector3D& xDirWorld,
+                                         const QVector3D& zDirWorld,
+                                         const QString& name = QString());
+
+        // ==================== 参数化特征历史树 (Part Feature Navigator DAG) ====================
+        using SketchProfileResolver = std::function<TopoDS_Shape(int sketchIndex)>;
+
+        const PartFeatureTimeline* partTimeline(uint32_t nodeId) const;
+        std::vector<PersistentTopoRef> capturePersistentTopoRefs(uint32_t nodeId,
+                                                                 TopoKind kind,
+                                                                 const std::vector<uint32_t>& subIndices) const;
+        std::vector<uint32_t> resolvePersistentTopoRefs(uint32_t protoId,
+                                                        TopoKind expectedKind,
+                                                        const std::vector<PersistentTopoRef>& refs) const;
+        uint32_t recordPartFeature(PartFeatureRecord rec);
+        const PartFeatureRecord* findFeatureRecord(uint32_t featureId, uint32_t* outNodeId = nullptr) const;
+
+        bool replayPartTimeline(uint32_t nodeId,
+                                QString& outError,
+                                const SketchProfileResolver& sketchResolver = {});
+        bool updateFeatureRecordAndReplay(uint32_t featureId,
+                                          const PartFeatureRecord& updated,
+                                          QString& outError,
+                                          const SketchProfileResolver& sketchResolver = {});
+        bool setFeatureSuppressedAndReplay(uint32_t featureId,
+                                           bool suppressed,
+                                           QString& outError,
+                                           const SketchProfileResolver& sketchResolver = {});
+        bool rollbackPartToFeatureCount(uint32_t nodeId,
+                                        int activeCount,
+                                        QString& outError,
+                                        const SketchProfileResolver& sketchResolver = {});
+        bool deleteFeatureAndReplay(uint32_t featureId,
+                                    QString& outError,
+                                    const SketchProfileResolver& sketchResolver = {});
+
+        // ==================== 引导扫掠、自由曲面补片、桥接、片体延伸与修剪 ====================
+        TopoDS_Shape buildSweptSectionWorldShape(const SweptSectionSpec& spec, QString& outError) const;
+        uint32_t applySweptSectionFeature(const SweptSectionSpec& spec,
+                                          QString& outError,
+                                          uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildBoundedPatchWorldShape(const BoundedPatchSpec& spec, QString& outError) const;
+        uint32_t applyBoundedPatchFeature(const BoundedPatchSpec& spec,
+                                          QString& outError,
+                                          uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildBridgeSurfaceWorldShape(const BridgeSurfaceSpec& spec, QString& outError) const;
+        uint32_t applyBridgeSurfaceFeature(const BridgeSurfaceSpec& spec,
+                                           QString& outError,
+                                           uint32_t* outAffectedNodeId = nullptr);
+
+        TopoDS_Shape buildExtendSheetPreviewWorldShape(const ExtendSheetSpec& spec, QString& outError) const;
+        uint32_t applyExtendSheetFeature(const ExtendSheetSpec& spec, QString& outError);
+
+        TopoDS_Shape buildTrimBodyPreviewWorldShape(const TrimBodySpec& spec, QString& outError) const;
+        uint32_t applyTrimBodyOrSheetFeature(const TrimBodySpec& spec, QString& outError);
+
+        // ==================== 高阶机械细节特征（变半径倒圆 / 面倒圆 / 加强筋 / 三维螺旋真螺纹） ====================
+        TopoDS_Shape buildVarRadiusFilletPreviewWorldShape(const VarRadiusFilletSpec& spec, QString& outError) const;
+        uint32_t applyVarRadiusFilletFeature(const VarRadiusFilletSpec& spec, QString& outError);
+
+        TopoDS_Shape buildFaceBlendPreviewWorldShape(const FaceBlendSpec& spec, QString& outError) const;
+        uint32_t applyFaceBlendFeature(const FaceBlendSpec& spec, QString& outError);
+
+        TopoDS_Shape buildRibToolWorldShape(const RibFeatureSpec& spec, QString& outError) const;
+        TopoDS_Shape buildRibPreviewWorldShape(const RibFeatureSpec& spec, QString& outError) const;
+        uint32_t applyRibFeature(const RibFeatureSpec& spec, QString& outError);
+
+        static double recommendedIsoCoarsePitchMm(double nominalDiameterMm, QString* outDesignation = nullptr);
+        TopoDS_Shape buildThreadCutterLocalShape(const PartPrototype& proto,
+                                                 const ThreadFeatureSpec& spec,
+                                                 QString& outError) const;
+        TopoDS_Shape buildThreadPreviewWorldShape(const ThreadFeatureSpec& spec, QString& outError) const;
+        uint32_t applyThreadFeature(const ThreadFeatureSpec& spec, QString& outError);
+
+        // ==================== 三维装配配合约束定位器 (3D Assembly Positioning Mates) ====================
+        const std::vector<AssemblyMateConstraint>& assemblyMates() const { return m_assemblyMates; }
+        const AssemblyMateConstraint* assemblyMate(uint32_t mateId) const;
+        AssemblyMateConstraint makeMateFromPicks(AssemblyMateKind kind,
+                                                 const SmartPickHit& movingHit,
+                                                 const SmartPickHit& refHit,
+                                                 uint32_t refDatumId,
+                                                 double offsetOrAngle,
+                                                 bool flipAlignment) const;
+        bool previewAssemblyMateTransform(const AssemblyMateConstraint& draftMate,
+                                          QMatrix4x4& outNewMovingWorldTr,
+                                          double* outResidualError = nullptr) const;
+        uint32_t addAssemblyMate(const AssemblyMateConstraint& mate, QString& outError);
+        bool updateAssemblyMate(uint32_t mateId, const AssemblyMateConstraint& updated, QString& outError);
+        bool removeAssemblyMate(uint32_t mateId);
+        bool setAssemblyMateSuppressed(uint32_t mateId, bool suppressed, QString& outError);
+        bool solveAssemblyMates(QString* outDiagnostic = nullptr);
+
+        static uint64_t nextGlobalRevision()
+        {
+            static std::atomic<uint64_t> s_globalRev{1};
+            return s_globalRev.fetch_add(1, std::memory_order_relaxed);
+        }
+
         uint64_t revision() const { return m_revision; }
-        void bumpRevision() { ++m_revision; }
+        void bumpRevision() { m_revision = nextGlobalRevision(); }
 
     private:
+        bool replaySingleFeatureRecord(uint32_t nodeId,
+                                       PartFeatureRecord& rec,
+                                       QString& outError,
+                                       const SketchProfileResolver& sketchResolver);
         void rebuildPrototypeInPlace(PartPrototype& proto,
                                      const TopoDS_Shape& rawShape,
                                      const QColor& defaultColor,
@@ -388,7 +856,18 @@ namespace MxGeo
 
         std::vector<PartPrototype> m_prototypes;
         std::vector<AssemblyNode> m_nodes;
+        uint32_t m_nextProtoId = 1;
+        uint32_t m_nextNodeId = 1;
+        std::vector<DatumObject> m_datums;
+        uint32_t m_nextDatumId = 1;
+        std::unordered_map<uint32_t, PartFeatureTimeline> m_featureTimelines;
+        uint32_t m_nextFeatureId = 1;
+        std::vector<AssemblyMateConstraint> m_assemblyMates;
+        uint32_t m_nextMateId = 1;
+        std::vector<CadMaterialInfo> m_materials;
+        uint32_t m_nextMaterialId = 1;
         uint32_t m_rootNodeId = 0;
-        uint64_t m_revision = 1;
+        CadImportReport m_lastCadImportReport;
+        uint64_t m_revision = nextGlobalRevision();
     };
 } // namespace MxGeo

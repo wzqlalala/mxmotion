@@ -1,0 +1,642 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "landing-gear-oleo-drop.step",
+    "sha256": "964c99f06da78498f0c4e47a3aed47bf5e3ea030db567ee30ae8a7797da19b93",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "RunwayPlatform",
+        "occurrence": "RunwayPlatform"
+      },
+      {
+        "partId": 2,
+        "name": "FuselageDropMass",
+        "occurrence": "FuselageDropMass"
+      },
+      {
+        "partId": 3,
+        "name": "ShockStrutOuterCylinder",
+        "occurrence": "ShockStrutOuterCylinder"
+      },
+      {
+        "partId": 4,
+        "name": "OleoPistonWheelAssembly",
+        "occurrence": "OleoPistonWheelAssembly"
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          3
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          4
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "materials": [
+      {
+        "id": 1,
+        "name": "超高强度起落架钢",
+        "youngModulus": 205000.0,
+        "poissonRatio": 0.29,
+        "density": 7.85e-06
+      },
+      {
+        "id": 2,
+        "name": "机身结构铝合金",
+        "youngModulus": 72000.0,
+        "poissonRatio": 0.33,
+        "density": 2.78e-06
+      },
+      {
+        "id": 3,
+        "name": "航空轮胎缓冲橡胶",
+        "youngModulus": 85.0,
+        "poissonRatio": 0.47,
+        "density": 1.15e-06
+      }
+    ],
+    "bodies": [
+      {
+        "id": 1,
+        "name": "落震试验台跑道地面",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1
+        ],
+        "geoEntityNames": [
+          "RunwayPlatform"
+        ],
+        "assemblyGroup": "落震试验台底座",
+        "inheritedMaterial": "超高强度起落架钢",
+        "densityKgMm3": 7.85e-06,
+        "mass": 500.0,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -30.0
+        },
+        "inertia": [
+          20500000.0,
+          20500000.0,
+          40800000.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "机身配重吊篮",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          2
+        ],
+        "geoEntityNames": [
+          "FuselageDropMass"
+        ],
+        "assemblyGroup": "机身等效落震质量组",
+        "inheritedMaterial": "机身结构铝合金",
+        "densityKgMm3": 2.78e-06,
+        "mass": 420.0,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 960.0
+        },
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -2800.0
+        },
+        "inertia": [
+          5432000.0,
+          7672000.0,
+          11312000.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "缓冲支柱外筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          3
+        ],
+        "geoEntityNames": [
+          "ShockStrutOuterCylinder"
+        ],
+        "assemblyGroup": "主起落架缓冲支柱总成",
+        "inheritedMaterial": "超高强度起落架钢",
+        "densityKgMm3": 7.85e-06,
+        "mass": 38.0,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 680.0
+        },
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -2800.0
+        },
+        "inertia": [
+          386000.0,
+          386000.0,
+          124000.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "缓冲活塞杆与机轮组件",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          4
+        ],
+        "geoEntityNames": [
+          "OleoPistonWheelAssembly"
+        ],
+        "assemblyGroup": "主起落架机轮活塞组件",
+        "inheritedMaterial": "航空轮胎缓冲橡胶",
+        "densityKgMm3": 1.15e-06,
+        "mass": 26.0,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 220.0
+        },
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -2800.0
+        },
+        "inertia": [
+          368000.0,
+          418000.0,
+          160000.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "吊篮立柱导轨移动副",
+        "jointType": "Translational",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 960.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "机身与支柱上耳片安装副",
+        "jointType": "Translational",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "origin": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 860.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "缓冲器内外筒伸缩滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 3,
+        "origin": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 460.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      }
+    ],
+    "springs": [
+      {
+        "id": 1,
+        "name": "上耳片隔振安装弹性支承",
+        "springType": "BodyPoint",
+        "bodyIId": 2,
+        "bodyJId": 3,
+        "localI": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 880.0
+        },
+        "localJ": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 840.0
+        },
+        "freeValue": 40.0,
+        "installValue": 40.0,
+        "stiffness": 6500.0,
+        "dampingEnabled": true,
+        "damping": 45.0,
+        "preload": 0.0,
+        "springDirectionMode": "Bidirectional",
+        "dampingDirectionMode": "Bidirectional",
+        "velocityCurve": {
+          "enabled": true,
+          "unilateralCompressionOnly": false,
+          "dampingCurveIsForce": false,
+          "stiffnessCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [
+              0.0,
+              500.0,
+              2000.0
+            ],
+            "ys": [
+              6500.0,
+              7200.0,
+              8500.0
+            ],
+            "expression": ""
+          },
+          "dampingCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [
+              0.0,
+              500.0,
+              2000.0
+            ],
+            "ys": [
+              45.0,
+              52.0,
+              62.0
+            ],
+            "expression": ""
+          }
+        }
+      }
+    ],
+    "scalarForces": [
+      {
+        "id": 1,
+        "name": "油气缓冲器变油孔计量针与气室多变本构",
+        "bodyIId": 3,
+        "bodyJId": 4,
+        "localI": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 760.0
+        },
+        "localJ": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 260.0
+        },
+        "directionMode": 0,
+        "fixedDirection": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "magnitude": 0.0,
+        "forceFunction": "",
+        "actionOnly": false,
+        "velocityCurve": {
+          "enabled": true,
+          "polarity": "RepulsionPositive",
+          "includeBaseMagnitude": false,
+          "gapCurveUsesStroke": true,
+          "refBodyId": -1,
+          "loadVsRelVelCurve": {
+            "mode": "Table",
+            "useAbsInput": false,
+            "extrapolation": "Clamp",
+            "xs": [
+              -2500.0,
+              -1000.0,
+              -300.0,
+              0.0,
+              400.0,
+              1000.0,
+              1800.0,
+              2800.0,
+              4000.0
+            ],
+            "ys": [
+              -11000.0,
+              -3900.0,
+              -850.0,
+              0.0,
+              500.0,
+              2150.0,
+              5400.0,
+              9400.0,
+              12800.0
+            ],
+            "expression": ""
+          },
+          "loadVsGapCurve": {
+            "mode": "Table",
+            "useAbsInput": false,
+            "extrapolation": "Clamp",
+            "xs": [
+              -20.0,
+              0.0,
+              8.0,
+              60.0,
+              120.0,
+              180.0,
+              240.0,
+              300.0
+            ],
+            "ys": [
+              0.0,
+              0.0,
+              2200.0,
+              3900.0,
+              6800.0,
+              12800.0,
+              24500.0,
+              48000.0
+            ],
+            "expression": ""
+          },
+          "stateFormula": "curve_d(stroke) + curve_v(v_rel) * (1.0 + 0.30 * step(stroke, 40.0, 0.0, 220.0, 1.0)) + 15.0 * g_i + 60.0 * pos(stroke - 210.0) - 3500.0 * pos(-stroke)"
+        }
+      }
+    ],
+    "contacts": [
+      {
+        "id": 1,
+        "name": "机轮轮胎与跑道前处理非线性下沉刚度接触",
+        "contactType": "CADContact",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "stiffness": 95.0,
+        "materialDamping": 0.12,
+        "restitution": 0.42,
+        "materialPreset": "橡胶缓冲",
+        "forceExponent": 1.15,
+        "penetrationDepth": 6.0,
+        "frictionEnabled": true,
+        "staticFriction": 0.75,
+        "dynamicFriction": 0.6,
+        "useConvexHullAction": false,
+        "useConvexHullBase": false,
+        "contactCurve": {
+          "enabled": true,
+          "latchImpactSpeedPerBounce": true,
+          "stiffnessMode": "ForceVsPenetration",
+          "dampingMode": "DampingCoeffVsSpeed",
+          "stiffnessCurve": {
+            "mode": "Table",
+            "useAbsInput": false,
+            "extrapolation": "Linear",
+            "xs": [
+              0.0,
+              8.0,
+              20.0,
+              40.0,
+              65.0,
+              95.0
+            ],
+            "ys": [
+              0.0,
+              1100.0,
+              3400.0,
+              8600.0,
+              16800.0,
+              28500.0
+            ],
+            "expression": ""
+          },
+          "dampingCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [
+              0.0,
+              500.0,
+              1500.0,
+              3000.0,
+              4500.0
+            ],
+            "ys": [
+              0.1,
+              0.14,
+              0.2,
+              0.26,
+              0.3
+            ],
+            "expression": ""
+          }
+        }
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "机身吊篮垂向位置",
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 2,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Position"
+      },
+      {
+        "id": 2,
+        "name": "机身吊篮垂向速度",
+        "sensorType": "BodyVelocity",
+        "targetBodyId": 2,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Velocity"
+      },
+      {
+        "id": 3,
+        "name": "机身吊篮垂向加速度",
+        "sensorType": "BodyAcceleration",
+        "targetBodyId": 2,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Acceleration"
+      },
+      {
+        "id": 4,
+        "name": "支柱外筒垂向位置",
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Position"
+      },
+      {
+        "id": 5,
+        "name": "支柱外筒垂向速度",
+        "sensorType": "BodyVelocity",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Velocity"
+      },
+      {
+        "id": 6,
+        "name": "支柱外筒垂向加速度",
+        "sensorType": "BodyAcceleration",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Acceleration"
+      },
+      {
+        "id": 7,
+        "name": "活塞机轮垂向位置",
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 4,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Position"
+      },
+      {
+        "id": 8,
+        "name": "活塞机轮垂向速度",
+        "sensorType": "BodyVelocity",
+        "targetBodyId": 4,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Velocity"
+      },
+      {
+        "id": 9,
+        "name": "活塞机轮垂向加速度",
+        "sensorType": "BodyAcceleration",
+        "targetBodyId": 4,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Acceleration"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "起落架2.8m/s落震冲击与计量针油气缓冲仿真",
+        "analysisType": "Dynamic",
+        "endTime": 0.35,
+        "stepSize": 0.001,
+        "gravity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -9806.65
+        },
+        "usePreset": true,
+        "presetMode": "CONTACT",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "机身吊篮下沉位移 Dz (mm)",
+            "sourceType": "bodies",
+            "sourceId": 2,
+            "variable": "Displacement",
+            "component": 2,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "油气缓冲器轴向总载荷 F_oleo (N)",
+            "sourceType": "scalarForces",
+            "sourceId": 1,
+            "variable": "Magnitude",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "机轮跑道接触法向载荷 F_tire (N)",
+            "sourceType": "contacts",
+            "sourceId": 1,
+            "variable": "NormalForce",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          },
+          {
+            "id": 4,
+            "name": "机身吊篮垂向速度 Vz (mm/s)",
+            "sourceType": "bodies",
+            "sourceId": 2,
+            "variable": "Velocity",
+            "component": 2,
+            "color": "#FF7F0E",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

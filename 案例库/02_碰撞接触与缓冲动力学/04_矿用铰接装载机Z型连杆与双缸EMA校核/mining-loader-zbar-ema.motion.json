@@ -1,0 +1,761 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "mining-loader-15parts.step",
+    "sha256": "063e34db8a0274fec7cfe0e1d1d4e803d66fde912290d064ee472f25042500d3",
+    "parts": [
+      {
+        "name": "FrontChassis",
+        "occurrence": "FrontChassis",
+        "partId": 1
+      },
+      {
+        "name": "FrontFrame",
+        "occurrence": "FrontFrame",
+        "partId": 2
+      },
+      {
+        "name": "RearChassis",
+        "occurrence": "RearChassis",
+        "partId": 3
+      },
+      {
+        "name": "UpperRearChassis",
+        "occurrence": "UpperRearChassis",
+        "partId": 4
+      },
+      {
+        "name": "TopChassis",
+        "occurrence": "TopChassis",
+        "partId": 5
+      },
+      {
+        "name": "SteerCylinder",
+        "occurrence": "SteerCylinder",
+        "partId": 6
+      },
+      {
+        "name": "SteerRod",
+        "occurrence": "SteerRod",
+        "partId": 7
+      },
+      {
+        "name": "Boom",
+        "occurrence": "Boom",
+        "partId": 8
+      },
+      {
+        "name": "Bucket",
+        "occurrence": "Bucket",
+        "partId": 9
+      },
+      {
+        "name": "BucketLink",
+        "occurrence": "BucketLink",
+        "partId": 10
+      },
+      {
+        "name": "BucketTiltCylinder",
+        "occurrence": "BucketTiltCylinder",
+        "partId": 11
+      },
+      {
+        "name": "BucketTiltRockerArm",
+        "occurrence": "BucketTiltRockerArm",
+        "partId": 12
+      },
+      {
+        "name": "BucketTiltRod",
+        "occurrence": "BucketTiltRod",
+        "partId": 13
+      },
+      {
+        "name": "BoomLiftCylinder",
+        "occurrence": "BoomLiftCylinder",
+        "partId": 14
+      },
+      {
+        "name": "BoomLiftRod",
+        "occurrence": "BoomLiftRod",
+        "partId": 15
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          8
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          14
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          15
+        ]
+      },
+      {
+        "bodyId": 5,
+        "partIds": [
+          9
+        ]
+      },
+      {
+        "bodyId": 6,
+        "partIds": [
+          12
+        ]
+      },
+      {
+        "bodyId": 7,
+        "partIds": [
+          10
+        ]
+      },
+      {
+        "bodyId": 8,
+        "partIds": [
+          11
+        ]
+      },
+      {
+        "bodyId": 9,
+        "partIds": [
+          13
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "矿用铰接前后车架与转向底盘总成",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "geoEntityNames": [
+          "FrontChassis",
+          "FrontFrame",
+          "RearChassis",
+          "UpperRearChassis",
+          "TopChassis",
+          "SteerCylinder",
+          "SteerRod"
+        ],
+        "assemblyGroup": "铰接车架基座组",
+        "mass": 12000,
+        "centerOfMass": {
+          "x": -1462.3545187344864,
+          "y": 553.5645719061005,
+          "z": -4252.308427506015
+        },
+        "inertia": [
+          45436966897.329765,
+          49165502610.87464,
+          11675457513.40736,
+          14814495.387118762,
+          152612855.8122555,
+          717966135.0265905
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "动臂Z型连杆与重载铲斗总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          8
+        ],
+        "geoEntityNames": [
+          "Boom"
+        ],
+        "assemblyGroup": "工作装置动臂组",
+        "mass": 1400,
+        "centerOfMass": {
+          "x": -1454.5,
+          "y": 505.7499649999999,
+          "z": 532.047749
+        },
+        "inertia": [
+          1344400176.6234179,
+          1316413320.1349921,
+          765383934.4951438,
+          -4.1833062378496655e-07,
+          4.1833062378496655e-07,
+          506263040.27088577
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "动臂举升EMA缸筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          14
+        ],
+        "geoEntityNames": [
+          "BoomLiftCylinder"
+        ],
+        "assemblyGroup": "动臂举升EMA作动筒",
+        "mass": 85,
+        "centerOfMass": {
+          "x": -916.0000000000001,
+          "y": 460.295241,
+          "z": -377.595311
+        },
+        "inertia": [
+          5929330.584013035,
+          5870370.814238369,
+          770967.9806249411,
+          0.0,
+          0.0,
+          -511228.7914572409
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "动臂举升EMA活塞丝杠",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          15
+        ],
+        "geoEntityNames": [
+          "BoomLiftRod"
+        ],
+        "assemblyGroup": "动臂举升EMA活塞杆",
+        "mass": 60,
+        "centerOfMass": {
+          "x": -915.9999999999999,
+          "y": 507.789543,
+          "z": 107.649085
+        },
+        "inertia": [
+          7961685.721004774,
+          7892787.490228385,
+          406681.85740441625,
+          0.0,
+          0.0,
+          -731388.1011840302
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 5,
+        "name": "铲斗",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          9
+        ],
+        "geoEntityNames": [
+          "Bucket"
+        ],
+        "assemblyGroup": "铲斗",
+        "mass": 460,
+        "centerOfMass": {
+          "x": -1454.49999,
+          "y": -169.299964,
+          "z": 2502.805871
+        },
+        "inertia": [
+          333141495.99783945,
+          611979415.3806096,
+          631952268.962159,
+          -3.3054991292408364,
+          -1.5768801246622541,
+          51538350.885325596
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 6,
+        "name": "翻斗摇臂",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          12
+        ],
+        "geoEntityNames": [
+          "BucketTiltRockerArm"
+        ],
+        "assemblyGroup": "翻斗摇臂",
+        "mass": 135,
+        "centerOfMass": {
+          "x": -1454.5,
+          "y": 523.958275,
+          "z": 1128.605235
+        },
+        "inertia": [
+          16604580.499174874,
+          3507658.9374000924,
+          15422512.099943303,
+          0.0,
+          0.0,
+          4123411.5065804333
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 7,
+        "name": "翻斗拉杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          10
+        ],
+        "geoEntityNames": [
+          "BucketLink"
+        ],
+        "assemblyGroup": "翻斗拉杆",
+        "mass": 74,
+        "centerOfMass": {
+          "x": -1454.5,
+          "y": 33.519512,
+          "z": 1484.146533
+        },
+        "inertia": [
+          3331609.8429586682,
+          1741698.157654773,
+          1989511.6839680416,
+          0.0,
+          0.0,
+          -1513833.126969248
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 8,
+        "name": "翻斗缸筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          11
+        ],
+        "geoEntityNames": [
+          "BucketTiltCylinder"
+        ],
+        "assemblyGroup": "翻斗缸筒",
+        "mass": 86,
+        "centerOfMass": {
+          "x": -1454.5,
+          "y": 1035.146085,
+          "z": -388.335377
+        },
+        "inertia": [
+          10604976.213156663,
+          10568400.583719915,
+          910233.1118290689,
+          0.0,
+          0.0,
+          -677550.7661636886
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 9,
+        "name": "翻斗活塞杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          13
+        ],
+        "geoEntityNames": [
+          "BucketTiltRod"
+        ],
+        "assemblyGroup": "翻斗活塞杆",
+        "mass": 60,
+        "centerOfMass": {
+          "x": -1454.5,
+          "y": 1083.107547,
+          "z": 298.616
+        },
+        "inertia": [
+          12341719.133294012,
+          12262114.708919538,
+          192425.72742172168,
+          0.0,
+          0.0,
+          -846726.5700837809
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "前车架与动臂主举升铰接副",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -1454.5,
+          "y": 1000.091,
+          "z": -890.482
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "动臂EMA缸尾铰接副",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -916.0,
+          "y": 431.27,
+          "z": -670.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "动臂EMA丝杠同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 3,
+        "origin": {
+          "x": -916.0,
+          "y": 470.7817475903582,
+          "z": -271.9562564210363
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.09877936897589547,
+          "z": 0.9951093589474093
+        }
+      },
+      {
+        "id": 4,
+        "name": "动臂EMA杆端铰接副",
+        "jointType": "PointLine",
+        "actionBodyId": 4,
+        "baseBodyId": 2,
+        "origin": {
+          "x": -916.0,
+          "y": 551.234,
+          "z": 566.82
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 5,
+        "name": "动臂–铲斗主销",
+        "jointType": "Revolute",
+        "actionBodyId": 5,
+        "baseBodyId": 2,
+        "origin": {
+          "x": -1454.5,
+          "y": -400.0,
+          "z": 1956.69
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 6,
+        "name": "动臂–摇臂主销",
+        "jointType": "Revolute",
+        "actionBodyId": 6,
+        "baseBodyId": 2,
+        "origin": {
+          "x": -1454.5,
+          "y": 395.97,
+          "z": 1036.03
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 7,
+        "name": "摇臂–拉杆销",
+        "jointType": "Revolute",
+        "actionBodyId": 7,
+        "baseBodyId": 6,
+        "origin": {
+          "x": -1454.5,
+          "y": -214.03,
+          "z": 1256.03
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 8,
+        "name": "拉杆–铲斗销",
+        "jointType": "PointLine",
+        "actionBodyId": 7,
+        "baseBodyId": 5,
+        "origin": {
+          "x": -1454.5,
+          "y": 281.06,
+          "z": 1712.26
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 9,
+        "name": "翻斗缸基座耳销",
+        "jointType": "Revolute",
+        "actionBodyId": 8,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -1454.5,
+          "y": 1000.091,
+          "z": -890.482
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 10,
+        "name": "翻斗缸杆轴向导向",
+        "jointType": "Translational",
+        "actionBodyId": 9,
+        "baseBodyId": 8,
+        "origin": {
+          "x": -1454.5,
+          "y": 1041.8760458369507,
+          "z": -291.93876017149444
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.06964174306158423,
+          "z": 0.9975720663808426
+        }
+      },
+      {
+        "id": 11,
+        "name": "翻斗缸杆–摇臂销",
+        "jointType": "PointLine",
+        "actionBodyId": 9,
+        "baseBodyId": 6,
+        "origin": {
+          "x": -1454.5,
+          "y": 1120.97,
+          "z": 841.03
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "powerSupplies": [
+      {
+        "id": 1,
+        "name": "车载540V高压直流驱动母线",
+        "enabled": true,
+        "nominalVoltage": 540.0,
+        "voltageExpression": "540.0",
+        "internalResistance": 0.03,
+        "capacitanceMf": 12.0,
+        "maxCurrent": 220.0,
+        "chopperVoltage": 580.0,
+        "chopperResistance": 6.0,
+        "schemX": 80,
+        "schemY": 150
+      }
+    ],
+    "inverters": [
+      {
+        "id": 1,
+        "name": "动臂电动缸位置伺服驱动器",
+        "enabled": true,
+        "supplyId": 1,
+        "nominalBusVoltage": 540.0,
+        "controlMode": "PositionClosedLoop",
+        "efficiency": 0.95,
+        "maxCurrent": 160.0,
+        "kpPosition": 62.0,
+        "kpSpeed": 0.45,
+        "kiSpeed": 5.5,
+        "kpCurrent": 7.5,
+        "commandExpression": "180.0 + 205.0 * (0.5 - 0.5 * cos(pi * min(1.0, max(0.0, (t - 0.3) / 2.9))))",
+        "schemX": 300,
+        "schemY": 150
+      }
+    ],
+    "emaActuators": [
+      {
+        "id": 1,
+        "name": "重载滚珠丝杠机电举升作动器_EMA",
+        "enabled": true,
+        "mountMode": "Points",
+        "bodyIId": 2,
+        "bodyJId": 1,
+        "localI": {
+          "x": -916.0,
+          "y": 551.234,
+          "z": 566.82
+        },
+        "localJ": {
+          "x": -916.0,
+          "y": 431.27,
+          "z": -670.0
+        },
+        "screwLead": 10.0,
+        "gearRatio": 8.0,
+        "mechanicalEfficiency": 0.9,
+        "stroke": 600.0,
+        "initialStroke": 180.0,
+        "resistance": 0.16,
+        "inductanceMh": 2.0,
+        "torqueConstant": 1.65,
+        "backEmfConstant": 1.65,
+        "busVoltage": 540.0,
+        "maxCurrent": 160.0,
+        "viscousFriction": 22.0,
+        "controlMode": "ExternalInverter",
+        "inverterId": 1,
+        "commandExpression": "180.0",
+        "schemX": 540,
+        "schemY": 150
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "铲斗质心高度 Y (mm)",
+        "enabled": true,
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 5,
+        "referenceBodyId": -1,
+        "variable": "Position",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Y"
+      },
+      {
+        "id": 2,
+        "name": "动臂主铰销支反力 (N)",
+        "enabled": true,
+        "sensorType": "JointReaction",
+        "targetJointId": 1,
+        "variable": "ReactionForce",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "装载机收斗、高举升与高位卸料全循环 (5.2s)",
+        "analysisType": "Dynamic",
+        "endTime": 5.2,
+        "stepSize": 0.02,
+        "gravity": {
+          "x": 0.0,
+          "y": -9806.65,
+          "z": 0.0
+        },
+        "hydraulicSteadyInit": true,
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "铲斗质心高度 Y (mm)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "EMA滚珠丝杠推力 (N)",
+            "sourceType": "emaActuators",
+            "sourceId": 1,
+            "variable": "Force",
+            "component": 0,
+            "color": "#FF7F0E",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "动臂主销支反力 (N)",
+            "sourceType": "sensors",
+            "sourceId": 2,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          }
+        ]
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "翻斗缸伸长后保持",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 10,
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "62.0 * 0.5 * (1.0 - cos(pi * min(1.0, t / 1.6))) - 62.0 * 0.5 * (1.0 - cos(pi * min(1.0, max(0.0, (t - 2.8) / 2.2))))"
+      }
+    ]
+  }
+}

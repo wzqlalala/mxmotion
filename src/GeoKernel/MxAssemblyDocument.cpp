@@ -15,18 +15,27 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <DESTEP_Parameters.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom_Surface.hxx>
+#include <IGESCAFControl_Reader.hxx>
 #include <IGESControl_Reader.hxx>
+#include <Interface_Static.hxx>
 #include <Poly_Polygon3D.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Quantity_Color.hxx>
+#include <RWGltf_CafReader.hxx>
+#include <RWObj_CafReader.hxx>
+#include <RWStl.hxx>
+#include <Resource_Unicode.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <STEPCAFControl_Writer.hxx>
 #include <STEPControl_Writer.hxx>
 #include <TCollection_AsciiString.hxx>
 #include <TCollection_ExtendedString.hxx>
+#include <TCollection_HAsciiString.hxx>
 #include <TDF_LabelSequence.hxx>
 #include <TDF_Tool.hxx>
 #include <TDataStd_Name.hxx>
@@ -35,8 +44,10 @@
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Face.hxx>
 #include <XCAFDoc_ColorTool.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_MaterialTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
@@ -49,11 +60,21 @@
 #include <gp_Torus.hxx>
 #include <gp_Trsf.hxx>
 
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QTextCodec>
+#include <QtGui/private/qzipreader_p.h>
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace MxGeo
 {
@@ -92,6 +113,8 @@ namespace MxGeo
             return tr;
         }
 
+        QString decodeStepStringLiteral(const QByteArray& rawLiteral);
+
         QString readXcafLabelName(const TDF_Label& lbl, const QString& fallback)
         {
             Handle(TDataStd_Name) nameAttr;
@@ -99,6 +122,8 @@ namespace MxGeo
             {
                 const TCollection_ExtendedString& ext = nameAttr->Get();
                 QString s = QString::fromUtf16(reinterpret_cast<const ushort*>(ext.ToExtString()), ext.Length()).trimmed();
+                if (s.contains(QStringLiteral("\\X2\\")) || s.contains(QStringLiteral("MXUHEX_")))
+                    s = decodeStepStringLiteral(s.toUtf8());
                 if (!s.isEmpty())
                     return s;
             }
@@ -114,10 +139,14 @@ namespace MxGeo
 
         QColor quantityToQColor(const Quantity_Color& qc)
         {
+            Standard_Real r = 0.0;
+            Standard_Real g = 0.0;
+            Standard_Real b = 0.0;
+            qc.Values(r, g, b, Quantity_TOC_sRGB);
             return QColor::fromRgbF(
-                std::clamp(qc.Red(),   0.0, 1.0),
-                std::clamp(qc.Green(), 0.0, 1.0),
-                std::clamp(qc.Blue(),  0.0, 1.0));
+                std::clamp(r, 0.0, 1.0),
+                std::clamp(g, 0.0, 1.0),
+                std::clamp(b, 0.0, 1.0));
         }
 
         AnalyticFeatureMeta transformFeatureToWorld(const AnalyticFeatureMeta& local, const QMatrix4x4& worldMtx)
@@ -229,45 +258,122 @@ namespace MxGeo
         switch (w.kind)
         {
         case FeatureKind::Cylinder:
-            return QStringLiteral("%1 Ø%2 mm · 轴心 (%3, %4, %5) · 轴向 (%6, %7, %8)")
+            return QStringLiteral("%1 Ø%2 mm · 轴心 %3, %4, %5 · 轴向 %6, %7, %8")
                 .arg(w.isInternalHole ? QStringLiteral("圆柱内孔") : QStringLiteral("外圆柱轴颈"))
                 .arg(w.radius * 2.0, 0, 'f', 2)
                 .arg(w.origin.x(), 0, 'f', 2).arg(w.origin.y(), 0, 'f', 2).arg(w.origin.z(), 0, 'f', 2)
                 .arg(w.axis.x(), 0, 'f', 3).arg(w.axis.y(), 0, 'f', 3).arg(w.axis.z(), 0, 'f', 3);
         case FeatureKind::CircleEdge:
-            return QStringLiteral("圆弧/圆孔边 Ø%1 mm · 圆心 (%2, %3, %4) · 法向 (%5, %6, %7)")
+            return QStringLiteral("圆弧边 Ø%1 mm · 圆心 %2, %3, %4 · 法向 %5, %6, %7")
                 .arg(w.radius * 2.0, 0, 'f', 2)
                 .arg(w.origin.x(), 0, 'f', 2).arg(w.origin.y(), 0, 'f', 2).arg(w.origin.z(), 0, 'f', 2)
                 .arg(w.axis.x(), 0, 'f', 3).arg(w.axis.y(), 0, 'f', 3).arg(w.axis.z(), 0, 'f', 3);
         case FeatureKind::Plane:
-            return QStringLiteral("平面 · 形心 (%1, %2, %3) · 法向 (%4, %5, %6)")
+            return QStringLiteral("平面 · 形心 %1, %2, %3 · 法向 %4, %5, %6")
                 .arg(w.origin.x(), 0, 'f', 2).arg(w.origin.y(), 0, 'f', 2).arg(w.origin.z(), 0, 'f', 2)
                 .arg(w.axis.x(), 0, 'f', 3).arg(w.axis.y(), 0, 'f', 3).arg(w.axis.z(), 0, 'f', 3);
         case FeatureKind::Sphere:
-            return QStringLiteral("球面 R%1 mm · 球心 (%2, %3, %4)")
+            return QStringLiteral("球面 R%1 mm · 球心 %2, %3, %4")
                 .arg(w.radius, 0, 'f', 2)
                 .arg(w.origin.x(), 0, 'f', 2).arg(w.origin.y(), 0, 'f', 2).arg(w.origin.z(), 0, 'f', 2);
         case FeatureKind::Cone:
-            return QStringLiteral("圆锥面 · 轴点 (%1, %2, %3) · 轴向 (%4, %5, %6)")
+            return QStringLiteral("圆锥面 · 轴点 %1, %2, %3 · 轴向 %4, %5, %6")
                 .arg(w.origin.x(), 0, 'f', 2).arg(w.origin.y(), 0, 'f', 2).arg(w.origin.z(), 0, 'f', 2)
                 .arg(w.axis.x(), 0, 'f', 3).arg(w.axis.y(), 0, 'f', 3).arg(w.axis.z(), 0, 'f', 3);
         case FeatureKind::LineEdge:
-            return QStringLiteral("直线边 L=%1 mm · 中点 (%2, %3, %4) · 方向 (%5, %6, %7)")
+            return QStringLiteral("直线边 L=%1 mm · 中点 %2, %3, %4 · 方向 %5, %6, %7")
                 .arg(w.spanLength, 0, 'f', 2)
                 .arg(w.origin.x(), 0, 'f', 2).arg(w.origin.y(), 0, 'f', 2).arg(w.origin.z(), 0, 'f', 2)
                 .arg(w.axis.x(), 0, 'f', 3).arg(w.axis.y(), 0, 'f', 3).arg(w.axis.z(), 0, 'f', 3);
         default:
-            return QStringLiteral("自由曲面/拓扑图元");
+            return QStringLiteral("自由曲面与拓扑图元");
         }
     }
 
-    MxAssemblyDocument::MxAssemblyDocument() = default;
+    MxAssemblyDocument::MxAssemblyDocument()
+    {
+        initDefaultProjectMaterials();
+    }
 
     void MxAssemblyDocument::clear()
     {
         m_prototypes.clear();
         m_nodes.clear();
+        m_nextProtoId = 1;
+        m_nextNodeId = 1;
+        m_datums.clear();
+        m_nextDatumId = 1;
+        m_featureTimelines.clear();
+        m_nextFeatureId = 1;
+        m_assemblyMates.clear();
+        m_nextMateId = 1;
+        initDefaultProjectMaterials();
         m_rootNodeId = 0;
+        m_lastCadImportReport = CadImportReport{};
+        ++m_revision;
+    }
+
+    void MxAssemblyDocument::resetToEmptyAssembly(const QString& rootName)
+    {
+        clear();
+        QMatrix4x4 ident;
+        ident.setToIdentity();
+        const QString cleanRoot = rootName.trimmed().isEmpty()
+            ? QStringLiteral("新建装配总成")
+            : rootName.trimmed();
+        addAssemblyNode(0, cleanRoot, true, 0, ident);
+        updateWorldTransformsAndExplosion();
+        ++m_revision;
+    }
+
+    AssemblyDocumentSnapshot MxAssemblyDocument::captureSnapshot() const
+    {
+        AssemblyDocumentSnapshot snap;
+        snap.prototypes       = m_prototypes;
+        snap.nodes            = m_nodes;
+        snap.nextProtoId      = m_nextProtoId;
+        snap.nextNodeId       = m_nextNodeId;
+        snap.datums           = m_datums;
+        snap.nextDatumId      = m_nextDatumId;
+        snap.featureTimelines = m_featureTimelines;
+        snap.nextFeatureId    = m_nextFeatureId;
+        snap.assemblyMates    = m_assemblyMates;
+        snap.nextMateId       = m_nextMateId;
+        snap.materials        = m_materials;
+        snap.nextMaterialId   = m_nextMaterialId;
+        snap.rootNodeId       = m_rootNodeId;
+        return snap;
+    }
+
+    void MxAssemblyDocument::restoreSnapshot(const AssemblyDocumentSnapshot& snap)
+    {
+        m_prototypes       = snap.prototypes;
+        m_nodes            = snap.nodes;
+        m_nextProtoId      = std::max<uint32_t>(1u, snap.nextProtoId);
+        m_nextNodeId       = std::max<uint32_t>(1u, snap.nextNodeId);
+        for (const auto& p : m_prototypes)
+            m_nextProtoId = std::max(m_nextProtoId, p.protoId + 1);
+        for (const auto& n : m_nodes)
+            m_nextNodeId = std::max(m_nextNodeId, n.nodeId + 1);
+        m_datums           = snap.datums;
+        m_nextDatumId      = snap.nextDatumId;
+        m_featureTimelines = snap.featureTimelines;
+        m_nextFeatureId    = snap.nextFeatureId;
+        m_assemblyMates    = snap.assemblyMates;
+        m_nextMateId       = snap.nextMateId;
+        if (snap.materials.empty())
+        {
+            initDefaultProjectMaterials();
+        }
+        else
+        {
+            m_materials      = snap.materials;
+            m_nextMaterialId = std::max<uint32_t>(1u, snap.nextMaterialId);
+            for (const auto& m : m_materials)
+                m_nextMaterialId = std::max(m_nextMaterialId, m.materialId + 1u);
+        }
+        m_rootNodeId       = snap.rootNodeId;
+        updateWorldTransformsAndExplosion();
         ++m_revision;
     }
 
@@ -343,7 +449,42 @@ namespace MxGeo
             }
             cur = n->parentNodeId;
         }
-        return QColor(182, 196, 214);
+        return partColorFromLoop(0);
+    }
+
+    QColor MxAssemblyDocument::partColorFromLoop(std::size_t zeroBasedIndex)
+    {
+        // 1:1 对齐原版 MxSim.Motion (mModelStruct.h PartColorLoop) 八色柔和工业部件轮换色板
+        static constexpr int kPartColorLoop[8][3] = {
+            {0xD5, 0x8F, 0x8F}, // 0: #D58F8F (213, 143, 143)
+            {0xE3, 0xC1, 0xA4}, // 1: #E3C1A4 (227, 193, 164)
+            {0xDE, 0xDE, 0x9E}, // 2: #DEDE9E (222, 222, 158)
+            {0x7F, 0xD5, 0xA6}, // 3: #7FD5A6 (127, 213, 166)
+            {0x82, 0xC5, 0xE0}, // 4: #82C5E0 (130, 197, 224)
+            {0x98, 0xB9, 0xE9}, // 5: #98B9E9 (152, 185, 233)
+            {0xDE, 0xB1, 0xE8}, // 6: #DEB1E8 (222, 177, 232)
+            {0xA9, 0xA8, 0xAD}  // 7: #A9A8AD (169, 168, 173)
+        };
+        const auto& rgb = kPartColorLoop[zeroBasedIndex % 8u];
+        return QColor(rgb[0], rgb[1], rgb[2]);
+    }
+
+    void MxAssemblyDocument::applyUniformPrototypeColor(uint32_t protoId, const QColor& color)
+    {
+        if (!color.isValid())
+            return;
+        for (auto& proto : m_prototypes)
+        {
+            if (proto.protoId == protoId)
+            {
+                proto.defaultColor = color;
+                const uint32_t packed = packAbgr(color, 255);
+                for (auto& tv : proto.triVertices)
+                    tv.abgr = packed;
+                ++m_revision;
+                break;
+            }
+        }
     }
 
     QMatrix4x4 MxAssemblyDocument::effectiveWorldMatrix(uint32_t nodeId, float explosionFactor) const
@@ -364,15 +505,41 @@ namespace MxGeo
 
     BBox3D MxAssemblyDocument::computeSceneWorldBounds(float explosionFactor) const
     {
-        BBox3D box;
+        BBox3D solidBox;
+        BBox3D auxWireBox;
         for (const auto& n : m_nodes)
         {
             if (n.isSubAssembly || !isNodeEffectivelyVisible(n.nodeId))
                 continue;
             const PartPrototype* p = prototype(n.protoId);
-            if (!p)
+            if (!p || !p->localBounds.isValid())
                 continue;
-            box.expandBox(p->localBounds, effectiveWorldMatrix(n.nodeId, explosionFactor));
+            const QMatrix4x4 wMat = effectiveWorldMatrix(n.nodeId, explosionFactor);
+            if (!p->triVertices.empty())
+                solidBox.expandBox(p->localBounds, wMat);
+            else if (!p->edgeVertices.empty() || !p->topoVertexPoints.empty())
+                auxWireBox.expandBox(p->localBounds, wMat);
+        }
+        BBox3D box = solidBox;
+        if (solidBox.isValid())
+        {
+            const float allowDist = std::max(500.0f, solidBox.diagonal() * 1.5f);
+            for (const auto& n : m_nodes)
+            {
+                if (n.isSubAssembly || !isNodeEffectivelyVisible(n.nodeId))
+                    continue;
+                const PartPrototype* p = prototype(n.protoId);
+                if (!p || !p->triVertices.empty() || !p->localBounds.isValid() || p->edgeVertices.empty())
+                    continue;
+                const QMatrix4x4 wMat = effectiveWorldMatrix(n.nodeId, explosionFactor);
+                const QVector3D wCen = wMat.map(p->localBounds.center());
+                if ((wCen - solidBox.center()).length() <= allowDist)
+                    box.expandBox(p->localBounds, wMat);
+            }
+        }
+        else
+        {
+            box = auxWireBox;
         }
         if (!box.isValid())
         {
@@ -397,9 +564,13 @@ namespace MxGeo
         proto.triVertices.clear();
         proto.triIndices.clear();
         proto.triFaceIds.clear();
+        proto.faceTriOffset.clear();
+        proto.faceTriCount.clear();
         proto.edgeVertices.clear();
         proto.edgeIndices.clear();
         proto.segEdgeIds.clear();
+        proto.edgeSegOffset.clear();
+        proto.edgeSegCount.clear();
         proto.topoVertexPoints.clear();
         proto.localBounds = BBox3D{};
 
@@ -416,8 +587,8 @@ namespace MxGeo
         const double diag = std::max(1.0, std::sqrt((xmax - xmin) * (xmax - xmin)
                                                   + (ymax - ymin) * (ymax - ymin)
                                                   + (zmax - zmin) * (zmax - zmin)));
-        const double linDefl = std::clamp(diag * 0.0012, 0.015, 0.85);
-        BRepMesh_IncrementalMesh mesher(shape, linDefl, false, 0.11, true);
+        const double linDefl = std::clamp(diag * 0.00075, 0.008, 0.55);
+        BRepMesh_IncrementalMesh mesher(shape, linDefl, false, 0.14, true);
         (void)mesher;
 
         TopExp::MapShapes(shape, TopAbs_VERTEX, proto.vertexMap);
@@ -425,9 +596,10 @@ namespace MxGeo
         TopExp::MapShapes(shape, TopAbs_FACE,   proto.faceMap);
         TopExp::MapShapes(shape, TopAbs_SOLID,  proto.solidMap);
 
-        // 1. 提取精确单位密度质量属性
+        // 1. 提取精确单位密度质量属性（对 >48 面的复杂自由曲面零件启用已生成的三角网格积分，避免自适应高斯积分耗时百秒）
         GProp_GProps vProps;
-        BRepGProp::VolumeProperties(shape, vProps);
+        const bool useTriForVolumeGProp = (proto.faceMap.Extent() > 48);
+        BRepGProp::VolumeProperties(shape, vProps, false, false, useTriForVolumeGProp);
         proto.unitDensityMass.volumeMm3 = std::max(0.0, vProps.Mass());
         proto.unitDensityMass.massKg    = proto.unitDensityMass.volumeMm3;
         const gp_Pnt c = vProps.CentreOfMass();
@@ -437,18 +609,19 @@ namespace MxGeo
             for (int col = 1; col <= 3; ++col)
                 proto.unitDensityMass.inertiaAtCentroid[(r - 1) * 3 + (col - 1)] = mat.Value(r, col);
 
-        // 2. 拓扑顶点表
+        // 2. 拓扑顶点表（不在此处直接撑大 localBounds，避免 CATIA/NX STEP 复合体中远离实体的 (0,0,0) 辅助基准点污染实体包围盒）
         proto.topoVertexPoints.resize(static_cast<std::size_t>(proto.vertexMap.Extent() + 1));
         for (int vi = 1; vi <= proto.vertexMap.Extent(); ++vi)
         {
             const gp_Pnt pt = BRep_Tool::Pnt(TopoDS::Vertex(proto.vertexMap(vi)));
             const QVector3D qpt(float(pt.X()), float(pt.Y()), float(pt.Z()));
             proto.topoVertexPoints[static_cast<std::size_t>(vi)] = qpt;
-            proto.localBounds.expand(qpt);
         }
 
         // 3. 提取所有 B-Rep 面的解析曲面语义与三角化网格
         proto.faceMeta.resize(static_cast<std::size_t>(proto.faceMap.Extent() + 1));
+        proto.faceTriOffset.assign(static_cast<std::size_t>(proto.faceMap.Extent() + 1), 0u);
+        proto.faceTriCount.assign(static_cast<std::size_t>(proto.faceMap.Extent() + 1), 0u);
         for (int fi = 1; fi <= proto.faceMap.Extent(); ++fi)
         {
             const TopoDS_Face face = TopoDS::Face(proto.faceMap(fi));
@@ -499,7 +672,7 @@ namespace MxGeo
                     if (reversed)
                         nrm.Reverse();
                     GProp_GProps sProps;
-                    BRepGProp::SurfaceProperties(face, sProps);
+                    BRepGProp::SurfaceProperties(face, sProps, false, true);
                     const gp_Pnt fc = sProps.CentreOfMass();
                     meta.kind = AnalyticFeatureMeta::FeatureKind::Plane;
                     meta.origin = QVector3D(float(fc.X()), float(fc.Y()), float(fc.Z()));
@@ -549,6 +722,7 @@ namespace MxGeo
             const gp_Trsf faceTr = loc.Transformation();
 
             const uint32_t baseVertex = static_cast<uint32_t>(proto.triVertices.size());
+            const uint32_t firstFaceTri = static_cast<uint32_t>(proto.triFaceIds.size());
             std::vector<QVector3D> localPts(static_cast<std::size_t>(tri->NbNodes() + 1));
             std::vector<QVector3D> accumNrms(static_cast<std::size_t>(tri->NbNodes() + 1), QVector3D(0.0f, 0.0f, 0.0f));
 
@@ -581,9 +755,17 @@ namespace MxGeo
                 proto.triIndices.push_back(baseVertex + static_cast<uint32_t>(i3 - 1));
                 proto.triFaceIds.push_back(static_cast<uint32_t>(fi));
             }
+            proto.faceTriOffset[static_cast<std::size_t>(fi)] = firstFaceTri;
+            proto.faceTriCount[static_cast<std::size_t>(fi)]  = static_cast<uint32_t>(proto.triFaceIds.size()) - firstFaceTri;
 
-            const bool hasUvNodes = tri->HasUVNodes();
-            BRepGProp_Face propFace(face);
+            const Handle(Geom_Surface) surfHandle = BRep_Tool::Surface(face);
+            const bool canEvalSurfaceNormal = tri->HasUVNodes() && !surfHandle.IsNull();
+            std::unique_ptr<BRepGProp_Face> propFacePtr;
+            if (canEvalSurfaceNormal)
+            {
+                try { propFacePtr = std::make_unique<BRepGProp_Face>(face); }
+                catch (...) { propFacePtr.reset(); }
+            }
 
             for (int ni = 1; ni <= tri->NbNodes(); ++ni)
             {
@@ -595,14 +777,14 @@ namespace MxGeo
                     fallbackN = QVector3D(0.0f, 0.0f, 1.0f);
 
                 QVector3D qn = fallbackN;
-                if (hasUvNodes)
+                if (propFacePtr)
                 {
                     try
                     {
                         const gp_Pnt2d uv = tri->UVNode(ni);
                         gp_Pnt sPnt;
                         gp_Vec sVec;
-                        propFace.Normal(uv.X(), uv.Y(), sPnt, sVec);
+                        propFacePtr->Normal(uv.X(), uv.Y(), sPnt, sVec);
                         if (sVec.SquareMagnitude() > 1e-18)
                         {
                             QVector3D analyticN(float(sVec.X()), float(sVec.Y()), float(sVec.Z()));
@@ -622,7 +804,46 @@ namespace MxGeo
         }
 
         // 4. 提取所有 B-Rep 拓扑特征边与解析曲线语义
+        //    优先从相邻面 Poly_Triangulation 提取严格共顶点的 PolygonOnTriangulation 折线，
+        //    从几何源头消除曲面弦高差引发的 Z-Fighting，仅对独立悬空线框回退曲线离散采样。
+        std::vector<std::vector<QVector3D>> triEdgePolylines(static_cast<std::size_t>(proto.edgeMap.Extent() + 1));
+        for (int fi = 1; fi <= proto.faceMap.Extent(); ++fi)
+        {
+            const TopoDS_Face face = TopoDS::Face(proto.faceMap(fi));
+            TopLoc_Location faceLoc;
+            const Handle(Poly_Triangulation) tri = BRep_Tool::Triangulation(face, faceLoc);
+            if (tri.IsNull())
+                continue;
+            const gp_Trsf trsf = faceLoc.Transformation();
+            for (TopExp_Explorer expE(face, TopAbs_EDGE); expE.More(); expE.Next())
+            {
+                const TopoDS_Edge fEdge = TopoDS::Edge(expE.Current());
+                const int ei = proto.edgeMap.FindIndex(fEdge);
+                if (ei <= 0 || !triEdgePolylines[static_cast<std::size_t>(ei)].empty())
+                    continue;
+                const Handle(Poly_PolygonOnTriangulation) poly = BRep_Tool::PolygonOnTriangulation(fEdge, tri, faceLoc);
+                if (poly.IsNull() || poly->NbNodes() < 2)
+                    continue;
+                const TColStd_Array1OfInteger& idxs = poly->Nodes();
+                auto& pts = triEdgePolylines[static_cast<std::size_t>(ei)];
+                pts.reserve(static_cast<std::size_t>(poly->NbNodes()));
+                for (int k = idxs.Lower(); k <= idxs.Upper(); ++k)
+                {
+                    const int nodeIdx = idxs(k);
+                    if (nodeIdx >= 1 && nodeIdx <= tri->NbNodes())
+                    {
+                        const gp_Pnt p = tri->Node(nodeIdx).Transformed(trsf);
+                        pts.emplace_back(float(p.X()), float(p.Y()), float(p.Z()));
+                    }
+                }
+                if (pts.size() < 2)
+                    pts.clear();
+            }
+        }
+
         proto.edgeMeta.resize(static_cast<std::size_t>(proto.edgeMap.Extent() + 1));
+        proto.edgeSegOffset.assign(static_cast<std::size_t>(proto.edgeMap.Extent() + 1), 0u);
+        proto.edgeSegCount.assign(static_cast<std::size_t>(proto.edgeMap.Extent() + 1), 0u);
         const uint32_t edgeAbgr = packAbgr(QColor(30, 41, 59), 255);
         for (int ei = 1; ei <= proto.edgeMap.Extent(); ++ei)
         {
@@ -632,7 +853,7 @@ namespace MxGeo
             const float encodedEdgeSub = static_cast<float>(encodeSubShapeCode(TopoKind::Edge, static_cast<uint32_t>(ei)));
 
             AnalyticFeatureMeta emeta;
-            std::vector<QVector3D> polyline;
+            std::vector<QVector3D> polyline = triEdgePolylines[static_cast<std::size_t>(ei)];
             try
             {
                 BRepAdaptor_Curve crv(edge);
@@ -664,14 +885,18 @@ namespace MxGeo
                     emeta.spanLength = (q1 - q0).length();
                 }
 
-                GCPnts_QuasiUniformDeflection discretizer(crv, linDefl * 0.55);
-                if (discretizer.IsDone() && discretizer.NbPoints() >= 2)
+                if (polyline.size() < 2)
                 {
-                    polyline.reserve(static_cast<std::size_t>(discretizer.NbPoints()));
-                    for (int pi = 1; pi <= discretizer.NbPoints(); ++pi)
+                    GCPnts_QuasiUniformDeflection discretizer(crv, linDefl * 0.55);
+                    if (discretizer.IsDone() && discretizer.NbPoints() >= 2)
                     {
-                        const gp_Pnt pt = discretizer.Value(pi);
-                        polyline.emplace_back(float(pt.X()), float(pt.Y()), float(pt.Z()));
+                        polyline.clear();
+                        polyline.reserve(static_cast<std::size_t>(discretizer.NbPoints()));
+                        for (int pi = 1; pi <= discretizer.NbPoints(); ++pi)
+                        {
+                            const gp_Pnt pt = discretizer.Value(pi);
+                            polyline.emplace_back(float(pt.X()), float(pt.Y()), float(pt.Z()));
+                        }
                     }
                 }
             }
@@ -682,6 +907,7 @@ namespace MxGeo
                 continue;
 
             float cumArc = 0.0f;
+            const uint32_t firstEdgeSeg = static_cast<uint32_t>(proto.segEdgeIds.size());
             uint32_t prevIdx = static_cast<uint32_t>(proto.edgeVertices.size());
             proto.edgeVertices.push_back({polyline[0].x(), polyline[0].y(), polyline[0].z(), edgeAbgr, 0.0f, encodedEdgeSub});
             for (std::size_t k = 1; k < polyline.size(); ++k)
@@ -694,6 +920,20 @@ namespace MxGeo
                 proto.segEdgeIds.push_back(static_cast<uint32_t>(ei));
                 prevIdx = curIdx;
             }
+            proto.edgeSegOffset[static_cast<std::size_t>(ei)] = firstEdgeSeg;
+            proto.edgeSegCount[static_cast<std::size_t>(ei)]  = static_cast<uint32_t>(proto.segEdgeIds.size()) - firstEdgeSeg;
+        }
+
+        // 纯线框或纯点集原型的包围盒回退
+        if (!proto.localBounds.isValid())
+        {
+            for (const auto& ev : proto.edgeVertices)
+                proto.localBounds.expand(QVector3D(ev.px, ev.py, ev.pz));
+        }
+        if (!proto.localBounds.isValid())
+        {
+            for (std::size_t vi = 1; vi < proto.topoVertexPoints.size(); ++vi)
+                proto.localBounds.expand(proto.topoVertexPoints[vi]);
         }
     }
 
@@ -702,8 +942,10 @@ namespace MxGeo
                                                        const QColor& defaultColor,
                                                        const std::vector<QColor>& faceColors)
     {
+        for (const auto& existing : m_prototypes)
+            m_nextProtoId = std::max(m_nextProtoId, existing.protoId + 1);
         PartPrototype proto;
-        proto.protoId = static_cast<uint32_t>(m_prototypes.size() + 1);
+        proto.protoId = m_nextProtoId++;
         proto.name = name;
         rebuildPrototypeInPlace(proto, rawShape, defaultColor, faceColors);
         m_prototypes.push_back(std::move(proto));
@@ -718,8 +960,10 @@ namespace MxGeo
                                                  std::optional<QColor> colorOverride,
                                                  int transparencyPct)
     {
+        for (const auto& existing : m_nodes)
+            m_nextNodeId = std::max(m_nextNodeId, existing.nodeId + 1);
         AssemblyNode n;
-        n.nodeId = static_cast<uint32_t>(m_nodes.size() + 1);
+        n.nodeId = m_nextNodeId++;
         n.parentNodeId = parentId;
         n.name = name;
         n.isSubAssembly = isSubAsm;
@@ -909,16 +1153,1373 @@ namespace MxGeo
         updateWorldTransformsAndExplosion();
     }
 
+    CadMaterialInfo MxAssemblyDocument::lookupEngineeringMaterialByName(const QString& rawMaterialName,
+                                                                        double explicitDensityKgPerMm3)
+    {
+        CadMaterialInfo info;
+        const QString m = rawMaterialName.trimmed();
+        if (!m.isEmpty())
+            info.name = m;
+        const QString u = m.toLower();
+
+        auto setProps = [&](const QString& stdName, const QString& cat, double rhoKgMm3, double eMPa, double nu, double yieldMPa) {
+            if (info.name.isEmpty())
+                info.name = stdName;
+            info.category         = cat;
+            info.densityKgPerMm3  = rhoKgMm3;
+            info.youngModulusMPa  = eMPa;
+            info.poissonRatio     = nu;
+            info.yieldStrengthMPa = yieldMPa;
+            info.fromCadExplicit  = !m.isEmpty() || (explicitDensityKgPerMm3 > 0.0);
+        };
+
+        if (u.contains(QStringLiteral("7075")) || u.contains(QStringLiteral("2a12")) || u.contains(QStringLiteral("ly12")))
+            setProps(QStringLiteral("铝合金7075"), QStringLiteral("轻合金"), 2.81e-6, 71700.0, 0.33, 503.0);
+        else if (u.contains(QStringLiteral("铝")) || u.contains(QStringLiteral("6061")) || u.contains(QStringLiteral("6063"))
+              || u.contains(QStringLiteral("zl10")) || u.contains(QStringLiteral("alum")) || u.contains(QStringLiteral("al-")))
+            setProps(QStringLiteral("铝合金6061"), QStringLiteral("轻合金"), 2.70e-6, 68900.0, 0.33, 276.0);
+        else if (u.contains(QStringLiteral("钛")) || u.contains(QStringLiteral("tc4")) || u.contains(QStringLiteral("ti-6al"))
+              || u.contains(QStringLiteral("titan")))
+            setProps(QStringLiteral("钛合金TC4"), QStringLiteral("轻合金"), 4.43e-6, 113800.0, 0.342, 860.0);
+        else if (u.contains(QStringLiteral("灰铸铁")) || u.contains(QStringLiteral("ht200")) || u.contains(QStringLiteral("ht250"))
+              || u.contains(QStringLiteral("ht300")) || u.contains(QStringLiteral("gray cast")))
+            setProps(QStringLiteral("灰铸铁HT250"), QStringLiteral("铸铁材料"), 7.20e-6, 120000.0, 0.26, 250.0);
+        else if (u.contains(QStringLiteral("球墨")) || u.contains(QStringLiteral("qt450")) || u.contains(QStringLiteral("qt500"))
+              || u.contains(QStringLiteral("qt600")) || u.contains(QStringLiteral("ductile")))
+            setProps(QStringLiteral("球墨铸铁QT500"), QStringLiteral("铸铁材料"), 7.30e-6, 169000.0, 0.275, 320.0);
+        else if (u.contains(QStringLiteral("不锈")) || u.contains(QStringLiteral("304")) || u.contains(QStringLiteral("316"))
+              || u.contains(QStringLiteral("stainless")) || u.contains(QStringLiteral("06cr")))
+            setProps(QStringLiteral("不锈钢304"), QStringLiteral("钢铁材料"), 7.93e-6, 193000.0, 0.29, 205.0);
+        else if (u.contains(QStringLiteral("锡青铜")) || u.contains(QStringLiteral("qsn")) || u.contains(QStringLiteral("bronze")))
+            setProps(QStringLiteral("锡青铜"), QStringLiteral("有色金属"), 8.80e-6, 110000.0, 0.34, 290.0);
+        else if (u.contains(QStringLiteral("铜")) || u.contains(QStringLiteral("h62"))
+              || u.contains(QStringLiteral("brass")) || u.contains(QStringLiteral("copper")))
+            setProps(QStringLiteral("黄铜H62"), QStringLiteral("有色金属"), 8.50e-6, 105000.0, 0.34, 240.0);
+        else if (u.contains(QStringLiteral("镁")) || u.contains(QStringLiteral("az31")) || u.contains(QStringLiteral("az91"))
+              || u.contains(QStringLiteral("magnes")))
+            setProps(QStringLiteral("镁合金AZ91"), QStringLiteral("轻合金"), 1.78e-6, 45000.0, 0.35, 160.0);
+        else if (u.contains(QStringLiteral("尼龙")) || u.contains(QStringLiteral("pa6")) || u.contains(QStringLiteral("pom"))
+              || u.contains(QStringLiteral("abs")) || u.contains(QStringLiteral("peek")) || u.contains(QStringLiteral("nylon"))
+              || u.contains(QStringLiteral("塑料")) || u.contains(QStringLiteral("树脂")))
+            setProps(QStringLiteral("工程塑料PA66"), QStringLiteral("高分子与弹性体"), 1.15e-6, 2800.0, 0.39, 80.0);
+        else if (u.contains(QStringLiteral("橡胶")) || u.contains(QStringLiteral("rubber")) || u.contains(QStringLiteral("epdm")))
+            setProps(QStringLiteral("工程橡胶"), QStringLiteral("高分子与弹性体"), 1.10e-6, 15.0, 0.48, 12.0);
+        else if (!m.isEmpty())
+            setProps(m, QStringLiteral("钢铁材料"), 7.85e-6, 206000.0, 0.30, 355.0);
+
+        if (explicitDensityKgPerMm3 > 1.0e-12)
+        {
+            info.densityKgPerMm3 = explicitDensityKgPerMm3;
+            info.fromCadExplicit = true;
+            // 若无明确材料名，按密度区间自动推断弹性模量量级
+            if (m.isEmpty())
+            {
+                if (explicitDensityKgPerMm3 >= 2.5e-6 && explicitDensityKgPerMm3 <= 3.0e-6)
+                {
+                    info.name = QStringLiteral("铝合金");
+                    info.youngModulusMPa = 70000.0;
+                    info.poissonRatio = 0.33;
+                }
+                else if (explicitDensityKgPerMm3 >= 4.2e-6 && explicitDensityKgPerMm3 <= 4.7e-6)
+                {
+                    info.name = QStringLiteral("钛合金");
+                    info.youngModulusMPa = 113800.0;
+                    info.poissonRatio = 0.34;
+                }
+                else if (explicitDensityKgPerMm3 >= 0.9e-6 && explicitDensityKgPerMm3 <= 1.6e-6)
+                {
+                    info.name = QStringLiteral("工程聚合物");
+                    info.youngModulusMPa = 3000.0;
+                    info.poissonRatio = 0.38;
+                }
+            }
+        }
+        return info;
+    }
+
+    namespace
+    {
+        QString normalizeMatKey(const QString& s)
+        {
+            QString out;
+            out.reserve(s.size());
+            for (QChar c : s.trimmed())
+            {
+                if (!c.isSpace() && c != QLatin1Char('_') && c != QLatin1Char('-'))
+                    out.append(c.toLower());
+            }
+            return out;
+        }
+    }
+
+    const std::vector<CadMaterialInfo>& MxAssemblyDocument::standardMaterialLibrary()
+    {
+        static const std::vector<CadMaterialInfo> kLib = [] {
+            std::vector<CadMaterialInfo> list;
+            auto add = [&](uint32_t id, const QString& name, const QString& cat,
+                           double rho, double eMPa, double nu, double yieldMPa, double damp, const QString& desc) {
+                CadMaterialInfo m;
+                m.materialId       = id;
+                m.name             = name;
+                m.category         = cat;
+                m.description      = desc;
+                m.densityKgPerMm3  = rho;
+                m.youngModulusMPa  = eMPa;
+                m.poissonRatio     = nu;
+                m.yieldStrengthMPa = yieldMPa;
+                m.materialDamping  = damp;
+                m.fromCadExplicit  = true;
+                list.push_back(std::move(m));
+            };
+            add(1,  QStringLiteral("结构钢"),              QStringLiteral("钢铁材料"),       7.85e-6, 206000.0, 0.30,  235.0,  0.02,  QStringLiteral("通用机械构件碳素结构钢 Q235"));
+            add(2,  QStringLiteral("45号结构钢"),          QStringLiteral("钢铁材料"),       7.85e-6, 209000.0, 0.28,  355.0,  0.02,  QStringLiteral("优质碳素调质结构钢，适用于曲轴、连杆与传动轴"));
+            add(3,  QStringLiteral("合金渗碳钢 20CrMnTi"), QStringLiteral("钢铁材料"),       7.80e-6, 207000.0, 0.29,  835.0,  0.015, QStringLiteral("重载精密齿轮与花键传动常用渗碳合金钢"));
+            add(4,  QStringLiteral("轴承钢 GCr15"),        QStringLiteral("钢铁材料"),       7.81e-6, 208000.0, 0.30,  1617.0, 0.01,  QStringLiteral("滚动轴承内外圈、滚子与精密销轴高碳铬钢"));
+            add(5,  QStringLiteral("弹簧钢 60Si2Mn"),      QStringLiteral("钢铁材料"),       7.85e-6, 206000.0, 0.29,  1175.0, 0.015, QStringLiteral("高弹性极限板簧、螺旋弹簧与弹性卡簧钢"));
+            add(6,  QStringLiteral("不锈钢 304"),          QStringLiteral("钢铁材料"),       7.93e-6, 193000.0, 0.29,  205.0,  0.02,  QStringLiteral("奥氏体耐蚀不锈钢 06Cr19Ni10"));
+            add(7,  QStringLiteral("灰铸铁 HT250"),        QStringLiteral("铸铁材料"),       7.20e-6, 120000.0, 0.26,  250.0,  0.04,  QStringLiteral("高阻尼机座、箱体壳体与导轨灰口铸铁"));
+            add(8,  QStringLiteral("球墨铸铁 QT500"),      QStringLiteral("铸铁材料"),       7.30e-6, 169000.0, 0.275, 320.0,  0.03,  QStringLiteral("行星架、减速器壳体与重载支座球墨铸铁"));
+            add(9,  QStringLiteral("铝合金 6061"),         QStringLiteral("轻合金"),         2.70e-6, 68900.0,  0.33,  276.0,  0.02,  QStringLiteral("轻量化结构件与运动支架变形铝合金"));
+            add(10, QStringLiteral("铝合金 7075"),         QStringLiteral("轻合金"),         2.81e-6, 71700.0,  0.33,  503.0,  0.018, QStringLiteral("航空高强超硬铝合金，适用于摇臂、起落架与高速往复活塞"));
+            add(11, QStringLiteral("钛合金 TC4"),          QStringLiteral("轻合金"),         4.43e-6, 113800.0, 0.342, 860.0,  0.015, QStringLiteral("航空航天高比强度 Ti-6Al-4V 钛合金"));
+            add(12, QStringLiteral("镁合金 AZ91"),         QStringLiteral("轻合金"),         1.78e-6, 45000.0,  0.35,  160.0,  0.025, QStringLiteral("超轻量化壳体与便携机构压铸镁合金"));
+            add(13, QStringLiteral("锡青铜"),              QStringLiteral("有色金属"),       8.80e-6, 110000.0, 0.34,  290.0,  0.025, QStringLiteral("耐磨蜗轮齿圈、轴瓦与滑动衬套锡青铜 QSn6.5-0.1"));
+            add(14, QStringLiteral("黄铜 H62"),            QStringLiteral("有色金属"),       8.50e-6, 105000.0, 0.34,  240.0,  0.025, QStringLiteral("导套、阀芯与导电连接结构普通黄铜"));
+            add(15, QStringLiteral("工程塑料 PA66"),       QStringLiteral("高分子与弹性体"), 1.15e-6, 2800.0,   0.39,  80.0,   0.06,  QStringLiteral("自润滑轻载齿轮、滑块与保持架增强尼龙"));
+            add(16, QStringLiteral("工程橡胶"),            QStringLiteral("高分子与弹性体"), 1.10e-6, 15.0,     0.48,  12.0,   0.15,  QStringLiteral("隔振垫、缓冲限位块与弹性衬套橡胶材料"));
+            return list;
+        }();
+        return kLib;
+    }
+
+    void MxAssemblyDocument::initDefaultProjectMaterials()
+    {
+        m_materials.clear();
+        m_nextMaterialId = 1;
+        const auto& lib = standardMaterialLibrary();
+        const uint32_t defaultPresetIds[] = {1, 9, 10, 11, 13, 7};
+        for (uint32_t pid : defaultPresetIds)
+        {
+            for (const auto& item : lib)
+            {
+                if (item.materialId == pid)
+                {
+                    CadMaterialInfo copy = item;
+                    copy.materialId = m_nextMaterialId++;
+                    m_materials.push_back(std::move(copy));
+                    break;
+                }
+            }
+        }
+    }
+
+    const CadMaterialInfo* MxAssemblyDocument::findMaterialById(uint32_t materialId) const
+    {
+        if (materialId == 0)
+            return nullptr;
+        for (const auto& m : m_materials)
+            if (m.materialId == materialId)
+                return &m;
+        return nullptr;
+    }
+
+    const CadMaterialInfo* MxAssemblyDocument::findMaterialByName(const QString& name) const
+    {
+        const QString trimmed = name.trimmed();
+        if (trimmed.isEmpty())
+            return nullptr;
+        for (const auto& m : m_materials)
+            if (m.name.compare(trimmed, Qt::CaseInsensitive) == 0)
+                return &m;
+        const QString nk = normalizeMatKey(trimmed);
+        for (const auto& m : m_materials)
+            if (!nk.isEmpty() && normalizeMatKey(m.name) == nk)
+                return &m;
+        return nullptr;
+    }
+
+    uint32_t MxAssemblyDocument::upsertProjectMaterial(const CadMaterialInfo& mat, QString* outError)
+    {
+        const QString cleanName = mat.name.trimmed();
+        if (cleanName.isEmpty())
+        {
+            if (outError) *outError = QStringLiteral("材料名称不能为空");
+            return 0;
+        }
+        if (!std::isfinite(mat.densityKgPerMm3) || mat.densityKgPerMm3 <= 0.0)
+        {
+            if (outError) *outError = QStringLiteral("材料密度必须为正数");
+            return 0;
+        }
+        if (!std::isfinite(mat.youngModulusMPa) || mat.youngModulusMPa <= 0.0)
+        {
+            if (outError) *outError = QStringLiteral("弹性模量必须为正数");
+            return 0;
+        }
+        if (!std::isfinite(mat.poissonRatio) || mat.poissonRatio <= -1.0 || mat.poissonRatio >= 0.5)
+        {
+            if (outError) *outError = QStringLiteral("泊松比需满足各向同性连续介质范围 -1.0 至 0.5");
+            return 0;
+        }
+        if (!std::isfinite(mat.yieldStrengthMPa) || mat.yieldStrengthMPa < 0.0)
+        {
+            if (outError) *outError = QStringLiteral("屈服强度不能为负数");
+            return 0;
+        }
+        if (!std::isfinite(mat.materialDamping) || mat.materialDamping < 0.0)
+        {
+            if (outError) *outError = QStringLiteral("材料阻尼系数不能为负数");
+            return 0;
+        }
+
+        for (const auto& ex : m_materials)
+        {
+            if (ex.materialId != mat.materialId && ex.name.compare(cleanName, Qt::CaseInsensitive) == 0)
+            {
+                if (outError) *outError = QStringLiteral("已存在同名工程材料：%1").arg(cleanName);
+                return 0;
+            }
+        }
+
+        CadMaterialInfo clean = mat;
+        clean.name = cleanName;
+        if (clean.category.trimmed().isEmpty())
+            clean.category = QStringLiteral("自定义材料");
+
+        if (clean.materialId != 0)
+        {
+            for (auto& ex : m_materials)
+            {
+                if (ex.materialId == clean.materialId)
+                {
+                    const QString prevName = ex.name;
+                    ex = clean;
+                    m_nextMaterialId = std::max(m_nextMaterialId, ex.materialId + 1u);
+                    for (auto& nd : m_nodes)
+                    {
+                        if (nd.isSubAssembly)
+                            continue;
+                        if (nd.material.materialId == ex.materialId ||
+                            normalizeMatKey(nd.material.name) == normalizeMatKey(prevName))
+                        {
+                            const bool keepExplicit = nd.material.fromCadExplicit;
+                            nd.material = ex;
+                            nd.material.fromCadExplicit = keepExplicit || clean.fromCadExplicit;
+                            nd.densityKgPerMm3 = ex.densityKgPerMm3;
+                        }
+                    }
+                    ++m_revision;
+                    return ex.materialId;
+                }
+            }
+        }
+
+        for (const auto& ex : m_materials)
+            m_nextMaterialId = std::max(m_nextMaterialId, ex.materialId + 1u);
+        if (clean.materialId == 0)
+            clean.materialId = m_nextMaterialId++;
+        else
+            m_nextMaterialId = std::max(m_nextMaterialId, clean.materialId + 1u);
+
+        m_materials.push_back(clean);
+        ++m_revision;
+        return clean.materialId;
+    }
+
+    bool MxAssemblyDocument::removeProjectMaterial(uint32_t materialId, QString* outError)
+    {
+        if (m_materials.size() <= 1)
+        {
+            if (outError) *outError = QStringLiteral("工程至少需要保留一种基础材料");
+            return false;
+        }
+        auto it = std::find_if(m_materials.begin(), m_materials.end(),
+                               [materialId](const CadMaterialInfo& m) { return m.materialId == materialId; });
+        if (it == m_materials.end())
+        {
+            if (outError) *outError = QStringLiteral("未找到待删除的材料条目");
+            return false;
+        }
+        const QString deletedName = it->name;
+        m_materials.erase(it);
+
+        const CadMaterialInfo& fallback = m_materials.front();
+        for (auto& nd : m_nodes)
+        {
+            if (nd.isSubAssembly)
+                continue;
+            if (nd.material.materialId == materialId ||
+                normalizeMatKey(nd.material.name) == normalizeMatKey(deletedName))
+            {
+                nd.material = fallback;
+                nd.densityKgPerMm3 = fallback.densityKgPerMm3;
+            }
+        }
+        ++m_revision;
+        return true;
+    }
+
+    int MxAssemblyDocument::assignMaterialToNodes(uint32_t materialId, const std::vector<uint32_t>& targetNodeIds)
+    {
+        const CadMaterialInfo* mat = findMaterialById(materialId);
+        if (!mat || targetNodeIds.empty())
+            return 0;
+
+        int updatedCount = 0;
+        for (uint32_t rootId : targetNodeIds)
+        {
+            for (uint32_t subId : collectSubtreeNodeIds(rootId))
+            {
+                AssemblyNode* nd = mutableNode(subId);
+                if (!nd || nd->isSubAssembly || nd->protoId == 0)
+                    continue;
+                nd->material = *mat;
+                nd->material.fromCadExplicit = true;
+                nd->densityKgPerMm3 = mat->densityKgPerMm3;
+                ++updatedCount;
+            }
+        }
+        if (updatedCount > 0)
+            ++m_revision;
+        return updatedCount;
+    }
+
+    int MxAssemblyDocument::countLeafPartsUsingMaterial(uint32_t materialId) const
+    {
+        return static_cast<int>(leafNodesUsingMaterial(materialId).size());
+    }
+
+    std::vector<uint32_t> MxAssemblyDocument::leafNodesUsingMaterial(uint32_t materialId) const
+    {
+        std::vector<uint32_t> out;
+        const CadMaterialInfo* mat = findMaterialById(materialId);
+        if (!mat)
+            return out;
+        const QString nk = normalizeMatKey(mat->name);
+        for (const auto& nd : m_nodes)
+        {
+            if (nd.isSubAssembly || nd.protoId == 0)
+                continue;
+            if (nd.material.materialId == materialId ||
+                (!nk.isEmpty() && normalizeMatKey(nd.material.name) == nk))
+            {
+                out.push_back(nd.nodeId);
+            }
+        }
+        return out;
+    }
+
+    void MxAssemblyDocument::registerAllNodeMaterialsInCatalog()
+    {
+        if (m_materials.empty())
+            initDefaultProjectMaterials();
+
+        for (auto& nd : m_nodes)
+        {
+            if (nd.isSubAssembly || nd.protoId == 0)
+                continue;
+            const QString mName = nd.material.name.trimmed().isEmpty()
+                ? QStringLiteral("结构钢")
+                : nd.material.name.trimmed();
+            const CadMaterialInfo* found = findMaterialByName(mName);
+            if (found &&
+                std::abs(found->densityKgPerMm3 - nd.material.densityKgPerMm3) <= std::max(1.0e-10, found->densityKgPerMm3 * 0.03) &&
+                std::abs(found->youngModulusMPa - nd.material.youngModulusMPa) <= std::max(1.0, found->youngModulusMPa * 0.05))
+            {
+                nd.material.materialId = found->materialId;
+                if (nd.material.category.trimmed().isEmpty())
+                    nd.material.category = found->category;
+            }
+            else
+            {
+                CadMaterialInfo toInsert = nd.material;
+                toInsert.materialId = 0;
+                toInsert.name = mName;
+                if (found)
+                {
+                    int suffix = 2;
+                    while (findMaterialByName(QStringLiteral("%1_%2").arg(mName).arg(suffix)) != nullptr)
+                        ++suffix;
+                    toInsert.name = QStringLiteral("%1_%2").arg(mName).arg(suffix);
+                }
+                const uint32_t newId = upsertProjectMaterial(toInsert);
+                if (newId != 0)
+                    nd.material.materialId = newId;
+            }
+        }
+    }
+
+    bool MxAssemblyDocument::exportMaterialLibraryJson(const QString& filePath, QString& outError) const
+    {
+        QJsonArray arr;
+        for (const auto& m : m_materials)
+        {
+            arr.append(QJsonObject{
+                {QStringLiteral("id"),               static_cast<int>(m.materialId)},
+                {QStringLiteral("name"),             m.name},
+                {QStringLiteral("category"),         m.category},
+                {QStringLiteral("description"),      m.description},
+                {QStringLiteral("densityKgPerMm3"),  m.densityKgPerMm3},
+                {QStringLiteral("youngModulusMPa"),  m.youngModulusMPa},
+                {QStringLiteral("poissonRatio"),     m.poissonRatio},
+                {QStringLiteral("yieldStrengthMPa"), m.yieldStrengthMPa},
+                {QStringLiteral("materialDamping"),  m.materialDamping}
+            });
+        }
+        QJsonObject root{
+            {QStringLiteral("format"),    QStringLiteral("MxSim.MaterialLibrary")},
+            {QStringLiteral("version"),   1},
+            {QStringLiteral("materials"), arr}
+        };
+        QFile f(filePath);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        {
+            outError = QStringLiteral("无法写入材料库文件：%1").arg(filePath);
+            return false;
+        }
+        f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+        f.close();
+        return true;
+    }
+
+    int MxAssemblyDocument::importMaterialLibraryJson(const QString& filePath, QString& outError)
+    {
+        QFile f(filePath);
+        if (!f.open(QIODevice::ReadOnly))
+        {
+            outError = QStringLiteral("无法读取材料库文件：%1").arg(filePath);
+            return -1;
+        }
+        QJsonParseError pe{};
+        const QJsonDocument jdoc = QJsonDocument::fromJson(f.readAll(), &pe);
+        f.close();
+        if (pe.error != QJsonParseError::NoError || (!jdoc.isObject() && !jdoc.isArray()))
+        {
+            outError = QStringLiteral("材料库 JSON 解析失败：%1").arg(pe.errorString());
+            return -1;
+        }
+
+        QJsonArray arr;
+        if (jdoc.isArray())
+        {
+            arr = jdoc.array();
+        }
+        else
+        {
+            const QJsonObject root = jdoc.object();
+            if (root.value(QStringLiteral("materials")).isArray())
+                arr = root.value(QStringLiteral("materials")).toArray();
+            else if (root.value(QStringLiteral("motionData")).toObject().value(QStringLiteral("materials")).isArray())
+                arr = root.value(QStringLiteral("motionData")).toObject().value(QStringLiteral("materials")).toArray();
+        }
+
+        int imported = 0;
+        for (const auto& v : arr)
+        {
+            const QJsonObject o = v.toObject();
+            const QString mName = o.value(QStringLiteral("name")).toString().trimmed();
+            if (mName.isEmpty())
+                continue;
+            CadMaterialInfo info = lookupEngineeringMaterialByName(mName);
+            info.name = mName;
+            if (o.contains(QStringLiteral("category")))
+                info.category = o.value(QStringLiteral("category")).toString(info.category);
+            if (o.contains(QStringLiteral("description")))
+                info.description = o.value(QStringLiteral("description")).toString();
+            const double rho = o.contains(QStringLiteral("densityKgPerMm3"))
+                ? o.value(QStringLiteral("densityKgPerMm3")).toDouble(info.densityKgPerMm3)
+                : o.value(QStringLiteral("density")).toDouble(info.densityKgPerMm3);
+            const double ym = o.contains(QStringLiteral("youngModulusMPa"))
+                ? o.value(QStringLiteral("youngModulusMPa")).toDouble(info.youngModulusMPa)
+                : o.value(QStringLiteral("youngModulus")).toDouble(info.youngModulusMPa);
+            info.densityKgPerMm3  = rho;
+            info.youngModulusMPa  = ym;
+            info.poissonRatio     = o.value(QStringLiteral("poissonRatio")).toDouble(info.poissonRatio);
+            info.yieldStrengthMPa = o.value(QStringLiteral("yieldStrengthMPa"))
+                .toDouble(o.value(QStringLiteral("yieldStrength")).toDouble(info.yieldStrengthMPa));
+            info.materialDamping  = o.value(QStringLiteral("materialDamping")).toDouble(info.materialDamping);
+            info.fromCadExplicit  = true;
+
+            if (const CadMaterialInfo* existing = findMaterialByName(mName))
+                info.materialId = existing->materialId;
+            else
+                info.materialId = 0;
+
+            if (upsertProjectMaterial(info) != 0)
+                ++imported;
+        }
+        return imported;
+    }
+
+    QString MxAssemblyDocument::supportedCadOpenDialogFilter()
+    {
+        return QStringLiteral(
+            "全部支持格式 (*.mxmotion *.motion.json *.zip *.json *.mxmres *.step *.stp *.p21 *.iges *.igs *.brep *.brp *.gltf *.glb *.obj *.stl *.z3 *.z3prt *.z3asm *.ics *.caxa *.ccad *.sv *.svp *.sva *.ndp *.nda *.par *.asm *.cadpkg);;"
+            "国产三维 CAD 模型 (*.z3 *.z3prt *.z3asm *.ics *.caxa *.ccad *.sv *.svp *.sva *.ndp *.nda *.par *.asm *.cadpkg *.glb *.gltf);;"
+            "工业标准 CAD 几何 (*.step *.stp *.p21 *.iges *.igs *.brep *.brp *.obj *.stl);;"
+            "多体仿真工程与算例包 (*.mxmotion *.motion.json *.zip *.json *.mxmres)");
+    }
+
+    namespace
+    {
+        // 识别国产 CAD 来源软件标识
+        QString detectCadSystemFromExtAndHeader(const QString& ext, const QByteArray& headBytes)
+        {
+            const QString h = QString::fromLatin1(headBytes.left(4096)).toUpper();
+            if (ext == QLatin1String("z3") || ext == QLatin1String("z3prt") || ext == QLatin1String("z3asm") || h.contains(QLatin1String("ZW3D")) || h.contains(QLatin1String("ZWSOFT")))
+                return QStringLiteral("中望3D ZW3D");
+            if (ext == QLatin1String("ics") || ext == QLatin1String("caxa") || h.contains(QLatin1String("CAXA")))
+                return QStringLiteral("数码大方 CAXA 实体设计");
+            if (ext == QLatin1String("ccad") || ext == QLatin1String("crowncad") || h.contains(QLatin1String("CROWNCAD")) || h.contains(QLatin1String("HUAWEI CLOUD CAD")))
+                return QStringLiteral("皇冠CAD CrownCAD");
+            if (ext == QLatin1String("sv") || ext == QLatin1String("svp") || ext == QLatin1String("sva") || h.contains(QLatin1String("SINOVATION")) || h.contains(QLatin1String("HOTEAM")))
+                return QStringLiteral("华天软件 SINOVATION");
+            if (ext == QLatin1String("ndp") || ext == QLatin1String("nda") || h.contains(QLatin1String("NEWDIM")) || h.contains(QLatin1String("TIANGONG")) || h.contains(QLatin1String("THINKDESIGN")))
+                return QStringLiteral("新迪天工 CAD");
+            if (h.contains(QLatin1String("GSTAR")))
+                return QStringLiteral("浩辰 3D");
+            if (ext == QLatin1String("gltf") || ext == QLatin1String("glb"))
+                return QStringLiteral("三维场景装配 glTF");
+            if (ext == QLatin1String("igs") || ext == QLatin1String("iges"))
+                return QStringLiteral("IGES 标准几何");
+            if (ext == QLatin1String("obj"))
+                return QStringLiteral("OBJ 多部件模型");
+            if (ext == QLatin1String("stl"))
+                return QStringLiteral("STL 三角网格几何");
+            if (ext == QLatin1String("brep") || ext == QLatin1String("brp"))
+                return QStringLiteral("OpenCASCADE B-Rep");
+            if (h.contains(QLatin1String("AP242")))
+                return QStringLiteral("STEP AP242 带语义装配");
+            return QStringLiteral("STEP 标准三维装配");
+        }
+
+        // 解码 STEP 字符串字面量（支持 \X2\<UTF16BE>\X0\、UTF-8 以及国产 CAD 常见的 GB18030 / GBK 8-bit 编码）
+        QString decodeStepStringLiteral(const QByteArray& rawLiteral)
+        {
+            // 先剥离 ISO-10303-21 物理文件 72 列折行插入的换行符，再处理 MXUHEX_ 内部转义与 \X2\...\X0\ 十六进制 UTF-16BE 转义
+            QByteArray work = rawLiteral;
+            work.replace("\r", "");
+            work.replace("\n", "");
+            if (work.contains("MXUHEX_"))
+            {
+                QString out;
+                int pos = 0;
+                while (pos < work.size())
+                {
+                    const int idx = work.indexOf("MXUHEX_", pos);
+                    if (idx < 0)
+                    {
+                        out += QString::fromUtf8(work.mid(pos));
+                        break;
+                    }
+                    if (idx > pos)
+                        out += QString::fromUtf8(work.mid(pos, idx - pos));
+                    const int endIdx = work.indexOf("_END", idx + 7);
+                    if (endIdx < 0)
+                    {
+                        out += QString::fromUtf8(work.mid(idx));
+                        break;
+                    }
+                    const QByteArray hexPart = work.mid(idx + 7, endIdx - (idx + 7)).simplified().replace(" ", "");
+                    QVector<ushort> u16;
+                    u16.reserve(hexPart.size() / 4);
+                    for (int h = 0; h + 3 < hexPart.size(); h += 4)
+                    {
+                        bool okHex = false;
+                        const ushort code = hexPart.mid(h, 4).toUShort(&okHex, 16);
+                        if (okHex) u16.push_back(code);
+                    }
+                    if (!u16.isEmpty())
+                        out += QString::fromUtf16(u16.constData(), u16.size());
+                    pos = endIdx + 4;
+                }
+                return out.trimmed();
+            }
+            if (work.contains("\\X2\\"))
+            {
+                QString out;
+                int pos = 0;
+                while (pos < work.size())
+                {
+                    const int idx = work.indexOf("\\X2\\", pos);
+                    if (idx < 0)
+                    {
+                        out += QString::fromUtf8(work.mid(pos));
+                        break;
+                    }
+                    if (idx > pos)
+                        out += QString::fromUtf8(work.mid(pos, idx - pos));
+                    const int endIdx = work.indexOf("\\X0\\", idx + 4);
+                    if (endIdx < 0)
+                    {
+                        out += QString::fromUtf8(work.mid(idx));
+                        break;
+                    }
+                    const QByteArray hexPart = work.mid(idx + 4, endIdx - (idx + 4)).simplified().replace(" ", "");
+                    QVector<ushort> u16;
+                    u16.reserve(hexPart.size() / 4);
+                    for (int h = 0; h + 3 < hexPart.size(); h += 4)
+                    {
+                        bool okHex = false;
+                        const ushort code = hexPart.mid(h, 4).toUShort(&okHex, 16);
+                        if (okHex) u16.push_back(code);
+                    }
+                    if (!u16.isEmpty())
+                        out += QString::fromUtf16(u16.constData(), u16.size());
+                    pos = endIdx + 4;
+                }
+                return out.trimmed();
+            }
+
+            // 检测是否含高位非 ASCII 字节：优先严格验证 UTF-8，若含非法 UTF-8 序列则按 GB18030 解码（兼容国产 CAXA / ZW3D 旧版导出）
+            bool hasHighByte = false;
+            for (char c : work)
+            {
+                if (static_cast<unsigned char>(c) >= 0x80) { hasHighByte = true; break; }
+            }
+            if (!hasHighByte)
+                return QString::fromLatin1(work).trimmed();
+
+            QTextCodec::ConverterState state;
+            QTextCodec* utf8Codec = QTextCodec::codecForName("UTF-8");
+            const QString utf8Str = utf8Codec->toUnicode(work.constData(), work.size(), &state);
+            if (state.invalidChars == 0)
+                return utf8Str.trimmed();
+
+            if (QTextCodec* gbCodec = QTextCodec::codecForName("GB18030"))
+                return gbCodec->toUnicode(work).trimmed();
+            return utf8Str.trimmed();
+        }
+
+        // 将含直接 UTF-8 或 GB18030 中文引号字符串的 STEP 字节流标准化为 ISO-10303-21 \X2\<UTF16BE>\X0\ 纯 ASCII 流
+        // 使 OpenCASCADE STEPCAFControl_Reader 在 Windows 与国产 Linux 任意 Locale 下均 100% 零乱码还原中文部件名
+        bool normalizeStepNonAsciiToIsoX2(const QByteArray& rawStep, QByteArray& outNormalized)
+        {
+            bool anyHigh = false;
+            for (char c : rawStep)
+            {
+                if (static_cast<unsigned char>(c) >= 0x80) { anyHigh = true; break; }
+            }
+            if (!anyHigh)
+                return false;
+
+            outNormalized.clear();
+            outNormalized.reserve(rawStep.size() + 4096);
+            int i = 0;
+            const int n = rawStep.size();
+            while (i < n)
+            {
+                const char ch = rawStep[i];
+                if (ch != '\'')
+                {
+                    outNormalized.append(ch);
+                    ++i;
+                    continue;
+                }
+                // 读取单引号包裹的 STEP 字符串字面量（双单引号 '' 表示转义单引号）
+                int start = i + 1;
+                int j = start;
+                bool strHasHigh = false;
+                while (j < n)
+                {
+                    if (rawStep[j] == '\'')
+                    {
+                        if (j + 1 < n && rawStep[j + 1] == '\'')
+                        {
+                            j += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (static_cast<unsigned char>(rawStep[j]) >= 0x80)
+                        strHasHigh = true;
+                    ++j;
+                }
+                if (j >= n || !strHasHigh)
+                {
+                    outNormalized.append(rawStep.mid(i, std::min(n, j + 1) - i));
+                    i = j + 1;
+                    continue;
+                }
+
+                const QByteArray innerRaw = rawStep.mid(start, j - start);
+                const QString decoded = decodeStepStringLiteral(innerRaw);
+                outNormalized.append('\'');
+                outNormalized.append("\\X2\\");
+                for (int k = 0; k < decoded.size(); ++k)
+                {
+                    const ushort u = decoded[k].unicode();
+                    outNormalized.append(QByteArray::number(u, 16).rightJustified(4, '0').toUpper());
+                }
+                outNormalized.append("\\X0\\'");
+                i = j + 1;
+            }
+            return true;
+        }
+
+        double normalizeCadDensityToKgMm3(double rawDensity)
+        {
+            if (rawDensity <= 0.0 || !std::isfinite(rawDensity))
+                return 0.0;
+            // kg/mm³ 量级 (如 7.85e-6, 2.7e-6)
+            if (rawDensity >= 1.0e-8 && rawDensity <= 5.0e-5)
+                return rawDensity;
+            // g/cm³ 或 t/m³ 量级 (如 7.85, 2.70, 1.15) -> * 1e-6
+            if (rawDensity >= 0.05 && rawDensity <= 30.0)
+                return rawDensity * 1.0e-6;
+            // kg/m³ 量级 (如 7850, 2700, 4430) -> * 1e-9
+            if (rawDensity >= 50.0 && rawDensity <= 30000.0)
+                return rawDensity * 1.0e-9;
+            // t/mm³ 量级 (如 7.85e-9) -> * 1e3
+            if (rawDensity >= 1.0e-11 && rawDensity < 1.0e-8)
+                return rawDensity * 1.0e3;
+            return rawDensity;
+        }
+
+        struct ParsedStepSemanticExtras
+        {
+            QHash<QString, CadMaterialInfo> partMaterialsByName;
+            QStringList groundedPartNames;
+            struct RawJointSpec
+            {
+                QString name;
+                QString motionType; // Revolute / Prismatic / Cylindrical / Spherical / Planar / Fixed / Screw / Universal / Gear
+                QString partA;
+                QString partB;
+                bool hasPlacement = false;
+                QVector3D origin{0, 0, 0};
+                QVector3D axis{0, 0, 1};
+                double pitchOrRatio = 1.0;
+            };
+            QVector<RawJointSpec> explicitJoints;
+        };
+
+        // 直接从 STEP AP214/AP242 文本实体表解析材料指定、杨氏模量/泊松比/密度属性及 STEP AP242 运动副 / 装配配合定义
+        ParsedStepSemanticExtras parseStepAp242MaterialsAndKinematics(const QByteArray& rawStep)
+        {
+            ParsedStepSemanticExtras out;
+            if (rawStep.isEmpty() || rawStep.size() > 64 * 1024 * 1024)
+                return out;
+
+            struct StepEnt
+            {
+                QByteArray type;
+                QByteArray args;
+            };
+            QHash<int, StepEnt> ents;
+            // 合并跨行 STEP 实体语句 #id = TYPE(...);
+            const int dataIdx = rawStep.indexOf("DATA;");
+            const int startOff = (dataIdx >= 0) ? (dataIdx + 5) : 0;
+            int pos = startOff;
+            const int total = rawStep.size();
+            while (pos < total)
+            {
+                const int hashPos = rawStep.indexOf('#', pos);
+                if (hashPos < 0)
+                    break;
+                // 确保 # 位于语句起始附近
+                int semiPos = hashPos + 1;
+                bool inStr = false;
+                while (semiPos < total)
+                {
+                    const char c = rawStep[semiPos];
+                    if (c == '\'') inStr = !inStr;
+                    else if (c == ';' && !inStr) break;
+                    ++semiPos;
+                }
+                if (semiPos >= total)
+                    break;
+
+                const QByteArray stmt = rawStep.mid(hashPos, semiPos - hashPos).simplified();
+                pos = semiPos + 1;
+
+                const int eqIdx = stmt.indexOf('=');
+                const int lpIdx = stmt.indexOf('(', eqIdx + 1);
+                const int rpIdx = stmt.lastIndexOf(')');
+                if (eqIdx <= 1 || lpIdx <= eqIdx || rpIdx <= lpIdx)
+                    continue;
+                bool idOk = false;
+                const int eid = stmt.mid(1, eqIdx - 1).trimmed().toInt(&idOk);
+                if (!idOk || eid <= 0)
+                    continue;
+                StepEnt e;
+                e.type = stmt.mid(eqIdx + 1, lpIdx - (eqIdx + 1)).trimmed().toUpper();
+                e.args = stmt.mid(lpIdx + 1, rpIdx - (lpIdx + 1)).trimmed();
+                ents.insert(eid, std::move(e));
+            }
+            if (ents.isEmpty())
+                return out;
+
+            auto extractFirstQuoted = [](const QByteArray& s) -> QString {
+                const int q1 = s.indexOf('\'');
+                if (q1 < 0) return {};
+                int q2 = q1 + 1;
+                while (q2 < s.size())
+                {
+                    if (s[q2] == '\'')
+                    {
+                        if (q2 + 1 < s.size() && s[q2 + 1] == '\'') { q2 += 2; continue; }
+                        break;
+                    }
+                    ++q2;
+                }
+                if (q2 >= s.size()) return {};
+                return decodeStepStringLiteral(s.mid(q1 + 1, q2 - (q1 + 1)));
+            };
+
+            auto extractAllRefs = [](const QByteArray& s) -> QVector<int> {
+                QVector<int> refs;
+                int i = 0;
+                while (i < s.size())
+                {
+                    if (s[i] == '\'')
+                    {
+                        ++i;
+                        while (i < s.size() && s[i] != '\'') ++i;
+                        ++i;
+                        continue;
+                    }
+                    if (s[i] == '#')
+                    {
+                        int j = i + 1;
+                        while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j]))) ++j;
+                        if (j > i + 1)
+                            refs.push_back(s.mid(i + 1, j - (i + 1)).toInt());
+                        i = j;
+                        continue;
+                    }
+                    ++i;
+                }
+                return refs;
+            };
+
+            auto parseVec3FromNumbers = [](const QByteArray& s, QVector3D& outVec) -> bool {
+                const int lp = s.indexOf('(');
+                const int rp = s.indexOf(')', lp + 1);
+                if (lp < 0 || rp <= lp) return false;
+                const QList<QByteArray> nums = s.mid(lp + 1, rp - (lp + 1)).split(',');
+                if (nums.size() < 3) return false;
+                bool ok0 = false, ok1 = false, ok2 = false;
+                const float x = nums[0].trimmed().toFloat(&ok0);
+                const float y = nums[1].trimmed().toFloat(&ok1);
+                const float z = nums[2].trimmed().toFloat(&ok2);
+                if (!ok0 || !ok1 || !ok2) return false;
+                outVec = QVector3D(x, y, z);
+                return true;
+            };
+
+            // 1. 建立 PRODUCT / PRODUCT_DEFINITION / KINEMATIC_LINK -> 部件名称映射
+            QHash<int, QString> idToPartName;
+            for (auto it = ents.cbegin(); it != ents.cend(); ++it)
+            {
+                if (it.value().type == "PRODUCT" || it.value().type == "NEXT_ASSEMBLY_USAGE_OCCURRENCE")
+                {
+                    const QString nm = extractFirstQuoted(it.value().args);
+                    if (!nm.isEmpty())
+                        idToPartName.insert(it.key(), nm);
+                }
+            }
+            for (int pass = 0; pass < 4; ++pass)
+            {
+                for (auto it = ents.cbegin(); it != ents.cend(); ++it)
+                {
+                    if (idToPartName.contains(it.key()))
+                        continue;
+                    const QByteArray& t = it.value().type;
+                    if (t == "PRODUCT_DEFINITION_FORMATION" ||
+                        t == "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE" ||
+                        t == "PRODUCT_DEFINITION" ||
+                        t == "PRODUCT_DEFINITION_SHAPE" ||
+                        t == "KINEMATIC_LINK" ||
+                        t == "KINEMATIC_LINK_REPRESENTATION" ||
+                        t == "KINEMATIC_LINK_REPRESENTATION_ASSOCIATION" ||
+                        t == "SHAPE_REPRESENTATION" ||
+                        t == "ADVANCED_BREP_SHAPE_REPRESENTATION")
+                    {
+                        for (int r : extractAllRefs(it.value().args))
+                        {
+                            if (idToPartName.contains(r))
+                            {
+                                idToPartName.insert(it.key(), idToPartName.value(r));
+                                break;
+                            }
+                        }
+                        if (!idToPartName.contains(it.key()) && t == "KINEMATIC_LINK")
+                        {
+                            const QString kn = extractFirstQuoted(it.value().args);
+                            if (!kn.isEmpty())
+                                idToPartName.insert(it.key(), kn);
+                        }
+                    }
+                }
+            }
+
+            // 2. 解析 MATERIAL_DESIGNATION 与物理量表征项（密度 / 弹性模量 / 泊松比）
+            QHash<int, double> measureValues;
+            QHash<int, QString> measureNames;
+            for (auto it = ents.cbegin(); it != ents.cend(); ++it)
+            {
+                const QByteArray& t = it.value().type;
+                if (t.contains("MEASURE_REPRESENTATION_ITEM") || t.contains("VALUE_REPRESENTATION_ITEM") || t.contains("DENSITY_MEASURE"))
+                {
+                    const QString nm = extractFirstQuoted(it.value().args);
+                    QRegularExpression numRe(QStringLiteral(R"(([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?))"));
+                    // 跳过首段名称字符串后再匹配数值
+                    const int qEnd = it.value().args.indexOf('\'', it.value().args.indexOf('\'') + 1);
+                    const QString rest = QString::fromLatin1(qEnd >= 0 ? it.value().args.mid(qEnd + 1) : it.value().args);
+                    const auto m = numRe.match(rest);
+                    if (m.hasMatch())
+                    {
+                        measureValues.insert(it.key(), m.captured(1).toDouble());
+                        measureNames.insert(it.key(), nm);
+                    }
+                }
+            }
+
+            for (auto it = ents.cbegin(); it != ents.cend(); ++it)
+            {
+                if (it.value().type == "MATERIAL_DESIGNATION")
+                {
+                    const QString matName = extractFirstQuoted(it.value().args);
+                    if (matName.isEmpty())
+                        continue;
+                    CadMaterialInfo mat = MxAssemblyDocument::lookupEngineeringMaterialByName(matName);
+                    mat.fromCadExplicit = true;
+                    for (int r : extractAllRefs(it.value().args))
+                    {
+                        if (idToPartName.contains(r))
+                            out.partMaterialsByName.insert(idToPartName.value(r), mat);
+                    }
+                }
+            }
+            // 关联 MATERIAL_PROPERTY_REPRESENTATION / PROPERTY_DEFINITION_REPRESENTATION 中的密度、杨氏模量、泊松比
+            for (auto it = ents.cbegin(); it != ents.cend(); ++it)
+            {
+                const QByteArray& t = it.value().type;
+                if (t == "MATERIAL_PROPERTY_REPRESENTATION" || t == "PROPERTY_DEFINITION_REPRESENTATION")
+                {
+                    QString targetPart;
+                    int repId = 0;
+                    for (int r : extractAllRefs(it.value().args))
+                    {
+                        if (idToPartName.contains(r))
+                            targetPart = idToPartName.value(r);
+                        else if (ents.contains(r))
+                        {
+                            for (int rr : extractAllRefs(ents[r].args))
+                            {
+                                if (idToPartName.contains(rr)) targetPart = idToPartName.value(rr);
+                            }
+                            if (ents[r].type == "REPRESENTATION")
+                                repId = r;
+                        }
+                    }
+                    if (targetPart.isEmpty() || repId == 0)
+                        continue;
+                    CadMaterialInfo mat = out.partMaterialsByName.value(targetPart, CadMaterialInfo{});
+                    for (int itemRef : extractAllRefs(ents[repId].args))
+                    {
+                        if (!measureValues.contains(itemRef))
+                            continue;
+                        const QString mn = measureNames.value(itemRef).toLower();
+                        const double mv = measureValues.value(itemRef);
+                        if (mn.contains(QStringLiteral("density")) || mn.contains(QStringLiteral("密度")))
+                        {
+                            const double rho = normalizeCadDensityToKgMm3(mv);
+                            if (rho > 0.0) { mat.densityKgPerMm3 = rho; mat.fromCadExplicit = true; }
+                        }
+                        else if (mn.contains(QStringLiteral("young")) || mn.contains(QStringLiteral("elastic")) || mn.contains(QStringLiteral("弹性模量")))
+                        {
+                            // 自动归一化 Pa -> MPa 或 GPa -> MPa
+                            double eMPa = mv;
+                            if (eMPa > 1.0e8) eMPa *= 1.0e-6;
+                            else if (eMPa > 0.5 && eMPa < 1000.0) eMPa *= 1000.0;
+                            if (eMPa > 1.0) { mat.youngModulusMPa = eMPa; mat.fromCadExplicit = true; }
+                        }
+                        else if (mn.contains(QStringLiteral("poisson")) || mn.contains(QStringLiteral("泊松")))
+                        {
+                            if (mv > 0.0 && mv < 0.499) { mat.poissonRatio = mv; mat.fromCadExplicit = true; }
+                        }
+                    }
+                    if (mat.fromCadExplicit)
+                        out.partMaterialsByName.insert(targetPart, mat);
+                }
+            }
+
+            // 3. 解析 AXIS2_PLACEMENT_3D 坐标系供 STEP AP242 运动副读取原点与轴线
+            auto resolveAxis2Placement = [&](int placementId, QVector3D& outOrigin, QVector3D& outAxis) -> bool {
+                if (!ents.contains(placementId) || ents[placementId].type != "AXIS2_PLACEMENT_3D")
+                    return false;
+                const QVector<int> refs = extractAllRefs(ents[placementId].args);
+                if (refs.isEmpty() || !ents.contains(refs[0]))
+                    return false;
+                if (!parseVec3FromNumbers(ents[refs[0]].args, outOrigin))
+                    return false;
+                outAxis = QVector3D(0.0f, 0.0f, 1.0f);
+                if (refs.size() >= 2 && ents.contains(refs[1]))
+                {
+                    QVector3D dir;
+                    if (parseVec3FromNumbers(ents[refs[1]].args, dir) && dir.lengthSquared() > 1.0e-8f)
+                        outAxis = dir.normalized();
+                }
+                return true;
+            };
+
+            // 4. 解析 STEP AP242 运动副 (REVOLUTE_PAIR / PRISMATIC_PAIR / CYLINDRICAL_PAIR / SPHERICAL_PAIR / PLANAR_PAIR / SCREW_PAIR / UNIVERSAL_PAIR / GEAR_PAIR / FULLY_CONSTRAINED_PAIR)
+            auto mapStepPairType = [](const QByteArray& t) -> QString {
+                if (t.contains("REVOLUTE_PAIR"))          return QStringLiteral("Revolute");
+                if (t.contains("PRISMATIC_PAIR"))         return QStringLiteral("Prismatic");
+                if (t.contains("CYLINDRICAL_PAIR"))       return QStringLiteral("Cylindrical");
+                if (t.contains("SPHERICAL_PAIR"))         return QStringLiteral("Spherical");
+                if (t.contains("PLANAR_PAIR"))            return QStringLiteral("Planar");
+                if (t.contains("SCREW_PAIR"))             return QStringLiteral("Screw");
+                if (t.contains("UNIVERSAL_PAIR"))         return QStringLiteral("Universal");
+                if (t.contains("GEAR_PAIR"))              return QStringLiteral("Gear");
+                if (t.contains("FULLY_CONSTRAINED_PAIR")) return QStringLiteral("Fixed");
+                return {};
+            };
+
+            for (auto it = ents.cbegin(); it != ents.cend(); ++it)
+            {
+                const QString mType = mapStepPairType(it.value().type);
+                if (!mType.isEmpty())
+                {
+                    ParsedStepSemanticExtras::RawJointSpec js;
+                    js.name = extractFirstQuoted(it.value().args);
+                    js.motionType = mType;
+                    const QVector<int> refs = extractAllRefs(it.value().args);
+                    // 标准 STEP AP242 LowOrderKinematicPair 格式: ('name', 'desc', #item_def_trsf_or_joint, ...)
+                    // 其中 KINEMATIC_JOINT -> (#link1, #link2) 且变换关联两个 #axis2_placement_3d
+                    for (int r : refs)
+                    {
+                        if (!ents.contains(r)) continue;
+                        const StepEnt& re = ents[r];
+                        if (re.type == "AXIS2_PLACEMENT_3D" && !js.hasPlacement)
+                            js.hasPlacement = resolveAxis2Placement(r, js.origin, js.axis);
+                        else if (re.type == "ITEM_DEFINED_TRANSFORMATION")
+                        {
+                            for (int trRef : extractAllRefs(re.args))
+                            {
+                                if (!js.hasPlacement && resolveAxis2Placement(trRef, js.origin, js.axis))
+                                    js.hasPlacement = true;
+                            }
+                        }
+                        else if (re.type == "KINEMATIC_JOINT" || re.type == "ORIENTED_JOINT")
+                        {
+                            const QVector<int> jRefs = extractAllRefs(re.args);
+                            for (int jr : jRefs)
+                            {
+                                if (idToPartName.contains(jr))
+                                {
+                                    if (js.partA.isEmpty()) js.partA = idToPartName.value(jr);
+                                    else if (js.partB.isEmpty() && idToPartName.value(jr) != js.partA)
+                                        js.partB = idToPartName.value(jr);
+                                }
+                                else if (ents.contains(jr) && ents[jr].type == "KINEMATIC_JOINT")
+                                {
+                                    for (int kjr : extractAllRefs(ents[jr].args))
+                                    {
+                                        if (idToPartName.contains(kjr))
+                                        {
+                                            if (js.partA.isEmpty()) js.partA = idToPartName.value(kjr);
+                                            else if (js.partB.isEmpty() && idToPartName.value(kjr) != js.partA)
+                                                js.partB = idToPartName.value(kjr);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else if (idToPartName.contains(r))
+                        {
+                            if (js.partA.isEmpty()) js.partA = idToPartName.value(r);
+                            else if (js.partB.isEmpty() && idToPartName.value(r) != js.partA)
+                                js.partB = idToPartName.value(r);
+                        }
+                    }
+                    if (!js.partA.isEmpty())
+                        out.explicitJoints.push_back(std::move(js));
+                }
+                // 同时兼容国产 CAD 以 DESCRIPTIVE_REPRESENTATION_ITEM / PROPERTY_DEFINITION 导出的装配配合标签
+                else if (it.value().type == "PROPERTY_DEFINITION")
+                {
+                    const QString propName = extractFirstQuoted(it.value().args);
+                    const QString pu = propName.toUpper();
+                    if (pu.startsWith(QStringLiteral("CAD_MATE:")) || pu.startsWith(QStringLiteral("ASSEMBLY_CONSTRAINT:")) || propName.startsWith(QStringLiteral("装配约束:")))
+                    {
+                        // 格式示例: CAD_MATE:Revolute:PartA:PartB:0,0,15:0,0,1 或 装配约束:同轴:曲柄:机架:0,0,15:0,0,1
+                        const QStringList segs = propName.split(QLatin1Char(':'));
+                        if (segs.size() >= 3)
+                        {
+                            const QString kindRaw = segs[1].trimmed().toLower();
+                            if (kindRaw == QLatin1String("ground") || kindRaw == QLatin1String("fixed_ground") || kindRaw == QStringLiteral("固定机架"))
+                            {
+                                out.groundedPartNames.push_back(segs[2].trimmed());
+                            }
+                            else if (segs.size() >= 4)
+                            {
+                                ParsedStepSemanticExtras::RawJointSpec js;
+                                js.partA = segs[2].trimmed();
+                                js.partB = segs[3].trimmed();
+                                if (kindRaw.contains(QStringLiteral("revolute")) || kindRaw.contains(QStringLiteral("旋转")) || kindRaw.contains(QStringLiteral("同轴")) || kindRaw.contains(QStringLiteral("concentric")))
+                                    js.motionType = QStringLiteral("Revolute");
+                                else if (kindRaw.contains(QStringLiteral("prismatic")) || kindRaw.contains(QStringLiteral("移动")) || kindRaw.contains(QStringLiteral("滑移")))
+                                    js.motionType = QStringLiteral("Prismatic");
+                                else if (kindRaw.contains(QStringLiteral("cylindrical")) || kindRaw.contains(QStringLiteral("圆柱")))
+                                    js.motionType = QStringLiteral("Cylindrical");
+                                else if (kindRaw.contains(QStringLiteral("spherical")) || kindRaw.contains(QStringLiteral("球")))
+                                    js.motionType = QStringLiteral("Spherical");
+                                else if (kindRaw.contains(QStringLiteral("planar")) || kindRaw.contains(QStringLiteral("平面")) || kindRaw.contains(QStringLiteral("贴合")))
+                                    js.motionType = QStringLiteral("Planar");
+                                else if (kindRaw.contains(QStringLiteral("gear")) || kindRaw.contains(QStringLiteral("齿轮")))
+                                    js.motionType = QStringLiteral("Gear");
+                                else
+                                    js.motionType = QStringLiteral("Fixed");
+
+                                js.name = QStringLiteral("%1_%2").arg(js.motionType).arg(out.explicitJoints.size() + 1);
+                                if (segs.size() >= 6)
+                                {
+                                    const QStringList oNums = segs[4].split(QLatin1Char(','));
+                                    const QStringList aNums = segs[5].split(QLatin1Char(','));
+                                    if (oNums.size() >= 3 && aNums.size() >= 3)
+                                    {
+                                        js.origin = QVector3D(oNums[0].toFloat(), oNums[1].toFloat(), oNums[2].toFloat());
+                                        QVector3D av(aNums[0].toFloat(), aNums[1].toFloat(), aNums[2].toFloat());
+                                        js.axis = av.lengthSquared() > 1e-8f ? av.normalized() : QVector3D(0, 0, 1);
+                                        js.hasPlacement = true;
+                                    }
+                                }
+                                out.explicitJoints.push_back(std::move(js));
+                            }
+                        }
+                    }
+                }
+            }
+            return out;
+        }
+
+        // 解析伴随或容器内嵌的国产 CAD 属性与装配约束清单 JSON (manifest.json / *.cadmeta.json)
+        void mergeSidecarCadMetaJson(const QJsonObject& metaObj,
+                                     QString& inOutVendor,
+                                     ParsedStepSemanticExtras& inOutExtras)
+        {
+            if (metaObj.isEmpty())
+                return;
+            const QString vendor = metaObj.value(QStringLiteral("cadSystem")).toString().trimmed();
+            if (!vendor.isEmpty())
+                inOutVendor = vendor;
+
+            const QJsonObject mats = metaObj.value(QStringLiteral("materials")).toObject();
+            for (auto it = mats.begin(); it != mats.end(); ++it)
+            {
+                const QJsonObject mo = it.value().toObject();
+                const QString mName = mo.value(QStringLiteral("name")).toString(it.key());
+                const double rho = normalizeCadDensityToKgMm3(mo.value(QStringLiteral("density")).toDouble(0.0));
+                CadMaterialInfo info = MxAssemblyDocument::lookupEngineeringMaterialByName(mName, rho);
+                if (mo.contains(QStringLiteral("youngModulusMPa")))
+                    info.youngModulusMPa = mo.value(QStringLiteral("youngModulusMPa")).toDouble(info.youngModulusMPa);
+                else if (mo.contains(QStringLiteral("youngModulus")))
+                {
+                    double e = mo.value(QStringLiteral("youngModulus")).toDouble();
+                    if (e > 1.0e8) e *= 1.0e-6;
+                    if (e > 1.0) info.youngModulusMPa = e;
+                }
+                if (mo.contains(QStringLiteral("poissonRatio")))
+                    info.poissonRatio = mo.value(QStringLiteral("poissonRatio")).toDouble(info.poissonRatio);
+                info.fromCadExplicit = true;
+                inOutExtras.partMaterialsByName.insert(it.key(), info);
+            }
+
+            for (const auto& gv : metaObj.value(QStringLiteral("groundedParts")).toArray())
+            {
+                const QString gn = gv.toString().trimmed();
+                if (!gn.isEmpty() && !inOutExtras.groundedPartNames.contains(gn))
+                    inOutExtras.groundedPartNames.push_back(gn);
+            }
+
+            for (const auto& cv : metaObj.value(QStringLiteral("constraints")).toArray())
+            {
+                const QJsonObject co = cv.toObject();
+                const QString cType = co.value(QStringLiteral("type")).toString().trimmed();
+                const QString pA = co.value(QStringLiteral("partA")).toString(co.value(QStringLiteral("actionPart")).toString()).trimmed();
+                const QString pB = co.value(QStringLiteral("partB")).toString(co.value(QStringLiteral("basePart")).toString()).trimmed();
+                if (cType.compare(QStringLiteral("Ground"), Qt::CaseInsensitive) == 0 ||
+                    cType == QStringLiteral("固定机架"))
+                {
+                    if (!pA.isEmpty() && !inOutExtras.groundedPartNames.contains(pA))
+                        inOutExtras.groundedPartNames.push_back(pA);
+                    continue;
+                }
+                if (pA.isEmpty())
+                    continue;
+
+                ParsedStepSemanticExtras::RawJointSpec js;
+                js.name = co.value(QStringLiteral("name")).toString();
+                js.partA = pA;
+                js.partB = pB;
+                const QString tl = cType.toLower();
+                if (tl.contains(QStringLiteral("revolute")) || tl.contains(QStringLiteral("concentric")) || tl.contains(QStringLiteral("同轴")) || tl.contains(QStringLiteral("旋转")) || tl.contains(QStringLiteral("铰接")))
+                    js.motionType = QStringLiteral("Revolute");
+                else if (tl.contains(QStringLiteral("prismatic")) || tl.contains(QStringLiteral("slider")) || tl.contains(QStringLiteral("移动")) || tl.contains(QStringLiteral("滑轨")))
+                    js.motionType = QStringLiteral("Prismatic");
+                else if (tl.contains(QStringLiteral("cylindrical")) || tl.contains(QStringLiteral("圆柱")))
+                    js.motionType = QStringLiteral("Cylindrical");
+                else if (tl.contains(QStringLiteral("spherical")) || tl.contains(QStringLiteral("球")))
+                    js.motionType = QStringLiteral("Spherical");
+                else if (tl.contains(QStringLiteral("planar")) || tl.contains(QStringLiteral("平面")) || tl.contains(QStringLiteral("贴合")))
+                    js.motionType = QStringLiteral("Planar");
+                else if (tl.contains(QStringLiteral("screw")) || tl.contains(QStringLiteral("螺旋")))
+                    js.motionType = QStringLiteral("Screw");
+                else if (tl.contains(QStringLiteral("universal")) || tl.contains(QStringLiteral("万向")))
+                    js.motionType = QStringLiteral("Universal");
+                else if (tl.contains(QStringLiteral("gear")) || tl.contains(QStringLiteral("齿轮")))
+                    js.motionType = QStringLiteral("Gear");
+                else
+                    js.motionType = QStringLiteral("Fixed");
+
+                const QJsonArray origArr = co.value(QStringLiteral("origin")).toArray();
+                const QJsonArray axisArr = co.value(QStringLiteral("axis")).toArray();
+                if (origArr.size() >= 3)
+                {
+                    js.origin = QVector3D(float(origArr[0].toDouble()), float(origArr[1].toDouble()), float(origArr[2].toDouble()));
+                    js.hasPlacement = true;
+                }
+                if (axisArr.size() >= 3)
+                {
+                    QVector3D av(float(axisArr[0].toDouble()), float(axisArr[1].toDouble()), float(axisArr[2].toDouble()));
+                    if (av.lengthSquared() > 1e-8f) js.axis = av.normalized();
+                }
+                js.pitchOrRatio = co.value(QStringLiteral("ratio")).toDouble(co.value(QStringLiteral("pitch")).toDouble(1.0));
+                inOutExtras.explicitJoints.push_back(std::move(js));
+            }
+        }
+    } // namespace
+
     bool MxAssemblyDocument::importCadFile(const QString& filePath, QString& outError)
     {
-        const QFileInfo fi(filePath);
-        if (!fi.exists())
+        const QFileInfo origFi(filePath);
+        if (!origFi.exists())
         {
             outError = QStringLiteral("CAD 文件不存在：%1").arg(filePath);
             return false;
         }
-        const QString ext = fi.suffix().toLower();
-        const QByteArray localPath = QFileInfo(filePath).absoluteFilePath().toLocal8Bit();
+
+        QString workingPath = origFi.absoluteFilePath();
+        QString ext = origFi.suffix().toLower();
+        QTemporaryDir unpackTempDir;
+        ParsedStepSemanticExtras semanticExtras;
+
+        QByteArray headBytes;
+        {
+            QFile hf(workingPath);
+            if (hf.open(QIODevice::ReadOnly))
+            {
+                headBytes = hf.read(4096);
+                hf.close();
+            }
+        }
+        QString detectedVendor = detectCadSystemFromExtAndHeader(ext, headBytes);
+
+        // 检查同目录是否存在伴随的 <basename>.cadmeta.json 属性与约束侧车文件
+        const QString sidecarMetaPath = origFi.dir().filePath(origFi.completeBaseName() + QStringLiteral(".cadmeta.json"));
+        if (QFileInfo::exists(sidecarMetaPath))
+        {
+            QFile mf(sidecarMetaPath);
+            if (mf.open(QIODevice::ReadOnly))
+            {
+                mergeSidecarCadMetaJson(QJsonDocument::fromJson(mf.readAll()).object(), detectedVendor, semanticExtras);
+                mf.close();
+            }
+        }
+
+        // 支持国产 CAD 工程容器包 (.z3 / .z3prt / .z3asm / .ics / .caxa / .ccad / .sv / .svp / .sva / .ndp / .nda / .par / .asm / .cadpkg)
+        const bool isDomesticExt =
+            ext == QLatin1String("z3") || ext == QLatin1String("z3prt") || ext == QLatin1String("z3asm") ||
+            ext == QLatin1String("ics") || ext == QLatin1String("caxa") ||
+            ext == QLatin1String("ccad") || ext == QLatin1String("crowncad") ||
+            ext == QLatin1String("sv") || ext == QLatin1String("svp") || ext == QLatin1String("sva") ||
+            ext == QLatin1String("ndp") || ext == QLatin1String("nda") || ext == QLatin1String("par") ||
+            ext == QLatin1String("asm") || ext == QLatin1String("psm") || ext == QLatin1String("cadpkg");
+
+        if (headBytes.startsWith("PK\x03\x04") && unpackTempDir.isValid())
+        {
+            QZipReader zip(workingPath);
+            if (zip.isReadable())
+            {
+                QString bestGeomFile;
+                int bestPriority = 999;
+                for (const QZipReader::FileInfo& entry : zip.fileInfoList())
+                {
+                    if (!entry.isFile) continue;
+                    const QString cleanRel = QFileInfo(entry.filePath).fileName();
+                    if (cleanRel.isEmpty()) continue;
+                    const QString outPath = QDir(unpackTempDir.path()).filePath(cleanRel);
+                    QFile ef(outPath);
+                    if (ef.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    {
+                        ef.write(zip.fileData(entry.filePath));
+                        ef.close();
+                    }
+                    const QString subExt = QFileInfo(cleanRel).suffix().toLower();
+                    if (cleanRel.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive))
+                    {
+                        const QJsonObject jo = QJsonDocument::fromJson(zip.fileData(entry.filePath)).object();
+                        mergeSidecarCadMetaJson(jo, detectedVendor, semanticExtras);
+                    }
+                    int prio = 999;
+                    if (subExt == QLatin1String("step") || subExt == QLatin1String("stp") || subExt == QLatin1String("p21")) prio = 1;
+                    else if (subExt == QLatin1String("brep") || subExt == QLatin1String("brp")) prio = 2;
+                    else if (subExt == QLatin1String("glb") || subExt == QLatin1String("gltf")) prio = 3;
+                    else if (subExt == QLatin1String("iges") || subExt == QLatin1String("igs")) prio = 4;
+                    else if (subExt == QLatin1String("obj")) prio = 5;
+                    else if (subExt == QLatin1String("stl")) prio = 6;
+                    if (prio < bestPriority)
+                    {
+                        bestPriority = prio;
+                        bestGeomFile = outPath;
+                    }
+                }
+                if (!bestGeomFile.isEmpty())
+                {
+                    workingPath = bestGeomFile;
+                    ext = QFileInfo(bestGeomFile).suffix().toLower();
+                }
+            }
+        }
+        else if (isDomesticExt)
+        {
+            // 按文件头魔数自动识别内嵌标准流或自动桥接同目录同名中性缓存文件
+            if (headBytes.contains("ISO-10303-21") || headBytes.contains("FILE_SCHEMA"))
+                ext = QStringLiteral("step");
+            else if (headBytes.startsWith("glTF") || headBytes.trimmed().startsWith("{"))
+                ext = headBytes.startsWith("glTF") ? QStringLiteral("glb") : QStringLiteral("gltf");
+            else if (headBytes.startsWith("DBRep_DrawableShape") || headBytes.contains("CASCADE Topology"))
+                ext = QStringLiteral("brep");
+            else
+            {
+                bool foundBridge = false;
+                for (const QString& candExt : {QStringLiteral("step"), QStringLiteral("stp"), QStringLiteral("glb"),
+                                               QStringLiteral("gltf"), QStringLiteral("igs"), QStringLiteral("iges"),
+                                               QStringLiteral("brep"), QStringLiteral("stl")})
+                {
+                    const QString candPath = origFi.dir().filePath(origFi.completeBaseName() + QLatin1Char('.') + candExt);
+                    if (QFileInfo::exists(candPath))
+                    {
+                        workingPath = candPath;
+                        ext = candExt;
+                        foundBridge = true;
+                        break;
+                    }
+                }
+                if (!foundBridge)
+                {
+                    outError = QStringLiteral("已识别 %1 原生专有二进制文件，请在 %1 中导出为 STEP AP214/AP242、glTF 或放置同名交换缓存后导入")
+                        .arg(detectedVendor);
+                    return false;
+                }
+            }
+        }
+
+        const QByteArray localPath = QFileInfo(workingPath).absoluteFilePath().toUtf8();
 
         if (ext == QLatin1String("brep") || ext == QLatin1String("brp"))
         {
@@ -932,64 +2533,219 @@ namespace MxGeo
             clear();
             QMatrix4x4 ident;
             ident.setToIdentity();
-            const uint32_t root = addAssemblyNode(0, fi.completeBaseName(), true, 0, ident);
-            const uint32_t pid  = addPrototypeFromShape(fi.completeBaseName(), sh, QColor(176, 194, 214));
-            addAssemblyNode(root, fi.completeBaseName(), false, pid, ident);
+            const uint32_t root = addAssemblyNode(0, origFi.completeBaseName(), true, 0, ident);
+            const uint32_t pid  = addPrototypeFromShape(origFi.completeBaseName(), sh, partColorFromLoop(0));
+            const uint32_t nid  = addAssemblyNode(root, origFi.completeBaseName(), false, pid, ident);
+            if (semanticExtras.partMaterialsByName.contains(origFi.completeBaseName()))
+            {
+                if (auto* nd = mutableNode(nid))
+                {
+                    nd->material = semanticExtras.partMaterialsByName.value(origFi.completeBaseName());
+                    nd->densityKgPerMm3 = nd->material.densityKgPerMm3;
+                }
+            }
             updateWorldTransformsAndExplosion();
+            registerAllNodeMaterialsInCatalog();
+            m_lastCadImportReport.sourceFilePath = origFi.absoluteFilePath();
+            m_lastCadImportReport.detectedCadSystem = detectedVendor;
+            m_lastCadImportReport.importedPartCount = 1;
             return true;
         }
 
-        if (ext == QLatin1String("igs") || ext == QLatin1String("iges"))
+        if (ext == QLatin1String("stl"))
         {
-            IGESControl_Reader reader;
-            if (reader.ReadFile(localPath.constData()) != IFSelect_RetDone)
+            Handle(Poly_Triangulation) tri = RWStl::ReadFile(localPath.constData());
+            if (tri.IsNull() || tri->NbTriangles() <= 0)
             {
-                outError = QStringLiteral("读取 IGES 文件失败：%1").arg(filePath);
+                outError = QStringLiteral("读取 STL 网格几何失败：%1").arg(filePath);
                 return false;
             }
-            reader.TransferRoots();
-            TopoDS_Shape sh = reader.OneShape();
-            if (sh.IsNull())
-            {
-                outError = QStringLiteral("IGES 文件不含有效几何：%1").arg(filePath);
-                return false;
-            }
+            TopoDS_Face triFace;
+            BRep_Builder builder;
+            builder.MakeFace(triFace, tri);
             clear();
             QMatrix4x4 ident;
             ident.setToIdentity();
-            const uint32_t root = addAssemblyNode(0, fi.completeBaseName(), true, 0, ident);
-            const uint32_t pid  = addPrototypeFromShape(fi.completeBaseName(), sh, QColor(176, 194, 214));
-            addAssemblyNode(root, fi.completeBaseName(), false, pid, ident);
+            const uint32_t root = addAssemblyNode(0, origFi.completeBaseName(), true, 0, ident);
+            const uint32_t pid  = addPrototypeFromShape(origFi.completeBaseName(), triFace, partColorFromLoop(0));
+            addAssemblyNode(root, origFi.completeBaseName(), false, pid, ident);
             updateWorldTransformsAndExplosion();
+            registerAllNodeMaterialsInCatalog();
+            m_lastCadImportReport.sourceFilePath = origFi.absoluteFilePath();
+            m_lastCadImportReport.detectedCadSystem = detectedVendor;
+            m_lastCadImportReport.importedPartCount = 1;
             return true;
         }
 
-        // STEP XCAF 装配树完整层级与颜色读取
+        // 统一通过 XCAF 文档管线读取 STEP / IGES / glTF / GLB / OBJ（完整保留多级子装配树、中文部件名、颜色与材料）
         Handle(TDocStd_Document) doc = new TDocStd_Document("MDTV-XCAF");
-        STEPCAFControl_Reader cafReader;
-        cafReader.SetNameMode(true);
-        cafReader.SetColorMode(true);
-        if (cafReader.ReadFile(localPath.constData()) != IFSelect_RetDone || !cafReader.Transfer(doc))
+        if (ext == QLatin1String("igs") || ext == QLatin1String("iges"))
         {
-            outError = QStringLiteral("读取 STEP XCAF 装配文档失败：%1").arg(filePath);
-            return false;
+            IGESCAFControl_Reader igesCaf;
+            igesCaf.SetNameMode(true);
+            igesCaf.SetColorMode(true);
+            if (igesCaf.ReadFile(localPath.constData()) != IFSelect_RetDone || !igesCaf.Transfer(doc))
+            {
+                outError = QStringLiteral("读取 IGES 装配几何失败：%1").arg(filePath);
+                return false;
+            }
+        }
+        else if (ext == QLatin1String("gltf") || ext == QLatin1String("glb"))
+        {
+            RWGltf_CafReader gltfReader;
+            gltfReader.SetDocument(doc);
+            gltfReader.SetParallel(true);
+            if (!gltfReader.Perform(TCollection_AsciiString(localPath.constData()), Message_ProgressRange()))
+            {
+                outError = QStringLiteral("读取 glTF 三维装配文件失败：%1").arg(filePath);
+                return false;
+            }
+        }
+        else if (ext == QLatin1String("obj"))
+        {
+            RWObj_CafReader objReader;
+            objReader.SetDocument(doc);
+            if (!objReader.Perform(TCollection_AsciiString(localPath.constData()), Message_ProgressRange()))
+            {
+                outError = QStringLiteral("读取 OBJ 多部件几何失败：%1").arg(filePath);
+                return false;
+            }
+        }
+        else
+        {
+            // STEP AP203 / AP214 / AP242：预扫描材料与运动副语义，并将 UTF-8 / GB18030 中文无损转码为 \X2\...\X0\ 标准流
+            QFile sf(workingPath);
+            QByteArray stepPathForOcct = localPath;
+            if (sf.open(QIODevice::ReadOnly))
+            {
+                const QByteArray rawStep = sf.readAll();
+                sf.close();
+                if (detectedVendor.startsWith(QStringLiteral("STEP")) || detectedVendor.isEmpty())
+                    detectedVendor = detectCadSystemFromExtAndHeader(ext, rawStep.left(4096));
+                const ParsedStepSemanticExtras parsedStep = parseStepAp242MaterialsAndKinematics(rawStep);
+                for (auto it = parsedStep.partMaterialsByName.cbegin(); it != parsedStep.partMaterialsByName.cend(); ++it)
+                {
+                    if (!semanticExtras.partMaterialsByName.contains(it.key()))
+                        semanticExtras.partMaterialsByName.insert(it.key(), it.value());
+                }
+                for (const QString& gn : parsedStep.groundedPartNames)
+                {
+                    if (!semanticExtras.groundedPartNames.contains(gn))
+                        semanticExtras.groundedPartNames.push_back(gn);
+                }
+                for (const auto& js : parsedStep.explicitJoints)
+                    semanticExtras.explicitJoints.push_back(js);
+
+                QByteArray normalizedStep;
+                if (unpackTempDir.isValid() && normalizeStepNonAsciiToIsoX2(rawStep, normalizedStep))
+                {
+                    const QString normFile = QDir(unpackTempDir.path()).filePath(QStringLiteral("_normalized_utf16.step"));
+                    QFile nf(normFile);
+                    if (nf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    {
+                        nf.write(normalizedStep);
+                        nf.close();
+                        stepPathForOcct = QFileInfo(normFile).absoluteFilePath().toUtf8();
+                    }
+                }
+            }
+
+            Resource_Unicode::SetFormat(Resource_FormatType_UTF8);
+            Interface_Static::SetCVal("read.step.codepage", "UTF8");
+            DESTEP_Parameters readParams;
+            readParams.ReadCodePage = Resource_FormatType_UTF8;
+            readParams.ReadName     = true;
+            readParams.ReadColor    = true;
+            readParams.ReadLayer    = true;
+            readParams.ReadProps    = true;
+            STEPCAFControl_Reader cafReader;
+            cafReader.SetNameMode(true);
+            cafReader.SetColorMode(true);
+            cafReader.SetMatMode(true);
+            cafReader.SetPropsMode(true);
+            cafReader.SetLayerMode(true);
+            const IFSelect_ReturnStatus readStat = cafReader.ReadFile(stepPathForOcct.constData(), readParams);
+            if ((readStat != IFSelect_RetDone && readStat != IFSelect_RetError) || !cafReader.Transfer(doc))
+            {
+                outError = QStringLiteral("读取 STEP XCAF 装配文档失败：%1").arg(filePath);
+                return false;
+            }
         }
 
-        Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
-        Handle(XCAFDoc_ColorTool) colorTool = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+        Handle(XCAFDoc_ShapeTool)    shapeTool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+        Handle(XCAFDoc_ColorTool)    colorTool = XCAFDoc_DocumentTool::ColorTool(doc->Main());
+        Handle(XCAFDoc_MaterialTool) matTool   = XCAFDoc_DocumentTool::MaterialTool(doc->Main());
         TDF_LabelSequence freeShapes;
         shapeTool->GetFreeShapes(freeShapes);
         if (freeShapes.IsEmpty())
         {
-            outError = QStringLiteral("STEP 文件未发现顶层装配或实体：%1").arg(filePath);
+            outError = QStringLiteral("CAD 文件未发现顶层装配或有效实体：%1").arg(filePath);
             return false;
         }
 
         clear();
         QMatrix4x4 ident;
         ident.setToIdentity();
-        const uint32_t docRoot = addAssemblyNode(0, fi.completeBaseName(), true, 0, ident);
+        const uint32_t docRoot = addAssemblyNode(0, origFi.completeBaseName(), true, 0, ident);
         QHash<QString, uint32_t> labelToProtoId;
+        QSet<uint32_t> protoHasExplicitCadColor;
+        QSet<uint32_t> protoHasDistinctFaceColors;
+        QSet<uint32_t> nodeHasExplicitCadColor;
+        int importedSubAsmCount = 0;
+        int explicitMatCount = 0;
+
+        auto isWhiteDefaultSentinel = [](const QColor& c) -> bool {
+            return c.isValid() && c.red() >= 252 && c.green() >= 252 && c.blue() >= 252;
+        };
+        auto sameQuantizedColor = [](const QColor& a, const QColor& b) -> bool {
+            return a.isValid() && b.isValid()
+                && std::abs(a.red()   - b.red())   <= 3
+                && std::abs(a.green() - b.green()) <= 3
+                && std::abs(a.blue()  - b.blue())  <= 3;
+        };
+
+        auto readLabelCadMaterial = [&](const TDF_Label& instLbl,
+                                        const TDF_Label& protoLbl,
+                                        const QString& instName,
+                                        const QString& protoName) -> CadMaterialInfo
+        {
+            Handle(TCollection_HAsciiString) mName, mDesc, dName, dValType;
+            Standard_Real rawDens = 0.0;
+            bool gotXcafMat = false;
+            if (!matTool.IsNull())
+            {
+                gotXcafMat = matTool->GetMaterial(instLbl, mName, mDesc, rawDens, dName, dValType)
+                          || matTool->GetMaterial(protoLbl, mName, mDesc, rawDens, dName, dValType);
+            }
+            if (gotXcafMat)
+            {
+                const QString matStr = mName.IsNull() ? QString() : decodeStepStringLiteral(QByteArray(mName->ToCString()));
+                const double rho = normalizeCadDensityToKgMm3(rawDens);
+                CadMaterialInfo info = lookupEngineeringMaterialByName(matStr, rho);
+                if (!mDesc.IsNull())
+                    info.description = decodeStepStringLiteral(QByteArray(mDesc->ToCString()));
+                info.fromCadExplicit = true;
+                return info;
+            }
+            if (semanticExtras.partMaterialsByName.contains(instName))
+                return semanticExtras.partMaterialsByName.value(instName);
+            if (semanticExtras.partMaterialsByName.contains(protoName))
+                return semanticExtras.partMaterialsByName.value(protoName);
+            for (auto it = semanticExtras.partMaterialsByName.cbegin(); it != semanticExtras.partMaterialsByName.cend(); ++it)
+            {
+                if (!it.key().isEmpty() &&
+                    (instName.contains(it.key(), Qt::CaseInsensitive) || protoName.contains(it.key(), Qt::CaseInsensitive)))
+                    return it.value();
+            }
+            // 支持部件命名约定携带材料标签（如 连杆_7075铝合金 或 行星轮-20CrMnTi）
+            for (const QString& candName : {instName, protoName})
+            {
+                const CadMaterialInfo guessed = lookupEngineeringMaterialByName(candName);
+                if (guessed.name != QStringLiteral("结构钢") && guessed.name != candName)
+                    return guessed;
+            }
+            return CadMaterialInfo{};
+        };
 
         std::function<void(const TDF_Label&, uint32_t, const QMatrix4x4&)> visitLabel =
             [&](const TDF_Label& lbl, uint32_t parentNodeId, const QMatrix4x4& localTr)
@@ -1003,12 +2759,37 @@ namespace MxGeo
                 combinedTr = combinedTr * trsfToQMatrix(loc.Transformation());
             }
 
-            const QString instName = readXcafLabelName(
-                lbl, readXcafLabelName(refLbl, QStringLiteral("部件_%1").arg(m_nodes.size() + 1)));
+            QString protoBaseName = readXcafLabelName(refLbl, QString());
+            if (protoBaseName.endsWith(QStringLiteral("_Proto")) && protoBaseName.size() > 6)
+                protoBaseName.chop(6);
+
+            QString rawInstName = readXcafLabelName(lbl, QString());
+            if (rawInstName.endsWith(QStringLiteral("_Proto")) && rawInstName.size() > 6)
+                rawInstName.chop(6);
+
+            // 过滤 STEP NEXT_ASSEMBLY_USAGE_OCCURRENCE 自动生成的纯数字序号或 NAUO* 占位标识，优先采用真实部件产品名
+            auto isAutoStepOccurrenceId = [](const QString& s) -> bool {
+                if (s.isEmpty())
+                    return true;
+                bool allDigits = true;
+                for (QChar c : s)
+                {
+                    if (!c.isDigit()) { allDigits = false; break; }
+                }
+                if (allDigits)
+                    return true;
+                return s.startsWith(QStringLiteral("NAUO"), Qt::CaseInsensitive)
+                    || s.startsWith(QStringLiteral("=>["), Qt::CaseInsensitive);
+            };
+
+            const QString instName = (!isAutoStepOccurrenceId(rawInstName))
+                ? rawInstName
+                : (protoBaseName.isEmpty() ? QStringLiteral("部件_%1").arg(m_nodes.size() + 1) : protoBaseName);
 
             if (XCAFDoc_ShapeTool::IsAssembly(refLbl))
             {
                 const uint32_t subAsmId = addAssemblyNode(parentNodeId, instName, true, 0, combinedTr);
+                ++importedSubAsmCount;
                 TDF_LabelSequence comps;
                 XCAFDoc_ShapeTool::GetComponents(refLbl, comps);
                 for (Standard_Integer i = 1; i <= comps.Length(); ++i)
@@ -1034,15 +2815,28 @@ namespace MxGeo
             bool hasInstColor = (!colorTool.IsNull())
                 && (colorTool->GetColor(lbl, XCAFDoc_ColorSurf, qc)
                  || colorTool->GetColor(lbl, XCAFDoc_ColorGen, qc));
+            QColor parsedInstCol;
+            if (hasInstColor)
+            {
+                parsedInstCol = quantityToQColor(qc);
+                if (isWhiteDefaultSentinel(parsedInstCol))
+                    hasInstColor = false;
+            }
 
             if (protoId == 0)
             {
-                QColor defCol(176, 194, 214);
+                QColor defCol = partColorFromLoop(m_prototypes.size());
+                bool hasProtoColor = false;
                 Quantity_Color pqc;
                 if (!colorTool.IsNull() && (colorTool->GetColor(refLbl, XCAFDoc_ColorSurf, pqc)
                                          || colorTool->GetColor(refLbl, XCAFDoc_ColorGen, pqc)))
                 {
-                    defCol = quantityToQColor(pqc);
+                    const QColor candProtoCol = quantityToQColor(pqc);
+                    if (!isWhiteDefaultSentinel(candProtoCol))
+                    {
+                        defCol = candProtoCol;
+                        hasProtoColor = true;
+                    }
                 }
 
                 TopoDS_Shape cleanShape = partShape;
@@ -1050,6 +2844,7 @@ namespace MxGeo
                 TopTools_IndexedMapOfShape fmap;
                 TopExp::MapShapes(cleanShape, TopAbs_FACE, fmap);
                 std::vector<QColor> fColors(static_cast<std::size_t>(fmap.Extent()));
+                std::vector<QColor> distinctFaceCols;
                 if (!colorTool.IsNull())
                 {
                     for (int fi = 1; fi <= fmap.Extent(); ++fi)
@@ -1058,23 +2853,426 @@ namespace MxGeo
                         if (colorTool->GetColor(fmap(fi), XCAFDoc_ColorSurf, fqc)
                          || colorTool->GetColor(fmap(fi), XCAFDoc_ColorGen, fqc))
                         {
-                            fColors[static_cast<std::size_t>(fi - 1)] = quantityToQColor(fqc);
+                            const QColor fc = quantityToQColor(fqc);
+                            fColors[static_cast<std::size_t>(fi - 1)] = fc;
+                            bool seen = false;
+                            for (const QColor& ex : distinctFaceCols)
+                            {
+                                if (sameQuantizedColor(ex, fc))
+                                {
+                                    seen = true;
+                                    break;
+                                }
+                            }
+                            if (!seen)
+                                distinctFaceCols.push_back(fc);
                         }
                     }
                 }
-                protoId = addPrototypeFromShape(readXcafLabelName(refLbl, instName), cleanShape, defCol, fColors);
+
+                const bool multiFaceColored = (distinctFaceCols.size() >= 2);
+                if (multiFaceColored)
+                {
+                    if (!hasProtoColor)
+                    {
+                        defCol = distinctFaceCols.front();
+                        hasProtoColor = true;
+                    }
+                }
+                else if (distinctFaceCols.size() == 1)
+                {
+                    const QColor& singleFaceCol = distinctFaceCols.front();
+                    if (!isWhiteDefaultSentinel(singleFaceCol))
+                    {
+                        if (!hasProtoColor)
+                        {
+                            defCol = singleFaceCol;
+                            hasProtoColor = true;
+                        }
+                        if (sameQuantizedColor(defCol, singleFaceCol))
+                            fColors.clear();
+                    }
+                    else
+                    {
+                        fColors.clear();
+                    }
+                }
+                else
+                {
+                    fColors.clear();
+                }
+
+                protoId = addPrototypeFromShape(protoBaseName.isEmpty() ? instName : protoBaseName, cleanShape, defCol, fColors);
                 labelToProtoId.insert(protoKey, protoId);
+                if (hasProtoColor || multiFaceColored)
+                    protoHasExplicitCadColor.insert(protoId);
+                if (multiFaceColored)
+                    protoHasDistinctFaceColors.insert(protoId);
             }
 
-            std::optional<QColor> instCol = hasInstColor ? std::optional<QColor>(quantityToQColor(qc)) : std::nullopt;
-            addAssemblyNode(parentNodeId, instName, false, protoId, combinedTr, instCol, 0);
+            std::optional<QColor> instCol = hasInstColor ? std::optional<QColor>(parsedInstCol) : std::nullopt;
+            const uint32_t newNodeId = addAssemblyNode(parentNodeId, instName, false, protoId, combinedTr, instCol, 0);
+            if (hasInstColor)
+                nodeHasExplicitCadColor.insert(newNodeId);
+            if (AssemblyNode* nd = mutableNode(newNodeId))
+            {
+                nd->cadSourceId = protoBaseName.isEmpty() ? instName : protoBaseName;
+                const CadMaterialInfo mat = readLabelCadMaterial(lbl, refLbl, instName, nd->cadSourceId);
+                nd->material = mat;
+                nd->densityKgPerMm3 = mat.densityKgPerMm3;
+                if (mat.fromCadExplicit)
+                    ++explicitMatCount;
+
+                for (const QString& gName : semanticExtras.groundedPartNames)
+                {
+                    if (instName.compare(gName, Qt::CaseInsensitive) == 0 ||
+                        nd->cadSourceId.compare(gName, Qt::CaseInsensitive) == 0 ||
+                        instName.contains(gName, Qt::CaseInsensitive))
+                    {
+                        nd->cadGrounded = true;
+                        break;
+                    }
+                }
+            }
         };
 
         for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i)
             visitLabel(freeShapes.Value(i), docRoot, ident);
 
+        // 对齐原版 MxSim.Motion (PartColorLoop) 导入默认配色规则：
+        // 1) 当 CAD 文件未写入显式颜色，或整套多零件装配被三维 CAD 导出器赋予同一种默认材质色
+        //    （如 SolidWorks "medium steel" / 默认灰）且不含多色表面特征时，自动按部件顺序轮换赋 PartColorLoop 八色；
+        // 2) 当单零件文件仅带低饱和度中性灰默认材质色时，同样采用 PartColorLoop 首色；
+        // 3) 当 CAD 装配确实包含 >=2 种区分颜色或单件显式彩色涂装时，100% 保留原始显式颜色，仅对未着色零件补齐轮换色。
+        {
+            std::vector<uint32_t> importedLeafIds;
+            importedLeafIds.reserve(m_nodes.size());
+            std::vector<QColor> distinctExplicitCols;
+            std::size_t explicitLeafCount = 0;
+            const bool hasMultiFaceColors = !protoHasDistinctFaceColors.isEmpty();
+
+            for (const auto& nd : m_nodes)
+            {
+                if (nd.isSubAssembly || nd.protoId == 0)
+                    continue;
+                importedLeafIds.push_back(nd.nodeId);
+                const bool hasExplicit = nodeHasExplicitCadColor.contains(nd.nodeId)
+                                      || protoHasExplicitCadColor.contains(nd.protoId);
+                if (hasExplicit)
+                {
+                    ++explicitLeafCount;
+                    const QColor eff = effectiveNodeColor(nd.nodeId);
+                    bool seen = false;
+                    for (const QColor& ex : distinctExplicitCols)
+                    {
+                        if (sameQuantizedColor(ex, eff))
+                        {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen)
+                        distinctExplicitCols.push_back(eff);
+                }
+            }
+
+            const bool normalizeAllToPartColorLoop =
+                !importedLeafIds.empty() && !hasMultiFaceColors && (
+                    distinctExplicitCols.empty() ||
+                    (importedLeafIds.size() >= 2 && distinctExplicitCols.size() == 1 && explicitLeafCount == importedLeafIds.size()) ||
+                    (importedLeafIds.size() == 1 && distinctExplicitCols.size() == 1 && distinctExplicitCols.front().hsvSaturation() <= 38)
+                );
+
+            if (normalizeAllToPartColorLoop)
+            {
+                QSet<uint32_t> assignedProtos;
+                for (std::size_t idx = 0; idx < importedLeafIds.size(); ++idx)
+                {
+                    AssemblyNode* nd = mutableNode(importedLeafIds[idx]);
+                    if (!nd)
+                        continue;
+                    const QColor loopCol = partColorFromLoop(idx);
+                    if (!assignedProtos.contains(nd->protoId))
+                    {
+                        assignedProtos.insert(nd->protoId);
+                        applyUniformPrototypeColor(nd->protoId, loopCol);
+                        nd->colorOverride = std::nullopt;
+                    }
+                    else
+                    {
+                        nd->colorOverride = loopCol;
+                    }
+                }
+            }
+            else
+            {
+                QSet<uint32_t> assignedUncoloredProtos;
+                for (std::size_t idx = 0; idx < importedLeafIds.size(); ++idx)
+                {
+                    AssemblyNode* nd = mutableNode(importedLeafIds[idx]);
+                    if (!nd)
+                        continue;
+                    const bool hasExplicit = nodeHasExplicitCadColor.contains(nd->nodeId)
+                                          || protoHasExplicitCadColor.contains(nd->protoId);
+                    if (hasExplicit)
+                        continue;
+                    const QColor loopCol = partColorFromLoop(idx);
+                    if (!assignedUncoloredProtos.contains(nd->protoId))
+                    {
+                        assignedUncoloredProtos.insert(nd->protoId);
+                        applyUniformPrototypeColor(nd->protoId, loopCol);
+                        nd->colorOverride = std::nullopt;
+                    }
+                    else
+                    {
+                        nd->colorOverride = loopCol;
+                    }
+                }
+            }
+        }
+
         updateWorldTransformsAndExplosion();
+
+        // 将 CAD 显式装配约束 / STEP AP242 运动副解析绑定到装配树节点 ID，并同步登记三维装配配合约束表
+        auto resolvePartNameToNodeId = [&](const QString& targetName) -> uint32_t {
+            if (targetName.trimmed().isEmpty())
+                return 0;
+            // 优先精确匹配叶子节点名或原始产品名
+            for (const auto& n : m_nodes)
+            {
+                if (n.isSubAssembly || n.protoId == 0) continue;
+                if (n.name.compare(targetName, Qt::CaseInsensitive) == 0 ||
+                    n.cadSourceId.compare(targetName, Qt::CaseInsensitive) == 0)
+                    return n.nodeId;
+            }
+            // 其次子串匹配（处理带实例序号后缀如 曲柄_1 vs 曲柄）
+            for (const auto& n : m_nodes)
+            {
+                if (n.isSubAssembly || n.protoId == 0) continue;
+                if (n.name.contains(targetName, Qt::CaseInsensitive) ||
+                    targetName.contains(n.name, Qt::CaseInsensitive))
+                    return n.nodeId;
+            }
+            return 0;
+        };
+
+        CadImportReport rep;
+        rep.sourceFilePath = origFi.absoluteFilePath();
+        rep.detectedCadSystem = detectedVendor;
+        rep.importedSubAssemblyCount = importedSubAsmCount;
+        rep.importedPartCount = totalLeafInstanceCount();
+        rep.importedExplicitMaterialCount = explicitMatCount;
+
+        for (const auto& n : m_nodes)
+        {
+            if (!n.isSubAssembly && n.cadGrounded)
+            {
+                rep.groundedNodeIds.push_back(n.nodeId);
+                AssemblyMateConstraint fixMate;
+                fixMate.mateId = m_nextMateId++;
+                fixMate.name = QStringLiteral("固定机架_%1").arg(n.name);
+                fixMate.kind = AssemblyMateKind::FixComponent;
+                fixMate.movingNodeId = n.nodeId;
+                fixMate.satisfied = true;
+                m_assemblyMates.push_back(std::move(fixMate));
+            }
+        }
+
+        const auto coaxCandidates = scanCoaxialJointCandidates(0.0f);
+        for (const auto& rawJ : semanticExtras.explicitJoints)
+        {
+            const uint32_t nodeA = resolvePartNameToNodeId(rawJ.partA);
+            const uint32_t nodeB = resolvePartNameToNodeId(rawJ.partB);
+            if (nodeA == 0 || (nodeB == 0 && !rawJ.partB.isEmpty()))
+                continue;
+            if (nodeA == nodeB)
+                continue;
+
+            const QString candMotionType = rawJ.motionType.isEmpty() ? QStringLiteral("Revolute") : rawJ.motionType;
+            bool isDupJoint = false;
+            for (const auto& existingJ : rep.jointConstraints)
+            {
+                const bool samePair =
+                    (existingJ.actionNodeId == nodeA && existingJ.baseNodeId == nodeB) ||
+                    (existingJ.actionNodeId == nodeB && existingJ.baseNodeId == nodeA);
+                if (samePair && existingJ.motionJointType == candMotionType)
+                {
+                    isDupJoint = true;
+                    break;
+                }
+            }
+            if (isDupJoint)
+                continue;
+
+            ImportedCadJointConstraint jc;
+            jc.name = rawJ.name.trimmed().isEmpty()
+                ? QStringLiteral("CAD约束_%1").arg(rep.jointConstraints.size() + 1)
+                : rawJ.name.trimmed();
+            jc.motionJointType = candMotionType;
+            jc.actionNodeId = nodeA;
+            jc.baseNodeId   = nodeB;
+            jc.pitchOrRatio = rawJ.pitchOrRatio;
+            jc.explicitFromCad = true;
+
+            if (rawJ.hasPlacement)
+            {
+                jc.worldOrigin = rawJ.origin;
+                jc.worldAxis   = rawJ.axis;
+            }
+            else
+            {
+                // 若 CAD 配合记录未显式给出世界轴心坐标，自动从两零件同轴孔轴面或包围盒交界中心精确提取
+                bool matchedGeom = false;
+                for (const auto& cc : coaxCandidates)
+                {
+                    if ((cc.nodeA == nodeA && cc.nodeB == nodeB) || (cc.nodeA == nodeB && cc.nodeB == nodeA))
+                    {
+                        jc.worldOrigin = cc.worldOrigin;
+                        jc.worldAxis   = cc.worldAxis;
+                        matchedGeom    = true;
+                        break;
+                    }
+                }
+                if (!matchedGeom)
+                {
+                    const MassProperties mpA = computeSubtreeRigidMassProperties(nodeA);
+                    if (nodeB != 0)
+                    {
+                        const MassProperties mpB = computeSubtreeRigidMassProperties(nodeB);
+                        jc.worldOrigin = (mpA.centroidMm + mpB.centroidMm) * 0.5f;
+                    }
+                    else
+                    {
+                        jc.worldOrigin = mpA.centroidMm;
+                    }
+                    jc.worldAxis = QVector3D(0.0f, 0.0f, 1.0f);
+                }
+            }
+
+            rep.jointConstraints.push_back(jc);
+            ++rep.importedExplicitConstraintCount;
+
+            // 同步挂载到三维装配配合表
+            AssemblyMateConstraint mate;
+            mate.mateId = m_nextMateId++;
+            mate.name   = jc.name;
+            mate.movingNodeId    = nodeA;
+            mate.referenceNodeId = nodeB;
+            if (jc.motionJointType == QLatin1String("Revolute") || jc.motionJointType == QLatin1String("Cylindrical"))
+                mate.kind = AssemblyMateKind::Concentric;
+            else if (jc.motionJointType == QLatin1String("Planar"))
+                mate.kind = AssemblyMateKind::TouchAlign;
+            else if (jc.motionJointType == QLatin1String("Prismatic"))
+                mate.kind = AssemblyMateKind::Parallel;
+            else if (jc.motionJointType == QLatin1String("Fixed"))
+                mate.kind = AssemblyMateKind::FixComponent;
+            else
+                mate.kind = AssemblyMateKind::Concentric;
+            mate.satisfied = true;
+            m_assemblyMates.push_back(std::move(mate));
+        }
+
+        rep.inferredConstraintCount = static_cast<int>(coaxCandidates.size());
+        registerAllNodeMaterialsInCatalog();
+        m_lastCadImportReport = std::move(rep);
         return totalLeafInstanceCount() > 0;
+    }
+
+    uint32_t MxAssemblyDocument::appendCadPartToParent(uint32_t parentNodeId,
+                                                       const QString& filePath,
+                                                       const QString& preferredName,
+                                                       int transparencyPct,
+                                                       QString& outError)
+    {
+        const QFileInfo fi(filePath);
+        if (!fi.exists())
+        {
+            outError = QStringLiteral("CAD 部件文件不存在：%1").arg(filePath);
+            return 0;
+        }
+        if (m_rootNodeId == 0)
+            resetToEmptyAssembly(QStringLiteral("导入装配总成"));
+
+        const uint32_t targetParent = (parentNodeId != 0 && node(parentNodeId) && node(parentNodeId)->isSubAssembly)
+            ? parentNodeId
+            : m_rootNodeId;
+        const QString ext = fi.suffix().toLower();
+        const QByteArray localPath = fi.absoluteFilePath().toUtf8();
+        const QString finalName = preferredName.trimmed().isEmpty() ? fi.completeBaseName() : preferredName.trimmed();
+
+        TopoDS_Shape sh;
+        if (ext == QLatin1String("brep") || ext == QLatin1String("brp"))
+        {
+            BRep_Builder builder;
+            if (!BRepTools::Read(sh, localPath.constData(), builder) || sh.IsNull())
+            {
+                outError = QStringLiteral("读取 BREP 部件失败：%1").arg(filePath);
+                return 0;
+            }
+        }
+        else if (ext == QLatin1String("igs") || ext == QLatin1String("iges"))
+        {
+            IGESControl_Reader reader;
+            if (reader.ReadFile(localPath.constData()) != IFSelect_RetDone)
+            {
+                outError = QStringLiteral("读取 IGES 部件失败：%1").arg(filePath);
+                return 0;
+            }
+            reader.TransferRoots();
+            sh = reader.OneShape();
+        }
+        else
+        {
+            Handle(TDocStd_Document) doc = new TDocStd_Document("MDTV-XCAF");
+            Interface_Static::SetCVal("read.step.codepage", "UTF8");
+            STEPCAFControl_Reader cafReader;
+            cafReader.SetNameMode(true);
+            cafReader.SetColorMode(true);
+            if (cafReader.ReadFile(localPath.constData()) != IFSelect_RetDone || !cafReader.Transfer(doc))
+            {
+                outError = QStringLiteral("读取 STEP 部件失败：%1").arg(filePath);
+                return 0;
+            }
+            Handle(XCAFDoc_ShapeTool) shapeTool = XCAFDoc_DocumentTool::ShapeTool(doc->Main());
+            TDF_LabelSequence freeShapes;
+            shapeTool->GetFreeShapes(freeShapes);
+            if (freeShapes.Length() == 1)
+                sh = XCAFDoc_ShapeTool::GetShape(freeShapes.Value(1));
+            else if (freeShapes.Length() > 1)
+            {
+                TopoDS_Compound comp;
+                BRep_Builder b;
+                b.MakeCompound(comp);
+                for (Standard_Integer i = 1; i <= freeShapes.Length(); ++i)
+                {
+                    TopoDS_Shape sub = XCAFDoc_ShapeTool::GetShape(freeShapes.Value(i));
+                    if (!sub.IsNull())
+                        b.Add(comp, sub);
+                }
+                sh = comp;
+            }
+        }
+
+        if (sh.IsNull())
+        {
+            outError = QStringLiteral("部件不含有效三维拓扑：%1").arg(filePath);
+            return 0;
+        }
+
+        QMatrix4x4 localTr;
+        localTr.setToIdentity();
+        if (!sh.Location().IsIdentity())
+        {
+            localTr = trsfToQMatrix(sh.Location().Transformation());
+            sh.Location(TopLoc_Location());
+        }
+
+        const QColor col = partColorFromLoop(static_cast<std::size_t>(totalLeafInstanceCount()));
+        const uint32_t pid = addPrototypeFromShape(finalName, sh, col);
+        const uint32_t nid = addAssemblyNode(targetParent, finalName, false, pid, localTr, std::nullopt, transparencyPct);
+        updateWorldTransformsAndExplosion();
+        ++m_revision;
+        return nid;
     }
 
     bool MxAssemblyDocument::exportStepFile(const QString& filePath, uint32_t rootNodeId, QString& outError) const
@@ -1096,7 +3294,28 @@ namespace MxGeo
         auto setLabelUtf16Name = [](const TDF_Label& lbl, const QString& name) {
             if (name.isEmpty())
                 return;
-            const TCollection_ExtendedString ext(reinterpret_cast<const Standard_ExtString>(name.utf16()));
+            bool hasNonAscii = false;
+            for (QChar ch : name)
+            {
+                if (ch.unicode() >= 0x80)
+                {
+                    hasNonAscii = true;
+                    break;
+                }
+            }
+            if (!hasNonAscii)
+            {
+                const TCollection_ExtendedString ext(reinterpret_cast<const Standard_ExtString>(name.utf16()));
+                TDataStd_Name::Set(lbl, ext);
+                return;
+            }
+            // 使用纯 7-bit [A-Z0-9_] 令牌承载 UTF-16BE 码元，规避 OCCT TCollection_AsciiString(ext,'?') 丢字并在写盘后还原为 ISO-10303-21 \X2\...\X0\ 转义
+            QByteArray asciiToken("MXUHEX_");
+            asciiToken.reserve(16 + name.size() * 4);
+            for (int i = 0; i < name.size(); ++i)
+                asciiToken.append(QByteArray::number(name[i].unicode(), 16).rightJustified(4, '0').toUpper());
+            asciiToken.append("_END");
+            const TCollection_ExtendedString ext(asciiToken.constData());
             TDataStd_Name::Set(lbl, ext);
         };
         auto qColorToQuantity = [](const QColor& c) {
@@ -1114,7 +3333,10 @@ namespace MxGeo
             if (!p || p->shape.IsNull())
                 return TDF_Label();
             TDF_Label pLbl = shapeTool->AddShape(p->shape, false);
-            setLabelUtf16Name(pLbl, p->name);
+            QString cleanProtoName = p->name;
+            if (cleanProtoName.endsWith(QStringLiteral("_Proto")) && cleanProtoName.size() > 6)
+                cleanProtoName.chop(6);
+            setLabelUtf16Name(pLbl, cleanProtoName);
             if (!colorTool.IsNull())
                 colorTool->SetColor(pLbl, qColorToQuantity(p->defaultColor), XCAFDoc_ColorSurf);
             protoLabels.insert(protoId, pLbl);
@@ -1177,19 +3399,74 @@ namespace MxGeo
 
         shapeTool->UpdateAssemblies();
 
+        Resource_Unicode::SetFormat(Resource_FormatType_UTF8);
+        Interface_Static::SetCVal("read.step.codepage", "UTF8");
+        Interface_Static::SetCVal("write.step.schema", "AP242DIS");
+        DESTEP_Parameters writeParams;
+        writeParams.WriteSchema    = DESTEP_Parameters::WriteMode_StepSchema_AP242DIS;
+        writeParams.WriteName      = true;
+        writeParams.WriteColor     = true;
+        writeParams.WriteLayer     = true;
+        writeParams.WriteProps     = true;
+        writeParams.WriteModelType = STEPControl_AsIs;
+
         STEPCAFControl_Writer cafWriter;
         cafWriter.SetNameMode(true);
         cafWriter.SetColorMode(true);
-        if (!cafWriter.Transfer(xcafDoc, STEPControl_AsIs))
+        if (!cafWriter.Transfer(xcafDoc, writeParams, STEPControl_AsIs))
         {
             outError = QStringLiteral("转换 STEP XCAF 装配文档失败。");
             return false;
         }
-        const QByteArray localPath = QFileInfo(filePath).absoluteFilePath().toLocal8Bit();
+        const QByteArray localPath = QFileInfo(filePath).absoluteFilePath().toUtf8();
         if (cafWriter.Write(localPath.constData()) != IFSelect_RetDone)
         {
             outError = QStringLiteral("写出 STEP 文件失败：%1").arg(filePath);
             return false;
+        }
+        // 将写出 STEP 中的 MXUHEX_ 令牌与非 ASCII UTF-8 字符串统一标准化为 ISO-10303-21 \X2\<UTF16BE>\X0\ 纯 ASCII 转义
+        {
+            QFile rf(filePath);
+            if (rf.open(QIODevice::ReadOnly))
+            {
+                QByteArray rawOut = rf.readAll();
+                rf.close();
+                bool modified = false;
+                int searchPos = 0;
+                while (true)
+                {
+                    // 处理 72 列折行可能打断 MXUHEX_..._END 的情形：直接在单引号字符串内匹配 MXUHEX_
+                    const int idx = rawOut.indexOf("MXUHEX_", searchPos);
+                    if (idx < 0)
+                        break;
+                    const int endIdx = rawOut.indexOf("_END", idx + 7);
+                    if (endIdx < 0)
+                        break;
+                    QByteArray hexBody = rawOut.mid(idx + 7, endIdx - (idx + 7));
+                    hexBody.replace("\r", "");
+                    hexBody.replace("\n", "");
+                    hexBody = hexBody.trimmed();
+                    const QByteArray isoEsc = QByteArray("\\X2\\") + hexBody + QByteArray("\\X0\\");
+                    rawOut.replace(idx, (endIdx + 4) - idx, isoEsc);
+                    searchPos = idx + isoEsc.size();
+                    modified = true;
+                }
+                QByteArray isoX2Out;
+                if (normalizeStepNonAsciiToIsoX2(rawOut, isoX2Out))
+                {
+                    rawOut = std::move(isoX2Out);
+                    modified = true;
+                }
+                if (modified)
+                {
+                    QFile wf(filePath);
+                    if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    {
+                        wf.write(rawOut);
+                        wf.close();
+                    }
+                }
+            }
         }
         return true;
     }
@@ -1407,28 +3684,67 @@ namespace MxGeo
         if (locDir.lengthSquared() > 1e-12f)
             locDir.normalize();
 
-        float bestT = 1e30f;
-        for (std::size_t ti = 0; ti < p->triFaceIds.size(); ++ti)
+        if (kind == TopoKind::Vertex && subIndex > 0 && subIndex < p->topoVertexPoints.size())
         {
-            if (kind == TopoKind::Face && p->triFaceIds[ti] != subIndex)
-                continue;
-            const auto& v0 = p->triVertices[p->triIndices[ti * 3 + 0]];
-            const auto& v1 = p->triVertices[p->triIndices[ti * 3 + 1]];
-            const auto& v2 = p->triVertices[p->triIndices[ti * 3 + 2]];
-            float t = 0.0f;
-            if (intersectRayTriangle(locOrig, locDir,
-                                     QVector3D(v0.px, v0.py, v0.pz),
-                                     QVector3D(v1.px, v1.py, v1.pz),
-                                     QVector3D(v2.px, v2.py, v2.pz), t) && t < bestT)
-            {
-                bestT = t;
-            }
-        }
-        if (bestT < 1e29f)
-        {
-            const QVector3D worldPt = W.map(locOrig + locDir * bestT);
+            const QVector3D worldPt = W.map(p->topoVertexPoints[subIndex]);
             hit.worldHitPoint = worldPt;
             hit.rayDistance   = (worldPt - rayOrigin).length();
+        }
+        else if (kind == TopoKind::Edge && subIndex > 0 && subIndex < p->edgeSegCount.size() && p->edgeSegCount[subIndex] > 0)
+        {
+            const uint32_t segStart = p->edgeSegOffset[subIndex];
+            const uint32_t segEnd   = segStart + p->edgeSegCount[subIndex];
+            float bestDist2 = 1e30f;
+            QVector3D bestLocPt = p->localBounds.center();
+            for (uint32_t si = segStart; si < segEnd; ++si)
+            {
+                const auto& ev0 = p->edgeVertices[p->edgeIndices[si * 2 + 0]];
+                const auto& ev1 = p->edgeVertices[p->edgeIndices[si * 2 + 1]];
+                const QVector3D a(ev0.px, ev0.py, ev0.pz);
+                const QVector3D b(ev1.px, ev1.py, ev1.pz);
+                const QVector3D m = (a + b) * 0.5f;
+                const float projT = std::max(0.0f, QVector3D::dotProduct(m - locOrig, locDir));
+                const float d2 = (m - (locOrig + locDir * projT)).lengthSquared();
+                if (d2 < bestDist2)
+                {
+                    bestDist2 = d2;
+                    bestLocPt = m;
+                }
+            }
+            const QVector3D worldPt = W.map(bestLocPt);
+            hit.worldHitPoint = worldPt;
+            hit.rayDistance   = (worldPt - rayOrigin).length();
+        }
+        else
+        {
+            std::size_t triBegin = 0;
+            std::size_t triEnd   = p->triFaceIds.size();
+            if (kind == TopoKind::Face && subIndex > 0 && subIndex < p->faceTriCount.size())
+            {
+                triBegin = p->faceTriOffset[subIndex];
+                triEnd   = triBegin + p->faceTriCount[subIndex];
+            }
+            float bestT = 1e30f;
+            for (std::size_t ti = triBegin; ti < triEnd; ++ti)
+            {
+                const auto& v0 = p->triVertices[p->triIndices[ti * 3 + 0]];
+                const auto& v1 = p->triVertices[p->triIndices[ti * 3 + 1]];
+                const auto& v2 = p->triVertices[p->triIndices[ti * 3 + 2]];
+                float t = 0.0f;
+                if (intersectRayTriangle(locOrig, locDir,
+                                         QVector3D(v0.px, v0.py, v0.pz),
+                                         QVector3D(v1.px, v1.py, v1.pz),
+                                         QVector3D(v2.px, v2.py, v2.pz), t) && t < bestT)
+                {
+                    bestT = t;
+                }
+            }
+            if (bestT < 1e29f)
+            {
+                const QVector3D worldPt = W.map(locOrig + locDir * bestT);
+                hit.worldHitPoint = worldPt;
+                hit.rayDistance   = (worldPt - rayOrigin).length();
+            }
         }
 
         AnalyticFeatureMeta localMeta;
@@ -1666,7 +3982,7 @@ namespace MxGeo
                 if (!dup)
                 {
                     InferredJointCandidate cand;
-                    cand.suggestedType = QStringLiteral("旋转副 (Revolute)");
+                    cand.suggestedType = QStringLiteral("旋转副");
                     cand.nodeA = hole.nodeId;
                     cand.nodeB = shaft.nodeId;
                     cand.partNameA = hole.partName;
@@ -1679,5 +3995,132 @@ namespace MxGeo
             }
         }
         return results;
+    }
+
+    std::vector<uint32_t> MxAssemblyDocument::collectSubtreeNodeIds(uint32_t rootId) const
+    {
+        std::vector<uint32_t> collected;
+        if (rootId == 0 || !node(rootId))
+            return collected;
+        std::function<void(uint32_t)> dfs = [&](uint32_t cur) {
+            const AssemblyNode* n = node(cur);
+            if (!n)
+                return;
+            if (std::find(collected.begin(), collected.end(), cur) != collected.end())
+                return;
+            collected.push_back(cur);
+            for (uint32_t cid : n->childIds)
+                dfs(cid);
+        };
+        dfs(rootId);
+        return collected;
+    }
+
+    bool MxAssemblyDocument::removeNodesAndSubtrees(const std::vector<uint32_t>& targetNodeIds,
+                                                    std::vector<uint32_t>* outRemovedNodeIds,
+                                                    std::vector<uint32_t>* outOrphanedProtoIds)
+    {
+        if (outRemovedNodeIds)
+            outRemovedNodeIds->clear();
+        if (outOrphanedProtoIds)
+            outOrphanedProtoIds->clear();
+
+        std::vector<uint32_t> toRemove;
+        for (uint32_t tid : targetNodeIds)
+        {
+            for (uint32_t sid : collectSubtreeNodeIds(tid))
+            {
+                if (std::find(toRemove.begin(), toRemove.end(), sid) == toRemove.end())
+                    toRemove.push_back(sid);
+            }
+        }
+        if (toRemove.empty())
+            return false;
+
+        auto isRemoved = [&](uint32_t id) {
+            return std::find(toRemove.begin(), toRemove.end(), id) != toRemove.end();
+        };
+
+        if (m_rootNodeId != 0 && isRemoved(m_rootNodeId))
+        {
+            const QString prevRootName = node(m_rootNodeId) ? node(m_rootNodeId)->name : QStringLiteral("新建装配总成");
+            if (outRemovedNodeIds)
+            {
+                for (const auto& nd : m_nodes)
+                    outRemovedNodeIds->push_back(nd.nodeId);
+            }
+            if (outOrphanedProtoIds)
+            {
+                for (const auto& pr : m_prototypes)
+                    outOrphanedProtoIds->push_back(pr.protoId);
+            }
+            resetToEmptyAssembly(prevRootName);
+            return true;
+        }
+
+        if (outRemovedNodeIds)
+            *outRemovedNodeIds = toRemove;
+
+        for (auto& nd : m_nodes)
+        {
+            nd.childIds.erase(
+                std::remove_if(nd.childIds.begin(), nd.childIds.end(), isRemoved),
+                nd.childIds.end());
+        }
+
+        m_nodes.erase(
+            std::remove_if(m_nodes.begin(), m_nodes.end(),
+                           [&](const AssemblyNode& nd) { return isRemoved(nd.nodeId); }),
+            m_nodes.end());
+
+        for (uint32_t rid : toRemove)
+            m_featureTimelines.erase(rid);
+
+        m_assemblyMates.erase(
+            std::remove_if(m_assemblyMates.begin(), m_assemblyMates.end(),
+                           [&](const AssemblyMateConstraint& mate) {
+                               return isRemoved(mate.movingNodeId) ||
+                                      isRemoved(mate.referenceNodeId);
+                           }),
+            m_assemblyMates.end());
+
+        std::vector<uint32_t> referencedProtos;
+        for (const auto& nd : m_nodes)
+        {
+            if (nd.protoId != 0 &&
+                std::find(referencedProtos.begin(), referencedProtos.end(), nd.protoId) == referencedProtos.end())
+            {
+                referencedProtos.push_back(nd.protoId);
+            }
+        }
+        for (const auto& kv : m_featureTimelines)
+        {
+            if (kv.second.baseProtoId != 0)
+                referencedProtos.push_back(kv.second.baseProtoId);
+            for (const auto& rec : kv.second.features)
+            {
+                if (rec.resultProtoId != 0)
+                    referencedProtos.push_back(rec.resultProtoId);
+            }
+        }
+
+        std::vector<uint32_t> orphanedProtos;
+        m_prototypes.erase(
+            std::remove_if(m_prototypes.begin(), m_prototypes.end(),
+                           [&](const PartPrototype& pr) {
+                               const bool alive = std::find(referencedProtos.begin(), referencedProtos.end(), pr.protoId)
+                                                  != referencedProtos.end();
+                               if (!alive)
+                                   orphanedProtos.push_back(pr.protoId);
+                               return !alive;
+                           }),
+            m_prototypes.end());
+
+        if (outOrphanedProtoIds)
+            *outOrphanedProtoIds = std::move(orphanedProtos);
+
+        updateWorldTransformsAndExplosion();
+        ++m_revision;
+        return true;
     }
 } // namespace MxGeo

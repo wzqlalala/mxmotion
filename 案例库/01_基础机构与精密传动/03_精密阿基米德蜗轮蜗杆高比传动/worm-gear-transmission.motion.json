@@ -1,0 +1,343 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "worm-gear-transmission.step",
+    "sha256": "67b54c074d62031a0e255141326b2e8a73fc827886fffb3ee9cc72064dc93a47",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "GearboxRearFlangeHub",
+        "occurrence": "GearboxRearFlangeHub"
+      },
+      {
+        "partId": 2,
+        "name": "HelicalWormWheel",
+        "occurrence": "HelicalWormWheel"
+      },
+      {
+        "partId": 3,
+        "name": "ArchimedesWormShaft",
+        "occurrence": "ArchimedesWormShaft"
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          3
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "减速器背面同轴支承法兰座",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1
+        ],
+        "geoEntityNames": [
+          "GearboxRearFlangeHub"
+        ],
+        "mass": 0.85,
+        "centerOfMass": {
+          "x": -0.0001,
+          "y": 0.0001,
+          "z": -17.9045
+        },
+        "inertia": [
+          138.481,
+          138.482,
+          201.815,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "精密斜齿蜗轮从动大轮",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          2
+        ],
+        "geoEntityNames": [
+          "HelicalWormWheel"
+        ],
+        "mass": 0.45,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "inertia": [
+          220.0,
+          220.0,
+          410.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "正交阿基米德螺旋蜗杆轴",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          3
+        ],
+        "geoEntityNames": [
+          "ArchimedesWormShaft"
+        ],
+        "mass": 0.22,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 45.0,
+          "z": 0.0
+        },
+        "inertia": [
+          28.0,
+          65.0,
+          65.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "等效传动坐标载体",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.001,
+        "centerOfMass": {
+          "x": -5,
+          "y": 8,
+          "z": 5
+        },
+        "inertia": [
+          1e-05,
+          1e-05,
+          1e-05,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "geoEntityIds": [],
+        "geoEntityNames": []
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "蜗杆主动轴正交旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 45.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "friction": {
+          "enabled": true,
+          "staticCoefficient": 0.06,
+          "kineticCoefficient": 0.04,
+          "viscousCoefficient": 0.01,
+          "effectiveRadius": 7.5
+        }
+      },
+      {
+        "id": 2,
+        "name": "蜗轮低速出力轴旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "friction": {
+          "enabled": true,
+          "staticCoefficient": 0.08,
+          "kineticCoefficient": 0.05,
+          "viscousCoefficient": 0.02,
+          "effectiveRadius": 38.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "等效传动坐标约束",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -5,
+          "y": 8,
+          "z": 5
+        },
+        "axis": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "蜗杆主动轴平滑余弦高速驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "3600.0 * 0.5 * (1.0 - cos(pi * min(1.0, t / 5.0)))"
+      }
+    ],
+    "contacts": [],
+    "vectorForces": [
+      {
+        "id": 1,
+        "name": "蜗轮恒定外加阻力矩",
+        "enabled": true,
+        "loadType": "Torque",
+        "bodyId": 2,
+        "actionPoint": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "direction": {
+          "x": 0,
+          "y": 0,
+          "z": -1
+        },
+        "magnitudeMode": "Constant",
+        "magnitude": 1800.0,
+        "expression": "1800"
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "蜗轮输出转角 (°)",
+        "enabled": true,
+        "sensorType": "Angle",
+        "bodyAId": 2,
+        "bodyBId": 1,
+        "axisBodyId": 1,
+        "axisDirection": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "componentMode": "Magnitude"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "1∶60 蜗轮蜗杆十圈带载平稳传动 (5.0s)",
+        "analysisType": "Dynamic",
+        "endTime": 5.0,
+        "stepSize": 0.01,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "usePreset": true,
+        "integratorType": "HHT",
+        "solverType": "SPARSE_QR",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "蜗轮输出转角 (°)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "蜗杆输入转角 (°)",
+            "sourceType": "joints",
+            "sourceId": 1,
+            "variable": "Coordinate",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "蜗轮外加阻力矩 (N·mm)",
+            "sourceType": "vectorForces",
+            "sourceId": 1,
+            "variable": "Magnitude",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          }
+        ],
+        "presetMode": "ROBUST"
+      }
+    ],
+    "couplings": [
+      {
+        "id": 1,
+        "name": "蜗杆角度映射",
+        "couplingType": "GearRack",
+        "firstJointId": 1,
+        "secondJointId": 3,
+        "radius": 1.0,
+        "checkPhase": true
+      },
+      {
+        "id": 2,
+        "name": "蜗轮角度映射",
+        "couplingType": "GearRack",
+        "firstJointId": 2,
+        "secondJointId": 3,
+        "radius": 60.0,
+        "checkPhase": true
+      }
+    ]
+  }
+}

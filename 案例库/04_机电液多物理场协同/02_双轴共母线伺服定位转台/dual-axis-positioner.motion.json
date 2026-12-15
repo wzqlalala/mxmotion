@@ -1,0 +1,356 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "parts": [
+      {
+        "name": "BaseHousing",
+        "occurrence": "BaseHousing",
+        "partId": 1
+      },
+      {
+        "name": "YawYoke",
+        "occurrence": "YawYoke",
+        "partId": 2
+      },
+      {
+        "name": "PitchTable",
+        "occurrence": "PitchTable",
+        "partId": 3
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          3
+        ]
+      }
+    ],
+    "stepFile": "dual-axis-positioner.step",
+    "sha256": "2367702cf350aa333e3c1b37ef1ddc8507f3bf928d7b06aaa519a1f6f2d0abdf"
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "固定底座",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1
+        ],
+        "geoEntityNames": [
+          "BaseHousing"
+        ],
+        "mass": 1.9039366736966539,
+        "centerOfMass": {
+          "x": -8.677143194593536e-13,
+          "y": 2.872441258900433e-14,
+          "z": 13.121359280116463
+        },
+        "inertia": [
+          3596.715782229191,
+          4845.682804372345,
+          8061.654740540628,
+          8.245472145063057e-12,
+          5.821903024801432e-12,
+          3.104633627337345e-13
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "回转架",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          2
+        ],
+        "geoEntityNames": [
+          "YawYoke"
+        ],
+        "mass": 0.5642944923790055,
+        "centerOfMass": {
+          "x": -3.411273766797258e-12,
+          "y": 1.0471693507678348e-10,
+          "z": 52.90273714998085
+        },
+        "inertia": [
+          692.8196328914985,
+          1193.9562038922343,
+          1299.0351942104883,
+          -2.6222932593978846e-10,
+          -1.994755121858157e-11,
+          3.50727424243618e-10
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "俯仰台",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          3
+        ],
+        "geoEntityNames": [
+          "PitchTable"
+        ],
+        "mass": 0.3603459730324745,
+        "centerOfMass": {
+          "x": 7.234444252692799e-14,
+          "y": 5.697056702384308e-14,
+          "z": 112.42215876309753
+        },
+        "inertia": [
+          183.31293894914674,
+          248.6574117766923,
+          323.1836094917203,
+          -2.2756867110729066e-13,
+          3.7090323626982043e-13,
+          4.9842644876332405e-14
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "回转轴旋转副",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "jointType": "Revolute",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 31
+        },
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        }
+      },
+      {
+        "id": 2,
+        "name": "俯仰轴旋转副",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "jointType": "Revolute",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 100
+        },
+        "axis": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "electricMotors": [
+      {
+        "backEmfConstant": 0.15,
+        "busVoltage": 48,
+        "commandExpression": "0",
+        "controlMode": "ExternalInverter",
+        "enabled": true,
+        "gearEfficiency": 0.94,
+        "gearRatio": 10,
+        "id": 1,
+        "inductanceMh": 2,
+        "inverterId": 1,
+        "maxCurrent": 12,
+        "name": "回转轴伺服电机",
+        "resistance": 0.45,
+        "schemX": 320,
+        "schemY": -100,
+        "targetJointId": 1,
+        "torqueConstant": 0.15,
+        "viscousDamping": 120
+      },
+      {
+        "backEmfConstant": 0.18,
+        "busVoltage": 48,
+        "commandExpression": "0",
+        "controlMode": "ExternalInverter",
+        "enabled": true,
+        "gearEfficiency": 0.94,
+        "gearRatio": 12,
+        "id": 2,
+        "inductanceMh": 2,
+        "inverterId": 2,
+        "maxCurrent": 15,
+        "name": "俯仰轴伺服电机",
+        "resistance": 0.45,
+        "schemX": 320,
+        "schemY": 100,
+        "targetJointId": 2,
+        "torqueConstant": 0.18,
+        "viscousDamping": 160
+      }
+    ],
+    "inverters": [
+      {
+        "commandExpression": "0",
+        "controlMode": "PositionClosedLoop",
+        "efficiency": 0.96,
+        "enabled": true,
+        "id": 1,
+        "kiSpeed": 1.2,
+        "kpCurrent": 5,
+        "kpPosition": 8,
+        "kpSpeed": 0.15,
+        "maxCurrent": 12,
+        "name": "回转轴伺服逆变器",
+        "nominalBusVoltage": 48,
+        "schemX": 0,
+        "schemY": -100,
+        "supplyId": 1,
+        "commandTableX": [
+          0,
+          0.25,
+          1.25,
+          2.35,
+          3.35,
+          4
+        ],
+        "commandTableY": [
+          0,
+          0,
+          30,
+          30,
+          0,
+          0
+        ]
+      },
+      {
+        "commandExpression": "0",
+        "controlMode": "PositionClosedLoop",
+        "efficiency": 0.96,
+        "enabled": true,
+        "id": 2,
+        "kiSpeed": 1.5,
+        "kpCurrent": 5,
+        "kpPosition": 8,
+        "kpSpeed": 0.15,
+        "maxCurrent": 15,
+        "name": "俯仰轴伺服逆变器",
+        "nominalBusVoltage": 48,
+        "schemX": 0,
+        "schemY": 100,
+        "supplyId": 1,
+        "commandTableX": [
+          0,
+          0.5,
+          1.5,
+          2.5,
+          3.5,
+          4
+        ],
+        "commandTableY": [
+          0,
+          0,
+          -15,
+          -15,
+          0,
+          0
+        ]
+      }
+    ],
+    "powerSupplies": [
+      {
+        "capacitanceMf": 4.7,
+        "chopperResistance": 4,
+        "chopperVoltage": 52,
+        "enabled": true,
+        "id": 1,
+        "internalResistance": 0.25,
+        "maxCurrent": 80,
+        "name": "48 V 共直流母线",
+        "nominalVoltage": 48,
+        "schemX": -320,
+        "schemY": 0,
+        "voltageExpression": "48"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "双轴转台定位与复位",
+        "analysisType": "Dynamic",
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "endTime": 4,
+        "stepSize": 0.005,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": -9810
+        },
+        "hydraulicSteadyInit": false,
+        "curveRequests": [
+          {
+            "id": 1,
+            "color": "#2377B4",
+            "component": 0,
+            "metric": "native_channel",
+            "name": "回转轴转角 (°)",
+            "sourceId": 1,
+            "sourceType": "electricMotors",
+            "variable": "Angle",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "color": "#CA5F21",
+            "component": 0,
+            "metric": "native_channel",
+            "name": "俯仰轴转角 (°)",
+            "sourceId": 2,
+            "sourceType": "electricMotors",
+            "variable": "Angle",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "color": "#299566",
+            "component": 0,
+            "metric": "native_channel",
+            "name": "共直流母线电压 (V)",
+            "sourceId": 1,
+            "sourceType": "powerSupplies",
+            "variable": "BusVoltage",
+            "visible": true
+          }
+        ],
+        "currentCurveRequest": {
+          "id": 1,
+          "color": "#2377B4",
+          "component": 0,
+          "metric": "native_channel",
+          "name": "回转轴转角 (°)",
+          "sourceId": 1,
+          "sourceType": "electricMotors",
+          "variable": "Angle",
+          "visible": true
+        }
+      }
+    ],
+    "drives": []
+  }
+}

@@ -1,4 +1,4 @@
-$input v_worldPos, v_worldNormal, v_clipPos, v_color0, v_texcoord0
+$input v_worldPos, v_worldNormal, v_clipPos, v_color0, v_texcoord0, v_femBary
 
 #include <bgfx_shader.sh>
 
@@ -65,6 +65,99 @@ void main()
 
     float mode = u_cameraAndFlags.w;
     vec3 albedo = mix(v_color0.rgb, u_highlightColor.rgb, u_sectionStyle.z);
+
+    if (mode > 3.5)
+    {
+        // 商业 CAE 屏幕空间重心坐标欧氏距离解析抗锯齿网格着色器（零深度冲突、零薄壁透线、远距亚像素摩尔纹自动消隐）
+        vec3 V = normalize(u_cameraAndFlags.xyz - v_worldPos);
+        vec3 N = normalize(v_worldNormal);
+        vec3 lit = shadeStudioCad(albedo, N, V, u_sectionStyle.w);
+
+        float pxScale  = max(u_highlightColor.a, 1.0);
+        bool  featOnly = (mode > 4.5);
+
+        float m  = floor(v_femBary.w + 0.5);
+        float s2 = floor(m / 16.0);
+        float r2 = m - s2 * 16.0;
+        float s1 = floor(r2 / 4.0);
+        float s0 = r2 - s1 * 4.0;
+
+        vec3 bary = v_femBary.xyz;
+        vec3 bx   = dFdx(bary);
+        vec3 by   = dFdy(bary);
+        vec3 grad = max(sqrt(bx * bx + by * by), vec3_splat(1.0e-6));
+        vec3 dPx  = (bary / grad) / pxScale;
+        float triSizePx = (1.0 / max(max(grad.x, grad.y), grad.z)) / pxScale;
+        float ndv = abs(dot(N, V));
+
+        float elemFade = smoothstep(0.95, 1.9, triSizePx)
+                       * mix(0.36, 1.0, smoothstep(1.8, 6.2, triSizePx))
+                       * smoothstep(0.08, 0.32, ndv);
+        float featFade = smoothstep(0.85, 2.3, triSizePx);
+
+        float wElem = 0.0;
+        float wFeat = 0.0;
+        float wFree = 0.0;
+
+        if (s0 > 2.5)
+            wFree = max(wFree, (1.0 - smoothstep(0.58, 1.32, dPx.x)) * featFade);
+        else if (s0 > 1.5)
+            wFeat = max(wFeat, (1.0 - smoothstep(0.46, 1.18, dPx.x)) * featFade);
+        else if (s0 > 0.5 && !featOnly)
+            wElem = max(wElem, (1.0 - smoothstep(0.28, 0.92, dPx.x)) * elemFade);
+
+        if (s1 > 2.5)
+            wFree = max(wFree, (1.0 - smoothstep(0.58, 1.32, dPx.y)) * featFade);
+        else if (s1 > 1.5)
+            wFeat = max(wFeat, (1.0 - smoothstep(0.46, 1.18, dPx.y)) * featFade);
+        else if (s1 > 0.5 && !featOnly)
+            wElem = max(wElem, (1.0 - smoothstep(0.28, 0.92, dPx.y)) * elemFade);
+
+        if (s2 > 2.5)
+            wFree = max(wFree, (1.0 - smoothstep(0.58, 1.32, dPx.z)) * featFade);
+        else if (s2 > 1.5)
+            wFeat = max(wFeat, (1.0 - smoothstep(0.46, 1.18, dPx.z)) * featFade);
+        else if (s2 > 0.5 && !featOnly)
+            wElem = max(wElem, (1.0 - smoothstep(0.28, 0.92, dPx.z)) * elemFade);
+
+        float lum = dot(lit, vec3(0.299, 0.587, 0.114));
+        vec3 darkElemCol = mix(lit * 0.28, vec3(0.12, 0.17, 0.24), 0.72);
+        vec3 liftElemCol = mix(lit + vec3(0.22, 0.26, 0.32), vec3(0.46, 0.54, 0.64), 0.55);
+        vec3 elemCol     = mix(liftElemCol, darkElemCol, smoothstep(0.12, 0.28, lum));
+
+        vec3 darkFeatCol = mix(lit * 0.14, vec3(0.06, 0.10, 0.16), 0.85);
+        vec3 liftFeatCol = vec3(0.62, 0.70, 0.80);
+        vec3 featCol     = mix(liftFeatCol, darkFeatCol, smoothstep(0.08, 0.22, lum));
+        vec3 freeCol     = vec3(0.04, 0.62, 0.68);
+
+        vec3 outRgb = mix(lit,    elemCol, clamp(wElem * 0.68, 0.0, 1.0));
+        outRgb      = mix(outRgb, featCol, clamp(wFeat * 0.88, 0.0, 1.0));
+        outRgb      = mix(outRgb, freeCol, clamp(wFree * 0.94, 0.0, 1.0));
+        gl_FragColor = vec4(outRgb, v_color0.a);
+        return;
+    }
+
+    if (mode > 2.5)
+    {
+        // 解析屏幕空间 SDF 亚像素抗锯齿草图曲线带 (v_worldNormal.z <= 0.5) 与圆形控制点手柄 (v_worldNormal.z > 0.5)
+        float cov = 1.0;
+        if (v_worldNormal.z > 0.5)
+        {
+            float r  = length(v_texcoord0);
+            float fw = max(fwidth(r), 0.16);
+            cov = 1.0 - smoothstep(1.0 - fw * 0.45, 1.0 + fw * 0.65, r);
+        }
+        else
+        {
+            float coreRatio = clamp(v_texcoord0.x, 0.10, 0.92);
+            float lat       = abs(v_texcoord0.y);
+            cov = 1.0 - smoothstep(max(coreRatio - 0.06, 0.0), 1.0, lat);
+        }
+        if (cov < 0.004)
+            discard;
+        gl_FragColor = vec4(albedo, v_color0.a * cov);
+        return;
+    }
 
     if (mode > 1.5)
     {

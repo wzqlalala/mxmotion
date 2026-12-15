@@ -1,8 +1,16 @@
 cmake_minimum_required(VERSION 3.21)
-project(MxStudioNext VERSION 0.1.0 LANGUAGES CXX)
+cmake_policy(SET CMP0091 NEW)
+project(MxMotion VERSION 1.0.0 LANGUAGES CXX)
 
-if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR (WIN32 AND NOT MSVC))
-    message(FATAL_ERROR "MxStudioNext requires a 64-bit MSVC toolchain on Windows.")
+if(WIN32)
+    enable_language(RC)
+endif()
+
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "MxSim.Motion requires a 64-bit toolchain (x86_64 / ARM64 / LoongArch64 / SW64).")
+endif()
+if(WIN32 AND NOT MSVC)
+    message(FATAL_ERROR "MxSim.Motion requires a 64-bit MSVC toolchain on Windows.")
 endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -12,6 +20,10 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# 强制锁定 Eigen 仅使用 MPL-2.0 许可证模块，从编译期彻底阻断任何 LGPL/GPL 模块混入
+add_compile_definitions(EIGEN_MPL2_ONLY)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
@@ -43,21 +55,30 @@ endif()
 set(MX_EIGEN_DIR "${_MX_DEFAULT_EIGEN_DIR}" CACHE PATH "Eigen3 3.4.0 include dir (ABI-matched with motionengine.dll)" FORCE)
 
 list(PREPEND CMAKE_PREFIX_PATH "${MX_QT_ROOT}")
-find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport)
+find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets Svg PrintSupport Network)
+find_package(Threads REQUIRED)
 
 if(NOT EXISTS "${MX_OCCT_ROOT}/include/STEPCAFControl_Reader.hxx")
     message(FATAL_ERROR "OpenCASCADE 7.9.1 headers not found at ${MX_OCCT_ROOT}/include")
 endif()
-if(NOT EXISTS "${MX_QTADS_ROOT}/lib/qtadvanceddocking.lib")
-    message(FATAL_ERROR "QtADS library not found at ${MX_QTADS_ROOT}/lib/qtadvanceddocking.lib")
-endif()
 
 add_library(MxThirdParty::QtADS SHARED IMPORTED)
-set_target_properties(MxThirdParty::QtADS PROPERTIES
-    IMPORTED_IMPLIB   "${MX_QTADS_ROOT}/lib/qtadvanceddocking.lib"
-    IMPORTED_LOCATION "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
-    INTERFACE_INCLUDE_DIRECTORIES "${MX_QTADS_ROOT}/include"
-)
+if(WIN32)
+    if(NOT EXISTS "${MX_QTADS_ROOT}/lib/qtadvanceddocking.lib")
+        message(FATAL_ERROR "QtADS library not found at ${MX_QTADS_ROOT}/lib/qtadvanceddocking.lib")
+    endif()
+    set_target_properties(MxThirdParty::QtADS PROPERTIES
+        IMPORTED_IMPLIB   "${MX_QTADS_ROOT}/lib/qtadvanceddocking.lib"
+        IMPORTED_LOCATION "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
+        INTERFACE_INCLUDE_DIRECTORIES "${MX_QTADS_ROOT}/include"
+    )
+else()
+    find_library(MX_QTADS_SO NAMES qtadvanceddocking qt5advanceddocking PATHS "${MX_QTADS_ROOT}/lib" NO_DEFAULT_PATH)
+    set_target_properties(MxThirdParty::QtADS PROPERTIES
+        IMPORTED_LOCATION "${MX_QTADS_SO}"
+        INTERFACE_INCLUDE_DIRECTORIES "${MX_QTADS_ROOT}/include"
+    )
+endif()
 
 # ==============================================================================
 # 2. bgfx (Direct3D 11 Primary) + Native Offline HLSL SM5.0 Shader Pipeline
@@ -83,6 +104,7 @@ endmacro()
 
 mx_register_shader(v vs_cad_solid)
 mx_register_shader(v vs_cad_instanced)
+mx_register_shader(v vs_oit_instanced)
 mx_register_shader(f fs_cad_solid)
 mx_register_shader(f fs_oit_accum)
 mx_register_shader(v vs_fullscreen)
@@ -105,11 +127,17 @@ add_library(MxFoundation STATIC
     src/Foundation/MxUndoStack.h
     src/Foundation/MxUndoStack.cpp
     src/Foundation/MxGcsTypes.h
+    src/Foundation/MxLicenseManager.h
+    src/Foundation/MxLicenseManager.cpp
+    src/Foundation/MxDomesticCompliance.h
+    src/Foundation/MxDomesticCompliance.cpp
+    src/Foundation/Chrome/Common/mDES.h
+    src/Foundation/Chrome/Common/mDES.cpp
     src/Foundation/ChromeCompat/mModelStruct.h
     src/PluginBridge/MxHostProviders.h
     src/PluginBridge/MxHostProviders.cpp
-    GUI/src/Common/mWorkbenchExtensionProvider.h
-    GUI/src/Common/mWorkbenchExtensionProvider.cpp
+    src/Foundation/Chrome/Common/mWorkbenchExtensionProvider.h
+    src/Foundation/Chrome/Common/mWorkbenchExtensionProvider.cpp
     src/Foundation/ChromeCompat/UiMetrics.h
     src/Foundation/ChromeCompat/UiPalette.h
     src/Foundation/ChromeCompat/mAppConfiguration.h
@@ -122,35 +150,42 @@ add_library(MxFoundation STATIC
     src/Foundation/ChromeCompat/mRibbonButton.h
     src/Foundation/ChromeCompat/mUiMenu.h
     src/Foundation/ChromeCompat/RibbonControls.cpp
-    GUI/src/Common/mWindowTitleBar.h
-    GUI/src/Common/mWindowTitleBar.cpp
-    GUI/src/Common/mFramelessWindowHelper.h
-    GUI/src/Common/mFramelessWindowHelper.cpp
-    GUI/src/Common/mFramelessDialog.h
-    GUI/src/Common/mFramelessDialog.cpp
-    GUI/src/Common/mFramelessMessageBox.h
-    GUI/src/Common/mFramelessMessageBox.cpp
-    GUI/src/Common/mRibbonWidget.h
-    GUI/src/Common/mRibbonWidget.cpp
-    GUI/src/Common/MyTabBar.h
-    GUI/src/Common/MyTabBar.cpp
-    GUI/src/Common/mUiStyle.h
-    GUI/src/Common/mUiStyle.cpp
-    GUI/src/Common/ThemeManager.h
-    GUI/src/Common/ThemeManager.cpp
-    GUI/src/GUIFoundation/mFloatingDockFrameless.h
-    GUI/src/GUIFoundation/mFloatingDockFrameless.cpp
-    GUI/src/CommonWidgets/mFoldSection.h
-    GUI/src/CommonWidgets/mFoldSection.cpp
+    src/Foundation/Chrome/Common/mWindowTitleBar.h
+    src/Foundation/Chrome/Common/mWindowTitleBar.cpp
+    src/Foundation/Chrome/Common/mFramelessWindowHelper.h
+    src/Foundation/Chrome/Common/mFramelessWindowHelper.cpp
+    src/Foundation/Chrome/Common/mFramelessDialog.h
+    src/Foundation/Chrome/Common/mFramelessDialog.cpp
+    src/Foundation/Chrome/Common/mFramelessMessageBox.h
+    src/Foundation/Chrome/Common/mFramelessMessageBox.cpp
+    src/Foundation/Chrome/Common/mRibbonWidget.h
+    src/Foundation/Chrome/Common/mRibbonWidget.cpp
+    src/Foundation/Chrome/Common/MyTabBar.h
+    src/Foundation/Chrome/Common/MyTabBar.cpp
+    src/Foundation/Chrome/Common/mUiStyle.h
+    src/Foundation/Chrome/Common/mUiStyle.cpp
+    src/Foundation/Chrome/Common/ThemeManager.h
+    src/Foundation/Chrome/Common/ThemeManager.cpp
+    src/Foundation/Chrome/GUIFoundation/mFloatingDockFrameless.h
+    src/Foundation/Chrome/GUIFoundation/mFloatingDockFrameless.cpp
+    src/Foundation/Chrome/CommonWidgets/mFoldSection.h
+    src/Foundation/Chrome/CommonWidgets/mFoldSection.cpp
+    src/Foundation/Chrome/CommonWidgets/mParamBarStyle.h
+    src/Foundation/Chrome/CommonWidgets/mParamBarStyle.cpp
+    src/Foundation/Chrome/CommonWidgets/mParamPanelBase.h
+    src/Foundation/Chrome/CommonWidgets/mParamPanelBase.cpp
+    src/UiShell/MxAsyncTaskRunner.h
+    src/UiShell/MxAsyncTaskRunner.cpp
 )
 set_target_properties(MxFoundation PROPERTIES AUTOMOC ON)
 target_compile_definitions(MxFoundation PUBLIC BUILD_STATIC)
 target_include_directories(MxFoundation PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/ChromeCompat"
-    "${CMAKE_CURRENT_SOURCE_DIR}/GUI/src/Common"
-    "${CMAKE_CURRENT_SOURCE_DIR}/GUI/src/CommonWidgets"
-    "${CMAKE_CURRENT_SOURCE_DIR}/GUI/src/GUIFoundation"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/Chrome/Common"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/Chrome/CommonWidgets"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/Chrome/GUIFoundation"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/Chrome/Win32"
 )
 if(EXISTS "${MX_EIGEN_DIR}")
     target_include_directories(MxFoundation PUBLIC "${MX_EIGEN_DIR}")
@@ -160,11 +195,15 @@ target_link_libraries(MxFoundation PUBLIC
     Qt5::Gui
     Qt5::Widgets
     Qt5::Svg
+    Qt5::Network
     MxThirdParty::QtADS
-    dwmapi
-    user32
-    gdi32
+    Threads::Threads
 )
+if(WIN32)
+    target_link_libraries(MxFoundation PUBLIC dwmapi user32 gdi32)
+else()
+    target_link_libraries(MxFoundation PUBLIC ${CMAKE_DL_LIBS})
+endif()
 
 # ==============================================================================
 # 4. MxGeoKernel — OpenCASCADE 7.9.1 XCAF Flyweight Assembly & Analytic Feature Kernel
@@ -172,6 +211,16 @@ target_link_libraries(MxFoundation PUBLIC
 set(MX_OCCT_LIBS
     TKDESTEP
     TKDEIGES
+    TKDEGLTF
+    TKDEOBJ
+    TKDESTL
+    TKRWMesh
+    TKBinXCAF
+    TKXmlXCAF
+    TKBin
+    TKXml
+    TKBinL
+    TKXmlL
     TKDE
     TKXSBase
     TKXCAF
@@ -198,17 +247,32 @@ set(MX_OCCT_LIBS
 )
 set(MX_OCCT_LIB_PATHS "")
 foreach(_tk ${MX_OCCT_LIBS})
-    list(APPEND MX_OCCT_LIB_PATHS "${MX_OCCT_ROOT}/lib/${_tk}.lib")
+    if(WIN32)
+        if(EXISTS "${MX_OCCT_ROOT}/lib/${_tk}.lib")
+            list(APPEND MX_OCCT_LIB_PATHS "${MX_OCCT_ROOT}/lib/${_tk}.lib")
+        endif()
+    else()
+        if(EXISTS "${MX_OCCT_ROOT}/lib/lib${_tk}.so")
+            list(APPEND MX_OCCT_LIB_PATHS "${MX_OCCT_ROOT}/lib/lib${_tk}.so")
+        endif()
+    endif()
 endforeach()
 
 add_library(MxGeoKernel STATIC
+    src/GeoKernel/MxCadAdvancedTypes.h
     src/GeoKernel/MxAssemblyDocument.h
     src/GeoKernel/MxAssemblyDocument.cpp
     src/GeoKernel/MxParametricModeling.cpp
+    src/GeoKernel/MxNxFeatures.cpp
+    src/GeoKernel/MxFeaturePreviewBuilders.cpp
+    src/GeoKernel/MxDatumAndHistoryEngine.cpp
+    src/GeoKernel/MxFreeformSurfaceFeatures.cpp
+    src/GeoKernel/MxDetailAndMateEngine.cpp
 )
 target_include_directories(MxGeoKernel PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${MX_OCCT_ROOT}/include"
+    ${Qt5Gui_PRIVATE_INCLUDE_DIRS}
 )
 target_link_libraries(MxGeoKernel PUBLIC
     Qt5::Core
@@ -229,6 +293,7 @@ target_link_libraries(MxGcsSolver PUBLIC MxFoundation)
 add_library(MxSketch STATIC
     src/Sketch/MxSketchDocument.h
     src/Sketch/MxSketchDocument.cpp
+    src/Sketch/MxSketchCurveEditAndAnnot.cpp
 )
 target_include_directories(MxSketch PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(MxSketch PUBLIC MxGcsSolver MxGeoKernel)
@@ -238,23 +303,23 @@ target_link_libraries(MxSketch PUBLIC MxGcsSolver MxGeoKernel)
 # ==============================================================================
 add_library(MxMeshKernel STATIC
     src/MeshKernel/MxMeshTypes.h
+    src/MeshKernel/MxExactPredicates.h
+    src/MeshKernel/MxExactPredicates.cpp
     src/MeshKernel/MxMeshEngine.h
     src/MeshKernel/MxMeshEngine.cpp
 )
 target_include_directories(MxMeshKernel PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${MX_RPRED_ROOT}/include"
 )
 target_link_libraries(MxMeshKernel PUBLIC
     MxGeoKernel
-    "${MX_RPRED_ROOT}/lib/RobustPredicates.lib"
 )
 
 # ==============================================================================
 # 4D. MxMotionCore — Unified Multibody Dynamics, Multiphysics, CMS Modal & Stress Recovery Core
 # ==============================================================================
-set(MX_MOTION_EXT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/GUI/src/Extensions/Motion")
-set(MX_MOTIONENGINE_DIR "${MX_MOTION_EXT_DIR}/MotionEngine")
+set(MX_MOTION_EXT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/MotionCore")
+set(MX_MOTIONENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/MotionEngine")
 if(NOT EXISTS "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib")
     set(MX_MOTIONENGINE_DIR "E:/codex/UG/mxmotion/GUI/src/Extensions/Motion/MotionEngine")
 endif()
@@ -286,12 +351,16 @@ add_library(MxMotionCore STATIC
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionSolver.cpp"
     "${MX_MOTION_EXT_DIR}/Engine/NativeMotionStatics.cpp"
     "${MX_MOTION_EXT_DIR}/UI/MotionFloatingTheme.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/MotionJsonTemplateExporter.cpp"
+    "${MX_MOTION_EXT_DIR}/UI/MotionMediaExporter.cpp"
     "${MX_MOTION_EXT_DIR}/UI/MotionReportBuilderDialog.cpp"
     "${MX_MOTION_EXT_DIR}/UI/MultiphysicsSchematicDialog.cpp"
     "${MX_MOTION_EXT_DIR}/UI/NativeMotionTypedPanels.cpp"
 )
 set_target_properties(MxMotionCore PROPERTIES AUTOMOC ON)
-target_compile_options(MxMotionCore PRIVATE /bigobj /Zc:__cplusplus /wd4828 /wd4819)
+if(MSVC)
+    target_compile_options(MxMotionCore PRIVATE /bigobj /Zc:__cplusplus /wd4828 /wd4819)
+endif()
 target_compile_definitions(MxMotionCore PUBLIC
     MX_EXT_MOTION_LIB
     MX_HAS_BODY_DRIVES=1
@@ -306,15 +375,25 @@ target_include_directories(MxMotionCore PUBLIC
     "${MX_MOTION_EXT_DIR}/Engine"
     "${MX_MOTION_EXT_DIR}/UI"
     "${MX_MOTIONENGINE_DIR}/include"
+    ${Qt5Gui_PRIVATE_INCLUDE_DIRS}
 )
 target_link_libraries(MxMotionCore PUBLIC
     MxMeshKernel
     MxGeoKernel
     MxFoundation
     Qt5::PrintSupport
-    "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib"
-    "${MX_MOTIONENGINE_DIR}/lib/MotionEngine_modal.lib"
 )
+if(WIN32)
+    target_link_libraries(MxMotionCore PUBLIC
+        "${MX_MOTIONENGINE_DIR}/lib/motionengine.lib"
+        "${MX_MOTIONENGINE_DIR}/lib/MotionEngine_modal.lib"
+    )
+else()
+    target_link_libraries(MxMotionCore PUBLIC
+        "${MX_MOTIONENGINE_DIR}/lib/libmotionengine.so"
+        "${MX_MOTIONENGINE_DIR}/lib/libMotionEngine_modal.so"
+    )
+endif()
 
 # ==============================================================================
 # 5. MxRenderBgfx — Multi-Viewport D3D11 SwapChain, Weighted OIT, Instancing & GPU ID Pick
@@ -330,6 +409,8 @@ add_library(MxRenderBgfx STATIC
     src/RenderBgfx/MxBgfxContext.cpp
     src/RenderBgfx/MxBgfxViewport.h
     src/RenderBgfx/MxBgfxViewport.cpp
+    src/UiShell/MxParamWidgets.h
+    src/UiShell/MxParamWidgets.cpp
 )
 set_target_properties(MxRenderBgfx PROPERTIES AUTOMOC ON)
 add_dependencies(MxRenderBgfx mx_compiled_shaders)
@@ -350,27 +431,98 @@ target_link_libraries(MxRenderBgfx
 )
 
 # ==============================================================================
-# 6. MxStudio — Next-Gen Desktop Workstation Executable + M0/M1 Automated Smoke Suite
+# 6. MxMotion — Next-Gen Desktop Workstation Executable + MotionLauncher + Smoke Suite
 # ==============================================================================
 set(MX_MAIN_RCC_OUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/mMainWidgets.rcc")
 add_custom_command(
     OUTPUT "${MX_MAIN_RCC_OUT}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMAND Qt5::rcc --binary -o "${MX_MAIN_RCC_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/GUI/resource/mMainWidgets.qrc"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/GUI/resource/mMainWidgets.qrc"
+    COMMAND Qt5::rcc --binary -o "${MX_MAIN_RCC_OUT}" "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/mMainWidgets.qrc"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/resources/ui/mMainWidgets.qrc"
     COMMENT "Compiling binary UI resource bundle mMainWidgets.rcc"
     VERBATIM
 )
 add_custom_target(mx_main_rcc DEPENDS "${MX_MAIN_RCC_OUT}")
 
-add_executable(MxStudio WIN32
+set(MX_APP_RC_SOURCES "")
+set(MX_LAUNCHER_RC_SOURCES "")
+if(WIN32)
+    set(MX_APP_RC_SOURCES resources/MxMotion.rc)
+    set(MX_LAUNCHER_RC_SOURCES Launcher/logo.rc)
+endif()
+
+add_executable(MxMotion WIN32
+    src/UiShell/MxWorkspaceSession.h
     src/UiShell/MxMainWindow.h
     src/UiShell/MxMainWindow.cpp
+    src/UiShell/MxOutputInfoWindow.h
+    src/UiShell/MxOutputInfoWindow.cpp
+    src/UiShell/MxSelectInfoWindow.h
+    src/UiShell/MxSelectInfoWindow.cpp
+    src/UiShell/MxLicenseDialog.h
+    src/UiShell/MxLicenseDialog.cpp
+    src/UiShell/MxDomesticComplianceDialog.h
+    src/UiShell/MxDomesticComplianceDialog.cpp
+    src/UiShell/MxModelBrowserDock.h
+    src/UiShell/MxModelBrowserDock.cpp
+    src/UiShell/MxDefaultInspectorPanel.h
+    src/UiShell/MxDefaultInspectorPanel.cpp
+    src/UiShell/MxFeatureModelingPanel.h
+    src/UiShell/MxFeatureModelingPanel.cpp
+    src/UiShell/MxMaterialManagerPanel.h
+    src/UiShell/MxMaterialManagerPanel.cpp
+    src/UiShell/MxCaseLibraryDialog.h
+    src/UiShell/MxCaseLibraryDialog.cpp
+    src/GeometryWorkbench/MxGeometryWorkbench.h
+    src/GeometryWorkbench/MxGeometryWorkbench.cpp
+    src/GeometryWorkbench/MxGeometryInspectPanels.cpp
+    src/GeometryWorkbench/MxAdvancedCadPanels.cpp
+    src/SketchWorkbench/MxSketchWorkbench.h
+    src/SketchWorkbench/MxSketchWorkbench.cpp
+    src/MeshWorkbench/MxMeshWorkbench.h
+    src/MeshWorkbench/MxMeshWorkbench.cpp
     src/MotionWorkbench/MxMotionPlotDockWidget.h
     src/MotionWorkbench/MxMotionPlotDockWidget.cpp
+    src/MotionWorkbench/MxMotionBodyPickerWidget.h
+    src/MotionWorkbench/MxMotionBodyPickerWidget.cpp
     src/MotionWorkbench/MxMotionWorkbench.h
     src/MotionWorkbench/MxMotionWorkbench.cpp
+    src/MotionWorkbench/MxMotionPanelHelpers.h
+    src/MotionWorkbench/MxMotionBodyPanels.cpp
+    src/MotionWorkbench/MxMotionJointDrivePanels.cpp
+    src/MotionWorkbench/MxMotionForceFlexPanels.cpp
+    src/MotionWorkbench/MxMotionMultiphysicsPanels.cpp
     src/MotionWorkbench/MxMotionWorkbenchPanels.cpp
+    src/MotionWorkbench/MxMotionCurvePanel.cpp
+    src/MotionWorkbench/MxMotionLinearizationPanels.cpp
+    src/MotionWorkbench/MxMotionLoadAndCoSimPanels.cpp
+    src/MotionWorkbench/MxMotionDesignAndAutoPanels.cpp
+    src/XiaoMai/MxXiaoMaiLlmClient.h
+    src/XiaoMai/MxXiaoMaiLlmClient.cpp
+    src/XiaoMai/MxXiaoMaiSessionStore.h
+    src/XiaoMai/MxXiaoMaiSessionStore.cpp
+    src/XiaoMai/MxXiaoMaiUndoAndAudit.h
+    src/XiaoMai/MxXiaoMaiUndoAndAudit.cpp
+    src/XiaoMai/MxXiaoMaiMcpBridge.h
+    src/XiaoMai/MxXiaoMaiMcpBridge.cpp
+    src/XiaoMai/MxXiaoMaiVerifier.h
+    src/XiaoMai/MxXiaoMaiVerifier.cpp
+    src/XiaoMai/MxXiaoMaiWorkflowState.h
+    src/XiaoMai/MxXiaoMaiWorkflowState.cpp
+    src/XiaoMai/MxXiaoMaiHitlCards.h
+    src/XiaoMai/MxXiaoMaiHitlCards.cpp
+    src/XiaoMai/MxXiaoMaiToolEngine.h
+    src/XiaoMai/MxXiaoMaiToolEngine.cpp
+    src/XiaoMai/MxXiaoMaiToolsGeoFull.cpp
+    src/XiaoMai/MxXiaoMaiToolsMotionFull.cpp
+    src/XiaoMai/MxXiaoMaiConfigDialog.h
+    src/XiaoMai/MxXiaoMaiConfigDialog.cpp
+    src/XiaoMai/MxXiaoMaiChatPanel.h
+    src/XiaoMai/MxXiaoMaiChatPanel.cpp
+    src/XiaoMai/MxXiaoMaiMascot.h
+    src/XiaoMai/MxXiaoMaiMascot.cpp
+    src/XiaoMai/MxXiaoMaiWorkbench.h
+    src/XiaoMai/MxXiaoMaiWorkbench.cpp
     tests/M0SmokeRunner.h
     tests/M0SmokeRunner.cpp
     tests/M1M2SmokeRunner.h
@@ -379,20 +531,83 @@ add_executable(MxStudio WIN32
     tests/M3MeshSmokeRunner.cpp
     tests/M4MotionSmokeRunner.h
     tests/M4MotionSmokeRunner.cpp
+    tests/M5MotionParitySmokeRunner.h
+    tests/M5MotionParitySmokeRunner.cpp
+    tests/XiaoMaiV2SmokeRunner.h
+    tests/XiaoMaiV2SmokeRunner.cpp
+    tests/LegacyExamplesSmokeRunner.h
+    tests/LegacyExamplesSmokeRunner.cpp
+    tests/FpsBenchmarkRunner.h
+    tests/FpsBenchmarkRunner.cpp
+    src/Foundation/Chrome/Win32/TaskbarRelaunch.h
+    src/Foundation/Chrome/Win32/TaskbarRelaunch.cpp
     src/main.cpp
-    GUI/src/Extensions/Motion/MotionResources.qrc
+    ${MX_APP_RC_SOURCES}
+    resources/motion/MotionResources.qrc
 )
-set_target_properties(MxStudio PROPERTIES AUTOMOC ON AUTORCC ON ENABLE_EXPORTS ON)
+set_target_properties(MxMotion PROPERTIES
+    OUTPUT_NAME "MxMotion"
+    AUTOMOC ON
+    AUTORCC ON
+    ENABLE_EXPORTS ON
+    INSTALL_RPATH "$ORIGIN:$ORIGIN/../lib"
+    BUILD_WITH_INSTALL_RPATH OFF
+)
+target_compile_definitions(MxMotion PRIVATE
+    "MX_APP_AUMID=L\"Hnmx.MxSim.MxMotion\""
+    "MX_APP_DISPLAY_NAME=L\"MxSim-MxMotion\""
+)
+if(MSVC)
+    target_link_options(MxMotion PRIVATE /SUBSYSTEM:WINDOWS,6.00)
+endif()
 
 add_library(MxExt_MotionNext SHARED
     src/PluginBridge/MxExtMotionNextDll.cpp
 )
-add_dependencies(MxStudio mx_main_rcc MxExt_MotionNext)
-target_include_directories(MxStudio PRIVATE
+if(MSVC)
+    target_link_options(MxExt_MotionNext PRIVATE /SUBSYSTEM:WINDOWS,6.00)
+endif()
+
+# Pure static /MT Win7/Win10/Win11 MotionLauncher.exe (strips :Zone.Identifier MotW, maps non-ASCII paths, auto-creates runtime dirs)
+add_executable(MotionLauncher WIN32
+    Launcher/main.cpp
+    ${MX_LAUNCHER_RC_SOURCES}
+)
+set_target_properties(MotionLauncher PROPERTIES
+    OUTPUT_NAME "MotionLauncher"
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}"
+)
+target_include_directories(MotionLauncher PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Launcher")
+if(MSVC)
+    target_compile_options(MotionLauncher PRIVATE /utf-8 /EHsc /O2)
+    target_link_options(MotionLauncher PRIVATE /ENTRY:mainCRTStartup /SUBSYSTEM:WINDOWS,6.00)
+    target_link_libraries(MotionLauncher PRIVATE shell32 user32)
+else()
+    target_compile_options(MotionLauncher PRIVATE -O2)
+    target_link_libraries(MotionLauncher PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+endif()
+
+add_custom_command(TARGET MotionLauncher POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/Config"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Launcher/Config/MxMotionDist/launcher.config"
+        "${CMAKE_BINARY_DIR}/Config/launcher.config"
+    COMMENT "Staging Config/launcher.config into build root for direct MotionLauncher execution"
+    VERBATIM
+)
+
+# Keep legacy MxStudio alias target so existing scripts/muscle memory still build MxMotion + MotionLauncher
+add_custom_target(MxStudio DEPENDS MxMotion MotionLauncher)
+
+add_dependencies(MxMotion mx_main_rcc MxExt_MotionNext MotionLauncher)
+target_include_directories(MxMotion PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/Foundation/Chrome/Win32"
 )
-target_link_libraries(MxStudio PRIVATE
+target_link_libraries(MxMotion PRIVATE
     MxMotionCore
     MxRenderBgfx
     MxMeshKernel
@@ -400,65 +615,145 @@ target_link_libraries(MxStudio PRIVATE
     MxGcsSolver
     MxGeoKernel
     MxFoundation
-    psapi
+    Qt5::Network
+    Threads::Threads
 )
+if(WIN32)
+    target_link_libraries(MxMotion PRIVATE
+        dbghelp
+        propsys
+        shell32
+        shlwapi
+        psapi
+        winhttp
+        ws2_32
+    )
+else()
+    target_link_libraries(MxMotion PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
-# Deploy Open-Source Runtime DLLs (Qt5, QtADS, OCCT 7.9.1, TBB, FreeType — ZERO Rebuild* DLLs!)
-add_custom_command(TARGET MxStudio POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/platforms"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/imageformats"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "$<TARGET_FILE:Qt5::Core>"
-        "$<TARGET_FILE:Qt5::Gui>"
-        "$<TARGET_FILE:Qt5::Widgets>"
-        "$<TARGET_FILE:Qt5::Svg>"
-        "$<TARGET_FILE:Qt5::PrintSupport>"
-        "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
-        "${MX_RPRED_ROOT}/bin/RobustPredicates.dll"
-        "${MX_MOTIONENGINE_DIR}/bin/motionengine.dll"
-        "${MX_MOTIONENGINE_DIR}/bin/MotionEngine_modal.dll"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "$<TARGET_FILE_DIR:Qt5::Core>/../plugins/platforms/qwindows.dll"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/platforms/"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "$<TARGET_FILE_DIR:Qt5::Core>/../plugins/imageformats/qsvg.dll"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/imageformats/"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${MX_OCCT_ROOT}/bin"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${MX_TBB_ROOT}/bin"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_directory
-        "${MX_FT_ROOT}/bin"
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMENT "Staging open-source runtime DLLs (Qt5, QtADS, OCCT 7.9.1, oneTBB, FreeType) into build/bin"
-    VERBATIM
-)
+if(WIN32)
+    # Deploy Open-Source Runtime DLLs (Qt5, QtADS, OCCT 7.9.1, Win7-patched oneTBB, FreeType, MSVC CRT — ZERO Rebuild* or GPL DLLs!)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+    set(CMAKE_INSTALL_OPENMP_LIBRARIES TRUE)
+    include(InstallRequiredSystemLibraries)
+    set(MX_FILTERED_MSVC_CRT_LIBS "")
+    foreach(_crt_dll IN LISTS CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+        get_filename_component(_crt_name "${_crt_dll}" NAME)
+        string(TOLOWER "${_crt_name}" _crt_lower)
+        if(NOT _crt_lower STREQUAL "vccorlib140.dll" AND NOT _crt_lower STREQUAL "vcamp140.dll")
+            list(APPEND MX_FILTERED_MSVC_CRT_LIBS "${_crt_dll}")
+        endif()
+    endforeach()
+
+    set(MX_VISTA_STYLE_DLL "")
+    if(EXISTS "${MX_QT_ROOT}/plugins/styles/qwindowsvistastyle.dll")
+        set(MX_VISTA_STYLE_DLL "${MX_QT_ROOT}/plugins/styles/qwindowsvistastyle.dll")
+    endif()
+
+    set(MX_WIN7_TBB_OUT "${CMAKE_CURRENT_SOURCE_DIR}/tools/win7_tbb_shim/out")
+    add_custom_command(TARGET MxMotion POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/RobustPredicates.dll"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/platforms"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/imageformats"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/styles"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:Qt5::Core>"
+            "$<TARGET_FILE:Qt5::Gui>"
+            "$<TARGET_FILE:Qt5::Widgets>"
+            "$<TARGET_FILE:Qt5::Svg>"
+            "$<TARGET_FILE:Qt5::PrintSupport>"
+            "$<TARGET_FILE:Qt5::Network>"
+            "${MX_QTADS_ROOT}/bin/qtadvanceddocking.dll"
+            "${MX_MOTIONENGINE_DIR}/bin/motionengine.dll"
+            "${MX_MOTIONENGINE_DIR}/bin/MotionEngine_modal.dll"
+            ${MX_FILTERED_MSVC_CRT_LIBS}
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:Qt5::Core>/../plugins/platforms/qwindows.dll"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/platforms/"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE_DIR:Qt5::Core>/../plugins/imageformats/qsvg.dll"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/imageformats/"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+            "${MX_OCCT_ROOT}/bin"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+            "${MX_TBB_ROOT}/bin"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${MX_WIN7_TBB_OUT}/tbb12.dll"
+            "${MX_WIN7_TBB_OUT}/tbb_k32.dll"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+            "${MX_FT_ROOT}/bin"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/SourceHanSansSC-Normal.otf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/SourceHanSansSC-Regular.otf"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
+        COMMENT "Staging open-source runtime DLLs and bundled SourceHanSansSC fonts into build/bin"
+        VERBATIM
+    )
+    if(MX_VISTA_STYLE_DLL)
+        add_custom_command(TARGET MxMotion POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${MX_VISTA_STYLE_DLL}"
+                "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/styles/"
+            VERBATIM
+        )
+    endif()
+elseif(UNIX)
+    add_custom_command(TARGET MxMotion POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/SourceHanSansSC-Normal.otf"
+            "${CMAKE_CURRENT_SOURCE_DIR}/resources/fonts/SourceHanSansSC-Regular.otf"
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/"
+        COMMENT "Staging bundled SIL-OFL SourceHanSansSC fonts into Linux build/bin"
+        VERBATIM
+    )
+endif()
 
 include(CTest)
 enable_testing()
 add_test(
     NAME m0_next_arch_smoke
-    COMMAND MxStudio --m0-smoke "${CMAKE_BINARY_DIR}/m0_smoke_out"
+    COMMAND MxMotion --m0-smoke "${CMAKE_BINARY_DIR}/m0_smoke_out"
 )
 set_tests_properties(m0_next_arch_smoke PROPERTIES LABELS "desktop;m0")
 
 add_test(
     NAME m1_m2_modeling_sketch_smoke
-    COMMAND MxStudio --m1-m2-smoke "${CMAKE_BINARY_DIR}/m1_m2_smoke_out"
+    COMMAND MxMotion --m1-m2-smoke "${CMAKE_BINARY_DIR}/m1_m2_smoke_out"
 )
 set_tests_properties(m1_m2_modeling_sketch_smoke PROPERTIES LABELS "desktop;m1;m2")
 
 add_test(
     NAME m3_self_meshing_smoke
-    COMMAND MxStudio --m3-mesh-smoke "${CMAKE_BINARY_DIR}/m3_mesh_smoke_out"
+    COMMAND MxMotion --m3-mesh-smoke "${CMAKE_BINARY_DIR}/m3_mesh_smoke_out"
 )
 set_tests_properties(m3_self_meshing_smoke PROPERTIES LABELS "desktop;m3")
 
 add_test(
     NAME m4_multibody_post_unification_smoke
-    COMMAND MxStudio --m4-motion-smoke "${CMAKE_BINARY_DIR}/m4_motion_smoke_out"
+    COMMAND MxMotion --m4-motion-smoke "${CMAKE_BINARY_DIR}/m4_motion_smoke_out"
 )
 set_tests_properties(m4_multibody_post_unification_smoke PROPERTIES LABELS "desktop;m4")
+
+add_test(
+    NAME m5_motion_full_parity_smoke
+    COMMAND MxMotion --m5-motion-parity-smoke "${CMAKE_BINARY_DIR}/m5_motion_parity_out"
+)
+set_tests_properties(m5_motion_full_parity_smoke PROPERTIES LABELS "desktop;m5")
+
+add_test(
+    NAME xiaomai_v2_agent_smoke
+    COMMAND MxMotion --xiaomai-v2-smoke "${CMAKE_BINARY_DIR}/xiaomai_v2_smoke_out"
+)
+set_tests_properties(xiaomai_v2_agent_smoke PROPERTIES LABELS "desktop;xiaomai")
+
+add_test(
+    NAME legacy_mxmotion_all_examples_smoke
+    COMMAND MxMotion --legacy-examples-smoke "${CMAKE_BINARY_DIR}/legacy_examples_out"
+)
+set_tests_properties(legacy_mxmotion_all_examples_smoke PROPERTIES LABELS "desktop;legacy" TIMEOUT 900)

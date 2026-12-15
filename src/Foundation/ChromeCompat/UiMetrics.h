@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QCoreApplication>
+#include <QFontDatabase>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 
 namespace MxFunctions {
 
@@ -12,8 +15,16 @@ public:
     static int level() { return s_level; }
     static void setLevel(int level) { s_level = qBound(1, level, 5); }
 
-    static int baseH() { return 26 + 4 * (level() - 3); }
-    static int baseG() { return 6 + (level() - 3); }
+    static int baseH()
+    {
+        static constexpr int kH[5] = {22, 24, 26, 30, 34};
+        return kH[qBound(1, level(), 5) - 1];
+    }
+    static int baseG()
+    {
+        static constexpr int kG[5] = {4, 5, 6, 7, 8};
+        return kG[qBound(1, level(), 5) - 1];
+    }
     static int controlHeight() { return baseH(); }
     static int controlIconSize() { return qMax(baseH() / 2 + 3, baseG() + 10); }
     static int choiceSize() { return baseH() / 2; }
@@ -31,19 +42,97 @@ public:
     static int foldHeaderHeight() { return baseH(); }
     static int iconSize() { return controlIconSize(); }
 
+    static void resetFontCache()
+    {
+        s_cachedUiFontFamily.clear();
+    }
+
     static QString uiFontFamily()
     {
+        if (!s_cachedUiFontFamily.isEmpty())
+            return s_cachedUiFontFamily;
+
+        auto probeAvailableFamily = []() -> QString {
 #ifdef Q_OS_WIN
-        return QStringLiteral("Microsoft YaHei");
+            static const char* const kWinCandidates[] = {
+                "Microsoft YaHei",
+                "\xE5\xBE\xAE\xE8\xBD\xAF\xE9\x9B\x85\xE9\xBB\x91", // 微软雅黑（简中 Windows GDI/QtFontDatabase 实际注册名）
+                "SimHei",
+                "\xE9\xBB\x91\xE4\xBD\x93",                         // 黑体
+                "Microsoft JhengHei",
+                "\xE5\xBE\xAE\xE8\xBD\xAF\xE6\xAD\xA3\xE9\xBB\x91\xE4\xBD\x93", // 微软正黑体
+                "DengXian",
+                "\xE7\xAD\x89\xE7\xBA\xBF",                         // 等线
+                "Source Han Sans SC",
+                "\xE6\x80\x9D\xE6\xBA\x90\xE9\xBB\x91\xE4\xBD\x93", // 思源黑体
+                "Source Han Sans SC Normal",
+                "\xE6\x80\x9D\xE6\xBA\x90\xE9\xBB\x91\xE4\xBD\x93 Normal"
+            };
+            if (QCoreApplication::instance())
+            {
+                QFontDatabase db;
+                const QStringList fams = db.families();
+                for (const char* raw : kWinCandidates)
+                {
+                    const QString cand = QString::fromUtf8(raw);
+                    if (fams.contains(cand, Qt::CaseInsensitive))
+                    {
+                        for (const QString& exact : fams)
+                        {
+                            if (exact.compare(cand, Qt::CaseInsensitive) == 0)
+                                return exact;
+                        }
+                        return cand;
+                    }
+                }
+            }
+            return QString::fromUtf8("\xE5\xBE\xAE\xE8\xBD\xAF\xE9\x9B\x85\xE9\xBB\x91");
 #else
-        return QStringLiteral("Sans Serif");
+            static const char* const kLinuxDomesticCandidates[] = {
+                "Source Han Sans SC",
+                "\xE6\x80\x9D\xE6\xBA\x90\xE9\xBB\x91\xE4\xBD\x93",             // 思源黑体
+                "Source Han Sans CN",
+                "Noto Sans CJK SC",
+                "Noto Sans SC",
+                "WenQuanYi Micro Hei",
+                "\xE6\x96\x87\xE6\xB3\x89\xE9\xA9\xBF\xE5\xBE\xAE\xE7\xB1\xB3\xE9\xBB\x91", // 文泉驿微米黑
+                "CESI_HT_GB18030",
+                "CESI\xE9\xBB\x91\xE4\xBD\x93",                                 // CESI黑体
+                "Droid Sans Fallback",
+                "DejaVu Sans"
+            };
+            if (QCoreApplication::instance())
+            {
+                QFontDatabase db;
+                const QStringList fams = db.families();
+                for (const char* raw : kLinuxDomesticCandidates)
+                {
+                    const QString cand = QString::fromUtf8(raw);
+                    if (fams.contains(cand, Qt::CaseInsensitive))
+                    {
+                        for (const QString& exact : fams)
+                        {
+                            if (exact.compare(cand, Qt::CaseInsensitive) == 0)
+                                return exact;
+                        }
+                        return cand;
+                    }
+                }
+            }
+            return QStringLiteral("Source Han Sans SC");
 #endif
+        };
+
+        const QString resolved = probeAvailableFamily();
+        if (QCoreApplication::instance())
+            s_cachedUiFontFamily = resolved;
+        return resolved;
     }
-    static int bodyFontSize() { return 12 + (level() - 3); }
-    static int helperFontSize() { return bodyFontSize() - 1; }
+    static int bodyFontSize() { return qMax(12, baseH() / 2 - 1); }
+    static int helperFontSize() { return bodyFontSize(); }
     static int buttonFontSize() { return bodyFontSize() + 2; }
     static int tabFontSize() { return buttonFontSize(); }
-    static int groupTitleFontSize() { return bodyFontSize(); }
+    static int groupTitleFontSize() { return qMax(12, baseH() / 2 - 2); }
     static int windowTitleFontSize() { return bodyFontSize(); }
 
     static int windowHeaderHeight() { return baseH() + 2; }
@@ -99,6 +188,7 @@ public:
 
 private:
     inline static int s_level = 3;
+    inline static QString s_cachedUiFontFamily;
 };
 
 } // namespace MxFunctions

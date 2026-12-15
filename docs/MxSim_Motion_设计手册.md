@@ -30,8 +30,8 @@
 
 | 层次 | 主要组件 | 职责 |
 | --- | --- | --- |
-| 桌面宿主 | `MxMotion.exe`、模型树、视口、参数停靠窗 | 提供窗口、工程会话、几何与网格访问、显示和拾取服务。 |
-| 运动工作台 | `MxExt_Motion.dll` | 注册功能区命令和树节点。将用户对机构、载荷和回路的编辑写入当前模型。 |
+| 桌面宿主与合规管理 | `MxMotion.exe`、`MxMaterialManagerPanel`、`MxCaseLibraryDialog`、`MxLicenseManager`、`MxDomesticCompliance`、`MxExactPredicates` | 提供跨 Windows 7/10/11 与国产 Linux（银河麒麟、统信 UOS、中科方德、openEuler，支持 `x86_64/ARM64/LoongArch64/SW64`）统一桌面窗口、纯净空白工程启动与内置 `案例库/` 动态扫描浏览窗口、项目级工程材料目录与内置 16 种标准材料库管理、零外部加密库单机 AES-256-CBC / 兼容 DES / TCP 浮动并发许可证管理、国产化环境与无 GPL/AGPL 传染源 SBOM 实时合规审查，以及基于自适应浮点展开的自研精确几何谓词与四面体网格剖分服务。 |
+| 运动工作台 | `MxExt_Motion.dll`、`MxMotionWorkbench`、`MultiphysicsSchematicDialog` | 注册功能区命令、模型树节点与 ISO 1219 / IEC 60617 矢量图标拖拽式二维机电液回路原理图，将用户对机构、载荷和回路的编辑写入当前模型。 |
 | 运动数据 | `MotionModelStore`、`MotionJsonBridge`、`MotionOneDimModelBridge`、`MotionFeaMeshExchange` | 按模型管理运动对象、部件绑定、内嵌资源、一维 FMU/参数卡映射及 MxSim/Abaqus/ANSYS/Nastran 四面体有限元体网格交换，完成界面数据、参数表与运动文档之间的双向同步。 |
 | 求解适配 | `MotionSolverController`、`NativeMotionInput`、`mMotionBatchScenarioPanel`、`mMotionScriptAutomationPanel`、`MotionPythonBridge` | 准备单工况或多工况批量队列求解输入（支持动力学、运动学与逆动力学、准静态、静平衡及预载后动力学），提供内置 Python 3.7 `mxmotion` 命令流桥接、参数化宏脚本批处理、无界面 CLI 批算（`--motion-solve` / `--motion-run-py`）与进度调度。 |
 | 数值求解与后处理分析 | `motionengine.dll`、`MotionEngine_modal.dll`、`NativeMotionKinematics`、`MotionPostSignalAnalyzer` | 装配运动约束与载荷，求解刚体、模态柔性体、纯运动学/逆动力学和机电液系统，并提供常规模态/残余矢量模态缩减、状态空间频响以及瞬态 FFT 频谱、振动噪声级 dB(A)、试验 CSV 误差对齐与 PDF/HTML 报告生成。 |
@@ -68,7 +68,7 @@
 
 ### 3.1 模型与视口对应关系
 
-每个运动模型拥有一个**多体动力学-N**根节点。部件、运动体、柔性体、运动副、驱动、载荷和求解方案属于该模型。液压节点、液压元件、液压缸、液压马达及电气装置等分组按模型内容显示。结构截面属性不作为多体机构的必填属性，运动模型检查关注部件归属、质量与惯量、连接和接口完整性。
+每个运动模型拥有一个**多体动力学-N**根节点。部件、材料、运动体、柔性体、运动副、驱动、载荷和求解方案属于该模型。其中**材料**分组直连 `MxAssemblyDocument` 项目工程材料目录，实时统计各材料绑定的叶零件数量并与 `NativeMotionDocument` 的 `materials` 集合同步；修改材料力学参数或重新指派零件材料时，`MxMotionWorkbench::syncMaterialsFromAssemblyAndPropagate` 自动重积分非自定义刚体的质量、质心与转动惯量，并同步更新绑定该材料的自动柔性体弹性模量、泊松比与密度。液压节点、液压元件、液压缸、液压马达及电气装置等分组按模型内容显示。结构截面属性不作为多体机构的必填属性，运动模型检查关注部件归属、质量与惯量、连接和接口完整性。
 
 树节点的标识由所属模型、对象类别和对象 ID 共同确定。打开节点或调用右键命令时，工作台先定位所属模型，再进入相应参数面板。独立模型可各自使用相同的对象 ID。单击当前视口空白处只改变视口交互状态，保留正在编辑的树节点。
 
@@ -110,19 +110,21 @@
 
 | 格式 | 内容与适用范围 |
 | --- | --- |
-| `.mxcae` | 宿主保存单模型工程。运动插件启用 `ScopedOmitInlineScenarioResult` 将大体积帧序列剥离，仅将运动对象、关联映射、紧凑运动文档、多锚点部件签名和内嵌资产写入扩展块，并在同目录自动同步同名 `.motion.json` 备份与 `.mxmres` 结果库。 |
+| `.mxcae` / `.mxmotion` / `.zip` | 宿主保存单模型工程或便携压缩算例包。运动工作台支持直接打开 `.mxcae`、v1/v2/v3 `.mxmotion` 工程包及内含 `.motion.json` 与配套几何/MNF/FMU 资产的 `.zip` 算例包；保存时启用 `ScopedOmitInlineScenarioResult` 将大体积帧序列剥离，仅将运动对象、关联映射、紧凑运动文档、多锚点部件签名和内嵌资产写入扩展块，并在同目录自动同步同名 `.motion.json` 备份与 `.mxmres` 结果库。 |
 | `.mxmres` | 独立 TLV（标签—版本—压缩标志—原始长度—载荷字节块）分块压缩结果数据库（魔数 `"MXMR"`），按方案保存 `"meta"`、`"input"`、`"frames"`、`"channels"`、`"flex"`、`"ui_state"` 六类自描述块。未知标签或高版本块可按精确字节长度直接跳过，杜绝跨版本二进制流错位，并支持打开工程后免重算恢复 17 分量模态动应力、虚拟应变片、全行程间隙及多物理通道曲线。 |
 | `.mxses` | 宿主保存工作会话，并在相应模型中读写运动扩展数据。恢复会话涉及会话内的多个模型。 |
 | `.motion.json` 与 STEP | 自描述 JSON 用于交换机构及工况定义，同时作为 `.mxcae` 的同目录可读备份以抵御宿主底层几何/装配树二进制演进。日常保存 `.mxcae` 时通过 `prepareCompanionCadReference(..., false)` 自动记录相对于工程目录的源 STEP 路径（跨盘符写绝对路径，软件内自建中小型几何则自动导出同目录同名 `.step`）；显式执行“导出运动数据”时通过 `prepareCompanionCadReference(..., true)` 将几何与外部 MNF 资产便携打包至目标目录；空视口导入缺失几何时弹出交互式文件定位框兜底。 |
 | `.mnf` | 模态中性文件，承载柔性体节点、模态、惯量及接口数据。有效接口信息、单位及参考位姿决定其在装配中的使用方式。 |
 | `.mx`、`.inp`、`.cdb`、`.bdf`/`.nas` | 自研与主流结构有限元模型及动态载荷跨软件双向交互格式。`MotionFeaMeshExchange` 解析 MxSim（`*node`/`*element D3T4/D3T10`/`*material`/`*density`）、Abaqus（`*NODE`/`*ELEMENT C3D4/C3D10`/`*ELASTIC`/`*DENSITY`）、ANSYS（`NBLOCK`/`EBLOCK`/`N`/`EN`/`MP`）与 Nastran（`GRID`/`CTETRA`/`MAT1`）四面体体网格并直接构建自动柔性体；`NativeMotionLoadExport` 支持按最大合力帧、指定帧或全时程输出标准 MxSim `*subcase`/`*nodalload`（含连杆多极值工况 `inrel = -2` 惯性释放静力卡片 `exportNativeLoadCasesMx`）、Nastran `FORCE`/`MOMENT`、Abaqus `*STEP`/`*CLOAD` 与 ANSYS APDL `F`/`LSWRITE` 节点集中载荷文件。 |
-| `.fmu`、`modelDescription.xml`、`.json`、`.m`/`.h` | 一维控制与机电联合仿真模型、参数卡及 Simulink 联合仿真工程包。`MotionOneDimModelBridge` 内置免外部依赖的 ZIP（Stored / DEFLATE）与 FMI 2.0/3.0 XML 解析器，支持标量参数三维审查映射与原位重打包 `.fmu`；`MotionSimulinkCosimEngine` 基于跨进程低延迟 TCP 双精度协议导出自包含 `_plant.motion.json`、Level-2 MATLAB S-Function 与自动建图脚本，实现跨版本免编译实时步进联合仿真。 |
+| `.fmu`、`modelDescription.xml`、`.json`、`.m`/`.h` | 一维控制与机电联合仿真模型、参数卡、工程材料库（`engineering_materials.json`）及 Simulink 联合仿真工程包。`MxAssemblyDocument` 支持将项目工程材料目录（名称、类别、密度、弹性模量、泊松比、屈服强度、材料阻尼与备注）独立导入或导出为标准 UTF-8 `.json` 材料库文件；`MotionOneDimModelBridge` 内置免外部依赖的 ZIP（Stored / DEFLATE）与 FMI 2.0/3.0 XML 解析器，支持标量参数三维审查映射与原位重打包 `.fmu`；`MotionSimulinkCosimEngine` 基于跨进程低延迟 TCP 双精度协议导出自包含 `_plant.motion.json`、Level-2 MATLAB S-Function 与自动建图脚本，实现跨版本免编译实时步进联合仿真。 |
 
 运动工程扩展块以 `QDataStream` 编码，先写标识和格式版本，再写运动对象集合与关联表。附加数据包括紧凑 UTF-8 JSON 字节、运动体与部件映射、基准目录和内嵌资源。嵌入的 MNF 可按需恢复到本地临时文件，供要求文件路径的模态读取接口使用。
 
-### 4.3 STEP 导入、装配树演进与多锚点部件配准
+### 4.3 国产与标准 CAD 属性约束直导、装配树演进与多锚点部件配准
 
-导入运动 JSON 或恢复工程时，工作台记录目标模型，后台读取文件、解析关联几何路径或解包内嵌资源。需要载入 STEP 时，由几何导入服务异步处理，并向状态栏报告进度。几何就绪后，工作台将运动定义绑定到目标模型，更新树和视图。
+几何导入模块（`MxAssemblyDocument::importCadFile`）支持中望3D（`.z3/.z3prt/.z3asm`）、CAXA 实体设计（`.ics/.caxa`）、皇冠CAD（`.ccad`）、华天 SINOVATION（`.sv/.svp/.sva`）、新迪天工 CAD（`.ndp/.nda/.par/.asm/.psm`）等国产 CAD 模型与交换包，以及 STEP AP203/AP214/AP242、IGES、glTF/GLB、OBJ、STL 与 BREP 格式。针对国产 CAD 常见的非转义 UTF-8 或 GB18030 中文 STEP 字符串，导入器在送入 `STEPCAFControl_Reader` 前将其无损标准化为 ISO-10303-21 `\X2\<UTF16BE>\X0\` 编码，并同步解析 `XCAFDoc_MaterialTool`、STEP `MATERIAL_DESIGNATION` 物理量属性（密度自动归一化至 `kg/mm³`，弹性模量归一化至 `MPa`）、固定机架标记以及 STEP AP242 运动副（`REVOLUTE_PAIR`、`PRISMATIC_PAIR`、`CYLINDRICAL_PAIR`、`SPHERICAL_PAIR`、`PLANAR_PAIR`、`SCREW_PAIR`、`UNIVERSAL_PAIR`、`GEAR_PAIR`、`FULLY_CONSTRAINED_PAIR`）和装配配合元数据。随后 `MxNextMotionBridge::syncImportedCadToMotionDocument` 将部件名称、多级子装配归属、工程材料物性及显式/同轴推理运动副一次性构建为 `NativeMotionDocument` 运动体（自动积分精确质量惯量并在柔性化时将 CAD 弹性模量与泊松比传递给 `AutoFlex`）、运动副与齿轮耦合副。
+
+导入运动 JSON 或恢复工程时，工作台记录目标模型，后台读取文件、解析关联几何路径或解包内嵌资源。需要载入几何时，由几何导入服务异步处理，并向状态栏报告进度。几何就绪后，工作台将运动定义绑定到目标模型，更新树和视图。
 
 为兼容宿主未来引入多级装配树（导致父容器节点插入引发 `partId` 整体偏移，或部件名称变为 `RootAsm/SubAsm/Part`、`Asm::Part`、`Asm->Part` 等层级路径），`syncRecordToDocument` 为每个已绑定部件记录多锚点签名 `assemblyBindingSignatures`（`partId`、`name`、`leafName`、`volumeMm3` 及形心 `cx/cy/cz`），并在加载与重绑阶段由 `reconcileAssemblyPartBindings` 按四级顺序配准叶部件：
 
@@ -142,6 +144,7 @@
 | 面板类型 | 参数生效方式 |
 | --- | --- |
 | 运动体、运动副、驱动、力元、传感器与机电液元件 | 有效字段在编辑完成时写入当前对象。重新进入面板时，从模型读取已保存的值。 |
+| 工程材料管理与标准材料库 | 在 `MxMaterialManagerPanel` 中对当前工程材料目录执行新建、标准库载入、复制、删除、力学参数范围校验（$\rho > 0, E > 0, -1 < \nu < 0.5$）与三维拾取赋材；提交时写入单一原子快照供 `Ctrl+Z` 撤销，并实时向部件属性栏、刚体质量惯量与自动柔性体参数传播。 |
 | 批量定义运动体与快速建模向导 | 批量定义运动体按零件或子装配粒度继承材料密度，执行**确定**后生成运动体；快速建模向导按建体、建副、接触、求解四步引导并实时回读各体响应。 |
 | 批量创建接触 | 按表面最小间隙阈值扫描候选运动体对并匹配材料预设，执行**一键生成接触**后批量写入接触集合。 |
 | 自动柔性体 | 在草稿中配置目标体、材料、网格、接口与缩减参数。执行**确定**后提交。取消新建草稿时不生成柔性体实体。 |
@@ -173,7 +176,7 @@
 
 ### 6.2 两端高亮与大地端
 
-运动副面板用不同颜色标示动作体和基本体，帮助核对连接方向与受力端。某端为大地时，该端没有相应的几何高亮。弹簧使用独立的两端显示层。临时关系高亮、模型树的当前节点、视口内的拾取对象是三种状态，各自随对应的交互事件更新。
+运动副、标记点、驱动、弹簧、止挡、绳索、集中力/衬套、接触、柔性体、传感器、机电液执行器与载荷导出面板统一通过通用多模式运动体拾取控件（`MxMotionBodyPickerWidget`）管理构件引用，支持下拉选择、三维视口部件拾取（`PartOnly`）、模型树单击运动体或几何叶零件节点直接派发（不中断当前编辑面板）、拾取未建体零件时按需自动创建运动体并链式推进至配对基本体，以及模糊搜索、视口聚焦与两端互换；多构件复选列表亦通过 `attachChecklistViewportPicker` 接入同一视口与模型树点选链路。某端为大地时，该端不生成几何高亮。临时关系高亮、模型树的当前节点、视口内的激活拾取对象相互解耦并随各自交互状态同步刷新。
 
 ### 6.3 符号尺度与遮挡
 
@@ -194,11 +197,12 @@
 
 | 操作 | 状态变化 |
 | --- | --- |
-| 导航、切换视口 | 正常导航保留树选中对象和已确认的字段值。同一视图页中的独立视口可使用不同相机方向。启用视口联动时，相机操作可同步。 |
-| 点选和框选 | Ctrl + 左键单击为增选，Ctrl + 右键单击为减选。Shift + 左键拖框为增选，Shift + 右键拖框为减选。状态栏显示活动视口的选择类型和数量。 |
+| 导航模板、旋转中心与首选项持久化 | 视口内置四套模板化键鼠状态机（默认 **迈曦风格**：左键空间旋转、中键平移、滚轮缩放、`Ctrl + 左键` 单选拾取、`Shift + 左键` 矩形框选；同时提供三维造型中键旋转、仿真前处理右键旋转与组合键协同前处理风格）。旋转操作通过刚体枢轴四元数变换围绕 **模型旋转中心**（默认）、**自定义旋转中心**（工具栏点选、右键原位指定或双击表面原位设定，零像素跳屏）或 **视图旋转中心** 执行。交互模板、旋转中心、相机投影与主题尺寸统一持久化至 `Setting/Settings.ini`。 |
+| 点选和框选 | 默认迈曦风格下 `Ctrl + 左键单击` 为单选拾取（`Ctrl + Shift + 左键单击` 或开启连续累加选项为增选），`Ctrl + 右键单击` 为减选；`Shift + 左键拖框` 基于全视口 MRT 子拓扑 ID 帧缓存执行前景可见矩形框选，`Shift + 右键拖框` 为批量减选。状态栏实时显示活动视口的选择类型和数量。 |
 | 切换类型或映射 | 拾取类型限定允许命中的对象。类型改变时清空当前拾取，映射操作则从已有选集计算关联类型，例如将已选面转换为所属部件。 |
-| 确定原点 | `mPointPickerWidget` 缓存最近一次有效拾取的计算结果。执行该字段的**应用**后写入坐标。直接输入坐标时，按回车或结束编辑确认。 |
-| 确定方向 | `mDirectionSelectorWidget` 可读取几何特征方向，或以终点减起点得到向量。方向经归一化后用于轴向定义。 |
+| 确定原点 | 点拾取控件缓存最近一次有效拾取的几何图元与解算坐标，并在视口以 10 px 前景圆盘与三维关节/力元符号同屏显示语义作用点。直接输入坐标时，按回车或结束编辑确认。 |
+| 确定方向 | 方向拾取控件可读取几何特征方向，或以终点减起点得到向量。方向经归一化后用于轴向或力向定义。 |
+| 激活拾取与临时高亮切换 | `MxPickTargetHub` 统一维护面板内所有运动体（`MxMotionBodyPickerWidget` 及复选列表拾取器）、作用点（`MxPointPickerWidget`）、方向（`MxDirectionPickerWidget`）与几何拓扑（`MxTopoPickerWidget`）控件的高亮贡献者注册表：当前激活控件所绑定的构件或几何拓扑进入暖橙色拾取高亮通道（`selectedHits`，对半透明外壳自动限幅低不透明度叠色并叠加 `#FF8F0D` 包围盒）及亮蓝激活点（`activePickerPointWorld`）；同一面板内其余非激活控件自动降级至带角色语义色的临时高亮通道（其中非激活运动体启用 `tempPartAsWireBox` 退回红/蓝/青蓝 12 棱 `PartAABB` 线框包围盒，避免遮挡半透明箱体内部的铰点与关节符号）。用户在多个控件之间切换激活态时即时重算并互换高亮层级，面板销毁时幂等清理全部拾取与临时高亮。 |
 
 默认点计算器使用几何接口提供的代表坐标 `m_coor`。多个有效实体共同参与时，取其代表坐标的算术平均。方向计算使用边或面的有效 `m_dir`。例如，四槽轮算例中拨盘底部半径 100 mm 的完整圆边给出约 (0, 0, 0) mm 的铰点，上侧平端面给出 (0, 0, 1) 轴向。局部圆弧的代表坐标可能偏离圆心，圆柱侧面代表法向沿径向。核对孔轴时，应同时确认特征类别、几何位置及方向正负。[旋转副铰点与轴向示例](MxSim_Motion_操作手册.md#joint-pick-example)
 
@@ -208,7 +212,7 @@
 
 ### 7.1 求解输入与结果归属
 
-启动求解时，控制器确定活动模型及目标方案，同步界面数据，收集部件质量属性、关节标架、接触几何、柔性模型、载荷和回路拓扑，生成 `NativeMotionInput` 快照。后台求解线程使用该快照计算，通过进度与取消信号响应工作台。完成后按启动时保存的模型 ID 和方案 ID 写入结果。模型树中的动画与曲线入口随方案建立。有效结果由实际求解状态和输出帧确定。
+启动求解时，控制器确定活动模型及目标方案，同步界面数据，收集部件质量属性、关节标架、接触几何、柔性模型、载荷和回路拓扑，生成只读值快照并在独立后台工作线程（`MxAsyncTaskRunner` / `QThread`）中执行求解准备、多体动力学积分与柔性体动应力恢复预计算。主线程保持事件循环畅通，通过无边框进度弹窗（含实时计时与**中止**按钮）及底部状态栏常驻进度条同步反馈阶段百分比，并在后台计算期间隔离视口无按键悬停射线拾取以避免跨线程数据竞争。三维有限元网格剖分、三维几何布尔/圆角/倒角/抽壳/缝合/实体螺纹/特征历史树重算、动态表面间隙扫描、状态空间线性化与频响、参数化试验设计（DOE）/灵敏度/自动寻优、CAD 与结果归档读写以及动画视频编码均遵循同一后台工作线程与进度调度契约。完成后按启动时保存的方案 ID 在主线程原子提交结果并刷新模型树、曲线停靠窗与三维视口。
 
 初始装配可通过约束雅可比矩阵的秩、机构自由度和位置违约量检查。冗余约束数和可运动自由度应分别解释。例如，空间表示的平面四杆含三个活动刚体和四个旋转副，刚体共有 18 个速度自由度，旋转副名义提供 20 条约束。若当前构型的独立约束秩为 17，则有 1 个运动自由度、3 条冗余约束。奇异构型、附加驱动或不同连接定义会改变此结果。当方案选用**运动学分析**（`analysisType: "Kinematic"`）时，`NativeMotionKinematics` 对规定速度驱动执行辛普森精确积分更新位移槽位，在每个采样时刻采用带回溯线搜索的列均衡选主元 QR 最小范数牛顿迭代求解非线性位置约束 $\boldsymbol{\Phi}(\mathbf{q}_k,t_k)=\mathbf{0}$，随后求解一阶速度约束与二阶加速度逆动力学方程 $\boldsymbol{\Phi}_{\mathbf{q}}^{\mathsf{T}}\boldsymbol{\lambda}_k=\mathbf{F}_{\mathrm{ext}}-\mathbf{M}\ddot{\mathbf{q}}_k$，在含冗余约束的闭环机构上亦可无漂移求得精确运动量与所需驱动力/支反力。
 
@@ -318,7 +322,7 @@ EHA 和 EMA 均使用两端安装点或移动副、柱面副的平移轴传力�
 | 柔体局部变形 | 在柔性体浮动参考系中恢复节点弹性位移。仅当方案内各柔体均保存完整浮动位姿和相应节点结果时提供该选项。 |
 | 动态应力与应变（17 分量） | `FlexStressRecovery` 由四面体模态应变基 $\boldsymbol{\Phi}_{\varepsilon,k}$ 与本构矩阵 $\mathbf{D}$ 预计算节点体积加权模态应力基，按当前帧模态坐标 $\mathbf{q}(t)$ 实时叠加恢复 $\boldsymbol{\sigma}(\mathbf{x},t)=\sum_k \boldsymbol{\Phi}_{\sigma,k}(\mathbf{x})q_k(t)$，派生 Von Mises 等效应力、最大切应力 Tresca、主应力 $\sigma_1,\sigma_3$ 及各张量分量（MPa）。 |
 
-逐帧自适应色标按当前帧可见外表面材料节点的数值范围着色。孔心等辅助接口节点不参与外表面色标统计。全时程色标用于跨帧观察幅值变化。存在多个柔性体时，默认按全部柔体统一量程共用同一物理图例，也可切换为各柔体独立归一化或指定单一柔体范围。虚拟应变片（`getFlexStrainGaugeSeries`）支持自动扫描全场峰值热点节点或绑定指定网格节点，输出峰值、均值、交变半幅值与各阶模态动应力/应变能参与度。[动态应力云图与应变片](MxSim_Motion_操作手册.md#flex-stress-workflow)
+逐帧自适应色标按当前帧可见外表面材料节点的数值范围着色。孔心等辅助接口节点不参与外表面色标统计。取消逐帧自适应时，工作台按 `(flexIdx, contourQuantity)` 扫描并缓存全时程真实有符号标量极值 `[allTimeMin, allTimeMax]`，完整保留最小主应力 $\sigma_3$ 等拉压分量的负值压应力下限，实现跨帧等比例着色。存在多个柔性体时，默认按全部柔体统一量程共用同一物理图例，也可切换为各柔体独立归一化或指定单一柔体范围。关闭动画回放面板时，面板卸载回调幂等停止定时器、清空结果曲线联动时间游标并复位刚柔构件初始装配姿态。虚拟应变片（`getFlexStrainGaugeSeries`）支持自动扫描全场峰值热点节点或绑定指定网格节点，输出峰值、均值、交变半幅值与各阶模态动应力/应变能参与度。[动态应力云图与应变片](MxSim_Motion_操作手册.md#flex-stress-workflow)
 
 结果曲线面板（`mMotionCurvePanel`）默认以时间（s）为横坐标，也允许指定同方案内任意一条结果通道作为横轴变量，按时间顺序采样生成闭合载荷—行程（$F\text{-}s$）示功环等二维相图，并在导出 CSV 时以所选横轴通道作为首列对齐输出；同时集成后处理信号分析引擎（`MotionPostSignalAnalyzer`）与多模板签审报告生成器（`MotionReportBuilderDialog`），实时计算可见曲线的极值、均值、RMS 与峰峰值统计表，支持导入外部试验 CSV 数据插值对齐计算 RMSE 与相关系数 $R$，对瞬态非线性响应执行等步长重采样、Hann 窗相干补偿精确任意长度 FFT（Chirp-Z）与 IEC 61672-1 A 计权 1 m 半球声辐射模型评估振动级 dB / 声压级 dB(A)，并提供四套预设模板（标准多体仿真计算书、院所工程签审计算书、高管与评审简要汇报、English Engineering Report）、签审封面元数据、章节勾选与实时预览；除 `QPdfWriter` 与 `QTextDocument` 渲染多页矢量 `.pdf` 与自包含 `.html` 外，内置零外部依赖纯 C++ OpenXML Word（`.docx`）写入器（STORE 模式 ZIP + IEEE CRC32 + DrawingML PNG 嵌入），可在未安装 Office 的 Windows 7 SP1 / 10 / 11 环境中直接输出带高清三维视口与曲线插图的可编辑计算书。多媒体与图表输出模块（`MotionMediaExporter`）直接读取三维视口真实 OpenGL 帧缓冲（`QOpenGLWidget::grabFramebuffer()`）合成刚柔实体、动态云图、色标图例与时刻标签，支持 `1×～4×` 超清图像（`.png/.jpg/.bmp/.pdf`）导出，以及基于动态加载系统 H.264 编码接口（`.mp4`）、内置 12 位可变长 LZW 有序抖动编码（`.gif`）、标准未压缩 RIFF 视频流（`.avi`）与 `.png` 序列帧的多格式动画输出；结果曲线、多工况叠加对比图、频域强迫振动 Bode 图、模态能量分布图、干涉间隙双轴图及设计优化对比图均通过统一 `QPainter` 矢量绘图管线输出无损矢量 `.svg`、矢量 `.pdf` 与高分辨率 `.png`。结构载荷导出还需指定作用端、时刻及力矩参考点，导出 MxSim `.mx`、Nastran BDF、Abaqus INP 或 ANSYS CDB 时需提供结构目标节点编号。连杆特征工况筛选支持将所选构件在各极值危险时刻的多铰支反力同步转换至构件初始姿态，直接输出多 `*subcase`（开启 `inrel = -2` 自动惯性释放）的跨软件 `.mx` 静力输入卡片或 `.json` 交换文件。[载荷与数据导出](MxSim_Motion_操作手册.md#choose-export)
 
@@ -373,7 +377,7 @@ EHA 和 EMA 均使用两端安装点或移动副、柱面副的平移轴传力�
 
 窗口控件通过 `QWidget::grab()` 检查，三维视口使用 `QOpenGLWidget::grabFramebuffer()` 读取实际帧缓冲。整窗图可核对树、参数、状态栏与视口之间的对应关系，侧栏参数面板须满足窄停靠宽度（最小宽度提示不超过 250 px）无横向裁切。动画变化可检查两帧像素差，并通过同一时刻的节点或刚体数值确认运动的物理含义。手册中的软件界面图采用 2560 × 1600 像素。
 
-`--motion-self-test` 提供工作台、交互、物理算例和渲染自测，`--motion-swarm-smoke` 覆盖动态应力、干涉间隙、工作点线性化、多目标寻优及速度曲线接触冲击五大专项验收，`--motion-full-qa` 覆盖全模块回归。复核交付版本时应以该次运行输出的摘要、失败项及其工况为准。[自测与问题排查](MxSim_Motion_操作手册.md#manual-chapter-13)
+`--motion-self-test`、`--m5-motion-parity-smoke` 与 `--legacy-examples-smoke`（覆盖 78 个跨行业刚体、接触、刚柔、MNF、FMU 与机电液工程算例端到端回归）联合检验工作台交互、全量按钮悬停提示（Tooltip）覆盖率、物理算例精度与三维渲染表现。复核交付版本时应以该次运行输出的摘要、失败项及其工况为准。[自测与问题排查](MxSim_Motion_操作手册.md#manual-chapter-13)
 
 <a id="design-integration"></a>
 
@@ -382,13 +386,13 @@ EHA 和 EMA 均使用两端安装点或移动副、柱面副的平移轴传力�
 | 集成对象 | 接收端需要保持的约定 |
 | --- | --- |
 | 几何引擎 | 提供稳定的装配实例匹配信息、几何特征类别、代表点和方向、离散形状及质量属性。使用同一销孔或平面等特征核对位置、法向和坐标系。 |
-| 网格引擎 | 保留节点坐标、单元连通性、附着组和单位。检查四面体局部次序、退化单元、接口组归属及外表面朝向。 |
+| 网格引擎 | 保留节点坐标、单元连通性、附着组和单位。检查四面体局部次序、退化单元、接口组归属及外表面朝向。自动柔性体现场剖分时自动控制模态自由网格节点预算、执行保体积与保正雅可比短边简化并锁定三维面共享连通域，确保固定界面模态广义特征值快速高精度收敛。 |
 | 模态数据接口 | 核对模态和惯量数据、参考位姿、接口节点及自由度。更换来源后，用一致边界下的固有频率、振型和瞬态节点位移复核。 |
 | 模型或面板扩展 | 新对象应建立稳定的类别和 ID 关联，定义单位和持久化字段，完成复制、删除、导入、保存重开与结果通道的处理。 |
 | 求解与结果接口 | 求解输入标明模型、方案、物理量及单位。返回结果应保留时间轴、对象标识、参考系和作用端，供曲线、动画及载荷映射共用。 |
 | 开放 JSON Schema 与模板接口 | `docs/examples/json_templates/motion-model.schema.json`（Draft-07）与 `validate_motion_json.py` 定义面向外部程序化建模的完整 `formatVersion: 1` 契约，覆盖全部 30+ 实体集合、非线性曲线本构、刚柔/机电液配置及 `xAxisCurveRequestId`、`clearanceInspection`、`designOptimization` 扩展块。导入链路安全忽略 `$schema`/`description` 等元数据，支持 `bodies` 仅凭 `geoEntityNames` 绑定几何、`drives` 省略 `driveType` 自动按 `JointDrive` 关联目标副、力元曲线兼容 `{x,y,z}` 与数组向量两种形式，并在导出时实时刷新 `geometryExchange.parts`/`bindings`。软件通过 `MotionJsonTemplateExporter` 提供一键导出模板与 Schema 的界面入口。[运动数据开放 JSON 接口](MxSim_Motion_操作手册.md#json-open-interface) |
 | Python 3.7 命令流与无界面批算接口 | `MotionPythonBridge` 通过 `MxExt_Motion.dll` 导出的 C ABI 接口 `mxMotionPyInvoke` / `mxMotionPyFree` 采用 UTF-8 JSON-RPC 协议与内嵌 Python 3.7（`bin/python`，含 `numpy`）通过 `ctypes` 解耦通信，无 CPython 版本 ABI 绑定；启动时自动加载 `bin/py/mxmotion.py`（并内置 Qt 资源兜底），向脚本控制台与命令行暴露模型读写、实体增删改查、工况克隆、同步求解、通道统计读取及 CSV/`.mxmres`/载荷/报告导出能力。命令行侧提供 `--motion-solve`（无界面批量求解并输出结构化 JSON 摘要、CSV 与 `.mxmres`）与 `--motion-run-py`（无界面执行内嵌 Python 3.7 命令流）。发布包在 `bin/python/` 下同步配备 Windows 7 SP1 App-Local UCRT（`10.0.10240.16384`）与匹配版本的 `vcruntime140*.dll`，确保进程内嵌与独立命令行模式均可免配置跨 Windows 7 SP1 / Windows 10 / Windows 11 运行。[自动化脚本与 Python 定制开发](MxSim_Motion_操作手册.md#ch15-script-automation) |
 | 现代弹窗样式与主题联动 | `MotionFloatingTheme` 为多模板报告生成器、大模型配置等独立对话框提供浅/深色自适应的 `mxSelfStyled` 现代卡片样式（主窗口默认保持原生工作区外观），不改动宿主窗口框架且跨 Windows 7 SP1 / 10 / 11 一致渲染。 |
-| 「小迈」多体 AI 工程智能体 | 由 `MotionXiaoMaiAssistant`（6 关节透明浮空角色与可伸缩对话抽屉）、`MotionXiaoMaiController`（14 项多体确定性工具调度器与模型快照撤销栈）、`MotionLlmClient`（基于 Windows 原生 `WINHTTP.dll` 的流式 SSE OpenAI 兼容与本地推理客户端，兼容 Windows 7 SP1～11）及 `MotionLlmConfigDialog` 组成。工具层复用 `MotionPythonBridge` 与 `MotionPanelHub` 实现体检、调参、求解、结果通道解读、Python 批算与三维视口实体联动，所有模型改写操作均保留修改前 JSON 文档快照以支持一键撤销。[小迈 AI 工程助手](MxSim_Motion_操作手册.md#ch15-script-automation) |
+| 「小迈」多体 AI 工程智能体 | 由 `MxXiaoMaiWorkbench`、`MxXiaoMaiChatPanel`（支持右侧停靠副驾驶窗与 6 关节悬浮伴侣双模式、28 px 会话与模型配置快切顶栏及可折叠历史会话抽屉）、`MxXiaoMaiToolEngine`（54 项跨几何/草图/网格/多体确定性工具调度器与分层快照撤销栈）、`MxXiaoMaiLlmClient` / `LlmConfigStore`（基于 Windows 原生 `WINHTTP.dll` 的流式 SSE 客户端，支持 `LlmProfileRegistry` 多配置档 `llm_profiles.json` 原子持久化、旧版 `llm_config.json` 自动迁移及 `forceOfflineEngine` 纯本地离线确定性模式）、`MxXiaoMaiConfigDialog`（主从双栏多配置档管理器）及 `MxXiaoMaiSessionStore`（`sessions/sessions_index.json` 与 `<sessionId>.json` 多会话历史自动持久化、首句自动摘要命名、关键字搜索、置顶重命名及 `.md`/`.json` 导出）组成，跨 Windows 7 SP1～11 一致运行。[小迈 AI 工程助手](MxSim_Motion_操作手册.md#ch15-script-automation) |
 
 跨系统交换优先采用运动 JSON、配套几何和模态资源。工程文件包含宿主的模型及会话信息。其兼容范围取决于宿主工程协议、几何数据和可加载的扩展数据格式。更换引擎时，应以可识别的几何特征、接口位置及物理结果核验模型等价性。

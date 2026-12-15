@@ -12,6 +12,11 @@ if(NOT EXISTS "${BX_DIR}/src/amalgamated.cpp" OR NOT EXISTS "${BGFX_DIR}/src/ama
     message(FATAL_ERROR "Missing bx/bimg/bgfx sources under ${MX_BGFX_SDK_DIR}")
 endif()
 
+if(WIN32)
+    include("${CMAKE_CURRENT_LIST_DIR}/PatchBgfxWin7Compat.cmake")
+    mx_ensure_bgfx_win7_compat("${BX_DIR}" "${BGFX_DIR}")
+endif()
+
 set(MX_BGFX_COMMON_DEFS
     __STDC_LIMIT_MACROS
     __STDC_FORMAT_MACROS
@@ -65,21 +70,35 @@ target_include_directories(bgfx
     PRIVATE "${BGFX_DIR}/3rdparty"
             "${BGFX_DIR}/3rdparty/khronos"
 )
-target_compile_definitions(bgfx
-    PRIVATE
-        BGFX_CONFIG_RENDERER_DIRECT3D11=1
-        BGFX_CONFIG_RENDERER_DIRECT3D12=0
-        BGFX_CONFIG_RENDERER_OPENGL=0
-        BGFX_CONFIG_RENDERER_VULKAN=0
-        BGFX_CONFIG_RENDERER_WEBGPU=0
-        BGFX_CONFIG_MULTITHREADED=0
-)
-target_link_libraries(bgfx PUBLIC bx bimg)
 if(WIN32)
+    target_compile_definitions(bgfx
+        PRIVATE
+            BGFX_CONFIG_RENDERER_DIRECT3D11=1
+            BGFX_CONFIG_RENDERER_DIRECT3D12=0
+            BGFX_CONFIG_RENDERER_OPENGL=0
+            BGFX_CONFIG_RENDERER_VULKAN=0
+            BGFX_CONFIG_RENDERER_WEBGPU=0
+            BGFX_CONFIG_MULTITHREADED=0
+    )
     target_link_libraries(bgfx PUBLIC gdi32 psapi user32 ole32 uuid d3d11 dxgi)
+else()
+    # 国产 Linux 桌面 (银河麒麟 / 统信 UOS / 中科方德 / openEuler)：启用 OpenGL 3.3 Core 硬件驱动 + Mesa llvmpipe 软光栅双模渲染
+    target_compile_definitions(bgfx
+        PRIVATE
+            BGFX_CONFIG_RENDERER_DIRECT3D11=0
+            BGFX_CONFIG_RENDERER_DIRECT3D12=0
+            BGFX_CONFIG_RENDERER_OPENGL=33
+            BGFX_CONFIG_RENDERER_VULKAN=0
+            BGFX_CONFIG_RENDERER_WEBGPU=0
+            BGFX_CONFIG_MULTITHREADED=0
+    )
+    target_link_libraries(bgfx PUBLIC GL X11 dl pthread rt)
 endif()
+target_link_libraries(bgfx PUBLIC bx bimg)
 if(MSVC)
     target_compile_options(bgfx PRIVATE /bigobj /W0)
+else()
+    target_compile_options(bgfx PRIVATE -w)
 endif()
 
 # Expose clean C/C++17-compatible public header target so Qt MOC / OCCT targets
@@ -111,30 +130,43 @@ target_include_directories(mx_shaderc PRIVATE
     "${BGFX_DIR}/src"
     "${BX_DIR}/3rdparty"
 )
-target_compile_definitions(mx_shaderc PRIVATE
-    SHADERC_CONFIG_HAS_D3DCOMPILER=1
-    SHADERC_CONFIG_HAS_DXC=0
-    SHADERC_CONFIG_HAS_GLSLANG=0
-    SHADERC_CONFIG_HAS_TINT=0
-)
-target_link_libraries(mx_shaderc PRIVATE bx psapi d3dcompiler)
+if(WIN32)
+    target_compile_definitions(mx_shaderc PRIVATE
+        SHADERC_CONFIG_HAS_D3DCOMPILER=1
+        SHADERC_CONFIG_HAS_DXC=0
+        SHADERC_CONFIG_HAS_GLSLANG=0
+        SHADERC_CONFIG_HAS_TINT=0
+    )
+    target_link_libraries(mx_shaderc PRIVATE bx psapi d3dcompiler)
+else()
+    target_compile_definitions(mx_shaderc PRIVATE
+        SHADERC_CONFIG_HAS_D3DCOMPILER=0
+        SHADERC_CONFIG_HAS_DXC=0
+        SHADERC_CONFIG_HAS_GLSLANG=0
+        SHADERC_CONFIG_HAS_TINT=0
+    )
+    target_link_libraries(mx_shaderc PRIVATE bx dl pthread)
+endif()
 if(MSVC)
     target_compile_options(mx_shaderc PRIVATE /W0)
+else()
+    target_compile_options(mx_shaderc PRIVATE -w)
 endif()
 
 # ------------------------------------------------------------------------------
-# Helper: compile bgfx .sc shader -> embedded C header (.bin.h) for D3D11 SM 5.0
+# Helper: compile bgfx .sc shader -> embedded C header (.bin.h)
+# Windows: D3D11 SM 5.0; Domestic Linux: GLSL 150 (OpenGL 3.2+ Core / Mesa)
 # ------------------------------------------------------------------------------
 function(mx_compile_bgfx_shader)
     cmake_parse_arguments(SH "" "TYPE;INPUT;VARYING;ARRAY_NAME;OUTPUT" "" ${ARGN})
     get_filename_component(_out_dir "${SH_OUTPUT}" DIRECTORY)
     file(MAKE_DIRECTORY "${_out_dir}")
-    if(SH_TYPE STREQUAL "v")
-        set(_profile "s_5_0")
-    elseif(SH_TYPE STREQUAL "f")
+    if(WIN32)
+        set(_platform "windows")
         set(_profile "s_5_0")
     else()
-        set(_profile "s_5_0")
+        set(_platform "linux")
+        set(_profile "150")
     endif()
     add_custom_command(
         OUTPUT "${SH_OUTPUT}"
@@ -142,14 +174,14 @@ function(mx_compile_bgfx_shader)
             -f "${SH_INPUT}"
             -o "${SH_OUTPUT}"
             --type ${SH_TYPE}
-            --platform windows
+            --platform ${_platform}
             -p ${_profile}
             -O 3
             --varyingdef "${SH_VARYING}"
             --bin2c "${SH_ARRAY_NAME}"
             -i "${BGFX_DIR}/src"
         DEPENDS mx_shaderc "${SH_INPUT}" "${SH_VARYING}"
-        COMMENT "Compiling bgfx D3D11 shader ${SH_ARRAY_NAME} -> ${SH_OUTPUT}"
+        COMMENT "Compiling bgfx ${_platform} (${_profile}) shader ${SH_ARRAY_NAME} -> ${SH_OUTPUT}"
         VERBATIM
     )
 endfunction()

@@ -1,6 +1,5 @@
 #include "MeshKernel/MxMeshEngine.h"
-
-#include <robustPredicates.h>
+#include "MeshKernel/MxExactPredicates.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -47,7 +46,7 @@ namespace MxMesh
 {
     QString MeshQualityReport::summaryLine() const
     {
-        return QStringLiteral("节点=%1 | 面单元(Tri=%2, Quad=%3) | 体单元(Tet=%4) | RBE=%5 | 水密自由边=%6 | 反转单元=%7 | 均值比 η(avg=%8, min=%9) | 最小二面角=%10° | RCM带宽 %11->%12 | %13 ms")
+        return QStringLiteral("节点 %1 | 面单元 Tri %2 · Quad %3 | 体单元 Tet %4 | RBE %5 | 水密自由边 %6 | 反转单元 %7 | 均值比 avg %8 · min %9 | 最小二面角 %10° | RCM带宽 %11 -> %12 | %13 ms")
             .arg(nodeCount)
             .arg(triCount)
             .arg(quadCount)
@@ -338,7 +337,7 @@ namespace MxMesh
                 m_localFaces = cfg.localFaceSizesMm;
                 m_localEdges = cfg.localEdgeSizesMm;
 
-                const double halfAngleRad = std::clamp(cfg.curvatureAngleDeg, 5.0, 45.0) * 0.5 * (kPi / 180.0);
+                const double halfAngleRad = std::clamp(cfg.curvatureAngleDeg, 5.0, 65.0) * 0.5 * (kPi / 180.0);
                 const double chordFactor  = 2.0 * std::sin(halfAngleRad);
 
                 m_faceCurvSize.assign(proto.faceMeta.size(), m_maxSize);
@@ -1080,7 +1079,7 @@ namespace MxMesh
                 return -1;
             }
 
-            robustPredicates::Predicates m_pred;
+            MxMesh::ExactPredicates m_pred;
             double m_rhSign = -1.0;
             double m_inSphereSign = 1.0;
             std::vector<std::array<double, 3>> m_pts;
@@ -1283,8 +1282,9 @@ namespace MxMesh
         TopExp::MapShapes(localShape, TopAbs_FACE,   fMap);
 
         const BackgroundSizingField sizing(proto, config);
-        const double initDefl = std::clamp(sizing.minSize() * 0.26, 0.12, 1.20);
-        const double initAng  = std::clamp(config.curvatureAngleDeg * 1.15, 14.0, 36.0) * (kPi / 180.0);
+        const double maxInitDefl = std::max(1.20, sizing.minSize() * 0.45);
+        const double initDefl = std::clamp(sizing.minSize() * 0.26, 0.12, maxInitDefl);
+        const double initAng  = std::clamp(config.curvatureAngleDeg * 1.15, 14.0, 68.0) * (kPi / 180.0);
 
         try
         {
@@ -1514,7 +1514,8 @@ namespace MxMesh
                         continue;
                     const QVector3D uOrig1 = nOrig1.normalized();
                     const QVector3D uOrig2 = nOrig2.normalized();
-                    if (QVector3D::dotProduct(uOrig1, uOrig2) < 0.94f) // 曲面折角 > ~20° 时禁止翻边保特征脊线
+                    // 已确认 tA 与 tB 同属一个解析 B-Rep 曲面且不跨任何特征边，放宽至 ~38° 允许圆柱/圆角面正常执行 Delaunay 翻边消除锯齿斜梯
+                    if (QVector3D::dotProduct(uOrig1, uOrig2) < 0.78f)
                         continue;
 
                     // 翻转后两个新三角形：(c, a, d) 与 (c, d, b)
@@ -1613,14 +1614,26 @@ namespace MxMesh
             if (workTris.size() > 32000)
                 break;
 
-            // 收集所有超长无向边及其所属几何面
-            std::unordered_map<uint64_t, uint32_t> edgeOwnerFace;
+            // 收集所有超长无向边及其两侧所属几何面（共享特征边同时兼顾两侧面最小目标尺寸，确保孔口与端面环形过渡对称均匀）
+            struct SharedEdgeFaces
+            {
+                uint32_t faceA = 0;
+                uint32_t faceB = 0;
+            };
+            std::unordered_map<uint64_t, SharedEdgeFaces> edgeOwnerFace;
             edgeOwnerFace.reserve(workTris.size() * 2);
+            auto recordEdgeFace = [&](uint32_t u, uint32_t v, uint32_t fid) {
+                auto& slot = edgeOwnerFace[edgeKey(u, v)];
+                if (slot.faceA == 0)
+                    slot.faceA = fid;
+                else if (slot.faceB == 0 && slot.faceA != fid)
+                    slot.faceB = fid;
+            };
             for (const auto& t : workTris)
             {
-                edgeOwnerFace.emplace(edgeKey(t[0], t[1]), t[3]);
-                edgeOwnerFace.emplace(edgeKey(t[1], t[2]), t[3]);
-                edgeOwnerFace.emplace(edgeKey(t[2], t[0]), t[3]);
+                recordEdgeFace(t[0], t[1], t[3]);
+                recordEdgeFace(t[1], t[2], t[3]);
+                recordEdgeFace(t[2], t[0], t[3]);
             }
 
             std::unordered_map<uint64_t, uint32_t> splitMidNode;
@@ -1632,7 +1645,9 @@ namespace MxMesh
                 const double len = (nodes[v].pos - nodes[u].pos).length();
                 auto itFeat = featureEdgeMap.find(kv.first);
                 const uint32_t eid = (itFeat != featureEdgeMap.end()) ? itFeat->second : 0;
-                const double targetH = sizing.eval(mid, kv.second, eid);
+                double targetH = sizing.eval(mid, kv.second.faceA, eid);
+                if (kv.second.faceB > 0)
+                    targetH = std::min(targetH, sizing.eval(mid, kv.second.faceB, eid));
 
                 if (len > targetH * 1.34)
                 {
@@ -1646,9 +1661,9 @@ namespace MxMesh
                     }
                     else
                     {
-                        mn.pos       = projectPointToOcctFace(mid, fMap, kv.second);
+                        mn.pos       = projectPointToOcctFace(mid, fMap, kv.second.faceA);
                         mn.topoDim   = 2;
-                        mn.topoSubId = kv.second;
+                        mn.topoSubId = kv.second.faceA;
                     }
                     const uint32_t midIdx = static_cast<uint32_t>(nodes.size());
                     nodes.push_back(mn);
@@ -1781,6 +1796,11 @@ namespace MxMesh
 
             for (int iz = 0; iz <= nz; ++iz)
             {
+                if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                {
+                    outError = QStringLiteral("网格剖分已由用户中止");
+                    return false;
+                }
                 const float z0 = meshBounds.minPt.z() + float(iz * baseStep);
                 for (int iy = 0; iy <= ny; ++iy)
                 {
@@ -1882,8 +1902,14 @@ namespace MxMesh
             std::vector<int> dtVertToMeshNode;
             dtVertToMeshNode.resize(4, -1); // 0..3 为超级四面体顶点
 
+            std::size_t dtInsertCounter = 0;
             for (uint32_t meshNodeIdx : insertOrder)
             {
+                if ((++dtInsertCounter & 63u) == 0u && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                {
+                    outError = QStringLiteral("网格剖分已由用户中止");
+                    return false;
+                }
                 const int dtIdx = dt.insertPoint(nodes[meshNodeIdx].pos);
                 if (dtIdx >= static_cast<int>(dtVertToMeshNode.size()))
                     dtVertToMeshNode.resize(static_cast<std::size_t>(dtIdx + 1), -1);
@@ -1902,8 +1928,14 @@ namespace MxMesh
             }
 
             uint32_t nextTetId = 1;
+            std::size_t dtCellCounter = 0;
             for (const auto& cell : dt.cells())
             {
+                if ((++dtCellCounter & 255u) == 0u && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                {
+                    outError = QStringLiteral("网格剖分已由用户中止");
+                    return false;
+                }
                 if (!cell.alive)
                     continue;
                 if (cell.v[0] < 4 || cell.v[1] < 4 || cell.v[2] < 4 || cell.v[3] < 4)
@@ -1942,8 +1974,16 @@ namespace MxMesh
                                 const QVector3D eMid = (nodes[tv[i]].pos + nodes[tv[j]].pos) * 0.5f;
                                 if (!insideClassifier.isStrictlyInside(eMid))
                                 {
-                                    bridgesConcaveVoid = true;
-                                    break;
+                                    const float edgeLen = (nodes[tv[i]].pos - nodes[tv[j]].pos).length();
+                                    const float surfTol = std::max(edgeLen * 0.015f, 1.0e-3f);
+                                    const bool liesOnPlanarBoundary =
+                                        (insideClassifier.minDistanceToSurfaceSq(eMid, surfTol * 2.0f) <= surfTol * surfTol) &&
+                                        insideClassifier.isStrictlyInside(eMid + (centroid - eMid) * 0.04f);
+                                    if (!liesOnPlanarBoundary)
+                                    {
+                                        bridgesConcaveVoid = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -2060,6 +2100,12 @@ namespace MxMesh
 
         outMesh.nodes = std::move(nodes);
 
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+        {
+            outError = QStringLiteral("网格剖分已由用户中止");
+            return false;
+        }
+
         // 7. 三维内部顶点质量门控松弛优化（消除低均值比四面体）
         if (!outMesh.tets.empty())
             autoFixPoorElements(outMesh, 0.35);
@@ -2067,6 +2113,11 @@ namespace MxMesh
         // 8. 二阶曲边升阶 (Tet4 -> Tet10 / Tri3 -> Tri6 / Quad4 -> Quad8) + 真实几何曲面投影 + 正雅可比自动解缠！
         if (config.elementOrder == MeshElementOrder::QuadraticSecondOrder)
         {
+            if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+            {
+                outError = QStringLiteral("网格剖分已由用户中止");
+                return false;
+            }
             struct MidEdgeInfo
             {
                 uint32_t midNodeId = 0; // 1-based
@@ -2154,8 +2205,14 @@ namespace MxMesh
                 q.nodes[7] = getOrCreateMidNode(q.nodes[3], q.nodes[0]);
             }
 
+            std::size_t tetProjCounter = 0;
             for (auto& tet : outMesh.tets)
             {
+                if ((++tetProjCounter & 127u) == 0u && cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                {
+                    outError = QStringLiteral("网格剖分已由用户中止");
+                    return false;
+                }
                 tet.nodes[4] = getOrCreateMidNode(tet.nodes[0], tet.nodes[1]); // 0-1
                 tet.nodes[5] = getOrCreateMidNode(tet.nodes[1], tet.nodes[2]); // 1-2
                 tet.nodes[6] = getOrCreateMidNode(tet.nodes[2], tet.nodes[0]); // 2-0
@@ -2256,7 +2313,10 @@ namespace MxMesh
             futures.push_back(std::async(std::launch::async, [protoPtr, config, cancelFlag]() -> TaskResult {
                 TaskResult res;
                 res.protoId = protoPtr->protoId;
-                res.ok = generatePrototypeMesh(*protoPtr, config, res.mesh, res.err, cancelFlag);
+                MeshSizingConfig localCfg = config;
+                if (localCfg.autoScalePerPrototype)
+                    recommendPartSizing(*protoPtr, localCfg.globalMaxSizeMm, localCfg.globalMinSizeMm);
+                res.ok = generatePrototypeMesh(*protoPtr, localCfg, res.mesh, res.err, cancelFlag);
                 return res;
             }));
         }
@@ -2690,6 +2750,37 @@ namespace MxMesh
         return true;
     }
 
+    void MxMeshEngine::recommendPartSizing(const MxGeo::PartPrototype& proto,
+                                           double& outMaxSizeMm,
+                                           double& outMinSizeMm)
+    {
+        const double diag = proto.localBounds.isValid()
+            ? std::max(5.0, static_cast<double>(proto.localBounds.diagonal()))
+            : 65.0;
+        const double rawMax = std::clamp(diag * 0.095, 1.6, 34.0);
+        const double rawMin = std::clamp(rawMax * 0.46, 1.10, rawMax);
+        outMaxSizeMm = std::round(rawMax * 100.0) / 100.0;
+        outMinSizeMm = std::round(rawMin * 100.0) / 100.0;
+    }
+
+    QColor MxMeshEngine::normalizeCaeMeshPartColor(const QColor& rawPartColor)
+    {
+        qreal h = 0.0, s = 0.0, l = 0.5, a = 1.0;
+        rawPartColor.getHslF(&h, &s, &l, &a);
+        if (h < 0.0 || s < 0.04)
+        {
+            h = 0.59;
+            s = 0.18;
+            l = std::clamp(l * 0.48 + 0.38, 0.60, 0.76);
+        }
+        else
+        {
+            s = std::clamp(s * 0.80 + 0.08, 0.20, 0.54);
+            l = std::clamp(l * 0.48 + 0.36, 0.58, 0.76);
+        }
+        return QColor::fromHslF(h, s, l, a);
+    }
+
     QColor MxMeshEngine::qualityToColormap(double quality01)
     {
         const double q = std::clamp(quality01, 0.0, 1.0);
@@ -2716,7 +2807,9 @@ namespace MxMesh
                                                    const QVector3D& sectionNormal,
                                                    float sectionOffset,
                                                    std::vector<MxGeo::RenderSolidVertex>& outSolidTris,
-                                                   std::vector<MxGeo::RenderEdgeVertex>& outWireLines)
+                                                   std::vector<MxGeo::RenderEdgeVertex>& outWireLines,
+                                                   float elementShrinkFactor,
+                                                   std::vector<uint32_t>* outTriGeomFaceIds)
     {
         if (mesh.isEmpty())
             return;
@@ -2726,33 +2819,60 @@ namespace MxMesh
         for (std::size_t i = 0; i < N; ++i)
             worldPts[i] = worldTransform.map(mesh.nodes[i].pos);
 
+        const float shrink = std::clamp(elementShrinkFactor, 0.55f, 1.0f);
+        const bool isShrunk = (shrink < 0.999f);
         const QVector3D secN = sectionNormal.normalized();
-        const uint32_t wireDark    = packAbgr(QColor(38, 52, 70), 104);
-        const uint32_t wireCutDark = packAbgr(QColor(30, 44, 62), 136);
+        const QColor caePartCol = qualityColorMode ? basePartColor : normalizeCaeMeshPartColor(basePartColor);
+        const QColor caeInnerCutCol = qualityColorMode
+            ? basePartColor
+            : QColor(
+                static_cast<int>(std::lround(caePartCol.red()   * 0.42 + 224.0 * 0.58)),
+                static_cast<int>(std::lround(caePartCol.green() * 0.42 + 195.0 * 0.58)),
+                static_cast<int>(std::lround(caePartCol.blue()  * 0.42 + 146.0 * 0.58)));
 
-        auto pushTri = [&](const QVector3D& a, const QVector3D& b, const QVector3D& c, uint32_t col) {
-            const QVector3D n = QVector3D::crossProduct(b - a, c - a).normalized();
-            outSolidTris.push_back({a.x(), a.y(), a.z(), n.x(), n.y(), n.z(), col, 0.0f, 0.0f});
-            outSolidTris.push_back({b.x(), b.y(), b.z(), n.x(), n.y(), n.z(), col, 0.0f, 0.0f});
-            outSolidTris.push_back({c.x(), c.y(), c.z(), n.x(), n.y(), n.z(), col, 0.0f, 0.0f});
+        // 收集所有 B-Rep 1D 拓扑特征边（含二阶边分段），用于着色器第 2 级高对比特征轮廓线凸显
+        std::unordered_set<uint64_t> featureEdgeSet;
+        featureEdgeSet.reserve(mesh.bars.size() * 3 + 64);
+        for (const auto& b : mesh.bars)
+        {
+            if (b.nodes[0] > 0 && b.nodes[1] > 0)
+                featureEdgeSet.insert(edgeKey(b.nodes[0], b.nodes[1]));
+            if (b.nodes[2] > 0)
+            {
+                featureEdgeSet.insert(edgeKey(b.nodes[0], b.nodes[2]));
+                featureEdgeSet.insert(edgeKey(b.nodes[2], b.nodes[1]));
+            }
+        }
+
+        // 发射带重心坐标 (b0,b1) 与三级边类型掩码 (0=隐藏子剖分对角线, 1=平滑内部单元边, 2=几何特征/折痕棱边, 3=开放壳自由边) 的三角面
+        // 约定：sEdge12 对应 V0 对边 (V1-V2, b0=0)，sEdge20 对应 V1 对边 (V2-V0, b1=0)，sEdge01 对应 V2 对边 (V0-V1, b2=0)
+        auto emitFemTri = [&](const QVector3D& p0, const QVector3D& n0, uint32_t c0,
+                              const QVector3D& p1, const QVector3D& n1, uint32_t c1,
+                              const QVector3D& p2, const QVector3D& n2, uint32_t c2,
+                              uint32_t sEdge12, uint32_t sEdge20, uint32_t sEdge01,
+                              uint32_t geomFaceId) {
+            const uint32_t mask = (sEdge12 & 3u) + ((sEdge20 & 3u) << 2) + ((sEdge01 & 3u) << 4);
+            const float mBase = static_cast<float>(mask) * 4.0f;
+            outSolidTris.push_back({p0.x(), p0.y(), p0.z(), n0.x(), n0.y(), n0.z(), c0, mBase + 1.0f, 0.0f});
+            outSolidTris.push_back({p1.x(), p1.y(), p1.z(), n1.x(), n1.y(), n1.z(), c1, mBase + 0.0f, 1.0f});
+            outSolidTris.push_back({p2.x(), p2.y(), p2.z(), n2.x(), n2.y(), n2.z(), c2, mBase + 0.0f, 0.0f});
+            if (outTriGeomFaceIds)
+                outTriGeomFaceIds->push_back(geomFaceId);
         };
 
-        std::unordered_set<uint64_t> emittedEdges;
-        emittedEdges.reserve(mesh.tris.size() * 3 + 1024);
-        auto pushUniqueEdge = [&](uint32_t i1, uint32_t i2, uint32_t col) {
-            const uint64_t k = edgeKey(i1, i2);
-            if (!emittedEdges.insert(k).second)
-                return;
-            const QVector3D& a = worldPts[i1 - 1];
-            const QVector3D& b = worldPts[i2 - 1];
-            const float len = (b - a).length();
-            outWireLines.push_back({a.x(), a.y(), a.z(), col, 0.0f, 0.0f});
-            outWireLines.push_back({b.x(), b.y(), b.z(), col, len,  0.0f});
-        };
-
-        // 若当前含三维四面体网格且处于实时剖切模式 -> 生成 Crinkle Slice 锯齿整单元剖断面（直接显露内部 3D 四面体晶格！）
+        // 若当前含三维四面体网格且处于实时剖切模式 -> 生成 Crinkle Slice 锯齿整单元剖断面（内外表面自动区分着色与法向！）
         if (sectionEnabled && !mesh.tets.empty())
         {
+            std::unordered_map<TriFaceKey, uint32_t, TriFaceKeyHash> origSkinFaces;
+            origSkinFaces.reserve(mesh.tris.size() + mesh.quads.size() * 2 + 16);
+            for (const auto& t : mesh.tris)
+                origSkinFaces.emplace(makeSortedFaceKey(int(t.nodes[0]), int(t.nodes[1]), int(t.nodes[2])), t.geomFaceId);
+            for (const auto& q : mesh.quads)
+            {
+                origSkinFaces.emplace(makeSortedFaceKey(int(q.nodes[0]), int(q.nodes[1]), int(q.nodes[2])), q.geomFaceId);
+                origSkinFaces.emplace(makeSortedFaceKey(int(q.nodes[0]), int(q.nodes[2]), int(q.nodes[3])), q.geomFaceId);
+            }
+
             const std::size_t numTets = mesh.tets.size();
             std::vector<uint8_t> tetKept(numTets, 0);
             for (std::size_t ti = 0; ti < numTets; ++ti)
@@ -2764,7 +2884,6 @@ namespace MxMesh
                     tetKept[ti] = 1;
             }
 
-            // 仅输出保留体集合的外边界面（既包含未被裁掉的外表面，也包含剖断面露出的内部四面体棱锥面！）
             struct ExposedFace
             {
                 uint32_t a, b, c;
@@ -2774,7 +2893,8 @@ namespace MxMesh
             std::unordered_map<TriFaceKey, ExposedFace, TriFaceKeyHash> faceCounter;
             faceCounter.reserve(numTets * 2);
 
-            static constexpr int kFaces[4][3] = {{1, 3, 2}, {0, 2, 3}, {0, 3, 1}, {0, 1, 2}};
+            // 右手正体积四面体的 4 个严格朝外边界面
+            static constexpr int kFaces[4][3] = {{0, 2, 1}, {0, 1, 3}, {1, 2, 3}, {2, 0, 3}};
             for (std::size_t ti = 0; ti < numTets; ++ti)
             {
                 if (!tetKept[ti])
@@ -2794,21 +2914,158 @@ namespace MxMesh
                 }
             }
 
+            struct CutTriItem
+            {
+                uint32_t a, b, c;
+                uint32_t geomFaceId; // >0 为原始外皮面，0 为剖切新露出的内部三维四面体晶格面
+                double quality;
+                QVector3D faceN;
+            };
+            std::vector<CutTriItem> cutTris;
+            cutTris.reserve(faceCounter.size() / 3 + 32);
+
+            struct CutEdgeMeta
+            {
+                uint8_t count = 0;
+                uint32_t firstFaceId = 0;
+                bool hasSkin = false;
+                bool hasCut  = false;
+                bool isCrease = false;
+                QVector3D firstN;
+            };
+            std::unordered_map<uint64_t, CutEdgeMeta> cutEdges;
+            std::unordered_map<uint64_t, QVector3D> skinSmoothN;
+
             for (const auto& kv : faceCounter)
             {
-                if (kv.second.count != 1) // 内部共面抵消，仅渲染外露表面与锯齿剖面！
+                if (kv.second.count != 1)
                     continue;
                 const ExposedFace& ef = kv.second;
-                const QColor fCol = qualityColorMode ? qualityToColormap(ef.quality) : basePartColor;
-                pushTri(worldPts[ef.a - 1], worldPts[ef.b - 1], worldPts[ef.c - 1], packAbgr(fCol, 255));
-                pushUniqueEdge(ef.a, ef.b, wireCutDark);
-                pushUniqueEdge(ef.b, ef.c, wireCutDark);
-                pushUniqueEdge(ef.c, ef.a, wireCutDark);
+                const QVector3D& pa = worldPts[ef.a - 1];
+                const QVector3D& pb = worldPts[ef.b - 1];
+                const QVector3D& pc = worldPts[ef.c - 1];
+                QVector3D fn = QVector3D::crossProduct(pb - pa, pc - pa);
+                if (fn.lengthSquared() <= 1.0e-12f)
+                    continue;
+                auto itSkin = origSkinFaces.find(kv.first);
+                const uint32_t gfid = (itSkin != origSkinFaces.end()) ? itSkin->second : 0u;
+                if (gfid > 0)
+                {
+                    skinSmoothN[(uint64_t(gfid) << 32) | ef.a] += fn;
+                    skinSmoothN[(uint64_t(gfid) << 32) | ef.b] += fn;
+                    skinSmoothN[(uint64_t(gfid) << 32) | ef.c] += fn;
+                }
+                const QVector3D unitN = fn.normalized();
+                cutTris.push_back({ef.a, ef.b, ef.c, gfid, ef.quality, unitN});
+
+                const uint32_t ePairs[3][2] = {{ef.a, ef.b}, {ef.b, ef.c}, {ef.c, ef.a}};
+                for (const auto& ep : ePairs)
+                {
+                    auto& em = cutEdges[edgeKey(ep[0], ep[1])];
+                    if (em.count == 0)
+                    {
+                        em.firstFaceId = gfid;
+                        em.firstN = unitN;
+                    }
+                    else if ((gfid > 0 && em.firstFaceId != gfid) ||
+                             (gfid > 0 && QVector3D::dotProduct(em.firstN, unitN) < 0.86f))
+                    {
+                        em.isCrease = true;
+                    }
+                    if (gfid > 0) em.hasSkin = true;
+                    else          em.hasCut  = true;
+                    if (em.count < 250) ++em.count;
+                }
+            }
+
+            auto classifyCutEdge = [&](uint32_t u, uint32_t v) -> uint32_t {
+                if (isShrunk)
+                    return 2u;
+                const uint64_t ek = edgeKey(u, v);
+                if (featureEdgeSet.count(ek))
+                    return 2u;
+                auto it = cutEdges.find(ek);
+                if (it == cutEdges.end())
+                    return 1u;
+                if (it->second.count == 1)
+                    return 3u;
+                // 外表皮与锯齿剖面交界脊线或几何面折痕 -> 突出显示为特征棱线
+                if ((it->second.hasSkin && it->second.hasCut) || it->second.isCrease)
+                    return 2u;
+                return 1u;
+            };
+
+            outSolidTris.reserve(outSolidTris.size() + cutTris.size() * 3);
+            for (const auto& ct : cutTris)
+            {
+                QVector3D pa = worldPts[ct.a - 1];
+                QVector3D pb = worldPts[ct.b - 1];
+                QVector3D pc = worldPts[ct.c - 1];
+                if (isShrunk)
+                {
+                    const QVector3D cen = (pa + pb + pc) / 3.0f;
+                    pa = cen + (pa - cen) * shrink;
+                    pb = cen + (pb - cen) * shrink;
+                    pc = cen + (pc - cen) * shrink;
+                }
+
+                const QColor fCol = qualityColorMode
+                    ? qualityToColormap(ct.quality)
+                    : (ct.geomFaceId > 0 ? caePartCol : caeInnerCutCol);
+                const uint32_t abgr = packAbgr(fCol, 255);
+
+                auto resolveCutNormal = [&](uint32_t nid) -> QVector3D {
+                    if (ct.geomFaceId == 0 || isShrunk)
+                        return ct.faceN; // 剖断面内部三维四面体采用清脆多面体平面法向，立体感极强
+                    auto itN = skinSmoothN.find((uint64_t(ct.geomFaceId) << 32) | nid);
+                    if (itN != skinSmoothN.end() && itN->second.lengthSquared() > 1.0e-12f)
+                    {
+                        const QVector3D sn = itN->second.normalized();
+                        if (QVector3D::dotProduct(sn, ct.faceN) >= 0.80f)
+                            return (sn * 0.86f + ct.faceN * 0.14f).normalized();
+                    }
+                    return ct.faceN;
+                };
+
+                emitFemTri(pa, resolveCutNormal(ct.a), abgr,
+                           pb, resolveCutNormal(ct.b), abgr,
+                           pc, resolveCutNormal(ct.c), abgr,
+                           classifyCutEdge(ct.b, ct.c),
+                           classifyCutEdge(ct.c, ct.a),
+                           classifyCutEdge(ct.a, ct.b),
+                           ct.geomFaceId);
             }
         }
         else
         {
-            // 非剖切模式或纯壳网格：渲染完整外表面 Tri3/Tri6 与 Quad4/Quad8 单元及清晰单元网格线
+            // 非剖切模式或壳网格：构建按 geomFaceId 分组的折痕保持平滑法向 + 四级拓扑边分类
+            struct SurfEdgeInfo
+            {
+                uint8_t count = 0;
+                uint32_t firstFaceId = 0;
+                QVector3D firstN;
+                bool isCrease = false;
+            };
+            std::unordered_map<uint64_t, SurfEdgeInfo> surfEdges;
+            surfEdges.reserve(mesh.tris.size() * 2 + mesh.quads.size() * 2 + 32);
+
+            std::unordered_map<uint64_t, QVector3D> faceGroupSmoothN;
+            faceGroupSmoothN.reserve(N * 2 + 32);
+
+            auto accumElemEdge = [&](uint32_t u, uint32_t v, uint32_t gfid, const QVector3D& unitN) {
+                auto& ei = surfEdges[edgeKey(u, v)];
+                if (ei.count == 0)
+                {
+                    ei.firstFaceId = gfid;
+                    ei.firstN = unitN;
+                }
+                else if (ei.firstFaceId != gfid || QVector3D::dotProduct(ei.firstN, unitN) < 0.88f)
+                {
+                    ei.isCrease = true;
+                }
+                if (ei.count < 250) ++ei.count;
+            };
+
             for (const auto& t : mesh.tris)
             {
                 const QVector3D& p0 = worldPts[t.nodes[0] - 1];
@@ -2816,34 +3073,22 @@ namespace MxMesh
                 const QVector3D& p2 = worldPts[t.nodes[2] - 1];
                 if (sectionEnabled && (QVector3D::dotProduct((p0 + p1 + p2) / 3.0f, secN) - sectionOffset > 0.0f))
                     continue;
-
-                const QColor col = qualityColorMode ? qualityToColormap(t.aspectQuality) : basePartColor;
-                const uint32_t abgr = packAbgr(col, 255);
-
+                const QVector3D fn = QVector3D::crossProduct(p1 - p0, p2 - p0);
+                if (fn.lengthSquared() <= 1.0e-12f)
+                    continue;
+                faceGroupSmoothN[(uint64_t(t.geomFaceId) << 32) | t.nodes[0]] += fn;
+                faceGroupSmoothN[(uint64_t(t.geomFaceId) << 32) | t.nodes[1]] += fn;
+                faceGroupSmoothN[(uint64_t(t.geomFaceId) << 32) | t.nodes[2]] += fn;
                 if (mesh.order == MeshElementOrder::QuadraticSecondOrder && t.nodes[3] > 0)
                 {
-                    // 二阶曲边 Tri6 细分为 4 个子三角精确展现贴合圆柱孔壁的弯曲二阶网格！
-                    const QVector3D& m01 = worldPts[t.nodes[3] - 1];
-                    const QVector3D& m12 = worldPts[t.nodes[4] - 1];
-                    const QVector3D& m20 = worldPts[t.nodes[5] - 1];
-                    pushTri(p0,  m01, m20, abgr);
-                    pushTri(m01, p1,  m12, abgr);
-                    pushTri(m20, m12, p2,  abgr);
-                    pushTri(m01, m12, m20, abgr);
-                    pushUniqueEdge(t.nodes[0], t.nodes[3], wireDark);
-                    pushUniqueEdge(t.nodes[3], t.nodes[1], wireDark);
-                    pushUniqueEdge(t.nodes[1], t.nodes[4], wireDark);
-                    pushUniqueEdge(t.nodes[4], t.nodes[2], wireDark);
-                    pushUniqueEdge(t.nodes[2], t.nodes[5], wireDark);
-                    pushUniqueEdge(t.nodes[5], t.nodes[0], wireDark);
+                    faceGroupSmoothN[(uint64_t(t.geomFaceId) << 32) | t.nodes[3]] += fn;
+                    faceGroupSmoothN[(uint64_t(t.geomFaceId) << 32) | t.nodes[4]] += fn;
+                    faceGroupSmoothN[(uint64_t(t.geomFaceId) << 32) | t.nodes[5]] += fn;
                 }
-                else
-                {
-                    pushTri(p0, p1, p2, abgr);
-                    pushUniqueEdge(t.nodes[0], t.nodes[1], wireDark);
-                    pushUniqueEdge(t.nodes[1], t.nodes[2], wireDark);
-                    pushUniqueEdge(t.nodes[2], t.nodes[0], wireDark);
-                }
+                const QVector3D unitN = fn.normalized();
+                accumElemEdge(t.nodes[0], t.nodes[1], t.geomFaceId, unitN);
+                accumElemEdge(t.nodes[1], t.nodes[2], t.geomFaceId, unitN);
+                accumElemEdge(t.nodes[2], t.nodes[0], t.geomFaceId, unitN);
             }
 
             for (const auto& q : mesh.quads)
@@ -2854,29 +3099,180 @@ namespace MxMesh
                 const QVector3D& p3 = worldPts[q.nodes[3] - 1];
                 if (sectionEnabled && (QVector3D::dotProduct((p0 + p1 + p2 + p3) * 0.25f, secN) - sectionOffset > 0.0f))
                     continue;
+                const QVector3D fn = QVector3D::crossProduct(p1 - p0, p2 - p0)
+                                   + QVector3D::crossProduct(p2 - p0, p3 - p0);
+                if (fn.lengthSquared() <= 1.0e-12f)
+                    continue;
+                for (int k = 0; k < 4; ++k)
+                    faceGroupSmoothN[(uint64_t(q.geomFaceId) << 32) | q.nodes[k]] += fn;
+                const QVector3D unitN = fn.normalized();
+                accumElemEdge(q.nodes[0], q.nodes[1], q.geomFaceId, unitN);
+                accumElemEdge(q.nodes[1], q.nodes[2], q.geomFaceId, unitN);
+                accumElemEdge(q.nodes[2], q.nodes[3], q.geomFaceId, unitN);
+                accumElemEdge(q.nodes[3], q.nodes[0], q.geomFaceId, unitN);
+            }
 
-                const QColor col = qualityColorMode ? qualityToColormap(q.aspectQuality) : basePartColor;
+            auto classifySurfEdge = [&](uint32_t u, uint32_t v) -> uint32_t {
+                if (isShrunk)
+                    return 2u;
+                const uint64_t ek = edgeKey(u, v);
+                if (featureEdgeSet.count(ek))
+                    return 2u;
+                auto it = surfEdges.find(ek);
+                if (it == surfEdges.end())
+                    return 1u;
+                if (it->second.count == 1)
+                    return 3u;
+                if (it->second.isCrease)
+                    return 2u;
+                return 1u;
+            };
+
+            auto resolveSmoothNormal = [&](uint32_t nid, uint32_t gfid, const QVector3D& fallbackFaceN) -> QVector3D {
+                if (isShrunk)
+                    return fallbackFaceN;
+                auto it = faceGroupSmoothN.find((uint64_t(gfid) << 32) | nid);
+                if (it != faceGroupSmoothN.end() && it->second.lengthSquared() > 1.0e-12f)
+                {
+                    const QVector3D sn = it->second.normalized();
+                    if (QVector3D::dotProduct(sn, fallbackFaceN) >= 0.80f)
+                        return (sn * 0.86f + fallbackFaceN * 0.14f).normalized();
+                }
+                return fallbackFaceN;
+            };
+
+            outSolidTris.reserve(outSolidTris.size() + mesh.tris.size() * 3 + mesh.quads.size() * 6);
+
+            for (const auto& t : mesh.tris)
+            {
+                QVector3D p0 = worldPts[t.nodes[0] - 1];
+                QVector3D p1 = worldPts[t.nodes[1] - 1];
+                QVector3D p2 = worldPts[t.nodes[2] - 1];
+                const QVector3D cen = (p0 + p1 + p2) / 3.0f;
+                if (sectionEnabled && (QVector3D::dotProduct(cen, secN) - sectionOffset > 0.0f))
+                    continue;
+
+                QVector3D fn = QVector3D::crossProduct(p1 - p0, p2 - p0);
+                if (fn.lengthSquared() <= 1.0e-12f)
+                    continue;
+                fn.normalize();
+
+                const QColor col = qualityColorMode ? qualityToColormap(t.aspectQuality) : caePartCol;
                 const uint32_t abgr = packAbgr(col, 255);
-                pushTri(p0, p1, p2, abgr);
-                pushTri(p0, p2, p3, abgr);
-                // 注意：四边形单元仅绘制 4 条外轮廓网格线，不画对角线，真实展现 Quad4 结构化网格外观！
-                pushUniqueEdge(q.nodes[0], q.nodes[1], wireDark);
-                pushUniqueEdge(q.nodes[1], q.nodes[2], wireDark);
-                pushUniqueEdge(q.nodes[2], q.nodes[3], wireDark);
-                pushUniqueEdge(q.nodes[3], q.nodes[0], wireDark);
+                const uint32_t e01 = classifySurfEdge(t.nodes[0], t.nodes[1]);
+                const uint32_t e12 = classifySurfEdge(t.nodes[1], t.nodes[2]);
+                const uint32_t e20 = classifySurfEdge(t.nodes[2], t.nodes[0]);
+
+                if (mesh.order == MeshElementOrder::QuadraticSecondOrder && t.nodes[3] > 0)
+                {
+                    QVector3D m01 = worldPts[t.nodes[3] - 1];
+                    QVector3D m12 = worldPts[t.nodes[4] - 1];
+                    QVector3D m20 = worldPts[t.nodes[5] - 1];
+                    if (isShrunk)
+                    {
+                        p0  = cen + (p0  - cen) * shrink;
+                        p1  = cen + (p1  - cen) * shrink;
+                        p2  = cen + (p2  - cen) * shrink;
+                        m01 = cen + (m01 - cen) * shrink;
+                        m12 = cen + (m12 - cen) * shrink;
+                        m20 = cen + (m20 - cen) * shrink;
+                    }
+                    const QVector3D n0   = resolveSmoothNormal(t.nodes[0], t.geomFaceId, fn);
+                    const QVector3D n1   = resolveSmoothNormal(t.nodes[1], t.geomFaceId, fn);
+                    const QVector3D n2   = resolveSmoothNormal(t.nodes[2], t.geomFaceId, fn);
+                    const QVector3D nm01 = resolveSmoothNormal(t.nodes[3], t.geomFaceId, fn);
+                    const QVector3D nm12 = resolveSmoothNormal(t.nodes[4], t.geomFaceId, fn);
+                    const QVector3D nm20 = resolveSmoothNormal(t.nodes[5], t.geomFaceId, fn);
+
+                    // 二阶曲边 Tri6 细分为 4 个子三角贴合真实弯曲几何，同时隐藏内部 3 条辅助弦线，仅渲染 3 条外曲边！
+                    emitFemTri(p0,  n0,   abgr, m01, nm01, abgr, m20, nm20, abgr, 0u,  e20, e01, t.geomFaceId);
+                    emitFemTri(m01, nm01, abgr, p1,  n1,   abgr, m12, nm12, abgr, e12, 0u,  e01, t.geomFaceId);
+                    emitFemTri(m20, nm20, abgr, m12, nm12, abgr, p2,  n2,   abgr, e12, e20, 0u,  t.geomFaceId);
+                    emitFemTri(m01, nm01, abgr, m12, nm12, abgr, m20, nm20, abgr, 0u,  0u,  0u,  t.geomFaceId);
+                }
+                else
+                {
+                    if (isShrunk)
+                    {
+                        p0 = cen + (p0 - cen) * shrink;
+                        p1 = cen + (p1 - cen) * shrink;
+                        p2 = cen + (p2 - cen) * shrink;
+                    }
+                    emitFemTri(p0, resolveSmoothNormal(t.nodes[0], t.geomFaceId, fn), abgr,
+                               p1, resolveSmoothNormal(t.nodes[1], t.geomFaceId, fn), abgr,
+                               p2, resolveSmoothNormal(t.nodes[2], t.geomFaceId, fn), abgr,
+                               e12, e20, e01, t.geomFaceId);
+                }
+            }
+
+            for (const auto& q : mesh.quads)
+            {
+                QVector3D p0 = worldPts[q.nodes[0] - 1];
+                QVector3D p1 = worldPts[q.nodes[1] - 1];
+                QVector3D p2 = worldPts[q.nodes[2] - 1];
+                QVector3D p3 = worldPts[q.nodes[3] - 1];
+                const QVector3D cen = (p0 + p1 + p2 + p3) * 0.25f;
+                if (sectionEnabled && (QVector3D::dotProduct(cen, secN) - sectionOffset > 0.0f))
+                    continue;
+
+                QVector3D fn = QVector3D::crossProduct(p1 - p0, p2 - p0)
+                             + QVector3D::crossProduct(p2 - p0, p3 - p0);
+                if (fn.lengthSquared() <= 1.0e-12f)
+                    continue;
+                fn.normalize();
+
+                if (isShrunk)
+                {
+                    p0 = cen + (p0 - cen) * shrink;
+                    p1 = cen + (p1 - cen) * shrink;
+                    p2 = cen + (p2 - cen) * shrink;
+                    p3 = cen + (p3 - cen) * shrink;
+                }
+
+                const QColor col = qualityColorMode ? qualityToColormap(q.aspectQuality) : caePartCol;
+                const uint32_t abgr = packAbgr(col, 255);
+                const QVector3D n0 = resolveSmoothNormal(q.nodes[0], q.geomFaceId, fn);
+                const QVector3D n1 = resolveSmoothNormal(q.nodes[1], q.geomFaceId, fn);
+                const QVector3D n2 = resolveSmoothNormal(q.nodes[2], q.geomFaceId, fn);
+                const QVector3D n3 = resolveSmoothNormal(q.nodes[3], q.geomFaceId, fn);
+
+                const uint32_t e01 = classifySurfEdge(q.nodes[0], q.nodes[1]);
+                const uint32_t e12 = classifySurfEdge(q.nodes[1], q.nodes[2]);
+                const uint32_t e23 = classifySurfEdge(q.nodes[2], q.nodes[3]);
+                const uint32_t e30 = classifySurfEdge(q.nodes[3], q.nodes[0]);
+
+                // 四边形单元利用掩码 0u 彻底隐藏内部剖分对角线 (p0-p2)，精确呈现纯四边形结构化网格！
+                emitFemTri(p0, n0, abgr, p1, n1, abgr, p2, n2, abgr, e12, 0u,  e01, q.geomFaceId);
+                emitFemTri(p0, n0, abgr, p2, n2, abgr, p3, n3, abgr, e23, e30, 0u,  q.geomFaceId);
             }
         }
 
-        // 绘制多体柔性体 RBE2（亮洋红）/ RBE3（青紫）蜘蛛网主从连接辐射线（高密度孔自动视觉均匀抽稀，保留全部计算节点不堆积成色块）
+        // 绘制多体柔性体 RBE2（高饱和洋红）/ RBE3（电光青紫）蜘蛛网主从连接辐射线与三维金色八面体主控靶心
+        auto appendGoldenOcta = [&](const QVector3D& c, float r, uint32_t abgr) {
+            const QVector3D px = c + QVector3D( r, 0, 0), nx = c + QVector3D(-r, 0, 0);
+            const QVector3D py = c + QVector3D(0,  r, 0), ny = c + QVector3D(0, -r, 0);
+            const QVector3D pz = c + QVector3D(0, 0,  r), nz = c + QVector3D(0, 0, -r);
+            auto pushOctTri = [&](const QVector3D& a, const QVector3D& b, const QVector3D& d) {
+                const QVector3D fn = QVector3D::crossProduct(b - a, d - a).normalized();
+                outSolidTris.push_back({a.x(), a.y(), a.z(), fn.x(), fn.y(), fn.z(), abgr, 0.0f, 0.0f});
+                outSolidTris.push_back({b.x(), b.y(), b.z(), fn.x(), fn.y(), fn.z(), abgr, 0.0f, 0.0f});
+                outSolidTris.push_back({d.x(), d.y(), d.z(), fn.x(), fn.y(), fn.z(), abgr, 0.0f, 0.0f});
+                if (outTriGeomFaceIds)
+                    outTriGeomFaceIds->push_back(0u);
+            };
+            pushOctTri(px, py, pz); pushOctTri(py, nx, pz); pushOctTri(nx, ny, pz); pushOctTri(ny, px, pz);
+            pushOctTri(py, px, nz); pushOctTri(nx, py, nz); pushOctTri(ny, nx, nz); pushOctTri(px, ny, nz);
+        };
+
         for (const RbeSpiderCoupling& rbe : mesh.rbeSpiders)
         {
             if (rbe.masterNodeId == 0 || rbe.masterNodeId > N)
                 continue;
             const QVector3D& masterW = worldPts[rbe.masterNodeId - 1];
             const uint32_t spiderCol = rbe.isRbe3
-                ? packAbgr(QColor(154, 78, 232), 150)
-                : packAbgr(QColor(225, 62, 138), 150);
-            const uint32_t masterCol = packAbgr(QColor(250, 204, 21), 240);
+                ? packAbgr(QColor(152, 70, 245), 232)
+                : packAbgr(QColor(236, 46, 154), 232);
+            const uint32_t masterCol = packAbgr(QColor(252, 200, 18), 255);
 
             const std::size_t totalSlaves = rbe.slaveNodeIds.size();
             const std::size_t visStride = std::max<std::size_t>(1, totalSlaves / 48);
@@ -2899,6 +3295,7 @@ namespace MxMesh
             if (rCnt > 0)
                 avgRadius = std::clamp(rSum / float(rCnt) * 0.22f, 1.5f, 6.0f);
 
+            appendGoldenOcta(masterW, std::clamp(avgRadius * 0.45f, 1.1f, 3.0f), masterCol);
             const QVector3D dx(avgRadius, 0, 0), dy(0, avgRadius, 0), dz(0, 0, avgRadius);
             outWireLines.push_back({masterW.x() - dx.x(), masterW.y(), masterW.z(), masterCol, 0.0f, 0.0f});
             outWireLines.push_back({masterW.x() + dx.x(), masterW.y(), masterW.z(), masterCol, avgRadius * 2.0f, 0.0f});

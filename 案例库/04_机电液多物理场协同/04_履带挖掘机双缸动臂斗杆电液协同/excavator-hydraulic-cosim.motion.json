@@ -1,0 +1,1041 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "excavator-16parts.step",
+    "sha256": "bc714412e099ee25865117461ef80e70cb33c0714a0daf7ce5468b23fe83190a",
+    "parts": [
+      {
+        "name": "Chassis_Primary",
+        "occurrence": "Chassis_Primary",
+        "partId": 1
+      },
+      {
+        "name": "ExcavatorBase_Primary",
+        "occurrence": "ExcavatorBase_Primary",
+        "partId": 2
+      },
+      {
+        "name": "Boom_Primary",
+        "occurrence": "Boom_Primary",
+        "partId": 3
+      },
+      {
+        "name": "BoomLeftCyl_Primary",
+        "occurrence": "BoomLeftCyl_Primary",
+        "partId": 4
+      },
+      {
+        "name": "BoomRightCyl_Primary",
+        "occurrence": "BoomRightCyl_Primary",
+        "partId": 5
+      },
+      {
+        "name": "BoomLeftPiston_Primary",
+        "occurrence": "BoomLeftPiston_Primary",
+        "partId": 6
+      },
+      {
+        "name": "BoomRightPiston_Primary",
+        "occurrence": "BoomRightPiston_Primary",
+        "partId": 7
+      },
+      {
+        "name": "Stick_Primary",
+        "occurrence": "Stick_Primary",
+        "partId": 8
+      },
+      {
+        "name": "StickCyl_Primary",
+        "occurrence": "StickCyl_Primary",
+        "partId": 9
+      },
+      {
+        "name": "StickPiston_Primary",
+        "occurrence": "StickPiston_Primary",
+        "partId": 10
+      },
+      {
+        "name": "Bucket_Primary",
+        "occurrence": "Bucket_Primary",
+        "partId": 11
+      },
+      {
+        "name": "StickLeftLink_Primary",
+        "occurrence": "StickLeftLink_Primary",
+        "partId": 12
+      },
+      {
+        "name": "StickRightLink_Primary",
+        "occurrence": "StickRightLink_Primary",
+        "partId": 13
+      },
+      {
+        "name": "BucketLink_Primary",
+        "occurrence": "BucketLink_Primary",
+        "partId": 14
+      },
+      {
+        "name": "BucketCyl_Primary",
+        "occurrence": "BucketCyl_Primary",
+        "partId": 15
+      },
+      {
+        "name": "BucketPiston_Primary",
+        "occurrence": "BucketPiston_Primary",
+        "partId": 16
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1,
+          2
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          3
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          4,
+          5
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          6,
+          7
+        ]
+      },
+      {
+        "bodyId": 5,
+        "partIds": [
+          8
+        ]
+      },
+      {
+        "bodyId": 6,
+        "partIds": [
+          9
+        ]
+      },
+      {
+        "bodyId": 7,
+        "partIds": [
+          10
+        ]
+      },
+      {
+        "bodyId": 8,
+        "partIds": [
+          11
+        ]
+      },
+      {
+        "bodyId": 9,
+        "partIds": [
+          12,
+          13
+        ]
+      },
+      {
+        "bodyId": 10,
+        "partIds": [
+          14
+        ]
+      },
+      {
+        "bodyId": 11,
+        "partIds": [
+          15
+        ]
+      },
+      {
+        "bodyId": 12,
+        "partIds": [
+          16
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "履带底盘与上车回转平台总成",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1,
+          2
+        ],
+        "geoEntityNames": [
+          "Chassis_Primary",
+          "ExcavatorBase_Primary"
+        ],
+        "mass": 22500,
+        "centerOfMass": {
+          "x": 1878.6959798542362,
+          "y": -315.6049018861032,
+          "z": 3022.3517999583337
+        },
+        "inertia": [
+          79083799056.86961,
+          106086225713.374,
+          61662560186.923454,
+          4094117577.7587395,
+          -3961725006.5334125,
+          -2318014097.6816707
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "主挖掘动臂总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          3
+        ],
+        "geoEntityNames": [
+          "Boom_Primary"
+        ],
+        "mass": 2200,
+        "centerOfMass": {
+          "x": 2000.000012,
+          "y": 2014.8547260000003,
+          "z": -1062.105717
+        },
+        "inertia": [
+          6721661610.751776,
+          5922196620.686837,
+          977890037.9057686,
+          0.0031958405446214557,
+          0.0005596630124303592,
+          663822668.4787055
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "双联动臂油缸缸筒组",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          4,
+          5
+        ],
+        "geoEntityNames": [
+          "BoomLeftCyl_Primary",
+          "BoomRightCyl_Primary"
+        ],
+        "mass": 240,
+        "centerOfMass": {
+          "x": 2000.0,
+          "y": 791.187937,
+          "z": 316.620153
+        },
+        "inertia": [
+          70751884.73514679,
+          64363500.63553397,
+          105538943.96605508,
+          -3.72563320621359e-07,
+          3.72563320621359e-07,
+          27484458.295005377
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "双联动臂油缸活塞杆组",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          6,
+          7
+        ],
+        "geoEntityNames": [
+          "BoomLeftPiston_Primary",
+          "BoomRightPiston_Primary"
+        ],
+        "mass": 180,
+        "centerOfMass": {
+          "x": 2000.0000000000002,
+          "y": 1859.197557,
+          "z": -217.783173
+        },
+        "inertia": [
+          67941369.42495453,
+          50460881.933222964,
+          90841360.19452119,
+          6.457846113509453e-07,
+          -6.457846113509453e-07,
+          26953822.009788692
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 5,
+        "name": "挖掘机斗杆总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          8
+        ],
+        "geoEntityNames": [
+          "Stick_Primary"
+        ],
+        "mass": 980,
+        "centerOfMass": {
+          "x": 2000.0,
+          "y": 1368.504045,
+          "z": -5586.589369
+        },
+        "inertia": [
+          1103045963.43916,
+          870108612.8621709,
+          250052446.51036847,
+          0.007758780490293421,
+          0.011599216725405048,
+          -394957350.08231866
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 6,
+        "name": "斗杆油缸缸筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          9
+        ],
+        "geoEntityNames": [
+          "StickCyl_Primary"
+        ],
+        "mass": 150,
+        "centerOfMass": {
+          "x": 2000.000377,
+          "y": 2883.436641,
+          "z": -2111.472102
+        },
+        "inertia": [
+          88338419.17071751,
+          82180056.74542435,
+          7353685.447489728,
+          -13.360786017405614,
+          -48.67252225514508,
+          -22232609.365142014
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 7,
+        "name": "斗杆油缸活塞杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          10
+        ],
+        "geoEntityNames": [
+          "StickPiston_Primary"
+        ],
+        "mass": 110,
+        "centerOfMass": {
+          "x": 2000.0000000000002,
+          "y": 2687.77623,
+          "z": -2823.737641
+        },
+        "inertia": [
+          56381738.73623853,
+          52405884.77918989,
+          4252748.0616302015,
+          -3.375403389472684e-07,
+          -6.750806778945368e-07,
+          -14307387.174992155
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 8,
+        "name": "重载挖掘铲斗总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          11
+        ],
+        "geoEntityNames": [
+          "Bucket_Primary"
+        ],
+        "mass": 680,
+        "centerOfMass": {
+          "x": 2000.0,
+          "y": 1188.018158,
+          "z": -8198.506032
+        },
+        "inertia": [
+          432612124.1662848,
+          407350332.9998285,
+          222453797.76211762,
+          0.0024724099052012595,
+          -0.0007113677609805047,
+          -29264939.734870482
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 9,
+        "name": "铲斗双连杆摇臂组",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          12,
+          13
+        ],
+        "geoEntityNames": [
+          "StickLeftLink_Primary",
+          "StickRightLink_Primary"
+        ],
+        "mass": 95,
+        "centerOfMass": {
+          "x": 2000.0,
+          "y": 1401.808237,
+          "z": -6737.332408000001
+        },
+        "inertia": [
+          8419194.60979203,
+          6622814.138700454,
+          13829713.804365711,
+          0.0,
+          0.0,
+          948009.4028089121
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 10,
+        "name": "铲斗传力连杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          14
+        ],
+        "geoEntityNames": [
+          "BucketLink_Primary"
+        ],
+        "mass": 85,
+        "centerOfMass": {
+          "x": 2000.0,
+          "y": 1533.031938,
+          "z": -6998.241249000001
+        },
+        "inertia": [
+          6891636.31107783,
+          3925751.375024509,
+          6491680.080741006,
+          5.096103191360558e-06,
+          -6.339055189253377e-06,
+          -2797365.5462339213
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 11,
+        "name": "铲斗油缸缸筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          15
+        ],
+        "geoEntityNames": [
+          "BucketCyl_Primary"
+        ],
+        "mass": 125,
+        "centerOfMass": {
+          "x": 2000.0002209999998,
+          "y": 2102.54337,
+          "z": -5680.519289
+        },
+        "inertia": [
+          28975230.860447634,
+          27558728.48168852,
+          2387829.742713602,
+          -3.5290554658784634,
+          -13.82483396307772,
+          -6024906.186147506
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 12,
+        "name": "铲斗油缸活塞杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          16
+        ],
+        "geoEntityNames": [
+          "BucketPiston_Primary"
+        ],
+        "mass": 90,
+        "centerOfMass": {
+          "x": 1999.9999999999998,
+          "y": 2005.975301,
+          "z": -6105.885315
+        },
+        "inertia": [
+          18562668.169932377,
+          17625835.40275525,
+          1165174.3266410327,
+          0.0,
+          -4.3386908789914377e-07,
+          -3940025.5438707373
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "动臂根部主铰销轴",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 2000.0,
+          "y": 250.0,
+          "z": 1600.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "动臂油缸尾耳铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 2000.0,
+          "y": 25.0,
+          "z": 700.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "动臂油缸同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 3,
+        "origin": {
+          "x": 2000.0,
+          "y": 1380.345273878941,
+          "z": 21.8215967856504
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.8942936638196916,
+          "z": -0.44748055024989913
+        }
+      },
+      {
+        "id": 4,
+        "name": "动臂油缸杆端销轴副",
+        "jointType": "PointLine",
+        "actionBodyId": 4,
+        "baseBodyId": 2,
+        "origin": {
+          "x": 2000.0,
+          "y": 2735.690547757882,
+          "z": -656.3568064286992
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 5,
+        "name": "动臂与斗杆铰接销轴",
+        "jointType": "Revolute",
+        "actionBodyId": 5,
+        "baseBodyId": 2,
+        "origin": {
+          "x": 2000.0,
+          "y": 1523.896577255081,
+          "z": -4508.583283508034
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 6,
+        "name": "斗杆油缸尾耳铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 6,
+        "baseBodyId": 2,
+        "origin": {
+          "x": 2000.0,
+          "y": 3220.0707173106634,
+          "z": -886.0163646208607
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 7,
+        "name": "斗杆油缸同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 7,
+        "baseBodyId": 6,
+        "origin": {
+          "x": 2000.0,
+          "y": 2801.546358963083,
+          "z": -2409.57789736404
+        },
+        "axis": {
+          "x": 0.0,
+          "y": -0.26488916286776004,
+          "z": -0.9642792931844059
+        }
+      },
+      {
+        "id": 8,
+        "name": "斗杆油缸杆端销轴副",
+        "jointType": "PointLine",
+        "actionBodyId": 7,
+        "baseBodyId": 5,
+        "origin": {
+          "x": 2000.0,
+          "y": 2383.0220252969316,
+          "z": -3933.1380161090483
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 9,
+        "name": "斗杆与铲斗主销轴",
+        "jointType": "Revolute",
+        "actionBodyId": 8,
+        "baseBodyId": 5,
+        "origin": {
+          "x": 2000.0,
+          "y": 580.518162444443,
+          "z": -7334.89250677278
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 10,
+        "name": "斗杆与摇臂连杆铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 9,
+        "baseBodyId": 5,
+        "origin": {
+          "x": 2000.0,
+          "y": 954.1394002321948,
+          "z": -6679.430206496136
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 11,
+        "name": "摇臂与传力连杆铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 10,
+        "baseBodyId": 9,
+        "origin": {
+          "x": 2000.0,
+          "y": 1849.4763307980918,
+          "z": -6795.234596524488
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 12,
+        "name": "传力连杆与铲斗耳片副",
+        "jointType": "PointLine",
+        "actionBodyId": 10,
+        "baseBodyId": 8,
+        "origin": {
+          "x": 2000.0,
+          "y": 1247.1466074564119,
+          "z": -7181.6436120755425
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 13,
+        "name": "铲斗油缸尾耳铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 11,
+        "baseBodyId": 5,
+        "origin": {
+          "x": 2000.0,
+          "y": 2272.5531187261354,
+          "z": -4931.6551985125625
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 14,
+        "name": "铲斗油缸同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 12,
+        "baseBodyId": 11,
+        "origin": {
+          "x": 2000.0,
+          "y": 2061.014712421399,
+          "z": -5863.44560451761
+        },
+        "axis": {
+          "x": 0.0,
+          "y": -0.22139065194611895,
+          "z": -0.975185676067831
+        }
+      },
+      {
+        "id": 15,
+        "name": "铲斗油缸杆端摇臂销轴副",
+        "jointType": "PointLine",
+        "actionBodyId": 12,
+        "baseBodyId": 9,
+        "origin": {
+          "x": 2000.0,
+          "y": 1849.4763307980918,
+          "z": -6795.234596524488
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "斗杆液压协同收拢驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 5,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "-14.0 * 0.5 * (1.0 - cos(pi * min(1.0, t / 2.2))) + 34.0 * 0.5 * (1.0 - cos(pi * min(1.0, max(0.0, (t - 2.2) / 3.1))))"
+      },
+      {
+        "id": 2,
+        "name": "铲斗挖掘卷斗协同驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 9,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "-16.0 * 0.5 * (1.0 - cos(pi * min(1.0, t / 2.2))) + 42.0 * 0.5 * (1.0 - cos(pi * min(1.0, max(0.0, (t - 2.2) / 3.1))))"
+      }
+    ],
+    "hydraulicFluid": {
+      "bulkModulus": 1500.0,
+      "density": 860.0,
+      "tankPressure": 0.1,
+      "supplyPressure": 28.0,
+      "kinematicViscosity": 46.0
+    },
+    "hydraulicNodes": [
+      {
+        "id": 1,
+        "name": "主液压回油箱",
+        "enabled": true,
+        "nodeType": "Tank",
+        "pressureMPa": 0.1,
+        "schemX": -520,
+        "schemY": -160
+      },
+      {
+        "id": 2,
+        "name": "高压柱塞泵出口母管",
+        "enabled": true,
+        "nodeType": "Chamber",
+        "initialPressureMPa": 26.5,
+        "volumeMl": 450,
+        "schemX": -180,
+        "schemY": -160
+      },
+      {
+        "id": 3,
+        "name": "动臂大腔油路节点 A",
+        "enabled": true,
+        "nodeType": "Chamber",
+        "initialPressureMPa": 18.5,
+        "volumeMl": 680,
+        "schemX": 280,
+        "schemY": -220
+      },
+      {
+        "id": 4,
+        "name": "动臂小腔油路节点 B",
+        "enabled": true,
+        "nodeType": "Chamber",
+        "initialPressureMPa": 4.2,
+        "volumeMl": 520,
+        "schemX": 280,
+        "schemY": -80
+      }
+    ],
+    "hydraulicComponents": [
+      {
+        "id": 1,
+        "name": "28MPa恒功率柱塞主泵",
+        "enabled": true,
+        "componentType": "Pump",
+        "suctionNodeId": 1,
+        "deliveryNodeId": 2,
+        "displacementCcRev": 95.0,
+        "speedExpression": "2100",
+        "ratedPressureMPa": 28.0,
+        "volumetricEfficiency": 0.96,
+        "mechanicalEfficiency": 0.92,
+        "schemX": -360,
+        "schemY": -160
+      },
+      {
+        "id": 2,
+        "name": "主回路先导溢流安全阀",
+        "enabled": true,
+        "componentType": "ReliefValve",
+        "inletNodeId": 2,
+        "outletNodeId": 1,
+        "crackingPressureMPa": 27.5,
+        "pressureOverrideMPa": 1.2,
+        "ratedFlowLpm": 220.0,
+        "schemX": -180,
+        "schemY": -30
+      },
+      {
+        "id": 3,
+        "name": "高压稳压氮气蓄能器",
+        "enabled": true,
+        "componentType": "Accumulator",
+        "targetNodeId": 2,
+        "gasVolumeL": 2.0,
+        "prechargePressureMPa": 16.0,
+        "polytropicGamma": 1.35,
+        "schemX": -180,
+        "schemY": -290
+      },
+      {
+        "id": 4,
+        "name": "动臂四通电液比例多路阀",
+        "enabled": true,
+        "componentType": "ServoValve",
+        "centerMode": "ClosedCenter",
+        "portPNodeId": 2,
+        "portTNodeId": 1,
+        "portANodeId": 3,
+        "portBNodeId": 4,
+        "ratedFlowLpm": 160.0,
+        "ratedPressureDropMPa": 3.5,
+        "responseTimeMs": 25.0,
+        "underlap": 0.0,
+        "commandExpression": "0",
+        "commandTableX": [
+          0.0,
+          0.25,
+          1.0,
+          1.9,
+          2.2,
+          2.5,
+          3.6,
+          4.9,
+          5.5
+        ],
+        "commandTableY": [
+          0.0,
+          -0.22,
+          -0.32,
+          -0.22,
+          0.0,
+          0.28,
+          0.44,
+          0.3,
+          0.0
+        ],
+        "schemX": 60,
+        "schemY": -160
+      }
+    ],
+    "hydraulicCylinders": [
+      {
+        "id": 1,
+        "name": "双联等效动臂举升液压缸",
+        "enabled": true,
+        "mountMode": "Points",
+        "bodyIId": 2,
+        "bodyJId": 1,
+        "localI": {
+          "x": 2000.0,
+          "y": 2735.690547757882,
+          "z": -656.3568064286992
+        },
+        "localJ": {
+          "x": 2000.0,
+          "y": 25.0,
+          "z": 700.0
+        },
+        "pistonDiameter": 165.0,
+        "rodDiameter": 110.0,
+        "stroke": 1250.0,
+        "initialStroke": 1091.0971359434839,
+        "deadVolumeA": 280000.0,
+        "deadVolumeB": 220000.0,
+        "initialPressureA": 18.5,
+        "initialPressureB": 4.2,
+        "portANodeId": 3,
+        "portBNodeId": 4,
+        "supplyMode": "ExternalCircuit",
+        "ratedFlowLpm": 160.0,
+        "viscousFriction": 120.0,
+        "internalLeakage": 0.0,
+        "commandExpression": "0",
+        "schemX": 500,
+        "schemY": -160
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "动臂根部主销支反力 (N)",
+        "enabled": true,
+        "sensorType": "JointReaction",
+        "targetJointId": 1,
+        "variable": "ReactionForce",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      },
+      {
+        "id": 2,
+        "name": "动臂—斗杆销轴支反力 (N)",
+        "enabled": true,
+        "sensorType": "JointReaction",
+        "targetJointId": 5,
+        "variable": "ReactionForce",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      },
+      {
+        "id": 3,
+        "name": "动臂举升仰角传感器",
+        "enabled": true,
+        "sensorType": "Angle",
+        "bodyAId": 2,
+        "bodyBId": 1,
+        "axisBodyId": 1,
+        "axisDirection": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "componentMode": "Magnitude"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "挖掘机下探伸展与满载举升协同 (5.5s)",
+        "analysisType": "Dynamic",
+        "endTime": 5.5,
+        "stepSize": 0.01,
+        "gravity": {
+          "x": 0.0,
+          "y": -9806.65,
+          "z": 0.0
+        },
+        "hydraulicSteadyInit": true,
+        "integratorType": "EULER_IMPLICIT",
+        "integratorMaxIters": 12,
+        "integratorTol": 0.001,
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "动臂液压缸推力 (N)",
+            "sourceType": "hydraulicCylinders",
+            "sourceId": 1,
+            "variable": "Force",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "动臂大腔油压 P_A (MPa)",
+            "sourceType": "hydraulicNodes",
+            "sourceId": 3,
+            "variable": "Pressure",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "动臂根部销轴支反力 (N)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

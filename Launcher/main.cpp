@@ -667,7 +667,8 @@ public:
 	static bool launch(const std::string& exePath,
 		const std::vector<std::pair<std::string, std::string>>& envVars,
 		const std::vector<std::string>& args = {},
-		bool wait = false) {
+		bool wait = false,
+		int* outExitCode = nullptr) {
 
 		// 设置环境变量（名称和值均使用 UTF-16，避免中文路径被 ANSI 截断）
 		for (const auto& envVar : envVars) {
@@ -681,8 +682,12 @@ public:
 		STARTUPINFOW si = { sizeof(si) };
 		PROCESS_INFORMATION pi = {};
 
+		// 注意：子进程为 GUI 程序 (SUBSYSTEM:WINDOWS)，严禁传入 SW_HIDE！
+		// Windows + Qt 5.15 下子进程的首个常规顶层窗口（如无许可证时的启动告警弹窗）会调用
+		// ShowWindow(hwnd, SW_SHOWDEFAULT)，若 wShowWindow=SW_HIDE 会导致弹窗句柄处于
+		// WS_VISIBLE=0 的不可见状态并阻塞在模态事件循环中；CREATE_NO_WINDOW 已负责屏蔽控制台黑框。
 		si.dwFlags = STARTF_USESHOWWINDOW;
-		si.wShowWindow = SW_HIDE;
+		si.wShowWindow = SW_SHOWNORMAL;
 
 		// 同时指定 Unicode 程序路径和命令行，中文 exe 不依赖 PATH 查找。
 		std::wstring wideExePath = utf8ToWide(exePath);
@@ -737,6 +742,9 @@ public:
 				WaitForSingleObject(pi.hProcess, INFINITE);
 				DWORD exitCode = 0;
 				if (GetExitCodeProcess(pi.hProcess, &exitCode)) {
+					if (outExitCode) {
+						*outExitCode = static_cast<int>(exitCode);
+					}
 					std::stringstream hexSs;
 					hexSs << "0x" << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << exitCode;
 					logMessage("子进程退出码: " + std::to_string(exitCode) + " (" + hexSs.str() + ")");
@@ -776,9 +784,13 @@ public:
 	static bool launch(const std::string& exePath,
 		const std::vector<std::pair<std::string, std::string>>& envVars,
 		const std::vector<std::string>& args = {},
-		bool wait = false) {
+		bool wait = false,
+		int* outExitCode = nullptr) {
 
-		// 设置环境变量
+		// 设置环境变量（在银河麒麟 / 统信 UOS Wayland 会话下默认回退 xcb，保证 bgfx X11 子窗口原生句柄渲染稳定）
+		if (!getenv("QT_QPA_PLATFORM")) {
+			setenv("QT_QPA_PLATFORM", "xcb", 0);
+		}
 		for (const auto& envVar : envVars) {
 			setenv(envVar.first.c_str(), envVar.second.c_str(), 1);
 		}
@@ -790,6 +802,12 @@ public:
 		if (pid == 0) {
 			// 子进程
 			setsid();  // 创建新会话，脱离终端
+			if (args.empty()) {
+				std::error_code ec;
+				const auto exeDir = std::filesystem::path(exePath).parent_path();
+				if (!exeDir.empty())
+					(void)chdir(exeDir.c_str());
+			}
 
 			// 关闭标准输入，保留标准输出/错误以便观察启动错误
 			close(STDIN_FILENO);
@@ -813,8 +831,11 @@ public:
 			logMessage(std::string("fork 成功，子进程 PID=") + std::to_string(pid));
 			// 需要等待则阻塞
 			if (wait) {
-				int status;
+				int status = 0;
 				waitpid(pid, &status, 0);
+				if (outExitCode) {
+					*outExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+				}
 			}
 			return true;
 		}
@@ -828,12 +849,13 @@ public:
 bool launchHidden(const std::string& exePath,
 	const std::vector<std::pair<std::string, std::string>>& envVars = {},
 	const std::vector<std::string>& args = {},
-	bool waitExit = false) {
+	bool waitExit = false,
+	int* outExitCode = nullptr) {
 
 #ifdef _WIN32
-	return WindowsHiddenLauncher::launch(exePath, envVars, args, waitExit);
+	return WindowsHiddenLauncher::launch(exePath, envVars, args, waitExit, outExitCode);
 #else
-	return LinuxBackgroundLauncher::launch(exePath, envVars, args, waitExit);
+	return LinuxBackgroundLauncher::launch(exePath, envVars, args, waitExit, outExitCode);
 #endif
 }
 
@@ -1061,7 +1083,7 @@ int main(int argc, char* argv[]) {
 			}
 		}
 		else {
-			logError("安装路径含非 ASCII 字符且 ASCII 别名建立失败，按原路径继续（CAD 几何导入可能不可用）");
+			logError("安装路径含非 ASCII 字符且 ASCII 别名建立失败，按原路径继续运行");
 		}
 	}
 #endif
@@ -1072,8 +1094,47 @@ int main(int argc, char* argv[]) {
 	// 收纳被清理目录里的 .lib 等无关产物。
 	removeLegacyCgmDevKit(pathFromUtf8(currentDir));
 
-	// 读取 JSON 文件
+	// 读取 JSON 文件（若构建目录或解压目录缺失 Config/launcher.config 但同级存在 bin/MxMotion.exe 或 bin/MxMotion，自动自愈补建标准配置）
 	std::string configPath = currentDir + "Config/launcher.config";
+	const bool hasWinBin = pathExists(currentDir + "bin/MxMotion.exe");
+	const bool hasLinuxBin = pathExists(currentDir + "bin/MxMotion");
+	if (!pathExists(configPath) && (hasWinBin || hasLinuxBin)) {
+		const char* relExe = hasWinBin ? "./bin/MxMotion.exe" : "./bin/MxMotion";
+		std::error_code mkdirEc;
+		std::filesystem::create_directories(pathFromUtf8(currentDir) / "Config", mkdirEc);
+		std::ofstream autoCfg(pathFromUtf8(configPath), std::ios::out | std::ios::trunc);
+		if (autoCfg.is_open()) {
+			autoCfg << "{\n"
+			        << "  \"PATH\": {\n"
+			        << "    \"type\": \"env\",\n"
+			        << "    \"rpath\": [\n"
+			        << "      \"./bin\"\n"
+			        << "    ],\n"
+			        << "    \"apath\": []\n"
+			        << "  },\n"
+			        << "  \"MXR_FILE_PATH\": {\n"
+			        << "    \"type\": \"env\",\n"
+			        << "    \"rpath\": [\n"
+			        << "      \"./bin\"\n"
+			        << "    ]\n"
+			        << "  },\n"
+			        << "  \"THIRD_PARTY_DIR\": {\n"
+			        << "    \"type\": \"env\",\n"
+			        << "    \"rpath\": [\n"
+			        << "      \"tools\"\n"
+			        << "    ]\n"
+			        << "  },\n"
+			        << "  \"exePath\": {\n"
+			        << "    \"type\": \"exe\",\n"
+			        << "    \"rpath\": [\n"
+			        << "      \"" << relExe << "\"\n"
+			        << "    ]\n"
+			        << "  }\n"
+			        << "}\n";
+			autoCfg.close();
+			logMessage(std::string("未检测到 Config/launcher.config，已针对 ") + relExe + " 自动补建标准启动配置");
+		}
+	}
 	logMessage("读取配置文件: " + configPath);
 	Document document = readJSONFile(configPath.c_str());
 	if (document.IsNull()) {
@@ -1309,7 +1370,8 @@ int main(int argc, char* argv[]) {
 				logMessage("  " + envVar.first + "=" + envVar.second);
 			}
 
-			bool launched = launchHidden(exePath, envVars, args, argc > 1);
+			int childExitCode = 0;
+			bool launched = launchHidden(exePath, envVars, args, argc > 1, &childExitCode);
 			if (!launched) {
 				logError("启动目标程序失败: " + exePath);
 #ifdef _WIN32
@@ -1318,6 +1380,10 @@ int main(int argc, char* argv[]) {
 				return 1;
 			}
 			logMessage("启动目标程序成功: " + exePath);
+			if (argc > 1 && childExitCode != 0) {
+				logMessage("透传子进程非零退出码: " + std::to_string(childExitCode));
+				return childExitCode;
+			}
 		}
 		catch (const std::exception& e) {
 			logError(std::string("发生异常: ") + e.what());

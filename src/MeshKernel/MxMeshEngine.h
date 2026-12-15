@@ -60,9 +60,18 @@ namespace MxMesh
                                         const QString& filePath,
                                         QString& outError);
 
-        // 生成用于 bgfx D3D11 实时绘制的有限元渲染图元：
-        //   - qualityColorMode = true  : 按单元质量色标染色（翠绿优 -> 柠檬黄良 -> 橙红差）
-        //   - sectionClipMode  = true  : 当启用实时剖切时，自动显露被剖切平面切开的内部三维 Tet4/Tet10 真实四面体网格横截面（直观检视内部体网格密度！）
+        // 根据零件局部几何包围盒与拓扑尺度自动推荐商业 CAE 比例网格尺寸（全局最大尺寸与曲率最小尺寸）
+        static void recommendPartSizing(const MxGeo::PartPrototype& proto,
+                                        double& outMaxSizeMm,
+                                        double& outMinSizeMm);
+
+        // 将原始 CAD 外观色平衡为高可读性的商业 CAE 缎面网格组件色（保留原色相并确保深灰蓝单元棱线清晰锐利）
+        static QColor normalizeCaeMeshPartColor(const QColor& rawPartColor);
+
+        // 生成用于 bgfx D3D11 实时绘制的有限元渲染图元（内嵌屏幕空间重心坐标与四级拓扑边掩码）：
+        //   - qualityColorMode    = true : 按单元质量色标染色（翠绿优 -> 柠檬黄良 -> 橙红差）
+        //   - sectionEnabled      = true : 实时显露被剖切面切开的内部三维 Tet4/Tet10 整单元锯齿剖断面（内外表面自动区分着色）
+        //   - elementShrinkFactor < 1.0  : 商业 CAE 单元向心内缩检视模式（如 0.86）
         static void buildViewportMeshPrimitives(const PartMeshData& mesh,
                                                 const QMatrix4x4& worldTransform,
                                                 const QColor& basePartColor,
@@ -71,7 +80,9 @@ namespace MxMesh
                                                 const QVector3D& sectionNormal,
                                                 float sectionOffset,
                                                 std::vector<MxGeo::RenderSolidVertex>& outSolidTris,
-                                                std::vector<MxGeo::RenderEdgeVertex>& outWireLines);
+                                                std::vector<MxGeo::RenderEdgeVertex>& outWireLines,
+                                                float elementShrinkFactor = 1.0f,
+                                                std::vector<uint32_t>* outTriGeomFaceIds = nullptr);
 
         // 质量标量 [0..1] 转工业 CAE 云图颜色（红 0.0 -> 橙 0.25 -> 黄 0.5 -> 翠绿 0.85+）
         static QColor qualityToColormap(double quality01);

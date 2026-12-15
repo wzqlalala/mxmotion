@@ -1,0 +1,397 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "drop-ball-velocity-buffer.step",
+    "sha256": "df1de93889f81a2ad21bd124ce5d79213394be31b974d6898bc7a01c16d77c20",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "BufferBaseFrame",
+        "occurrence": "BufferBaseFrame"
+      },
+      {
+        "partId": 2,
+        "name": "GuidedBufferTable",
+        "occurrence": "GuidedBufferTable"
+      },
+      {
+        "partId": 3,
+        "name": "ImpactSteelBall",
+        "occurrence": "ImpactSteelBall"
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          3
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "materials": [
+      {
+        "id": 1,
+        "name": "高碳铬轴承冲击钢",
+        "youngModulus": 206000.0,
+        "poissonRatio": 0.3,
+        "density": 7.85e-06
+      },
+      {
+        "id": 2,
+        "name": "航空7075铝合金承击台",
+        "youngModulus": 71000.0,
+        "poissonRatio": 0.33,
+        "density": 2.78e-06
+      }
+    ],
+    "bodies": [
+      {
+        "id": 1,
+        "name": "缓冲底座机架",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1
+        ],
+        "geoEntityNames": [
+          "BufferBaseFrame"
+        ],
+        "assemblyGroup": "固定缓冲基座总成",
+        "inheritedMaterial": "高碳铬轴承冲击钢",
+        "densityKgMm3": 7.85e-06,
+        "mass": 18.0864,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -20.0
+        },
+        "inertia": [
+          89226.24,
+          89226.24,
+          173629.44,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "弹性缓冲承击台",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          2
+        ],
+        "geoEntityNames": [
+          "GuidedBufferTable"
+        ],
+        "assemblyGroup": "承击缓冲平台组件",
+        "inheritedMaterial": "航空7075铝合金承击台",
+        "densityKgMm3": 2.78e-06,
+        "mass": 1.4234,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 150.0
+        },
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "inertia": [
+          3083.95,
+          3083.95,
+          6073.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "自由落体冲击钢球",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          3
+        ],
+        "geoEntityNames": [
+          "ImpactSteelBall"
+        ],
+        "assemblyGroup": "无约束自由落球组件",
+        "inheritedMaterial": "高碳铬轴承冲击钢",
+        "densityKgMm3": 7.85e-06,
+        "mass": 0.5138,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 225.0
+        },
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -2000.0
+        },
+        "inertia": [
+          128.45,
+          128.45,
+          128.45,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "承击台竖直导向移动副",
+        "jointType": "Translational",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 150.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      }
+    ],
+    "springs": [
+      {
+        "id": 1,
+        "name": "承击台底座弹性复位支承",
+        "springType": "BodyPoint",
+        "bodyIId": 2,
+        "bodyJId": 1,
+        "localI": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 140.0
+        },
+        "localJ": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "freeValue": 140.0,
+        "installValue": 140.0,
+        "stiffness": 20.0,
+        "dampingEnabled": true,
+        "damping": 0.06,
+        "preload": 13.9588,
+        "springDirectionMode": "Bidirectional",
+        "dampingDirectionMode": "Bidirectional"
+      }
+    ],
+    "contacts": [
+      {
+        "id": 1,
+        "name": "自由落球与承击台前处理速度曲线接触",
+        "contactType": "CADContact",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "stiffness": 1800.0,
+        "materialDamping": 0.25,
+        "restitution": 0.65,
+        "materialPreset": "弹性垫层冲击",
+        "forceExponent": 1.5,
+        "penetrationDepth": 0.2,
+        "frictionEnabled": true,
+        "staticFriction": 0.3,
+        "dynamicFriction": 0.22,
+        "useConvexHullAction": false,
+        "useConvexHullBase": false,
+        "contactCurve": {
+          "enabled": true,
+          "latchImpactSpeedPerBounce": true,
+          "stiffnessMode": "StiffnessVsImpactSpeed",
+          "dampingMode": "RestitutionVsSpeed",
+          "stiffnessCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [
+              0.0,
+              500.0,
+              1500.0,
+              2500.0,
+              4000.0
+            ],
+            "ys": [
+              900.0,
+              1350.0,
+              2000.0,
+              2650.0,
+              3400.0
+            ],
+            "expression": ""
+          },
+          "dampingCurve": {
+            "mode": "Table",
+            "useAbsInput": true,
+            "extrapolation": "Clamp",
+            "xs": [
+              0.0,
+              500.0,
+              1500.0,
+              2500.0,
+              4000.0
+            ],
+            "ys": [
+              0.86,
+              0.78,
+              0.66,
+              0.55,
+              0.44
+            ],
+            "expression": ""
+          }
+        }
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "自由落球垂向位置",
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Position"
+      },
+      {
+        "id": 2,
+        "name": "自由落球垂向速度",
+        "sensorType": "BodyVelocity",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Velocity"
+      },
+      {
+        "id": 3,
+        "name": "自由落球垂向加速度",
+        "sensorType": "BodyAcceleration",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Acceleration"
+      },
+      {
+        "id": 4,
+        "name": "缓冲承击台垂向位置",
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 2,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Position"
+      },
+      {
+        "id": 5,
+        "name": "缓冲承击台垂向速度",
+        "sensorType": "BodyVelocity",
+        "targetBodyId": 2,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Velocity"
+      },
+      {
+        "id": 6,
+        "name": "缓冲承击台垂向加速度",
+        "sensorType": "BodyAcceleration",
+        "targetBodyId": 2,
+        "referenceBodyId": -1,
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z",
+        "variable": "Acceleration"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "6自由度自由落球速度曲线接触冲击仿真",
+        "analysisType": "Dynamic",
+        "endTime": 0.28,
+        "stepSize": 0.0005,
+        "gravity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -9806.65
+        },
+        "usePreset": true,
+        "presetMode": "CONTACT",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "自由落球垂向位移 Dz (mm)",
+            "sourceType": "bodies",
+            "sourceId": 3,
+            "variable": "Displacement",
+            "component": 2,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "落球接触冲击法向载荷 Fn (N)",
+            "sourceType": "contacts",
+            "sourceId": 1,
+            "variable": "NormalForce",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "自由落球垂向速度 Vz (mm/s)",
+            "sourceType": "bodies",
+            "sourceId": 3,
+            "variable": "Velocity",
+            "component": 2,
+            "color": "#2CA02C",
+            "visible": true
+          },
+          {
+            "id": 4,
+            "name": "弹性承击台缓冲位移 Dz (mm)",
+            "sourceType": "bodies",
+            "sourceId": 2,
+            "variable": "Displacement",
+            "component": 2,
+            "color": "#FF7F0E",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

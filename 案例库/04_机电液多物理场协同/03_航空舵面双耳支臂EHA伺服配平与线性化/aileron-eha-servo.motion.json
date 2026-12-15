@@ -1,0 +1,580 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "aileron-eha-servo.step",
+    "sha256": "f0dc8f10e1dd6c2209611973fb031b90455aacbbc0a502f6aeb21fc8046f7bc8",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "WingRearSparMount",
+        "occurrence": "WingRearSparMount"
+      },
+      {
+        "partId": 2,
+        "name": "SparMountBracket_L",
+        "occurrence": "SparMountBracket_L"
+      },
+      {
+        "partId": 3,
+        "name": "SparMountBracket_R",
+        "occurrence": "SparMountBracket_R"
+      },
+      {
+        "partId": 4,
+        "name": "PinBolt_Tail_M10",
+        "occurrence": "PinBolt_Tail_M10"
+      },
+      {
+        "partId": 5,
+        "name": "HingePin_Main_M10",
+        "occurrence": "HingePin_Main_M10"
+      },
+      {
+        "partId": 6,
+        "name": "ControlHornClevis_C",
+        "occurrence": "ControlHornClevis_C"
+      },
+      {
+        "partId": 7,
+        "name": "ControlHornRib_L",
+        "occurrence": "ControlHornRib_L"
+      },
+      {
+        "partId": 8,
+        "name": "ControlHornRib_R",
+        "occurrence": "ControlHornRib_R"
+      },
+      {
+        "partId": 9,
+        "name": "PinBolt_Rod_M10",
+        "occurrence": "PinBolt_Rod_M10"
+      },
+      {
+        "partId": 10,
+        "name": "EhaServoCylinder",
+        "occurrence": "EhaServoCylinder"
+      },
+      {
+        "partId": 11,
+        "name": "EhaServoPistonRod",
+        "occurrence": "EhaServoPistonRod"
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          6,
+          7,
+          8,
+          9
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          10
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          11
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "机翼后梁双耳支座总成",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "geoEntityNames": [
+          "WingRearSparMount",
+          "SparMountBracket_L",
+          "SparMountBracket_R",
+          "PinBolt_Tail_M10",
+          "HingePin_Main_M10"
+        ],
+        "mass": 18.5,
+        "centerOfMass": {
+          "x": -200.8201,
+          "y": 50.8558,
+          "z": -0.278
+        },
+        "inertia": [
+          45000.0,
+          48000.0,
+          52000.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "舵面双耳传力支臂总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          6,
+          7,
+          8,
+          9
+        ],
+        "geoEntityNames": [
+          "ControlHornClevis_C",
+          "ControlHornRib_L",
+          "ControlHornRib_R",
+          "PinBolt_Rod_M10"
+        ],
+        "mass": 12.5,
+        "centerOfMass": {
+          "x": 64.2514,
+          "y": 16.4721,
+          "z": -0.0369
+        },
+        "inertia": [
+          165000.0,
+          145000.0,
+          195000.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "电静液EHA伺服缸筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          10
+        ],
+        "geoEntityNames": [
+          "EhaServoCylinder"
+        ],
+        "mass": 1.25,
+        "centerOfMass": {
+          "x": -63.8581,
+          "y": 33.428,
+          "z": 0.0
+        },
+        "inertia": [
+          120.0,
+          1850.0,
+          1850.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "电静液EHA伺服活塞杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          11
+        ],
+        "geoEntityNames": [
+          "EhaServoPistonRod"
+        ],
+        "mass": 0.65,
+        "centerOfMass": {
+          "x": -29.1939,
+          "y": 33.4256,
+          "z": -0.0099
+        },
+        "inertia": [
+          45.0,
+          820.0,
+          820.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "舵面主铰链旋转副",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 4.357,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "EHA缸尾双耳支座铰接副",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -145.0,
+          "y": 33.428,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "EHA缸筒与活塞杆同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 3,
+        "origin": {
+          "x": -49.238,
+          "y": 33.428,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 4,
+        "name": "EHA活塞杆耳环铰接副",
+        "jointType": "PointLine",
+        "actionBodyId": 4,
+        "baseBodyId": 2,
+        "origin": {
+          "x": 46.524,
+          "y": 33.428,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      }
+    ],
+    "springs": [
+      {
+        "id": 1,
+        "name": "气动压心恢复扭转刚度与阻尼",
+        "enabled": true,
+        "springType": "Torsional",
+        "jointId": 1,
+        "stiffness": 85000.0,
+        "dampingEnabled": true,
+        "damping": 2400.0,
+        "freeValue": 0.0,
+        "installValue": 0.0,
+        "preload": 0.0,
+        "springDirectionMode": "Bidirectional",
+        "dampingDirectionMode": "Bidirectional"
+      }
+    ],
+    "vectorForces": [
+      {
+        "id": 1,
+        "name": "等效气动铰链力矩",
+        "enabled": true,
+        "loadType": "Torque",
+        "bodyId": 2,
+        "actionPoint": {
+          "x": 0.0,
+          "y": 4.357,
+          "z": -0.0
+        },
+        "direction": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "magnitudeMode": "Expression",
+        "magnitude": -28000.0,
+        "expression": "-28000.0 - 52000.0 * sin(pi * min(t / 4.0, 1.0))"
+      }
+    ],
+    "hydraulicFluid": {
+      "bulkModulus": 1480.0,
+      "density": 855.0,
+      "tankPressure": 0.1,
+      "supplyPressure": 28.0,
+      "kinematicViscosity": 14.0
+    },
+    "powerSupplies": [
+      {
+        "id": 1,
+        "name": "机载270V高压直流供电母线",
+        "enabled": true,
+        "nominalVoltage": 270.0,
+        "voltageExpression": "270.0",
+        "internalResistance": 0.04,
+        "capacitanceMf": 6.8,
+        "maxCurrent": 150.0,
+        "chopperVoltage": 295.0,
+        "chopperResistance": 6.0,
+        "schemX": 80,
+        "schemY": 160
+      }
+    ],
+    "inverters": [
+      {
+        "id": 1,
+        "name": "舵面四象限伺服逆变控制器",
+        "enabled": true,
+        "supplyId": 1,
+        "nominalBusVoltage": 270.0,
+        "controlMode": "PositionClosedLoop",
+        "efficiency": 0.96,
+        "maxCurrent": 55.0,
+        "kpPosition": 58.0,
+        "kpSpeed": 0.3,
+        "kiSpeed": 3.5,
+        "kpCurrent": 5.2,
+        "commandExpression": "60.0 - 3.8 * (0.5 - 0.5 * cos(2.0 * pi * min(max(t, 0.0), 2.2) / 2.2)) + 2.0 * (0.5 - 0.5 * cos(2.0 * pi * min(max(t - 2.2, 0.0), 2.8) / 2.8))",
+        "schemX": 310,
+        "schemY": 160
+      }
+    ],
+    "ehaActuators": [
+      {
+        "id": 1,
+        "name": "副翼电静液EHA主伺服作动器",
+        "enabled": true,
+        "mountMode": "Points",
+        "bodyIId": 4,
+        "bodyJId": 3,
+        "localI": {
+          "x": 46.524,
+          "y": 33.428,
+          "z": 0.0
+        },
+        "localJ": {
+          "x": -145.0,
+          "y": 33.428,
+          "z": 0.0
+        },
+        "pistonDiameter": 64.0,
+        "rodDiameter": 34.0,
+        "stroke": 120.0,
+        "initialStroke": 60.0,
+        "deadVolume": 42000.0,
+        "pumpDisplacementCcRev": 4.6,
+        "boostPressureMPa": 1.8,
+        "maxReliefPressureMPa": 28.0,
+        "internalLeakage": 0.022,
+        "pumpEfficiency": 0.92,
+        "resistance": 0.3,
+        "torqueConstant": 0.56,
+        "backEmfConstant": 0.56,
+        "rotorInertia": 680.0,
+        "busVoltage": 270.0,
+        "maxCurrent": 55.0,
+        "viscousFriction": 4.2,
+        "kpPosition": 58.0,
+        "kpSpeed": 0.3,
+        "kiSpeed": 3.5,
+        "controlMode": "ExternalInverter",
+        "inverterId": 1,
+        "commandExpression": "60.0",
+        "schemX": 550,
+        "schemY": 160
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "舵面偏转角传感器",
+        "enabled": true,
+        "sensorType": "Angle",
+        "bodyAId": 2,
+        "bodyBId": 1,
+        "axisBodyId": 1,
+        "axisDirection": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "componentMode": "Magnitude"
+      },
+      {
+        "id": 2,
+        "name": "主铰链支反力矩传感器",
+        "enabled": true,
+        "sensorType": "JointReaction",
+        "targetJointId": 1,
+        "variable": "ReactionTorque",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      },
+      {
+        "id": 3,
+        "name": "舵面角速度传感器",
+        "enabled": true,
+        "sensorType": "BodyVelocity",
+        "targetBodyId": 2,
+        "variable": "AngularVelocity",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Z"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "准静态气动配平往复序列 (4.0s)",
+        "analysisType": "QuasiStatic",
+        "endTime": 4.0,
+        "stepSize": 0.05,
+        "gravity": {
+          "x": 0.0,
+          "y": -9806.65,
+          "z": 0.0
+        },
+        "staticMaxIterations": 120,
+        "staticTolerance": 1e-06,
+        "staticConstraintTolerance": 1e-06,
+        "staticStepDamping": 1.0,
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "舵面偏转角 (°)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "主铰链气动支反力矩 (N·mm)",
+            "sourceType": "sensors",
+            "sourceId": 2,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "EHA输出平衡推力 (N)",
+            "sourceType": "ehaActuators",
+            "sourceId": 1,
+            "variable": "Force",
+            "component": 0,
+            "color": "#FF7F0E",
+            "visible": true
+          },
+          {
+            "id": 4,
+            "name": "EHA高压腔压力 P_A (MPa)",
+            "sourceType": "ehaActuators",
+            "sourceId": 1,
+            "variable": "PressureA",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          },
+          {
+            "id": 5,
+            "name": "作动器有效行程 (mm)",
+            "sourceType": "ehaActuators",
+            "sourceId": 1,
+            "variable": "Stroke",
+            "component": 0,
+            "color": "#116C68",
+            "visible": true
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "name": "EHA伺服闭环双向机动响应 (5.0s)",
+        "analysisType": "PreloadedDynamics",
+        "endTime": 5.0,
+        "stepSize": 0.01,
+        "gravity": {
+          "x": 0.0,
+          "y": -9806.65,
+          "z": 0.0
+        },
+        "hydraulicSteadyInit": true,
+        "staticMaxIterations": 120,
+        "staticTolerance": 1e-06,
+        "staticConstraintTolerance": 1e-06,
+        "staticStepDamping": 1.0,
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "舵面偏转角 (°)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "EHA作动行程 (mm)",
+            "sourceType": "ehaActuators",
+            "sourceId": 1,
+            "variable": "Stroke",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "270V母线电压 (V)",
+            "sourceType": "powerSupplies",
+            "sourceId": 1,
+            "variable": "BusVoltage",
+            "component": 0,
+            "color": "#17BECF",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

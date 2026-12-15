@@ -33,6 +33,8 @@ public:
     static QColor hover() { return QColor::fromRgb(colors().hover); }
     static QColor focus() { return primary(); }
     static QColor error() { return QColor::fromRgb(colors().error); }
+    static QColor success() { return s_theme == Theme::Dark ? QColor::fromRgb(0x52c41a) : QColor::fromRgb(0x2e7d32); }
+    static QColor warning() { return s_theme == Theme::Dark ? QColor::fromRgb(0xfaad14) : QColor::fromRgb(0xd97706); }
     static QColor onAction() { return QColor::fromRgb(colors().onAction); }
     static QColor action() { return primary().darker(115); }
     static QColor actionHover() { return primary().lighter(108); }
@@ -52,6 +54,8 @@ public:
     static QString hoverHex() { return hover().name(); }
     static QString focusHex() { return focus().name(); }
     static QString errorHex() { return error().name(); }
+    static QString successHex() { return success().name(); }
+    static QString warningHex() { return warning().name(); }
     static QString onActionHex() { return onAction().name(); }
     static QString actionHex() { return action().name(); }
     static QString actionHoverHex() { return actionHover().name(); }

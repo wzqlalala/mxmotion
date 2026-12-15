@@ -400,8 +400,8 @@
           "enum": [
             "Revolute", "Translational", "Cylindrical", "Spherical", "Fixed",
             "Universal", "Hooke", "Screw", "Planar",
-            "PointLine", "PointPlane", "Parallel", "Perpendicular", "Direction", "ConstantVelocity",
-            "PointOnCurve", "PointOnSurface", "CurveOnCurve"
+            "PointLine", "PointPlane", "Line", "Parallel", "Perpendicular", "Direction", "Centripetal", "ConstantVelocity",
+            "Coupling", "Gear", "PointOnCurve", "PointOnSurface", "CurveOnCurve"
           ],
           "description": "运动副类型。"
         },
@@ -486,7 +486,7 @@
         "targetType": { "type": "string", "enum": ["Joint", "Body"], "default": "Joint" },
         "targetJointId": { "type": "integer", "minimum": 0 },
         "motionType": { "type": "string", "enum": ["Rotation", "Translation"], "default": "Translation" },
-        "controlMode": { "type": "string", "enum": ["Position", "Velocity", "Force", "Torque"], "default": "Position" },
+        "controlMode": { "type": "string", "enum": ["Position", "Velocity", "Acceleration", "Force", "Torque"], "default": "Position" },
         "expression": { "type": "string", "default": "0", "description": "时间函数表达式（自变量 t 为秒；单位分别为 °、°/s、mm、mm/s、N、N·mm）。" },
         "driveTableX": { "type": "array", "items": { "type": "number" }, "description": "查表驱动时间点数组 (s)，非空时优先于 expression。" },
         "driveTableY": { "type": "array", "items": { "type": "number" }, "description": "查表驱动目标值数组（与 driveTableX 等长）。" },
@@ -1283,18 +1283,18 @@
       "properties": {
         "id": { "type": "integer", "minimum": 0 },
         "name": { "type": "string" },
-        "analysisType": { "type": "string", "enum": ["Dynamic", "Static", "PreloadedDynamics", "QuasiStatic"], "default": "Dynamic" },
+        "analysisType": { "type": "string", "enum": ["Dynamic", "Kinematic", "Static", "PreloadedDynamics", "QuasiStatic"], "default": "Dynamic", "description": "分析类型：Dynamic=瞬态动力学，Kinematic=纯运动学与逆动力学，Static=静力平衡，PreloadedDynamics=预载后动力学，QuasiStatic=准静态序列。" },
         "endTime": { "type": "number", "exclusiveMinimum": 0, "description": "求解终止时间 (s)。" },
         "stepSize": { "type": "number", "exclusiveMinimum": 0, "description": "输出时间步长 (s)。" },
         "gravity": { "$ref": "#/definitions/Vec3", "description": "重力加速度矢量 (mm/s²，例如 {x:0, y:-9810, z:0} 或 {x:0, y:0, z:-9810})。" },
         "usePreset": { "type": "boolean", "default": true },
-        "presetMode": { "type": "string", "enum": ["FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"], "default": "FAST" },
+        "presetMode": { "type": "string", "enum": ["AUTO", "FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"], "default": "AUTO" },
         "integratorType": {
           "type": "string",
           "enum": [
             "EULER_IMPLICIT_LINEARIZED", "EULER_IMPLICIT_PROJECTED", "EULER_IMPLICIT",
             "TRAPEZOIDAL", "TRAPEZOIDAL_LINEARIZED", "HHT", "NEWMARK",
-            "HEUN", "RUNGEKUTTA45", "EULER_EXPLICIT", "LEAPFROG"
+            "HEUN", "RUNGEKUTTA45", "EULER_EXPLICIT", "LEAPFROG", "CUSTOM_INTEGRATOR"
           ]
         },
         "integratorAlpha": { "type": "number", "default": -0.2 },
@@ -1302,7 +1302,7 @@
         "integratorGamma": { "type": "number", "default": 0.5 },
         "integratorMaxIters": { "type": "integer", "minimum": 1, "default": 50 },
         "integratorTol": { "type": "number", "exclusiveMinimum": 0, "default": 1e-8 },
-        "solverType": { "type": "string", "enum": ["SPARSE_QR", "SPARSE_LU", "PSOR", "PSSOR", "PJACOBI", "PMINRES", "BARZILAIBORWEIN", "APGD", "GMRES", "MINRES"] },
+        "solverType": { "type": "string", "enum": ["SPARSE_QR", "SPARSE_LU", "PSOR", "PSSOR", "PJACOBI", "PMINRES", "BARZILAIBORWEIN", "APGD", "ADDM", "PARDISO_MKL", "PARDISO_PROJECT", "MUMPS", "GMRES", "MINRES", "BICGSTAB", "CUSTOM_SOLVER"] },
         "solverMaxIters": { "type": "integer", "minimum": 1, "default": 100 },
         "solverTolerance": { "type": "number", "exclusiveMinimum": 0, "default": 1e-8 },
         "solverVerbose": { "type": "boolean", "default": false },

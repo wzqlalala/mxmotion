@@ -1,0 +1,796 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "forklift-triplex-mast.step",
+    "sha256": "6a77b367364d7ddbb86a87d8216c4622d68acddbb44af132ea807a2fcc4880dc",
+    "parts": [
+      {
+        "name": "Chassis",
+        "occurrence": "Chassis",
+        "partId": 1
+      },
+      {
+        "name": "Counterweight",
+        "occurrence": "Counterweight",
+        "partId": 2
+      },
+      {
+        "name": "FrontAxle",
+        "occurrence": "FrontAxle",
+        "partId": 3
+      },
+      {
+        "name": "FrontHub",
+        "occurrence": "FrontHub",
+        "partId": 4
+      },
+      {
+        "name": "FrontWheel",
+        "occurrence": "FrontWheel",
+        "partId": 5
+      },
+      {
+        "name": "LPTank",
+        "occurrence": "LPTank",
+        "partId": 6
+      },
+      {
+        "name": "OperatorCompartment",
+        "occurrence": "OperatorCompartment",
+        "partId": 7
+      },
+      {
+        "name": "OperatorConsole",
+        "occurrence": "OperatorConsole",
+        "partId": 8
+      },
+      {
+        "name": "RearAxle",
+        "occurrence": "RearAxle",
+        "partId": 9
+      },
+      {
+        "name": "RearWheel",
+        "occurrence": "RearWheel",
+        "partId": 10
+      },
+      {
+        "name": "RearWheelHub",
+        "occurrence": "RearWheelHub",
+        "partId": 11
+      },
+      {
+        "name": "Seat",
+        "occurrence": "Seat",
+        "partId": 12
+      },
+      {
+        "name": "SeatBase",
+        "occurrence": "SeatBase",
+        "partId": 13
+      },
+      {
+        "name": "MastCylinder",
+        "occurrence": "MastCylinder",
+        "partId": 14
+      },
+      {
+        "name": "OuterMast",
+        "occurrence": "OuterMast",
+        "partId": 15
+      },
+      {
+        "name": "MastRod",
+        "occurrence": "MastRod",
+        "partId": 16
+      },
+      {
+        "name": "MiddleMast",
+        "occurrence": "MiddleMast",
+        "partId": 17
+      },
+      {
+        "name": "CarriageFreeLiftRod",
+        "occurrence": "CarriageFreeLiftRod",
+        "partId": 18
+      },
+      {
+        "name": "CarriageSideShiftCylinder",
+        "occurrence": "CarriageSideShiftCylinder",
+        "partId": 19
+      },
+      {
+        "name": "CarriageSideShiftRod",
+        "occurrence": "CarriageSideShiftRod",
+        "partId": 20
+      },
+      {
+        "name": "Fork",
+        "occurrence": "Fork",
+        "partId": 21
+      },
+      {
+        "name": "InnerCarriage",
+        "occurrence": "InnerCarriage",
+        "partId": 22
+      },
+      {
+        "name": "InnerMast",
+        "occurrence": "InnerMast",
+        "partId": 23
+      },
+      {
+        "name": "LoadBackrest",
+        "occurrence": "LoadBackrest",
+        "partId": 24
+      },
+      {
+        "name": "OuterCarriage",
+        "occurrence": "OuterCarriage",
+        "partId": 25
+      },
+      {
+        "name": "MastTiltCylinder",
+        "occurrence": "MastTiltCylinder",
+        "partId": 26
+      },
+      {
+        "name": "MastTiltRod",
+        "occurrence": "MastTiltRod",
+        "partId": 27
+      },
+      {
+        "name": "Fork_opposite",
+        "occurrence": "Fork_opposite",
+        "partId": 28
+      },
+      {
+        "name": "FrontWheel_opposite",
+        "occurrence": "FrontWheel_opposite",
+        "partId": 29
+      },
+      {
+        "name": "FrontHub_opposite",
+        "occurrence": "FrontHub_opposite",
+        "partId": 30
+      },
+      {
+        "name": "RearWheel_opposite",
+        "occurrence": "RearWheel_opposite",
+        "partId": 31
+      },
+      {
+        "name": "RearWheelHub_opposite",
+        "occurrence": "RearWheelHub_opposite",
+        "partId": 32
+      },
+      {
+        "name": "MastCylinder_opposite",
+        "occurrence": "MastCylinder_opposite",
+        "partId": 33
+      },
+      {
+        "name": "MastRod_opposite",
+        "occurrence": "MastRod_opposite",
+        "partId": 34
+      },
+      {
+        "name": "MastTiltCylinder_opposite",
+        "occurrence": "MastTiltCylinder_opposite",
+        "partId": 35
+      },
+      {
+        "name": "MastTiltRod_opposite",
+        "occurrence": "MastTiltRod_opposite",
+        "partId": 36
+      },
+      {
+        "name": "LeftRearKnuckle",
+        "occurrence": "LeftRearKnuckle",
+        "partId": 37
+      },
+      {
+        "name": "RightRearKnuckle",
+        "occurrence": "RightRearKnuckle",
+        "partId": 38
+      },
+      {
+        "name": "RearSteerCylinder",
+        "occurrence": "RearSteerCylinder",
+        "partId": 39
+      },
+      {
+        "name": "RearSteerRod",
+        "occurrence": "RearSteerRod",
+        "partId": 40
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          29,
+          30,
+          31,
+          32,
+          37,
+          38,
+          39,
+          40
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          14,
+          15,
+          33
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          16,
+          17,
+          34
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          28
+        ]
+      },
+      {
+        "bodyId": 5,
+        "partIds": [
+          26,
+          35
+        ]
+      },
+      {
+        "bodyId": 6,
+        "partIds": [
+          27,
+          36
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "叉车车体配重与桥轮总成",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          29,
+          30,
+          31,
+          32,
+          37,
+          38,
+          39,
+          40
+        ],
+        "geoEntityNames": [
+          "Chassis",
+          "Counterweight",
+          "FrontAxle",
+          "FrontHub",
+          "FrontWheel",
+          "LPTank",
+          "OperatorCompartment",
+          "OperatorConsole",
+          "RearAxle",
+          "RearWheel",
+          "RearWheelHub",
+          "Seat",
+          "SeatBase",
+          "FrontWheel_opposite",
+          "FrontHub_opposite",
+          "RearWheel_opposite",
+          "RearWheelHub_opposite",
+          "LeftRearKnuckle",
+          "RightRearKnuckle",
+          "RearSteerCylinder",
+          "RearSteerRod"
+        ],
+        "mass": 3850,
+        "centerOfMass": {
+          "x": -625.4166351013429,
+          "y": 644.6755106251987,
+          "z": -215.1965870980236
+        },
+        "inertia": [
+          1662134286.5336514,
+          1604606844.653114,
+          1081916781.11437,
+          3097095.7639709455,
+          -867310.5400328888,
+          163491092.31294936
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "外门架与主举升缸筒总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          14,
+          15,
+          33
+        ],
+        "geoEntityNames": [
+          "MastCylinder",
+          "OuterMast",
+          "MastCylinder_opposite"
+        ],
+        "mass": 510,
+        "centerOfMass": {
+          "x": -625.0000000000001,
+          "y": 1073.1054516761503,
+          "z": 975.0015205008087
+        },
+        "inertia": [
+          249090046.8212146,
+          52070499.98631809,
+          290830929.9358439,
+          0.00013654526842234085,
+          6.047002372189086e-05,
+          11657005.656331666
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "中门架与主举升活塞杆总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          16,
+          17,
+          34
+        ],
+        "geoEntityNames": [
+          "MastRod",
+          "MiddleMast",
+          "MastRod_opposite"
+        ],
+        "mass": 312,
+        "centerOfMass": {
+          "x": -624.9999688810137,
+          "y": 1256.6730757571645,
+          "z": 992.5782721796153
+        },
+        "inertia": [
+          104081585.13464785,
+          25449360.368923828,
+          125625940.81604807,
+          -6.799695638287414,
+          -0.9007147786620653,
+          4152721.8032610714
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 4,
+        "name": "内门架滑架与货叉总成",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          28
+        ],
+        "geoEntityNames": [
+          "CarriageFreeLiftRod",
+          "CarriageSideShiftCylinder",
+          "CarriageSideShiftRod",
+          "Fork",
+          "InnerCarriage",
+          "InnerMast",
+          "LoadBackrest",
+          "OuterCarriage",
+          "Fork_opposite"
+        ],
+        "mass": 420,
+        "centerOfMass": {
+          "x": -624.8841109047198,
+          "y": 721.1164526541858,
+          "z": 1129.131440255754
+        },
+        "inertia": [
+          137792215.68851367,
+          50128759.88244266,
+          148255930.7601154,
+          -2573.828890414652,
+          8241.114096404399,
+          19874820.149422545
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 5,
+        "name": "门架倾仰油缸缸筒",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          26,
+          35
+        ],
+        "geoEntityNames": [
+          "MastTiltCylinder",
+          "MastTiltCylinder_opposite"
+        ],
+        "mass": 50,
+        "centerOfMass": {
+          "x": -624.9999999999999,
+          "y": 688.144221,
+          "z": 595.339918
+        },
+        "inertia": [
+          166668.66352563462,
+          6123635.714104313,
+          5991195.563007344,
+          0.0,
+          0.0,
+          -24113.248345814878
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 6,
+        "name": "门架倾仰油缸活塞杆",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          27,
+          36
+        ],
+        "geoEntityNames": [
+          "MastTiltRod",
+          "MastTiltRod_opposite"
+        ],
+        "mass": 36,
+        "centerOfMass": {
+          "x": -625.0,
+          "y": 718.019636,
+          "z": 764.695311
+        },
+        "inertia": [
+          275830.88063947845,
+          4552755.0493978495,
+          4300272.170086382,
+          0.0,
+          0.0,
+          -45970.60436877396
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "外门架底部倾仰铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -625.0,
+          "y": 266.7,
+          "z": 913.267
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "外—中门架滚轮与主缸同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "origin": {
+          "x": -865.0,
+          "y": 1050.0,
+          "z": 903.267
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "外—内门架货叉直线导轨副",
+        "jointType": "Translational",
+        "actionBodyId": 4,
+        "baseBodyId": 2,
+        "origin": {
+          "x": -625.0,
+          "y": 900.0,
+          "z": 1047.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 4,
+        "name": "门架倾仰油缸尾耳铰轴",
+        "jointType": "Revolute",
+        "actionBodyId": 5,
+        "baseBodyId": 1,
+        "origin": {
+          "x": -280.0,
+          "y": 676.929,
+          "z": 531.766
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 5,
+        "name": "门架倾仰油缸同轴滑移副",
+        "jointType": "Translational",
+        "actionBodyId": 6,
+        "baseBodyId": 5,
+        "origin": {
+          "x": -280.0,
+          "y": 706.028,
+          "z": 696.719
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.173725,
+          "z": 0.984794
+        }
+      },
+      {
+        "id": 6,
+        "name": "倾仰活塞杆与外门架铰接副",
+        "jointType": "PointLine",
+        "actionBodyId": 6,
+        "baseBodyId": 2,
+        "origin": {
+          "x": -280.0,
+          "y": 735.127,
+          "z": 861.672
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "couplings": [
+      {
+        "id": 1,
+        "name": "门架起升滑轮链条 2:1 倍程耦合副",
+        "couplingType": "Cable",
+        "firstJointId": 2,
+        "secondJointId": 3,
+        "ratio": 2.0,
+        "reverse": false
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "门架微后倾防倾覆锁定驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "4.5 * 0.5 * (1.0 - cos(pi * min(1.0, t / 1.8))) - 4.5 * 0.5 * (1.0 - cos(pi * min(1.0, max(0.0, (t - 3.6) / 1.6))))"
+      },
+      {
+        "id": 2,
+        "name": "主起升油缸平稳举升驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 2,
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "520.0 * 0.5 * (1.0 - cos(pi * min(1.0, max(0.0, (t - 0.2) / 2.2)))) - 520.0 * 0.5 * (1.0 - cos(pi * min(1.0, max(0.0, (t - 3.0) / 2.0))))"
+      }
+    ],
+    "softStops": [
+      {
+        "id": 1,
+        "name": "内门架行程顶端液压缓冲止挡",
+        "enabled": true,
+        "bodyIId": 4,
+        "bodyJId": 2,
+        "localI": {
+          "x": -625.0,
+          "y": 960.0,
+          "z": 1047.0
+        },
+        "localJ": {
+          "x": -625.0,
+          "y": 900.0,
+          "z": 1047.0
+        },
+        "directionMode": 1,
+        "direction": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        },
+        "side": 1,
+        "stopPosition": 1160.0,
+        "stiffness": 18.0,
+        "exponent": 1.5,
+        "damping": 0.25,
+        "dampingDepth": 5.0,
+        "hasTable": false,
+        "tableX": [],
+        "tableY": [],
+        "occPickReferences": {}
+      }
+    ],
+    "vectorForces": [
+      {
+        "id": 2,
+        "name": "货叉中心等效向下载荷 11.768 kN",
+        "enabled": true,
+        "loadType": "Force",
+        "bodyId": 4,
+        "actionPoint": {
+          "x": -625.0,
+          "y": 240.0,
+          "z": 1650.0
+        },
+        "direction": {
+          "x": 0.0,
+          "y": -1.0,
+          "z": 0.0
+        },
+        "directionMode": "GlobalFixed",
+        "magnitudeMode": "Constant",
+        "magnitude": 11768.0,
+        "expression": "11768.0"
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "货叉垂向绝对高度 Y (mm)",
+        "enabled": true,
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 4,
+        "referenceBodyId": -1,
+        "variable": "Position",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Y"
+      },
+      {
+        "id": 2,
+        "name": "中门架垂向高度 Y (mm)",
+        "enabled": true,
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "variable": "Position",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Y"
+      },
+      {
+        "id": 3,
+        "name": "门架底部倾覆力矩传感器",
+        "enabled": true,
+        "sensorType": "JointReaction",
+        "targetJointId": 1,
+        "variable": "ReactionTorque",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "三级门架举升与回落完整循环 (5.2s)",
+        "analysisType": "Dynamic",
+        "endTime": 5.2,
+        "stepSize": 0.02,
+        "gravity": {
+          "x": 0.0,
+          "y": -9806.65,
+          "z": 0.0
+        },
+        "usePreset": false,
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "solverType": "SPARSE_QR",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "货叉举升高度 Y (mm)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "中门架高度 Y (mm)",
+            "sourceType": "sensors",
+            "sourceId": 2,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "门架抗倾覆支反力矩 (N·mm)",
+            "sourceType": "sensors",
+            "sourceId": 3,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

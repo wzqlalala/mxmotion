@@ -81,10 +81,12 @@ namespace MxRender
     float MxTransformGizmo::computeWorldScale(const MxCamera& camera, int viewportHeight) const
     {
         const float vpH = static_cast<float>(std::max(viewportHeight, 64));
-        const float distToCam = std::max((camera.eyePosition() - m_pivotWorld).length(), 10.0f);
+        if (camera.isOrthographic())
+            return std::max(camera.worldUnitsPerPixel(viewportHeight) * 88.0f, 0.02f);
+        const float distToCam = std::max((camera.eyePosition() - m_pivotWorld).length(), 0.05f);
         // 36° 视场角下每像素世界长度 * 88px 恒定视觉半径
         const float worldPerPx = (2.0f * distToCam * std::tan(18.0f * kPi / 180.0f)) / vpH;
-        return std::max(worldPerPx * 88.0f, 4.0f);
+        return std::max(worldPerPx * 88.0f, 0.02f);
     }
 
     QVector3D MxTransformGizmo::axisVector(GizmoHandle h)
@@ -321,7 +323,7 @@ namespace MxRender
             outNewWorldMtx = m_currentWorldMtx;
             if (outStatusText)
             {
-                *outStatusText = QStringLiteral("%1：平面位移 (%2, %3, %4) mm")
+                *outStatusText = QStringLiteral("%1：平面位移 %2, %3, %4 mm")
                     .arg(handleDisplayName(m_activeHandle))
                     .arg(shift.x(), 0, 'f', 1).arg(shift.y(), 0, 'f', 1).arg(shift.z(), 0, 'f', 1);
             }

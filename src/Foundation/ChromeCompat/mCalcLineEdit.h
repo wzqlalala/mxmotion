@@ -38,8 +38,9 @@ public:
         connect(this, &QLineEdit::editingFinished, this, [this] {
             double value = 0;
             if (evaluate(QLineEdit::text(), value)) {
-                m_expression = QLineEdit::text();
-                setText(QString::number(value, 'g', 16));
+                m_expression = QString::number(value, 'g', 16);
+                setText(QString::number(value, 'g', 8));
+                setCursorPosition(0);
             }
         });
     }
@@ -51,7 +52,8 @@ public:
     {
         m_expression = expression;
         double value = 0;
-        setText(evaluate(expression, value) ? QString::number(value, 'g', 16) : expression);
+        setText(evaluate(expression, value) ? QString::number(value, 'g', 8) : expression);
+        setCursorPosition(0);
     }
     QString expression() const { return m_expression; }
     QString getExpression() const { return m_expression; }
@@ -60,7 +62,7 @@ public:
     void setMinimum(double value) { m_minimum = value; }
     void setMaximum(double value) { m_maximum = value; }
     void setNonNegative(bool enabled) { m_mode = enabled ? CalcMode::NonNegative : CalcMode::Standard; }
-    double value() const { double result = 0; return evaluate(QLineEdit::text(), result) ? result : 0; }
+    double value() const { double result = 0; return evaluate(m_expression.isEmpty() ? QLineEdit::text() : (isModified() ? QLineEdit::text() : m_expression), result) ? result : (evaluate(QLineEdit::text(), result) ? result : 0); }
     void setValue(double value) { setExpression(QString::number(value, 'g', 16)); }
     bool isValid() const { double value = 0; return evaluate(QLineEdit::text(), value); }
     static bool calculate(const QString& input, double& result)

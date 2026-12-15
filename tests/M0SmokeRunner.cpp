@@ -111,6 +111,11 @@ namespace MxTests
         };
 
         window.setSnapshotCanvasSize(2560, 1600);
+        const bool startupCleanEmptyOk = (window.assemblyDocument().totalLeafInstanceCount() == 0);
+        check(QStringLiteral("00_CleanEmptyWorkspaceStartup"),
+              startupCleanEmptyOk,
+              QStringLiteral("startupLeafInstances=%1 (expected 0)").arg(window.assemblyDocument().totalLeafInstanceCount()));
+        window.loadPlanetaryShowcase();
         pumpEvents(6);
         MxRender::MxBgfxContext::instance().renderAllViewportsNow();
         pumpEvents(4);

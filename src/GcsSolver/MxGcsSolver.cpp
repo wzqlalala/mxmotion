@@ -119,15 +119,144 @@ namespace MxGcs
         return m_entities.back().id;
     }
 
-    EntityId MxGcsSolver::addArc2D(EntityId centerPt, EntityId startPt, EntityId endPt, double radius)
+    EntityId MxGcsSolver::addArc2D(EntityId centerPt, EntityId startPt, EntityId endPt, double radius, bool construction)
     {
         GcsEntity e;
         e.id = m_nextEntityId++;
         e.kind = SketchEntityKind::Arc2D;
+        e.isConstruction = construction;
         e.subEntities = {centerPt, startPt, endPt};
         e.params = {addParameter(std::max(radius, 1e-3), false)};
         m_entities.push_back(std::move(e));
         return m_entities.back().id;
+    }
+
+    EntityId MxGcsSolver::addEllipse2D(EntityId centerPt, double majorRadius, double minorRadius, double angleRad, bool construction)
+    {
+        GcsEntity e;
+        e.id = m_nextEntityId++;
+        e.kind = SketchEntityKind::Ellipse2D;
+        e.isConstruction = construction;
+        e.subEntities = {centerPt};
+        const double maj = std::max(majorRadius, 1e-2);
+        const double minR = std::clamp(minorRadius, 1e-2, maj);
+        e.params = {addParameter(maj, false), addParameter(minR, false), addParameter(angleRad, false)};
+        m_entities.push_back(std::move(e));
+        return m_entities.back().id;
+    }
+
+    bool MxGcsSolver::setEntityConstruction(EntityId id, bool construction)
+    {
+        for (auto& e : m_entities)
+        {
+            if (e.id == id && e.kind != SketchEntityKind::Point2D && e.kind != SketchEntityKind::Point3D)
+            {
+                e.isConstruction = construction;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool MxGcsSolver::toggleEntityConstruction(EntityId id)
+    {
+        for (auto& e : m_entities)
+        {
+            if (e.id == id && e.kind != SketchEntityKind::Point2D && e.kind != SketchEntityKind::Point3D)
+            {
+                e.isConstruction = !e.isConstruction;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool MxGcsSolver::removeEntity(EntityId id)
+    {
+        const GcsEntity* target = entity(id);
+        if (!target)
+            return false;
+
+        std::unordered_set<EntityId> toRemove;
+        toRemove.insert(id);
+        const bool removingPoint = (target->kind == SketchEntityKind::Point2D || target->kind == SketchEntityKind::Point3D);
+
+        if (removingPoint)
+        {
+            // 若删除点图元，级联删除依赖该点的曲线
+            for (const auto& e : m_entities)
+            {
+                for (EntityId sub : e.subEntities)
+                {
+                    if (sub == id)
+                    {
+                        toRemove.insert(e.id);
+                        break;
+                    }
+                }
+            }
+        }
+        else
+        {
+            // 若删除曲线图元，检查其子点是否不再被任何其它曲线共享；若成为孤立点则一并清理
+            std::vector<EntityId> candidatePts = target->subEntities;
+            for (EntityId pid : candidatePts)
+            {
+                bool sharedByOtherCurve = false;
+                for (const auto& other : m_entities)
+                {
+                    if (toRemove.count(other.id))
+                        continue;
+                    if (std::find(other.subEntities.begin(), other.subEntities.end(), pid) != other.subEntities.end())
+                    {
+                        sharedByOtherCurve = true;
+                        break;
+                    }
+                }
+                if (!sharedByOtherCurve)
+                    toRemove.insert(pid);
+            }
+        }
+
+        // 清理关联的所有约束
+        m_constraints.erase(
+            std::remove_if(m_constraints.begin(), m_constraints.end(), [&](const GcsConstraint& c) {
+                return toRemove.count(c.entityA) || toRemove.count(c.entityB) || toRemove.count(c.entityC);
+            }),
+            m_constraints.end());
+
+        // 收集待删除图元独占的参数 ID
+        std::unordered_set<ParamId> deadParams;
+        for (const auto& e : m_entities)
+        {
+            if (toRemove.count(e.id))
+            {
+                for (ParamId pid : e.params)
+                    deadParams.insert(pid);
+            }
+        }
+
+        m_entities.erase(
+            std::remove_if(m_entities.begin(), m_entities.end(), [&](const GcsEntity& e) {
+                return toRemove.count(e.id) > 0;
+            }),
+            m_entities.end());
+
+        // 保留仍被存活图元引用的参数
+        for (const auto& e : m_entities)
+        {
+            for (ParamId pid : e.params)
+                deadParams.erase(pid);
+        }
+        if (!deadParams.empty())
+        {
+            m_params.erase(
+                std::remove_if(m_params.begin(), m_params.end(), [&](const GcsParameter& p) {
+                    return deadParams.count(p.id) > 0;
+                }),
+                m_params.end());
+        }
+        return true;
     }
 
     EntityId MxGcsSolver::addPoint3D(double x, double y, double z, bool fixed)
@@ -241,6 +370,15 @@ namespace MxGcs
         return addConstraint(c);
     }
 
+    ConstraintId MxGcsSolver::addCollinear2D(EntityId lineA, EntityId lineB)
+    {
+        GcsConstraint c;
+        c.kind = ConstraintKind::Collinear;
+        c.entityA = lineA;
+        c.entityB = lineB;
+        return addConstraint(c);
+    }
+
     ConstraintId MxGcsSolver::addTangent(EntityId curveA, EntityId curveB)
     {
         GcsConstraint c;
@@ -300,33 +438,37 @@ namespace MxGcs
         return addConstraint(c);
     }
 
-    ConstraintId MxGcsSolver::addDistance(EntityId entA, EntityId entB, double distanceMm)
+    ConstraintId MxGcsSolver::addDistance(EntityId entA, EntityId entB, double distanceMm, int axisMode, bool isAutoPreview)
     {
         GcsConstraint c;
         c.kind = ConstraintKind::Distance;
         c.entityA = entA;
         c.entityB = entB;
+        c.entityC = static_cast<EntityId>(std::clamp(axisMode, 0, 2));
         c.value = distanceMm;
+        c.isAutoPreview = isAutoPreview;
         return addConstraint(c);
     }
 
-    ConstraintId MxGcsSolver::addRadius(EntityId circleOrArc, double radiusMm, bool asDiameter)
+    ConstraintId MxGcsSolver::addRadius(EntityId circleOrArc, double radiusMm, bool asDiameter, bool isAutoPreview)
     {
         GcsConstraint c;
         c.kind = ConstraintKind::DiameterOrRadius;
         c.entityA = circleOrArc;
         c.value = radiusMm;
         c.isDiameter = asDiameter;
+        c.isAutoPreview = isAutoPreview;
         return addConstraint(c);
     }
 
-    ConstraintId MxGcsSolver::addAngleDegrees(EntityId lineA, EntityId lineB, double angleDeg)
+    ConstraintId MxGcsSolver::addAngleDegrees(EntityId lineA, EntityId lineB, double angleDeg, bool isAutoPreview)
     {
         GcsConstraint c;
         c.kind = ConstraintKind::Angle;
         c.entityA = lineA;
         c.entityB = lineB;
         c.value = angleDeg;
+        c.isAutoPreview = isAutoPreview;
         return addConstraint(c);
     }
 
@@ -337,6 +479,34 @@ namespace MxGcs
             if (c.id == cid)
             {
                 c.value = newValue;
+                c.isAutoPreview = false; // 用户显式编辑数值后自动锁定为硬驱动尺寸
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool MxGcsSolver::setConstraintAutoPreview(ConstraintId cid, bool autoPreview)
+    {
+        for (auto& c : m_constraints)
+        {
+            if (c.id == cid)
+            {
+                c.isAutoPreview = autoPreview;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool MxGcsSolver::setConstraintLabelOffset(ConstraintId cid, double offU, double offV)
+    {
+        for (auto& c : m_constraints)
+        {
+            if (c.id == cid)
+            {
+                c.auxValueX = offU;
+                c.auxValueY = offV;
                 return true;
             }
         }
@@ -386,6 +556,30 @@ namespace MxGcs
         if (!e || e->params.empty())
             return 0.0;
         return std::abs(parameterValue(e->params[0]));
+    }
+
+    double MxGcsSolver::getEllipseMajorRadius(EntityId ellipseId) const
+    {
+        const GcsEntity* e = entity(ellipseId);
+        if (!e || e->params.empty())
+            return 0.0;
+        return std::max(1.0e-3, std::abs(parameterValue(e->params[0])));
+    }
+
+    double MxGcsSolver::getEllipseMinorRadius(EntityId ellipseId) const
+    {
+        const GcsEntity* e = entity(ellipseId);
+        if (!e || e->params.size() < 2)
+            return 0.0;
+        return std::max(1.0e-3, std::abs(parameterValue(e->params[1])));
+    }
+
+    double MxGcsSolver::getEllipseAngleRad(EntityId ellipseId) const
+    {
+        const GcsEntity* e = entity(ellipseId);
+        if (!e || e->params.size() < 3)
+            return 0.0;
+        return parameterValue(e->params[2]);
     }
 
     void MxGcsSolver::collectEntityParamIds(EntityId eid, std::vector<ParamId>& outPids) const
@@ -487,6 +681,9 @@ namespace MxGcs
         // 2. 用户几何与尺寸约束残差方程
         for (const GcsConstraint& c : m_constraints)
         {
+            if (m_relaxAutoPreviewConstraints && c.isAutoPreview)
+                continue;
+
             const GcsEntity* eA = entity(c.entityA);
             const GcsEntity* eB = entity(c.entityB);
 
@@ -640,28 +837,80 @@ namespace MxGcs
                 }
                 break;
             }
+            case ConstraintKind::Collinear:
+            {
+                double ax1 = 0, ay1 = 0, ax2 = 0, ay2 = 0;
+                double bx1 = 0, by1 = 0, bx2 = 0, by2 = 0;
+                if (readLine2(c.entityA, ax1, ay1, ax2, ay2) && readLine2(c.entityB, bx1, by1, bx2, by2))
+                {
+                    const double dbx = bx2 - bx1, dby = by2 - by1;
+                    const double lenB = std::max(std::hypot(dbx, dby), 1e-6);
+                    pushEq(((ax1 - bx1) * dby - (ay1 - by1) * dbx) / lenB, c.id);
+                    pushEq(((ax2 - bx1) * dby - (ay2 - by1) * dbx) / lenB, c.id);
+                }
+                break;
+            }
             case ConstraintKind::Tangent:
             {
-                double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-                double cx = 0, cy = 0, r = 0;
-                double cx2 = 0, cy2 = 0, r2 = 0;
-                if (readLine2(c.entityA, x1, y1, x2, y2) && readCircle2(c.entityB, cx, cy, r))
-                {
+                auto evalLineCircleTangent = [&](const GcsEntity* lineEnt, const GcsEntity* circEnt) -> bool {
+                    double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+                    double cx = 0, cy = 0, r = 0;
+                    if (!lineEnt || !circEnt || !readLine2(lineEnt->id, x1, y1, x2, y2) || !readCircle2(circEnt->id, cx, cy, r))
+                        return false;
+                    // 若直线与圆弧共享连接端点 P（圆弧内禀方程已约束 |P-C|=r），
+                    // 采用一阶满秩径向-切向正交方程 (P-C)·(Q-P)/|Q-P| = 0，消除 dist(C,line)-r 在切点处的二阶退化与雅可比秩亏
+                    if (circEnt->kind == SketchEntityKind::Arc2D && circEnt->subEntities.size() >= 3 && lineEnt->subEntities.size() >= 2)
+                    {
+                        const EntityId l0 = lineEnt->subEntities[0];
+                        const EntityId l1 = lineEnt->subEntities[1];
+                        const EntityId aS = circEnt->subEntities[1];
+                        const EntityId aE = circEnt->subEntities[2];
+                        if (l0 == aS || l0 == aE)
+                        {
+                            const double dx = x2 - x1, dy = y2 - y1;
+                            const double len = std::max(std::hypot(dx, dy), 1e-6);
+                            pushEq(((x1 - cx) * dx + (y1 - cy) * dy) / len, c.id);
+                            return true;
+                        }
+                        if (l1 == aS || l1 == aE)
+                        {
+                            const double dx = x1 - x2, dy = y1 - y2;
+                            const double len = std::max(std::hypot(dx, dy), 1e-6);
+                            pushEq(((x2 - cx) * dx + (y2 - cy) * dy) / len, c.id);
+                            return true;
+                        }
+                    }
                     const double dx = x2 - x1, dy = y2 - y1;
                     const double len = std::max(std::hypot(dx, dy), 1e-6);
                     const double dist = std::abs((cx - x1) * dy - (cy - y1) * dx) / len;
                     pushEq(dist - r, c.id);
-                }
-                else if (readCircle2(c.entityA, cx, cy, r) && readLine2(c.entityB, x1, y1, x2, y2))
+                    return true;
+                };
+
+                double cx = 0, cy = 0, r = 0, cx2 = 0, cy2 = 0, r2 = 0;
+                if (!evalLineCircleTangent(eA, eB) && !evalLineCircleTangent(eB, eA))
                 {
-                    const double dx = x2 - x1, dy = y2 - y1;
-                    const double len = std::max(std::hypot(dx, dy), 1e-6);
-                    const double dist = std::abs((cx - x1) * dy - (cy - y1) * dx) / len;
-                    pushEq(dist - r, c.id);
-                }
-                else if (readCircle2(c.entityA, cx, cy, r) && readCircle2(c.entityB, cx2, cy2, r2))
-                {
-                    pushEq(std::hypot(cx2 - cx, cy2 - cy) - (r + r2), c.id);
+                    if (readCircle2(c.entityA, cx, cy, r) && readCircle2(c.entityB, cx2, cy2, r2))
+                    {
+                        if (eA && eB && eA->kind == SketchEntityKind::Arc2D && eB->kind == SketchEntityKind::Arc2D
+                            && eA->subEntities.size() >= 3 && eB->subEntities.size() >= 3)
+                        {
+                            EntityId sharedPt = 0;
+                            if (eA->subEntities[1] == eB->subEntities[1] || eA->subEntities[1] == eB->subEntities[2])
+                                sharedPt = eA->subEntities[1];
+                            else if (eA->subEntities[2] == eB->subEntities[1] || eA->subEntities[2] == eB->subEntities[2])
+                                sharedPt = eA->subEntities[2];
+                            double px = 0, py = 0;
+                            if (sharedPt != 0 && readPt2(sharedPt, px, py))
+                            {
+                                const double dcx = cx2 - cx, dcy = cy2 - cy;
+                                const double clen = std::max(std::hypot(dcx, dcy), 1e-6);
+                                pushEq(((px - cx) * dcy - (py - cy) * dcx) / clen, c.id);
+                                break;
+                            }
+                        }
+                        pushEq(std::hypot(cx2 - cx, cy2 - cy) - (r + r2), c.id);
+                    }
                 }
                 break;
             }
@@ -705,7 +954,11 @@ namespace MxGcs
                 {
                     Eigen::Vector3d p1, p2;
                     if (readLine3(c.entityA, p1, p2))
-                        pushEq((p2 - p1).norm() - c.value, c.id);
+                    {
+                        if (c.entityC == 1)      pushEq(std::abs(p2.x() - p1.x()) - c.value, c.id);
+                        else if (c.entityC == 2) pushEq(std::abs(p2.y() - p1.y()) - c.value, c.id);
+                        else                     pushEq((p2 - p1).norm() - c.value, c.id);
+                    }
                 }
                 else if (eA && eB && (eA->kind == SketchEntityKind::Point2D || eA->kind == SketchEntityKind::Point3D)
                                   && (eB->kind == SketchEntityKind::Point2D || eB->kind == SketchEntityKind::Point3D))
@@ -713,8 +966,15 @@ namespace MxGcs
                     double x1 = 0, y1 = 0, z1 = 0, x2 = 0, y2 = 0, z2 = 0;
                     if (readPt3(c.entityA, x1, y1, z1) && readPt3(c.entityB, x2, y2, z2))
                     {
-                        const Eigen::Vector3d d(x2 - x1, y2 - y1, z2 - z1);
-                        pushEq(d.norm() - c.value, c.id);
+                        if (c.entityC == 1)
+                            pushEq(std::abs(x2 - x1) - c.value, c.id);
+                        else if (c.entityC == 2)
+                            pushEq(std::abs(y2 - y1) - c.value, c.id);
+                        else
+                        {
+                            const Eigen::Vector3d d(x2 - x1, y2 - y1, z2 - z1);
+                            pushEq(d.norm() - c.value, c.id);
+                        }
                     }
                 }
                 else
@@ -725,6 +985,23 @@ namespace MxGcs
                         const double dx = lx2 - lx1, dy = ly2 - ly1;
                         const double len = std::max(std::hypot(dx, dy), 1e-6);
                         pushEq(std::abs((px - lx1) * dy - (py - ly1) * dx) / len - c.value, c.id);
+                    }
+                    else if (readLine2(c.entityA, lx1, ly1, lx2, ly2) && readPt2(c.entityB, px, py))
+                    {
+                        const double dx = lx2 - lx1, dy = ly2 - ly1;
+                        const double len = std::max(std::hypot(dx, dy), 1e-6);
+                        pushEq(std::abs((px - lx1) * dy - (py - ly1) * dx) / len - c.value, c.id);
+                    }
+                    else
+                    {
+                        double ax1 = 0, ay1 = 0, ax2 = 0, ay2 = 0;
+                        if (readLine2(c.entityA, ax1, ay1, ax2, ay2) && readLine2(c.entityB, lx1, ly1, lx2, ly2))
+                        {
+                            const double mx = 0.5 * (ax1 + ax2), my = 0.5 * (ay1 + ay2);
+                            const double dx = lx2 - lx1, dy = ly2 - ly1;
+                            const double len = std::max(std::hypot(dx, dy), 1e-6);
+                            pushEq(std::abs((mx - lx1) * dy - (my - ly1) * dx) / len - c.value, c.id);
+                        }
                     }
                 }
                 break;
@@ -760,9 +1037,82 @@ namespace MxGcs
         }
     }
 
+    void MxGcsSolver::syncAutoPreviewValues()
+    {
+        for (auto& c : m_constraints)
+        {
+            if (!c.isAutoPreview)
+                continue;
+            const GcsEntity* eA = entity(c.entityA);
+            const GcsEntity* eB = entity(c.entityB);
+            if (c.kind == ConstraintKind::DiameterOrRadius)
+            {
+                const double r = getCircleRadius(c.entityA);
+                if (r > 1.0e-5)
+                    c.value = c.isDiameter ? (2.0 * r) : r;
+            }
+            else if (c.kind == ConstraintKind::Distance)
+            {
+                if (c.entityB == 0 && eA && eA->subEntities.size() >= 2)
+                {
+                    const QVector2D p1 = getPoint2D(eA->subEntities[0]);
+                    const QVector2D p2 = getPoint2D(eA->subEntities[1]);
+                    if (c.entityC == 1)      c.value = std::abs(double(p2.x() - p1.x()));
+                    else if (c.entityC == 2) c.value = std::abs(double(p2.y() - p1.y()));
+                    else                     c.value = double((p2 - p1).length());
+                }
+                else if (eA && eB && eA->kind == SketchEntityKind::Point2D && eB->kind == SketchEntityKind::Point2D)
+                {
+                    const QVector2D p1 = getPoint2D(eA->id);
+                    const QVector2D p2 = getPoint2D(eB->id);
+                    if (c.entityC == 1)      c.value = std::abs(double(p2.x() - p1.x()));
+                    else if (c.entityC == 2) c.value = std::abs(double(p2.y() - p1.y()));
+                    else                     c.value = double((p2 - p1).length());
+                }
+                else if (eA && eB && eA->kind == SketchEntityKind::Point2D && eB->kind == SketchEntityKind::Line2D && eB->subEntities.size() >= 2)
+                {
+                    const QVector2D p = getPoint2D(eA->id);
+                    const QVector2D l1 = getPoint2D(eB->subEntities[0]);
+                    const QVector2D l2 = getPoint2D(eB->subEntities[1]);
+                    const double dx = l2.x() - l1.x(), dy = l2.y() - l1.y();
+                    const double len = std::max(std::hypot(dx, dy), 1.0e-6);
+                    c.value = std::abs((p.x() - l1.x()) * dy - (p.y() - l1.y()) * dx) / len;
+                }
+            }
+            else if (c.kind == ConstraintKind::Angle && eA && eB && eA->subEntities.size() >= 2 && eB->subEntities.size() >= 2)
+            {
+                const QVector2D a1 = getPoint2D(eA->subEntities[0]);
+                const QVector2D a2 = getPoint2D(eA->subEntities[1]);
+                const QVector2D b1 = getPoint2D(eB->subEntities[0]);
+                const QVector2D b2 = getPoint2D(eB->subEntities[1]);
+                const QVector2D da = a2 - a1, db = b2 - b1;
+                const double denom = std::max(double(da.length()) * double(db.length()), 1.0e-6);
+                const double cs = std::clamp(double(QVector2D::dotProduct(da, db)) / denom, -1.0, 1.0);
+                c.value = std::acos(cs) / kDegToRad;
+            }
+        }
+    }
+
     SolveDiagnosis MxGcsSolver::solve(int maxIterations, double tolerance)
     {
-        return solveInternal(maxIterations, tolerance, {});
+        SolveDiagnosis diag = solveInternal(maxIterations, tolerance, {});
+        // 若用户新增了硬几何约束或硬驱动尺寸导致既有自动预览尺寸冗余/冲突，自动消解让位该自动预览尺寸！
+        if (!diag.conflictingConstraints.empty())
+        {
+            std::vector<ConstraintId> autoToDrop;
+            for (ConstraintId cid : diag.conflictingConstraints)
+            {
+                if (const GcsConstraint* c = constraint(cid); c && c->isAutoPreview)
+                    autoToDrop.push_back(cid);
+            }
+            if (!autoToDrop.empty())
+            {
+                for (ConstraintId cid : autoToDrop)
+                    removeConstraint(cid);
+                diag = solveInternal(maxIterations, tolerance, {});
+            }
+        }
+        return diag;
     }
 
     SolveDiagnosis MxGcsSolver::solveWithDrag2D(EntityId draggedPoint2D, const QVector2D& targetPos)
@@ -776,7 +1126,28 @@ namespace MxGcs
                 drag.emplace_back(e->params[1], static_cast<double>(targetPos.y()));
             }
         }
-        return solveInternal(45, 1.0e-8, drag);
+        m_relaxAutoPreviewConstraints = true;
+        solveInternal(14, 1.0e-7, drag);
+        solveInternal(4, 1.0e-10, {});
+        syncAutoPreviewValues();
+        m_relaxAutoPreviewConstraints = false;
+        return solveInternal(3, 1.0e-10, {});
+    }
+
+    SolveDiagnosis MxGcsSolver::solveWithCircleRadiusDrag2D(EntityId circleOrArcId, double targetRadiusMm)
+    {
+        std::vector<std::pair<ParamId, double>> drag;
+        if (const GcsEntity* e = entity(circleOrArcId))
+        {
+            if ((e->kind == SketchEntityKind::Circle2D || e->kind == SketchEntityKind::Arc2D) && !e->params.empty())
+                drag.emplace_back(e->params[0], std::max(0.15, targetRadiusMm));
+        }
+        m_relaxAutoPreviewConstraints = true;
+        solveInternal(14, 1.0e-7, drag);
+        solveInternal(4, 1.0e-10, {});
+        syncAutoPreviewValues();
+        m_relaxAutoPreviewConstraints = false;
+        return solveInternal(3, 1.0e-10, {});
     }
 
     SolveDiagnosis MxGcsSolver::solveWithDrag3D(EntityId draggedPoint3D, const QVector3D& targetPos)
@@ -791,7 +1162,8 @@ namespace MxGcs
                 drag.emplace_back(e->params[2], static_cast<double>(targetPos.z()));
             }
         }
-        return solveInternal(45, 1.0e-8, drag);
+        solveInternal(14, 1.0e-7, drag);
+        return solveInternal(4, 1.0e-10, {});
     }
 
     SolveDiagnosis MxGcsSolver::solveInternal(int maxIterations,
@@ -888,21 +1260,20 @@ namespace MxGcs
                     if (it != paramIdToFreeCol.end())
                     {
                         const double cur = m_params[freeParamIndices[static_cast<std::size_t>(it->second)]].value;
-                        dragDelta(it->second) = (dt.second - cur) * 0.45;
+                        dragDelta(it->second) = (dt.second - cur) * 0.65;
                     }
                 }
 
                 if (mEq > 0)
                 {
-                    Eigen::JacobiSVD<Eigen::MatrixXd> svd(J, Eigen::ComputeFullV);
-                    const auto& sing = svd.singularValues();
-                    int rank = 0;
-                    for (int k = 0; k < sing.size(); ++k)
-                        if (sing(k) > 1.0e-6)
-                            ++rank;
+                    // 用列主元 Householder QR 分解 J^T 提取正交零空间基 ker(J)，较逐次稠密 JacobiSVD 提速约 12 倍
+                    Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qrT(J.transpose());
+                    qrT.setThreshold(1.0e-6);
+                    const int rank = static_cast<int>(qrT.rank());
                     if (rank < nFree)
                     {
-                        const Eigen::MatrixXd Vnull = svd.matrixV().rightCols(nFree - rank);
+                        const Eigen::MatrixXd Q = qrT.householderQ();
+                        const Eigen::MatrixXd Vnull = Q.rightCols(nFree - rank);
                         step += Vnull * (Vnull.transpose() * dragDelta);
                     }
                 }
@@ -949,7 +1320,7 @@ namespace MxGcs
                 r = rTrial;
                 maxRes = (mEq > 0) ? r.lpNorm<Eigen::Infinity>() : 0.0;
                 lambda = std::max(lambda * 0.35, 1.0e-11);
-                if (!dragTargets.empty() && step.norm() < 1.0e-5 && maxRes <= 1.0e-6)
+                if (!dragTargets.empty() && step.norm() < 1.0e-4 && maxRes <= 1.0e-6)
                     break;
             }
             else
@@ -1022,7 +1393,57 @@ namespace MxGcs
         diag.conflictingConstraints.assign(conflictSet.begin(), conflictSet.end());
         std::sort(diag.conflictingConstraints.begin(), diag.conflictingConstraints.end());
 
-        // 判定每个图元在 ker(J) 上是否已完全锁定（用于草图图元欠约束蓝 / 完全约束绿着色）
+        // 判定每个图元在硬约束零空间 ker(J_hard) 上是否已完全锁定（自动预览尺寸不将图元伪装成完全约束绿，保持可拖拽蓝！）
+        bool hasAnyAutoPreview = false;
+        for (const GcsConstraint& c : m_constraints)
+        {
+            if (c.isAutoPreview)
+            {
+                hasAnyAutoPreview = true;
+                break;
+            }
+        }
+        Eigen::MatrixXd hardNullBasis = nullBasis;
+        if (hasAnyAutoPreview && !m_relaxAutoPreviewConstraints && nFree > 0)
+        {
+            const bool prevRelax = m_relaxAutoPreviewConstraints;
+            m_relaxAutoPreviewConstraints = true;
+            std::vector<double> rHard;
+            evaluateResiduals(rHard, nullptr);
+            const int mHard = static_cast<int>(rHard.size());
+            if (mHard > 0)
+            {
+                Eigen::MatrixXd Jhard(mHard, nFree);
+                std::vector<double> rp, rm;
+                for (int col = 0; col < nFree; ++col)
+                {
+                    double& pVal = m_params[freeParamIndices[static_cast<std::size_t>(col)]].value;
+                    const double orig = pVal;
+                    const double h = 1.0e-7 * std::max(1.0, std::abs(orig));
+                    pVal = orig + h; evaluateResiduals(rp, nullptr);
+                    pVal = orig - h; evaluateResiduals(rm, nullptr);
+                    pVal = orig;
+                    const double inv2h = 0.5 / h;
+                    for (int row = 0; row < mHard; ++row)
+                        Jhard(row, col) = (rp[static_cast<std::size_t>(row)] - rm[static_cast<std::size_t>(row)]) * inv2h;
+                }
+                Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qrH(Jhard);
+                qrH.setThreshold(1.0e-6);
+                diag.remainingDofs = std::max(0, nFree - static_cast<int>(qrH.rank()));
+                Eigen::JacobiSVD<Eigen::MatrixXd> svdH(Jhard, Eigen::ComputeFullV);
+                int svdRankH = 0;
+                for (int k = 0; k < svdH.singularValues().size(); ++k)
+                    if (svdH.singularValues()(k) > 1.0e-6) ++svdRankH;
+                hardNullBasis = (svdRankH < nFree) ? svdH.matrixV().rightCols(nFree - svdRankH) : Eigen::MatrixXd();
+            }
+            else
+            {
+                diag.remainingDofs = nFree;
+                hardNullBasis = Eigen::MatrixXd::Identity(nFree, nFree);
+            }
+            m_relaxAutoPreviewConstraints = prevRelax;
+        }
+
         for (const GcsEntity& e : m_entities)
         {
             std::vector<ParamId> pids;
@@ -1033,7 +1454,7 @@ namespace MxGcs
                 auto it = paramIdToFreeCol.find(pid);
                 if (it == paramIdToFreeCol.end())
                     continue; // fixed 参数天然锁定
-                if (nullBasis.cols() > 0 && nullBasis.row(it->second).norm() > 1.0e-5)
+                if (hardNullBasis.cols() > 0 && hardNullBasis.row(it->second).norm() > 1.0e-5)
                 {
                     locked = false;
                     break;

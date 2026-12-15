@@ -3,6 +3,7 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -15,14 +16,21 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
+#include <BRep_Builder.hxx>
+#include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <ShapeFix_Shape.hxx>
+#include <ShapeFix_Solid.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
@@ -277,7 +285,7 @@ namespace MxGeo
         AssemblyNode* toolNode   = mutableNode(toolNodeId);
         if (!targetNode || !toolNode || targetNode->isSubAssembly || toolNode->isSubAssembly || targetNodeId == toolNodeId)
         {
-            outError = QStringLiteral("请选择两个不同的实体零件节点（目标体与工具体）执行三维布尔运算。");
+            outError = QStringLiteral("请选择目标体与工具体两个不同的实体零件节点执行三维布尔运算。");
             return 0;
         }
 
@@ -418,7 +426,7 @@ namespace MxGeo
         }
         catch (...)
         {
-            outError = QStringLiteral("OCCT 圆角特征构造失败（请检查圆角半径是否过大）。");
+            outError = QStringLiteral("OCCT 圆角特征构造失败，请检查圆角半径是否过大。");
             return 0;
         }
 
@@ -590,6 +598,7 @@ namespace MxGeo
         if (!p || p->shape.IsNull())
             return 0;
 
+        const bool hadSolids = TopExp_Explorer(p->shape, TopAbs_SOLID).More();
         TopoDS_Shape healed;
         try
         {
@@ -601,6 +610,43 @@ namespace MxGeo
             fixer->SetPrecision(std::max(sewingToleranceMm, 1.0e-4));
             fixer->Perform();
             healed = fixer->Shape();
+
+            // BRepBuilderAPI_Sewing 会把闭合实体表面输出为 TopoDS_Shell；若原形含 Solid 或壳体已闭合，自动重建为有效 TopoDS_Solid
+            if (!healed.IsNull() && !TopExp_Explorer(healed, TopAbs_SOLID).More())
+            {
+                std::vector<TopoDS_Solid> rebuiltSolids;
+                for (TopExp_Explorer expSh(healed, TopAbs_SHELL); expSh.More(); expSh.Next())
+                {
+                    const TopoDS_Shell sh = TopoDS::Shell(expSh.Current());
+                    if (hadSolids || BRep_Tool::IsClosed(sh))
+                    {
+                        BRepBuilderAPI_MakeSolid ms(sh);
+                        if (ms.IsDone() && !ms.Solid().IsNull())
+                        {
+                            Handle(ShapeFix_Solid) sfix = new ShapeFix_Solid(ms.Solid());
+                            sfix->Perform();
+                            const TopoDS_Shape fixedSolid = sfix->Solid();
+                            if (!fixedSolid.IsNull() && fixedSolid.ShapeType() == TopAbs_SOLID)
+                                rebuiltSolids.push_back(TopoDS::Solid(fixedSolid));
+                            else
+                                rebuiltSolids.push_back(ms.Solid());
+                        }
+                    }
+                }
+                if (rebuiltSolids.size() == 1)
+                {
+                    healed = rebuiltSolids.front();
+                }
+                else if (rebuiltSolids.size() > 1)
+                {
+                    TopoDS_Compound comp;
+                    BRep_Builder bb;
+                    bb.MakeCompound(comp);
+                    for (const auto& s : rebuiltSolids)
+                        bb.Add(comp, s);
+                    healed = comp;
+                }
+            }
         }
         catch (...)
         {

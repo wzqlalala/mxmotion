@@ -6,12 +6,14 @@ $output v_worldPos, v_clipPos, v_color0, v_texcoord0
 uniform vec4 u_baseColor;
 // u_edgeParams: x = clipZBias (e.g. 0.00035), y = dashDensity, z = alphaScale, w = unused
 uniform vec4 u_edgeParams;
+uniform vec4 u_edgeScreenOffset;
 
 void main()
 {
     vec4 worldPos = mul(u_model[0], vec4(a_position, 1.0));
     vec4 clipPos  = mul(u_viewProj, worldPos);
-    // 齐次裁剪空间微深度拉近，根除 B-Rep 边线与三角面 Z-Fighting 闪烁
+    // 屏幕空间亚像素偏移加粗 + 齐次裁剪空间微深度拉近，根除 B-Rep 边线过细与 Z-Fighting 闪烁
+    clipPos.xy   += u_edgeScreenOffset.xy * clipPos.w;
     clipPos.z    -= u_edgeParams.x * clipPos.w;
     gl_Position   = clipPos;
 

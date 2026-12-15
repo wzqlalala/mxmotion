@@ -1,0 +1,304 @@
+{
+  "formatVersion": 1,
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "rocket-tvc-gimbal.step",
+    "sha256": "18ccd26f352433af0c551967269acdbecd5de3770651e805846831474e9180be",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "AirframeTubeHolder",
+        "occurrence": "AirframeTubeHolder"
+      },
+      {
+        "partId": 2,
+        "name": "OuterYServoRingMount",
+        "occurrence": "OuterYServoRingMount"
+      },
+      {
+        "partId": 3,
+        "name": "InnerXGimbalRing",
+        "occurrence": "InnerXGimbalRing"
+      },
+      {
+        "partId": 4,
+        "name": "ThrustChamberNozzle",
+        "occurrence": "ThrustChamberNozzle"
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 1,
+        "partIds": [
+          1,
+          2
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          3
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          4
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 1,
+        "name": "箭体基准安装环与外框支架",
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          1,
+          2
+        ],
+        "geoEntityNames": [
+          "AirframeTubeHolder",
+          "OuterYServoRingMount"
+        ],
+        "mass": 1.2,
+        "centerOfMass": {
+          "x": -3.5309,
+          "y": 54.0774,
+          "z": -3.0431
+        },
+        "inertia": [
+          1041.114,
+          1693.058,
+          830.843,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 2,
+        "name": "万向俯仰外环伺服框架",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          3
+        ],
+        "geoEntityNames": [
+          "InnerXGimbalRing"
+        ],
+        "mass": 0.45,
+        "centerOfMass": {
+          "x": 16.4699,
+          "y": 51.099,
+          "z": 0.2863
+        },
+        "inertia": [
+          214.896,
+          161.09,
+          340.644,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      },
+      {
+        "id": 3,
+        "name": "固体发动机偏转推力室组件",
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "geoEntityIds": [
+          4
+        ],
+        "geoEntityNames": [
+          "ThrustChamberNozzle"
+        ],
+        "mass": 1.65,
+        "centerOfMass": {
+          "x": 0.0,
+          "y": 42.3718,
+          "z": 0.828
+        },
+        "inertia": [
+          1727.9,
+          262.19,
+          1695.196,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "inertiaConvention": "tensor"
+      }
+    ],
+    "joints": [
+      {
+        "id": 1,
+        "name": "TVC俯仰外万向旋转副 X",
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 59.0,
+          "z": -0.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "TVC偏航内万向旋转副 Z",
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 2,
+        "origin": {
+          "x": 0.0,
+          "y": 50.0,
+          "z": -0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 1,
+        "name": "外环俯仰双向矢量伺服驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "8.5 * sin(pi * min(1.0, t / 5.0)) * sin(2.0 * pi * 0.4 * t)"
+      },
+      {
+        "id": 2,
+        "name": "内环偏航交叉耦合伺服驱动",
+        "enabled": true,
+        "driveType": "JointDrive",
+        "targetType": "Joint",
+        "targetJointId": 2,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "6.5 * sin(pi * min(1.0, t / 5.0)) * sin(2.0 * pi * 0.4 * t + pi * 0.5)"
+      }
+    ],
+    "vectorForces": [
+      {
+        "id": 1,
+        "name": "火箭发动机主推力随动载荷",
+        "enabled": true,
+        "loadType": "Force",
+        "bodyId": 3,
+        "actionPoint": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "direction": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        },
+        "directionMode": "BodyFixed",
+        "magnitudeMode": "Constant",
+        "magnitude": 180.0,
+        "expression": "180.0"
+      }
+    ],
+    "sensors": [
+      {
+        "id": 1,
+        "name": "外环俯仰驱动力矩 (N·mm)",
+        "enabled": true,
+        "sensorType": "DriveActuation",
+        "targetDriveId": 1,
+        "referenceBodyId": -1,
+        "variable": "ActuationTorque",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      },
+      {
+        "id": 2,
+        "name": "内环偏航驱动力矩 (N·mm)",
+        "enabled": true,
+        "sensorType": "DriveActuation",
+        "targetDriveId": 2,
+        "referenceBodyId": -1,
+        "variable": "ActuationTorque",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      },
+      {
+        "id": 3,
+        "name": "喷管尾端空间包络位置幅值",
+        "enabled": true,
+        "sensorType": "BodyDisplacement",
+        "targetBodyId": 3,
+        "referenceBodyId": -1,
+        "variable": "Position",
+        "coordSystem": "GlobalFixed",
+        "componentMode": "Magnitude"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 1,
+        "name": "双轴万向推力矢量全向摆动跟踪 (5.0s)",
+        "analysisType": "Dynamic",
+        "endTime": 5.0,
+        "stepSize": 0.01,
+        "gravity": {
+          "x": 0.0,
+          "y": -9806.65,
+          "z": 0.0
+        },
+        "usePreset": true,
+        "presetMode": "ROBUST",
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "外环俯仰驱动扭矩 (N·mm)",
+            "sourceType": "sensors",
+            "sourceId": 1,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#1F77B4",
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "内环偏航驱动扭矩 (N·mm)",
+            "sourceType": "sensors",
+            "sourceId": 2,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#D62728",
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "喷管端空间位移幅值 (mm)",
+            "sourceType": "sensors",
+            "sourceId": 3,
+            "variable": "SensorValue",
+            "component": 0,
+            "color": "#2CA02C",
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}

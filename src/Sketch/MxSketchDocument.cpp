@@ -1,6 +1,10 @@
 #include "Sketch/MxSketchDocument.h"
+#include "UiPalette.h"
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -14,18 +18,24 @@
 #include <GeomAPI_PointsToBSpline.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <ShapeAnalysis_FreeBounds.hxx>
+#include <ShapeAnalysis_Wire.hxx>
 #include <ShapeFix_Face.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopTools_HSequenceOfShape.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Ax1.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Circ.hxx>
 #include <gp_Dir.hxx>
+#include <gp_Elips.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
@@ -37,6 +47,11 @@
 
 namespace MxSketch
 {
+    void appendSketchAnnotationsToOverlay(const MxSketchDocument& sk,
+                                          std::vector<MxGeo::RenderEdgeVertex>& outLines,
+                                          float worldPerPx,
+                                          bool isDarkTheme);
+
     namespace
     {
         constexpr double kPi = 3.14159265358979323846;
@@ -83,6 +98,14 @@ namespace MxSketch
         m_is3D = is3D;
         m_solver.clear();
         m_lastDiag = MxGcs::SolveDiagnosis{};
+        ++m_geoStamp;
+    }
+
+    void MxSketchDocument::flipPlaneNormal()
+    {
+        m_plane.normal = -m_plane.normal;
+        m_plane.xAxis  = -m_plane.xAxis;
+        ++m_geoStamp;
     }
 
     void MxSketchDocument::setPlaneFromDatum(int datumIndex, float offsetMm)
@@ -108,6 +131,7 @@ namespace MxSketch
             m_plane.yAxis  = QVector3D(0.0f, 1.0f, 0.0f);
             m_plane.origin = m_plane.normal * offsetMm;
         }
+        ++m_geoStamp;
     }
 
     bool MxSketchDocument::setPlaneFromPickedFace(const MxGeo::SmartPickHit& faceHit)
@@ -128,7 +152,51 @@ namespace MxSketch
         m_plane.normal = n;
         m_plane.xAxis  = uAx;
         m_plane.yAxis  = vAx;
+        ++m_geoStamp;
         return true;
+    }
+
+    bool MxSketchDocument::setPlaneFromDocumentFace(const MxGeo::MxAssemblyDocument& doc,
+                                                    const MxGeo::SmartPickHit& faceHit,
+                                                    float explosionFactor)
+    {
+        if (setPlaneFromPickedFace(faceHit))
+            return true;
+        if (!faceHit.isValid() || faceHit.topoKind != MxGeo::TopoKind::Face)
+            return false;
+        try
+        {
+            const TopoDS_Shape wSh = doc.extractSubShapeInWorld(
+                faceHit.instanceNodeId, MxGeo::TopoKind::Face, faceHit.subShapeIndex, explosionFactor);
+            if (wSh.IsNull() || wSh.ShapeType() != TopAbs_FACE)
+                return false;
+            const TopoDS_Face wFace = TopoDS::Face(wSh);
+            BRepAdaptor_Surface surf(wFace, false);
+            if (surf.GetType() != GeomAbs_Plane)
+                return false;
+
+            gp_Dir fn = surf.Plane().Axis().Direction();
+            if (wFace.Orientation() == TopAbs_REVERSED)
+                fn.Reverse();
+            GProp_GProps sp;
+            BRepGProp::SurfaceProperties(wFace, sp);
+            const gp_Pnt c = sp.CentreOfMass();
+
+            const QVector3D n(float(fn.X()), float(fn.Y()), float(fn.Z()));
+            const QVector3D refUp = (std::abs(n.z()) < 0.9f) ? QVector3D(0.0f, 0.0f, 1.0f) : QVector3D(0.0f, 1.0f, 0.0f);
+            const QVector3D uAx = QVector3D::crossProduct(refUp, n).normalized();
+            const QVector3D vAx = QVector3D::crossProduct(n, uAx).normalized();
+            m_plane.origin = QVector3D(float(c.X()), float(c.Y()), float(c.Z()));
+            m_plane.normal = n.normalized();
+            m_plane.xAxis  = uAx;
+            m_plane.yAxis  = vAx;
+            ++m_geoStamp;
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
     }
 
     MxGcs::EntityId MxSketchDocument::findOrAddPoint2D(double u, double v, double snapRadiusMm, bool fixed)
@@ -145,6 +213,7 @@ namespace MxSketch
                 }
             }
         }
+        ++m_geoStamp;
         return m_solver.addPoint2D(u, v, fixed);
     }
 
@@ -152,10 +221,11 @@ namespace MxSketch
     {
         const MxGcs::EntityId p1 = findOrAddPoint2D(u1, v1, 1.2, false);
         const MxGcs::EntityId p2 = findOrAddPoint2D(u2, v2, 1.2, false);
+        ++m_geoStamp;
         return m_solver.addLine2D(p1, p2, construction);
     }
 
-    RectangleEntities MxSketchDocument::addRectangle2D(double uMin, double vMin, double uMax, double vMax, bool anchorOriginCorner)
+    RectangleEntities MxSketchDocument::addRectangle2D(double uMin, double vMin, double uMax, double vMax, bool anchorOriginCorner, bool construction)
     {
         RectangleEntities rect;
         rect.p0 = m_solver.addPoint2D(uMin, vMin, anchorOriginCorner);
@@ -163,33 +233,56 @@ namespace MxSketch
         rect.p2 = m_solver.addPoint2D(uMax, vMax, false);
         rect.p3 = m_solver.addPoint2D(uMin, vMax, false);
 
-        rect.bottomLine = m_solver.addLine2D(rect.p0, rect.p1, false);
-        rect.rightLine  = m_solver.addLine2D(rect.p1, rect.p2, false);
-        rect.topLine    = m_solver.addLine2D(rect.p2, rect.p3, false);
-        rect.leftLine   = m_solver.addLine2D(rect.p3, rect.p0, false);
+        rect.bottomLine = m_solver.addLine2D(rect.p0, rect.p1, construction);
+        rect.rightLine  = m_solver.addLine2D(rect.p1, rect.p2, construction);
+        rect.topLine    = m_solver.addLine2D(rect.p2, rect.p3, construction);
+        rect.leftLine   = m_solver.addLine2D(rect.p3, rect.p0, construction);
 
         // 自动注入两条水平 + 两条竖直几何约束
         m_solver.addHorizontal2D(rect.bottomLine);
         m_solver.addHorizontal2D(rect.topLine);
         m_solver.addVertical2D(rect.rightLine);
         m_solver.addVertical2D(rect.leftLine);
+        ++m_geoStamp;
+        return rect;
+    }
+
+    RectangleEntities MxSketchDocument::addCenterRectangle2D(double cu, double cv, double widthMm, double heightMm, bool construction)
+    {
+        const double hw = 0.5 * std::max(0.2, std::abs(widthMm));
+        const double hh = 0.5 * std::max(0.2, std::abs(heightMm));
+        RectangleEntities rect = addRectangle2D(cu - hw, cv - hh, cu + hw, cv + hh, false, construction);
+        rect.centerPt = findOrAddPoint2D(cu, cv, 0.8, false);
+        // 矩形四边已具 2H+2V (4方程)，仅需一条构造对角线的中点约束 (2方程) 即可满秩确定中心对称 (10变量-6方程=4自由度：cx,cy,W,H)
+        const MxGcs::EntityId diag1 = m_solver.addLine2D(rect.p0, rect.p2, true);
+        m_solver.addMidpoint(rect.centerPt, diag1);
+        ++m_geoStamp;
         return rect;
     }
 
     MxGcs::EntityId MxSketchDocument::addCircle2D(double cu, double cv, double radius, bool construction)
     {
-        const MxGcs::EntityId cPt = m_solver.addPoint2D(cu, cv, false);
+        const MxGcs::EntityId cPt = findOrAddPoint2D(cu, cv, 0.9, false);
+        ++m_geoStamp;
         return m_solver.addCircle2D(cPt, radius, construction);
     }
 
-    MxGcs::EntityId MxSketchDocument::addArc2D(double cu, double cv, double radius, double startDeg, double endDeg)
+    MxGcs::EntityId MxSketchDocument::addArc2D(double cu, double cv, double radius, double startDeg, double endDeg, bool construction)
     {
         const double sRad = startDeg * (kPi / 180.0);
         const double eRad = endDeg   * (kPi / 180.0);
-        const MxGcs::EntityId cPt = m_solver.addPoint2D(cu, cv, false);
+        const MxGcs::EntityId cPt = findOrAddPoint2D(cu, cv, 0.8, false);
         const MxGcs::EntityId sPt = findOrAddPoint2D(cu + radius * std::cos(sRad), cv + radius * std::sin(sRad), 1.0, false);
         const MxGcs::EntityId ePt = findOrAddPoint2D(cu + radius * std::cos(eRad), cv + radius * std::sin(eRad), 1.0, false);
-        return m_solver.addArc2D(cPt, sPt, ePt, radius);
+        ++m_geoStamp;
+        return m_solver.addArc2D(cPt, sPt, ePt, radius, construction);
+    }
+
+    MxGcs::EntityId MxSketchDocument::addEllipse2D(const QVector2D& centerUv, double majorRadiusMm, double minorRadiusMm, double angleRad, bool construction)
+    {
+        const MxGcs::EntityId cPt = findOrAddPoint2D(centerUv.x(), centerUv.y(), 0.9, false);
+        ++m_geoStamp;
+        return m_solver.addEllipse2D(cPt, majorRadiusMm, minorRadiusMm, angleRad, construction);
     }
 
     MxGcs::EntityId MxSketchDocument::projectExternalPointTo2D(const QVector3D& worldPoint)
@@ -251,9 +344,62 @@ namespace MxSketch
         return m_solver.addSpline3D(ptIds);
     }
 
+    std::vector<MxGcs::EntityId> MxSketchDocument::addSmoothSpline2D(const std::vector<QVector2D>& controlPoints)
+    {
+        std::vector<MxGcs::EntityId> createdSegs;
+        if (controlPoints.size() < 2)
+            return createdSegs;
+
+        std::vector<QVector2D> sampled;
+        if (controlPoints.size() == 2)
+        {
+            sampled = controlPoints;
+        }
+        else
+        {
+            try
+            {
+                TColgp_Array1OfPnt arr(1, static_cast<Standard_Integer>(controlPoints.size()));
+                for (std::size_t i = 0; i < controlPoints.size(); ++i)
+                    arr.SetValue(static_cast<Standard_Integer>(i + 1),
+                                 gp_Pnt(controlPoints[i].x(), controlPoints[i].y(), 0.0));
+                GeomAPI_PointsToBSpline interp(arr);
+                if (interp.IsDone())
+                {
+                    const Handle(Geom_BSplineCurve) crv = interp.Curve();
+                    const double u0 = crv->FirstParameter();
+                    const double u1 = crv->LastParameter();
+                    const int nSamples = std::clamp(static_cast<int>(controlPoints.size()) * 6, 16, 48);
+                    sampled.reserve(static_cast<std::size_t>(nSamples + 1));
+                    for (int s = 0; s <= nSamples; ++s)
+                    {
+                        const double u = u0 + (u1 - u0) * (static_cast<double>(s) / nSamples);
+                        const gp_Pnt p = crv->Value(u);
+                        sampled.emplace_back(static_cast<float>(p.X()), static_cast<float>(p.Y()));
+                    }
+                }
+            }
+            catch (...) {}
+            if (sampled.size() < 2)
+                sampled = controlPoints;
+        }
+
+        for (std::size_t i = 0; i + 1 < sampled.size(); ++i)
+        {
+            if ((sampled[i + 1] - sampled[i]).lengthSquared() > 1.0e-6f)
+            {
+                createdSegs.push_back(addLineSegment2D(
+                    sampled[i].x(), sampled[i].y(),
+                    sampled[i + 1].x(), sampled[i + 1].y(), false));
+            }
+        }
+        return createdSegs;
+    }
+
     MxGcs::SolveDiagnosis MxSketchDocument::solveAndDiagnose()
     {
         m_lastDiag = m_solver.solve();
+        ++m_geoStamp;
         return m_lastDiag;
     }
 
@@ -289,14 +435,128 @@ namespace MxSketch
         return bestId;
     }
 
-    void MxSketchDocument::buildViewportOverlayLines(std::vector<MxGeo::RenderEdgeVertex>& outLines,
-                                                     bool drawSketchGrid) const
+    MxGcs::EntityId MxSketchDocument::pickNearestSketchEntity(const QVector3D& rayOrig,
+                                                              const QVector3D& rayDir,
+                                                              float maxWorldDistMm) const
     {
+        // 1. 端点/圆心高优先级拾取
+        const MxGcs::EntityId ptHit = pickNearestSketchPoint(rayOrig, rayDir, maxWorldDistMm * 0.80f);
+        if (ptHit != 0)
+            return ptHit;
+
+        const QVector3D unitDir = rayDir.normalized();
+        auto raySegDist = [&](const QVector3D& a, const QVector3D& b) -> float {
+            const QVector3D u = unitDir;
+            const QVector3D v = b - a;
+            const QVector3D w = rayOrig - a;
+            const float aDot = QVector3D::dotProduct(u, u);
+            const float bDot = QVector3D::dotProduct(u, v);
+            const float cDot = QVector3D::dotProduct(v, v);
+            const float dDot = QVector3D::dotProduct(u, w);
+            const float eDot = QVector3D::dotProduct(v, w);
+            const float denom = aDot * cDot - bDot * bDot;
+            float sc = 0.0f, tc = 0.0f;
+            if (cDot <= 1.0e-9f)
+            {
+                tc = 0.0f;
+                sc = std::max(0.0f, -dDot / std::max(aDot, 1.0e-9f));
+            }
+            else
+            {
+                if (denom < 1.0e-7f)
+                {
+                    tc = 0.0f;
+                    sc = std::max(0.0f, -dDot / std::max(aDot, 1.0e-9f));
+                }
+                else
+                {
+                    sc = (bDot * eDot - cDot * dDot) / denom;
+                    tc = (aDot * eDot - bDot * dDot) / denom;
+                    tc = std::clamp(tc, 0.0f, 1.0f);
+                    sc = std::max(0.0f, (bDot * tc - dDot) / std::max(aDot, 1.0e-9f));
+                }
+            }
+            const QVector3D diff = w + u * sc - v * tc;
+            return diff.length();
+        };
+
+        MxGcs::EntityId bestId = 0;
+        float bestDist = maxWorldDistMm;
+
+        QVector2D planeUv;
+        const bool hasPlaneHit = !m_is3D && m_plane.intersectRay(rayOrig, unitDir, planeUv);
+
+        for (const auto& e : m_solver.entities())
+        {
+            float dist = 1.0e30f;
+            if (e.kind == MxGcs::SketchEntityKind::Line2D && e.subEntities.size() >= 2)
+            {
+                const QVector3D a = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
+                const QVector3D b = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[1]));
+                dist = raySegDist(a, b);
+            }
+            else if (e.kind == MxGcs::SketchEntityKind::Line3D && e.subEntities.size() >= 2)
+            {
+                const QVector3D a = m_solver.getPoint3D(e.subEntities[0]);
+                const QVector3D b = m_solver.getPoint3D(e.subEntities[1]);
+                dist = raySegDist(a, b);
+            }
+            else if (e.kind == MxGcs::SketchEntityKind::Circle2D && !e.subEntities.empty() && hasPlaneHit)
+            {
+                const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
+                dist = std::abs((planeUv - c).length() - r);
+            }
+            else if (e.kind == MxGcs::SketchEntityKind::Arc2D && e.subEntities.size() >= 3 && hasPlaneHit)
+            {
+                const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                const QVector2D s = m_solver.getPoint2D(e.subEntities[1]) - c;
+                const QVector2D t = m_solver.getPoint2D(e.subEntities[2]) - c;
+                const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
+                float a0 = std::atan2(s.y(), s.x());
+                float a1 = std::atan2(t.y(), t.x());
+                while (a1 <= a0) a1 += static_cast<float>(2.0 * kPi);
+                const QVector2D rel = planeUv - c;
+                float ang = std::atan2(rel.y(), rel.x());
+                while (ang < a0) ang += static_cast<float>(2.0 * kPi);
+                if (ang <= a1)
+                    dist = std::abs(rel.length() - r);
+            }
+            else if (e.kind == MxGcs::SketchEntityKind::Ellipse2D && !e.subEntities.empty() && hasPlaneHit)
+            {
+                const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                const float a = static_cast<float>(m_solver.getEllipseMajorRadius(e.id));
+                const float b = static_cast<float>(m_solver.getEllipseMinorRadius(e.id));
+                const float rot = static_cast<float>(m_solver.getEllipseAngleRad(e.id));
+                const QVector2D d = planeUv - c;
+                const float cs = std::cos(-rot), sn = std::sin(-rot);
+                const float lu = d.x() * cs - d.y() * sn;
+                const float lv = d.x() * sn + d.y() * cs;
+                const float normR = std::sqrt((lu * lu) / std::max(a * a, 1e-4f) + (lv * lv) / std::max(b * b, 1e-4f));
+                dist = std::abs(normR - 1.0f) * 0.5f * (a + b);
+            }
+
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestId = e.id;
+            }
+        }
+        return bestId;
+    }
+
+    void MxSketchDocument::buildViewportOverlayLines(std::vector<MxGeo::RenderEdgeVertex>& outLines,
+                                                     bool drawSketchGrid,
+                                                     const std::vector<MxGcs::EntityId>* selectedEntities,
+                                                     float worldUnitsPerPixel) const
+    {
+        const bool isDarkTheme = (MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark);
+
         // 1. 二维草图平面精细坐标网格与局部 U/V 坐标轴
         if (!m_is3D && drawSketchGrid)
         {
-            const uint32_t gridMinor = packAbgr(148, 163, 184, 95);
-            const uint32_t gridMajor = packAbgr(100, 116, 139, 150);
+            const uint32_t gridMinor = isDarkTheme ? packAbgr(100, 120, 148, 115) : packAbgr(104, 122, 146, 118);
+            const uint32_t gridMajor = isDarkTheme ? packAbgr(142, 165, 196, 172) : packAbgr(71, 88, 112, 178);
             const float ext = 120.0f;
             const float step = 15.0f;
             for (int i = -8; i <= 8; ++i)
@@ -307,8 +567,10 @@ namespace MxSketch
                 pushLine(outLines, m_plane.toWorld(QVector2D(c, -ext)), m_plane.toWorld(QVector2D(c, ext)), col);
                 pushLine(outLines, m_plane.toWorld(QVector2D(-ext, c)), m_plane.toWorld(QVector2D(ext, c)), col);
             }
-            pushLine(outLines, m_plane.toWorld(QVector2D(-ext, 0)), m_plane.toWorld(QVector2D(ext, 0)), packAbgr(239, 68, 68, 220));
-            pushLine(outLines, m_plane.toWorld(QVector2D(0, -ext)), m_plane.toWorld(QVector2D(0, ext)), packAbgr(34, 197, 94, 220));
+            pushLine(outLines, m_plane.toWorld(QVector2D(-ext, 0)), m_plane.toWorld(QVector2D(ext, 0)),
+                     isDarkTheme ? packAbgr(248, 113, 113, 232) : packAbgr(220, 38, 38, 232));
+            pushLine(outLines, m_plane.toWorld(QVector2D(0, -ext)), m_plane.toWorld(QVector2D(0, ext)),
+                     isDarkTheme ? packAbgr(74, 222, 128, 232) : packAbgr(22, 163, 74, 232));
         }
 
         // 2. 构建自由度与过约束状态查找表
@@ -330,17 +592,44 @@ namespace MxSketch
             }
         }
 
+        std::unordered_set<MxGcs::EntityId> selectedSet;
+        if (selectedEntities)
+            selectedSet.insert(selectedEntities->begin(), selectedEntities->end());
+
         auto colorForEntity = [&](const MxGcs::GcsEntity& e) -> uint32_t {
+            if (selectedSet.count(e.id))
+                return isDarkTheme ? packAbgr(250, 204, 21, 255) : packAbgr(217, 119, 6, 255);  // 选中图元：高亮耀金/琥珀
             if (conflictEntitySet.count(e.id))
-                return packAbgr(239, 68, 68, 255);  // 过约束冲突：警示红
+                return packAbgr(220, 38, 38, 255);  // 过约束冲突：警示红
             if (e.isConstruction)
-                return packAbgr(245, 158, 11, 215); // 构造辅助线：琥珀金
+                return isDarkTheme ? packAbgr(245, 158, 11, 225) : packAbgr(194, 106, 8, 228);  // 构造辅助线：琥珀金
             if (lockedSet.count(e.id))
-                return packAbgr(16, 185, 129, 255); // 完全约束 (DOF=0)：翠绿
-            return packAbgr(14, 165, 233, 255);     // 欠约束可拖动：天蓝
+                return isDarkTheme ? packAbgr(52, 211, 153, 255) : packAbgr(5, 150, 105, 255);  // 完全约束 (DOF=0)：翠绿
+            return isDarkTheme ? packAbgr(56, 189, 248, 255) : packAbgr(0, 92, 208, 255);       // 欠约束可拖动：高对比工程钴蓝/天青
         };
 
-        // 3. 绘制所有 2D / 3D 草图图元
+        auto pushStyledSeg = [&](const QVector3D& a, const QVector3D& b, uint32_t col, bool dashed) {
+            if (!dashed)
+            {
+                pushLine(outLines, a, b, col);
+                return;
+            }
+            const QVector3D v = b - a;
+            const float len = v.length();
+            if (len < 1.0e-4f)
+                return;
+            const float dashLen = std::clamp(worldUnitsPerPixel * 9.0f, 1.8f, 14.0f);
+            const float gapLen  = dashLen * 0.62f;
+            const float period  = dashLen + gapLen;
+            const QVector3D dir = v / len;
+            for (float s = 0.0f; s < len; s += period)
+            {
+                const float ePos = std::min(s + dashLen, len);
+                pushLine(outLines, a + dir * s, a + dir * ePos, col);
+            }
+        };
+
+        // 3. 绘制所有 2D / 3D 草图图元（构造线自动渲染为工程点划/虚线！）
         for (const auto& e : m_solver.entities())
         {
             const uint32_t col = colorForEntity(e);
@@ -349,7 +638,7 @@ namespace MxSketch
             case MxGcs::SketchEntityKind::Point2D:
             {
                 const QVector3D wp = m_plane.toWorld(m_solver.getPoint2D(e.id));
-                const float s = 1.6f;
+                const float s = std::clamp(worldUnitsPerPixel * 4.5f, 1.2f, 8.0f);
                 pushLine(outLines, wp - m_plane.xAxis * s, wp + m_plane.xAxis * s, col);
                 pushLine(outLines, wp - m_plane.yAxis * s, wp + m_plane.yAxis * s, col);
                 break;
@@ -357,7 +646,7 @@ namespace MxSketch
             case MxGcs::SketchEntityKind::Point3D:
             {
                 const QVector3D wp = m_solver.getPoint3D(e.id);
-                const float s = 2.0f;
+                const float s = std::clamp(worldUnitsPerPixel * 5.0f, 1.5f, 10.0f);
                 pushLine(outLines, wp - QVector3D(s, 0, 0), wp + QVector3D(s, 0, 0), col);
                 pushLine(outLines, wp - QVector3D(0, s, 0), wp + QVector3D(0, s, 0), col);
                 pushLine(outLines, wp - QVector3D(0, 0, s), wp + QVector3D(0, 0, s), col);
@@ -369,7 +658,7 @@ namespace MxSketch
                 {
                     const QVector3D a = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
                     const QVector3D b = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[1]));
-                    pushLine(outLines, a, b, col);
+                    pushStyledSeg(a, b, col, e.isConstruction);
                 }
                 break;
             }
@@ -379,7 +668,7 @@ namespace MxSketch
                 {
                     const QVector3D a = m_solver.getPoint3D(e.subEntities[0]);
                     const QVector3D b = m_solver.getPoint3D(e.subEntities[1]);
-                    pushLine(outLines, a, b, col);
+                    pushStyledSeg(a, b, col, e.isConstruction);
                 }
                 break;
             }
@@ -389,13 +678,14 @@ namespace MxSketch
                 {
                     const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
                     const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
-                    constexpr int kSegs = 48;
+                    constexpr int kSegs = 160;
                     QVector3D prev = m_plane.toWorld(c + QVector2D(r, 0.0f));
                     for (int i = 1; i <= kSegs; ++i)
                     {
                         const float ang = static_cast<float>(i) * static_cast<float>(2.0 * kPi / kSegs);
                         const QVector3D cur = m_plane.toWorld(c + QVector2D(r * std::cos(ang), r * std::sin(ang)));
-                        pushLine(outLines, prev, cur, col);
+                        if (!e.isConstruction || ((i / 2) % 2 == 0))
+                            pushLine(outLines, prev, cur, col);
                         prev = cur;
                     }
                 }
@@ -412,13 +702,41 @@ namespace MxSketch
                     float a0 = std::atan2(s.y(), s.x());
                     float a1 = std::atan2(t.y(), t.x());
                     while (a1 <= a0) a1 += static_cast<float>(2.0 * kPi);
-                    constexpr int kSegs = 32;
+                    constexpr int kSegs = 96;
                     QVector3D prev = m_plane.toWorld(c + QVector2D(r * std::cos(a0), r * std::sin(a0)));
                     for (int i = 1; i <= kSegs; ++i)
                     {
                         const float ang = a0 + (a1 - a0) * (static_cast<float>(i) / kSegs);
                         const QVector3D cur = m_plane.toWorld(c + QVector2D(r * std::cos(ang), r * std::sin(ang)));
-                        pushLine(outLines, prev, cur, col);
+                        if (!e.isConstruction || ((i / 2) % 2 == 0))
+                            pushLine(outLines, prev, cur, col);
+                        prev = cur;
+                    }
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Ellipse2D:
+            {
+                if (!e.subEntities.empty())
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const float a = static_cast<float>(m_solver.getEllipseMajorRadius(e.id));
+                    const float b = static_cast<float>(m_solver.getEllipseMinorRadius(e.id));
+                    const float rot = static_cast<float>(m_solver.getEllipseAngleRad(e.id));
+                    const float cs = std::cos(rot), sn = std::sin(rot);
+                    auto evalPt = [&](float t) -> QVector3D {
+                        const float lu = a * std::cos(t);
+                        const float lv = b * std::sin(t);
+                        return m_plane.toWorld(c + QVector2D(lu * cs - lv * sn, lu * sn + lv * cs));
+                    };
+                    constexpr int kSegs = 144;
+                    QVector3D prev = evalPt(0.0f);
+                    for (int i = 1; i <= kSegs; ++i)
+                    {
+                        const float ang = static_cast<float>(i) * static_cast<float>(2.0 * kPi / kSegs);
+                        const QVector3D cur = evalPt(ang);
+                        if (!e.isConstruction || ((i / 2) % 2 == 0))
+                            pushLine(outLines, prev, cur, col);
                         prev = cur;
                     }
                 }
@@ -439,7 +757,286 @@ namespace MxSketch
                             const Handle(Geom_BSplineCurve) crv = interp.Curve();
                             const double u0 = crv->FirstParameter();
                             const double u1 = crv->LastParameter();
-                            constexpr int kSamples = 48;
+                            constexpr int kSamples = 96;
+                            gp_Pnt pPrev = crv->Value(u0);
+                            for (int s = 1; s <= kSamples; ++s)
+                            {
+                                const double u = u0 + (u1 - u0) * (static_cast<double>(s) / kSamples);
+                                const gp_Pnt pCur = crv->Value(u);
+                                pushLine(outLines,
+                                         QVector3D(float(pPrev.X()), float(pPrev.Y()), float(pPrev.Z())),
+                                         QVector3D(float(pCur.X()),  float(pCur.Y()),  float(pCur.Z())),
+                                         col);
+                                pPrev = pCur;
+                            }
+                        }
+                    }
+                    catch (...) {}
+                }
+                break;
+            }
+            default:
+                break;
+            }
+        }
+
+        // 4. 在画布叠加驱动尺寸界线/双向箭头/矢量数字标签与几何关系徽标
+        if (!m_is3D)
+        {
+            appendSketchAnnotationsToOverlay(*this, outLines, std::max(worldUnitsPerPixel, 0.02f), isDarkTheme);
+        }
+    }
+
+    MxGeo::BBox3D MxSketchDocument::computeWorldBounds() const
+    {
+        MxGeo::BBox3D box;
+        if (m_solver.entities().empty())
+            return box;
+
+        if (!m_is3D)
+        {
+            for (const auto& e : m_solver.entities())
+            {
+                if (e.kind == MxGcs::SketchEntityKind::Point2D)
+                {
+                    box.expand(m_plane.toWorld(m_solver.getPoint2D(e.id)));
+                }
+                else if ((e.kind == MxGcs::SketchEntityKind::Circle2D || e.kind == MxGcs::SketchEntityKind::Arc2D)
+                         && !e.subEntities.empty())
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
+                    box.expand(m_plane.toWorld(c + QVector2D( r,  r)));
+                    box.expand(m_plane.toWorld(c + QVector2D(-r,  r)));
+                    box.expand(m_plane.toWorld(c + QVector2D( r, -r)));
+                    box.expand(m_plane.toWorld(c + QVector2D(-r, -r)));
+                }
+                else if (e.kind == MxGcs::SketchEntityKind::Ellipse2D && !e.subEntities.empty())
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const float r = static_cast<float>(std::max(m_solver.getEllipseMajorRadius(e.id),
+                                                                m_solver.getEllipseMinorRadius(e.id)));
+                    box.expand(m_plane.toWorld(c + QVector2D( r,  r)));
+                    box.expand(m_plane.toWorld(c + QVector2D(-r,  r)));
+                    box.expand(m_plane.toWorld(c + QVector2D( r, -r)));
+                    box.expand(m_plane.toWorld(c + QVector2D(-r, -r)));
+                }
+            }
+        }
+        else
+        {
+            for (const auto& e : m_solver.entities())
+            {
+                if (e.kind == MxGcs::SketchEntityKind::Point3D)
+                    box.expand(m_solver.getPoint3D(e.id));
+            }
+        }
+
+        if (box.isValid())
+        {
+            const QVector3D pad(2.5f, 2.5f, 2.5f);
+            box.expand(box.minPt - pad);
+            box.expand(box.maxPt + pad);
+        }
+        return box;
+    }
+
+    void MxSketchDocument::buildFinished3DOverlayLines(std::vector<MxGeo::RenderEdgeVertex>& outLines,
+                                                       bool isSelected,
+                                                       bool isHovered,
+                                                       float worldUnitsPerPixel) const
+    {
+        if (!m_visible || m_solver.entities().empty())
+            return;
+
+        const bool isDarkTheme = (MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark);
+        uint32_t curveCol = isDarkTheme ? packAbgr(56, 189, 248, 242) : packAbgr(11, 108, 214, 244);
+        uint32_t constrCol = isDarkTheme ? packAbgr(245, 158, 11, 200) : packAbgr(180, 98, 12, 206);
+        if (isSelected)
+        {
+            curveCol  = isDarkTheme ? packAbgr(250, 204, 21, 255) : packAbgr(234, 118, 0, 255);
+            constrCol = isDarkTheme ? packAbgr(251, 191, 36, 230) : packAbgr(217, 119, 6, 232);
+        }
+        else if (isHovered)
+        {
+            curveCol  = packAbgr(14, 196, 255, 255);
+            constrCol = packAbgr(245, 158, 11, 232);
+        }
+
+        std::unordered_set<MxGcs::EntityId> referencedSubPoints;
+        for (const auto& e : m_solver.entities())
+        {
+            if (e.kind != MxGcs::SketchEntityKind::Point2D && e.kind != MxGcs::SketchEntityKind::Point3D)
+            {
+                for (MxGcs::EntityId subId : e.subEntities)
+                    referencedSubPoints.insert(subId);
+            }
+        }
+
+        auto pushStyledSeg = [&](const QVector3D& a, const QVector3D& b, uint32_t col, bool dashed) {
+            if (!dashed)
+            {
+                pushLine(outLines, a, b, col);
+                return;
+            }
+            const QVector3D v = b - a;
+            const float len = v.length();
+            if (len < 1.0e-4f)
+                return;
+            const float dashLen = std::clamp(worldUnitsPerPixel * 9.0f, 1.8f, 14.0f);
+            const float gapLen  = dashLen * 0.62f;
+            const float period  = dashLen + gapLen;
+            const QVector3D dir = v / len;
+            for (float s = 0.0f; s < len; s += period)
+            {
+                const float ePos = std::min(s + dashLen, len);
+                pushLine(outLines, a + dir * s, a + dir * ePos, col);
+            }
+        };
+
+        if (isSelected && !m_is3D)
+        {
+            const float axLen = std::clamp(worldUnitsPerPixel * 22.0f, 6.0f, 36.0f);
+            const uint32_t axU = packAbgr(239, 68, 68, 220);
+            const uint32_t axV = packAbgr(34, 197, 94, 220);
+            pushLine(outLines, m_plane.origin, m_plane.origin + m_plane.xAxis * axLen, axU);
+            pushLine(outLines, m_plane.origin, m_plane.origin + m_plane.yAxis * axLen, axV);
+        }
+
+        for (const auto& e : m_solver.entities())
+        {
+            const uint32_t col = e.isConstruction ? constrCol : curveCol;
+            switch (e.kind)
+            {
+            case MxGcs::SketchEntityKind::Point2D:
+            {
+                if (referencedSubPoints.count(e.id) == 0)
+                {
+                    const QVector3D wp = m_plane.toWorld(m_solver.getPoint2D(e.id));
+                    const float s = std::clamp(worldUnitsPerPixel * 4.5f, 1.2f, 8.0f);
+                    pushLine(outLines, wp - m_plane.xAxis * s, wp + m_plane.xAxis * s, col);
+                    pushLine(outLines, wp - m_plane.yAxis * s, wp + m_plane.yAxis * s, col);
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Point3D:
+            {
+                if (referencedSubPoints.count(e.id) == 0)
+                {
+                    const QVector3D wp = m_solver.getPoint3D(e.id);
+                    const float s = std::clamp(worldUnitsPerPixel * 5.0f, 1.5f, 10.0f);
+                    pushLine(outLines, wp - QVector3D(s, 0, 0), wp + QVector3D(s, 0, 0), col);
+                    pushLine(outLines, wp - QVector3D(0, s, 0), wp + QVector3D(0, s, 0), col);
+                    pushLine(outLines, wp - QVector3D(0, 0, s), wp + QVector3D(0, 0, s), col);
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Line2D:
+            {
+                if (e.subEntities.size() >= 2)
+                {
+                    const QVector3D a = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
+                    const QVector3D b = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[1]));
+                    pushStyledSeg(a, b, col, e.isConstruction);
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Line3D:
+            {
+                if (e.subEntities.size() >= 2)
+                {
+                    const QVector3D a = m_solver.getPoint3D(e.subEntities[0]);
+                    const QVector3D b = m_solver.getPoint3D(e.subEntities[1]);
+                    pushStyledSeg(a, b, col, e.isConstruction);
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Circle2D:
+            {
+                if (!e.subEntities.empty())
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
+                    constexpr int kSegs = 160;
+                    QVector3D prev = m_plane.toWorld(c + QVector2D(r, 0.0f));
+                    for (int i = 1; i <= kSegs; ++i)
+                    {
+                        const float ang = static_cast<float>(i) * static_cast<float>(2.0 * kPi / kSegs);
+                        const QVector3D cur = m_plane.toWorld(c + QVector2D(r * std::cos(ang), r * std::sin(ang)));
+                        if (!e.isConstruction || ((i / 2) % 2 == 0))
+                            pushLine(outLines, prev, cur, col);
+                        prev = cur;
+                    }
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Arc2D:
+            {
+                if (e.subEntities.size() >= 3)
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const QVector2D s = m_solver.getPoint2D(e.subEntities[1]) - c;
+                    const QVector2D t = m_solver.getPoint2D(e.subEntities[2]) - c;
+                    const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
+                    float a0 = std::atan2(s.y(), s.x());
+                    float a1 = std::atan2(t.y(), t.x());
+                    while (a1 <= a0) a1 += static_cast<float>(2.0 * kPi);
+                    constexpr int kSegs = 96;
+                    QVector3D prev = m_plane.toWorld(c + QVector2D(r * std::cos(a0), r * std::sin(a0)));
+                    for (int i = 1; i <= kSegs; ++i)
+                    {
+                        const float ang = a0 + (a1 - a0) * (static_cast<float>(i) / kSegs);
+                        const QVector3D cur = m_plane.toWorld(c + QVector2D(r * std::cos(ang), r * std::sin(ang)));
+                        if (!e.isConstruction || ((i / 2) % 2 == 0))
+                            pushLine(outLines, prev, cur, col);
+                        prev = cur;
+                    }
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Ellipse2D:
+            {
+                if (!e.subEntities.empty())
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const float a = static_cast<float>(m_solver.getEllipseMajorRadius(e.id));
+                    const float b = static_cast<float>(m_solver.getEllipseMinorRadius(e.id));
+                    const float rot = static_cast<float>(m_solver.getEllipseAngleRad(e.id));
+                    const float cs = std::cos(rot), sn = std::sin(rot);
+                    auto evalPt = [&](float t) -> QVector3D {
+                        const float lu = a * std::cos(t);
+                        const float lv = b * std::sin(t);
+                        return m_plane.toWorld(c + QVector2D(lu * cs - lv * sn, lu * sn + lv * cs));
+                    };
+                    constexpr int kSegs = 144;
+                    QVector3D prev = evalPt(0.0f);
+                    for (int i = 1; i <= kSegs; ++i)
+                    {
+                        const float ang = static_cast<float>(i) * static_cast<float>(2.0 * kPi / kSegs);
+                        const QVector3D cur = evalPt(ang);
+                        if (!e.isConstruction || ((i / 2) % 2 == 0))
+                            pushLine(outLines, prev, cur, col);
+                        prev = cur;
+                    }
+                }
+                break;
+            }
+            case MxGcs::SketchEntityKind::Spline3D:
+            {
+                if (e.subEntities.size() >= 2)
+                {
+                    try
+                    {
+                        TColgp_Array1OfPnt arr(1, static_cast<Standard_Integer>(e.subEntities.size()));
+                        for (std::size_t i = 0; i < e.subEntities.size(); ++i)
+                            arr.SetValue(static_cast<Standard_Integer>(i + 1), toGpPnt(m_solver.getPoint3D(e.subEntities[i])));
+                        GeomAPI_PointsToBSpline interp(arr);
+                        if (interp.IsDone())
+                        {
+                            const Handle(Geom_BSplineCurve) crv = interp.Curve();
+                            const double u0 = crv->FirstParameter();
+                            const double u1 = crv->LastParameter();
+                            constexpr int kSamples = 96;
                             gp_Pnt pPrev = crv->Value(u0);
                             for (int s = 1; s <= kSamples; ++s)
                             {
@@ -467,7 +1064,7 @@ namespace MxSketch
     {
         if (m_is3D)
         {
-            outError = QStringLiteral("三维空间草图请使用扫掠成管（Sweep Pipe）特征。");
+            outError = QStringLiteral("三维空间草图请使用管道扫掠特征。");
             return TopoDS_Shape();
         }
 
@@ -520,6 +1117,24 @@ namespace MxSketch
                         closedWires.push_back(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circ).Edge()).Wire());
                     }
                 }
+                else if (e.kind == MxGcs::SketchEntityKind::Ellipse2D && !e.subEntities.empty())
+                {
+                    const QVector3D wc = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
+                    double majR = m_solver.getEllipseMajorRadius(e.id);
+                    double minR = m_solver.getEllipseMinorRadius(e.id);
+                    double rot  = m_solver.getEllipseAngleRad(e.id);
+                    if (minR > majR)
+                    {
+                        std::swap(majR, minR);
+                        rot += 0.5 * kPi;
+                    }
+                    if (majR > 1.0e-3 && minR > 1.0e-3)
+                    {
+                        const QVector3D majDir = (m_plane.xAxis * float(std::cos(rot)) + m_plane.yAxis * float(std::sin(rot))).normalized();
+                        const gp_Elips elips(gp_Ax2(toGpPnt(wc), planeNrm, toGpDir(majDir)), majR, minR);
+                        closedWires.push_back(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(elips).Edge()).Wire());
+                    }
+                }
             }
             catch (...) {}
         }
@@ -542,13 +1157,15 @@ namespace MxSketch
             return TopoDS_Shape();
         }
 
-        // 计算每个闭合 Wire 的平面面积，面积最大的为外轮廓，其余包含在内的作为内部孔洞内环！
-        struct WireWithArea
+        // 计算每个闭合 Wire 的平面单环面与样本点，精确区分多外轮廓岛屿与嵌套内孔环（偶层为外岛屿，奇层为内孔）！
+        struct WireWithFace
         {
             TopoDS_Wire wire;
+            TopoDS_Face singleFace;
+            gp_Pnt samplePt;
             double area = 0.0;
         };
-        std::vector<WireWithArea> sortedWires;
+        std::vector<WireWithFace> sortedWires;
         for (const TopoDS_Wire& w : closedWires)
         {
             try
@@ -558,7 +1175,11 @@ namespace MxSketch
                 {
                     GProp_GProps sp;
                     BRepGProp::SurfaceProperties(mf.Face(), sp);
-                    sortedWires.push_back({w, std::abs(sp.Mass())});
+                    gp_Pnt sPt = sp.CentreOfMass();
+                    TopExp_Explorer expV(w, TopAbs_VERTEX);
+                    if (expV.More())
+                        sPt = BRep_Tool::Pnt(TopoDS::Vertex(expV.Current()));
+                    sortedWires.push_back({w, mf.Face(), sPt, std::abs(sp.Mass())});
                 }
             }
             catch (...) {}
@@ -570,27 +1191,66 @@ namespace MxSketch
             return TopoDS_Shape();
         }
 
-        std::sort(sortedWires.begin(), sortedWires.end(), [](const WireWithArea& a, const WireWithArea& b) {
+        std::sort(sortedWires.begin(), sortedWires.end(), [](const WireWithFace& a, const WireWithFace& b) {
             return a.area > b.area;
         });
 
         try
         {
-            BRepBuilderAPI_MakeFace faceBuilder(sortedWires[0].wire, true);
-            for (std::size_t i = 1; i < sortedWires.size(); ++i)
-                faceBuilder.Add(sortedWires[i].wire);
+            const std::size_t nw = sortedWires.size();
+            std::vector<int> parentIdx(nw, -1);
+            std::vector<int> depth(nw, 0);
 
-            if (!faceBuilder.IsDone())
+            for (std::size_t i = 0; i < nw; ++i)
+            {
+                for (int j = static_cast<int>(i) - 1; j >= 0; --j)
+                {
+                    BRepClass_FaceClassifier cls(sortedWires[static_cast<std::size_t>(j)].singleFace,
+                                                 sortedWires[i].samplePt, 1.0e-3);
+                    if (cls.State() == TopAbs_IN)
+                    {
+                        parentIdx[i] = j;
+                        depth[i] = depth[static_cast<std::size_t>(j)] + 1;
+                        break;
+                    }
+                }
+            }
+
+            std::vector<TopoDS_Face> builtIslands;
+            for (std::size_t i = 0; i < nw; ++i)
+            {
+                if (depth[i] % 2 != 0)
+                    continue; // 奇数层为内孔，挂入其直接父外环
+                BRepBuilderAPI_MakeFace faceBuilder(sortedWires[i].wire, true);
+                for (std::size_t k = i + 1; k < nw; ++k)
+                {
+                    if (parentIdx[k] == static_cast<int>(i) && (depth[k] % 2 == 1))
+                        faceBuilder.Add(sortedWires[k].wire);
+                }
+                if (faceBuilder.IsDone())
+                {
+                    Handle(ShapeFix_Face) fixer = new ShapeFix_Face(faceBuilder.Face());
+                    fixer->FixOrientation();
+                    fixer->Perform();
+                    if (!fixer->Face().IsNull())
+                        builtIslands.push_back(fixer->Face());
+                }
+            }
+
+            if (builtIslands.empty())
             {
                 outError = QStringLiteral("草图外轮廓与内孔环组合截面构造失败。");
                 return TopoDS_Shape();
             }
+            if (builtIslands.size() == 1)
+                return builtIslands.front();
 
-            // ShapeFix_Face 自动校正内外环绕向（保证内孔 Wire 与外轮廓绕向相反！）
-            Handle(ShapeFix_Face) fixer = new ShapeFix_Face(faceBuilder.Face());
-            fixer->FixOrientation();
-            fixer->Perform();
-            return fixer->Face();
+            TopoDS_Compound comp;
+            BRep_Builder bb;
+            bb.MakeCompound(comp);
+            for (const TopoDS_Face& f : builtIslands)
+                bb.Add(comp, f);
+            return comp;
         }
         catch (...)
         {
@@ -685,7 +1345,7 @@ namespace MxSketch
             BRepPrimAPI_MakeRevol mkRev(profile, revAxis, rad);
             if (!mkRev.IsDone())
             {
-                outError = QStringLiteral("OCCT 旋转特征求解失败（请确保截面不自交穿过旋转轴）。");
+                outError = QStringLiteral("OCCT 旋转特征求解失败，请确保截面不自交穿过旋转轴。");
                 return TopoDS_Shape();
             }
             return mkRev.Shape();
@@ -860,7 +1520,7 @@ namespace MxSketch
             BRepOffsetAPI_MakePipe mkOuter(spineWire, outerDisk);
             if (!mkOuter.IsDone() || mkOuter.Shape().IsNull())
             {
-                outError = QStringLiteral("OCCT 三维扫掠外管求解失败（请适当增大拐角弯曲半径）。");
+                outError = QStringLiteral("OCCT 三维扫掠外管求解失败，请适当增大拐角弯曲半径。");
                 return TopoDS_Shape();
             }
 
@@ -894,23 +1554,155 @@ namespace MxSketch
         switch (m_lastDiag.status)
         {
         case MxGcs::SolveStatus::FullyConstrained:
-            stateStr = QStringLiteral("完全约束 [翠绿] (DOF = 0)");
+            stateStr = QStringLiteral("完全约束 · 自由度 0");
             break;
         case MxGcs::SolveStatus::UnderConstrained:
-            stateStr = QStringLiteral("欠约束 [天蓝] (剩余自由度 DOF = %1)").arg(m_lastDiag.remainingDofs);
+            stateStr = QStringLiteral("欠约束 · 剩余自由度 %1").arg(m_lastDiag.remainingDofs);
             break;
         case MxGcs::SolveStatus::OverConstrained:
-            stateStr = QStringLiteral("过约束/冲突 [警示红] (冲突约束数 = %1)").arg(m_lastDiag.conflictingConstraints.size());
+            stateStr = QStringLiteral("过约束冲突 · 冲突约束数 %1").arg(m_lastDiag.conflictingConstraints.size());
             break;
         case MxGcs::SolveStatus::FailedToConverge:
-            stateStr = QStringLiteral("求解未收敛 (残差 = %1)").arg(m_lastDiag.maxResidualNorm, 0, 'e', 2);
+            stateStr = QStringLiteral("求解未收敛 · 残差 %1").arg(m_lastDiag.maxResidualNorm, 0, 'e', 2);
             break;
         }
-        return QStringLiteral("%1 (%2) | 图元=%3, 约束=%4 | %5 | 残差=%6")
+        return QStringLiteral("%1 · %2 | 图元=%3, 约束=%4 | %5 | 残差=%6")
             .arg(m_name, m_is3D ? QStringLiteral("3D空间草图") : QStringLiteral("2D平面草图"))
             .arg(m_solver.entities().size())
             .arg(m_solver.constraints().size())
             .arg(stateStr)
             .arg(m_lastDiag.maxResidualNorm, 0, 'e', 2);
+    }
+
+    bool MxSketchDocument::setPlaneFromDatumObject(const MxGeo::DatumObject& datum)
+    {
+        if (m_is3D || datum.kind != MxGeo::DatumKind::Plane)
+            return false;
+        m_plane.origin = datum.originWorld;
+        m_plane.normal = datum.normalOrAxis.lengthSquared() > 1e-8f
+            ? datum.normalOrAxis.normalized() : QVector3D(0.0f, 0.0f, 1.0f);
+        m_plane.xAxis = datum.xAxis.lengthSquared() > 1e-8f
+            ? datum.xAxis.normalized() : QVector3D(1.0f, 0.0f, 0.0f);
+        m_plane.yAxis = QVector3D::crossProduct(m_plane.normal, m_plane.xAxis).normalized();
+        ++m_geoStamp;
+        return true;
+    }
+
+    TopoDS_Shape MxSketchDocument::buildCurveWireWorld(QString& outError) const
+    {
+        try
+        {
+            if (m_is3D)
+            {
+                for (const auto& e : m_solver.entities())
+                {
+                    if (e.kind == MxGcs::SketchEntityKind::Spline3D && e.subEntities.size() >= 2)
+                    {
+                        TColgp_Array1OfPnt arr(1, static_cast<Standard_Integer>(e.subEntities.size()));
+                        for (std::size_t i = 0; i < e.subEntities.size(); ++i)
+                            arr.SetValue(static_cast<Standard_Integer>(i + 1), toGpPnt(m_solver.getPoint3D(e.subEntities[i])));
+                        GeomAPI_PointsToBSpline interp(arr);
+                        if (interp.IsDone())
+                            return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(interp.Curve()).Edge()).Wire();
+                    }
+                }
+
+                BRepBuilderAPI_MakeWire mw;
+                TopTools_ListOfShape edges;
+                for (const auto& e : m_solver.entities())
+                {
+                    if (e.kind == MxGcs::SketchEntityKind::Line3D && !e.isConstruction && e.subEntities.size() >= 2)
+                    {
+                        const QVector3D a = m_solver.getPoint3D(e.subEntities[0]);
+                        const QVector3D b = m_solver.getPoint3D(e.subEntities[1]);
+                        if ((b - a).length() > 1.0e-3f)
+                            edges.Append(BRepBuilderAPI_MakeEdge(toGpPnt(a), toGpPnt(b)).Edge());
+                    }
+                }
+                if (!edges.IsEmpty())
+                {
+                    mw.Add(edges);
+                    if (mw.IsDone())
+                        return mw.Wire();
+                }
+                outError = QStringLiteral("三维空间草图中不含有效的非构造曲线。");
+                return TopoDS_Shape();
+            }
+
+            Handle(TopTools_HSequenceOfShape) rawEdges = new TopTools_HSequenceOfShape();
+            const gp_Dir planeNrm = toGpDir(m_plane.normal);
+            const gp_Dir planeX   = toGpDir(m_plane.xAxis);
+
+            for (const auto& e : m_solver.entities())
+            {
+                if (e.isConstruction)
+                    continue;
+                if (e.kind == MxGcs::SketchEntityKind::Line2D && e.subEntities.size() >= 2)
+                {
+                    const QVector3D a = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
+                    const QVector3D b = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[1]));
+                    if ((b - a).length() > 1.0e-3f)
+                        rawEdges->Append(BRepBuilderAPI_MakeEdge(toGpPnt(a), toGpPnt(b)).Edge());
+                }
+                else if (e.kind == MxGcs::SketchEntityKind::Arc2D && e.subEntities.size() >= 3)
+                {
+                    const QVector2D c = m_solver.getPoint2D(e.subEntities[0]);
+                    const QVector2D s = m_solver.getPoint2D(e.subEntities[1]);
+                    const QVector2D t = m_solver.getPoint2D(e.subEntities[2]);
+                    const float r = static_cast<float>(m_solver.getCircleRadius(e.id));
+                    float a0 = std::atan2(s.y() - c.y(), s.x() - c.x());
+                    float a1 = std::atan2(t.y() - c.y(), t.x() - c.x());
+                    while (a1 <= a0) a1 += static_cast<float>(2.0 * kPi);
+                    const float aMid = 0.5f * (a0 + a1);
+                    GC_MakeArcOfCircle mkArc(
+                        toGpPnt(m_plane.toWorld(s)),
+                        toGpPnt(m_plane.toWorld(c + QVector2D(r * std::cos(aMid), r * std::sin(aMid)))),
+                        toGpPnt(m_plane.toWorld(t)));
+                    if (mkArc.IsDone())
+                        rawEdges->Append(BRepBuilderAPI_MakeEdge(mkArc.Value()).Edge());
+                }
+                else if (e.kind == MxGcs::SketchEntityKind::Circle2D && !e.subEntities.empty())
+                {
+                    const QVector3D wc = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
+                    const double r = m_solver.getCircleRadius(e.id);
+                    if (r > 1.0e-3)
+                        return BRepBuilderAPI_MakeWire(
+                            BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(toGpPnt(wc), planeNrm, planeX), r)).Edge()).Wire();
+                }
+                else if (e.kind == MxGcs::SketchEntityKind::Ellipse2D && !e.subEntities.empty())
+                {
+                    const QVector3D wc = m_plane.toWorld(m_solver.getPoint2D(e.subEntities[0]));
+                    double majR = m_solver.getEllipseMajorRadius(e.id);
+                    double minR = m_solver.getEllipseMinorRadius(e.id);
+                    double rot  = m_solver.getEllipseAngleRad(e.id);
+                    if (minR > majR) { std::swap(majR, minR); rot += 0.5 * kPi; }
+                    if (majR > 1.0e-3 && minR > 1.0e-3)
+                    {
+                        const QVector3D majDir = (m_plane.xAxis * float(std::cos(rot)) + m_plane.yAxis * float(std::sin(rot))).normalized();
+                        return BRepBuilderAPI_MakeWire(
+                            BRepBuilderAPI_MakeEdge(gp_Elips(gp_Ax2(toGpPnt(wc), planeNrm, toGpDir(majDir)), majR, minR)).Edge()).Wire();
+                    }
+                }
+            }
+
+            if (rawEdges->IsEmpty())
+            {
+                outError = QStringLiteral("草图中不含有效的轮廓线或曲线段。");
+                return TopoDS_Shape();
+            }
+
+            Handle(TopTools_HSequenceOfShape) connectedWires = new TopTools_HSequenceOfShape();
+            ShapeAnalysis_FreeBounds::ConnectEdgesToWires(rawEdges, 1.0e-2, Standard_False, connectedWires);
+            if (!connectedWires->IsEmpty())
+                return connectedWires->Value(1);
+
+            outError = QStringLiteral("草图曲线连接成 Wire 失败。");
+            return TopoDS_Shape();
+        }
+        catch (...)
+        {
+            outError = QStringLiteral("草图线框提取异常。");
+            return TopoDS_Shape();
+        }
     }
 } // namespace MxSketch

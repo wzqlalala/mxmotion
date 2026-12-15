@@ -1,0 +1,233 @@
+{
+  "exportTime": "2026-11-03T11:58:40",
+  "formatVersion": 1,
+  "motionData": {
+    "autoFlexBodies": [],
+    "bodies": [
+      {
+        "centerOfMass": {
+          "x": 1.6804027557373047,
+          "y": -1.6804027557373047,
+          "z": 8.881240844726562
+        },
+        "geoEntityIds": [
+          3
+        ],
+        "id": 1,
+        "inertia": [
+          14315.266451566991,
+          7433.863678546812,
+          7201.884722491227,
+          0,
+          0,
+          0
+        ],
+        "initialVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "isCustomMassProps": false,
+        "isFixed": false,
+        "mass": 3.5767189385885074,
+        "name": "拨盘"
+      },
+      {
+        "centerOfMass": {
+          "x": 1.7530121031541536E-14,
+          "y": 120,
+          "z": 18.655641555786133
+        },
+        "geoEntityIds": [
+          2
+        ],
+        "id": 2,
+        "inertia": [
+          4153.515965029706,
+          2116.369765254407,
+          2116.369765254399,
+          0,
+          0,
+          0
+        ],
+        "initialVelocity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "isCustomMassProps": false,
+        "isFixed": false,
+        "mass": 1.4854749567231178,
+        "name": "四槽轮"
+      }
+    ],
+    "contacts": [
+      {
+        "actionBodyId": 2,
+        "actionDistanceTolerance": 0,
+        "actionMaxFacetSize": 1000,
+        "actionUseFacetFile": false,
+        "actionUseMaxFacetSize": false,
+        "angleTolerance": 25,
+        "baseBodyId": 1,
+        "baseDistanceTolerance": 0,
+        "baseMaxFacetSize": 1000,
+        "baseUseFacetFile": false,
+        "baseUseMaxFacetSize": false,
+        "contactType": "CADContact",
+        "dynamicFriction": 0,
+        "forceExponent": 1.5,
+        "forceModel": "自动",
+        "forceModelTolerance": 5,
+        "frictionEnabled": false,
+        "id": 1,
+        "materialDamping": 10,
+        "name": "拨盘与槽轮 CAD 接触",
+        "penetrationDepth": 0.0254,
+        "staticFriction": 0,
+        "stiffness": 100,
+        "useConvexHullAction": false,
+        "useConvexHullBase": false
+      }
+    ],
+    "controlInputs": [],
+    "controllers": [],
+    "couplings": [],
+    "drives": [
+      {
+        "controlMode": "Velocity",
+        "driveTableX": [],
+        "driveTableY": [],
+        "driveType": "JointDrive",
+        "expression": "60",
+        "id": 1,
+        "motionType": "Rotation",
+        "name": "拨盘 60°/s 匀速输入",
+        "targetJointId": 1,
+        "targetType": "Joint"
+      }
+    ],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": -1,
+        "friction": {
+          "effectiveRadius": 0,
+          "enabled": false,
+          "kineticCoefficient": 0,
+          "staticCoefficient": 0,
+          "viscousCoefficient": 0
+        },
+        "id": 1,
+        "isUserRename": false,
+        "jointType": "Revolute",
+        "limit": {
+          "enabled": false,
+          "lowerCushion": 0,
+          "lowerDamping": 0,
+          "lowerEnabled": false,
+          "lowerStiffness": 0,
+          "lowerValue": 0,
+          "penaltyOnly": false,
+          "upperCushion": 0,
+          "upperDamping": 0,
+          "upperEnabled": false,
+          "upperStiffness": 0,
+          "upperValue": 0
+        },
+        "name": "拨盘转动副",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      },
+      {
+        "actionBodyId": 2,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": -1,
+        "friction": {
+          "effectiveRadius": 0,
+          "enabled": false,
+          "kineticCoefficient": 0,
+          "staticCoefficient": 0,
+          "viscousCoefficient": 0
+        },
+        "id": 2,
+        "isUserRename": false,
+        "jointType": "Revolute",
+        "limit": {
+          "enabled": false,
+          "lowerCushion": 0,
+          "lowerDamping": 0,
+          "lowerEnabled": false,
+          "lowerStiffness": 0,
+          "lowerValue": 0,
+          "penaltyOnly": false,
+          "upperCushion": 0,
+          "upperDamping": 0,
+          "upperEnabled": false,
+          "upperStiffness": 0,
+          "upperValue": 0
+        },
+        "name": "槽轮转动副",
+        "origin": {
+          "x": 6.661338147750939E-16,
+          "y": 120,
+          "z": 40
+        }
+      }
+    ],
+    "markers": [],
+    "scalarForces": [],
+    "scalarTorques": [],
+    "scenarios": [
+      {
+        "currentCurveRequest": null,
+        "curveNode": null,
+        "curveRequests": [],
+        "endTime": 6,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": -9810
+        },
+        "id": 1,
+        "integratorAlpha": -0.2,
+        "integratorBeta": 0.25,
+        "integratorMaxIters": 50,
+        "integratorTol": 1E-08,
+        "integratorType": "HHT",
+        "name": "四槽轮单周期接触分度",
+        "presetMode": "FAST",
+        "solverMaxIters": 100,
+        "solverTolerance": 1E-10,
+        "solverType": "PSOR",
+        "solverVerbose": false,
+        "stepSize": 0.001,
+        "trackedMarkerIds": [],
+        "usePreset": true
+      }
+    ],
+    "sensors": [],
+    "springs": [],
+    "threePointForces": [],
+    "threePointTorques": [],
+    "vectorForces": []
+  },
+  "generatorNotes": {
+    "geometryBinding": {
+      "stepFile": "geneva.step",
+      "stepSHA256": "f6332ec9ba2e9b811f6d9637b48c26b573fccca0fba0780e6bd48a6f432b7753"
+    }
+  }
+}
