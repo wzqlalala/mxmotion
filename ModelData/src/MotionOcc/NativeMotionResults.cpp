@@ -543,6 +543,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         }
         result.flexBodies.push_back(std::move(output));
     }
+    appendNativeCableResults(system, result);
     channels.validate();
 }
 

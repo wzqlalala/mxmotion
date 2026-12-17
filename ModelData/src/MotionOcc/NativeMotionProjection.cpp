@@ -231,8 +231,8 @@ void NativeMotionSystem::projectAcceptedPositions(bool timeAdjusted)
     motion::MotionVectorDynamic<> residual(system.GetNcoords_v()),constraints(system.GetNconstr()),reactions(system.GetNconstr());
     residual.setZero();
     // 线性化积分后以 M + Δt²K 闭合独立柔性接口，避免将约束残差转化为人工弹性变形。
-    const bool useFlexStiffness = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness) &&
-        GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
+    const bool useFlexStiffness = (!importedMnfBodyIds.empty() || weightIndependentFlexProjectionWithStiffness || hasNativeFlexibleCables) &&
+        (GetTimestepper()->GetType() == motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED || hasNativeFlexibleCables);
     const double stiffnessFactor = useFlexStiffness ? -acceptedStepSize*acceptedStepSize : 0.0;
     double time=0;
     {

@@ -402,7 +402,7 @@ namespace MxMotionExt
         if (samples.size() < 2)
         {
             if (outError)
-                *outError = QStringLiteral("试验文件未解析到至少 2 行有效的「时间, 数值」序列（列索引=%1）。").arg(colIdx + 1);
+                *outError = QStringLiteral("试验文件未解析到至少 2 行有效的时间—数值序列，列索引=%1。").arg(colIdx + 1);
             return res;
         }
 

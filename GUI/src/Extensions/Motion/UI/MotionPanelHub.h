@@ -20,6 +20,7 @@ namespace MechMainWindow
 {
     class mMotionBodyPanel;
     class mMotionBodyBatchPanel;
+    class mMotionAssemblyJointPanel;
     class mMotionContactBatchPanel;
     class mMotionQuickWizardPanel;
     class mMotionAutoFlexPanel;
@@ -77,6 +78,8 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openEditMarker(int id);
 
         // 运动副、耦合副与驱动
+        MX_EXT_MOTION_EXPORT void openAssemblyJointPanel();
+        MX_EXT_MOTION_EXPORT MechMainWindow::mMotionAssemblyJointPanel* activeAssemblyJointPanel() const { return m_assemblyJointPanel.get(); }
         MX_EXT_MOTION_EXPORT void openNewJoint(MxFunctions::JointType type);
         MX_EXT_MOTION_EXPORT void openEditJoint(int id);
         MX_EXT_MOTION_EXPORT void openNewCoupling(MxFunctions::CouplingType type);
@@ -175,6 +178,7 @@ namespace MxMotionExt
 
         std::unique_ptr<MechMainWindow::mMotionBodyPanel> m_bodyPanel;
         std::unique_ptr<MechMainWindow::mMotionBodyBatchPanel> m_bodyBatchPanel;
+        std::unique_ptr<MechMainWindow::mMotionAssemblyJointPanel> m_assemblyJointPanel;
         std::unique_ptr<MechMainWindow::mMotionContactBatchPanel> m_contactBatchPanel;
         std::unique_ptr<MechMainWindow::mMotionQuickWizardPanel> m_quickWizardPanel;
         std::unique_ptr<MechMainWindow::mMotionAutoFlexPanel> m_autoFlexPanel;

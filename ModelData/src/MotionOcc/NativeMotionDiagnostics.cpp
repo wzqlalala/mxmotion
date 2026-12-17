@@ -468,7 +468,7 @@ MotionDiagnosticReport diagnoseNativeMotion(const CadDocument& cad,
         markBody(o.value("targetBodyId").toInt(-1));
         markBody(o.value("referenceBodyId").toInt(-1));
     }
-    for (const auto* col : {"springs", "tensionCables", "softStops", "vectorForces",
+    for (const auto* col : {"springs", "tensionCables", "softStops", "flexibleCables", "pulleyCables", "vectorForces",
                             "scalarForces", "scalarTorques", "threePointForces",
                             "threePointTorques", "contacts", "hydraulicCylinders", "hydraulicMotors",
                             "electricMotors", "ehaActuators", "emaActuators"}) {
@@ -478,6 +478,10 @@ MotionDiagnosticReport diagnoseNativeMotion(const CadDocument& cad,
             ++report.activeForces;
             for (const auto* k : {"bodyIId", "bodyJId", "bodyId", "baseBodyId", "actionBodyId", "targetBodyId"})
                 if (o.contains(QLatin1String(k))) markBody(o.value(QLatin1String(k)).toInt(-1));
+            for (const auto& wp : o.value("waypoints").toArray())
+                if (wp.isObject() && wp.toObject().contains("bodyId")) markBody(wp.toObject().value("bodyId").toInt(-1));
+            for (const auto& pl : o.value("pulleys").toArray())
+                if (pl.isObject() && pl.toObject().contains("bodyId")) markBody(pl.toObject().value("bodyId").toInt(-1));
             if (o.contains("targetJointId")) {
                 const auto jObj = document.entity("joints", o.value("targetJointId").toInt(-1));
                 markBody(jObj.value("actionBodyId").toInt(-1));

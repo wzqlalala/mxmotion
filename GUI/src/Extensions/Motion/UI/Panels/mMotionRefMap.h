@@ -37,5 +37,8 @@ namespace MechMainWindow
 		//读一对多引用（无映射返回空集）
 		static std::set<int> getSet(MxFunctions::PhysicalFieldType srcType, int srcId,
 			MxFunctions::PhysicalFieldType dstType, MxFunctions::MapRelationType role = MxFunctions::MapRelation_None);
+
+		//清除指定源实体的全部引用映射
+		static void removeAllForSource(MxFunctions::PhysicalFieldType srcType, int srcId);
 	};
 }

@@ -453,7 +453,7 @@ namespace MechMainWindow
                 if (m_frfs.isEmpty()) {
                     p.setPen(QColor(MxFunctions::UiPalette::mutedHex()));
                     p.drawText(full, Qt::AlignCenter,
-                               QStringLiteral("至少勾选 1 个激励输入 u 与 1 个响应输出 y 后点击“计算”即可生成频域强迫振动频响曲线"));
+                               QStringLiteral("勾选激励输入 u 与响应输出 y 后点击计算生成频域强迫振动频响曲线"));
                     return;
                 }
 
@@ -1091,7 +1091,7 @@ namespace MechMainWindow
                         .arg(cmbFrfView->currentText(), cmbFrfU->currentText(), cmbFrfY->currentText()));
             });
             refreshBodeView();
-            tabs->addTab(frfPage, QStringLiteral("频域强迫振动 (FRF / Bode)"));
+            tabs->addTab(frfPage, QStringLiteral("频域强迫振动"));
 
             // Double-clicking a row in Mode Table jumps directly to its Modal Energy Distribution
             QObject::connect(modeTable, &QTableWidget::cellDoubleClicked, &dlg, [tabs, energyPage, cmbEnergyMode](int row, int) {
@@ -1107,7 +1107,7 @@ namespace MechMainWindow
             plotLay->setContentsMargins(6, 6, 6, 6);
             auto* sPlanePlot = new SPlaneEigenPlotWidget(res, plotPage);
             plotLay->addWidget(sPlanePlot, 1);
-            tabs->addTab(plotPage, QStringLiteral("复平面特征根 (S平面)"));
+            tabs->addTab(plotPage, QStringLiteral("复平面特征根"));
 
             // --- Tab 3: State-Space Matrices (A, B, C, D) ---
             auto* matPage = new QWidget(&dlg);
@@ -1186,14 +1186,14 @@ namespace MechMainWindow
             });
             populateMatrixView(0);
 
-            tabs->addTab(matPage, QStringLiteral("状态空间矩阵 (A/B/C/D)"));
+            tabs->addTab(matPage, QStringLiteral("状态空间矩阵"));
             rootLay->addWidget(tabs, 1);
 
             // Footer buttons
             auto* footerRow = new QHBoxLayout();
             auto* btnExpChartImg = new QPushButton(QStringLiteral("导出当前图表"), &dlg);
             auto* btnExpCsv = new QPushButton(QStringLiteral("导出 CSV"), &dlg);
-            auto* btnExpM = new QPushButton(QStringLiteral("导出 MATLAB (.m)"), &dlg);
+            auto* btnExpM = new QPushButton(QStringLiteral("导出 MATLAB"), &dlg);
             auto* btnExpJson = new QPushButton(QStringLiteral("导出 JSON"), &dlg);
             auto* btnClose = new QPushButton(QStringLiteral("关闭"), &dlg);
             MxMotionExt::styleMotionSecondaryButton(btnExpChartImg, true);
@@ -1738,7 +1738,7 @@ namespace MechMainWindow
             }
         }
         if (m_cmbSolvedFrame->count() == 0)
-            m_cmbSolvedFrame->addItem(QStringLiteral("(尚无已求解帧)"), -1);
+            m_cmbSolvedFrame->addItem(QStringLiteral("无已求解帧"), -1);
     }
 
     void mMotionLinearizationPanel::refreshChannelLists()
@@ -2114,7 +2114,7 @@ namespace MechMainWindow
         }
         m_savedOperatingFrfs.push_back(m_lastFrfResult);
         logWorkbenchMessage(
-            QStringLiteral("[频域强迫振动] 已将工况“%1”加入多工作状态频响对比（共 %2 组工况）。")
+            QStringLiteral("[频域强迫振动] 已将工况 %1 加入多工作状态频响对比，共 %2 组工况。")
                 .arg(m_lastFrfResult.operatingLabel)
                 .arg(m_savedOperatingFrfs.size()),
             false);

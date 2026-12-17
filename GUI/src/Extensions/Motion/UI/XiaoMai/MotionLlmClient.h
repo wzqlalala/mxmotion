@@ -83,14 +83,16 @@ public:
                             QStringList& outModels,
                             QString* endpointUsedOut = nullptr,
                             int* latencyMsOut = nullptr,
-                            QString* errorOut = nullptr);
+                            QString* errorOut = nullptr,
+                            std::atomic<bool>* cancelFlag = nullptr);
 
     // Quick connectivity & authentication check against the configured OpenAI-compatible relay
     static bool testConnection(const LlmProviderConfig& cfg,
                                QString* replyPreviewOut = nullptr,
                                QString* endpointUsedOut = nullptr,
                                int* latencyMsOut = nullptr,
-                               QString* errorOut = nullptr);
+                               QString* errorOut = nullptr,
+                               std::atomic<bool>* cancelFlag = nullptr);
 
     // Send OpenAI-format messages (role: system/user/assistant/tool) + optional OpenAI tools schema array.
     // Supports both /v1/chat/completions and /v1/responses (auto-fallback in "auto" mode).

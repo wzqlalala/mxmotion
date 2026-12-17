@@ -163,7 +163,7 @@ namespace MechMainWindow
 
         // 3.5 速度相关刚度与阻尼曲线（前处理直接定义 k(v)、c(v) 及落球/缓冲单向支承）
         m_foldVelocityCurve = new FoldSection("速度相关刚度与阻尼曲线", this);
-        m_chkEnableVelocityCurve = new QCheckBox("启用速度关系曲线 (k(v) / c(v))", m_foldVelocityCurve);
+        m_chkEnableVelocityCurve = new QCheckBox("启用速度相关刚度与阻尼", m_foldVelocityCurve);
         m_chkEnableVelocityCurve->setToolTip(QStringLiteral("在前处理中定义随变形速率变化的支承刚度曲线 k(v) 与液压/缓冲阻尼曲线 c(v)"));
         m_foldVelocityCurve->addRow(m_chkEnableVelocityCurve);
 
@@ -172,7 +172,7 @@ namespace MechMainWindow
         vcLay->setContentsMargins(0, 2, 0, 2);
         vcLay->setSpacing(6);
 
-        m_chkUnilateralBuffer = new QCheckBox("单向受压缓冲支承 (仅压缩生力)", m_velocityCurveBody);
+        m_chkUnilateralBuffer = new QCheckBox("单向受压缓冲支承", m_velocityCurveBody);
         m_chkUnilateralBuffer->setToolTip(QStringLiteral("启用后仅在受压缩短 (L < L0) 时输出非负排斥恢复力，适用于落球冲击与缓冲垫支承"));
         vcLay->addWidget(m_chkUnilateralBuffer);
 

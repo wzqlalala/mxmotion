@@ -77,6 +77,14 @@ std::vector<double> evaluateNativeSensor(const QJsonObject& o,const std::map<int
         const auto it=joints.find(o.value("targetJointId").toInt(-1));if(it==joints.end())throw std::runtime_error("传感器引用的运动副结果不存在。");
         if(variable=="ReactionForce")return coordinate(vec(it->second.reaction_force)*.001);
         if(variable=="ReactionTorque")return coordinate(vec(it->second.reaction_torque)*.001);
+        if(variable=="JointReactionForce"||variable=="JointReactionTorque"){
+            const auto& jr=it->second;
+            const Vec fGlobalOnI=-vec(jr.reaction_force)*.001;
+            const Vec tGlobalOnI=-vec(jr.reaction_torque)*.001+Vcross(vec(jr.node_J.pos)-vec(jr.node_I.pos),fGlobalOnI);
+            const bool validJRot=(std::abs(jr.node_J.rpos.e0())+std::abs(jr.node_J.rpos.e1())+std::abs(jr.node_J.rpos.e2())+std::abs(jr.node_J.rpos.e3()))>0.0;
+            if(variable=="JointReactionForce")return values(validJRot?jr.node_J.rpos.RotateBack(fGlobalOnI):fGlobalOnI);
+            return values(validJRot?jr.node_J.rpos.RotateBack(tGlobalOnI):tGlobalOnI);
+        }
     }else if(type=="DriveActuation"){
         const auto it=drives.find(o.value("targetDriveId").toInt(-1));if(it==drives.end())throw std::runtime_error("传感器引用的驱动结果不存在。");const auto& r=it->second;
         if(variable=="ActuationForce")return coordinate(vec(r.actuation_force)*.001);

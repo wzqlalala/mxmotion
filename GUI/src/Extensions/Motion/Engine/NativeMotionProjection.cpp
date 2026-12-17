@@ -52,7 +52,7 @@ motion::MotionConstraintProjectionOptions NativeMotionSystem::buildConstraintPro
         const int nm = static_cast<int>(assembly->Get_n_modes_coords_w());
         if (nm > 0) opts.rigidInterfaceModalRanges.emplace_back(off, nm);
     }
-    opts.weightFlexWithStiffness = weightIndependentFlexProjectionWithStiffness;
+    opts.weightFlexWithStiffness = weightIndependentFlexProjectionWithStiffness || hasNativeFlexibleCables;
     opts.allowFullRankPositionProjection = allowFullRankPositionProjection;
     opts.enableSchurForBilateralQr = importedMnfBodyIds.empty();
     opts.acceptedStepSize = acceptedStepSize;

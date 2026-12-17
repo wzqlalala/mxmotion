@@ -573,6 +573,7 @@ void prepareIndependentInterfaces(NativeMotionInput& input,NativeMotionGeometry&
             {"springs",{{"bodyIId","localI"},{"bodyJId","localJ"}}},
             {"scalarForces",{{"bodyIId","localI"},{"bodyJId","localJ"}}},{"scalarTorques",{{"bodyIId","localI"},{"bodyJId","localJ"}}},
             {"tensionCables",{{"bodyIId","localI"},{"bodyJId","localJ"}}},{"softStops",{{"bodyIId","localI"},{"bodyJId","localJ"}}},
+            {"flexibleCables",{{"bodyIId","localI"},{"bodyJId","localJ"}}},{"pulleyCables",{{"bodyIId","localI"},{"bodyJId","localJ"}}},
             {"threePointForces",{{"bodyIId","localI"},{"originBodyId","localOrigin"},{"targetBodyId","localTarget"}}},
             {"threePointTorques",{{"bodyIId","localI"},{"originBodyId","localOrigin"},{"targetBodyId","localTarget"}}}
         };
@@ -586,6 +587,32 @@ void prepareIndependentInterfaces(NativeMotionInput& input,NativeMotionGeometry&
             }
             if(data.contains(collection.first))data[collection.first]=values;
         }
+        auto routeNestedCablePoints = [&](const char* colName, const char* arrayKey, const char* ptKey) {
+            auto arr = data.value(QLatin1String(colName)).toArray();
+            if (arr.isEmpty()) return;
+            for (int i = 0; i < arr.size(); ++i) {
+                auto o = arr[i].toObject();
+                if (!o.value("enabled").toBool(true)) continue;
+                auto nested = o.value(QLatin1String(arrayKey)).toArray();
+                bool changed = false;
+                for (int j = 0; j < nested.size(); ++j) {
+                    auto item = nested[j].toObject();
+                    if (item.value("bodyId").toInt(-1) == flex.bodyId) {
+                        const int port = nearest(vector(item.value(QLatin1String(ptKey))), item, QStringLiteral("bodyId"));
+                        item["bodyId"] = flex.interfaceBodyIds[port];
+                        nested[j] = item;
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    o[QLatin1String(arrayKey)] = nested;
+                    arr[i] = o;
+                }
+            }
+            if (data.contains(QLatin1String(colName))) data[QLatin1String(colName)] = arr;
+        };
+        routeNestedCablePoints("flexibleCables", "waypoints", "point");
+        routeNestedCablePoints("pulleyCables", "pulleys", "center");
         // Point sensor coordinates are COM-local, unlike force/marker origins.
         // Preserve their initial world point while changing a port reference.
         auto sensors=data.value("sensors").toArray();
@@ -667,6 +694,23 @@ bool prepareNativeMotion(const CadDocument& cad, const NativeMotionDocument& doc
             // 解析代理有独立接触形状，不使用运动体的显示三角网。
             if (c.contains("analyticContact")) continue;
             ensureMesh(c.value("actionBodyId").toInt(-1)); ensureMesh(c.value("baseBodyId").toInt(-1));
+        }
+        for (const auto& value : document.collection("flexibleCables")) {
+            const auto fc = value.toObject();
+            if (!fc.value("enabled").toBool(true) || !fc.value("contactEnabled").toBool(false)) continue;
+            const auto targets = fc.value("contactBodyIds").toArray();
+            if (!targets.isEmpty()) {
+                for (const auto& tb : targets) {
+                    const int bid = tb.toInt(-1);
+                    if (centers.count(bid) && !document.bodyPartBindings.value(bid).isEmpty())
+                        ensureMesh(bid);
+                }
+            } else {
+                for (const auto& bkv : centers) {
+                    if (!document.bodyPartBindings.value(bkv.first).isEmpty())
+                        ensureMesh(bkv.first);
+                }
+            }
         }
         for (const auto& value : document.collection("joints")) {
             const auto joint=value.toObject(); const auto type=joint.value("jointType").toString();

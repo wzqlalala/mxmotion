@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <atomic>
 
 class QMainWindow;
 
@@ -41,6 +42,10 @@ namespace MxMotionExt
 
         /// 判断一段脚本文本是否更适合按 Python 3.7 脚本执行（而非旧版 DSL 逐行指令）
         static bool looksLikePythonScript(const QString& scriptText);
+
+        /// 绑定/清除小迈等交互式调用期间的中断原子标志（供长耗时求解与 Python 参数扫描实时检测中断）
+        static void setActiveCancelFlag(std::atomic<bool>* flag);
+        static std::atomic<bool>* activeCancelFlag();
     };
 } // namespace MxMotionExt
 

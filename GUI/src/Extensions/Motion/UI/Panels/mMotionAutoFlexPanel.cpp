@@ -268,8 +268,8 @@ namespace MechMainWindow {
         FoldSection* foldConn = new FoldSection("界面连接参数", this);
 
         m_cmbConnectionType = new QComboBox();
-        m_cmbConnectionType->addItem("RBE2 (刚性)", static_cast<int>(FlexConnectionType::RBE2));
-        m_cmbConnectionType->addItem("RBE3 (柔性)", static_cast<int>(FlexConnectionType::RBE3));
+        m_cmbConnectionType->addItem("RBE2 刚性连接", static_cast<int>(FlexConnectionType::RBE2));
+        m_cmbConnectionType->addItem("RBE3 柔性分布", static_cast<int>(FlexConnectionType::RBE3));
         m_cmbConnectionType->addItem("焊缝连接", static_cast<int>(FlexConnectionType::Weld));
         m_cmbConnectionType->setVisible(false);   //【暂隐】固定用点焊接焊（RBE2 语义）
         m_cmbConnectionType->setParent(this);   //【暂隐】固定点焊接焊
@@ -1845,7 +1845,7 @@ namespace MechMainWindow {
         m_spbModalDampingRatio->setButtonSymbols(QAbstractSpinBox::NoButtons);
 
         // 瑞利阻尼两行（默认=曲柄摇杆柔性连杆验证值：α=10/β=2e-4，16.5Hz 低阶模态 ~6% 阻尼比）
-        m_lblRayleighMass = new PanelLabel(QString::fromUtf8("α (质量):"));
+        m_lblRayleighMass = new PanelLabel(QString::fromUtf8("质量系数 α:"));
         m_spbRayleighMass = new QDoubleSpinBox();
         m_spbRayleighMass->setRange(0.0, 1e6);
         m_spbRayleighMass->setDecimals(4);
@@ -1853,7 +1853,7 @@ namespace MechMainWindow {
         m_spbRayleighMass->setToolTip(QString::fromUtf8("质量比例阻尼 α：补低频（ζ=α/2ω）。机构耦合的低阶模态需要 ~5% 量级阻尼压制能量注入"));
         m_spbRayleighMass->setButtonSymbols(QAbstractSpinBox::NoButtons);
 
-        m_lblRayleighStiff = new PanelLabel(QString::fromUtf8("β (刚度):"));
+        m_lblRayleighStiff = new PanelLabel(QString::fromUtf8("刚度系数 β:"));
         m_spbRayleighStiffness = new QDoubleSpinBox();
         m_spbRayleighStiffness->setRange(0.0, 1e6);
         m_spbRayleighStiffness->setDecimals(6);

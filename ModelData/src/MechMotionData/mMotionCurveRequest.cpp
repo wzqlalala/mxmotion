@@ -5,6 +5,10 @@ namespace MechMotionData {
     CurveSourceType mMotionCurveRequest::sourceTypeFromName(const QString& name) {
         if (name == QLatin1String("BodyDrive") || name == QLatin1String("bodyDrives"))
             return CurveSourceType::BodyDrive;
+        if (name == QLatin1String("FlexibleCable") || name == QLatin1String("flexibleCables"))
+            return CurveSourceType::FlexibleCable;
+        if (name == QLatin1String("PulleyCable") || name == QLatin1String("pulleyCables"))
+            return CurveSourceType::PulleyCable;
         static const char* aliases[]{"Marker","Body","Joint","Drive","Coupling","Sensor","Controller",
             "Spring","SoftStop","TensionCable","VectorForce","ScalarForce","ScalarTorque",
             "ThreePointForce","ThreePointTorque","AutoFlexBody"};
@@ -15,6 +19,8 @@ namespace MechMotionData {
 
     QString mMotionCurveRequest::collectionForSource(CurveSourceType type) {
         if (type == CurveSourceType::BodyDrive) return QStringLiteral("bodyDrives");
+        if (type == CurveSourceType::FlexibleCable) return QStringLiteral("flexibleCables");
+        if (type == CurveSourceType::PulleyCable) return QStringLiteral("pulleyCables");
         static const char* collections[]{"markers","bodies","joints","drives","couplings","sensors","controllers",
             "springs","softStops","tensionCables","vectorForces","scalarForces","scalarTorques",
             "threePointForces","threePointTorques","autoFlexBodies"};

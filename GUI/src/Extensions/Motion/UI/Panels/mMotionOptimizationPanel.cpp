@@ -197,7 +197,7 @@ namespace MechMainWindow
             if (m_entries.empty())
             {
                 p.setPen(MxFunctions::UiPalette::muted());
-                p.drawText(box, Qt::AlignCenter, QStringLiteral("点击“计算参数灵敏度”生成龙卷风图"));
+                p.drawText(box, Qt::AlignCenter, QStringLiteral("点击计算参数灵敏度生成龙卷风图"));
                 return;
             }
 
@@ -335,7 +335,7 @@ namespace MechMainWindow
             if (m_history.empty())
             {
                 p.setPen(MxFunctions::UiPalette::muted());
-                p.drawText(box, Qt::AlignCenter, QStringLiteral("点击“开始寻优”实时绘制收敛曲线"));
+                p.drawText(box, Qt::AlignCenter, QStringLiteral("点击开始寻优实时绘制收敛曲线"));
                 return;
             }
 
@@ -630,7 +630,7 @@ namespace MechMainWindow
             {
                 p.setPen(MxFunctions::UiPalette::muted());
                 p.drawText(box, Qt::AlignCenter,
-                           QStringLiteral("勾选“频域减振与隔振约束”并运行寻优后，此处展示优化前后 FRF 幅频衰减对比"));
+                           QStringLiteral("勾选频域减振与隔振约束并运行寻优后，此处展示优化前后 FRF 幅频衰减对比"));
                 return;
             }
 
@@ -1118,7 +1118,7 @@ namespace MechMainWindow
         m_cmbTrajMode->addItem(QStringLiteral("位置+姿态 (mm, °)"), true);
         m_spbMaxPosErr = makeCompactDoubleSpin(0.01, 1000.0, 2, 3.0, QStringLiteral(" mm"));
         m_spbWeightTraj = makeCompactDoubleSpin(0.0, 100.0, 2, 2.5);
-        m_lblTrajCount = new QLabel(QStringLiteral("未导入 (0 点)"), m_foldTraj);
+        m_lblTrajCount = new QLabel(QStringLiteral("未导入"), m_foldTraj);
         m_lblTrajCount->setMinimumWidth(48);
         m_lblTrajCount->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
@@ -1266,8 +1266,8 @@ namespace MechMainWindow
 
         auto* foldCfg = new FoldSection(QStringLiteral("试验设计采样设置"), page);
         m_cmbDoeMethod = makeNarrowCombo(foldCfg);
-        m_cmbDoeMethod->addItem(QStringLiteral("拉丁超立方 (LHS)"), 0);
-        m_cmbDoeMethod->addItem(QStringLiteral("正交试验表 (OA)"), 1);
+        m_cmbDoeMethod->addItem(QStringLiteral("拉丁超立方采样"), 0);
+        m_cmbDoeMethod->addItem(QStringLiteral("正交试验设计"), 1);
         m_spbDoeSamples = makeCompactIntSpin(4, 256, 16);
         m_spbDoeSeed = makeCompactIntSpin(1, 999999, 2026);
         m_btnRunDoe = new QPushButton(QStringLiteral("运行试验设计"), foldCfg);
@@ -1693,7 +1693,7 @@ namespace MechMainWindow
             const QSignalBlocker bsec(m_cmbSecondaryActuator);
             m_cmbPrimaryActuator->clear();
             m_cmbSecondaryActuator->clear();
-            m_cmbSecondaryActuator->addItem(QStringLiteral("无 (单通道)"), -1);
+            m_cmbSecondaryActuator->addItem(QStringLiteral("无副通道"), -1);
             for (const auto& v : doc.collection(m_config.actuatorCollection))
             {
                 const QJsonObject a = v.toObject();
@@ -2001,7 +2001,7 @@ namespace MechMainWindow
         m_spbMaxPosErr->setValue(m_config.maxAllowedPosRmseMm);
         m_spbWeightTraj->setValue(m_config.weightTrajectory);
         m_lblTrajCount->setText(m_config.targetTrajectory.isEmpty()
-            ? QStringLiteral("未导入 (0 点)")
+            ? QStringLiteral("未导入")
             : QStringLiteral("已载入 %1 点").arg(m_config.targetTrajectory.size()));
 
         m_foldActuator->setChecked(m_config.enableActuatorCapability);
@@ -2308,7 +2308,7 @@ namespace MechMainWindow
         if (m_overlayEnabled)
             syncTrajectoryOverlayToViewport();
 
-        m_lblRunStatus->setText(QStringLiteral("已写回最优参数（支持撤销恢复）"));
+        m_lblRunStatus->setText(QStringLiteral("已写回最优参数"));
         MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
             QStringLiteral("机构优化：最优参数已写回当前多体模型。"), false);
         return true;
@@ -2765,7 +2765,7 @@ namespace MechMainWindow
                            m_config.vibFreqMaxHz,
                            m_config.maxAllowedPeakGainDb);
         vibLay->addWidget(vibPlot, 1);
-        tabs->addTab(tabVib, QStringLiteral("频域减振频响对比 (FRF)"));
+        tabs->addTab(tabVib, QStringLiteral("频域减振频响对比"));
 
         if (initialTab == 1 && m_config.enableVibrationIsolation && m_result.bestMetrics.hasVibrationMetrics)
             tabs->setCurrentIndex(4);
@@ -2775,7 +2775,7 @@ namespace MechMainWindow
 
         auto* btmRow = new QHBoxLayout();
         btmRow->addStretch(1);
-        auto* btnExpChart = new QPushButton(QStringLiteral("导出当前图表 (PNG/SVG/PDF)"), dlg);
+        auto* btnExpChart = new QPushButton(QStringLiteral("导出当前图表…"), dlg);
         auto* btnExp = new QPushButton(QStringLiteral("导出完整CSV报告"), dlg);
         auto* btnClose = new QPushButton(QStringLiteral("关闭"), dlg);
         MxMotionExt::styleMotionSecondaryButton(btnExpChart, true);

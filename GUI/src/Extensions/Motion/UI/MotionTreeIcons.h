@@ -133,6 +133,8 @@ inline QIcon entity(const QString& collection, const QJsonObject& row)
     if (collection == "threePointForces") return resource("Motion/load_tri_force.svg");
     if (collection == "threePointTorques") return resource("Motion/load_tri_torque.svg");
     if (collection == "tensionCables") return resource("Motion/conn_tension_cable.svg");
+    if (collection == "flexibleCables") return resource("Motion/conn_beam.svg");
+    if (collection == "pulleyCables") return resource("Motion/coupling_cable.svg");
     if (collection == "softStops") return resource("Motion/conn_soft_stop.svg");
     if (collection == "hydraulicCylinders") return resource("Motion/mp_hyd_cylinder.svg");
     if (collection == "hydraulicMotors") return resource("Motion/mp_hyd_motor.svg");

@@ -185,10 +185,10 @@ namespace {
         FoldSection* foldPreset = new FoldSection("求解策略", this);
         m_foldPreset = foldPreset;
 
-        // 默认开启智能求解策略，专家算法区默认折叠隐藏
-        m_chkUsePreset = new QCheckBox("智能自动推荐（取消勾选展开专家参数）");
+        // 默认开启预设求解策略，高级算法区默认折叠隐藏
+        m_chkUsePreset = new QCheckBox("使用预设策略");
         m_chkUsePreset->setChecked(true);
-        m_chkUsePreset->setToolTip(QStringLiteral("根据模型中的接触、柔性体、限位与机电液特征自动匹配算法并消解冲突，无需手动调参。"));
+        m_chkUsePreset->setToolTip(QStringLiteral("按接触、柔性体、限位与机电液特征自动匹配算法；取消勾选可展开积分器与求解器参数。"));
         foldPreset->addRow(m_chkUsePreset);
 
         m_lblPresetMode = new PanelLabel("求解策略:");
@@ -197,19 +197,19 @@ namespace {
         auto addPresetModeItem = [this](const QString& text, MechMotionData::PresetMode mode) {
             m_cmbPresetMode->addItem(text, static_cast<int>(mode));
             };
-        addPresetModeItem("自动推荐（智能自适应）", MechMotionData::PresetMode::AUTO);
+        addPresetModeItem("自动匹配", MechMotionData::PresetMode::AUTO);
         addPresetModeItem("快速预览", MechMotionData::PresetMode::FAST);
         addPresetModeItem("高精度求解", MechMotionData::PresetMode::HIGH_PRECISION);
         m_cmbPresetMode->setToolTip(QStringLiteral(
-            "自动推荐：按模型特征自动路由至最优算法，并启用自适应子步与三级数值自愈；\n"
-            "快速预览：更宽松的子步与迭代控制，适合初期方案验证；\n"
-            "高精度求解：二阶高精度时间积分与更细转角步长控制。"));
+            "自动匹配：按模型特征自动选择求解算法与自适应子步；\n"
+            "快速预览：放宽子步与迭代控制，适合初期方案验证；\n"
+            "高精度求解：采用更细子步与转角步长控制。"));
         foldPreset->addRow(m_lblPresetMode, m_cmbPresetMode);
 
         m_mainLayout->addWidget(foldPreset);
 
         // ==================== 专家积分器设置 ====================
-        auto foldIntegrator = new FoldSection("积分器设置（专家）", this); foldIntegrator->setParent(nullptr);
+        auto foldIntegrator = new FoldSection("积分器设置", this); foldIntegrator->setParent(nullptr);
         m_foldIntegrator = foldIntegrator;
 
         m_cmbIntegratorAdv = new QComboBox();
@@ -217,17 +217,17 @@ namespace {
         auto addIntegratorItem = [this](const QString& text, MechMotionData::IntegratorType type) {
             m_cmbIntegratorAdv->addItem(text, static_cast<int>(type));
         };
-        addIntegratorItem("隐式欧拉（推荐）", MechMotionData::IntegratorType::EULER_IMPLICIT);
+        addIntegratorItem("隐式欧拉", MechMotionData::IntegratorType::EULER_IMPLICIT);
         addIntegratorItem("线性化隐式欧拉", MechMotionData::IntegratorType::EULER_IMPLICIT_LINEARIZED);
         addIntegratorItem("投影隐式欧拉", MechMotionData::IntegratorType::EULER_IMPLICIT_PROJECTED);
-        addIntegratorItem("广义 α 法 (HHT)", MechMotionData::IntegratorType::HHT);
+        addIntegratorItem("HHT 广义 α 法", MechMotionData::IntegratorType::HHT);
         addIntegratorItem("Newmark-β 法", MechMotionData::IntegratorType::NEWMARK);
         addIntegratorItem("隐式梯形法", MechMotionData::IntegratorType::TRAPEZOIDAL);
         addIntegratorItem("线性化梯形法", MechMotionData::IntegratorType::TRAPEZOIDAL_LINEARIZED);
         addIntegratorItem("显式 Heun 法", MechMotionData::IntegratorType::HEUN);
-        addIntegratorItem("四五阶龙格-库塔 (RK45)", MechMotionData::IntegratorType::RUNGEKUTTA45);
+        addIntegratorItem("RK45 龙格-库塔法", MechMotionData::IntegratorType::RUNGEKUTTA45);
         addIntegratorItem("显式欧拉", MechMotionData::IntegratorType::EULER_EXPLICIT);
-        addIntegratorItem("蛙跳法 (Leapfrog)", MechMotionData::IntegratorType::LEAPFROG);
+        addIntegratorItem("蛙跳法", MechMotionData::IntegratorType::LEAPFROG);
         foldIntegrator->addRow(new PanelLabel("积分方法:"), m_cmbIntegratorAdv);
 
         // HHT Alpha / Newmark Gamma & Beta 标签与控件（根据方法动态 addRow/remove）
@@ -257,7 +257,7 @@ namespace {
         foldIntegrator->addRow(new PanelLabel("收敛容差:"), m_spbIntegTol);
 
         // ==================== 专家求解器设置 ====================
-        auto foldSolver = new FoldSection("求解器设置（专家）", this); foldSolver->setParent(nullptr);
+        auto foldSolver = new FoldSection("求解器设置", this); foldSolver->setParent(nullptr);
         m_foldSolver = foldSolver;
 
         m_cmbSolverType = new QComboBox();
@@ -265,15 +265,15 @@ namespace {
         auto addSolverItem = [this](const QString& text, MechMotionData::SolverType type) {
             m_cmbSolverType->addItem(text, static_cast<int>(type));
         };
-        addSolverItem("稀疏 QR 直接法（推荐）", MechMotionData::SolverType::SPARSE_QR);
+        addSolverItem("稀疏 QR 直接法", MechMotionData::SolverType::SPARSE_QR);
         addSolverItem("稀疏 LU 直接法", MechMotionData::SolverType::SPARSE_LU);
-        addSolverItem("广义极小残差法 (GMRES)", MechMotionData::SolverType::GMRES);
-        addSolverItem("最小残差法 (MINRES)", MechMotionData::SolverType::MINRES);
-        addSolverItem("投影超松弛迭代 (PSOR)", MechMotionData::SolverType::PSOR);
-        addSolverItem("加速投影梯度法 (APGD)", MechMotionData::SolverType::APGD);
-        addSolverItem("对称超松弛迭代 (PSSOR)", MechMotionData::SolverType::PSSOR);
-        addSolverItem("投影雅可比迭代 (PJACOBI)", MechMotionData::SolverType::PJACOBI);
-        addSolverItem("投影最小残差法 (PMINRES)", MechMotionData::SolverType::PMINRES);
+        addSolverItem("GMRES 广义极小残差法", MechMotionData::SolverType::GMRES);
+        addSolverItem("MINRES 最小残差法", MechMotionData::SolverType::MINRES);
+        addSolverItem("PSOR 投影超松弛迭代", MechMotionData::SolverType::PSOR);
+        addSolverItem("APGD 加速投影梯度法", MechMotionData::SolverType::APGD);
+        addSolverItem("PSSOR 对称超松弛迭代", MechMotionData::SolverType::PSSOR);
+        addSolverItem("PJACOBI 投影雅可比迭代", MechMotionData::SolverType::PJACOBI);
+        addSolverItem("PMINRES 投影最小残差法", MechMotionData::SolverType::PMINRES);
         addSolverItem("Barzilai-Borwein 梯度法", MechMotionData::SolverType::BARZILAIBORWEIN);
         foldSolver->addRow(new PanelLabel("求解器类型:"), m_cmbSolverType);
 
@@ -391,23 +391,31 @@ namespace {
                 m_lblPresetMode->setVisible(false);
                 m_cmbPresetMode->setVisible(false);
 
-                // 添加高级积分器和求解器到主布局 stretch 之前
-                int stretchIndex = -1;
-                for (int i = 0; i < m_mainLayout->count(); ++i) {
-                    if (m_mainLayout->itemAt(i)->spacerItem()) {
-                        stretchIndex = i;
-                        break;
+                // 紧随求解策略折叠区下方就地展开积分器设置与求解器设置
+                int insertIdx = m_mainLayout->indexOf(foldPreset);
+                if (insertIdx >= 0) {
+                    ++insertIdx;
+                } else {
+                    for (int i = 0; i < m_mainLayout->count(); ++i) {
+                        if (m_mainLayout->itemAt(i)->spacerItem()) {
+                            insertIdx = i;
+                            break;
+                        }
                     }
                 }
                 if (foldIntegrator->parentWidget() == nullptr) {
-                    if (stretchIndex >= 0)
-                        m_mainLayout->insertWidget(stretchIndex, foldIntegrator);
-                    else
+                    if (insertIdx >= 0) {
+                        m_mainLayout->insertWidget(insertIdx, foldIntegrator);
+                        ++insertIdx;
+                    } else {
                         m_mainLayout->addWidget(foldIntegrator);
+                    }
+                } else if (m_mainLayout->indexOf(foldIntegrator) >= 0) {
+                    insertIdx = m_mainLayout->indexOf(foldIntegrator) + 1;
                 }
                 if (foldSolver->parentWidget() == nullptr) {
-                    if (stretchIndex >= 0)
-                        m_mainLayout->insertWidget(stretchIndex + 1, foldSolver);
+                    if (insertIdx >= 0)
+                        m_mainLayout->insertWidget(insertIdx, foldSolver);
                     else
                         m_mainLayout->addWidget(foldSolver);
                 }
@@ -486,7 +494,7 @@ namespace {
             });
 
         // ==================== 性能设置（规划预留配置，受规划显隐开关管控） ====================
-        FoldSection* foldPerf = new FoldSection("性能设置（规划）", this);
+        FoldSection* foldPerf = new FoldSection("性能设置", this);
         foldPerf->setObjectName(QStringLiteral("mxPlannedPerfSection"));
 
         auto makeSepLine = []() {
@@ -515,14 +523,14 @@ namespace {
         foldPerf->addRow(new PanelLabel("并行线程数:"), spbThreadCount);
         foldPerf->addRow(makeSepLine());
 
-        QCheckBox* chkCpuAccel = new QCheckBox("CPU 指令加速 (AVX2)");
+        QCheckBox* chkCpuAccel = new QCheckBox("AVX2 指令加速");
         chkCpuAccel->setChecked(true);
         chkCpuAccel->setEnabled(false);
         chkCpuAccel->setMinimumWidth(0);
         chkCpuAccel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         foldPerf->addRow(chkCpuAccel);
 
-        QCheckBox* chkGpuAccel = new QCheckBox("GPU 加速 (CUDA)");
+        QCheckBox* chkGpuAccel = new QCheckBox("CUDA GPU 加速");
         chkGpuAccel->setChecked(false);
         chkGpuAccel->setEnabled(false);
         chkGpuAccel->setMinimumWidth(0);
@@ -553,7 +561,7 @@ namespace {
         foldPerf->addRow(new PanelLabel("核外缓存:"), spbOocCache);
 
         QComboBox* cmbMatrixFmt = new QComboBox();
-        cmbMatrixFmt->addItems({ "CSR (压缩稀疏行)", "CSC (压缩稀疏列)", "COO (坐标格式)", "Dense (稠密矩阵)", "Blocked CSR" });
+        cmbMatrixFmt->addItems({ "压缩稀疏行 CSR", "压缩稀疏列 CSC", "坐标格式 COO", "稠密矩阵", "分块稀疏行 BCSR" });
         cmbMatrixFmt->setMinimumWidth(48);
         cmbMatrixFmt->setEnabled(false);
         foldPerf->addRow(new PanelLabel("稀疏格式:"), cmbMatrixFmt);
@@ -566,7 +574,7 @@ namespace {
         foldPerf->addRow(new PanelLabel("调度策略:"), cmbLoadBalance);
 
         QComboBox* cmbSimdWidth = new QComboBox();
-        cmbSimdWidth->addItems({ "128-bit (SSE)", "256-bit (AVX/AVX2)", "512-bit (AVX-512)", "自动检测" });
+        cmbSimdWidth->addItems({ "128 位 SSE", "256 位 AVX2", "512 位 AVX-512", "自动检测" });
         cmbSimdWidth->setCurrentIndex(3);
         cmbSimdWidth->setMinimumWidth(48);
         cmbSimdWidth->setEnabled(false);
@@ -947,9 +955,9 @@ namespace {
         int presetIndex = m_cmbPresetMode->findData(static_cast<int>(curPreset));
         if (presetIndex < 0) {
             if (curPreset == MechMotionData::PresetMode::CONTACT)
-                m_cmbPresetMode->addItem(QStringLiteral("接触优化（旧版兼容）"), static_cast<int>(curPreset));
+                m_cmbPresetMode->addItem(QStringLiteral("接触优化"), static_cast<int>(curPreset));
             else if (curPreset == MechMotionData::PresetMode::ROBUST)
-                m_cmbPresetMode->addItem(QStringLiteral("稳健求解（旧版兼容）"), static_cast<int>(curPreset));
+                m_cmbPresetMode->addItem(QStringLiteral("稳健求解"), static_cast<int>(curPreset));
             presetIndex = m_cmbPresetMode->findData(static_cast<int>(curPreset));
         }
         m_cmbPresetMode->setCurrentIndex(presetIndex >= 0 ? presetIndex : 0);

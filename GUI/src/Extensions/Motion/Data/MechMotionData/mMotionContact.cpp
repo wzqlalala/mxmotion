@@ -129,10 +129,10 @@ namespace MechMotionData {
 
     QString mMotionContact::getGeometryModeName(MotionContactGeometryMode mode) {
         switch (mode) {
-        case MotionContactGeometryMode::Auto:       return QStringLiteral("自动（推荐）");
+        case MotionContactGeometryMode::Auto:       return QStringLiteral("自动匹配");
         case MotionContactGeometryMode::ExactMesh:  return QStringLiteral("精确曲面网格");
-        case MotionContactGeometryMode::ConvexHull: return QStringLiteral("仅凸包（快速近似）");
-        default:                                    return QStringLiteral("自动（推荐）");
+        case MotionContactGeometryMode::ConvexHull: return QStringLiteral("仅凸包");
+        default:                                    return QStringLiteral("自动匹配");
         }
     }
 

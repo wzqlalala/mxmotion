@@ -140,7 +140,7 @@ add_library(MotionOccRigid STATIC "${model_dir}/RigidMotion.cpp" "${model_dir}/R
     "${model_dir}/FlexResultScalars.cpp" "${model_dir}/FlexModalBasis.cpp"
     "${model_dir}/NativeMnfPreview.cpp"
     "${model_dir}/NativeMotionActuators.cpp" "${model_dir}/NativeMotionStatics.cpp")
-target_sources(MotionOccRigid PRIVATE "${model_dir}/NativeMotionLoadExport.cpp" "${model_dir}/NativeMotionDiagnostics.cpp")
+target_sources(MotionOccRigid PRIVATE "${model_dir}/NativeMotionLoadExport.cpp" "${model_dir}/NativeMotionDiagnostics.cpp" "${model_dir}/NativeMotionCables.cpp")
 target_link_libraries(MotionOccRigid PUBLIC MotionOccData PRIVATE MotionEngine::Core MotionEngine::Modal)
 target_compile_options(MotionOccRigid PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 target_compile_definitions(MotionOccRigid PRIVATE _HAS_STD_BYTE=0)

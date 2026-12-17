@@ -1013,7 +1013,7 @@ namespace MxMotionExt
 
         auto* cmbScale = new QComboBox(&dlg);
         cmbScale->addItem(QStringLiteral("1× 原生视口分辨率"), 1.0);
-        cmbScale->addItem(QStringLiteral("2× 高清双倍采样（推荐报告插图）"), 2.0);
+        cmbScale->addItem(QStringLiteral("2× 双倍超采样"), 2.0);
         cmbScale->addItem(QStringLiteral("4× 超清印刷级采样"), 4.0);
         cmbScale->setCurrentIndex(1);
         form->addRow(QStringLiteral("输出清晰度:"), cmbScale);

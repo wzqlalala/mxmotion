@@ -35,6 +35,7 @@
 #include "mMotionAutoFlexPanel.h"
 #include "mMotionBodyBatchPanel.h"
 #include "mMotionBodyPanel.h"
+#include "mMotionAssemblyJointPanel.h"
 #include "mMotionContactBatchPanel.h"
 #include "mMotionContactPanel.h"
 #include "mMotionQuickWizardPanel.h"
@@ -232,6 +233,7 @@ namespace MxMotionExt
         };
         detach(m_bodyPanel.get());
         detach(m_bodyBatchPanel.get());
+        detach(m_assemblyJointPanel.get());
         detach(m_contactBatchPanel.get());
         detach(m_quickWizardPanel.get());
         detach(m_autoFlexPanel.get());
@@ -279,6 +281,7 @@ namespace MxMotionExt
 
         if (m_bodyPanel) m_bodyPanel->uneditMotionBodyPanel();
         if (m_bodyBatchPanel) m_bodyBatchPanel->uneditBatchPanel();
+        if (m_assemblyJointPanel) m_assemblyJointPanel->closeAssemblyJointPanel();
         if (m_contactBatchPanel) m_contactBatchPanel->closeBatchContactPanel();
         if (m_quickWizardPanel) m_quickWizardPanel->closeWizardPanel();
         if (m_autoFlexPanel) m_autoFlexPanel->uneditMotionAutoFlexPanel();
@@ -654,6 +657,14 @@ namespace MxMotionExt
         auto* p = ensurePanelPtr(m_markerPanel);
         mountPanel(p);
         p->editMotionMarkerPanel(id);
+    }
+
+    void MotionPanelHub::openAssemblyJointPanel()
+    {
+        if (auto* host = MechCommon::panelHostRef()) host->unEditInfoWindow();
+        auto* p = ensurePanelPtr(m_assemblyJointPanel);
+        mountPanel(p);
+        p->openAssemblyJointPanel();
     }
 
     void MotionPanelHub::openNewJoint(MxFunctions::JointType type)
@@ -1887,6 +1898,104 @@ namespace MxMotionExt
                     }
                     vm->updatePartShowColor(vm->getPartType(), alphaUpdatedIds);
                 }
+            }
+
+            // 恢复 geometryExchange.parts 中携带的 AP214 CAD 零件工程配色，避免底层 STEP 随机粉彩覆盖
+            const QJsonArray gxParts = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject()
+                                           .value(QStringLiteral("parts")).toArray();
+            if (!gxParts.isEmpty() && curMd->getMeshData())
+            {
+                auto* vm = MechPreData::mViewportModelManager::getInstance()->getViewportModel(curModelId);
+                if (!vm)
+                    vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                const auto allPids = curMd->getMeshData()->getAllPartIds();
+                auto normPartName = [](QString s) {
+                    s = s.trimmed();
+                    s.replace(QRegularExpression(QStringLiteral("\\s*\\((\\d+)\\)$")), QStringLiteral("_\\1"));
+                    return s.toLower();
+                };
+                QMap<QString, QList<int>> normToPids;
+                for (int pid : allPids)
+                {
+                    const QString curName = curMd->getNameByPhyID(MxFunctions::Physical_Part, pid).trimmed();
+                    if (!curName.isEmpty())
+                        normToPids[normPartName(curName)].append(pid);
+                }
+                QSet<int> coloredUsed;
+                std::vector<int> colorUpdatedIds;
+                for (int gi = 0; gi < gxParts.size(); ++gi)
+                {
+                    const QJsonObject pObj = gxParts.at(gi).toObject();
+                    const QJsonValue colVal = pObj.value(QStringLiteral("color"));
+                    QColor partCol;
+                    if (colVal.isArray())
+                    {
+                        const QJsonArray arr = colVal.toArray();
+                        if (arr.size() >= 3)
+                        {
+                            double r = arr.at(0).toDouble(-1.0);
+                            double g = arr.at(1).toDouble(-1.0);
+                            double b = arr.at(2).toDouble(-1.0);
+                            if (r >= 0.0 && g >= 0.0 && b >= 0.0)
+                            {
+                                const double scale = (std::max({r, g, b}) <= 1.001) ? 255.0 : 1.0;
+                                partCol = QColor(
+                                    std::clamp(static_cast<int>(std::lround(r * scale)), 0, 255),
+                                    std::clamp(static_cast<int>(std::lround(g * scale)), 0, 255),
+                                    std::clamp(static_cast<int>(std::lround(b * scale)), 0, 255));
+                            }
+                        }
+                    }
+                    else if (colVal.isString())
+                    {
+                        partCol = QColor(colVal.toString().trimmed());
+                    }
+                    if (!partCol.isValid())
+                        continue;
+
+                    int matchedPid = -1;
+                    for (const QString& cand : {
+                             pObj.value(QStringLiteral("occurrence")).toString(),
+                             pObj.value(QStringLiteral("name")).toString()
+                         })
+                    {
+                        const QString key = normPartName(cand);
+                        if (key.isEmpty())
+                            continue;
+                        for (int pid : normToPids.value(key))
+                        {
+                            if (!coloredUsed.contains(pid))
+                            {
+                                matchedPid = pid;
+                                break;
+                            }
+                        }
+                        if (matchedPid > 0)
+                            break;
+                    }
+                    if (matchedPid <= 0 && gxParts.size() == static_cast<int>(allPids.size()))
+                    {
+                        const int seqPid = pObj.value(QStringLiteral("partId")).toInt(-1);
+                        if (seqPid >= 1 && seqPid <= static_cast<int>(allPids.size()))
+                        {
+                            const int candPid = allPids[static_cast<std::size_t>(seqPid - 1)];
+                            if (!coloredUsed.contains(candPid))
+                                matchedPid = candPid;
+                        }
+                    }
+                    if (matchedPid > 0)
+                    {
+                        coloredUsed.insert(matchedPid);
+                        if (mPartData* part = curMd->getMeshData()->getPartData(matchedPid))
+                        {
+                            part->setPartColor(partCol);
+                            part->setPartInnerColor(partCol);
+                            colorUpdatedIds.push_back(matchedPid);
+                        }
+                    }
+                }
+                if (vm && !colorUpdatedIds.empty())
+                    vm->updatePartShowColor(vm->getPartType(), colorUpdatedIds);
             }
 
             rec.lastProjectOrJsonPath = path;

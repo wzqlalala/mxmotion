@@ -1320,13 +1320,13 @@ namespace MxMotionExt
 
             static constexpr int kAutoCreateBodyTag = -2;
             auto* bodyCombo = new QComboBox(&dlg);
-            bodyCombo->setToolTip(QStringLiteral("选择关联的活动运动体；无几何部件模型可直接选择“自动新建同名运动体”由 MNF 自带质量惯量参与求解"));
+            bodyCombo->setToolTip(QStringLiteral("选择关联的活动运动体；无几何部件模型可直接选择自动新建同名运动体由 MNF 自带质量惯量参与求解"));
             for (const auto& v : record.extDoc.collection("bodies")) {
                 const auto b = v.toObject();
                 if (!b.value("isFixed").toBool())
                     bodyCombo->addItem(b.value("name").toString(), b.value("id").toInt());
             }
-            bodyCombo->addItem(QStringLiteral("<自动新建同名运动体（免 CAD 几何）>"), kAutoCreateBodyTag);
+            bodyCombo->addItem(QStringLiteral("自动新建同名运动体"), kAutoCreateBodyTag);
             const int prevBody = previous.value("targetBodyId").toInt(-1);
             if (int idx = bodyCombo->findData(prevBody); idx >= 0)
                 bodyCombo->setCurrentIndex(idx);
@@ -1360,7 +1360,7 @@ namespace MxMotionExt
             form->addRow(new PanelLabel(QStringLiteral("原点偏移(mm):")), transRow.first);
             form->addRow(new PanelLabel(QStringLiteral("欧拉角(°):")), eulerRow.first);
 
-            auto* quadChk = new QCheckBox(QStringLiteral("启用二阶速度惯性耦合不变量 (INVAR5/9)"), &dlg);
+            auto* quadChk = new QCheckBox(QStringLiteral("启用二阶速度惯性耦合"), &dlg);
             quadChk->setChecked(previous.value("quadraticInvariants").toBool(false));
             form->addRow(new PanelLabel(QStringLiteral("惯性耦合:")), quadChk);
 

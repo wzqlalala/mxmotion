@@ -186,7 +186,7 @@ namespace MechMainWindow
                 p.setPen(MxFunctions::UiPalette::muted());
                 p.drawText(fullRect.adjusted(6, 6, -6, -6),
                            Qt::AlignCenter | Qt::TextWordWrap,
-                           QStringLiteral("点击“开始检查”生成\n最小间隙与干涉体积曲线"));
+                           QStringLiteral("点击开始检查生成\n最小间隙与干涉体积曲线"));
                 return;
             }
 
@@ -1923,27 +1923,9 @@ namespace MechMainWindow
             symCtrl->UpdateAllSymbol();
         }
 
-        // 4) 使用无近裁切面退化的 FitView() 对隔离后的检查总成执行等轴测居中自适应（避免 fitToView 的 0.1mm 视点裁切符号）
-        if (auto camCtrl = rendWidget->getCameraController())
-        {
-            rendWidget->FitView();
-            camCtrl->immediateToTargetState();
-            camCtrl->applyStateToCamera();
-
-            const auto camState = camCtrl->getCameraState();
-            if (std::abs(camState.eye_dir.z) > 0.96 && std::abs(camState.eye_dir.x) < 0.15)
-            {
-                camCtrl->rotateAxis(-62.0f, mxr::ModeGeomTransf::X_AXIS_PLUS);
-                camCtrl->immediateToTargetState();
-                camCtrl->rotateAxis(28.0f, mxr::ModeGeomTransf::Z_AXIS_PLUS);
-                camCtrl->immediateToTargetState();
-                rendWidget->FitView();
-                camCtrl->immediateToTargetState();
-                camCtrl->applyStateToCamera();
-            }
-            if (auto* symCtrl = rendWidget->GetSymbolController())
-                symCtrl->UpdateAllSymbol();
-        }
+        // 4) 保持用户当前三维相机视角、缩放倍率与旋转中心不变，仅刷新叠加距离标尺符号（绝不在拖动进度或跳帧时强制 FitView 重置视口）
+        if (auto* symCtrl = rendWidget->GetSymbolController())
+            symCtrl->UpdateAllSymbol();
 
         // 5) 同步曲线窗口当前帧标记线与全局帧切换信号
         if (auto* cw = mCurveWindow::getInstance())

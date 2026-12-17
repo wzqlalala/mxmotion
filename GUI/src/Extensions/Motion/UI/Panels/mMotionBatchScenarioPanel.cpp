@@ -595,7 +595,7 @@ namespace MechMainWindow
             emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(false, sid);
             emit MxMotionExt::MotionWorkbenchSignals::instance()->solveFinishedSig(sid, true);
             ++solvedCnt;
-            logBatchMsg(QStringLiteral("[批量工况] 工况“%1”求解完成：%2 帧（耗时 %3 ms）。")
+            logBatchMsg(QStringLiteral("[批量工况] 工况 %1 求解完成：%2 帧，耗时 %3 ms。")
                             .arg(scName).arg(result.frames.size()).arg(m_lastSolveMs[sid]));
         }
 

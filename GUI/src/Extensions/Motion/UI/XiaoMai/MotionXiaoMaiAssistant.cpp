@@ -315,24 +315,36 @@ public:
 
     void setBubbleWidth(int w)
     {
-        bubbleWidth_ = std::max(180, w);
+        const int clamped = std::max(180, w);
+        if (bubbleWidth_ == clamped)
+            return;
+        bubbleWidth_ = clamped;
         syncHeight();
     }
 
     void syncHeight()
     {
+        if (inSync_)
+            return;
+        inSync_ = true;
         const int innerW = std::max(120, bubbleWidth_ - 24);
-        document()->setTextWidth(innerW);
+        if (std::abs(document()->textWidth() - innerW) > 0.5)
+            document()->setTextWidth(innerW);
         const double docH = document()->size().height();
         const bool needHScroll = document()->idealWidth() > innerW + 4.0;
         const int hExtra = needHScroll ? 10 : 0;
         const int targetH = std::max(34, static_cast<int>(std::ceil(docH)) + 20 + hExtra);
-        setFixedSize(bubbleWidth_, targetH);
-        updateGeometry();
+        if (width() != bubbleWidth_ || height() != targetH)
+        {
+            setFixedSize(bubbleWidth_, targetH);
+            updateGeometry();
+        }
+        inSync_ = false;
     }
 
 private:
     int bubbleWidth_ = 320;
+    bool inSync_ = false;
 };
 
 // ============================================================================
@@ -390,19 +402,19 @@ public:
         titleCol->addWidget(titleLbl_);
         titleCol->addWidget(subLbl_);
 
-        auto* reportBtn = new QPushButton(QString::fromUtf8("📄 报告"), hdrFrame_);
+        auto* reportBtn = new QPushButton(QString::fromUtf8("报告"), hdrFrame_);
         reportBtn->setObjectName("XiaoMaiHdrBtn");
         reportBtn->setFixedHeight(25);
         reportBtn->setCursor(Qt::PointingHandCursor);
         reportBtn->setToolTip(QString::fromUtf8("打开多模板 Word (.docx) + HTML/PDF 签审计算书生成器"));
 
-        wideBtn_ = new QPushButton(QString::fromUtf8("⤢ 宽屏"), hdrFrame_);
+        wideBtn_ = new QPushButton(QString::fromUtf8("宽屏"), hdrFrame_);
         wideBtn_->setObjectName("XiaoMaiHdrBtn");
         wideBtn_->setFixedHeight(25);
         wideBtn_->setCursor(Qt::PointingHandCursor);
-        wideBtn_->setToolTip(QString::fromUtf8("在紧凑悬浮窗与宽屏副驾驶视图间一键切换（亦可直接拖拽边缘缩放）"));
+        wideBtn_->setToolTip(QString::fromUtf8("在紧凑悬浮窗与宽屏视图间切换，亦可拖拽边缘缩放"));
 
-        auto* cfgBtn = new QPushButton(QString::fromUtf8("⚙ 模型"), hdrFrame_);
+        auto* cfgBtn = new QPushButton(QString::fromUtf8("模型"), hdrFrame_);
         cfgBtn->setObjectName("XiaoMaiHdrBtn");
         cfgBtn->setFixedHeight(25);
         cfgBtn->setCursor(Qt::PointingHandCursor);
@@ -462,6 +474,8 @@ public:
             auto* b = new QPushButton(QString::fromUtf8(chips[i].label), body);
             b->setObjectName("XiaoMaiChip");
             b->setCursor(Qt::PointingHandCursor);
+            b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            b->setMinimumHeight(28);
             const QString key = QString::fromLatin1(chips[i].cmd);
             connect(b, &QPushButton::clicked, this, [this, key]() {
                 if (onQuickAction) onQuickAction(key);
@@ -499,7 +513,7 @@ public:
 
         input_ = new QLineEdit(composer);
         input_->setObjectName("XiaoMaiInput");
-        input_->setPlaceholderText(QString::fromUtf8("输入多体仿真问题或键入 / 调出快捷剧本（支持点击 运动体 #1 跳转 3D）..."));
+        input_->setPlaceholderText(QString::fromUtf8("输入多体仿真问题或键入 / 打开快捷指令..."));
         sendBtn_ = new QPushButton(QString::fromUtf8("发送"), composer);
         sendBtn_->setObjectName("XiaoMaiSendBtn");
         sendBtn_->setFixedSize(62, 28);
@@ -568,17 +582,24 @@ public:
         connect(closeBtn, &QPushButton::clicked, this, [this]() { hide(); });
 
         applyTheme(false);
-        addMessage(QString::fromUtf8("你好，我是 MxSim.Motion 行业专用工程智能体 **小迈**。\n"
-                                     "已接入 **14 项多体工程工具与内置 Python 3.7 命令流**（覆盖模型体检、参数直编、求解执行、结果通道统计与 Python 参数扫描）。点击顶栏「📄 报告」或键入 `/报告` 可打开多模板 Word/PDF 计算书生成器，点击回复中的 `运动体 #1` / `运动副 #1` 可联动三维视口聚焦！"),
+        addMessage(QString::fromUtf8("你好，我是 MxSim.Motion 多体工程助手 **小迈**。\n"
+                                     "已接入 **14 项多体工程工具与内置 Python 3.7 命令流**。点击顶栏 **报告** 或键入 `/报告` 可打开计算书生成器，点击回复中的 `运动体 #1` / `运动副 #1` 可联动三维视口聚焦。"),
                    false);
     }
 
     void rebalanceBubbles()
     {
         const int maxBw = bubbleMaxWidth();
+        QFont uf("Microsoft YaHei UI");
+        uf.setPixelSize(12);
+        const QFontMetrics ufm(uf);
         for (QLabel* lb : bubbleLabels_) {
             if (lb) {
                 lb->setMaximumWidth(maxBw);
+                if (lb->objectName() == QLatin1String("XiaoMaiUserBubble")) {
+                    const int idealW = std::min(maxBw, ufm.horizontalAdvance(lb->text()) + 34);
+                    lb->setMinimumWidth(std::max(56, idealW));
+                }
                 lb->updateGeometry();
             }
         }
@@ -594,7 +615,7 @@ public:
     {
         wideMode_ = wide;
         resize(wideMode_ ? 690 : 540, wideMode_ ? 700 : 560);
-        if (wideBtn_) wideBtn_->setText(wideMode_ ? QString::fromUtf8("⤡ 紧凑") : QString::fromUtf8("⤢ 宽屏"));
+        if (wideBtn_) wideBtn_->setText(wideMode_ ? QString::fromUtf8("紧凑") : QString::fromUtf8("宽屏"));
         rebalanceBubbles();
     }
 
@@ -617,57 +638,57 @@ public:
         if (dark_) {
             card_->setStyleSheet(
                 "QFrame#XiaoMaiChatCard {"
-                "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #232e3e, stop:1 #18212d);"
-                "  border: 1px solid #3c526e; border-top: 2px solid #38bdf8; border-radius: 12px;"
+                "  background: #1c2633;"
+                "  border: 1px solid #3c526e; border-top: 2px solid #38bdf8; border-radius: 4px;"
                 "}"
                 "QFrame#XiaoMaiHeaderBand {"
-                "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #29374a, stop:1 #202b3a);"
-                "  border-bottom: 1px solid #34475f; border-top-left-radius: 11px; border-top-right-radius: 11px;"
+                "  background: #243142;"
+                "  border-bottom: 1px solid #34475f; border-top-left-radius: 4px; border-top-right-radius: 4px;"
                 "}"
                 "QLabel#XiaoMaiAvatarBadge {"
-                "  background: rgba(56,189,248,34); border: 1px solid rgba(56,189,248,95); border-radius: 17px;"
+                "  background: rgba(56,189,248,34); border: 1px solid rgba(56,189,248,95); border-radius: 4px;"
                 "}"
                 "QScrollArea, QWidget { background: transparent; color: #ebf3fc; font-family: 'Microsoft YaHei UI'; font-size: 12px; }"
                 "QPushButton#XiaoMaiHdrBtn {"
-                "  background: rgba(45,62,84,220); border: 1px solid #486280; border-radius: 6px;"
-                "  color: #dbeafe; padding: 0px 8px; font-size: 11px; font-weight: 500;"
+                "  background: rgba(45,62,84,220); border: 1px solid #486280; border-radius: 4px;"
+                "  color: #dbeafe; padding: 0px 9px; font-size: 11px; font-weight: 500; min-width: 44px; max-width: 16777215px;"
                 "}"
                 "QPushButton#XiaoMaiHdrBtn:hover { background: #1f4870; border-color: #38bdf8; color: #ffffff; }"
                 "QPushButton#XiaoMaiCloseBtn {"
-                "  background: transparent; border: 1px solid transparent; border-radius: 6px; color: #9ab0c7; font-size: 14px;"
+                "  background: transparent; border: 1px solid transparent; border-radius: 4px; color: #9ab0c7; font-size: 14px; min-width: 25px; max-width: 25px; padding: 0px;"
                 "}"
                 "QPushButton#XiaoMaiCloseBtn:hover { background: rgba(239,68,68,180); color: #ffffff; }"
                 "QPushButton#XiaoMaiChip {"
-                "  background: rgba(38,52,70,220); border: 1px solid #3d5470; border-radius: 7px;"
-                "  color: #cfe3f8; padding: 5px 6px; font-size: 11px; font-weight: 500;"
+                "  background: rgba(38,52,70,220); border: 1px solid #3d5470; border-radius: 4px;"
+                "  color: #cfe3f8; padding: 5px 8px; font-size: 11px; font-weight: 500; min-width: 112px; max-width: 16777215px;"
                 "}"
                 "QPushButton#XiaoMaiChip:hover { background: #1e4268; border-color: #38bdf8; color: #ffffff; }"
                 "QFrame#XiaoMaiComposer {"
-                "  background: #141d28; border: 1px solid #3e5775; border-radius: 10px;"
+                "  background: #141d28; border: 1px solid #3e5775; border-radius: 4px;"
                 "}"
                 "QLineEdit#XiaoMaiInput { background: transparent; border: none; color: #f0f7ff; font-size: 12px; padding: 2px 4px; }"
                 "QPushButton#XiaoMaiSendBtn {"
-                "  background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #1677ff, stop:1 #0ea5e9);"
-                "  border: 1px solid #38bdf8; border-radius: 7px; color: #ffffff; font-weight: 600; font-size: 12px;"
+                "  background: #1677ff;"
+                "  border: 1px solid #38bdf8; border-radius: 4px; color: #ffffff; font-weight: 600; font-size: 12px; min-width: 62px; max-width: 62px; padding: 0px;"
                 "}"
                 "QPushButton#XiaoMaiSendBtn[canceling='true'] {"
                 "  background: #dc2626; border-color: #f87171; color: #ffffff;"
                 "}"
                 "QPushButton#XiaoMaiSlashBtn {"
-                "  background: rgba(45,62,84,220); border: 1px solid #486280; border-radius: 6px; color: #93d5ff; font-weight: 700; font-size: 12px;"
+                "  background: rgba(45,62,84,220); border: 1px solid #486280; border-radius: 4px; color: #93d5ff; font-weight: 700; font-size: 12px; min-width: 26px; max-width: 26px; padding: 0px;"
                 "}"
                 "QPushButton#XiaoMaiSlashBtn:hover { background: #1f4870; border-color: #38bdf8; color: #ffffff; }"
                 "QPushButton#XiaoMaiUndoBtn {"
-                "  background: rgba(234,88,12,48); border: 1px solid rgba(251,146,60,180); border-radius: 6px; color: #fed7aa; padding: 3px 9px; font-size: 11px; font-weight: 600;"
+                "  background: rgba(234,88,12,48); border: 1px solid rgba(251,146,60,180); border-radius: 4px; color: #fed7aa; padding: 3px 12px; font-size: 11px; font-weight: 600; min-width: 144px; max-width: 16777215px;"
                 "}"
                 "QPushButton#XiaoMaiUndoBtn:hover { background: rgba(234,88,12,180); color: #ffffff; }"
                 "QPushButton#XiaoMaiUndoBtn:disabled { background: rgba(38,52,70,120); border-color: #3c5068; color: #7e97b2; }"
                 "QPushButton#XiaoMaiSendBtn:disabled { background: #33475e; border-color: #445a74; color: #96adc6; }"
-                "QLabel#XiaoMaiUserBubble { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #1677ff, stop:1 #0ea5e9); color: #ffffff; border-radius: 10px; border-top-right-radius: 3px; padding: 8px 11px; font-size: 12px; }"
-                "QLabel#XiaoMaiAssistantBubble, QTextBrowser#XiaoMaiAssistantBubble { background: #222f40; color: #e8f1fb; border: 1px solid #39506b; border-radius: 10px; border-top-left-radius: 3px; padding: 6px 9px; font-size: 12px; }"
-                "QLabel#XiaoMaiPendingBubble { background: rgba(22,48,74,230); color: #93d5ff; border: 1px dashed rgba(56,189,248,180); border-radius: 10px; padding: 8px 10px; font-size: 11px; }"
-                "QPushButton#XiaoMaiThinkingBtn { text-align: left; background: rgba(28,44,64,210); color: #7dd3fc; border: 1px solid rgba(56,189,248,110); border-radius: 7px; padding: 4px 8px; font-size: 11px; }"
-                "QLabel#XiaoMaiThinkingDetail { background: rgba(20,32,48,215); color: #a8c5e0; border: 1px solid rgba(72,102,136,120); border-radius: 8px; padding: 6px 9px; font-size: 11px; }"
+                "QLabel#XiaoMaiUserBubble { background: #1677ff; color: #ffffff; border-radius: 4px; padding: 8px 11px; font-size: 12px; }"
+                "QLabel#XiaoMaiAssistantBubble, QTextBrowser#XiaoMaiAssistantBubble { background: #222f40; color: #e8f1fb; border: 1px solid #39506b; border-radius: 4px; padding: 6px 9px; font-size: 12px; }"
+                "QLabel#XiaoMaiPendingBubble { background: rgba(22,48,74,230); color: #93d5ff; border: 1px dashed rgba(56,189,248,180); border-radius: 4px; padding: 8px 10px; font-size: 11px; }"
+                "QPushButton#XiaoMaiThinkingBtn { text-align: left; background: rgba(28,44,64,210); color: #7dd3fc; border: 1px solid rgba(56,189,248,110); border-radius: 4px; padding: 4px 10px; font-size: 11px; min-width: 220px; max-width: 16777215px; }"
+                "QLabel#XiaoMaiThinkingDetail { background: rgba(20,32,48,215); color: #a8c5e0; border: 1px solid rgba(72,102,136,120); border-radius: 4px; padding: 6px 9px; font-size: 11px; }"
                 "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px; }"
                 "QScrollBar::handle:vertical { background: #425872; border-radius: 3px; min-height: 24px; }"
                 "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
@@ -680,58 +701,58 @@ public:
         } else {
             card_->setStyleSheet(
                 "QFrame#XiaoMaiChatCard {"
-                "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #fcfdff, stop:1 #edf3f9);"
-                "  border: 1px solid #adc3d9; border-top: 2px solid #1677ff; border-radius: 12px;"
+                "  background: #f8fafc;"
+                "  border: 1px solid #cbd5e1; border-top: 2px solid #1677ff; border-radius: 4px;"
                 "}"
                 "QFrame#XiaoMaiHeaderBand {"
-                "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:1 #eef4fa);"
-                "  border-bottom: 1px solid #cddcea; border-top-left-radius: 11px; border-top-right-radius: 11px;"
+                "  background: #f1f5f9;"
+                "  border-bottom: 1px solid #cbd5e1; border-top-left-radius: 4px; border-top-right-radius: 4px;"
                 "}"
                 "QLabel#XiaoMaiAvatarBadge {"
-                "  background: #eaf3ff; border: 1px solid #bdd7f2; border-radius: 17px;"
+                "  background: #eaf3ff; border: 1px solid #bdd7f2; border-radius: 4px;"
                 "}"
                 "QScrollArea, QWidget { background: transparent; color: #10243b; font-family: 'Microsoft YaHei UI'; font-size: 12px; }"
                 "QPushButton#XiaoMaiHdrBtn {"
-                "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:1 #edf3f9);"
-                "  border: 1px solid #b9cde2; border-radius: 6px; color: #244363; padding: 0px 8px; font-size: 11px; font-weight: 500;"
+                "  background: #ffffff;"
+                "  border: 1px solid #cbd5e1; border-radius: 4px; color: #244363; padding: 0px 9px; font-size: 11px; font-weight: 500; min-width: 44px; max-width: 16777215px;"
                 "}"
                 "QPushButton#XiaoMaiHdrBtn:hover { background: #e8f3ff; border-color: #1677ff; color: #0b57c4; }"
                 "QPushButton#XiaoMaiCloseBtn {"
-                "  background: transparent; border: 1px solid transparent; border-radius: 6px; color: #5f7994; font-size: 14px;"
+                "  background: transparent; border: 1px solid transparent; border-radius: 4px; color: #5f7994; font-size: 14px; min-width: 25px; max-width: 25px; padding: 0px;"
                 "}"
                 "QPushButton#XiaoMaiCloseBtn:hover { background: #fee2e2; color: #c23030; }"
                 "QPushButton#XiaoMaiChip {"
-                "  background: qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #ffffff, stop:1 #f1f6fb);"
-                "  border: 1px solid #c3d5e6; border-radius: 7px; color: #1f3c5c; padding: 5px 6px; font-size: 11px; font-weight: 500;"
+                "  background: #ffffff;"
+                "  border: 1px solid #cbd5e1; border-radius: 4px; color: #1f3c5c; padding: 5px 8px; font-size: 11px; font-weight: 500; min-width: 112px; max-width: 16777215px;"
                 "}"
                 "QPushButton#XiaoMaiChip:hover { background: #e8f3ff; border-color: #1677ff; color: #0b57c4; }"
                 "QFrame#XiaoMaiComposer {"
-                "  background: #ffffff; border: 1px solid #b4cbe0; border-radius: 10px;"
+                "  background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px;"
                 "}"
                 "QLineEdit#XiaoMaiInput { background: transparent; border: none; color: #10243b; font-size: 12px; padding: 2px 4px; }"
                 "QPushButton#XiaoMaiSendBtn {"
-                "  background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #1677ff, stop:1 #0ea5e9);"
-                "  border: 1px solid #0b69d4; border-radius: 7px; color: #ffffff; font-weight: 600; font-size: 12px;"
+                "  background: #1677ff;"
+                "  border: 1px solid #0b69d4; border-radius: 4px; color: #ffffff; font-weight: 600; font-size: 12px; min-width: 62px; max-width: 62px; padding: 0px;"
                 "}"
-                "QPushButton#XiaoMaiSendBtn:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #0958d9, stop:1 #1677ff); }"
+                "QPushButton#XiaoMaiSendBtn:hover { background: #0958d9; }"
                 "QPushButton#XiaoMaiSendBtn[canceling='true'] {"
                 "  background: #dc2626; border-color: #b91c1c; color: #ffffff;"
                 "}"
                 "QPushButton#XiaoMaiSlashBtn {"
-                "  background: #eef5fc; border: 1px solid #bdd3e8; border-radius: 6px; color: #1677ff; font-weight: 700; font-size: 12px;"
+                "  background: #eef5fc; border: 1px solid #bdd3e8; border-radius: 4px; color: #1677ff; font-weight: 700; font-size: 12px; min-width: 26px; max-width: 26px; padding: 0px;"
                 "}"
                 "QPushButton#XiaoMaiSlashBtn:hover { background: #dceeff; border-color: #1677ff; }"
                 "QPushButton#XiaoMaiUndoBtn {"
-                "  background: #fff7ed; border: 1px solid #fdba74; border-radius: 6px; color: #c2410c; padding: 3px 9px; font-size: 11px; font-weight: 600;"
+                "  background: #fff7ed; border: 1px solid #fdba74; border-radius: 4px; color: #c2410c; padding: 3px 12px; font-size: 11px; font-weight: 600; min-width: 144px; max-width: 16777215px;"
                 "}"
                 "QPushButton#XiaoMaiUndoBtn:hover { background: #ea580c; border-color: #c2410c; color: #ffffff; }"
                 "QPushButton#XiaoMaiUndoBtn:disabled { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }"
                 "QPushButton#XiaoMaiSendBtn:disabled { background: #c5d6e8; border-color: #b4c8dc; color: #5c7692; }"
-                "QLabel#XiaoMaiUserBubble { background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #1677ff, stop:1 #0ea5e9); color: #ffffff; border-radius: 10px; border-top-right-radius: 3px; padding: 8px 11px; font-size: 12px; }"
-                "QLabel#XiaoMaiAssistantBubble, QTextBrowser#XiaoMaiAssistantBubble { background: #ffffff; color: #122840; border: 1px solid #cfe0f0; border-radius: 10px; border-top-left-radius: 3px; padding: 6px 9px; font-size: 12px; }"
-                "QLabel#XiaoMaiPendingBubble { background: rgba(235,246,255,245); color: #1b4b80; border: 1px dashed #60a5fa; border-radius: 10px; padding: 8px 10px; font-size: 11px; }"
-                "QPushButton#XiaoMaiThinkingBtn { text-align: left; background: rgba(238,246,255,235); color: #1d4e89; border: 1px solid #c3daf2; border-radius: 7px; padding: 4px 8px; font-size: 11px; }"
-                "QLabel#XiaoMaiThinkingDetail { background: rgba(246,250,255,240); color: #3c5876; border: 1px solid #d4e3f2; border-radius: 8px; padding: 6px 9px; font-size: 11px; }"
+                "QLabel#XiaoMaiUserBubble { background: #1677ff; color: #ffffff; border-radius: 4px; padding: 8px 11px; font-size: 12px; }"
+                "QLabel#XiaoMaiAssistantBubble, QTextBrowser#XiaoMaiAssistantBubble { background: #ffffff; color: #122840; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 9px; font-size: 12px; }"
+                "QLabel#XiaoMaiPendingBubble { background: rgba(235,246,255,245); color: #1b4b80; border: 1px dashed #60a5fa; border-radius: 4px; padding: 8px 10px; font-size: 11px; }"
+                "QPushButton#XiaoMaiThinkingBtn { text-align: left; background: rgba(238,246,255,235); color: #1d4e89; border: 1px solid #c3daf2; border-radius: 4px; padding: 4px 10px; font-size: 11px; min-width: 220px; max-width: 16777215px; }"
+                "QLabel#XiaoMaiThinkingDetail { background: rgba(246,250,255,240); color: #3c5876; border: 1px solid #d4e3f2; border-radius: 4px; padding: 6px 9px; font-size: 11px; }"
                 "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px; }"
                 "QScrollBar::handle:vertical { background: #b9cadc; border-radius: 3px; min-height: 24px; }"
                 "QScrollBar::handle:vertical:hover { background: #8faac6; }"
@@ -761,7 +782,12 @@ public:
             auto* bubble = new QLabel(row);
             bubble->setWordWrap(true);
             bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
-            bubble->setMaximumWidth(bubbleMaxWidth());
+            const int maxBw = bubbleMaxWidth();
+            bubble->setMaximumWidth(maxBw);
+            QFont uf("Microsoft YaHei UI");
+            uf.setPixelSize(12);
+            const int idealW = std::min(maxBw, QFontMetrics(uf).horizontalAdvance(text) + 34);
+            bubble->setMinimumWidth(std::max(56, idealW));
             bubble->setTextFormat(Qt::PlainText);
             bubble->setTextInteractionFlags(Qt::TextSelectableByMouse);
             bubble->setText(text);
@@ -849,13 +875,13 @@ public:
         streaming_ = true;
         if (sendBtn_) {
             sendBtn_->setEnabled(true);
-            sendBtn_->setText(QString::fromUtf8("⏹ 停止"));
+            sendBtn_->setText(QString::fromUtf8("停止"));
             sendBtn_->setProperty("canceling", true);
             sendBtn_->style()->unpolish(sendBtn_);
             sendBtn_->style()->polish(sendBtn_);
         }
         if (input_) input_->setEnabled(false);
-        if (subLbl_) subLbl_->setText(QString::fromUtf8("● 流式推理中 · 点击「⏹ 停止」可随时中断"));
+        if (subLbl_) subLbl_->setText(QString::fromUtf8("● 流式推理中 · 点击停止可中断"));
         scrollToBottomDeferred();
     }
 
@@ -904,25 +930,32 @@ public:
             tv->setContentsMargins(0, 0, 0, 0);
             tv->setSpacing(3);
 
-            auto* toggleBtn = new QPushButton(QString::fromUtf8("💭 思考与工具调用过程  ▾"), thRow);
+            QString displayTrace = thinkingTrace.trimmed();
+            if (displayTrace.size() > 3600) {
+                displayTrace = displayTrace.left(1200)
+                    + QString::fromUtf8("\n\n…（中间推理草稿已折叠省略，共 %1 字）…\n\n").arg(displayTrace.size())
+                    + displayTrace.right(2000);
+            }
+
+            auto* toggleBtn = new QPushButton(QString::fromUtf8("思考与工具调用过程（点击展开）  ▸"), thRow);
             toggleBtn->setObjectName("XiaoMaiThinkingBtn");
             toggleBtn->setCursor(Qt::PointingHandCursor);
             toggleBtn->setMaximumWidth(bubbleMaxWidth() + 10);
 
-            auto* detailLbl = new QLabel(thinkingTrace.trimmed(), thRow);
+            auto* detailLbl = new QLabel(displayTrace, thRow);
             detailLbl->setObjectName("XiaoMaiThinkingDetail");
             detailLbl->setWordWrap(true);
             detailLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
             detailLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
             detailLbl->setMaximumWidth(bubbleMaxWidth() + 10);
-            detailLbl->setVisible(true);
+            detailLbl->setVisible(false);
             bubbleLabels_.push_back(detailLbl);
 
             connect(toggleBtn, &QPushButton::clicked, detailLbl, [toggleBtn, detailLbl]() {
                 const bool next = !detailLbl->isVisible();
                 detailLbl->setVisible(next);
-                toggleBtn->setText(next ? QString::fromUtf8("💭 思考与工具调用过程  ▾")
-                                        : QString::fromUtf8("💭 思考与工具调用过程  ▸"));
+                toggleBtn->setText(next ? QString::fromUtf8("思考与工具调用过程（点击收起）  ▾")
+                                        : QString::fromUtf8("思考与工具调用过程（点击展开）  ▸"));
             });
 
             tv->addWidget(toggleBtn);
@@ -1103,7 +1136,7 @@ protected:
     {
         QWidget::resizeEvent(event);
         wideMode_ = (width() >= 600);
-        if (wideBtn_) wideBtn_->setText(wideMode_ ? QString::fromUtf8("⤡ 紧凑") : QString::fromUtf8("⤢ 宽屏"));
+        if (wideBtn_) wideBtn_->setText(wideMode_ ? QString::fromUtf8("紧凑") : QString::fromUtf8("宽屏"));
         rebalanceBubbles();
     }
 
@@ -1123,7 +1156,7 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(14, 34, 62, dark_ ? 95 : 28));
-        p.drawRoundedRect(QRectF(9, 11, width() - 18, height() - 18), 15.0, 15.0);
+        p.drawRoundedRect(QRectF(9, 11, width() - 18, height() - 18), 4.0, 4.0);
 
         // 右下角微妙缩放抓手斜线（直观提示可拖拽调整窗口尺寸）
         const QColor gripCol = dark_ ? QColor(148, 176, 208, 150) : QColor(120, 152, 186, 165);
@@ -1222,7 +1255,6 @@ XiaoMaiAssistant::XiaoMaiAssistant(QWidget* hostWindow)
     animTimer_ = new QTimer(this);
     animTimer_->setInterval(33);
     connect(animTimer_, &QTimer::timeout, this, &XiaoMaiAssistant::tickAnimation);
-    animTimer_->start();
 
     bubbleTimer_ = new QTimer(this);
     bubbleTimer_->setSingleShot(true);
@@ -2455,13 +2487,13 @@ void XiaoMaiAssistant::mouseDoubleClickEvent(QMouseEvent* event)
         const int idx = (pokeCounter_++) % 3;
         if (idx == 0) {
             playAction(XiaoMaiAction::CelebrateJump, XiaoMaiExpression::StarEyes, 2600);
-            showSpeechBubble(QString::fromUtf8("嘿嘿！小迈能量满格，今天的多体仿真也要丝滑收敛哟~"), 3600);
+            showSpeechBubble(QString::fromUtf8("小迈已就绪，可执行模型检查、参数扫描与仿真分析。"), 3600);
         } else if (idx == 1) {
             playAction(XiaoMaiAction::SpinFlip, XiaoMaiExpression::Happy, 1800);
-            showSpeechBubble(QString::fromUtf8("看我来个空中 360° 旋身跳！有什么多体或机电液问题尽管交给我！"), 3600);
+            showSpeechBubble(QString::fromUtf8("支持多体动力学与机电液耦合建模、求解及结果查询。"), 3600);
         } else {
             playAction(XiaoMaiAction::WaveHello, XiaoMaiExpression::Wink, 2400);
-            showSpeechBubble(QString::fromUtf8("别戳我啦~ 点我一下就能帮你体检模型、跑 Python 扫描或出 Word 报告哦！"), 3600);
+            showSpeechBubble(QString::fromUtf8("单击可展开对话面板，调用模型预检、Python 脚本或分析报告工具。"), 3600);
         }
         event->accept();
     }
@@ -2474,7 +2506,7 @@ void XiaoMaiAssistant::enterEvent(QEvent*)
     idleSec_ = 0.0;
     if (wasNapping) {
         playAction(XiaoMaiAction::WaveHello, XiaoMaiExpression::Surprised, 1500);
-        showSpeechBubble(QString::fromUtf8("呀！我醒啦，随时准备为你服务！"), 3000);
+        showSpeechBubble(QString::fromUtf8("小迈已唤醒，可随时开始工程分析。"), 3000);
     } else {
         bounceVel_ = -3.8;
     }
@@ -2522,8 +2554,8 @@ void XiaoMaiAssistant::contextMenuEvent(QContextMenuEvent* event)
     });
 
     menu.addSeparator();
-    menu.addAction(QString::fromUtf8("重置位置（归位右下角）"), [this]() { resetDefaultAnchor(); });
-    menu.addAction(QString::fromUtf8("隐藏 (F2)"), [this]() {
+    menu.addAction(QString::fromUtf8("重置位置"), [this]() { resetDefaultAnchor(); });
+    menu.addAction(QString::fromUtf8("隐藏"), [this]() {
         setUserEnabled(false);
         hideSpeechBubble();
         setChatOpen(false);
@@ -2536,11 +2568,15 @@ void XiaoMaiAssistant::contextMenuEvent(QContextMenuEvent* event)
 void XiaoMaiAssistant::showEvent(QShowEvent* event)
 {
     QWidget::showEvent(event);
+    if (animTimer_ && !animTimer_->isActive())
+        animTimer_->start();
     syncToHostGeometry();
 }
 
 void XiaoMaiAssistant::hideEvent(QHideEvent* event)
 {
+    if (animTimer_)
+        animTimer_->stop();
     hideSpeechBubble();
     if (chatDrawer_) chatDrawer_->hide();
     QWidget::hideEvent(event);

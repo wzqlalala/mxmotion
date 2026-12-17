@@ -387,6 +387,15 @@ namespace MechMainWindow
 
         auto* foldJoint = new FoldSection(QStringLiteral("② 视口选孔面/平面快捷建副"), page);
 
+        auto* btnSmartAssembly = new QPushButton(QStringLiteral("按装配关系智能建立运动副…"), foldJoint);
+        MxMotionExt::styleMotionPrimaryButton(btnSmartAssembly);
+        btnSmartAssembly->setMinimumWidth(72);
+        btnSmartAssembly->setToolTip(QStringLiteral("自动扫描全装配体同轴销孔、止推端面、同心球窝与平面导槽批量建立运动副"));
+        foldJoint->addRow(btnSmartAssembly);
+        connect(btnSmartAssembly, &QPushButton::clicked, this, []() {
+            MxMotionExt::MotionPanelHub::instance()->openAssemblyJointPanel();
+        });
+
         m_facePickCtrl = mGeneralPickUp::createDirectionPickWidgetPickMore(CBNone, foldJoint);
         m_facePickCtrl->setDefultTip(QStringLiteral("点选 1~2 个孔/轴/平面"), QStringLiteral("拾取几何特征面"));
         m_facePickCtrl->setAllowedTypes([]() -> QSet<MxFunctions::PickDataType> {
@@ -515,7 +524,7 @@ namespace MechMainWindow
         // 2. 候选接触对勾选列表 + 手动补对
         auto* foldCandidates = new FoldSection(QStringLiteral("候选接触对勾选"), page);
 
-        m_lblContactStatus = new QLabel(QStringLiteral("点击“搜索候选接触对”检索并勾选要建的接触对"), foldCandidates);
+        m_lblContactStatus = new QLabel(QStringLiteral("点击搜索候选接触对检索并勾选待建接触对"), foldCandidates);
         m_lblContactStatus->setWordWrap(false);
         m_lblContactStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_lblContactStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
@@ -755,8 +764,8 @@ namespace MechMainWindow
         foldSolve->addRow(new PanelLabel(QStringLiteral("输出步长:")), m_spbStepSize);
 
         m_cmbGravity = new QComboBox(foldSolve);
-        m_cmbGravity->addItem(QStringLiteral("-Z 方向 (9.80665 m/s²)"), 0);
-        m_cmbGravity->addItem(QStringLiteral("-Y 方向 (9.80665 m/s²)"), 1);
+        m_cmbGravity->addItem(QStringLiteral("-Z 标准重力"), 0);
+        m_cmbGravity->addItem(QStringLiteral("-Y 标准重力"), 1);
         m_cmbGravity->addItem(QStringLiteral("无重力"), 2);
         MxMotionExt::makeComboCompactShrinkable(m_cmbGravity, 4);
         foldSolve->addRow(new PanelLabel(QStringLiteral("重力设置:")), m_cmbGravity);
@@ -766,7 +775,8 @@ namespace MechMainWindow
         m_btnOneKeySolve->setMinimumWidth(72);
         foldSolve->addRow(m_btnOneKeySolve);
 
-        m_lblSolveStatus = new QLabel(QStringLiteral("尚未执行求解（已有结果时自动读取）"), foldSolve);
+        m_lblSolveStatus = new QLabel(QStringLiteral("尚未执行求解"), foldSolve);
+        m_lblSolveStatus->setToolTip(QStringLiteral("若当前方案已有求解结果将自动读取"));
         m_lblSolveStatus->setWordWrap(false);
         m_lblSolveStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_lblSolveStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));

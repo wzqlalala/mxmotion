@@ -106,8 +106,8 @@ namespace MechMainWindow
         basicSection->addRow(new PanelLabel("来源对象:"), m_comboSourceId);
 
         m_btnGroupMarker = new QButtonGroup(manualPage);
-        m_radioIMarker = new QRadioButton("动作端(I)");
-        m_radioJMarker = new QRadioButton("基本端(J)");
+        m_radioIMarker = new QRadioButton("动作端 I");
+        m_radioJMarker = new QRadioButton("基本端 J");
         m_radioIMarker->setChecked(true);
         m_btnGroupMarker->addButton(m_radioIMarker, 0);
         m_btnGroupMarker->addButton(m_radioJMarker, 1);
@@ -185,14 +185,14 @@ namespace MechMainWindow
 
         FoldSection* outputSection = new FoldSection("输出设置", manualPage);
         m_comboFormat = new QComboBox();
-        m_comboFormat->addItems({ "CSV (通用)", "Nastran BDF (载荷卡片)" });
+        m_comboFormat->addItems({ "CSV 表格", "Nastran BDF 载荷卡片" });
         outputSection->addRow(new PanelLabel("导出格式:"), m_comboFormat);
 
-        m_chkExportForce = new QCheckBox("输出力 (Fx/Fy/Fz)");
+        m_chkExportForce = new QCheckBox("输出力分量");
         m_chkExportForce->setChecked(true);
         outputSection->addRow(m_chkExportForce);
 
-        m_chkExportTorque = new QCheckBox("输出力矩 (Mx/My/Mz)");
+        m_chkExportTorque = new QCheckBox("输出力矩分量");
         m_chkExportTorque->setChecked(true);
         outputSection->addRow(m_chkExportTorque);
 
@@ -908,7 +908,7 @@ namespace MechMainWindow
                 // 同一副一行的几何面拾取器（免导入生成用，同导入面板控件）
                 if (ctx.faceSection) {
                     auto* facePick = mGeneralPickUp::createMorePickWidget(CBRed);
-                    facePick->setDefultTip(QStringLiteral("几何面（可多选）"));
+                    facePick->setDefultTip(QStringLiteral("几何面"));
                     facePick->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
                     ctx.faceSection->addRow(new PanelLabel(joint->getName() + QStringLiteral(":")), facePick->widget());
                     ctx.jointFacePicks.insert(jid, facePick);
@@ -1055,7 +1055,7 @@ namespace MechMainWindow
                         faces.push_back(face.result_id);
             }
             if (faces.isEmpty()) {
-                error=QStringLiteral("运动副「%1」还没有拾取几何面。").arg(joint.jointName);
+                error=QStringLiteral("运动副 %1 尚未拾取几何面。").arg(joint.jointName);
                 return false;
             }
             bindings.insert(joint.jointId,faces);
@@ -1129,7 +1129,7 @@ namespace MechMainWindow
                     }
                 }
                 if (faceIds.isEmpty()) {
-                    error = QStringLiteral("运动副「%1」还没有拾取几何面。").arg(in.jointName);
+                    error = QStringLiteral("运动副 %1 尚未拾取几何面。").arg(in.jointName);
                     return false;
                 }
                 faceBindings.insert(in.jointId, faceIds);

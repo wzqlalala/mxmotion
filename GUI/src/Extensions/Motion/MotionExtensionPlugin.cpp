@@ -129,7 +129,11 @@ namespace MxMotionExt
             ExtTree_NativeExportChild  = 20028,
             ExtTree_ElectroImportParent = 20029,
             ExtTree_ElectroImportChild  = 20030,
-            ExtTree_ElectroExportChild  = 20031
+            ExtTree_ElectroExportChild  = 20031,
+            ExtTree_FlexibleCableParent = 20032,
+            ExtTree_FlexibleCableChild  = 20033,
+            ExtTree_PulleyCableParent   = 20034,
+            ExtTree_PulleyCableChild    = 20035
         };
 
         QString iconResPath(const char* rel)
@@ -193,6 +197,8 @@ namespace MxMotionExt
             }
             if (collection == QLatin1String("softStops")) return iconResPath("Motion/conn_soft_stop.svg");
             if (collection == QLatin1String("tensionCables")) return iconResPath("Motion/conn_tension_cable.svg");
+            if (collection == QLatin1String("flexibleCables")) return iconResPath("Motion/conn_beam.svg");
+            if (collection == QLatin1String("pulleyCables")) return iconResPath("Motion/coupling_cable.svg");
             if (collection == QLatin1String("vectorForces"))
             {
                 static const QMap<QString, const char*> fp{
@@ -296,6 +302,8 @@ namespace MxMotionExt
                 return MxFunctions::Motion_LiYuanChildItem;
             if (col == QLatin1String("softStops")) return ExtTree_SoftStopChild;
             if (col == QLatin1String("tensionCables")) return ExtTree_TensionCableChild;
+            if (col == QLatin1String("flexibleCables")) return ExtTree_FlexibleCableChild;
+            if (col == QLatin1String("pulleyCables")) return ExtTree_PulleyCableChild;
             if (col == QLatin1String("contacts")) return MxFunctions::Motion_ContactChildItem;
             if (col == QLatin1String("markers")) return MxFunctions::Motion_MarkerChildItem;
             if (col == QLatin1String("sensors")) return MxFunctions::Motion_SensorChildItem;
@@ -480,6 +488,31 @@ namespace MxMotionExt
                 const int bi = row.value("bodyIId").toInt(-1);
                 const int bj = row.value("bodyJId").toInt(-1);
                 return ((bi >= 0 || bj >= 0) && bi != bj && hasBodyOrGround(bi) && hasBodyOrGround(bj)) ? ok : fail;
+            }
+            if (col == QLatin1String("flexibleCables"))
+            {
+                const int bi = row.value("bodyIId").toInt(-1);
+                const int bj = row.value("bodyJId").toInt(-1);
+                const bool jFree = (row.value("endConditionJ").toString("Clamped") == QLatin1String("Free"));
+                if (!hasBodyOrGround(bi) || (!jFree && (!hasBodyOrGround(bj) || (bi < 0 && bj < 0))))
+                    return fail;
+                for (const auto& wv : row.value("waypoints").toArray())
+                    if (!hasBodyOrGround(wv.toObject().value("bodyId").toInt(-1))) return fail;
+                return ok;
+            }
+            if (col == QLatin1String("pulleyCables"))
+            {
+                const int bi = row.value("bodyIId").toInt(-1);
+                const int bj = row.value("bodyJId").toInt(-1);
+                if (!hasBodyOrGround(bi) || !hasBodyOrGround(bj))
+                    return fail;
+                bool anyMovable = (bi >= 0 || bj >= 0);
+                for (const auto& pv : row.value("pulleys").toArray()) {
+                    const int pb = pv.toObject().value("bodyId").toInt(-1);
+                    if (!hasBodyOrGround(pb)) return fail;
+                    if (pb >= 0) anyMovable = true;
+                }
+                return anyMovable ? ok : fail;
             }
             if (col == QLatin1String("threePointForces") || col == QLatin1String("threePointTorques"))
             {
@@ -736,6 +769,8 @@ namespace MxMotionExt
             case MxFunctions::Motion_LiYuanChildItem: return QStringLiteral("vectorForces");
             case ExtTree_SoftStopChild: return QStringLiteral("softStops");
             case ExtTree_TensionCableChild: return QStringLiteral("tensionCables");
+            case ExtTree_FlexibleCableChild: return QStringLiteral("flexibleCables");
+            case ExtTree_PulleyCableChild: return QStringLiteral("pulleyCables");
             case MxFunctions::Motion_ContactChildItem: return QStringLiteral("contacts");
             case MxFunctions::Motion_MarkerChildItem: return QStringLiteral("markers");
             case MxFunctions::Motion_SensorChildItem: return QStringLiteral("sensors");
@@ -978,6 +1013,8 @@ namespace MxMotionExt
                 {MxFunctions::Motion_DriveParentItem,        MxFunctions::Motion_DriveChildItem,        "驱动",     "BrowserTree/motion_driveParentItem.png",      {"drives", "bodyDrives"}, true},
                 {MxFunctions::Motion_SpringParentItem,       MxFunctions::Motion_SpringChildItem,       "弹簧",     "Motion/force_spring.png",                     {"springs"}, true},
                 {MxFunctions::Motion_LiYuanParentItem,       MxFunctions::Motion_LiYuanChildItem,       "力元",     "BrowserTree/motion_liYuanParentItem.png",     {"vectorForces", "scalarForces", "scalarTorques", "threePointForces", "threePointTorques", "softStops", "tensionCables"}, true},
+                {ExtTree_FlexibleCableParent,                ExtTree_FlexibleCableChild,                "柔性线缆", "Motion/conn_beam.svg",                        {"flexibleCables"}, false},
+                {ExtTree_PulleyCableParent,                  ExtTree_PulleyCableChild,                  "滑轮拉索", "Motion/coupling_cable.svg",                   {"pulleyCables"}, false},
                 {MxFunctions::Motion_SensorParentItem,       MxFunctions::Motion_SensorChildItem,       "传感器",   "Motion/sensor.png",                           {"sensors"}, true},
                 {MxFunctions::Motion_ControllerParentItem,   MxFunctions::Motion_ControllerChildItem,   "控制器",   "Motion/controlCalculation.png",               {"controllers"}, true},
                 {MxFunctions::Motion_MarkerParentItem,       MxFunctions::Motion_MarkerChildItem,       "标记点",   "caotu/dian.png",                              {"markers"}, true},
@@ -1138,6 +1175,8 @@ namespace MxMotionExt
                                 else if (col == QLatin1String("bodyDrives")) childType = ExtTree_BodyDriveChild;
                                 else if (col == QLatin1String("softStops")) childType = ExtTree_SoftStopChild;
                                 else if (col == QLatin1String("tensionCables")) childType = ExtTree_TensionCableChild;
+                                else if (col == QLatin1String("flexibleCables")) childType = ExtTree_FlexibleCableChild;
+                                else if (col == QLatin1String("pulleyCables")) childType = ExtTree_PulleyCableChild;
                                 break;
                             }
                         }
@@ -1567,7 +1606,7 @@ namespace MxMotionExt
                 if (rec.isExistMotionName(phyType, trimmed) && rec.getMotionIDByName(phyType, trimmed) != phyID)
                 {
                     MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                        1, QStringLiteral("名称“%1”已存在，请使用其他名称！").arg(trimmed), true);
+                        1, QStringLiteral("名称 %1 已存在，请使用其他名称").arg(trimmed), true);
                     return false;
                 }
             }
@@ -1579,7 +1618,7 @@ namespace MxMotionExt
                     if (r.value("id").toInt(-1) != phyID && r.value("name").toString().trimmed() == trimmed)
                     {
                         MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                            1, QStringLiteral("名称“%1”已存在，请使用其他名称！").arg(trimmed), true);
+                            1, QStringLiteral("名称 %1 已存在，请使用其他名称").arg(trimmed), true);
                         return false;
                     }
                 }
@@ -1902,6 +1941,14 @@ namespace MxMotionExt
             case ExtTree_TensionCableChild:
                 outRibbonTabName = QStringLiteral("连接与力元");
                 hub->openEditExtendedEntity(QStringLiteral("tensionCables"), phyID);
+                return true;
+            case ExtTree_FlexibleCableChild:
+                outRibbonTabName = QStringLiteral("连接与力元");
+                hub->openEditExtendedEntity(QStringLiteral("flexibleCables"), phyID);
+                return true;
+            case ExtTree_PulleyCableChild:
+                outRibbonTabName = QStringLiteral("连接与力元");
+                hub->openEditExtendedEntity(QStringLiteral("pulleyCables"), phyID);
                 return true;
             case MxFunctions::Motion_ContactChildItem:
                 outRibbonTabName = QStringLiteral("连接与力元");
@@ -2228,7 +2275,7 @@ namespace MxMotionExt
                 appendMultiphysicsCircuitToolActions(menu, treeView);
                 break;
             case ExtTree_ElectroImportParent:
-                addAct("Motion/mech_electro_import.png", QStringLiteral("导入/审查一维模型参数 (.fmu / .xml / .json)…"), [hub] { hub->openElectroImport(-1); });
+                addAct("Motion/mech_electro_import.png", QStringLiteral("导入与审查一维模型参数…"), [hub] { hub->openElectroImport(-1); });
                 addAct("Motion/mech_electro_export.png", QStringLiteral("新建 Simulink 联合仿真配置…"), [hub] { hub->openElectroExport(-1, true); });
                 break;
             default:
@@ -2247,23 +2294,23 @@ namespace MxMotionExt
             {
                 if (treeType == MxFunctions::Motion_AnimationChildItem)
                 {
-                    addAct("post/animation.png", QStringLiteral("导出运动动画 (*.mp4 / *.gif / *.avi)…"), [hub, phyID] {
+                    addAct("post/animation.png", QStringLiteral("导出运动动画…"), [hub, phyID] {
                         hub->exportAnimationInteractive(phyID);
                     });
-                    addAct("post/kuaisujieping.png", QStringLiteral("导出当前帧高清图片 (*.png / *.pdf)…"), [hub, phyID] {
+                    addAct("post/kuaisujieping.png", QStringLiteral("导出当前帧图片…"), [hub, phyID] {
                         hub->openAnimation(phyID);
                         hub->exportViewportImageInteractive();
                     });
                 }
                 else if (treeType == MxFunctions::Motion_CurveChildItem)
                 {
-                    addAct("BrowserTree/motion_curveChildItem.png", QStringLiteral("导出高清曲线图 (*.png / *.svg / *.pdf)…"), [hub, phyID] {
+                    addAct("BrowserTree/motion_curveChildItem.png", QStringLiteral("导出曲线图…"), [hub, phyID] {
                         hub->exportCurveImageInteractive(phyID);
                     });
                 }
                 else if (treeType == MxFunctions::Motion_LoadExportChildItem || treeType == ExtTree_NativeExportChild)
                 {
-                    addAct("Motion/fea_mxsim.svg", QStringLiteral("导出 MxSim 结构载荷与工况 (.mx)…"), [hub, phyID] {
+                    addAct("Motion/fea_mxsim.svg", QStringLiteral("导出 MxSim 结构载荷与工况…"), [hub, phyID] {
                         hub->openNativeLoadExportPanel(phyID, QStringLiteral("MxSim"));
                         emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("运动结果"));
                     });
@@ -2332,7 +2379,7 @@ namespace MxMotionExt
                         }
                         if (activeAf >= 0 || activeMnf >= 0) {
                             addSepIfNeeded();
-                            addAct("Motion/movingBody.png", QStringLiteral("切换为刚体构件（挂起柔性耦合）"),
+                            addAct("Motion/movingBody.png", QStringLiteral("切换为刚体构件"),
                                    [this, md, resolvedModelID, phyID, activeAf, activeMnf, hub] {
                                 auto& r = MotionModelStore::instance().ensure(resolvedModelID);
                                 if (activeAf >= 0) {
@@ -2355,7 +2402,7 @@ namespace MxMotionExt
                             });
                         } else if (!isFixed && (anyAf >= 0 || anyMnf >= 0)) {
                             addSepIfNeeded();
-                            addAct("Motion/mnf.png", QStringLiteral("切换为柔性体构件（恢复柔性耦合）"),
+                            addAct("Motion/mnf.png", QStringLiteral("切换为柔性体构件"),
                                    [this, md, resolvedModelID, phyID, anyAf, anyMnf, hub] {
                                 auto& r = MotionModelStore::instance().ensure(resolvedModelID);
                                 if (anyAf >= 0) {
@@ -2380,7 +2427,7 @@ namespace MxMotionExt
                             });
                         } else if (!isFixed) {
                             addSepIfNeeded();
-                            addAct("Motion/mnf.png", QStringLiteral("切换为柔性体构件（创建自动柔性体）…"), [hub, phyID] {
+                            addAct("Motion/mnf.png", QStringLiteral("创建自动柔性体…"), [hub, phyID] {
                                 hub->openNewAutoFlex(phyID);
                                 emit MechCommon::mMechGlobalSignals::getInstance()->switchMenuBarWindow(QStringLiteral("柔性体"));
                             });
@@ -2396,10 +2443,10 @@ namespace MxMotionExt
                     addAct("Motion/joint_fixed.png", QStringLiteral("约束与自由度诊断…"), [treeView, phyID] {
                         MotionSolverController::instance()->showDiagnosticsDialog(treeView, phyID, QStringLiteral("约束与自由度"));
                     });
-                    addAct("homepage/daochu3x.png", QStringLiteral("导出运动结果 (*.mxmres)…"), [hub, phyID] {
+                    addAct("homepage/daochu3x.png", QStringLiteral("导出运动结果…"), [hub, phyID] {
                         hub->exportMotionResultInteractive({}, phyID);
                     });
-                    addAct("homepage/daoru3x.png", QStringLiteral("加载运动结果 (*.mxmres)…"), [hub] {
+                    addAct("homepage/daoru3x.png", QStringLiteral("加载运动结果…"), [hub] {
                         hub->importMotionResultInteractive();
                     });
                 }
@@ -2410,7 +2457,7 @@ namespace MxMotionExt
                         auto& rec = MotionModelStore::instance().ensure(resolvedModelID);
                         if (auto* af = rec.autoFlexes.getData(phyID)) {
                             const bool curEn = af->isEnabled();
-                            addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前自动柔性体") : QStringLiteral("启用为当前柔性体（自动停用同刚体MNF）"),
+                            addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前自动柔性体") : QStringLiteral("启用为当前柔性体"),
                                    [this, md, resolvedModelID, phyID, curEn, hub] {
                                 auto& r = MotionModelStore::instance().ensure(resolvedModelID);
                                 if (auto* targetAf = r.autoFlexes.getData(phyID)) {
@@ -2440,7 +2487,7 @@ namespace MxMotionExt
                         const auto row = rec.extDoc.entity(QStringLiteral("importedMnfBodies"), phyID);
                         if (!row.isEmpty()) {
                             const bool curEn = row.value("enabled").toBool(true);
-                            addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前 MNF 柔性体") : QStringLiteral("启用为当前柔性体（自动停用同刚体自动柔性体）"),
+                            addAct("Motion/mnf.png", curEn ? QStringLiteral("停用当前 MNF 柔性体") : QStringLiteral("启用为当前柔性体"),
                                    [this, md, resolvedModelID, phyID, curEn, hub] {
                                 auto& r = MotionModelStore::instance().ensure(resolvedModelID);
                                 syncRecordToDocument(md, r);
@@ -3557,6 +3604,8 @@ namespace MxMotionExt
                     else if (col == QLatin1String("bodyDrives")) actualChildType = ExtTree_BodyDriveChild;
                     else if (col == QLatin1String("softStops")) actualChildType = ExtTree_SoftStopChild;
                     else if (col == QLatin1String("tensionCables")) actualChildType = ExtTree_TensionCableChild;
+                    else if (col == QLatin1String("flexibleCables")) actualChildType = ExtTree_FlexibleCableChild;
+                    else if (col == QLatin1String("pulleyCables")) actualChildType = ExtTree_PulleyCableChild;
 
                     for (const auto& v : doc.collection(col))
                     {
@@ -3737,6 +3786,8 @@ namespace MxMotionExt
                 clearRefFields(QStringLiteral("bodyDrives"), {QStringLiteral("targetBodyId"), QStringLiteral("referenceBodyId")});
                 clearRefFields(QStringLiteral("softStops"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
                 clearRefFields(QStringLiteral("tensionCables"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
+                clearRefFields(QStringLiteral("flexibleCables"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
+                clearRefFields(QStringLiteral("pulleyCables"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
                 clearRefFields(QStringLiteral("importedMnfBodies"), {QStringLiteral("targetBodyId")});
                 clearRefFields(QStringLiteral("hydraulicCylinders"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
                 clearRefFields(QStringLiteral("ehaActuators"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
@@ -3800,6 +3851,8 @@ namespace MxMotionExt
             if (col == QLatin1String("bodyDrives")) return ExtTree_BodyDriveChild;
             if (col == QLatin1String("softStops")) return ExtTree_SoftStopChild;
             if (col == QLatin1String("tensionCables")) return ExtTree_TensionCableChild;
+            if (col == QLatin1String("flexibleCables")) return ExtTree_FlexibleCableChild;
+            if (col == QLatin1String("pulleyCables")) return ExtTree_PulleyCableChild;
             return fallbackChildType;
         }
 
@@ -3825,6 +3878,8 @@ namespace MxMotionExt
             const auto fmt = [withNewPrefix](const QString& base) {
                 return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
             };
+            bindMenuAction(target, "Motion/joint_smart_assembly.svg", QStringLiteral("智能建立运动副…"), [hub] { hub->openAssemblyJointPanel(); });
+            target->addSeparator();
             // 11 种基本运动副（与功能区“运动副与约束 -> 基本运动副”严格对齐）
             bindMenuAction(target, "Motion/joint_revolute.svg",      fmt(QStringLiteral("旋转副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); });
             bindMenuAction(target, "Motion/joint_prismatic.svg",     fmt(QStringLiteral("移动副")), [hub] { hub->openNewJoint(MxFunctions::JointType::Translational); });
@@ -3913,6 +3968,8 @@ namespace MxMotionExt
             bindMenuAction(target, "Motion/conn_bushing.svg",       fmt(QStringLiteral("衬套力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); });
             bindMenuAction(target, "Motion/conn_soft_stop.svg",     fmt(QStringLiteral("单边止挡")), [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); });
             bindMenuAction(target, "Motion/conn_tension_cable.svg", fmt(QStringLiteral("只拉绳索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); });
+            bindMenuAction(target, "Motion/conn_beam.svg",          fmt(QStringLiteral("柔性线缆")), [hub] { hub->openNewExtendedEntity(QStringLiteral("flexibleCables")); });
+            bindMenuAction(target, "Motion/coupling_cable.svg",     fmt(QStringLiteral("滑轮拉索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("pulleyCables")); });
             if (includeSpringsAndContact)
             {
                 target->addSeparator();
@@ -4058,7 +4115,7 @@ namespace MxMotionExt
             bindMenuAction(elecSub, "Motion/mp_eha_actuator.svg", QStringLiteral("电液作动器 EHA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("ehaActuators")); });
             bindMenuAction(elecSub, "Motion/mp_ema_actuator.svg", QStringLiteral("机电作动器 EMA"), [hub] { hub->openNewExtendedEntity(QStringLiteral("emaActuators")); });
             elecSub->addSeparator();
-            bindMenuAction(elecSub, "Motion/mech_electro_import.png", QStringLiteral("一维模型参数导入与直编 (.fmu)…"), [hub] { hub->openElectroImport(-1); });
+            bindMenuAction(elecSub, "Motion/mech_electro_import.png", QStringLiteral("一维模型参数导入与直编…"), [hub] { hub->openElectroImport(-1); });
             bindMenuAction(elecSub, "Motion/mech_electro_export.png", QStringLiteral("MATLAB/Simulink 联合仿真导出…"), [hub] { hub->openElectroExport(-1); });
             mpSub->addMenu(elecSub);
 
@@ -4128,7 +4185,7 @@ namespace MxMotionExt
                                {
                                    const auto ans = MechMainWindow::mFramelessMessageBox::warning(
                                        treeView, QStringLiteral("警告"),
-                                       QStringLiteral("确定要删除“%1”分组下的全部 %2 个对象吗？").arg(groupTitle).arg(totalCount),
+                                       QStringLiteral("确定删除 %1 分组下的全部 %2 个对象？").arg(groupTitle).arg(totalCount),
                                        QMessageBox::Ok | QMessageBox::Cancel,
                                        QMessageBox::Cancel);
                                    if (ans != QMessageBox::Ok && ans != QDialog::Accepted)
@@ -4660,13 +4717,13 @@ namespace MxMotionExt
                         act->setVisible(false);
                 }
                 impMenu->addSeparator();
-                QObject::connect(impMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据 (*.motion.json / *.mxmotion)…")),
+                QObject::connect(impMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据…")),
                                  &QAction::triggered, this, [hub] { hub->importMotionJsonInteractive(); });
-                QObject::connect(impMenu->addAction(iconRes("post/animation.png"), QStringLiteral("运动结果文件 (*.mxmres)…")),
+                QObject::connect(impMenu->addAction(iconRes("post/animation.png"), QStringLiteral("运动结果文件…")),
                                  &QAction::triggered, this, [hub] { hub->importMotionResultInteractive(); });
-                QObject::connect(impMenu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("外部模态中性文件 (*.mnf)…")),
+                QObject::connect(impMenu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("外部模态中性文件…")),
                                  &QAction::triggered, this, [hub] { hub->importMnf(); });
-                QObject::connect(impMenu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("有限元柔性体网格 (*.inp / *.cdb / *.bdf)…")),
+                QObject::connect(impMenu->addAction(iconRes("Motion/mnf.png"), QStringLiteral("有限元柔性体网格…")),
                                  &QAction::triggered, this, [hub] { hub->openNativeLoadExportPanel(-1); });
             }
             if (QMenu* expMenu = ribbonHost->fileExportMenu())
@@ -4680,15 +4737,15 @@ namespace MxMotionExt
                         act->setVisible(false);
                 }
                 expMenu->addSeparator();
-                QObject::connect(expMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据 (*.motion.json)…")),
+                QObject::connect(expMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据…")),
                                  &QAction::triggered, this, [hub] { hub->exportMotionJsonInteractive(); });
                 QObject::connect(expMenu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("运动数据 JSON 模板与 Schema…")),
                                  &QAction::triggered, this, [] { MxMotionExt::exportMotionJsonTemplatesInteractive(); });
-                QObject::connect(expMenu->addAction(iconRes("post/animation.png"), QStringLiteral("运动结果文件 (*.mxmres)…")),
+                QObject::connect(expMenu->addAction(iconRes("post/animation.png"), QStringLiteral("运动结果文件…")),
                                  &QAction::triggered, this, [hub] { hub->exportMotionResultInteractive(); });
                 QObject::connect(expMenu->addAction(iconRes("BrowserTree/motion_solveParentItem.png"), QStringLiteral("特征载荷工况…")),
                                  &QAction::triggered, this, [hub] { hub->openNativeLoadExportPanel(); });
-                QObject::connect(expMenu->addAction(iconRes("Motion/aircraftReport.png"), QStringLiteral("后处理分析报告 (*.docx / *.pdf / *.html)…")),
+                QObject::connect(expMenu->addAction(iconRes("Motion/aircraftReport.png"), QStringLiteral("后处理分析报告…")),
                                  &QAction::triggered, this, [hub] { hub->exportAnalysisReportInteractive(); });
             }
 
@@ -4864,6 +4921,11 @@ namespace MxMotionExt
 
             // 4) 运动副与约束页
             ribbonHost->createRibbonPage(QStringLiteral("运动副与约束"));
+            if (auto* grpSmartJnt = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("智能装配")))
+            {
+                addBtn(grpSmartJnt, QStringLiteral("智能建立运动副"), "Motion/joint_smart_assembly.svg", [hub] { hub->openAssemblyJointPanel(); }, 0, 0, true);
+                grpSmartJnt->updateLayout();
+            }
             if (auto* grpJoints = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("基本运动副")))
             {
                 addBtn(grpJoints, QStringLiteral("旋转副"), "Motion/joint_revolute.svg", [hub] { hub->openNewJoint(MxFunctions::JointType::Revolute); }, 0, 0, true);
@@ -4929,8 +4991,9 @@ namespace MxMotionExt
                 addBtn(grpSpr, QStringLiteral("衬套"), "Motion/conn_bushing.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); }, 1, 1, false);
                 addBtn(grpSpr, QStringLiteral("止挡"), "Motion/conn_soft_stop.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); }, 0, 2, false);
                 addBtn(grpSpr, QStringLiteral("只拉绳索"), "Motion/conn_tension_cable.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); }, 1, 2, false);
-                addPlannedBtn(grpSpr, QStringLiteral("梁单元"), "Motion/conn_beam.svg", 0, 3, false);
-                addPlannedBtn(grpSpr, QStringLiteral("轴承"), "Motion/conn_bearing.svg", 1, 3, false);
+                addBtn(grpSpr, QStringLiteral("柔性线缆"), "Motion/conn_beam.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("flexibleCables")); }, 0, 3, false);
+                addBtn(grpSpr, QStringLiteral("滑轮拉索"), "Motion/coupling_cable.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("pulleyCables")); }, 1, 3, false);
+                addPlannedBtn(grpSpr, QStringLiteral("轴承"), "Motion/conn_bearing.svg", 0, 4, false);
                 grpSpr->updateLayout();
             }
             if (auto* grpLoads = ribbonHost->addGroup(QStringLiteral("连接与力元"), QStringLiteral("加载力")))
@@ -5150,7 +5213,7 @@ namespace MxMotionExt
             {
                 addBtn(grpVib, QStringLiteral("系统模态"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openSystemModalPanel(); }, 0, 0, true);
                 addPlannedBtn(grpVib, QStringLiteral("振动传递"), "BrowserTree/motion_curveChildItem.png", 0, 1, false);
-                addPlannedBtn(grpVib, QStringLiteral("功率谱密度（PSD）"), "BrowserTree/motion_curveChildItem.png", 1, 1, false);
+                addPlannedBtn(grpVib, QStringLiteral("功率谱密度"), "BrowserTree/motion_curveChildItem.png", 1, 1, false);
                 addPlannedBtn(grpVib, QStringLiteral("阶次分析"), "BrowserTree/motion_curveChildItem.png", 0, 2, false);
                 grpVib->updateLayout();
             }
@@ -5210,7 +5273,7 @@ namespace MxMotionExt
                 grpAutoBatch->updateLayout();
             }
             addPlannedGroup(QStringLiteral("自动化"), QStringLiteral("联合仿真接口"), "Motion/electromechanicalCoupling.png",
-                            {"导入 FMU（ME）", "导出 FMU（CS）", "协同变量", "协同诊断"});
+                            {"导入模型交换 FMU", "导出协同仿真 FMU", "协同变量", "协同诊断"});
 
             // 按 MotionFeatureVisibilityConfig 中的显隐判断开关应用禁用规划功能显隐，并在左上角“视图”菜单挂载即时切换项
             const bool initialHideDisabled = shouldHideDisabledPlannedFeatures();

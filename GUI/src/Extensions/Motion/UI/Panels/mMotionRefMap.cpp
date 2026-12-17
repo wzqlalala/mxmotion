@@ -45,4 +45,12 @@ namespace MechMainWindow
 		auto& mgr = MxMotionExt::mxMotionModel(getCVM->getModelData())->getMapRelationManager();
 		return mgr.getMapRelation<std::set<int>>({ srcType, srcId }, dstType, role);
 	}
+
+	void mMotionRefMap::removeAllForSource(MxFunctions::PhysicalFieldType srcType, int srcId)
+	{
+		if (!getCVM || !MxMotionExt::mxMotionModel(getCVM->getModelData()))
+			return;
+		auto& mgr = MxMotionExt::mxMotionModel(getCVM->getModelData())->getMapRelationManager();
+		mgr.deleteMapRelation({ srcType, srcId });
+	}
 }

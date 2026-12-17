@@ -222,9 +222,9 @@ namespace MechMainWindow
         m_foldAdvanced->setExpanded(false);
 
         m_cmbGeometryMode = new QComboBox();
-        m_cmbGeometryMode->addItem(QStringLiteral("自动（推荐）"), static_cast<int>(MotionContactGeometryMode::Auto));
+        m_cmbGeometryMode->addItem(QStringLiteral("自动匹配"), static_cast<int>(MotionContactGeometryMode::Auto));
         m_cmbGeometryMode->addItem(QStringLiteral("精确曲面网格"), static_cast<int>(MotionContactGeometryMode::ExactMesh));
-        m_cmbGeometryMode->addItem(QStringLiteral("仅凸包（快速近似）"), static_cast<int>(MotionContactGeometryMode::ConvexHull));
+        m_cmbGeometryMode->addItem(QStringLiteral("仅凸包"), static_cast<int>(MotionContactGeometryMode::ConvexHull));
         m_cmbGeometryMode->setToolTip(QStringLiteral(
             "自动（推荐）：固定/接地体自动保留精确非凸表面（BVH），运动体按零件自动判别凸/凹形——"
             "凸零件直建实心凸包，明显凹零件自动分层凸棱柱或实心凸分解（带缓存），兼顾精度、防卡穿透与速度；\n"

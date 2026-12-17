@@ -217,6 +217,8 @@ namespace MechIOFile
         case CurveSourceType::Sensor:   return "Sensor";
         case CurveSourceType::Controller:        return "Controller";
         case CurveSourceType::Contact:           return "contacts";
+        case CurveSourceType::FlexibleCable:     return "flexibleCables";
+        case CurveSourceType::PulleyCable:       return "pulleyCables";
         default:                                 return "Unknown";
         }
     }
@@ -373,9 +375,11 @@ namespace MechIOFile
 
     static QString jointSensorVariableToString(JointSensorVariable var) {
         switch (var) {
-        case JointSensorVariable::ReactionForce:    return "ReactionForce";
-        case JointSensorVariable::ReactionTorque:   return "ReactionTorque";
-        default:                                    return "Unknown";
+        case JointSensorVariable::ReactionForce:       return "ReactionForce";
+        case JointSensorVariable::ReactionTorque:      return "ReactionTorque";
+        case JointSensorVariable::JointReactionForce:  return "JointReactionForce";
+        case JointSensorVariable::JointReactionTorque: return "JointReactionTorque";
+        default:                                       return "Unknown";
         }
     }
 

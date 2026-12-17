@@ -7,6 +7,8 @@
 #include <QDialog>
 #include <QFutureWatcher>
 #include <QStringList>
+#include <atomic>
+#include <memory>
 
 class QComboBox;
 class QDoubleSpinBox;
@@ -60,6 +62,7 @@ private:
 
     QFutureWatcher<FetchModelsOutcome>* fetchWatcher_ = nullptr;
     QFutureWatcher<TestConnOutcome>* testWatcher_ = nullptr;
+    std::shared_ptr<std::atomic<bool>> cancelFlag_;
 };
 
 } // namespace MxMotionExt

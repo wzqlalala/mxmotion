@@ -249,7 +249,7 @@
         "stepSize": 0.001,
         "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
         "usePreset": true,
-        "presetMode": "CONTACT",
+        "presetMode": "AUTO",
         "xAxisCurveRequestId": 1,
         "curveRequests": [
           {

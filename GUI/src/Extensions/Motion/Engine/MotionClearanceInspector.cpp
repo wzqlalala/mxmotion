@@ -2239,7 +2239,7 @@ namespace MxMotionExt
         if (outMesh.empty())
         {
             if (outError)
-                *outError = QStringLiteral("运动体“%1”未找到可用于空间间隙检查的几何表面网格。").arg(outMesh.bodyName);
+                *outError = QStringLiteral("运动体 %1 未找到可用于空间间隙检查的几何表面网格。").arg(outMesh.bodyName);
             return false;
         }
 

@@ -73,9 +73,13 @@ namespace MechMotionData {
     QString getJointSensorVariableName(JointSensorVariable var) {
         switch (var) {
         case JointSensorVariable::ReactionForce:
-            return QStringLiteral("约束反力");
+            return QStringLiteral("全局系基本体反力");
         case JointSensorVariable::ReactionTorque:
-            return QStringLiteral("约束反力矩");
+            return QStringLiteral("全局系基本体反力矩");
+        case JointSensorVariable::JointReactionForce:
+            return QStringLiteral("副参考系动作体反力");
+        case JointSensorVariable::JointReactionTorque:
+            return QStringLiteral("副参考系动作体反力矩");
         default:
             return QStringLiteral("未知");
         }

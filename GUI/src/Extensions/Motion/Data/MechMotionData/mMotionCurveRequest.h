@@ -44,7 +44,9 @@ namespace MechMotionData {
         ElectricMotor = 25,
         EhaActuator = 26,
         EmaActuator = 27,
-        Contact = 28
+        Contact = 28,
+        FlexibleCable = 29,
+        PulleyCable = 30
     };
 
     /**

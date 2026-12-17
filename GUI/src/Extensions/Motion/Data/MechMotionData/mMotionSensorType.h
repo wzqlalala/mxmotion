@@ -57,8 +57,10 @@ namespace MechMotionData {
      * @brief 关节传感器可测量变量
      */
     enum class MXMOTIONDATA_EXPORT JointSensorVariable {
-        ReactionForce,          ///< 约束反力
-        ReactionTorque          ///< 约束反力矩
+        ReactionForce,          ///< 约束反力（全局系·基本体）
+        ReactionTorque,         ///< 约束反力矩（全局系·基本体）
+        JointReactionForce,     ///< 副参考系反力（局部系·动作体）
+        JointReactionTorque     ///< 副参考系反力矩（局部系·动作体）
     };
 
     /**

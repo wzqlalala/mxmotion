@@ -507,24 +507,24 @@ class MotionContactSMC : public MotionContactTuple<Ta, Tb> {
             result = m_geometry->Evaluate(m_geometry_modelA, CollisionFrame(xA, m_cog_to_collisionA),
                                           m_geometry_modelB, CollisionFrame(xB, m_cog_to_collisionB),
                                           0.5 * (seedA + seedB));
-            if (!result.supported)
-                throw std::runtime_error("SMC contact geometry rejected its immutable model/frame contract");
-            if (!result.active) {
-                // The provider leaves inactive witnesses unspecified. Derive
-                // deterministic diagnostics from the immutable seeds instead.
-                result.pointA = seedA;
-                result.pointB = seedB;
-                result.normal = MotionCoordsys<>(xA.segment(0, 7)).TransformDirectionLocalToParent(m_seed_normal_localA);
-                result.distance = std::isfinite(result.distance) ? std::max(0.0, result.distance) : 0.0;
+            if (result.supported) {
+                if (!result.active) {
+                    // The provider leaves inactive witnesses unspecified. Derive
+                    // deterministic diagnostics from the immutable seeds instead.
+                    result.pointA = seedA;
+                    result.pointB = seedB;
+                    result.normal = MotionCoordsys<>(xA.segment(0, 7)).TransformDirectionLocalToParent(m_seed_normal_localA);
+                    result.distance = std::isfinite(result.distance) ? std::max(0.0, result.distance) : 0.0;
+                    return result;
+                }
+                const double nlen = result.normal.Length();
+                if (!std::isfinite(result.distance) || !std::isfinite(nlen) || nlen <= 0 ||
+                    !std::isfinite(result.pointA.Length()) || !std::isfinite(result.pointB.Length()))
+                    throw std::runtime_error("SMC contact geometry produced a nonfinite or invalid witness");
+                result.normal /= nlen;
+                result.active = result.distance < 0;
                 return result;
             }
-            const double nlen = result.normal.Length();
-            if (!std::isfinite(result.distance) || !std::isfinite(nlen) || nlen <= 0 ||
-                !std::isfinite(result.pointA.Length()) || !std::isfinite(result.pointB.Length()))
-                throw std::runtime_error("SMC contact geometry produced a nonfinite or invalid witness");
-            result.normal /= nlen;
-            result.active = result.distance < 0;
-            return result;
         }
         // Metadata-free rigid contacts retain their legacy material manifold.
         result.supported = true;
@@ -945,6 +945,85 @@ class MotionContactSMC : public MotionContactTuple<Ta, Tb> {
         const int ndofA_w = this->objA->ContactableGet_ndof_w();
         const int ndofB_x = this->objB->ContactableGet_ndof_x();
         const int ndofB_w = this->objB->ContactableGet_ndof_w();
+
+        // 通用三维网格/多凸块接触（!m_geometry）：直接按法向与切向一维标量导数构造严格对称半正定（SPSD）的 12x12 解析切线刚度/阻尼矩阵，
+        // 彻底消除大空间坐标（如 X~1e3 mm）与浅穿透（perturbation~1e-14）有限差分引起的浮点有效位抵消噪声与非对称摩擦刚度耦合。
+        if (m_refresh_rigid_contact && !m_geometry && ndofA_w == 6 && ndofB_w == 6) {
+            m_Jac->m_K.setZero();
+            m_Jac->m_R.setZero();
+            const auto geom = prepared_geometry ? *prepared_geometry : EvaluateRigidGeometry(stateA_x, stateB_x);
+            if (!geom.active || !(geom.distance < 0.0))
+                return;
+            const double raw_depth = -geom.distance;
+            const MotionVector<> n = geom.normal;
+            const MotionVector<> pA = geom.pointA;
+            const MotionVector<> pB = geom.pointB;
+            const MotionVector<> vA = RigidPointSpeedAtWorldPoint(pA, stateA_x, stateA_w);
+            const MotionVector<> vB = RigidPointSpeedAtWorldPoint(pB, stateB_x, stateB_w);
+            auto evalForce = [&](double d_try_raw, const MotionVector<>& velB_try) -> MotionVector<> {
+                if (context) {
+                    double eff_d = d_try_raw;
+                    if (mat.normal_force_law != MotionSMCNormalForceLaw::Impact)
+                        eff_d -= context->deadband;
+                    if (eff_d <= 0.0)
+                        return MotionVector<>(0, 0, 0);
+                    return MotionDefaultContactForceSMC::CalculateForceWithSettings(
+                        context->settings, n, pA, pB, vA, velB_try, mat, eff_d,
+                        context->radius, context->mass1, context->mass2);
+                }
+                return CalculateForceAtPoints(d_try_raw, n, pA, pB, vA, velB_try, mat);
+            };
+            const MotionVector<> F0 = evalForce(raw_depth, vB);
+            const double Fn0 = Vdot(F0, n);
+            if (!(Fn0 > 0.0) || !std::isfinite(Fn0))
+                return;
+
+            const double h_d = std::max(1e-6, 1e-3 * raw_depth);
+            const double Fn_d = Vdot(evalForce(raw_depth + h_d, vB), n);
+            const double k_n = std::isfinite(Fn_d) ? std::max(0.0, (Fn_d - Fn0) / h_d) : 0.0;
+
+            const double h_v = 1e-4;
+            const double Fn_v = Vdot(evalForce(raw_depth, vB + h_v * n), n);
+            const double r_n = std::isfinite(Fn_v) ? std::max(0.0, -(Fn_v - Fn0) / h_v) : 0.0;
+
+            const MotionCoordsys<> cogA(stateA_x.segment(0, 7));
+            const MotionCoordsys<> cogB(stateB_x.segment(0, 7));
+            const MotionVector<> rA = pA - cogA.pos;
+            const MotionVector<> rB = pB - cogB.pos;
+            auto buildRow = [&](const MotionVector<>& dir, Eigen::Matrix<double, 12, 1>& j) {
+                j.segment<3>(0) = dir.eigen();
+                j.segment<3>(3) = cogA.TransformDirectionParentToLocal(Vcross(rA, dir)).eigen();
+                j.segment<3>(6) = (-dir).eigen();
+                j.segment<3>(9) = (-cogB.TransformDirectionParentToLocal(Vcross(rB, dir))).eigen();
+            };
+
+            Eigen::Matrix<double, 12, 1> jn;
+            buildRow(n, jn);
+            if (k_n > 0.0)
+                m_Jac->m_K.noalias() += k_n * (jn * jn.transpose());
+            if (r_n > 0.0)
+                m_Jac->m_R.noalias() += r_n * (jn * jn.transpose());
+
+            if (mat.mu_eff > 0.0 || mat.mu_k_eff > 0.0 || mat.gt > 0.0) {
+                MotionVector<> nx, t1, t2;
+                XdirToDxDyDz(n, VECT_Y, nx, t1, t2);
+                const MotionVector<> F_t1 = evalForce(raw_depth, vB + h_v * t1);
+                const MotionVector<> F_t2 = evalForce(raw_depth, vB + h_v * t2);
+                const double r_t1 = std::isfinite(F_t1.x()) ? std::max(0.0, -Vdot(F_t1 - F0, t1) / h_v) : 0.0;
+                const double r_t2 = std::isfinite(F_t2.x()) ? std::max(0.0, -Vdot(F_t2 - F0, t2) / h_v) : 0.0;
+                if (r_t1 > 0.0) {
+                    Eigen::Matrix<double, 12, 1> jt1;
+                    buildRow(t1, jt1);
+                    m_Jac->m_R.noalias() += r_t1 * (jt1 * jt1.transpose());
+                }
+                if (r_t2 > 0.0) {
+                    Eigen::Matrix<double, 12, 1> jt2;
+                    buildRow(t2, jt2);
+                    m_Jac->m_R.noalias() += r_t2 * (jt2 * jt2.transpose());
+                }
+            }
+            return;
+        }
 
         // Compute Q at current state
         MotionVectorDynamic<> Q0(ndofA_w + ndofB_w);

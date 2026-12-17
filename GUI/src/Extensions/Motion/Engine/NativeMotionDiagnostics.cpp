@@ -290,7 +290,7 @@ void checkHydraulicCircuit(const NativeMotionDocument& document, MotionDiagnosti
             addItem(report, MotionDiagnosticItem::Severity::Error,
                     QStringLiteral("液压回路"), QStringLiteral("hydraulicCylinders"),
                     id, o.value("name").toString(),
-                    QStringLiteral("已设为“外部液压回路”模式，但 A 口与 B 口均未连接任何回路节点。"));
+                    QStringLiteral("已设为外部液压回路模式，但 A 口与 B 口均未连接任何回路节点。"));
         } else if (!hasA || !hasB) {
             addItem(report, MotionDiagnosticItem::Severity::Warning,
                     QStringLiteral("液压回路"), QStringLiteral("hydraulicCylinders"),
@@ -308,7 +308,7 @@ void checkHydraulicCircuit(const NativeMotionDocument& document, MotionDiagnosti
             addItem(report, MotionDiagnosticItem::Severity::Error,
                     QStringLiteral("液压回路"), QStringLiteral("hydraulicMotors"),
                     id, o.value("name").toString(),
-                    QStringLiteral("已设为“外部液压回路”模式，但 A 口与 B 口均未连接任何回路节点。"));
+                    QStringLiteral("已设为外部液压回路模式，但 A 口与 B 口均未连接任何回路节点。"));
         } else if (!hasA || !hasB) {
             addItem(report, MotionDiagnosticItem::Severity::Warning,
                     QStringLiteral("液压回路"), QStringLiteral("hydraulicMotors"),
@@ -422,12 +422,12 @@ void checkHydraulicCircuit(const NativeMotionDocument& document, MotionDiagnosti
                 addItem(report, MotionDiagnosticItem::Severity::Error,
                         QStringLiteral("液压回路"), QLatin1String(col),
                         aid, aname,
-                        QStringLiteral("%1 设为“外部逆变器”模式，但未绑定已启用的伺服逆变器。").arg(typeTitle));
+                        QStringLiteral("%1 设为外部逆变器模式，但未绑定已启用的伺服逆变器。").arg(typeTitle));
             } else if (inverterOwners.contains(iid)) {
                 addItem(report, MotionDiagnosticItem::Severity::Error,
                         QStringLiteral("液压回路"), QLatin1String(col),
                         aid, aname,
-                        QStringLiteral("伺服逆变器（ID=%1）已被“%2”占用，单台逆变器不能并联驱动多个伺服执行器。")
+                        QStringLiteral("伺服逆变器 ID=%1 已被 %2 占用，单台逆变器不能并联驱动多个伺服执行器。")
                             .arg(iid).arg(inverterOwners.value(iid)));
             } else {
                 inverterOwners.insert(iid, aname);
@@ -513,7 +513,7 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
         markBody(o.value("targetBodyId").toInt(-1));
         markBody(o.value("referenceBodyId").toInt(-1));
     }
-    for (const auto* col : {"springs", "tensionCables", "softStops", "vectorForces",
+    for (const auto* col : {"springs", "tensionCables", "softStops", "flexibleCables", "pulleyCables", "vectorForces",
                             "scalarForces", "scalarTorques", "threePointForces",
                             "threePointTorques", "contacts", "hydraulicCylinders", "hydraulicMotors",
                             "electricMotors", "ehaActuators", "emaActuators"}) {
@@ -523,6 +523,10 @@ MotionDiagnosticReport diagnoseNativeMotion(const NativeMotionDocument& document
             ++report.activeForces;
             for (const auto* k : {"bodyIId", "bodyJId", "bodyId", "baseBodyId", "actionBodyId", "targetBodyId"})
                 if (o.contains(QLatin1String(k))) markBody(o.value(QLatin1String(k)).toInt(-1));
+            for (const auto& wp : o.value("waypoints").toArray())
+                if (wp.isObject() && wp.toObject().contains("bodyId")) markBody(wp.toObject().value("bodyId").toInt(-1));
+            for (const auto& pl : o.value("pulleys").toArray())
+                if (pl.isObject() && pl.toObject().contains("bodyId")) markBody(pl.toObject().value("bodyId").toInt(-1));
             if (o.contains("targetJointId")) {
                 const auto jObj = document.entity("joints", o.value("targetJointId").toInt(-1));
                 markBody(jObj.value("actionBodyId").toInt(-1));

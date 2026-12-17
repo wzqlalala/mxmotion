@@ -1500,7 +1500,7 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
             }
         } else if (config.operatingPointMode == LinearizationOperatingPointMode::SolvedFrame) {
             if (!solvedResult || solvedResult->frames.empty())
-                fail(QStringLiteral("所选工作点为“已求解时刻帧”，但当前方案尚无已求解结果帧。请先运行求解或切换为“静力平衡工作点”。"));
+                fail(QStringLiteral("所选工作点为已求解时刻帧，但当前方案尚无已求解结果帧。请先运行求解或切换为静力平衡工作点。"));
             int chosenIdx = config.solvedFrameIndex;
             if (chosenIdx < 0 || chosenIdx >= static_cast<int>(solvedResult->frames.size())) {
                 chosenIdx = 0;

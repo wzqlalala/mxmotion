@@ -117,6 +117,7 @@
         <file alias="Icon/Motion/joint_revolute.svg">resource/Icon/Motion/joint_revolute.svg</file>
         <file alias="Icon/Motion/joint_screw.png">resource/Icon/Motion/joint_screw.png</file>
         <file alias="Icon/Motion/joint_screw.svg">resource/Icon/Motion/joint_screw.svg</file>
+        <file alias="Icon/Motion/joint_smart_assembly.svg">resource/Icon/Motion/joint_smart_assembly.svg</file>
         <file alias="Icon/Motion/joint_spherical.png">resource/Icon/Motion/joint_spherical.png</file>
         <file alias="Icon/Motion/joint_spherical.svg">resource/Icon/Motion/joint_spherical.svg</file>
         <file alias="Icon/Motion/joint_universal.png">resource/Icon/Motion/joint_universal.png</file>

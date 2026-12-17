@@ -158,9 +158,9 @@ namespace MechMainWindow
 
         m_cmbScriptMode = new QComboBox(this);
         m_cmbScriptMode->setObjectName(QStringLiteral("motionScriptModeCombo"));
-        m_cmbScriptMode->addItem(QStringLiteral("自动识别 (Python / 批处理)"), 0);
+        m_cmbScriptMode->addItem(QStringLiteral("自动识别"), 0);
         m_cmbScriptMode->addItem(QStringLiteral("Python 3.7 命令流"), 1);
-        m_cmbScriptMode->addItem(QStringLiteral("批处理指令 (DSL)"), 2);
+        m_cmbScriptMode->addItem(QStringLiteral("批处理指令"), 2);
         MxMotionExt::makeComboCompactShrinkable(m_cmbScriptMode, 4);
         m_foldScriptConsole->addRow(m_cmbScriptMode);
 
@@ -206,7 +206,7 @@ namespace MechMainWindow
         scriptBtnRow2->addWidget(m_btnExportPython, 1);
         m_foldScriptConsole->addRow(wrapNarrowRow(scriptBtnRow2));
 
-        m_lblConsoleOutput = new QLabel(QStringLiteral("内置 Python 3.7 (Win7~Win11 跨平台) 与批处理指令就绪；可直接使用 mxmotion API。"), this);
+        m_lblConsoleOutput = new QLabel(QStringLiteral("内置 Python 3.7 与批处理环境就绪，可直接调用 mxmotion 接口。"), this);
         m_lblConsoleOutput->setObjectName(QStringLiteral("motionConsoleOutputLabel"));
         m_lblConsoleOutput->setWordWrap(true);
         m_lblConsoleOutput->setMinimumWidth(0);

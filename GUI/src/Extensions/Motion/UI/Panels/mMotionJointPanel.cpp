@@ -196,7 +196,7 @@ namespace MechMainWindow
         m_surfaceFaceController->widget()->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         m_surfaceFaceController->widget()->setFixedHeight(30);
         m_foldSurface->addRow(m_surfaceFaceController->widget());
-        m_lblFaceCount = new QLabel("未选择面（用基本体整体网格）");
+        m_lblFaceCount = new QLabel("未选择面");
         m_foldSurface->addRow(new PanelLabel("已选约束面:"), m_lblFaceCount);
         m_mainLayout->addWidget(m_foldSurface);
         m_foldSurface->setVisible(false);
@@ -218,9 +218,9 @@ namespace MechMainWindow
         m_foldCurve->setVisible(false);
 
         // 3.7 线在线上副：约束曲线I（动作体侧，几何边多选拾取控件）
-        m_foldCurveI = new FoldSection("约束曲线（动作体）", this);
+        m_foldCurveI = new FoldSection("动作体约束曲线", this);
         m_curveIEdgeController = mGeneralPickUp::createDirectionPickWidgetPickMore(CBNone, this);
-        m_curveIEdgeController->setDefultTip(QStringLiteral("请选择"), QStringLiteral("约束曲线（动作体）"));
+        m_curveIEdgeController->setDefultTip(QStringLiteral("请选择"), QStringLiteral("动作体约束曲线"));
         m_curveIEdgeController->setAllowedTypes([]() -> QSet<MxFunctions::PickDataType> {
             return { MxFunctions::PickDataType::GeoEdge };
             });
@@ -233,9 +233,9 @@ namespace MechMainWindow
         m_foldCurveI->setVisible(false);
 
         // 3.8 线在线上副：约束曲线J（基本体侧，几何边多选拾取控件）
-        m_foldCurveJ = new FoldSection("约束曲线（基本体）", this);
+        m_foldCurveJ = new FoldSection("基本体约束曲线", this);
         m_curveJEdgeController = mGeneralPickUp::createDirectionPickWidgetPickMore(CBNone, this);
-        m_curveJEdgeController->setDefultTip(QStringLiteral("请选择"), QStringLiteral("约束曲线（基本体）"));
+        m_curveJEdgeController->setDefultTip(QStringLiteral("请选择"), QStringLiteral("基本体约束曲线"));
         m_curveJEdgeController->setAllowedTypes([]() -> QSet<MxFunctions::PickDataType> {
             return { MxFunctions::PickDataType::GeoEdge };
             });
@@ -649,7 +649,7 @@ namespace MechMainWindow
         if (auto* pos = dynamic_cast<MechMotionData::mMotionJointPointOnSurface*>(m_motionJointData)) {
             const int n = pos->getSurfaceFaceIds().size();
             m_lblFaceCount->setText(n > 0 ? QString("已选 %1 个面").arg(n)
-                                          : QStringLiteral("未选择面（用基本体整体网格）"));
+                                          : QStringLiteral("未选择面"));
         }
     }
 
@@ -658,7 +658,7 @@ namespace MechMainWindow
         if (!m_lblEdgeCount) return;
         if (auto* poc = dynamic_cast<MechMotionData::mMotionJointPointOnCurve*>(m_motionJointData)) {
             const int n = poc->getCurveEdgeIds().size();
-            m_lblEdgeCount->setText(n > 0 ? QString("已选 %1 段边（将串接为一条折线）").arg(n)
+            m_lblEdgeCount->setText(n > 0 ? QString("已选 %1 段边").arg(n)
                                           : QStringLiteral("未选择边"));
         }
     }
@@ -668,7 +668,7 @@ namespace MechMainWindow
         if (!m_lblEdgeICount) return;
         if (auto* cvcv = dynamic_cast<MechMotionData::mMotionJointCurveOnCurve*>(m_motionJointData)) {
             const int n = cvcv->getCurveIEdgeIds().size();
-            m_lblEdgeICount->setText(n > 0 ? QString("已选 %1 段边（将串接为一条折线）").arg(n)
+            m_lblEdgeICount->setText(n > 0 ? QString("已选 %1 段边").arg(n)
                                            : QStringLiteral("未选择边"));
         }
     }
@@ -678,7 +678,7 @@ namespace MechMainWindow
         if (!m_lblEdgeJCount) return;
         if (auto* cvcv = dynamic_cast<MechMotionData::mMotionJointCurveOnCurve*>(m_motionJointData)) {
             const int n = cvcv->getCurveJEdgeIds().size();
-            m_lblEdgeJCount->setText(n > 0 ? QString("已选 %1 段边（将串接为一条折线）").arg(n)
+            m_lblEdgeJCount->setText(n > 0 ? QString("已选 %1 段边").arg(n)
                                            : QStringLiteral("未选择边"));
         }
     }

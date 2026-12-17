@@ -398,9 +398,9 @@ namespace MxMotionExt
         m_edtRev = new QLineEdit(QStringLiteral("Rev.1.0"), tabMeta);
         m_edtAuthor = new QLineEdit(QStringLiteral("仿真工程师"), tabMeta);
         m_edtChecker = new QLineEdit(tabMeta);
-        m_edtChecker->setPlaceholderText(QStringLiteral("校核人姓名（选填）"));
+        m_edtChecker->setPlaceholderText(QStringLiteral("校核人姓名"));
         m_edtApprover = new QLineEdit(tabMeta);
-        m_edtApprover->setPlaceholderText(QStringLiteral("审核/批准人姓名（选填）"));
+        m_edtApprover->setPlaceholderText(QStringLiteral("审核或批准人姓名"));
         m_edtConclusion = new QPlainTextEdit(tabMeta);
         m_edtConclusion->setFixedHeight(78);
         m_edtConclusion->setPlainText(QStringLiteral("本次仿真模型拓扑完整、约束求解收敛良好，关键运动学/动力学响应指标满足工程分析预期。"));
@@ -428,7 +428,7 @@ namespace MxMotionExt
         m_chkTopo = new QCheckBox(QStringLiteral("多体模型拓扑清单"), tabSec);
         m_chkVp = new QCheckBox(QStringLiteral("三维视口与云图快照"), tabSec);
         m_chkCurve = new QCheckBox(QStringLiteral("关键时程曲线图"), tabSec);
-        m_chkStats = new QCheckBox(QStringLiteral("曲线统计特征汇总表（峰/谷/RMS）"), tabSec);
+        m_chkStats = new QCheckBox(QStringLiteral("曲线统计特征汇总表"), tabSec);
         m_chkFft = new QCheckBox(QStringLiteral("瞬态 FFT 频谱与振动噪声 dB(A)"), tabSec);
         m_chkTest = new QCheckBox(QStringLiteral("试验数据 CSV 对齐误差评估"), tabSec);
         m_chkFlexDiag = new QCheckBox(QStringLiteral("柔体热点动应力与求解器诊断"), tabSec);
@@ -463,15 +463,15 @@ namespace MxMotionExt
         // 底部导出操作栏
         auto* botRow = new QHBoxLayout();
         botRow->setSpacing(8);
-        auto* hint = new QLabel(QStringLiteral("零外部依赖原生生成可编辑 Word (.docx)、矢量 PDF 与自包含 HTML"), this);
+        auto* hint = new QLabel(QStringLiteral("支持导出可编辑 Word 文档、矢量 PDF 与单文件 HTML 报告"), this);
         hint->setObjectName(QStringLiteral("MutedHint"));
-        auto* btnDocx = new QPushButton(QStringLiteral("导出 Word (.docx)…"), this);
+        auto* btnDocx = new QPushButton(QStringLiteral("导出 Word…"), this);
         btnDocx->setObjectName(QStringLiteral("PrimaryBtn"));
-        btnDocx->setMinimumWidth(156);
-        auto* btnPdf = new QPushButton(QStringLiteral("导出 PDF (.pdf)…"), this);
-        btnPdf->setMinimumWidth(142);
-        auto* btnHtml = new QPushButton(QStringLiteral("导出 HTML (.html)…"), this);
-        btnHtml->setMinimumWidth(148);
+        btnDocx->setMinimumWidth(142);
+        auto* btnPdf = new QPushButton(QStringLiteral("导出 PDF…"), this);
+        btnPdf->setMinimumWidth(132);
+        auto* btnHtml = new QPushButton(QStringLiteral("导出 HTML…"), this);
+        btnHtml->setMinimumWidth(136);
         auto* btnClose = new QPushButton(QStringLiteral("关闭"), this);
         btnClose->setMinimumWidth(78);
 

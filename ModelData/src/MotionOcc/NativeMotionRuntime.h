@@ -2,6 +2,7 @@
 
 #include "NativeMotionGeometry.h"
 #include "NativeMotionActuators.h"
+#include "NativeMotionCables.h"
 #include "motion/physics/SystemSMC.h"
 #include "motion/physics/LinkMotor.h"
 #include "motion/functions/Function_Setpoint.h"
@@ -70,6 +71,8 @@ public:
     }
     std::map<std::string, std::shared_ptr<motion::MotionLinkBase>> nativeJoints;
     std::set<int> importedMnfBodyIds;
+    NativeCableRuntimeSet cables;
+    bool hasNativeFlexibleCables = false;
     double acceptedStepSize=0, acceptedEndTime=0;
     std::uint64_t acceptedStepIndex=0;
     const NativeMotionInput* sourceInput=nullptr;
@@ -84,6 +87,7 @@ public:
     std::vector<motion::modal::MotionModalAssembly*> rigidInterfaceFlex;
     void configureControllers(const NativeMotionInput& input);
     void prepareStaticDescriptor(){DescriptorPrepareInject(*GetSystemDescriptor());}
+    void runSetupInitial(){SetupInitial();}
     void projectConstraintVelocity(motion::MotionState& position, motion::MotionStateDelta& velocity, double& time);
     void projectAcceptedPositions(bool timeAdjusted);
     void CustomEndOfStep() override;

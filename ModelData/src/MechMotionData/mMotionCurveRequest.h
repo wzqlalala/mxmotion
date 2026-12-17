@@ -33,7 +33,9 @@ namespace MechMotionData {
         ThreePointTorque = 14,
         AutoFlexBody = 15,
         NativeChannel = 16,
-        BodyDrive = 17
+        BodyDrive = 17,
+        FlexibleCable = 29,
+        PulleyCable = 30
     };
 
     /**

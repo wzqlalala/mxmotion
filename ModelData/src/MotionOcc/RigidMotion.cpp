@@ -681,6 +681,7 @@ void syncNativeMotionModel(RigidModel& model)
                 {"Body", "bodies"}, {"Joint", "joints"}, {"Marker", "markers"}, {"Drive", "drives"}, {"BodyDrive", "bodyDrives"},
                 {"Coupling", "couplings"}, {"Sensor", "sensors"}, {"Controller", "controllers"},
                 {"Spring", "springs"}, {"TensionCable", "tensionCables"}, {"SoftStop", "softStops"},
+                {"FlexibleCable", "flexibleCables"}, {"PulleyCable", "pulleyCables"},
                 {"ScalarForce", "scalarForces"}, {"ScalarTorque", "scalarTorques"},
                 {"ThreePointForce", "threePointForces"}, {"ThreePointTorque", "threePointTorques"},
                 {"VectorForce", "vectorForces"}, {"AutoFlexBody", "autoFlexBodies"}};

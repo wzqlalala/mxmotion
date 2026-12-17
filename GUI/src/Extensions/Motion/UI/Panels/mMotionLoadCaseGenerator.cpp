@@ -46,7 +46,7 @@ namespace MechMainWindow
         // 前置校验：每个参与副的几何面绑定必须非空（通过后才创建任何对象，不留半成品）
         for (const auto& j : joints) {
             if (faceBindings.value(j.jointId).isEmpty()) {
-                error = QStringLiteral("运动副「%1」还没有拾取几何面。").arg(j.name);
+                error = QStringLiteral("运动副 %1 尚未拾取几何面。").arg(j.name);
                 return false;
             }
         }
@@ -94,7 +94,7 @@ namespace MechMainWindow
             const QString connName = makeUnique(QStringLiteral("RBE3_J%1").arg(j.jointId));
             const int refNode = buildRbe3ForJoint(j, faceBindings.value(j.jointId), e2, connName);
             if (refNode < 0) {
-                error = QStringLiteral("运动副「%1」建 RBE3 失败：%2").arg(j.name, e2);
+                error = QStringLiteral("运动副 %1 建立 RBE3 失败：%2").arg(j.name, e2);
                 return false;
             }
             jointRefNode.insert(j.jointId, refNode);

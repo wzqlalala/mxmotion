@@ -331,8 +331,10 @@ namespace MechIOFile
     }
 
     static JointSensorVariable stringToJointSensorVariable(const QString& str) {
-        if (str == "ReactionForce")   return JointSensorVariable::ReactionForce;
-        if (str == "ReactionTorque")  return JointSensorVariable::ReactionTorque;
+        if (str == "ReactionForce")       return JointSensorVariable::ReactionForce;
+        if (str == "ReactionTorque")      return JointSensorVariable::ReactionTorque;
+        if (str == "JointReactionForce")  return JointSensorVariable::JointReactionForce;
+        if (str == "JointReactionTorque") return JointSensorVariable::JointReactionTorque;
         return JointSensorVariable::ReactionForce;
     }
 
@@ -1272,11 +1274,15 @@ namespace MechIOFile
             : stringToCurveComponent(component.toString());
         const QString collection = mMotionCurveRequest::collectionForSource(req.m_sourceType);
         if (component.isDouble() || source == collection || int(req.m_sourceType) >= int(CurveSourceType::Spring)
-            || req.m_variable == CurveVariable::NativeChannel) {
-            req.m_nativeSource = collection.isEmpty() ? source : collection;
-            req.m_nativeVariable = variable;
-            req.m_nativeComponent = component.isDouble() ? component.toInt()
-                : req.m_component == CurveComponent::Magnitude ? -1 : int(req.m_component);
+            || req.m_variable == CurveVariable::NativeChannel || obj.contains(QStringLiteral("nativeVariable"))) {
+            const QString explicitSource = obj.value(QStringLiteral("nativeSource")).toString();
+            const QString explicitVar = obj.value(QStringLiteral("nativeVariable")).toString();
+            req.m_nativeSource = !collection.isEmpty() ? collection : (!explicitSource.isEmpty() ? explicitSource : source);
+            req.m_nativeVariable = !explicitVar.isEmpty() ? explicitVar : variable;
+            req.m_nativeComponent = obj.contains(QStringLiteral("nativeComponent"))
+                ? obj.value(QStringLiteral("nativeComponent")).toInt(0)
+                : (component.isDouble() ? component.toInt()
+                    : (req.m_component == CurveComponent::Magnitude ? -1 : int(req.m_component)));
         }
         QJsonValue colorVal = obj.value("color");
         if (colorVal.isObject()) {

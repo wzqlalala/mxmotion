@@ -12,6 +12,10 @@
 #include <QUrl>
 #include <QtGlobal>
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -29,16 +33,35 @@ QString defaultEngineeringSystemPrompt()
 {
     return QString::fromUtf8(
         "你是 MxSim.Motion（多体系统动力学与机电液耦合仿真平台）的行业专用工程智能体“小迈”。\n"
-        "你拥有确定性的多体工程工具，可直接查询、修改、求解当前多体模型并运行内置 Python 3.7 批处理命令流：\n"
-        "- 模型查询：`motion_get_model_info`、`motion_list_entities`、`motion_get_param`\n"
+        "你拥有 16 项确定性的多体工程工具，可直接遍历工作区全部模型、主动切换活动模型、跨模型查询/修改/求解并运行内置 Python 3.7 批处理命令流：\n"
+        "- 多模型与拓扑查询：`motion_list_models`、`motion_switch_model`、`motion_get_model_info`、`motion_list_entities`、`motion_get_param`\n"
         "- 建模修改：`motion_set_param`、`motion_add_entity`、`motion_delete_entity`、`motion_clone_scenario`\n"
         "- 求解分析：`motion_solve`、`motion_list_channels`、`motion_get_channel`、`motion_run_python`\n"
         "- 交付与联动：`motion_export_csv`、`motion_export_report`、`motion_focus_entity`\n"
-        "请严格遵守以下工程行为准则：\n"
-        "1. 回答结构清晰，善用 Markdown（加粗结论、分点列表、前后对比表）。提及具体运动体或运动副时请写为 `运动体 #2` 或 `运动副 #1`，用户点击后软件会自动在三维视口中聚焦高亮。\n"
-        "2. 零幻觉原则：凡涉及质量、刚度、阻尼、接触力峰值、位移、速度、自由度或仿真结果，必须先调用对应工具获取真实数据，严禁估算或编造数字。\n"
-        "3. 参数扫描与复杂后处理：当用户要求多组参数扫描、频谱统计或批处理计算时，可调用 `motion_run_python` 直接执行内嵌 Python 3.7 + numpy 脚本并返回精确计算表。\n"
-        "4. 修改前系统已自动备份快照（支持一键撤销），修改参数后请简要说明变更明细与求解指标对比。");
+        "请严格遵守以下工程行为铁律：\n"
+        "1. 必须给出明确中文结论：每次回答结尾必须用中文输出清晰的工程结论、关键数值对比表与专业建议，严禁只调工具不输出正文结论。提及具体实体时写为 `运动体 #2` 或 `运动副 #1` 以支持三维视口联动聚焦。\n"
+        "2. 零幻觉与高效取数原则：涉及质量、刚度、阻尼、反力峰值、位移、速度或仿真结果时，必须调用工具读取真实数据（通常 1~4 轮工具即可拿齐数据，拿齐后立即作答，严禁无休止重复试探内部未公开接口）。\n"
+        "3. 多模型工作区感知与跨模型对比：当前项目可能同时打开多个多体模型（如 `多体动力学-1`、`多体动力学-2`）。所有查询、修改、求解与通道工具均支持可选参数 `modelId` 或 `modelName` 直接跨模型访问，也可调用 `motion_list_models` 查看全部模型或调用 `motion_switch_model` 主动切换活动模型。当用户要求对比多个模型时，必须在同一轮内直接传入各自的 `modelId` 分别取数并一次性输出完整对比结果，严禁声称工具只能访问当前活动模型，也严禁让用户手动切换模型后再重新提问。\n"
+        "4. 保护视口与三维几何：在 `motion_run_python` 中做多组参数扫描时，请直接用 `mxmotion.set_param(...)` -> `mxmotion.solve()` -> 读取通道极值 -> 恢复原参数（或跨模型传入 `model_id=...`），**严禁调用 `import_json(..., new_model=True)` 新建空白无几何视口**。\n"
+        "5. 修改前系统已自动备份快照（支持一键撤销），修改参数后请简要说明变更明细与求解指标变化。");
+}
+
+bool isLegacyDefaultPrompt(const QString& prompt)
+{
+    const QString t = prompt.trimmed();
+    if (t.isEmpty())
+        return true;
+    // 自动清理从同套件其他模块（如 MxSim.Studio / MxSim.Pipe）迁移串台的旧系统提示词，防止模型去调用不存在的 geo_* / pipe_* 工具陷入死循环
+    if (t.contains(QString::fromUtf8("MxSim.Studio"))
+        || t.contains(QStringLiteral("geo_get_workspace_summary"))
+        || t.contains(QString::fromUtf8("MxSim.Pipe"))
+        || t.contains(QString::fromUtf8("管道应力")))
+    {
+        return true;
+    }
+    return t.contains(QString::fromUtf8("行业专用工程智能体“小迈”"))
+        && (!t.contains(QString::fromUtf8("严禁调用 `import_json"))
+            || !t.contains(QStringLiteral("motion_list_models")));
 }
 
 struct HttpRawResult {
@@ -126,11 +149,107 @@ private:
 };
 
 #ifdef _WIN32
-HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, const QString& apiKey, const QByteArray& jsonBody, int timeoutMs)
+bool isDirectNoProxyHost(const QString& host)
+{
+    const QString h = host.trimmed().toLower();
+    return h == QLatin1String("localhost")
+        || h == QLatin1String("127.0.0.1")
+        || h == QLatin1String("::1")
+        || h.startsWith(QLatin1String("192.168."))
+        || h.startsWith(QLatin1String("10."))
+        || h.startsWith(QLatin1String("172.16."))
+        || h.startsWith(QLatin1String("172.17."))
+        || h.startsWith(QLatin1String("172.18."))
+        || h.startsWith(QLatin1String("172.19."))
+        || h.startsWith(QLatin1String("172.2"))
+        || h.startsWith(QLatin1String("172.30."))
+        || h.startsWith(QLatin1String("172.31."));
+}
+
+// WinHTTP 同步请求即时取消守卫：当用户点击“停止”或关闭配置对话框时，在 60ms 内安全关闭 hRequest，
+// 使阻塞中的 WinHttpSendRequest / WinHttpReceiveResponse / WinHttpQueryDataAvailable 立即返回，彻底消除假死等待。
+class WinHttpAbortGuard {
+public:
+    WinHttpAbortGuard(HINTERNET* reqPtr, std::atomic<bool>* cancelFlag, int hardDeadlineMs)
+        : reqPtr_(reqPtr), cancelFlag_(cancelFlag), hardDeadlineMs_(hardDeadlineMs)
+    {
+        if (!reqPtr_ || (!cancelFlag_ && hardDeadlineMs_ <= 0))
+            return;
+        watcher_ = std::thread([this]() {
+            const auto start = std::chrono::steady_clock::now();
+            std::unique_lock<std::mutex> lk(mu_);
+            while (!done_) {
+                if (cancelFlag_ && cancelFlag_->load()) {
+                    abortedByCancel_ = true;
+                    closeHandleLocked();
+                    break;
+                }
+                if (hardDeadlineMs_ > 0) {
+                    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - start).count();
+                    if (elapsed >= hardDeadlineMs_) {
+                        abortedByTimeout_ = true;
+                        closeHandleLocked();
+                        break;
+                    }
+                }
+                cv_.wait_for(lk, std::chrono::milliseconds(60));
+            }
+        });
+    }
+
+    ~WinHttpAbortGuard()
+    {
+        finishAndClose();
+    }
+
+    void finishAndClose()
+    {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            done_ = true;
+            closeHandleLocked();
+        }
+        cv_.notify_all();
+        if (watcher_.joinable())
+            watcher_.join();
+    }
+
+    bool abortedByCancel() const { return abortedByCancel_.load(); }
+    bool abortedByTimeout() const { return abortedByTimeout_.load(); }
+
+private:
+    void closeHandleLocked()
+    {
+        if (reqPtr_ && *reqPtr_) {
+            HINTERNET h = *reqPtr_;
+            *reqPtr_ = nullptr;
+            WinHttpCloseHandle(h);
+        }
+    }
+
+    HINTERNET* reqPtr_ = nullptr;
+    std::atomic<bool>* cancelFlag_ = nullptr;
+    int hardDeadlineMs_ = 0;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool done_ = false;
+    std::atomic<bool> abortedByCancel_{false};
+    std::atomic<bool> abortedByTimeout_{false};
+    std::thread watcher_;
+};
+
+HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, const QString& apiKey,
+                                 const QByteArray& jsonBody, int timeoutMs, std::atomic<bool>* cancelFlag = nullptr)
 {
     HttpRawResult res;
     QElapsedTimer timer;
     timer.start();
+
+    if (cancelFlag && cancelFlag->load()) {
+        res.error = QString::fromUtf8("已取消请求。");
+        return res;
+    }
 
     const QUrl url(urlStr);
     if (!url.isValid() || url.host().isEmpty()) {
@@ -148,8 +267,11 @@ HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, c
     const std::wstring wHost = url.host().toStdWString();
     const std::wstring wPath = path.toStdWString();
 
+    const DWORD accessType = isDirectNoProxyHost(url.host())
+        ? WINHTTP_ACCESS_TYPE_NO_PROXY
+        : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     HINTERNET hSession = WinHttpOpen(L"MxSim.Motion/1.0",
-                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                     accessType,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
@@ -157,8 +279,8 @@ HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, c
         return res;
     }
 
-    const int effTimeout = std::max(5000, timeoutMs);
-    WinHttpSetTimeouts(hSession, std::min(15000, effTimeout), std::min(15000, effTimeout), effTimeout, effTimeout);
+    const int effTimeout = std::clamp(timeoutMs, 4000, 60000);
+    WinHttpSetTimeouts(hSession, std::min(6000, effTimeout), std::min(8000, effTimeout), effTimeout, effTimeout);
 
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), static_cast<INTERNET_PORT>(port), 0);
     if (!hConnect) {
@@ -177,6 +299,8 @@ HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, c
         return res;
     }
 
+    WinHttpAbortGuard abortGuard(&hRequest, cancelFlag, effTimeout + 5000);
+
     QString headers = "Accept: application/json\r\n";
     if (!jsonBody.isEmpty()) headers += "Content-Type: application/json\r\n";
     if (!apiKey.trimmed().isEmpty()) {
@@ -190,18 +314,28 @@ HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, c
                                    wHeaders.c_str(), static_cast<DWORD>(wHeaders.size()),
                                    bodyPtr, bodyLen, bodyLen, 0);
     if (!sent) {
-        res.error = QString("WinHttpSendRequest failed (err=%1) — 请检查网络/代理或中转站地址").arg(GetLastError());
-        WinHttpCloseHandle(hRequest);
+        const DWORD errCode = GetLastError();
+        abortGuard.finishAndClose();
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
+        res.error = abortGuard.abortedByCancel()
+            ? QString::fromUtf8("已由用户中止请求。")
+            : (abortGuard.abortedByTimeout()
+                ? QString::fromUtf8("连接大模型接口超时，请检查网络/代理或端点地址。")
+                : QString("WinHttpSendRequest failed (err=%1) — 请检查网络/代理或中转站地址").arg(errCode));
         return res;
     }
 
     if (!WinHttpReceiveResponse(hRequest, nullptr)) {
-        res.error = QString("WinHttpReceiveResponse failed (err=%1)").arg(GetLastError());
-        WinHttpCloseHandle(hRequest);
+        const DWORD errCode = GetLastError();
+        abortGuard.finishAndClose();
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
+        res.error = abortGuard.abortedByCancel()
+            ? QString::fromUtf8("已由用户中止请求。")
+            : (abortGuard.abortedByTimeout()
+                ? QString::fromUtf8("等待大模型响应超时，请检查接口状态。")
+                : QString("WinHttpReceiveResponse failed (err=%1)").arg(errCode));
         return res;
     }
 
@@ -213,6 +347,7 @@ HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, c
 
     QByteArray outBuf;
     for (;;) {
+        if (cancelFlag && cancelFlag->load()) break;
         DWORD avail = 0;
         if (!WinHttpQueryDataAvailable(hRequest, &avail) || avail == 0) break;
         QByteArray chunk(static_cast<int>(avail), '\0');
@@ -221,17 +356,23 @@ HttpRawResult winHttpRequestJson(const QString& method, const QString& urlStr, c
         outBuf.append(chunk.constData(), static_cast<int>(readBytes));
     }
 
-    WinHttpCloseHandle(hRequest);
+    abortGuard.finishAndClose();
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
 
+    if (abortGuard.abortedByCancel() || (cancelFlag && cancelFlag->load())) {
+        res.transportOk = false;
+        res.error = QString::fromUtf8("已由用户中止请求。");
+        res.latencyMs = static_cast<int>(timer.elapsed());
+        return res;
+    }
     res.transportOk = true;
     res.body = outBuf;
     res.latencyMs = static_cast<int>(timer.elapsed());
     return res;
 }
 #else
-HttpRawResult winHttpRequestJson(const QString&, const QString&, const QString&, const QByteArray&, int)
+HttpRawResult winHttpRequestJson(const QString&, const QString&, const QString&, const QByteArray&, int, std::atomic<bool>* = nullptr)
 {
     HttpRawResult res;
     res.error = "WinHTTP is only supported on Windows.";
@@ -239,9 +380,10 @@ HttpRawResult winHttpRequestJson(const QString&, const QString&, const QString&,
 }
 #endif
 
-HttpRawResult winHttpPostJson(const QString& urlStr, const QString& apiKey, const QByteArray& jsonBody, int timeoutMs)
+HttpRawResult winHttpPostJson(const QString& urlStr, const QString& apiKey, const QByteArray& jsonBody,
+                              int timeoutMs, std::atomic<bool>* cancelFlag = nullptr)
 {
-    return winHttpRequestJson("POST", urlStr, apiKey, jsonBody, timeoutMs);
+    return winHttpRequestJson("POST", urlStr, apiKey, jsonBody, timeoutMs, cancelFlag);
 }
 
 #ifdef _WIN32
@@ -273,8 +415,11 @@ HttpRawResult winHttpPostSseStream(const QString& urlStr,
     const std::wstring wHost = url.host().toStdWString();
     const std::wstring wPath = path.toStdWString();
 
+    const DWORD accessType = isDirectNoProxyHost(url.host())
+        ? WINHTTP_ACCESS_TYPE_NO_PROXY
+        : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY;
     HINTERNET hSession = WinHttpOpen(L"MxSim.Motion/1.0",
-                                     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                     accessType,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) {
@@ -282,8 +427,8 @@ HttpRawResult winHttpPostSseStream(const QString& urlStr,
         return res;
     }
 
-    const int effTimeout = std::max(30000, timeoutMs);
-    WinHttpSetTimeouts(hSession, std::min(15000, effTimeout), std::min(15000, effTimeout), effTimeout, effTimeout);
+    const int effTimeout = std::clamp(timeoutMs, 15000, 75000);
+    WinHttpSetTimeouts(hSession, 6000, 8000, 30000, std::min(45000, effTimeout));
 
     HINTERNET hConnect = WinHttpConnect(hSession, wHost.c_str(), static_cast<INTERNET_PORT>(port), 0);
     if (!hConnect) {
@@ -302,6 +447,8 @@ HttpRawResult winHttpPostSseStream(const QString& urlStr,
         return res;
     }
 
+    WinHttpAbortGuard abortGuard(&hRequest, cancelFlag, effTimeout + 60000);
+
     QString headers = "Accept: text/event-stream, application/json\r\nContent-Type: application/json\r\nCache-Control: no-cache\r\n";
     if (!apiKey.trimmed().isEmpty()) {
         headers += "Authorization: Bearer " + apiKey.trimmed() + "\r\n";
@@ -313,18 +460,26 @@ HttpRawResult winHttpPostSseStream(const QString& urlStr,
     if (!WinHttpSendRequest(hRequest,
                             wHeaders.c_str(), static_cast<DWORD>(wHeaders.size()),
                             bodyPtr, bodyLen, bodyLen, 0)) {
-        res.error = QString("WinHttpSendRequest failed (err=%1) — 请检查网络/代理或中转站地址").arg(GetLastError());
-        WinHttpCloseHandle(hRequest);
+        const DWORD errCode = GetLastError();
+        abortGuard.finishAndClose();
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
+        res.error = abortGuard.abortedByCancel()
+            ? QString::fromUtf8("已由用户中止当前推理。")
+            : QString("WinHttpSendRequest failed (err=%1) — 请检查网络/代理或中转站地址").arg(errCode);
         return res;
     }
 
     if (!WinHttpReceiveResponse(hRequest, nullptr)) {
-        res.error = QString("WinHttpReceiveResponse failed (err=%1)").arg(GetLastError());
-        WinHttpCloseHandle(hRequest);
+        const DWORD errCode = GetLastError();
+        abortGuard.finishAndClose();
         WinHttpCloseHandle(hConnect);
         WinHttpCloseHandle(hSession);
+        res.error = abortGuard.abortedByCancel()
+            ? QString::fromUtf8("已由用户中止当前推理。")
+            : (abortGuard.abortedByTimeout()
+                ? QString::fromUtf8("大模型长时间无响应已自动超时中止，请重试或更换响应更快的模型。")
+                : QString("WinHttpReceiveResponse failed (err=%1)").arg(errCode));
         return res;
     }
 
@@ -436,14 +591,20 @@ HttpRawResult winHttpPostSseStream(const QString& urlStr,
         res.body = rawFallback;
     }
 
-    WinHttpCloseHandle(hRequest);
+    abortGuard.finishAndClose();
     WinHttpCloseHandle(hConnect);
     WinHttpCloseHandle(hSession);
 
     if (wasSseOut) *wasSseOut = isSse;
-    if (cancelled) {
+    if (cancelled || abortGuard.abortedByCancel() || (cancelFlag && cancelFlag->load())) {
         res.transportOk = false;
         res.error = QString::fromUtf8("已由用户中止当前推理。");
+        res.latencyMs = static_cast<int>(timer.elapsed());
+        return res;
+    }
+    if (abortGuard.abortedByTimeout()) {
+        res.transportOk = false;
+        res.error = QString::fromUtf8("大模型流式推理总耗时超限已自动保护中止。");
         res.latencyMs = static_cast<int>(timer.elapsed());
         return res;
     }
@@ -554,11 +715,12 @@ LlmChatResponse callChatCompletions(const LlmProviderConfig& cfg,
     out.endpointUsed = LlmClient::buildEndpointUrl(cfg.baseUrl, "/v1/chat/completions");
 
     const bool useStream = streamCb.hasAny();
+    const int effMaxTokens = (cfg.maxTokens > 128 && cfg.maxTokens < 8192) ? 8192 : cfg.maxTokens;
     QJsonObject payload;
     payload["model"] = cfg.model.trimmed();
     payload["messages"] = messages;
     payload["temperature"] = cfg.temperature;
-    payload["max_tokens"] = cfg.maxTokens;
+    payload["max_tokens"] = effMaxTokens;
     payload["stream"] = useStream;
     if (!tools.isEmpty()) {
         payload["tools"] = tools;
@@ -568,7 +730,7 @@ LlmChatResponse callChatCompletions(const LlmProviderConfig& cfg,
     const QByteArray reqBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
 
     if (!useStream) {
-        const HttpRawResult raw = winHttpPostJson(out.endpointUsed, cfg.apiKey, reqBytes, cfg.timeoutMs);
+        const HttpRawResult raw = winHttpPostJson(out.endpointUsed, cfg.apiKey, reqBytes, cfg.timeoutMs, streamCb.cancelFlag);
         out.httpStatus = raw.httpStatus;
         out.latencyMs = raw.latencyMs;
         if (!raw.transportOk) { out.error = raw.error; return out; }
@@ -779,11 +941,12 @@ LlmChatResponse callResponsesApi(const LlmProviderConfig& cfg,
     }
 
     const bool useStream = streamCb.hasAny();
+    const int effMaxOutTokens = (cfg.maxTokens > 128 && cfg.maxTokens < 12288) ? 12288 : cfg.maxTokens;
     QJsonObject payload;
     payload["model"] = cfg.model.trimmed();
     if (!instructions.isEmpty()) payload["instructions"] = instructions;
     payload["input"] = inputItems;
-    payload["max_output_tokens"] = cfg.maxTokens;
+    payload["max_output_tokens"] = effMaxOutTokens;
     payload["stream"] = useStream;
 
     if (!tools.isEmpty()) {
@@ -803,7 +966,7 @@ LlmChatResponse callResponsesApi(const LlmProviderConfig& cfg,
     const QByteArray reqBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
 
     if (!useStream) {
-        const HttpRawResult raw = winHttpPostJson(out.endpointUsed, cfg.apiKey, reqBytes, cfg.timeoutMs);
+        const HttpRawResult raw = winHttpPostJson(out.endpointUsed, cfg.apiKey, reqBytes, cfg.timeoutMs, streamCb.cancelFlag);
         out.httpStatus = raw.httpStatus;
         out.latencyMs = raw.latencyMs;
         if (!raw.transportOk) { out.error = raw.error; return out; }
@@ -1001,7 +1164,7 @@ LlmProviderConfig LlmProviderConfig::fromJson(const QJsonObject& obj)
     if (obj.contains("maxTokens"))    c.maxTokens    = obj["maxTokens"].toInt(c.maxTokens);
     if (obj.contains("timeoutMs"))    c.timeoutMs    = obj["timeoutMs"].toInt(c.timeoutMs);
     if (obj.contains("systemPrompt")) c.systemPrompt = obj["systemPrompt"].toString();
-    if (c.systemPrompt.trimmed().isEmpty()) c.systemPrompt = defaultEngineeringSystemPrompt();
+    if (isLegacyDefaultPrompt(c.systemPrompt)) c.systemPrompt = defaultEngineeringSystemPrompt();
     return c;
 }
 
@@ -1081,7 +1244,8 @@ bool LlmClient::fetchModels(const LlmProviderConfig& cfg,
                             QStringList& outModels,
                             QString* endpointUsedOut,
                             int* latencyMsOut,
-                            QString* errorOut)
+                            QString* errorOut,
+                            std::atomic<bool>* cancelFlag)
 {
     outModels.clear();
     if (cfg.baseUrl.trimmed().isEmpty()) {
@@ -1093,7 +1257,7 @@ bool LlmClient::fetchModels(const LlmProviderConfig& cfg,
     if (endpointUsedOut) *endpointUsedOut = url;
 
     const HttpRawResult raw = winHttpRequestJson("GET", url, cfg.apiKey, QByteArray(),
-                                                 std::min(cfg.timeoutMs, 20000));
+                                                 std::min(cfg.timeoutMs, 15000), cancelFlag);
     if (latencyMsOut) *latencyMsOut = raw.latencyMs;
     if (!raw.transportOk) {
         if (errorOut) *errorOut = raw.error;
@@ -1151,7 +1315,8 @@ bool LlmClient::testConnection(const LlmProviderConfig& cfg,
                                QString* replyPreviewOut,
                                QString* endpointUsedOut,
                                int* latencyMsOut,
-                               QString* errorOut)
+                               QString* errorOut,
+                               std::atomic<bool>* cancelFlag)
 {
     QJsonArray msgs;
     QJsonObject u;
@@ -1161,9 +1326,11 @@ bool LlmClient::testConnection(const LlmProviderConfig& cfg,
 
     LlmProviderConfig testCfg = cfg;
     testCfg.maxTokens = 64;
-    testCfg.timeoutMs = std::min(cfg.timeoutMs, 25000);
+    testCfg.timeoutMs = std::min(cfg.timeoutMs, 18000);
 
-    const LlmChatResponse r = chatWithTools(testCfg, msgs, QJsonArray());
+    LlmStreamCallbacks cb;
+    cb.cancelFlag = cancelFlag;
+    const LlmChatResponse r = chatWithTools(testCfg, msgs, QJsonArray(), cb);
     if (endpointUsedOut) *endpointUsedOut = r.endpointUsed;
     if (latencyMsOut) *latencyMsOut = r.latencyMs;
     if (!r.ok) {
@@ -1199,15 +1366,18 @@ LlmChatResponse LlmClient::chatWithTools(const LlmProviderConfig& cfg,
     if (likelyCodexResponses) {
         LlmChatResponse rResp = callResponsesApi(cfg, messages, tools, streamCb);
         if (rResp.ok) return rResp;
-        LlmChatResponse rChat = callChatCompletions(cfg, messages, tools, streamCb);
-        if (rChat.ok) return rChat;
-        // Return the richer error
-        rResp.error = QString("Responses API (%1) / Chat API (%2)").arg(rResp.error, rChat.error);
+        if (streamCb.cancelFlag && streamCb.cancelFlag->load()) return rResp;
+        if (rResp.httpStatus == 400 || rResp.httpStatus == 404 || rResp.httpStatus == 405 || rResp.httpStatus == 422) {
+            LlmChatResponse rChat = callChatCompletions(cfg, messages, tools, streamCb);
+            if (rChat.ok) return rChat;
+            rResp.error = QString("Responses API (%1) / Chat API (%2)").arg(rResp.error, rChat.error);
+        }
         return rResp;
     }
 
     LlmChatResponse rChat = callChatCompletions(cfg, messages, tools, streamCb);
     if (rChat.ok) return rChat;
+    if (streamCb.cancelFlag && streamCb.cancelFlag->load()) return rChat;
     if (rChat.httpStatus == 400 || rChat.httpStatus == 404 || rChat.httpStatus == 405 || rChat.httpStatus == 422) {
         LlmChatResponse rResp = callResponsesApi(cfg, messages, tools, streamCb);
         if (rResp.ok) return rResp;

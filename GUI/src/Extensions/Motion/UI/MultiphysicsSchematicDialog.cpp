@@ -4,6 +4,12 @@
 #include "UiPalette.h"
 
 #include <QAbstractButton>
+#include <QApplication>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFont>
 #include <QFontMetrics>
@@ -14,15 +20,23 @@
 #include <QGraphicsSceneHoverEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -129,37 +143,37 @@ QString formatTelemetryBadge(const RigidResult* res, const QString& col, int id,
     if (col == "hydraulicNodes") {
         const double p = sampleChannel(res, col, id, QStringLiteral("Pressure"), frameIdx, &ok1);
         const double q = sampleChannel(res, col, id, QStringLiteral("NetFlow"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 MPa | %2 L/m").arg(p, 0, 'f', 2).arg(ok2 ? q : 0.0, 0, 'f', 1);
+        if (ok1) return QStringLiteral("%1 MPa · %2 L/min").arg(p, 0, 'f', 2).arg(ok2 ? q : 0.0, 0, 'f', 1);
     } else if (col == "hydraulicComponents") {
         const double q = sampleChannel(res, col, id, QStringLiteral("Flow"), frameIdx, &ok1);
         const double gp = sampleChannel(res, col, id, QStringLiteral("GasPressure"), frameIdx, &ok2);
-        if (ok2) return QStringLiteral("%1 MPa | %2 L/m").arg(gp, 0, 'f', 2).arg(q, 0, 'f', 1);
+        if (ok2) return QStringLiteral("%1 MPa · %2 L/min").arg(gp, 0, 'f', 2).arg(q, 0, 'f', 1);
         const double dp = sampleChannel(res, col, id, QStringLiteral("DeltaPressure"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 L/m | Δ%2 MPa").arg(q, 0, 'f', 1).arg(dp, 0, 'f', 2);
+        if (ok1) return QStringLiteral("%1 L/min · Δ%2 MPa").arg(q, 0, 'f', 1).arg(dp, 0, 'f', 2);
     } else if (col == "hydraulicCylinders") {
         const double s = sampleChannel(res, col, id, QStringLiteral("Stroke"), frameIdx, &ok1);
         const double f = sampleChannel(res, col, id, QStringLiteral("Force"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 mm | %2 N").arg(s, 0, 'f', 1).arg(f, 0, 'f', 0);
+        if (ok1) return QStringLiteral("%1 mm · %2 N").arg(s, 0, 'f', 1).arg(f, 0, 'f', 0);
     } else if (col == "hydraulicMotors") {
         const double n = sampleChannel(res, col, id, QStringLiteral("Speed"), frameIdx, &ok1);
         const double t = sampleChannel(res, col, id, QStringLiteral("Torque"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 rpm | %2 N·m").arg(n, 0, 'f', 1).arg(t * 1e-3, 0, 'f', 1);
+        if (ok1) return QStringLiteral("%1 rpm · %2 N·m").arg(n, 0, 'f', 1).arg(t * 1e-3, 0, 'f', 1);
     } else if (col == "powerSupplies") {
         const double v = sampleChannel(res, col, id, QStringLiteral("BusVoltage"), frameIdx, &ok1);
         const double i = sampleChannel(res, col, id, QStringLiteral("SourceCurrent"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 V | %2 A").arg(v, 0, 'f', 1).arg(i, 0, 'f', 1);
+        if (ok1) return QStringLiteral("%1 V · %2 A").arg(v, 0, 'f', 1).arg(i, 0, 'f', 1);
     } else if (col == "inverters") {
         const double v = sampleChannel(res, col, id, QStringLiteral("OutputVoltage"), frameIdx, &ok1);
         const double i = sampleChannel(res, col, id, QStringLiteral("PhaseCurrent"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 V | %2 A").arg(v, 0, 'f', 1).arg(i, 0, 'f', 1);
+        if (ok1) return QStringLiteral("%1 V · %2 A").arg(v, 0, 'f', 1).arg(i, 0, 'f', 1);
     } else if (col == "electricMotors") {
         const double n = sampleChannel(res, col, id, QStringLiteral("Speed"), frameIdx, &ok1);
         const double i = sampleChannel(res, col, id, QStringLiteral("Current"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 rpm | %2 A").arg(n, 0, 'f', 1).arg(i, 0, 'f', 1);
+        if (ok1) return QStringLiteral("%1 rpm · %2 A").arg(n, 0, 'f', 1).arg(i, 0, 'f', 1);
     } else if (col == "ehaActuators" || col == "emaActuators") {
         const double s = sampleChannel(res, col, id, QStringLiteral("Stroke"), frameIdx, &ok1);
         const double i = sampleChannel(res, col, id, QStringLiteral("Current"), frameIdx, &ok2);
-        if (ok1) return QStringLiteral("%1 mm | %2 A").arg(s, 0, 'f', 1).arg(i, 0, 'f', 1);
+        if (ok1) return QStringLiteral("%1 mm · %2 A").arg(s, 0, 'f', 1).arg(i, 0, 'f', 1);
     }
     return {};
 }
@@ -367,20 +381,572 @@ QPainterPath makeOrthogonalWirePath(const QPointF& p1, const QPointF& dir1,
     return buildRoundedOrthogonalPath(pts);
 }
 
+constexpr const char* kSchematicMimeType = "application/x-mxmotion-schem-item";
+
+QString extractSubType(const QString& col, const QJsonObject& row)
+{
+    if (col == "hydraulicNodes") return row.value("nodeType").toString("Chamber");
+    if (col == "hydraulicComponents") return row.value("componentType").toString("ReliefValve");
+    return {};
+}
+
+QString formatEntityBrief(const QString& col, const QJsonObject& row)
+{
+    const QString typeName = blockTypeTitle(col, row);
+    const QString name = row.value("name").toString().trimmed();
+    if (name.isEmpty()) return typeName;
+    if (name.startsWith(typeName) || name.contains(typeName)) return name;
+    return QStringLiteral("%1（%2）").arg(name, typeName);
+}
+
+void drawFilledArrow(QPainter* p, const QPointF& tip, const QPointF& dir, double len, double halfW, const QColor& color)
+{
+    const double norm = std::hypot(dir.x(), dir.y());
+    if (norm < 1e-6) return;
+    const QPointF u(dir.x() / norm, dir.y() / norm);
+    const QPointF n(-u.y(), u.x());
+    const QPointF base = tip - u * len;
+    QPolygonF poly;
+    poly << tip << (base + n * halfW) << (base - n * halfW);
+    p->save();
+    p->setPen(Qt::NoPen);
+    p->setBrush(color);
+    p->drawPolygon(poly);
+    p->restore();
+}
+
+void drawIsoSpring(QPainter* p, const QPointF& a, const QPointF& b, double amp, int halfWaves, const QPen& pen)
+{
+    const QPointF d = b - a;
+    const double len = std::hypot(d.x(), d.y());
+    if (len < 1e-3 || halfWaves < 2) return;
+    const QPointF u(d.x() / len, d.y() / len);
+    const QPointF n(-u.y(), u.x());
+    QPainterPath path(a);
+    for (int i = 0; i < halfWaves; ++i) {
+        const double t = (double(i) + 0.5) / double(halfWaves);
+        const double sign = (i % 2 == 0) ? 1.0 : -1.0;
+        path.lineTo(a + u * (t * len) + n * (sign * amp));
+    }
+    path.lineTo(b);
+    p->save();
+    p->setPen(pen);
+    p->setBrush(Qt::NoBrush);
+    p->drawPath(path);
+    p->restore();
+}
+
+// 绘制符合 ISO 1219-1 / IEC 60617 工程制图规范的矢量原理图符号（元件库图标、拖拽预览与画布图元共用）
+void drawEngineeringSchematicSymbol(QPainter* p, const QRectF& rect,
+                                    const QString& col, const QString& subType,
+                                    bool darkTheme)
+{
+    p->save();
+    p->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
+
+    const bool isAcc = (col == "hydraulicComponents" && subType == "Accumulator");
+    const double canonW = isAcc ? 48.0 : 80.0;
+    const double canonH = 44.0;
+    const double s = std::min(rect.width() / canonW, rect.height() / canonH);
+    p->translate(rect.center());
+    p->scale(s, s);
+
+    const double invSqrt = 1.0 / std::sqrt(std::max(0.45, s));
+    const double mainW = 1.55 * invSqrt;
+    const double subW = 1.18 * invSqrt;
+
+    const QColor ink = darkTheme ? QColor(226, 232, 240) : QColor(15, 23, 42);
+    const QColor subInk = darkTheme ? QColor(148, 163, 184) : QColor(71, 85, 105);
+    const QColor paper = darkTheme ? QColor(30, 41, 59) : QColor(255, 255, 255);
+    const QColor hydBlue = darkTheme ? QColor(56, 189, 248) : QColor(3, 105, 161);
+    const QColor hydRed = darkTheme ? QColor(248, 113, 113) : QColor(185, 28, 28);
+    const QColor elecTeal = darkTheme ? QColor(52, 211, 153) : QColor(15, 118, 110);
+
+    const QPen mainPen(ink, mainW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    const QPen subPen(subInk, subW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    QPen pilotRedPen(hydRed, subW, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin);
+    pilotRedPen.setDashPattern({3.0, 2.4});
+    QPen pilotBluePen(hydBlue, subW, Qt::DashLine, Qt::RoundCap, Qt::RoundJoin);
+    pilotBluePen.setDashPattern({3.0, 2.4});
+
+    p->setPen(mainPen);
+    p->setBrush(Qt::NoBrush);
+
+    if (col == "hydraulicNodes") {
+        if (subType == "Tank") {
+            // ISO 1219 敞口油箱符号：U 形槽 + 液位线 + 液下回油管
+            p->fillRect(QRectF(-20.0, 1.0, 40.0, 13.0),
+                        darkTheme ? QColor(56, 189, 248, 46) : QColor(37, 99, 235, 30));
+            p->setPen(QPen(hydBlue, subW));
+            p->drawLine(QPointF(-20.0, 1.0), QPointF(20.0, 1.0));
+            QPolygonF tri;
+            tri << QPointF(10.0, -4.0) << QPointF(15.0, -4.0) << QPointF(12.5, 0.6);
+            p->drawPolygon(tri);
+            p->setPen(mainPen);
+            QPainterPath uTank;
+            uTank.moveTo(-21.0, -10.0);
+            uTank.lineTo(-21.0, 14.0);
+            uTank.lineTo(21.0, 14.0);
+            uTank.lineTo(21.0, -10.0);
+            p->drawPath(uTank);
+            p->drawLine(QPointF(0.0, -18.0), QPointF(0.0, 8.0));
+        } else if (subType == "PressureSource") {
+            // ISO 恒压/定压油源符号
+            p->drawLine(QPointF(-28.0, 0.0), QPointF(-13.5, 0.0));
+            p->drawLine(QPointF(13.5, 0.0), QPointF(28.0, 0.0));
+            p->setBrush(paper);
+            p->drawEllipse(QPointF(0.0, 0.0), 13.5, 13.5);
+            drawFilledArrow(p, QPointF(9.5, 0.0), QPointF(1.0, 0.0), 13.5, 6.2, hydRed);
+        } else {
+            // 液压容腔 / 汇流压力节点符号
+            p->setPen(subPen);
+            p->drawLine(QPointF(-30.0, 0.0), QPointF(30.0, 0.0));
+            p->drawLine(QPointF(0.0, -15.0), QPointF(0.0, 15.0));
+            p->setPen(QPen(hydBlue, mainW));
+            p->setBrush(paper);
+            p->drawRoundedRect(QRectF(-15.0, -8.5, 30.0, 17.0), 5.0, 5.0);
+            p->setPen(Qt::NoPen);
+            p->setBrush(hydBlue);
+            p->drawEllipse(QPointF(0.0, 0.0), 3.6, 3.6);
+        }
+    } else if (col == "hydraulicComponents") {
+        if (subType == "Pump") {
+            // ISO 1219 定量液压泵：圆 + 向外实心三角 + 底部驱动轴双线
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-15.5, 0.0));
+            p->drawLine(QPointF(15.5, 0.0), QPointF(40.0, 0.0));
+            p->setPen(subPen);
+            p->drawLine(QPointF(-2.8, 15.0), QPointF(-2.8, 21.0));
+            p->drawLine(QPointF(2.8, 15.0), QPointF(2.8, 21.0));
+            p->setPen(mainPen);
+            p->setBrush(paper);
+            p->drawEllipse(QPointF(0.0, 0.0), 15.5, 15.5);
+            drawFilledArrow(p, QPointF(15.0, 0.0), QPointF(1.0, 0.0), 8.8, 5.2, hydRed);
+            p->setPen(QPen(subInk, subW));
+            p->setBrush(Qt::NoBrush);
+            p->drawArc(QRectF(-8.5, -8.5, 17.0, 17.0), 125 * 16, 110 * 16);
+        } else if (subType == "FlowSource") {
+            // ISO 流量源：圆 + 内部定流量椭圆计量环与流向箭头
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-15.5, 0.0));
+            p->drawLine(QPointF(15.5, 0.0), QPointF(40.0, 0.0));
+            p->setBrush(paper);
+            p->drawEllipse(QPointF(0.0, 0.0), 15.5, 15.5);
+            p->setPen(QPen(hydBlue, mainW));
+            p->drawLine(QPointF(-9.0, 0.0), QPointF(6.5, 0.0));
+            p->drawLine(QPointF(-9.0, -5.5), QPointF(-9.0, 5.5));
+            drawFilledArrow(p, QPointF(10.5, 0.0), QPointF(1.0, 0.0), 6.5, 3.8, hydBlue);
+        } else if (subType == "CheckValve") {
+            // ISO 1219 单向阀：90°锥形阀座 + 精密球芯 + 复位弹簧
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-13.0, 0.0));
+            p->drawLine(QPointF(17.0, 0.0), QPointF(40.0, 0.0));
+            QPainterPath seat;
+            seat.moveTo(-1.5, -11.0);
+            seat.lineTo(-13.0, 0.0);
+            seat.lineTo(-1.5, 11.0);
+            p->setPen(QPen(ink, mainW * 1.08, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p->drawPath(seat);
+            p->setPen(mainPen);
+            p->setBrush(paper);
+            p->drawEllipse(QPointF(-3.2, 0.0), 6.2, 6.2);
+            drawIsoSpring(p, QPointF(3.2, 0.0), QPointF(17.0, 0.0), 3.4, 5, subPen);
+            p->setPen(mainPen);
+            p->drawLine(QPointF(17.0, -6.5), QPointF(17.0, 6.5));
+        } else if (subType == "ReliefValve" || subType == "SequenceValve") {
+            // ISO 1219 溢流阀 / 顺序阀：常闭方框 + 偏置箭头 + 顶部调压弹簧 + 上游虚线先导感压路
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-13.0, 0.0));
+            p->drawLine(QPointF(13.0, 0.0), QPointF(40.0, 0.0));
+            p->setBrush(paper);
+            p->drawRect(QRectF(-13.0, -12.5, 26.0, 25.0));
+            // 常闭偏置通路箭头
+            p->setPen(QPen(ink, subW * 1.1));
+            p->drawLine(QPointF(-13.0, 0.0), QPointF(-7.5, 0.0));
+            p->drawLine(QPointF(-7.5, -3.2), QPointF(-7.5, 3.2));
+            p->drawLine(QPointF(-8.5, 6.5), QPointF(8.0, 0.8));
+            drawFilledArrow(p, QPointF(11.5, -0.3), QPointF(19.5, -6.8), 5.8, 2.8, ink);
+            // 顶部调压弹簧
+            drawIsoSpring(p, QPointF(0.0, -12.5), QPointF(0.0, -21.0), 3.4, 4, subPen);
+            if (subType == "SequenceValve") {
+                // 顺序阀弹簧腔外泄标识
+                p->setPen(subPen);
+                p->drawLine(QPointF(5.0, -15.5), QPointF(15.0, -15.5));
+                p->drawLine(QPointF(15.0, -15.5), QPointF(15.0, -19.5));
+            }
+            // 上游先导感压虚线
+            QPainterPath pilot;
+            pilot.moveTo(-24.0, 0.0);
+            pilot.lineTo(-24.0, 18.0);
+            pilot.lineTo(0.0, 18.0);
+            pilot.lineTo(0.0, 12.5);
+            p->setPen(pilotRedPen);
+            p->setBrush(Qt::NoBrush);
+            p->drawPath(pilot);
+        } else if (subType == "PressureReducingValve") {
+            // ISO 1219 减压阀：常开方框 + 贯通箭头 + 顶部弹簧 + 下游虚线反馈感压路
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-13.0, 0.0));
+            p->drawLine(QPointF(13.0, 0.0), QPointF(40.0, 0.0));
+            p->setBrush(paper);
+            p->drawRect(QRectF(-13.0, -12.5, 26.0, 25.0));
+            p->drawLine(QPointF(-12.0, 0.0), QPointF(7.5, 0.0));
+            drawFilledArrow(p, QPointF(11.8, 0.0), QPointF(1.0, 0.0), 6.0, 2.9, hydBlue);
+            drawIsoSpring(p, QPointF(0.0, -12.5), QPointF(0.0, -21.0), 3.4, 4, subPen);
+            QPainterPath pilot;
+            pilot.moveTo(24.0, 0.0);
+            pilot.lineTo(24.0, 18.0);
+            pilot.lineTo(0.0, 18.0);
+            pilot.lineTo(0.0, 12.5);
+            p->setPen(pilotBluePen);
+            p->setBrush(Qt::NoBrush);
+            p->drawPath(pilot);
+        } else if (subType == "ThrottleValve") {
+            // ISO 1219 可调式节流阀：贯通管道 + 对称双弧缩口 + 斜向调节箭头
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(40.0, 0.0));
+            p->setPen(QPen(ink, mainW * 1.1));
+            p->drawArc(QRectF(-15.0, -18.5, 30.0, 14.5), 205 * 16, 130 * 16);
+            p->drawArc(QRectF(-15.0, 4.0, 30.0, 14.5), 25 * 16, 130 * 16);
+            p->setPen(QPen(hydBlue, subW));
+            p->drawLine(QPointF(-10.0, 13.5), QPointF(9.0, -11.5));
+            drawFilledArrow(p, QPointF(11.5, -14.8), QPointF(19.0, -25.0), 5.6, 2.6, hydBlue);
+        } else if (subType == "DirectionalValve" || subType == "ServoValve") {
+            // ISO 1219 四通三位换向阀 / 电液比例伺服阀
+            constexpr double boxTop = -12.0;
+            constexpr double boxH = 24.0;
+            constexpr double portY = 12.0;
+            p->drawLine(QPointF(-40.0, -portY), QPointF(-27.0, -portY));
+            p->drawLine(QPointF(-40.0, portY), QPointF(-27.0, portY));
+            p->drawLine(QPointF(27.0, -portY), QPointF(40.0, -portY));
+            p->drawLine(QPointF(27.0, portY), QPointF(40.0, portY));
+
+            p->setBrush(paper);
+            p->drawRect(QRectF(-27.0, boxTop, 54.0, boxH));
+            p->drawLine(QPointF(-9.0, boxTop), QPointF(-9.0, boxTop + boxH));
+            p->drawLine(QPointF(9.0, boxTop), QPointF(9.0, boxTop + boxH));
+
+            // 左位：平行直通
+            p->setPen(QPen(ink, subW));
+            p->drawLine(QPointF(-25.0, -6.0), QPointF(-13.0, -6.0));
+            drawFilledArrow(p, QPointF(-10.5, -6.0), QPointF(1.0, 0.0), 4.4, 2.1, ink);
+            p->drawLine(QPointF(-11.0, 6.0), QPointF(-23.0, 6.0));
+            drawFilledArrow(p, QPointF(-25.5, 6.0), QPointF(-1.0, 0.0), 4.4, 2.1, ink);
+
+            // 中位：四口封闭 T 止挡
+            for (double sy : {-1.0, 1.0}) {
+                const double edgeY = sy * (boxH * 0.5);
+                const double innerY = sy * (boxH * 0.5 - 4.2);
+                for (double sx : {-4.0, 4.0}) {
+                    p->drawLine(QPointF(sx, edgeY), QPointF(sx, innerY));
+                    p->drawLine(QPointF(sx - 2.3, innerY), QPointF(sx + 2.3, innerY));
+                }
+            }
+
+            // 右位：交叉换向
+            p->drawLine(QPointF(11.0, -6.5), QPointF(23.2, 5.2));
+            drawFilledArrow(p, QPointF(25.2, 7.2), QPointF(1.0, 0.95), 4.4, 2.1, ink);
+            p->drawLine(QPointF(11.0, 6.5), QPointF(23.2, -5.2));
+            drawFilledArrow(p, QPointF(25.2, -7.2), QPointF(1.0, -0.95), 4.4, 2.1, ink);
+
+            // 左端电磁铁/力矩马达与右端对中弹簧
+            p->setPen(QPen(hydBlue, subW));
+            p->setBrush(paper);
+            p->drawRect(QRectF(-36.5, -5.0, 9.5, 10.0));
+            p->drawLine(QPointF(-35.5, 4.2), QPointF(-28.0, -4.2));
+            drawIsoSpring(p, QPointF(27.0, 0.0), QPointF(36.0, 0.0), 2.8, 4, subPen);
+
+            if (subType == "ServoValve") {
+                // ISO 比例/伺服阀连续移动上下双平行线
+                p->setPen(QPen(hydBlue, subW * 1.15));
+                p->drawLine(QPointF(-25.5, -15.4), QPointF(25.5, -15.4));
+                p->drawLine(QPointF(-25.5, 15.4), QPointF(25.5, 15.4));
+            }
+        } else if (subType == "Accumulator") {
+            // ISO 1219 气囊/隔膜式蓄能器：立式胶囊压力容器 + 气液分隔线 + 充气三角 + 下接油管
+            p->drawLine(QPointF(0.0, 13.0), QPointF(0.0, 22.0));
+            p->setBrush(paper);
+            p->drawRoundedRect(QRectF(-11.5, -19.0, 23.0, 32.0), 11.5, 11.5);
+            p->setPen(subPen);
+            p->drawLine(QPointF(-11.2, -2.5), QPointF(11.2, -2.5));
+            p->setPen(QPen(hydBlue, subW));
+            QPolygonF gasTri;
+            gasTri << QPointF(-5.2, -11.5) << QPointF(5.2, -11.5) << QPointF(0.0, -4.8);
+            p->drawPolygon(gasTri);
+        } else if (subType == "Filter") {
+            // ISO 1219 过滤器：旋转菱形壳体 + 纵向虚线滤网
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-15.5, 0.0));
+            p->drawLine(QPointF(15.5, 0.0), QPointF(40.0, 0.0));
+            QPolygonF diamond;
+            diamond << QPointF(-15.5, 0.0) << QPointF(0.0, -15.5) << QPointF(15.5, 0.0) << QPointF(0.0, 15.5);
+            p->setBrush(paper);
+            p->drawPolygon(diamond);
+            QPen meshPen(hydBlue, subW, Qt::DashLine);
+            meshPen.setDashPattern({2.6, 2.2});
+            p->setPen(meshPen);
+            p->drawLine(QPointF(0.0, -14.0), QPointF(0.0, 14.0));
+        } else if (subType == "Pipe") {
+            // 液压管路：带两端法兰凸缘的双壁管段 + 中心流道点划线
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-22.0, 0.0));
+            p->drawLine(QPointF(22.0, 0.0), QPointF(40.0, 0.0));
+            p->setBrush(paper);
+            p->drawRect(QRectF(-22.0, -5.0, 44.0, 10.0));
+            p->drawLine(QPointF(-22.0, -8.5), QPointF(-22.0, 8.5));
+            p->drawLine(QPointF(22.0, -8.5), QPointF(22.0, 8.5));
+            p->setPen(pilotBluePen);
+            p->drawLine(QPointF(-18.0, 0.0), QPointF(18.0, 0.0));
+        } else {
+            // 端口连接：快换插头/插座耦合器符号
+            p->drawLine(QPointF(-40.0, 0.0), QPointF(-4.5, 0.0));
+            p->drawLine(QPointF(4.5, 0.0), QPointF(40.0, 0.0));
+            QPainterPath socket;
+            socket.moveTo(-10.5, -7.5);
+            socket.lineTo(-3.5, 0.0);
+            socket.lineTo(-10.5, 7.5);
+            p->drawPath(socket);
+            p->setPen(QPen(hydBlue, mainW));
+            p->drawLine(QPointF(4.5, -7.0), QPointF(4.5, 7.0));
+            drawFilledArrow(p, QPointF(2.5, 0.0), QPointF(-1.0, 0.0), 5.5, 3.0, hydBlue);
+            p->setPen(pilotBluePen);
+            p->setBrush(Qt::NoBrush);
+            p->drawEllipse(QPointF(0.0, 0.0), 12.5, 12.5);
+        }
+    } else if (col == "hydraulicCylinders") {
+        // ISO 1219 双作用单杆液压缸：缸筒 + 活塞 + 右伸活塞杆 + A(无杆腔)/B(有杆腔)引线
+        p->setPen(subPen);
+        p->drawLine(QPointF(-40.0, -12.0), QPointF(-21.0, -12.0));
+        p->drawLine(QPointF(-21.0, -12.0), QPointF(-21.0, -9.5));
+        QPainterPath portB;
+        portB.moveTo(-40.0, 12.0);
+        portB.lineTo(11.0, 12.0);
+        portB.lineTo(11.0, 9.5);
+        p->drawPath(portB);
+
+        p->setPen(mainPen);
+        p->setBrush(paper);
+        p->drawRect(QRectF(-26.0, -9.5, 43.0, 19.0));
+        p->fillRect(QRectF(-8.0, -9.0, 4.8, 18.0), hydBlue);
+        p->drawRect(QRectF(-3.2, -2.4, 34.0, 4.8));
+        p->drawEllipse(QPointF(33.8, 0.0), 3.0, 3.0);
+    } else if (col == "hydraulicMotors") {
+        // ISO 1219 双向定量液压马达：圆 + 上下向内实心三角 + 右侧输出轴双线
+        p->setPen(subPen);
+        p->drawLine(QPointF(-40.0, -12.0), QPointF(-9.8, -12.0));
+        p->drawLine(QPointF(-40.0, 12.0), QPointF(-9.8, 12.0));
+        p->drawLine(QPointF(15.2, -2.8), QPointF(31.0, -2.8));
+        p->drawLine(QPointF(15.2, 2.8), QPointF(31.0, 2.8));
+
+        p->setPen(mainPen);
+        p->setBrush(paper);
+        p->drawEllipse(QPointF(0.0, 0.0), 15.5, 15.5);
+        drawFilledArrow(p, QPointF(0.0, -6.5), QPointF(0.0, 1.0), 8.2, 4.6, hydBlue);
+        drawFilledArrow(p, QPointF(0.0, 6.5), QPointF(0.0, -1.0), 8.2, 4.6, hydBlue);
+    } else if (col == "powerSupplies") {
+        // IEC 60617 直流母线电源：圆源 + 标准直流（实线/虚线）标识 + 极性标记
+        p->drawLine(QPointF(14.5, 0.0), QPointF(40.0, 0.0));
+        p->setBrush(paper);
+        p->drawEllipse(QPointF(-1.0, 0.0), 15.5, 15.5);
+        p->setPen(QPen(elecTeal, mainW * 1.05));
+        p->drawLine(QPointF(-9.5, -3.2), QPointF(7.5, -3.2));
+        p->drawLine(QPointF(-9.5, 3.2), QPointF(-5.2, 3.2));
+        p->drawLine(QPointF(-3.0, 3.2), QPointF(1.2, 3.2));
+        p->drawLine(QPointF(3.4, 3.2), QPointF(7.5, 3.2));
+        p->setPen(subPen);
+        p->drawLine(QPointF(21.0, -6.5), QPointF(27.0, -6.5));
+        p->drawLine(QPointF(24.0, -9.5), QPointF(24.0, -3.5));
+    } else if (col == "inverters") {
+        // IEC 60617 DC/AC 伺服逆变器：方框对角分割 + 左上直流符号 + 右下交流正弦波
+        p->drawLine(QPointF(-40.0, 0.0), QPointF(-14.5, 0.0));
+        p->drawLine(QPointF(14.5, 0.0), QPointF(40.0, 0.0));
+        p->setBrush(paper);
+        p->drawRect(QRectF(-14.5, -14.5, 29.0, 29.0));
+        p->setPen(subPen);
+        p->drawLine(QPointF(-14.5, 14.5), QPointF(14.5, -14.5));
+        p->setPen(QPen(elecTeal, mainW));
+        p->drawLine(QPointF(-11.0, -8.2), QPointF(-2.0, -8.2));
+        p->drawLine(QPointF(-11.0, -4.4), QPointF(-7.5, -4.4));
+        p->drawLine(QPointF(-5.5, -4.4), QPointF(-2.0, -4.4));
+        QPainterPath sine;
+        sine.moveTo(0.5, 7.2);
+        sine.cubicTo(3.2, 1.8, 5.2, 1.8, 6.5, 7.2);
+        sine.cubicTo(7.8, 12.6, 9.8, 12.6, 12.2, 7.2);
+        p->drawPath(sine);
+    } else if (col == "electricMotors") {
+        // IEC 60617 三相永磁同步/伺服电机：三相斜杠引线 + M/~ 圆 + 输出轴
+        p->drawLine(QPointF(-40.0, 0.0), QPointF(-15.5, 0.0));
+        p->setPen(subPen);
+        for (double sx : {-30.0, -26.5, -23.0})
+            p->drawLine(QPointF(sx - 1.6, 3.6), QPointF(sx + 1.6, -3.6));
+        p->drawLine(QPointF(15.5, -2.5), QPointF(30.0, -2.5));
+        p->drawLine(QPointF(15.5, 2.5), QPointF(30.0, 2.5));
+
+        p->setPen(mainPen);
+        p->setBrush(paper);
+        p->drawEllipse(QPointF(0.0, 0.0), 15.5, 15.5);
+
+        QPainterPath mGlyph;
+        mGlyph.moveTo(-5.8, 2.5);
+        mGlyph.lineTo(-5.8, -7.8);
+        mGlyph.lineTo(0.0, -1.2);
+        mGlyph.lineTo(5.8, -7.8);
+        mGlyph.lineTo(5.8, 2.5);
+        p->setPen(QPen(elecTeal, mainW * 1.08, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p->setBrush(Qt::NoBrush);
+        p->drawPath(mGlyph);
+
+        QPainterPath sine;
+        sine.moveTo(-4.8, 8.2);
+        sine.cubicTo(-2.4, 4.2, -0.8, 4.2, 0.0, 8.2);
+        sine.cubicTo(0.8, 12.2, 2.4, 12.2, 4.8, 8.2);
+        p->setPen(QPen(elecTeal, subW));
+        p->drawPath(sine);
+    } else if (col == "ehaActuators") {
+        // 电液集成作动器 EHA：电机 M + 耦合微泵 + 集成作动筒
+        p->drawLine(QPointF(-40.0, 0.0), QPointF(-30.0, 0.0));
+        p->setPen(QPen(elecTeal, mainW));
+        p->setBrush(paper);
+        p->drawEllipse(QPointF(-21.0, 0.0), 9.0, 9.0);
+        QPainterPath mMini;
+        mMini.moveTo(-24.5, 3.0);
+        mMini.lineTo(-24.5, -3.5);
+        mMini.lineTo(-21.0, 0.6);
+        mMini.lineTo(-17.5, -3.5);
+        mMini.lineTo(-17.5, 3.0);
+        p->setBrush(Qt::NoBrush);
+        p->drawPath(mMini);
+
+        p->setPen(subPen);
+        p->drawLine(QPointF(-12.0, 0.0), QPointF(-7.5, 0.0));
+        p->setPen(mainPen);
+        p->setBrush(paper);
+        p->drawEllipse(QPointF(-1.0, 0.0), 6.5, 6.5);
+        drawFilledArrow(p, QPointF(4.8, 0.0), QPointF(1.0, 0.0), 4.6, 2.5, hydRed);
+        p->drawLine(QPointF(5.5, 0.0), QPointF(9.5, 0.0));
+        p->drawRect(QRectF(9.5, -7.5, 17.5, 15.0));
+        p->fillRect(QRectF(16.0, -7.0, 3.5, 14.0), hydBlue);
+        p->drawRect(QRectF(19.5, -1.8, 14.5, 3.6));
+    } else if (col == "emaActuators") {
+        // 机电集成作动器 EMA：电机 M + 滚珠丝杠斜纹传动套筒 + 推杆
+        p->drawLine(QPointF(-40.0, 0.0), QPointF(-29.0, 0.0));
+        p->setPen(QPen(elecTeal, mainW));
+        p->setBrush(paper);
+        p->drawEllipse(QPointF(-19.5, 0.0), 9.5, 9.5);
+        QPainterPath mMini;
+        mMini.moveTo(-23.2, 3.2);
+        mMini.lineTo(-23.2, -3.6);
+        mMini.lineTo(-19.5, 0.6);
+        mMini.lineTo(-15.8, -3.6);
+        mMini.lineTo(-15.8, 3.2);
+        p->setBrush(Qt::NoBrush);
+        p->drawPath(mMini);
+
+        p->setPen(mainPen);
+        p->drawLine(QPointF(-10.0, 0.0), QPointF(-5.5, 0.0));
+        p->setBrush(paper);
+        p->drawRect(QRectF(-5.5, -7.5, 23.5, 15.0));
+        p->setPen(subPen);
+        for (double sx : {-1.5, 3.5, 8.5, 13.5})
+            p->drawLine(QPointF(sx - 2.0, 6.0), QPointF(sx + 2.0, -6.0));
+        p->setPen(mainPen);
+        p->drawRect(QRectF(18.0, -2.0, 15.0, 4.0));
+        p->drawEllipse(QPointF(35.2, 0.0), 2.4, 2.4);
+    }
+
+    p->restore();
+}
+
+enum class ToolbarGlyph {
+    WireMode,
+    CircuitCheck,
+    AutoLayout,
+    FitView,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    ExportPng
+};
+
+QIcon makeToolbarVectorIcon(ToolbarGlyph glyph, const QColor& strokeColor)
+{
+    QPixmap pm(30, 30);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    const QPen pen(strokeColor, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(pen);
+    p.setBrush(Qt::NoBrush);
+
+    const auto drawPoly = [&](std::initializer_list<QPointF> pts) {
+        QPolygonF poly;
+        for (const QPointF& pt : pts) poly << pt;
+        p.drawPolyline(poly);
+    };
+
+    switch (glyph) {
+    case ToolbarGlyph::WireMode:
+        p.drawEllipse(QPointF(3.5, 10.5), 2.0, 2.0);
+        p.drawEllipse(QPointF(11.5, 4.5), 2.0, 2.0);
+        drawPoly({QPointF(5.5, 10.5), QPointF(8.0, 10.5), QPointF(8.0, 4.5), QPointF(9.5, 4.5)});
+        break;
+    case ToolbarGlyph::CircuitCheck:
+        p.drawRoundedRect(QRectF(2.2, 2.2, 10.6, 10.6), 2.5, 2.5);
+        drawPoly({QPointF(4.8, 7.6), QPointF(6.8, 9.7), QPointF(10.5, 5.4)});
+        break;
+    case ToolbarGlyph::AutoLayout:
+        p.drawRect(QRectF(2.0, 2.5, 4.2, 3.8));
+        p.drawRect(QRectF(8.8, 2.5, 4.2, 3.8));
+        p.drawRect(QRectF(8.8, 8.7, 4.2, 3.8));
+        p.drawLine(QPointF(6.2, 4.4), QPointF(8.8, 4.4));
+        drawPoly({QPointF(4.1, 6.3), QPointF(4.1, 10.6), QPointF(8.8, 10.6)});
+        break;
+    case ToolbarGlyph::FitView:
+        drawPoly({QPointF(2.5, 5.5), QPointF(2.5, 2.5), QPointF(5.5, 2.5)});
+        drawPoly({QPointF(9.5, 2.5), QPointF(12.5, 2.5), QPointF(12.5, 5.5)});
+        drawPoly({QPointF(2.5, 9.5), QPointF(2.5, 12.5), QPointF(5.5, 12.5)});
+        drawPoly({QPointF(9.5, 12.5), QPointF(12.5, 12.5), QPointF(12.5, 9.5)});
+        break;
+    case ToolbarGlyph::ZoomIn:
+        p.drawEllipse(QPointF(6.6, 6.6), 4.3, 4.3);
+        p.drawLine(QPointF(9.8, 9.8), QPointF(12.8, 12.8));
+        p.drawLine(QPointF(4.6, 6.6), QPointF(8.6, 6.6));
+        p.drawLine(QPointF(6.6, 4.6), QPointF(6.6, 8.6));
+        break;
+    case ToolbarGlyph::ZoomOut:
+        p.drawEllipse(QPointF(6.6, 6.6), 4.3, 4.3);
+        p.drawLine(QPointF(9.8, 9.8), QPointF(12.8, 12.8));
+        p.drawLine(QPointF(4.6, 6.6), QPointF(8.6, 6.6));
+        break;
+    case ToolbarGlyph::ResetZoom:
+        p.drawRoundedRect(QRectF(2.0, 3.0, 11.0, 9.0), 1.8, 1.8);
+        p.drawLine(QPointF(5.2, 5.6), QPointF(5.2, 9.4));
+        p.drawEllipse(QPointF(7.5, 6.5), 0.45, 0.45);
+        p.drawEllipse(QPointF(7.5, 8.6), 0.45, 0.45);
+        p.drawLine(QPointF(9.8, 5.6), QPointF(9.8, 9.4));
+        break;
+    case ToolbarGlyph::ExportPng:
+        drawPoly({QPointF(3.0, 9.6), QPointF(3.0, 12.2), QPointF(12.0, 12.2), QPointF(12.0, 9.6)});
+        p.drawLine(QPointF(7.5, 2.6), QPointF(7.5, 9.2));
+        drawPoly({QPointF(5.0, 6.8), QPointF(7.5, 9.4), QPointF(10.0, 6.8)});
+        break;
+    }
+    return QIcon(pm);
+}
+
 class SchematicView final : public QGraphicsView {
 public:
     std::function<void(const QPointF& scenePos)> onSceneMouseMove;
     std::function<bool()> onRightClickCancel;
+    std::function<QPointF(const QString& col, const QString& subType, const QPointF& rawScenePos)> onPreviewDropSpot;
+    std::function<void(const QString& col, const QString& subType, const QPointF& rawScenePos)> onItemDropped;
 
     explicit SchematicView(QGraphicsScene* scene, QWidget* parent = nullptr) : QGraphicsView(scene, parent) {
         setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
         setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
         setDragMode(QGraphicsView::ScrollHandDrag);
         setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         setMouseTracking(true);
         viewport()->setMouseTracking(true);
+        setAcceptDrops(true);
+        viewport()->setAcceptDrops(true);
         const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
-        setBackgroundBrush(dark ? MxFunctions::UiPalette::workspace() : QColor(246, 248, 251));
+        setBackgroundBrush(dark ? MxFunctions::UiPalette::workspace() : QColor(250, 251, 253));
     }
 protected:
     void mouseMoveEvent(QMouseEvent* event) override {
@@ -402,19 +968,131 @@ protected:
         }
         event->accept();
     }
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QLatin1String(kSchematicMimeType))) {
+            updateDropPreview(event->mimeData(), event->pos());
+            event->acceptProposedAction();
+            return;
+        }
+        QGraphicsView::dragEnterEvent(event);
+    }
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QLatin1String(kSchematicMimeType))) {
+            updateDropPreview(event->mimeData(), event->pos());
+            event->acceptProposedAction();
+            return;
+        }
+        QGraphicsView::dragMoveEvent(event);
+    }
+    void dragLeaveEvent(QDragLeaveEvent* event) override {
+        if (m_dropPreviewActive) {
+            m_dropPreviewActive = false;
+            viewport()->update();
+        }
+        QGraphicsView::dragLeaveEvent(event);
+    }
+    void dropEvent(QDropEvent* event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QLatin1String(kSchematicMimeType))) {
+            const QJsonObject payload = QJsonDocument::fromJson(
+                event->mimeData()->data(QLatin1String(kSchematicMimeType))).object();
+            const QString col = payload.value("col").toString();
+            const QString subType = payload.value("subType").toString();
+            m_dropPreviewActive = false;
+            viewport()->update();
+            if (!col.isEmpty() && onItemDropped) {
+                onItemDropped(col, subType, mapToScene(event->pos()));
+                event->acceptProposedAction();
+                return;
+            }
+        }
+        QGraphicsView::dropEvent(event);
+    }
     void drawBackground(QPainter* painter, const QRectF& rect) override {
         QGraphicsView::drawBackground(painter, rect);
         painter->save();
         const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
-        QPen minorPen(dark ? MxFunctions::UiPalette::border().darker(120) : QColor(232, 236, 242), 1.0);
-        painter->setPen(minorPen);
+        const QPen minorPen(dark ? MxFunctions::UiPalette::border().darker(135) : QColor(238, 242, 246), 1.0);
+        const QPen majorPen(dark ? MxFunctions::UiPalette::border().darker(115) : QColor(225, 231, 239), 1.0);
         const double step = 24.0;
-        const double left = std::floor(rect.left() / step) * step;
-        const double top = std::floor(rect.top() / step) * step;
-        for (double x = left; x < rect.right(); x += step) painter->drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
-        for (double y = top; y < rect.bottom(); y += step) painter->drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
+        const int ix0 = int(std::floor(rect.left() / step));
+        const int ix1 = int(std::ceil(rect.right() / step));
+        const int iy0 = int(std::floor(rect.top() / step));
+        const int iy1 = int(std::ceil(rect.bottom() / step));
+
+        painter->setPen(minorPen);
+        for (int ix = ix0; ix <= ix1; ++ix) {
+            if (ix % 4 == 0) continue;
+            const double x = ix * step;
+            painter->drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
+        }
+        for (int iy = iy0; iy <= iy1; ++iy) {
+            if (iy % 4 == 0) continue;
+            const double y = iy * step;
+            painter->drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
+        }
+
+        painter->setPen(majorPen);
+        for (int ix = ix0; ix <= ix1; ++ix) {
+            if (ix % 4 != 0) continue;
+            const double x = ix * step;
+            painter->drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
+        }
+        for (int iy = iy0; iy <= iy1; ++iy) {
+            if (iy % 4 != 0) continue;
+            const double y = iy * step;
+            painter->drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
+        }
         painter->restore();
     }
+    void drawForeground(QPainter* painter, const QRectF& rect) override {
+        QGraphicsView::drawForeground(painter, rect);
+        if (!m_dropPreviewActive) return;
+        painter->save();
+        painter->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
+        const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
+        const bool isNode = (m_dropCol == "hydraulicNodes");
+        const QRectF box = (isNode ? QRectF(-72, -25, 144, 50) : QRectF(-96, -38, 192, 76)).translated(m_dropScenePos);
+        QPen dashPen(MxFunctions::UiPalette::primary(), 1.5, Qt::DashLine);
+        dashPen.setDashPattern({4.0, 3.0});
+        painter->setPen(dashPen);
+        painter->setBrush(dark ? QColor(30, 58, 95, 130) : QColor(239, 246, 255, 205));
+        painter->drawRoundedRect(box, 4.0, 4.0);
+
+        const bool isAcc = (m_dropCol == "hydraulicComponents" && m_dropSubType == "Accumulator");
+        const QRectF symRect = isNode ? QRectF(-34, -22, 68, 24).translated(m_dropScenePos)
+                             : isAcc  ? QRectF(-24, -17, 48, 44).translated(m_dropScenePos)
+                                      : QRectF(-40, -30, 80, 44).translated(m_dropScenePos);
+        drawEngineeringSchematicSymbol(painter, symRect, m_dropCol, m_dropSubType, dark);
+
+        painter->setFont(makeSchematicFont(MxFunctions::UiMetrics::helperFontSize(), false));
+        painter->setPen(MxFunctions::UiPalette::primary());
+        const QRectF lblRect = isNode ? QRectF(-66, 4, 132, 18).translated(m_dropScenePos)
+                             : isAcc  ? QRectF(-86, -34, 172, 16).translated(m_dropScenePos)
+                                      : QRectF(-88, 16, 176, 18).translated(m_dropScenePos);
+        painter->drawText(lblRect, Qt::AlignCenter, m_dropLabel);
+        painter->restore();
+    }
+
+private:
+    void updateDropPreview(const QMimeData* mime, const QPoint& viewPos) {
+        const QJsonObject payload = QJsonDocument::fromJson(
+            mime->data(QLatin1String(kSchematicMimeType))).object();
+        m_dropCol = payload.value("col").toString();
+        m_dropSubType = payload.value("subType").toString();
+        m_dropLabel = payload.value("label").toString();
+        const QPointF rawScene = mapToScene(viewPos);
+        m_dropScenePos = onPreviewDropSpot
+            ? onPreviewDropSpot(m_dropCol, m_dropSubType, rawScene)
+            : QPointF(std::round(rawScene.x() / 24.0) * 24.0, std::round(rawScene.y() / 24.0) * 24.0);
+        m_dropPreviewActive = !m_dropCol.isEmpty();
+        viewport()->update();
+    }
+
+    bool m_dropPreviewActive = false;
+    QString m_dropCol;
+    QString m_dropSubType;
+    QString m_dropLabel;
+    QPointF m_dropScenePos;
 };
 
 class SchematicBlockItem final : public QGraphicsObject {
@@ -519,55 +1197,55 @@ public:
 
         if (key.collection == "hydraulicNodes") {
             const QString nt = row.value("nodeType").toString("Chamber");
-            accentColor = nt == "Tank" ? QColor(43, 123, 186) : nt == "PressureSource" ? QColor(210, 68, 68) : QColor(28, 138, 168);
+            accentColor = nt == "Tank" ? QColor(37, 99, 168) : nt == "PressureSource" ? QColor(185, 28, 28) : QColor(3, 105, 161);
             PinSpec p{"node", nt == "Tank" ? QStringLiteral("T") : QStringLiteral("P"), QPointF(0, 0), true};
             pins.push_back(p);
         } else if (key.collection == "hydraulicComponents") {
-            accentColor = QColor(34, 118, 178);
+            accentColor = QColor(3, 105, 161);
             const QString ct = row.value("componentType").toString();
             if (ct == "Pump") {
-                pins.push_back({"suctionNodeId", QStringLiteral("吸"), QPointF(-96, 4)});
-                pins.push_back({"deliveryNodeId", QStringLiteral("压"), QPointF(96, 4)});
+                pins.push_back({"suctionNodeId", QStringLiteral("吸"), QPointF(-96, -8)});
+                pins.push_back({"deliveryNodeId", QStringLiteral("压"), QPointF(96, -8)});
             } else if (ct == "DirectionalValve" || ct == "ServoValve") {
-                pins.push_back({"portPNodeId", QStringLiteral("P"), QPointF(-96, -11)});
-                pins.push_back({"portTNodeId", QStringLiteral("T"), QPointF(-96, 18)});
-                pins.push_back({"portANodeId", QStringLiteral("A"), QPointF(96, -11)});
-                pins.push_back({"portBNodeId", QStringLiteral("B"), QPointF(96, 18)});
+                pins.push_back({"portPNodeId", QStringLiteral("P"), QPointF(-96, -20)});
+                pins.push_back({"portTNodeId", QStringLiteral("T"), QPointF(-96, 4)});
+                pins.push_back({"portANodeId", QStringLiteral("A"), QPointF(96, -20)});
+                pins.push_back({"portBNodeId", QStringLiteral("B"), QPointF(96, 4)});
             } else if (ct == "Accumulator") {
                 pins.push_back({"targetNodeId", QStringLiteral("口"), QPointF(0, 38)});
             } else if (ct == "PortConnection") {
-                accentColor = QColor(210, 118, 32);
+                accentColor = QColor(180, 83, 9);
                 const QString actPort = row.value("actuatorPort").toString("A") == "B"
                     ? QStringLiteral("油口B") : QStringLiteral("油口A");
-                pins.push_back({"targetNodeId", QStringLiteral("节点"), QPointF(-96, 0)});
-                PinSpec pAct{"actuatorEndpoint", actPort, QPointF(96, 0)};
+                pins.push_back({"targetNodeId", QStringLiteral("节点"), QPointF(-96, -14)});
+                PinSpec pAct{"actuatorEndpoint", actPort, QPointF(96, -14)};
                 pAct.isPortConnActuatorEnd = true;
                 pins.push_back(pAct);
                 extraHint = formatPortConnDetail(doc, row);
             } else {
-                pins.push_back({"inletNodeId", QStringLiteral("入"), QPointF(-96, 4)});
-                pins.push_back({"outletNodeId", QStringLiteral("出"), QPointF(96, 4)});
+                pins.push_back({"inletNodeId", QStringLiteral("入"), QPointF(-96, -8)});
+                pins.push_back({"outletNodeId", QStringLiteral("出"), QPointF(96, -8)});
             }
         } else if (key.collection == "hydraulicCylinders" || key.collection == "hydraulicMotors") {
-            accentColor = QColor(18, 112, 166);
-            pins.push_back({"portANodeId", QStringLiteral("A"), QPointF(-96, -11)});
-            pins.push_back({"portBNodeId", QStringLiteral("B"), QPointF(-96, 18)});
+            accentColor = QColor(3, 105, 161);
+            pins.push_back({"portANodeId", QStringLiteral("A"), QPointF(-96, -20)});
+            pins.push_back({"portBNodeId", QStringLiteral("B"), QPointF(-96, 4)});
         } else if (key.collection == "powerSupplies") {
-            accentColor = QColor(132, 82, 198);
-            PinSpec p{"dcOut", QStringLiteral("DC+"), QPointF(96, 4)};
+            accentColor = QColor(15, 118, 110);
+            PinSpec p{"dcOut", QStringLiteral("DC+"), QPointF(96, -8)};
             p.isSupplyOut = true;
             pins.push_back(p);
         } else if (key.collection == "inverters") {
-            accentColor = QColor(42, 152, 102);
-            PinSpec pIn{"supplyId", QStringLiteral("DC"), QPointF(-96, 4)};
+            accentColor = QColor(15, 118, 110);
+            PinSpec pIn{"supplyId", QStringLiteral("DC"), QPointF(-96, -8)};
             pIn.isInverterDcIn = true;
-            PinSpec pOut{"acOut", QStringLiteral("UVW"), QPointF(96, 4)};
+            PinSpec pOut{"acOut", QStringLiteral("UVW"), QPointF(96, -8)};
             pOut.isInverterAcOut = true;
             pins.push_back(pIn);
             pins.push_back(pOut);
         } else if (key.collection == "electricMotors" || key.collection == "ehaActuators" || key.collection == "emaActuators") {
-            accentColor = key.collection == "electricMotors" ? QColor(38, 156, 98) : QColor(142, 92, 205);
-            PinSpec pIn{"inverterId", QStringLiteral("电"), QPointF(-96, 4)};
+            accentColor = QColor(15, 118, 110);
+            PinSpec pIn{"inverterId", QStringLiteral("电"), QPointF(-96, -8)};
             pIn.isActuatorAcIn = true;
             pins.push_back(pIn);
         }
@@ -576,120 +1254,147 @@ public:
     void paint(QPainter* painter, const QStyleOptionGraphicsItem*, QWidget*) override {
         painter->save();
         painter->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
-        if (dimmed) painter->setOpacity(0.38);
+        if (dimmed) painter->setOpacity(0.36);
 
+        const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
         const int bodyPx = MxFunctions::UiMetrics::bodyFontSize();
         const int helperPx = MxFunctions::UiMetrics::helperFontSize();
-        const bool isNode = key.collection == "hydraulicNodes";
+        const bool isNode = (key.collection == "hydraulicNodes");
+        const QString subType = extractSubType(key.collection, row);
+        const bool isAcc = (key.collection == "hydraulicComponents" && subType == "Accumulator");
+        const bool isPortConn = (key.collection == "hydraulicComponents" && subType == "PortConnection");
         const QRectF bodyRect = cardBodyRect();
         const bool selectedLook = isSelected() || treeHighlighted;
 
+        // 工程制图图元底板（无彩色顶栏、无双层霓虹光晕）
+        QColor fillCol = dark ? QColor(30, 41, 59) : QColor(255, 255, 255);
+        if (isNode && subType == "Chamber" && !dark) fillCol = QColor(248, 250, 252);
         if (nodePickCandidate) {
-            painter->setPen(QPen(QColor(16, 185, 129), 2.6, Qt::DashLine));
-            painter->setBrush(QColor(16, 185, 129, 36));
-            const qreal r = isNode ? 26.0 : 12.0;
-            painter->drawRoundedRect(bodyRect.adjusted(-6, -6, 6, 6), r, r);
-        } else if (selectedLook || groupHighlighted) {
-            const QColor glow = selectedLook ? QColor(24, 144, 255, 72) : QColor(24, 144, 255, 42);
-            painter->setPen(QPen(QColor(24, 144, 255), selectedLook ? 2.4 : 1.6));
-            painter->setBrush(glow);
-            const qreal r = isNode ? 26.0 : 12.0;
-            painter->drawRoundedRect(bodyRect.adjusted(-5, -5, 5, 5), r, r);
-        } else if (severity > 0) {
-            const QColor halo = severity == 2 ? QColor(220, 53, 69, 85) : QColor(240, 158, 36, 90);
-            painter->setPen(QPen(halo.darker(115), 2.2));
-            painter->setBrush(halo);
-            const qreal r = isNode ? 25.0 : 11.0;
-            painter->drawRoundedRect(bodyRect.adjusted(-5, -5, 5, 5), r, r);
+            fillCol = dark ? QColor(6, 78, 59, 130) : QColor(236, 253, 245);
+        } else if (selectedLook) {
+            fillCol = dark ? QColor(30, 58, 95) : QColor(245, 249, 255);
         }
 
-        painter->setPen(QPen(selectedLook ? QColor(22, 96, 212) : accentColor.darker(115), selectedLook ? 2.5 : 1.5));
-        painter->setBrush(QColor(255, 255, 255));
-        painter->drawRoundedRect(bodyRect, isNode ? 22 : 8, isNode ? 22 : 8);
-
-        if (!isNode) {
-            QPainterPath header;
-            header.addRoundedRect(QRectF(bodyRect.left(), bodyRect.top(), bodyRect.width(), 22), 8, 8);
-            painter->fillPath(header, accentColor);
-            painter->fillRect(QRectF(bodyRect.left(), bodyRect.top() + 14, bodyRect.width(), 8), accentColor);
-            painter->setPen(Qt::white);
-            painter->setFont(makeSchematicFont(bodyPx, true));
-            painter->drawText(QRectF(bodyRect.left() + 8, bodyRect.top() + 1, bodyRect.width() - 16, 20),
-                              Qt::AlignCenter, subtitle);
+        QPen framePen(dark ? QColor(71, 85, 105) : QColor(186, 198, 213), 1.15);
+        if (nodePickCandidate) {
+            framePen = QPen(QColor(16, 185, 129), 1.8, Qt::DashLine);
+        } else if (selectedLook) {
+            framePen = QPen(MxFunctions::UiPalette::primary(), 1.8);
+        } else if (groupHighlighted) {
+            framePen = QPen(MxFunctions::UiPalette::primary(), 1.35);
+        } else if (severity == 2) {
+            framePen = QPen(QColor(220, 38, 38), 1.7);
+        } else if (severity == 1) {
+            framePen = QPen(QColor(217, 119, 6), 1.6);
+        } else if (m_hoveredBody) {
+            framePen = QPen(dark ? QColor(148, 163, 184) : QColor(132, 148, 168), 1.3);
         }
 
-        painter->setPen(QColor(30, 41, 59));
-        const QFont pinFont = makeSchematicFont(helperPx, true);
-        const QFontMetrics pinFm(pinFont);
-        double leftPad = 12.0;
-        double rightPad = 12.0;
-        double bottomPad = 6.0;
+        painter->setPen(framePen);
+        painter->setBrush(fillCol);
+        painter->drawRoundedRect(bodyRect, 4.0, 4.0);
+
+        // 选中态四角精密制图定位角标（替代 AI 发光描边）
+        if (selectedLook && !nodePickCandidate) {
+            painter->setPen(QPen(MxFunctions::UiPalette::primary(), 2.0, Qt::SolidLine, Qt::SquareCap));
+            constexpr double tk = 5.0;
+            painter->drawLine(QPointF(bodyRect.left(), bodyRect.top() + tk), QPointF(bodyRect.left(), bodyRect.top()));
+            painter->drawLine(QPointF(bodyRect.left(), bodyRect.top()), QPointF(bodyRect.left() + tk, bodyRect.top()));
+            painter->drawLine(QPointF(bodyRect.right() - tk, bodyRect.top()), QPointF(bodyRect.right(), bodyRect.top()));
+            painter->drawLine(QPointF(bodyRect.right(), bodyRect.top()), QPointF(bodyRect.right(), bodyRect.top() + tk));
+            painter->drawLine(QPointF(bodyRect.left(), bodyRect.bottom() - tk), QPointF(bodyRect.left(), bodyRect.bottom()));
+            painter->drawLine(QPointF(bodyRect.left(), bodyRect.bottom()), QPointF(bodyRect.left() + tk, bodyRect.bottom()));
+            painter->drawLine(QPointF(bodyRect.right() - tk, bodyRect.bottom()), QPointF(bodyRect.right(), bodyRect.bottom()));
+            painter->drawLine(QPointF(bodyRect.right(), bodyRect.bottom()), QPointF(bodyRect.right(), bodyRect.bottom() - tk));
+        }
+
+        // 诊断告警右上角微标
+        if (severity > 0) {
+            const QColor sevCol = (severity == 2) ? QColor(220, 38, 38) : QColor(217, 119, 6);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(sevCol);
+            painter->drawEllipse(QPointF(bodyRect.right() - 8.0, bodyRect.top() + 8.0), 3.6, 3.6);
+        }
+
+        // 1) 绘制端口至符号边界的内部工程引线
+        const QColor leadCol = dark ? QColor(148, 163, 184) : QColor(71, 85, 105);
+        painter->setPen(QPen(leadCol, 1.35, Qt::SolidLine, Qt::RoundCap));
+        const QRectF symRect = isNode     ? QRectF(-34.0, -22.0, 68.0, 24.0)
+                             : isAcc      ? QRectF(-24.0, -16.0, 48.0, 43.0)
+                             : isPortConn ? QRectF(-34.0, -31.0, 68.0, 34.0)
+                                          : QRectF(-40.0, -30.0, 80.0, 44.0);
+
         for (const auto& p : pins) {
             if (p.isHydNode) continue;
-            const double w = pinFm.horizontalAdvance(p.label) + 16.0;
-            if (p.localPos.x() < -20.0) leftPad = std::max(leftPad, w);
-            else if (p.localPos.x() > 20.0) rightPad = std::max(rightPad, w);
-            else if (p.localPos.y() > 20.0) bottomPad = std::max(bottomPad, 20.0);
-        }
-
-        painter->setFont(makeSchematicFont(bodyPx, isNode || selectedLook));
-        const QFontMetrics fm = painter->fontMetrics();
-        if (isNode) {
-            const QRectF nameRect(bodyRect.left() + 7, bodyRect.top() + 5, bodyRect.width() - 14, 20);
-            painter->drawText(nameRect, Qt::AlignCenter,
-                              fm.elidedText(title, Qt::ElideRight, int(nameRect.width())));
-        } else if (!extraHint.isEmpty()) {
-            const QRectF nameRect(bodyRect.left() + leftPad, bodyRect.top() + 24,
-                                  bodyRect.width() - leftPad - rightPad, 22);
-            painter->drawText(nameRect, Qt::AlignCenter,
-                              fm.elidedText(title, Qt::ElideRight, int(nameRect.width())));
-        } else {
-            const QRectF nameRect(bodyRect.left() + leftPad, bodyRect.top() + 24,
-                                  bodyRect.width() - leftPad - rightPad, 52.0 - bottomPad);
-            if (fm.horizontalAdvance(title) <= nameRect.width()) {
-                painter->drawText(nameRect, Qt::AlignCenter, title);
-            } else {
-                // 优先在下划线处断行，避免把 _OD1 / _EHA 等后缀劈开成两行
-                QString displayTitle = title;
-                const int usIdx = displayTitle.lastIndexOf(QLatin1Char('_'));
-                if (usIdx > 2 && usIdx + 1 < displayTitle.size()
-                    && fm.horizontalAdvance(displayTitle.left(usIdx)) <= nameRect.width()
-                    && fm.horizontalAdvance(displayTitle.mid(usIdx)) <= nameRect.width()) {
-                    displayTitle = displayTitle.left(usIdx) + QLatin1Char('\n') + displayTitle.mid(usIdx);
-                    painter->drawText(nameRect, Qt::AlignCenter, displayTitle);
-                } else {
-                    const QString twoLine = fm.elidedText(title, Qt::ElideRight, int(nameRect.width() * 2.0 - 8.0));
-                    painter->drawText(nameRect, Qt::AlignCenter | Qt::TextWordWrap | Qt::TextWrapAnywhere, twoLine);
-                }
+            if (p.localPos.x() < -20.0) {
+                painter->drawLine(QPointF(p.localPos.x() + 4.5, p.localPos.y()),
+                                  QPointF(symRect.left(), p.localPos.y()));
+            } else if (p.localPos.x() > 20.0) {
+                painter->drawLine(QPointF(symRect.right(), p.localPos.y()),
+                                  QPointF(p.localPos.x() - 4.5, p.localPos.y()));
+            } else if (p.localPos.y() > 20.0) {
+                painter->drawLine(QPointF(p.localPos.x(), symRect.bottom()),
+                                  QPointF(p.localPos.x(), p.localPos.y() - 4.5));
             }
         }
 
-        if (isNode) {
-            painter->setFont(makeSchematicFont(helperPx, false));
-            painter->setPen(nodePickCandidate ? QColor(5, 150, 105) : accentColor.darker(120));
-            painter->drawText(QRectF(bodyRect.left() + 8, bodyRect.top() + 25, bodyRect.width() - 16, 17), Qt::AlignCenter,
-                              nodePickCandidate ? QStringLiteral("点击选择此节点") : subtitle);
-        } else if (!extraHint.isEmpty()) {
-            painter->setFont(makeSchematicFont(helperPx - 1, false));
-            const bool incomplete = extraHint.contains(QStringLiteral("待选"));
-            painter->setPen(incomplete ? QColor(180, 83, 9) : QColor(71, 85, 105));
-            const QRectF hintRect(bodyRect.left() + 6, bodyRect.top() + 52, bodyRect.width() - 12, 18);
-            painter->drawText(hintRect, Qt::AlignCenter,
-                              painter->fontMetrics().elidedText(extraHint, Qt::ElideMiddle, int(hintRect.width())));
+        // 2) 绘制核心 ISO 1219 / IEC 60617 矢量工程原理图符号
+        drawEngineeringSchematicSymbol(painter, symRect, key.collection, subType, dark);
+
+        // 3) 绘制单行去冗余元件标题（不再重复叠加类别顶栏）
+        if (!isNode && !isAcc && !isPortConn) {
+            painter->setPen(QPen(dark ? QColor(51, 65, 85) : QColor(241, 245, 249), 1.0));
+            painter->drawLine(QPointF(bodyRect.left() + 8.0, 15.0), QPointF(bodyRect.right() - 8.0, 15.0));
         }
 
+        const QString displayName = title.trimmed().isEmpty() ? subtitle : title.trimmed();
+        painter->setFont(makeSchematicFont(isNode ? std::max(11, bodyPx - 1) : bodyPx, selectedLook));
+        painter->setPen(nodePickCandidate
+                            ? (dark ? QColor(110, 231, 183) : QColor(6, 95, 70))
+                            : (dark ? QColor(241, 245, 249) : QColor(15, 23, 42)));
+        const QFontMetrics fm = painter->fontMetrics();
+
+        if (isNode) {
+            const QRectF nameRect(bodyRect.left() + 6.0, 3.0, bodyRect.width() - 12.0, 19.0);
+            const QString txt = nodePickCandidate
+                ? QStringLiteral("%1 · 可选").arg(fm.elidedText(displayName, Qt::ElideRight, int(nameRect.width() - 34)))
+                : fm.elidedText(displayName, Qt::ElideRight, int(nameRect.width()));
+            painter->drawText(nameRect, Qt::AlignCenter, txt);
+        } else if (isAcc) {
+            const QRectF nameRect(bodyRect.left() + 8.0, -35.0, bodyRect.width() - 16.0, 17.0);
+            painter->drawText(nameRect, Qt::AlignCenter,
+                              fm.elidedText(displayName, Qt::ElideRight, int(nameRect.width())));
+        } else if (isPortConn) {
+            const QRectF nameRect(bodyRect.left() + 8.0, 3.0, bodyRect.width() - 16.0, 16.0);
+            painter->drawText(nameRect, Qt::AlignCenter,
+                              fm.elidedText(displayName, Qt::ElideRight, int(nameRect.width())));
+            if (!extraHint.isEmpty()) {
+                painter->setFont(makeSchematicFont(std::max(10, helperPx - 1), false));
+                const bool incomplete = extraHint.contains(QStringLiteral("待选"));
+                painter->setPen(incomplete ? QColor(180, 83, 9) : (dark ? QColor(148, 163, 184) : QColor(100, 116, 139)));
+                const QRectF hintRect(bodyRect.left() + 6.0, 20.0, bodyRect.width() - 12.0, 15.0);
+                painter->drawText(hintRect, Qt::AlignCenter,
+                                  painter->fontMetrics().elidedText(extraHint, Qt::ElideMiddle, int(hintRect.width())));
+            }
+        } else {
+            const QRectF nameRect(bodyRect.left() + 8.0, 16.0, bodyRect.width() - 16.0, 19.0);
+            painter->drawText(nameRect, Qt::AlignCenter,
+                              fm.elidedText(displayName, Qt::ElideRight, int(nameRect.width())));
+        }
+
+        // 4) 求解结果工程读数标牌（干净浅灰图纸标签，去除黑底绿字终端光效）
         if (!telemetry.isEmpty()) {
-            painter->setFont(makeSchematicFont(helperPx, true));
-            const QRectF badge(-76, bodyRect.bottom() + 4, 152, 18);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(25, 35, 48, 225));
-            painter->drawRoundedRect(badge, 4, 4);
-            painter->setPen(QColor(138, 232, 184));
+            painter->setFont(makeSchematicFont(std::max(10, helperPx - 1), false));
+            const QRectF badge(-76.0, bodyRect.bottom() + 4.0, 152.0, 17.0);
+            painter->setPen(QPen(dark ? QColor(71, 85, 105) : QColor(203, 213, 225), 1.0));
+            painter->setBrush(dark ? QColor(30, 41, 59, 240) : QColor(241, 245, 249, 245));
+            painter->drawRoundedRect(badge, 3.0, 3.0);
+            painter->setPen(dark ? QColor(226, 232, 240) : QColor(15, 23, 42));
             painter->drawText(badge, Qt::AlignCenter, telemetry);
         }
 
-        // 绘制连接端口及可拾取状态光圈
-        painter->setFont(makeSchematicFont(helperPx, true));
+        // 5) 绘制工程端子圆环与引线旁端口文字
+        painter->setFont(makeSchematicFont(std::max(10, helperPx - 1), false));
         for (const auto& p : pins) {
             if (p.isHydNode) continue;
             const bool activePin = (p.key == activePinKey);
@@ -697,36 +1402,53 @@ public:
             const bool hoveredPin = (p.key == hoveredPinKey);
 
             if (activePin || candidatePin || hoveredPin) {
-                const QColor ringCol = activePin ? QColor(245, 158, 11)
+                const QColor ringCol = activePin ? QColor(217, 119, 6)
                                      : candidatePin ? QColor(16, 185, 129)
-                                                    : QColor(37, 99, 235);
-                painter->setPen(QPen(ringCol, 2.0));
-                painter->setBrush(QColor(ringCol.red(), ringCol.green(), ringCol.blue(), 48));
-                painter->drawEllipse(p.localPos, 10.0, 10.0);
+                                                    : MxFunctions::UiPalette::primary();
+                painter->setPen(QPen(ringCol, 1.4));
+                painter->setBrush(QColor(ringCol.red(), ringCol.green(), ringCol.blue(), 36));
+                painter->drawEllipse(p.localPos, 8.2, 8.2);
             }
 
-            const qreal pinRadius = (activePin || candidatePin || hoveredPin) ? 7.2 : 6.0;
-            painter->setPen(QPen(QColor(30, 40, 52), 1.3));
-            painter->setBrush(activePin ? QColor(255, 193, 7)
-                            : candidatePin ? QColor(16, 185, 129)
-                            : hoveredPin ? QColor(59, 130, 246)
-                                         : accentColor.lighter(135));
+            const qreal pinRadius = (activePin || candidatePin || hoveredPin) ? 5.0 : 4.2;
+            const QColor strokeCol = activePin ? QColor(180, 83, 9)
+                                   : candidatePin ? QColor(5, 150, 105)
+                                   : hoveredPin ? MxFunctions::UiPalette::primary()
+                                                : (dark ? QColor(203, 213, 225) : QColor(51, 65, 85));
+            const QColor brushCol = activePin ? QColor(251, 191, 36)
+                                  : candidatePin ? QColor(16, 185, 129)
+                                  : hoveredPin ? (dark ? QColor(30, 64, 175) : QColor(219, 234, 254))
+                                               : (dark ? QColor(15, 23, 42) : QColor(255, 255, 255));
+            painter->setPen(QPen(strokeCol, 1.55));
+            painter->setBrush(brushCol);
             painter->drawEllipse(p.localPos, pinRadius, pinRadius);
 
-            const QRectF lblRect(p.localPos.x() < 0 ? p.localPos.x() + 10
-                                                    : (p.localPos.x() > 0 ? p.localPos.x() - 46 : -18),
-                                 p.localPos.x() == 0 ? p.localPos.y() - 22 : p.localPos.y() - 8,
-                                 36, 16);
-            painter->setPen(candidatePin ? QColor(5, 150, 105) : QColor(51, 65, 85));
-            const Qt::Alignment align = p.localPos.x() < 0 ? (Qt::AlignLeft | Qt::AlignVCenter)
-                                      : p.localPos.x() > 0 ? (Qt::AlignRight | Qt::AlignVCenter)
-                                                           : Qt::AlignCenter;
+            QRectF lblRect;
+            Qt::Alignment align = Qt::AlignCenter;
+            if (p.localPos.x() < -20.0) {
+                lblRect = QRectF(p.localPos.x() + 8.0, p.localPos.y() - 14.0, 44.0, 13.0);
+                align = Qt::AlignLeft | Qt::AlignBottom;
+            } else if (p.localPos.x() > 20.0) {
+                lblRect = QRectF(p.localPos.x() - 52.0, p.localPos.y() - 14.0, 44.0, 13.0);
+                align = Qt::AlignRight | Qt::AlignBottom;
+            } else {
+                lblRect = QRectF(p.localPos.x() + 6.0, p.localPos.y() - 18.0, 28.0, 13.0);
+                align = Qt::AlignLeft | Qt::AlignVCenter;
+            }
+            painter->setPen(candidatePin ? QColor(5, 150, 105)
+                                         : (dark ? QColor(148, 163, 184) : QColor(71, 85, 105)));
             painter->drawText(lblRect, align, p.label);
         }
         painter->restore();
     }
 
 protected:
+    void hoverEnterEvent(QGraphicsSceneHoverEvent* event) override {
+        m_hoveredBody = true;
+        update();
+        QGraphicsObject::hoverEnterEvent(event);
+    }
+
     void hoverMoveEvent(QGraphicsSceneHoverEvent* event) override {
         QString hitPin;
         for (const auto& p : pins) {
@@ -745,11 +1467,12 @@ protected:
     }
 
     void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override {
+        m_hoveredBody = false;
         if (!hoveredPinKey.isEmpty()) {
             hoveredPinKey.clear();
             unsetCursor();
-            update();
         }
+        update();
         QGraphicsObject::hoverLeaveEvent(event);
     }
 
@@ -789,6 +1512,143 @@ protected:
 private:
     QPointF m_pressPos;
     QPointF m_pressScenePos;
+    bool m_hoveredBody = false;
+};
+
+// 左侧元件库图块按钮：同时支持单击置入画布与拖拽放置到指定网格坐标
+class SchematicPaletteTile final : public QPushButton {
+public:
+    SchematicPaletteTile(QString label, QString col, QString subType, QWidget* parent = nullptr)
+        : QPushButton(parent), m_label(std::move(label)), m_col(std::move(col)), m_subType(std::move(subType))
+    {
+        setProperty("mxBtnNoTheme", true);
+        setText(m_label);
+        setCursor(Qt::PointingHandCursor);
+        setFixedHeight(54);
+        setMinimumWidth(88);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setToolTip(QStringLiteral("%1 — 单击置入画布中心，或按住拖拽至画布指定位置").arg(m_label));
+    }
+
+    const QString& labelText() const { return m_label; }
+    const QString& collection() const { return m_col; }
+    const QString& subType() const { return m_subType; }
+
+protected:
+    void enterEvent(QEvent* event) override {
+        m_hovered = true;
+        update();
+        QPushButton::enterEvent(event);
+    }
+    void leaveEvent(QEvent* event) override {
+        m_hovered = false;
+        update();
+        QPushButton::leaveEvent(event);
+    }
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            m_pressPos = event->pos();
+            m_dragStarted = false;
+        }
+        QPushButton::mousePressEvent(event);
+    }
+    void mouseMoveEvent(QMouseEvent* event) override {
+        if ((event->buttons() & Qt::LeftButton) && !m_dragStarted) {
+            if ((event->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+                m_dragStarted = true;
+                setDown(false);
+                update();
+
+                auto* mime = new QMimeData;
+                const QJsonObject payload{
+                    {"col", m_col},
+                    {"subType", m_subType},
+                    {"label", m_label}
+                };
+                mime->setData(QLatin1String(kSchematicMimeType),
+                              QJsonDocument(payload).toJson(QJsonDocument::Compact));
+
+                auto* drag = new QDrag(this);
+                drag->setMimeData(mime);
+                const QPixmap preview = buildDragPreviewPixmap();
+                drag->setPixmap(preview);
+                const qreal dpr = std::max(1.0, preview.devicePixelRatio());
+                drag->setHotSpot(QPoint(int(preview.width() / (2.0 * dpr)), int(preview.height() / (2.0 * dpr))));
+                drag->exec(Qt::CopyAction);
+                return;
+            }
+        }
+        QPushButton::mouseMoveEvent(event);
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (m_dragStarted) {
+            m_dragStarted = false;
+            setDown(false);
+            update();
+            event->accept();
+            return;
+        }
+        QPushButton::mouseReleaseEvent(event);
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
+        const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
+        const QRectF r = QRectF(rect()).adjusted(0.6, 0.6, -0.6, -0.6);
+
+        QColor bg = dark ? QColor(30, 41, 59) : QColor(255, 255, 255);
+        QColor border = dark ? QColor(71, 85, 105) : QColor(203, 213, 225);
+        if (isDown()) {
+            bg = MxFunctions::UiPalette::selected();
+            border = MxFunctions::UiPalette::primary();
+        } else if (m_hovered) {
+            bg = dark ? QColor(38, 52, 73) : QColor(248, 250, 252);
+            border = MxFunctions::UiPalette::primary();
+        }
+        p.setPen(QPen(border, (m_hovered || isDown()) ? 1.25 : 1.0));
+        p.setBrush(bg);
+        p.drawRoundedRect(r, 4.0, 4.0);
+
+        const QRectF symRect(8.0, 4.0, width() - 16.0, 30.0);
+        drawEngineeringSchematicSymbol(&p, symRect, m_col, m_subType, dark);
+
+        const int fontPx = std::max(11, MxFunctions::UiMetrics::helperFontSize());
+        p.setFont(makeSchematicFont(fontPx, false));
+        p.setPen(dark ? QColor(226, 232, 240) : QColor(30, 41, 59));
+        const QRectF txtRect(3.0, 35.0, width() - 6.0, 16.0);
+        p.drawText(txtRect, Qt::AlignCenter,
+                   p.fontMetrics().elidedText(m_label, Qt::ElideRight, int(txtRect.width())));
+    }
+
+private:
+    QPixmap buildDragPreviewPixmap() const {
+        const qreal dpr = std::max(1.0, devicePixelRatioF());
+        const QSize logicalSize(148, 58);
+        QPixmap pm(QSize(int(logicalSize.width() * dpr), int(logicalSize.height() * dpr)));
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+
+        QPainter p(&pm);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing, true);
+        const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
+        const QRectF box(1.0, 1.0, logicalSize.width() - 2.0, logicalSize.height() - 2.0);
+        p.setPen(QPen(MxFunctions::UiPalette::primary(), 1.5));
+        p.setBrush(dark ? QColor(30, 41, 59, 238) : QColor(255, 255, 255, 242));
+        p.drawRoundedRect(box, 4.0, 4.0);
+
+        drawEngineeringSchematicSymbol(&p, QRectF(26.0, 4.0, 96.0, 33.0), m_col, m_subType, dark);
+        p.setFont(makeSchematicFont(std::max(11, MxFunctions::UiMetrics::helperFontSize()), false));
+        p.setPen(dark ? QColor(241, 245, 249) : QColor(15, 23, 42));
+        p.drawText(QRectF(6.0, 38.0, logicalSize.width() - 12.0, 16.0), Qt::AlignCenter, m_label);
+        return pm;
+    }
+
+    QString m_label;
+    QString m_col;
+    QString m_subType;
+    QPoint m_pressPos;
+    bool m_hovered = false;
+    bool m_dragStarted = false;
 };
 
 struct WireRecord {
@@ -817,6 +1677,7 @@ struct MultiphysicsSchematicDialog::Impl {
     QLabel* frameTimeLabel = nullptr;
     bool initialFitDone = false;
     bool initialLayoutChecked = false;
+    bool diagnosticsHighlighted = false;
     bool inPinMouseDispatch = false;
     bool deferredRebuildPending = false;
     std::set<BlockKey> verifiedEntitySet;
@@ -938,27 +1799,27 @@ struct MultiphysicsSchematicDialog::Impl {
                 QString targetDesc;
                 switch (activePick.target) {
                 case PickTarget::HydraulicNode:
-                    targetDesc = QStringLiteral("请直接点击图中绿色高亮的【油箱 / 压力源 / 液压容腔】节点");
+                    targetDesc = QStringLiteral("请点击图中绿色高亮的油箱、压力源或液压容腔节点");
                     break;
                 case PickTarget::HydraulicActuatorPort:
-                    targetDesc = QStringLiteral("请直接点击液压缸或液压马达卡片左侧绿色高亮的【A】或【B】油口圆点");
+                    targetDesc = QStringLiteral("请点击液压缸或液压马达左侧绿色高亮的 A / B 油口端子");
                     break;
                 case PickTarget::PowerSupply:
-                    targetDesc = QStringLiteral("请直接点击图中绿色高亮的【直流电源】");
+                    targetDesc = QStringLiteral("请点击图中绿色高亮的直流电源");
                     break;
                 case PickTarget::Inverter:
-                    targetDesc = QStringLiteral("请直接点击图中绿色高亮的【伺服逆变器】");
+                    targetDesc = QStringLiteral("请点击图中绿色高亮的伺服逆变器");
                     break;
                 default:
                     break;
                 }
-                pickBannerLabel->setText(QStringLiteral("正在为【%1】选择目标 — %2（右键或 Esc 取消）")
+                pickBannerLabel->setText(QStringLiteral("%1：%2（右键或 Esc 取消）")
                                              .arg(activePick.promptTitle, targetDesc));
                 pickBanner->show();
             } else if (hasPendingPin) {
                 const QString ownerName = doc.entity(pendingBlock.collection, pendingBlock.id).value("name").toString();
                 pickBannerLabel->setText(
-                    QStringLiteral("正在从【%1 · %2】引出连接 — 请点击图中绿色高亮的目标端口或节点完成连接（右键或 Esc 取消）")
+                    QStringLiteral("连线起点 %1.%2 — 请点击绿色高亮的目标端口或节点（右键或 Esc 取消）")
                         .arg(ownerName, pinDisplayName(pendingBlock, pendingPin)));
                 pickBanner->show();
             } else {
@@ -1382,7 +2243,7 @@ struct MultiphysicsSchematicDialog::Impl {
             if (isShunt.count(bk)) continue;
             if (bk.collection == "hydraulicComponents") {
                 const QString ct = o.value("componentType").toString();
-                if (ct == "Pump" || ct == "FlowSource") {
+                if (ct == "Pump") {
                     const int sId = o.value("suctionNodeId").toInt(-1);
                     const int dId = o.value("deliveryNodeId").toInt(-1);
                     if (sId >= 0) addFwdEdge(BlockKey{"hydraulicNodes", sId}, bk);
@@ -1724,7 +2585,7 @@ struct MultiphysicsSchematicDialog::Impl {
             else if (pinKey == "portBNodeId" || pinKey == "B") resolvedPin = QStringLiteral("B");
             else {
                 if (statusLabel)
-                    statusLabel->setText(QStringLiteral("请直接点击执行器卡片左侧高亮的【A】或【B】端口圆点。"));
+                    statusLabel->setText(QStringLiteral("请直接点击执行器左侧高亮的 A 或 B 油口端子。"));
                 return true;
             }
         } else {
@@ -1740,7 +2601,7 @@ struct MultiphysicsSchematicDialog::Impl {
         if (cb) cb(clickedKey.collection, clickedKey.id, resolvedPin);
         if (statusLabel) {
             const QString pickedName = doc.entity(clickedKey.collection, clickedKey.id).value("name").toString();
-            statusLabel->setText(QStringLiteral("已完成【%1】拾取：%2%3。")
+            statusLabel->setText(QStringLiteral("已完成 %1 拾取：%2%3")
                                      .arg(prompt, pickedName,
                                           (resolvedPin == "A" || resolvedPin == "B") ? QStringLiteral(" · %1口").arg(resolvedPin) : QString{}));
         }
@@ -1793,7 +2654,7 @@ struct MultiphysicsSchematicDialog::Impl {
             pcRow.insert("actuatorId", actKey.id);
             pcRow.insert("actuatorPort", portName);
             putEntity("hydraulicComponents", pcRow);
-            commitAndRefresh(QStringLiteral("已将“%1”连接到 %2 · %3口。")
+            commitAndRefresh(QStringLiteral("已连接 %1 至 %2 · %3口")
                                  .arg(pcRow.value("name").toString(),
                                       doc.entity(actKey.collection, actKey.id).value("name").toString(),
                                       portName));
@@ -1841,7 +2702,7 @@ struct MultiphysicsSchematicDialog::Impl {
                 ownerRow.insert("supplyMode", QStringLiteral("ExternalCircuit"));
             }
             putEntity(portOwner.collection, ownerRow);
-            commitAndRefresh(QStringLiteral("已连接 %1.%2 → 液压节点“%3”。")
+            commitAndRefresh(QStringLiteral("已连接 %1.%2 → 液压节点 %3")
                                  .arg(ownerRow.value("name").toString(),
                                       pinDisplayName(portOwner, portField),
                                       doc.entity("hydraulicNodes", nodeId).value("name").toString()));
@@ -1888,7 +2749,7 @@ struct MultiphysicsSchematicDialog::Impl {
             if (clickedKey.collection != "hydraulicComponents") r2.insert("supplyMode", QStringLiteral("ExternalCircuit"));
             putEntity(clickedKey.collection, r2);
 
-            commitAndRefresh(QStringLiteral("已自动创建容腔节点“%1”并连接两端油口。").arg(nodeRow.value("name").toString()));
+            commitAndRefresh(QStringLiteral("已自动创建容腔节点 %1 并连接两端油口").arg(nodeRow.value("name").toString()));
             return true;
         }
 
@@ -1913,14 +2774,14 @@ struct MultiphysicsSchematicDialog::Impl {
 
     void drawWirePath(const BlockKey& a, const BlockKey& b, const QPainterPath& path,
                       const QColor& color, bool dashed = false) {
-        auto* halo = scene->addPath(path, QPen(QColor(24, 144, 255, 95), 6.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        auto* halo = scene->addPath(path, QPen(QColor(22, 119, 255, 52), 4.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         halo->setZValue(-11.0);
         const bool endpointSelected = (!selectedCollection.isEmpty() && selectedId >= 0)
             && ((a.collection == selectedCollection && a.id == selectedId)
                 || (b.collection == selectedCollection && b.id == selectedId));
         halo->setVisible(endpointSelected);
 
-        auto* item = scene->addPath(path, QPen(color, 2.3, dashed ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        auto* item = scene->addPath(path, QPen(color, 1.85, dashed ? Qt::DashLine : Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         item->setZValue(-10.0);
         wireItems.push_back({item, halo, a, b});
     }
@@ -2167,6 +3028,11 @@ struct MultiphysicsSchematicDialog::Impl {
 
     void rebuildScene(bool fitView) {
         deferredRebuildPending = false;
+        const bool preserveCamera = (!fitView && view && view->viewport() && view->viewport()->width() > 40);
+        const QPointF savedViewCenter = preserveCamera
+            ? view->mapToScene(view->viewport()->rect().center())
+            : QPointF(0.0, 0.0);
+
         assignAutoLayout(false);
         rubberBandItem = nullptr;
         scene->clear();
@@ -2174,13 +3040,15 @@ struct MultiphysicsSchematicDialog::Impl {
         wireItems.clear();
 
         std::map<BlockKey, int> diagSeverity;
-        for (const auto& item : lastReport.items) {
-            if (item.collection.isEmpty() || item.entityId < 0) continue;
-            const int sev = item.severity == MotionDiagnosticItem::Severity::Error ? 2
-                          : item.severity == MotionDiagnosticItem::Severity::Warning ? 1 : 0;
-            if (sev > 0) {
-                BlockKey k{item.collection, item.entityId};
-                diagSeverity[k] = std::max(diagSeverity[k], sev);
+        if (diagnosticsHighlighted) {
+            for (const auto& item : lastReport.items) {
+                if (item.collection.isEmpty() || item.entityId < 0) continue;
+                const int sev = item.severity == MotionDiagnosticItem::Severity::Error ? 2
+                              : item.severity == MotionDiagnosticItem::Severity::Warning ? 1 : 0;
+                if (sev > 0) {
+                    BlockKey k{item.collection, item.entityId};
+                    diagSeverity[k] = std::max(diagSeverity[k], sev);
+                }
             }
         }
 
@@ -2232,23 +3100,31 @@ struct MultiphysicsSchematicDialog::Impl {
 
         rebuildWires();
         updateBannerAndVisualStates();
-        const QRectF rawBounds = blockItems.empty() ? QRectF(-320, -200, 640, 400) : scene->itemsBoundingRect();
-        scene->setSceneRect(rawBounds.adjusted(-90, -70, 90, 70));
+        const QRectF minSheet(-960.0, -640.0, 1920.0, 1280.0);
+        const QRectF rawBounds = blockItems.empty()
+            ? minSheet
+            : scene->itemsBoundingRect().adjusted(-220, -160, 220, 160).united(minSheet);
+        scene->setSceneRect(rawBounds);
         if (fitView && !blockItems.empty()) {
             fitSceneComfortably();
+        } else if (preserveCamera) {
+            view->centerOn(savedViewCenter);
         }
     }
 
     void fitSceneComfortably() {
         if (!view || !scene || blockItems.empty()) {
-            if (view) view->resetTransform();
+            if (view) {
+                view->resetTransform();
+                view->centerOn(0.0, 0.0);
+            }
             return;
         }
         const bool hadBand = rubberBandItem && rubberBandItem->isVisible();
         if (rubberBandItem) rubberBandItem->setVisible(false);
         const QRectF fitBounds = scene->itemsBoundingRect().adjusted(-48, -38, 48, 38);
         if (rubberBandItem) rubberBandItem->setVisible(hadBand);
-        scene->setSceneRect(fitBounds.adjusted(-70, -50, 70, 50));
+        scene->setSceneRect(fitBounds.adjusted(-260, -180, 260, 180).united(QRectF(-960.0, -640.0, 1920.0, 1280.0)));
         view->resetTransform();
         if (view->viewport()->width() >= 160 && view->viewport()->height() >= 120) {
             view->fitInView(fitBounds, Qt::KeepAspectRatio);
@@ -2256,9 +3132,49 @@ struct MultiphysicsSchematicDialog::Impl {
             if (curScale > 1.2) {
                 view->resetTransform();
                 view->scale(1.2, 1.2);
-                view->centerOn(fitBounds.center());
+            }
+            view->centerOn(fitBounds.center());
+        }
+    }
+
+    int createAndPlaceEntity(const QString& col, const QString& subType,
+                             const QPointF& targetScenePos, bool ensureInView) {
+        if (!callbacks.createDefaultEntity) return -1;
+        auto created = callbacks.createDefaultEntity(doc, col, subType);
+        if (created.isEmpty()) return -1;
+        const int createdId = created.value("id").toInt(-1);
+        QSet<QString> usedNames;
+        for (const auto& v : doc.collection(col)) {
+            const auto o = v.toObject();
+            if (o.value("id").toInt(-1) != createdId)
+                usedNames.insert(o.value("name").toString().trimmed());
+        }
+        const QString baseName = created.value("name").toString().trimmed();
+        if (!baseName.isEmpty() && usedNames.contains(baseName)) {
+            for (int sfx = 2; sfx < 10000; ++sfx) {
+                const QString cand = QStringLiteral("%1_%2").arg(baseName).arg(sfx);
+                if (!usedNames.contains(cand)) {
+                    created.insert("name", cand);
+                    break;
+                }
             }
         }
+        const QPointF cleanSpot = findNonOverlappingSpot(col, created, targetScenePos, BlockKey{col, createdId});
+        created.insert("schemX", cleanSpot.x());
+        created.insert("schemY", cleanSpot.y());
+        putEntity(col, created);
+        initialLayoutChecked = true;
+        verifiedEntitySet.insert(BlockKey{col, createdId});
+        selectedCollection = col;
+        selectedId = createdId;
+        commitAndRefresh(QStringLiteral("已添加：%1").arg(formatEntityBrief(col, created)));
+        if (ensureInView && view) {
+            if (auto it = blockItems.find(BlockKey{col, createdId}); it != blockItems.end() && it->second)
+                view->ensureVisible(it->second, 90, 70);
+        }
+        if (callbacks.onEntitySelected && createdId >= 0)
+            callbacks.onEntitySelected(col, createdId);
+        return createdId;
     }
 };
 
@@ -2272,7 +3188,7 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
     setObjectName(QStringLiteral("multiphysicsSchematicDialog"));
     setProperty(MechMainWindow::ThemeManager::kSelfStyledProp, true);
     setWindowTitle(tr("机电液回路原理图与拓扑工作台"));
-    resize(1080, 720);
+    resize(1180, 740);
     setMinimumSize(980, 540);
 
     m_impl->doc = initialDocument;
@@ -2319,11 +3235,15 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
         .arg(bodyFontPx));
     setContentWidget(content);
 
-    const auto styleActionBtn = [&](QPushButton* btn, bool accentToggle = false) {
+    const auto styleActionBtn = [&](QPushButton* btn, ToolbarGlyph glyph, bool accentToggle = false) {
+        const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
         btn->setProperty("mxBtnNoTheme", true);
         btn->setFont(accentToggle ? boldBtnFont : btnFont);
         btn->setCursor(Qt::PointingHandCursor);
-        const int contentW = std::max(54, btnFm.horizontalAdvance(btn->text()) + 18);
+        btn->setIcon(makeToolbarVectorIcon(glyph, accentToggle ? MxFunctions::UiPalette::primary()
+                                                               : (dark ? QColor(226, 232, 240) : QColor(51, 65, 85))));
+        btn->setIconSize(QSize(14, 14));
+        const int contentW = std::max(54, btnFm.horizontalAdvance(btn->text()) + 34);
         const int outerW = contentW + 2;
         btn->setMinimumSize(outerW, btnOuterH);
         btn->setFixedHeight(btnOuterH);
@@ -2332,7 +3252,7 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
         const QString qss = accentToggle
             ? QStringLiteral(
                   "QPushButton { font-family:'%1'; font-size:%2px; font-weight:bold;"
-                  " width:%3px; min-width:%3px; height:%4px; min-height:%4px; padding:0px;"
+                  " min-width:%3px; height:%4px; min-height:%4px; padding:0px 8px;"
                   " color:%5; background-color:%6; border:1px solid %7; border-radius:%11px; }"
                   "QPushButton:hover { background-color:%8; border-color:%5; }"
                   "QPushButton:checked { color:%10; background-color:%5; border:1px solid %5; }"
@@ -2342,15 +3262,15 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
                   .arg(contentW)
                   .arg(btnInnerH)
                   .arg(MxFunctions::UiPalette::primaryHex(),
-                       MxFunctions::UiPalette::selectedHex(),
-                       MxFunctions::UiPalette::primaryHex(),
+                       MxFunctions::UiPalette::surfaceHex(),
+                       MxFunctions::UiPalette::borderHex(),
                        MxFunctions::UiPalette::hoverHex(),
                        MxFunctions::UiPalette::actionHex(),
                        MxFunctions::UiPalette::onActionHex())
                   .arg(radiusPx)
             : QStringLiteral(
                   "QPushButton { font-family:'%1'; font-size:%2px; font-weight:normal;"
-                  " width:%3px; min-width:%3px; height:%4px; min-height:%4px; padding:0px;"
+                  " min-width:%3px; height:%4px; min-height:%4px; padding:0px 8px;"
                   " color:%5; background-color:%6; border:1px solid %7; border-radius:%12px; }"
                   "QPushButton:hover { background-color:%8; border-color:%9; }"
                   "QPushButton:pressed { background-color:%10; color:%11; border-color:%9; }")
@@ -2402,149 +3322,84 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
         "QFrame#schematicToolbar { background-color:%1; border:1px solid %2; border-radius:%3px; }")
         .arg(MxFunctions::UiPalette::panelHex(), MxFunctions::UiPalette::borderHex())
         .arg(radiusPx));
-    auto* toolbarRows = new QVBoxLayout(toolbar);
-    toolbarRows->setContentsMargins(10, 8, 10, 8);
-    toolbarRows->setSpacing(6);
-
-    auto* createRow = new QHBoxLayout;
-    createRow->setContentsMargins(0, 0, 0, 0);
-    createRow->setSpacing(5);
-
-    const auto addQuickCreate = [&](QHBoxLayout* row, const QString& objName, const QString& text,
-                                    const QString& col, const QString& subType = {}) {
-        auto* btn = new QPushButton(text, toolbar);
-        btn->setObjectName(objName);
-        styleActionBtn(btn, false);
-        row->addWidget(btn);
-        connect(btn, &QPushButton::clicked, this, [this, col, subType] {
-            if (!m_impl->callbacks.createDefaultEntity) return;
-            auto created = m_impl->callbacks.createDefaultEntity(m_impl->doc, col, subType);
-            if (created.isEmpty()) return;
-            const int createdId = created.value("id").toInt(-1);
-            QSet<QString> usedNames;
-            for (const auto& v : m_impl->doc.collection(col)) {
-                const auto o = v.toObject();
-                if (o.value("id").toInt(-1) != createdId)
-                    usedNames.insert(o.value("name").toString().trimmed());
-            }
-            const QString baseName = created.value("name").toString().trimmed();
-            if (!baseName.isEmpty() && usedNames.contains(baseName)) {
-                for (int sfx = 2; sfx < 10000; ++sfx) {
-                    const QString cand = QStringLiteral("%1_%2").arg(baseName).arg(sfx);
-                    if (!usedNames.contains(cand)) {
-                        created.insert("name", cand);
-                        break;
-                    }
-                }
-            }
-            const QPointF center = m_impl->view->mapToScene(m_impl->view->viewport()->rect().center());
-            const QPointF cleanSpot = m_impl->findNonOverlappingSpot(col, created, center, BlockKey{col, createdId});
-            created.insert("schemX", cleanSpot.x());
-            created.insert("schemY", cleanSpot.y());
-            m_impl->putEntity(col, created);
-            m_impl->initialLayoutChecked = true;
-            m_impl->verifiedEntitySet.insert(BlockKey{col, createdId});
-            m_impl->selectedCollection = col;
-            m_impl->selectedId = createdId;
-            m_impl->commitAndRefresh(tr("已添加 %1“%2”。").arg(blockTypeTitle(col, created), created.value("name").toString()));
-            if (auto it = m_impl->blockItems.find(BlockKey{col, createdId}); it != m_impl->blockItems.end() && it->second)
-                m_impl->view->ensureVisible(it->second, 90, 70);
-            if (m_impl->callbacks.onEntitySelected && createdId >= 0)
-                m_impl->callbacks.onEntitySelected(col, createdId);
-            raise();
-        });
-        return btn;
-    };
-
-    createRow->addWidget(makeSectionTag(tr("液压元件:"), toolbar));
-    addQuickCreate(createRow, QStringLiteral("schemAddTankBtn"), tr("+ 油箱"), QStringLiteral("hydraulicNodes"), QStringLiteral("Tank"));
-    addQuickCreate(createRow, QStringLiteral("schemAddChamberBtn"), tr("+ 容腔"), QStringLiteral("hydraulicNodes"), QStringLiteral("Chamber"));
-    addQuickCreate(createRow, QStringLiteral("schemAddPumpBtn"), tr("+ 液压泵"), QStringLiteral("hydraulicComponents"), QStringLiteral("Pump"));
-    addQuickCreate(createRow, QStringLiteral("schemAddDirValveBtn"), tr("+ 换向阀"), QStringLiteral("hydraulicComponents"), QStringLiteral("DirectionalValve"));
-    addQuickCreate(createRow, QStringLiteral("schemAddServoValveBtn"), tr("+ 伺服阀"), QStringLiteral("hydraulicComponents"), QStringLiteral("ServoValve"));
-    addQuickCreate(createRow, QStringLiteral("schemAddReliefBtn"), tr("+ 溢流阀"), QStringLiteral("hydraulicComponents"), QStringLiteral("ReliefValve"));
-    addQuickCreate(createRow, QStringLiteral("schemAddAccBtn"), tr("+ 蓄能器"), QStringLiteral("hydraulicComponents"), QStringLiteral("Accumulator"));
-    addQuickCreate(createRow, QStringLiteral("schemAddPortConnBtn"), tr("+ 端口连接"), QStringLiteral("hydraulicComponents"), QStringLiteral("PortConnection"));
-    createRow->addSpacing(4);
-    createRow->addWidget(makeDivider(toolbar));
-    createRow->addSpacing(4);
-    createRow->addWidget(makeSectionTag(tr("电气驱动:"), toolbar));
-    addQuickCreate(createRow, QStringLiteral("schemAddSupplyBtn"), tr("+ 直流电源"), QStringLiteral("powerSupplies"));
-    addQuickCreate(createRow, QStringLiteral("schemAddInverterBtn"), tr("+ 伺服逆变器"), QStringLiteral("inverters"));
-    createRow->addStretch(1);
-    toolbarRows->addLayout(createRow);
-
-    auto* toolRow = new QHBoxLayout;
-    toolRow->setContentsMargins(0, 0, 0, 0);
+    auto* toolRow = new QHBoxLayout(toolbar);
+    toolRow->setContentsMargins(10, 6, 10, 6);
     toolRow->setSpacing(6);
-    toolRow->addWidget(makeSectionTag(tr("拓扑与诊断:"), toolbar));
 
-    m_impl->wireModeBtn = new QPushButton(tr("端口连线模式"), toolbar);
+    m_impl->wireModeBtn = new QPushButton(tr("端口连线"), toolbar);
     m_impl->wireModeBtn->setObjectName(QStringLiteral("schemWireModeButton"));
     m_impl->wireModeBtn->setCheckable(true);
-    styleActionBtn(m_impl->wireModeBtn, true);
+    styleActionBtn(m_impl->wireModeBtn, ToolbarGlyph::WireMode, true);
     toolRow->addWidget(m_impl->wireModeBtn);
     connect(m_impl->wireModeBtn, &QPushButton::toggled, this, [this](bool on) {
+        const bool dark = MxFunctions::UiPalette::theme() == MxFunctions::UiPalette::Theme::Dark;
+        m_impl->wireModeBtn->setIcon(makeToolbarVectorIcon(
+            ToolbarGlyph::WireMode, on ? MxFunctions::UiPalette::onAction()
+                                       : (dark ? QColor(96, 165, 250) : MxFunctions::UiPalette::primary())));
         m_impl->hasPendingPin = false;
         m_impl->view->setDragMode(on ? QGraphicsView::NoDrag : QGraphicsView::ScrollHandDrag);
-        m_impl->statusLabel->setText(on ? tr("连线模式开启：依次点击元件端口圆点与绿色高亮的目标节点/端口即可完成连接。")
-                                        : tr("浏览与选配模式：单击图元联动模型树与参数栏，直接点击端口圆点也可快速连线。"));
+        m_impl->statusLabel->setText(on ? tr("端口连线已开启：依次点击起点端口与绿色高亮目标即可连接。")
+                                        : tr("浏览与编辑模式：单击图元联动模型树，双击打开参数面板，点击端子亦可直接连线。"));
         m_impl->updateBannerAndVisualStates();
     });
 
     auto* checkBtn = new QPushButton(tr("回路检查"), toolbar);
     checkBtn->setObjectName(QStringLiteral("schemCheckButton"));
-    styleActionBtn(checkBtn, false);
+    styleActionBtn(checkBtn, ToolbarGlyph::CircuitCheck, false);
     toolRow->addWidget(checkBtn);
     connect(checkBtn, &QPushButton::clicked, this, [this] {
         if (m_impl->callbacks.runDiagnostics) {
+            m_impl->diagnosticsHighlighted = true;
             m_impl->lastReport = m_impl->callbacks.runDiagnostics(m_impl->doc);
             m_impl->rebuildScene(false);
             m_impl->statusLabel->setText(
-                tr("回路检查完成：错误 %1 项，警告 %2 项（异常元件已在图中高亮标出）。")
+                tr("回路检查完成：错误 %1 项，警告 %2 项。")
                     .arg(m_impl->lastReport.errorCount)
                     .arg(m_impl->lastReport.warningCount));
         }
     });
 
-    toolRow->addSpacing(4);
+    toolRow->addSpacing(2);
     toolRow->addWidget(makeDivider(toolbar));
-    toolRow->addSpacing(4);
-    toolRow->addWidget(makeSectionTag(tr("视图与导出:"), toolbar));
+    toolRow->addSpacing(2);
 
     auto* autoLayoutBtn = new QPushButton(tr("自动排布"), toolbar);
     autoLayoutBtn->setObjectName(QStringLiteral("schemAutoLayoutButton"));
-    styleActionBtn(autoLayoutBtn, false);
+    styleActionBtn(autoLayoutBtn, ToolbarGlyph::AutoLayout, false);
     toolRow->addWidget(autoLayoutBtn);
     connect(autoLayoutBtn, &QPushButton::clicked, this, [this] {
         m_impl->assignAutoLayout(true);
-        m_impl->commitAndRefresh(tr("已按液压/电驱双泳道重新自动排布原理图。"));
+        m_impl->commitAndRefresh(tr("已按机电液拓扑层级重新排布原理图。"));
         m_impl->fitSceneComfortably();
     });
 
-    auto* fitBtn = new QPushButton(tr("自适应缩放"), toolbar);
+    auto* fitBtn = new QPushButton(tr("适屏"), toolbar);
     fitBtn->setObjectName(QStringLiteral("schemFitViewButton"));
-    styleActionBtn(fitBtn, false);
+    styleActionBtn(fitBtn, ToolbarGlyph::FitView, false);
     toolRow->addWidget(fitBtn);
 
-    auto* zoomInBtn = new QPushButton(tr("放大 +"), toolbar);
+    auto* zoomInBtn = new QPushButton(tr("放大"), toolbar);
     zoomInBtn->setObjectName(QStringLiteral("schemZoomInButton"));
-    styleActionBtn(zoomInBtn, false);
+    styleActionBtn(zoomInBtn, ToolbarGlyph::ZoomIn, false);
     toolRow->addWidget(zoomInBtn);
 
-    auto* zoomOutBtn = new QPushButton(tr("缩小 -"), toolbar);
+    auto* zoomOutBtn = new QPushButton(tr("缩小"), toolbar);
     zoomOutBtn->setObjectName(QStringLiteral("schemZoomOutButton"));
-    styleActionBtn(zoomOutBtn, false);
+    styleActionBtn(zoomOutBtn, ToolbarGlyph::ZoomOut, false);
     toolRow->addWidget(zoomOutBtn);
 
-    auto* resetZoomBtn = new QPushButton(tr("100% 视图"), toolbar);
+    auto* resetZoomBtn = new QPushButton(tr("100%"), toolbar);
     resetZoomBtn->setObjectName(QStringLiteral("schemResetZoomButton"));
-    styleActionBtn(resetZoomBtn, false);
+    styleActionBtn(resetZoomBtn, ToolbarGlyph::ResetZoom, false);
     toolRow->addWidget(resetZoomBtn);
+
+    toolRow->addSpacing(2);
+    toolRow->addWidget(makeDivider(toolbar));
+    toolRow->addSpacing(2);
 
     auto* exportBtn = new QPushButton(tr("导出 PNG"), toolbar);
     exportBtn->setObjectName(QStringLiteral("schemExportPngButton"));
-    styleActionBtn(exportBtn, false);
+    styleActionBtn(exportBtn, ToolbarGlyph::ExportPng, false);
     toolRow->addWidget(exportBtn);
     connect(exportBtn, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getSaveFileName(this, tr("导出机电液原理图"), QStringLiteral("circuit-schematic.png"), tr("PNG 图像 (*.png)"));
@@ -2552,8 +3407,196 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
     });
 
     toolRow->addStretch(1);
-    toolbarRows->addLayout(toolRow);
+    auto* toolbarHint = new QLabel(tr("拖拽或单击入图 · 点击端子连线 · 双击设参"), toolbar);
+    toolbarHint->setProperty("mxLblNoTheme", true);
+    toolbarHint->setStyleSheet(QStringLiteral(
+        "QLabel { font-family:'%1'; font-size:%2px; color:%3; background:transparent; border:none; }")
+        .arg(fontFam)
+        .arg(std::max(11, MxFunctions::UiMetrics::helperFontSize()))
+        .arg(MxFunctions::UiPalette::mutedHex()));
+    toolRow->addWidget(toolbarHint);
     rootLayout->addWidget(toolbar);
+
+    // 主工作区：左侧标准图形符号元件库（支持拖拽与点击） + 右侧制图画布
+    auto* workspaceRow = new QHBoxLayout;
+    workspaceRow->setContentsMargins(0, 0, 0, 0);
+    workspaceRow->setSpacing(8);
+
+    auto* paletteFrame = new QFrame(content);
+    paletteFrame->setObjectName(QStringLiteral("schematicPalettePanel"));
+    paletteFrame->setFixedWidth(226);
+    paletteFrame->setStyleSheet(QStringLiteral(
+        "QFrame#schematicPalettePanel { background-color:%1; border:1px solid %2; border-radius:%3px; }")
+        .arg(MxFunctions::UiPalette::panelHex(), MxFunctions::UiPalette::borderHex())
+        .arg(radiusPx));
+    auto* paletteCol = new QVBoxLayout(paletteFrame);
+    paletteCol->setContentsMargins(8, 8, 8, 8);
+    paletteCol->setSpacing(6);
+
+    auto* paletteHeader = new QHBoxLayout;
+    paletteHeader->setContentsMargins(2, 0, 2, 0);
+    auto* paletteTitle = makeSectionTag(tr("图形元件库"), paletteFrame);
+    auto* paletteSub = new QLabel(tr("拖拽 / 点击"), paletteFrame);
+    paletteSub->setProperty("mxLblNoTheme", true);
+    paletteSub->setStyleSheet(QStringLiteral(
+        "QLabel { font-family:'%1'; font-size:%2px; color:%3; background:transparent; border:none; }")
+        .arg(fontFam)
+        .arg(std::max(10, MxFunctions::UiMetrics::helperFontSize() - 1))
+        .arg(MxFunctions::UiPalette::mutedHex()));
+    paletteHeader->addWidget(paletteTitle);
+    paletteHeader->addStretch(1);
+    paletteHeader->addWidget(paletteSub);
+    paletteCol->addLayout(paletteHeader);
+
+    auto* searchEdit = new QLineEdit(paletteFrame);
+    searchEdit->setObjectName(QStringLiteral("schemPaletteSearchEdit"));
+    searchEdit->setPlaceholderText(tr("筛选元件名称..."));
+    searchEdit->setClearButtonEnabled(true);
+    searchEdit->setFixedHeight(26);
+    searchEdit->setStyleSheet(QStringLiteral(
+        "QLineEdit { font-family:'%1'; font-size:%2px; color:%3; background-color:%4;"
+        " border:1px solid %5; border-radius:%6px; padding:0px 6px; }"
+        "QLineEdit:focus { border:1px solid %7; }")
+        .arg(fontFam)
+        .arg(std::max(11, bodyFontPx - 1))
+        .arg(MxFunctions::UiPalette::textHex(),
+             MxFunctions::UiPalette::surfaceHex(),
+             MxFunctions::UiPalette::borderHex())
+        .arg(radiusPx)
+        .arg(MxFunctions::UiPalette::primaryHex()));
+    paletteCol->addWidget(searchEdit);
+
+    auto* paletteScroll = new QScrollArea(paletteFrame);
+    paletteScroll->setObjectName(QStringLiteral("schematicPaletteScroll"));
+    paletteScroll->setWidgetResizable(true);
+    paletteScroll->setFrameShape(QFrame::NoFrame);
+    paletteScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    paletteScroll->setStyleSheet(QStringLiteral(
+        "QScrollArea#schematicPaletteScroll { background:transparent; border:none; }"
+        "QScrollBar:vertical { background:transparent; width:6px; margin:0px; }"
+        "QScrollBar::handle:vertical { background:%1; min-height:24px; border-radius:3px; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0px; }")
+        .arg(MxFunctions::UiPalette::borderHex()));
+
+    auto* scrollHost = new QWidget(paletteScroll);
+    scrollHost->setStyleSheet(QStringLiteral("background:transparent;"));
+    auto* groupsLayout = new QVBoxLayout(scrollHost);
+    groupsLayout->setContentsMargins(0, 2, 2, 4);
+    groupsLayout->setSpacing(8);
+
+    struct PaletteEntrySpec {
+        QString objName;
+        QString label;
+        QString col;
+        QString subType;
+    };
+    struct PaletteGroupBox {
+        QLabel* header = nullptr;
+        QWidget* gridHost = nullptr;
+        QGridLayout* grid = nullptr;
+        QVector<SchematicPaletteTile*> tiles;
+    };
+    auto sharedGroups = std::make_shared<QVector<PaletteGroupBox>>();
+
+    const auto addPaletteSection = [&](const QString& groupTitle, const QVector<PaletteEntrySpec>& entries) {
+        PaletteGroupBox gb;
+        gb.header = new QLabel(groupTitle, scrollHost);
+        gb.header->setProperty("mxLblNoTheme", true);
+        gb.header->setStyleSheet(QStringLiteral(
+            "QLabel { font-family:'%1'; font-size:%2px; font-weight:bold; color:%3; padding:2px 2px 0px 2px; background:transparent; border:none; }")
+            .arg(fontFam)
+            .arg(std::max(11, MxFunctions::UiMetrics::helperFontSize()))
+            .arg(MxFunctions::UiPalette::mutedHex()));
+        groupsLayout->addWidget(gb.header);
+
+        gb.gridHost = new QWidget(scrollHost);
+        gb.grid = new QGridLayout(gb.gridHost);
+        gb.grid->setContentsMargins(0, 0, 0, 0);
+        gb.grid->setHorizontalSpacing(5);
+        gb.grid->setVerticalSpacing(5);
+        gb.grid->setColumnStretch(0, 1);
+        gb.grid->setColumnStretch(1, 1);
+
+        for (int i = 0; i < entries.size(); ++i) {
+            const auto& sp = entries[i];
+            auto* tile = new SchematicPaletteTile(sp.label, sp.col, sp.subType, gb.gridHost);
+            tile->setObjectName(sp.objName);
+            connect(tile, &QPushButton::clicked, this, [this, col = sp.col, sub = sp.subType] {
+                const QPointF center = m_impl->view
+                    ? m_impl->view->mapToScene(m_impl->view->viewport()->rect().center())
+                    : QPointF(0.0, 0.0);
+                m_impl->createAndPlaceEntity(col, sub, center, true);
+                raise();
+            });
+            gb.grid->addWidget(tile, i / 2, i % 2);
+            gb.tiles.push_back(tile);
+        }
+        groupsLayout->addWidget(gb.gridHost);
+        sharedGroups->push_back(gb);
+    };
+
+    addPaletteSection(tr("液压油源与执行"), {
+        {QStringLiteral("schemAddTankBtn"),           tr("油箱"),       QStringLiteral("hydraulicNodes"),      QStringLiteral("Tank")},
+        {QStringLiteral("schemAddPressureSourceBtn"), tr("压力源"),     QStringLiteral("hydraulicNodes"),      QStringLiteral("PressureSource")},
+        {QStringLiteral("schemAddChamberBtn"),        tr("液压容腔"),   QStringLiteral("hydraulicNodes"),      QStringLiteral("Chamber")},
+        {QStringLiteral("schemAddPumpBtn"),           tr("定量泵"),     QStringLiteral("hydraulicComponents"), QStringLiteral("Pump")},
+        {QStringLiteral("schemAddFlowSourceBtn"),     tr("流量源"),     QStringLiteral("hydraulicComponents"), QStringLiteral("FlowSource")},
+        {QStringLiteral("schemAddCylinderBtn"),       tr("液压缸"),     QStringLiteral("hydraulicCylinders"),  QString()},
+        {QStringLiteral("schemAddHydMotorBtn"),       tr("液压马达"),   QStringLiteral("hydraulicMotors"),     QString()}
+    });
+
+    addPaletteSection(tr("液压控制阀"), {
+        {QStringLiteral("schemAddDirValveBtn"),       tr("换向阀"),     QStringLiteral("hydraulicComponents"), QStringLiteral("DirectionalValve")},
+        {QStringLiteral("schemAddServoValveBtn"),     tr("电液伺服阀"), QStringLiteral("hydraulicComponents"), QStringLiteral("ServoValve")},
+        {QStringLiteral("schemAddReliefBtn"),         tr("溢流阀"),     QStringLiteral("hydraulicComponents"), QStringLiteral("ReliefValve")},
+        {QStringLiteral("schemAddReducingBtn"),       tr("减压阀"),     QStringLiteral("hydraulicComponents"), QStringLiteral("PressureReducingValve")},
+        {QStringLiteral("schemAddSequenceBtn"),       tr("顺序阀"),     QStringLiteral("hydraulicComponents"), QStringLiteral("SequenceValve")},
+        {QStringLiteral("schemAddCheckValveBtn"),     tr("单向阀"),     QStringLiteral("hydraulicComponents"), QStringLiteral("CheckValve")},
+        {QStringLiteral("schemAddThrottleBtn"),       tr("节流阀"),     QStringLiteral("hydraulicComponents"), QStringLiteral("ThrottleValve")}
+    });
+
+    addPaletteSection(tr("液压管路与附件"), {
+        {QStringLiteral("schemAddAccBtn"),            tr("蓄能器"),     QStringLiteral("hydraulicComponents"), QStringLiteral("Accumulator")},
+        {QStringLiteral("schemAddFilterBtn"),         tr("过滤器"),     QStringLiteral("hydraulicComponents"), QStringLiteral("Filter")},
+        {QStringLiteral("schemAddPipeBtn"),           tr("液压管路"),   QStringLiteral("hydraulicComponents"), QStringLiteral("Pipe")},
+        {QStringLiteral("schemAddPortConnBtn"),       tr("端口连接"),   QStringLiteral("hydraulicComponents"), QStringLiteral("PortConnection")}
+    });
+
+    addPaletteSection(tr("电气与集成作动"), {
+        {QStringLiteral("schemAddSupplyBtn"),         tr("直流电源"),   QStringLiteral("powerSupplies"),       QString()},
+        {QStringLiteral("schemAddInverterBtn"),       tr("伺服逆变器"), QStringLiteral("inverters"),           QString()},
+        {QStringLiteral("schemAddElecMotorBtn"),      tr("伺服电机"),   QStringLiteral("electricMotors"),      QString()},
+        {QStringLiteral("schemAddEhaBtn"),            tr("EHA作动器"),  QStringLiteral("ehaActuators"),        QString()},
+        {QStringLiteral("schemAddEmaBtn"),            tr("EMA作动器"),  QStringLiteral("emaActuators"),        QString()}
+    });
+
+    groupsLayout->addStretch(1);
+    paletteScroll->setWidget(scrollHost);
+    paletteCol->addWidget(paletteScroll, 1);
+
+    connect(searchEdit, &QLineEdit::textChanged, this, [sharedGroups](const QString& rawQuery) {
+        const QString q = rawQuery.trimmed();
+        for (auto& gb : *sharedGroups) {
+            QVector<SchematicPaletteTile*> visibleTiles;
+            for (auto* tile : gb.tiles) {
+                const bool match = q.isEmpty() || tile->labelText().contains(q, Qt::CaseInsensitive);
+                tile->setVisible(match);
+                if (match) visibleTiles.push_back(tile);
+            }
+            for (int i = 0; i < visibleTiles.size(); ++i) {
+                gb.grid->addWidget(visibleTiles[i], i / 2, i % 2);
+            }
+            const bool anyVis = !visibleTiles.isEmpty();
+            gb.header->setVisible(anyVis);
+            gb.gridHost->setVisible(anyVis);
+        }
+    });
+
+    workspaceRow->addWidget(paletteFrame);
+
+    auto* canvasCol = new QVBoxLayout;
+    canvasCol->setContentsMargins(0, 0, 0, 0);
+    canvasCol->setSpacing(6);
 
     // 端口选择与连线动态引导横幅
     m_impl->pickBanner = new QFrame(content);
@@ -2575,7 +3618,16 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
     m_impl->pickBannerLabel->setWordWrap(true);
     m_impl->cancelPickBtn = new QPushButton(tr("取消选择"), m_impl->pickBanner);
     m_impl->cancelPickBtn->setObjectName(QStringLiteral("schemCancelPickButton"));
-    styleActionBtn(m_impl->cancelPickBtn, false);
+    m_impl->cancelPickBtn->setProperty("mxBtnNoTheme", true);
+    m_impl->cancelPickBtn->setFont(btnFont);
+    m_impl->cancelPickBtn->setCursor(Qt::PointingHandCursor);
+    m_impl->cancelPickBtn->setFixedHeight(26);
+    m_impl->cancelPickBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { font-family:'%1'; font-size:%2px; padding:0px 10px; color:%3; background:%4; border:1px solid %5; border-radius:%6px; }"
+        "QPushButton:hover { border-color:%7; }")
+        .arg(fontFam).arg(btnFontPx)
+        .arg(MxFunctions::UiPalette::textHex(), MxFunctions::UiPalette::surfaceHex(), MxFunctions::UiPalette::borderHex())
+        .arg(radiusPx).arg(MxFunctions::UiPalette::primaryHex()));
     connect(m_impl->cancelPickBtn, &QPushButton::clicked, this, [this] {
         if (m_impl->activePick.target != PickTarget::None) {
             cancelPortPick(true);
@@ -2588,7 +3640,7 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
     bannerRow->addWidget(m_impl->pickBannerLabel, 1);
     bannerRow->addWidget(m_impl->cancelPickBtn);
     m_impl->pickBanner->hide();
-    rootLayout->addWidget(m_impl->pickBanner);
+    canvasCol->addWidget(m_impl->pickBanner);
 
     m_impl->scene = new QGraphicsScene(content);
     m_impl->scene->setFont(bodyFont);
@@ -2617,7 +3669,20 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
         }
         return false;
     };
-    rootLayout->addWidget(m_impl->view, 1);
+    m_impl->view->onPreviewDropSpot = [this](const QString& col, const QString& subType, const QPointF& rawScenePos) {
+        QJsonObject probe;
+        if (col == "hydraulicNodes") probe.insert("nodeType", subType.isEmpty() ? QStringLiteral("Chamber") : subType);
+        else if (col == "hydraulicComponents") probe.insert("componentType", subType);
+        return m_impl->findNonOverlappingSpot(col, probe, rawScenePos);
+    };
+    m_impl->view->onItemDropped = [this](const QString& col, const QString& subType, const QPointF& rawScenePos) {
+        m_impl->createAndPlaceEntity(col, subType, rawScenePos, false);
+        raise();
+    };
+    canvasCol->addWidget(m_impl->view, 1);
+
+    workspaceRow->addLayout(canvasCol, 1);
+    rootLayout->addLayout(workspaceRow, 1);
 
     connect(fitBtn, &QPushButton::clicked, this, [this] {
         m_impl->fitSceneComfortably();
@@ -2683,7 +3748,19 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
         m_impl->view->setToolTip(tr("单击元件与模型树/参数栏双向联动；点击任意端口圆点即可引出连线。"));
     auto* closeBtn = new QPushButton(tr("关闭"), content);
     closeBtn->setObjectName(QStringLiteral("schemCloseButton"));
-    styleActionBtn(closeBtn, false);
+    closeBtn->setProperty("mxBtnNoTheme", true);
+    closeBtn->setFont(btnFont);
+    closeBtn->setCursor(Qt::PointingHandCursor);
+    closeBtn->setMinimumSize(68, btnOuterH);
+    closeBtn->setFixedHeight(btnOuterH);
+    closeBtn->setStyleSheet(QStringLiteral(
+        "QPushButton { font-family:'%1'; font-size:%2px; padding:0px 14px; color:%3; background-color:%4;"
+        " border:1px solid %5; border-radius:%6px; }"
+        "QPushButton:hover { background-color:%7; border-color:%8; }")
+        .arg(fontFam).arg(btnFontPx)
+        .arg(MxFunctions::UiPalette::textHex(), MxFunctions::UiPalette::surfaceHex(), MxFunctions::UiPalette::borderHex())
+        .arg(radiusPx)
+        .arg(MxFunctions::UiPalette::hoverHex(), MxFunctions::UiPalette::primaryHex()));
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::close);
     bottomRow->addWidget(m_impl->statusLabel, 1);
     bottomRow->addWidget(closeBtn);
@@ -2734,9 +3811,7 @@ void MultiphysicsSchematicDialog::syncSelection(const QString& collection, int i
             m_impl->view->ensureVisible(it->second, 90, 70);
             const auto row = m_impl->doc.entity(collection, id);
             if (!row.isEmpty() && m_impl->statusLabel && m_impl->activePick.target == PickTarget::None && !m_impl->hasPendingPin) {
-                m_impl->statusLabel->setText(
-                    tr("已定位到【%1 · %2】（相连管路与母线已在图中高亮）。")
-                        .arg(blockTypeTitle(collection, row), row.value("name").toString()));
+                m_impl->statusLabel->setText(tr("当前选中：%1").arg(formatEntityBrief(collection, row)));
             }
         }
     } else {

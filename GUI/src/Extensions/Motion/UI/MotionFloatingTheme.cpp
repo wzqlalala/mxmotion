@@ -557,9 +557,9 @@ ads--CDockManager QScrollBar::sub-page:horizontal {
                 // 为 mMenuWidget 本身赋予 10px 圆角钛银冷光玻璃悬浮顶舱外观
                 QString ribCss = QString::fromUtf8(R"(
 QWidget#mMenuWidget {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 %SURFACE_TOP%, stop:0.30 %HEADER%, stop:0.31 %SURFACE_TOP%, stop:1 %SURFACE_BOT%);
+    background: %SURFACE_TOP%;
     border: 1px solid %BORDER%;
-    border-radius: 10px;
+    border-radius: 4px;
     margin: 2px 6px 0px 6px;
 }
 QWidget#mMenuWidget > QWidget,

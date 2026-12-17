@@ -3,8 +3,10 @@
 
 #include "motion/physics/Link.h"
 #include "motion/physics/Body.h"
+#include "motion/solver/KblockGeneric.h"
 #include "motion/assets/PointPointShape.h"
 #include <cmath>
+#include <memory>
 
 namespace motion {
 
@@ -17,7 +19,7 @@ class MotionApi MotionLinkRSDA : public MotionLink {
   public:
     MotionLinkRSDA();
     MotionLinkRSDA(const MotionLinkRSDA& other);
-    ~MotionLinkRSDA() {}
+    ~MotionLinkRSDA();
 
     /// "Virtual" copy constructor (covariant return type).
     virtual MotionLinkRSDA* Clone() const override { return new MotionLinkRSDA(*this); }
@@ -34,6 +36,10 @@ class MotionApi MotionLinkRSDA : public MotionLink {
     /// Set constant actuation torque (default: 0).
     /// Used only if no torque functor is provided (see RegisterTorqueFunctor).
     void SetActuatorTorque(double t) { m_t = t; }
+
+    /// 声明扭转弹簧/阻尼为刚性力元（开启后向线性求解器注入 12x12 隐式切线刚度与阻尼矩阵块 K/R）
+    void IsStiff(bool val);
+    bool IsStiff() const { return m_stiff; }
 
     /// 设置 RSDA rest angle (in radians).
     /// By default, this is calculated from the initial configuration.
@@ -123,12 +129,28 @@ class MotionApi MotionLinkRSDA : public MotionLink {
     virtual void ArchiveIN(MotionArchiveIn& marchive) override;
 
   private:
+    struct SpringJacobians;
+
     virtual void Update(double time, bool update_assets = true) override;
+    virtual void InjectKRMmatrices(MotionSystemDescriptor& descriptor) override;
+    virtual void KRMmatricesLoad(double Kfactor, double Rfactor, double Mfactor) override;
     virtual void IntLoadResidual_F(const unsigned int off, MotionVectorDynamic<>& R, const double c) override;
     virtual void ConstraintsFbLoadForces(double factor = 1) override;
 
     void CalcAngle();
     void AdjustAngle();
+    void CreateJacobianMatrices();
+    void ComputeQ(double time,
+                  const MotionState& state_x,
+                  const MotionStateDelta& state_w,
+                  const MotionVector<>& modal_wvel1,
+                  const MotionVector<>& modal_wvel2,
+                  MotionVectorDynamic<>& Qforce) const;
+    void ComputeJacobians(double time,
+                          const MotionState& state_x,
+                          const MotionStateDelta& state_w,
+                          const MotionVector<>& modal_wvel1,
+                          const MotionVector<>& modal_wvel2);
 
     std::weak_ptr<MotionMarker> m_marker1;
     std::weak_ptr<MotionMarker> m_marker2;
@@ -154,6 +176,8 @@ class MotionApi MotionLinkRSDA : public MotionLink {
     double m_angle;          ///< current angle
     double m_angle_dt;       ///< current angle rate of change
     double m_torque;         ///< resulting torque along relative axis of rotation
+    bool m_stiff = false;    ///< if true, assemble K/R tangent blocks
+    std::unique_ptr<SpringJacobians> m_jacobians;
 
     friend class MotionRotSpringShape;
 };

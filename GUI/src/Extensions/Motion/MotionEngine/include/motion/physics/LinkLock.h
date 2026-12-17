@@ -2,11 +2,13 @@
 #define MOTION_LINKLOCK_H
 
 #include <array>
+#include <memory>
 
 #include "motion/physics/Limit.h"
 #include "motion/physics/LinkForce.h"
 #include "motion/physics/LinkMarkers.h"
 #include "motion/physics/LinkMask.h"
+#include "motion/solver/KblockGeneric.h"
 
 namespace motion {
 
@@ -127,6 +129,10 @@ class MotionApi MotionLinkLock : public MotionLinkMarkers {
     /// Viscous forces are reported separately through the existing force path.
     double GetStictionForce() const { return stiction_reaction[0]; }
     double GetStictionTorque() const { return stiction_reaction[1]; }
+
+    /// 开启关节软限位与内力元的对称半正定隐式切线矩阵块（K/R），避免微惯量高刚度限位不动点迭代发散
+    void SetStiffLimits(bool val);
+    bool HasStiffLimits() const { return m_stiff_limits; }
     //@}
 
     /// 获取 number of scalar constraints for this link.
@@ -363,6 +369,14 @@ class MotionApi MotionLinkLock : public MotionLinkMarkers {
 
     // Extend parent constraint functions to consider constraints possibly induced by 'limits'.
     virtual void InjectConstraints(MotionSystemDescriptor& mdescriptor) override;
+    virtual void InjectKRMmatrices(MotionSystemDescriptor& mdescriptor) override;
+    virtual void KRMmatricesLoad(double Kfactor, double Rfactor, double Mfactor) override;
+
+    struct LimitJacobians;
+    bool m_stiff_limits = false;
+    std::unique_ptr<LimitJacobians> m_limit_jacobians;
+    void EnsureLimitJacobians();
+    void UpdateLimitJacobians();
     virtual void ConstraintsBiReset() override;
     virtual void ConstraintsBiLoad_C(double factor = 1, double recovery_clamp = 0.1, bool do_clamp = false) override;
     virtual void ConstraintsBiLoad_Ct(double factor = 1) override;

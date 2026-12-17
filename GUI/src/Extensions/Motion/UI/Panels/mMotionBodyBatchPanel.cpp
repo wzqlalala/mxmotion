@@ -213,8 +213,9 @@ namespace MechMainWindow
         m_listPart->setStyleSheet(QStringLiteral(
             "QListWidget { border: 1.5px solid rgba(255, 140, 0, 215);"
             "background: rgba(255, 140, 0, 14); }"
-            "QListWidget::item:selected { background: rgba(0, 150, 255, 65); color: #0B2545;"
-            "border-left: 3px solid rgb(0, 140, 235); }"));
+            "QListWidget::item:selected { background: rgba(0, 150, 255, 65); color: %1;"
+            "border-left: 3px solid rgb(0, 140, 235); }")
+            .arg(MxFunctions::UiPalette::selectedTextHex()));
         this->installEventFilter(this);
         m_surfaceSyncTimer = new QTimer(this);
         m_surfaceSyncTimer->setSingleShot(true);
@@ -276,10 +277,10 @@ namespace MechMainWindow
         foldInherit->addRow(m_chkAutoFixBase);
 
         m_cmbFallbackMaterial = new QComboBox(foldInherit);
-        m_cmbFallbackMaterial->addItem(QStringLiteral("结构钢 (7.85e-6)"), 7.85e-6);
-        m_cmbFallbackMaterial->addItem(QStringLiteral("航空铝合金 (2.78e-6)"), 2.78e-6);
-        m_cmbFallbackMaterial->addItem(QStringLiteral("钛合金 (4.43e-6)"), 4.43e-6);
-        m_cmbFallbackMaterial->addItem(QStringLiteral("缓冲橡胶 (1.15e-6)"), 1.15e-6);
+        m_cmbFallbackMaterial->addItem(QStringLiteral("结构钢"), 7.85e-6);
+        m_cmbFallbackMaterial->addItem(QStringLiteral("航空铝合金"), 2.78e-6);
+        m_cmbFallbackMaterial->addItem(QStringLiteral("钛合金"), 4.43e-6);
+        m_cmbFallbackMaterial->addItem(QStringLiteral("缓冲橡胶"), 1.15e-6);
         m_cmbFallbackMaterial->addItem(QStringLiteral("自定义密度"), -1.0);
         MxMotionExt::makeComboCompactShrinkable(m_cmbFallbackMaterial, 4);
         foldInherit->addRow(new PanelLabel(QStringLiteral("缺省材质:")), m_cmbFallbackMaterial);

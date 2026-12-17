@@ -141,7 +141,7 @@ namespace MechMainWindow
         foldBasic->addRow(new PanelLabel(QStringLiteral("名称:")), m_edtName);
 
         m_cmbExportType = new QComboBox(foldBasic);
-        m_cmbExportType->addItem(QStringLiteral("Simulink 联合仿真 (TCP+S-Func)"), static_cast<int>(ExportType::PortList));
+        m_cmbExportType->addItem(QStringLiteral("Simulink 联合仿真"), static_cast<int>(ExportType::PortList));
         m_cmbExportType->addItem(QStringLiteral("信号端口协同映射"), static_cast<int>(ExportType::Signal));
         MxMotionExt::makeComboCompactShrinkable(m_cmbExportType, 4);
         m_cmbExportType->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -186,7 +186,7 @@ namespace MechMainWindow
         m_mainLayout->addWidget(foldBasic);
 
         // ==================== 2. 输入 / 输出端口映射 ====================
-        FoldSection* foldPorts = new FoldSection(QStringLiteral("输入/输出端口 (Plant I/O)"), this);
+        FoldSection* foldPorts = new FoldSection(QStringLiteral("输入与输出端口"), this);
 
         auto* toolRowHost = new QWidget(foldPorts);
         toolRowHost->setMinimumWidth(0);

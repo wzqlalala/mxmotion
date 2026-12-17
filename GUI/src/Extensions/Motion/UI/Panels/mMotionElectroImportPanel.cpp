@@ -123,7 +123,7 @@ namespace MechMainWindow
 
         m_cmbCoSimType = new QComboBox(this);
         m_cmbCoSimType->setObjectName(QStringLiteral("mxElectroCoSimTypeCombo"));
-        m_cmbCoSimType->addItem(QStringLiteral("FMU 联合模型 (FMI 2.0/3.0)"), static_cast<int>(CoSimType::FMU));
+        m_cmbCoSimType->addItem(QStringLiteral("FMU 联合模型"), static_cast<int>(CoSimType::FMU));
         m_cmbCoSimType->addItem(QStringLiteral("机电一维模型"), static_cast<int>(CoSimType::Mechatronics));
         m_cmbCoSimType->addItem(QStringLiteral("Simulink 模型"), static_cast<int>(CoSimType::Simulink));
         m_cmbCoSimType->addItem(QStringLiteral("自定义参数卡"), static_cast<int>(CoSimType::Custom));
@@ -162,7 +162,7 @@ namespace MechMainWindow
         lblHeader->setMinimumWidth(64);
         m_edtHeaderFile = new QLineEdit(m_rowHeaderWrap);
         m_edtHeaderFile->setObjectName(QStringLiteral("mxElectroHeaderFileEdit"));
-        m_edtHeaderFile->setPlaceholderText(QStringLiteral("可选 C/C++ 参数头文件 (.h/.hpp)..."));
+        m_edtHeaderFile->setPlaceholderText(QStringLiteral("可选 C/C++ 参数头文件…"));
         m_btnBrowseHeader = new QToolButton(m_rowHeaderWrap);
         m_btnBrowseHeader->setText(QStringLiteral("..."));
         m_btnBrowseHeader->setFixedSize(UiMetrics::controlHeight(), UiMetrics::controlHeight());
@@ -192,7 +192,8 @@ namespace MechMainWindow
         m_chkAutoSync->setChecked(true);
         foldBasic->addRow(m_chkAutoSync);
 
-        m_lblSummary = new QLabel(QStringLiteral("尚未加载一维模型参数（可导入 .fmu/.xml/.json 或直接提取当前机电参数）"), this);
+        m_lblSummary = new QLabel(QStringLiteral("尚未加载一维模型参数"), this);
+        m_lblSummary->setToolTip(QStringLiteral("可导入 .fmu / .xml / .json 一维模型文件，或直接提取当前三维机电参数"));
         m_lblSummary->setObjectName(QStringLiteral("mxElectroSummaryLabel"));
         m_lblSummary->setWordWrap(true);
         m_lblSummary->setStyleSheet(QStringLiteral(
@@ -539,7 +540,7 @@ namespace MechMainWindow
         if (!m_lblSummary)
             return;
         if (m_package.parameters.isEmpty() && m_package.inputPorts.isEmpty() && m_package.outputPorts.isEmpty()) {
-            m_lblSummary->setText(QStringLiteral("尚未加载一维模型参数（可选择 .fmu/.xml/.json 点击“解析”，或点击“提取三维机电参数”）"));
+            m_lblSummary->setText(QStringLiteral("尚未加载一维模型参数，可选择模型文件解析或提取三维机电参数"));
             return;
         }
         int boundCount = 0;
@@ -1010,7 +1011,7 @@ namespace MechMainWindow
         const QString picked = QInputDialog::getItem(
             this,
             QStringLiteral("绑定三维机电参数"),
-            QStringLiteral("为参数“%1”选择联动的当前三维模型目标属性：").arg(m_package.parameters[idx].name),
+            QStringLiteral("为参数 %1 选择联动的三维模型目标属性：").arg(m_package.parameters[idx].name),
             items,
             currentIdx,
             false,
@@ -1128,7 +1129,7 @@ namespace MechMainWindow
         wideTbl->setHorizontalHeaderLabels({
             QStringLiteral("参数名称"),
             QStringLiteral("学科类别"),
-            QStringLiteral("当前值 (可直编)"),
+            QStringLiteral("当前值"),
             QStringLiteral("模型默认值"),
             QStringLiteral("单位"),
             QStringLiteral("三维机电联动绑定"),

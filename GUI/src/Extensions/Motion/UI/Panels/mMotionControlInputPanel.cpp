@@ -152,7 +152,7 @@ namespace MechMainWindow
                         MechMainWindow::mFramelessMessageBox::warning(
                             MxMotionExt::motionDialogParent(this),
                             QStringLiteral("名称冲突"),
-                            QStringLiteral("已存在同名控制输入“%1”，请使用其他名称。").arg(trimmed));
+                            QStringLiteral("已存在同名控制输入 %1，请使用其他名称。").arg(trimmed));
                         m_edtName->setText(m_data->getName());
                         return;
                     }

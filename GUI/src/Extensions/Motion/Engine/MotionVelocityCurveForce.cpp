@@ -2454,6 +2454,7 @@ namespace MxMotionExt
                         rsda->SetDampingCoefficient(0.0);
                         rsda->SetActuatorTorque(0.0);
                         rsda->RegisterTorqueFunctor(fun);
+                        rsda->IsStiff(true);
                         break;
                     }
                 }
@@ -2925,12 +2926,25 @@ namespace MxMotionExt
             }
         };
 
-        bool tagSharedContactMaterial(const std::shared_ptr<motion::MotionBody>& bodyA,
+        bool tagSharedContactMaterial(MotionOcc::NativeMotionSystem& system,
+                                      const std::shared_ptr<motion::MotionBody>& bodyA,
                                       const std::shared_ptr<motion::MotionBody>& bodyB,
                                       int slot)
         {
             if (!bodyA || !bodyB || !bodyA->GetCollisionModel() || !bodyB->GetCollisionModel())
                 return false;
+
+            if (system.GetContactContainer())
+            {
+                auto pairMat = std::dynamic_pointer_cast<motion::MotionMaterialSurfaceSMC>(
+                    system.GetContactContainer()->GetPairMaterialOverride(bodyA.get(), bodyB.get()));
+                if (pairMat && pairMat->GetAdhesionSPerko() <= 0.0f)
+                {
+                    pairMat->SetAdhesionSPerko(static_cast<float>(slot));
+                    pairMat->SetAdhesionMultDMT(static_cast<float>(kContactTagSum - static_cast<double>(slot)));
+                    return true;
+                }
+            }
 
             const auto& shapesA = bodyA->GetCollisionModel()->GetShapes();
             const auto& shapesB = bodyB->GetCollisionModel()->GetShapes();
@@ -3028,7 +3042,7 @@ namespace MxMotionExt
             const int slot = static_cast<int>(algo->slotEntries.size());
             if (slot >= 9998)
                 break;
-            if (!tagSharedContactMaterial(bodyA, bodyB, slot))
+            if (!tagSharedContactMaterial(system, bodyA, bodyB, slot))
                 continue;
 
             const double kRaw = o.value(QStringLiteral("stiffness")).toDouble(100000.0);

@@ -403,7 +403,7 @@ namespace MechMainWindow
     {
         m_foldVelocityCurve = new FoldSection("前处理速度与间隙载荷曲线", this);
 
-        m_chkEnableVelLoadCurve = new QCheckBox("启用速度/间隙曲线本构 (F(v_rel) / F(d))", m_foldVelocityCurve);
+        m_chkEnableVelLoadCurve = new QCheckBox("启用速度与间隙曲线本构", m_foldVelocityCurve);
         m_chkEnableVelLoadCurve->setToolTip(QStringLiteral("在前处理中定义两体相对速度载荷曲线 F(v_rel)、间隙/压缩行程曲线 F(d) 及运动体位移/速度状态公式"));
         m_foldVelocityCurve->addRow(m_chkEnableVelLoadCurve);
 
@@ -417,9 +417,9 @@ namespace MechMainWindow
         polRow->setSpacing(4);
         auto* lblPol = new PanelLabel("载荷极性:", m_velLoadCurveBody);
         m_cmbVelLoadPolarity = new QComboBox(m_velLoadCurveBody);
-        m_cmbVelLoadPolarity->addItem(QStringLiteral("推斥缓冲为正 (压缩 v>0)"),
+        m_cmbVelLoadPolarity->addItem(QStringLiteral("压缩推斥为正"),
                                       static_cast<int>(MxMotionExt::ForceVelocityCurveLaw::Polarity::RepulsionPositive));
-        m_cmbVelLoadPolarity->addItem(QStringLiteral("拉合吸引为正 (拉远 v>0)"),
+        m_cmbVelLoadPolarity->addItem(QStringLiteral("拉伸吸引为正"),
                                       static_cast<int>(MxMotionExt::ForceVelocityCurveLaw::Polarity::TensionPositive));
         polRow->addWidget(lblPol, 0);
         polRow->addWidget(m_cmbVelLoadPolarity, 1);
@@ -924,7 +924,7 @@ namespace MechMainWindow
                     }
                     else
                     {
-                        m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: #C62828;"));
+                        m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(MxFunctions::UiPalette::errorHex()));
                         m_lblStateFormulaStatus->setText(err);
                     }
                 }

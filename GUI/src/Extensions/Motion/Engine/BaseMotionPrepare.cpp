@@ -2193,28 +2193,48 @@ namespace MxMotionExt
             const QString col = source.modalBasis.kind == "MNF" && !ownAuto ? "importedMnfBodies" : "autoFlexBodies";
             mMotionFlexBodyData f;
             f.m_bodyId = source.bodyId;
-            const auto directEntity = rec.extDoc.entity(col, source.flexId);
-            if (directEntity.value("enabled").toBool(true)
-                && directEntity.value("targetBodyId").toInt(-1) == source.bodyId) {
-                f.m_name = directEntity.value("name").toString().trimmed();
-            }
-            if (f.m_name.isEmpty()) {
-                for (const char* fallbackCol : { "autoFlexBodies", "importedMnfBodies" }) {
-                    for (const auto& val : rec.extDoc.collection(QLatin1String(fallbackCol))) {
-                        const auto obj = val.toObject();
-                        if (obj.value("enabled").toBool(true)
-                            && obj.value("targetBodyId").toInt(-1) == source.bodyId) {
-                            f.m_name = obj.value("name").toString().trimmed();
-                            if (!f.m_name.isEmpty())
-                                break;
-                        }
-                    }
-                    if (!f.m_name.isEmpty())
-                        break;
+            if (source.bodyId <= -30000) {
+                const int cableId = -30000 - source.bodyId;
+                const auto tc = rec.extDoc.entity(QStringLiteral("tensionCables"), cableId);
+                f.m_name = tc.value("name").toString().trimmed();
+                if (f.m_name.isEmpty())
+                    f.m_name = QStringLiteral("只拉绳索_%1").arg(cableId);
+            } else if (source.bodyId <= -20000) {
+                const int cableId = -20000 - source.bodyId;
+                const auto pc = rec.extDoc.entity(QStringLiteral("pulleyCables"), cableId);
+                f.m_name = pc.value("name").toString().trimmed();
+                if (f.m_name.isEmpty())
+                    f.m_name = QStringLiteral("滑轮拉索_%1").arg(cableId);
+            } else if (source.bodyId <= -10000) {
+                const int cableId = -10000 - source.bodyId;
+                const auto fc = rec.extDoc.entity(QStringLiteral("flexibleCables"), cableId);
+                f.m_name = fc.value("name").toString().trimmed();
+                if (f.m_name.isEmpty())
+                    f.m_name = QStringLiteral("柔性线缆_%1").arg(cableId);
+            } else {
+                const auto directEntity = rec.extDoc.entity(col, source.flexId);
+                if (directEntity.value("enabled").toBool(true)
+                    && directEntity.value("targetBodyId").toInt(-1) == source.bodyId) {
+                    f.m_name = directEntity.value("name").toString().trimmed();
                 }
+                if (f.m_name.isEmpty()) {
+                    for (const char* fallbackCol : { "autoFlexBodies", "importedMnfBodies" }) {
+                        for (const auto& val : rec.extDoc.collection(QLatin1String(fallbackCol))) {
+                            const auto obj = val.toObject();
+                            if (obj.value("enabled").toBool(true)
+                                && obj.value("targetBodyId").toInt(-1) == source.bodyId) {
+                                f.m_name = obj.value("name").toString().trimmed();
+                                if (!f.m_name.isEmpty())
+                                    break;
+                            }
+                        }
+                        if (!f.m_name.isEmpty())
+                            break;
+                    }
+                }
+                if (f.m_name.isEmpty())
+                    f.m_name = rec.extDoc.entity("bodies", source.bodyId).value("name").toString().trimmed();
             }
-            if (f.m_name.isEmpty())
-                f.m_name = rec.extDoc.entity("bodies", source.bodyId).value("name").toString().trimmed();
             f.m_nodeX0 = QVector<double>::fromStdVector(source.referenceNodes);
             f.m_tetIds = QVector<int>::fromStdVector(source.tetrahedra);
             f.m_surfaceTris = QVector<int>::fromStdVector(source.surfaceTriangles);

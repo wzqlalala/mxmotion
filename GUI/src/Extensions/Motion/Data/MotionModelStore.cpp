@@ -930,6 +930,19 @@ namespace MxMotionExt
                     bindingsArr.append(bObj);
                 }
             }
+            QMap<QString, QJsonValue> prevColorsByName;
+            for (const auto& oldPv : gx.value(QStringLiteral("parts")).toArray())
+            {
+                const auto oldPo = oldPv.toObject();
+                if (!oldPo.contains(QStringLiteral("color")))
+                    continue;
+                for (const char* k : {"occurrence", "name"})
+                {
+                    const QString nm = oldPo.value(QLatin1String(k)).toString().trimmed();
+                    if (!nm.isEmpty())
+                        prevColorsByName.insert(nm, oldPo.value(QStringLiteral("color")));
+                }
+            }
             QJsonArray partsArr;
             QList<int> sortedPids = usedPids.values();
             std::sort(sortedPids.begin(), sortedPids.end());
@@ -940,6 +953,25 @@ namespace MxMotionExt
                 pObj.insert(QStringLiteral("partId"), pid);
                 pObj.insert(QStringLiteral("name"), pname);
                 pObj.insert(QStringLiteral("occurrence"), pname);
+                if (prevColorsByName.contains(pname))
+                {
+                    pObj.insert(QStringLiteral("color"), prevColorsByName.value(pname));
+                }
+                else if (md->getMeshData())
+                {
+                    if (mPartData* part = md->getMeshData()->getPartData(pid))
+                    {
+                        const QColor col = part->getPartColor();
+                        if (col.isValid())
+                        {
+                            pObj.insert(QStringLiteral("color"), QJsonArray{
+                                std::round((col.redF()) * 10000.0) / 10000.0,
+                                std::round((col.greenF()) * 10000.0) / 10000.0,
+                                std::round((col.blueF()) * 10000.0) / 10000.0
+                            });
+                        }
+                    }
+                }
                 partsArr.append(pObj);
             }
             if (!bindingsArr.isEmpty())

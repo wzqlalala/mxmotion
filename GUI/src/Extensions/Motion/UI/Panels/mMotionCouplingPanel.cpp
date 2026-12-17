@@ -143,7 +143,7 @@ namespace MechMainWindow
         m_spbCableRatio = makeSpinBox(-1e6, 1e6, 6, "");
         // 位移比符号即传动方向：约束方程 (q2-q20) - ratio*(±1)*(q1-q10) = 0；
         // 幅值为两侧行程之比，反向勾选再额外乘以 -1
-        m_lblCableRatio->setToolTip(QStringLiteral("第二侧滑动副行程 / 第一侧滑动副行程\n符号即传动方向；不能为 0\n可再勾选\"反向\"额外取反"));
+        m_lblCableRatio->setToolTip(QStringLiteral("第二侧滑动副行程 / 第一侧滑动副行程\n符号即传动方向；不能为 0\n可再勾选反向额外取反"));
         m_spbCableRatio->setToolTip(m_lblCableRatio->toolTip());
         m_lblCableReverse = new PanelLabel("反向:");
         m_chkCableReverse = new QCheckBox();

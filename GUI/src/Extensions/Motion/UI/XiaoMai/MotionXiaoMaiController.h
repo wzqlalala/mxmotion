@@ -49,10 +49,16 @@ namespace MxMotionExt
         void refreshModelBadge();
         QString handleQuickOrChatPrompt(const QString& prompt, bool isQuickAction);
         QString runOfflineQuickAction(const QString& actionKey);
+        void startAsyncOfflineSolve();
         void startLlmConversation(const QString& userPrompt);
         QJsonObject executeMotionToolOnGuiThread(const QString& toolName, const QJsonObject& args, bool* outMutated);
+        QJsonObject executeMotionToolFromWorker(const QString& toolName,
+                                                const QJsonObject& args,
+                                                std::atomic<bool>* cancelFlag,
+                                                bool* outMutated,
+                                                QString* outDigestLine = nullptr);
         static QJsonArray buildToolSchemas();
-        void captureUndoSnapshot();
+        void captureUndoSnapshot(int targetModelId = -1);
         void undoLastAiEdit();
 
         QPointer<QMainWindow> m_mainWindow;

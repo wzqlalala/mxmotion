@@ -45,7 +45,8 @@ QStringList collectionNames()
         QStringLiteral("threePointForces"), QStringLiteral("threePointTorques"), QStringLiteral("contacts"),
         QStringLiteral("sensors"), QStringLiteral("controllers"), QStringLiteral("controlInputs"),
         QStringLiteral("autoFlexBodies"), QStringLiteral("importedMnfBodies"), QStringLiteral("scenarios"), QStringLiteral("tensionCables"),
-        QStringLiteral("softStops"), QStringLiteral("hydraulicCylinders"), QStringLiteral("hydraulicMotors"),
+        QStringLiteral("softStops"), QStringLiteral("flexibleCables"), QStringLiteral("pulleyCables"),
+        QStringLiteral("hydraulicCylinders"), QStringLiteral("hydraulicMotors"),
         QStringLiteral("hydraulicNodes"), QStringLiteral("hydraulicComponents"),
         QStringLiteral("powerSupplies"), QStringLiteral("inverters"), QStringLiteral("electricMotors"),
         QStringLiteral("ehaActuators"), QStringLiteral("emaActuators")};
@@ -192,7 +193,8 @@ public:
             "allowSliding", "dampingEnabled", "reverse", "applyOffset", "useConvexHullAction", "useConvexHullBase",
             "frictionEnabled", "actionUseFacetFile", "baseUseFacetFile", "actionUseMaxFacetSize", "baseUseMaxFacetSize",
             "usePreset", "solverVerbose", "hasTable", "outputModeShapes", "outputStressStrain", "rigidBodyModeFilter",
-            "hydraulicSteadyInit", "checkPhase", "positionAssemblyPerStep", "quadraticInvariants", "useCustomModalDamping"};
+            "hydraulicSteadyInit", "checkPhase", "positionAssemblyPerStep", "quadraticInvariants", "useCustomModalDamping",
+            "contactEnabled"};
         for (const auto& key : booleans)
             if (object.contains(key) && !object.value(key).isBool()) issue(where + QLatin1Char('.') + key, QStringLiteral("需要布尔值"));
         const QStringList strings = {"name", "expression", "forceFunction", "torqueFunction", "dampingFunction",
@@ -228,6 +230,7 @@ public:
         QMap<QString, QString> sources{{"Body", "bodies"}, {"Joint", "joints"}, {"Marker", "markers"},
             {"Drive", "drives"}, {"BodyDrive", "bodyDrives"}, {"Coupling", "couplings"}, {"Sensor", "sensors"}, {"Controller", "controllers"},
             {"Spring", "springs"}, {"TensionCable", "tensionCables"}, {"SoftStop", "softStops"},
+            {"FlexibleCable", "flexibleCables"}, {"PulleyCable", "pulleyCables"},
             {"VectorForce", "vectorForces"}, {"ScalarForce", "scalarForces"}, {"ScalarTorque", "scalarTorques"},
             {"ThreePointForce", "threePointForces"}, {"ThreePointTorque", "threePointTorques"}, {"AutoFlexBody", "autoFlexBodies"},
             {"ImportedMnfBody", "importedMnfBodies"}, {"Contact", "contacts"}, {"HydraulicCylinder", "hydraulicCylinders"},
@@ -527,7 +530,16 @@ public:
             } else bodyPair(object, where, true);
             number(object, "damping", where, 0);
             if (kind == "tensionCables") {
-                positive(object, "freeLength", where, true); positive(object, "stiffness", where, true);
+                enumeration(object, "preloadMode", {"FreeLength", "PreloadForce"}, where);
+                const QString preloadMode = object.value("preloadMode").toString("FreeLength");
+                if (preloadMode == "PreloadForce") {
+                    number(object, "preloadForce", where, 0.0, true);
+                    number(object, "initialSlack", where, 0.0);
+                    positive(object, "freeLength", where, false);
+                } else {
+                    positive(object, "freeLength", where, true);
+                }
+                positive(object, "stiffness", where, true);
                 number(object, "engagementWidth", where, 0);
             } else {
                 nonzeroVector(object, "direction", where, true);
@@ -543,6 +555,119 @@ public:
                     if (object.value("tableX").toArray().size() < 2) issue(where, QStringLiteral("已选择表格软限位，但没有至少两个表格点"));
                 } else { positive(object, "stiffness", where, true); number(object, "exponent", where, 1, true); }
             }
+        } else if (kind == "flexibleCables") {
+            ref(object, "bodyIId", "bodies", where, true, true);
+            ref(object, "bodyJId", "bodies", where, true, true);
+            vector(object, "localI", where, true);
+            vector(object, "localJ", where, true);
+            enumeration(object, "formulation", {"CorotationalBeam", "ANCFCable"}, where);
+            enumeration(object, "routeMode", {"Straight", "Arch", "Waypoints"}, where);
+            const QString routeMode = object.value("routeMode").toString("Straight");
+            if (routeMode == "Arch") {
+                number(object, "archHeight", where);
+                nonzeroVector(object, "archDirection", where);
+            } else if (routeMode == "Waypoints") {
+                if (!object.value("waypoints").isArray() || object.value("waypoints").toArray().isEmpty()) {
+                    issue(where, QStringLiteral("多控制点走线至少需要 1 个中间路径点"));
+                } else {
+                    const auto wps = object.value("waypoints").toArray();
+                    for (int wi = 0; wi < wps.size(); ++wi) {
+                        const auto wp = wps.at(wi).toObject();
+                        if (!wps.at(wi).isObject()) {
+                            issue(where + QStringLiteral(".waypoints[%1]").arg(wi), QStringLiteral("路径点必须为对象"));
+                            continue;
+                        }
+                        vector(wp, "point", where + QStringLiteral(".waypoints[%1]").arg(wi), true);
+                        if (wp.contains("bodyId") && wp.value("bodyId").toInt(-1) >= 0)
+                            ref(wp, "bodyId", "bodies", where + QStringLiteral(".waypoints[%1]").arg(wi), true);
+                        enumeration(wp, "clampMode", {"Free", "Pinned", "Clamped"}, where + QStringLiteral(".waypoints[%1]").arg(wi));
+                    }
+                }
+            }
+            int elemCount = 8;
+            if (object.contains("elementCount") && (!integer(object.value("elementCount"), 2, &elemCount) || elemCount > 64))
+                issue(where + QStringLiteral(".elementCount"), QStringLiteral("离散单元数必须为 2…64 的整数"));
+            enumeration(object, "sectionMode", {"Circular", "Rectangular", "DirectRigidity"}, where);
+            const QString sectionMode = object.value("sectionMode").toString("Circular");
+            if (sectionMode == "Circular") {
+                positive(object, "outerDiameter", where, true);
+                number(object, "innerDiameter", where, 0.0);
+                if (object.value("outerDiameter").isDouble() && object.value("innerDiameter").isDouble()
+                    && object.value("innerDiameter").toDouble() >= object.value("outerDiameter").toDouble())
+                    issue(where, QStringLiteral("线缆内径必须小于外径"));
+                positive(object, "youngModulus", where, true);
+                number(object, "poissonRatio", where, 0.0);
+                if (object.value("poissonRatio").isDouble() && object.value("poissonRatio").toDouble(0.3) >= 0.5)
+                    issue(where, QStringLiteral("泊松比必须小于 0.5"));
+                positive(object, "density", where, true);
+            } else if (sectionMode == "Rectangular") {
+                positive(object, "widthY", where, true);
+                positive(object, "thicknessZ", where, true);
+                positive(object, "youngModulus", where, true);
+                number(object, "poissonRatio", where, 0.0);
+                if (object.value("poissonRatio").isDouble() && object.value("poissonRatio").toDouble(0.3) >= 0.5)
+                    issue(where, QStringLiteral("泊松比必须小于 0.5"));
+                positive(object, "density", where, true);
+            } else {
+                positive(object, "axialRigidityEA", where, true);
+                number(object, "bendingRigidityEIy", where, 0.0, true);
+                number(object, "bendingRigidityEIz", where, 0.0, true);
+                number(object, "torsionRigidityGJ", where, 0.0);
+                positive(object, "massPerLength", where, true);
+                positive(object, "visualDiameter", where);
+            }
+            number(object, "preloadForce", where, 0.0);
+            positive(object, "restLengthScale", where);
+            enumeration(object, "stressFreeState", {"Straight", "Assembled"}, where);
+            enumeration(object, "endConditionI", {"Clamped", "Pinned"}, where);
+            enumeration(object, "endConditionJ", {"Clamped", "Pinned", "Free"}, where);
+            number(object, "rayleighAlpha", where, 0.0);
+            number(object, "rayleighBeta", where, 0.0);
+            if (object.value("contactEnabled").toBool(false)) {
+                positive(object, "contactRadius", where, true);
+                positive(object, "contactStiffness", where, true);
+                number(object, "contactDamping", where, 0.0);
+                number(object, "contactFriction", where, 0.0);
+                if (object.contains("contactBodyIds")) idArray(object, "contactBodyIds", where, "bodies");
+            }
+        } else if (kind == "pulleyCables") {
+            ref(object, "bodyIId", "bodies", where, true, true);
+            ref(object, "bodyJId", "bodies", where, true, true);
+            vector(object, "localI", where, true);
+            vector(object, "localJ", where, true);
+            const auto pulleys = object.value("pulleys").toArray();
+            if (!object.value("pulleys").isArray() || pulleys.isEmpty() || pulleys.size() > 16) {
+                issue(where + QStringLiteral(".pulleys"), QStringLiteral("滑轮拉索至少需要 1 个、至多 16 个滑轮或导向孔"));
+            } else {
+                for (int pi = 0; pi < pulleys.size(); ++pi) {
+                    const QString pWhere = where + QStringLiteral(".pulleys[%1]").arg(pi);
+                    if (!pulleys.at(pi).isObject()) {
+                        issue(pWhere, QStringLiteral("滑轮定义必须为对象"));
+                        continue;
+                    }
+                    const auto p = pulleys.at(pi).toObject();
+                    ref(p, "bodyId", "bodies", pWhere, true, false);
+                    vector(p, "center", pWhere, true);
+                    nonzeroVector(p, "axis", pWhere, true);
+                    number(p, "radius", pWhere, 0.0, true);
+                    if (p.contains("wrapSide") && (!integer(p.value("wrapSide"), -1) || std::abs(p.value("wrapSide").toInt()) != 1))
+                        issue(pWhere + QStringLiteral(".wrapSide"), QStringLiteral("绕向 wrapSide 必须为 1 或 -1"));
+                    number(p, "frictionCoeff", pWhere, 0.0);
+                }
+            }
+            enumeration(object, "tensionMode", {"EqualTension", "CapstanFriction"}, where);
+            enumeration(object, "preloadMode", {"PreloadForce", "FreeLength"}, where);
+            if (object.value("preloadMode").toString("PreloadForce") == "PreloadForce") {
+                number(object, "preloadForce", where, 0.0, true);
+                number(object, "initialSlack", where, 0.0);
+                positive(object, "freeLength", where, false);
+            } else {
+                positive(object, "freeLength", where, true);
+            }
+            positive(object, "stiffness", where, true);
+            number(object, "damping", where, 0.0);
+            number(object, "engagementWidth", where, 0.0);
+            positive(object, "visualDiameter", where);
         } else if (kind == "hydraulicCylinders") {
             enumeration(object, "mountMode", {"Points", "Joint"}, where, true);
             const QString mountMode = object.value("mountMode").toString();

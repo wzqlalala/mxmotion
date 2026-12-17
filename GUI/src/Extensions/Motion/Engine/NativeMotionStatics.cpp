@@ -11,8 +11,10 @@
 #include "motion/physics/HydraulicMotor.h"
 #include "motion/physics/IntegratedActuators.h"
 #include "motion/physics/LinkMotionImposed.h"
+#include "motion/physics/LinkLock.h"
 #include "motion/physics/LinkMotorLinear.h"
 #include "motion/physics/LinkMotorRotation.h"
+#include "motion/physics/LinkRSDA.h"
 #include "motion/physics/LinkTSDA.h"
 #include "motion/timestepper/StaticAnalysis.h"
 
@@ -1332,6 +1334,10 @@ NativeStaticReport equilibrateNativeMotionAtTime(NativeMotionSystem& system,
     for (const auto& link : system.Get_linklist()) {
         if (const auto spring = std::dynamic_pointer_cast<motion::MotionLinkTSDA>(link))
             spring->IsStiff(true);
+        else if (const auto rotSpring = std::dynamic_pointer_cast<motion::MotionLinkRSDA>(link))
+            rotSpring->IsStiff(true);
+        else if (const auto lock = std::dynamic_pointer_cast<motion::MotionLinkLock>(link))
+            lock->SetStiffLimits(true);
     }
     const auto savedSolver = system.GetSolver();
     struct RestoreSolver {
@@ -1374,6 +1380,10 @@ NativeQuasiStaticReport solveQuasiStaticNativeMotion(NativeMotionSystem& system,
     for (const auto& link : system.Get_linklist()) {
         if (const auto spring = std::dynamic_pointer_cast<motion::MotionLinkTSDA>(link))
             spring->IsStiff(true);
+        else if (const auto rotSpring = std::dynamic_pointer_cast<motion::MotionLinkRSDA>(link))
+            rotSpring->IsStiff(true);
+        else if (const auto lock = std::dynamic_pointer_cast<motion::MotionLinkLock>(link))
+            lock->SetStiffLimits(true);
     }
 
     // Ensure initial_acceleration_status is marked READY so RecordStepResults()

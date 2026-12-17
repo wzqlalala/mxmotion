@@ -266,6 +266,16 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.kinematic(source,id,value.node_I);channels.kinematic(source,id,value.node_J,true);
             channels.add(source,id,QStringLiteral("ReactionForce"),QStringLiteral("N"),triple(value.reaction_force,.001));channels.add(source,id,QStringLiteral("ReactionTorque"),QStringLiteral("N·mm"),triple(value.reaction_torque,.001));
             if(!item.coupling){
+                // 副参考系（局部 Z 轴沿运动副主轴 node_J.rpos）下作用在动作体 I 端（node_I）的约束反力与反力矩（含力臂平移项）
+                const Vec fGlobalOnI = -vec(value.reaction_force) * .001;
+                const Vec tGlobalOnI = -vec(value.reaction_torque) * .001
+                                     + Vcross(vec(value.node_J.pos) - vec(value.node_I.pos), fGlobalOnI);
+                const bool validJRot = (std::abs(value.node_J.rpos.e0()) + std::abs(value.node_J.rpos.e1())
+                                      + std::abs(value.node_J.rpos.e2()) + std::abs(value.node_J.rpos.e3())) > 0.0;
+                const Vec fJointOnI = validJRot ? value.node_J.rpos.RotateBack(fGlobalOnI) : fGlobalOnI;
+                const Vec tJointOnI = validJRot ? value.node_J.rpos.RotateBack(tGlobalOnI) : tGlobalOnI;
+                channels.add(source,id,QStringLiteral("JointReactionForce"),QStringLiteral("N"),Vector3d{fJointOnI.x(),fJointOnI.y(),fJointOnI.z()});
+                channels.add(source,id,QStringLiteral("JointReactionTorque"),QStringLiteral("N·mm"),Vector3d{tJointOnI.x(),tJointOnI.y(),tJointOnI.z()});
                 if(sampleSensors)jointStates.emplace(id,value);
                 const bool rotational=item.rotational;
                 const auto& a=value.node_I;const auto& b=value.node_J;
@@ -545,6 +555,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         }
         result.flexBodies.push_back(std::move(output));
     }
+    appendNativeCableResults(system, result);
     channels.validate();
 }
 

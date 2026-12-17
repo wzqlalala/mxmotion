@@ -64,7 +64,7 @@ namespace MechMainWindow
         // ========== 文件 ==========
         FoldSection* fileSection = new FoldSection(QStringLiteral("工况文件"), this);
         m_editPath = new QLineEdit();
-        m_editPath->setPlaceholderText(QStringLiteral("MxMotion 特征工况 JSON（.json）"));
+        m_editPath->setPlaceholderText(QStringLiteral("MxMotion 特征工况 JSON"));
         m_btnBrowse = new QPushButton(QStringLiteral("浏览…"));
         MxMotionExt::styleMotionSecondaryButton(m_btnBrowse);
         fileSection->addRow(new PanelLabel(QStringLiteral("文件:")), m_editPath, m_btnBrowse);
@@ -330,7 +330,7 @@ namespace MechMainWindow
             row.chk->setChecked(true);
 
             row.facePick = mGeneralPickUp::createMorePickWidget(CBRed);
-            row.facePick->setDefultTip(QStringLiteral("几何面（可多选）"));
+            row.facePick->setDefultTip(QStringLiteral("几何面"));
             row.facePick->setAllowedTypes(&pickGeoPointEdgeFaceSolidNodePart);
 
             m_jointSection->addRow(row.chk, row.facePick->widget());
@@ -389,7 +389,7 @@ namespace MechMainWindow
                 }
             }
             if (faceIds.isEmpty()) {
-                error = QStringLiteral("运动副「%1」还没有拾取几何面。").arg(j->name);
+                error = QStringLiteral("运动副 %1 尚未拾取几何面。").arg(j->name);
                 return false;
             }
             faceBindings.insert(j->id, faceIds);

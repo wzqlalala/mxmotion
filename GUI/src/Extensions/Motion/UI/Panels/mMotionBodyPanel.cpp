@@ -294,7 +294,7 @@ namespace MechMainWindow
                 }
                 if (disabledAnyFlex) {
                     mGlobalSignals::getInstance()->outputMessageSig(
-                        QStringLiteral("运动体“%1”已设为固定体，关联的柔性体已自动停用。").arg(m_motionBodyData->getName()));
+                        QStringLiteral("运动体 %1 已设为固定体，关联的柔性体已自动停用。").arg(m_motionBodyData->getName()));
                 }
             }
 
@@ -939,7 +939,7 @@ namespace MechMainWindow
                 MxMotionExt::syncRecordToDocument(md, rec);
                 emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, activeAutoFlexId);
                 mGlobalSignals::getInstance()->outputMessageSig(
-                    QStringLiteral("构件“%1”已切换为刚体模式（柔性体配置已保留，可随时一键切回）。").arg(m_motionBodyData->getName()));
+                    QStringLiteral("构件 %1 已切换为刚体模式，原柔性体配置已保留。").arg(m_motionBodyData->getName()));
             }
             refreshRigidFlexCouplingSection();
             return;
@@ -952,7 +952,7 @@ namespace MechMainWindow
                 emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
                     QStringLiteral("importedMnfBodies"), activeMnfId, false);
                 mGlobalSignals::getInstance()->outputMessageSig(
-                    QStringLiteral("构件“%1”已切换为刚体模式（MNF 柔性绑定已保留，可随时一键切回）。").arg(m_motionBodyData->getName()));
+                    QStringLiteral("构件 %1 已切换为刚体模式，原 MNF 柔性绑定已保留。").arg(m_motionBodyData->getName()));
             }
             refreshRigidFlexCouplingSection();
             return;
@@ -967,7 +967,7 @@ namespace MechMainWindow
                 MxMotionExt::syncRecordToDocument(md, rec);
                 emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionAutoFlexSig(false, anyAutoFlexId);
                 mGlobalSignals::getInstance()->outputMessageSig(
-                    QStringLiteral("构件“%1”已切换为柔性耦合模式。").arg(m_motionBodyData->getName()));
+                    QStringLiteral("构件 %1 已切换为柔性耦合模式。").arg(m_motionBodyData->getName()));
             }
             refreshRigidFlexCouplingSection();
             return;
@@ -981,7 +981,7 @@ namespace MechMainWindow
                 emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(
                     QStringLiteral("importedMnfBodies"), anyMnfId, false);
                 mGlobalSignals::getInstance()->outputMessageSig(
-                    QStringLiteral("构件“%1”已切换为 MNF 柔性耦合模式。").arg(m_motionBodyData->getName()));
+                    QStringLiteral("构件 %1 已切换为 MNF 柔性耦合模式。").arg(m_motionBodyData->getName()));
             }
             refreshRigidFlexCouplingSection();
             return;
@@ -1196,16 +1196,18 @@ namespace MechMainWindow
                 m_listAssignPart->setStyleSheet(QStringLiteral(
                     "QListWidget { border: 1.5px solid rgba(255, 140, 0, 215);"
                     "background: rgba(255, 140, 0, 14); }"
-                    "QListWidget::item:selected { background: rgba(0, 150, 255, 65); color: #0B2545;"
-                    "border-left: 3px solid rgb(0, 140, 235); }"));
+                    "QListWidget::item:selected { background: rgba(0, 150, 255, 65); color: %1;"
+                    "border-left: 3px solid rgb(0, 140, 235); }")
+                    .arg(MxFunctions::UiPalette::selectedTextHex()));
                 m_listAssignPart->setToolTip(QStringLiteral(
                     "部件拾取已激活：视口左键/框选加入部件，右键取消移除；点击列表行可在视口中以蓝色异色面高亮该部件"));
             }
             else
             {
                 m_listAssignPart->setStyleSheet(QStringLiteral(
-                    "QListWidget::item:selected { background: rgba(0, 150, 255, 52); color: #0B2545;"
-                    "border-left: 3px solid rgb(0, 140, 235); }"));
+                    "QListWidget::item:selected { background: rgba(0, 150, 255, 52); color: %1;"
+                    "border-left: 3px solid rgb(0, 140, 235); }")
+                    .arg(MxFunctions::UiPalette::selectedTextHex()));
                 m_listAssignPart->setToolTip(QStringLiteral("部件拾取挂起中：点击列表可接管（质心拾取激活期间让位）"));
             }
         }

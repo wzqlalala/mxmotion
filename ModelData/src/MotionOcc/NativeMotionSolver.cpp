@@ -1,5 +1,6 @@
 #include "NativeMotionRuntime.h"
 #include "NativeMotionStatics.h"
+#include "NativeMotionCables.h"
 
 #include "motion/utils/ParserAdams.h"
 #include "motion/utils/ContactInputSettings.h"
@@ -326,6 +327,20 @@ protected:
         x() = m_scale.array() * solution.array();
         if (m_qr.info() != Eigen::Success || !x().allFinite())
             fail(QStringLiteral("平衡缩放稀疏 QR 未得到有限解。"));
+        const double res0 = (b() - A() * x()).norm();
+        if (std::isfinite(res0) && res0 > 1e-11 * std::max(1.0, b().norm())) {
+            const Eigen::VectorXd savedX = x();
+            const Eigen::VectorXd rem = b() - A() * savedX;
+            if (rem.allFinite()) {
+                const Eigen::VectorXd corr = m_scale.array() * m_qr.solve((m_scale.array() * rem.array()).eval()).array();
+                if (m_qr.info() == Eigen::Success && corr.allFinite()) {
+                    const Eigen::VectorXd candX = savedX + corr;
+                    const double res1 = (b() - A() * candX).norm();
+                    if (std::isfinite(res1) && res1 < res0)
+                        x() = candX;
+                }
+            }
+        }
         return true;
     }
 
@@ -341,7 +356,7 @@ bool isRigidPositionDriven(const NativeMotionInput& input, const NativeMotionSys
         return false;
     for (const auto* category : {"autoFlexBodies", "springs", "contacts", "controllers", "couplings",
                                  "scalarForces", "scalarTorques", "threePointForces", "threePointTorques",
-                                 "vectorForces", "tensionCables", "softStops", "hydraulicCylinders",
+                                 "vectorForces", "tensionCables", "flexibleCables", "pulleyCables", "softStops", "hydraulicCylinders",
                                  "hydraulicMotors", "hydraulicNodes", "hydraulicComponents",
                                  "powerSupplies", "inverters", "electricMotors", "ehaActuators", "emaActuators"})
         if (!input.document.collection(QLatin1String(category)).isEmpty()) return false;
@@ -812,7 +827,13 @@ private:
         for(const auto& value:in.document.collection("tensionCables")){
             const auto o=value.toObject();if(!active(o))continue;const auto p=endpoints(o);motion::ADMTensionCable cable;
             cable.id=key(o.value("id").toInt());cable.marker_I=p.first;cable.marker_J=p.second;
-            cable.free_length=o.value("freeLength").toDouble();cable.stiffness=o.value("stiffness").toDouble()*1000;
+            const auto& locI=s.markers_map.at(p.first).loc;
+            const auto& locJ=s.markers_map.at(p.second).loc;
+            cable.free_length=resolveTensionCableFreeLength(
+                o, motion::MotionVector<>(locI[0],locI[1],locI[2]),
+                motion::MotionVector<>(locJ[0],locJ[1],locJ[2]),
+                o.value("stiffness").toDouble());
+            cable.stiffness=o.value("stiffness").toDouble()*1000;
             cable.damping=o.value("damping").toDouble()*1000;cable.engagement_width=o.value("engagementWidth").toDouble();s.tension_cables_map.emplace(cable.id,cable);
         }
         for(const auto& value:in.document.collection("softStops")){
@@ -830,6 +851,7 @@ void recordNestedBodies(NativeMotionSystem& system)
 {
     recordNativeEffortMotors(system);
     recordNativeHydraulics(system);
+    sampleNativeCables(system, system.GetMotionTime());
     // Modal assemblies take ownership of their interface bodies. The engine's
     // standard recorder visits top-level bodies only, so record these same real
     // body/marker states here without duplicating top-level samples.
@@ -993,6 +1015,12 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
             bool numeric=false;const int id=QString::fromStdString(motor->GetNameString()).toInt(&numeric);
             if(numeric)system.nativeMotors.emplace(id,motor);
         }
+        auto hasEnabledCable = [](const NativeMotionInput& inp, const char* colName) {
+            const auto entries = inp.document.collection(QLatin1String(colName));
+            return std::any_of(entries.begin(), entries.end(), [](const QJsonValue& v) { return active(v.toObject()); });
+        };
+        const bool hasFlexibleCables = hasEnabledCable(input, "flexibleCables");
+        const bool hasNativeCables = hasFlexibleCables || hasEnabledCable(input, "pulleyCables");
         system.Set_G_acc(Vec(input.scenario.gravityMS2[0]*1000,input.scenario.gravityMS2[1]*1000,input.scenario.gravityMS2[2]*1000));
         if (hasMnf) {
             // 旧工程继续使用 HHT。运动方案可以显式选用面向闭环机构的线性化积分。
@@ -1001,11 +1029,13 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
                                                        : motion::MotionTimestepper::Type::HHT;
             config.solver.type=motion::MotionSolver::Type::SPARSE_QR;
         } else if(!input.geometry->flexBodies.empty()){
-            config.use_preset=false;config.integrator.type=motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
+            config.use_preset=false;
+            config.integrator.type = hasNativeCables ? motion::MotionTimestepper::Type::EULER_IMPLICIT
+                                                     : motion::MotionTimestepper::Type::EULER_IMPLICIT_LINEARIZED;
             const bool independent=std::any_of(input.geometry->flexBodies.begin(),input.geometry->flexBodies.end(),[](const NativeFlexGeometry& body){return body.independentInterfaces;});
             system.weightIndependentFlexProjectionWithStiffness=independent &&
                 scenario.value("independentPositionProjection").toString()==QStringLiteral("MASS_STIFFNESS");
-            config.solver.type=independent?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
+            config.solver.type=(independent || hasNativeCables)?motion::MotionSolver::Type::SPARSE_QR:motion::MotionSolver::Type::MINRES;
             config.solver.max_iters=std::max(500,config.solver.max_iters);system.SetPositionAssemblyPerStep(true);
         } else if (system.hasNativeHydraulics()) {
             if (config.use_preset) {
@@ -1024,6 +1054,19 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
                     && config.solver.type != motion::MotionSolver::Type::GMRES)
                     config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
             }
+        } else if (hasNativeCables) {
+            config.use_preset = false;
+            if (hasFlexibleCables && system.contacts_map.empty()) {
+                config.integrator.type = motion::MotionTimestepper::Type::HHT;
+                config.integrator.alpha = -0.05;
+                config.integrator.max_iters = std::max(25, config.integrator.max_iters);
+                config.integrator.tol = 1e-4;
+            } else {
+                config.integrator.type = motion::MotionTimestepper::Type::EULER_IMPLICIT;
+                config.integrator.max_iters = std::max(20, config.integrator.max_iters);
+                config.integrator.tol = std::max(1e-4, config.integrator.tol);
+            }
+            config.solver.type = motion::MotionSolver::Type::SPARSE_QR;
         }
         system.InitSolver(config);
         const auto contactHistory=std::make_shared<AnalyticContactHistory>();
@@ -1033,7 +1076,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
             fail("底层引擎没有安装方案指定的求解器或积分器，已中止；不能用默认类型代替所请求的算法。");
         const bool equilibratedQr = analysisType == "Dynamic" &&
             (system.linearizedMnf || (!hasMnf && (useEquilibratedMotionQr(input, system, config)
-                || (system.hasNativeHydraulics() && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR))));
+                || ((system.hasNativeHydraulics() || hasNativeCables) && system.config.solver.type == motion::MotionSolver::Type::SPARSE_QR))));
         if (equilibratedQr) {
             auto solver = makeNativeEquilibratedQr();
             solver->SetVerbose(config.solver.verbose);
@@ -1053,6 +1096,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
         }
         auto flex=buildNativeFlex(system,input,callbacks);
         for (auto& imported : importedFlex) flex.push_back(std::move(imported));
+        buildNativeCables(system, input, {});
         if(callbacks.stopRequested&&callbacks.stopRequested()){error.clear();return SolveStatus::Stopped;}
         system.SetMaxiter(50);
         const bool staticOnly=analysisType=="Static",preload=staticOnly||analysisType=="PreloadedDynamics";
@@ -1066,7 +1110,7 @@ SolveStatus solveNativeMotion(const NativeMotionInput& input,RigidResult& result
             system.configureControllers(input);
             if(!system.controllers.empty()||preload||!hydraulicSteadyReport.isEmpty())assembleInitialState(system);
         }
-        const bool projectPositions=scenario.value("positionAssemblyPerStep").toBool(!system.joints_map.empty())||!flex.empty();
+        const bool projectPositions=scenario.value("positionAssemblyPerStep").toBool(!system.joints_map.empty())||!flex.empty()||system.hasNativeFlexibleCables;
         // The engine's fixed-count assembly cannot detect whether a closed
         // mechanism has converged. The adapter performs the same mass-weighted
         // correction before PID/recording, stopping early on actual residuals.
@@ -1181,6 +1225,12 @@ bool evaluateNativeConstraintSystem(const NativeMotionInput& input,
         }
         SolverCallbacks silent;
         buildNativeFlex(system, input, silent, true);
+        for (const auto& body : input.bodies) {
+            const auto name = key(body.body.id);
+            if (const auto native = system.importedMnfBodyIds.count(body.body.id) ? system.SearchFlex(name.c_str()) : system.SearchBody(name.c_str()))
+                system.nativeBodies.emplace(body.body.id, native);
+        }
+        buildNativeCables(system, input, {});
         system.InitSolver(config);
         system.Setup();
         system.Update(0.0, false);

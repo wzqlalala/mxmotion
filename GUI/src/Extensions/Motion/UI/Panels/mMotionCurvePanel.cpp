@@ -29,6 +29,7 @@
 #include <QTextStream>
 #include <QColorDialog>
 #include <QMessageBox>
+#include <qwt_plot.h>
 #include "mViewportModel.h"
 #include "mModelData.h"
 #include "mMotionScenario.h"
@@ -100,8 +101,10 @@ namespace
             {QStringLiteral("AngularVelocityJ"), QStringLiteral("节点J 角速度")},
             {QStringLiteral("AngularAccelerationJ"), QStringLiteral("节点J 角加速度")},
             // 约束与驱动
-            {QStringLiteral("ReactionForce"), QStringLiteral("约束反力")},
-            {QStringLiteral("ReactionTorque"), QStringLiteral("约束反力矩")},
+            {QStringLiteral("ReactionForce"), QStringLiteral("全局系基本体反力")},
+            {QStringLiteral("ReactionTorque"), QStringLiteral("全局系基本体反力矩")},
+            {QStringLiteral("JointReactionForce"), QStringLiteral("副参考系动作体反力")},
+            {QStringLiteral("JointReactionTorque"), QStringLiteral("副参考系动作体反力矩")},
             {QStringLiteral("ActuationForce"), QStringLiteral("驱动力")},
             {QStringLiteral("ActuationTorque"), QStringLiteral("驱动力矩")},
             {QStringLiteral("ImposedValue"), QStringLiteral("驱动位移")},
@@ -165,10 +168,28 @@ namespace
             {QStringLiteral("ChopperCurrent"), QStringLiteral("卸荷电流")},
             {QStringLiteral("ModulationIndex"), QStringLiteral("调制比")},
             {QStringLiteral("PumpSpeed"), QStringLiteral("泵转速")},
-            {QStringLiteral("MotorSpeed"), QStringLiteral("电机转速")}
+            {QStringLiteral("MotorSpeed"), QStringLiteral("电机转速")},
+            // 柔性线缆与滑轮拉索
+            {QStringLiteral("MaxTension"), QStringLiteral("最大张力")},
+            {QStringLiteral("MinTension"), QStringLiteral("最小张力")},
+            {QStringLiteral("MaxBendingMoment"), QStringLiteral("最大弯矩")},
+            {QStringLiteral("MaxEquivalentStress"), QStringLiteral("最大等效应力")},
+            {QStringLiteral("EndTensionI"), QStringLiteral("首端张力")},
+            {QStringLiteral("EndTensionJ"), QStringLiteral("尾端张力")},
+            {QStringLiteral("ClampForceI"), QStringLiteral("首端夹持反力")},
+            {QStringLiteral("ClampTorqueI"), QStringLiteral("首端夹持力矩")},
+            {QStringLiteral("ClampForceJ"), QStringLiteral("尾端夹持反力")},
+            {QStringLiteral("ClampTorqueJ"), QStringLiteral("尾端夹持力矩")},
+            {QStringLiteral("TotalLength"), QStringLiteral("总绳长")},
+            {QStringLiteral("Extension"), QStringLiteral("弹性伸长量")},
+            {QStringLiteral("AnchorForceI"), QStringLiteral("首端锚点拉力")},
+            {QStringLiteral("AnchorForceJ"), QStringLiteral("尾端锚点拉力")}
         };
         const auto it = kLabels.find(variable);
-        return it != kLabels.end() ? it.value() : variable;
+        if (it != kLabels.end()) return it.value();
+        if (variable.startsWith(QLatin1String("PulleyReaction_")))
+            return QStringLiteral("滑轮#%1支反力").arg(variable.mid(15));
+        return variable;
     }
 
     QString sourceGroupLabel(MechMainWindow::mMotionCurvePanel::CurveSourceGroup group)
@@ -200,6 +221,8 @@ namespace
         case CurveSourceType::Spring:             return QStringLiteral("弹簧");
         case CurveSourceType::SoftStop:           return QStringLiteral("止挡");
         case CurveSourceType::TensionCable:       return QStringLiteral("只拉绳索");
+        case CurveSourceType::FlexibleCable:      return QStringLiteral("柔性线缆");
+        case CurveSourceType::PulleyCable:        return QStringLiteral("滑轮拉索");
         case CurveSourceType::VectorForce:        return QStringLiteral("矢量载荷");
         case CurveSourceType::ScalarForce:        return QStringLiteral("标量力");
         case CurveSourceType::ScalarTorque:       return QStringLiteral("标量力矩");
@@ -240,6 +263,8 @@ namespace
         case CurveSourceType::Spring:
         case CurveSourceType::SoftStop:
         case CurveSourceType::TensionCable:
+        case CurveSourceType::FlexibleCable:
+        case CurveSourceType::PulleyCable:
         case CurveSourceType::VectorForce:
         case CurveSourceType::ScalarForce:
         case CurveSourceType::ScalarTorque:
@@ -542,7 +567,7 @@ namespace MechMainWindow
         m_comboGaugeMode = new QComboBox();
         m_comboGaugeMode->setObjectName(QStringLiteral("motionGaugeModeCombo"));
         MxMotionExt::makeComboCompactShrinkable(m_comboGaugeMode, 4);
-        m_comboGaugeMode->addItem(QStringLiteral("自动热点 (峰值)"), mMotionResultQueryService::kAutoPeakHotspotNode);
+        m_comboGaugeMode->addItem(QStringLiteral("自动热点"), mMotionResultQueryService::kAutoPeakHotspotNode);
         m_comboGaugeMode->addItem(QStringLiteral("指定网格节点"), 0);
         m_foldVirtualGauge->addRow(new PanelLabel("测点模式:"), m_comboGaugeMode);
 
@@ -1155,6 +1180,8 @@ namespace MechMainWindow
                      CurveSourceType::Spring,
                      CurveSourceType::SoftStop,
                      CurveSourceType::TensionCable,
+                     CurveSourceType::FlexibleCable,
+                     CurveSourceType::PulleyCable,
                      CurveSourceType::VectorForce,
                      CurveSourceType::ScalarForce,
                      CurveSourceType::ScalarTorque,
@@ -1317,6 +1344,40 @@ namespace MechMainWindow
             addVC(var, MechMotionData::CurveComponent::Magnitude, base + " 幅值");
         };
 
+        auto addNativeVecVars = [&](const QString& base, const QString& sourceCol, const QString& varName, const QString& unit) {
+            const int objId = getSelectedObjectId();
+            static const char* kSuffixes[] = {" X", " Y", " Z", " 幅值"};
+            static const int kNativeComps[] = {0, 1, 2, -1};
+            static const MechMotionData::CurveComponent kComps[] = {
+                MechMotionData::CurveComponent::X,
+                MechMotionData::CurveComponent::Y,
+                MechMotionData::CurveComponent::Z,
+                MechMotionData::CurveComponent::Magnitude
+            };
+            for (int k = 0; k < 4; ++k) {
+                const QString fullLabel = unit.isEmpty()
+                    ? (base + QString::fromUtf8(kSuffixes[k]))
+                    : QStringLiteral("%1%2 (%3)").arg(base, QString::fromUtf8(kSuffixes[k]), unit);
+                const QPair<int, int> pair(static_cast<int>(MechMotionData::CurveVariable::NativeChannel),
+                                           static_cast<int>(kComps[k]));
+                m_comboVarComp->addItem(fullLabel, QVariant::fromValue(pair));
+                const int idx = m_comboVarComp->count() - 1;
+                QJsonObject meta{
+                    {"sourceType", sourceCol},
+                    {"sourceId", objId},
+                    {"variable", varName},
+                    {"label", base},
+                    {"components", 3},
+                    {"component", kNativeComps[k]},
+                    {"displayLabel", fullLabel},
+                    {"unit", unit},
+                    {"legacyItem", false}
+                };
+                m_comboVarComp->setItemData(idx, meta, nativeChannelRole);
+                m_comboVarComp->setItemData(idx, fullLabel, Qt::ToolTipRole);
+            }
+        };
+
         switch (type) {
         case MechMotionData::CurveSourceType::Marker:
             addVecVars("位置", MechMotionData::CurveVariable::Position);
@@ -1346,8 +1407,10 @@ namespace MechMainWindow
             addVecVars("节点I 角度", MechMotionData::CurveVariable::Rotation);
             addVecVars("节点I 角速度", MechMotionData::CurveVariable::AngularVelocity);
             addVecVars("节点I 角加速度", MechMotionData::CurveVariable::AngularAcceleration);
-            addVecVars("约束反力", MechMotionData::CurveVariable::ReactionForce);
-            addVecVars("约束反力矩", MechMotionData::CurveVariable::ReactionTorque);
+            addVecVars("全局系基本体反力", MechMotionData::CurveVariable::ReactionForce);
+            addVecVars("全局系基本体反力矩", MechMotionData::CurveVariable::ReactionTorque);
+            addNativeVecVars(QStringLiteral("副参考系动作体反力"), QStringLiteral("joints"), QStringLiteral("JointReactionForce"), QStringLiteral("N"));
+            addNativeVecVars(QStringLiteral("副参考系动作体反力矩"), QStringLiteral("joints"), QStringLiteral("JointReactionTorque"), QStringLiteral("N·mm"));
             break;
 
         case MechMotionData::CurveSourceType::Coupling:
@@ -1357,8 +1420,8 @@ namespace MechMainWindow
             addVecVars("节点I 角度", MechMotionData::CurveVariable::Rotation);
             addVecVars("节点I 角速度", MechMotionData::CurveVariable::AngularVelocity);
             addVecVars("节点I 角加速度", MechMotionData::CurveVariable::AngularAcceleration);
-            addVecVars("约束反力", MechMotionData::CurveVariable::ReactionForce);
-            addVecVars("约束反力矩", MechMotionData::CurveVariable::ReactionTorque);
+            addVecVars("全局系基本体反力", MechMotionData::CurveVariable::ReactionForce);
+            addVecVars("全局系基本体反力矩", MechMotionData::CurveVariable::ReactionTorque);
             break;
 
         case MechMotionData::CurveSourceType::Drive:
@@ -1401,6 +1464,11 @@ namespace MechMainWindow
         }
         const auto collection=mMotionCurveRequest::collectionForSource(type);
         const int objectId=getSelectedObjectId();QSet<QString> added;
+        for (int i = 0; i < m_comboVarComp->count(); ++i) {
+            const auto preMeta = m_comboVarComp->itemData(i, nativeChannelRole).toJsonObject();
+            if (!preMeta.isEmpty())
+                added.insert(preMeta.value("variable").toString() + QLatin1Char('/') + QString::number(preMeta.value("component").toInt()));
+        }
         for(const auto& value:nativeChannels(m_scenarioId)) {
             const auto channel=value.toObject();
             if(channel.value("sourceType").toString()!=collection || channel.value("sourceId").toInt(-1)!=objectId)continue;
@@ -1866,6 +1934,13 @@ namespace MechMainWindow
             PlotView::AxisSettings yAxis = plotView->getAxisSettings(PlotView::Y_Left);
             yAxis.title = series.titles.size() == 1 ? series.titles.first() : QStringLiteral("数值");
             plotView->setAxisSettings(PlotView::Y_Left, yAxis);
+
+            if (QwtPlot* qwt = plotView->getQwtPlot()) {
+                const int plotH = std::max(80, plotView->height());
+                const int maxMajorY = std::clamp(plotH / 38, 3, 8);
+                qwt->setAxisMaxMajor(QwtPlot::yLeft, maxMajorY);
+                qwt->setAxisMaxMinor(QwtPlot::yLeft, maxMajorY <= 4 ? 2 : 4);
+            }
 
             plotView->rescaleAxes();
         }
@@ -2779,8 +2854,8 @@ namespace MechMainWindow
 
             const auto& edoc = rec.extDoc;
             payload.topologySummary = {
-                {QStringLiteral("运动体（刚体/地面）"), QString::number(edoc.collection(QStringLiteral("bodies")).size())},
-                {QStringLiteral("柔性体（模态/有限元）"), QString::number(
+                {QStringLiteral("刚体与地面构件"), QString::number(edoc.collection(QStringLiteral("bodies")).size())},
+                {QStringLiteral("模态与有限元柔体"), QString::number(
                     edoc.collection(QStringLiteral("autoFlexBodies")).size() +
                     edoc.collection(QStringLiteral("importedMnfBodies")).size())},
                 {QStringLiteral("运动副与耦合副"), QString::number(

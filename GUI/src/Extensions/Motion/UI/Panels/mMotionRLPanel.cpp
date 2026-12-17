@@ -43,7 +43,7 @@ namespace MechMainWindow
         m_mainLayout->addWidget(foldTask);
 
         // ==================== 状态空间 ====================
-        FoldSection* foldState = new FoldSection("状态空间 (观测变量)", this);
+        FoldSection* foldState = new FoldSection("观测状态空间", this);
         m_tableStateSpace = new QTableWidget(0, 3);
         m_tableStateSpace->setHorizontalHeaderLabels(QStringList() << "变量名" << "维度" << "范围");
         m_tableStateSpace->horizontalHeader()->setStretchLastSection(true);
@@ -52,7 +52,7 @@ namespace MechMainWindow
         m_mainLayout->addWidget(foldState);
 
         // ==================== 动作空间 ====================
-        FoldSection* foldAction = new FoldSection("动作空间 (控制变量)", this);
+        FoldSection* foldAction = new FoldSection("控制动作空间", this);
         m_tableActionSpace = new QTableWidget(0, 3);
         m_tableActionSpace->setHorizontalHeaderLabels(QStringList() << "变量名" << "维度" << "范围");
         m_tableActionSpace->horizontalHeader()->setStretchLastSection(true);

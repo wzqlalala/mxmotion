@@ -2,7 +2,9 @@
 #define MOTION_CONTACT_CONTAINER_H
 
 #include <list>
+#include <map>
 #include <unordered_map>
+#include <utility>
 
 #include "motion/collision/CollisionInfo.h"
 #include "motion/physics/Body.h"
@@ -105,6 +107,22 @@ class MotionApi MotionContactContainer : public MotionPhysicsItem {
     /// 返回 resultant contact torque acting on the specified contactable object.
     virtual MotionVector<> GetContactableTorque(MotionContactable* contactable) = 0;
 
+    /// 清空显式允许碰撞的可接触对象对白名单及按接触对绑定的表面材料覆盖。
+    void ClearAllowedContactPairs();
+
+    /// 注册一对显式允许产生接触的可接触对象（无序对），可选绑定该接触对的专属表面材料覆盖。
+    /// 一旦注册了至少一对白名单，不在白名单内的可接触对象对将不再生成未声明的接触力。
+    void AddAllowedContactPair(const MotionContactable* objA,
+                               const MotionContactable* objB,
+                               std::shared_ptr<MotionMaterialSurface> pair_material = nullptr);
+
+    /// 判断两个可接触对象之间是否允许产生接触；未启用白名单时默认返回 true。
+    bool IsContactPairAllowed(const MotionContactable* objA, const MotionContactable* objB) const;
+
+    /// 查询该接触对是否绑定了专属表面材料覆盖（无覆盖时返回空指针）。
+    std::shared_ptr<MotionMaterialSurface> GetPairMaterialOverride(const MotionContactable* objA,
+                                                                   const MotionContactable* objB) const;
+
     /// Method for serialization of transient data to archives.
     virtual void ArchiveOUT(MotionArchiveOut& marchive);
 
@@ -119,6 +137,9 @@ class MotionApi MotionContactContainer : public MotionPhysicsItem {
 
     std::shared_ptr<AddContactCallback> add_contact_callback;
     ReportContactCallback* report_contact_callback;
+    using ContactablePairKey = std::pair<const MotionContactable*, const MotionContactable*>;
+    bool m_use_contact_pair_whitelist = false;
+    std::map<ContactablePairKey, std::shared_ptr<MotionMaterialSurface>> m_allowed_contact_pairs;
 
     /// 工具函数 function to accumulate contact forces from a specified list of contacts.
     /// This function is templated by the contact type (assumed to be derived from MotionContactTuple).

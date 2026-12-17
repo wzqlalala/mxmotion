@@ -25,12 +25,13 @@ FORCE_SHARED_COLLECTIONS = (
 JOINT_TYPES = {
     "Revolute", "Translational", "Cylindrical", "Spherical", "Fixed",
     "Universal", "Hooke", "Screw", "Planar",
-    "PointLine", "PointPlane", "Parallel", "Perpendicular", "Direction",
-    "ConstantVelocity", "PointOnCurve", "PointOnSurface", "CurveOnCurve",
+    "PointLine", "PointPlane", "Line", "Parallel", "Perpendicular", "Direction",
+    "Centripetal", "ConstantVelocity", "Coupling", "Gear",
+    "PointOnCurve", "PointOnSurface", "CurveOnCurve",
 }
 
 COUPLING_TYPES = {"Gear", "GearRack", "Cable"}
-DRIVE_MODES = {"Position", "Velocity", "Force", "Torque"}
+DRIVE_MODES = {"Position", "Velocity", "Acceleration", "Force", "Torque"}
 BODY_DRIVE_MODES = {"LinearPosition", "LinearSpeed", "RotationAngle", "RotationSpeed", "Pose"}
 SPRING_TYPES = {"Translational", "Torsional", "BodyPoint"}
 SENSOR_TYPES = {
@@ -44,7 +45,8 @@ HYDRAULIC_COMPONENT_TYPES = {
     "CheckValve", "ThrottleValve", "Pipe", "Filter", "Accumulator", "PortConnection",
 }
 SUPPLY_MODES = {"DirectionalValve", "FlowCommand", "ClosedPort", "ExternalCircuit"}
-ANALYSIS_TYPES = {"Dynamic", "Static", "PreloadedDynamics", "QuasiStatic"}
+ANALYSIS_TYPES = {"Dynamic", "Kinematic", "Static", "PreloadedDynamics", "QuasiStatic"}
+PRESET_MODES = {"AUTO", "FAST", "CONTACT", "ROBUST", "HIGH_PRECISION"}
 
 
 def is_num(v: Any) -> bool:
@@ -310,6 +312,23 @@ def validate_file(json_path: Path, schema: dict[str, Any] | None) -> tuple[list[
         if inv.get("supplyId", -1) != -1:
             check_ref("powerSupplies", inv.get("supplyId"), f"{where}.supplyId")
 
+    for fc in md.get("flexibleCables", []):
+        where = f"flexibleCables[{fc.get('id')}]"
+        check_ref("bodies", fc.get("bodyIId"), f"{where}.bodyIId", allow_ground=True)
+        if fc.get("endConditionJ", "Clamped") != "Free":
+            check_ref("bodies", fc.get("bodyJId"), f"{where}.bodyJId", allow_ground=True)
+        for wi, wp in enumerate(fc.get("waypoints", [])):
+            if isinstance(wp, dict):
+                check_ref("bodies", wp.get("bodyId", -1), f"{where}.waypoints[{wi}].bodyId", allow_ground=True)
+
+    for pc in md.get("pulleyCables", []):
+        where = f"pulleyCables[{pc.get('id')}]"
+        check_ref("bodies", pc.get("bodyIId"), f"{where}.bodyIId", allow_ground=True)
+        check_ref("bodies", pc.get("bodyJId"), f"{where}.bodyJId", allow_ground=True)
+        for pi, pv in enumerate(pc.get("pulleys", [])):
+            if isinstance(pv, dict):
+                check_ref("bodies", pv.get("bodyId", -1), f"{where}.pulleys[{pi}].bodyId", allow_ground=True)
+
     for em in md.get("electricMotors", []):
         where = f"electricMotors[{em.get('id')}]"
         check_ref("joints", em.get("targetJointId"), f"{where}.targetJointId")
@@ -321,6 +340,9 @@ def validate_file(json_path: Path, schema: dict[str, Any] | None) -> tuple[list[
         at = sc.get("analysisType", "Dynamic")
         if at not in ANALYSIS_TYPES:
             errors.append(f"{where}.analysisType 非法: {at!r}")
+        pm = sc.get("presetMode")
+        if pm is not None and pm not in PRESET_MODES:
+            errors.append(f"{where}.presetMode 非法: {pm!r}")
         et, dt = sc.get("endTime"), sc.get("stepSize")
         if not is_num(et) or et <= 0 or not is_num(dt) or dt <= 0:
             errors.append(f"{where}: endTime 与 stepSize 必须为正数")

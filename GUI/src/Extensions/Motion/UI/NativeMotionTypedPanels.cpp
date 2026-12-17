@@ -91,7 +91,8 @@ QString variableLabel(const QString& key)
     static const QMap<QString, QString> labels{
         {"Position", "测量点位置"}, {"Rotation", "体姿态角"}, {"Velocity", "测量点速度"},
         {"AngularVelocity", "角速度"}, {"Acceleration", "测量点加速度"}, {"AngularAcceleration", "角加速度"},
-        {"ReactionForce", "约束反力"}, {"ReactionTorque", "约束反力矩"},
+        {"ReactionForce", "全局系基本体反力"}, {"ReactionTorque", "全局系基本体反力矩"},
+        {"JointReactionForce", "副参考系动作体反力"}, {"JointReactionTorque", "副参考系动作体反力矩"},
         {"ActuationForce", "驱动力"}, {"ActuationTorque", "驱动力矩"},
         {"ImposedValue", "给定位移"}, {"ImposedSpeed", "给定速度"}, {"ImposedAcc", "给定加速度"},
         {"Coordinate", "实际位移 / 转角"}, {"Rate", "实际速度"}, {"CoordinateAcceleration", "实际加速度"},
@@ -205,7 +206,7 @@ QStringList nativeSensorVariables(const QString& type)
     if (type == "BodyDisplacement") return {"Position", "Rotation"};
     if (type == "BodyVelocity") return {"Velocity", "AngularVelocity"};
     if (type == "BodyAcceleration") return {"Acceleration", "AngularAcceleration"};
-    if (type == "JointReaction") return {"ReactionForce", "ReactionTorque"};
+    if (type == "JointReaction") return {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque"};
     if (type == "DriveActuation") return {"ActuationForce", "ActuationTorque", "ImposedValue", "ImposedSpeed", "ImposedAcc", "ReactionForce", "ReactionTorque"};
     if (type == "Distance") return {"Distance", "RelVelocity", "RelAcceleration"};
     if (type == "Angle") return {"Angle"};
@@ -408,7 +409,8 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             const auto anyActive = [&](const QString& collection) {
                 const auto values=document.collection(collection);return std::any_of(values.begin(),values.end(),[](const QJsonValue& v){return v.toObject().value("enabled").toBool(true);});
             };
-            const bool stiff=anyActive("contacts")||anyActive("softStops")||anyActive("tensionCables");
+            const bool stiff=anyActive("contacts")||anyActive("softStops")||anyActive("tensionCables")
+                ||anyActive("flexibleCables")||anyActive("pulleyCables");
             const auto jointDefinitions=document.collection("joints");
             const bool curve=std::any_of(jointDefinitions.begin(),jointDefinitions.end(),[](const QJsonValue& v){return v.toObject().value("jointType").toString()=="CurveOnCurve";});
             QString actualSolver=solver->currentData().toString(),actualIntegrator=integration->currentData().toString();
@@ -443,7 +445,7 @@ QSet<QString> addNativeTypedFields(QWidget* panel, QFormLayout* outer,
             rows.value("integratorBeta").enabled(!automatic && !flex && integration->currentData().toString() == "NEWMARK");
             rows.value("integratorBeta").title(QStringLiteral("β"));
             QString text;
-            if (mnf) text=QStringLiteral("独立接口自动柔性体与导入 MNF 使用下方“位置投影与柔性体积分”中选择的柔体积分器。");
+            if (mnf) text=QStringLiteral("独立接口自动柔性体与导入 MNF 使用下方位置投影与柔性体积分中选择的柔体积分器。");
             else if (flex) text=QStringLiteral("共用参考体模态缩减：MINRES + 线性化隐式 Euler，线性迭代上限至少 500。");
             else if (!automatic) text=QStringLiteral("实际采用 %1 + %2。").arg(actualSolver,actualIntegrator);
             else if(p=="FAST")text=QStringLiteral("FAST 实际采用 %1 + 隐式 Euler，非线性 %2 次 / 相对容差 1e-4、绝对容差 1e-8。")

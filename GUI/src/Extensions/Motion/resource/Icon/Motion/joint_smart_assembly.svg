@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 智能建立运动副：左右装配耳片同轴销轴自动识别与建副徽标 -->
+  <rect x="2.5" y="6.5" width="7.5" height="15" rx="1.8" fill="#CBD5E1" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="15" y="6.5" width="7.5" height="15" rx="1.8" fill="#93C5FD" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="7" y="11" width="11" height="6" rx="1.6" fill="#3B82F6" stroke="#1E293B" stroke-width="1.5"/>
+  <line x1="1.5" y1="14" x2="23.5" y2="14" stroke="#EF4444" stroke-width="1.6" stroke-dasharray="2.2,1.6" stroke-linecap="round"/>
+  <circle cx="12.5" cy="14" r="2.1" fill="#EF4444" stroke="#FFFFFF" stroke-width="0.9"/>
+  <circle cx="24" cy="24" r="6" fill="#1D4ED8" stroke="#1E293B" stroke-width="1.5"/>
+  <path d="M24 21 L24 27 M21 24 L27 24" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round"/>
+</svg>

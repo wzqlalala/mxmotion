@@ -69,6 +69,7 @@ class MotionApi MotionLinkLimit {
     double GetViolation(double x) const;
 
     double GetForce(double x, double x_dt) const;
+    void GetActiveTangent(double x, double x_dt, double& outK, double& outR) const;
     double GetPolarForce(double x, double x_dt, double pol_ang) const;
 
     /// Method to allow serialization of transient data to archives.

@@ -84,6 +84,8 @@
 #include <QProgressDialog>
 #include <QDateTime>
 #include <QQuaternion>
+#include <QPointer>
+#include <QStringList>
 #include <QVector3D>
 #include <Eigen/Geometry>
 
@@ -97,6 +99,36 @@ using namespace mxr;
 
 namespace
 {
+#ifndef MX_MOTION_OCC_COMPAT
+    QPointer<MechPreData::mViewportModel> s_animCableCylVm;
+    QStringList s_animCableCylKeys;
+
+    void clearAnimCableCylinders(MechPreData::mViewportModel* vm)
+    {
+        if (s_animCableCylKeys.isEmpty()) {
+            s_animCableCylVm = nullptr;
+            return;
+        }
+        auto clearFromVm = [](MechPreData::mViewportModel* targetVm) {
+            if (!targetVm)
+                return;
+            if (auto* rw = targetVm->getPreRenderWidget()) {
+                if (auto shapeRend = rw->getCommonShapeRender()) {
+                    for (const QString& key : s_animCableCylKeys)
+                        shapeRend->deleteCylinder(key);
+                }
+            }
+        };
+        clearFromVm(s_animCableCylVm.data());
+        if (vm && vm != s_animCableCylVm.data())
+            clearFromVm(vm);
+        s_animCableCylKeys.clear();
+        s_animCableCylVm = nullptr;
+    }
+#else
+    inline void clearAnimCableCylinders(void*) {}
+#endif
+
     // 动画当前时间在曲线上的标记线名
     const char* kCurveMarkerName = "动画当前帧";
 
@@ -313,13 +345,15 @@ namespace MechMainWindow
         m_cmbFlexScope->setCurrentIndex(0);
         m_cmbFlexScope->setEnabled(false);
         m_cmbFlexScope->setToolTip(QString::fromUtf8(
-            "全部柔体统一量程：所有柔性体共用同一物理色标，直观对比各构件绝对量级。\n"
-            "各柔体独立归一化：各柔性体按自身范围独立映射 0~100% 满色阶，量级悬殊时可同时观察分布。\n"
-            "指定单个柔性体：色标按所选柔性体的真实物理量程定标，其余柔性体以中性灰显示。"));
+            "全部柔体统一量程：所有柔性体与线缆共用同一物理色标。\n"
+            "各柔体独立归一化：各柔性体按自身范围独立映射 0~100% 满色阶。\n"
+            "仅结构柔性体量程 / 仅线缆与拉索量程：分别屏蔽另一类构件以突出组内梯度。\n"
+            "指定单个构件：色标按所选柔性体或线缆的真实物理量程定标，其余以中性灰显示。"));
         foldSettings->addRow(m_cmbFlexScope);
         connect(m_cmbFlexScope, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             m_flexLegendShownMin = 0.0;
             m_flexLegendShownMax = -1.0;
+            m_flexBuiltForResult = nullptr;
             renderCurrentFrame();
         });
 
@@ -606,6 +640,7 @@ namespace MechMainWindow
             resetBodyTransformsToIdentity();
 #ifndef MX_MOTION_OCC_COMPAT
             if (m_activeAnimViewport->getPreRenderWidget()) {
+                clearAnimCableCylinders(m_activeAnimViewport.data());
                 if (auto* flexRend = m_activeAnimViewport->getPreRenderWidget()->getPreRender()->getFlexBodyRender())
                     flexRend->clear();
                 restoreFlexReplacedParts();
@@ -661,6 +696,18 @@ namespace MechMainWindow
             const bool hasMultiFlex = (m_motionResultData && m_motionResultData->m_flexBodies.size() > 1);
             if (hasMultiFlex) {
                 m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 各柔体独立归一化"), -2);
+                bool hasStructFlex = false;
+                bool hasCableFlex = false;
+                for (const auto& fb : m_motionResultData->m_flexBodies) {
+                    if (fb.m_bodyId <= -10000)
+                        hasCableFlex = true;
+                    else
+                        hasStructFlex = true;
+                }
+                if (hasStructFlex && hasCableFlex) {
+                    m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 仅结构柔性体量程"), -3);
+                    m_cmbFlexScope->addItem(QString::fromUtf8("色标范围: 仅线缆与拉索量程"), -4);
+                }
                 MechMotionData::mMotionBodyManager* bodyMgrPtr = nullptr;
                 if (getCVM && MxMotionExt::mxMotionModel(getCVM->getModelData())) {
                     bodyMgrPtr = &MxMotionExt::mxMotionModel(getCVM->getModelData())
@@ -804,6 +851,7 @@ namespace MechMainWindow
         //【刚柔耦合】恢复被柔体替换部件的显隐原状，收掉变形云图图例与柔体网格；保留 m_flexMaxElastic/m_flexNodeWeights 缓存供再次切回复用
         MechPreData::mViewportModel* targetVm = m_activeAnimViewport ? m_activeAnimViewport.data() : getCVM;
         if (targetVm && targetVm->getPreRenderWidget()) {
+            clearAnimCableCylinders(targetVm);
             if (auto* flexRend = targetVm->getPreRenderWidget()->getPreRender()->getFlexBodyRender())
                 flexRend->clear();
             restoreFlexReplacedParts();
@@ -1418,7 +1466,7 @@ namespace MechMainWindow
         m_activeAnimViewport = getCVM;
 
         for (const auto& fb : result->m_flexBodies) {
-            if (fb.m_surfaceTris.isEmpty())
+            if (fb.m_surfaceTris.isEmpty() || fb.m_bodyId <= -10000)
                 continue;
             QVector3D anchor(0.0f, 0.0f, 0.0f);
             if (auto* body = bodyMgr.getData(fb.m_bodyId))
@@ -2255,6 +2303,7 @@ namespace MechMainWindow
         const MechMotionData::mMotionResultData* result = m_motionResultData;
         if (!result || result->m_flexBodies.isEmpty()) {
             if (m_flexBuiltForResult != nullptr) {
+                clearAnimCableCylinders(getCVM);
                 flexRend->clear();
                 m_flexBuiltForResult = nullptr;
                 restoreFlexReplacedParts();
@@ -2286,6 +2335,7 @@ namespace MechMainWindow
 
         // 结果集切换或面板重新进入 → 重建柔体 GPU 网格；若结果对象与口径未变则直接复用已缓存的体积权与全程极值（0 ms）
         if (m_flexBuiltForResult != result) {
+            clearAnimCableCylinders(getCVM);
             flexRend->clear();
             flexRend->deleteFlexBody(QStringLiteral("__flex_preview__"));
             restoreFlexReplacedParts();
@@ -2355,6 +2405,24 @@ namespace MechMainWindow
             auto* colorTable = getCVM->getPreRenderWidget()->getColorTableRender();
             const unsigned char* legendRGB = colorTable ? colorTable->GetColorData() : nullptr;
             const int legendCount = colorTable ? colorTable->GetColorCount() : 0;
+            const int buildScopeMode = (m_cmbFlexScope && m_cmbFlexScope->currentData().isValid())
+                ? m_cmbFlexScope->currentData().toInt() : -1;
+            auto inBuildScope = [&](int bid) -> bool {
+                if (buildScopeMode == -1 || buildScopeMode == -2)
+                    return true;
+                if (buildScopeMode == -3)
+                    return bid >= 0;
+                if (buildScopeMode == -4)
+                    return bid <= -10000;
+                return bid == buildScopeMode;
+            };
+            const int grayCount = std::max(2, legendCount);
+            std::vector<unsigned char> unfocusedGrayRgb(static_cast<std::size_t>(grayCount) * 3u);
+            for (int ci = 0; ci < grayCount; ++ci) {
+                unfocusedGrayRgb[static_cast<std::size_t>(ci) * 3u + 0u] = 196;
+                unfocusedGrayRgb[static_cast<std::size_t>(ci) * 3u + 1u] = 203;
+                unfocusedGrayRgb[static_cast<std::size_t>(ci) * 3u + 2u] = 212;
+            }
             for (const auto& fb : result->m_flexBodies) {
                 if (fb.m_surfaceTris.isEmpty())
                     continue;
@@ -2368,7 +2436,12 @@ namespace MechMainWindow
                 for (int t : fb.m_surfaceTris)
                     tris.push_back(static_cast<uint32_t>(t));
                 const QString key = QString::number(fb.m_bodyId);
-                if (legendRGB && legendCount >= 2) {
+                if (fb.m_bodyId <= -10000) {
+                    continue;
+                } else if (!inBuildScope(fb.m_bodyId)) {
+                    flexRend->appendFlexBodyValue(key, nodes, tris, unfocusedGrayRgb.data(), grayCount);
+                    flexRend->setFlexValueRange(key, 0.0, 100.0);
+                } else if (legendRGB && legendCount >= 2) {
                     flexRend->appendFlexBodyValue(key, nodes, tris, legendRGB, legendCount);
                     flexRend->setFlexValueRange(key, 0.0, 100.0);
                 } else {
@@ -2393,6 +2466,44 @@ namespace MechMainWindow
             double bestGlobalAbs = -1.0;
 
             for (const auto& fb : result->m_flexBodies) {
+                const bool isCableMesh = (fb.m_bodyId <= -10000);
+                if (isCableMesh) {
+                    const int nNodes = fb.m_nodeX0.size() / 3;
+                    double bMin = isStressStrain ? 1e300 : 0.0;
+                    double bMax = isStressStrain ? -1e300 : 0.0;
+                    int bPeakFrame = 0, bHotNode = 0;
+                    for (int fi = 0; fi < fb.m_frames.size(); ++fi) {
+                        const auto& fr = fb.m_frames[fi];
+                        if (isStressStrain) {
+                            for (int r = 0; r < fr.m_modalQ.size(); ++r) {
+                                const double sv = fr.m_modalQ[r];
+                                bMin = std::min(bMin, sv);
+                                if (sv > bMax) { bMax = sv; bPeakFrame = fi; bHotNode = r; }
+                            }
+                        } else if (fr.m_nodePositions.size() == 3 * nNodes) {
+                            for (int r = 0; r < nNodes; ++r) {
+                                const double dx = fr.m_nodePositions[3 * r + 0] - fb.m_nodeX0[3 * r + 0];
+                                const double dy = fr.m_nodePositions[3 * r + 1] - fb.m_nodeX0[3 * r + 1];
+                                const double dz = fr.m_nodePositions[3 * r + 2] - fb.m_nodeX0[3 * r + 2];
+                                const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                if (d > bMax) { bMax = d; bPeakFrame = fi; bHotNode = r; }
+                            }
+                        }
+                    }
+                    if (isStressStrain && bMin > bMax) { bMin = 0.0; bMax = 0.0; }
+                    m_flexMinElastic[fb.m_bodyId] = bMin;
+                    m_flexMaxElastic[fb.m_bodyId] = bMax;
+                    const double candVal = (std::abs(bMax) >= std::abs(bMin)) ? bMax : bMin;
+                    if (std::abs(candVal) > bestGlobalAbs) {
+                        bestGlobalAbs = std::abs(candVal);
+                        m_flexGlobalPeakValue = candVal;
+                        m_flexGlobalPeakFrame = bPeakFrame;
+                        if (bPeakFrame >= 0 && bPeakFrame < fb.m_frames.size())
+                            m_flexGlobalPeakTime = fb.m_frames[bPeakFrame].m_time;
+                        m_flexGlobalHotspotNode = bHotNode;
+                    }
+                    continue;
+                }
                 if (isStressStrain) {
                     auto& basis = m_flexStressBases[fb.m_bodyId];
                     if (!basis) {
@@ -2455,11 +2566,14 @@ namespace MechMainWindow
             int bodyId = -1;
             QString key;
             QVector<QVector3D> nodes;
+            const QVector<int>* tris = nullptr;
             QVector<double> values;
             double bodyFrameMin = 0.0;
             double bodyFrameMax = 0.0;
             double bodyFullMin = 0.0;
             double bodyFullMax = 0.0;
+            double mappedMin = 0.0;
+            double mappedMax = 0.0;
         };
         std::vector<PendingFlexDraw> pendingDraws;
         pendingDraws.reserve(result->m_flexBodies.size());
@@ -2579,10 +2693,11 @@ namespace MechMainWindow
                     nodes = xt1;
                 }
 
-                const bool isImportedMnf = (K == 0 && fb.m_interfacePose0.size() >= 7);
+                const bool isCableMesh = (fb.m_bodyId <= -10000);
+                const bool isImportedMnf = (!isCableMesh && K == 0 && fb.m_interfacePose0.size() >= 7);
                 if (isStressStrain) {
-                    // 动态应力/应变场统一在后方由预计算模态应力/应变基恢复
-                } else if (totalDispMode) {
+                    // 动态应力/应变场统一在后方由预计算模态应力/应变基（或线缆逐顶点应力）恢复
+                } else if (totalDispMode || isCableMesh) {
                     for (int r = 0; r < N; ++r) {
                         const Eigen::Map<const Eigen::Vector3d> x0(fb.m_nodeX0.constData() + 3 * r);
                         const Eigen::Map<const Eigen::Vector3d> first(singleFrame.m_nodePositions.constData() + 3 * r);
@@ -2631,20 +2746,30 @@ namespace MechMainWindow
 
             if (isStressStrain) {
                 contourValues.fill(0.0, N);
-                auto bIt = m_flexStressBases.find(fb.m_bodyId);
-                if (bIt == m_flexStressBases.end() || !bIt->second) {
-                    m_flexStressBases[fb.m_bodyId] = MxMotionExt::getOrBuildModalStressBasis(
-                        result, fb, getCVM->getModelData(), m_id);
-                    bIt = m_flexStressBases.find(fb.m_bodyId);
-                }
-                if (bIt != m_flexStressBases.end() && bIt->second && bIt->second->isReady() && m > 0) {
-                    Eigen::VectorXd qVec = Eigen::VectorXd::Zero(m);
-                    for (int c = 0; c < m; ++c) {
-                        const double q1 = (c < frame1.m_modalQ.size()) ? frame1.m_modalQ[c] : 0.0;
-                        const double q2 = (c < frame2.m_modalQ.size()) ? frame2.m_modalQ[c] : q1;
-                        qVec(c) = blend ? ((1.0 - alpha) * q1 + alpha * q2) : ((alpha >= 0.9999) ? q2 : q1);
+                if (fb.m_bodyId <= -10000) {
+                    const int s1 = frame1.m_modalQ.size();
+                    const int s2 = frame2.m_modalQ.size();
+                    for (int r = 0; r < N; ++r) {
+                        const double v1 = (r < s1) ? frame1.m_modalQ[r] : 0.0;
+                        const double v2 = (r < s2) ? frame2.m_modalQ[r] : v1;
+                        contourValues[r] = blend ? ((1.0 - alpha) * v1 + alpha * v2) : ((alpha >= 0.9999) ? v2 : v1);
                     }
-                    bIt->second->evaluateField(qVec, qty, contourValues);
+                } else {
+                    auto bIt = m_flexStressBases.find(fb.m_bodyId);
+                    if (bIt == m_flexStressBases.end() || !bIt->second) {
+                        m_flexStressBases[fb.m_bodyId] = MxMotionExt::getOrBuildModalStressBasis(
+                            result, fb, getCVM->getModelData(), m_id);
+                        bIt = m_flexStressBases.find(fb.m_bodyId);
+                    }
+                    if (bIt != m_flexStressBases.end() && bIt->second && bIt->second->isReady() && m > 0) {
+                        Eigen::VectorXd qVec = Eigen::VectorXd::Zero(m);
+                        for (int c = 0; c < m; ++c) {
+                            const double q1 = (c < frame1.m_modalQ.size()) ? frame1.m_modalQ[c] : 0.0;
+                            const double q2 = (c < frame2.m_modalQ.size()) ? frame2.m_modalQ[c] : q1;
+                            qVec(c) = blend ? ((1.0 - alpha) * q1 + alpha * q2) : ((alpha >= 0.9999) ? q2 : q1);
+                        }
+                        bIt->second->evaluateField(qVec, qty, contourValues);
+                    }
                 }
             }
 
@@ -2674,7 +2799,7 @@ namespace MechMainWindow
             const auto maxIt = m_flexMaxElastic.find(fb.m_bodyId);
             const double bFullMin = (minIt != m_flexMinElastic.end()) ? minIt->second : bMin;
             const double bFullMax = (maxIt != m_flexMaxElastic.end()) ? maxIt->second : bMax;
-            pendingDraws.push_back({ fb.m_bodyId, QString::number(fb.m_bodyId), std::move(nodes), std::move(contourValues), bMin, bMax, bFullMin, bFullMax });
+            pendingDraws.push_back({ fb.m_bodyId, QString::number(fb.m_bodyId), std::move(nodes), &fb.m_surfaceTris, std::move(contourValues), bMin, bMax, bFullMin, bFullMax, 0.0, 0.0 });
         }
 
         if (!hasAnyValues) {
@@ -2695,6 +2820,15 @@ namespace MechMainWindow
 
         const int scopeMode = (m_cmbFlexScope && m_cmbFlexScope->currentData().isValid())
             ? m_cmbFlexScope->currentData().toInt() : -1;
+        auto inFlexScope = [&](int bid) -> bool {
+            if (scopeMode == -1 || scopeMode == -2)
+                return true;
+            if (scopeMode == -3)
+                return bid >= 0;
+            if (scopeMode == -4)
+                return bid <= -10000;
+            return bid == scopeMode;
+        };
         const bool adaptive = m_chkFlexAdaptiveScale && m_chkFlexAdaptiveScale->isChecked();
         // 物理零场与浮点残差死区保护：避免静止帧把机器精度残差放大渲染为红蓝花斑
         const double absNoiseFloor = MxMotionExt::isStrainQuantity(qty) ? 1e-13
@@ -2749,10 +2883,14 @@ namespace MechMainWindow
             // 各柔体独立归一化：每个柔体按自身物理量程映射到 [0, 100]，色标显示 0% ~ 100%
             dispMin = 0.0;
             dispMax = 100.0;
-            for (const auto& draw : pendingDraws) {
+            for (auto& draw : pendingDraws) {
                 double bDispMin = 0.0;
                 double bDispMax = 0.0;
                 resolveRange(draw.bodyFrameMin, draw.bodyFrameMax, draw.bodyFullMin, draw.bodyFullMax, bDispMin, bDispMax);
+                draw.mappedMin = bDispMin;
+                draw.mappedMax = bDispMax;
+                if (draw.bodyId <= -10000)
+                    continue;
                 const double bSpan = bDispMax - bDispMin;
                 QVector<double> gpuValues(draw.values.size(), 0.0);
                 if (bSpan > absNoiseFloor) {
@@ -2768,27 +2906,38 @@ namespace MechMainWindow
             double scopeFrameMax = frameMaxE;
             double scopeFullMin = fullMinE;
             double scopeFullMax = fullMaxE;
-            if (scopeMode >= 0) {
-                scopeFrameMin = 0.0;
-                scopeFrameMax = 0.0;
-                scopeFullMin = 0.0;
-                scopeFullMax = 0.0;
+            if (scopeMode != -1) {
+                bool foundScope = false;
+                scopeFrameMin = 1e300;
+                scopeFrameMax = -1e300;
+                scopeFullMin = signedQty ? 1e300 : 0.0;
+                scopeFullMax = signedQty ? -1e300 : 0.0;
                 for (const auto& draw : pendingDraws) {
-                    if (draw.bodyId == scopeMode) {
-                        scopeFrameMin = draw.bodyFrameMin;
-                        scopeFrameMax = draw.bodyFrameMax;
-                        scopeFullMin = draw.bodyFullMin;
-                        scopeFullMax = draw.bodyFullMax;
-                        break;
-                    }
+                    if (!inFlexScope(draw.bodyId))
+                        continue;
+                    foundScope = true;
+                    scopeFrameMin = std::min(scopeFrameMin, draw.bodyFrameMin);
+                    scopeFrameMax = std::max(scopeFrameMax, draw.bodyFrameMax);
+                    scopeFullMin = std::min(scopeFullMin, draw.bodyFullMin);
+                    scopeFullMax = std::max(scopeFullMax, draw.bodyFullMax);
+                }
+                if (!foundScope) {
+                    scopeFrameMin = 0.0;
+                    scopeFrameMax = 0.0;
+                    scopeFullMin = 0.0;
+                    scopeFullMax = 0.0;
                 }
             }
             resolveRange(scopeFrameMin, scopeFrameMax, scopeFullMin, scopeFullMax, dispMin, dispMax);
             const double span = dispMax - dispMin;
             // 将标量线性归一化至 [0, 100] 送入 GPU，规避底层着色器/接口对极小原始值的截断下限
-            for (const auto& draw : pendingDraws) {
+            for (auto& draw : pendingDraws) {
+                draw.mappedMin = dispMin;
+                draw.mappedMax = dispMax;
+                if (draw.bodyId <= -10000)
+                    continue;
                 QVector<double> gpuValues(draw.values.size(), 0.0);
-                if ((scopeMode < 0 || draw.bodyId == scopeMode) && span > absNoiseFloor) {
+                if (inFlexScope(draw.bodyId) && span > absNoiseFloor) {
                     const double invSpan = 100.0 / span;
                     for (int i = 0; i < draw.values.size(); ++i)
                         gpuValues[i] = std::clamp((draw.values[i] - dispMin) * invSpan, 0.0, 100.0);
@@ -2812,12 +2961,152 @@ namespace MechMainWindow
             const unsigned char* legendRGB = colorTable->GetColorData();
             const int legendCount = colorTable->GetColorCount();
             if (legendRGB && legendCount >= 2) {
-                static const unsigned char kUnfocusedGrayRgb[6] = { 196, 203, 212, 196, 203, 212 };
+                std::vector<unsigned char> unfocusedGrayRgb(static_cast<std::size_t>(legendCount) * 3u);
+                for (int ci = 0; ci < legendCount; ++ci) {
+                    unfocusedGrayRgb[static_cast<std::size_t>(ci) * 3u + 0u] = 196;
+                    unfocusedGrayRgb[static_cast<std::size_t>(ci) * 3u + 1u] = 203;
+                    unfocusedGrayRgb[static_cast<std::size_t>(ci) * 3u + 2u] = 212;
+                }
                 for (const auto& draw : pendingDraws) {
-                    if (scopeMode >= 0 && draw.bodyId != scopeMode)
-                        flexRend->updateFlexColorTable(draw.key, kUnfocusedGrayRgb, 2);
+                    if (draw.bodyId <= -10000)
+                        continue;
+                    if (!inFlexScope(draw.bodyId))
+                        flexRend->updateFlexColorTable(draw.key, unfocusedGrayRgb.data(), legendCount);
                     else
                         flexRend->updateFlexColorTable(draw.key, legendRGB, legendCount);
+                }
+            }
+        }
+
+        // 线缆与拉索（-10000/-20000/-30000）改用 mCommonShapeRender::appendCylinder 渲染，
+        // 彻底避开 mFlexBodyRender 强制附加黑边线导致的细管发黑问题，且色带与右侧图例严格对齐
+        static const unsigned char kDefaultJetRgb[15] = {
+            0, 0, 255,   0, 255, 255,   0, 255, 0,   255, 255, 0,   255, 0, 0
+        };
+        const unsigned char* cableLut = (colorTable && colorTable->GetColorData() && colorTable->GetColorCount() >= 2)
+            ? colorTable->GetColorData() : kDefaultJetRgb;
+        const int cableLutCount = (colorTable && colorTable->GetColorData() && colorTable->GetColorCount() >= 2)
+            ? colorTable->GetColorCount() : 5;
+        clearAnimCableCylinders(getCVM);
+        auto shapeRend = getCVM->getPreRenderWidget()->getCommonShapeRender();
+        if (shapeRend) {
+            s_animCableCylVm = getCVM;
+            for (const auto& draw : pendingDraws) {
+                if (draw.bodyId > -10000 || !draw.tris)
+                    continue;
+                const int nVerts = draw.nodes.size();
+                const auto& tris = *draw.tris;
+                if (nVerts < 8 || tris.size() < 6)
+                    continue;
+
+                int segs = 0;
+                for (int t = 0; t + 2 < tris.size(); t += 3) {
+                    const int i0 = static_cast<int>(tris[t]);
+                    const int i1 = static_cast<int>(tris[t + 1]);
+                    const int i2 = static_cast<int>(tris[t + 2]);
+                    if (i0 >= 0 && i2 < nVerts && i1 == i0 + 1 && (i2 - i1) >= 4) {
+                        segs = i2 - i1;
+                        break;
+                    }
+                }
+                if (segs < 4)
+                    continue;
+
+                int firstVert = nVerts;
+                int lastVert = -1;
+                for (int t = 0; t + 2 < tris.size(); t += 3) {
+                    const int i0 = static_cast<int>(tris[t]);
+                    const int i1 = static_cast<int>(tris[t + 1]);
+                    const int i2 = static_cast<int>(tris[t + 2]);
+                    if (i0 >= 0 && i2 < nVerts && i1 == i0 + 1 && (i2 - i1) == segs) {
+                        firstVert = std::min(firstVert, i0);
+                        lastVert = std::max(lastVert, i2);
+                    }
+                }
+                const int ringSpan = lastVert - firstVert + 1;
+                if (firstVert >= nVerts || ringSpan < segs * 2 || (ringSpan % segs) != 0)
+                    continue;
+
+                const int ringCount = ringSpan / segs;
+                QVector<QVector3D> centers(ringCount);
+                QVector<double> ringVals(ringCount, 0.0);
+                for (int r = 0; r < ringCount; ++r) {
+                    QVector3D c(0.0f, 0.0f, 0.0f);
+                    double vSum = 0.0;
+                    int vCnt = 0;
+                    const int base = firstVert + r * segs;
+                    for (int s = 0; s < segs; ++s) {
+                        c += draw.nodes[base + s];
+                        if (base + s < draw.values.size()) {
+                            vSum += draw.values[base + s];
+                            ++vCnt;
+                        }
+                    }
+                    centers[r] = c / static_cast<float>(segs);
+                    ringVals[r] = (vCnt > 0) ? (vSum / static_cast<double>(vCnt)) : 0.0;
+                }
+
+                float physRadius = 0.0f;
+                for (int s = 0; s < segs; ++s)
+                    physRadius += (draw.nodes[firstVert + s] - centers[0]).length();
+                physRadius /= static_cast<float>(segs);
+                // 亚毫米级精密手术线保持小半径防穿模；大尺度线缆适度放宽可见半径便于观察应力渐变
+                const float visRadius = (physRadius >= 1.0f)
+                    ? std::clamp(physRadius * 1.55f, physRadius, std::max(physRadius, 7.5f))
+                    : std::clamp(physRadius * 1.40f, 0.32f, 0.65f);
+
+                const bool active = inFlexScope(draw.bodyId);
+                const double cSpan = draw.mappedMax - draw.mappedMin;
+                int segStart = 0;
+                while (segStart + 1 < ringCount) {
+                    int segEnd = segStart + 1;
+                    while (segEnd + 1 < ringCount) {
+                        const QVector3D stepNext = centers[segEnd + 1] - centers[segEnd];
+                        if (stepNext.length() < 1e-5f) {
+                            ++segEnd;
+                            continue;
+                        }
+                        const QVector3D curVec = centers[segEnd] - centers[segStart];
+                        const float curLen = curVec.length();
+                        if (curLen < 3.0f * visRadius) {
+                            ++segEnd;
+                            continue;
+                        }
+                        const QVector3D dir0 = curVec / curLen;
+                        const QVector3D dir1 = stepNext.normalized();
+                        const bool colinear = (QVector3D::dotProduct(dir0, dir1) >= 0.996f);
+                        const bool smallDelta = (!active || cSpan <= absNoiseFloor
+                            || std::abs(ringVals[segEnd + 1] - ringVals[segStart]) <= 0.08 * cSpan);
+                        if (colinear && smallDelta) {
+                            ++segEnd;
+                            continue;
+                        }
+                        break;
+                    }
+                    const QVector3D p0 = centers[segStart];
+                    const QVector3D p1 = centers[segEnd];
+                    const QVector3D diff = p1 - p0;
+                    if (diff.lengthSquared() >= 1e-10f) {
+                        float cr = 196.0f, cg = 203.0f, cb = 212.0f;
+                        if (active) {
+                            const double segVal = 0.5 * (ringVals[segStart] + ringVals[segEnd]);
+                            double frac = 0.0;
+                            if (cSpan > absNoiseFloor)
+                                frac = std::clamp((segVal - draw.mappedMin) / cSpan, 0.0, 1.0);
+                            const double pos = frac * static_cast<double>(cableLutCount - 1);
+                            const int i0 = std::clamp(static_cast<int>(std::floor(pos)), 0, cableLutCount - 1);
+                            const int i1 = std::min(i0 + 1, cableLutCount - 1);
+                            const double a = pos - static_cast<double>(i0);
+                            cr = static_cast<float>((1.0 - a) * cableLut[i0 * 3 + 0] + a * cableLut[i1 * 3 + 0]);
+                            cg = static_cast<float>((1.0 - a) * cableLut[i0 * 3 + 1] + a * cableLut[i1 * 3 + 1]);
+                            cb = static_cast<float>((1.0 - a) * cableLut[i0 * 3 + 2] + a * cableLut[i1 * 3 + 2]);
+                        }
+                        const QString cylKey = QStringLiteral("__anim_cable_%1_%2").arg(draw.key).arg(segStart);
+                        // MxRenderLib::mCommonShapeRender::appendCylinder 内部将 RGBA 除以 255.0f，必须传 0..255 量纲
+                        shapeRend->appendCylinder(cylKey, 0.5f * (p0 + p1), 0.5f * diff, visRadius, QVector4D(cr, cg, cb, 255.0f));
+                        s_animCableCylKeys.append(cylKey);
+                    }
+                    segStart = segEnd;
                 }
             }
         }

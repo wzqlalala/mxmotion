@@ -88,6 +88,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDockWidget>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDialog>
@@ -95,6 +96,9 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -107,8 +111,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QOpenGLWidget>
 #include <QPainter>
@@ -3926,6 +3932,626 @@ namespace MxMotionExt
         // =========================================================================
         // 第十八项：Track 7 (Stage B) 残余矢量刚柔模态与刚柔切换、多工作状态频域强迫振动 FRF/模态能量分布及频域减振隔振优化端到端验证
         // =========================================================================
+        void runCableSystemSelfTest(
+            QMainWindow* mainWindow,
+            MechMainWindow::IRibbonHost* ribbonHost,
+            const QString& outDir,
+            const std::function<void(bool, const QString&, const QString&)>& recordCheck)
+        {
+            const QString repoRoot = resolveMotionRepoRoot();
+            auto* hub = MotionPanelHub::instance();
+            auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+            auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                : nullptr;
+
+            auto makeSynthInput = [](const QJsonObject& md, double endSec, double stepSec, const MotionOcc::Vector3d& grav = {0.0, 0.0, 0.0}) {
+                MotionOcc::NativeMotionInput in;
+                in.geometry = std::make_shared<MotionOcc::NativeMotionGeometry>();
+                in.scenario.id = 0;
+                in.scenario.name = QStringLiteral("cable_bench");
+                in.scenario.duration = endSec;
+                in.scenario.step = stepSec;
+                in.scenario.gravityMS2 = grav;
+
+                QJsonObject scen{
+                    {"id", 0}, {"name", "cable_bench"}, {"analysisType", "Dynamic"},
+                    {"endTime", endSec}, {"stepSize", stepSec},
+                    {"gravity", QJsonObject{{"x", grav[0]}, {"y", grav[1]}, {"z", grav[2]}}},
+                    {"usePreset", false}, {"integratorType", "EULER_IMPLICIT"},
+                    {"integratorMaxIters", 20}, {"integratorTol", 1e-4},
+                    {"solverType", "SPARSE_QR"}, {"solverTolerance", 1e-8}
+                };
+                QJsonObject mdCopy = md;
+                mdCopy.insert("scenarios", QJsonArray{scen});
+                in.document.root = QJsonObject{{"formatVersion", 1}, {"motionData", mdCopy}};
+
+                for (const auto& bv : md.value("bodies").toArray())
+                {
+                    const QJsonObject bo = bv.toObject();
+                    MotionOcc::PreparedBody pb;
+                    pb.body.id = bo.value("id").toInt(0);
+                    pb.body.name = bo.value("name").toString();
+                    pb.body.fixed = bo.value("isFixed").toBool(false);
+                    pb.body.massKg = bo.value("mass").toDouble(1.0);
+                    pb.properties.massKg = pb.body.massKg;
+                    const auto com = bo.value("centerOfMass").toObject();
+                    pb.properties.centerMm = {com.value("x").toDouble(), com.value("y").toDouble(), com.value("z").toDouble()};
+                    const auto ine = bo.value("inertia").toArray();
+                    pb.properties.inertiaKgM2 = {
+                        ine.size() > 0 ? ine.at(0).toDouble(100.0) : 100.0,
+                        ine.size() > 1 ? ine.at(1).toDouble(100.0) : 100.0,
+                        ine.size() > 2 ? ine.at(2).toDouble(100.0) : 100.0,
+                        0.0, 0.0, 0.0
+                    };
+                    in.bodies.push_back(pb);
+                }
+                return in;
+            };
+
+            auto findChannel = [](const MotionOcc::RigidResult& r, const QString& src, int id, const QString& var) -> const MotionOcc::ResultChannel* {
+                for (const auto& ch : r.channels)
+                    if (ch.sourceType == src && ch.sourceId == id && ch.variable == var)
+                        return &ch;
+                return nullptr;
+            };
+
+            // -----------------------------------------------------------------
+            // 1) 预张力只拉绳索 (tensionCables preloadMode="PreloadForce") 解析校验
+            // -----------------------------------------------------------------
+            {
+                QJsonObject md;
+                md["bodies"] = QJsonArray{
+                    QJsonObject{{"id", 0}, {"name", "B0"}, {"isFixed", true}, {"mass", 1.0}, {"centerOfMass", QJsonObject{{"x", 0}, {"y", 0}, {"z", 0}}}, {"inertia", QJsonArray{10, 10, 10}}},
+                    QJsonObject{{"id", 1}, {"name", "B1"}, {"isFixed", false}, {"mass", 1.0}, {"centerOfMass", QJsonObject{{"x", 0}, {"y", 0}, {"z", 200}}}, {"inertia", QJsonArray{10, 10, 10}}}
+                };
+                md["joints"] = QJsonArray{
+                    QJsonObject{{"id", 0}, {"name", "JFix"}, {"jointType", "Fixed"}, {"actionBodyId", 1}, {"baseBodyId", 0},
+                                {"origin", QJsonObject{{"x", 0}, {"y", 0}, {"z", 100}}}, {"axis", QJsonObject{{"x", 0}, {"y", 0}, {"z", 1}}}}
+                };
+                md["tensionCables"] = QJsonArray{
+                    QJsonObject{{"id", 1}, {"name", "Pre50"}, {"enabled", true}, {"bodyIId", 0}, {"bodyJId", 1},
+                                {"localI", QJsonObject{{"x", 0}, {"y", 0}, {"z", 0}}},
+                                {"localJ", QJsonObject{{"x", 0}, {"y", 0}, {"z", 200}}},
+                                {"preloadMode", "PreloadForce"}, {"preloadForce", 50.0}, {"initialSlack", 0.0},
+                                {"stiffness", 100.0}, {"damping", 0.5}, {"engagementWidth", 0.1}}
+                };
+                MotionOcc::RigidResult res;
+                QString err;
+                const auto st = MotionOcc::solveNativeMotion(makeSynthInput(md, 0.05, 0.01), res, err);
+                const auto* chMag = findChannel(res, QStringLiteral("tensionCables"), 1, QStringLiteral("Magnitude"));
+                const double t0 = (chMag && !chMag->values.empty()) ? chMag->values.front() : -1.0;
+                const bool ok = (st == MotionOcc::SolveStatus::Completed && std::abs(t0 - 50.0) < 0.25);
+                recordCheck(ok, QStringLiteral("CABLE-TENSION-PRELOAD"),
+                    QStringLiteral("status=%1 T0=%2 N (expected=50.0 N) err=%3").arg(int(st)).arg(t0, 0, 'f', 3).arg(err));
+            }
+
+            // -----------------------------------------------------------------
+            // 2) 滑轮拉索 (EqualTension vs CapstanFriction e^{mu*pi}) 解析校验
+            // -----------------------------------------------------------------
+            {
+                auto makePulleyMd = [](const QString& tensionMode) {
+                    QJsonObject md;
+                    md["bodies"] = QJsonArray{
+                        QJsonObject{{"id", 0}, {"name", "Base"}, {"isFixed", true}, {"mass", 1.0}, {"centerOfMass", QJsonObject{{"x", 0}, {"y", 0}, {"z", 0}}}, {"inertia", QJsonArray{10, 10, 10}}},
+                        QJsonObject{{"id", 1}, {"name", "Puller"}, {"isFixed", false}, {"mass", 2.0}, {"centerOfMass", QJsonObject{{"x", 20}, {"y", -150}, {"z", 0}}}, {"inertia", QJsonArray{10, 10, 10}}}
+                    };
+                    md["joints"] = QJsonArray{
+                        QJsonObject{{"id", 0}, {"name", "SlideJ"}, {"jointType", "Translational"}, {"actionBodyId", 1}, {"baseBodyId", 0},
+                                    {"origin", QJsonObject{{"x", 20}, {"y", -150}, {"z", 0}}}, {"axis", QJsonObject{{"x", 0}, {"y", 1}, {"z", 0}}}}
+                    };
+                    md["drives"] = QJsonArray{
+                        QJsonObject{{"id", 0}, {"name", "PullVel"}, {"targetJointId", 0}, {"controlMode", "Velocity"}, {"motionType", "Translation"}, {"expression", "-20"}}
+                    };
+                    md["pulleyCables"] = QJsonArray{
+                        QJsonObject{
+                            {"id", 1}, {"name", "SinglePulley"}, {"enabled", true},
+                            {"bodyIId", 0}, {"localI", QJsonObject{{"x", -20}, {"y", -150}, {"z", 0}}},
+                            {"bodyJId", 1}, {"localJ", QJsonObject{{"x", 20}, {"y", -150}, {"z", 0}}},
+                            {"pulleys", QJsonArray{
+                                QJsonObject{{"bodyId", 0}, {"center", QJsonObject{{"x", 0}, {"y", 0}, {"z", 0}}},
+                                            {"axis", QJsonObject{{"x", 0}, {"y", 0}, {"z", 1}}}, {"radius", 20.0}, {"wrapSide", -1}, {"frictionCoeff", 0.2}}
+                            }},
+                            {"preloadMode", "PreloadForce"}, {"preloadForce", 100.0}, {"initialSlack", 0.0},
+                            {"stiffness", 200.0}, {"damping", 0.0}, {"engagementWidth", 0.1},
+                            {"tensionMode", tensionMode}, {"visualDiameter", 4.0}
+                        }
+                    };
+                    return md;
+                };
+
+                MotionOcc::RigidResult resEq, resCap;
+                QString errEq, errCap;
+                const auto stEq = MotionOcc::solveNativeMotion(makeSynthInput(makePulleyMd(QStringLiteral("EqualTension")), 0.05, 0.01), resEq, errEq);
+                const auto stCap = MotionOcc::solveNativeMotion(makeSynthInput(makePulleyMd(QStringLiteral("CapstanFriction")), 0.05, 0.01), resCap, errCap);
+                const auto* eqMax = findChannel(resEq, QStringLiteral("pulleyCables"), 1, QStringLiteral("MaxTension"));
+                const auto* eqMin = findChannel(resEq, QStringLiteral("pulleyCables"), 1, QStringLiteral("MinTension"));
+                const auto* capMax = findChannel(resCap, QStringLiteral("pulleyCables"), 1, QStringLiteral("MaxTension"));
+                const auto* capMin = findChannel(resCap, QStringLiteral("pulleyCables"), 1, QStringLiteral("MinTension"));
+                const double eqT0 = (eqMax && !eqMax->values.empty()) ? eqMax->values.front() : 0.0;
+                const double eqT0Min = (eqMin && !eqMin->values.empty()) ? eqMin->values.front() : 0.0;
+                const double ratio = (capMax && capMin && !capMax->values.empty() && capMin->values.back() > 1e-6)
+                    ? (capMax->values.back() / capMin->values.back()) : 0.0;
+                const double expectedRatio = std::exp(0.2 * 3.14159265358979323846);
+                const bool ok = (stEq == MotionOcc::SolveStatus::Completed && stCap == MotionOcc::SolveStatus::Completed
+                                 && std::abs(eqT0 - 100.0) < 1.0 && std::abs(eqT0Min - 100.0) < 1.0
+                                 && std::abs(ratio - expectedRatio) / expectedRatio < 0.03);
+                recordCheck(ok, QStringLiteral("CABLE-PULLEY-CAPSTAN"),
+                    QStringLiteral("Equal=%1/%2 N CapstanRatio=%3 (expected=%4) err=%5/%6")
+                        .arg(eqT0, 0, 'f', 2).arg(eqT0Min, 0, 'f', 2).arg(ratio, 0, 'f', 4).arg(expectedRatio, 0, 'f', 4).arg(errEq, errCap));
+            }
+
+            // -----------------------------------------------------------------
+            // 3) 柔性线缆 (Assembled vs Straight 弯矩预应力 + ANCFCable) 基准校验
+            // -----------------------------------------------------------------
+            {
+                auto makeArchCableMd = [](const QString& formulation, const QString& stressFreeState, double archH) {
+                    QJsonObject md;
+                    md["bodies"] = QJsonArray{
+                        QJsonObject{{"id", 0}, {"name", "AnchorL"}, {"isFixed", true}, {"mass", 1.0}, {"centerOfMass", QJsonObject{{"x", -60}, {"y", 0}, {"z", 0}}}, {"inertia", QJsonArray{10, 10, 10}}},
+                        QJsonObject{{"id", 1}, {"name", "AnchorR"}, {"isFixed", true}, {"mass", 1.0}, {"centerOfMass", QJsonObject{{"x", 60}, {"y", 0}, {"z", 0}}}, {"inertia", QJsonArray{10, 10, 10}}}
+                    };
+                    md["flexibleCables"] = QJsonArray{
+                        QJsonObject{
+                            {"id", 1}, {"name", "ArchBeam"}, {"enabled", true},
+                            {"formulation", formulation}, {"elementCount", 8},
+                            {"bodyIId", 0}, {"localI", QJsonObject{{"x", -60}, {"y", 0}, {"z", 0}}}, {"endConditionI", "Clamped"},
+                            {"bodyJId", 1}, {"localJ", QJsonObject{{"x", 60}, {"y", 0}, {"z", 0}}}, {"endConditionJ", "Clamped"},
+                            {"routeMode", "Arch"}, {"archHeight", archH}, {"archDirection", QJsonObject{{"x", 0}, {"y", 0}, {"z", 1}}},
+                            {"sectionMode", "Circular"}, {"outerDiameter", 6.0}, {"innerDiameter", 0.0},
+                            {"youngModulus", 2000.0}, {"poissonRatio", 0.32}, {"density", 1800.0},
+                            {"preloadForce", 20.0}, {"restLengthScale", 1.0}, {"stressFreeState", stressFreeState},
+                            {"rayleighAlpha", 0.0}, {"rayleighBeta", 0.002}, {"contactEnabled", false}
+                        }
+                    };
+                    return md;
+                };
+
+                MotionOcc::RigidResult resAsm, resStr, resAncf;
+                QString e1, e2, e3;
+                const auto s1 = MotionOcc::solveNativeMotion(makeSynthInput(makeArchCableMd("CorotationalBeam", "Assembled", 30.0), 0.04, 0.01), resAsm, e1);
+                const auto s2 = MotionOcc::solveNativeMotion(makeSynthInput(makeArchCableMd("CorotationalBeam", "Straight", 30.0), 0.04, 0.01), resStr, e2);
+                const auto s3 = MotionOcc::solveNativeMotion(makeSynthInput(makeArchCableMd("ANCFCable", "Assembled", 12.0), 0.04, 0.005, {0.0, 0.0, -9.80665}), resAncf, e3);
+                const auto* mAsm = findChannel(resAsm, QStringLiteral("flexibleCables"), 1, QStringLiteral("MaxBendingMoment"));
+                const auto* mStr = findChannel(resStr, QStringLiteral("flexibleCables"), 1, QStringLiteral("MaxBendingMoment"));
+                const auto* tAncf = findChannel(resAncf, QStringLiteral("flexibleCables"), 1, QStringLiteral("MaxTension"));
+                const double mbAsm = (mAsm && !mAsm->values.empty()) ? mAsm->values.front() : -1.0;
+                const double mbStr = (mStr && !mStr->values.empty()) ? mStr->values.front() : -1.0;
+                const bool ok = (s1 == MotionOcc::SolveStatus::Completed && s2 == MotionOcc::SolveStatus::Completed && s3 == MotionOcc::SolveStatus::Completed
+                                 && mbAsm >= 0.0 && mbAsm < 5.0 && mbStr > 50.0 && mbStr > mbAsm * 10.0
+                                 && tAncf && !tAncf->values.empty() && std::isfinite(tAncf->values.back()));
+                recordCheck(ok, QStringLiteral("CABLE-BEAM-AND-ANCF"),
+                    QStringLiteral("MbAssembled=%1 MbStraight=%2 ANCF_T=%3 err=%4/%5/%6")
+                        .arg(mbAsm, 0, 'f', 2).arg(mbStr, 0, 'f', 2)
+                        .arg(tAncf && !tAncf->values.empty() ? tAncf->values.back() : -1.0, 0, 'f', 2)
+                        .arg(e1, e2, e3));
+            }
+
+            // -----------------------------------------------------------------
+            // 4) 航天两级折展天线刚柔-线缆耦合全算例求解 + 窄面板UI/三维预览 + 云图截图
+            // -----------------------------------------------------------------
+            const QString antJson = QDir(repoRoot).filePath(
+                QStringLiteral("航天算例/两级折展天线刚柔线缆耦合/天线两级折展_抗弯馈电线缆与预紧同步拉索.motion.json"));
+            const bool antExists = QFileInfo::exists(antJson);
+            if (!antExists)
+            {
+                recordCheck(false, QStringLiteral("CABLE-AEROSPACE-BENCHMARK"), QStringLiteral("Missing %1").arg(antJson));
+                return;
+            }
+
+            hub->uneditAll(false);
+            MechMainWindow::mViewTreeFunction::newViewportModel();
+            if (treeView)
+                treeView->addModelBrowserTree();
+            pumpEventsMs(150);
+
+            hub->importMotionJsonInteractive(antJson);
+            pumpEventsMs(400);
+
+            auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            auto* md = vm ? vm->getModelData() : nullptr;
+            if (!md)
+            {
+                recordCheck(false, QStringLiteral("CABLE-AEROSPACE-BENCHMARK"), QStringLiteral("Failed to load model data."));
+                return;
+            }
+            auto applyIso3DCamera = [](mxr::CCSMRendWidget* pre, const glm::dvec3& viewFromDir,
+                                       const glm::dvec3& worldUp = glm::dvec3(0.0, 0.0, 1.0), double zoomScale = 1.05) {
+                if (!pre) return;
+                pre->setLogoVisible(false);
+                auto cam = pre->getCameraController();
+                if (!cam) return;
+                pre->SetRotateCenterToModelCenter();
+                pre->FitView();
+                cam->immediateToTargetState();
+                pumpEventsMs(60);
+                mxr::CameraState st = cam->getCameraState();
+                glm::dvec3 vdir = viewFromDir;
+                if (glm::length(vdir) < 1e-9) vdir = glm::dvec3(0.5, -0.75, 0.45);
+                vdir = glm::normalize(vdir);
+                glm::dvec3 wup = worldUp;
+                if (glm::length(wup) < 1e-9 || std::abs(glm::dot(vdir, glm::normalize(wup))) > 0.995)
+                    wup = (std::abs(vdir.y) < 0.9) ? glm::dvec3(0.0, 1.0, 0.0) : glm::dvec3(1.0, 0.0, 0.0);
+                wup = glm::normalize(wup);
+                const glm::dvec3 right = glm::normalize(glm::cross(-vdir, wup));
+                const glm::dvec3 cup = glm::normalize(glm::cross(right, -vdir));
+                const double finalZoom = std::max(1e-3, st.ortho_zoom) * zoomScale;
+                const double dist = std::max(st.eye_center_distance, finalZoom * 6.0);
+                st.eye = st.center + vdir * dist;
+                st.up = cup;
+                st.eye_dir = -vdir;
+                st.eye_center_distance = dist;
+                st.ortho_zoom = finalZoom;
+                st.pan_offset = glm::dvec3(0.0);
+                cam->setCameraState(st);
+                cam->resize(std::max(100, pre->width()), std::max(100, pre->height()));
+                cam->applyStateToCamera();
+                cam->update();
+                pre->updatePaint();
+                pumpEventsMs(100);
+            };
+            if (vm->getPreRenderWidget())
+                applyIso3DCamera(vm->getPreRenderWidget(), glm::dvec3(0.50, -0.76, 0.42));
+
+            // UI 与三维实时预览核查（<=250px 窄侧边栏 + 无按钮越界 + 只拉/柔性/滑轮三类线缆预览）
+            enforceRequestedDockWidth(mainWindow, 248);
+            const QImage glBeforePreview = captureActiveOpenGLFramebuffer();
+            hub->openEditExtendedEntity(QStringLiteral("flexibleCables"), 0);
+            pumpEventsMs(250);
+            QWidget* fcW = infoWin ? infoWin->currentMainWidget() : nullptr;
+            const bool narrowFlexOk = (fcW && fcW->width() <= 265);
+            const QImage glFlexPreview = captureActiveOpenGLFramebuffer();
+            const qint64 previewDiffFc = countDiffPixels(glBeforePreview, glFlexPreview);
+            if (!glFlexPreview.isNull()) glFlexPreview.save(outDir + QStringLiteral("/01b_preview_flexible_cable_gl.png"));
+            if (fcW) fcW->grab().save(outDir + QStringLiteral("/01_panel_flexible_cable.png"));
+
+            hub->openEditExtendedEntity(QStringLiteral("pulleyCables"), 0);
+            pumpEventsMs(250);
+            QWidget* pcW = infoWin ? infoWin->currentMainWidget() : nullptr;
+            bool narrowBtnOk = (pcW && pcW->width() <= 265);
+            if (pcW)
+            {
+                for (auto* b : pcW->findChildren<QPushButton*>())
+                {
+                    if (!b->isVisible() || b->width() <= 0) continue;
+                    const int rightEdge = b->mapTo(pcW, QPoint(b->width(), 0)).x();
+                    if (rightEdge > pcW->width() + 2)
+                        narrowBtnOk = false;
+                }
+            }
+            const QImage glPulleyPreview = captureActiveOpenGLFramebuffer();
+            const qint64 previewDiffPc = countDiffPixels(glBeforePreview, glPulleyPreview);
+            if (!glPulleyPreview.isNull()) glPulleyPreview.save(outDir + QStringLiteral("/02b_preview_pulley_cable_gl.png"));
+            if (pcW) pcW->grab().save(outDir + QStringLiteral("/02_panel_pulley_cable.png"));
+
+            hub->openEditExtendedEntity(QStringLiteral("tensionCables"), 0);
+            pumpEventsMs(250);
+            const QImage glTensionPreview = captureActiveOpenGLFramebuffer();
+            const qint64 previewDiffTc = countDiffPixels(glBeforePreview, glTensionPreview);
+            if (!glTensionPreview.isNull()) glTensionPreview.save(outDir + QStringLiteral("/02c_preview_tension_cable_gl.png"));
+
+            hub->uneditAll(false);
+            pumpEventsMs(180);
+            const QImage glAfterClose = captureActiveOpenGLFramebuffer();
+            const qint64 cleanupResidual = countDiffPixels(glBeforePreview, glAfterClose);
+
+            recordCheck(narrowFlexOk && narrowBtnOk && previewDiffFc > 20 && previewDiffPc > 20 && previewDiffTc > 10 && cleanupResidual <= 80,
+                QStringLiteral("CABLE-UI-AND-PREVIEW"),
+                QStringLiteral("narrow=(%1,%2) previewDiff=(%3,%4,%5) cleanupDiff=%6")
+                    .arg(narrowFlexOk).arg(narrowBtnOk).arg(previewDiffFc).arg(previewDiffPc).arg(previewDiffTc).arg(cleanupResidual));
+
+            // 运行航天算例求解并检查曲线与三维变形应力云图
+            auto& rec = mxMotionRecord(md);
+            const auto scIds = rec.scenarios.getAllIDs();
+            const int scenId = scIds.empty() ? -1 : scIds.front();
+            bool solveOk = false;
+            bool animOk = false;
+            if (scenId >= 0)
+            {
+                MotionSolverController::instance()->startSolve(scenId, mainWindow);
+                QElapsedTimer waitT;
+                waitT.start();
+                while (MotionSolverController::instance()->isBusy() && waitT.elapsed() < 120000)
+                    pumpEventsMs(200);
+                pumpEventsMs(300);
+
+                auto* scen = rec.scenarios.getData(scenId);
+                auto* resData = scen ? scen->getResult() : nullptr;
+                int cableBodyMeshes = 0;
+                if (resData)
+                {
+                    for (const auto& fb : resData->m_flexBodies)
+                        if (fb.m_bodyId <= -10000 && fb.m_frames.size() == resData->m_frames.size())
+                            ++cableBodyMeshes;
+                }
+                const auto solvedIt = rec.solvedResults.find(scenId);
+                const bool hasRes = (solvedIt != rec.solvedResults.end() && solvedIt->second && !solvedIt->second->frames.empty());
+                double peakStress = 0.0, peakPulleyT = 0.0;
+                if (hasRes)
+                {
+                    if (const auto* chS = findChannel(*solvedIt->second, QStringLiteral("flexibleCables"), 0, QStringLiteral("MaxEquivalentStress")))
+                        for (double v : chS->values) peakStress = std::max(peakStress, v);
+                    if (const auto* chT = findChannel(*solvedIt->second, QStringLiteral("pulleyCables"), 0, QStringLiteral("MaxTension")))
+                        for (double v : chT->values) peakPulleyT = std::max(peakPulleyT, v);
+                }
+                solveOk = (hasRes && resData && resData->getFrameCount() >= 200 && cableBodyMeshes == 5 && peakStress > 0.1 && peakPulleyT >= 10.0);
+                recordCheck(solveOk, QStringLiteral("CABLE-AEROSPACE-SOLVE"),
+                    QStringLiteral("frames=%1 cableMeshes=%2 peakStress=%3 MPa peakPulleyT=%4 N")
+                        .arg(resData ? resData->getFrameCount() : 0).arg(cableBodyMeshes).arg(peakStress, 0, 'f', 3).arg(peakPulleyT, 0, 'f', 2));
+
+                if (solveOk)
+                {
+                    auto setupContourLayout = [&](MechMainWindow::mMotionAnimationPanel* animPanel, int scIdForCurve, int scopeData) {
+                        if (auto* contourCombo = animPanel->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                        {
+                            for (int ci = 0; ci < contourCombo->count(); ++ci)
+                            {
+                                if (contourCombo->itemText(ci).contains(QStringLiteral("Mises"))
+                                    || contourCombo->itemText(ci).contains(QStringLiteral("应力")))
+                                {
+                                    contourCombo->setCurrentIndex(ci);
+                                    break;
+                                }
+                            }
+                        }
+                        if (auto* scopeCombo = animPanel->findChild<QComboBox*>(QStringLiteral("originalMotionFlexScope")))
+                        {
+                            const int sIdx = scopeCombo->findData(scopeData);
+                            if (sIdx >= 0) scopeCombo->setCurrentIndex(sIdx);
+                        }
+                        if (auto* adaptChk = animPanel->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                            adaptChk->setChecked(true);
+                        if (mainWindow)
+                        {
+                            mainWindow->resize(1600, 960);
+                            auto* curVm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                            if (QWidget* preW = curVm ? curVm->getPreRenderWidget() : nullptr)
+                            {
+                                for (QWidget* w = preW->parentWidget(); w && w != mainWindow; w = w->parentWidget())
+                                {
+                                    if (auto* sp = qobject_cast<QSplitter*>(w))
+                                    {
+                                        if (sp->orientation() == Qt::Vertical && sp->count() >= 2)
+                                        {
+                                            QList<int> sizes = sp->sizes();
+                                            int totalH = 0;
+                                            for (int s : sizes) totalH += s;
+                                            totalH = std::max(totalH, 680);
+                                            for (int si = 0; si < sp->count(); ++si)
+                                            {
+                                                if (sp->widget(si) == preW || sp->widget(si)->isAncestorOf(preW))
+                                                    sizes[si] = static_cast<int>(totalH * 0.72);
+                                                else
+                                                    sizes[si] = std::max(160, static_cast<int>(totalH * 0.28 / std::max(1, sp->count() - 1)));
+                                            }
+                                            sp->setSizes(sizes);
+                                        }
+                                    }
+                                }
+                            }
+                            pumpEventsMs(180);
+                        }
+                        if (scIdForCurve >= 0)
+                            MechMainWindow::mMotionCurvePanel::displayScenarioCurves(scIdForCurve);
+                        pumpEventsMs(180);
+                    };
+
+                    if (ribbonHost)
+                        ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                    hub->openAnimation(scenId);
+                    pumpEventsMs(250);
+                    if (auto* animPanel = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                    {
+                        setupContourLayout(animPanel, scenId, -4);
+                        applyIso3DCamera(vm->getPreRenderWidget(), glm::dvec3(0.48, -0.78, 0.40));
+                        animPanel->setCurrentTime(resData->m_frames.front().m_time);
+                        pumpEventsMs(180);
+                        const QImage f0 = captureActiveOpenGLFramebuffer();
+
+                        const int midIdx = std::min<int>(static_cast<int>(resData->m_frames.size()) - 1, std::max(1, static_cast<int>(resData->m_frames.size()) / 2));
+                        animPanel->setCurrentTime(resData->m_frames[midIdx].m_time);
+                        pumpEventsMs(220);
+                        applyIso3DCamera(vm->getPreRenderWidget(), glm::dvec3(0.48, -0.78, 0.40));
+                        const QImage fMid = captureActiveOpenGLFramebuffer();
+                        fMid.save(outDir + QStringLiteral("/03_antenna_cable_stress_gl.png"));
+
+                        // 同步验证结构柔性体独立量程 (-3) 应力云图
+                        if (auto* scopeCombo = animPanel->findChild<QComboBox*>(QStringLiteral("originalMotionFlexScope")))
+                        {
+                            const int sStruct = scopeCombo->findData(-3);
+                            if (sStruct >= 0)
+                            {
+                                scopeCombo->setCurrentIndex(sStruct);
+                                pumpEventsMs(200);
+                                captureActiveOpenGLFramebuffer().save(outDir + QStringLiteral("/05_antenna_struct_flex_gl.png"));
+                                const int sCable = scopeCombo->findData(-4);
+                                if (sCable >= 0) scopeCombo->setCurrentIndex(sCable);
+                            }
+                        }
+
+                        // 展开峰值全窗口截图（含自适应纵轴刻度底部曲线）
+                        animPanel->setCurrentTime(resData->m_frames.back().m_time);
+                        pumpEventsMs(220);
+                        applyIso3DCamera(vm->getPreRenderWidget(), glm::dvec3(0.45, -0.75, 0.48), glm::dvec3(0.0, 0.0, 1.0), 1.08);
+                        captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/04_antenna_cable_window.png"));
+
+                        const qint64 animDiff = countDiffPixels(f0, fMid);
+                        animOk = (!f0.isNull() && !fMid.isNull() && animDiff > 500);
+                        recordCheck(animOk, QStringLiteral("CABLE-ANIM-CONTOUR-GL"),
+                            QStringLiteral("glDiff=%1").arg(animDiff));
+                        hub->uneditAll(false);
+                        pumpEventsMs(120);
+                    }
+                }
+            }
+            else
+            {
+                recordCheck(false, QStringLiteral("CABLE-AEROSPACE-SOLVE"), QStringLiteral("No scenario found."));
+            }
+
+            // -----------------------------------------------------------------
+            // 5) 工业算例 18（微创手术器械四滑轮腱绳与柔性抓钳）实机求解与 OpenGL 验证
+            // -----------------------------------------------------------------
+            {
+                const QString case18Json = QDir(repoRoot).filePath(
+                    QStringLiteral("典型工业算例库/18_微创手术器械多滑轮腱绳与柔性抓钳/surgical_wrist_tendon.motion.json"));
+                bool ok18 = false;
+                QString diag18;
+                if (QFileInfo::exists(case18Json))
+                {
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView) treeView->addModelBrowserTree();
+                    pumpEventsMs(150);
+                    hub->importMotionJsonInteractive(case18Json);
+                    pumpEventsMs(400);
+
+                    auto* vm18 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md18 = vm18 ? vm18->getModelData() : nullptr;
+                    if (md18)
+                    {
+                        auto& rec18 = mxMotionRecord(md18);
+                        const auto scIds18 = rec18.scenarios.getAllIDs();
+                        const int sc18 = scIds18.empty() ? -1 : scIds18.front();
+                        if (sc18 >= 0)
+                        {
+                            MotionSolverController::instance()->startSolve(sc18, mainWindow);
+                            QElapsedTimer wt18;
+                            wt18.start();
+                            while (MotionSolverController::instance()->isBusy() && wt18.elapsed() < 120000)
+                                pumpEventsMs(150);
+                            pumpEventsMs(250);
+                            auto* scen18 = rec18.scenarios.getData(sc18);
+                            auto* rd18 = scen18 ? scen18->getResult() : nullptr;
+                            int cb18 = 0;
+                            if (rd18)
+                                for (const auto& fb : rd18->m_flexBodies)
+                                    if (fb.m_bodyId <= -10000 && fb.m_frames.size() == rd18->m_frames.size()) ++cb18;
+                            double pkS18 = 0.0, pkP18 = 0.0;
+                            if (rec18.solvedResults.count(sc18) && rec18.solvedResults[sc18])
+                            {
+                                if (const auto* chS = findChannel(*rec18.solvedResults[sc18], QStringLiteral("flexibleCables"), 0, QStringLiteral("MaxEquivalentStress")))
+                                    for (double v : chS->values) pkS18 = std::max(pkS18, v);
+                                if (const auto* chP = findChannel(*rec18.solvedResults[sc18], QStringLiteral("pulleyCables"), 0, QStringLiteral("MaxTension")))
+                                    for (double v : chP->values) pkP18 = std::max(pkP18, v);
+                            }
+                            ok18 = (rd18 && rd18->getFrameCount() >= 200 && cb18 == 3 && pkS18 > 10.0 && pkP18 > 10.0);
+                            diag18 = QStringLiteral("frames=%1 cables=%2 peakStress=%3 MPa pulleyT=%4 N")
+                                         .arg(rd18 ? rd18->getFrameCount() : 0).arg(cb18).arg(pkS18, 0, 'f', 2).arg(pkP18, 0, 'f', 2);
+                            if (ok18 && vm18->getPreRenderWidget())
+                            {
+                                if (ribbonHost) ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                                hub->openAnimation(sc18);
+                                pumpEventsMs(220);
+                                if (auto* ap18 = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                                {
+                                    if (auto* cc = ap18->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                                    {
+                                        for (int ci = 0; ci < cc->count(); ++ci)
+                                            if (cc->itemText(ci).contains(QStringLiteral("Mises")) || cc->itemText(ci).contains(QStringLiteral("应力")))
+                                                { cc->setCurrentIndex(ci); break; }
+                                    }
+                                    if (auto* ac = ap18->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                                        ac->setChecked(true);
+                                    MechMainWindow::mMotionCurvePanel::displayScenarioCurves(sc18);
+                                    const int mid18 = std::min<int>(static_cast<int>(rd18->m_frames.size()) - 1, std::max(1, static_cast<int>(rd18->m_frames.size()) / 2));
+                                    ap18->setCurrentTime(rd18->m_frames[mid18].m_time);
+                                    pumpEventsMs(220);
+                                    applyIso3DCamera(vm18->getPreRenderWidget(), glm::dvec3(0.62, -0.60, 0.50));
+                                    captureActiveOpenGLFramebuffer().save(outDir + QStringLiteral("/06_surgical_cable_stress_gl.png"));
+                                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/07_surgical_window.png"));
+                                    hub->uneditAll(false);
+                                    pumpEventsMs(100);
+                                }
+                            }
+                        }
+                    }
+                }
+                recordCheck(ok18, QStringLiteral("CABLE-SURGICAL-BENCHMARK"), diag18);
+            }
+
+            // -----------------------------------------------------------------
+            // 6) 工业算例 19（四卷筒平面索驱并联机器人多滑轮与脐带线缆）实机求解与 OpenGL 验证
+            // -----------------------------------------------------------------
+            {
+                const QString case19Json = QDir(repoRoot).filePath(
+                    QStringLiteral("典型工业算例库/19_四卷筒平面索驱并联机器人多滑轮与脐带线缆/cdpr_four_spool_cables.motion.json"));
+                bool ok19 = false;
+                QString diag19;
+                if (QFileInfo::exists(case19Json))
+                {
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView) treeView->addModelBrowserTree();
+                    pumpEventsMs(150);
+                    hub->importMotionJsonInteractive(case19Json);
+                    pumpEventsMs(400);
+
+                    auto* vm19 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    auto* md19 = vm19 ? vm19->getModelData() : nullptr;
+                    if (md19)
+                    {
+                        auto& rec19 = mxMotionRecord(md19);
+                        const auto scIds19 = rec19.scenarios.getAllIDs();
+                        const int sc19 = scIds19.empty() ? -1 : scIds19.front();
+                        if (sc19 >= 0)
+                        {
+                            MotionSolverController::instance()->startSolve(sc19, mainWindow);
+                            QElapsedTimer wt19;
+                            wt19.start();
+                            while (MotionSolverController::instance()->isBusy() && wt19.elapsed() < 120000)
+                                pumpEventsMs(150);
+                            pumpEventsMs(250);
+                            auto* scen19 = rec19.scenarios.getData(sc19);
+                            auto* rd19 = scen19 ? scen19->getResult() : nullptr;
+                            int cb19 = 0;
+                            if (rd19)
+                                for (const auto& fb : rd19->m_flexBodies)
+                                    if (fb.m_bodyId <= -10000 && fb.m_frames.size() == rd19->m_frames.size()) ++cb19;
+                            double pkS19 = 0.0, pkP19 = 0.0;
+                            if (rec19.solvedResults.count(sc19) && rec19.solvedResults[sc19])
+                            {
+                                if (const auto* chS = findChannel(*rec19.solvedResults[sc19], QStringLiteral("flexibleCables"), 0, QStringLiteral("MaxEquivalentStress")))
+                                    for (double v : chS->values) pkS19 = std::max(pkS19, v);
+                                if (const auto* chP = findChannel(*rec19.solvedResults[sc19], QStringLiteral("pulleyCables"), 0, QStringLiteral("MaxTension")))
+                                    for (double v : chP->values) pkP19 = std::max(pkP19, v);
+                            }
+                            ok19 = (rd19 && rd19->getFrameCount() >= 100 && cb19 == 6 && pkS19 > 10.0 && pkP19 > 100.0);
+                            diag19 = QStringLiteral("frames=%1 cables=%2 peakStress=%3 MPa pulleyT=%4 N")
+                                         .arg(rd19 ? rd19->getFrameCount() : 0).arg(cb19).arg(pkS19, 0, 'f', 2).arg(pkP19, 0, 'f', 2);
+                            if (ok19 && vm19->getPreRenderWidget())
+                            {
+                                if (ribbonHost) ribbonHost->switchToPage(QStringLiteral("运动结果"));
+                                hub->openAnimation(sc19);
+                                pumpEventsMs(220);
+                                if (auto* ap19 = qobject_cast<MechMainWindow::mMotionAnimationPanel*>(infoWin->currentMainWidget()))
+                                {
+                                    if (auto* cc = ap19->findChild<QComboBox*>(QStringLiteral("originalMotionFlexContour")))
+                                    {
+                                        for (int ci = 0; ci < cc->count(); ++ci)
+                                            if (cc->itemText(ci).contains(QStringLiteral("Mises")) || cc->itemText(ci).contains(QStringLiteral("应力")))
+                                                { cc->setCurrentIndex(ci); break; }
+                                    }
+                                    if (auto* ac = ap19->findChild<QCheckBox*>(QStringLiteral("originalMotionFlexAdaptiveScale")))
+                                        ac->setChecked(true);
+                                    MechMainWindow::mMotionCurvePanel::displayScenarioCurves(sc19);
+                                    const int mid19 = std::min<int>(static_cast<int>(rd19->m_frames.size()) - 1, std::max(1, static_cast<int>(rd19->m_frames.size()) / 2));
+                                    ap19->setCurrentTime(rd19->m_frames[mid19].m_time);
+                                    pumpEventsMs(220);
+                                    applyIso3DCamera(vm19->getPreRenderWidget(), glm::dvec3(0.24, -0.58, 0.78));
+                                    captureActiveOpenGLFramebuffer().save(outDir + QStringLiteral("/08_cdpr_cable_stress_gl.png"));
+                                    captureCompositeWindow(mainWindow).save(outDir + QStringLiteral("/09_cdpr_window.png"));
+                                    hub->uneditAll(false);
+                                    pumpEventsMs(100);
+                                }
+                            }
+                        }
+                    }
+                }
+                recordCheck(ok19, QStringLiteral("CABLE-CDPR-BENCHMARK"), diag19);
+            }
+        }
+
         void runTrack7StageBVibrationAndResVecSelfTest(
             QMainWindow* mainWindow,
             MechMainWindow::IRibbonHost* ribbonHost,
@@ -5881,6 +6507,8 @@ namespace MxMotionExt
                     runTrack6MxCaeMxmresAssemblySelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
                 if (filter == QLatin1String("all") || filter.contains(QLatin1String("track7")) || filter.contains(QLatin1String("stageb")) || filter.contains(QLatin1String("vib")) || filter.contains(QLatin1String("resvec")))
                     runTrack7StageBVibrationAndResVecSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
+                if (filter == QLatin1String("all") || filter.contains(QLatin1String("cable")))
+                    runCableSystemSelfTest(mainWindow, ribbonHost, smokeDir, recordCheck);
                 if (filter == QLatin1String("all") || filter.contains(QLatin1String("track8")) || filter.contains(QLatin1String("media")))
                 {
                     auto* hub = MotionPanelHub::instance();
@@ -6433,6 +7061,216 @@ namespace MxMotionExt
                         recordCheck(true, QStringLiteral("26_HighlightBench_169parts"),
                                     QStringLiteral("PartALLFeatures=%1ms PartAABB=%2ms").arg(partAllMs).arg(partBoxMs));
                     }
+                }
+
+                if (filter.contains(QLatin1String("schematic")))
+                {
+                    auto* hub = MotionPanelHub::instance();
+                    auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                        ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                        : nullptr;
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView)
+                        treeView->addModelBrowserTree();
+                    pumpEventsMs(150);
+
+                    hub->showMultiphysicsSchematic(false);
+                    pumpEventsMs(180);
+                    auto* schemDlg = hub->activeSchematicDialog();
+                    const bool dlgOk = (schemDlg && schemDlg->isVisible());
+                    int paletteTileCount = 0;
+                    bool clickOk = false;
+                    bool dropOk = false;
+                    bool filterOk = false;
+
+                    if (dlgOk)
+                    {
+                        schemDlg->resize(1180, 740);
+                        pumpEventsMs(80);
+                        if (auto* pal = schemDlg->findChild<QWidget*>(QStringLiteral("schematicPalettePanel")))
+                            paletteTileCount = pal->findChildren<QPushButton*>().size();
+
+                        // 1) 单击左侧图形元件库中的“单向阀”图块，生成与用户反馈场景一致的对比截图
+                        if (auto* checkBtn = schemDlg->findChild<QPushButton*>(QStringLiteral("schemAddCheckValveBtn")))
+                        {
+                            checkBtn->click();
+                            pumpEventsMs(120);
+                        }
+                        auto* md = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel()->getModelData();
+                        auto& rec = MotionModelStore::instance().ensure(md->getModelDataID());
+                        clickOk = (rec.extDoc.collection(QStringLiteral("hydraulicComponents")).size() == 1);
+                        schemDlg->grab().save(smokeDir + QStringLiteral("/schem_single_check_valve.png"));
+
+                        // 2) 模拟真实拖拽释放事件（QDragEnterEvent / QDragMoveEvent / QDropEvent）将元件拖入指定网格位置
+                        if (auto* schemView = schemDlg->findChild<QGraphicsView*>(QStringLiteral("multiphysicsSchematicView")))
+                        {
+                            auto simulateDrop = [&](const QString& col, const QString& sub, const QString& lbl, const QPoint& vpPos) {
+                                QMimeData mime;
+                                const QJsonObject payload{{"col", col}, {"subType", sub}, {"label", lbl}};
+                                mime.setData(QStringLiteral("application/x-mxmotion-schem-item"),
+                                             QJsonDocument(payload).toJson(QJsonDocument::Compact));
+                                QDragEnterEvent enterEv(vpPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(schemView->viewport(), &enterEv);
+                                QDragMoveEvent moveEv(vpPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(schemView->viewport(), &moveEv);
+                                pumpEventsMs(30);
+                                QDropEvent dropEv(vpPos, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(schemView->viewport(), &dropEv);
+                                pumpEventsMs(100);
+                            };
+
+                            const QPoint c = schemView->viewport()->rect().center();
+                            simulateDrop(QStringLiteral("hydraulicNodes"), QStringLiteral("Tank"), QStringLiteral("油箱"), c - QPoint(240, 0));
+                            simulateDrop(QStringLiteral("hydraulicComponents"), QStringLiteral("Pump"), QStringLiteral("定量泵"), c + QPoint(220, 0));
+                            simulateDrop(QStringLiteral("inverters"), QString(), QStringLiteral("伺服逆变器"), c + QPoint(0, 150));
+
+                            const auto nodes = rec.extDoc.collection(QStringLiteral("hydraulicNodes"));
+                            const auto comps = rec.extDoc.collection(QStringLiteral("hydraulicComponents"));
+                            const auto invs = rec.extDoc.collection(QStringLiteral("inverters"));
+                            if (nodes.size() == 1 && comps.size() == 2 && invs.size() == 1)
+                            {
+                                const double tankX = nodes.first().toObject().value("schemX").toDouble();
+                                const double pumpX = comps.last().toObject().value("schemX").toDouble();
+                                const double invY = invs.first().toObject().value("schemY").toDouble();
+                                dropOk = (pumpX - tankX > 260.0 && std::abs(invY) > 70.0);
+                            }
+                        }
+
+                        // 3) 验证元件库筛选框过滤与恢复
+                        if (auto* searchEdit = schemDlg->findChild<QLineEdit*>(QStringLiteral("schemPaletteSearchEdit")))
+                        {
+                            auto* tankTile = schemDlg->findChild<QPushButton*>(QStringLiteral("schemAddTankBtn"));
+                            auto* chkTile = schemDlg->findChild<QPushButton*>(QStringLiteral("schemAddCheckValveBtn"));
+                            searchEdit->setText(QStringLiteral("单向"));
+                            pumpEventsMs(40);
+                            const bool filtered = tankTile && chkTile && !tankTile->isVisible() && chkTile->isVisible();
+                            searchEdit->clear();
+                            pumpEventsMs(40);
+                            const bool restored = tankTile && chkTile && tankTile->isVisible() && chkTile->isVisible();
+                            filterOk = filtered && restored;
+                        }
+                        schemDlg->grab().save(smokeDir + QStringLiteral("/schem_drag_drop_mixed.png"));
+                        schemDlg->close();
+                    }
+
+                    // 4) 若输出目录准备了比例阀控液压马达算例 JSON，同步渲染最新工程标准符号全回路图（供操作手册图 12-1 核验与更新）
+                    const QString hydMotorJson = smokeDir + QStringLiteral("/gear-rack-hydraulic-motor.motion.json");
+                    if (QFileInfo::exists(hydMotorJson))
+                    {
+                        hub->uneditAll(false);
+                        MechMainWindow::mViewTreeFunction::newViewportModel();
+                        if (treeView)
+                            treeView->addModelBrowserTree();
+                        pumpEventsMs(120);
+                        hub->importMotionJsonInteractive(hydMotorJson);
+                        pumpEventsMs(220);
+                        hub->showMultiphysicsSchematic(false);
+                        pumpEventsMs(180);
+                        if (auto* fullDlg = hub->activeSchematicDialog())
+                        {
+                            fullDlg->resize(1420, 840);
+                            pumpEventsMs(80);
+                            if (auto* fitBtn = fullDlg->findChild<QPushButton*>(QStringLiteral("schemFitViewButton")))
+                                fitBtn->click();
+                            pumpEventsMs(100);
+                            fullDlg->grab().save(smokeDir + QStringLiteral("/schem_hydraulic_motor_circuit.png"));
+                            fullDlg->close();
+                        }
+                    }
+
+                    // 5) 若输出目录准备了双轴共母线电驱算例 JSON，同步验证电气 IEC 60617 符号回路图
+                    const QString servoBusJson = smokeDir + QStringLiteral("/dual-axis-servo-bus.motion.json");
+                    if (QFileInfo::exists(servoBusJson))
+                    {
+                        hub->uneditAll(false);
+                        MechMainWindow::mViewTreeFunction::newViewportModel();
+                        if (treeView)
+                            treeView->addModelBrowserTree();
+                        pumpEventsMs(120);
+                        hub->importMotionJsonInteractive(servoBusJson);
+                        pumpEventsMs(220);
+                        hub->showMultiphysicsSchematic(false);
+                        pumpEventsMs(180);
+                        if (auto* elecDlg = hub->activeSchematicDialog())
+                        {
+                            elecDlg->resize(1260, 740);
+                            pumpEventsMs(80);
+                            if (auto* fitBtn = elecDlg->findChild<QPushButton*>(QStringLiteral("schemFitViewButton")))
+                                fitBtn->click();
+                            pumpEventsMs(100);
+                            elecDlg->grab().save(smokeDir + QStringLiteral("/schem_servo_bus_electric.png"));
+                            elecDlg->close();
+                        }
+                    }
+
+                    recordCheck(dlgOk && paletteTileCount == 23 && clickOk && dropOk && filterOk,
+                                QStringLiteral("27_SchematicIconsDragDrop"),
+                                QStringLiteral("可见=%1, 图形元件库数量=%2, 点击入图=%3, 拖拽定位入图=%4, 筛选过滤=%5")
+                                    .arg(dlgOk).arg(paletteTileCount).arg(clickOk).arg(dropOk).arg(filterOk));
+                }
+
+                if (filter.contains(QLatin1String("scenarioslop")))
+                {
+                    auto* hub = MotionPanelHub::instance();
+                    auto* treeView = MechMainWindow::mBrowserWindow::getInstance()
+                        ? MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree()
+                        : nullptr;
+                    auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
+                    hub->uneditAll(false);
+                    MechMainWindow::mViewTreeFunction::newViewportModel();
+                    if (treeView)
+                        treeView->addModelBrowserTree();
+                    pumpEventsMs(120);
+
+                    hub->openNewScenario();
+                    pumpEventsMs(180);
+                    QWidget* scPanel = infoWin ? infoWin->currentMainWidget() : nullptr;
+                    bool panelOk = (scPanel != nullptr);
+                    int badStrings = 0;
+                    int minW = 999;
+
+                    if (scPanel)
+                    {
+                        minW = scPanel->minimumSizeHint().width();
+                        if (infoWin)
+                            infoWin->grab().save(smokeDir + QStringLiteral("/scenario_panel_preset.png"));
+                        else
+                            scPanel->grab().save(smokeDir + QStringLiteral("/scenario_panel_preset.png"));
+
+                        // 展开积分器与求解器高级区后再次抓取并核查全部可见文字
+                        for (auto* chk : scPanel->findChildren<QCheckBox*>())
+                        {
+                            if (chk->text().contains(QStringLiteral("预设")))
+                            {
+                                chk->setChecked(false);
+                                break;
+                            }
+                        }
+                        pumpEventsMs(120);
+                        scPanel->grab().save(smokeDir + QStringLiteral("/scenario_panel_expanded.png"));
+
+                        auto hasSlopText = [](const QString& t) {
+                            return t.contains(QChar(0xFF08)) || t.contains(QLatin1Char('('))
+                                || t.contains(QChar(0x201C)) || t.contains(QChar(0x201D))
+                                || t.contains(QChar(0x300C)) || t.contains(QChar(0x300D))
+                                || t.contains(QChar(0x3010)) || t.contains(QChar(0x3011));
+                        };
+                        for (auto* lbl : scPanel->findChildren<QLabel*>())
+                            if (lbl->isVisible() && hasSlopText(lbl->text())) ++badStrings;
+                        for (auto* chk : scPanel->findChildren<QCheckBox*>())
+                            if (hasSlopText(chk->text())) ++badStrings;
+                        for (auto* cmb : scPanel->findChildren<QComboBox*>())
+                        {
+                            for (int i = 0; i < cmb->count(); ++i)
+                                if (hasSlopText(cmb->itemText(i))) ++badStrings;
+                        }
+                    }
+
+                    recordCheck(panelOk && badStrings == 0 && minW <= 250,
+                                QStringLiteral("28_ScenarioAntiSlopClosure"),
+                                QStringLiteral("面板挂载=%1, 括号引号违规数=%2, 窄栏最小宽=%3px")
+                                    .arg(panelOk).arg(badStrings).arg(minW));
                 }
 
                 const QString summary = QStringLiteral("=== MXMOTION SWARM SMOKE SUMMARY (%1): pass=%2 fail=%3 ===")
@@ -7936,6 +8774,7 @@ namespace MxMotionExt
             // 第十八项：Track 7 (Stage B) 残余矢量刚柔模态、频域强迫振动 FRF/模态能量分布与频域减振隔振优化核验
             // =========================================================================
             runTrack7StageBVibrationAndResVecSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
+            runCableSystemSelfTest(mainWindow, ribbonHost, outDir, recordCheck);
 
             // =========================================================================
             // 第二十一项：招标论证报告全量能力闭环核验（运动学/多工况对比/统计频谱报告/主流有限元接口/参数化模型库与脚本控制台）

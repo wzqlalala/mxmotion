@@ -215,7 +215,7 @@
         "stepSize": 0.005,
         "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
         "usePreset": true,
-        "presetMode": "FAST",
+        "presetMode": "AUTO",
         "trackedMarkerIds": [1],
         "xAxisCurveRequestId": -1,
         "curveRequests": [
@@ -247,6 +247,30 @@
             "variable": "Torque",
             "component": 0,
             "color": "#D62728",
+            "visible": true
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "name": "纯运动学与逆动力学对标方案",
+        "analysisType": "Kinematic",
+        "endTime": 2.0,
+        "stepSize": 0.005,
+        "gravity": { "x": 0.0, "y": -9810.0, "z": 0.0 },
+        "usePreset": true,
+        "presetMode": "AUTO",
+        "trackedMarkerIds": [1],
+        "xAxisCurveRequestId": -1,
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "输出滑块X向位移 (mm)",
+            "sourceType": "bodies",
+            "sourceId": 4,
+            "variable": "Displacement",
+            "component": 0,
+            "color": "#1F77B4",
             "visible": true
           }
         ]
