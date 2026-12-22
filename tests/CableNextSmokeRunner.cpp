@@ -263,6 +263,9 @@ namespace MxTests
 
         QString resolveRepoCaseJsonPath(const QString& rel)
         {
+            const auto staged=qEnvironmentVariable("MX_CASES_STAGE").trimmed();
+            if (!staged.isEmpty())
+                return QDir(staged).absoluteFilePath(rel);
             QDir probe(QCoreApplication::applicationDirPath());
             for (int depth = 0; depth < 6; ++depth)
             {

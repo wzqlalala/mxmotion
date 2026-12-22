@@ -171,6 +171,8 @@ inline void checkScenarioIsolation(MxUi::MxMainWindow& window,MotionOcc::NativeM
             guard.start(5500);
             const auto tap=[&](QPushButton* button) {
                 if (!visibleControl(button)) return;
+                // 每次文件选择都有独立时限。不能让前一次对话框的剩余时间提前关闭本次选择。
+                guard.start(5500);
                 const auto point=button->rect().center();
                 const auto screen=button->mapToGlobal(point);
                 if (QApplication::widgetAt(screen)!=button && !button->visibleRegion().contains(point)) return;

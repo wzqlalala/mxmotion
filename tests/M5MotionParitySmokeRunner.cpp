@@ -1495,11 +1495,12 @@ namespace MxTests
         // =====================================================================
         {
             const QString appDir = QCoreApplication::applicationDirPath();
-            const QStringList candidateDirs = {
-                QStringLiteral("E:/codex/UG/mxmotion/docs/examples"),
+            const auto staged = qEnvironmentVariable("MX_CASES_STAGE").trimmed();
+            const QStringList candidateDirs = staged.isEmpty() ? QStringList{
                 QDir(appDir + QStringLiteral("/../../../mxmotion/docs/examples")).absolutePath(),
-                QDir(appDir + QStringLiteral("/../../docs/examples")).absolutePath()
-            };
+                QDir(appDir + QStringLiteral("/../../docs/examples")).absolutePath(),
+                QDir(appDir + QStringLiteral("/../docs/examples")).absolutePath()
+            } : QStringList{QDir(staged).absoluteFilePath(QStringLiteral("docs/examples"))};
             QString examplesDir;
             for (const QString& cd : candidateDirs)
             {

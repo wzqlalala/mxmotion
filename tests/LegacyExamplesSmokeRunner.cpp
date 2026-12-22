@@ -119,7 +119,14 @@ namespace MxTests
 
         QString legacyRoot = qEnvironmentVariable("MX_LEGACY_EXAMPLES_ROOT").trimmed();
         if (legacyRoot.isEmpty())
-            legacyRoot = QStringLiteral("E:/codex/UG/mxmotion");
+            legacyRoot = qEnvironmentVariable("MX_CASES_STAGE").trimmed();
+        if (legacyRoot.isEmpty())
+        {
+            const QDir bin(QCoreApplication::applicationDirPath());
+            const auto local = bin.absoluteFilePath(QStringLiteral("../../../mxmotion"));
+            legacyRoot = QDir(local).exists(QStringLiteral("UG算例"))
+                ? local : bin.absoluteFilePath(QStringLiteral(".."));
+        }
         const QString filterRaw = qEnvironmentVariable("MX_LEGACY_FILTER").trimmed();
         const QStringList filterTokens = filterRaw.isEmpty()
             ? QStringList{}

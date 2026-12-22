@@ -20,7 +20,12 @@ def csv_rows(path):
 def check_models(lhs,rhs):
     cases=model(lhs/"练习目录.json")
     peer_cases=model(rhs/"练习目录.json")
-    assert len(cases)==len(peer_cases)==32
+    # 先核对完整集合，再比较内容。目录缺项或磁盘有未登记的练习均须报错。
+    assert len(cases)==len(peer_cases)>=38
+    for folder,rows in ((lhs,cases),(rhs,peer_cases)):
+        actual={p.name for p in folder.iterdir() if p.name.endswith((".motion.json",".zip"))}
+        expected={r["model"] for r in rows}
+        assert len(expected)==len(rows) and actual==expected,(folder,actual^expected)
     assert [row["title"][:2] for row in cases]==[row["title"][:2] for row in peer_cases]==[f"{i:02d}" for i in range(1,len(cases)+1)]
     assert [row["model"].replace(".zip",".motion.json") for row in cases]==[row["model"] for row in peer_cases]
     for item in cases:

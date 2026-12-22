@@ -166,6 +166,8 @@ NativeMotionDocument flexBeam() {
     return d;
 }
 QString trialData(QString path) {
+    // 综合验收也核对文件菜单与练习说明。与菜单一起从隔离软件副本读取，
+    // 保持启动器生成的目录别名一致，避免同一工程被识别为普通外部文件。
     const QDir bin(QCoreApplication::applicationDirPath());
     auto deployed=bin.absoluteFilePath("../"+path);
     return QFileInfo::exists(deployed)?deployed:bin.absoluteFilePath("../../"+path);
@@ -4732,10 +4734,22 @@ int runMeasurementSmokeSuite(MxUi::MxMainWindow& window,const QString& outputDir
                             bool fine=node && proto && node->name==part["name"].toString() && node->colorOverride.has_value();
                             if(fine && part.value("centroidMm").isObject()) {
                                 auto c=part.value("centroidMm").toObject();
-                                const auto p=node->worldTransform*proto->unitDensityMass.centroidMm;
+                                auto p=node->worldTransform*proto->unitDensityMass.centroidMm;
                                 const auto q=QVector3D(c["x"].toDouble(),c["y"].toDouble(),c["z"].toDouble());
                                 const auto v=part.value("volumeMm3").toDouble();
-                                fine=(p-q).length()<.1 && std::abs(v-proto->unitDensityMass.volumeMm3)<std::max(.01,.001*v);
+                                // 只有显式给出零体积、实际不含实体的薄壳才按面形心核对。
+                                // 开放面上的体积分依赖参考原点，不能作装配质量或形心判据。
+                                if(part.value("volumeMm3").isDouble() && v==0. && !proto->shape.IsNull() &&
+                                   !TopExp_Explorer(proto->shape,TopAbs_SOLID).More()) {
+                                    GProp_GProps surface;
+                                    BRepGProp::SurfaceProperties(proto->shape,surface);
+                                    const auto center=surface.CentreOfMass();
+                                    p=node->worldTransform*QVector3D(center.X(),center.Y(),center.Z());
+                                    fine=std::isfinite(surface.Mass()) && surface.Mass()>0. && (p-q).length()<.1;
+                                } else {
+                                    fine=v>0. && (p-q).length()<.1 &&
+                                        std::abs(v-proto->unitDensityMass.volumeMm3)<std::max(.01,.001*v);
+                                }
                                 if(!fine && problem.isEmpty())problem=QString("%1 位置差 %2 体积 %3 / %4 ").arg(node->name)
                                     .arg((p-q).length()).arg(v).arg(proto->unitDensityMass.volumeMm3);
                             }

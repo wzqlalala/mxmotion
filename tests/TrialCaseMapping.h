@@ -28,12 +28,17 @@ inline QByteArray fileDialog(QPushButton* button,const QString& path,bool save,T
     if (!button || !button->isEnabled() || !button->isVisible() || name.exists()==save) return {};
     const auto original=qApp->testAttribute(Qt::AA_DontUseNativeDialogs);
     qApp->setAttribute(Qt::AA_DontUseNativeDialogs,true);
+    bool accepted=false;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,&timer,[&] {
         auto* file=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         if (!file) return;
         timer.stop();
         if ((file->acceptMode()==QFileDialog::AcceptSave)!=save) {file->reject();return;}
+        QObject::connect(file,&QDialog::accepted,&timer,[&,file]{
+            const auto paths=file->selectedFiles();
+            accepted=paths.size()==1 && QFileInfo(paths.first()).absoluteFilePath()==name.absoluteFilePath();
+        });
         file->setDirectory(name.absolutePath());
         if (auto* field=file->findChild<QLineEdit*>("fileNameEdit")) field->setText(name.fileName());
         else file->selectFile(path);
@@ -44,6 +49,7 @@ inline QByteArray fileDialog(QPushButton* button,const QString& path,bool save,T
     tap(button);
     timer.stop();
     qApp->setAttribute(Qt::AA_DontUseNativeDialogs,original);
+    if (!accepted) return {};
     QFile f(path);
     return f.open(QIODevice::ReadOnly)?f.readAll():QByteArray{};
 }
@@ -114,8 +120,12 @@ inline void checkMapping(QWidget* panel,const QDir& out,const QString& prefix,co
     test("切回后面名分配保留",generate->isEnabled() && surfaces->isVisible() &&
          surfaces->item(1)->checkState()==Qt::Checked,state->text());
     const auto invalid=path("-broken.json");
-    writeText(invalid,"{\"cases\":[{}]}");
-    read(load,invalid);
+    const auto damaged=QByteArray("{\"cases\":[{}]}");
+    const bool written=writeText(invalid,damaged);
+    // 回到工况输入行后再点击，区分对话框未打开和读取后未清空。
+    const bool selected=written && visible(load) && fileDialog(load,invalid,false,tap)==damaged;
+    wait();
+    test("重新选择不完整的工况文件",selected,invalid);
     test("无效文件清空上次工况和可写状态",!generate->isEnabled() && joints->count()==0 && !names->isVisible(),state->text());
     mode->setCurrentIndex(0);
     wait();
