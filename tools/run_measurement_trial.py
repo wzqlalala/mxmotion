@@ -86,6 +86,12 @@ if __name__=="__main__":
     parser.add_argument("--scenes",action="store_true",help="实点全部试用练习的场景入口，可用 --cases 选择编号")
     parser.add_argument("--launcher",action="store_true",help="从发布包的启动器执行回归")
     arg=parser.parse_args()
+    staged = os.environ.get("MX_CASES_STAGE", "").strip()
+    if staged and not arg.legacy and not os.environ.get("MX_TRIAL_CASE_ROOT"):
+        data = Path(staged).resolve() / "docs/examples/measurement"
+        if not (data / "练习目录.json").is_file():
+            parser.error(f"指定的复测目录不含试用练习 {data}")
+        os.environ["MX_TRIAL_CASE_ROOT"] = str(data)
     os.environ["MX_TRIAL_CASES"]=arg.cases or ("01" if arg.monitor else "")
     if arg.capture:
         arg.panels=True

@@ -158,7 +158,9 @@ int runTrialChecks(QWidget* main,const QString& output) {
         pump(85);
     }
     // 联试允许从独立解压目录加载练习，不改动已安装的练习库。
-    QDir out(output),files(trialFolder());
+    const auto inputRoot=qEnvironmentVariable("MX_CASES_STAGE").trimmed();
+    QDir out(output),files(inputRoot.isEmpty() || !qEnvironmentVariable("MX_TRIAL_CASE_ROOT").trimmed().isEmpty()
+        ? trialFolder() : QDir(inputRoot).filePath("docs/examples/measurement"));
     QFile log(out.filePath("trial.txt"));
     if(!log.open(QIODevice::WriteOnly|QIODevice::Truncate))return 2;
     int failed=0,passed=0;
@@ -1196,6 +1198,9 @@ int runTrialChecks(QWidget* main,const QString& output) {
         if (balancedHarness) ok=ok && TrialCableStart::initialHarness(
             r,in.document.entity("flexibleCables",0),out,false,detail);
         const bool twinSlide=name=="twin-slide-a.motion.json" || name=="twin-slide-b.motion.json";
+        const bool harnessRig = name=="engine-branches.motion.json" || name=="cross-slide.motion.json" ||
+            name=="car-vibration.motion.json" || name=="satellite-fold.motion.json" ||
+            name=="satellite-fold-clear.motion.json" || name=="satellite-fold-distributed.motion.json";
         const bool gearExample=name=="A380-A.motion.json" || name=="A380-B.motion.json" ||
                                name=="A380-C.motion.json" || name=="A380-D.motion.json";
         const auto bearingZ=[](const RigidResult& run,int sensor){
@@ -2605,6 +2610,32 @@ int runTrialChecks(QWidget* main,const QString& output) {
             test(accepted && outputText.contains("250") && expression.contains("25"),"01 试算后接受",outputText+" "+expression);
             force["forceFunction"]=expression;
             replaceMeasurementRow(next,"scalarForces",force);
+        } else if(harnessRig){
+            // 仅改复测副本。按练习改变支承、摩擦、激振幅值、安装拱高或检查柱接触。
+            if(name=="car-vibration.motion.json"){
+                auto drive=next.entity("drives",0);
+                drive["expression"]=QString("0.5*(%1)").arg(drive["expression"].toString());
+                replaceMeasurementRow(next,"drives",drive);
+            } else {
+                const bool branch=name=="engine-branches.motion.json";
+                auto cable=next.entity("flexibleCables",branch?2:0);
+                if(branch || name=="cross-slide.motion.json"){
+                    const QString key=branch?"harnessGuides":"cableContacts";
+                    auto list=cable[key].toArray();
+                    if(!list.isEmpty()){
+                        auto row=list.first().toObject();
+                        if(branch){row["mode"]="Pivot";row.remove("axis");}
+                        else row["friction"]=0.;
+                        list[0]=row;
+                        cable[key]=list;
+                    }
+                } else if(name=="satellite-fold-distributed.motion.json"){
+                    cable["contactEnabled"]=false;
+                } else {
+                    cable["archHeight"]=name=="satellite-fold.motion.json"?36.:12.;
+                }
+                replaceMeasurementRow(next,"flexibleCables",cable);
+            }
         } else if(j==20){
             auto cylinder=next.entity("hydraulicCylinders",2);
             cylinder["mountMode"]="Points";cylinder["bodyIId"]=2;cylinder["bodyJId"]=0;
@@ -2777,6 +2808,58 @@ int runTrialChecks(QWidget* main,const QString& output) {
                 end=value(changedResult,group,obj,key,frame);
                 target=again && changedResult.complete() && nearValue(end,desired);
             };
+            if(harnessRig){
+                const bool branch=name=="engine-branches.motion.json";
+                const bool cross=name=="cross-slide.motion.json";
+                const bool shake=name=="car-vibration.motion.json";
+                const int frames=branch?651:cross?801:shake?1001:2101;
+                target=again && changedResult.complete() && count==frames && r.frames.size()==frames;
+                // 极值取自实算通道。只在设计上不应存在通道时，单独核对其是否被移除。
+                auto hasChannel=[&](int id,const QString& key){
+                    for(const auto& ch:changedResult.channels)
+                        if(ch.sourceType=="flexibleCables" && ch.sourceId==id && ch.variable==key)return true;
+                    return false;
+                };
+                auto extreme=[&](const RigidResult& result,int id,const QString& key,bool minimum=false){
+                    for(const auto& ch:result.channels){
+                        if(ch.sourceType!="flexibleCables" || ch.sourceId!=id || ch.variable!=key)continue;
+                        if(ch.components!=1 || int(ch.values.size())!=frames)break;
+                        double v=ch.values.front();
+                        for(const double x:ch.values){
+                            if(!std::isfinite(x))return std::numeric_limits<double>::quiet_NaN();
+                            v=minimum?std::min(v,x):std::max(v,x);
+                        }
+                        return v;
+                    }
+                    return std::numeric_limits<double>::quiet_NaN();
+                };
+                if(branch){
+                    end=extreme(changedResult,2,"GuideError_1");
+                    target=target && end<1.e-6 && extreme(r,2,"GuideTravel_1")>.27 &&
+                        extreme(r,2,"GuideTravel_1",true)<-.11 && !hasChannel(2,"GuideTravel_1") &&
+                        nearValue(value(changedResult,"flexibleCables",2,"GuideNode_1"),13.);
+                } else if(cross){
+                    end=extreme(changedResult,0,"PairFriction_1");
+                    target=target && extreme(r,0,"PairFriction_1")>.08 && std::abs(end)<1.e-9 &&
+                        extreme(changedResult,0,"PairNormal_1")>.8;
+                } else if(shake){
+                    // 对照恒幅段 0.512 s 的发动机 Z 向实际位移。终时激振信号已过零。
+                    const double z=std::sin(2.*std::acos(-1.)*20.*.512);
+                    end=value(changedResult,"bodies",1,"Displacement",512*3+2);
+                    target=target && nearValue(end,.5*z) && nearValue(value(r,"bodies",1,"Displacement",512*3+2),z);
+                } else if(name=="satellite-fold-distributed.motion.json"){
+                    const auto normal=extreme(changedResult,0,"CableContactNormal");
+                    end=extreme(changedResult,0,"MaxEquivalentStress");
+                    target=target && std::abs(extreme(r,0,"CableContactNormal")-.238)<.001 &&
+                        (!hasChannel(0,"CableContactNormal") || nearValue(normal,0.)) && end>0. &&
+                        extreme(r,0,"MaxEquivalentStress")-end>.1;
+                } else {
+                    const bool raised=name=="satellite-fold.motion.json";
+                    end=extreme(changedResult,0,"MinBendRadius",true);
+                    target=target && std::abs(end-(raised?34.69:31.47))<.01 &&
+                        std::abs(extreme(r,0,"MinBendRadius",true)-(raised?31.47:34.69))<.01;
+                }
+            }
             if(gearExample){
                 const bool longer=name=="A380-A.motion.json";
                 end=bearingZ(changedResult,4);

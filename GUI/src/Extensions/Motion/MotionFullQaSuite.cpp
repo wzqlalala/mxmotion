@@ -67,6 +67,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include "MotionCasePaths.h"
 #include <QDateTime>
 #include <QDialog>
 #include <QDir>
@@ -470,7 +471,7 @@ namespace MxMotionExt
         auto* treeView = MechMainWindow::mBrowserWindow::getInstance()->getBrowserTree();
         const bool onlyF65 = qEnvironmentVariableIntValue("MXMOTION_QA_ONLY_F65") == 1;
         const bool onlyFlex = qEnvironmentVariableIntValue("MXMOTION_QA_ONLY_FLEX") == 1;
-        const QString fourbarStep = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step");
+        const QString fourbarStep = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step"));
 
         if (!onlyF65 && !onlyFlex) {
         // =========================================================================
@@ -560,7 +561,7 @@ namespace MxMotionExt
                    partCnt == 4 && pxDiff > 500);
         }
 
-        const QString fourbarJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json");
+        const QString fourbarJson = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json"));
         {
             QElapsedTimer t;
             t.start();
@@ -1243,7 +1244,7 @@ namespace MxMotionExt
         }
 
         // F22, F23, F24: BRep 真实三维曲面/曲线几何副 (PointOnSurface, PointOnCurve, CurveOnCurve)
-        const QString cantStep = QStringLiteral("E:/codex/UG/mxmotion/stp/悬臂梁.stp");
+        const QString cantStep = MxCasePaths::input(QStringLiteral("UG算例/悬臂梁/悬臂梁.step"), QStringLiteral("stp/悬臂梁.stp"));
         {
             // 导入真实 STEP 悬臂梁提取真实 BRep 面与边采样点
             MechMainWindow::mViewTreeFunction::newViewportModel();
@@ -1574,7 +1575,7 @@ namespace MxMotionExt
             QString uiRack; const bool pRackOk = checkPanelMountedClean(uiRack);
             hub->uneditAll(false);
 
-            const QString gearRackJson = QStringLiteral("E:/codex/UG/mxmotion/机构算例/两级齿轮减速与齿条受载往复/gear-rack.motion.json");
+            const QString gearRackJson = MxCasePaths::input(QStringLiteral("机构算例/两级齿轮减速与齿条受载往复/gear-rack.motion.json"));
             MotionOcc::RigidResult res; MotionOcc::NativeMotionInput inp; QString err; qint64 impMs = 0, solMs = 0;
             const bool ok = QFileInfo::exists(gearRackJson) && solveImportedJsonFile(gearRackJson, 0.5, 0.005, res, inp, err, impMs, solMs);
             qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod03_gear_rack_couplings.png"));
@@ -1890,7 +1891,7 @@ namespace MxMotionExt
             QString uiCab; const bool pCabOk = checkPanelMountedClean(uiCab);
             hub->uneditAll(false);
 
-            const QString dpJson = QStringLiteral("E:/codex/UG/mxmotion/机构算例/双摆防摆限位与安全拉绳/double-pendulum-stop-cable.motion.json");
+            const QString dpJson = MxCasePaths::input(QStringLiteral("机构算例/双摆防摆限位与安全拉绳/double-pendulum-stop-cable.motion.json"));
             MotionOcc::RigidResult res; MotionOcc::NativeMotionInput inp; QString err; qint64 impMs = 0, solMs = 0;
             const bool ok = QFileInfo::exists(dpJson) && solveImportedJsonFile(dpJson, 0.8, 0.002, res, inp, err, impMs, solMs);
             double maxStopN = 0.0, maxCableN = 0.0;
@@ -1993,7 +1994,7 @@ namespace MxMotionExt
             qaPump(80);
             QString uiMsg; const bool panelOk = checkPanelMountedClean(uiMsg); hub->uneditAll(false);
 
-            const QString genevaJson = QStringLiteral("E:/codex/UG/mxmotion/机构算例/四槽轮接触分度/geneva-friction.motion.json");
+            const QString genevaJson = MxCasePaths::input(QStringLiteral("机构算例/四槽轮接触分度/geneva-friction.motion.json"));
             MotionOcc::RigidResult resG; MotionOcc::NativeMotionInput inpG; QString errG; qint64 impMs = 0, solMs = 0;
             // 取拨销入槽啮合段 0.6s 短算核验真实三维CAD接触力与从动槽轮分度旋转
             const bool okG = QFileInfo::exists(genevaJson) && solveImportedJsonFile(genevaJson, 1.5, 0.002, resG, inpG, errG, impMs, solMs);
@@ -2102,7 +2103,7 @@ namespace MxMotionExt
         // =========================================================================
         {
             // F47: 自动柔性体 方式A1 — 共用参考体 (Craig-Bampton 在线模态缩减)
-            const QString cbBeamJson = QStringLiteral("E:/codex/UG/mxmotion/json/旋转副悬臂梁自动柔性体.motion.json");
+            const QString cbBeamJson = MxCasePaths::input(QStringLiteral("UG算例/悬臂梁/悬臂梁_自动柔性体.motion.json"), QStringLiteral("json/旋转副悬臂梁自动柔性体.motion.json"));
             MotionOcc::RigidResult resCb; MotionOcc::NativeMotionInput inpCb; QString errCb; qint64 impCb = 0, solCb = 0;
             const bool okCb = QFileInfo::exists(cbBeamJson) && solveImportedJsonFile(cbBeamJson, 0.2, 0.002, resCb, inpCb, errCb, impCb, solCb);
             const int cbModes = (!resCb.flexBodies.empty()) ? resCb.flexBodies.front().modeCount : 0;
@@ -2112,7 +2113,7 @@ namespace MxMotionExt
                    solCb, okCb && cbModes >= 1 && resCb.frames.size() >= 50);
 
             // F48: 自动柔性体 方式A2 — 独立接口 (Craig-Bampton 模态缩减 + 标准 Phong 头灯预览)
-            const QString indJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json");
+            const QString indJson = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json"));
             MotionOcc::RigidResult resInd; MotionOcc::NativeMotionInput inpInd; QString errInd; qint64 impInd = 0, solInd = 0;
             const bool okInd = QFileInfo::exists(indJson) && solveImportedJsonFile(indJson, 0.095, 0.0005, resInd, inpInd, errInd, impInd, solInd);
             auto* vmInd = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
@@ -2155,7 +2156,7 @@ namespace MxMotionExt
                    tMode.elapsed(), modeOk && f1Hz > 10.0);
 
             // F50: 导出 MNF (MxSim.exe) + 导入外部 MNF (ADAMS 标准多接口 CB 降阶高速求解)
-            const QString ugMnfJson = QStringLiteral("E:/codex/UG/mxmotion/UG算例/悬臂梁/01_MNF与NX对照/MxMotion/交换输入/悬臂梁_原算例导入MNF.motion.json");
+            const QString ugMnfJson = MxCasePaths::input(QStringLiteral("qa/original-beam/悬臂梁_原算例导入MNF.motion.json"), QStringLiteral("UG算例/悬臂梁/01_MNF与NX对照/MxMotion/交换输入/悬臂梁_原算例导入MNF.motion.json"));
             MotionOcc::RigidResult resMnf; MotionOcc::NativeMotionInput inpMnf; QString errMnf; qint64 impMnf = 0, solMnf = 0;
             const bool okMnf = QFileInfo::exists(ugMnfJson) && solveImportedJsonFile(ugMnfJson, 0.5, 0.002, resMnf, inpMnf, errMnf, impMnf, solMnf);
             record(QStringLiteral("F50"), QStringLiteral("刚柔耦合仿真"), QStringLiteral("导出 MNF 与导入外部 MNF（ADAMS标准多接口CB降阶）"),
@@ -2405,7 +2406,7 @@ namespace MxMotionExt
             // F62: 外部 MNF 低门槛扩展验证（免CAD纯MNF质量惯量 + 空映射自动配点 + 固定副/集中力/弹簧/标记点静力平衡 + 受驱齿轮耦合）
             {
                 QElapsedTimer tExtMnf; tExtMnf.start();
-                const QString rawBeamMnf = QStringLiteral("E:/codex/UG/mxmotion/mnf/beam.mnf");
+                const QString rawBeamMnf = MxCasePaths::input(QStringLiteral("qa/original-beam/mxmotion-assets-aNCIBB/asset-1.mnf"), QStringLiteral("mnf/beam.mnf"));
                 bool staticMnfOk = false, drivenGearMnfOk = false;
                 double staticTipDisp = 0.0, gearPinionAngle = 0.0;
                 QString extErr;
@@ -2517,7 +2518,7 @@ namespace MxMotionExt
             QString uiFluid; const bool pFluidOk = checkPanelMountedClean(uiFluid); hub->uneditAll(false);
 
             // F51: 比例阀控液压马达回路驱动两级齿轮齿条 + 液压缸蓄能器回路
-            const QString hydMotorJson = QStringLiteral("E:/codex/UG/mxmotion/机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json");
+            const QString hydMotorJson = MxCasePaths::input(QStringLiteral("机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json"));
             MotionOcc::RigidResult resHyd; MotionOcc::NativeMotionInput inpHyd; QString errHyd; qint64 impHyd = 0, solHyd = 0;
             const bool okHyd = QFileInfo::exists(hydMotorJson) && solveImportedJsonFile(hydMotorJson, 0.4, 0.002, resHyd, inpHyd, errHyd, impHyd, solHyd);
             double peakPressMPa = 0.0;
@@ -2533,7 +2534,7 @@ namespace MxMotionExt
                    solHyd, pFluidOk && okHyd && peakPressMPa > 0.5 && resHyd.frames.size() >= 100);
 
             // F52: 直流母线电源 + 伺服逆变器 + 伺服电机 + EHA / EMA 集成作动器
-            const QString servoJson = QStringLiteral("E:/codex/UG/mxmotion/机电液算例/02_PAROL6六轴机械臂_直流母线伺服驱动/parol6-servo-drive.motion.json");
+            const QString servoJson = MxCasePaths::input(QStringLiteral("机电液算例/02_PAROL6六轴机械臂_直流母线伺服驱动/parol6-servo-drive.motion.json"));
             MotionOcc::RigidResult resElec; MotionOcc::NativeMotionInput inpElec; QString errElec; qint64 impElec = 0, solElec = 0;
             const bool okElec = QFileInfo::exists(servoJson) && solveImportedJsonFile(servoJson, 0.3, 0.002, resElec, inpElec, errElec, impElec, solElec);
 
@@ -2752,7 +2753,7 @@ namespace MxMotionExt
         // =========================================================================
         {
             // F59: 航天两级太阳翼折展板扭簧展开与锁止刚柔耦合
-            const QString deployJson = QStringLiteral("E:/codex/UG/mxmotion/航天算例/两级折展板刚柔耦合/deployment.motion.json");
+            const QString deployJson = MxCasePaths::input(QStringLiteral("航天算例/两级折展板刚柔耦合/deployment.motion.json"));
             MotionOcc::RigidResult resDep; MotionOcc::NativeMotionInput inpDep; QString errDep; qint64 impDep = 0, solDep = 0;
             const bool okDep = QFileInfo::exists(deployJson) && solveImportedJsonFile(deployJson, 0.2, 0.005, resDep, inpDep, errDep, impDep, solDep);
             qaSetIsoCamera();
@@ -2764,7 +2765,7 @@ namespace MxMotionExt
                    solDep, okDep && !resDep.frames.empty() && !resDep.flexBodies.empty());
 
             // F60: 航空五缸星形发动机多接口 MNF 连杆系闭环刚柔耦合
-            const QString engineJson = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/engine-e19.motion.json");
+            const QString engineJson = MxCasePaths::input(QStringLiteral("航空算例/五缸星形发动机_刚柔耦合/engine-e19.motion.json"));
             MotionOcc::RigidResult resEng; MotionOcc::NativeMotionInput inpEng; QString errEng; qint64 impEng = 0, solEng = 0;
             const bool okEng = QFileInfo::exists(engineJson) && solveImportedJsonFile(engineJson, 0.04, 0.001, resEng, inpEng, errEng, impEng, solEng);
             qaGrabWindowComposite(mainWindow).save(imgDir + QStringLiteral("/mod10_radial_engine_mnf.png"));
@@ -3549,7 +3550,7 @@ namespace MxMotionExt
 
                 // C) 机电液二维原理图点击图元 -> 模型树选中联动 + 运动副符号高亮 + 力元预览曲线按钮不裁剪 + 柔性体附着节点拾取显网格
                 bool schemTreeSyncOk = false;
-                const QString hydMotorJsonF65 = QStringLiteral("E:/codex/UG/mxmotion/机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json");
+                const QString hydMotorJsonF65 = MxCasePaths::input(QStringLiteral("机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json"));
                 if (QFileInfo::exists(hydMotorJsonF65))
                 {
                     MechMainWindow::mViewTreeFunction::newViewportModel();
@@ -3697,7 +3698,7 @@ namespace MxMotionExt
                 int tet8mm = 0, tet45mm = 0;
                 double f1InspectHz = 0.0;
 
-                const QString fourbarFlexJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json");
+                const QString fourbarFlexJson = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json"));
                 MechMainWindow::mViewTreeFunction::newViewportModel();
                 if (treeView) treeView->addModelBrowserTree();
                 qaPump(120);

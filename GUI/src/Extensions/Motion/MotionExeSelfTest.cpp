@@ -90,6 +90,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include "MotionCasePaths.h"
 #include <QDockWidget>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -303,7 +304,7 @@ namespace MxMotionExt
                 width = first.width();
                 height = first.height();
 
-                QString ffmpegExe = QStringLiteral("E:/codex/UG/mxmotion/.local/base-ws-20261127/ThirdLib/thirdparty_release/FFmpeg/bin/ffmpeg.exe");
+                QString ffmpegExe = qEnvironmentVariable("MX_FFMPEG_EXE", QStandardPaths::findExecutable(QStringLiteral("ffmpeg")));
                 if (!QFileInfo::exists(ffmpegExe))
                     ffmpegExe = QStringLiteral("ffmpeg");
 
@@ -433,11 +434,11 @@ namespace MxMotionExt
             auto* hub = MotionPanelHub::instance();
             auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
 
-            const QString stepPath = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step");
-            const QString userJsonPath = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json");
+            const QString stepPath = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.step"));
+            const QString userJsonPath = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/自动柔性体_0.5ms.motion.json"));
             const QString jsonPath = QFileInfo::exists(userJsonPath)
                 ? userJsonPath
-                : QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json");
+                : MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json"));
             const QString vid1Path = outDir + QStringLiteral("/四连杆_从零建模到刚柔耦合动画.mp4");
             const QString vid2Path = outDir + QStringLiteral("/四连杆_导入JSON到刚柔耦合动画.mp4");
 
@@ -1524,13 +1525,7 @@ namespace MxMotionExt
 
         QString resolveMotionRepoRoot()
         {
-            const QString cand1 = QDir(QCoreApplication::applicationDirPath() + QStringLiteral("/../..")).absolutePath();
-            if (QDir(cand1 + QStringLiteral("/航空算例")).exists())
-                return cand1;
-            const QString cand2 = QStringLiteral("E:/codex/UG/mxmotion");
-            if (QDir(cand2 + QStringLiteral("/航空算例")).exists())
-                return cand2;
-            return cand1;
+            return MxCasePaths::root();
         }
 
         int requestedSmokeDockWidth()
@@ -3320,11 +3315,11 @@ namespace MxMotionExt
             bool ok17dDirectCadImport = false;
             bool ok17dInAppExport = false;
             QString stepRefWritten;
+            // 相对路径测试需要同卷的新目录。保留其他运行产生的文件。
+            QTemporaryDir relTemp(QDir(repoRoot).absoluteFilePath(QStringLiteral("../.motion-relpath-XXXXXX")));
+            if (relTemp.isValid())
             {
-                // (1) 同盘跨目录保存 .mxcae -> 验证写相对路径且不重复复制 STEP -> 清空为空白视口直接导入伴生 .motion.json
-                const QString sameDriveDir = QDir(repoRoot).filePath(QStringLiteral("dist/WorkingDir/_mxcae_relpath_selftest"));
-                QDir(sameDriveDir).removeRecursively();
-                QDir().mkpath(sameDriveDir);
+                const QString sameDriveDir = relTemp.path();
 
                 hub->uneditAll(false);
                 treeView->clearCurrentModelData();
@@ -3448,7 +3443,6 @@ namespace MxMotionExt
                         && recAfterInApp.extDoc.bodyPartBindings.size() >= 4;
                 }
 
-                QDir(sameDriveDir).removeRecursively();
             }
             recordCheck(ok17dRelImport && ok17dDirectCadImport && ok17dInAppExport,
                         QStringLiteral("17d.伴生.motion.json跨目录相对路径与自建几何空视口重导"),
@@ -4901,7 +4895,8 @@ namespace MxMotionExt
                 // 验证 mMotionLinearizationPanel 窄栏适应性与多工作状态频响叠加对比（载入含激励与输出通道的尾翼电液算例）
                 MechMainWindow::mMotionLinearizationPanel tmpLinPanel;
                 okB2MultiStateUi = (tmpLinPanel.minimumSizeHint().width() <= 250);
-                const QString tailJson = QDir(repoRoot).filePath(
+                const QString tailJson = MxCasePaths::input(
+                    QStringLiteral("典型工业算例库/11_全动尾翼19件共母线双余度EHA伺服闭环/tailplane-dual-eha.motion.json"),
                     QStringLiteral("典型工业算例库/04_全动尾翼双EHA推挽准静态与切空间复模态/tailplane-eha-modal.motion.json"));
                 if (hub && infoWin && QFileInfo::exists(tailJson))
                 {
@@ -5978,7 +5973,7 @@ namespace MxMotionExt
         {
             QString demoDir = (demoSuiteIdx + 1 < args.size() && !args[demoSuiteIdx + 1].startsWith(QLatin1String("--")))
                 ? args[demoSuiteIdx + 1]
-                : qEnvironmentVariable("MXMOTION_DEMO_DIR", QStringLiteral("C:/Users/admin/Downloads/多体演示算例"));
+                : MxCasePaths::externalDemos();
             QString outDir = (demoSuiteIdx + 2 < args.size() && !args[demoSuiteIdx + 2].startsWith(QLatin1String("--")))
                 ? args[demoSuiteIdx + 2]
                 : (QCoreApplication::applicationDirPath() + QStringLiteral("/../WorkingDir/demo_suite_audit"));
@@ -6020,7 +6015,7 @@ namespace MxMotionExt
             const int demoDirFlag = args.indexOf(QStringLiteral("--demo-dir"));
             const QString demoDir = (demoDirFlag >= 0 && demoDirFlag + 1 < args.size())
                 ? QDir(args[demoDirFlag + 1]).absolutePath()
-                : QDir(qEnvironmentVariable("MXMOTION_DEMO_DIR", QStringLiteral("C:/Users/admin/Downloads/多体演示算例"))).absolutePath();
+                : QDir(MxCasePaths::externalDemos()).absolutePath();
             const bool skipDemoSuite = args.contains(QStringLiteral("--skip-demo-suite")) || !QDir(demoDir).exists();
 
             qApp->setProperty("mxmotion_silent_ui", true);
@@ -6140,7 +6135,7 @@ namespace MxMotionExt
 
                 auto* hub = MotionPanelHub::instance();
                 auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
-                const QString flexCaseJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json");
+                const QString flexCaseJson = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json"));
                 hub->importMotionJsonInteractive(flexCaseJson);
                 pumpEventsMs(700);
 
@@ -6262,7 +6257,7 @@ namespace MxMotionExt
 
                 auto* hub = MotionPanelHub::instance();
                 hub->importMotionJsonInteractive(
-                    QStringLiteral("E:/codex/UG/mxmotion/机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json"));
+                    MxCasePaths::input(QStringLiteral("机电液算例/03_两级齿轮齿条_比例阀控液压马达回路/gear-rack-hydraulic-motor.motion.json")));
                 pumpEventsMs(700);
                 if (ribbonHost)
                     ribbonHost->switchToPage(QStringLiteral("机电液"));
@@ -7701,7 +7696,7 @@ namespace MxMotionExt
             treeView->clearCurrentModelData();
             pumpEventsMs(150);
 
-            const QString flexCaseJson = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json");
+            const QString flexCaseJson = MxCasePaths::input(QStringLiteral("刚柔算例/闭环四杆_原始CAD短算/fourbar-flex.motion.json"));
             hub->importMotionJsonInteractive(flexCaseJson);
             pumpEventsMs(600);
 
@@ -8095,7 +8090,7 @@ namespace MxMotionExt
                 auto* vm9 = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
                 auto* md9 = vm9 ? vm9->getModelData() : nullptr;
                 auto* pre9 = vm9 ? vm9->getPreRenderWidget() : nullptr;
-                const QString stepPath9 = QStringLiteral("E:/codex/UG/mxmotion/刚柔算例/回转机械臂刚柔联动/rotary-arm.step");
+                const QString stepPath9 = MxCasePaths::input(QStringLiteral("刚柔算例/回转机械臂刚柔联动/rotary-arm.step"));
 
                 bool stepImported9 = false;
                 if (md9 && md9->getGeoManager() && QFileInfo::exists(stepPath9))
@@ -8304,10 +8299,10 @@ namespace MxMotionExt
             // =========================================================================
             // 第十项：五缸星形发动机(MNF云图+0.9透明+导入自适应视图与耗时测算) + 同进程多模型闭环四杆(0.084s)刚柔耦合回归
             // =========================================================================
-            const QString engineJsonPath = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/engine-e19.motion.json");
-            const QString engineMxPath = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/透明装配演示/E19_透明装配.mxmotion");
-            const QString engineStepPath = QStringLiteral("E:/codex/UG/mxmotion/航空算例/五缸星形发动机_刚柔耦合/source-engine.step");
-            const QString fourbar09JsonPath = QStringLiteral("E:/codex/UG/mxmotion/UG算例/闭链四杆_双接口刚柔对标/自动柔性体.motion.json");
+            const QString engineJsonPath = MxCasePaths::input(QStringLiteral("航空算例/五缸星形发动机_刚柔耦合/engine-e19.motion.json"));
+            const QString engineMxPath = MxCasePaths::input(QStringLiteral("航空算例/五缸星形发动机_刚柔耦合/透明装配演示/E19_透明装配.mxmotion"));
+            const QString engineStepPath = MxCasePaths::input(QStringLiteral("航空算例/五缸星形发动机_刚柔耦合/source-engine.step"));
+            const QString fourbar09JsonPath = MxCasePaths::input(QStringLiteral("UG算例/闭链四杆_双接口刚柔对标/自动柔性体.motion.json"));
 
             if (QFileInfo::exists(engineJsonPath) && QFileInfo::exists(engineStepPath))
             {

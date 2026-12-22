@@ -66,7 +66,8 @@ def stage(root, group, path, out):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--app", type=Path, help="已部署的 MxMotion 目录，含 bin/MxMotion.exe")
-    ap.add_argument("--root", type=Path, default=ROOT)
+    ap.add_argument("--root", type=Path, default=Path(os.environ.get("MX_CASES_STAGE") or ROOT),
+                    help="旧例结构目录。可由 motioncases.py stage --suite legacy 提取")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--only", default="", help="逗号分隔的两位编号、分组或相对路径片段")
     ap.add_argument("--list", action="store_true")
@@ -74,6 +75,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=240, help="单例超时秒数")
     args = ap.parse_args()
     root = args.root.resolve()
+    if not root.is_dir():
+        ap.error(f"旧例目录不存在 {root}")
     selected = []
     filters = [f.strip() for f in args.only.split(",") if f.strip()]
     for index, (group, path) in enumerate(cases(root), 1):

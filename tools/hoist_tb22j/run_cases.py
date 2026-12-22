@@ -4,7 +4,9 @@ import json,sys,os,shutil,time,hashlib,argparse,subprocess
 BASE=Path(__file__).resolve().parents[2]
 ROOT=BASE.parent
 WORK=Path(os.environ.get('HOIST_WORK',ROOT/'research/吊挂与TB22J_20261222'))
-REF=BASE/'车辆算例/TB22J高空作业车爬坡与电液刚柔耦合'
+# 生成脚本仍保留项目工作区为默认输出，专项重算可读取明确提供的提取副本。
+INPUT_BASE=Path(os.environ.get('MX_CASES_STAGE') or BASE).resolve()
+REF=INPUT_BASE/'车辆算例/TB22J高空作业车爬坡与电液刚柔耦合'
 CASE=BASE/'车辆算例/吊挂与伸缩臂钢丝绳传动'
 def read(p):return json.loads(p.read_text(encoding='utf-8-sig'))
 def write(p,data):
@@ -22,8 +24,16 @@ def stage(end,run,models,limit,mode='normal',instance=''):
         # 只做本机运行副本，不分发许可或其他应用文件。
         shutil.copytree(host/'dist',binroot,ignore=shutil.ignore_patterns('*.zip','LogFiles','WorkingDir','案例库','*.dmp'))
         for k in ('WorkingDir','LogFiles'):(binroot/k).mkdir(exist_ok=True)
-    sys.path.insert(0,str(ROOT/'mxmotion-next/tools'))
-    from trial_capture import private_process
+    # 已安装的本地库可独立提供 Windows 隔离桌面，无需依赖另一端的工程目录。
+    sys.path.insert(0,str(BASE/'tools'))
+    from motioncases import library
+    shared=library(None)/'tools'
+    if (shared/'desktop.py').is_file():
+        sys.path.insert(0,str(shared))
+        from desktop import private_process
+    else:
+        sys.path.insert(0,str(ROOT/'mxmotion-next/tools'))
+        from trial_capture import private_process
     to=binroot/'docs/examples/measurement' if end=='main' else out/'legacy/docs/examples/json_templates'
     to.mkdir(exist_ok=True,parents=True)
     if end=='main':
@@ -90,5 +100,14 @@ if __name__=='__main__':
     if opt.end=='both':
         jobs=[subprocess.Popen([sys.executable,'-X','utf8','-u','-B',__file__,*sys.argv[1:],'--end',e]) for e in ['main','next']]
         sys.exit(max(a.wait() for a in jobs))
-    models=[next(REF.glob('*.motion.json')) if f=='original' else (Path(f) if Path(f).is_file() else next(CASE.rglob(f+'*.motion.json'))) for f in opt.models]
+    inputs=INPUT_BASE/CASE.relative_to(BASE)
+    models=[]
+    for f in opt.models:
+        if f!='original' and Path(f).is_file():
+            models.append(Path(f))
+            continue
+        matches=list(REF.glob('*.motion.json') if f=='original' else inputs.rglob(f+'*.motion.json'))
+        if len(matches)!=1:
+            p.error(f'工况 {f} 匹配到 {len(matches)} 项，请检查提取目录或明确指定工程文件')
+        models.append(matches[0])
     sys.exit(stage(opt.end,opt.name,models,opt.limit,instance=opt.instance))
