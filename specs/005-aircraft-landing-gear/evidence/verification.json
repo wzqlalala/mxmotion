@@ -1,0 +1,298 @@
+{
+  "plugin": "b494ea045549f27562fb509ef15db852f868b8907c4c3d95f0e12c30fb52ca82",
+  "deps": {
+    "launcher": [
+      "kernel32.dll",
+      "shell32.dll",
+      "user32.dll"
+    ],
+    "msvc": 10,
+    "ucrt": 41,
+    "extra": [],
+    "engine": "393650141894c598c9cd1201938023847ee05cc39c2bbfc94172b2a1e5900a41"
+  },
+  "source": "bdba472816f7d48694b566c7af0fb36af01c9a6527c534730abf99b11d32b39d",
+  "baseline": "df54d5d1ab3d49666408f741d60de0a87616e9597543e93a3e0303262025f2ce",
+  "MxSim.Motion_独立试用_20261222_Aircraft1": {
+    "name": "MxSim.Motion_独立试用_20261222_Aircraft1.zip",
+    "size": 419158422,
+    "count": 3310,
+    "sha256": "b099904efa878477c6c74ae6b10ab4ec1ed1fd749ed0b7f9f1eeeb074acd0e02"
+  },
+  "MxExt_Motion_20261222_Aircraft1": {
+    "name": "MxExt_Motion_20261222_Aircraft1.zip",
+    "size": 184370381,
+    "count": 2975,
+    "sha256": "ee90b2e5f6a7acc18cb7cafcd33824333525615b55f2333091261f0269e44694"
+  },
+  "MotionEngine_aircraft_20261222_Aircraft1": {
+    "name": "MotionEngine_aircraft_20261222_Aircraft1.zip",
+    "size": 384558,
+    "count": 16,
+    "sha256": "b554e25f7d5d64c4125eedb23372c826d574a1818500183b9b15b818b8f13865"
+  },
+  "diff": {
+    "added": [
+      "docs/examples/aircraft.zip",
+      "docs/examples/aircraft/01 三点静载与支承余度.aircraft.json",
+      "docs/examples/aircraft/02 单轮联合滑移.aircraft.json",
+      "docs/examples/aircraft/03 主支柱落震.aircraft.json",
+      "docs/examples/aircraft/04 侧倾着陆.aircraft.json",
+      "docs/examples/aircraft/05 滑行越障与转弯制动.aircraft.json",
+      "docs/examples/aircraft/06 摆振速度扫描.aircraft.json",
+      "docs/examples/aircraft/07 收起并上锁.aircraft.json",
+      "docs/examples/aircraft/08 正常放下.aircraft.json",
+      "docs/examples/aircraft/09 应急放下.aircraft.json",
+      "docs/examples/aircraft/10 舱门压差与密封.aircraft.json",
+      "docs/examples/aircraft/11 门未到位故障.aircraft.json",
+      "docs/examples/aircraft/12 三维落震与支柱安装.motion.json",
+      "docs/examples/aircraft/12 三维落震与支柱安装.step",
+      "docs/examples/aircraft/算例说明.txt"
+    ],
+    "removed": [],
+    "changed": [
+      "bin/Help/MxSim_Motion_操作手册.pdf",
+      "bin/Help/MxSim_Motion_设计手册.pdf",
+      "bin/MxExt_Motion.dll",
+      "docs/MxSim_Motion_操作手册.pdf",
+      "docs/MxSim_Motion_设计手册.pdf"
+    ],
+    "unchanged": 3290
+  },
+  "output": {
+    "name": "航空试验与三维落震_20261222.zip",
+    "size": 7487894,
+    "sha256": "65563380faf7a78fc5594e0b8f5c3c947332dcf9b1cdfcd02357046a345efbc2"
+  },
+  "examples": {
+    "name": "aircraft.zip",
+    "size": 171534,
+    "sha256": "551df88f3c927cda91103a9bdb6966fc62ff4858e0d5cce31f07b291be448235"
+  },
+  "manuals": [
+    {
+      "name": "MxSim_Motion_操作手册.pdf",
+      "size": 18204912,
+      "sha256": "c73c27cc343ae227b626a458c32defd31d6a01882336616016fdcbdfd7c573ae"
+    },
+    {
+      "name": "MxSim_Motion_设计手册.pdf",
+      "size": 3683713,
+      "sha256": "6fd2cf71003d8cf0f2190c51dd9e69065786015389eb0417fe93912a3ab60398"
+    }
+  ],
+  "gui": {
+    "aircraft": {
+      "summary": "通过 2  失败 0",
+      "exceptions": [],
+      "steps": [
+        "可带单位回填 81 项",
+        "样例 01 三点静载与支承余度.aircraft.json 3 rows",
+        "样例 02 单轮联合滑移.aircraft.json 201 rows",
+        "样例 03 主支柱落震.aircraft.json 2001 rows",
+        "样例 04 侧倾着陆.aircraft.json 2001 rows",
+        "样例 05 滑行越障与转弯制动.aircraft.json 3501 rows",
+        "样例 06 摆振速度扫描.aircraft.json 169 rows",
+        "样例 07 收起并上锁.aircraft.json 11328 rows",
+        "样例 08 正常放下.aircraft.json 11328 rows",
+        "样例 09 应急放下.aircraft.json 8264 rows",
+        "样例 10 舱门压差与密封.aircraft.json 7001 rows",
+        "样例 11 门未到位故障.aircraft.json 5601 rows",
+        "入口巡检",
+        "Layout 地面静载 支承布置",
+        "Sequence 起落架放下 收放顺序",
+        "Latches 起落架收起 上锁与下锁",
+        "Emergency 应急放下 应急放下",
+        "Steering 滑行工况 转向与制动",
+        "Trim 地面静载 机体",
+        "Tire 单轮试验 单轮条件",
+        "Landing 整机着陆 接地姿态",
+        "Taxi 滑行工况 滑行条件",
+        "Shimmy 摆振速度扫描 速度扫描",
+        "Strut 单支柱落震 油气支柱",
+        "Door 舱门开关 舱门",
+        "DoorSequence 舱门开关 开关门顺序",
+        "Interlock 起落架放下 收放顺序",
+        "Seal 舱门开关 密封条",
+        "Pressure 舱门开关 舱压载荷",
+        "Drop 单支柱落震 接地条件",
+        "参数栏实测宽度 250",
+        "drop 单支柱落震 · 航空试验结果 2001 rows",
+        "compare 单支柱落震 · 航空试验结果 2001 rows",
+        "预装方案目录与筛选 航空方案 (*.aircraft.json)",
+        "预装方案目录与筛选 航空方案 (*.aircraft.json)",
+        "reopened 单支柱落震 · 航空试验结果 2001 rows",
+        "Trim 地面静载 · 航空试验结果 3 rows",
+        "Tire 单轮试验 · 航空试验结果 201 rows",
+        "Landing 整机着陆 · 航空试验结果 2001 rows",
+        "Taxi 滑行工况 · 航空试验结果 2001 rows",
+        "Shimmy 摆振速度扫描 · 航空试验结果 85 rows",
+        "Sequence 起落架放下 · 航空试验结果 11328 rows",
+        "Latches 起落架收起 · 航空试验结果 11328 rows",
+        "Emergency 应急放下 · 航空试验结果 8264 rows",
+        "Door 舱门开关 · 航空试验结果 7001 rows",
+        "reverse 舱门开关 · 航空试验结果 7001 rows",
+        "PASS 输入错误、重算、CSV、HTML、应用、取消、重开、隔离、事件故障和文件保护",
+        "已读取独立支柱和两个安装点",
+        "力元树按名称双击支柱通过",
+        "准备通用机构",
+        "运行通用动力学",
+        "首次接地 0.011 s，轮地法向力峰值 16857.811617 N，峰值时刻 0.064 s",
+        "首帧 0 mm 2197.35 N 1.2 MPa，最大行程 225.923934555 mm 轴力 16231.2578067 N，351 帧至 0.35 s",
+        "PASS 通用机构安装与求解"
+      ],
+      "reread": [
+        "case-03 采样冲量 124760.505403 N·s，示功图积分 19481.176628 J",
+        "drop 采样冲量 126088.493848 N·s，示功图积分 22417.182491 J",
+        "normal_N 峰值 16857.8116166378，时刻 0.064 s",
+        "stroke_mm 峰值 225.923934555383，时刻 0.211 s",
+        "通过 11 个方案、改参落震、反向舱门、延时故障、三维机构、完成与中止报告"
+      ]
+    },
+    "panels": {
+      "summary": "通过 208  失败 0",
+      "exceptions": []
+    },
+    "advancedMates": {
+      "summary": "通过 5，失败 0",
+      "exceptions": []
+    },
+    "additionalScenes": {
+      "summary": "通过 187  失败 3",
+      "exceptions": [
+        "FAIL  10 实际操作与场景核验   回看第 112 帧，时间: 0.0111 s / 0.160 s。",
+        "FAIL  30 实际操作与场景核验   没有对应的场景。",
+        "FAIL  31 实际操作与场景核验   没有对应的场景。"
+      ]
+    },
+    "baselineScenes_10_30_31": {
+      "summary": "通过 15  失败 3",
+      "exceptions": [
+        "FAIL  10 实际操作与场景核验   回看第 112 帧，时间: 0.0111 s / 0.160 s。",
+        "FAIL  30 实际操作与场景核验   没有对应的场景。",
+        "FAIL  31 实际操作与场景核验   没有对应的场景。"
+      ]
+    },
+    "baselinePanels_10_30_31": {
+      "summary": "通过 24  失败 0",
+      "exceptions": []
+    },
+    "previous_issues": [
+      "10 1601 rows, 188 cols, identical bytes=True 982ac58ccd2fb2165e42c90925b2f8d42af787258abd7aa4c7eb36f91a364c35",
+      "30 201 rows, 558 cols, identical bytes=True f6b3e71978d345223c11f26569307542eb8d19c3e906a630f140e4f76484e32a",
+      "31 651 rows, 1236 cols, identical bytes=True e04e3b0acc273975c2d6e8380af81f5521c8e6a4face09aeeabd10d7e290681f",
+      "31-segments 20832 rows, 20 cols, identical bytes=True d1245928a49c8e3d32a26adc94dd3feecb8cb0b9fade32c0b1ce09b4d6bb925d",
+      "FAIL  10 实际操作与场景核验   回看第 112 帧，时间: 0.0111 s / 0.160 s。",
+      "FAIL  30 实际操作与场景核验   没有对应的场景。",
+      "FAIL  31 实际操作与场景核验   没有对应的场景。"
+    ]
+  },
+  "archive_reproduction": [
+    "motion identical except STEP digest",
+    "STEP identical except generation time",
+    "11 plans + 1 guide byte-identical, 14 entries checked"
+  ],
+  "standalone_and_engine": [
+    "100% tests passed, 0 tests failed out of 1",
+    "100% tests passed, 0 tests failed out of 96"
+  ],
+  "prebuilt_vs_from_source": "f650c9a3d3d24193af31ae27fd8b1bbd8f65ce6dae1dce73dd4076093422be4e",
+  "independent_nominal": [
+    "peak_N: engine=104901.556864, reference=104901.582748, relative=2.4675e-07",
+    "stroke_m: engine=0.283563978589, reference=0.283563972686, relative=2.082e-08",
+    "impulse_Ns: engine=124761.181765, reference=124761.182009, relative=1.9614e-09",
+    "work_J: engine=19481.5522534, reference=19481.5522142, relative=2.0142e-09",
+    "loss_J: engine=13410.495001, reference=13410.4946137, relative=2.8881e-08",
+    "omega_rad_s: engine=95.4129102044, reference=95.4376741816, relative=0.00025948",
+    "diagram_J: engine=19481.176628, reference=19481.5522142, relative=1.9279e-05",
+    "peak_time_error_s=0.0001",
+    "shimmy max errors [2.93098879e-14 1.06581410e-14]"
+  ],
+  "independent_delivery": [
+    "2.00 m/s  103576.52809 N @ 0.07113521 s  104901.58310 N @ 0.22509256 s",
+    "最大逐点轮载偏差 0.1598515 N，最大行程偏差 4.539322e-05 mm",
+    "轮载冲量 (N·s) 相对偏差 1.96498e-09",
+    "支柱净功 (J) 相对偏差 2.07273e-09",
+    "阻尼摩擦耗能 (J) 相对偏差 2.91665e-08",
+    "2.25 m/s  115731.19595 N @ 0.06542072 s  110954.83226 N @ 0.21488022 s",
+    "最大逐点轮载偏差 0.1386068 N，最大行程偏差 2.998015e-05 mm",
+    "轮载冲量 (N·s) 相对偏差 9.70397e-10",
+    "支柱净功 (J) 相对偏差 3.46299e-09",
+    "阻尼摩擦耗能 (J) 相对偏差 6.24962e-09",
+    "摆振 169 点，增长率与频率最大绝对误差 [3.21964677e-14 1.06581410e-14]",
+    "台架压力 351 帧，131 个高速采样点，最大相对偏差 5.5511e-15，首帧 2197.35 N"
+  ],
+  "toggle": [
+    "registration=True tests=2 bytes=10255360",
+    "registration=False tests=0 bytes=10214912",
+    "registration=True tests=2 bytes=10255360"
+  ],
+  "manualLinks": {
+    "op": {
+      "pages": 143,
+      "aircraft": [
+        139,
+        143
+      ],
+      "links": [
+        [
+          5,
+          "目录",
+          139
+        ],
+        [
+          106,
+          "目录",
+          139
+        ],
+        [
+          106,
+          "目录",
+          139
+        ],
+        [
+          139,
+          "examples/aircraft.zip",
+          null
+        ],
+        [
+          142,
+          "MxSim_Motion_设计手册.pdf",
+          39
+        ]
+      ]
+    },
+    "design": {
+      "pages": 42,
+      "aircraft": [
+        39,
+        42
+      ],
+      "links": [
+        [
+          2,
+          "目录",
+          39
+        ],
+        [
+          37,
+          "目录",
+          39
+        ],
+        [
+          39,
+          "examples/aircraft.zip",
+          null
+        ],
+        [
+          42,
+          "MxSim_Motion_操作手册.pdf",
+          139
+        ]
+      ]
+    }
+  },
+  "restored": [
+    "100% tests passed, 0 tests failed out of 96"
+  ]
+}
