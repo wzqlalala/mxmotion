@@ -2,3 +2,7 @@
 /.specify/** text eol=lf
 /.agents/skills/speckit-*/SKILL.md text eol=lf
 /specs/**/*.md text eol=lf
+
+# STEP 文件的摘要用于几何绑定，保留导出时的字节序列。
+*.step -text -diff
+*.stp -text -diff

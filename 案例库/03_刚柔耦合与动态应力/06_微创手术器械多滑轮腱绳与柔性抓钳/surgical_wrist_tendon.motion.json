@@ -1,0 +1,841 @@
+{
+  "formatVersion": 1,
+  "description": "微创外科多自由度腕式手术器械腱绳驱动耦合算例：包含主轴基座套筒、俯仰腕关节、双开窗抓钳、器壁内腔拮抗Capstan摩擦微滑轮腱绳与中空内腔随动冲洗射频微导管。",
+  "geometryExchange": {
+    "version": 1,
+    "stepFile": "openrst-surgical-wrist.step",
+    "sha256": "6429fcfda69927a8a9a5c6ad7d84453e4efb8867063f6ac831384d5e43268e8f",
+    "parts": [
+      {
+        "name": "Rst_01_ee_base_link",
+        "occurrence": "Rst_01_ee_base_link",
+        "partId": 1,
+        "color": [
+          0.2961,
+          0.3663,
+          0.4793
+        ]
+      },
+      {
+        "name": "Rst_05_bearing_682_M1_D3_L1",
+        "occurrence": "Rst_05_bearing_682_M1_D3_L1",
+        "partId": 2,
+        "color": [
+          0.6939,
+          0.1845,
+          0.0018
+        ]
+      },
+      {
+        "name": "Rst_08_bearing_682_M1_D3_L1",
+        "occurrence": "Rst_08_bearing_682_M1_D3_L1",
+        "partId": 3,
+        "color": [
+          0.6939,
+          0.1845,
+          0.0018
+        ]
+      },
+      {
+        "name": "Rst_12_washer_M1_D3_2_L025",
+        "occurrence": "Rst_12_washer_M1_D3_2_L025",
+        "partId": 4,
+        "color": [
+          0.2961,
+          0.3663,
+          0.4793
+        ]
+      },
+      {
+        "name": "Rst_13_washer_M1_D3_2_L025",
+        "occurrence": "Rst_13_washer_M1_D3_2_L025",
+        "partId": 5,
+        "color": [
+          0.2961,
+          0.3663,
+          0.4793
+        ]
+      },
+      {
+        "name": "Rst_15_shaft_M1_4mm",
+        "occurrence": "Rst_15_shaft_M1_4mm",
+        "partId": 6,
+        "color": [
+          0.0331,
+          0.0529,
+          0.0908
+        ]
+      },
+      {
+        "name": "Silicone_Tissue_Target",
+        "occurrence": "Silicone_Tissue_Target",
+        "partId": 7,
+        "color": [
+          0.0044,
+          0.3763,
+          0.8148
+        ]
+      },
+      {
+        "name": "Rst_02_ee_pitch_link",
+        "occurrence": "Rst_02_ee_pitch_link",
+        "partId": 8,
+        "color": [
+          0.5972,
+          0.6654,
+          0.7529
+        ]
+      },
+      {
+        "name": "Rst_06_bearing_682_M1_D3_L1",
+        "occurrence": "Rst_06_bearing_682_M1_D3_L1",
+        "partId": 9,
+        "color": [
+          0.6939,
+          0.1845,
+          0.0018
+        ]
+      },
+      {
+        "name": "Rst_07_bearing_682_M1_D3_L1",
+        "occurrence": "Rst_07_bearing_682_M1_D3_L1",
+        "partId": 10,
+        "color": [
+          0.6939,
+          0.1845,
+          0.0018
+        ]
+      },
+      {
+        "name": "Rst_09_washer_M1_D3_2_L025",
+        "occurrence": "Rst_09_washer_M1_D3_2_L025",
+        "partId": 11,
+        "color": [
+          0.2961,
+          0.3663,
+          0.4793
+        ]
+      },
+      {
+        "name": "Rst_10_washer_M1_D3_8_L03",
+        "occurrence": "Rst_10_washer_M1_D3_8_L03",
+        "partId": 12,
+        "color": [
+          0.2961,
+          0.3663,
+          0.4793
+        ]
+      },
+      {
+        "name": "Rst_11_washer_M1_D3_2_L025",
+        "occurrence": "Rst_11_washer_M1_D3_2_L025",
+        "partId": 13,
+        "color": [
+          0.2961,
+          0.3663,
+          0.4793
+        ]
+      },
+      {
+        "name": "Rst_14_shaft_M1_8mm",
+        "occurrence": "Rst_14_shaft_M1_8mm",
+        "partId": 14,
+        "color": [
+          0.0331,
+          0.0529,
+          0.0908
+        ]
+      },
+      {
+        "name": "Rst_16_shaft_M1_8mm",
+        "occurrence": "Rst_16_shaft_M1_8mm",
+        "partId": 15,
+        "color": [
+          0.0331,
+          0.0529,
+          0.0908
+        ]
+      },
+      {
+        "name": "Rst_17_shaft_M1_8mm",
+        "occurrence": "Rst_17_shaft_M1_8mm",
+        "partId": 16,
+        "color": [
+          0.0331,
+          0.0529,
+          0.0908
+        ]
+      },
+      {
+        "name": "Rst_03_fenestrated_jaw_link",
+        "occurrence": "Rst_03_fenestrated_jaw_link",
+        "partId": 17,
+        "color": [
+          0.0437,
+          0.2232,
+          0.9216
+        ]
+      },
+      {
+        "name": "Rst_04_fenestrated_jaw_link",
+        "occurrence": "Rst_04_fenestrated_jaw_link",
+        "partId": 18,
+        "color": [
+          0.1274,
+          0.1746,
+          0.2582
+        ]
+      }
+    ],
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          7
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          17
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          18
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "微创手术器械主轴基座",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 0.145958,
+        "centerOfMass": {
+          "x": -0.0156,
+          "y": 29.5724,
+          "z": 0.0111
+        },
+        "inertia": [
+          66.8516,
+          27.8486,
+          69.3955,
+          0.0569,
+          -0.0584,
+          -0.0391
+        ],
+        "inertiaConvention": "tensor",
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6
+        ],
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "initialAngularVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 1,
+        "name": "俯仰腕部铰链支座",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.101299,
+        "centerOfMass": {
+          "x": 0.0852,
+          "y": 86.6121,
+          "z": 0.2055
+        },
+        "inertia": [
+          46.1645,
+          19.3172,
+          38.6422,
+          0.0334,
+          -0.0739,
+          0.0595
+        ],
+        "inertiaConvention": "tensor",
+        "geoEntityIds": [
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          7
+        ],
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "initialAngularVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "左开窗柔性精密抓钳",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.095398,
+        "centerOfMass": {
+          "x": -17.0295,
+          "y": 152.0419,
+          "z": 1.7245
+        },
+        "inertia": [
+          89.4786,
+          20.0997,
+          95.1407,
+          26.655,
+          -2.248,
+          5.3197
+        ],
+        "inertiaConvention": "tensor",
+        "geoEntityIds": [
+          17
+        ],
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "initialAngularVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "右开窗对称抓钳",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.096267,
+        "centerOfMass": {
+          "x": 17.5418,
+          "y": 154.322,
+          "z": -1.5268
+        },
+        "inertia": [
+          85.0023,
+          19.0373,
+          88.9421,
+          -24.0634,
+          -1.8685,
+          -4.7612
+        ],
+        "inertiaConvention": "tensor",
+        "geoEntityIds": [
+          18
+        ],
+        "initialVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "initialAngularVelocity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "joints": [
+      {
+        "id": 0,
+        "name": "腕部俯仰关节",
+        "enabled": true,
+        "jointType": "Revolute",
+        "actionBodyId": 1,
+        "baseBodyId": 0,
+        "origin": {
+          "x": 0.0,
+          "y": 55.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "limit": {
+          "enabled": true,
+          "penaltyOnly": true,
+          "lowerEnabled": true,
+          "lowerValue": -45.0,
+          "lowerCushion": 2.0,
+          "lowerStiffness": 800.0,
+          "lowerDamping": 20.0,
+          "upperEnabled": true,
+          "upperValue": 45.0,
+          "upperCushion": 2.0,
+          "upperStiffness": 800.0,
+          "upperDamping": 20.0
+        }
+      },
+      {
+        "id": 1,
+        "name": "左开窗抓钳铰链",
+        "enabled": true,
+        "jointType": "Revolute",
+        "actionBodyId": 2,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 112.5,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -1.0
+        },
+        "limit": {
+          "enabled": true,
+          "penaltyOnly": true,
+          "lowerEnabled": true,
+          "lowerValue": -4.0,
+          "lowerCushion": 1.0,
+          "lowerStiffness": 600.0,
+          "lowerDamping": 15.0,
+          "upperEnabled": true,
+          "upperValue": 10.8,
+          "upperCushion": 0.8,
+          "upperStiffness": 800.0,
+          "upperDamping": 20.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "右开窗抓钳铰链",
+        "enabled": true,
+        "jointType": "Revolute",
+        "actionBodyId": 3,
+        "baseBodyId": 1,
+        "origin": {
+          "x": 0.0,
+          "y": 112.5,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        "limit": {
+          "enabled": true,
+          "penaltyOnly": true,
+          "lowerEnabled": true,
+          "lowerValue": -4.0,
+          "lowerCushion": 1.0,
+          "lowerStiffness": 600.0,
+          "lowerDamping": 15.0,
+          "upperEnabled": true,
+          "upperValue": 9.6,
+          "upperCushion": 0.8,
+          "upperStiffness": 800.0,
+          "upperDamping": 20.0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "腕部俯仰伺服跟踪",
+        "enabled": true,
+        "targetType": "Joint",
+        "targetJointId": 0,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "22.0 * POW(MIN(MAX((time - 0.36) / 0.60, 0.0), 1.0), 3) * (10.0 - 15.0 * MIN(MAX((time - 0.36) / 0.60, 0.0), 1.0) + 6.0 * POW(MIN(MAX((time - 0.36) / 0.60, 0.0), 1.0), 2))"
+      },
+      {
+        "id": 1,
+        "name": "左钳闭合夹持驱动",
+        "enabled": true,
+        "targetType": "Joint",
+        "targetJointId": 1,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "10.35 * POW(MIN(time / 0.48, 1.0), 3) * (10.0 - 15.0 * MIN(time / 0.48, 1.0) + 6.0 * POW(MIN(time / 0.48, 1.0), 2))"
+      },
+      {
+        "id": 2,
+        "name": "右钳协同咬合驱动",
+        "enabled": true,
+        "targetType": "Joint",
+        "targetJointId": 2,
+        "motionType": "Rotation",
+        "controlMode": "Position",
+        "expression": "9.15 * POW(MIN(time / 0.48, 1.0), 3) * (10.0 - 15.0 * MIN(time / 0.48, 1.0) + 6.0 * POW(MIN(time / 0.48, 1.0), 2))"
+      }
+    ],
+    "autoFlexBodies": [],
+    "flexibleCables": [
+      {
+        "id": 0,
+        "name": "内腔随动冲洗射频微导管",
+        "enabled": true,
+        "formulation": "CorotationalBeam",
+        "routeMode": "Waypoints",
+        "discretizationMode": "Uniform",
+        "elementCount": 16,
+        "bodyIId": 0,
+        "localI": {
+          "x": -1.15,
+          "y": 22.0,
+          "z": 12.0
+        },
+        "endConditionI": "Clamped",
+        "bodyJId": 1,
+        "localJ": {
+          "x": -1.15,
+          "y": 68.5,
+          "z": 6.0
+        },
+        "endConditionJ": "Clamped",
+        "waypoints": [
+          {
+            "bodyId": 0,
+            "point": {
+              "x": -1.15,
+              "y": 44.5,
+              "z": 12.0
+            },
+            "clampMode": "Clamped"
+          },
+          {
+            "bodyId": 0,
+            "point": {
+              "x": -1.15,
+              "y": 55.0,
+              "z": 12.8
+            },
+            "clampMode": "Free"
+          },
+          {
+            "bodyId": 1,
+            "point": {
+              "x": -1.15,
+              "y": 63.0,
+              "z": 11.0
+            },
+            "clampMode": "Free"
+          }
+        ],
+        "sectionMode": "Circular",
+        "outerDiameter": 1.4,
+        "innerDiameter": 0.0,
+        "youngModulus": 600.0,
+        "poissonRatio": 0.35,
+        "density": 1400.0,
+        "stressFreeState": "Assembled",
+        "restLengthScale": 1.0,
+        "preloadForce": 0.2,
+        "rayleighAlpha": 0.0,
+        "rayleighBeta": 0.004,
+        "contactEnabled": false,
+        "visualDiameter": 1.5
+      }
+    ],
+    "pulleyCables": [
+      {
+        "id": 0,
+        "name": "左钳拮抗微滑轮驱动腱绳",
+        "enabled": true,
+        "bodyIId": 0,
+        "localI": {
+          "x": -16.0,
+          "y": 14.0,
+          "z": 0.0
+        },
+        "bodyJId": 2,
+        "localJ": {
+          "x": -10.71,
+          "y": 123.98,
+          "z": 5.8
+        },
+        "tensionMode": "CapstanFriction",
+        "preloadMode": "PreloadForce",
+        "preloadForce": 30.0,
+        "initialSlack": 0.0,
+        "stiffness": 8.0,
+        "damping": 0.2,
+        "engagementWidth": 0.1,
+        "visualDiameter": 1.1,
+        "pulleys": [
+          {
+            "bodyId": 0,
+            "center": {
+              "x": -16.0,
+              "y": 54.2,
+              "z": 0.2
+            },
+            "axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "radius": 0.0,
+            "wrapSide": 1,
+            "frictionCoeff": 0.0
+          },
+          {
+            "bodyId": 1,
+            "center": {
+              "x": -15.65,
+              "y": 77.0,
+              "z": 5.8
+            },
+            "axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "radius": 0.0,
+            "wrapSide": 1,
+            "frictionCoeff": 0.05
+          },
+          {
+            "bodyId": 1,
+            "center": {
+              "x": -15.65,
+              "y": 90.5,
+              "z": 5.8
+            },
+            "axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "radius": 0.0,
+            "wrapSide": 1,
+            "frictionCoeff": 0.05
+          },
+          {
+            "bodyId": 1,
+            "center": {
+              "x": 0.0,
+              "y": 112.5,
+              "z": 5.8
+            },
+            "axis": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            },
+            "radius": 15.6,
+            "wrapSide": -1,
+            "frictionCoeff": 0.12
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "name": "右钳协同微滑轮回位腱绳",
+        "enabled": true,
+        "bodyIId": 0,
+        "localI": {
+          "x": 12.0,
+          "y": 14.0,
+          "z": 0.0
+        },
+        "bodyJId": 3,
+        "localJ": {
+          "x": 11.19,
+          "y": 115.92,
+          "z": -5.8
+        },
+        "tensionMode": "CapstanFriction",
+        "preloadMode": "PreloadForce",
+        "preloadForce": 18.0,
+        "initialSlack": 0.0,
+        "stiffness": 8.0,
+        "damping": 0.2,
+        "engagementWidth": 0.1,
+        "visualDiameter": 1.1,
+        "pulleys": [
+          {
+            "bodyId": 0,
+            "center": {
+              "x": 12.0,
+              "y": 54.2,
+              "z": -0.2
+            },
+            "axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "radius": 0.0,
+            "wrapSide": -1,
+            "frictionCoeff": 0.0
+          },
+          {
+            "bodyId": 1,
+            "center": {
+              "x": 11.65,
+              "y": 77.0,
+              "z": -5.8
+            },
+            "axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "radius": 0.0,
+            "wrapSide": -1,
+            "frictionCoeff": 0.05
+          },
+          {
+            "bodyId": 1,
+            "center": {
+              "x": 11.65,
+              "y": 90.5,
+              "z": -5.8
+            },
+            "axis": {
+              "x": 1.0,
+              "y": 0.0,
+              "z": 0.0
+            },
+            "radius": 0.0,
+            "wrapSide": -1,
+            "frictionCoeff": 0.05
+          },
+          {
+            "bodyId": 1,
+            "center": {
+              "x": 0.0,
+              "y": 112.5,
+              "z": -5.8
+            },
+            "axis": {
+              "x": 0.0,
+              "y": 0.0,
+              "z": 1.0
+            },
+            "radius": 11.6,
+            "wrapSide": 1,
+            "frictionCoeff": 0.12
+          }
+        ]
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "外科腕关节俯仰与腱绳夹持耦合",
+        "enabled": true,
+        "analysisType": "Dynamic",
+        "endTime": 1.0,
+        "stepSize": 0.005,
+        "usePreset": true,
+        "presetMode": "AUTO",
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "integratorMaxIters": 20,
+        "integratorTol": 0.0001,
+        "solverType": "SPARSE_QR",
+        "solverTolerance": 1e-10,
+        "positionAssemblyIterations": 10,
+        "gravity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "curveRequests": [
+          {
+            "id": 1,
+            "name": "腕部俯仰关节转角",
+            "sourceType": "joints",
+            "sourceId": 0,
+            "variable": "Coordinate",
+            "component": 0,
+            "visible": true
+          },
+          {
+            "id": 2,
+            "name": "左开窗抓钳闭合角",
+            "sourceType": "joints",
+            "sourceId": 1,
+            "variable": "Coordinate",
+            "component": 0,
+            "visible": true
+          },
+          {
+            "id": 3,
+            "name": "中心微导管最大等效应力",
+            "sourceType": "flexibleCables",
+            "sourceId": 0,
+            "variable": "MaxEquivalentStress",
+            "component": 0,
+            "visible": true
+          },
+          {
+            "id": 4,
+            "name": "左钳腱绳最大张力",
+            "sourceType": "pulleyCables",
+            "sourceId": 0,
+            "variable": "MaxTension",
+            "component": 0,
+            "visible": true
+          },
+          {
+            "id": 5,
+            "name": "右钳腱绳最大张力",
+            "sourceType": "pulleyCables",
+            "sourceId": 1,
+            "variable": "MaxTension",
+            "component": 0,
+            "visible": true
+          }
+        ]
+      }
+    ]
+  }
+}
