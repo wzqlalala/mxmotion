@@ -118,7 +118,6 @@ namespace MechMainWindow
         QPushButton* m_btnAddVar = nullptr;
         QPushButton* m_btnDelVar = nullptr;
         QPushButton* m_btnDiscoverVars = nullptr;
-        QLineEdit* m_edtVarName = nullptr;
         QComboBox* m_cmbVarKind = nullptr;
         QComboBox* m_cmbVarEntity = nullptr;
         QComboBox* m_cmbVarField = nullptr;

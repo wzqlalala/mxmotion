@@ -1,6 +1,8 @@
 #pragma execution_character_set("utf-8")
 
+#include "../MotionViewportImage.h"
 #include "MotionMediaExporter.h"
+#include "../MotionCurveTicks.h"
 
 #include "MotionUiHelpers.h"
 #include "UiMetrics.h"
@@ -29,6 +31,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QOpenGLWidget>
+#include <QPointer>
 #include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
@@ -721,40 +724,6 @@ namespace MxMotionExt
         }
 #endif
 
-        QString niceAxisStepFormat(double v, double span)
-        {
-            if (!std::isfinite(v))
-                return QStringLiteral("0");
-            if (std::abs(v) <= 1e-13 * std::max(1.0, span))
-                v = 0.0;
-            const double av = std::abs(v);
-            if (av != 0.0 && (av >= 1e5 || av < 1e-3))
-                return QString::number(v, 'e', 2);
-            if (span < 0.05)
-                return QString::number(v, 'f', 4);
-            if (span < 0.5)
-                return QString::number(v, 'f', 3);
-            if (span < 10.0)
-                return QString::number(v, 'f', 2);
-            if (span < 200.0)
-                return QString::number(v, 'f', 1);
-            return QString::number(v, 'f', 0);
-        }
-
-        double computeNiceTickStep(double span, int targetTicks)
-        {
-            if (!std::isfinite(span) || span <= 0.0)
-                return 1.0;
-            const double raw = span / std::max(2, targetTicks);
-            const double mag = std::pow(10.0, std::floor(std::log10(raw)));
-            const double norm = raw / mag;
-            double mult = 1.0;
-            if (norm >= 7.5) mult = 10.0;
-            else if (norm >= 3.5) mult = 5.0;
-            else if (norm >= 2.2) mult = 2.5;
-            else if (norm >= 1.5) mult = 2.0;
-            return mult * mag;
-        }
     } // namespace
 
     void MotionMediaExporter::stampOverlayBadge(QImage& image, const QString& badgeText)
@@ -814,84 +783,42 @@ namespace MxMotionExt
             return QImage();
 
         pre->updatePaint();
-        auto* glw = qobject_cast<QOpenGLWidget*>(pre->getOsgWidget());
+        const QPointer<QWidget> liveViewport(pre);
+        const QPointer<QOpenGLWidget> glw(qobject_cast<QOpenGLWidget*>(pre->getOsgWidget()));
         if (glw)
             glw->update();
         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 20);
-
-        // 将 grabFramebuffer() 读回的 FBO 缓冲按原始 RGB 字节直接转为不透明 Format_RGB32（严禁调 convertToFormat 做反预乘）：
-        // OSG（Logo2DRender、坐标轴文字等）以非预乘 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) 写入 FBO，
-        // 使得 FBO 中 RGB 本身已是最终上屏颜色，而 Alpha 被拉低至 ~214（RGB > A）。
-        // Qt 将 grabFramebuffer() 标为 Premultiplied 后，convertToFormat(RGB32) 会除以 Alpha 导致 Logo 截断发白偏黄，
-        // QWidget::grab() 则会触发无截断反预乘整数溢出使柔金 Logo 变蓝、左下角坐标系字母变紫。
-        // 直接保留原始 R/G/B 并将 Alpha 置 0xFF，与屏幕实时合成逐像素完全一致。
-        const auto stripAlphaWithoutUnpremultiply = [](const QImage& raw) -> QImage {
-            if (raw.isNull())
-                return QImage();
-            const int w = raw.width();
-            const int h = raw.height();
-            const QImage::Format fmt = raw.format();
-            if (fmt == QImage::Format_ARGB32_Premultiplied
-                || fmt == QImage::Format_ARGB32
-                || fmt == QImage::Format_RGB32)
-            {
-                QImage out(w, h, QImage::Format_RGB32);
-                for (int y = 0; y < h; ++y)
-                {
-                    const auto* src = reinterpret_cast<const quint32*>(raw.constScanLine(y));
-                    auto* dst = reinterpret_cast<quint32*>(out.scanLine(y));
-                    for (int x = 0; x < w; ++x)
-                        dst[x] = 0xFF000000u | (src[x] & 0x00FFFFFFu);
-                }
-                return out;
-            }
-            if (fmt == QImage::Format_RGBA8888_Premultiplied
-                || fmt == QImage::Format_RGBA8888
-                || fmt == QImage::Format_RGBX8888)
-            {
-                QImage out(w, h, QImage::Format_RGB32);
-                for (int y = 0; y < h; ++y)
-                {
-                    const uchar* src = raw.constScanLine(y);
-                    auto* dst = reinterpret_cast<quint32*>(out.scanLine(y));
-                    for (int x = 0; x < w; ++x)
-                        dst[x] = qRgb(src[x * 4 + 0], src[x * 4 + 1], src[x * 4 + 2]);
-                }
-                return out;
-            }
-            return raw.convertToFormat(QImage::Format_RGB32);
-        };
+        if (!liveViewport || !MechPreData::mViewportModelManager::getInstance() ||
+            MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel() != vm ||
+            vm->getPreRenderWidget() != pre)
+            return {};
 
         QImage canvas;
         if (glw && glw->width() > 8 && glw->height() > 8)
         {
-            canvas = stripAlphaWithoutUnpremultiply(glw->grabFramebuffer());
+            canvas = MxMotionViewport::opaqueFrame(glw->grabFramebuffer());
             const qreal dpr = std::max<qreal>(1.0, glw->devicePixelRatioF());
 
-            // 叠加可能存在的独立 Qt 浮层子控件（跳过 OpenGL 画布本身）
-            const auto children = pre->findChildren<QWidget*>();
-            QPainter overlayPainter(&canvas);
-            for (QWidget* child : children)
+            if (canvas.isNull()) return {};
+            // 标尺和力箭头与三维画布同属视口。并列控件不能直接 mapTo 对方，
+            // 使用同一全局原点，按逻辑坐标合成，并保留帧缓冲的原始颜色。
+            const auto children = pre->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly);
+            const auto origin = glw->mapToGlobal(QPoint());
+            canvas.setDevicePixelRatio(dpr);
             {
-                if (!child || child == glw || child->isAncestorOf(glw) || glw->isAncestorOf(child))
-                    continue;
-                if (!child->isVisible() || child->parentWidget() != pre || child->width() <= 2 || child->height() <= 2)
-                    continue;
-                const QPixmap childPix = child->grab();
-                if (!childPix.isNull())
-                {
-                    const QPoint rel = child->mapTo(glw, QPoint(0, 0));
-                    overlayPainter.drawPixmap(QRect(qRound(rel.x() * dpr),
-                                                    qRound(rel.y() * dpr),
-                                                    qRound(child->width() * dpr),
-                                                    qRound(child->height() * dpr)),
-                                              childPix);
+                QPainter painter(&canvas);
+                for (QWidget* child : children) {
+                    if (!child || !child->isVisible() || child->isWindow() || child == glw.data()
+                        || child->isAncestorOf(glw.data()) || child->width() <= 2 || child->height() <= 2)
+                        continue;
+                    child->render(&painter, child->mapToGlobal(QPoint()) - origin, QRegion(), QWidget::DrawChildren);
                 }
             }
+            canvas.setDevicePixelRatio(1.);
         }
         else
         {
-            canvas = stripAlphaWithoutUnpremultiply(pre->grab().toImage());
+            canvas = MxMotionViewport::opaqueFrame(pre->grab().toImage());
         }
 
         if (canvas.isNull())
@@ -1236,23 +1163,16 @@ namespace MxMotionExt
             painter.restore();
             return;
         }
-        if (xMax - xMin <= 1e-12)
-        {
-            const double pad = std::max(0.5, std::abs(xMin) * 0.05);
-            xMin -= pad;
-            xMax += pad;
-        }
-        if (yMax - yMin <= 1e-12)
-        {
-            const double pad = std::max(0.5, std::abs(yMin) * 0.08 + 1e-3);
-            yMin -= pad;
-            yMax += pad;
-        }
-        else
-        {
-            const double yPad = 0.06 * (yMax - yMin);
-            yMin -= yPad;
-            yMax += yPad;
+        MotionCurveTicks::expandConstant(xMin,xMax);
+        const bool onlyStates=series.actionStates.size()==series.ys.size() &&
+            std::all_of(series.actionStates.cbegin(),series.actionStates.cend(),[](bool state){return state;});
+        if (onlyStates) MotionCurveTicks::stateBounds(yMin,yMax);
+        else if (yMin == yMax) {
+            MotionCurveTicks::expandConstant(yMin,yMax);
+        } else {
+            const double pad = .08*(yMax-yMin);
+            if (std::isfinite(yMin-pad)) yMin -= pad;
+            if (std::isfinite(yMax+pad)) yMax += pad;
         }
 
         const double s = std::clamp(bounds.height() / 720.0, 0.75, 2.5);
@@ -1269,13 +1189,32 @@ namespace MxMotionExt
 
         const bool hasTitle = !series.chartTitle.trimmed().isEmpty();
         const bool hasSub = !series.subtitle.trimmed().isEmpty();
-        const qreal topMargin = bounds.top() + (hasTitle ? (hasSub ? 64.0 * s : 46.0 * s) : 24.0 * s);
-        const qreal bottomMargin = bounds.bottom() - 56.0 * s;
-        const qreal leftMargin = bounds.left() + 86.0 * s;
-        const qreal rightMargin = bounds.right() - 28.0 * s;
-        const QRectF plotRect(leftMargin, topMargin,
-                              std::max<qreal>(40.0, rightMargin - leftMargin),
-                              std::max<qreal>(40.0, bottomMargin - topMargin));
+        const QFontMetricsF tickFm(tickFont,painter.device());
+        const qreal rowHeight = tickFm.height()+5.*s;
+        const qreal titleBottom = bounds.top() + (hasSub ? 60.*s : hasTitle ? 42.*s : 8.*s);
+        const qreal bottomMargin = bounds.bottom() - std::max(56.*s,2.*rowHeight+9.*s);
+        // 图例先占独立行，压缩空间时减少条目，不遮挡峰值、网格或坐标标题。
+        const qreal legendWidth = bounds.width()-32.*s;
+        const int columns = qBound(1,int(legendWidth/(204.*s)),qMax(1,series.titles.size()));
+        const int maxRows = qBound(0,int((bottomMargin-titleBottom-3.*rowHeight)/rowHeight),3);
+        const int rows = std::min(maxRows,(series.titles.size()+columns-1)/columns);
+        const int capacity = rows*columns;
+        const bool overflow = capacity < series.titles.size();
+        const int shown = std::min(series.titles.size(),std::max(0,capacity-int(overflow && capacity>1)));
+        const qreal topMargin = titleBottom+rows*rowHeight+.5*tickFm.height()+4.*s;
+        const auto yTicks = onlyStates ?
+            MotionCurveTicks::stateAxis(yMin,yMax,bottomMargin-topMargin,tickFm.height()+4.) :
+            MotionCurveTicks::vertical(yMin,yMax,bottomMargin-topMargin,
+                                                      std::max(36.*s,tickFm.height()*3.6));
+        qreal labelWidth = 0.;
+        for (const auto& tick : yTicks) labelWidth = std::max(labelWidth,tickFm.horizontalAdvance(tick.label));
+        const qreal leftMargin = bounds.left()+std::max(68.*s,labelWidth+43.*s);
+        const qreal rightMargin = bounds.right()-22.*s;
+        if (rightMargin-leftMargin < 24. || bottomMargin-topMargin < 16.) {
+            painter.restore();
+            return;
+        }
+        const QRectF plotRect(leftMargin,topMargin,rightMargin-leftMargin,bottomMargin-topMargin);
 
         // 标题与副标题
         if (hasTitle)
@@ -1298,57 +1237,39 @@ namespace MxMotionExt
         // 绘图区底框与网格线
         painter.fillRect(plotRect, QColor(251, 252, 254));
 
-        const double xSpan = xMax - xMin;
-        const double ySpan = yMax - yMin;
-        const double xStep = computeNiceTickStep(xSpan, 8);
-        const double yStep = computeNiceTickStep(ySpan, 6);
-
-        auto mapX = [&](double x) -> qreal {
-            return plotRect.left() + ((x - xMin) / xSpan) * plotRect.width();
+        const auto mapX = [&](double x) {
+            return plotRect.left()+MotionCurveTicks::fraction(x,xMin,xMax)*plotRect.width();
         };
-        auto mapY = [&](double y) -> qreal {
-            return plotRect.bottom() - ((y - yMin) / ySpan) * plotRect.height();
+        const auto mapY = [&](double y) {
+            return plotRect.bottom()-MotionCurveTicks::fraction(y,yMin,yMax)*plotRect.height();
         };
-
         painter.setFont(tickFont);
-        const QFontMetricsF tickFm(tickFont);
         const QPen gridPen(QColor(224, 230, 238), 1.0 * s, Qt::DashLine);
         const QPen zeroPen(QColor(180, 190, 204), 1.2 * s, Qt::SolidLine);
         const QPen tickMarkPen(QColor(72, 84, 102), 1.1 * s);
 
-        // X 轴网格与刻度
-        const double xFirst = std::ceil(xMin / xStep) * xStep;
-        for (double xv = xFirst; xv <= xMax + 1e-9 * xStep; xv += xStep)
-        {
-            const qreal px = mapX(xv);
-            if (px < plotRect.left() - 0.5 || px > plotRect.right() + 0.5)
-                continue;
-            painter.setPen(std::abs(xv) <= 1e-12 * xSpan ? zeroPen : gridPen);
-            painter.drawLine(QPointF(px, plotRect.top()), QPointF(px, plotRect.bottom()));
+        const auto xTicks = MotionCurveTicks::horizontal(xMin,xMax,plotRect.width(),
+            plotRect.left()-bounds.left()-24.*s,bounds.right()-plotRect.right()-2.*s,tickFm);
+        for (const auto& tick : xTicks) {
+            const auto px = mapX(tick.value);
+            painter.setPen(tick.value == 0. ? zeroPen : gridPen);
+            painter.drawLine(QPointF(px,plotRect.top()),QPointF(px,plotRect.bottom()));
             painter.setPen(tickMarkPen);
-            painter.drawLine(QPointF(px, plotRect.bottom()), QPointF(px, plotRect.bottom() + 4.0 * s));
-            const QString lbl = niceAxisStepFormat(xv, xSpan);
-            painter.setPen(QColor(52, 64, 84));
-            painter.drawText(QRectF(px - 42.0 * s, plotRect.bottom() + 6.0 * s, 84.0 * s, tickFm.height() + 2.0),
-                             Qt::AlignHCenter | Qt::AlignTop, lbl);
+            painter.drawLine(QPointF(px,plotRect.bottom()),QPointF(px,plotRect.bottom()+4.*s));
+            painter.setPen(QColor(52,64,84));
+            painter.drawText(QRectF(plotRect.left()+tick.left,plotRect.bottom()+6.*s,tick.width,tickFm.height()+2.),
+                             Qt::AlignHCenter|Qt::AlignTop,tick.label);
         }
-
-        // Y 轴网格与刻度
-        const double yFirst = std::ceil(yMin / yStep) * yStep;
-        for (double yv = yFirst; yv <= yMax + 1e-9 * yStep; yv += yStep)
-        {
-            const qreal py = mapY(yv);
-            if (py < plotRect.top() - 0.5 || py > plotRect.bottom() + 0.5)
-                continue;
-            painter.setPen(std::abs(yv) <= 1e-12 * ySpan ? zeroPen : gridPen);
-            painter.drawLine(QPointF(plotRect.left(), py), QPointF(plotRect.right(), py));
+        for (const auto& tick : yTicks) {
+            const auto py = mapY(tick.value);
+            painter.setPen(tick.value == 0. ? zeroPen : gridPen);
+            painter.drawLine(QPointF(plotRect.left(),py),QPointF(plotRect.right(),py));
             painter.setPen(tickMarkPen);
-            painter.drawLine(QPointF(plotRect.left() - 4.0 * s, py), QPointF(plotRect.left(), py));
-            const QString lbl = niceAxisStepFormat(yv, ySpan);
-            painter.setPen(QColor(52, 64, 84));
-            painter.drawText(QRectF(bounds.left() + 4.0 * s, py - tickFm.height() * 0.55,
-                                    plotRect.left() - bounds.left() - 10.0 * s, tickFm.height() + 2.0),
-                             Qt::AlignRight | Qt::AlignVCenter, lbl);
+            painter.drawLine(QPointF(plotRect.left()-4.*s,py),QPointF(plotRect.left(),py));
+            painter.setPen(QColor(52,64,84));
+            painter.drawText(QRectF(bounds.left()+30.*s,py-tickFm.height()*.55,
+                                    plotRect.left()-bounds.left()-39.*s,tickFm.height()+2.),
+                             Qt::AlignRight|Qt::AlignVCenter,tick.label);
         }
 
         // 坐标轴外框与轴标题
@@ -1405,11 +1326,18 @@ namespace MxMotionExt
                 const QPointF pt(mapX(xv[k]), mapY(yv[k]));
                 if (!inSeg)
                 {
+                    // 单点序列和被缺测行隔开的孤立样本没有线段，单独画点。
+                    if (k+1 == n || !std::isfinite(xv[k+1]) || !std::isfinite(yv[k+1])) {
+                        painter.setPen(Qt::NoPen);
+                        painter.setBrush(col);
+                        painter.drawEllipse(pt, 2.6*s, 2.6*s);
+                    }
                     path.moveTo(pt);
                     inSeg = true;
                 }
                 else
                 {
+                    if(series.actionStates.value(c))path.lineTo(pt.x(),path.currentPosition().y());
                     path.lineTo(pt);
                 }
                 if (std::abs(yv[k]) > peakAbs)
@@ -1423,7 +1351,7 @@ namespace MxMotionExt
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(path);
 
-            if (series.showPeakAnnotations && peakIdx >= 0 && series.xs.size() <= 4 && n >= 3)
+            if (series.showPeakAnnotations && !series.actionStates.value(c) && peakIdx >= 0 && series.xs.size() <= 4 && n >= 3)
             {
                 const QPointF pkPt(mapX(xv[peakIdx]), mapY(yv[peakIdx]));
                 painter.setPen(QPen(Qt::white, 1.4 * s));
@@ -1433,41 +1361,29 @@ namespace MxMotionExt
         }
         painter.restore();
 
-        // 右上角白底半透明图例卡片
-        if (!series.titles.isEmpty())
-        {
+        if (capacity > 0) {
             painter.setFont(tickFont);
-            qreal maxTextW = 0.0;
-            const int nLeg = std::min<int>(series.titles.size(), 10);
-            for (int i = 0; i < nLeg; ++i)
-                maxTextW = std::max(maxTextW, tickFm.horizontalAdvance(series.titles[i]));
-
-            const qreal swatchW = 22.0 * s;
-            const qreal pad = 8.0 * s;
-            const qreal rowH = tickFm.height() + 4.0 * s;
-            const qreal legW = std::min<qreal>(plotRect.width() * 0.52, swatchW + maxTextW + 3 * pad);
-            const qreal legH = nLeg * rowH + 2 * pad;
-            const QRectF legBox(plotRect.right() - legW - 10.0 * s, plotRect.top() + 10.0 * s, legW, legH);
-
-            painter.setPen(QPen(QColor(203, 213, 225), 1.0 * s));
-            painter.setBrush(QColor(255, 255, 255, 236));
-            painter.drawRoundedRect(legBox, 4.0 * s, 4.0 * s);
-
-            for (int i = 0; i < nLeg; ++i)
-            {
-                const QColor col = (i < series.colors.size() && series.colors[i].isValid())
-                    ? series.colors[i]
-                    : kFallbackPalette[i % 8];
-                const qreal ry = legBox.top() + pad + i * rowH;
-                const qreal cy = ry + rowH * 0.5;
-                painter.setPen(QPen(col, 2.4 * s));
-                painter.drawLine(QPointF(legBox.left() + pad, cy), QPointF(legBox.left() + pad + swatchW, cy));
-
-                painter.setPen(QColor(30, 41, 59));
-                const QRectF tr(legBox.left() + 2 * pad + swatchW, ry,
-                                legBox.width() - 3 * pad - swatchW, rowH);
-                painter.drawText(tr, Qt::AlignLeft | Qt::AlignVCenter,
-                                 tickFm.elidedText(series.titles[i], Qt::ElideRight, tr.width()));
+            const qreal slotWidth = legendWidth/columns;
+            const qreal swatch = 20.*s;
+            for (int i=0; i<shown; ++i) {
+                const qreal x = bounds.left()+16.*s+(i%columns)*slotWidth;
+                const qreal y = titleBottom+(i/columns)*rowHeight;
+                const auto col = (i<series.colors.size() && series.colors[i].isValid())
+                    ? series.colors[i] : kFallbackPalette[i%8];
+                painter.setPen(QPen(col,2.4*s));
+                painter.drawLine(QPointF(x,y+rowHeight*.5),QPointF(x+swatch,y+rowHeight*.5));
+                painter.setPen(QColor(30,41,59));
+                const auto suffix = overflow && capacity==1 ? QStringLiteral("  +%1").arg(series.titles.size()-1) : QString();
+                const qreal w = slotWidth-swatch-12.*s;
+                const auto text = tickFm.elidedText(series.titles[i],Qt::ElideMiddle,
+                                                    std::max(0.,w-tickFm.horizontalAdvance(suffix)))+suffix;
+                painter.drawText(QRectF(x+swatch+6.*s,y,w,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,text);
+            }
+            if (overflow && capacity>1) {
+                painter.setPen(QColor(80,93,113));
+                painter.drawText(QRectF(bounds.left()+16.*s+(columns-1)*slotWidth,titleBottom+(rows-1)*rowHeight,
+                                        slotWidth,rowHeight),Qt::AlignLeft|Qt::AlignVCenter,
+                                 QStringLiteral("另有 %1 条曲线").arg(series.titles.size()-shown));
             }
         }
 

@@ -186,7 +186,7 @@ namespace MechMainWindow
                 p.setPen(MxFunctions::UiPalette::muted());
                 p.drawText(fullRect.adjusted(6, 6, -6, -6),
                            Qt::AlignCenter | Qt::TextWordWrap,
-                           QStringLiteral("点击开始检查生成\n最小间隙与干涉体积曲线"));
+                           QStringLiteral("暂无间隙与干涉数据"));
                 return;
             }
 
@@ -500,6 +500,7 @@ namespace MechMainWindow
 
         m_btnRunCheck = new QPushButton(QStringLiteral("开始检查"), this);
         m_btnRunCheck->setObjectName(QStringLiteral("mxClearanceRunButton"));
+        m_btnRunCheck->setToolTip(QStringLiteral("检查两组构件并生成最小间隙与干涉体积曲线。"));
         MxMotionExt::styleMotionPrimaryButton(m_btnRunCheck, false);
         m_btnRunCheck->setMinimumWidth(72);
         foldConfig->addRow(m_btnRunCheck);
@@ -1715,9 +1716,12 @@ namespace MechMainWindow
                     finalMat.setToIdentity();
                 }
 
-                if (focusBodies.count(bid) && body->getCenterOfMass().lengthSquared() > 1e-3f)
+                if (focusBodies.count(bid))
                 {
-                    expandFocusBox(finalMat.map(body->getCenterOfMass()));
+                    const QVector3D center = mMotionResultQueryService::bodyReferenceCenter(
+                        resData, bid, body->getCenterOfMass());
+                    if (center.lengthSquared() > 1e-3f)
+                        expandFocusBox(finalMat.map(center));
                 }
 
                 glm::mat4 glmMat(1.0f);

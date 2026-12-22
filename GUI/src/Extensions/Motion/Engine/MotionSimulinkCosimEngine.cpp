@@ -12,6 +12,13 @@
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "NativeMotionRuntime.h"
+#include "MxNativeParameterBinding.h"
+#include "NativePhysicalInput.h"
+#include "NativeMeasurements.h"
+#include "NativeActuatorAxis.h"
+#include "MotionPortMapping.h"
+#include <QSet>
+#include <QSaveFile>
 #include "mMotionElectroExport.h"
 
 #include "motion/physics/ElectricDrive.h"
@@ -220,21 +227,7 @@ namespace MxMotionExt
             return motion::MotionFrame<>(frame.GetPos(), axes.Get_A_quaternion());
         }
 
-        QString inverterUnitForMode(const QString& cm)
-        {
-            if (cm == QLatin1String("CurrentClosedLoop")) return QStringLiteral("A");
-            if (cm == QLatin1String("PositionClosedLoop")) return QStringLiteral("°");
-            if (cm == QLatin1String("DutyCommand")) return QStringLiteral("-");
-            return QStringLiteral("rpm");
-        }
 
-        QString motorUnitForMode(const QString& cm)
-        {
-            if (cm == QLatin1String("VoltageCommand")) return QStringLiteral("V");
-            if (cm == QLatin1String("CurrentClosedLoop")) return QStringLiteral("A");
-            if (cm == QLatin1String("PositionClosedLoop")) return QStringLiteral("°");
-            return QStringLiteral("rpm");
-        }
 
         QString escapeMatlabSingleQuoted(const QString& s)
         {
@@ -312,9 +305,13 @@ namespace MxMotionExt
                                            const std::map<int, motion::state_kinematic>& bodyStates,
                                            std::map<int, double>& ioUnwrappedJointAngles)
         {
+            auto unavailable=[&]()->double{
+                throw std::runtime_error(QString("联算端口 %1 在 %2 s 没有可用的物理量。")
+                    .arg(bindingKey).arg(system.GetMotionTime(),0,'g',12).toUtf8().constData());
+            };
             const QStringList parts = bindingKey.trimmed().split(QLatin1Char(':'), QString::SkipEmptyParts);
             if (parts.size() < 3)
-                return 0.0;
+                return unavailable();
             const QString col = parts[0];
             const int id = parts[1].toInt();
             const QString field = parts[2];
@@ -323,14 +320,24 @@ namespace MxMotionExt
             {
                 const QJsonObject sen = input.document.entity(QStringLiteral("sensors"), id);
                 if (sen.isEmpty())
-                    return 0.0;
+                    return unavailable();
                 const QString stype = sen.value(QStringLiteral("sensorType")).toString();
+                if(stype=="Output"){
+                    auto src=sen["sourceType"].toString();
+                    const auto v=sen["variable"].toString();
+                    if(src=="hydraulicCylinders" || src=="ehaActuators" || src=="emaActuators"){
+                        const QMap<QString,QString> names{{"Stroke","StrokeMm"},{"Velocity","VelocityMmS"},{"Force","ForceN"},
+                            {"PressureA","PressureAMPa"},{"PressureB","PressureBMPa"},{"Current","CurrentA"}};
+                        return evaluateSingleOutputBinding(src+":"+QString::number(sen["sourceId"].toInt(-1))+":"+names.value(v,v),
+                            system,input,bodyStates,ioUnwrappedJointAngles);
+                    }
+                }
                 if (stype == QLatin1String("JointReaction"))
                 {
                     const int jid = sen.value(QStringLiteral("targetJointId")).toInt(-1);
                     const auto jit = system.nativeJoints.find(std::to_string(jid));
                     if (jit == system.nativeJoints.end() || !jit->second)
-                        return 0.0;
+                        return unavailable();
                     const bool isTorque = sen.value(QStringLiteral("variable")).toString().contains(QStringLiteral("Torque"));
                     const auto vec = isTorque ? jit->second->Get_react_torque() : jit->second->Get_react_force();
                     const QString comp = sen.value(QStringLiteral("componentMode")).toString(QStringLiteral("Magnitude"));
@@ -344,17 +351,22 @@ namespace MxMotionExt
                     const int did = sen.value(QStringLiteral("targetDriveId")).toInt(-1);
                     const auto mit = system.nativeMotors.find(did);
                     if (mit == system.nativeMotors.end() || !mit->second)
-                        return 0.0;
+                        return unavailable();
                     if (const auto rot = std::dynamic_pointer_cast<motion::MotionLinkMotorRotation>(mit->second))
                         return rot->GetMotorTorque() * 0.001;
                     if (const auto lin = std::dynamic_pointer_cast<motion::MotionLinkMotorLinear>(mit->second))
                         return lin->GetMotorForce() * 0.001;
-                    return 0.0;
+                    return unavailable();
                 }
 
-                const auto sample = MotionOcc::evaluateNativeSensor(sen, bodyStates);
+                const auto spec=MotionOcc::nativeMeasure(sen,&input.document);
+                const auto t=system.GetMotionTime();
+                if(!spec.expression.isEmpty())return MotionOcc::nativeFeedbackReader(system,sen)(t);
+                const auto sample=MotionOcc::nativeSensorSample(spec,
+                    motion::measure::availability(spec.quantity)==motion::measure::Availability::Recorded?
+                    MotionOcc::recordedView(system,t):motion::measure::live(system.nativeBodies));
                 if (sample.empty())
-                    return 0.0;
+                    return unavailable();
                 if (sample.size() == 1)
                     return sample[0];
                 if (field == QLatin1String("X")) return sample[0];
@@ -371,8 +383,9 @@ namespace MxMotionExt
             {
                 const auto bit = bodyStates.find(id);
                 if (bit == bodyStates.end())
-                    return 0.0;
+                    return unavailable();
                 const auto& st = bit->second;
+                if(field=="VelocityMag")return std::hypot(st.vel.x,st.vel.y,st.vel.z);
                 if (field == QLatin1String("PosX")) return st.pos.x;
                 if (field == QLatin1String("PosY")) return st.pos.y;
                 if (field == QLatin1String("PosZ")) return st.pos.z;
@@ -382,7 +395,7 @@ namespace MxMotionExt
                 if (field == QLatin1String("OmegaX")) return st.rvel.x * kRadToDeg;
                 if (field == QLatin1String("OmegaY")) return st.rvel.y * kRadToDeg;
                 if (field == QLatin1String("OmegaZ")) return st.rvel.z * kRadToDeg;
-                return 0.0;
+                return unavailable();
             }
 
             if (col == QLatin1String("joints"))
@@ -436,77 +449,98 @@ namespace MxMotionExt
                         }
                     }
                 }
-                return 0.0;
+                return unavailable();
             }
 
             if (col == QLatin1String("electricMotors"))
             {
                 const auto it = system.electricMotors.find(id);
                 if (it == system.electricMotors.end() || !it->second || !it->second->motor)
-                    return 0.0;
+                    return unavailable();
                 const auto& m = *it->second->motor;
                 if (field == QLatin1String("SpeedRpm")) return m.GetJointSpeedRpm();
                 if (field == QLatin1String("AngleDeg")) return m.GetAngleDeg();
                 if (field == QLatin1String("CurrentA")) return m.GetCurrentA();
                 if (field == QLatin1String("TorqueNmm")) return m.GetTotalTorqueNmm();
                 if (field == QLatin1String("VoltageV")) return m.GetTerminalVoltageV();
-                return 0.0;
+                return unavailable();
             }
 
             if (col == QLatin1String("inverters"))
             {
                 if (!system.electricDrive || !system.electricDrive->network)
-                    return 0.0;
+                    return unavailable();
                 const auto& net = *system.electricDrive->network;
                 if (!net.HasInverter(id))
-                    return 0.0;
+                    return unavailable();
                 if (field == QLatin1String("PhaseCurrentA")) return net.GetInverterPhaseCurrentA(id);
                 if (field == QLatin1String("OutputVoltageV")) return net.GetInverterOutputVoltageV(id);
                 if (field == QLatin1String("BusVoltageV")) return net.GetInverterBusVoltageV(id);
-                return 0.0;
+                return unavailable();
             }
 
             if (col == QLatin1String("hydraulicCylinders"))
             {
                 const auto it = system.hydraulicCylinders.find(id);
                 if (it == system.hydraulicCylinders.end() || !it->second || !it->second->cylinder)
-                    return 0.0;
+                    return unavailable();
                 const auto& c = *it->second->cylinder;
+                const auto row=input.document.entity(col,id);
+                const auto sign=MotionOcc::actuatorExtensionSign(row);
+                const auto travel=c.GetStrokeMm()-row["initialStroke"].toDouble();
+                if(field=="StrokeChange")return travel;
+                if(field=="AxisDisplacement")return sign*travel;
+                if(field=="AxisVelocity")return sign*c.GetStrokeRateMmS();
+                if(field=="AxisForce")return sign*c.GetTotalForceN();
                 if (field == QLatin1String("StrokeMm")) return c.GetStrokeMm();
                 if (field == QLatin1String("VelocityMmS")) return c.GetStrokeRateMmS();
                 if (field == QLatin1String("ForceN")) return c.GetTotalForceN();
                 if (field == QLatin1String("PressureAMPa")) return c.GetPressureAMPa();
                 if (field == QLatin1String("PressureBMPa")) return c.GetPressureBMPa();
-                return 0.0;
+                return unavailable();
             }
 
             if (col == QLatin1String("ehaActuators"))
             {
                 const auto it = system.ehaActuators.find(id);
                 if (it == system.ehaActuators.end() || !it->second || !it->second->actuator)
-                    return 0.0;
+                    return unavailable();
                 const auto& a = *it->second->actuator;
+                const auto row=input.document.entity(col,id);
+                const auto sign=MotionOcc::actuatorExtensionSign(row);
+                const auto travel=a.GetStrokeMm()-row["initialStroke"].toDouble();
+                if(field=="StrokeChange")return travel;
+                if(field=="AxisDisplacement")return sign*travel;
+                if(field=="AxisVelocity")return sign*a.GetVelocityMmS();
+                if(field=="AxisForce")return sign*a.GetTotalForceN();
                 if (field == QLatin1String("StrokeMm")) return a.GetStrokeMm();
                 if (field == QLatin1String("VelocityMmS")) return a.GetVelocityMmS();
                 if (field == QLatin1String("ForceN")) return a.GetTotalForceN();
                 if (field == QLatin1String("CurrentA")) return a.GetCurrentA();
-                return 0.0;
+                return unavailable();
             }
 
             if (col == QLatin1String("emaActuators"))
             {
                 const auto it = system.emaActuators.find(id);
                 if (it == system.emaActuators.end() || !it->second || !it->second->actuator)
-                    return 0.0;
+                    return unavailable();
                 const auto& a = *it->second->actuator;
+                const auto row=input.document.entity(col,id);
+                const auto sign=MotionOcc::actuatorExtensionSign(row);
+                const auto travel=a.GetStrokeMm()-row["initialStroke"].toDouble();
+                if(field=="StrokeChange")return travel;
+                if(field=="AxisDisplacement")return sign*travel;
+                if(field=="AxisVelocity")return sign*a.GetVelocityMmS();
+                if(field=="AxisForce")return sign*a.GetTotalForceN();
                 if (field == QLatin1String("StrokeMm")) return a.GetStrokeMm();
                 if (field == QLatin1String("VelocityMmS")) return a.GetVelocityMmS();
                 if (field == QLatin1String("ForceN")) return a.GetTotalForceN();
                 if (field == QLatin1String("CurrentA")) return a.GetCurrentA();
-                return 0.0;
+                return unavailable();
             }
 
-            return 0.0;
+            return unavailable();
         }
     } // namespace
 
@@ -547,135 +581,31 @@ namespace MxMotionExt
     {
         QVector<CosimChannelCandidate> list;
 
-        // 1) 伺服逆变器指令
-        for (const auto& v : doc.collection(QStringLiteral("inverters")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("逆变器_%1").arg(id));
-            const QString cm = o.value(QStringLiteral("controlMode")).toString(QStringLiteral("SpeedClosedLoop"));
-            const QString unit = inverterUnitForMode(cm);
-            list.push_back({
-                QStringLiteral("inverters:%1:Command").arg(id),
-                QStringLiteral("u_inv%1_cmd").arg(id),
-                QStringLiteral("[伺服驱动器 %1] %2 - 控制指令 (%3)").arg(id).arg(nm, unit),
-                unit,
-                0.0
-            });
-        }
-
-        // 2) 伺服电机指令
-        for (const auto& v : doc.collection(QStringLiteral("electricMotors")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("伺服电机_%1").arg(id));
-            const QString cm = o.value(QStringLiteral("controlMode")).toString(QStringLiteral("SpeedClosedLoop"));
-            QString unit = motorUnitForMode(cm);
-            if (cm == QLatin1String("ExternalInverter"))
-            {
-                const int invId = o.value(QStringLiteral("inverterId")).toInt(-1);
-                const QJsonObject inv = doc.entity(QStringLiteral("inverters"), invId);
-                unit = inverterUnitForMode(inv.value(QStringLiteral("controlMode")).toString(QStringLiteral("SpeedClosedLoop")));
+        // 候选名称、单位及初值与实际映射共用同一绑定。外接作动器只在逆变器侧接收指令。
+        auto addCommands=[&](const QString& group,const QString& title,const QString& prefix) {
+            for(const auto& value:doc.collection(group)) {
+                const auto row=value.toObject();
+                const int id=row["id"].toInt(-1);
+                if(id<0 || !row["enabled"].toBool(true)) continue;
+                const auto key=QString("%1:%2:Command").arg(group).arg(id);
+                const auto unit=MotionOcc::plantChannelUnit(doc,key);
+                if(unit.isEmpty() || unit=="未确定") continue;
+                const auto name=row["name"].toString(title+QString::number(id));
+                const auto label=QString("[%1 %2] %3").arg(title).arg(id).arg(name);
+                QString command="控制指令";
+                if(group=="hydraulicCylinders" || group=="hydraulicMotors")
+                    command=unit=="L/min" ? "流量指令" : "阀控开度 [-1,1]";
+                const double initial=unit=="mm" ? MotionOcc::nativeServoUnits(group,row,doc).initialStrokeMm : 0.;
+                list.push_back({key,prefix.arg(id),label+" - "+command+" ("+unit+")",unit,initial});
             }
-            list.push_back({
-                QStringLiteral("electricMotors:%1:Command").arg(id),
-                QStringLiteral("u_motor%1_cmd").arg(id),
-                QStringLiteral("[伺服电机 %1] %2 - 控制指令 (%3)").arg(id).arg(nm, unit),
-                unit,
-                0.0
-            });
-        }
-
-        // 3) 运动副驱动
-        for (const auto& v : doc.collection(QStringLiteral("drives")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("驱动_%1").arg(id));
-            const QString mode = o.value(QStringLiteral("controlMode")).toString(QStringLiteral("Velocity"));
-            const bool rot = o.value(QStringLiteral("motionType")).toString(QStringLiteral("Rotation")) == QLatin1String("Rotation");
-            QString unit = rot ? QStringLiteral("°/s") : QStringLiteral("mm/s");
-            if (mode == QLatin1String("Position")) unit = rot ? QStringLiteral("°") : QStringLiteral("mm");
-            else if (mode == QLatin1String("Force") || mode == QLatin1String("Torque")) unit = rot ? QStringLiteral("N·mm") : QStringLiteral("N");
-            list.push_back({
-                QStringLiteral("drives:%1:Command").arg(id),
-                QStringLiteral("u_drv%1_cmd").arg(id),
-                QStringLiteral("[运动副驱动 %1] %2 (%3)").arg(id).arg(nm, unit),
-                unit,
-                0.0
-            });
-        }
-
-        // 4) EHA / EMA / 液压缸 / 液压马达 / 液压控制阀
-        for (const auto& v : doc.collection(QStringLiteral("ehaActuators")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("EHA_%1").arg(id));
-            const double initS = o.value(QStringLiteral("initialStroke")).toDouble(0.0);
-            list.push_back({
-                QStringLiteral("ehaActuators:%1:Command").arg(id),
-                QStringLiteral("u_eha%1_cmd").arg(id),
-                QStringLiteral("[电液 EHA %1] %2 - 控制指令").arg(id).arg(nm),
-                QStringLiteral("mm"),
-                initS
-            });
-        }
-        for (const auto& v : doc.collection(QStringLiteral("emaActuators")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("EMA_%1").arg(id));
-            const double initS = o.value(QStringLiteral("initialStroke")).toDouble(0.0);
-            list.push_back({
-                QStringLiteral("emaActuators:%1:Command").arg(id),
-                QStringLiteral("u_ema%1_cmd").arg(id),
-                QStringLiteral("[机电 EMA %1] %2 - 控制指令").arg(id).arg(nm),
-                QStringLiteral("mm"),
-                initS
-            });
-        }
-        for (const auto& v : doc.collection(QStringLiteral("hydraulicCylinders")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("液压缸_%1").arg(id));
-            list.push_back({
-                QStringLiteral("hydraulicCylinders:%1:Command").arg(id),
-                QStringLiteral("u_cyl%1_valve").arg(id),
-                QStringLiteral("[液压缸 %1] %2 - 阀控开度 [-1,1]").arg(id).arg(nm),
-                QStringLiteral("-"),
-                0.0
-            });
-        }
-        for (const auto& v : doc.collection(QStringLiteral("hydraulicMotors")))
-        {
-            const QJsonObject o = v.toObject();
-            if (!o.value(QStringLiteral("enabled")).toBool(true)) continue;
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("液压马达_%1").arg(id));
-            list.push_back({
-                QStringLiteral("hydraulicMotors:%1:Command").arg(id),
-                QStringLiteral("u_hmot%1_valve").arg(id),
-                QStringLiteral("[液压马达 %1] %2 - 阀控开度 [-1,1]").arg(id).arg(nm),
-                QStringLiteral("-"),
-                0.0
-            });
-        }
+        };
+        addCommands("inverters","伺服驱动器","u_inv%1_cmd");
+        addCommands("electricMotors","伺服电机","u_motor%1_cmd");
+        addCommands("drives","运动副驱动","u_drv%1_cmd");
+        addCommands("ehaActuators","电液 EHA","u_eha%1_cmd");
+        addCommands("emaActuators","机电 EMA","u_ema%1_cmd");
+        addCommands("hydraulicCylinders","液压缸","u_cyl%1_valve");
+        addCommands("hydraulicMotors","液压马达","u_hmot%1_valve");
         for (const auto& v : doc.collection(QStringLiteral("hydraulicComponents")))
         {
             const QJsonObject o = v.toObject();
@@ -729,6 +659,10 @@ namespace MxMotionExt
             }
         }
 
+        for(auto& candidate:list){
+            auto unit=MotionOcc::plantChannelUnit(doc,candidate.bindingKey);
+            if(!unit.isEmpty())candidate.unit=unit;
+        }
         return list;
     }
 
@@ -744,16 +678,8 @@ namespace MxMotionExt
             const int id = o.value(QStringLiteral("id")).toInt(-1);
             if (id < 0) continue;
             const QString nm = o.value(QStringLiteral("name")).toString(QStringLiteral("传感器_%1").arg(id));
-            const QString stype = o.value(QStringLiteral("sensorType")).toString();
-            const QString var = o.value(QStringLiteral("variable")).toString();
-            QString unit = QStringLiteral("mm");
-            if (stype == QLatin1String("Angle") || var == QLatin1String("Rotation")) unit = QStringLiteral("°");
-            else if (var == QLatin1String("AngularVelocity")) unit = QStringLiteral("°/s");
-            else if (var == QLatin1String("AngularAcceleration")) unit = QStringLiteral("°/s²");
-            else if (var.contains(QStringLiteral("Velocity")) || var == QLatin1String("Rate")) unit = QStringLiteral("mm/s");
-            else if (var.contains(QStringLiteral("Acceleration"))) unit = QStringLiteral("mm/s²");
-            else if (var.endsWith(QStringLiteral("Force"))) unit = QStringLiteral("N");
-            else if (var.endsWith(QStringLiteral("Torque"))) unit = QStringLiteral("N·mm");
+            const auto unit=MotionOcc::plantChannelUnit(doc,QStringLiteral("sensors:%1:Value").arg(id));
+            if(unit.isEmpty() || unit=="未确定") continue;
 
             list.push_back({
                 QStringLiteral("sensors:%1:Value").arg(id),
@@ -855,6 +781,26 @@ namespace MxMotionExt
                             QStringLiteral("[运动体 %1] %2 - 速度 Vx (mm/s)").arg(id).arg(nm), QStringLiteral("mm/s"), 0.0});
         }
 
+        for(QString group:{"hydraulicCylinders","ehaActuators","emaActuators"}){
+            for(auto raw:doc.collection(group)){
+                const auto actuator=raw.toObject();
+                if(!actuator["enabled"].toBool(true))continue;
+                const auto id=actuator["id"].toInt(-1);
+                auto append=[&](QString v,QString title){
+                    const auto key=group+":"+QString::number(id)+":"+v;
+                    list.push_back({key,"y_"+group+QString::number(id)+"_"+v,
+                        actuator["name"].toString()+" · "+title,MotionOcc::plantChannelUnit(doc,key),0.});
+                };
+                append("StrokeChange","相对初始伸出量");
+                if(actuator["mountMode"]=="Joint"){
+                    append("AxisDisplacement","沿副轴位移");append("AxisVelocity","沿副轴速度");append("AxisForce","沿副轴推力");
+                }
+            }
+        }
+        for(auto& candidate:list){
+            auto unit=MotionOcc::plantChannelUnit(doc,candidate.bindingKey);
+            if(!unit.isEmpty())candidate.unit=unit;
+        }
         return list;
     }
 
@@ -1090,6 +1036,48 @@ namespace MxMotionExt
         }
     }
 
+    bool buildPortMapping(const MotionOcc::NativeMotionDocument& doc,const CosimSessionConfig& source,
+                          CosimSessionConfig& converted,QJsonArray& rows,QString& error){
+        error.clear();
+        auto config=source;
+        QJsonArray table;
+        for(bool input:{true,false}){
+            auto candidates=input?MotionSimulinkCosimEngine::discoverInputCandidates(doc):MotionSimulinkCosimEngine::discoverOutputCandidates(doc);
+            QSet<QString> known,names,targets;
+            for(const auto& c:candidates)known.insert(c.bindingKey);
+            auto& ports=input?config.inputs:config.outputs;
+            for(auto& p:ports) {
+                const auto binding=p.bindingKey.trimmed();
+                const auto name=p.portName.trimmed();
+                if(name.isEmpty() || names.contains(name)){error=QString("端口名称为空或重复。%1").arg(name);return false;}
+                names.insert(name);
+                QString target=binding;
+                // 外部驱动电机的旧端口也是逆变器设定点，禁止两个输入覆盖同一个控制量。
+                if(input && binding.startsWith("electricMotors:") && binding.endsWith(":Command")) {
+                    const auto motor=doc.entity("electricMotors",binding.section(':',1,1).toInt());
+                    if(motor["controlMode"]=="ExternalInverter")
+                        target=QString("inverters:%1:Command").arg(motor["inverterId"].toInt(-1));
+                }
+                if(input && targets.contains(target)){error=QString("输入端口 %1 的目标已由其他端口控制。").arg(name);return false;}
+                targets.insert(target);
+                if((input && !known.contains(binding)) || (!input && !known.contains(binding) &&
+                   (binding.endsWith(":Command") || binding.contains(":Control") || binding.startsWith("controlInputs:")))){
+                    error=QString("端口 %1 的目标不支持当前读写方向。").arg(name);return false;
+                }
+                if(!std::isfinite(p.initialValue)){error=QString("端口 %1 初始值无效。").arg(name);return false;}
+                QJsonObject row{{"name",name},{"binding",binding},{"unit",p.unit},{"scale",p.scale},{"offset",p.offset},
+                    {"index",int(&p-ports.data())+1},{"initialValue",p.initialValue}};
+                if(!MotionOcc::convertPlantPort(doc,row,input,error))return false;
+                p.bindingKey=binding;p.unit=row["unit"].toString();p.scale=row["effectiveScale"].toDouble();
+                if(input && !std::isfinite(p.scale*p.initialValue+p.offset)){
+                    error=QString("输入端口 %1 初值换算后越界。").arg(name);return false;
+                }
+                table.append(row);
+            }
+        }
+        rows=table;converted=config;return true;
+    }
+
     bool MotionSimulinkCosimEngine::exportSimulinkPackage(const MotionOcc::NativeMotionDocument& doc,
                                                           const CosimSessionConfig& cfg,
                                                           const QString& targetDir,
@@ -1111,6 +1099,8 @@ namespace MxMotionExt
             return false;
         }
 
+        QJsonArray mapping;CosimSessionConfig runConfig;
+        if(!buildPortMapping(doc,cfg,runConfig,mapping,outError))return false;
         const QString absDir = QDir(targetDir.trimmed()).absolutePath();
         if (absDir.isEmpty() || !QDir().mkpath(absDir))
         {
@@ -1664,17 +1654,25 @@ namespace MxMotionExt
                 return false;
         }
 
+        QSaveFile portFile(QDir(absDir).filePath("port-mapping.json"));
+        const auto portData=QJsonDocument(QJsonObject{{"formula","target = source * effectiveScale + offset"},
+            {"ports",mapping},{"communicationStep",cfg.commStepSec}}).toJson(QJsonDocument::Indented);
+        if(!portFile.open(QIODevice::WriteOnly) || portFile.write(portData)!=portData.size() || !portFile.commit()){
+            outError=portFile.errorString();return false;
+        }
         return true;
     }
 
     MotionOcc::SolveStatus MotionSimulinkCosimEngine::runTcpCosimServerSession(
         const MotionOcc::NativeMotionInput& baseInput,
-        const CosimSessionConfig& cfg,
+        const CosimSessionConfig& requestedConfig,
         MotionOcc::RigidResult& outResult,
         QString& outError,
         const CosimRuntimeCallbacks& callbacks)
     {
         outError.clear();
+        CosimSessionConfig cfg;QJsonArray mapping;
+        if(!buildPortMapping(baseInput.document,requestedConfig,cfg,mapping,outError))return MotionOcc::SolveStatus::Failed;
         if (cfg.inputs.isEmpty())
         {
             outError = QStringLiteral("联合仿真至少需要配置 1 个输入端口 (Plant Input u)。");
@@ -1838,10 +1836,11 @@ namespace MxMotionExt
             for (std::size_t i = 0; i < rt->boundInputs.size() && i < uWire.size(); ++i)
             {
                 auto& bi = rt->boundInputs[i];
-                const double uSim = std::isfinite(uWire[i]) ? uWire[i] : 0.0;
+                const double uSim=uWire[i];
                 bi.currentSimValue = uSim;
                 rt->lastUWire[i] = uSim;
                 const double uMotion = (uSim * bi.spec.scale + bi.spec.offset) * bi.unitFactor;
+                if(!std::isfinite(uMotion))throw std::runtime_error(("联算输入无效。"+bi.spec.portName).toUtf8().constData());
                 if (bi.setpoint)
                     bi.setpoint->SetSetpointAndDerivatives(uMotion, 0.0, 0.0);
                 (void)simTime;
@@ -1856,7 +1855,8 @@ namespace MxMotionExt
             {
                 const auto& ospec = cfg.outputs[j];
                 const double rawY = evaluateSingleOutputBinding(ospec.bindingKey, system, in, bStates, rt->unwrappedJointAngles);
-                const double scaledY = (std::isfinite(rawY) ? rawY : 0.0) * ospec.scale + ospec.offset;
+                const double scaledY=rawY*ospec.scale+ospec.offset;
+                if(!std::isfinite(scaledY))throw std::runtime_error(("联算输出无效。"+ospec.portName).toUtf8().constData());
                 yWire[static_cast<std::size_t>(j)] = scaledY;
             }
             rt->lastYWire = yWire;
@@ -1897,6 +1897,7 @@ namespace MxMotionExt
                         const QJsonObject drow = in.document.entity(QStringLiteral("drives"), id);
                         const bool angular = drow.value(QStringLiteral("motionType")).toString() == QLatin1String("Rotation");
                         bi.unitFactor = angular ? kDegToRad : 1.0;
+                        bi.setpoint->SetSetpointAndDerivatives((bi.spec.initialValue*bi.spec.scale+bi.spec.offset)*bi.unitFactor,0.,0.);
                         motIt->second->SetMotorFunction(bi.setpoint);
                     }
                 }

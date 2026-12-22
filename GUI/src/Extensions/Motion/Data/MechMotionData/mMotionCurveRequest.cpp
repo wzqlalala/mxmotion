@@ -1,4 +1,5 @@
 #include "mMotionCurveRequest.h"
+#include "MxMotionResultLabels.h"
 
 namespace MechMotionData {
 
@@ -17,7 +18,8 @@ namespace MechMotionData {
             {"EmaActuator", CurveSourceType::EmaActuator}, {"emaActuators", CurveSourceType::EmaActuator},
             {"Contact", CurveSourceType::Contact}, {"contacts", CurveSourceType::Contact},
             {"FlexibleCable", CurveSourceType::FlexibleCable}, {"flexibleCables", CurveSourceType::FlexibleCable},
-            {"PulleyCable", CurveSourceType::PulleyCable}, {"pulleyCables", CurveSourceType::PulleyCable}
+            {"PulleyCable", CurveSourceType::PulleyCable}, {"pulleyCables", CurveSourceType::PulleyCable},
+            {"AircraftStrut", CurveSourceType::AircraftStrut}, {"aircraftStruts", CurveSourceType::AircraftStrut}
         };
         for (const auto& kv : extraAliases)
             if (name == QLatin1String(kv.first))
@@ -46,6 +48,7 @@ namespace MechMotionData {
         case CurveSourceType::Contact: return QStringLiteral("contacts");
         case CurveSourceType::FlexibleCable: return QStringLiteral("flexibleCables");
         case CurveSourceType::PulleyCable: return QStringLiteral("pulleyCables");
+        case CurveSourceType::AircraftStrut: return QStringLiteral("aircraftStruts");
         default: break;
         }
         static const char* collections[]{"markers","bodies","joints","drives","couplings","sensors","controllers",
@@ -71,31 +74,44 @@ namespace MechMotionData {
     QString mMotionCurveRequest::getDefaultName() const {
         if(isNativeChannel())return QStringLiteral("%1 · %2").arg(m_sourceName,
             m_nativeVariableLabel.isEmpty()?m_nativeVariable:m_nativeVariableLabel);
+        // 工程存档及 CSV 仍沿用原有默认列名。图例和参数栏分别取中文物理量、分量及实算单位。
         QString varLabel = getVariableLabel();
+        switch(m_variable) {
+        case CurveVariable::PotentialEnergy: varLabel="Energy"; break;
+        case CurveVariable::KineticEnergy: varLabel="KineticEnergy"; break;
+        case CurveVariable::ReactionForce: varLabel="ReactForce"; break;
+        case CurveVariable::ReactionTorque: varLabel="ReactTorque"; break;
+        case CurveVariable::ActuationForce: varLabel="ActForce"; break;
+        case CurveVariable::ActuationTorque: varLabel="ActTorque"; break;
+        case CurveVariable::ImposedValue: varLabel="ImposedPos"; break;
+        case CurveVariable::ImposedSpeed: varLabel="ImposedVel"; break;
+        case CurveVariable::ImposedAcc: varLabel="ImposedAcc"; break;
+        default: break;
+        }
         QString compLabel = (m_sourceType == CurveSourceType::Sensor
-            || m_sourceType == CurveSourceType::Controller) ? "" : getComponentLabel();
+            || m_sourceType == CurveSourceType::Controller) ? "" :
+            (m_component==CurveComponent::Magnitude?QStringLiteral("Mag"):getComponentLabel());
         return QString("%1_%2_%3").arg(m_sourceName).arg(varLabel).arg(compLabel);
     }
 
     QString mMotionCurveRequest::getVariableLabel() const {
         if(isNativeChannel())return m_nativeVariableLabel.isEmpty()?m_nativeVariable:m_nativeVariableLabel;
+        const auto key=nameForVariable(m_variable);
+        const auto label=MxMotionUi::kinematicLabel(collectionForSource(m_sourceType),key);
+        if(!label.isEmpty())return label;
         switch (m_variable) {
-        case CurveVariable::Position: return "Position";
-        case CurveVariable::Velocity: return "Velocity";
-        case CurveVariable::Acceleration: return "Acceleration";
-        case CurveVariable::Rotation: return "Rotation";
-        case CurveVariable::AngularVelocity: return "AngularVel";
-        case CurveVariable::AngularAcceleration: return "AngularAcc";
-        case CurveVariable::Displacement: return "Displacement";
-        case CurveVariable::PotentialEnergy: return "Energy";
-        case CurveVariable::KineticEnergy: return "KineticEnergy";
-        case CurveVariable::ReactionForce: return "ReactForce";
-        case CurveVariable::ReactionTorque: return "ReactTorque";
-        case CurveVariable::ActuationForce: return "ActForce";
-        case CurveVariable::ActuationTorque: return "ActTorque";
-        case CurveVariable::ImposedValue: return "ImposedPos";
-        case CurveVariable::ImposedSpeed: return "ImposedVel";
-        case CurveVariable::ImposedAcc: return "ImposedAcc";
+        case CurveVariable::Position: case CurveVariable::Velocity: case CurveVariable::Acceleration:
+        case CurveVariable::Rotation: case CurveVariable::AngularVelocity: case CurveVariable::AngularAcceleration:
+        case CurveVariable::Displacement: return MxMotionUi::resultVariableNames().value(key,key);
+        case CurveVariable::PotentialEnergy: return "势能";
+        case CurveVariable::KineticEnergy: return "动能";
+        case CurveVariable::ReactionForce: return "反力";
+        case CurveVariable::ReactionTorque: return "反力矩";
+        case CurveVariable::ActuationForce: return "驱动力";
+        case CurveVariable::ActuationTorque: return "驱动力矩";
+        case CurveVariable::ImposedValue: return "给定位移";
+        case CurveVariable::ImposedSpeed: return "给定速度";
+        case CurveVariable::ImposedAcc: return "给定加速度";
         case CurveVariable::SensorValue: return "传感器值";
         case CurveVariable::PidTarget: return "目标值";
         case CurveVariable::PidFeedback: return "反馈值";
@@ -110,7 +126,7 @@ namespace MechMotionData {
         case CurveComponent::X: return "X";
         case CurveComponent::Y: return "Y";
         case CurveComponent::Z: return "Z";
-        case CurveComponent::Magnitude: return "Mag";
+        case CurveComponent::Magnitude: return "模值";
         default: return "";
         }
     }

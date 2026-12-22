@@ -1,0 +1,859 @@
+{
+  "formatVersion": 1,
+  "description": "扁平排线随滑台弯曲",
+  "geometryExchange": {
+    "stepFile": "ribbon-slide.step",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "带沉孔底板",
+        "occurrence": "1",
+        "color": [
+          70,
+          82,
+          94
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 157979.62489733,
+        "centroidMm": {
+          "x": 72.0,
+          "y": 0.0,
+          "z": -5.041832390422
+        }
+      },
+      {
+        "partId": 2,
+        "name": "前导轨",
+        "occurrence": "2",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 3200.0,
+        "centroidMm": {
+          "x": 142.0,
+          "y": -15.0,
+          "z": 2.5
+        }
+      },
+      {
+        "partId": 3,
+        "name": "后导轨",
+        "occurrence": "3",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 3200.0,
+        "centroidMm": {
+          "x": 142.0,
+          "y": 15.0,
+          "z": 2.5
+        }
+      },
+      {
+        "partId": 4,
+        "name": "固定座板",
+        "occurrence": "4",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 12936.0,
+        "centroidMm": {
+          "x": -9.744990907487,
+          "y": 0.0,
+          "z": 5.5
+        }
+      },
+      {
+        "partId": 5,
+        "name": "固定前耳板",
+        "occurrence": "5",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2131.56103096,
+        "centroidMm": {
+          "x": -9.744990907487,
+          "y": -15.5,
+          "z": 24.093149172718
+        }
+      },
+      {
+        "partId": 6,
+        "name": "固定后耳板",
+        "occurrence": "6",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2131.56103096,
+        "centroidMm": {
+          "x": -9.744990907487,
+          "y": 15.5,
+          "z": 24.093149172718
+        }
+      },
+      {
+        "partId": 7,
+        "name": "固定压紧螺钉 -10.0",
+        "occurrence": "7",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 61.264324,
+        "centroidMm": {
+          "x": -6.405569245075,
+          "y": -10.0,
+          "z": 37.298812292895
+        }
+      },
+      {
+        "partId": 8,
+        "name": "固定压紧螺钉 10.0",
+        "occurrence": "8",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 61.264324,
+        "centroidMm": {
+          "x": -6.405569245075,
+          "y": 10.0,
+          "z": 37.298812292895
+        }
+      },
+      {
+        "partId": 9,
+        "name": "固定定位轴 -1",
+        "occurrence": "9",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 273.39710068,
+        "centroidMm": {
+          "x": -9.744990907488,
+          "y": -14.2,
+          "z": 32.897534692623
+        }
+      },
+      {
+        "partId": 10,
+        "name": "固定定位轴 1",
+        "occurrence": "10",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 273.39710068,
+        "centroidMm": {
+          "x": -9.744990907487,
+          "y": 14.2,
+          "z": 32.897534692623
+        }
+      },
+      {
+        "partId": 11,
+        "name": "固定夹口",
+        "occurrence": "11",
+        "color": [
+          116,
+          135,
+          151
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 8400.71294828,
+        "centroidMm": {
+          "x": -9.828955781473,
+          "y": 0.0,
+          "z": 32.853570787411
+        }
+      },
+      {
+        "partId": 12,
+        "name": "活动座板",
+        "occurrence": "12",
+        "color": [
+          53,
+          111,
+          161
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 7056.0,
+        "centroidMm": {
+          "x": 153.744990907488,
+          "y": 0.0,
+          "z": 8.0
+        }
+      },
+      {
+        "partId": 13,
+        "name": "活动前耳板",
+        "occurrence": "13",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2131.56103096,
+        "centroidMm": {
+          "x": 153.744990907488,
+          "y": -15.5,
+          "z": 24.093149172718
+        }
+      },
+      {
+        "partId": 14,
+        "name": "活动后耳板",
+        "occurrence": "14",
+        "color": [
+          175,
+          189,
+          200
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2131.56103096,
+        "centroidMm": {
+          "x": 153.744990907488,
+          "y": 15.5,
+          "z": 24.093149172718
+        }
+      },
+      {
+        "partId": 15,
+        "name": "活动压紧螺钉 -10.0",
+        "occurrence": "15",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 61.264324,
+        "centroidMm": {
+          "x": 150.405569245075,
+          "y": -10.0,
+          "z": 37.298812292895
+        }
+      },
+      {
+        "partId": 16,
+        "name": "活动压紧螺钉 10.0",
+        "occurrence": "16",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 61.264324,
+        "centroidMm": {
+          "x": 150.405569245075,
+          "y": 10.0,
+          "z": 37.298812292895
+        }
+      },
+      {
+        "partId": 17,
+        "name": "活动定位轴 -1",
+        "occurrence": "17",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 273.39710068,
+        "centroidMm": {
+          "x": 153.744990907488,
+          "y": -14.2,
+          "z": 32.897534692623
+        }
+      },
+      {
+        "partId": 18,
+        "name": "活动定位轴 1",
+        "occurrence": "18",
+        "color": [
+          191,
+          135,
+          68
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 273.39710068,
+        "centroidMm": {
+          "x": 153.744990907488,
+          "y": 14.2,
+          "z": 32.897534692623
+        }
+      },
+      {
+        "partId": 19,
+        "name": "活动夹口",
+        "occurrence": "19",
+        "color": [
+          49,
+          136,
+          138
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 8400.71294828,
+        "centroidMm": {
+          "x": 153.828955781473,
+          "y": -0.0,
+          "z": 32.853570787411
+        }
+      }
+    ],
+    "instanceOrder": "step",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "joints": [
+      {
+        "id": 0,
+        "name": "滑台进给",
+        "enabled": true,
+        "jointType": "Translational",
+        "actionBodyId": 1,
+        "baseBodyId": 0,
+        "origin": {
+          "x": 154,
+          "y": 0,
+          "z": 8
+        },
+        "axis": {
+          "x": 1,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "滑台进给位移",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "step(t,0.03[s],0[mm],0.20[s],-8[mm])"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "扁平排线随滑台弯曲",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "endTime": 0.24,
+        "stepSize": 0.001,
+        "linearizedSubsteps": 1,
+        "integratorMaxIters": 50,
+        "integratorTol": 1e-07,
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "solverType": "SPARSE_QR",
+        "usePreset": false
+      }
+    ],
+    "flexibleCables": [
+      {
+        "id": 0,
+        "name": "扁平排线",
+        "enabled": true,
+        "formulation": "CorotationalBeam",
+        "bodyIId": 0,
+        "bodyJId": 1,
+        "localI": {
+          "x": 0,
+          "y": 0,
+          "z": 38
+        },
+        "localJ": {
+          "x": 144,
+          "y": 0,
+          "z": 38
+        },
+        "endConditionI": "Clamped",
+        "endConditionJ": "Clamped",
+        "routeMode": "Arch",
+        "archHeight": 24,
+        "archDirection": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "sectionMode": "Rectangular",
+        "widthY": 16.0,
+        "thicknessZ": 1.6,
+        "sectionYDirection": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        },
+        "youngModulus": 1200.0,
+        "density": 1500.0,
+        "poissonRatio": 0.32,
+        "elementCount": 24,
+        "discretizationMode": "CurvatureAdaptive",
+        "stressFreeState": "Assembled",
+        "preloadForce": 0.0,
+        "restLengthScale": 1.0,
+        "minimumBendRadius": 76.0,
+        "rayleighBeta": 0.0015,
+        "rayleighAlpha": 0.0
+      }
+    ],
+    "bodies": [
+      {
+        "id": 0,
+        "name": "底板与固定压板",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 0.5147517134436348,
+        "centerOfMass": {
+          "x": 63.084819762381,
+          "y": -0.0,
+          "z": -1.616034352997
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          225.13506737633344,
+          2538.3061959836054,
+          2664.995819893393,
+          -2.7976007081074587e-14,
+          108.55941132194252,
+          1.6026465717552885e-14
+        ],
+        "geoEntityIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11
+        ]
+      },
+      {
+        "id": 1,
+        "name": "活动压板与滑座",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.05505072622083732,
+        "centerOfMass": {
+          "x": 153.759517744973,
+          "y": -0.0,
+          "z": 22.448784334024
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          15.211698550890317,
+          10.5079813287821,
+          9.339371756232154,
+          -4.610487958157755e-15,
+          0.1173985274304673,
+          -4.751836119585702e-16
+        ],
+        "geoEntityIds": [
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19
+        ]
+      }
+    ]
+  }
+}

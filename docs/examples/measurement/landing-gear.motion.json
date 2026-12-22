@@ -1,0 +1,3979 @@
+{
+  "formatVersion": 1,
+  "entityIdWatermarks": {},
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "起落架舱框",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": 400.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "mass": 118,
+        "inertia": [
+          6600000.0,
+          19000000.0,
+          22000000.0,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 1,
+        "name": "收上锁销",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 120.0,
+          "y": 97.0,
+          "z": 0.0
+        },
+        "mass": 1.2,
+        "inertia": [
+          2610,
+          116,
+          2610,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 2,
+        "name": "左舱门",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 452.0,
+          "y": -126.0,
+          "z": -241.0
+        },
+        "mass": 9.2,
+        "inertia": [
+          47936,
+          1080300,
+          1123400,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 3,
+        "name": "右舱门",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 452.0,
+          "y": 126.0,
+          "z": -241.0
+        },
+        "mass": 9.2,
+        "inertia": [
+          47936,
+          1080300,
+          1123400,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 4,
+        "name": "主支柱和双轮",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 502.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "mass": 84.0,
+        "inertia": [
+          1272000,
+          7992000,
+          8240000,
+          0,
+          0,
+          0
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      }
+    ],
+    "joints": [
+      {
+        "id": 0,
+        "name": "锁销导向",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 1,
+        "jointType": "Translational",
+        "origin": {
+          "x": 120.0,
+          "y": 97.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 1,
+        "name": "左舱门铰链",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 2,
+        "jointType": "Revolute",
+        "origin": {
+          "x": 0.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "右舱门铰链",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 3,
+        "jointType": "Revolute",
+        "origin": {
+          "x": 0.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "axis": {
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0
+        }
+      },
+      {
+        "id": 3,
+        "name": "主支柱耳轴",
+        "enabled": true,
+        "baseBodyId": 0,
+        "actionBodyId": 4,
+        "jointType": "Revolute",
+        "origin": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "axis": {
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "开锁行程",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "controlMode": "Position",
+        "motionType": "Translation",
+        "expression": "0"
+      },
+      {
+        "id": 1,
+        "name": "左门转角",
+        "enabled": true,
+        "targetJointId": 1,
+        "targetType": "Joint",
+        "controlMode": "Position",
+        "motionType": "Rotation",
+        "expression": "0"
+      },
+      {
+        "id": 2,
+        "name": "右门转角",
+        "enabled": true,
+        "targetJointId": 2,
+        "targetType": "Joint",
+        "controlMode": "Position",
+        "motionType": "Rotation",
+        "expression": "0"
+      },
+      {
+        "id": 3,
+        "name": "收放转角",
+        "enabled": true,
+        "targetJointId": 3,
+        "targetType": "Joint",
+        "controlMode": "Position",
+        "motionType": "Rotation",
+        "expression": "0"
+      }
+    ],
+    "sensors": [
+      {
+        "id": 7,
+        "name": "轮轴高度",
+        "enabled": true,
+        "sensorType": "Distance",
+        "variable": "DeltaPosition",
+        "componentMode": "Z",
+        "pointA": {
+          "bodyId": 0,
+          "localPos": {
+            "x": -400.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        },
+        "pointB": {
+          "bodyId": 4,
+          "localPos": {
+            "x": 298.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        }
+      },
+      {
+        "id": 8,
+        "name": "锁销位移",
+        "enabled": true,
+        "sensorType": "Distance",
+        "variable": "DeltaPosition",
+        "componentMode": "Y",
+        "pointA": {
+          "bodyId": 0,
+          "localPos": {
+            "x": -280.0,
+            "y": 97.0,
+            "z": 0.0
+          }
+        },
+        "pointB": {
+          "bodyId": 1,
+          "localPos": {
+            "x": 0.0,
+            "y": 0.0,
+            "z": 0.0
+          }
+        }
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "收放循环",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": -9810.0
+        },
+        "endTime": 4.1,
+        "stepSize": 0.01,
+        "eventSampleStep": 0.005,
+        "presetMode": "AUTO",
+        "usePreset": true,
+        "sequenceEnabled": true,
+        "actionSequence": [
+          {
+            "id": 1,
+            "name": "解除收上锁",
+            "driveId": 0,
+            "duration": 0.2,
+            "target": 65,
+            "relative": false,
+            "trigger": "Time",
+            "start": 0.05,
+            "timeBase": "Global",
+            "afterId": -1,
+            "afterIds": [],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.1,
+            "settleTime": 0.01,
+            "reachTimeout": 0.18
+          },
+          {
+            "id": 2,
+            "name": "开启左门",
+            "driveId": 1,
+            "duration": 0.42,
+            "target": -92.0,
+            "relative": false,
+            "trigger": "After",
+            "start": 0.0,
+            "timeBase": "Local",
+            "afterId": 1,
+            "afterIds": [
+              1
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.05,
+            "settleTime": 0.01,
+            "reachTimeout": 0.18
+          },
+          {
+            "id": 3,
+            "name": "开启右门",
+            "driveId": 2,
+            "duration": 0.42,
+            "target": 92.0,
+            "relative": false,
+            "trigger": "After",
+            "start": 0.3,
+            "timeBase": "Global",
+            "afterId": 1,
+            "afterIds": [
+              1
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.05,
+            "settleTime": 0.01,
+            "reachTimeout": 0.18
+          },
+          {
+            "id": 4,
+            "name": "放下支柱",
+            "driveId": 3,
+            "duration": 0.98,
+            "target": 90.0,
+            "relative": false,
+            "trigger": "After",
+            "start": 0.02,
+            "timeBase": "Local",
+            "afterId": 2,
+            "afterIds": [
+              2,
+              3
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.05,
+            "settleTime": 0.02,
+            "reachTimeout": 0.18
+          },
+          {
+            "id": 5,
+            "name": "收回支柱",
+            "driveId": 3,
+            "duration": 0.98,
+            "target": 0.0,
+            "relative": false,
+            "trigger": "Formula",
+            "start": 0.0,
+            "timeBase": "Local",
+            "afterId": 4,
+            "afterIds": [
+              4
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.05,
+            "settleTime": 0.02,
+            "reachTimeout": 0.18,
+            "condition": "tau",
+            "threshold": 0.45,
+            "conditionUnit": "s",
+            "timeout": 0.6,
+            "dwell": 0.0,
+            "hysteresis": 0.0
+          },
+          {
+            "id": 6,
+            "name": "关闭左门",
+            "driveId": 1,
+            "duration": 0.42,
+            "target": 0.0,
+            "relative": false,
+            "trigger": "After",
+            "start": 0.02,
+            "timeBase": "Local",
+            "afterId": 5,
+            "afterIds": [
+              5
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.05,
+            "settleTime": 0.01,
+            "reachTimeout": 0.18
+          },
+          {
+            "id": 7,
+            "name": "关闭右门",
+            "driveId": 2,
+            "duration": 0.42,
+            "target": 0.0,
+            "relative": false,
+            "trigger": "After",
+            "start": 0.02,
+            "timeBase": "Local",
+            "afterId": 5,
+            "afterIds": [
+              5
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.05,
+            "settleTime": 0.01,
+            "reachTimeout": 0.18
+          },
+          {
+            "id": 8,
+            "name": "收上锁定",
+            "driveId": 0,
+            "duration": 0.2,
+            "target": 0.0,
+            "relative": false,
+            "trigger": "After",
+            "start": 0.03,
+            "timeBase": "Local",
+            "afterId": 6,
+            "afterIds": [
+              6,
+              7
+            ],
+            "join": "All",
+            "profile": "Quintic",
+            "finishMode": "Reached",
+            "endTolerance": 0.1,
+            "settleTime": 0.01,
+            "reachTimeout": 0.18
+          }
+        ],
+        "nextActionId": 9
+      }
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "landing-gear.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "左纵梁",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 6305292.179737,
+        "centroidMm": {
+          "x": 426.549194662946,
+          "y": -264.0,
+          "z": -20.606282843504
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "左缘条",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 509760.0,
+        "centroidMm": {
+          "x": 457.0,
+          "y": -264.0,
+          "z": -238.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "左缘条",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 509760.0,
+        "centroidMm": {
+          "x": 457.0,
+          "y": -264.0,
+          "z": 198.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "左主轴座",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 566337.169609,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -235.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "左主轴端盖",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 100769.725957,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -278.5,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "左轴盖螺栓 1",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 42.0,
+          "y": -287.5,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "左轴盖螺栓 2",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 21.0,
+          "y": -287.5,
+          "z": -36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "左轴盖螺栓 3",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": -21.0,
+          "y": -287.5,
+          "z": -36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "左轴盖螺栓 4",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": -42.0,
+          "y": -287.5,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "左轴盖螺栓 5",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": -21.0,
+          "y": -287.5,
+          "z": 36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "左轴盖螺栓 6",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 21.0,
+          "y": -287.5,
+          "z": 36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 12,
+        "occurrence": "12",
+        "name": "左舱门蒙皮",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 2180352.0,
+        "centroidMm": {
+          "x": 457.0,
+          "y": -119.0,
+          "z": -252.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 13,
+        "occurrence": "13",
+        "name": "左门加强肋 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": -98.0,
+          "y": -120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 14,
+        "occurrence": "14",
+        "name": "左门加强肋 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 162.0,
+          "y": -120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 15,
+        "occurrence": "15",
+        "name": "左门加强肋 3",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 445.0,
+          "y": -120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 16,
+        "occurrence": "16",
+        "name": "左门加强肋 4",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 735.0,
+          "y": -120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 17,
+        "occurrence": "17",
+        "name": "左门加强肋 5",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 1004.0,
+          "y": -120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 18,
+        "occurrence": "18",
+        "name": "左门铰链 1",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 53971.367983,
+        "centroidMm": {
+          "x": -56.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 19,
+        "occurrence": "19",
+        "name": "左铰链轴 1",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 20627.697363,
+        "centroidMm": {
+          "x": -56.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 20,
+        "occurrence": "20",
+        "name": "左门铰链 2",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 53971.367983,
+        "centroidMm": {
+          "x": 391.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 21,
+        "occurrence": "21",
+        "name": "左铰链轴 2",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 20627.697363,
+        "centroidMm": {
+          "x": 391.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 22,
+        "occurrence": "22",
+        "name": "左门铰链 3",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 53971.367983,
+        "centroidMm": {
+          "x": 947.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 23,
+        "occurrence": "23",
+        "name": "左铰链轴 3",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 20627.697363,
+        "centroidMm": {
+          "x": 947.0,
+          "y": -246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 24,
+        "occurrence": "24",
+        "name": "右纵梁",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 6305292.179737,
+        "centroidMm": {
+          "x": 426.549194662946,
+          "y": 264.0,
+          "z": -20.606282843504
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 25,
+        "occurrence": "25",
+        "name": "右缘条",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 509760.0,
+        "centroidMm": {
+          "x": 457.0,
+          "y": 264.0,
+          "z": -238.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 26,
+        "occurrence": "26",
+        "name": "右缘条",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 509760.0,
+        "centroidMm": {
+          "x": 457.0,
+          "y": 264.0,
+          "z": 198.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 27,
+        "occurrence": "27",
+        "name": "右主轴座",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 566337.169609,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 235.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 28,
+        "occurrence": "28",
+        "name": "右主轴端盖",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 100769.725957,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 278.5,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 29,
+        "occurrence": "29",
+        "name": "右轴盖螺栓 1",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 42.0,
+          "y": 287.5,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 30,
+        "occurrence": "30",
+        "name": "右轴盖螺栓 2",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 21.0,
+          "y": 287.5,
+          "z": -36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 31,
+        "occurrence": "31",
+        "name": "右轴盖螺栓 3",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": -21.0,
+          "y": 287.5,
+          "z": -36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 32,
+        "occurrence": "32",
+        "name": "右轴盖螺栓 4",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": -42.0,
+          "y": 287.5,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 33,
+        "occurrence": "33",
+        "name": "右轴盖螺栓 5",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": -21.0,
+          "y": 287.5,
+          "z": 36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 34,
+        "occurrence": "34",
+        "name": "右轴盖螺栓 6",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 654.715205,
+        "centroidMm": {
+          "x": 21.0,
+          "y": 287.5,
+          "z": 36.373066958946
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 35,
+        "occurrence": "35",
+        "name": "右舱门蒙皮",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 2180352.0,
+        "centroidMm": {
+          "x": 457.0,
+          "y": 119.0,
+          "z": -252.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 36,
+        "occurrence": "36",
+        "name": "右门加强肋 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": -98.0,
+          "y": 120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 37,
+        "occurrence": "37",
+        "name": "右门加强肋 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 162.0,
+          "y": 120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 38,
+        "occurrence": "38",
+        "name": "右门加强肋 3",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 445.0,
+          "y": 120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 39,
+        "occurrence": "39",
+        "name": "右门加强肋 4",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 735.0,
+          "y": 120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 40,
+        "occurrence": "40",
+        "name": "右门加强肋 5",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 54810.0,
+        "centroidMm": {
+          "x": 1004.0,
+          "y": 120.5,
+          "z": -240.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 41,
+        "occurrence": "41",
+        "name": "右门铰链 1",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 53971.367983,
+        "centroidMm": {
+          "x": -56.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 42,
+        "occurrence": "42",
+        "name": "右铰链轴 1",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 20627.697363,
+        "centroidMm": {
+          "x": -56.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 43,
+        "occurrence": "43",
+        "name": "右门铰链 2",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 53971.367983,
+        "centroidMm": {
+          "x": 391.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 44,
+        "occurrence": "44",
+        "name": "右铰链轴 2",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 20627.697363,
+        "centroidMm": {
+          "x": 391.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 45,
+        "occurrence": "45",
+        "name": "右门铰链 3",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 53971.367983,
+        "centroidMm": {
+          "x": 947.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 46,
+        "occurrence": "46",
+        "name": "右铰链轴 3",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 20627.697363,
+        "centroidMm": {
+          "x": 947.0,
+          "y": 246.0,
+          "z": -244.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 47,
+        "occurrence": "47",
+        "name": "前舱框",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 3117260.901267,
+        "centroidMm": {
+          "x": -141.5,
+          "y": 0.0,
+          "z": -19.341830452295
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 48,
+        "occurrence": "48",
+        "name": "后舱框",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 3117260.901267,
+        "centroidMm": {
+          "x": 1055.5,
+          "y": 0.0,
+          "z": -19.341830452295
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 49,
+        "occurrence": "49",
+        "name": "主支柱上接头",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 4271348.051753,
+        "centroidMm": {
+          "x": 40.931906984396,
+          "y": 3.1227571e-05,
+          "z": -3.2555486e-05
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 50,
+        "occurrence": "50",
+        "name": "耳轴",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 1756477.018993,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 51,
+        "occurrence": "51",
+        "name": "收上锁导套",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 397107.238847,
+        "centroidMm": {
+          "x": 120.0,
+          "y": 165.5,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 52,
+        "occurrence": "52",
+        "name": "收上锁舌",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 103059.947001,
+        "centroidMm": {
+          "x": 120.0,
+          "y": 97.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 53,
+        "occurrence": "53",
+        "name": "缓冲外筒",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 2821740.822343,
+        "centroidMm": {
+          "x": 341.5,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 54,
+        "occurrence": "54",
+        "name": "镀铬活塞杆",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 1291822.899156,
+        "centroidMm": {
+          "x": 603.5,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 55,
+        "occurrence": "55",
+        "name": "轮叉",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 1158681.755801,
+        "centroidMm": {
+          "x": 790.078863527079,
+          "y": 6.7227076e-05,
+          "z": -2.0877234e-05
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 56,
+        "occurrence": "56",
+        "name": "轮轴",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 393069.03565,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 57,
+        "occurrence": "57",
+        "name": "缓冲器卡箍 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 74795.037897,
+        "centroidMm": {
+          "x": 224.0,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 58,
+        "occurrence": "58",
+        "name": "缓冲器卡箍 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 49863.358598,
+        "centroidMm": {
+          "x": 428.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 59,
+        "occurrence": "59",
+        "name": "缓冲器卡箍 3",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 110637.468481,
+        "centroidMm": {
+          "x": 464.5,
+          "y": 0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 60,
+        "occurrence": "60",
+        "name": "缓冲器卡箍 4",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 140567.421692,
+        "centroidMm": {
+          "x": 715.0,
+          "y": -0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 61,
+        "occurrence": "61",
+        "name": "防扭臂 1",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 86565.582323,
+        "centroidMm": {
+          "x": 491.5,
+          "y": 0.0,
+          "z": 111.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 62,
+        "occurrence": "62",
+        "name": "防扭臂 2",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 105703.406247,
+        "centroidMm": {
+          "x": 626.5,
+          "y": -0.0,
+          "z": 102.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 63,
+        "occurrence": "63",
+        "name": "防扭销轴 1",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 5233.893361,
+        "centroidMm": {
+          "x": 433.0,
+          "y": 0.0,
+          "z": 70.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 64,
+        "occurrence": "64",
+        "name": "防扭销轴 2",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 5233.893361,
+        "centroidMm": {
+          "x": 550.0,
+          "y": 0.0,
+          "z": 152.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 65,
+        "occurrence": "65",
+        "name": "防扭销轴 3",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 5233.893361,
+        "centroidMm": {
+          "x": 703.0,
+          "y": 0.0,
+          "z": 53.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 66,
+        "occurrence": "66",
+        "name": "左轮 充气胎",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "volumeMm3": 9342363.988877,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -131.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 67,
+        "occurrence": "67",
+        "name": "左轮 轮辋",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 477738.228841,
+        "centroidMm": {
+          "x": 799.999999999999,
+          "y": -131.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 68,
+        "occurrence": "68",
+        "name": "左轮 外轮缘",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 35671.000414,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -184.253,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 69,
+        "occurrence": "69",
+        "name": "左轮 外胎侧保护筋",
+        "color": [
+          71,
+          76,
+          80
+        ],
+        "volumeMm3": 8417.380175,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -192.915,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 70,
+        "occurrence": "70",
+        "name": "左轮 内轮缘",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 35671.000414,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -77.747,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 71,
+        "occurrence": "71",
+        "name": "左轮 内胎侧保护筋",
+        "color": [
+          71,
+          76,
+          80
+        ],
+        "volumeMm3": 8417.380175,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -69.085,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 72,
+        "occurrence": "72",
+        "name": "左轮 轮心辐板",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 235580.052882,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -157.84,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 73,
+        "occurrence": "73",
+        "name": "左轮 轴承座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 254855.632423,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -134.05,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 74,
+        "occurrence": "74",
+        "name": "左轮 外压盖",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 7850.725229,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -176.75,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 75,
+        "occurrence": "75",
+        "name": "左轮 制动盘",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 154863.381377,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -122.0025,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 76,
+        "occurrence": "76",
+        "name": "左轮 摩擦环",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 19478.158217,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -126.425,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 77,
+        "occurrence": "77",
+        "name": "左轮 轮毂螺母 1",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -177.055,
+          "z": 31.98
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 78,
+        "occurrence": "78",
+        "name": "左轮 轮毂螺母 2",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 827.695492413026,
+          "y": -177.055,
+          "z": 15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 79,
+        "occurrence": "79",
+        "name": "左轮 轮毂螺母 3",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 827.695492413026,
+          "y": -177.055,
+          "z": -15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 80,
+        "occurrence": "80",
+        "name": "左轮 轮毂螺母 4",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 800.0,
+          "y": -177.055,
+          "z": -31.98
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 81,
+        "occurrence": "81",
+        "name": "左轮 轮毂螺母 5",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 772.304507586974,
+          "y": -177.055,
+          "z": -15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 82,
+        "occurrence": "82",
+        "name": "左轮 轮毂螺母 6",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 772.304507586974,
+          "y": -177.055,
+          "z": 15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 83,
+        "occurrence": "83",
+        "name": "右轮 充气胎",
+        "color": [
+          56,
+          62,
+          68
+        ],
+        "volumeMm3": 9342363.988877,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 131.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 84,
+        "occurrence": "84",
+        "name": "右轮 轮辋",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 477738.228841,
+        "centroidMm": {
+          "x": 799.999999999999,
+          "y": 131.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 85,
+        "occurrence": "85",
+        "name": "右轮 外轮缘",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 35671.000414,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 77.747,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 86,
+        "occurrence": "86",
+        "name": "右轮 外胎侧保护筋",
+        "color": [
+          71,
+          76,
+          80
+        ],
+        "volumeMm3": 8417.380175,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 69.085,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 87,
+        "occurrence": "87",
+        "name": "右轮 内轮缘",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 35671.000414,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 184.253,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 88,
+        "occurrence": "88",
+        "name": "右轮 内胎侧保护筋",
+        "color": [
+          71,
+          76,
+          80
+        ],
+        "volumeMm3": 8417.380175,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 192.915,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 89,
+        "occurrence": "89",
+        "name": "右轮 轮心辐板",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 235580.052882,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 104.16,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 90,
+        "occurrence": "90",
+        "name": "右轮 轴承座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 254855.632423,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 127.95,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 91,
+        "occurrence": "91",
+        "name": "右轮 外压盖",
+        "color": [
+          224,
+          230,
+          231
+        ],
+        "volumeMm3": 7850.725229,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 85.25,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 92,
+        "occurrence": "92",
+        "name": "右轮 制动盘",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 154863.381377,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 139.9975,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 93,
+        "occurrence": "93",
+        "name": "右轮 摩擦环",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 19478.158217,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 135.575,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 94,
+        "occurrence": "94",
+        "name": "右轮 轮毂螺母 1",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 84.945,
+          "z": 31.98
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 95,
+        "occurrence": "95",
+        "name": "右轮 轮毂螺母 2",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 827.695492413026,
+          "y": 84.945,
+          "z": 15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 96,
+        "occurrence": "96",
+        "name": "右轮 轮毂螺母 3",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 827.695492413026,
+          "y": 84.945,
+          "z": -15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 97,
+        "occurrence": "97",
+        "name": "右轮 轮毂螺母 4",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 800.0,
+          "y": 84.945,
+          "z": -31.98
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 98,
+        "occurrence": "98",
+        "name": "右轮 轮毂螺母 5",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 772.304507586974,
+          "y": 84.945,
+          "z": -15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 99,
+        "occurrence": "99",
+        "name": "右轮 轮毂螺母 6",
+        "color": [
+          211,
+          218,
+          220
+        ],
+        "volumeMm3": 186.031965,
+        "centroidMm": {
+          "x": 772.304507586974,
+          "y": 84.945,
+          "z": 15.99
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          19,
+          21,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          42,
+          44,
+          46,
+          47,
+          48,
+          51
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          20,
+          22
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          43,
+          45
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          49,
+          50,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          87,
+          88,
+          89,
+          90,
+          91,
+          92,
+          93,
+          94,
+          95,
+          96,
+          97,
+          98,
+          99
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          52
+        ]
+      }
+    ]
+  }
+}

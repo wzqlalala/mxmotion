@@ -19,7 +19,9 @@ namespace MechMotionData {
         JointReaction,          ///< 关节反力传感器
         DriveActuation,         ///< 驱动输出传感器
         Distance,               ///< 距离传感器
-        Angle                   ///< 角度传感器
+        Angle,                  ///< 角度传感器
+        Expression,             ///< 自定义测量
+        Output                  ///< 元件输出
     };
 
     /**

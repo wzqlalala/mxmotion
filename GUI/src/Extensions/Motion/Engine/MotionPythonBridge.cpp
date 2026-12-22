@@ -947,9 +947,11 @@ namespace MxMotionExt
             }
             const bool prevSilent = qApp->property("mxmotion_silent_ui").toBool();
             qApp->setProperty("mxmotion_silent_ui", true);
-            MotionPanelHub::instance()->importMotionJsonInteractive(absPath);
+            const QString issue = MotionPanelHub::instance()->importMotionJsonSync(absPath);
             pumpEventsMs(150);
             qApp->setProperty("mxmotion_silent_ui", prevSilent);
+            if (!issue.isEmpty())
+                return makeErr(issue);
 
             auto* md = activeModelData();
             if (!md)

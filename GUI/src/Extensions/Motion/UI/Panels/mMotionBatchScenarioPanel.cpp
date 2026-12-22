@@ -206,6 +206,7 @@ namespace MechMainWindow
         foldQueue->addRow(topRowHost);
 
         m_tblScenarios = new QTableWidget(0, 4, foldQueue);
+        m_tblScenarios->setToolTip(QStringLiteral("勾选多个工况后可批量求解并同屏对比。"));
         styleBatchTable(m_tblScenarios, 138, 195);
         m_tblScenarios->setHorizontalHeaderLabels({
             QStringLiteral("工况方案"),
@@ -232,7 +233,7 @@ namespace MechMainWindow
         m_barBatch->setVisible(false);
         foldQueue->addRow(m_barBatch);
 
-        m_lblBatchStatus = new QLabel(QStringLiteral("勾选多个方案后可一键批处理求解并同屏对比"), foldQueue);
+        m_lblBatchStatus = new QLabel(QStringLiteral("就绪"), foldQueue);
         m_lblBatchStatus->setMinimumWidth(44);
         m_lblBatchStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_lblBatchStatus->setStyleSheet(QStringLiteral("color: %1;").arg(UiPalette::mutedHex()));

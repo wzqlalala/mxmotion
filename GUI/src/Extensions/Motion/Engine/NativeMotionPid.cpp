@@ -1,3 +1,8 @@
+#include "NativeMeasurements.h"
+#include "NativeMeasurementSignals.h"
+#include "NativePhysicalInput.h"
+#include "NativeEvaluationError.h"
+#include "motion/functions/Function_Expr.h"
 #include "NativeMotionRuntime.h"
 
 #include "motion/physics/LinkMotorLinear.h"
@@ -18,48 +23,58 @@ std::pair<double,double> targetAt(const NativePidRuntime& rt,double t)
     if(rt.trajectory.isEmpty())return {rt.definition.value("targetValue").toDouble(),0};
     const auto& o=rt.trajectory;
     if(o.value("inputType").toString()=="CustomCurve"){
+        // 时间序列已在初始化时检查，按原表二分定位，避免长轨迹每一步重扫。
         const auto points=o.value("curvePoints").toArray();
-        if(points.isEmpty())throw std::runtime_error("PID 自定义目标轨迹没有采样点。");
-        const auto point=[](const QJsonValue& p){const auto a=p.toArray();if(a.size()!=2)throw std::runtime_error("PID 轨迹点应为 [time,value]。");return std::pair<double,double>{a[0].toDouble(),a[1].toDouble()};};
-        auto previous=point(points[0]);if(t<=previous.first)return {previous.second,0};
-        for(int i=1;i<points.size();++i){const auto next=point(points[i]);if(next.first<=previous.first)throw std::runtime_error("PID 自定义轨迹时间不严格递增。");
-            if(t<next.first){const double rate=(next.second-previous.second)/(next.first-previous.first);return {previous.second+(t-previous.first)*rate,rate};}previous=next;}
-        return {previous.second,0};
+        const auto time=[&](int i) {return points.at(i).toArray().at(0).toDouble();};
+        const auto value=[&](int i) {return points.at(i).toArray().at(1).toDouble()*rt.targetScale;};
+        int lo=0,hi=points.size()-1;
+        if(hi<1) throw std::runtime_error("PID 自定义目标轨迹至少需要两个采样点。");
+        if(t<=time(lo)) return {value(lo),0.};
+        if(t>=time(hi)) return {value(hi),0.};
+        while(hi-lo>1) {
+            const int mid=lo+(hi-lo)/2;
+            if(t<time(mid)) hi=mid;
+            else lo=mid;
+        }
+        const double rate=(value(hi)-value(lo))/(time(hi)-time(lo));
+        return {value(lo)+(t-time(lo))*rate,rate};
     }
     const double first=o.value("timeStart").toDouble(),last=o.value("timeEnd").toDouble(1);
     if(!std::isfinite(first)||!std::isfinite(last)||last<first)throw std::runtime_error("PID 轨迹时间窗无效。");
     const double x=std::clamp(t,first,last);double value=0,rate=0,power=1;
+    if(rt.targetFunction) {
+        // 直接对目标函数求值。在窗口外保持端值，前馈斜率只在窗口内计算。
+        const auto eval=[&](double at) {
+            try {
+                const auto y=rt.targetFunction->Get_y(at)*rt.targetScale;
+                if(!std::isfinite(y)) throw std::domain_error("目标值无效。");
+                return y;
+            } catch(const NativeEvaluationError&) {throw;}
+              catch(const std::bad_alloc&) {throw;}
+              catch(const std::exception&) {
+                throw NativeEvaluationError("controlInputs",o.value("id").toInt(-1),
+                    QString("%1 在 %2 s 无法求值，请检查函数定义域。").arg(o.value("name").toString()).arg(at,0,'g',12));
+            }
+        };
+        value=eval(x);
+        if(!rt.effort && t>first && t<last) {
+            const double h=std::min(1.e-5*std::max(1.,std::abs(t)),.25*(last-first));
+            const double a=std::max(t-h,first),b=std::min(t+h,last);
+            if(b>a) rate=(eval(b)-eval(a))/(b-a);
+        }
+        return {value,rate};
+    }
     const auto coefficients=o.value("polyCoeffs").toArray();
     for(int i=0;i<coefficients.size();++i){const double c=coefficients[i].toDouble();value+=c*power;if(i>0)rate+=i*c*std::pow(x,i-1);power*=x;}
     if(t<=first||t>=last)rate=0;return {value,rate};
 }
 
-std::map<int,motion::state_kinematic> bodyStates(NativeMotionSystem& system)
-{
-    std::map<int,motion::state_kinematic> out;
-    for(const auto& definition:system.parts_map){
-        if(definition.first=="ground")continue;
-        const auto found=system.nativeBodies.find(std::stoi(definition.first));
-        if(found==system.nativeBodies.end())throw std::runtime_error("PID 传感器的运动体未找到。");
-        const auto body=found->second;
-        motion::state_kinematic s{};
-        const auto set=[](motion::MotionVec3& target,const motion::MotionVector<>& v){target={v.x(),v.y(),v.z()};};
-        set(s.pos,body->GetPos());set(s.vel,body->GetPos_dt());set(s.acc,body->GetPos_dtdt());
-        s.rpos=body->GetRot();set(s.rvel,body->GetWvel_par());set(s.racc,body->GetWacc_par());out.emplace(std::stoi(definition.first),s);
-    }
-    return out;
-}
-
-double feedback(NativePidRuntime& rt,NativeMotionSystem& system)
+double feedback(NativePidRuntime& rt,NativeMotionSystem& system,double t)
 {
     double value=0;
     if(!rt.sensor.isEmpty()){
-        const auto sample=evaluateNativeSensor(rt.sensor,bodyStates(system));
-        const auto component=rt.sensor.value("componentMode").toString("Magnitude");
-        if(sample.size()==1)value=sample.front();
-        else if(component=="X")value=sample[0];else if(component=="Y")value=sample[1];else if(component=="Z")value=sample[2];
-        else value=std::hypot(sample[0],sample[1],sample[2]);
-        if(rt.sensor.value("sensorType").toString()=="Angle"){
+        value=rt.sensorValue(t);
+        if(rt.sensor.value("sensorType").toString()=="Angle" && rt.sensor.value("variable")!="SwingAngle"){
             if(rt.hasAngle)value+=360*std::floor((rt.unwrappedAngle-value)/360+.5);
             rt.unwrappedAngle=value;rt.hasAngle=true;
             if(!rt.effort)if(const auto motor=std::dynamic_pointer_cast<motion::MotionLinkMotorRotation>(rt.motor))motor->SetMotorRot(value*.017453292519943295*rt.definition.value("feedbackSign").toDouble(1));
@@ -77,7 +92,7 @@ double feedback(NativePidRuntime& rt,NativeMotionSystem& system)
 void update(NativePidRuntime& rt,NativeMotionSystem& system,double t)
 {
     if(rt.hasSample&&t<=rt.lastTime)return;
-    const auto target=targetAt(rt,t);const double fb=feedback(rt,system);
+    const auto target=targetAt(rt,t);const double fb=feedback(rt,system,t);
     if(rt.effort){
         // Effort servos work in user engineering units. The plant remains
         // dynamic: this applies F/T, never a hidden velocity prescription.
@@ -104,9 +119,7 @@ void update(NativePidRuntime& rt,NativeMotionSystem& system,double t)
         rt.history.push_back({t,target.first,fb,error,applied});
         return;
     }
-    const auto variable=rt.sensor.value("variable").toString();
-    const bool angular=!rt.sensor.isEmpty()&&(rt.sensor.value("sensorType").toString()=="Angle"||variable=="Rotation"||variable=="AngularVelocity"||variable=="AngularAcceleration");
-    const double scale=angular?.017453292519943295:1;
+    const double scale=rt.feedbackScale;
     const double error=(target.first-fb)*scale;
     const double dt=rt.hasSample?t-rt.lastTime:0;
     const double kp=rt.definition.value("kp").toDouble(1),ki=rt.definition.value("ki").toDouble(),kd=rt.definition.value("kd").toDouble();
@@ -152,25 +165,41 @@ void NativeMotionSystem::configureControllers(const NativeMotionInput& input)
         if(trajectory>=0){rt.trajectory=input.document.entity("controlInputs",trajectory);if(rt.trajectory.isEmpty())throw std::runtime_error("PID 目标控制输入不存在。");}
         if(o.value("feedbackSource").toString()=="Sensor"){
             rt.sensor=input.document.entity("sensors",o.value("feedbackSensorId").toInt(-1));
-            if(rt.sensor.isEmpty()||!rt.sensor.value("enabled").toBool(true))throw std::runtime_error("PID 反馈传感器不存在或未启用。");
-            const auto type=rt.sensor.value("sensorType").toString();
-            if(type=="JointReaction"||type=="DriveActuation")throw std::runtime_error("原 PID 控制线程只支持体、距离和角度传感器反馈；反力反馈尚无步内采样接口。");
-            if(type!="Distance"&&type!="Angle"&&rt.sensor.value("componentMode").toString()=="All")
-                throw std::runtime_error("PID 反馈需要标量，请明确选择 X/Y/Z 或模长，不能使用全部分量。");
+            const auto error=feedbackIssue(input.document,rt.sensor);
+            if(!error.isEmpty()) throw std::invalid_argument(error.toStdString());
+            rt.sensorValue=nativeFeedbackReader(*this,rt.sensor);
         }
         const bool angular=drive.value("motionType").toString()=="Rotation";
         const bool speed=o.value("feedbackType").toString()=="Velocity";
         rt.outputUnit=rt.effort?(angular?QStringLiteral("N·mm"):QStringLiteral("N")):(angular?QStringLiteral("rad/s"):QStringLiteral("mm/s"));
-        if(rt.sensor.isEmpty())rt.feedbackUnit=angular?(rt.effort?QStringLiteral("°"):QStringLiteral("rad")):QStringLiteral("mm");
-        if(rt.sensor.isEmpty()&&speed)rt.feedbackUnit+="/s";
-        if(!rt.sensor.isEmpty()){
-            const auto type=rt.sensor.value("sensorType").toString(),variable=rt.sensor.value("variable").toString();
-            const bool angularSensor=type=="Angle"||variable=="Rotation"||variable.startsWith("Angular");
-            rt.feedbackUnit=angularSensor?QStringLiteral("°"):QStringLiteral("mm");
-            if(type!="Angle"){
-                if(variable.contains("Acceleration"))rt.feedbackUnit+=QStringLiteral("/s²");
-                else if(variable.contains("Velocity"))rt.feedbackUnit+=QStringLiteral("/s");
+        if(rt.sensor.isEmpty()) {
+            rt.feedbackUnit=angular?(rt.effort?QStringLiteral("°"):QStringLiteral("rad")):QStringLiteral("mm");
+            if(speed) rt.feedbackUnit+="/s";
+        } else {
+            rt.feedbackUnit=nativeMeasureUnit(nativeMeasure(rt.sensor,&input.document));
+            if(!rt.effort) {
+                bool converted=false;
+                const bool derived=rt.sensor.value("sensorType")=="Expression";
+                for(const auto& unit:QStringList{"rad","rad/s","rad/s²","mm","mm/s","mm/s²"}) {
+                    if(derived && unit.startsWith("rad")!=angular) continue;
+                    if(convertPhysicalValue(1.,rt.feedbackUnit,unit,rt.feedbackScale)) {converted=true;break;}
+                }
+                if(!converted) throw std::invalid_argument("速度控制的反馈量须与驱动的平移或转动自由度相符。");
             }
+        }
+        const auto targetType=rt.trajectory.value("inputType").toString();
+        if(targetType=="Expression" || targetType=="CustomCurve") {
+            const auto problem=controlFunctionIssue(input.document,rt.trajectory);
+            if(!problem.isEmpty()) throw std::invalid_argument(problem.toStdString());
+            const QString unit=rt.trajectory.value("outputUnit").toString().trimmed();
+            if(!unit.isEmpty() && !convertPhysicalValue(1.,unit,rt.feedbackUnit,rt.targetScale))
+                throw std::invalid_argument(QString("目标单位 %1 与反馈单位 %2 不匹配。").arg(unit,rt.feedbackUnit).toStdString());
+        }
+        if(targetType=="Expression") {
+            const QString unit=rt.trajectory.value("outputUnit").toString().trimmed();
+            const auto expr=rt.trajectory.value("expression").toString().trimmed();
+            if(usesPhysicalInput(expr)) rt.targetFunction=nativeTrajectoryFunction(input.document,rt.trajectory,{},expr,unit);
+            else rt.targetFunction=std::make_shared<motion::MotionFunction_Expr>(expr.toStdString());
         }
         rt.setpoint=std::make_shared<motion::MotionFunction_Setpoint>();
         if(rt.effort)rt.effort->command=rt.setpoint;else rt.motor->SetMotorFunction(rt.setpoint);
@@ -194,7 +223,8 @@ void NativeMotionSystem::CustomEndOfStep()
     // PID, position projection, and recording, never after simulating that step.
     bool timeAdjusted = true;
     if(acceptedStepSize>0){
-        const double exact=std::min(acceptedEndTime,(++acceptedStepIndex)*acceptedStepSize);
+        ++acceptedStepIndex;
+        const double exact=scheduledFrameTime>=0?scheduledFrameTime:std::min(acceptedEndTime,acceptedStepIndex*acceptedStepSize);
         const double current=GetMotionTime();
         const double tolerance=256*std::numeric_limits<double>::epsilon()*std::max({1.0,std::abs(current),std::abs(exact)});
         if(!std::isfinite(current)||std::abs(current-exact)>tolerance)

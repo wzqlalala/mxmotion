@@ -8,7 +8,6 @@
 #include "MotionWorkbenchSignals.h"
 #include "NativeMotionDocument.h"
 #include "UiMetrics.h"
-#include "UiPalette.h"
 #include "mAppConfiguration.h"
 #include "mFramelessMessageBox.h"
 #include "mGlobalSignals.h"
@@ -154,6 +153,7 @@ namespace MechMainWindow
 
         m_btnInstantiate = new QPushButton(QStringLiteral("一键生成参数化模型"), this);
         m_btnInstantiate->setObjectName(QStringLiteral("motionInstantiateTemplateBtn"));
+        m_btnInstantiate->setToolTip(QStringLiteral("生成参数化模型并载入模型树，供运动学或动力学求解。"));
         styleCompactBtn(m_btnInstantiate, true);
         foldTpl->addRow(m_btnInstantiate);
 
@@ -161,23 +161,14 @@ namespace MechMainWindow
         m_lblTemplateHint->setWordWrap(true);
         m_lblTemplateHint->setMinimumWidth(0);
         m_lblTemplateHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblTemplateHint->setStyleSheet(QStringLiteral(
-            "QLabel { font-size: 11px; color: %1; background-color: %2; border: 1px solid %3; "
-            "border-radius: 4px; padding: 4px 6px; }")
-            .arg(UiPalette::textHex(), UiPalette::panelHex(), UiPalette::borderHex()));
         foldTpl->addRow(m_lblTemplateHint);
+        foldTpl->setRowVisible(m_lblTemplateHint, false);
 
         m_mainLayout->addWidget(foldTpl);
 
         // --- 2. 工程模型库保存与检索复用 ---
         auto* foldLib = new FoldSection(QStringLiteral("多体模型库保存与复用"), this);
 
-        m_editLibrarySaveName = new QLineEdit(this);
-        m_editLibrarySaveName->setObjectName(QStringLiteral("motionLibrarySaveNameEdit"));
-        m_editLibrarySaveName->setPlaceholderText(QStringLiteral("输入入库模型名称"));
-        m_editLibrarySaveName->setMinimumWidth(48);
-        m_editLibrarySaveName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        foldLib->addRow(new PanelLabel(QStringLiteral("入库名称:")), m_editLibrarySaveName);
 
         m_btnSaveToLibrary = new QPushButton(QStringLiteral("存入模型库"), this);
         m_btnSaveToLibrary->setObjectName(QStringLiteral("motionSaveToLibraryBtn"));
@@ -220,14 +211,16 @@ namespace MechMainWindow
         m_mainLayout->addWidget(foldLib);
         m_mainLayout->addStretch(1);
 
-        connect(m_comboTemplateKind, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+        connect(m_comboTemplateKind, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, foldTpl](int) {
+            foldTpl->setRowVisible(m_lblTemplateHint, false);
             const auto kind = static_cast<BuiltinTemplateKind>(m_comboTemplateKind->currentData().toInt());
             refreshParameterFieldsForKind(kind);
         });
 
-        connect(m_btnInstantiate, &QPushButton::clicked, this, [this]() {
+        connect(m_btnInstantiate, &QPushButton::clicked, this, [this, foldTpl]() {
             const auto kind = static_cast<BuiltinTemplateKind>(m_comboTemplateKind->currentData().toInt());
             QString err;
+            foldTpl->setRowVisible(m_lblTemplateHint, false);
             if (!instantiateBuiltinTemplate(kind, {}, true, &err))
             {
                 mFramelessMessageBox::warning(
@@ -236,17 +229,14 @@ namespace MechMainWindow
                     err);
                 return;
             }
-            if (m_lblTemplateHint)
-                m_lblTemplateHint->setText(QStringLiteral("参数化模型已生成并载入模型树，可直接开展运动学或动力学求解。"));
+            m_lblTemplateHint->setText(QStringLiteral("模型已载入模型树"));
+            foldTpl->setRowVisible(m_lblTemplateHint, true);
         });
 
         connect(m_btnSaveToLibrary, &QPushButton::clicked, this, [this]() {
             QString savedPath;
             QString err;
-            const QString name = m_editLibrarySaveName->text().trimmed().isEmpty()
-                ? m_comboTemplateKind->currentText()
-                : m_editLibrarySaveName->text().trimmed();
-            if (!saveCurrentModelToLibrary(name, &savedPath, &err))
+            if (!saveCurrentModelToLibrary(m_comboTemplateKind->currentText(), &savedPath, &err))
             {
                 mFramelessMessageBox::warning(MxMotionExt::motionDialogParent(this), QStringLiteral("保存至模型库失败"), err);
                 return;
@@ -360,8 +350,7 @@ namespace MechMainWindow
             m_paramEdits[i]->setText(specs[i].defVal);
             m_paramEdits[i]->setUnit(specs[i].unit);
         }
-        if (m_lblTemplateHint)
-            m_lblTemplateHint->setText(hint);
+        m_comboTemplateKind->setToolTip(hint);
     }
 
     std::array<double, 5> mMotionTemplateLibraryPanel::currentUiParams() const
@@ -898,8 +887,6 @@ namespace MechMainWindow
 
         emit MxMotionExt::MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(md->getModelDataID());
         emit mGlobalSignals::getInstance()->updateModelTree();
-        if (m_editLibrarySaveName)
-            m_editLibrarySaveName->setText(summary.section(QLatin1Char(' '), 0, 0));
         return true;
     }
 
@@ -938,7 +925,10 @@ namespace MechMainWindow
         safeName.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]+")), QStringLiteral("_"));
 
         const QString dirPath = defaultModelLibraryDirectory();
-        const QString filePath = QDir(dirPath).filePath(safeName + QStringLiteral(".motion.json"));
+        const QDir dir(dirPath);
+        QString filePath = dir.filePath(safeName + QStringLiteral(".motion.json"));
+        for (int n = 2; QFile::exists(filePath); ++n)
+            filePath = dir.filePath(safeName + QStringLiteral("_%1.motion.json").arg(n));
 
         QString writeErr;
         if (!MotionOcc::writeNativeMotionDocument(filePath, rec.extDoc, writeErr, false))

@@ -91,6 +91,9 @@ namespace MxMotionExt
         // 弹簧、力元与接触
         MX_EXT_MOTION_EXPORT void openNewSpring(MechMotionData::SpringType type);
         MX_EXT_MOTION_EXPORT void openEditSpring(int id);
+        void mountMotionEditor(QWidget* panel);
+        MX_EXT_MOTION_EXPORT void openAssemblyPlacement(bool gizmo = false);
+        MX_EXT_MOTION_EXPORT void openCustomForce(const QString& collection = {}, int id = -1);
         MX_EXT_MOTION_EXPORT void openNewVectorForce(MechMotionData::VectorLoadType type);
         MX_EXT_MOTION_EXPORT void openEditVectorForce(int id);
         MX_EXT_MOTION_EXPORT void openNewContact(MechMotionData::MotionContactType type = MechMotionData::MotionContactType::CADContact);
@@ -98,6 +101,9 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openBatchContactPanel();
 
         // 传感与控制
+        MX_EXT_MOTION_EXPORT void openActionSequence(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT void openGlobalParameters();
+        MX_EXT_MOTION_EXPORT void openMeasurement(int sensorId = -1);
         MX_EXT_MOTION_EXPORT void openNewSensor(MechMotionData::SensorType type);
         MX_EXT_MOTION_EXPORT void openEditSensor(int id);
         MX_EXT_MOTION_EXPORT void openNewController();
@@ -116,6 +122,8 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT void openLinearizationPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openSystemModalPanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openAnimation(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT bool openCableInspection(int scenarioId = -1);
+        MX_EXT_MOTION_EXPORT bool openCableDynamics(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openStressContour(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openClearancePanel(int scenarioId = -1);
         MX_EXT_MOTION_EXPORT void openCurvePanel(int scenarioId = -1);
@@ -161,6 +169,8 @@ namespace MxMotionExt
 
         // 运动数据 JSON 与独立结果库 (*.mxmres) 导入导出
         MX_EXT_MOTION_EXPORT void importMotionJsonInteractive(const QString& filePath = {});
+        // 命令入口等待本次导入结束，成功时返回空串。
+        QString importMotionJsonSync(const QString& filePath);
         MX_EXT_MOTION_EXPORT void exportMotionJsonInteractive(const QString& filePath = {});
         MX_EXT_MOTION_EXPORT void importMotionResultInteractive(const QString& filePath = {});
         MX_EXT_MOTION_EXPORT void exportMotionResultInteractive(const QString& filePath = {}, int onlyScenarioId = -1);
@@ -171,6 +181,7 @@ namespace MxMotionExt
         MX_EXT_MOTION_EXPORT int defaultScenarioId() const;
 
     private:
+        QString importMotionJsonImpl(const QString& filePath, bool silentUi);
         MotionPanelHub();
         ~MotionPanelHub() override;
 
@@ -189,6 +200,7 @@ namespace MxMotionExt
         std::unique_ptr<MechMainWindow::mMotionSpringPanel> m_springPanel;
         std::unique_ptr<MechMainWindow::mMotionVectorForcePanel> m_vectorForcePanel;
         std::unique_ptr<MechMainWindow::mMotionContactPanel> m_contactPanel;
+        QPointer<QWidget> m_measurementPanel;
         std::unique_ptr<MechMainWindow::mMotionSensorPanel> m_sensorPanel;
         std::unique_ptr<MechMainWindow::mMotionControllerPanel> m_controllerPanel;
         std::unique_ptr<MechMainWindow::mMotionControlInputPanel> m_controlInputPanel;

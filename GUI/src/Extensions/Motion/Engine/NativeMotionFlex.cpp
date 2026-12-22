@@ -1,3 +1,4 @@
+#include "NativeFlexSettings.h"
 #include "NativeReducedAutoFlex.h"
 #include "NativeMotionRuntime.h"
 #include "FemMesh.h"
@@ -314,13 +315,11 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     flex->SetQuadraticInvariantsEnabled(quadraticInvariants);
     for (const auto& matrix : matrices)
         flex->set_matrix(matrix.first, matrix.second);
-    const bool customDamping = definition.value("useCustomModalDamping").toBool(definition.contains("modalDampingRatio"));
-    const double customRatio = definition.value("modalDampingRatio").toDouble(0.02);
-    const bool rayleigh = definition.contains("rayleighMass") || definition.contains("rayleighStiffness");
-    if (rayleigh)
-        flex->SetModalRayleighDamping(definition.value("rayleighMass").toDouble(), definition.value("rayleighStiffness").toDouble());
-    else if (customDamping)
-        flex->SetModalDampingRatio(customRatio);
+    const auto damping=NativeFlexSettings::read(definition,true);
+    if (damping.dampingType==NativeFlexSettings::Rayleigh)
+        flex->SetModalRayleighDamping(damping.mass,damping.stiffness);
+    else if (damping.dampingType==NativeFlexSettings::Modal || damping.dampingType==NativeFlexSettings::None)
+        flex->SetModalDampingRatio(damping.dampingType==NativeFlexSettings::Modal?damping.ratio:0.);
     else
         flex->UseAdamsDefaultModalDamping();
     flex->SetNameString(std::to_string(target.body.id));
@@ -375,10 +374,8 @@ NativeFlexRuntime buildImportedMnfFlex(NativeMotionSystem& system, const Prepare
     }
     runtime.modalBasis = std::move(preview.modalBasis);
     runtime.modalBasis.diagnostics.append(QStringLiteral("动力学使用%1与%2。")
-        .arg(quadraticInvariants ? QStringLiteral("完整二阶惯性耦合 (INVAR1-9)") : QStringLiteral("部分惯性耦合"))
-        .arg(rayleigh ? QStringLiteral("瑞利阻尼 α=%1 s⁻¹、β=%2 s").arg(definition.value("rayleighMass").toDouble()).arg(definition.value("rayleighStiffness").toDouble())
-             : customDamping ? QStringLiteral("常数模态阻尼比 %1").arg(customRatio, 0, 'g', 5)
-                           : QStringLiteral("MotionEngine 默认模态阻尼")));
+        .arg(quadraticInvariants ? QStringLiteral("完整二阶惯性耦合 INVAR1-9") : QStringLiteral("部分惯性耦合"))
+        .arg(damping.description()));
     runtime.result.n_modes = static_cast<int>(modeCount);
     const auto modes = static_cast<std::size_t>(modeCount);
     runtime.result.node_x0.reserve(preview.referenceNodes.size());
@@ -603,16 +600,17 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         p.node_coords=source.nodes;p.tet_node_ids=source.tetrahedra;
         p.young_modulus=source.youngModulus;p.poisson_ratio=source.poissonRatio;p.density=source.density;
         const int requestedModes=source.definition.value("modeCount").toInt(6);
-        if (source.independentInterfaces && !inspectionOnly)
+        if (source.independentInterfaces && source.interfaceBodyIds.empty() && !inspectionOnly)
             throw std::runtime_error("独立接口自动柔性体尚未完成模态缩减，无法进入动力学求解。");
         p.n_modes=requestedModes;
         p.full_fem_dynamics=false;
         p.inspection_only=inspectionOnly;
-        p.damping_type=source.definition.value("dampingType").toInt(2);
-        p.modal_damping_ratio=source.definition.value("modalDampingRatio").toDouble(.02);
-        p.rayleigh_alpha=source.definition.value("rayleighMass").toDouble(10);
-        p.rayleigh_beta=source.definition.value("rayleighStiffness").toDouble(.0002);
-        p.freq_cutoff_hz=source.definition.value("freqCutoff").toDouble();
+        const auto damping=NativeFlexSettings::read(source.definition);
+        p.damping_type=damping.dampingType;
+        p.modal_damping_ratio=damping.ratio;
+        p.rayleigh_alpha=damping.mass;
+        p.rayleigh_beta=damping.stiffness;
+        p.freq_cutoff_hz=damping.cutoff;
         p.include_residual_vectors = (source.definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector"));
         p.attach_groups = resolveFlexAttachmentGroups(source, attachmentDiagnostics);
         const auto body=system.SearchBody(std::to_string(source.bodyId).c_str());
@@ -651,7 +649,15 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         }
         NativeFlexRuntime runtime;runtime.id=source.id;runtime.bodyId=source.bodyId;
         runtime.tetrahedra=source.tetrahedra;runtime.densityKgMm3=source.density;
+        const auto meshIds=source.definition.value("mesh").toObject().value("nodeIds").toArray();
+        if (std::size_t(meshIds.size())==source.nodes.size()/3)
+            for (const auto& id:meshIds) runtime.importedNodeIds.push_back(id.toInt());
+        // 小型多接口构件按固定顺序装配刚度。只在该构件缩减时切换，不影响后续大网格及整机求解。
+        const int workers=system.GetNumThreadsMotion();
+        const bool fixedOrder=source.independentInterfaces && p.tet_node_ids.size()<=4u*4096u && workers>1;
+        if(fixedOrder)system.SetNumThreads(1,system.GetNumthreadsCollision(),system.GetNumthreadsEigen());
         runtime.result=motion::modal::BuildFlexBody(system,p);
+        if(fixedOrder)system.SetNumThreads(workers,system.GetNumthreadsCollision(),system.GetNumthreadsEigen());
         if(!runtime.result.assembly||(!source.independentInterfaces&&runtime.result.n_modes<=0))throw std::runtime_error("柔性体模态缩减没有生成有效模态。");
         if (!source.tetrahedra.empty() && runtime.result.node_x0.size() >= 12) {
             struct OutwardFace { int count = 0; std::array<int, 3> tri{0, 0, 0}; };
@@ -699,6 +705,9 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system,const 
         runtime.modalBasis.frequenciesHz=runtime.result.mode_frequencies_hz;
         runtime.modalBasis.attachmentGroups=p.attach_groups;
         runtime.modalBasis.diagnostics=attachmentDiagnostics;
+        runtime.modalBasis.diagnostics.append(damping.description());
+        if (p.freq_cutoff_hz>0)
+            runtime.modalBasis.diagnostics.append(QStringLiteral("截断频率 %1 Hz").arg(p.freq_cutoff_hz,0,'g',9));
         if (runtime.result.n_residual_modes > 0) {
             runtime.modalBasis.diagnostics.append(
                 QStringLiteral("残余矢量模态分析模式：保留 %1 阶固定界面主模态 + %2 阶静力残余矢量模态。")
@@ -854,40 +863,58 @@ SolveStatus inspectNativeFlexModes(const NativeMotionInput& input,int flexId,Rig
         if (usesIndependentReduction(*found) && !freeModes) {
             NativeMotionInput reduced;
             if (!prepareReducedAutoFlexInput(selected, reduced, callbacks)) { error.clear(); return SolveStatus::Stopped; }
-            const auto imported = reduced.document.collection("importedMnfBodies").last().toObject();
-            RigidFlexResult preview;
-            if (found->definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector")) {
-                motion::utils::MnfParseOptions options;
-                options.include_all_nodes = true;
-                options.include_surface_topology = true;
-                options.include_quadratic_invariants = false;
-                auto mnfData = motion::utils::MotionParserMnf().Parse(imported.value("mnfFile").toString().toUtf8().toStdString(), options);
-                const int resCnt = augmentMnfDataWithResidualVectors(mnfData, *found);
-                preview = makeMnfModePreview(mnfData);
-                if (resCnt > 0) {
-                    preview.modalBasis.residualModeCount = resCnt;
-                    preview.modalBasis.kind = QStringLiteral("FixedInterface+ResidualVector");
-                    preview.modalBasis.diagnostics.append(
-                        QStringLiteral("残余矢量模态分析模式：保留 %1 阶固定界面主模态 + %2 阶静力残余矢量模态。")
-                            .arg(static_cast<int>(preview.modalBasis.frequenciesHz.size()) - resCnt)
-                            .arg(resCnt));
-                }
+            if (reduced.geometry && !reduced.geometry->flexBodies.empty()) {
+                // 多接口内存缩减在本次检查中使用与动力学相同的节点分组及端口位置。
+                selected=std::move(reduced);
             } else {
-                if (!readMnfModePreview(imported.value("mnfFile").toString(), preview, error)) return SolveStatus::Failed;
+                // 外部缩减只允许加载本次生成且与所选柔性体、目标体同时匹配的文件。
+                QJsonObject imported;
+                for (const auto& value : reduced.document.collection("importedMnfBodies")) {
+                    const auto row=value.toObject();
+                    const int id=row.value("id").toInt(-1);
+                    if (!reduced.geometry || !reduced.geometry->reducedAutoFlexSources.count(id) ||
+                        row.value("targetBodyId").toInt(-1)!=found->bodyId ||
+                        row.value("sourceAutoFlexId").toInt(-1)!=found->id) continue;
+                    if(!imported.isEmpty())throw std::runtime_error("同一构件生成了多个模态缩减文件，请检查接口设置。");
+                    imported=row;
+                }
+                if(imported.value("mnfFile").toString().isEmpty())
+                    throw std::runtime_error("当前柔性体没有对应的缩减文件，请重新检查网格和接口。");
+                RigidFlexResult preview;
+                if (found->definition.value("modalAnalysisMode").toString() == QLatin1String("ResidualVector")) {
+                    motion::utils::MnfParseOptions options;
+                    options.include_all_nodes = true;
+                    options.include_surface_topology = true;
+                    options.include_quadratic_invariants = false;
+                    auto mnfData = motion::utils::MotionParserMnf().Parse(imported.value("mnfFile").toString().toUtf8().toStdString(), options);
+                    const int resCnt = augmentMnfDataWithResidualVectors(mnfData, *found);
+                    preview = makeMnfModePreview(mnfData);
+                    if (resCnt > 0) {
+                        preview.modalBasis.residualModeCount = resCnt;
+                        preview.modalBasis.kind = QStringLiteral("FixedInterface+ResidualVector");
+                        preview.modalBasis.diagnostics.append(
+                            QStringLiteral("残余矢量模态分析模式：保留 %1 阶固定界面主模态 + %2 阶静力残余矢量模态。")
+                                .arg(static_cast<int>(preview.modalBasis.frequenciesHz.size()) - resCnt)
+                                .arg(resCnt));
+                    }
+                } else {
+                    if (!readMnfModePreview(imported.value("mnfFile").toString(), preview, error)) return SolveStatus::Failed;
+                }
+                preview.flexId = found->id;
+                preview.bodyId = found->bodyId;
+                preview.reducedDynamics = true;
+                result = std::move(preview);
+                if (callbacks.progress) callbacks.progress(1);
+                error.clear();
+                return SolveStatus::Completed;
             }
-            preview.flexId = found->id;
-            preview.bodyId = found->bodyId;
-            preview.reducedDynamics = true;
-            result = std::move(preview);
-            if (callbacks.progress) callbacks.progress(1);
-            error.clear();
-            return SolveStatus::Completed;
         }
         NativeMotionSystem system;system.sourceInput=&selected;
         // Only the selected mesh and its actual interface frames are needed.
         // No joint parser, controller, transient integration or preload runs.
-        std::set<int> ports(found->interfaceBodyIds.begin(),found->interfaceBodyIds.end());ports.insert(found->bodyId);
-        for(const auto& source:input.bodies)if(ports.count(source.body.id)){
+        const auto& targets=selected.geometry->flexBodies.front().interfaceBodyIds;
+        std::set<int> ports(targets.begin(),targets.end());ports.insert(found->bodyId);
+        for(const auto& source:selected.bodies)if(ports.count(source.body.id)){
             auto body=std::make_shared<motion::MotionBody>();
             body->SetNameString(std::to_string(source.body.id));
             body->SetPos(motion::MotionVector<>(source.properties.centerMm[0],source.properties.centerMm[1],source.properties.centerMm[2]));
@@ -905,6 +932,7 @@ SolveStatus inspectNativeFlexModes(const NativeMotionInput& input,int flexId,Rig
         RigidFlexResult next;next.flexId=source.id;next.bodyId=source.bodyId;
         next.referenceNodes=source.result.node_x0;next.surfaceTriangles=source.result.surface_tris;
         next.tetrahedra=source.tetrahedra;next.densityKgMm3=source.densityKgMm3;
+        next.sourceNodeIds=source.importedNodeIds;
         next.reducedDynamics=source.reducedDynamics;next.modalBasis=source.modalBasis;
         next.interfaceCount=static_cast<int>(source.result.interface_bodies.size());
         next.initialInterfacePoses=source.referenceInterfacePoses;

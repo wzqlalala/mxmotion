@@ -52,6 +52,16 @@ else()
     message(FATAL_ERROR "MxExt_Motion: 未找到 motionengine.lib，请将 MotionEngine 目录置于 src/Extensions/Motion/MotionEngine 下。")
 endif()
 
+# 仅对已核实的预编译版本补充连接元件的阻尼历史项，升级求解器时避免重复叠加。
+if(EXISTS "${MX_MOTIONENGINE_DLL}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${MX_MOTIONENGINE_DLL}")
+    file(SHA256 "${MX_MOTIONENGINE_DLL}" _MX_ENGINE_SHA256)
+    if(_MX_ENGINE_SHA256 STREQUAL "393650141894c598c9cd1201938023847ee05cc39c2bbfc94172b2a1e5900a41")
+        set_property(SOURCE Engine/NativeMotionSolver.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            MX_COMPENSATE_IMPLICIT_LINK_DAMPING=1)
+    endif()
+endif()
+
 # 第三方 Eigen3 头文件目录（随包或工作区 Conan 目录自动识别）
 set(_EIGEN_CANDIDATES
     "${_MOTION_ENGINE_EMBED_DIR}/include/eigen3"
@@ -82,6 +92,8 @@ file(GLOB _EXT_ENGINE_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/Engine/*.cpp"
 )
 file(GLOB _EXT_UI_SRC CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels/*.h"
@@ -89,6 +101,32 @@ file(GLOB _EXT_UI_SRC CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/XiaoMai/*.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/UI/XiaoMai/*.cpp"
 )
+
+# 19.44 在拾取面板的 Qt 回调中反复展开内联代码。只限制这些文件的展开，保持几何和求解内核优化。
+if(MSVC AND MSVC_VERSION EQUAL 1944)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialPlacementPanel.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialMatePanel.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialCablePanelChecks.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftChecks.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftMount.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftPanel.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftResults.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftSystemsPanel.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftSystemsRig.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftSystemsResults.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialAircraftSystemsChecks.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/Advanced/TrialVehiclePickers.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/MotionExeSelfTest.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/MotionFullQaSuite.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels/mMotionJointPanel.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels/mMotionCurvePanel.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/MotionExtendedPanels.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/MotionCableEditors.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/MotionCustomForce.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/MotionMeasurementEdit.cpp"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/UI/Panels/mMotionAnimationPanel.cpp"
+        APPEND PROPERTY COMPILE_OPTIONS "/Ob0")
+endif()
 
 add_library(MxExt_Motion SHARED
     "${CMAKE_CURRENT_SOURCE_DIR}/MotionResources.qrc"
@@ -114,6 +152,8 @@ target_compile_definitions(MxExt_Motion PRIVATE
 
 target_include_directories(MxExt_Motion PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Advanced"
+    "${CMAKE_CURRENT_SOURCE_DIR}/MeasurementSdk"
     "${CMAKE_CURRENT_SOURCE_DIR}/Data"
     "${CMAKE_CURRENT_SOURCE_DIR}/Data/MechMotionData"
     "${CMAKE_CURRENT_SOURCE_DIR}/Engine"
@@ -206,3 +246,6 @@ foreach(_dll "${MX_MOTIONENGINE_DLL}" "${MX_MOTIONENGINE_MODAL_DLL}")
         install(FILES "${_dll}" DESTINATION ${INSTALL_BINDIR} COMPONENT bin)
     endif()
 endforeach()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/Advanced/Advanced.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/Advanced/Aircraft.cmake")

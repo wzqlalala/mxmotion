@@ -662,7 +662,7 @@ namespace MxMotionExt
             if (outError)
             {
                 *outError = QStringLiteral("未在文件中解析到有效的四面体有限元网格（支持 MxSim *node/*element D3T4、"
-                                           "Abaqus *NODE/*ELEMENT C3D4/C3D10、ANSYS NBLOCK/EBLOCK/N/EN、Nastran GRID/CTETRA）: %1")
+                                           "INP *NODE/*ELEMENT C3D4/C3D10、CDB NBLOCK/EBLOCK/N/EN、BDF GRID/CTETRA）: %1")
                                 .arg(filePath);
             }
             return false;
@@ -939,7 +939,7 @@ namespace MxMotionExt
         {
             flexId = flexMgr.createID();
             const QString flexName = customFlexName.trimmed().isEmpty()
-                ? QStringLiteral("%1_有限元柔体(%2)").arg(body->getName(), mesh.vendorFormat)
+                ? QStringLiteral("%1_有限元柔体(%2)").arg(body->getName(), feaFormatLabel(mesh.vendorFormat))
                 : customFlexName.trimmed();
             flexObj = new MechMotionData::mMotionAutoFlex(flexId, flexName, true);
             flexObj->setModeCount(std::clamp(modeCount, 1, 64));

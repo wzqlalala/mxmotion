@@ -1,4 +1,9 @@
 #include "NativeMotionRuntime.h"
+#include "NativeActionSequence.h"
+#include "NativeMotionKinematics.h"
+#include "NativeDriveRestraints.h"
+#include "NativeEvaluationError.h"
+#include <limits>
 #include "motion/modal/ModalAssembly.h"
 #include "motion/physics/FlexBodyAuxRef.h"
 #include "motion/physics/LinkLock.h"
@@ -18,6 +23,18 @@ namespace {
 using Vec=motion::MotionVector<>;
 constexpr double radToDeg=57.2957795130823208768;
 constexpr double positionTolerance = 1e-6;
+
+double orientationErrorDeg(const motion::MotionQuaternion<>& a, const motion::MotionQuaternion<>& b)
+{
+    // 相对四元数的向量部保留微小转角，避免点积接近 1 时 acos 放大舍入误差。
+    // 标量部取绝对值使 q 和 -q 等价，两部分的公共尺度在 atan2 中抵消。
+    const auto relative = a.GetConjugate() * b;
+    const double sine = relative.GetVector().Length();
+    const double cosine = std::abs(relative.e0());
+    if (!std::isfinite(sine) || !std::isfinite(cosine) || (sine == 0.0 && cosine == 0.0))
+        return std::numeric_limits<double>::infinity();
+    return 2.0 * std::atan2(sine, cosine) * radToDeg;
+}
 
 Vec vector(const QJsonValue& value,Vec fallback=motion::VECT_Z)
 {
@@ -57,9 +74,20 @@ motion::MotionConstraintProjectionOptions NativeMotionSystem::buildConstraintPro
     opts.enableSchurForBilateralQr = importedMnfBodyIds.empty();
     opts.acceptedStepSize = acceptedStepSize;
     opts.positionIterations = positionIterations;
-    opts.positionTolerance = positionTolerance;
-    opts.prepareDescriptor = [mutSelf]() {
+    const bool sequenced = sourceInput && sourceInput->document.entity("scenarios",sourceInput->scenario.id).value("sequenceEnabled").toBool();
+    const bool rigidSequence = sequenced && importedMnfBodyIds.empty() && rigidInterfaceFlex.empty() && !hasNativeFlexibleCables;
+    // 普通条件采样也可能触发下一段。到位帧保留更严的投影要求，不移动阈值。
+    opts.positionTolerance = atScheduledActionEnd(*this) ? 1.e-12 :
+                             rigidSequence ? sequencePositionTolerance : positionTolerance;
+    const bool useModalMass=!opts.elasticDofRanges.empty() || !opts.rigidInterfaceModalRanges.empty();
+    opts.prepareDescriptor = [mutSelf,useModalMass]() {
         mutSelf->prepareStaticDescriptor();
+        if(useModalMass) {
+            // 速度投影用质量矩阵对独立接口作加权。首次装配时模态块尚未赋值，
+            // 积分过程中则可能残留刚度或阻尼项，须先按当前位姿重新装入纯质量。
+            mutSelf->KRMmatricesLoad(0.,0.,1.);
+            mutSelf->GetSystemDescriptor()->SetMassFactor(1.);
+        }
     };
     return opts;
 }
@@ -105,6 +133,7 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
         int id;
         motion::MotionLinkMotor* link;
         bool effort, angular;
+        DriveRestraint restraint;
     };
 
     explicit AcceptedConstraintValidation(const NativeMotionSystem& system)
@@ -116,7 +145,20 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
             centers.emplace(body.body.id, center);
             scale = std::max(scale, center.Length());
         }
-        linearTolerance = std::max(5.0, scale * 1e-2);
+        // 位置投影按约束分量验收。三维合量最多为单分量阈值的 √3 倍，
+        // 四元数约束为半角正弦。绝对坐标偏移只影响浮点舍入，不能按质心距放宽验收。
+        const bool projected=system.projectPositions && system.importedMnfBodyIds.empty() &&
+            system.rigidInterfaceFlex.empty() && !system.hasNativeFlexibleCables;
+        const auto scenario=input->document.entity("scenarios",input->scenario.id);
+        const bool sequenced=scenario.value("sequenceEnabled").toBool();
+        const bool hht=system.config.integrator.type==motion::MotionTimestepper::Type::HHT;
+        const double rowTolerance=projected && (!hht || sequenced)?(sequenced?sequencePositionTolerance:positionTolerance):1.e-3;
+        const double components=std::sqrt(3.)*rowTolerance;
+        const double rounding=64.*std::numeric_limits<double>::epsilon()*scale;
+        linearTolerance=components+rounding;
+        angularToleranceDeg=2.*std::asin(components)*radToDeg;
+        motorLinearTolerance=rowTolerance+rounding;
+        motorAngularTolerance=2.*std::asin(rowTolerance)*radToDeg;
 
         const auto endpoint = [&](int id) {
             const auto body = system.nativeBodies.find(id);
@@ -128,6 +170,7 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
         joints.reserve(definitions.size());
         for (const auto& value : definitions) {
             const auto definition = value.toObject();
+            if(!definition.value("enabled").toBool(true)) continue;
             const auto type = definition.value("jointType").toString();
             Joint joint{definition.value("id").toInt(), definition.value("name").toString(), type,
                         endpoint(definition.value("actionBodyId").toInt(-1)),
@@ -170,12 +213,13 @@ struct NativeMotionSystem::AcceptedConstraintValidation {
         motors.reserve(system.nativeMotors.size());
         for (const auto& item : system.nativeMotors) {
             motors.push_back({item.first, item.second.get(), system.effortMotors.count(item.first) != 0,
-                              dynamic_cast<motion::MotionLinkMotorRotation*>(item.second.get()) != nullptr});
+                              dynamic_cast<motion::MotionLinkMotorRotation*>(item.second.get()) != nullptr,
+                              driveRestraint(input->document,item.first)});
         }
     }
 
     const NativeMotionInput* input;
-    double linearTolerance;
+    double linearTolerance,angularToleranceDeg,motorLinearTolerance,motorAngularTolerance;
     std::map<int, Vec> centers;
     std::vector<Joint> joints;
     std::vector<Motor> motors;
@@ -191,7 +235,24 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
         system.m_acceptedConstraintValidation = std::make_shared<Validation>(system);
     const auto& validation = *system.m_acceptedConstraintValidation;
     const double linearTolerance=validation.linearTolerance;
-    constexpr double angularToleranceDeg=15.0;
+    const double angularToleranceDeg=validation.angularToleranceDeg;
+    // 对已知刚性连接，非零相对位置或速度指令不可能在减小步长后变为相容。
+    // 保持和力控制仍然有效。这里也覆盖未使用时序的普通驱动以及首帧装配。
+    for(const auto& m:validation.motors) {
+        if(m.effort || !m.restraint.locked()) continue;
+        const auto fn=m.link->GetMotorFunction();
+        if(!fn) continue;
+        const double time=system.GetMotionTime();
+        const double command=fn->Get_y(time)*(m.angular?radToDeg:1.);
+        if(std::isfinite(command) && std::abs(command)<=1.e-10) continue;
+        const auto drive=input.document.entity("drives",m.id);
+        QString unit=m.angular?"°":"mm";
+        if(drive.value("controlMode")=="Velocity") unit+="/s";
+        const int fixed=m.restraint.jointId;
+        throw NativeConstraintError(fixed>=0?"joints":"drives",fixed>=0?fixed:m.id,
+            m.restraint.description+QString("在 t=%1 s 的指令为 %2 %3，无法执行。请检查锁止连接或驱动。")
+                .arg(time,0,'g',12).arg(command,0,'g',12).arg(unit),true);
+    }
     const auto body=[&](const Validation::Endpoint& end) -> const motion::MotionBody& {
         return end.body ? *end.body : *system.nativeBodies.at(end.id);
     };
@@ -206,10 +267,10 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
     const auto axis=[&](const Validation::Endpoint& end,const Vec& direction){return rotation(end).Rotate(direction);};
     const auto report=[&](const Validation::Joint& joint,double error,double tolerance,const QString& unit,const QString& kind){
         if(std::isfinite(error)&&error<=tolerance)return;
-        const QString message=QStringLiteral("求解方案 %1：运动副 %2（%3，%4）在 t=%5 s 的%6误差为 %7 %8，超过 %9 %8。已中止，未输出违反约束的动画。请核对闭环/冗余运动副的原点与轴向；也可减小时间步或增加位置迭代次数。")
-            .arg(input.scenario.id).arg(joint.id).arg(joint.name,joint.type)
-            .arg(system.GetMotionTime(),0,'g',12).arg(kind).arg(error,0,'g',12).arg(unit).arg(tolerance,0,'g',12);
-        throw std::runtime_error(message.toStdString());
+        const QString message=QStringLiteral("运动副「%1」#%2 在 t=%3 s 的%4误差为 %5 %6，超过 %7 %6。请检查锁止、闭环和驱动是否相容，或调整步长与位置投影设置。")
+            .arg(joint.name).arg(joint.id).arg(system.GetMotionTime(),0,'g',12)
+            .arg(kind).arg(error,0,'g',12).arg(unit).arg(tolerance,0,'g',12);
+        throw NativeConstraintError("joints",joint.id,message);
     };
     for(const auto& joint:validation.joints){
         const auto& a=joint.action;
@@ -235,10 +296,7 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
                     const auto i = first.rot.Rotate(motion::VECT_Z), j = second.rot.Rotate(motion::VECT_Z);
                     angErr = std::atan2(i.Cross(j).Length(), i.Dot(j)) * radToDeg;
                 } else if (joint.angular == Validation::AngularCheck::Orientation) {
-                    const auto& i = first.rot;
-                    const auto& j = second.rot;
-                    const double dot = std::abs(i.e0() * j.e0() + i.e1() * j.e1() + i.e2() * j.e2() + i.e3() * j.e3());
-                    angErr = 2.0 * std::acos(std::clamp(dot, 0.0, 1.0)) * radToDeg;
+                    angErr = orientationErrorDeg(first.rot, second.rot);
                 }
                 report(joint, linErr, linearTolerance, QStringLiteral("mm"), QStringLiteral("闭合"));
                 report(joint, angErr, angularToleranceDeg, QStringLiteral("°"), QStringLiteral("方向"));
@@ -265,9 +323,7 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
             const auto i=axis(a,joint.actionPin),j=axis(b,joint.basePin);
             angularError=std::asin(std::clamp(std::abs(i.Dot(j)),0.0,1.0))*radToDeg;
         }else if(joint.angular==Validation::AngularCheck::Orientation){
-            const auto i=rotation(a),j=rotation(b);
-            const double dot=std::abs(i.e0()*j.e0()+i.e1()*j.e1()+i.e2()*j.e2()+i.e3()*j.e3());
-            angularError=2*std::acos(std::clamp(dot,0.0,1.0))*radToDeg;
+            angularError=orientationErrorDeg(rotation(a),rotation(b));
         }
         report(joint,linearError,linearTolerance,QStringLiteral("mm"),QStringLiteral("闭合"));
         report(joint,angularError,angularToleranceDeg,QStringLiteral("°"),QStringLiteral("方向"));
@@ -286,12 +342,13 @@ void validateNativeAcceptedConstraints(const NativeMotionSystem& system)
         if(residual.size()!=1)throw std::runtime_error("驱动的约束维度与原生适配约定不一致。");
         const bool angular=motor.angular;
         const double error=angular?2*std::asin(std::clamp(std::abs(residual[0]),0.0,1.0))*radToDeg:std::abs(residual[0]);
-        const double tolerance=angular?angularToleranceDeg:linearTolerance;
+        const double tolerance=angular?validation.motorAngularTolerance:validation.motorLinearTolerance;
         if(std::isfinite(residual[0])&&std::isfinite(error)&&error<=tolerance)continue;
         const auto drive=input.document.entity("drives",motor.id);
-        throw std::runtime_error(QStringLiteral("求解方案 %1：驱动 %2（目标运动副 %3）在 t=%4 s 的约束误差为 %5 %6，超过 %7 %6。驱动与其他约束可能冲突，已中止，未输出违反约束的动画。")
-            .arg(input.scenario.id).arg(motor.id).arg(drive.value("targetJointId").toInt(-1))
-            .arg(system.GetMotionTime(),0,'g',12).arg(error,0,'g',12).arg(angular?QStringLiteral("°"):QStringLiteral("mm")).arg(tolerance,0,'g',12).toStdString());
+        throw NativeConstraintError("drives",motor.id,
+            QStringLiteral("驱动「%1」#%2 作用于运动副 #%3，在 t=%4 s 的约束误差为 %5 %6，超过 %7 %6。请检查驱动、锁止与其他约束是否相容。")
+                .arg(drive.value("name").toString()).arg(motor.id).arg(drive.value("targetJointId").toInt(-1))
+                .arg(system.GetMotionTime(),0,'g',12).arg(error,0,'g',12).arg(angular?"°":"mm").arg(tolerance,0,'g',12));
     }
 }
 

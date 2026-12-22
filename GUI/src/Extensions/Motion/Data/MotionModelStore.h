@@ -86,6 +86,16 @@ namespace MxMotionExt
         std::map<int, std::shared_ptr<MotionOcc::RigidResult>> solvedResults;
         std::map<int, std::shared_ptr<MotionOcc::NativeMotionInput>> solvedInputs;
         std::map<int, MotionOcc::RigidFlexResult> inspectedModes;
+        struct Run {
+            std::shared_ptr<MotionOcc::RigidResult> result;
+            std::shared_ptr<MotionOcc::NativeMotionInput> input;
+        };
+        struct Edit {
+            MotionOcc::NativeMotionDocument before, after;
+            QString label;
+        };
+        std::vector<Run> history;
+        std::vector<Edit> undoEdits, redoEdits;
         QMap<QString, QByteArray> embeddedAssets;
         struct CachedPartBBoxSig
         {
@@ -168,6 +178,8 @@ namespace MxMotionExt
                                                              const QString& dstStepPath,
                                                              int maxFaces = -1,
                                                              int timeoutMs = 15000);
+        static bool exportPartStepSync(ModelData::mModelData* md, const QString& dstStepPath,
+                                       int partId, int maxFaces, int timeoutMs);
         MX_EXT_MOTION_EXPORT static void prepareCompanionCadReference(ModelData::mModelData* md,
                                                                       MotionModelRecord& rec,
                                                                       const QString& targetJsonOrMxcaePath,

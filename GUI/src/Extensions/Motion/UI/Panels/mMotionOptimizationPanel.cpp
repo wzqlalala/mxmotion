@@ -197,7 +197,7 @@ namespace MechMainWindow
             if (m_entries.empty())
             {
                 p.setPen(MxFunctions::UiPalette::muted());
-                p.drawText(box, Qt::AlignCenter, QStringLiteral("点击计算参数灵敏度生成龙卷风图"));
+                p.drawText(box, Qt::AlignCenter, QStringLiteral("暂无灵敏度数据"));
                 return;
             }
 
@@ -335,7 +335,7 @@ namespace MechMainWindow
             if (m_history.empty())
             {
                 p.setPen(MxFunctions::UiPalette::muted());
-                p.drawText(box, Qt::AlignCenter, QStringLiteral("点击开始寻优实时绘制收敛曲线"));
+                p.drawText(box, Qt::AlignCenter, QStringLiteral("暂无收敛数据"));
                 return;
             }
 
@@ -630,7 +630,7 @@ namespace MechMainWindow
             {
                 p.setPen(MxFunctions::UiPalette::muted());
                 p.drawText(box, Qt::AlignCenter,
-                           QStringLiteral("勾选频域减振与隔振约束并运行寻优后，此处展示优化前后 FRF 幅频衰减对比"));
+                           QStringLiteral("暂无频响对比数据"));
                 return;
             }
 
@@ -917,10 +917,6 @@ namespace MechMainWindow
         lay->addWidget(foldList);
 
         auto* foldEdit = new FoldSection(QStringLiteral("参数绑定与边界"), page);
-        m_edtVarName = new QLineEdit(foldEdit);
-        m_edtVarName->setMinimumWidth(44);
-        m_edtVarName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        foldEdit->addRow(QStringLiteral("变量名称:"), m_edtVarName);
 
         m_cmbVarKind = makeNarrowCombo(foldEdit);
         for (int k = 0; k <= static_cast<int>(MxMotionExt::DesignVariableKind::CustomField); ++k)
@@ -1044,10 +1040,6 @@ namespace MechMainWindow
                 commitSelectedVariableEdits();
         });
         connect(m_cmbVarLinkedEntity, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
-            if (!m_syncingUi)
-                commitSelectedVariableEdits();
-        });
-        connect(m_edtVarName, &QLineEdit::editingFinished, this, [this] {
             if (!m_syncingUi)
                 commitSelectedVariableEdits();
         });
@@ -1184,6 +1176,7 @@ namespace MechMainWindow
         // 4. 基于频域振动响应的减振与隔振约束
         m_foldVibration = new FoldSection(QStringLiteral("频域减振与隔振约束"), page);
         m_foldVibration->setObjectName(QStringLiteral("mxOptVibrationFold"));
+        m_foldVibration->setToolTip(QStringLiteral("启用后运行寻优，可对比优化前后的频响幅值衰减。"));
         m_foldVibration->setCheckable(true);
         m_foldVibration->setChecked(false);
 
@@ -1361,6 +1354,7 @@ namespace MechMainWindow
         m_cmbSensMetric->addItem(QStringLiteral("峰值作动载荷"), 3);
         m_cmbSensMetric->addItem(QStringLiteral("频带峰值增益 (dB)"), 4);
         m_btnRunSens = new QPushButton(QStringLiteral("计算参数灵敏度"), foldCfg);
+        m_btnRunSens->setToolTip(QStringLiteral("计算各设计变量的灵敏度并生成龙卷风图。"));
         MxMotionExt::styleMotionPrimaryButton(m_btnRunSens);
         clampNarrowButton(m_btnRunSens, 64);
 
@@ -1448,6 +1442,7 @@ namespace MechMainWindow
         runBtns->setSpacing(4);
         m_btnStopOpt = new QPushButton(QStringLiteral("停止"), runBtnsHost);
         m_btnRunOpt = new QPushButton(QStringLiteral("开始寻优"), runBtnsHost);
+        m_btnRunOpt->setToolTip(QStringLiteral("运行寻优并实时更新收敛曲线。"));
         MxMotionExt::styleMotionSecondaryButton(m_btnStopOpt);
         MxMotionExt::styleMotionPrimaryButton(m_btnRunOpt);
         m_btnStopOpt->setEnabled(false);
@@ -1882,7 +1877,6 @@ namespace MechMainWindow
         {
             m_tblVars->selectRow(m_selectedVarIndex);
             const auto& v = m_vars[static_cast<std::size_t>(m_selectedVarIndex)];
-            m_edtVarName->setText(v.name);
             const int kIdx = m_cmbVarKind->findData(static_cast<int>(v.kind));
             if (kIdx >= 0) m_cmbVarKind->setCurrentIndex(kIdx);
 
@@ -1929,7 +1923,6 @@ namespace MechMainWindow
         const auto& doc = MotionModelStore::instance().ensure(modelId).extDoc;
 
         auto& v = m_vars[static_cast<std::size_t>(m_selectedVarIndex)];
-        v.name = m_edtVarName->text().trimmed().isEmpty() ? v.name : m_edtVarName->text().trimmed();
         v.kind = static_cast<MxMotionExt::DesignVariableKind>(m_cmbVarKind->currentData().toInt());
 
         const QString entToken = m_cmbVarEntity->currentData().toString();

@@ -302,6 +302,8 @@ namespace MechIOFile
         if (str == "DriveActuation")    return SensorType::DriveActuation;
         if (str == "Distance")          return SensorType::Distance;
         if (str == "Angle")             return SensorType::Angle;
+        if (str == "Expression") return SensorType::Expression;
+        if (str == "Output") return SensorType::Output;
         return SensorType::BodyDisplacement;
     }
 
@@ -1426,6 +1428,7 @@ namespace MechIOFile
         else if (typeStr == "Quadratic") type = ControlInputType::Quadratic;
         else if (typeStr == "Cubic") type = ControlInputType::Cubic;
         else if (typeStr == "CustomCurve") type = ControlInputType::CustomCurve;
+        else if (typeStr == "Expression") type = ControlInputType::Expression;
 
         auto* input = new mMotionControlInput(id, obj.value("name").toString());
         input->setInputType(type);

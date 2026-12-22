@@ -1,0 +1,290 @@
+{
+  "formatVersion": 1,
+  "entityIdWatermarks": {
+    "bodies": 3
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "双孔轴承座",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": -4.342897319403
+        },
+        "mass": 2.717342072973905,
+        "inertia": [
+          2335.8557434143218,
+          7043.453259287315,
+          8999.079946139178,
+          4.0111817212033666e-15,
+          -1.4726003659278824e-14,
+          2.048994720306861e-14
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 1,
+        "name": "台阶销",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": -62.0,
+          "y": -58.0,
+          "z": 84.061512858236
+        },
+        "mass": 0.3588132617583586,
+        "inertia": [
+          179.8019896669237,
+          179.8019896669237,
+          51.07558355376338,
+          2.339482307434082e-13,
+          -4.678964614868164e-13,
+          -4.678964614868164e-13
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 2,
+        "name": "台阶销",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 43.0,
+          "y": 0.0,
+          "z": 9.061512858236
+        },
+        "mass": 0.3588132617583587,
+        "inertia": [
+          179.80198966692484,
+          179.8019896669245,
+          51.075583553764076,
+          1.6080473179419172e-15,
+          -5.848705768585205e-14,
+          2.977735312011261e-15
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      }
+    ],
+    "joints": [],
+    "drives": [],
+    "scenarios": []
+  },
+  "assemblyOffsets": [
+    {
+      "name": "固定支座 1",
+      "moving": 1,
+      "reference": 0,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 6,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 1
+    },
+    {
+      "name": "右销定位",
+      "moving": 3,
+      "reference": 1,
+      "movingPoint": [
+        43,
+        0,
+        0
+      ],
+      "referencePoint": [
+        43,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 2
+    }
+  ],
+  "geometryExchange": {
+    "stepFile": "01 双孔轴承座与台阶销.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "双孔轴承座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 346158.225857,
+        "centroidMm": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": -4.342897319403
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "台阶销",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 45708.695765,
+        "centroidMm": {
+          "x": -62.0,
+          "y": -58.0,
+          "z": 84.061512858236
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "台阶销",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 45708.695765,
+        "centroidMm": {
+          "x": 43.0,
+          "y": 0.0,
+          "z": 9.061512858236
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          3
+        ]
+      }
+    ]
+  }
+}

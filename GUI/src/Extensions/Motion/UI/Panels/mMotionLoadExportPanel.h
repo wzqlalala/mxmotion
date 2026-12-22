@@ -86,12 +86,6 @@ namespace MechMainWindow
         void refreshSourceObjects();
         void refreshResultState();
         MechMotionData::CurveSourceType getCurrentSourceType() const;
-        int getMaxLoadFrameIndex(const mMotionResultQueryService::LoadSeries& series) const;
-        void writeCsvContent(QTextStream& out, const mMotionResultQueryService::LoadSeries& series,
-            const QVector<int>& frameIndices, double effectiveScale) const;
-        void writeBdfContent(QTextStream& out, const mMotionResultQueryService::LoadSeries& series,
-            const QVector<int>& frameIndices, double effectiveScale) const;
-
         // ---- 特征工况/连杆同步导出（模式二/三共用页上下文） ----
         void refreshBodies();                       ///< 刷新两页运动体下拉
         void refreshJointChecks(CasePageCtx& ctx);  ///< 按选中运动体刷新运动副复选框
@@ -108,7 +102,7 @@ namespace MechMainWindow
         QStackedLayout* m_modeStack = nullptr;
 
         // ============ 模式一：手动提取（原控件） ============
-        QLineEdit* m_editName = nullptr;
+        QString m_loadCase = QStringLiteral("LoadCase_1");
         QComboBox* m_comboSourceType = nullptr;
         QComboBox* m_comboSourceId = nullptr;
         QButtonGroup* m_btnGroupMarker = nullptr;

@@ -18,6 +18,16 @@ namespace MxMotionExt
     struct MotionModelRecord;
 
     // 主流及自研有限元软件（MxSim .mx / Abaqus .inp / ANSYS .cdb / Nastran .bdf）四面体体网格与材料交换结构
+    // 保留历史工程中的格式标识，面板、文件筛选器和新建对象名称采用文件格式。
+    inline QString feaFormatLabel(const QString& source)
+    {
+        const auto code = source.trimmed();
+        if (code.compare(QStringLiteral("Abaqus"), Qt::CaseInsensitive) == 0) return QStringLiteral("INP");
+        if (code.compare(QStringLiteral("ANSYS"), Qt::CaseInsensitive) == 0) return QStringLiteral("CDB");
+        if (code.compare(QStringLiteral("Nastran"), Qt::CaseInsensitive) == 0) return QStringLiteral("BDF");
+        return code;
+    }
+
     struct FeaTetraMeshData
     {
         QString vendorFormat;                 // "MxSim" / "Abaqus" / "ANSYS" / "Nastran"

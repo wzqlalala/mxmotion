@@ -2,6 +2,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "ThemeManager.h"
+#include "MotionCurveTable.h"
 #include "UiMetrics.h"
 #include "UiPalette.h"
 #include "mCalcLineEdit.h"
@@ -126,7 +127,8 @@ namespace MxMotionExt
                  MxFunctions::UiPalette::onActionHex())
             .arg(r)
             .arg(pad)
-            .arg(h)
+            // 样式表中的高度为内容高度，上下各有 1 px 边框。与同一行的普通按钮等高。
+            .arg(std::max(1,h-2))
             .arg(MxFunctions::UiPalette::actionHoverHex(),
                  MxFunctions::UiPalette::panelHex(),
                  MxFunctions::UiPalette::disabledHex(),
@@ -153,7 +155,8 @@ namespace MxMotionExt
                  MxFunctions::UiPalette::borderHex())
             .arg(r)
             .arg(pad)
-            .arg(h)
+            // 样式表中的高度为内容高度，上下各有 1 px 边框。与同一行的普通按钮等高。
+            .arg(std::max(1,h-2))
             .arg(MxFunctions::UiPalette::hoverHex(),
                  MxFunctions::UiPalette::focusHex(),
                  MxFunctions::UiPalette::disabledHex()));
@@ -195,6 +198,13 @@ namespace MxMotionExt
                 if (!table || text.trimmed().isEmpty())
                     return 0;
 
+                if(table->property("mxTypedCurve").toBool()) {
+                    QString error;
+                    const int n=importCurveText(table,text,false,error);
+                    if(!error.isEmpty()) MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(table),"粘贴曲线",error);
+                    if(n>0 && onMutated) onMutated();
+                    return n>0?n:-1;
+                }
                 const QStringList rawLines = text.split(QRegularExpression(QStringLiteral("[\r\n]+")), QString::SkipEmptyParts);
                 QVector<QVector<double>> parsedRows;
                 parsedRows.reserve(rawLines.size());
@@ -310,6 +320,14 @@ namespace MxMotionExt
         protected:
             bool eventFilter(QObject* watched, QEvent* event) override
             {
+                if (watched == m_table && event->type() == QEvent::ShortcutOverride) {
+                    auto* key = static_cast<QKeyEvent*>(event);
+                    if (key->matches(QKeySequence::Copy) || key->matches(QKeySequence::Paste)
+                        || (key->key() == Qt::Key_Delete && !(key->modifiers() & ~Qt::KeypadModifier))) {
+                        event->accept();
+                        return true;
+                    }
+                }
                 if (watched == m_table && event->type() == QEvent::KeyPress)
                 {
                     auto* ke = static_cast<QKeyEvent*>(event);
@@ -324,9 +342,10 @@ namespace MxMotionExt
                             pasteFromText(m_table, QApplication::clipboard()->text(), m_onMutated);
                         return true;
                     }
-                    if (ke->key() == Qt::Key_Delete && QApplication::focusWidget() == m_table)
+                    if (ke->key() == Qt::Key_Delete && !(ke->modifiers() & ~Qt::KeypadModifier)
+                        && QApplication::focusWidget() == m_table)
                     {
-                        deleteSelectedRows(m_table, m_onMutated);
+                        if (!ke->isAutoRepeat()) deleteSelectedRows(m_table, m_onMutated);
                         return true;
                     }
                 }
@@ -412,7 +431,7 @@ namespace MxMotionExt
         QObject::connect(pasteBtn, &QPushButton::clicked, table, [table, owner, onMutated] {
             const QString clip = QApplication::clipboard() ? QApplication::clipboard()->text() : QString();
             const int n = Detail::TableClipboardFilter::pasteFromText(table, clip, onMutated);
-            if (n <= 0)
+            if (n == 0)
             {
                 MechMainWindow::mFramelessMessageBox::information(
                     motionDialogParent(owner),
@@ -457,6 +476,13 @@ namespace MxMotionExt
                 const QString content = ts.readAll();
                 f.close();
 
+                if(table->property("mxTypedCurve").toBool()) {
+                    QString error;
+                    const int n=importCurveText(table,content,true,error);
+                    if(!error.isEmpty()) MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(owner),"导入曲线",error);
+                    if(n>0 && onMutated) onMutated();
+                    return;
+                }
                 table->setRowCount(0);
                 const int n = Detail::TableClipboardFilter::pasteFromText(table, content, onMutated);
                 if (n <= 0)
@@ -484,6 +510,12 @@ namespace MxMotionExt
                     return;
                 if (QFileInfo(path).suffix().isEmpty())
                     path += QStringLiteral(".csv");
+                if(table->property("mxTypedCurve").toBool()) {
+                    QString error;
+                    if(!saveCurveText(table,path,error))
+                        MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(owner),"导出曲线",error);
+                    return;
+                }
                 QFile f(path);
                 if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
                 {

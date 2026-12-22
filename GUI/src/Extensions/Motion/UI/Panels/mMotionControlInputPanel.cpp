@@ -1,3 +1,8 @@
+#include "MotionMeasurementPanels.h"
+#include "mMotionExprBuilderWidget.h"
+#include "MotionJsonBridge.h"
+#include "NativeMotionTypedPanels.h"
+#include "NativeMeasurementSignals.h"
 #include "mMotionControlInputPanel.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
@@ -29,12 +34,9 @@ namespace MechMainWindow
 
         // ==================== 基础信息 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);
-        m_edtName = new QLineEdit();
-        m_edtName->setPlaceholderText("控制输入名称");
-        foldBasic->addRow(new PanelLabel("名称:"), m_edtName);
 
         m_cmbFunctionType = new QComboBox();
-        m_cmbFunctionType->addItems({ "常量", "线性", "二次多项式", "三次多项式", "自定义曲线" });
+        m_cmbFunctionType->addItems({ "常量", "线性", "二次多项式", "三次多项式", "自定义曲线", "表达式" });
         foldBasic->addRow(new PanelLabel("函数类型:"), m_cmbFunctionType);
         m_mainLayout->addWidget(foldBasic);
 
@@ -93,6 +95,16 @@ namespace MechMainWindow
         QWidget* pageCurve = new QWidget();
         QVBoxLayout* layCurve = new QVBoxLayout(pageCurve);
         layCurve->setContentsMargins(0, 4, 0, 4);
+        auto unitBox=[](QVBoxLayout* layout,const QString& objectName) {
+            auto* row=new QHBoxLayout;
+            auto* combo=new QComboBox;
+            combo->setEditable(true);combo->setObjectName(objectName);
+            combo->addItems({"mm","m","mm/s","m/s","°","rad","°/s","rad/s","rpm","1"});
+            row->addWidget(new QLabel("目标单位:"));row->addWidget(combo,1);layout->addLayout(row);
+            return combo;
+        };
+        m_curveUnit=unitBox(layCurve,"mxControlCurveUnit");
+        m_curveUnit->insertItem(0,QString());
         m_tableCurve = new QTableWidget(0, 2);
         m_tableCurve->setHorizontalHeaderLabels(QStringList() << "时间 t (s)" << "数值 f(t)");
         m_tableCurve->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
@@ -107,19 +119,43 @@ namespace MechMainWindow
         }
         m_stkParams->addWidget(pageCurve);
 
+        auto* pageExpr=new QWidget;
+        auto* exprLayout=new QVBoxLayout(pageExpr);
+        exprLayout->setContentsMargins(0,2,0,2);
+        m_targetUnit=unitBox(exprLayout,"mxControlInputUnit");
+        m_targetFunction=new mMotionExprBuilderWidget(pageExpr);
+        m_targetFunction->setObjectName("mxControlTargetFunction");
+        m_targetFunction->setProperty("mxTimeOnly",true);
+        m_targetFunction->setUnit("mm");
+        m_targetFunction->setExpression("0");
+        exprLayout->addWidget(m_targetFunction);
+        m_stkParams->addWidget(pageExpr);
+        m_issue=new QLabel(this);m_issue->setWordWrap(true);
+        m_issue->setStyleSheet("color:"+MxFunctions::UiPalette::errorHex());
+        m_issue->hide();
+        connect(m_targetFunction,&mMotionExprBuilderWidget::expressionAccepted,this,[this]{ writeParamsToData(); });
+        connect(m_targetUnit,&QComboBox::currentTextChanged,this,[this](const QString& u){
+            m_targetFunction->setUnit(u.trimmed());writeParamsToData();
+        });
+        connect(m_curveUnit,&QComboBox::currentTextChanged,this,[this](const QString& u){
+            MxMotionExt::setCurveHeaders(m_tableCurve,"时间 / s","目标值 / "+(u.isEmpty()?QString("1"):u.trimmed()));
+            writeParamsToData();
+        });
+
         FoldSection* foldParams = new FoldSection("参数设置", this);
         foldParams->addRow(parameters);
         connect(m_stkParams, &QStackedLayout::currentChanged, foldParams, &FoldSection::refreshLayout);
         m_mainLayout->addWidget(foldParams);
+        m_mainLayout->addWidget(m_issue);
 
         // ==================== 时间范围 ====================
         FoldSection* foldTime = new FoldSection("时间范围", this);
         m_spbTimeStart = new MxFunctions::mCalcLineEdit("0", MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
         m_spbTimeStart->setNonNegative(true);
-        m_spbTimeStart->setUnit(QStringLiteral("s"));
+        MxMotionExt::setMotionQuantityUnit(m_spbTimeStart, QStringLiteral("s"));
         m_spbTimeEnd   = new MxFunctions::mCalcLineEdit("1", MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
         m_spbTimeEnd->setNonNegative(true);
-        m_spbTimeEnd->setUnit(QStringLiteral("s"));
+        MxMotionExt::setMotionQuantityUnit(m_spbTimeEnd, QStringLiteral("s"));
         foldTime->addRow(new PanelLabel("开始时间:"), m_spbTimeStart);
         foldTime->addRow(new PanelLabel("结束时间:"), m_spbTimeEnd);
         m_mainLayout->addWidget(foldTime);
@@ -130,36 +166,8 @@ namespace MechMainWindow
         connect(m_cmbFunctionType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
             m_stkParams->setCurrentIndex(idx);
             if (m_data) {
-                m_data->setInputType(static_cast<MechMotionData::ControlInputType>(idx));
                 writeParamsToData();
             }
-        });
-        connect(m_edtName, &QLineEdit::editingFinished, this, [this]() {
-            if (!m_data) return;
-            const QString trimmed = m_edtName->text().trimmed();
-            if (trimmed.isEmpty()) {
-                m_edtName->setText(m_data->getName());
-                return;
-            }
-            if (trimmed == m_data->getName())
-                return;
-            if (getCVM && getCVM->getModelData()) {
-                auto md = MxMotionExt::mxMotionModel(getCVM->getModelData());
-                auto& mgr = md->getManager<mMotionControlInputManager>(Physical_MotionControlInput);
-                for (int cid : mgr.getAllIDs()) {
-                    if (cid == m_data->getId()) continue;
-                    if (auto* other = mgr.getData(cid); other && other->getName().trimmed() == trimmed) {
-                        MechMainWindow::mFramelessMessageBox::warning(
-                            MxMotionExt::motionDialogParent(this),
-                            QStringLiteral("名称冲突"),
-                            QStringLiteral("已存在同名控制输入 %1，请使用其他名称。").arg(trimmed));
-                        m_edtName->setText(m_data->getName());
-                        return;
-                    }
-                }
-            }
-            m_data->setName(trimmed);
-            emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionControlInputSig(false, m_data->getId());
         });
         // 数值参数：任何改动即时写回
         auto writeBack = [this](double) { writeParamsToData(); };
@@ -249,19 +257,34 @@ namespace MechMainWindow
             m_data->setPolyCoeffs({ m_spbCubicA->value(), m_spbCubicB->value(), m_spbCubicC->value(), m_spbCubicD->value() });
             break;
         case 4: {
-            QVector<QPair<double, double>> pts;
-            for (int r = 0; r < m_tableCurve->rowCount(); ++r) {
-                auto* it = m_tableCurve->item(r, 0);
-                auto* iv = m_tableCurve->item(r, 1);
-                if (!it || !iv) continue;
-                double t = 0.0, v = 0.0;
-                if (MxMotionExt::evalMotionCalcText(it->text(), t) && MxMotionExt::evalMotionCalcText(iv->text(), v))
-                    pts.append({ t, v });
+            QVector<double> x,y;
+            QString error;
+            if(!MxMotionExt::readCurveCells(m_tableCurve,x,y,error)) {
+                m_issue->setText(error+" 保留上次有效输入。");m_issue->show();return;
             }
+            QVector<QPair<double, double>> pts;
+            for(int i=0;i<x.size();++i) pts.append({x[i],y[i]});
             m_data->setCurvePoints(pts);
             break;
         }
         }
+        auto* model=MxMotionExt::activeMeasurementModel();
+        if(!model) return;
+        auto& rec=MxMotionExt::MotionModelStore::instance().ensure(model);
+        const int index=m_cmbFunctionType->currentIndex();
+        const auto u=index==5?m_targetUnit->currentText().trimmed():index==4?m_curveUnit->currentText().trimmed():QString();
+        QJsonObject fields;
+        fields["outputUnit"]=u.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(u);
+        if(index==5) {
+            fields["expression"]=m_targetFunction->expression();
+            auto candidate=fields;
+            candidate["inputType"]="Expression";
+            const auto issue=MotionOcc::controlFunctionIssue(MxMotionExt::measurementDocument(),candidate);
+            if(!issue.isEmpty()) {m_issue->setText(issue);m_issue->show();return;}
+        } else fields["expression"]=QJsonValue::Null;
+        m_issue->hide();
+        m_data->setInputType(static_cast<MechMotionData::ControlInputType>(index));
+        MxMotionExt::setRecordExtensionFields(model,rec,"controlInputs",m_data->getId(),fields);
         m_data->setTimeStart(std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbTimeStart, m_data->getTimeStart())));
         m_data->setTimeEnd(std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbTimeEnd, m_data->getTimeEnd())));
     }
@@ -272,7 +295,6 @@ namespace MechMainWindow
             return;
 
         // 还原期间全部信号静默，避免中间态写回
-        const QSignalBlocker bName(m_edtName);
         const QSignalBlocker bType(m_cmbFunctionType);
         const QSignalBlocker bConst(m_spbConstValue);
         const QSignalBlocker bLinA(m_spbLinA);
@@ -290,7 +312,32 @@ namespace MechMainWindow
         const QSignalBlocker bTable(m_tableCurve);
 
         int typeIdx = static_cast<int>(m_data->getInputType());
-        if (typeIdx < 0 || typeIdx > 4) typeIdx = 0;
+        if (typeIdx < 0 || typeIdx > 5) typeIdx = 0;
+        const auto doc=MxMotionExt::measurementDocument();
+        const auto row=doc.entity("controlInputs",m_data->getId());
+        const QSignalBlocker bExpr(m_targetUnit),bCurve(m_curveUnit);
+        const auto stored=row.value("outputUnit").toString();
+        auto u=stored;
+        if(u.isEmpty()) {
+            for(const auto& v:doc.collection("controllers")) {
+                auto c=v.toObject();
+                if(c.value("targetInputId").toInt(-1)!=m_data->getId()) continue;
+                if(c.value("feedbackSource")=="Sensor")
+                    u=MotionOcc::nativeSensorQuantityUnit(doc.entity("sensors",c.value("feedbackSensorId").toInt(-1)),doc);
+                else {
+                    auto d=doc.entity("drives",c.value("targetDriveId").toInt(-1));
+                    u=d.value("motionType")=="Rotation"?"°":"mm";
+                    if(c.value("feedbackType")=="Velocity") u+="/s";
+                }
+                break;
+            }
+        }
+        if(u.isEmpty()) u="mm";
+        m_issue->hide();
+        m_targetUnit->setCurrentText(u);
+        m_targetFunction->setUnit(u);m_targetFunction->setExpression(row.value("expression").toString("0"));
+        m_curveUnit->setCurrentText(stored);
+        MxMotionExt::setCurveHeaders(m_tableCurve,"时间 / s","目标值 / "+(stored.isEmpty()?QString("1"):stored));
         m_cmbFunctionType->setCurrentIndex(typeIdx);
         m_stkParams->setCurrentIndex(typeIdx);
 
@@ -322,6 +369,5 @@ namespace MechMainWindow
         }
         m_blockTableSignal = false;
 
-        m_edtName->setText(m_data->getName());
     }
 }

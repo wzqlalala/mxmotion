@@ -36,7 +36,7 @@ namespace MxMotionExt
     {
         QString portName;            ///< Simulink 端口标识符
         QString bindingKey;          ///< 三维对象通道键
-        double scale = 1.0;          ///< 缩放系数（Input: u_motion = u_sim * scale + offset; Output: y_sim = y_motion * scale + offset）
+        double scale = 1.0;          ///< 输入按外部到三维、输出按三维到外部，先换单位并乘比例，再叠加目标侧偏置。
         double offset = 0.0;         ///< 偏移量
         QString unit;                ///< 单位
         double initialValue = 0.0;   ///< t=0 初始输入或默认兜底值
@@ -48,7 +48,7 @@ namespace MxMotionExt
      */
     struct MX_EXT_MOTION_EXPORT CosimSessionConfig
     {
-        QString name = QStringLiteral("Simulink_联合仿真");
+        QString name = QStringLiteral("控制系统联算");
         QString host = QStringLiteral("127.0.0.1");
         int tcpPort = 50009;                 ///< 0 表示由操作系统自动分配空闲端口
         double commStepSec = 0.01;           ///< Simulink <-> 多体通信步长 (s)

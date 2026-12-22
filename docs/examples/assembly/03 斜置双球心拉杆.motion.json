@@ -1,0 +1,370 @@
+{
+  "formatVersion": 1,
+  "entityIdWatermarks": {
+    "bodies": 3
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "左球座",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": -23.548544065369,
+          "y": -9.633575869793,
+          "z": -14.448713608816
+        },
+        "mass": 0.645160173822491,
+        "inertia": [
+          378.9062404205815,
+          579.7448967211564,
+          529.2471634687448,
+          -98.67392787057204,
+          -148.03236016215405,
+          -60.55822186458544
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 1,
+        "name": "右球座",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": 243.550986823201,
+          "y": 99.634494637369,
+          "z": 149.451741867591
+        },
+        "mass": 0.6450739349826944,
+        "inertia": [
+          378.85264099863826,
+          579.6655969211364,
+          529.2132089941844,
+          -98.66244437222663,
+          -147.99366781611394,
+          -60.54286366108232
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 2,
+        "name": "空间拉杆",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 109.390939384848,
+          "y": 44.750839187546,
+          "z": 67.12625928483
+        },
+        "mass": 1.0606519907813698,
+        "inertia": [
+          3614.999751731804,
+          9008.605766876146,
+          7653.512335732271,
+          -2649.960304966525,
+          -3974.9405363438245,
+          -1626.1120527257021
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      }
+    ],
+    "joints": [],
+    "drives": [],
+    "scenarios": []
+  },
+  "assemblyOffsets": [
+    {
+      "name": "固定支座 1",
+      "moving": 1,
+      "reference": 0,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 6,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 1
+    },
+    {
+      "name": "固定支座 2",
+      "moving": 2,
+      "reference": 0,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 6,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 2
+    },
+    {
+      "name": "左端球心",
+      "moving": 3,
+      "reference": 1,
+      "movingPoint": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "referencePoint": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 1,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": true,
+      "suppressed": false,
+      "id": 3
+    },
+    {
+      "name": "右端球心",
+      "moving": 3,
+      "reference": 2,
+      "movingPoint": [
+        220.0,
+        90.0,
+        135.0
+      ],
+      "referencePoint": [
+        220.0,
+        90.0,
+        135.0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 1,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": true,
+      "suppressed": false,
+      "id": 4
+    }
+  ],
+  "geometryExchange": {
+    "stepFile": "03 斜置双球心拉杆.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "左球座",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 82186.009404,
+        "centroidMm": {
+          "x": -23.548544065369,
+          "y": -9.633575869793,
+          "z": -14.448713608816
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "右球座",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 82175.023565,
+        "centroidMm": {
+          "x": 243.550986823201,
+          "y": 99.634494637369,
+          "z": 149.451741867591
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "空间拉杆",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 135114.903284,
+        "centroidMm": {
+          "x": 109.390939384848,
+          "y": 44.750839187546,
+          "z": 67.12625928483
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          3
+        ]
+      }
+    ]
+  }
+}

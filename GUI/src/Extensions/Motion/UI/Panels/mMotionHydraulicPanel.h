@@ -46,7 +46,6 @@ namespace MechMainWindow
 		QVBoxLayout* m_mainLayout;
 
 		// 基础信息
-		QLineEdit* m_edtName;
 		QComboBox* m_cmbHydraulicType;  // 液压元件类型: 油缸/阀/泵/管路
 		QLineEdit* m_edtModelFile;      // 液压模型文件 (AMESim / SimHydraulics)
 		QToolButton* m_btnBrowseModel;

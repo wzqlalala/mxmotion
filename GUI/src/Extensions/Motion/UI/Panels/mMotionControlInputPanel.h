@@ -8,6 +8,7 @@
 
 #include <QWidget>
 #include <QComboBox>
+#include <QLabel>
 #include <QDoubleSpinBox>
 #include <QLineEdit>
 #include <QTableWidget>
@@ -15,6 +16,7 @@
 
 namespace MechMainWindow
 {
+    class mMotionExprBuilderWidget;
 	class MX_EXT_MOTION_EXPORT mMotionControlInputPanel : public mPanelBase
 	{
 		Q_OBJECT
@@ -49,7 +51,6 @@ namespace MechMainWindow
 		QVBoxLayout* m_mainLayout;
 
 		// 基础信息
-		QLineEdit* m_edtName;
 		QComboBox* m_cmbFunctionType;
 
 		// 堆叠容器：常量 / 线性 / 二次 / 三次 / 自定义曲线
@@ -75,6 +76,10 @@ namespace MechMainWindow
 
 		// 自定义曲线表格
 		QTableWidget* m_tableCurve;
+        QComboBox* m_curveUnit;
+        QComboBox* m_targetUnit;
+        mMotionExprBuilderWidget* m_targetFunction;
+        QLabel* m_issue;
 
 		// 时间范围
 		MxFunctions::mCalcLineEdit* m_spbTimeStart;

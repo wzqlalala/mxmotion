@@ -1,3 +1,4 @@
+#include "MotionMeasurementPanels.h"
 
 #include "mMotionDrivePanel.h"
 #include "MotionModelStore.h"
@@ -149,6 +150,7 @@ namespace MechMainWindow
 
         // --- 页 0：函数表达式（公用构造器控件：目录点选 + 运算符 + 校验 + 预览） ---
         m_exprBuilder = new mMotionExprBuilderWidget(this);
+        m_exprBuilder->setProperty("mxDriveFormula",true);
         m_stkInputMode->addWidget(m_exprBuilder); // Stack Index 0 -> 输入模式 1
 
         // --- 页 1：函数模板（参数化生成表达式） ---
@@ -501,13 +503,13 @@ namespace MechMainWindow
         }
         m_lblExcitationUnit->setText(QStringLiteral("激励数值:"));
         if (m_spbConstant)
-            m_spbConstant->setUnit(unitStr);
+            MxMotionExt::setMotionQuantityUnit(m_spbConstant, unitStr);
         if (m_exprBuilder)
             m_exprBuilder->setUnit(unitStr, QStringLiteral("t: s"));
         if (auto* lblTplUnit = findChild<QLabel*>(QStringLiteral("mxDriveTplUnitLabel")))
             lblTplUnit->setText(QStringLiteral("单位: %1").arg(unitStr));
         if (m_tblDrive)
-            m_tblDrive->setHorizontalHeaderLabels({QStringLiteral("时间 t (s)"), QStringLiteral("激励值 (%1)").arg(unitStr)});
+            MxMotionExt::setCurveHeaders(m_tblDrive,"时间 / s","激励值 / "+unitStr);
         refreshTemplateParams();
     }
 
@@ -694,7 +696,7 @@ namespace MechMainWindow
         for (int i = 0; i < 4; ++i) {
             m_lblTplParam[i]->setText(defs[idx].labels[i]);
             m_lblTplParam[i]->setVisible(i < defs[idx].count);
-            m_tplParam[i]->setUnit(units[i]);
+            MxMotionExt::setMotionQuantityUnit(m_tplParam[i], units[i]);
             m_tplParam[i]->setVisible(i < defs[idx].count);
         }
     }
@@ -734,57 +736,22 @@ namespace MechMainWindow
         if (!m_motionDriveData)
             return;
 
-        // 收集合法行（两列均为数字）
-        QVector<QPair<double, double>> rows;
-        for (int r = 0; r < m_tblDrive->rowCount(); ++r) {
-            auto* it = m_tblDrive->item(r, 0);
-            auto* iv = m_tblDrive->item(r, 1);
-            if (!it || !iv) continue;
-            bool okT = false, okV = false;
-            const double t = it->text().trimmed().toDouble(&okT);
-            const double v = iv->text().trimmed().toDouble(&okV);
-            if (okT && okV)
-                rows.append({ t, v });
-        }
-
-        const int total = m_tblDrive->rowCount();
-        if (rows.size() != total) {
-            m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::errorHex()));
-            m_lblTblHint->setText(QString("有 %1 行含非法数值，已忽略").arg(total - rows.size()));
-        }
-
-        // 按时间排序并检查严格递增
-        std::sort(rows.begin(), rows.end(),
-            [](const QPair<double, double>& a, const QPair<double, double>& b) { return a.first < b.first; });
-        bool monotonic = true;
-        for (int i = 1; i < rows.size(); ++i) {
-            if (!(rows[i].first > rows[i - 1].first)) {
-                monotonic = false;
-                break;
-            }
-        }
-
-        if (rows.size() < 2 || !monotonic) {
-            m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::errorHex()));
-            m_lblTblHint->setText(monotonic ? QStringLiteral("至少需要 2 行有效数据")
-                                            : QStringLiteral("存在重复时间戳（需严格递增），表格未生效"));
-            m_motionDriveData->setDriveTable({}, {});
+        QVector<double> xs,ys;
+        QString error;
+        if(m_tblDrive->rowCount()==0) {
+            m_motionDriveData->setDriveTable({},{});
+            m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::labelHex()));
+            m_lblTblHint->setText(QStringLiteral("无采样点，表达式生效"));
             return;
         }
-
-        QVector<double> xs, ys;
-        xs.reserve(rows.size());
-        ys.reserve(rows.size());
-        for (const auto& p2 : rows) {
-            xs.append(p2.first);
-            ys.append(p2.second);
+        if(!MxMotionExt::readCurveCells(m_tblDrive,xs,ys,error)) {
+            m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::errorHex()));
+            m_lblTblHint->setText(error+" 保留上次有效数据。");
+            return;
         }
-        m_motionDriveData->setDriveTable(xs, ys);
-        if (rows.size() == total) {
-            m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::successHex()));
-            m_lblTblHint->setText(QString("表格有效：%1 行，区间 [%2, %3] s")
-                .arg(rows.size()).arg(xs.front()).arg(xs.back()));
-        }
+        m_motionDriveData->setDriveTable(xs,ys);
+        m_lblTblHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::successHex()));
+        m_lblTblHint->setText(QString("采样表生效，%1 点 [%2, %3] s").arg(xs.size()).arg(xs.front()).arg(xs.back()));
     }
 
     void mMotionDrivePanel::previewDriveTable()

@@ -1,3 +1,7 @@
+#include "MotionMeasurementPanels.h"
+#include "NativeMeasurementSignals.h"
+#include "NativeMotionTypedPanels.h"
+#include <QStandardItemModel>
 #include "mMotionControllerPanel.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
@@ -56,6 +60,7 @@ namespace MechMainWindow
         foldControl->addRow(new PanelLabel("反馈源:"), m_cmbFeedbackSource);
 
         m_cmbFeedbackSensor = new QComboBox();
+        m_cmbFeedbackSensor->setObjectName("mxControllerFeedbackSensor");
         foldControl->addRow(new PanelLabel("反馈传感器:"), m_cmbFeedbackSensor);
 
         m_chkFeedbackSign = new QCheckBox("反馈取反");
@@ -93,6 +98,8 @@ namespace MechMainWindow
 
         m_mainLayout->addStretch();
 
+        for(auto* box:{m_cmbTargetDrive,m_cmbFeedbackSensor,m_cmbFeedbackSource,m_cmbFeedbackType})
+            connect(box,qOverload<int>(&QComboBox::currentIndexChanged),this,[this]{if(m_controllerData)updateControllerUnits();});
         // ==================== 信号绑定 ====================
         connect(m_cmbTargetDrive, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &mMotionControllerPanel::slot_targetDriveChanged);
@@ -290,6 +297,7 @@ namespace MechMainWindow
         m_edtKd->setExpression(QString::number(m_controllerData->getKd()));
         const QSignalBlocker bLimit(m_edtOutputLimit);
         m_edtOutputLimit->setExpression(QString::number(m_controllerData->getOutputLimit()));
+        updateControllerUnits();
 
     }
 
@@ -298,24 +306,34 @@ namespace MechMainWindow
         const QSignalBlocker b(m_cmbFeedbackSensor);
         m_cmbFeedbackSensor->clear();
         m_cmbFeedbackSensor->addItem(QStringLiteral("未选择"), -1);
-        auto& sensorMgr = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionSensorManager>(Physical_MotionSensor);
-        for (int id : sensorMgr.getAllIDs()) {
-            auto* sensor = sensorMgr.getData(id);
-            if (!sensor || !sensor->isEnabled())
-                continue;
-            // 求解期可单帧求值的运动学类；距离传感器相对速度/加速度在装配时再校验
-            switch (sensor->getType()) {
-            case SensorType::BodyDisplacement:
-            case SensorType::BodyVelocity:
-            case SensorType::BodyAcceleration:
-            case SensorType::Distance:
-            case SensorType::Angle:
-                m_cmbFeedbackSensor->addItem(sensor->getName(), id);
-                break;
-            default:
-                break;
+        const auto doc=MxMotionExt::measurementDocument();
+        for(const auto& item:doc.collection("sensors")) {
+            const auto sensor=item.toObject();
+            const auto id=sensor.value("id").toInt(-1);
+            const auto issue=MotionOcc::feedbackIssue(doc,sensor);
+            m_cmbFeedbackSensor->addItem(sensor.value("name").toString()+" · "+MotionOcc::nativeSensorQuantityUnit(sensor,doc),id);
+            if(!issue.isEmpty()) {
+                if(auto* m=qobject_cast<QStandardItemModel*>(m_cmbFeedbackSensor->model())) {
+                    auto* row=m->item(m_cmbFeedbackSensor->count()-1);
+                    row->setEnabled(false);row->setToolTip(issue);
+                }
             }
         }
+    }
+
+    void mMotionControllerPanel::updateControllerUnits() {
+        const auto doc=MxMotionExt::measurementDocument();
+        const auto drive=doc.entity("drives",m_cmbTargetDrive->currentData().toInt());
+        const bool rot=drive.value("motionType")=="Rotation";
+        const bool effort=drive.value("controlMode")=="Force" || drive.value("controlMode")=="Torque";
+        QString target=rot?(effort?"°":"rad"):"mm";
+        if(m_cmbFeedbackType->currentIndex()==1) target+="/s";
+        if(m_cmbFeedbackSource->currentIndex()==1) {
+            auto sensor=doc.entity("sensors",m_cmbFeedbackSensor->currentData().toInt());
+            target=sensor.isEmpty()?QString():MotionOcc::nativeSensorQuantityUnit(sensor,doc);
+        }
+        MxMotionExt::setMotionQuantityUnit(m_edtTargetValue,target);
+        MxMotionExt::setMotionQuantityUnit(m_edtOutputLimit,effort?(rot?"N·mm":"N"):(rot?"rad/s":"mm/s"));
     }
 
     void mMotionControllerPanel::refreshInputList()

@@ -1,4 +1,5 @@
 #include "mUiStyle.h"
+#include "mCommandIcon.h"
 
 #include "mRibbonButton.h"
 #include "mUiMenu.h"
@@ -19,6 +20,7 @@
 #include <QWidget>
 #include <QApplication>
 #include <QDebug>
+#include <QtMath>
 #include <QFontMetrics>
 #include <QSet>
 
@@ -40,7 +42,7 @@ namespace MechMainWindow
 		// Qt 对 TextBesideIcon 文字居中布局会压缩文字盒宽，导致"扫掠"类文字被箭头区挤出
 		bool isRibbonToolButton(const QWidget* w)
 		{
-			if (!w) return false;
+			if (!qobject_cast<const QToolButton*>(w)) return false;
 			// QTabBar 内建滚动按钮（页签溢出时的左右箭头 QToolButton 子控件，懒创建、
 			// objectName 为 tabBarScrollLeftButton/RightButton）不在 Ribbon 自绘范围：
 			// 若按默认 true 拦截，drawComplexControl(CC_ToolButton) 直接 return 会把
@@ -91,7 +93,9 @@ namespace MechMainWindow
 
 	QPointF mUiStyle::menuRightSlotCenter(const QWidget* menu, const QRectF& actionRect)
 	{
-		const qreal outerRight = menu ? qreal(menu->width()) - 1.0 : actionRect.right();
+		// 长菜单可能由 Qt 另起一列，右槽必须跟随当前列。
+		const qreal outerRight = menu ? qMin(qreal(menu->width()) - 1.0,
+			actionRect.right() + UiMetrics::menuItemInset()) : actionRect.right();
 		return QPointF(outerRight - UiMetrics::menuRightSlotPaddingF(),
 			actionRect.center().y());
 	}
@@ -147,15 +151,19 @@ namespace MechMainWindow
 	void mUiStyle::installMenu(QWidget* menu)
 	{
 		QMenu* qmenu = qobject_cast<QMenu*>(menu);
-		if (!qmenu) return;
+		// 只接管没有指定样式的普通命令菜单。显式设色、独立绘制和可撕下菜单保持原行为。
+		if (!qmenu || qmenu->metaObject() != &QMenu::staticMetaObject
+			|| qmenu->property("mxUiMenu").toBool() || qmenu->property("mxSelfStyled").toBool()
+			|| !qmenu->styleSheet().isEmpty() || qmenu->testAttribute(Qt::WA_SetPalette)
+			|| qmenu->testAttribute(Qt::WA_SetStyle) || qmenu->isTearOffEnabled())
+			return;
 		// instance() 统一创建并注册给公共控件 mUiMenu
 		(void)instance();
 		// 菜单是顶层弹出窗口，install() 的"挂根控件让子控件继承"对它不生效，需显式安装；
 		// 子菜单可能在 aboutToShow 时才创建（动态填充），故每次展开时递归补挂新出现的子菜单
-		qmenu->setStyle(s_instance);
-		// QSS 抛光后 Qt 会用 QStyleSheetStyle 包裹本样式，widget->style() 不再是 s_instance，
-		// PE_IndicatorArrowRight 等兜底自绘无法靠样式指针识别"已安装的菜单"，故打属性标记
+		// 先打标再安装，避免样式变化触发重入。QSS 包装后样式指针不能再用于判重。
 		qmenu->setProperty("mxUiMenu", true);
+		qmenu->setStyle(s_instance);
 		// 菜单行 hover 态由 drawMenuItem 自绘，QMenu 默认不跟踪鼠标需显式打开
 		// （否则 State_Selected/State_MouseOver 不会随鼠标移动更新，hover 色画不出来）
 		qmenu->setMouseTracking(true);
@@ -168,15 +176,9 @@ namespace MechMainWindow
 		{
 			qmenu->setProperty("mxUiMenuSynced", true);
 			QObject::connect(qmenu, &QMenu::aboutToShow, qmenu, [qmenu]() {
-				const auto subs = qmenu->findChildren<QMenu*>();
-				for (QMenu* sub : subs)
-				{
-					if (sub->style() != s_instance)
+				for (QAction* action : qmenu->actions())
+					if (QMenu* sub = action->menu())
 						installMenu(sub);
-					// 子菜单同样开启鼠标跟踪（hover 自绘依赖 State_MouseOver 状态更新）
-					sub->setMouseTracking(true);
-					sub->setAttribute(Qt::WA_Hover, true);
-				}
 			});
 		}
 	}
@@ -276,33 +278,28 @@ namespace MechMainWindow
 			const auto* mi = qstyleoption_cast<const QStyleOptionMenuItem*>(option);
 			if (mi && mi->menuItemType == QStyleOptionMenuItem::Separator)
 				return QSize(size.width(), UiMetrics::menuSeparatorHeight());
-			QFont font = mi ? mi->font : menu->font();
+			if (!mi || (mi->menuItemType != QStyleOptionMenuItem::Normal
+				&& mi->menuItemType != QStyleOptionMenuItem::DefaultItem
+				&& mi->menuItemType != QStyleOptionMenuItem::SubMenu))
+				return QProxyStyle::sizeFromContents(type, option, size, widget);
+
+			// Qt 取所有行的最大宽度并另加快捷键列。逐行量正文，保留两列间距，
+			// 避免每次展开动态菜单时为每一行再遍历全部动作和图标。
+			QFont font = mi->font;
 			font.setPixelSize(UiMetrics::bodyFontSize());
+			font.setBold(false);
 			const QFontMetrics fm(font);
-			int contentWidth = 0;
-			for (QAction* action : menu->actions())
+			const int tab = mi->text.indexOf(QLatin1Char('\t'));
+			const QString title = tab < 0 ? mi->text : mi->text.left(tab);
+			int contentWidth = fm.horizontalAdvance(title);
+			if (tab >= 0)
 			{
-				if (!action->isVisible() || action->isSeparator())
-					continue;
-				const auto* widgetAction = qobject_cast<const QWidgetAction*>(action);
-				if (widgetAction && widgetAction->defaultWidget())
-				{
-					contentWidth = qMax(contentWidth,
-						widgetAction->defaultWidget()->sizeHint().width());
-					continue;
-				}
-				QString text = action->text();
-				const int tabIndex = text.indexOf(QLatin1Char('\t'));
-				if (tabIndex >= 0)
-					text = text.left(tabIndex);
-				int width = fm.horizontalAdvance(text);
-				const QString shortcut = action->shortcut().toString(QKeySequence::NativeText);
-				if (!shortcut.isEmpty())
-					width += fm.horizontalAdvance(shortcut);
-				if (menuHasLeadingColumn(menu))
-					width += UiMetrics::menuIconSize() + UiMetrics::menuIconTextGap();
-				contentWidth = qMax(contentWidth, width);
+				const QString hint = mi->text.mid(tab + 1);
+				contentWidth += 2 * UiMetrics::baseG()
+					+ qMax(0, fm.horizontalAdvance(hint) - mi->fontMetrics.horizontalAdvance(hint));
 			}
+			if (menuHasLeadingColumn(menu))
+				contentWidth += UiMetrics::menuIconSize() + UiMetrics::menuIconTextGap();
 			return QSize(qMax(UiMetrics::menuMinWidth(), contentWidth
 				+ 4 * UiMetrics::baseG() + UiMetrics::menuIconTextGap()
 				+ UiMetrics::dropdownSlot()), UiMetrics::menuItemHeight());
@@ -634,8 +631,9 @@ namespace MechMainWindow
 		}
 		if (checked)
 		{
-			const QColor color = enabled ? (exclusive ? UiPalette::selectedText() : UiPalette::onAction())
-				: UiPalette::disabled();
+			const QColor color = exclusive
+				? (enabled ? UiPalette::selectedText() : UiPalette::disabled())
+				: (enabled ? UiPalette::onAction() : UiPalette::surface());
 			QPen pen(color, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
 			p->setPen(pen);
 			p->setBrush(Qt::NoBrush);
@@ -685,8 +683,8 @@ namespace MechMainWindow
 
 			if (!icon.isNull())
 			{
-				const QPixmap pm = icon.pixmap(QSize(iconEdge, iconEdge),
-					enabled ? QIcon::Normal : QIcon::Disabled);
+				const QPixmap pm = MxCommandIcon::forSurface(icon.pixmap(QSize(iconEdge, iconEdge),
+					enabled ? QIcon::Normal : QIcon::Disabled),enabled);
 				const int ix = textX + (textLayoutW - pm.width() / pm.devicePixelRatio()) / 2;
 				p->drawPixmap(ix, iconTop, pm);
 			}
@@ -728,8 +726,8 @@ namespace MechMainWindow
 				if (!icon.isNull())
 				{
 					const int iconEdge = UiMetrics::comboIconSize().width();
-					const QPixmap pm = icon.pixmap(QSize(iconEdge, iconEdge),
-						enabled ? QIcon::Normal : QIcon::Disabled);
+					const QPixmap pm = MxCommandIcon::forSurface(icon.pixmap(QSize(iconEdge, iconEdge),
+						enabled ? QIcon::Normal : QIcon::Disabled),enabled);
 					const int iw = int(pm.width() / pm.devicePixelRatio());
 					const int ih = int(pm.height() / pm.devicePixelRatio());
 					p->drawPixmap(rect.x() + (rect.width() - iw) / 2, rect.y() + (rect.height() - ih) / 2, pm);
@@ -768,8 +766,8 @@ namespace MechMainWindow
 				int x = content.x();
 				if (!icon.isNull())
 				{
-					const QPixmap pm = icon.pixmap(QSize(iconEdge, iconEdge),
-						enabled ? QIcon::Normal : QIcon::Disabled);
+					const QPixmap pm = MxCommandIcon::forSurface(icon.pixmap(QSize(iconEdge, iconEdge),
+						enabled ? QIcon::Normal : QIcon::Disabled),enabled);
 					const int iy = rect.y() + (rect.height() - int(pm.height() / pm.devicePixelRatio())) / 2;
 					p->drawPixmap(x, iy, pm);
 					x += iconEdge + contentGap;
@@ -808,10 +806,20 @@ namespace MechMainWindow
 		const QStyleOptionMenuItem* mi = qstyleoption_cast<const QStyleOptionMenuItem*>(option);
 		if (!mi) return;
 
+		// 超高菜单的滚动箭头、撕下手柄等由 Qt 继续处理。
+		if (mi->menuItemType != QStyleOptionMenuItem::Normal
+			&& mi->menuItemType != QStyleOptionMenuItem::DefaultItem
+			&& mi->menuItemType != QStyleOptionMenuItem::SubMenu
+			&& mi->menuItemType != QStyleOptionMenuItem::Separator)
+		{
+			QProxyStyle::drawControl(CE_MenuItem, option, painter, widget);
+			return;
+		}
+
 		painter->save();
 		const bool enabled = (mi->state & State_Enabled);
 		const bool selected = (mi->state & State_Selected) && enabled;
-		const bool hover = (mi->state & State_MouseOver) && enabled && !selected;
+		// QMenu 为鼠标和键盘的当前动作设置 State_Selected，MouseOver 可能是整窗状态。
 		const bool checked = mi->checked;
 
 		// 行背景：常态 surface；悬停/键盘选中铺 hover 底，再描 1px focus 内缩边框
@@ -819,7 +827,7 @@ namespace MechMainWindow
 		// outline-offset:-1px，鼠标悬浮与键盘焦点同款，与 mUiMenu::paintItem 同口径）。
 		// 勾选当前项不铺任何底色：打勾线已足以标识选中态，
 		// 整块底色与"干净打勾"的视觉语言冲突
-		if (selected || hover)
+		if (selected && mi->menuItemType != QStyleOptionMenuItem::Separator)
 		{
 			painter->fillRect(mi->rect, UiPalette::hover());
 			painter->setPen(QPen(UiPalette::focus(), 1));
@@ -839,7 +847,7 @@ namespace MechMainWindow
 		}
 
 		// 行内容端点距外边框 2G，始终从菜单外框计算，不能把行局部坐标当作外框坐标。
-		const int contentX = 2 * UiMetrics::baseG();
+		const int contentX = mi->rect.left() + qMax(0, 2 * UiMetrics::baseG() - UiMetrics::menuItemInset() - 1);
 		const int iconEdge = UiMetrics::menuIconSize();
 		const int iconTextGap = UiMetrics::menuIconTextGap();
 		int x = contentX;
@@ -850,8 +858,8 @@ namespace MechMainWindow
 		{
 			if (!mi->icon.isNull())
 			{
-				const QPixmap pm = mi->icon.pixmap(QSize(iconEdge, iconEdge),
-					enabled ? QIcon::Normal : QIcon::Disabled, checked ? QIcon::On : QIcon::Off);
+				const QPixmap pm = MxCommandIcon::forSurface(mi->icon.pixmap(QSize(iconEdge, iconEdge),
+					enabled ? QIcon::Normal : QIcon::Disabled, checked ? QIcon::On : QIcon::Off),enabled);
 				const int iy = mi->rect.y() + (mi->rect.height() - pm.height() / pm.devicePixelRatio()) / 2;
 				painter->drawPixmap(x, iy, pm);
 			}
@@ -865,24 +873,28 @@ namespace MechMainWindow
 		painter->setFont(f);
 		painter->setPen(enabled ? UiPalette::text() : UiPalette::disabled());
 
-		// 右槽预留：文字不进入右槽；右槽中心距外边框 2G+Q/2（已由 menuRightSlotPadding 给出）
-		const int slotReserve = 2 * UiMetrics::baseG() + UiMetrics::dropdownSlot()
-			+ UiMetrics::menuIconTextGap();
-		QString text = mi->text;
-		QString shortcut;
-		const int tabIdx = text.indexOf(QLatin1Char('\t'));
-		if (tabIdx >= 0)
+		// 右侧先留出菜单标记与提示文字，两列分别裁剪。显式制表符提示和 QAction 快捷键同样处理。
+		const int gap = 2 * UiMetrics::baseG();
+		const int tab = mi->text.indexOf(QLatin1Char('\t'));
+		const QString title = tab < 0 ? mi->text : mi->text.left(tab);
+		const QString hint = tab < 0 ? QString() : mi->text.mid(tab + 1);
+		const QFontMetrics fm(f);
+		const int right = qFloor(menuRightSlotCenter(widget, mi->rect).x()
+			- UiMetrics::dropdownSlot() / 2.0) - UiMetrics::menuIconTextGap();
+		const int available = qMax(0, right - x);
+		const int hintWidth = qMin(fm.horizontalAdvance(hint),
+			qMax(0, available - gap - qMin(fm.horizontalAdvance(title), fm.horizontalAdvance(QStringLiteral("…")))));
+		const int titleWidth = qMax(0, available - (hintWidth > 0 ? gap + hintWidth : 0));
+		const QRect textRect(x, mi->rect.y(), titleWidth, mi->rect.height());
+		const int mnemonic = styleHint(SH_UnderlineShortcut, mi, widget) ? Qt::TextShowMnemonic : Qt::TextHideMnemonic;
+		painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine | mnemonic,
+			fm.elidedText(title, Qt::ElideRight, titleWidth, Qt::TextShowMnemonic));
+		if (hintWidth > 0)
 		{
-			shortcut = text.mid(tabIdx + 1);
-			text = text.left(tabIdx);
-		}
-		const QRect textRect(x, mi->rect.y(), mi->rect.right() - slotReserve - x, mi->rect.height());
-		painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, text);
-		if (!shortcut.isEmpty())
-		{
-			painter->setPen(enabled ? UiPalette::muted() : UiPalette::disabled());
-			const QRect scRect(x, mi->rect.y(), mi->rect.right() - slotReserve - x, mi->rect.height());
-			painter->drawText(scRect, Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine, shortcut);
+			painter->setPen(enabled ? UiPalette::label() : UiPalette::disabled());
+			const QRect scRect(right - hintWidth, mi->rect.y(), hintWidth, mi->rect.height());
+			painter->drawText(scRect, Qt::AlignRight | Qt::AlignVCenter | Qt::TextSingleLine,
+				fm.elidedText(hint, Qt::ElideRight, hintWidth));
 		}
 
 		// 右槽标识：子菜单箭头、单选裸勾、多选方框共用同一中心线。

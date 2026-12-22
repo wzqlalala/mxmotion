@@ -1,4 +1,5 @@
 #include "NativeReducedAutoFlex.h"
+#include "NativeFlexSettings.h"
 #include "NativeMnfPreview.h"
 #include "../UI/Panels/mMotionFlexBridge.h"
 #include <algorithm>
@@ -16,6 +17,8 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <set>
+#include <limits>
+#include <cmath>
 #include <stdexcept>
 
 namespace MotionOcc {
@@ -115,6 +118,82 @@ QString cachedCmsAsset(const mMotionFlexBridge::FlexInput& input, RigidFlexResul
     return path;
 }
 
+// 同轴共点的多副通过一个接口体传力，运动副本身不合并。旧工程的普通独立端口沿用原缩减方式。
+bool inMemory(const NativeFlexGeometry& flex)
+{
+    const auto method=flex.definition.value("reductionMethod").toString();
+    if(method=="InMemory")return true;
+    if(method=="ExternalMnf")return false;
+    return std::any_of(flex.interfaceJointGroups.begin(),flex.interfaceJointGroups.end(),
+                       [](const auto& joints){return joints.size()>1;});
+}
+
+void prepareMemoryInterfaces(NativeFlexGeometry& flex, NativeMotionInput& work,QJsonObject& data,
+                             QStringList& messages)
+{
+    auto patches=resolveFlexAttachmentGroups(flex,messages);
+    if(patches.empty() || patches.size()!=flex.interfaceJointGroups.size())
+        failCms("独立柔性接口的节点组数与连接组数不一致。");
+    const auto original=std::find_if(work.bodies.begin(),work.bodies.end(),
+                        [&](const auto& pb){return pb.body.id==flex.bodyId;});
+    if(original==work.bodies.end())failCms("柔性体所属的运动体不存在。");
+    auto bodies=data.value("bodies").toArray();
+    auto joints=data.value("joints").toArray();
+    int maxId=0;
+    for(const auto& b:work.bodies) maxId=std::max(maxId,b.body.id);
+    for(const auto& item:bodies) maxId=std::max(maxId,item.toObject()["id"].toInt());
+    // 与统一工作台使用相同的边界体惯性正则项，节点的质量仍由缩减模型给出。
+    const double mass=std::max(1.e-6,std::max(original->properties.massKg,1.e-4)*1.e-3/double(patches.size()));
+    flex.attachGroups=std::move(patches);
+    flex.attachPositions.clear();
+    flex.interfaceBodyIds.clear();
+    flex.independentInterfaces=flex.attachGroups.size()>1;
+    if(!flex.independentInterfaces)return;
+    flex.interfaceBodyIds.push_back(flex.bodyId);
+    std::set<int> routed;
+    for(size_t g=1;g<flex.attachGroups.size();++g) {
+        const auto& nodes=flex.attachGroups[g];
+        if(nodes.empty())failCms("独立柔性接口未匹配到节点。");
+        Vector3d center{};
+        for(int node:nodes) {
+            if(node<0 || size_t(node)>=flex.nodes.size()/3)failCms("独立柔性接口节点超出网格范围。");
+            for(int k=0;k<3;++k)center[k]+=flex.nodes[3*size_t(node)+k];
+        }
+        for(auto& x:center)x/=double(nodes.size());
+        if(maxId==std::numeric_limits<int>::max())failCms("没有可用的柔性接口编号。");
+        const int port=++maxId;
+        PreparedBody body;
+        body.body.id=port;
+        body.body.name=QString("%1 · 接口 %2").arg(flex.definition.value("name").toString()).arg(g+1);
+        body.body.fixed=false;
+        body.properties.massKg=body.body.massKg=mass;
+        body.properties.centerMm=center;
+        body.properties.inertiaKgM2={1.e-8,1.e-8,1.e-8,0.,0.,0.};
+        work.bodies.push_back(body);
+        flex.interfaceBodyIds.push_back(port);
+        bodies.append(QJsonObject{{"id",port},{"name",body.body.name},{"enabled",true},{"isFixed",false},
+           {"isCustomMassProps",true},{"mass",mass},{"inertiaConvention","tensor"},
+           {"centerOfMass",QJsonObject{{"x",center[0]},{"y",center[1]},{"z",center[2]}}},
+           {"inertia",QJsonArray{.01,.01,.01,0.,0.,0.}}});
+        for(int jid:flex.interfaceJointGroups[g]) {
+            if(!routed.insert(jid).second)failCms("同一运动副重复分配到不同柔性接口。");
+            bool found=false;
+            for(int k=0;k<joints.size();++k) {
+                auto j=joints.at(k).toObject();
+                if(j.value("id").toInt(-1)!=jid || !j.value("enabled").toBool(true))continue;
+                for(const auto* side:{"baseBodyId","actionBodyId"})if(j.value(side).toInt(-1)==flex.bodyId) {
+                    j[side]=port;found=true;
+                }
+                joints[k]=j;break;
+            }
+            if(!found)failCms(QString("运动副 #%1 未关联到柔性体 #%2。").arg(jid).arg(flex.id));
+        }
+    }
+    data["bodies"]=bodies;
+    data["joints"]=joints;
+    messages.append(QString("自动柔性体 %1 使用内存模态缩减，共 %2 组独立接口。").arg(flex.id).arg(flex.attachGroups.size()));
+}
+
 } // namespace
 
 QJsonObject autoFlexJointBindings(const NativeFlexGeometry& flex, const std::vector<int>& masterIds)
@@ -146,7 +225,7 @@ mMotionFlexBridge::FlexInput makeAutoFlexCmsInput(const NativeFlexGeometry& sour
     input.nu = source.poissonRatio;
     input.rho = source.density / 1000;
     input.modeCount = source.definition.value("modeCount").toInt(6);
-    input.freqCutoff = source.definition.value("freqCutoff").toDouble();
+    input.freqCutoff = NativeFlexSettings::read(source.definition).cutoff;
     QStringList messages;
     input.attachGroups = resolveFlexAttachmentGroups(source, messages);
     input.autoAttachPositions = source.attachPositions;
@@ -164,12 +243,13 @@ mMotionFlexBridge::FlexInput makeAutoFlexCmsInput(const NativeFlexGeometry& sour
 bool prepareReducedAutoFlexInput(const NativeMotionInput& source, NativeMotionInput& prepared,
                                 const SolverCallbacks& callbacks)
 {
-    if (std::none_of(source.geometry->flexBodies.begin(), source.geometry->flexBodies.end(), usesIndependentReduction))
+    if (!source.geometry || std::none_of(source.geometry->flexBodies.begin(), source.geometry->flexBodies.end(), usesIndependentReduction))
         return true;
     prepared = source;
     auto geometry = std::make_shared<NativeMotionGeometry>();
     geometry->bodyMeshes = source.geometry->bodyMeshes;
     geometry->joints = source.geometry->joints;
+    geometry->preparedPressures = source.geometry->preparedPressures;
     geometry->diagnostics = source.geometry->diagnostics;
     auto data = prepared.document.root.value("motionData").toObject();
     auto imports = data.value("importedMnfBodies").toArray();
@@ -179,6 +259,11 @@ bool prepareReducedAutoFlexInput(const NativeMotionInput& source, NativeMotionIn
     for (const auto& flex : source.geometry->flexBodies) {
         if (!usesIndependentReduction(flex)) { geometry->flexBodies.push_back(flex); continue; }
         if (stopped(callbacks)) return false;
+        if(inMemory(flex)) {
+            geometry->flexBodies.push_back(flex);
+            prepareMemoryInterfaces(geometry->flexBodies.back(),prepared,data,geometry->diagnostics);
+            continue;
+        }
         RigidFlexResult preview;
         bool hit = false;
         std::vector<int> masterIds;
@@ -189,19 +274,15 @@ bool prepareReducedAutoFlexInput(const NativeMotionInput& source, NativeMotionIn
             if (!nodeIds.count(master)) failCms(QStringLiteral("结构缩减缺少接口主节点 %1。").arg(master));
         while (ids.count(temporaryId)) ++temporaryId;
         ids.insert(temporaryId);
-        const int damping = flex.definition.value("dampingType").toInt(2);
+        const auto damping = NativeFlexSettings::read(flex.definition);
         const QString modalAnalysisMode = flex.definition.value("modalAnalysisMode").toString(QStringLiteral("NormalModes"));
         QJsonObject row{{"id", temporaryId}, {"enabled", true},
                         {"targetBodyId", flex.bodyId}, {"name", flex.definition.value("name")},
                         {"mnfFile", path}, {"jointBindings", autoFlexJointBindings(flex, masterIds)},
-                        {"quadraticInvariants", false}, {"useCustomModalDamping", true},
+                        {"quadraticInvariants", false},
                         {"modalAnalysisMode", modalAnalysisMode},
-                        {"sourceAutoFlexId", flex.id},
-                        {"modalDampingRatio", damping == 1 ? flex.definition.value("modalDampingRatio").toDouble(.02) : 0.}};
-        if (damping == 2) {
-            row["rayleighMass"] = flex.definition.value("rayleighMass").toDouble(10.);
-            row["rayleighStiffness"] = flex.definition.value("rayleighStiffness").toDouble(.0002);
-        }
+                        {"sourceAutoFlexId", flex.id}};
+        damping.write(row, true);
         geometry->reducedAutoFlexSources.emplace(temporaryId, flex);
         imports.append(row);
         geometry->diagnostics.append(QStringLiteral("自动柔性体 %1：%2模态缩减（%3），%4 个接口组，%5 个广义主模态。")

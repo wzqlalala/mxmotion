@@ -1,5 +1,7 @@
 #pragma execution_character_set("utf-8")
 
+#include "mMotionElectroImport.h"
+#include "mMotionElectroExport.h"
 #include "IRibbonHost.h"
 #include "mPanelHostProvider.h"
 #include "mWorkbenchExtensionProvider.h"
@@ -12,6 +14,24 @@
 #include "MotionModeInspectorDialog.h"
 #include "MotionModelStore.h"
 #include "MotionResultArchive.h"
+#include "MotionTrial.h"
+#include "MotionTrialRibbon.h"
+#include "NativeMeasurementReplay.h"
+#include "NativeCableReferences.h"
+#include "NativeCableInspection.h"
+#include <QToolTip>
+#include <QHelpEvent>
+#include "TrialAdvanced.h"
+#include "TrialAssemblyMap.h"
+#include "MxMateJointRules.h"
+#include "TrialMateModel.h"
+#include "TrialAssemblyNames.h"
+#include "TrialPlacementSelection.h"
+#include "TrialVehicleView.h"
+#include "TrialReferenceGeometry.h"
+#include "MotionMeasurementPanels.h"
+namespace MxMotionExt::Trial {void placePartsFromTree(const std::vector<int>&,bool);}
+#include "MotionViewportNavigation.h"
 #include "MotionPanelHub.h"
 #include "MotionJsonTemplateExporter.h"
 #include "MotionSolverController.h"
@@ -62,15 +82,19 @@
 #include <QDialog>
 #include <QDir>
 #include <QEvent>
+#include <QKeyEvent>
+#include <QLineEdit>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QIcon>
 #include <QItemSelectionModel>
+#include <QScopedValueRollback>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QMainWindow>
+#include <QAbstractButton>
 #include <QMenu>
 #include <QMessageBox>
 #include <QObject>
@@ -95,10 +119,41 @@ static void initMotionQrcResources()
     Q_INIT_RESOURCE(MotionResources);
 }
 
+#include "UI/MotionCableRibbon.h"
+
 namespace MxMotionExt
 {
     namespace
     {
+        static void chooseRouteCable(QToolButton* source, const QJsonArray& cables, int selectedId,
+                                     const std::function<void(int)>& open)
+        {
+            if (cables.isEmpty()) {
+                open(-1);
+                return;
+            }
+            if (selectedId >= 0 || cables.size() == 1) {
+                const int id = selectedId >= 0 ? selectedId : cables.first().toObject()["id"].toInt(-1);
+                if (id >= 0)
+                    open(id);
+                return;
+            }
+            auto* menu = new QMenu(source);
+            QObject::connect(menu, &QMenu::aboutToHide, menu, &QObject::deleteLater);
+            const auto labels = MxMateJoints::objectLabels(cables, QStringLiteral("柔性线缆"));
+            for (const auto& value : cables) {
+                const auto row = value.toObject();
+                const int id = row["id"].toInt(-1);
+                if (id < 0)
+                    continue;
+                auto name = labels.value(id);
+                auto* item = menu->addAction(name.replace("&", "&&"));
+                item->setData(id);
+                QObject::connect(item, &QAction::triggered, source, [open, id] { open(id); });
+            }
+            menu->popup(source->mapToGlobal(QPoint(0, source->height())));
+        }
+
         // 本地扩展树节点类型（>= 20000，零侵入公共库 MxFunctions::BrowserTreeType）
         enum LocalMotionTreeType : int
         {
@@ -107,6 +162,7 @@ namespace MxMotionExt
             ExtTree_MnfFlexChild       = 20003,
             ExtTree_SoftStopChild      = 20004,
             ExtTree_TensionCableChild  = 20005,
+            ExtTree_AircraftStrutChild = 20006,
 
             ExtTree_HydCylinderParent  = 20010,
             ExtTree_HydCylinderChild   = 20011,
@@ -133,7 +189,24 @@ namespace MxMotionExt
             ExtTree_FlexibleCableParent = 20032,
             ExtTree_FlexibleCableChild  = 20033,
             ExtTree_PulleyCableParent   = 20034,
-            ExtTree_PulleyCableChild    = 20035
+            ExtTree_PulleyCableChild    = 20035,
+            ExtTree_RefGeomParent       = 20036,
+            ExtTree_RefGeomChild        = 20037,
+            ExtTree_MateParent           = 20038,
+            ExtTree_MateChild            = 20039,
+            ExtTree_RoadParent           = 20040,
+            ExtTree_RoadChild            = 20041,
+            ExtTree_TireParent           = 20042,
+            ExtTree_TireChild            = 20043,
+            ExtTree_ActionChild          = 20044,
+            ExtTree_DatumParent           = 20045,
+            ExtTree_DatumChild            = 20046,
+            ExtTree_MateMoving            = 20047,
+            ExtTree_MateReference         = 20048,
+            ExtTree_AssemblyParent        = 20049,
+            ExtTree_AssemblyGroup         = 20050,
+            ExtTree_AssemblyPart          = 20051,
+            ExtTree_MateThird             = 20052
         };
 
         QString iconResPath(const char* rel)
@@ -197,8 +270,9 @@ namespace MxMotionExt
             }
             if (collection == QLatin1String("softStops")) return iconResPath("Motion/conn_soft_stop.svg");
             if (collection == QLatin1String("tensionCables")) return iconResPath("Motion/conn_tension_cable.svg");
-            if (collection == QLatin1String("flexibleCables")) return iconResPath("Motion/conn_beam.svg");
-            if (collection == QLatin1String("pulleyCables")) return iconResPath("Motion/coupling_cable.svg");
+            if (collection == QLatin1String("flexibleCables"))
+                return iconResPath(MotionOcc::cableInstallationOverLimit(row)?"Motion/cable_limit.svg":"Motion/conn_flexible_cable.svg");
+            if (collection == QLatin1String("pulleyCables")) return iconResPath("Motion/conn_pulley_cable.svg");
             if (collection == QLatin1String("vectorForces"))
             {
                 static const QMap<QString, const char*> fp{
@@ -490,30 +564,10 @@ namespace MxMotionExt
                 return ((bi >= 0 || bj >= 0) && bi != bj && hasBodyOrGround(bi) && hasBodyOrGround(bj)) ? ok : fail;
             }
             if (col == QLatin1String("flexibleCables"))
-            {
-                const int bi = row.value("bodyIId").toInt(-1);
-                const int bj = row.value("bodyJId").toInt(-1);
-                const bool jFree = (row.value("endConditionJ").toString("Clamped") == QLatin1String("Free"));
-                if (!hasBodyOrGround(bi) || (!jFree && (!hasBodyOrGround(bj) || (bi < 0 && bj < 0))))
-                    return fail;
-                for (const auto& wv : row.value("waypoints").toArray())
-                    if (!hasBodyOrGround(wv.toObject().value("bodyId").toInt(-1))) return fail;
-                return ok;
-            }
+                return MotionOcc::flexibleMountIssue(row,doc).isEmpty() && MotionOcc::cableAnalysisIssue(row).isEmpty()?ok:fail;
             if (col == QLatin1String("pulleyCables"))
-            {
-                const int bi = row.value("bodyIId").toInt(-1);
-                const int bj = row.value("bodyJId").toInt(-1);
-                if (!hasBodyOrGround(bi) || !hasBodyOrGround(bj))
-                    return fail;
-                bool anyMovable = (bi >= 0 || bj >= 0);
-                for (const auto& pv : row.value("pulleys").toArray()) {
-                    const int pb = pv.toObject().value("bodyId").toInt(-1);
-                    if (!hasBodyOrGround(pb)) return fail;
-                    if (pb >= 0) anyMovable = true;
-                }
-                return anyMovable ? ok : fail;
-            }
+                return MotionOcc::pulleyMountIssue(row,doc.collection("bodies")).isEmpty()
+                    && MotionOcc::pulleyPathIssue(row).isEmpty()?ok:fail;
             if (col == QLatin1String("threePointForces") || col == QLatin1String("threePointTorques"))
             {
                 const int bi = row.value("bodyIId").toInt(-1);
@@ -906,7 +960,13 @@ namespace MxMotionExt
                 || ext == QLatin1String("iges") || ext == QLatin1String("igs")
                 || ext == QLatin1String("brep"))
             {
-                MotionModelStore::instance().ensure(modelID).sourceCadFilePath = resolved;
+                auto& rec=MotionModelStore::instance().ensure(modelID);
+                // 追加导入时，已定位零件仍以原装配为基准。
+                const auto gx=rec.extDoc.root.value("geometryExchange").toObject();
+                if(gx.value("instanceOrder")=="step" && !gx.value("parts").toArray().isEmpty() &&
+                   !MotionModelStore::resolveSourceCadPath(rec).isEmpty() &&
+                   !MotionPanelHub::instance()->isImportingMotionJson())return;
+                rec.sourceCadFilePath = resolved;
             }
         }
 
@@ -992,6 +1052,48 @@ namespace MxMotionExt
             panel->setProperty("mxMotionGeoInfoCleaned", true);
         }
 
+        // 动作编号仅在所属方案内唯一，树节点按当前文档顺序映射，写回沿用原方案与动作编号。
+        QPair<int,int> actionOwner(const MotionOcc::NativeMotionDocument& doc,int key) {
+            if(key>0)for(const auto& value:doc.collection("scenarios")){
+                const auto scenario=value.toObject();
+                const int count=scenario.value("actionSequence").toArray().size();
+                if(key<=count)return {scenario["id"].toInt(),key-1};
+                key-=count;
+            }
+            return {-1,-1};
+        }
+        bool renameSupplement(ModelData::mModelData* md,int treeType,int id,const QString& name) {
+            if(!md || id<0 || name.isEmpty())return false;
+            auto& rec=MotionModelStore::instance().ensure(md);
+            syncRecordToDocument(md,rec);
+            auto doc=rec.extDoc;
+            const bool vehicle=treeType==ExtTree_RoadChild || treeType==ExtTree_TireChild;
+            const bool action=treeType==ExtTree_ActionChild;
+            const auto owner=action?actionOwner(doc,id):QPair<int,int>(-1,-1);
+            const QString key=vehicle?"entities":action?"actionSequence":
+                treeType==ExtTree_AircraftStrutChild?"aircraftStruts":
+                treeType==ExtTree_RefGeomChild?"motionReferenceGeometry":treeType==ExtTree_DatumChild?"assemblyDatums":"assemblyOffsets";
+            auto ext=doc.root.value("pluginExtensions").toObject();
+            auto parent=vehicle?ext.value("vehicle").toObject():action?doc.entity("scenarios",owner.first):doc.root;
+            auto records=parent.value(key).toArray();
+            int index=treeType==ExtTree_RefGeomChild?id-1:action?owner.second:-1;
+            if(!action && treeType!=ExtTree_RefGeomChild)
+                for(int i=0;i<records.size();++i)if(records[i].toObject()["id"].toInt()==id){index=i;break;}
+            if(index<0 || index>=records.size())return false;
+            auto row=records.at(index).toObject();
+            if(name==row["name"].toString())return true;
+            for(int i=0;i<records.size();++i)if(i!=index && records.at(i).toObject()["name"].toString().compare(name,Qt::CaseInsensitive)==0){
+                MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,QString("名称 %1 已存在。").arg(name),true);
+                return false;
+            }
+            row["name"]=name;records[index]=row;parent[key]=records;
+            if(vehicle){ext["vehicle"]=parent;doc.root["pluginExtensions"]=ext;}
+            else if(action)replaceMeasurementRow(doc,"scenarios",parent);
+            else doc.root=parent;
+            commitTrialEdit(md,doc,"重命名"+name);
+            return true;
+        }
+
         struct MotionGroupSpec
         {
             int parentType;
@@ -1005,6 +1107,11 @@ namespace MxMotionExt
         const QVector<MotionGroupSpec>& motionGroupSpecs()
         {
             static const QVector<MotionGroupSpec> specs{
+                {ExtTree_AssemblyParent,                     ExtTree_AssemblyPart,                       "装配结构", "Motion/joint_smart_assembly.svg",          {}, false},
+                {ExtTree_DatumParent,                        ExtTree_DatumChild,                         "装配基准", "Motion/controlInput.png",                  {}, false},
+                {ExtTree_MateParent,                         ExtTree_MateChild,                          "装配配合", "Connector/duiqi.png",                      {}, false},
+                {ExtTree_RoadParent,                         ExtTree_RoadChild,                          "道面",     "Motion/pavement.png",                         {}, false},
+                {ExtTree_TireParent,                         ExtTree_TireChild,                          "轮胎",     "Motion/load_tire.svg",                         {}, false},
                 // 12 个常驻核心多体分组（与原多体工作台单根树一级分组一致）
                 {MxFunctions::Motion_MovingBodyParentItem,   MxFunctions::Motion_MovingBodyChildItem,   "运动体",   "BrowserTree/motion_movingBodyParentItem.png", {"bodies"}, true},
                 {MxFunctions::Motion_AutoFlexParentItem,     MxFunctions::Motion_AutoFlexChildItem,     "柔性体",   "Motion/mnf.png",                              {"autoFlexBodies", "importedMnfBodies"}, true},
@@ -1013,9 +1120,10 @@ namespace MxMotionExt
                 {MxFunctions::Motion_DriveParentItem,        MxFunctions::Motion_DriveChildItem,        "驱动",     "BrowserTree/motion_driveParentItem.png",      {"drives", "bodyDrives"}, true},
                 {MxFunctions::Motion_SpringParentItem,       MxFunctions::Motion_SpringChildItem,       "弹簧",     "Motion/force_spring.png",                     {"springs"}, true},
                 {MxFunctions::Motion_LiYuanParentItem,       MxFunctions::Motion_LiYuanChildItem,       "力元",     "BrowserTree/motion_liYuanParentItem.png",     {"vectorForces", "scalarForces", "scalarTorques", "threePointForces", "threePointTorques", "softStops", "tensionCables"}, true},
-                {ExtTree_FlexibleCableParent,                ExtTree_FlexibleCableChild,                "柔性线缆", "Motion/conn_beam.svg",                        {"flexibleCables"}, false},
-                {ExtTree_PulleyCableParent,                  ExtTree_PulleyCableChild,                  "滑轮拉索", "Motion/coupling_cable.svg",                   {"pulleyCables"}, false},
-                {MxFunctions::Motion_SensorParentItem,       MxFunctions::Motion_SensorChildItem,       "传感器",   "Motion/sensor.png",                           {"sensors"}, true},
+                {ExtTree_FlexibleCableParent,                ExtTree_FlexibleCableChild,                "柔性线缆", "Motion/conn_flexible_cable.svg",                        {"flexibleCables"}, false},
+                {ExtTree_PulleyCableParent,                  ExtTree_PulleyCableChild,                  "滑轮拉索", "Motion/conn_pulley_cable.svg",                   {"pulleyCables"}, false},
+                {ExtTree_RefGeomParent,                      ExtTree_RefGeomChild,                       "装配参考几何", "BrowserTree/motion_curveChildItem.png",     {}, false},
+                {MxFunctions::Motion_SensorParentItem,       MxFunctions::Motion_SensorChildItem,       "测量",     "Motion/sensor.png",                           {"sensors"}, true},
                 {MxFunctions::Motion_ControllerParentItem,   MxFunctions::Motion_ControllerChildItem,   "控制器",   "Motion/controlCalculation.png",               {"controllers"}, true},
                 {MxFunctions::Motion_MarkerParentItem,       MxFunctions::Motion_MarkerChildItem,       "标记点",   "caotu/dian.png",                              {"markers"}, true},
                 {MxFunctions::Motion_ContactParentItem,      MxFunctions::Motion_ContactChildItem,      "接触",     "Motion/contact.png",                          {"contacts"}, true},
@@ -1261,6 +1369,15 @@ namespace MxMotionExt
                                 mid = activeTreeModelId();
                             ModelData::mModelData* md = lookupModelById(mid);
                             auto* rec = MotionModelStore::instance().findRecord(mid);
+                            // 只导入 STEP 就保存的工程也要在主线程记录各叶件边界和装配路径。
+                            if (md && rec && !rec->hasAnyData() && !rec->sourceCadFilePath.isEmpty())
+                            {
+                                QString issue;
+                                if (!prepareAddedAssemblyParts(md,issue)){
+                                    MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,issue,true);
+                                    return;
+                                }
+                            }
                             if (md && rec && rec->hasAnyData())
                             {
                                 syncRecordToDocument(md, *rec);
@@ -1269,6 +1386,12 @@ namespace MxMotionExt
                                     const QString wPath = ioMgr->getWriteMxcaeFileName().trimmed();
                                     if (!wPath.isEmpty())
                                     {
+                                        QString geometryIssue;
+                                        if (!prepareAddedAssemblyParts(md,geometryIssue))
+                                        {
+                                            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(1,geometryIssue,true);
+                                            return;
+                                        }
                                         MotionModelStore::prepareCompanionCadReference(
                                             md, *rec,
                                             MotionResultArchive::companionMotionJsonPath(wPath),
@@ -1339,6 +1462,9 @@ namespace MxMotionExt
                     }
                 });
             }
+            connect(bus,&MotionWorkbenchSignals::extendedDocumentChangedSig,this,[this](int modelID){
+                if (activeTreeModelId()==modelID) queueSubtreeRefresh();
+            });
             connect(bus, &MotionWorkbenchSignals::selectEntityInTreeRequestedSig, this,
                     [this](const QString& col, int id) {
                         if (!m_lastTreeView || !m_lastTreeModel || id < 0 || QCoreApplication::closingDown())
@@ -1381,6 +1507,57 @@ namespace MxMotionExt
                         if (m_lastTreeView->viewport())
                             m_lastTreeView->viewport()->update();
                     });
+        }
+
+        int selectedCableId() const
+        {
+            const int modelId = activeTreeModelId();
+            int id = -1;
+            if (m_lastTreeView && m_lastTreeView->selectionModel()) {
+                const auto rows = m_lastTreeView->selectionModel()->selectedRows();
+                if (rows.size() == 1 && rows.first().data(MechPreData::Roles::ModelRole).toInt() == modelId &&
+                    rows.first().data(MechPreData::Roles::TypeRole).toInt() == ExtTree_FlexibleCableChild)
+                    id = rows.first().data(MechPreData::Roles::PhyidRole).toInt();
+            }
+            return id;
+        }
+
+        void routeCable(QToolButton* source, const QString& command)
+        {
+            const int modelId = activeTreeModelId();
+            auto* host = MechCommon::panelHostRef();
+            if (!host)
+                return;
+            const auto& doc = MotionModelStore::instance().ensure(modelId).extDoc;
+            const QString collection = QStringLiteral("flexibleCables");
+            int id = selectedCableId();
+            auto* editor = qobject_cast<MotionExtendedEntityPanel*>(host->mainWidget());
+            if (id < 0 && editor && editor->currentCollection() == collection)
+                id = editor->currentEntityId();
+            if (id >= 0 && doc.entity(collection, id).isEmpty())
+                id = -1;
+
+            chooseRouteCable(source, doc.collection(collection), id, [this, modelId, collection, command](int target) {
+                auto* dock = MechCommon::panelHostRef();
+                if (!dock || activeTreeModelId() != modelId)
+                    return;
+                // 菜单打开期间模型可能已更新，避免用失效 ID 关闭当前编辑器。
+                const auto* record = MotionModelStore::instance().findRecord(modelId);
+                if (target >= 0 && (!record || record->extDoc.entity(collection, target).isEmpty()))
+                    return;
+                auto* panel = qobject_cast<MotionExtendedEntityPanel*>(dock->mainWidget());
+                auto* hub = MotionPanelHub::instance();
+                if (target < 0)
+                    hub->openNewExtendedEntity(collection);
+                else if (!panel || panel->currentCollection() != collection || panel->currentEntityId() != target)
+                    hub->openEditExtendedEntity(collection, target);
+                else
+                    dock->activatePanelDock();
+                panel = qobject_cast<MotionExtendedEntityPanel*>(dock->mainWidget());
+                if (panel && panel->currentCollection() == collection &&
+                    (target < 0 || panel->currentEntityId() == target))
+                    MotionCableRibbon::activate(panel, command);
+            });
         }
 
         // 主窗口创建完成后立即接管已提前构造的初始模型树（弥补扩展加载晚于 mMechMainWindow 构造的时序）
@@ -1484,9 +1661,11 @@ namespace MxMotionExt
                 {
                     geoMgr->setProperty("mxMotionCadPathHooked", true);
                     connect(geoMgr, &MGeoManager::GeoManager::geoImportFinished,
-                            this, [modelID](bool success, const QString& displayName, const std::set<int>&) {
-                                if (success)
-                                    recordImportedCadPathForModel(modelID, displayName);
+                            this, [this,modelID](bool success, const QString& displayName, const std::set<int>&) {
+                                if (!success)return;
+                                recordImportedCadPathForModel(modelID, displayName);
+                                if(activeTreeModelId()==modelID && !MotionPanelHub::instance()->isImportingMotionJson())
+                                    queueSubtreeRefresh();
                             });
                 }
             }
@@ -1586,6 +1765,12 @@ namespace MxMotionExt
                           QString& inOutNewName) override
         {
             const QString trimmed = inOutNewName.trimmed();
+            if (treeType==ExtTree_MateChild || treeType==ExtTree_RoadChild || treeType==ExtTree_TireChild ||
+                treeType==ExtTree_RefGeomChild || treeType==ExtTree_DatumChild || treeType==ExtTree_ActionChild ||
+                treeType==ExtTree_AircraftStrutChild) {
+                inOutNewName=trimmed;
+                return renameSupplement(lookupModelById(modelID),treeType,phyID,trimmed);
+            }
             if (trimmed.isEmpty() || phyID < 0 || collectionForChildTreeType(treeType).isEmpty())
                 return false;
             if (trimmed == oldName.trimmed())
@@ -1660,6 +1845,12 @@ namespace MxMotionExt
                 break;
             case MxFunctions::Motion_ControllerChildItem:
                 if (auto* d = rec.controllers.getData(phyID)) { d->setName(trimmed); renamed = true; }
+                break;
+            case ExtTree_ElectroImportChild:
+                if (auto* d = rec.electroImports.getData(phyID)) { d->setName(trimmed); renamed = true; }
+                break;
+            case ExtTree_ElectroExportChild:
+                if (auto* d = rec.electroExports.getData(phyID)) { d->setName(trimmed); renamed = true; }
                 break;
             case MxFunctions::Motion_ControlInputChildItem:
                 if (auto* d = rec.controlInputs.getData(phyID)) { d->setName(trimmed); renamed = true; }
@@ -1938,16 +2129,23 @@ namespace MxMotionExt
                 outRibbonTabName = QStringLiteral("连接与力元");
                 hub->openEditExtendedEntity(QStringLiteral("softStops"), phyID);
                 return true;
+            case ExtTree_FlexibleCableParent:
+            case ExtTree_PulleyCableParent:
+                outRibbonTabName = QStringLiteral("线缆");
+                return true;
+            case ExtTree_AircraftStrutChild:
+                outRibbonTabName = QStringLiteral("航空");
+                return true;
             case ExtTree_TensionCableChild:
-                outRibbonTabName = QStringLiteral("连接与力元");
+                outRibbonTabName = QStringLiteral("线缆");
                 hub->openEditExtendedEntity(QStringLiteral("tensionCables"), phyID);
                 return true;
             case ExtTree_FlexibleCableChild:
-                outRibbonTabName = QStringLiteral("连接与力元");
+                outRibbonTabName = QStringLiteral("线缆");
                 hub->openEditExtendedEntity(QStringLiteral("flexibleCables"), phyID);
                 return true;
             case ExtTree_PulleyCableChild:
-                outRibbonTabName = QStringLiteral("连接与力元");
+                outRibbonTabName = QStringLiteral("线缆");
                 hub->openEditExtendedEntity(QStringLiteral("pulleyCables"), phyID);
                 return true;
             case MxFunctions::Motion_ContactChildItem:
@@ -2060,6 +2258,30 @@ namespace MxMotionExt
                 outRibbonTabName = QStringLiteral("运动结果");
                 hub->openLoadExportPanel(phyID);
                 return true;
+            case ExtTree_ActionChild:
+                outRibbonTabName=QStringLiteral("驱动");return true;
+            case ExtTree_DatumParent:
+            case ExtTree_DatumChild:
+            case ExtTree_AssemblyParent:
+            case ExtTree_AssemblyGroup:
+            case ExtTree_AssemblyPart:
+            case ExtTree_MateParent:
+            case ExtTree_MateChild:
+            case ExtTree_MateMoving:
+            case ExtTree_MateReference:
+            case ExtTree_MateThird:
+                outRibbonTabName = QStringLiteral("装配");
+                return true;
+            case ExtTree_RoadParent:
+            case ExtTree_RoadChild:
+            case ExtTree_TireParent:
+            case ExtTree_TireChild:
+                outRibbonTabName = QStringLiteral("车辆");
+                return true;
+            case ExtTree_RefGeomParent:
+            case ExtTree_RefGeomChild:
+                outRibbonTabName = QStringLiteral("运动结果");
+                return true;
             case ExtTree_NativeExportChild:
                 outRibbonTabName = QStringLiteral("运动结果");
                 hub->openNativeLoadExportPanel(phyID);
@@ -2072,10 +2294,48 @@ namespace MxMotionExt
 
         bool handleDoubleClick(QTreeView* treeView,
                                MechPreData::mTreeModel* /*treeModel*/,
-                               int /*modelID*/,
+                               int modelID,
                                int treeType,
                                int phyID) override
         {
+            if(treeType==ExtTree_AircraftStrutChild){
+                if(treeView && activeTreeModelId()==modelID)
+                    openAdvanced(QString("aircraft:mount:%1").arg(phyID),treeView->window());
+                return true;
+            }
+            if(treeType==ExtTree_AssemblyPart){
+                if(activeTreeModelId()==modelID)Trial::placePartsFromTree({phyID},true);
+                return true;
+            }
+            if(treeType==ExtTree_MateMoving || treeType==ExtTree_MateReference || treeType==ExtTree_MateThird){
+                openAdvanced(QString("assembly:%1").arg(phyID),treeView->window());
+                return true;
+            }
+            if(treeType==ExtTree_DatumParent || treeType==ExtTree_DatumChild) {
+                openAdvanced(treeType==ExtTree_DatumChild?QString("datum:%1").arg(phyID):QStringLiteral("datum"),treeView->window());
+                return true;
+            }
+            if (treeType==ExtTree_ActionChild) {
+                const auto owner=actionOwner(measurementDocument(),phyID);
+                if(owner.first>=0){
+                    auto* hub=MotionPanelHub::instance();
+                    hub->setProperty("mxRequestedAction",owner.second);
+                    hub->openActionSequence(owner.first);
+                }
+                return true;
+            }
+            if (treeType >= ExtTree_MateParent && treeType <= ExtTree_TireChild)
+            {
+                const QString op = treeType <= ExtTree_MateChild ? "assembly" : treeType <= ExtTree_RoadChild ? "road" : "tire";
+                const bool child = treeType == ExtTree_MateChild || treeType == ExtTree_RoadChild || treeType == ExtTree_TireChild;
+                openAdvanced(child ? op + ":" + QString::number(phyID) : op, treeView->window());
+                return true;
+            }
+            if (treeType == ExtTree_RefGeomParent || treeType == ExtTree_RefGeomChild)
+            {
+                openAdvanced(QString("referenceGeometry:%1").arg(treeType == ExtTree_RefGeomChild ? phyID - 1 : -1),treeView->window());
+                return true;
+            }
             if (treeType == ExtTree_MnfFlexChild)
             {
                 MotionPanelHub::instance()->importMnf(QString(), phyID);
@@ -2130,6 +2390,119 @@ namespace MxMotionExt
                 return bindMenuAction(menu, iconPath, text, std::move(fn));
             };
 
+            const auto addRename=[&]{
+                if(!treeView || phyIDs.size()!=1)return;
+                addAct("BrowserTree/chongminmin.png","重命名",[treeView]{
+                    auto rows=treeView->selectionModel()->selectedRows();
+                    const auto item=rows.isEmpty()?treeView->currentIndex():rows.first();
+                    startTreeRename(treeView,item);
+                });
+            };
+            if(treeType==ExtTree_AssemblyParent || treeType==ExtTree_AssemblyGroup || treeType==ExtTree_AssemblyPart){
+                const auto& doc=MotionModelStore::instance().ensure(resolvedModelID).extDoc;
+                const auto tree=Trial::assemblyStructure(lookupModelById(resolvedModelID),doc);
+                QSet<int> selected;
+                if(treeType==ExtTree_AssemblyParent){
+                    for(auto it=tree.liveToSlot.cbegin();it!=tree.liveToSlot.cend();++it)selected.insert(it.key());
+                }else for(int id:phyIDs){
+                    if(treeType==ExtTree_AssemblyGroup){
+                        for(int live:tree.branches.value(id).leaves)selected.insert(live);
+                    }else if(tree.liveToSlot.contains(id))selected.insert(id);
+                }
+                if(selected.isEmpty())return false;
+                std::vector<int> liveIds;
+                for(auto i=tree.liveToSlot.cbegin();i!=tree.liveToSlot.cend();++i)
+                    if(selected.contains(i.key()))liveIds.push_back(i.key());
+                addAct("geometry/旋转_小@3x-2.png","移动与旋转",[liveIds]{Trial::placePartsFromTree(liveIds,true);});
+                addAct("geometry/移动_小@3x.png","精确移动",[liveIds]{Trial::placePartsFromTree(liveIds,false);});
+                const auto rows=doc.root.value("assemblyOffsets").toArray();
+                QVector<int> locked,free;
+                for(int live:liveIds){
+                    const int id=tree.liveToSlot.value(live);
+                    (Trial::fixedInstance(rows,id)?locked:free).append(id);
+                }
+                if(!free.isEmpty())addAct("Motion/FixedDeputy.png","固定零件",[free,resolvedModelID]{
+                    Trial::setAssemblyFixed(resolvedModelID,free,true);
+                });
+                if(!locked.isEmpty())addAct("Motion/FixedDeputy.png","解除固定",[locked,resolvedModelID]{
+                    Trial::setAssemblyFixed(resolvedModelID,locked,false);
+                });
+                addAct("Connector/duiqi.png","新建配合",[treeView]{openAdvanced("assembly",treeView->window());});
+                addAct("Motion/joint_smart_assembly.svg","智能识别配合",[selected,resolvedModelID]{
+                    if(activeMeasurementModel()==lookupModelById(resolvedModelID))
+                        Trial::startMateRecognition(selected.values().toVector());
+                });
+                for(auto entry:rows){
+                    const auto row=entry.toObject();
+                    const auto match=[&](int id){return free.contains(id) || locked.contains(id);};
+                    if(!match(row["moving"].toInt()) && !match(row["reference"].toInt()) && !match(row["third"].toInt()))continue;
+                    const auto id=row["id"].toInt();
+                    addAct("Connector/duiqi.png","编辑 "+row["name"].toString(),[treeView,id]{
+                        openAdvanced(QString("assembly:%1").arg(id),treeView->window());
+                    });
+                }
+                return true;
+            }
+            if(treeType==ExtTree_DatumParent) {
+                addAct("Motion/controlInput.png","新建装配基准",[treeView]{openAdvanced("datum",treeView->window());});
+                return true;
+            }
+            if(treeType==ExtTree_MateMoving || treeType==ExtTree_MateReference || treeType==ExtTree_MateThird){
+                addAct("Connector/duiqi.png","编辑配合",[treeView,phyID]{
+                    openAdvanced(QString("assembly:%1").arg(phyID),treeView->window());
+                });
+                const auto& doc=MotionModelStore::instance().ensure(resolvedModelID).extDoc;
+                const auto rows=doc.root.value("assemblyOffsets").toArray();
+                for(const auto& entry:rows){
+                    const auto row=entry.toObject();
+                    if(row["id"].toInt()!=phyID)continue;
+                    const int id=row[treeType==ExtTree_MateMoving?"moving":treeType==ExtTree_MateThird?"third":"reference"].toInt();
+                    if(id<=0)break;
+                    const auto map=sourcePartMap(lookupModelById(resolvedModelID),doc);
+                    const int live=map.key(id,-1);
+                    if(live<0)break;
+                    const bool locked=Trial::fixedInstance(rows,id);
+                    addAct("Motion/FixedDeputy.png",locked?"解除固定":"固定零件",[resolvedModelID,id,locked]{
+                        Trial::setAssemblyFixed(resolvedModelID,{id},!locked);
+                    });
+                    addAct("geometry/移动_小@3x.png","移动与旋转",[live]{Trial::placePartsFromTree({live},true);});
+                    break;
+                }
+                return true;
+            }
+            if(treeType==ExtTree_RefGeomChild || treeType==ExtTree_DatumChild || treeType==ExtTree_ActionChild ||
+               treeType==ExtTree_AircraftStrutChild){
+                addAct("BrowserTree/jiemianshuxing.png","编辑",[this,treeView,resolvedModelID,treeType,phyID]{
+                    handleDoubleClick(treeView,nullptr,resolvedModelID,treeType,phyID);
+                });
+                addRename();return true;
+            }
+            if (treeType >= ExtTree_MateParent && treeType <= ExtTree_TireChild)
+            {
+                const bool mate = treeType <= ExtTree_MateChild;
+                const bool road = !mate && treeType <= ExtTree_RoadChild;
+                const QString op = mate ? "assembly" : road ? "road" : "tire";
+                const QString name = mate ? "配合" : road ? "道面" : "轮胎";
+                const auto icon = mate ? "Connector/duiqi.png" : road ? "Motion/pavement.png" : "Motion/load_tire.svg";
+                const bool child = treeType == ExtTree_MateChild || treeType == ExtTree_RoadChild || treeType == ExtTree_TireChild;
+                if (child) {
+                    addAct(icon, "编辑" + name, [treeView, op, phyID]{openAdvanced(op + ":" + QString::number(phyID),treeView->window());});
+                    if (!mate) {
+                        const auto& rec=MotionModelStore::instance().ensure(resolvedModelID);
+                        const bool shown=Trial::vehicleVisible(rec.extDoc,phyID);
+                        addAct(icon,shown?"隐藏":"显示",[resolvedModelID,phyID,shown]{
+                            Trial::setVehicleVisible(resolvedModelID,phyID,!shown);
+                        });
+                        if(!road)addAct(icon,"单轮试验台",[treeView,phyID]{openAdvanced("bench:"+QString::number(phyID),treeView->window());});
+                    }
+                }
+                if(child)addRename();
+                addAct(icon,"新建"+name,[treeView,op]{openAdvanced(op,treeView->window());});
+                if(mate)addAct("Motion/joint_smart_assembly.svg","配合转运动副",[treeView]{
+                    openAdvanced("mateJoints",treeView->window());
+                });
+                return true;
+            }
             if (treeType == MxFunctions::Motion_RootItem)
             {
                 populateRootCreationActions(treeView, menu, nullptr, resolvedModelID);
@@ -2348,6 +2721,33 @@ namespace MxMotionExt
                     return true;
                 }
 
+                if (col=="joints" || col=="couplings" || col=="drives") {
+                    auto& rec=MotionModelStore::instance().ensure(resolvedModelID);
+                    const auto row=rec.extDoc.entity(col,phyID);
+                    const bool enabled=row["enabled"].toBool(true);
+                    if(!row.isEmpty()) {
+                        const QString title=enabled?"禁用该对象":"启用该对象";
+                        auto* action=addAct("Motion/joint_fixed.png",title,[=]{
+                            auto* model=lookupModelById(resolvedModelID);
+                            if(!model)return;
+                            auto& live=mxMotionRecord(model);
+                            syncRecordToDocument(model,live);
+                            auto doc=live.extDoc;
+                            auto data=doc.root["motionData"].toObject();
+                            auto rows=data[col].toArray();
+                            for(int index=0;index<rows.size();++index) {
+                                auto obj=rows.at(index).toObject();
+                                if(obj["id"].toInt(-1)!=phyID)continue;
+                                obj["enabled"]=!enabled;
+                                rows[index]=obj;data[col]=rows;doc.root["motionData"]=data;
+                                commitTrialEdit(model,doc,title);
+                                emit MotionWorkbenchSignals::instance()->selectEntityInTreeRequestedSig(col,phyID);
+                                break;
+                            }
+                        });
+                        if(action)action->setObjectName("mxToggleMotionEntity");
+                    }
+                }
                 const auto addSepIfNeeded = [menu] {
                     if (!menu->actions().isEmpty() && !menu->actions().back()->isSeparator())
                         menu->addSeparator();
@@ -2440,6 +2840,8 @@ namespace MxMotionExt
                     addAct("Motion/solve.png", QStringLiteral("立即求解"), [treeView, phyID] {
                         MotionSolverController::instance()->startSolve(phyID, treeView);
                     });
+                    addAct("Motion/controlCalculation.png", "动作时序…", [hub,phyID]{hub->openActionSequence(phyID);});
+                    addAct("Motion/sensor_distance.png", "数值监测…", [treeView,phyID]{showTrialMonitor(treeView->window(),phyID);});
                     addAct("Motion/joint_fixed.png", QStringLiteral("约束与自由度诊断…"), [treeView, phyID] {
                         MotionSolverController::instance()->showDiagnosticsDialog(treeView, phyID, QStringLiteral("约束与自由度"));
                     });
@@ -2532,7 +2934,7 @@ namespace MxMotionExt
                         if (targetIdx.isValid())
                         {
                             treeView->setCurrentIndex(targetIdx);
-                            treeView->edit(targetIdx);
+                            startTreeRename(treeView,targetIdx);
                         }
                     });
                 }
@@ -2620,6 +3022,44 @@ namespace MxMotionExt
                     }
                 }
                 menu->addSeparator();
+                auto* position=menu->addMenu(iconRes("geometry/移动_大@3x.png"),"装配定位");
+                auto* drag=position->addAction(iconRes("geometry/rotate.png"),"移动与旋转");
+                auto* precise=position->addAction(iconRes("geometry/移动_大@3x.png"),"精确移动");
+                QObject::connect(drag,&QAction::triggered,menu,[phyIDs]{Trial::placePartsFromTree(phyIDs,true);});
+                QObject::connect(precise,&QAction::triggered,menu,[phyIDs]{Trial::placePartsFromTree(phyIDs,false);});
+                auto* mate=position->addAction(iconRes("Connector/duiqi.png"),"新建配合");
+                QObject::connect(mate,&QAction::triggered,menu,[treeView]{openAdvanced("assembly",treeView->window());});
+                auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                if (vm && vm->getModelData() && vm->getModelData()->getModelDataID()==resolvedModelID) {
+                    const auto& d=MotionModelStore::instance().ensure(resolvedModelID).extDoc;
+                    const auto map=sourcePartMap(vm->getModelData(),d);
+                    QSet<int> selected;
+                    for(int id:phyIDs)if(map.contains(id))selected.insert(map.value(id));
+                    const auto rows=d.root.value("assemblyOffsets").toArray();
+                    QVector<int> unlocked,locked;
+                    for(int id:selected)(Trial::fixedInstance(rows,id)?locked:unlocked).append(id);
+                    const auto addFix=[&](const QVector<int>& ids,bool freeze){
+                        if(ids.isEmpty())return;
+                        auto* action=position->addAction(iconRes("Motion/FixedDeputy.png"),freeze?"固定零件":"解除固定");
+                        action->setObjectName(freeze?"mxFixAssemblyParts":"mxUnfixAssemblyParts");
+                        action->setToolTip("仅影响装配定位。求解时的运动体类型保持不变。");
+                        QObject::connect(action,&QAction::triggered,menu,[resolvedModelID,ids,freeze]{
+                            Trial::setAssemblyFixed(resolvedModelID,ids,freeze);
+                        });
+                    };
+                    addFix(unlocked,true);addFix(locked,false);
+                    bool first=true;
+                    const auto editLabels=MxMateJoints::objectLabels(rows,"装配配合");
+                    for(const auto& entry:d.root.value("assemblyOffsets").toArray()) {
+                        const auto row=entry.toObject();
+                        if(!selected.contains(row["moving"].toInt()) && !selected.contains(row["reference"].toInt()) && !selected.contains(row["third"].toInt()))continue;
+                        if(first){position->addSeparator();first=false;}
+                        const int id=row["id"].toInt();
+                        auto editLabel=editLabels.value(id);
+                        auto* edit=position->addAction("编辑 "+editLabel.replace("&","&&"));
+                        QObject::connect(edit,&QAction::triggered,menu,[treeView,id]{openAdvanced("assembly:"+QString::number(id),treeView->window());});
+                    }
+                }
                 QAction* actMove = menu->addAction(iconRes("Motion/movingBody.png"), QStringLiteral("设为活动运动体"));
                 QObject::connect(actMove, &QAction::triggered, menu, [hub, phyIDs] { hub->createBodiesOneKey(false, phyIDs); });
                 QAction* actFix = menu->addAction(iconRes("Motion/FixedDeputy.png"), QStringLiteral("设为固定运动体"));
@@ -2926,8 +3366,34 @@ namespace MxMotionExt
             }
         }
 
-        void onTreeSelectionUpdated(int /*modelID*/, const QList<mItemKey>& /*selectedKeys*/) override
+        void onTreeSelectionUpdated(int modelID, const QList<mItemKey>& selectedKeys) override
         {
+            auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            if(vm && vm->getModelData() && vm->getModelData()->getModelDataID()==modelID && vm->getPreRenderWidget() &&
+               !m_inTreeUpdate && !m_updatingAssemblySelection){
+                QScopedValueRollback<bool> guard(m_updatingAssemblySelection,true);
+                QSet<int> ids,groups;
+                for(const auto& key:selectedKeys)if(key._modelID==modelID){
+                    if(key._treeType==ExtTree_AssemblyPart)ids.insert(key._phyID);
+                    if(key._treeType==ExtTree_AssemblyGroup)groups.insert(key._phyID);
+                }
+                if(!groups.isEmpty()){
+                    const auto& doc=MotionModelStore::instance().ensure(modelID).extDoc;
+                    const auto tree=Trial::assemblyStructure(vm->getModelData(),doc);
+                    for(int id:groups)for(int part:tree.branches.value(id).leaves)ids.insert(part);
+                }
+                auto* view=vm->getPreRenderWidget();
+                if(!ids.isEmpty()){
+                    if(!Trial::selectAssemblyParts(view,ids))m_assemblyHighlight[modelID].set(view,ids);
+                }
+                else if(m_assemblyHighlight.contains(modelID))m_assemblyHighlight.take(modelID).restore(view);
+            }
+            QSet<int> vehicleIds;
+            for (const auto& item : selectedKeys)
+                if (item._modelID == modelID && (item._treeType == ExtTree_RoadChild || item._treeType == ExtTree_TireChild))
+                    vehicleIds.insert(item._phyID);
+            Trial::selectVehicleObjects(modelID, vehicleIds);
+            Trial::refreshReferences(modelID);
             sanitizeActiveGeoInfoPanel();
             MechMainWindow::mMotionJointSymbolHelper::syncVisibleMotionSymbolsToViewport();
         }
@@ -2976,6 +3442,7 @@ namespace MxMotionExt
 
         void onModelRemoved(int modelID) override
         {
+            m_assemblyHighlight.remove(modelID);
             MotionPanelHub::instance()->uneditAll(false);
             mMotionFlexBridge::invalidateFlexPreviewCache(modelID, -1);
             mMotionFlexBridge::invalidateMnfSurfacePreview(modelID, -1);
@@ -2983,10 +3450,89 @@ namespace MxMotionExt
         }
 
     private:
+        static void startTreeRename(QTreeView* view,const QModelIndex& index)
+        {
+            if(!view || !index.isValid())return;
+            const auto type=index.data(MechPreData::Roles::TypeRole).toInt();
+            const auto original=index.data(Qt::EditRole).toString();
+            view->setCurrentIndex(index);
+            view->edit(index);
+            if(type!=ExtTree_MateChild && type!=ExtTree_RoadChild && type!=ExtTree_TireChild && type!=ExtTree_RefGeomChild)
+                return;
+            // 隐藏、停用是显示状态，不应随名称一起进入输入框。
+            auto title=original;
+            if(title.endsWith(QStringLiteral("（隐藏）")))title.chop(4);
+            if(title.endsWith(QStringLiteral("（停用）")))title.chop(4);
+            if(title==original)return;
+            for(auto* edit:view->viewport()->findChildren<QLineEdit*>())
+                if(edit->isVisible() && edit->text()==original){edit->setText(title);edit->selectAll();break;}
+        }
+        bool eventFilter(QObject* watched,QEvent* e) override
+        {
+            if (e->type()==QEvent::ToolTip && m_lastTreeView && watched==m_lastTreeView->viewport()) {
+                const auto* help=static_cast<QHelpEvent*>(e);
+                const auto idx=m_lastTreeView->indexAt(help->pos());
+                const int type=idx.data(MechPreData::Roles::TypeRole).toInt();
+                if (type==ExtTree_FlexibleCableChild || type==ExtTree_PulleyCableChild) {
+                    const int mid=idx.data(MechPreData::Roles::ModelRole).toInt();
+                    const int id=idx.data(MechPreData::Roles::PhyidRole).toInt();
+                    const auto* rec=MotionModelStore::instance().findRecord(mid);
+                    if (!rec || id<0) return false;
+                    const auto col=collectionForChildTreeType(type);
+                    const auto row=rec->extDoc.entity(col,id);
+                    if (row.isEmpty()) return false;
+                    const auto hint=MotionOcc::cableTreeHint(col,row,rec->extDoc)+MotionCableRibbon::relationHint(row);
+                    if (hint.isEmpty()) return false;
+                    QToolTip::showText(help->globalPos(),hint,m_lastTreeView->viewport(),m_lastTreeView->visualRect(idx));
+                    return true;
+                }
+            }
+            if((e->type()!=QEvent::ShortcutOverride && e->type()!=QEvent::KeyPress) || !m_lastTreeView || watched!=m_lastTreeView)
+                return false;
+            auto* key=static_cast<QKeyEvent*>(e);
+            if(key->key()!=Qt::Key_F2 || key->modifiers()!=Qt::NoModifier)return false;
+            const auto current=m_lastTreeView->currentIndex();
+            const int type=current.data(MechPreData::Roles::TypeRole).toInt();
+            if(!current.isValid() || !isCustomTreeType(type))return false;
+            e->accept();
+            if(e->type()==QEvent::ShortcutOverride || key->isAutoRepeat())return true;
+            if(type==ExtTree_MateChild || type==ExtTree_RoadChild || type==ExtTree_TireChild ||
+               type==ExtTree_RefGeomChild || type==ExtTree_DatumChild || type==ExtTree_ActionChild ||
+               type==ExtTree_AircraftStrutChild || !collectionForChildTreeType(type).isEmpty())
+                startTreeRename(m_lastTreeView,current);
+            return true;
+        }
         void installModelHooks(QTreeView* treeView,
                                MechPreData::mTreeModel* treeModel,
                                MechPreData::mTreeProxyModel* proxyModel)
         {
+            if(treeView && m_labelTree!=treeView){
+                if (m_labelTree) {
+                    m_labelTree->removeEventFilter(this);
+                    if (m_labelTree->viewport()) m_labelTree->viewport()->removeEventFilter(this);
+                }
+                if (treeView->viewport()) treeView->viewport()->installEventFilter(this);
+                m_labelTree=treeView;
+                treeView->installEventFilter(this);
+            }
+            if (treeView && treeView->selectionModel() && treeView->selectionModel()!=m_selectionHook)
+            {
+                if (m_selectionHook) QObject::disconnect(m_selectionConnection);
+                m_selectionHook=treeView->selectionModel();
+                // 部分宿主在编辑状态下跳过视口符号重建。直接监听树的有效选区。
+                m_selectionConnection=QObject::connect(m_selectionHook,&QItemSelectionModel::selectionChanged,this,[this]{
+                    if(!m_selectionHook || m_inTreeUpdate || QCoreApplication::closingDown())return;
+                    const int id=activeTreeModelId();
+                    if(id<0)return;
+                    QSet<int> selected;
+                    for(const auto& index:m_selectionHook->selectedRows()){
+                        const int kind=index.data(MechPreData::Roles::TypeRole).toInt();
+                        if((kind==ExtTree_RoadChild || kind==ExtTree_TireChild) && index.data(MechPreData::Roles::ModelRole).toInt()==id)
+                            selected.insert(index.data(MechPreData::Roles::PhyidRole).toInt());
+                    }
+                    Trial::selectVehicleObjects(id,selected);
+                });
+            }
             if (treeModel && m_hookedTreeModel != treeModel)
             {
                 m_hookedTreeModel = treeModel;
@@ -3594,9 +4140,115 @@ namespace MxMotionExt
             partKey._phyID = 0;
             MechPreData::mTreeItem* anchor = treeModel->treeItemFromKey(partKey);
 
+            const auto assembly=Trial::assemblyStructure(modelData,doc);
+            const auto partRows=doc.root.value("geometryExchange").toObject()["parts"].toArray();
+            QMap<int,QString> partNames;
+            for(auto it=assembly.liveToSlot.cbegin();it!=assembly.liveToSlot.cend();++it){
+                const auto name=modelData->getNameByPhyID(MxFunctions::Physical_Part,it.key());
+                const auto original=partRows.at(it.value()-1).toObject()["name"].toString();
+                partNames.insert(it.value(),Trial::assemblyPartTitle(name.trimmed().isEmpty()?original:name));
+            }
+            partNames=MxMateJoints::distinctLabels(partNames);
+            const auto datumNames=MxMateJoints::objectLabels(doc.root.value("assemblyDatums").toArray(),"装配基准");
             for (const auto& sp : motionGroupSpecs())
             {
                 QVector<MechPreData::mTreeItem*> children;
+                QMap<MechPreData::mTreeItem*,QVector<MechPreData::mTreeItem*>> mateRoles;
+                if(sp.parentType==ExtTree_AssemblyParent){
+                    const auto& tree=assembly;
+                    if(tree.liveToSlot.size()>=2){
+                        const auto rows=doc.root.value("assemblyOffsets").toArray();
+                        QMap<int,MechPreData::mTreeItem*> groups;
+                        for(auto i=tree.branches.cbegin();i!=tree.branches.cend();++i)
+                            groups[i.key()]=makeItem(modelID,ExtTree_AssemblyGroup,
+                                Trial::assemblyPartTitle(i->title,"子装配")+QString("（%1 件）").arg(i->leaves.size()),i.key(),iconResPath(sp.iconRel));
+                        auto append=[&](int parent,MechPreData::mTreeItem* item){
+                            if(auto* group=groups.value(parent))mateRoles[group].append(item);
+                            else children.append(item);
+                        };
+                        for(auto i=tree.branches.cbegin();i!=tree.branches.cend();++i)
+                            append(i->parent,groups.value(i.key()));
+                        for(auto i=tree.liveToSlot.cbegin();i!=tree.liveToSlot.cend();++i){
+                            const bool fixed=Trial::fixedInstance(rows,i.value());
+                            const auto title=partNames.value(i.value())+(fixed?"（固定）":"");
+                            append(tree.liveToGroup.value(i.key()),makeItem(modelID,ExtTree_AssemblyPart,title,i.key(),
+                                iconResPath(fixed?"Motion/FixedDeputy.png":"Motion/movingBody.png")));
+                        }
+                    }
+                }
+                if(sp.parentType==ExtTree_DatumParent) {
+                    for(const auto value:doc.root.value("assemblyDatums").toArray()){
+                        const auto item=value.toObject();
+                        const int id=item["id"].toInt(-1);
+                        if(id<0)continue;
+                        children.push_back(makeItem(modelID,sp.defaultChildType,datumNames.value(id),id,iconResPath(sp.iconRel)));
+                    }
+                }
+                if (sp.parentType==ExtTree_MateParent) {
+                    const auto rows=doc.root.value("assemblyOffsets").toArray();
+                    const auto mateNames=MxMateJoints::objectLabels(rows,"装配配合");
+                    for(auto entry:rows){
+                        auto row=entry.toObject();
+                        const int id=row["id"].toInt();
+                        QString label=mateNames.value(id);
+                        if(row["suppressed"].toBool())label+="（停用）";
+                        auto* item=makeItem(modelID,sp.defaultChildType,label,id,iconResPath(sp.iconRel));
+                        children.push_back(item);
+                        for(int side=0;side<3;++side){
+                            const QString key=side==2?"third":side?"reference":"moving";
+                            const int instance=row[key].toInt();
+                            const int datum=side==2?row["thirdDatum"].toInt():side?row["datum"].toInt():0;
+                            if(instance<=0 && datum<=0)continue;
+                            const int kind=row["type"].toInt();
+                            const QString role=side==2?(kind==MxGeo::Symmetry?"对称面":"终点"):
+                                kind==MxGeo::EqualSpacing?(side?"起点":"中间点"):
+                                kind==MxGeo::Width?(side?"槽内面":"插入件"):
+                                side?(datum?"参考基准":"参考件"):"移动件";
+                            QString title=role+"  "+(datum>0?datumNames.value(datum,"装配基准"):partNames.value(instance,"零件"));
+                            const int index=row[key+"Index"].toInt();
+                            const int dim=row[key+"Dimension"].toInt(2);
+                            if(index>0 && kind!=int(MxGeo::Fixed) && kind!=int(MxGeo::Translation))
+                                title+=QString(" · %1").arg(dim==2?(row[key+"SecondIndex"].toInt()>0?"两面":"面"):dim==1?"边":"顶点");
+                            if(instance>0 && Trial::fixedInstance(rows,instance))title+="（固定）";
+                            mateRoles[item].append(makeItem(modelID,side==2?ExtTree_MateThird:side?ExtTree_MateReference:ExtTree_MateMoving,
+                                title,id,iconResPath(datum>0?"Motion/controlInput.png":"Connector/duiqi.png")));
+                        }
+                    }
+                }
+                if (sp.parentType==ExtTree_RoadParent || sp.parentType==ExtTree_TireParent) {
+                    const bool road=sp.parentType==ExtTree_RoadParent;
+                    const auto section=doc.root.value("pluginExtensions").toObject()["vehicle"].toObject();
+                    for(auto entry:section["entities"].toArray()){
+                        const auto row=entry.toObject();
+                        if(row["kind"].toInt()!=(road?2:1))continue;
+                        const int id=row["id"].toInt();
+                        auto label=row["name"].toString();
+                        if(!row["enabled"].toBool(true))label+="（停用）";
+                        if(!Trial::vehicleVisible(doc,id))label+="（隐藏）";
+                        children.push_back(makeItem(modelID,sp.defaultChildType,label,id,iconResPath(sp.iconRel)));
+                    }
+                }
+                if (sp.parentType == MxFunctions::Motion_LiYuanParentItem)
+                {
+                    for (const auto& value : doc.collection("aircraftStruts")) {
+                        const auto strut=value.toObject();
+                        const int id=strut.value("id").toInt(-1);
+                        if(id<0) continue;
+                        children.push_back(makeItem(modelID,ExtTree_AircraftStrutChild,
+                            strut.value("name").toString("油气支柱"),id,iconResPath("Motion/conn_spring_point.svg")));
+                    }
+                }
+                if (sp.parentType == ExtTree_RefGeomParent)
+                {
+                    const auto ref = doc.root.value("motionReferenceGeometry").toArray();
+                    for (int j = 0; j < ref.size(); ++j)
+                    {
+                        const auto item = ref.at(j).toObject();
+                        const auto label = item.value("name").toString() + (item.value("visible").toBool(true) ? QString() : QStringLiteral("（隐藏）"));
+                        children.push_back(makeItem(modelID, ExtTree_RefGeomChild, label, j + 1,
+                            iconResPath(item.value("kind") == "Sweep" ? "post/animation.png" : "BrowserTree/motion_curveChildItem.png")));
+                    }
+                }
                 for (const QString& col : sp.collections)
                 {
                     int actualChildType = sp.defaultChildType;
@@ -3607,14 +4259,16 @@ namespace MxMotionExt
                     else if (col == QLatin1String("flexibleCables")) actualChildType = ExtTree_FlexibleCableChild;
                     else if (col == QLatin1String("pulleyCables")) actualChildType = ExtTree_PulleyCableChild;
 
-                    for (const auto& v : doc.collection(col))
+                    const auto rows = doc.collection(col);
+                    const auto names = MxMateJoints::objectLabels(rows, QStringLiteral("未命名"));
+                    for (const auto& v : rows)
                     {
                         const auto row = v.toObject();
                         const int id = row.value("id").toInt(-1);
                         if (id < 0)
                             continue;
                         const auto st = computeMotionEntityTreeState(doc, col, row);
-                        children.push_back(makeItem(modelID, actualChildType, row.value("name").toString(), id, entityIconPath(col, row), st));
+                        children.push_back(makeItem(modelID, actualChildType, names.value(id), id, entityIconPath(col, row), st));
                     }
                 }
 
@@ -3624,6 +4278,7 @@ namespace MxMotionExt
                 gk._phyID = 0;
                 MechPreData::mTreeItem* grp = treeModel->treeItemFromKey(gk);
 
+                const bool firstAssembly=sp.parentType==ExtTree_AssemblyParent && !grp;
                 if (!sp.alwaysShow && children.isEmpty())
                 {
                     if (grp)
@@ -3644,8 +4299,18 @@ namespace MxMotionExt
 
                 if (!children.isEmpty())
                 {
+                    auto pending=children;
                     treeModel->appendChildren(grp, std::move(children));
-                    expandTreeItemInView(treeView, treeModel, grp);
+                    for(int i=0;!mateRoles.isEmpty() && i<pending.size();++i){
+                        auto* item=pending.at(i);
+                        if(!mateRoles.contains(item))continue;
+                        auto nested=mateRoles.take(item);pending+=nested;
+                        treeModel->appendChildren(item,std::move(nested));
+                    }
+                    if(sp.parentType!=ExtTree_AssemblyParent || firstAssembly)
+                        expandTreeItemInView(treeView, treeModel, grp);
+                    if(firstAssembly && assembly.liveToSlot.size()<=8 && assembly.branches.size()==1)
+                        expandTreeItemInView(treeView,treeModel,pending.first());
                 }
             }
 
@@ -3666,6 +4331,7 @@ namespace MxMotionExt
                 treeModel->removeTreeChildrenItem(scenGroup);
             }
 
+            int actionKey=0;
             for (const auto& v : doc.collection("scenarios"))
             {
                 const auto row = v.toObject();
@@ -3677,6 +4343,12 @@ namespace MxMotionExt
                                           iconResPath("BrowserTree/motion_solveParentItem.png"), st);
                 scenItem->setCaseID(sid);
                 treeModel->appendChildren(scenGroup, scenItem);
+                for(auto a:row.value("actionSequence").toArray()){
+                    const auto action=a.toObject();
+                    const QString name=action["name"].toString(QString("动作 %1").arg(action["id"].toInt()));
+                    auto* item=makeItem(modelID,ExtTree_ActionChild,name,++actionKey,iconResPath("Motion/controlCalculation.png"));
+                    item->setCaseID(sid);treeModel->appendChildren(scenItem,item);
+                }
                 appendScenarioLeavesIfMissing(treeModel, modelID, sid, scenItem);
                 expandTreeItemInView(treeView, treeModel, scenItem);
             }
@@ -3785,9 +4457,7 @@ namespace MxMotionExt
             {
                 clearRefFields(QStringLiteral("bodyDrives"), {QStringLiteral("targetBodyId"), QStringLiteral("referenceBodyId")});
                 clearRefFields(QStringLiteral("softStops"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
-                clearRefFields(QStringLiteral("tensionCables"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
-                clearRefFields(QStringLiteral("flexibleCables"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
-                clearRefFields(QStringLiteral("pulleyCables"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
+                MotionOcc::clearUnusedCableBindings(doc,deletedId);
                 clearRefFields(QStringLiteral("importedMnfBodies"), {QStringLiteral("targetBodyId")});
                 clearRefFields(QStringLiteral("hydraulicCylinders"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
                 clearRefFields(QStringLiteral("ehaActuators"), {QStringLiteral("bodyIId"), QStringLiteral("bodyJId")});
@@ -3956,6 +4626,7 @@ namespace MxMotionExt
                 appendAllSpringActions(target, withNewPrefix);
                 target->addSeparator();
             }
+            bindMenuAction(target, "Motion/load_custom.svg", fmt(QStringLiteral("自定义力")), [hub] { hub->openCustomForce(); });
             // 6 种加载力/力矩（矢量力、矢量力矩、三点力、三点力矩、标量力、标量力矩）
             bindMenuAction(target, "Motion/load_vector_force.svg",  fmt(QStringLiteral("矢量力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Force); });
             bindMenuAction(target, "Motion/load_vector_torque.svg", fmt(QStringLiteral("矢量力矩")), [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Torque); });
@@ -3968,8 +4639,8 @@ namespace MxMotionExt
             bindMenuAction(target, "Motion/conn_bushing.svg",       fmt(QStringLiteral("衬套力")),   [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); });
             bindMenuAction(target, "Motion/conn_soft_stop.svg",     fmt(QStringLiteral("单边止挡")), [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); });
             bindMenuAction(target, "Motion/conn_tension_cable.svg", fmt(QStringLiteral("只拉绳索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); });
-            bindMenuAction(target, "Motion/conn_beam.svg",          fmt(QStringLiteral("柔性线缆")), [hub] { hub->openNewExtendedEntity(QStringLiteral("flexibleCables")); });
-            bindMenuAction(target, "Motion/coupling_cable.svg",     fmt(QStringLiteral("滑轮拉索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("pulleyCables")); });
+            bindMenuAction(target, "Motion/conn_flexible_cable.svg",          fmt(QStringLiteral("柔性线缆")), [hub] { hub->openNewExtendedEntity(QStringLiteral("flexibleCables")); });
+            bindMenuAction(target, "Motion/conn_pulley_cable.svg",     fmt(QStringLiteral("滑轮拉索")), [hub] { hub->openNewExtendedEntity(QStringLiteral("pulleyCables")); });
             if (includeSpringsAndContact)
             {
                 target->addSeparator();
@@ -3984,13 +4655,15 @@ namespace MxMotionExt
             const auto fmt = [withNewPrefix](const QString& base) {
                 return withNewPrefix ? QStringLiteral("新建%1…").arg(base) : base;
             };
-            bindMenuAction(target, "Motion/sensor_displacement.png",   fmt(QStringLiteral("体位移传感器")),   [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyDisplacement); });
-            bindMenuAction(target, "Motion/sensor_velocity.png",       fmt(QStringLiteral("体速度传感器")),   [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyVelocity); });
-            bindMenuAction(target, "Motion/sensor_acceleration.png",   fmt(QStringLiteral("体加速度传感器")), [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyAcceleration); });
-            bindMenuAction(target, "Motion/sensor_jointReaction.png",  fmt(QStringLiteral("关节反力传感器")), [hub] { hub->openNewSensor(MechMotionData::SensorType::JointReaction); });
-            bindMenuAction(target, "Motion/sensor_driveActuation.png", fmt(QStringLiteral("驱动输出传感器")), [hub] { hub->openNewSensor(MechMotionData::SensorType::DriveActuation); });
-            bindMenuAction(target, "Motion/sensor_distance.png",       fmt(QStringLiteral("距离传感器")),     [hub] { hub->openNewSensor(MechMotionData::SensorType::Distance); });
-            bindMenuAction(target, "Motion/sensor_angle.png",          fmt(QStringLiteral("角度传感器")),     [hub] { hub->openNewSensor(MechMotionData::SensorType::Angle); });
+            bindMenuAction(target, "Motion/sensor_displacement.png",   fmt(QStringLiteral("体位移测量")),   [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyDisplacement); });
+            bindMenuAction(target, "Motion/sensor_velocity.png",       fmt(QStringLiteral("体速度测量")),   [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyVelocity); });
+            bindMenuAction(target, "Motion/sensor_acceleration.png",   fmt(QStringLiteral("体加速度测量")), [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyAcceleration); });
+            bindMenuAction(target, "Motion/sensor_jointReaction.png",  fmt(QStringLiteral("关节反力测量")), [hub] { hub->openNewSensor(MechMotionData::SensorType::JointReaction); });
+            bindMenuAction(target, "Motion/sensor_driveActuation.png", fmt(QStringLiteral("驱动输出测量")), [hub] { hub->openNewSensor(MechMotionData::SensorType::DriveActuation); });
+            bindMenuAction(target, "Motion/sensor_distance.png",       fmt(QStringLiteral("距离测量")),     [hub] { hub->openNewSensor(MechMotionData::SensorType::Distance); });
+            bindMenuAction(target, "Motion/sensor_angle.png",          fmt(QStringLiteral("角度测量")),     [hub] { hub->openNewSensor(MechMotionData::SensorType::Angle); });
+            bindMenuAction(target, "Motion/controlCalculation.png", fmt(QStringLiteral("元件输出")), [hub] { hub->openNewSensor(MechMotionData::SensorType::Output); });
+            bindMenuAction(target, "BrowserTree/motion_curveChildItem.png", fmt(QStringLiteral("自定义测量")), [hub] { hub->openNewSensor(MechMotionData::SensorType::Expression); });
         }
 
         static void appendAllHydraulicComponentActions(QMenu* target, bool withNewPrefix)
@@ -4330,6 +5003,16 @@ namespace MxMotionExt
             auto& rec = MotionModelStore::instance().ensure(modelID);
             syncRecordToDocument(md, rec);
 
+            for(int id:phyIDs) {
+                auto source=resolveActualEntityCollection(rec.extDoc,treeType,id);
+                if(source.isEmpty())source=col;
+                const auto users=MotionOcc::expressionDependents(rec.extDoc,source,id);
+                if(!users.isEmpty()){
+                    MechMainWindow::mFramelessMessageBox::warning(m_lastTreeView,"对象仍被引用",
+                        QString("请先修改以下引用，再删除对象。\n%1").arg(users.join("\n")));
+                    return;
+                }
+            }
             const auto physType = physicalTypeForTreeType(treeType);
             for (int id : phyIDs)
             {
@@ -4453,6 +5136,11 @@ namespace MxMotionExt
         }
 
         QPointer<QTreeView> m_lastTreeView;
+        QPointer<QTreeView> m_labelTree;
+        QPointer<QItemSelectionModel> m_selectionHook;
+        QMap<int,Trial::PartHighlight> m_assemblyHighlight;
+        bool m_updatingAssemblySelection=false;
+        QMetaObject::Connection m_selectionConnection;
         QPointer<MechPreData::mTreeModel> m_lastTreeModel;
         QPointer<MechPreData::mTreeModel> m_hookedTreeModel;
         QPointer<MechPreData::mTreeProxyModel> m_hookedProxyModel;
@@ -4509,6 +5197,7 @@ namespace MxMotionExt
 
             m_mainWindow = mainWindow;
             m_ribbonHost = ribbonHost;
+            installViewNavigation(mainWindow);
 
             // 0) 产品窗口标题与关于弹窗品牌信息（对齐原多体工作台 MxSim.Motion V1.0 与多体专属横幅图）
             if (mainWindow && MAppConfiguration::mAppConfiguration::getInstance()->_softwareName.isEmpty())
@@ -4559,8 +5248,9 @@ namespace MxMotionExt
                 }
             }
 
-            // 完整规划版 20 页签顺序（对齐原版 MotionRibbon：含航空、车辆、传动、机器人、振动耐久、设计分析、自动化等规划页）
+            // 装配紧随几何，其余页签保留既有次序。
             m_managedMotionPages = QStringList{
+                QStringLiteral("装配"),
                 QStringLiteral("体定义"),
                 QStringLiteral("柔性体"),
                 QStringLiteral("运动副与约束"),
@@ -4571,6 +5261,7 @@ namespace MxMotionExt
                 QStringLiteral("求解"),
                 QStringLiteral("运动结果"),
                 QStringLiteral("航空"),
+                QStringLiteral("线缆"),
                 QStringLiteral("车辆"),
                 QStringLiteral("传动"),
                 QStringLiteral("机器人"),
@@ -4668,8 +5359,12 @@ namespace MxMotionExt
                 }
                 return QDir::cleanPath(QDir(appDir).filePath(QStringLiteral("../docs/MxSim_Motion_操作手册.pdf")));
             };
+            initAdvanced();
             if (QMenu* fileMenu = ribbonHost->fileMenu())
             {
+                auto* trial = fileMenu->addAction(iconRes("Motion/controlInput.png"), QStringLiteral("试用练习..."));
+                trial->setObjectName("mxTrialExercises");
+                connect(trial, &QAction::triggered, this, [mainWindow] { showTrialExercises(mainWindow); });
                 for (QAction* act : fileMenu->actions())
                 {
                     if (!act)
@@ -4883,6 +5578,52 @@ namespace MxMotionExt
                 m_treeContributor->attachToMainWindowTree(mainWindow);
 
             // 2) 体定义页（专职刚体与参考点，消除与“柔性体”页的重复按钮）
+            ribbonHost->createRibbonPage(QStringLiteral("装配"));
+            if(auto* g=ribbonHost->addGroup("装配","装配配合")){
+                auto* mate=addBtn(g,"装配配合","Connector/duiqi.png",[mainWindow]{openAdvanced("assembly",mainWindow);},0,0);
+                mate->setObjectName("mxAssemblyPageMate");
+                mate->setToolTip("点选或拖放两个特征建立配合，固定件自动作为参考件。Ctrl+Alt+A");
+                installTrialEditMenu(mate,mainWindow,"assembly");
+                auto* advanced=addBtn(g,"高级配合","Connector/duiqi.png",[]{Trial::startAdvancedMate();},0,4);
+                advanced->setObjectName("mxAssemblyAdvanced");
+                advanced->setToolTip("居中、对称、相切、槽配合、限位及刚性组合");
+                auto* detect=addBtn(g,"智能识别配合","Motion/joint_smart_assembly.svg",[]{Trial::startMateRecognition();},0,1);
+                detect->setObjectName("mxAssemblyRecognize");
+                detect->setToolTip("查找同轴、贴合、距离、居中、对称和相切。选中候选可预览对应的面，确认后建立配合。");
+                auto* snap=addBtn(g,"临时吸附","Motion/sensor_distance.png",[]{Trial::startAssemblyTool(true);},0,2);
+                snap->setObjectName("mxAssemblySnap");
+                snap->setToolTip("按几何特征定位，只保存位置，保留现有配合。");
+                addBtn(g,"固定零件","Motion/FixedDeputy.png",[]{Trial::fixSelectedParts(true);},0,3,false);
+                addBtn(g,"解除固定","Motion/movingBody.png",[]{Trial::fixSelectedParts(false);},1,3,false);
+                g->updateLayout();
+            }
+            if(auto* g=ribbonHost->addGroup("装配","装配定位")){
+                addBtn(g,"移动与旋转","geometry/旋转_小@3x-2.png",[hub]{hub->openAssemblyPlacement(true);},0,0)
+                    ->setToolTip("按 W 显示指南针。拖动轴、平面或圆环进行约束试拖，中心可拖至几何特征。");
+                addBtn(g,"精确移动","geometry/移动_大@3x.png",[hub]{hub->openAssemblyPlacement();},0,1);
+                g->updateLayout();
+            }
+            if(auto* g=ribbonHost->addGroup("装配","基准与引用")){
+                addBtn(g,"装配基准","Motion/controlInput.png",[mainWindow]{openAdvanced("datum",mainWindow);},0,0);
+                addBtn(g,"几何引用","Motion/sensor_distance.png",[mainWindow]{openAdvanced("references",mainWindow);},0,1);
+                g->updateLayout();
+            }
+            if(auto* g=ribbonHost->addGroup("装配","运动副")){
+                addBtn(g,"配合转运动副","Motion/joint_revolute.svg",[mainWindow]{openAdvanced("mateJoints",mainWindow);},0,0)
+                    ->setToolTip("按已保存的装配配合推荐运动副，勾选后创建。");
+                addBtn(g,"智能建立运动副","Motion/joint_smart_assembly.svg",[hub]{hub->openAssemblyJointPanel();},0,1);
+                g->updateLayout();
+            }
+            if(auto* g=ribbonHost->addGroup("装配","编辑")){
+                auto history=[mainWindow](bool redo){
+                    auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    if(!vm || !vm->getModelData() || !undoTrialEdit(vm->getModelData(),redo))
+                        MechMainWindow::mFramelessMessageBox::information(mainWindow,"编辑记录","没有可恢复的操作，或模型已在其他面板修改。");
+                };
+                addBtn(g,"撤销编辑","Motion/controlInput.png",[history]{history(false);},0,0,false);
+                addBtn(g,"重做编辑","Motion/controlInput.png",[history]{history(true);},1,0,false);
+                g->updateLayout();
+            }
             ribbonHost->createRibbonPage(QStringLiteral("体定义"));
             if (auto* grpBodies = ribbonHost->addGroup(QStringLiteral("体定义"), QStringLiteral("运动体")))
             {
@@ -4906,6 +5647,17 @@ namespace MxMotionExt
                 addBtn(grpFlex, QStringLiteral("模态检查器"), "BrowserTree/motion_chartChildItem.png", [mainWindow] { inspectAutoFlexModesInteractive(mainWindow, -1); }, 0, 2, true);
                 grpFlex->updateLayout();
             }
+            if (auto* ports=ribbonHost->addGroup("柔性体","接口与计算模型")) {
+                if (auto* button=addBtn(ports,"共点识别","Motion/sensor_distance.png",[mainWindow] {openAdvanced("flexGroups",mainWindow);},0,0)) {
+                    button->setProperty("mxActionId","mxFlexGroupsCommand");
+                    button->setToolTip("识别同一构件上的共点运动副，核对接口分组与附着节点。");
+                }
+                if (auto* button=addBtn(ports,"计算模型","Motion/mech_electro_export.png",[mainWindow] {openAdvanced("flexDeck",mainWindow);},0,1)) {
+                    button->setProperty("mxActionId","mxFlexDeckCommand");
+                    button->setToolTip("核对材料和固定边界，导出 BDF、INP 或接口节点表。");
+                }
+                ports->updateLayout();
+            }
             addPlannedGroup(QStringLiteral("柔性体"), QStringLiteral("模态与降阶"), "Motion/mnf.png",
                             {"MNF 生成向导", "模态参与度", "有效模态质量", "预应力模态"});
             addPlannedGroup(QStringLiteral("柔性体"), QStringLiteral("柔性单元"), "Motion/beam.png",
@@ -4913,9 +5665,9 @@ namespace MxMotionExt
             if (auto* grpFeaIo = ribbonHost->addGroup(QStringLiteral("柔性体"), QStringLiteral("有限元模型与结果接口")))
             {
                 addBtn(grpFeaIo, QStringLiteral("MxSim 接口"), "Motion/fea_mxsim.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("MxSim")); }, 0, 0, true);
-                addBtn(grpFeaIo, QStringLiteral("Abaqus 接口"), "Motion/fea_abaqus.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("Abaqus")); }, 0, 1, true);
-                addBtn(grpFeaIo, QStringLiteral("ANSYS 接口"), "Motion/fea_ansys.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("ANSYS")); }, 0, 2, true);
-                addBtn(grpFeaIo, QStringLiteral("Nastran 模型接口"), "Motion/fea_nastran.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("Nastran")); }, 0, 3, true);
+                addBtn(grpFeaIo, QStringLiteral("INP 接口"), "Motion/fea_abaqus.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("Abaqus")); }, 0, 1, true);
+                addBtn(grpFeaIo, QStringLiteral("CDB 接口"), "Motion/fea_ansys.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("ANSYS")); }, 0, 2, true);
+                addBtn(grpFeaIo, QStringLiteral("BDF 接口"), "Motion/fea_nastran.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("Nastran")); }, 0, 3, true);
                 grpFeaIo->updateLayout();
             }
 
@@ -4924,6 +5676,11 @@ namespace MxMotionExt
             if (auto* grpSmartJnt = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("智能装配")))
             {
                 addBtn(grpSmartJnt, QStringLiteral("智能建立运动副"), "Motion/joint_smart_assembly.svg", [hub] { hub->openAssemblyJointPanel(); }, 0, 0, true);
+                if(auto* b=addBtn(grpSmartJnt,"配合转运动副","Motion/joint_revolute.svg",
+                    [mainWindow]{openAdvanced("mateJoints",mainWindow);},0,1,true)){
+                    b->setObjectName("mxConvertAssemblyMates");
+                    b->setToolTip("按已保存的装配配合推荐运动副，勾选后创建。");
+                }
                 grpSmartJnt->updateLayout();
             }
             if (auto* grpJoints = ribbonHost->addGroup(QStringLiteral("运动副与约束"), QStringLiteral("基本运动副")))
@@ -4990,11 +5747,53 @@ namespace MxMotionExt
                 addBtn(grpSpr, QStringLiteral("扭转弹簧"), "Motion/conn_spring_torsion.svg", [hub] { hub->openNewSpring(MechMotionData::SpringType::Torsional); }, 0, 1, false);
                 addBtn(grpSpr, QStringLiteral("衬套"), "Motion/conn_bushing.svg", [hub] { hub->openNewVectorForce(MechMotionData::VectorLoadType::Bushing); }, 1, 1, false);
                 addBtn(grpSpr, QStringLiteral("止挡"), "Motion/conn_soft_stop.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("softStops")); }, 0, 2, false);
-                addBtn(grpSpr, QStringLiteral("只拉绳索"), "Motion/conn_tension_cable.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("tensionCables")); }, 1, 2, false);
-                addBtn(grpSpr, QStringLiteral("柔性线缆"), "Motion/conn_beam.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("flexibleCables")); }, 0, 3, false);
-                addBtn(grpSpr, QStringLiteral("滑轮拉索"), "Motion/coupling_cable.svg", [hub] { hub->openNewExtendedEntity(QStringLiteral("pulleyCables")); }, 1, 3, false);
-                addPlannedBtn(grpSpr, QStringLiteral("轴承"), "Motion/conn_bearing.svg", 0, 4, false);
+                addPlannedBtn(grpSpr, QStringLiteral("轴承"), "Motion/conn_bearing.svg", 1, 2, false);
                 grpSpr->updateLayout();
+            }
+            const auto addCableCommands = [&](MechMainWindow::mGroupWidget* g, bool large) {
+                if (auto* b=addBtn(g,"柔性线缆","Motion/conn_flexible_cable.svg",
+                                  [hub]{hub->openNewExtendedEntity("flexibleCables");},0,0,large))
+                    b->setToolTip("定义安装路径、截面、材料与夹具，计算弯曲、扭转和端部载荷。");
+                if (auto* b=addBtn(g,"滑轮拉索","Motion/conn_pulley_cable.svg",
+                                  [hub]{hub->openNewExtendedEntity("pulleyCables");},large ? 0 : 1,large ? 1 : 0,large))
+                    b->setToolTip("沿多个滑轮布置拉索，设置包绕方向、摩擦和卷筒收放。");
+                if (auto* b=addBtn(g,"只拉绳索","Motion/conn_tension_cable.svg",
+                                  [hub]{hub->openNewExtendedEntity("tensionCables");},0,large ? 2 : 1,large))
+                    b->setToolTip("设置自由长度或预张力，绳索松弛时不传递压力。");
+            };
+            const auto addCableInspection = [&](MechMainWindow::mGroupWidget* g, bool large) {
+                if (auto* b=addBtn(g,"线缆检查","Motion/cable_limit.svg",[hub] {
+                    if (!hub->openCableInspection()) QToolTip::showText(QCursor::pos(),"请先求解包含柔性线缆的运动方案。");
+                },large ? 0 : 1,1,large)) {
+                    b->setProperty("mxActionId", large ? "mxRouteCableInspection" : "mxOpenCableInspection");
+                    b->setToolTip("检查弯曲半径、夹具载荷和运动净距，定位极值并比较两次求解。");
+                }
+            };
+            if (auto* g = ribbonHost->addGroup("连接与力元", "线缆与拉索")) {
+                addCableCommands(g, false);
+                addCableInspection(g, false);
+                g->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("连接与力元","函数与载荷")) {
+                auto* custom=addBtn(g,"自定义力","Motion/load_custom.svg",[hub]{hub->openCustomForce();},0,0);
+                auto* aero=addBtn(g,"气动力","Motion/load_aero.svg",[mainWindow]{openAdvanced("aero",mainWindow);},0,1);
+                auto* pressure=addBtn(g,"平面压力","Motion/load_pressure.svg",[mainWindow]{openAdvanced("pressure:-1",mainWindow);},0,2);
+                if(custom){
+                    custom->setObjectName("mxCreateCustomForce");
+                    custom->setToolTip("用测量量、运动状态或时间定义力和力矩。展开可编辑已有载荷。");
+                }
+                if(aero){
+                    aero->setObjectName("mxCreateAerodynamic");
+                    aero->setToolTip("按相对来流和气动系数计算升力、阻力与力矩。展开可编辑已有载荷。");
+                }
+                if(pressure){
+                    pressure->setObjectName("mxCreatePlanarPressure");
+                    pressure->setToolTip("选择刚体平面并施加均布压力。展开可编辑已有压力。");
+                }
+                installTrialEditMenu(custom,mainWindow,"custom");
+                installTrialEditMenu(aero,mainWindow,"aero");
+                installTrialEditMenu(pressure,mainWindow,"pressure");
+                g->updateLayout();
             }
             if (auto* grpLoads = ribbonHost->addGroup(QStringLiteral("连接与力元"), QStringLiteral("加载力")))
             {
@@ -5013,13 +5812,12 @@ namespace MxMotionExt
                 addPlannedBtn(grpLoads, QStringLiteral("线性弹簧阻尼"), "Motion/load_spring_damper.svg", 1, 3, false);
                 addPlannedBtn(grpLoads, QStringLiteral("轮胎力"), "Motion/load_tire.svg", 1, 4, false);
                 addPlannedBtn(grpLoads, QStringLiteral("电磁力"), "Motion/load_electromagnetic.svg", 1, 5, false);
-                addPlannedBtn(grpLoads, QStringLiteral("自定义力"), "Motion/load_custom.svg", 1, 6, false);
                 grpLoads->updateLayout();
             }
 
             // 7) 传感与控制页
             ribbonHost->createRibbonPage(QStringLiteral("传感与控制"));
-            if (auto* grpSen = ribbonHost->addGroup(QStringLiteral("传感与控制"), QStringLiteral("传感器")))
+            if (auto* grpSen = ribbonHost->addGroup(QStringLiteral("传感与控制"), QStringLiteral("测量")))
             {
                 addBtn(grpSen, QStringLiteral("体位移"), "Motion/sensor_displacement.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyDisplacement); }, 0, 0, false);
                 addBtn(grpSen, QStringLiteral("体速度"), "Motion/sensor_velocity.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::BodyVelocity); }, 1, 0, false);
@@ -5028,6 +5826,9 @@ namespace MxMotionExt
                 addBtn(grpSen, QStringLiteral("驱动输出"), "Motion/sensor_driveActuation.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::DriveActuation); }, 0, 2, false);
                 addBtn(grpSen, QStringLiteral("距离"), "Motion/sensor_distance.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::Distance); }, 1, 2, false);
                 addBtn(grpSen, QStringLiteral("角度"), "Motion/sensor_angle.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::Angle); }, 0, 3, false);
+                addBtn(grpSen, QStringLiteral("元件输出"), "Motion/controlCalculation.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::Output); }, 1, 3, false);
+                addBtn(grpSen, QStringLiteral("自定义测量"), "BrowserTree/motion_curveChildItem.png", [hub] { hub->openNewSensor(MechMotionData::SensorType::Expression); }, 0, 4, false);
+                addBtn(grpSen, QStringLiteral("全局参数"), "Motion/controlInput.png", [hub] { hub->openGlobalParameters(); }, 1, 4, false);
                 grpSen->updateLayout();
             }
             if (auto* grpCtrl = ribbonHost->addGroup(QStringLiteral("传感与控制"), QStringLiteral("控制器")))
@@ -5109,13 +5910,19 @@ namespace MxMotionExt
             }
 
             // 9) 求解页
+            const auto solveNow = [solver, mainWindow] { solver->startSolve(-1, mainWindow); };
             ribbonHost->createRibbonPage(QStringLiteral("求解"));
             if (auto* grpSolve = ribbonHost->addGroup(QStringLiteral("求解"), QStringLiteral("求解")))
             {
                 addBtn(grpSolve, QStringLiteral("新建求解方案"), "BrowserTree/motion_solveParentItem.png", [hub] { hub->openNewScenario(); }, 0, 0, true);
-                addBtn(grpSolve, QStringLiteral("立即求解"), "Motion/solve.png", [solver, mainWindow] { solver->startSolve(-1, mainWindow); }, 0, 1, true);
+                addBtn(grpSolve, QStringLiteral("立即求解"), "Motion/solve.png", solveNow, 0, 1, true);
                 addBtn(grpSolve, QStringLiteral("停止求解"), "BrowserTree/shanchu.png", [solver] { solver->stopSolve(); }, 0, 2, true);
                 grpSolve->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("求解", "时序与记录")) {
+                addBtn(g, "动作时序", "Motion/controlCalculation.png", [hub] {hub->openActionSequence();}, 0, 0);
+                addBtn(g, "求解记录", "BrowserTree/motion_solveParentItem.png", [mainWindow] {showTrialHistory(mainWindow);}, 0, 1);
+                g->updateLayout();
             }
             if (auto* grpDiag = ribbonHost->addGroup(QStringLiteral("求解"), QStringLiteral("工况与检查")))
             {
@@ -5137,6 +5944,15 @@ namespace MxMotionExt
 
             // 10) 运动结果页（独立于底座 PostWindow 的“结果”页，在三维前处理视口下始终可用）
             ribbonHost->createRibbonPage(QStringLiteral("运动结果"));
+            if (auto* g = ribbonHost->addGroup("运动结果", "测量与轨迹")) {
+                if(auto* monitor=addBtn(g,"数值监测","Motion/sensor_distance.png",[mainWindow]{showTrialMonitor(mainWindow);},0,0))
+                    monitor->setProperty("mxActionId","mxOpenNumericalMonitor");
+                addBtn(g, "测点轨迹", "BrowserTree/motion_curveChildItem.png", [mainWindow]{openAdvanced("geometry",mainWindow);}, 0, 1);
+                addBtn(g, "运动包络", "geometry/扫掠_大@3x.png", [mainWindow]{openAdvanced("sweep",mainWindow);}, 0, 2);
+                addBtn(g, "装配参考几何", "Motion/controlInput.png", [mainWindow]{openAdvanced("referenceGeometry",mainWindow);}, 0, 3,false);
+                addBtn(g, "柔性接口与应力", "Motion/solve.png", [mainWindow]{openAdvanced("flex",mainWindow);}, 1, 3,false);
+                g->updateLayout();
+            }
             if (auto* grpRes = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("动画云图与曲线")))
             {
                 addBtn(grpRes, QStringLiteral("动画与柔性云图"), "post/animation.png", [hub] { hub->openAnimation(); }, 0, 0, true);
@@ -5147,7 +5963,7 @@ namespace MxMotionExt
             }
             if (auto* grpExp = ribbonHost->addGroup(QStringLiteral("运动结果"), QStringLiteral("载荷传递与数据导出")))
             {
-                addBtn(grpExp, QStringLiteral("载荷与工况导出"), "Motion/mech_electro_export.png", [hub] { hub->openNativeLoadExportPanel(); }, 0, 0, true);
+                installLoadTransferMenu(addBtn(grpExp, QStringLiteral("载荷与工况导出"), "Motion/mech_electro_export.png", [hub] { hub->openNativeLoadExportPanel(); }, 0, 0, true));
                 addBtn(grpExp, QStringLiteral("MxSim 载荷导出"), "Motion/fea_mxsim.svg", [hub] { hub->openNativeLoadExportPanel(-1, QStringLiteral("MxSim")); }, 0, 1, true);
                 grpExp->updateLayout();
             }
@@ -5169,23 +5985,109 @@ namespace MxMotionExt
                 grpReportIo->updateLayout();
             }
 
-            // 11) 航空页（原规划行业模块）
-            addPlannedGroup(QStringLiteral("航空"), QStringLiteral("起落架"), "Motion/undercart.png",
-                            {"起落架模板", "收放序列", "上锁与下锁", "应急放下", "转向机构"});
-            addPlannedGroup(QStringLiteral("航空"), QStringLiteral("着陆与滑行"), "Motion/force_tire.png",
-                            {"落震", "着陆工况", "滑行工况", "摆振速度扫描"});
-            addPlannedGroup(QStringLiteral("航空"), QStringLiteral("舱门"), "Motion/rotaryJoint.png",
-                            {"舱门模板", "开关门顺序", "舱门联动", "密封条", "舱压载荷"});
-            addPlannedGroup(QStringLiteral("航空"), QStringLiteral("报告"), "Motion/aircraftReport.png",
-                            {"报告生成"});
+            // 航空页的各入口共用同一工程方案，定位到对应试验及参数组。
+            ribbonHost->createRibbonPage(QStringLiteral("航空"));
+            const auto airButton = [&](MechMainWindow::mGroupWidget* group, const QString& title,
+                                       const char* icon, const QString& key, const QString& page,
+                                       int row, int column, bool large = false) {
+                auto* button = addBtn(group, title, icon, [mainWindow, page] {
+                    openAdvanced("aircraft:" + page, mainWindow);
+                }, row, column, large);
+                if (button) button->setProperty("mxActionId", "mxAircraft" + key);
+            };
+            if (auto* g = ribbonHost->addGroup("航空", "航空系统")) {
+                airButton(g,"航空装配","Motion/undercart.png","System","system:assembly",0,0,true);
+                airButton(g,"三维落震台","Motion/conn_spring_axial.svg","Rig","system:rig",0,1);
+                airButton(g,"工况批算","Motion/aircraftReport.png","Batch","system:batch",1,1);
+                airButton(g,"液压收放","Motion/sensor_driveActuation.png","Hydraulics","system:lower",0,2);
+                airButton(g,"飞行与甲板","Motion/controlCalculation.png","Airframe","system:flight",1,2);
+                g->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("航空", "起落架")) {
+                airButton(g,"起落架模板","Motion/undercart.png","Layout","trim:支承布置",0,0,true);
+                airButton(g,"收放序列","Motion/sensor_driveActuation.png","Sequence","extend:收放顺序",0,1);
+                airButton(g,"上锁与下锁","Motion/joint_fixed.svg","Latches","retract:上锁与下锁",1,1);
+                airButton(g,"应急放下","Motion/load_gravity.svg","Emergency","emergency:应急放下",0,2);
+                airButton(g,"转向机构","Motion/joint_revolute.svg","Steering","taxi:转向与制动",1,2);
+                airButton(g,"安装支柱","Motion/conn_spring_point.svg","Mount","mount",0,3,true);
+                g->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("航空", "着陆与滑行")) {
+                airButton(g,"地面静载","Motion/sensor_jointReaction.png","Trim","trim:机体",0,0);
+                airButton(g,"单轮试验","Motion/load_tire.svg","Tire","tire:单轮条件",1,0);
+                airButton(g,"落震","Motion/conn_spring_axial.svg","Drop","drop:接地条件",0,1,true);
+                airButton(g,"着陆工况","Motion/undercart.png","Landing","landing:接地姿态",0,2);
+                airButton(g,"滑行工况","Motion/force_tire.png","Taxi","taxi:滑行条件",1,2);
+                airButton(g,"摆振速度扫描","Motion/post_fft_spectrum.svg","Shimmy","shimmy:速度扫描",0,3);
+                airButton(g,"油气支柱","Motion/load_spring_damper.svg","Strut","drop:油气支柱",1,3);
+                g->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("航空", "舱门")) {
+                airButton(g,"舱门模板","Motion/rotaryJoint.png","Door","doors:舱门",0,0,true);
+                airButton(g,"开关门顺序","Motion/sensor_angle.png","DoorSequence","doors:开关门顺序",0,1);
+                airButton(g,"舱门联动","Motion/controlCalculation.png","Interlock","extend:收放顺序",1,1);
+                airButton(g,"密封条","Motion/conn_bushing.svg","Seal","doors:密封条",0,2);
+                airButton(g,"舱压载荷","Motion/load_pressure.svg","Pressure","doors:舱压载荷",1,2);
+                g->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("航空", "报告")) {
+                airButton(g,"报告生成","Motion/aircraftReport.png","Report","report",0,0,true);
+                g->updateLayout();
+            }
+
+            auto* cablePage = ribbonHost->createRibbonPage(QStringLiteral("线缆"));
+            MotionCableRibbon::populate(this,
+                [&](const char* title){return ribbonHost->addGroup("线缆",title);},
+                [&](auto* g,const MotionCableRibbon::Command& c,int row,int column,bool large){
+                    return addBtn(g,c.label,c.icon,nullptr,row,column,large);
+                },
+                [this,hub,mainWindow,solveNow](QToolButton* source,const MotionCableRibbon::Command& c){
+                    using A=MotionCableRibbon::Action;
+                    if (c.editor) {
+                        if (m_treeContributor) m_treeContributor->routeCable(source,c.editor);
+                        return;
+                    }
+                    switch (c.action) {
+                    case A::Create:hub->openNewExtendedEntity("flexibleCables");return;
+                    case A::Pulley:hub->openNewExtendedEntity("pulleyCables");return;
+                    case A::Tension:hub->openNewExtendedEntity("tensionCables");return;
+                    case A::Solve:solveNow();return;
+                    default:break;
+                    }
+                    const int selected=m_treeContributor?m_treeContributor->selectedCableId():-1;
+                    if (c.action==A::Sweep) {
+                        openAdvanced("sweep",mainWindow);
+                        MotionCableRibbon::sweep(selected);
+                        return;
+                    }
+                    if (!MotionCableRibbon::studyOpen()) {
+                        if (!hub->openCableInspection()) {
+                            QToolTip::showText(QCursor::pos(),"请先求解包含柔性线缆的运动方案。");
+                            return;
+                        }
+                    }
+                    MotionCableRibbon::study(c.action,selected);
+                });
+            if (cablePage)
+                cablePage->updateMenuGeometry();
 
             // 12) 车辆页（原规划行业模块）
             addPlannedGroup(QStringLiteral("车辆"), QStringLiteral("悬架"), "Motion/force_spring.png",
                             {"悬架试验台模板", "悬架 K&C"});
-            addPlannedGroup(QStringLiteral("车辆"), QStringLiteral("轮胎"), "Motion/force_tire.png",
-                            {"轮胎力学", "轮胎–地面接触"});
-            addPlannedGroup(QStringLiteral("车辆"), QStringLiteral("路面"), "Motion/pavement.png",
-                            {"路面定义", "路面不平度"});
+            if(auto* g=ribbonHost->addGroup("车辆","轮胎与路面")) {
+                const bool available=hasVehicleCommands();
+                auto command=[&](const QString& label,const char* icon,const QString& key,int col,const QString& tip){
+                    auto* b=addBtn(g,label,icon,[mainWindow,key]{openAdvanced(key,mainWindow);},0,col,true,available);
+                    if(!b)return;
+                    b->setToolTip(available?tip:QStringLiteral("未载入配套车辆模块。"));
+                    if(available && (key=="tire" || key=="road"))installTrialEditMenu(b,mainWindow,key);
+                };
+                command("轮胎模型","Motion/force_tire.png","tire",0,"新建简化轮胎或联合滑移轮胎。展开可编辑已有轮胎。");
+                command("道面模型","Motion/pavement.png","road",1,"新建道面，设置坡度、不平度或高程网格。展开可编辑已有道面。");
+                command("单轮试验台","BrowserTree/motion_chartChildItem.png","bench",2,"扫描垂向压缩、转向、侧偏、扭转或纵向滑移，导入参考曲线标定参数。");
+                command("对象管理","Motion/controlCalculation.png","vehicle",3,"查找、编辑、显示或删除轮胎与道面。在模型树中按 F2 重命名。");
+                g->updateLayout();
+            }
             addPlannedGroup(QStringLiteral("车辆"), QStringLiteral("整车分析"), "Motion/automobileReport.png",
                             {"平顺性", "操纵稳定性", "制动"});
 
@@ -5258,6 +6160,65 @@ namespace MxMotionExt
                 addPlannedBtn(grpAutoScript, QStringLiteral("宏录制"), "Motion/custom.png", 0, 2, false);
                 addPlannedBtn(grpAutoScript, QStringLiteral("宏回放"), "Motion/custom.png", 1, 2, false);
                 grpAutoScript->updateLayout();
+            }
+            auto advancedTool = [&](const QString& page,const QString& name,const QString& command,const char* icon) {
+                if (auto* g = ribbonHost->addGroup(page, name)) {
+                    addBtn(g, name, icon, [mainWindow,command]{openAdvanced(command,mainWindow);},0,0);
+                    g->updateLayout();
+                }
+            };
+            advancedTool("设计分析","空间寻优","study","Motion/controlCalculation.png");
+            // 与几何变换相邻。窄屏也能直接选择配合、精确移动和视口拖动。
+            auto* geometryPage=ribbonHost->createRibbonPage(QStringLiteral("几何"));
+            MechMainWindow::mGroupWidget* placementGroup=nullptr;
+            int startColumn=0;
+            if(geometryPage)for(auto* group:geometryPage->groups()) {
+                if(!group || !group->m_groupTitleLabel_ || !group->m_R_gridLayout_ ||
+                   group->m_groupTitleLabel_->text().trimmed()!=QStringLiteral("变换"))continue;
+                placementGroup=group;
+                startColumn=group->m_R_gridLayout_->columnCount();
+                group->m_groupTitleLabel_->setText(QStringLiteral("变换与装配定位"));
+                break;
+            }
+            if(!placementGroup)placementGroup=ribbonHost->addGroup("几何","装配定位");
+            if(auto* assembly=placementGroup) {
+                auto* mate=addBtn(assembly,"装配配合","Connector/duiqi.png",[mainWindow]{openAdvanced("assembly",mainWindow);},0,startColumn);
+                auto* precise=addBtn(assembly,"精确移动","geometry/移动_小@3x.png",[hub]{hub->openAssemblyPlacement();},0,startColumn+1,false);
+                auto* drag=addBtn(assembly,"移动与旋转","geometry/旋转_小@3x-2.png",[hub]{hub->openAssemblyPlacement(true);},1,startColumn+1,false);
+                if(mate){
+                    mate->setObjectName("mxCreateAssemblyMate");
+                    mate->setToolTip("建立约束或临时吸附。可点选或拖放特征，自动以固定件为参考。");
+                    installTrialEditMenu(mate,mainWindow,"assembly");
+                }
+                if(precise)precise->setToolTip("按世界、局部或基准坐标系移动多个零件，支持指定旋转中心");
+                if(drag)drag->setToolTip("拖动视口中的轴或圆环，调整装配位置和方向");
+                assembly->updateLayout();
+                if(geometryPage)geometryPage->updateMenuGeometry();
+            }
+            if(auto* assembly=ribbonHost->addGroup("体定义","装配")) {
+                installTrialEditMenu(addBtn(assembly,"装配配合","Motion/joint_revolute.svg",[mainWindow]{openAdvanced("assembly",mainWindow);},0,0),mainWindow,"assembly");
+                addBtn(assembly,"装配基准","Motion/controlInput.png",[mainWindow]{openAdvanced("datum",mainWindow);},0,1,false);
+                addBtn(assembly,"几何引用","Motion/sensor_distance.png",[mainWindow]{openAdvanced("references",mainWindow);},1,1,false);
+                addBtn(assembly,"配合转运动副","Motion/joint_smart_assembly.svg",[mainWindow]{openAdvanced("mateJoints",mainWindow);},0,2,true);
+                assembly->updateLayout();
+            }
+            if(auto* tires=ribbonHost->addGroup("体定义","轮胎模型")) {
+                const bool enabled=hasVehicleCommands();
+                if(auto* button=addBtn(tires,"轮胎模型","Motion/force_tire.png",[mainWindow]{openAdvanced("tire",mainWindow);},0,0,true,enabled)){
+                    button->setToolTip(enabled?"新建简化轮胎或联合滑移轮胎。展开可编辑已有轮胎。":"未载入配套车辆模块。");
+                    if(enabled)installTrialEditMenu(button,mainWindow,"tire");
+                }
+                tires->updateLayout();
+            }
+            if (auto* g = ribbonHost->addGroup("自动化","测量与时序编辑")) {
+                auto undo=[mainWindow](bool redo) {
+                    auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    if(!vm || !undoTrialEdit(vm->getModelData(),redo))
+                        MechMainWindow::mFramelessMessageBox::information(mainWindow,"编辑记录","没有可恢复的操作，或模型已在其他面板修改。");
+                };
+                addBtn(g, "撤销编辑", "Motion/controlInput.png", [undo]{undo(false);},0,0,false);
+                addBtn(g, "重做编辑", "Motion/controlInput.png", [undo]{undo(true);},1,0,false);
+                g->updateLayout();
             }
             if (auto* grpAutoParam = ribbonHost->addGroup(QStringLiteral("自动化"), QStringLiteral("参数化")))
             {

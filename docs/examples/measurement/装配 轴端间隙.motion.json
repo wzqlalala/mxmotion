@@ -1,0 +1,986 @@
+{
+  "entityIdWatermarks": {
+    "bodies": 2
+  },
+  "formatVersion": 1,
+  "measurementView": {
+    "viewportLabels": true,
+    "watched": [
+      "sensors/13/SensorValue/0",
+      "scalarForces/4/SignedForce/0"
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 0,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": true,
+        "mass": 2,
+        "name": "机架 A"
+      },
+      {
+        "cadReferences": {
+          "centerOfMass": {
+            "faceId": 12,
+            "local": {
+              "x": 100.0,
+              "y": 0.0,
+              "z": 22.660057067871094
+            },
+            "nodeId": 2,
+            "owner": 1,
+            "signature": "step:b1f478c2810ea4d0216f05da2b82959cbdf362d02b51960518a080cf5ec44a94:2:F12"
+          }
+        },
+        "centerOfMass": {
+          "x": 100,
+          "y": 0,
+          "z": 22.660057067871094
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          0.6406566205520127,
+          0.6406566205520118,
+          0.07131267209207594,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 0.00800681481909231,
+        "name": "测量端 B"
+      }
+    ],
+    "drives": [
+      {
+        "controlMode": "Position",
+        "enabled": true,
+        "expression": "-40[mm/s]*t",
+        "id": 0,
+        "motionType": "Translation",
+        "name": "锁销位移",
+        "targetJointId": 0,
+        "targetType": "Joint"
+      }
+    ],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "cadReferences": {
+          "origin": {
+            "faceId": 12,
+            "local": {
+              "x": 100,
+              "y": 0,
+              "z": 6
+            },
+            "nodeId": 2,
+            "owner": 1,
+            "signature": "step:b1f478c2810ea4d0216f05da2b82959cbdf362d02b51960518a080cf5ec44a94:2:F12"
+          }
+        },
+        "enabled": true,
+        "id": 0,
+        "jointType": "Translational",
+        "name": "锁销导轨",
+        "origin": {
+          "x": 100,
+          "y": 0,
+          "z": 6
+        }
+      }
+    ],
+    "scalarForces": [
+      {
+        "bodyIId": 1,
+        "bodyJId": 0,
+        "cadReferences": {
+          "localI": {
+            "faceId": 12,
+            "local": {
+              "x": 100,
+              "y": 0,
+              "z": 34
+            },
+            "nodeId": 2,
+            "owner": 1,
+            "signature": "step:b1f478c2810ea4d0216f05da2b82959cbdf362d02b51960518a080cf5ec44a94:2:F12"
+          }
+        },
+        "directionMode": 0,
+        "enabled": true,
+        "forceFunction": "8[N]+2[N/mm]*(6[mm]-S13)",
+        "id": 4,
+        "localI": {
+          "x": 100,
+          "y": 0,
+          "z": 34
+        },
+        "localJ": {
+          "x": 100,
+          "y": 0,
+          "z": 50
+        },
+        "name": "AC 载荷"
+      }
+    ],
+    "scenarios": [
+      {
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "endTime": 0.1,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "name": "测量与载荷",
+        "presetMode": "AUTO",
+        "stepSize": 0.002,
+        "usePreset": true
+      }
+    ],
+    "sensors": [
+      {
+        "enabled": true,
+        "id": 12,
+        "name": "上销中心高度",
+        "pointA": {
+          "bodyId": 0,
+          "localPos": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "pointB": {
+          "bodyId": 1,
+          "localPos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "sensorType": "Distance",
+        "variable": "Distance"
+      },
+      {
+        "enabled": true,
+        "id": 13,
+        "name": "轴端间隙",
+        "pointA": {
+          "bodyId": 0,
+          "localPos": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "pointB": {
+          "bodyId": 1,
+          "localPos": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "sensorType": "Distance",
+        "surfaceRef": {
+          "faceId": 12,
+          "nodeId": 2,
+          "signature": "step:b1f478c2810ea4d0216f05da2b82959cbdf362d02b51960518a080cf5ec44a94:2:F12"
+        },
+        "variable": "SurfaceDistance"
+      }
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "装配 轴端间隙.step",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          1
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          2
+        ]
+      }
+    ],
+    "parts": [
+      {
+        "partId": 1,
+        "name": "销轴",
+        "occurrence": "1",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          100,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          89,
+          147,
+          171
+        ]
+      },
+      {
+        "partId": 2,
+        "name": "销轴",
+        "occurrence": "2",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          100,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          6,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          217,
+          155,
+          81
+        ]
+      },
+      {
+        "partId": 3,
+        "name": "定位底座",
+        "occurrence": "3",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          104,
+          126,
+          145
+        ]
+      },
+      {
+        "partId": 4,
+        "name": "下销座",
+        "occurrence": "4",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          66,
+          92,
+          118
+        ]
+      },
+      {
+        "partId": 5,
+        "name": "定位衬圈",
+        "occurrence": "5",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          198,
+          150,
+          86
+        ]
+      },
+      {
+        "partId": 6,
+        "name": "支柱",
+        "occurrence": "6",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 7,
+        "name": "支柱轴肩",
+        "occurrence": "7",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          137,
+          158,
+          177
+        ]
+      },
+      {
+        "partId": 8,
+        "name": "平垫圈",
+        "occurrence": "8",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 9,
+        "name": "内六角螺钉",
+        "occurrence": "9",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          69,
+          83,
+          96
+        ]
+      },
+      {
+        "partId": 10,
+        "name": "支柱",
+        "occurrence": "10",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 11,
+        "name": "支柱轴肩",
+        "occurrence": "11",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          137,
+          158,
+          177
+        ]
+      },
+      {
+        "partId": 12,
+        "name": "平垫圈",
+        "occurrence": "12",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 13,
+        "name": "内六角螺钉",
+        "occurrence": "13",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          69,
+          83,
+          96
+        ]
+      },
+      {
+        "partId": 14,
+        "name": "上横梁",
+        "occurrence": "14",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          66,
+          92,
+          118
+        ]
+      },
+      {
+        "partId": 15,
+        "name": "上销导向衬套",
+        "occurrence": "15",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          198,
+          150,
+          86
+        ]
+      },
+      {
+        "partId": 16,
+        "name": "平垫圈",
+        "occurrence": "16",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 17,
+        "name": "内六角螺钉",
+        "occurrence": "17",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          69,
+          83,
+          96
+        ]
+      },
+      {
+        "partId": 18,
+        "name": "平垫圈",
+        "occurrence": "18",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 19,
+        "name": "内六角螺钉",
+        "occurrence": "19",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          69,
+          83,
+          96
+        ]
+      },
+      {
+        "partId": 20,
+        "name": "平垫圈",
+        "occurrence": "20",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 21,
+        "name": "内六角螺钉",
+        "occurrence": "21",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          69,
+          83,
+          96
+        ]
+      },
+      {
+        "partId": 22,
+        "name": "平垫圈",
+        "occurrence": "22",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          169,
+          185,
+          200
+        ]
+      },
+      {
+        "partId": 23,
+        "name": "内六角螺钉",
+        "occurrence": "23",
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "color": [
+          69,
+          83,
+          96
+        ]
+      }
+    ],
+    "instanceOrder": "step"
+  },
+  "assemblyOffsets": [
+    {
+      "axial": true,
+      "datum": 0,
+      "error": 0,
+      "flip": false,
+      "id": 1,
+      "moving": 2,
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "movingIndex": 0,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "movingTopo": 0,
+      "name": "轴向偏置",
+      "reference": 1,
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceIndex": 0,
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "referenceTopo": 0,
+      "satisfied": true,
+      "suppressed": false,
+      "type": 0,
+      "value": 6,
+      "originalValue": 6
+    }
+  ],
+  "assemblyDatums": [
+    {
+      "angle": 0,
+      "axisMethod": 0,
+      "height": 10,
+      "id": 1,
+      "name": "轴端测量系",
+      "offset": 0,
+      "origin": [
+        100,
+        0,
+        6
+      ],
+      "planeMethod": 0,
+      "type": 2,
+      "visible": false,
+      "width": 10,
+      "x": [
+        1,
+        0,
+        0
+      ],
+      "y": [
+        0,
+        1,
+        0
+      ],
+      "z": [
+        0,
+        0,
+        1
+      ]
+    }
+  ],
+  "preview": {
+    "projection": "ISO1"
+  }
+}

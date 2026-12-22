@@ -34,6 +34,8 @@ struct MX_EXT_MOTION_EXPORT NativeMotionDocument {
     // Set when the enclosing project provides CAD whose edge and face selections are resolved.
     // Bare OCC indices in a standalone JSON do not carry that identity proof.
     bool ownsTopologyCad = false;
+    // 仅在解析交换文件后成立。首次装载后映射为当前工程部件号，随后编辑、撤销和复算不得重复映射。
+    bool stepInstanceBindings = false;
 
     QJsonArray collection(const QString& name) const;
     QJsonObject entity(const QString& collectionName, int id) const;

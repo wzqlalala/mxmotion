@@ -1,0 +1,73 @@
+{
+    "format": "MxMotion.Gear",
+    "gear": {
+        "areaRatio": 1,
+        "arm_m": 0.84,
+        "cant_m": 0.32,
+        "length_m": 1.54,
+        "lug_m": 0.62,
+        "mass_kg": 80,
+        "name": "主起落架",
+        "pitchC_Nms_rad": 1100,
+        "pitchI_kgm2": 163.71249999999998,
+        "pitchK_Nm_rad": 9000,
+        "socket": "机身",
+        "steerRatio": 0,
+        "style": 2,
+        "wheels": [
+            {
+                "brakeRatio": 1,
+                "center_m": [
+                    0.525,
+                    0.35,
+                    0
+                ],
+                "grip": 1,
+                "inertia_kgm2": 12,
+                "mass_kg": 85,
+                "name": "前左轮",
+                "radius_m": 0.46
+            },
+            {
+                "brakeRatio": 1,
+                "center_m": [
+                    0.525,
+                    -0.35,
+                    0
+                ],
+                "grip": 1,
+                "inertia_kgm2": 12,
+                "mass_kg": 85,
+                "name": "前右轮",
+                "radius_m": 0.46
+            },
+            {
+                "brakeRatio": 1,
+                "center_m": [
+                    -0.525,
+                    0.35,
+                    0
+                ],
+                "grip": 1,
+                "inertia_kgm2": 12,
+                "mass_kg": 85,
+                "name": "后左轮",
+                "radius_m": 0.46
+            },
+            {
+                "brakeRatio": 1,
+                "center_m": [
+                    -0.525,
+                    -0.35,
+                    0
+                ],
+                "grip": 1,
+                "inertia_kgm2": 12,
+                "mass_kg": 85,
+                "name": "后右轮",
+                "radius_m": 0.46
+            }
+        ]
+    },
+    "version": 1
+}

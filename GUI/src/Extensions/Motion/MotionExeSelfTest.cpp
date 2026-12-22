@@ -1,5 +1,6 @@
 #pragma execution_character_set("utf-8")
 
+#include "MotionViewportImage.h"
 #include "MotionExeSelfTest.h"
 #include "MotionTenderClosureSelfTest.h"
 #include "MotionFullQaSuite.h"
@@ -8,6 +9,7 @@
 #include "MotionOneDimModelBridge.h"
 #include "MotionModelStore.h"
 #include "MotionResultArchive.h"
+#include "MotionTrial.h"
 #include "MotionModeInspectorDialog.h"
 #include "MotionMediaExporter.h"
 #include "MotionPythonBridge.h"
@@ -196,7 +198,7 @@ namespace MxMotionExt
                 return QImage();
             osgWidget->update();
             pumpEventsMs(120);
-            return osgWidget->grabFramebuffer();
+            return MxMotionViewport::opaqueFrame(osgWidget->grabFramebuffer());
         }
 
         qint64 countDiffPixels(const QImage& a, const QImage& b)
@@ -251,7 +253,7 @@ namespace MxMotionExt
                     {
                         if (glw->isVisible() && glw->width() > 10 && glw->height() > 10)
                         {
-                            const QImage glImg = glw->grabFramebuffer();
+                            const QImage glImg = MxMotionViewport::opaqueFrame(glw->grabFramebuffer());
                             if (!glImg.isNull())
                             {
                                 const QPoint tl = glw->mapTo(mainWindow, QPoint(0, 0));
@@ -3690,10 +3692,10 @@ namespace MxMotionExt
                         auto* infoWin = MechMainWindow::mInfoWindow::getInstance();
                         if (auto* curveP = qobject_cast<MechMainWindow::mMotionCurvePanel*>(infoWin ? infoWin->currentMainWidget() : nullptr))
                         {
-                            const auto combos = curveP->findChildren<QComboBox*>();
-                            QComboBox* srcCombo = combos.size() > 0 ? combos[0] : nullptr;
-                            QComboBox* objCombo = combos.size() > 1 ? combos[1] : nullptr;
-                            QComboBox* varCombo = combos.size() > 2 ? combos[2] : nullptr;
+                            auto* srcCombo=curveP->findChild<QComboBox*>("motionCurveSourceCombo");
+                            auto* objCombo=curveP->findChild<QComboBox*>("motionCurveObjectCombo");
+                            auto* varCombo=curveP->findChild<QComboBox*>("motionCurveVariableCombo");
+                            auto* compCombo=curveP->findChild<QComboBox*>("motionCurveComponentCombo");
                             QStringList srcItems, objItems, varItems;
                             if (srcCombo)
                             {
@@ -3704,7 +3706,7 @@ namespace MxMotionExt
                             const bool prunedEmpty = !srcItems.contains(QStringLiteral("柔性体"))
                                 && !srcItems.contains(QStringLiteral("机电液系统"))
                                 && srcItems.size() <= 7;
-                            if (contactSrcIdx >= 0 && srcCombo && objCombo && varCombo)
+                            if (contactSrcIdx >= 0 && srcCombo && objCombo && varCombo && compCombo)
                             {
                                 srcCombo->setCurrentIndex(contactSrcIdx);
                                 pumpEventsMs(80);
@@ -3713,14 +3715,17 @@ namespace MxMotionExt
                                 for (int i = 0; i < varCombo->count(); ++i)
                                     varItems << varCombo->itemText(i);
 
-                                const int forceMagIdx = varItems.indexOf(QStringLiteral("接触合力 幅值 (N)"));
-                                const bool hasLabels = varItems.contains(QStringLiteral("法向接触力 (N)"))
+                                const int forceMagIdx=varCombo->findData(QStringLiteral("ContactForce"));
+                                bool hasLabels = varItems.contains(QStringLiteral("法向接触力 (N)"))
                                     && varItems.contains(QStringLiteral("切向摩擦力 (N)"))
                                     && varItems.contains(QStringLiteral("最大穿透深度 (mm)"))
                                     && forceMagIdx >= 0;
                                 if (forceMagIdx >= 0)
                                 {
                                     varCombo->setCurrentIndex(forceMagIdx);
+                                    const int magnitude=compCombo->findText(QStringLiteral("幅值"));
+                                    hasLabels=hasLabels && magnitude>=0;
+                                    if(magnitude>=0)compCombo->setCurrentIndex(magnitude);
                                     pumpEventsMs(50);
                                 }
                                 auto* scRob = recRob.scenarios.getData(robScId);
@@ -7305,6 +7310,15 @@ namespace MxMotionExt
         qApp->setProperty("mxmotion_silent_ui", true);
 
         QTimer::singleShot(350, mainWindow, [mainWindow, ribbonHost, setHideDisabledCallback, outDir]() {
+            if (QCoreApplication::arguments().contains("--measurement-trial")) {
+                if (mainWindow) {
+                    mainWindow->setAttribute(Qt::WA_DontShowOnScreen,true);
+                    mainWindow->resize(2560,1600);
+                }
+                const int code=MxMotionExt::runTrialChecks(mainWindow,outDir);
+                QCoreApplication::exit(code);
+                return;
+            }
             if (mainWindow)
             {
                 mainWindow->setAttribute(Qt::WA_ShowWithoutActivating, true);
@@ -7398,17 +7412,17 @@ namespace MxMotionExt
                         QStringLiteral("左上角文件菜单“帮助文档”已绑定多体操作手册 = %1").arg(resolvedHelpManualPath));
 
             // =========================================================================
-            // 第一项：菜单栏（完整规划版 20 页签含“航空”等 + 禁用规划功能显隐判断开关）
+            // 第一项：菜单栏（完整规划版页签顺序与规划功能显隐）
             // =========================================================================
             if (setHideDisabledCallback)
                 setHideDisabledCallback(false);
             pumpEventsMs(150);
 
             const QStringList expectedPlannedTabs{
-                QStringLiteral("主页"), QStringLiteral("几何"), QStringLiteral("体定义"), QStringLiteral("柔性体"),
+                QStringLiteral("主页"), QStringLiteral("几何"), QStringLiteral("装配"), QStringLiteral("体定义"), QStringLiteral("柔性体"),
                 QStringLiteral("运动副与约束"), QStringLiteral("驱动"), QStringLiteral("连接与力元"), QStringLiteral("传感与控制"),
                 QStringLiteral("机电液"), QStringLiteral("求解"), QStringLiteral("运动结果"),
-                QStringLiteral("航空"), QStringLiteral("车辆"), QStringLiteral("传动"), QStringLiteral("机器人"),
+                QStringLiteral("航空"), QStringLiteral("线缆"), QStringLiteral("车辆"), QStringLiteral("传动"), QStringLiteral("机器人"),
                 QStringLiteral("振动耐久"), QStringLiteral("设计分析"), QStringLiteral("自动化"),
                 QStringLiteral("显示"), QStringLiteral("选择")
             };
@@ -7417,6 +7431,11 @@ namespace MxMotionExt
                         QStringLiteral("1.菜单栏"),
                         QStringLiteral("默认规划版页签(%1个) = %2").arg(actualPlannedTabs.size()).arg(actualPlannedTabs.join(QStringLiteral(" | "))));
 
+            ribbonHost->switchToPage(QStringLiteral("装配"));
+            pumpEventsMs(150);
+            const auto assemblyGroups=visibleGroupTitles(ribbonHost->createRibbonPage(QStringLiteral("装配")));
+            recordCheck(assemblyGroups==QStringList({"装配配合","装配定位","基准与引用","运动副","编辑"}),
+                        QStringLiteral("1.菜单栏"),QStringLiteral("装配页分组 = %1").arg(assemblyGroups.join(" | ")));
             ribbonHost->switchToPage(QStringLiteral("航空"));
             pumpEventsMs(150);
             auto* aircraftPage = ribbonHost->createRibbonPage(QStringLiteral("航空"));
@@ -7432,6 +7451,7 @@ namespace MxMotionExt
             pumpEventsMs(150);
             const QStringList activeOnlyTabs = ribbonHost->tabTexts();
             const bool hidPurePlannedTabs = !activeOnlyTabs.contains(QStringLiteral("航空"))
+                && activeOnlyTabs.contains(QStringLiteral("线缆"))
                 && !activeOnlyTabs.contains(QStringLiteral("车辆"))
                 && !activeOnlyTabs.contains(QStringLiteral("机器人"))
                 && !activeOnlyTabs.contains(QStringLiteral("自动化"))
@@ -7444,6 +7464,35 @@ namespace MxMotionExt
                         QStringLiteral("1.菜单栏"),
                         QStringLiteral("开启隐藏禁用规划功能后页签(%1个) = %2").arg(activeOnlyTabs.size()).arg(activeOnlyTabs.join(QStringLiteral(" | "))));
             mainWindow->grab().save(outDir + QStringLiteral("/01b_ribbon_hide_disabled.png"));
+
+            ribbonHost->switchToPage(QStringLiteral("线缆"));
+            pumpEventsMs(150);
+            const auto cableGroups = visibleGroupTitles(ribbonHost->createRibbonPage(QStringLiteral("线缆")));
+            const auto cableActionReady = [](QWidget* root, const QString& action) {
+                QToolButton* match = nullptr;
+                for (auto* button : root->findChildren<QToolButton*>()) {
+                    if (button->property("mxActionId").toString() != action)
+                        continue;
+                    if (match)
+                        return false;
+                    match = button;
+                }
+                if (!match || !match->isVisibleTo(root) || !match->isEnabled())
+                    return false;
+                const QImage icon = match->icon().pixmap(match->iconSize()).toImage();
+                for (int y = 0; y < icon.height(); ++y)
+                    for (int x = 0; x < icon.width(); ++x)
+                        if (qAlpha(icon.pixel(x, y)) != 0)
+                            return true;
+                return false;
+            };
+            recordCheck(cableGroups == QStringList({"线缆与拉索", "布线路径", "分析"}) &&
+                        ribbonHost->currentTabText() == QStringLiteral("线缆") &&
+                        cableActionReady(mainWindow, "mxRouteDragAction") &&
+                        cableActionReady(mainWindow, "mxRouteOptimizeAction"),
+                        QStringLiteral("1.菜单栏"),
+                        QStringLiteral("隐藏规划功能后线缆页分组与布线命令 = %1").arg(cableGroups.join(" | ")));
+            mainWindow->grab().save(outDir + QStringLiteral("/01c_ribbon_cable.png"));
 
             // 恢复默认完整规划形态
             if (setHideDisabledCallback)
@@ -7486,7 +7535,7 @@ namespace MxMotionExt
             const QStringList expectedTreeGroups{
                 QStringLiteral("部件"), QStringLiteral("运动体"), QStringLiteral("柔性体"), QStringLiteral("运动副"),
                 QStringLiteral("耦合副"), QStringLiteral("驱动"), QStringLiteral("弹簧"), QStringLiteral("力元"),
-                QStringLiteral("传感器"), QStringLiteral("控制器"), QStringLiteral("标记点"), QStringLiteral("接触"),
+                QStringLiteral("测量"), QStringLiteral("控制器"), QStringLiteral("标记点"), QStringLiteral("接触"),
                 QStringLiteral("控制输入"), QStringLiteral("求解方案")
             };
             const QModelIndex root0 = proxy ? proxy->index(0, 0, QModelIndex()) : QModelIndex();

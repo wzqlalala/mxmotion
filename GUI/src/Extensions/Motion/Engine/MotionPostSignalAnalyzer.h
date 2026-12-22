@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <limits>
 
 namespace MxMotionExt
 {
@@ -32,9 +33,15 @@ namespace MxMotionExt
         bool valid = false;
         QString seriesName;
         QString sourceFilePath;
+        QString exportName;  // 导出保留原通道识别信息，图例仅显示对象、分量和单位。
+        QString valueUnit;
         QVector<double> expT;
         QVector<double> expY;
-        int overlapSamples = 0;
+        // 统计序列仅含有效行。独立保存原列以便断线、导出和重读，时标和读数已换算。
+        QVector<double> rawT;
+        QVector<double> rawY;
+        QVector<bool> gapBefore;
+        int overlapSamples = 0; // 重叠区间内的实测点数，不含插值点
         double overlapStartSec = 0.0;
         double overlapEndSec = 0.0;
         double rmse = 0.0;
@@ -44,7 +51,7 @@ namespace MxMotionExt
         double simPeakAbs = 0.0;
         double expPeakAbs = 0.0;
         double peakRelErrorPct = 0.0;
-        double correlationR = 0.0;
+        double correlationR = std::numeric_limits<double>::quiet_NaN();
 
         QString summaryLine() const;
     };
@@ -69,9 +76,17 @@ namespace MxMotionExt
         QVector<double> levelDb;
         QVector<PeakItem> dominantPeaks;
         double overallRmsAc = 0.0;
-        QString vibLevelLabel;       // 例如 "振动加速度级 La" / "振动速度级 Lv" / "动态响应级 L"
-        double vibLevelDb = 0.0;     // 按 ISO 1683 基准折算的振动分贝级
-        double soundPressureDba = 0.0; // 1 m 半球自由场等效 A 计权辐射声压级 dB(A)
+        QString sourceUnit;
+        QString vibLevelLabel;
+        double vibLevelDb = std::numeric_limits<double>::quiet_NaN();
+        double soundPressureDba = std::numeric_limits<double>::quiet_NaN();
+        // 仅在将线速度或线加速度视作辐射面法向响应时估算。
+        double radiatingAreaM2 = 0.0, radiationEfficiency = 0.0;
+        QString windowName;
+        QString samplingNote;
+        QVector<double> psd; // 去均值后的单边周期图，原单位的平方每赫兹。
+        QString dbReference; // 频格有效值的分贝基准，零幅显示下限为 -300 dB。
+        bool hasSoundEstimate = false;
 
         QString summaryLine() const;
     };
@@ -106,22 +121,29 @@ namespace MxMotionExt
             const QString& seriesTitle = {});
 
         // 2) 解析外部试验 CSV / TXT 序列并与当前仿真曲线进行重叠时间窗对齐误差分析
+        // 列号从 0 开始。监测表默认自动定位单通道，多通道须指定实际数值列号（从 2 开始）。
         static TestDataComparisonResult compareWithExternalCsv(
             const QVector<double>& simT,
             const QVector<double>& simY,
             const QString& csvFilePath,
             int valueColumnIndex = 1,
-            QString* outError = nullptr);
+            QString* outError = nullptr,
+            const QString& targetUnit = {});
 
-        // 3) 对非均匀或均匀瞬态时间序列做等步长重采样、Hann 窗相干幅值补偿精确 FFT 及振动噪声级评估
-        // quantityHint 可传入曲线标题或单位（含 "加速度"/"mm/s^2"、"速度"/"mm/s"、"力"/"N" 等自动识别物理基准）
+        // 3) 严格等时采样，保留原始点数。窗口依次为周期 Hann、Hamming、Blackman 和矩形。
+        static FftVibroAcousticResult analyzeSpectrum(
+            const QVector<double>& t, const QVector<double>& y, const QString& title,
+            const QString& unit, int window, QString* error = nullptr);
+
+        // 兼容入口使用周期 Hann 窗。标题只用于显示，缺少明确单位时仅提供相对分贝。
         static FftVibroAcousticResult computeFftAndVibroAcoustics(
             const QVector<double>& t,
             const QVector<double>& y,
             const QString& quantityHint = {},
             double radiatingAreaM2 = 0.04,
             double radiationEfficiency = 0.65,
-            QString* outError = nullptr);
+            QString* outError = nullptr,
+            const QString& sourceUnit = {});
 
         // 4) 生成工程级后处理分析报告（按扩展名自动输出 .html 自包含网页报告或 .pdf 矢量报告）
         static QString buildAnalysisReportHtml(const AnalysisReportPayload& payload);

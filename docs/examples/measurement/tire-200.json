@@ -1,0 +1,11 @@
+{
+    "format": "MxTire/1",
+    "model": "Linear",
+    "parameters": {
+        "frictionScale": 1,
+        "regularizationMmS": 100,
+        "unloadedRadiusMm": 325,
+        "verticalDampingNsmm": 0.42,
+        "verticalStiffnessNmm": 200
+    }
+}

@@ -1,14 +1,27 @@
 #pragma execution_character_set("utf-8")
 
 #include "NativeMotionCables.h"
+#include "NativeMotionStatics.h"
+#include "NativeCableDefaults.h"
+#include "motion/fea/CableLine.h"
+#include "motion/fea/CableDynamicStart.h"
+#include "NativeCableEquilibrium.h"
+#include "NativeCableFitExport.h"
+#include "NativeCableFitEnvelope.h"
+#include "NativeCableField.h"
+#include "NativeCableMaterial.h"
+#include "NativeCableBend.h"
+#include "NativeCableRouteShape.h"
+#include "NativeCableContact.h"
+#include "NativeCableTargets.h"
+#include "NativePulleyPath.h"
+#include "NativeWinchCurve.h"
 #include "RigidMotion.h"
 #include "NativeMotionRuntime.h"
+#include "NativeCableHarnessRuntime.h"
 
-#include "motion/collision/CollisionModel.h"
-#include "motion/collision/CollisionUtils.h"
 #include "motion/fea/BeamSectionCable.h"
 #include "motion/fea/BeamSectionEuler.h"
-#include "motion/fea/ContactSurfaceNodeCloud.h"
 #include "motion/fea/ElementBeamEuler.h"
 #include "motion/fea/ElementCableANCF.h"
 #include "motion/fea/LinkDirFrame.h"
@@ -17,10 +30,8 @@
 #include "motion/fea/NodeFEAxyzD.h"
 #include "motion/fea/NodeFEAxyzrot.h"
 #include "motion/physics/Body.h"
-#include "motion/physics/ContactContainer.h"
 #include "motion/physics/LinkMate.h"
 #include "motion/physics/LoadContainer.h"
-#include "motion/physics/MaterialSurfaceSMC.h"
 
 #include <QJsonArray>
 #include <QSet>
@@ -58,254 +69,37 @@ motion::MotionVector<> jsonVec(const QJsonValue& value, const motion::MotionVect
     return {o.value("x").toDouble(fallback.x()), o.value("y").toDouble(fallback.y()), o.value("z").toDouble(fallback.z())};
 }
 
-motion::MotionVector<> normalizedOr(const motion::MotionVector<>& v, const motion::MotionVector<>& fallback)
-{
-    const double len = v.Length();
-    if (std::isfinite(len) && len > 1e-12)
-        return v / len;
-    const double flen = fallback.Length();
-    return (flen > 1e-12) ? (fallback / flen) : motion::MotionVector<>(0, 0, 1);
+using motion::fea::CableBendDetail::normalizedOr;
+
+motion::fea::CableArch installedProfile(const QJsonObject& route) {
+    return {route["archOffsetI"].toDouble(),route["archOffsetMid"].toDouble(),route["archOffsetJ"].toDouble()};
 }
 
-motion::MotionVector<> orthogonalUnit(const motion::MotionVector<>& t)
+motion::fea::CableFrameOptions cableFrameOptions(const QJsonObject* route)
 {
-    const motion::MotionVector<> unitT = normalizedOr(t, motion::MotionVector<>(1, 0, 0));
-    motion::MotionVector<> cand = (std::abs(unitT.z()) < 0.85) ? motion::MotionVector<>(0, 0, 1) : motion::MotionVector<>(0, 1, 0);
-    motion::MotionVector<> ortho = Vcross(unitT, cand);
-    if (ortho.Length() < 1e-10)
-        ortho = Vcross(unitT, motion::MotionVector<>(1, 0, 0));
-    return ortho.GetNormalized();
+    motion::fea::CableFrameOptions frame;
+    frame.arcDerivative=route!=nullptr;
+    if (!route) return frame;
+    frame.arch=route->value("routeMode").toString()==QLatin1String("Arch");
+    frame.archDirection=jsonVec(route->value("archDirection"),{0,0,1});
+    frame.archHeightMm=route->value("archHeight").toDouble(25.);
+    frame.profile=installedProfile(*route);
+    frame.useSectionY=route->contains("sectionYDirection") &&
+        route->value("sectionMode").toString("Circular")!=QLatin1String("Circular") &&
+        route->value("formulation").toString()!=QLatin1String("ANCFCable");
+    if (frame.useSectionY) frame.sectionY=jsonVec(route->value("sectionYDirection"));
+    return frame;
 }
 
 std::vector<motion::MotionQuaternion<>> buildBishopFrames(const std::vector<motion::MotionVector<>>& pts,
-                                                          std::vector<motion::MotionVector<>>* outTangents = nullptr)
+                                                          std::vector<motion::MotionVector<>>* outTangents = nullptr,
+                                                          const QJsonObject* route = nullptr)
 {
-    const int n = static_cast<int>(pts.size());
-    std::vector<motion::MotionVector<>> tangents(n, motion::MotionVector<>(1, 0, 0));
-    for (int i = 0; i < n; ++i) {
-        motion::MotionVector<> dir(1, 0, 0);
-        if (i == 0 && n > 1) dir = pts[1] - pts[0];
-        else if (i == n - 1 && n > 1) dir = pts[n - 1] - pts[n - 2];
-        else if (n > 2) dir = pts[i + 1] - pts[i - 1];
-        tangents[i] = normalizedOr(dir, (i > 0) ? tangents[i - 1] : motion::MotionVector<>(1, 0, 0));
-    }
-    if (outTangents)
-        *outTangents = tangents;
-
-    std::vector<motion::MotionQuaternion<>> rots(n, motion::QUNIT);
-    motion::MotionVector<> xAxis = tangents[0];
-    motion::MotionVector<> yAxis = orthogonalUnit(xAxis);
-    motion::MotionVector<> zAxis = Vcross(xAxis, yAxis).GetNormalized();
-    yAxis = Vcross(zAxis, xAxis).GetNormalized();
-    {
-        motion::MotionMatrix33<> m;
-        m.Set_A_axis(xAxis, yAxis, zAxis);
-        rots[0] = m.Get_A_quaternion();
-    }
-    for (int i = 1; i < n; ++i) {
-        const motion::MotionVector<> prevX = xAxis;
-        xAxis = tangents[i];
-        const motion::MotionVector<> cross = Vcross(prevX, xAxis);
-        const double dot = std::clamp(prevX.Dot(xAxis), -1.0, 1.0);
-        const double crossLen = cross.Length();
-        if (crossLen > 1e-10) {
-            const double ang = std::atan2(crossLen, dot);
-            motion::MotionQuaternion<> dq;
-            dq.Q_from_AngAxis(ang, cross / crossLen);
-            yAxis = dq.Rotate(yAxis);
-        } else if (dot < 0.0) {
-            yAxis = -yAxis;
-        }
-        zAxis = Vcross(xAxis, yAxis).GetNormalized();
-        yAxis = Vcross(zAxis, xAxis).GetNormalized();
-        motion::MotionMatrix33<> m;
-        m.Set_A_axis(xAxis, yAxis, zAxis);
-        rots[i] = m.Get_A_quaternion();
-    }
-    return rots;
+    if (pts.size()<2) return std::vector<motion::MotionQuaternion<>>(pts.size(),motion::QUNIT);
+    return motion::fea::cableSectionFrames(pts,outTangents,cableFrameOptions(route));
 }
 
-double polylineLength(const std::vector<motion::MotionVector<>>& pts)
-{
-    double total = 0.0;
-    for (std::size_t i = 1; i < pts.size(); ++i)
-        total += (pts[i] - pts[i - 1]).Length();
-    return total;
-}
-
-double pointCurvatureFromNeighbors(const motion::MotionVector<>& pPrev,
-                                   const motion::MotionVector<>& pCurr,
-                                   const motion::MotionVector<>& pNext)
-{
-    const double a = (pCurr - pPrev).Length();
-    const double b = (pNext - pCurr).Length();
-    const double c = (pNext - pPrev).Length();
-    const double denom = a * b * c;
-    if (denom <= 1e-12)
-        return 0.0;
-    const double twiceArea = Vcross(pCurr - pPrev, pNext - pCurr).Length();
-    return std::max(0.0, (2.0 * twiceArea) / denom);
-}
-
-std::vector<motion::MotionVector<>> resamplePolylineByArcLength(const std::vector<motion::MotionVector<>>& dense,
-                                                                int sampleCount,
-                                                                double* outTotalLength)
-{
-    std::vector<motion::MotionVector<>> clean;
-    clean.reserve(dense.size());
-    for (const auto& p : dense) {
-        if (clean.empty() || (p - clean.back()).Length() > 1e-9)
-            clean.push_back(p);
-    }
-    if (clean.size() < 2) {
-        const motion::MotionVector<> base = clean.empty() ? motion::MotionVector<>(0, 0, 0) : clean.front();
-        if (outTotalLength) *outTotalLength = 0.0;
-        return std::vector<motion::MotionVector<>>(std::max(2, sampleCount), base);
-    }
-
-    std::vector<double> cum(clean.size(), 0.0);
-    for (std::size_t i = 1; i < clean.size(); ++i)
-        cum[i] = cum[i - 1] + (clean[i] - clean[i - 1]).Length();
-    const double total = cum.back();
-    if (outTotalLength) *outTotalLength = total;
-
-    const int nOut = std::max(2, sampleCount);
-    std::vector<motion::MotionVector<>> out;
-    out.reserve(nOut);
-    for (int i = 0; i < nOut; ++i) {
-        const double target = (total * static_cast<double>(i)) / static_cast<double>(nOut - 1);
-        auto it = std::lower_bound(cum.begin(), cum.end(), target);
-        if (it == cum.begin()) {
-            out.push_back(clean.front());
-        } else if (it == cum.end()) {
-            out.push_back(clean.back());
-        } else {
-            const std::size_t hi = static_cast<std::size_t>(std::distance(cum.begin(), it));
-            const std::size_t lo = hi - 1;
-            const double seg = cum[hi] - cum[lo];
-            const double u = (seg > 1e-12) ? std::clamp((target - cum[lo]) / seg, 0.0, 1.0) : 0.0;
-            out.push_back(clean[lo] * (1.0 - u) + clean[hi] * u);
-        }
-    }
-    return out;
-}
-
-// 基于离散曲率监控函数对弧长进行自适应重新参数化，同时约束相邻单元长度分级比 <= 1.35
-std::vector<motion::MotionVector<>> resamplePolylineCurvatureAdaptive(const std::vector<motion::MotionVector<>>& dense,
-                                                                      int sampleCount,
-                                                                      double* outTotalLength)
-{
-    std::vector<motion::MotionVector<>> clean;
-    clean.reserve(dense.size());
-    for (const auto& p : dense) {
-        if (clean.empty() || (p - clean.back()).Length() > 1e-9)
-            clean.push_back(p);
-    }
-    if (clean.size() <= 2)
-        return resamplePolylineByArcLength(clean, sampleCount, outTotalLength);
-
-    // 先做中等密度均匀预处理，消除原始折线间隔不均对曲率估计的影响
-    const int nEval = std::max(64, std::max(sampleCount * 4, static_cast<int>(clean.size())));
-    double total = 0.0;
-    const auto uniformDense = resamplePolylineByArcLength(clean, nEval, &total);
-    if (outTotalLength)
-        *outTotalLength = total;
-    const int nOut = std::max(2, sampleCount);
-    if (total <= 1e-9 || nOut <= 3)
-        return resamplePolylineByArcLength(uniformDense, nOut, outTotalLength);
-
-    const int nD = static_cast<int>(uniformDense.size());
-    std::vector<double> sArc(nD, 0.0);
-    for (int i = 1; i < nD; ++i)
-        sArc[i] = sArc[i - 1] + (uniformDense[i] - uniformDense[i - 1]).Length();
-
-    std::vector<double> curv(nD, 0.0);
-    double maxCurv = 0.0;
-    for (int i = 1; i + 1 < nD; ++i) {
-        curv[i] = pointCurvatureFromNeighbors(uniformDense[i - 1], uniformDense[i], uniformDense[i + 1]);
-        maxCurv = std::max(maxCurv, curv[i]);
-    }
-    if (maxCurv <= 1e-6)
-        return resamplePolylineByArcLength(uniformDense, nOut, outTotalLength);
-
-    curv[0] = curv[1];
-    curv[nD - 1] = curv[nD - 2];
-
-    const int nElems = nOut - 1;
-    std::vector<double> elemWeights(nElems, 1.0);
-    const double kRef = std::max(1e-4, 0.25 * maxCurv);
-    for (int e = 0; e < nElems; ++e) {
-        const double uMid = (static_cast<double>(e) + 0.5) / static_cast<double>(nElems);
-        const int dIdx = std::clamp(static_cast<int>(std::round(uMid * static_cast<double>(nD - 1))), 0, nD - 1);
-        const double densityBoost = 1.0 + 1.8 * std::min(curv[dIdx] / kRef, 3.0);
-        elemWeights[e] = 1.0 / densityBoost;
-    }
-
-    constexpr double kMaxGrading = 1.35;
-    for (int pass = 0; pass < 4; ++pass) {
-        for (int e = 1; e < nElems; ++e)
-            elemWeights[e] = std::min(elemWeights[e], elemWeights[e - 1] * kMaxGrading);
-        for (int e = nElems - 2; e >= 0; --e)
-            elemWeights[e] = std::min(elemWeights[e], elemWeights[e + 1] * kMaxGrading);
-    }
-
-    double sumLen = 0.0;
-    for (double w : elemWeights)
-        sumLen += w;
-    if (sumLen <= 1e-12)
-        return resamplePolylineByArcLength(uniformDense, nOut, outTotalLength);
-
-    std::vector<motion::MotionVector<>> out;
-    out.reserve(nOut);
-    double accum = 0.0;
-    for (int i = 0; i < nOut; ++i) {
-        const double target = (i == 0) ? 0.0 : ((i == nOut - 1) ? total : (total * accum / sumLen));
-        auto it = std::lower_bound(sArc.begin(), sArc.end(), target);
-        if (it == sArc.begin()) {
-            out.push_back(uniformDense.front());
-        } else if (it == sArc.end()) {
-            out.push_back(uniformDense.back());
-        } else {
-            const int hi = static_cast<int>(std::distance(sArc.begin(), it));
-            const int lo = hi - 1;
-            const double seg = sArc[hi] - sArc[lo];
-            const double u = (seg > 1e-12) ? std::clamp((target - sArc[lo]) / seg, 0.0, 1.0) : 0.0;
-            out.push_back(uniformDense[lo] * (1.0 - u) + uniformDense[hi] * u);
-        }
-        if (i < nElems)
-            accum += elemWeights[i];
-    }
-    return out;
-}
-
-std::vector<motion::MotionVector<>> evaluateCatmullRomChain(const std::vector<motion::MotionVector<>>& ctrl,
-                                                            int denseSamplesPerSeg = 16)
-{
-    if (ctrl.size() <= 2)
-        return ctrl;
-    std::vector<motion::MotionVector<>> dense;
-    const int nSeg = static_cast<int>(ctrl.size()) - 1;
-    dense.reserve(nSeg * denseSamplesPerSeg + 1);
-    for (int s = 0; s < nSeg; ++s) {
-        const auto& p1 = ctrl[s];
-        const auto& p2 = ctrl[s + 1];
-        const auto p0 = (s == 0) ? (p1 * 2.0 - p2) : ctrl[s - 1];
-        const auto p3 = (s + 2 < static_cast<int>(ctrl.size())) ? ctrl[s + 2] : (p2 * 2.0 - p1);
-        const int steps = (s == nSeg - 1) ? (denseSamplesPerSeg + 1) : denseSamplesPerSeg;
-        for (int j = 0; j < steps; ++j) {
-            const double t = static_cast<double>(j) / static_cast<double>(denseSamplesPerSeg);
-            const double t2 = t * t;
-            const double t3 = t2 * t;
-            const motion::MotionVector<> pt =
-                (p1 * 2.0
-                 + (p2 - p0) * t
-                 + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
-                 + (-p0 + p1 * 3.0 - p2 * 3.0 + p3) * t3) * 0.5;
-            dense.push_back(pt);
-        }
-    }
-    return dense;
-}
+using motion::fea::CablePathDetail::polylineLength;
 
 std::shared_ptr<motion::MotionBody> resolveCableBody(NativeMotionSystem& system,
                                                      int bodyId,
@@ -329,261 +123,409 @@ std::shared_ptr<motion::MotionBody> resolveCableBody(NativeMotionSystem& system,
     return nullptr;
 }
 
-struct TangentWrapGeometry {
-    std::vector<motion::MotionVector<>> tangentInWorld;
-    std::vector<motion::MotionVector<>> tangentOutWorld;
-    std::vector<double> wrapAngleRad;
-    std::vector<double> spanLengthsMm;
-    double totalLengthMm = 0.0;
-};
+using TangentWrapGeometry = PulleyPath::Path;
 
-struct PulleyDef {
-    int bodyId = -1;
-    std::shared_ptr<motion::MotionBody> body;
-    motion::MotionVector<> localCenter;
-    motion::MotionVector<> localAxis;
-    double radiusMm = 10.0;
-    int wrapSide = 1;
-    double frictionCoeff = 0.0;
-};
-
-motion::MotionVector<> transformBodyPoint(const std::shared_ptr<motion::MotionBody>& body,
-                                          const motion::MotionVector<>& localPt,
-                                          const motion::MotionVector<>& overridePos,
-                                          const motion::MotionQuaternion<>& overrideRot,
-                                          bool hasOverride)
+// 预览与每一帧保留每个滑轮的进、出切点。跨越角度分段边界时不跨轮插值。
+template<class Append>
+void samplePulleyPath(const TangentWrapGeometry& g,
+                      const motion::MotionVector<>& pI, const motion::MotionVector<>& pJ,
+                      const std::vector<motion::MotionVector<>>& centers,
+                      const std::vector<motion::MotionVector<>>& axes,
+                      const std::vector<int>& sides, Append append)
 {
-    if (!body)
-        return localPt;
-    if (!hasOverride)
-        return body->TransformPointLocalToParent(localPt);
-    return overridePos + overrideRot.Rotate(localPt);
-}
-
-motion::MotionVector<> transformBodyDir(const std::shared_ptr<motion::MotionBody>& body,
-                                        const motion::MotionVector<>& localDir,
-                                        const motion::MotionQuaternion<>& overrideRot,
-                                        bool hasOverride)
-{
-    if (!body)
-        return localDir;
-    if (!hasOverride)
-        return body->TransformDirectionLocalToParent(localDir);
-    return overrideRot.Rotate(localDir);
-}
-
-TangentWrapGeometry computePulleyChainGeometry(const motion::MotionVector<>& anchorIWorld,
-                                               const motion::MotionVector<>& anchorJWorld,
-                                               const std::vector<motion::MotionVector<>>& centersWorld,
-                                               const std::vector<motion::MotionVector<>>& axesWorld,
-                                               const std::vector<double>& radii,
-                                               const std::vector<int>& wrapSides)
-{
-    const int nP = static_cast<int>(centersWorld.size());
-    TangentWrapGeometry g;
-    g.tangentInWorld = centersWorld;
-    g.tangentOutWorld = centersWorld;
-    g.wrapAngleRad.assign(nP, 0.0);
-
-    for (int iter = 0; iter < 3; ++iter) {
-        for (int i = 0; i < nP; ++i) {
-            const motion::MotionVector<>& c = centersWorld[i];
-            const double R = std::max(0.0, radii[i]);
-            if (R <= 1e-4) {
-                g.tangentInWorld[i] = c;
-                g.tangentOutWorld[i] = c;
-                g.wrapAngleRad[i] = 0.0;
-                continue;
+    // 每轮固定环数，脱离时以直跨上的点填充该轮原本占用的环。
+    constexpr int subdivisions = 16;
+    const int count = static_cast<int>(centers.size());
+    append(pI, 0, 0.0);
+    for (int i = 0; i < count; ++i) {
+        const auto& in = g.tangentInWorld[i];
+        const auto& out = g.tangentOutWorld[i];
+        const double angle = g.wrapAngleRad[i];
+        if (angle <= 1e-10) {
+            const auto& before = i == 0 ? pI : g.tangentOutWorld[i - 1];
+            const auto& after = i + 1 == count ? pJ : g.tangentInWorld[i + 1];
+            for (int k = 0; k <= subdivisions; ++k) {
+                const double fraction = static_cast<double>(k) / subdivisions;
+                const double offset = fraction - 0.5;
+                const auto pt = offset < 0.0 ? in + (in - before) * (0.8 * offset)
+                                             : out + (after - out) * (0.8 * offset);
+                append(pt, i, fraction);
             }
-            const motion::MotionVector<> a = normalizedOr(axesWorld[i], motion::MotionVector<>(0, 0, 1)) * static_cast<double>(wrapSides[i] >= 0 ? 1 : -1);
-            const motion::MotionVector<> prevPt = (i == 0) ? anchorIWorld : g.tangentOutWorld[i - 1];
-            const motion::MotionVector<> nextPt = (i + 1 == nP) ? anchorJWorld : g.tangentInWorld[i + 1];
-
-            auto radialFrom = [&](const motion::MotionVector<>& pt, double tangentSign) -> std::pair<bool, motion::MotionVector<>> {
-                const motion::MotionVector<> rel = pt - c;
-                const motion::MotionVector<> planar = rel - a * rel.Dot(a);
-                const double d = planar.Length();
-                if (d <= R * (1.0 + 1e-4))
-                    return {false, normalizedOr(planar, orthogonalUnit(a))};
-                const motion::MotionVector<> e = planar / d;
-                const motion::MotionVector<> t = Vcross(a, e);
-                const double s = std::clamp(R / d, 0.0, 1.0);
-                const double co = std::sqrt(std::max(0.0, 1.0 - s * s));
-                return {true, normalizedOr(e * s + t * (tangentSign * co), e)};
-            };
-
-            const auto [okIn, rIn] = radialFrom(prevPt, +1.0);
-            const auto [okOut, rOut] = radialFrom(nextPt, -1.0);
-            if (!okIn || !okOut) {
-                g.tangentInWorld[i] = c;
-                g.tangentOutWorld[i] = c;
-                g.wrapAngleRad[i] = 0.0;
-                continue;
-            }
-            const motion::MotionVector<> relPrev = prevPt - c;
-            const motion::MotionVector<> relNext = nextPt - c;
-            const motion::MotionVector<> uPrev = normalizedOr(relPrev - a * relPrev.Dot(a), rIn);
-            const motion::MotionVector<> uNext = normalizedOr(relNext - a * relNext.Dot(a), rOut);
-            double beta = std::atan2(a.Dot(Vcross(rIn, rOut)), std::clamp(rIn.Dot(rOut), -1.0, 1.0));
-            if (beta < -kPi * 0.5 && uPrev.Dot(uNext) > -0.25) {
-                // 真实大于 180° 的同侧折返包角
-                beta += 2.0 * kPi;
-            }
-            if (beta <= 0.0) {
-                // 导向滑轮轻度脱离包络：沿进出端直连弦投影保持长度与切点 C1 连续，消除 2*pi 包角分支跳变
-                const motion::MotionVector<> chord = nextPt - prevPt;
-                const double chordLen = chord.Length();
-                const motion::MotionVector<> chordDir = (chordLen > 1e-6) ? (chord / chordLen) : motion::MotionVector<>(0, 1, 0);
-                const double proj = std::clamp((c - prevPt).Dot(chordDir), 0.0, chordLen);
-                const motion::MotionVector<> liftPt = prevPt + chordDir * proj;
-                g.tangentInWorld[i] = liftPt;
-                g.tangentOutWorld[i] = liftPt;
-                g.wrapAngleRad[i] = 0.0;
-            } else {
-                g.tangentInWorld[i] = c + rIn * R;
-                g.tangentOutWorld[i] = c + rOut * R;
-                g.wrapAngleRad[i] = beta;
-            }
+            continue;
         }
+        append(in, i, 0.0);
+        const auto axis = axes[i] * (sides[i] >= 0 ? 1.0 : -1.0);
+        const auto radius = in - centers[i];
+        for (int k = 1; k < subdivisions; ++k) {
+            const double fraction = static_cast<double>(k) / subdivisions;
+            motion::MotionQuaternion<> turn;
+            turn.Q_from_AngAxis(angle * fraction, axis);
+            append(centers[i] + turn.Rotate(radius), i, fraction);
+        }
+        append(out, i, 1.0);
     }
-
-    g.spanLengthsMm.resize(nP + 1, 0.0);
-    g.totalLengthMm = 0.0;
-    for (int s = 0; s <= nP; ++s) {
-        const motion::MotionVector<> p0 = (s == 0) ? anchorIWorld : g.tangentOutWorld[s - 1];
-        const motion::MotionVector<> p1 = (s == nP) ? anchorJWorld : g.tangentInWorld[s];
-        const double len = (p1 - p0).Length();
-        g.spanLengthsMm[s] = len;
-        g.totalLengthMm += len;
-        if (s < nP)
-            g.totalLengthMm += std::max(0.0, radii[s]) * g.wrapAngleRad[s];
-    }
-    return g;
+    append(pJ, count, 0.0);
 }
+
+
 
 } // namespace
 
 NativeCableSectionProps computeCableSectionProps(const QJsonObject& o)
 {
     NativeCableSectionProps p;
-    p.sectionMode = o.value("sectionMode").toString("Circular");
-    const double nu = std::clamp(o.value("poissonRatio").toDouble(0.32), 0.0, 0.49);
-    if (p.sectionMode == QLatin1String("Rectangular")) {
-        p.widthYMm = std::max(1e-2, o.value("widthY").toDouble(10.0));
-        p.thicknessZMm = std::max(1e-2, o.value("thicknessZ").toDouble(3.0));
-        p.youngModulusMPa = std::max(1e-3, o.value("youngModulus").toDouble(1500.0));
-        p.shearModulusMPa = p.youngModulusMPa / (2.0 * (1.0 + nu));
-        p.densityKgM3 = std::max(1e-3, o.value("density").toDouble(1800.0));
-        p.areaMm2 = p.widthYMm * p.thicknessZMm;
-        p.izzMm4 = (1.0 / 12.0) * p.thicknessZMm * std::pow(p.widthYMm, 3);
-        p.iyyMm4 = (1.0 / 12.0) * p.widthYMm * std::pow(p.thicknessZMm, 3);
-        const double t = std::min(p.widthYMm, p.thicknessZMm);
-        const double b = std::max(p.widthYMm, p.thicknessZMm);
-        p.jMm4 = b * std::pow(t, 3) * (1.0 / 3.0 - 0.210 * (t / b) * (1.0 - std::pow(t / b, 4) / 12.0));
-        p.outerRadiusMm = 0.5 * std::max(p.widthYMm, p.thicknessZMm);
-        p.visualRadiusMm = std::max(0.3, 0.5 * std::sqrt(p.widthYMm * p.thicknessZMm));
-        if (o.value("visualDiameter").toDouble(0.0) > 0.2)
-            p.visualRadiusMm = 0.5 * o.value("visualDiameter").toDouble();
-        p.EA_N = p.areaMm2 * p.youngModulusMPa;
-        p.EIy_Nmm2 = p.iyyMm4 * p.youngModulusMPa;
-        p.EIz_Nmm2 = p.izzMm4 * p.youngModulusMPa;
-        p.GJ_Nmm2 = p.jMm4 * p.shearModulusMPa;
-        p.massPerLengthKgM = p.areaMm2 * p.densityKgM3 * 1e-6;
-    } else if (p.sectionMode == QLatin1String("DirectRigidity")) {
-        const double visDiam = std::max(0.2, o.value("visualDiameter").toDouble(6.0));
-        p.visualRadiusMm = 0.5 * visDiam;
-        p.outerRadiusMm = p.visualRadiusMm;
-        p.EA_N = std::max(1e-2, o.value("axialRigidityEA").toDouble(50000.0));
-        p.EIy_Nmm2 = std::max(0.0, o.value("bendingRigidityEIy").toDouble(180000.0));
-        p.EIz_Nmm2 = std::max(0.0, o.value("bendingRigidityEIz").toDouble(180000.0));
-        p.GJ_Nmm2 = std::max(0.0, o.value("torsionRigidityGJ").toDouble(120000.0));
-        p.massPerLengthKgM = std::max(1e-6, o.value("massPerLength").toDouble(0.08));
-        p.areaMm2 = std::max(1e-2, kPi * p.visualRadiusMm * p.visualRadiusMm);
-        p.youngModulusMPa = p.EA_N / p.areaMm2;
-        p.iyyMm4 = std::max(1e-8, p.EIy_Nmm2 / p.youngModulusMPa);
-        p.izzMm4 = std::max(1e-8, p.EIz_Nmm2 / p.youngModulusMPa);
-        p.shearModulusMPa = std::max(1e-3, p.youngModulusMPa / 2.6);
-        p.jMm4 = std::max(1e-8, p.GJ_Nmm2 / p.shearModulusMPa);
-        p.densityKgM3 = (p.massPerLengthKgM * 1e6) / p.areaMm2;
+    using Kind=motion::fea::CableSectionKind;
+    motion::fea::CableSectionInput d;
+    p.sectionMode=o.value("sectionMode").toString("Circular");
+    d.poisson=o.value("poissonRatio").toDouble(.32);
+    auto value=[&](const char* key,double fallback) {
+        return std::max(1.e-12,o.value(key).toDouble(fallback));
+    };
+    if (p.sectionMode==QLatin1String("Rectangular")) {
+        d.kind=Kind::Rectangular;
+        d.widthYMm=value("widthY",10.);
+        d.thicknessZMm=value("thicknessZ",3.);
+        d.youngModulusMPa=value("youngModulus",1500.);
+        d.densityKgM3=value("density",1800.);
+    } else if (p.sectionMode==QLatin1String("DirectRigidity")) {
+        d.kind=Kind::DirectRigidity;
+        d.visualDiameterMm=value("visualDiameter",6.);
+        d.EA_N=value("axialRigidityEA",50000.);
+        d.EIy_Nmm2=std::max(0.,o.value("bendingRigidityEIy").toDouble(180000.));
+        d.EIz_Nmm2=std::max(0.,o.value("bendingRigidityEIz").toDouble(180000.));
+        d.GJ_Nmm2=std::max(0.,o.value("torsionRigidityGJ").toDouble(120000.));
+        d.massPerLengthKgM=value("massPerLength",.08);
     } else {
-        p.sectionMode = QStringLiteral("Circular");
-        const double od = std::max(0.2, o.value("outerDiameter").toDouble(6.0));
-        const double id = std::clamp(o.value("innerDiameter").toDouble(0.0), 0.0, od * 0.99);
-        const double ro = 0.5 * od;
-        const double ri = 0.5 * id;
-        p.outerRadiusMm = ro;
-        p.visualRadiusMm = ro;
-        if (o.value("visualDiameter").toDouble(0.0) > 0.2)
-            p.visualRadiusMm = 0.5 * o.value("visualDiameter").toDouble();
-        p.areaMm2 = std::max(1e-4, kPi * (ro * ro - ri * ri));
-        p.iyyMm4 = (kPi / 4.0) * (std::pow(ro, 4) - std::pow(ri, 4));
-        p.izzMm4 = p.iyyMm4;
-        p.jMm4 = p.iyyMm4 + p.izzMm4;
-        p.youngModulusMPa = std::max(1e-3, o.value("youngModulus").toDouble(2500.0));
-        p.shearModulusMPa = p.youngModulusMPa / (2.0 * (1.0 + nu));
-        p.densityKgM3 = std::max(1e-3, o.value("density").toDouble(1800.0));
-        p.EA_N = p.areaMm2 * p.youngModulusMPa;
-        p.EIy_Nmm2 = p.iyyMm4 * p.youngModulusMPa;
-        p.EIz_Nmm2 = p.izzMm4 * p.youngModulusMPa;
-        p.GJ_Nmm2 = p.jMm4 * p.shearModulusMPa;
-        p.massPerLengthKgM = p.areaMm2 * p.densityKgM3 * 1e-6;
+        p.sectionMode=QStringLiteral("Circular");
+        d.outerDiameterMm=value("outerDiameter",6.);
+        d.innerDiameterMm=std::clamp(o.value("innerDiameter").toDouble(0.),0.,d.outerDiameterMm);
+        d.youngModulusMPa=value("youngModulus",2500.);
+        d.densityKgM3=value("density",1800.);
     }
+    static_cast<motion::fea::CableSection&>(p)=motion::fea::makeCableSection(d);
     return p;
+}
+
+QString cableRouteIssue(const QJsonObject& definition)
+{
+    if (definition.value("routeMode").toString() != QLatin1String("Waypoints"))
+        return {};
+    const auto rows = definition.value("waypoints").toArray();
+    auto prev = jsonVec(definition.value("localI"));
+    int anchors = 0;
+    int previousAnchor = -1;
+    for (int i = 0; i <= rows.size(); ++i) {
+        const bool end = i == rows.size();
+        const auto row = end ? QJsonObject{} : rows.at(i).toObject();
+        const auto pt = end ? jsonVec(definition.value("localJ"),{100.,0.,0.})
+                            : jsonVec(row.value("point"),jsonVec(definition.value("localI")));
+        const bool attached = !end && row.value("clampMode").toString("Free") != QLatin1String("Free");
+        const auto gap=(pt-prev).Length();
+        if (!std::isfinite(gap)) return QStringLiteral("请检查路径点和端点坐标。");
+        // 与采样器统一按最后一次保留的点去重。近重合的自由点不能掩盖紧随其后的夹具。
+        if (gap<=1.e-6 && (attached || previousAnchor>=0)) {
+            const int issue = attached ? i : previousAnchor;
+            return QStringLiteral("路径点 %1 的夹具与相邻点重合，请调整位置或移除重复点。").arg(issue+1);
+        }
+        if (gap<=1.e-6) continue;
+        if (attached) ++anchors;
+        previousAnchor = attached ? i : -1;
+        prev = pt;
+    }
+    const int elements = std::clamp(definition.value("elementCount").toInt(10), 2, 64);
+    if (anchors >= elements)
+        return anchors >= 64
+            ? QStringLiteral("路径上有 %1 个中间夹具，最多支持 63 个。").arg(anchors)
+            : QStringLiteral("%1 个中间夹具至少需要 %2 个单元。").arg(anchors).arg(anchors+1);
+    return {};
+}
+
+motion::fea::CablePath cablePathDefinition(const QJsonObject& definition)
+{
+    motion::fea::CablePath path;
+    path.startMm=jsonVec(definition.value("localI"));
+    path.endMm=jsonVec(definition.value("localJ"), {100.,0.,0.});
+    path.frame=cableFrameOptions(&definition);
+    path.adaptive=definition.value("discretizationMode").toString()==QLatin1String("CurvatureAdaptive");
+    if (definition.value("routeMode").toString()==QLatin1String("Waypoints")) {
+        const auto points=definition.value("waypoints").toArray();
+        for (int i=0;i<points.size();++i) {
+            if (!points.at(i).isObject()) continue;
+            const auto wp=points.at(i).toObject();
+            const bool fixed=wp.value("clampMode").toString("Free")!=QLatin1String("Free");
+            path.waypoints.push_back({jsonVec(wp.value("point"),path.startMm),fixed,i});
+        }
+    }
+    return path;
+}
+
+static std::vector<motion::MotionVector<>> sampleCableRoute(const QJsonObject& definition,
+                                                              int sampleCount,
+                                                              double* outArcLengthMm,
+                                                              std::vector<std::pair<int, int>>* clamps)
+{
+    return motion::fea::sampleCablePath(cablePathDefinition(definition),sampleCount,outArcLengthMm,clamps);
 }
 
 std::vector<motion::MotionVector<>> buildCableInitialPolyline(const QJsonObject& definition,
                                                               int sampleCount,
                                                               double* outArcLengthMm)
 {
-    const motion::MotionVector<> pI = jsonVec(definition.value("localI"), motion::MotionVector<>(0, 0, 0));
-    const motion::MotionVector<> pJ = jsonVec(definition.value("localJ"), motion::MotionVector<>(100, 0, 0));
-    const QString routeMode = definition.value("routeMode").toString("Straight");
-    std::vector<motion::MotionVector<>> dense;
-
-    if (routeMode == QLatin1String("Arch")) {
-        const double archH = definition.value("archHeight").toDouble(25.0);
-        const motion::MotionVector<> span = pJ - pI;
-        const motion::MotionVector<> chord = normalizedOr(span, motion::MotionVector<>(1, 0, 0));
-        motion::MotionVector<> archDir = jsonVec(definition.value("archDirection"), motion::MotionVector<>(0, 0, 1));
-        archDir = archDir - chord * archDir.Dot(chord);
-        archDir = normalizedOr(archDir, orthogonalUnit(chord));
-        const int nDense = std::max(32, sampleCount * 4);
-        dense.reserve(nDense + 1);
-        for (int i = 0; i <= nDense; ++i) {
-            const double u = static_cast<double>(i) / static_cast<double>(nDense);
-            const double archProfile = std::sin(kPi * u);
-            dense.push_back(pI + span * u + archDir * (archH * archProfile));
-        }
-    } else if (routeMode == QLatin1String("Waypoints")) {
-        std::vector<motion::MotionVector<>> ctrl;
-        ctrl.push_back(pI);
-        for (const auto& wv : definition.value("waypoints").toArray()) {
-            if (!wv.isObject()) continue;
-            const auto pt = jsonVec(wv.toObject().value("point"), pI);
-            if ((pt - ctrl.back()).Length() > 1e-6)
-                ctrl.push_back(pt);
-        }
-        if ((pJ - ctrl.back()).Length() > 1e-6)
-            ctrl.push_back(pJ);
-        dense = evaluateCatmullRomChain(ctrl, 16);
-    } else {
-        dense.push_back(pI);
-        dense.push_back(pJ);
-    }
-
-    const QString discMode = definition.value("discretizationMode").toString(QStringLiteral("Uniform"));
-    if (discMode == QLatin1String("CurvatureAdaptive") && routeMode != QLatin1String("Straight"))
-        return resamplePolylineCurvatureAdaptive(dense, std::max(2, sampleCount), outArcLengthMm);
-    return resamplePolylineByArcLength(dense, std::max(2, sampleCount), outArcLengthMm);
+    return sampleCableRoute(definition, sampleCount, outArcLengthMm, nullptr);
 }
 
-void buildCablePreviewTubeMesh(const std::vector<motion::MotionVector<>>& points,
-                               double radiusMm,
-                               const std::vector<double>& pointScalars,
-                               NativeCablePolylineSample& outMesh,
-                               bool buildTopology)
+using motion::fea::cableReferenceScale;
+
+
+static QString resolveFlexibleLengths(const QJsonObject& row,double ea,double chordSum,double routeMm,
+                                      FlexibleCableLengths& out)
 {
-    constexpr int kSides = 8;
+    const auto mode=row.value("stretchMode");
+    if (!mode.isUndefined() && mode!="Force" && mode!="Scale" && mode!="Length")
+        return QStringLiteral("请选择原长、原长比或预张力。");
+    const bool absolute=mode=="Length";
+    if (absolute!=row.contains("referenceLength"))
+        return QStringLiteral("请在按原长定义时填写无应力原长，其他方式请移除原长值。");
+    for (const auto* key:{"referenceLength","restLengthScale","preloadForce"}) {
+        if (!row.contains(key)) continue;
+        const auto v=row.value(key);
+        if (!v.isDouble() || !std::isfinite(v.toDouble()))
+            return QStringLiteral("原长、原长比及预张力须为有限数值。");
+    }
+    const bool ancf=row.value("formulation")=="ANCFCable";
+    const double tension=row.value("preloadForce").toDouble();
+    const double scale=row.value("restLengthScale").toDouble(1.);
+    if ((absolute && (tension!=0. || scale!=1.)) ||
+        (tension>0. && std::abs(scale-1.)>1.e-12))
+        return QStringLiteral("原长、预张力和原长比不能同时指定。按原长时请将预张力置零、原长比设为 1。");
+    if (!(ea>0.) || !std::isfinite(ea) || tension<0.)
+        return QStringLiteral("请检查轴向刚度和预张力。");
+    const double base=row.value("stressFreeState")=="Straight" ? routeMm : chordSum;
+    if (!(routeMm>1.e-3) || !std::isfinite(routeMm))
+        return QStringLiteral("布线路径总长须大于 0.001 mm。");
+    if (!(base>1.e-6) || !(chordSum>1.e-6) || !std::isfinite(base) || !std::isfinite(chordSum))
+        return QStringLiteral("无法换算原长，请检查安装路径和单元数。");
+    const double s=absolute ? row.value("referenceLength").toDouble()/base :
+        (tension>0. ? cableReferenceScale(ea,tension,ancf) : scale);
+    const double rest=absolute ? row.value("referenceLength").toDouble() : base*s;
+    if (!(s>.05) || !(rest>.05*base) || !std::isfinite(s) || !std::isfinite(rest))
+        return QStringLiteral("无应力原长须大于换算基准的 5%（%1 mm），请检查原长、原长比或预张力。")
+            .arg(.05*base,0,'g',8);
+    out={base,rest,s};
+    return {};
+}
+
+// 输给约束的必须是原路径行对应的专属内部节点。不能用最近节点或丢掉夹具的折线继续计算。
+static QString cableAnchorIssue(const QJsonObject& row,const std::vector<motion::MotionVector<>>& nodes,
+                                const std::vector<std::pair<int,int>>& clamps,int expectedNodes)
+{
+    if (int(nodes.size())!=expectedNodes) return QStringLiteral("请检查端点、路径点及单元数。");
+    if (row.value("routeMode")!="Waypoints") return {};
+    const auto items=row.value("waypoints").toArray();
+    std::size_t idx=0;
+    int previous=0;
+    for (int i=0;i<items.size();++i) {
+        const auto waypoint=items.at(i).toObject();
+        if (waypoint.value("clampMode").toString("Free")=="Free") continue;
+        const auto node=idx<clamps.size() && clamps[idx].first==i ? clamps[idx].second : -1;
+        if (node<=previous || node>=expectedNodes-1 ||
+            !((nodes[node]-jsonVec(waypoint.value("point"))).Length2()<=1.e-12))
+            return QStringLiteral("路径点 %1 未保留独立的夹具节点，请检查相邻点及单元数。").arg(i+1);
+        previous=node;
+        ++idx;
+    }
+    return idx==clamps.size()?QString{}:QStringLiteral("中间夹具与路径点不匹配，请检查路径。");
+}
+
+// 对每两个已知材料位置之间的单元按弦长分配参考长度。两个端点的材料位置为 0 和总原长。
+// 自动模式保留旧的计算次序。已指定位置的区段各自守恒，未指定的夹具按本段内的弦长插值。
+static QString cableMaterialLayout(const QJsonObject& row,const std::vector<motion::MotionVector<>>& pts,
+                                   const std::vector<std::pair<int,int>>& clamps,FlexibleCableLengths& info,
+                                   std::vector<double>* elementScale=nullptr)
+{
+    info.materialStationMm.clear();
+    if (elementScale) elementScale->clear();
+    const auto issue=stationDefinitionIssue(row);
+    if (!issue.isEmpty()) return issue;
+    if (clamps.empty()) return {};
+    std::vector<motion::fea::CableMaterialClamp> positions;
+    const auto items=row.value("waypoints").toArray();
+    for (const auto& binding:clamps) {
+        const auto wp=items.at(binding.first).toObject();
+        positions.push_back({binding.second,wp.contains("materialStation"),wp.value("materialStation").toDouble()});
+    }
+    auto layout=motion::fea::cableMaterialLayout(pts,positions,info.restMm);
+    using Issue=motion::fea::CableMaterialLayout::Issue;
+    if (layout.issue==Issue::BadSpan) return QStringLiteral("请检查中夹两侧的安装点。");
+    if (layout.issue==Issue::ShortSpan) {
+        const auto j=layout.lastClamp;
+        const auto until=j==int(clamps.size())?QStringLiteral("末端"):QStringLiteral("路径点 %1").arg(clamps[j].first+1);
+        const auto from=layout.firstClamp==0?QStringLiteral("首端"):QStringLiteral("路径点 %1").arg(clamps[layout.firstClamp-1].first+1);
+        return QStringLiteral("%1 至 %2 的原长须大于该段安装弦长的 5%（%3 mm）。")
+            .arg(from,until,QString::number(.05*layout.chordMm,'g',9));
+    }
+    if (layout.issue==Issue::BadElement)
+        return QStringLiteral("第 %1 个单元的原长无效，请调整夹持位置或单元数。").arg(layout.element);
+    if (layout.issue==Issue::BadStation)
+        return QStringLiteral("路径点 %1 的材料位置超出区段。").arg(clamps[layout.lastClamp].first+1);
+    if (elementScale) *elementScale=std::move(layout.elementScale);
+    for (std::size_t j=0;j<clamps.size();++j)
+        info.materialStationMm.insert(clamps[j].first,layout.materialStationsMm[j]);
+    return {};
+}
+
+QString flexibleCableLengths(const QJsonObject& row,FlexibleCableLengths& out)
+{
+    const auto issue=cableRouteIssue(row);
+    if (!issue.isEmpty()) return issue;
+    const int count=std::clamp(row.value("elementCount").toInt(10),2,64);
+    double routeMm=0.;
+    std::vector<std::pair<int,int>> clamps;
+    const auto pts=sampleCableRoute(row,count+1,&routeMm,&clamps);
+    const auto check=cableAnchorIssue(row,pts,clamps,count+1);
+    if (!check.isEmpty()) return check;
+    for (int i=1;i<=count;++i)
+        if (!((pts[i]-pts[i-1]).Length2()>1.e-12))
+            return QStringLiteral("第 %1 段长度过小，请调整路径或增加单元数。").arg(i);
+    const auto error=resolveFlexibleLengths(row,computeCableSectionProps(row).EA_N,polylineLength(pts),routeMm,out);
+    if (!error.isEmpty()) return error;
+    return cableMaterialLayout(row,pts,clamps,out);
+}
+
+QString switchFlexibleCableDefinition(QJsonObject& row,const QString& mode)
+{
+    if (mode!="Length" && hasCableMaterialStations(row))
+        return QStringLiteral("请先将材料位置改为按比例分配，再更改原长定义。");
+    if (mode!="Length" && mode!="Scale" && mode!="Force")
+        return QStringLiteral("请选择原长、原长比或预张力。");
+    FlexibleCableLengths values;
+    const auto issue=flexibleCableLengths(row,values);
+    if (!issue.isEmpty()) return issue;
+    const double ea=computeCableSectionProps(row).EA_N;
+    const bool ancf=row.value("formulation")=="ANCFCable";
+    double t=row.value("preloadForce").toDouble();
+    const double s=values.ratio;
+    if (t>0. && s>=1.)
+        return QStringLiteral("当前预张力无法精确换成有效倍率，已保留原值。");
+    if (mode=="Force" && s>1.)
+        return QStringLiteral("原长大于换算基准，无法用非负预张力表示。已保留原值。");
+    if (mode=="Force" && t==0.) {
+        t=motion::fea::cableTensionN(ea,s,ancf);
+        if (!std::isfinite(t) || (s<1. && t<=0.) || cableReferenceScale(ea,t,ancf)<=.05)
+            return QStringLiteral("无法换算为有效预张力，已保留原值。");
+    }
+    auto next=row;
+    next.insert("stretchMode",mode);
+    next.insert("restLengthScale",mode=="Scale" ? s : 1.);
+    next.insert("preloadForce",mode=="Force" ? t : 0.);
+    if (mode=="Length") next.insert("referenceLength",values.restMm);
+    else next.remove("referenceLength");
+    FlexibleCableLengths check;
+    const auto error=flexibleCableLengths(next,check);
+    if (!error.isEmpty()) return error;
+    if (std::abs(check.restMm-values.restMm)>1.e-12*values.restMm)
+        return QStringLiteral("无法保持无应力原长，已保留原值。");
+    row=next;
+    return {};
+}
+
+QJsonObject initialCableSectionY(const QJsonObject& definition)
+{
+    // 与求解及截面预览复用同一条首端切线，尤其是拱线和不等长夹具分段。
+    if (!cableRouteIssue(definition).isEmpty()) return {};
+    const int count=std::clamp(definition.value("elementCount").toInt(10),2,64);
+    const auto nodes=buildCableInitialPolyline(definition,count+1);
+    if (int(nodes.size())!=count+1 || (nodes[1]-nodes[0]).Length2()<=1.e-12) return {};
+    const auto frames=buildBishopFrames(nodes,nullptr,&definition);
+    const auto y=frames.front().Rotate(motion::MotionVector<>(0.,1.,0.));
+    if (!std::isfinite(y.Length2()) || y.Length2()<.99) return {};
+    const auto clean=[](double v){return std::abs(v)<1.e-14?0.:v;};
+    return {{"x",clean(y.x())},{"y",clean(y.y())},{"z",clean(y.z())}};
+}
+
+QString cableAnalysisIssue(const QJsonObject& def)
+{
+    const auto problem = cableRouteIssue(def);
+    if (!problem.isEmpty()) return problem;
+    const auto kind = def.value("sectionMode").toString("Circular");
+    if (def.contains("inspectionDiameter")) {
+        const auto d=def.value("inspectionDiameter");
+        if (!d.isDouble() || !std::isfinite(d.toDouble()) || d.toDouble()<0.)
+            return QStringLiteral("检查外径须为非负数，填 0 表示未指定。");
+    }
+    const bool ancf = def.value("formulation").toString() == QLatin1String("ANCFCable");
+    if (ancf && kind == QLatin1String("Rectangular"))
+        return QStringLiteral("矩形截面需要截面转角，请选择共旋梁。");
+    const auto props = computeCableSectionProps(def);
+    if (ancf && std::abs(props.EIy_Nmm2 - props.EIz_Nmm2) > 1.e-10 * std::max(props.EIy_Nmm2,props.EIz_Nmm2))
+        return QStringLiteral("索单元的两个抗弯刚度须相等。需要区分方向时请选择共旋梁。");
+    if (!ancf && (props.EIy_Nmm2<=0. || props.EIz_Nmm2<=0. || props.GJ_Nmm2<=0.))
+        return QStringLiteral("共旋梁的两个抗弯刚度和抗扭刚度须大于零。");
+    if (!(props.EA_N > 0.) || !std::isfinite(props.EA_N) || props.massPerLengthKgM <= 0.)
+        return QStringLiteral("请检查截面尺寸、轴向刚度和单位长度质量。");
+    const auto span = jsonVec(def.value("localJ"), {100.,0.,0.}) - jsonVec(def.value("localI"));
+    const auto route = def.value("routeMode").toString();
+    if (route != QLatin1String("Waypoints") && span.Length2() <= 1.e-12)
+        return QStringLiteral("首尾两点重合，请重新指定端点。");
+    if (route == QLatin1String("Arch") && std::abs(def.value("archHeight").toDouble(25.)) > 1.e-8) {
+        const auto up = jsonVec(def.value("archDirection"), {0.,0.,1.});
+        if (up.Length2() < 1.e-20 || Vcross(up,span).Length2() < 1.e-14*up.Length2()*span.Length2())
+            return QStringLiteral("拱起方向不能与首尾连线平行，请重新拾取方向。");
+    }
+    const int n = std::clamp(def.value("elementCount").toInt(10),2,64);
+    double routeMm=0.;
+    std::vector<std::pair<int,int>> clamps;
+    const auto pts=sampleCableRoute(def,n+1,&routeMm,&clamps);
+    const auto check=cableAnchorIssue(def,pts,clamps,n+1);
+    if (!check.isEmpty()) return check;
+    for (int i=1; i<=n; ++i)
+        if ((pts[i]-pts[i-1]).Length2() <= 1.e-12)
+            return QStringLiteral("第 %1 段长度过小，请调整路径或增加单元数。").arg(i);
+    FlexibleCableLengths lengths;
+    const auto lengthIssue=resolveFlexibleLengths(def,props.EA_N,polylineLength(pts),routeMm,lengths);
+    if (!lengthIssue.isEmpty()) return lengthIssue;
+    const auto layoutIssue=cableMaterialLayout(def,pts,clamps,lengths);
+    if (!layoutIssue.isEmpty()) return layoutIssue;
+    if (!ancf && def.contains("sectionYDirection") && kind!=QLatin1String("Circular")) {
+        const auto width = jsonVec(def.value("sectionYDirection"));
+        std::vector<motion::MotionVector<>> tangents;
+        buildBishopFrames(pts, &tangents, &def);
+        if (width.Length2()<1.e-20 || Vcross(width,tangents.front()).Length2()<1.e-14*width.Length2())
+            return QStringLiteral("截面 Y 方向不能与首端切线平行，请重新拾取方向。");
+    }
+    return {};
+}
+
+NativeCableBend installationCurve(const QJsonObject& definition,
+    std::vector<motion::MotionVector<>>& nodes,std::vector<motion::MotionVector<>>& tangents)
+{
+    nodes.clear();
+    tangents.clear();
+    if (!cableRouteIssue(definition).isEmpty())
+        return {};
+    const int count=std::clamp(definition.value("elementCount").toInt(10),2,64);
+    nodes=buildCableInitialPolyline(definition,count+1);
+    if (nodes.size()<2) return {};
+    buildBishopFrames(nodes, &tangents, &definition);
+    return measureCableBend(nodes,tangents);
+}
+
+NativeCableBend initialCableBend(const QJsonObject& definition)
+{
+    std::vector<motion::MotionVector<>> nodes,tangents;
+    return installationCurve(definition,nodes,tangents);
+}
+
+static void buildCableSurfaceMesh(const std::vector<motion::MotionVector<>>& points,
+                                  double radiusMm,
+                                  const std::vector<double>& pointScalars,
+                                  NativeCablePolylineSample& outMesh,
+                                  bool buildTopology,
+                                  const NativeCableSectionProps* props,
+                                  const std::vector<motion::MotionQuaternion<>>* sections)
+{
+    const bool rectangular = props && props->sectionMode == QLatin1String("Rectangular");
+    const int kSides = rectangular ? 4 : kCableTubeSides;
     const int nPts = static_cast<int>(points.size());
     outMesh.vertexPositions.clear();
     outMesh.vertexStressMPa.clear();
@@ -595,13 +537,17 @@ void buildCablePreviewTubeMesh(const std::vector<motion::MotionVector<>>& points
         return;
     }
 
-    const double rUse = std::max(0.2, radiusMm);
+    const double rUse = std::max(1.e-12, radiusMm);
     const int nVerts = kSides * nPts + 2;
     outMesh.vertexPositions.resize(static_cast<std::size_t>(nVerts) * 3, 0.0);
     outMesh.vertexStressMPa.resize(static_cast<std::size_t>(nVerts), 0.0);
 
-    std::vector<motion::MotionVector<>> tangents;
-    const auto rots = buildBishopFrames(points, &tangents);
+    std::vector<motion::MotionQuaternion<>> frames;
+    if (!sections || sections->size() != points.size()) {
+        frames = buildBishopFrames(points);
+        sections = &frames;
+    }
+    const auto& rots = *sections;
 
     for (int i = 0; i < nPts; ++i) {
         const double scalar = (i < static_cast<int>(pointScalars.size())) ? pointScalars[i] : 0.0;
@@ -609,7 +555,9 @@ void buildCablePreviewTubeMesh(const std::vector<motion::MotionVector<>>& points
         const motion::MotionVector<> radialZ = rots[i].Rotate(motion::MotionVector<>(0, 0, 1));
         for (int s = 0; s < kSides; ++s) {
             const double ang = (2.0 * kPi * static_cast<double>(s)) / static_cast<double>(kSides);
-            const motion::MotionVector<> pt = points[i] + radialY * (rUse * std::cos(ang)) + radialZ * (rUse * std::sin(ang));
+            const double y = rectangular ? (s==0 || s==3 ? .5 : -.5)*props->widthYMm : rUse*std::cos(ang);
+            const double z = rectangular ? (s<2 ? .5 : -.5)*props->thicknessZMm : rUse*std::sin(ang);
+            const motion::MotionVector<> pt = points[i] + radialY*y + radialZ*z;
             const std::size_t idx = static_cast<std::size_t>(i * kSides + s) * 3;
             outMesh.vertexPositions[idx] = pt.x();
             outMesh.vertexPositions[idx + 1] = pt.y();
@@ -662,59 +610,67 @@ void buildCablePreviewTubeMesh(const std::vector<motion::MotionVector<>>& points
     }
 }
 
+void buildCablePreviewTubeMesh(const std::vector<motion::MotionVector<>>& points,
+                               double radiusMm,
+                               const std::vector<double>& pointScalars,
+                               NativeCablePolylineSample& outMesh,
+                               bool buildTopology)
+{
+    buildCableSurfaceMesh(points,radiusMm,pointScalars,outMesh,buildTopology,nullptr,nullptr);
+}
+
+bool buildCableSectionPreview(const QJsonObject& definition, NativeCablePolylineSample& sample)
+{
+    sample = {};
+    if (!cableAnalysisIssue(definition).isEmpty()) return false;
+    const int count = std::clamp(definition.value("elementCount").toInt(10),2,64);
+    const auto nodes = buildCableInitialPolyline(definition,count+1);
+    const auto rots = buildBishopFrames(nodes,nullptr,&definition);
+    const auto props = computeCableSectionProps(definition);
+    buildCableSurfaceMesh(nodes,props.visualRadiusMm,{},sample,true,&props,&rots);
+    sample.centerlinePoints = nodes;
+    return !sample.surfaceTriangles.empty();
+}
+
+static PulleyPath::Path initialPulleyPath(const QJsonObject& definition,
+                                          std::vector<motion::MotionVector<>>* outPoints)
+{
+    using V = motion::MotionVector<>;
+    const V pI=jsonVec(definition.value("localI")), pJ=jsonVec(definition.value("localJ"),{100.,0.,0.});
+    std::vector<V> centers,axes;
+    std::vector<double> radii;
+    std::vector<int> sides;
+    std::vector<bool> keep;
+    for (const auto& pv : definition.value("pulleys").toArray()) {
+        const auto p=pv.toObject();
+        centers.push_back(jsonVec(p.value("center"),pI));
+        axes.push_back(jsonVec(p.value("axis"),{0.,0.,1.}));
+        radii.push_back(p.value("radius").toDouble(10.));
+        sides.push_back(p.value("wrapSide").toInt(1)>=0 ? 1 : -1);
+        keep.push_back(p.value("keepWrap").toBool(false));
+    }
+    auto g=PulleyPath::compute(pI,pJ,centers,axes,radii,sides,keep);
+    if (centers.empty()) g.error=QStringLiteral("请添加滑轮或导向孔。");
+    if (outPoints && g.error.isEmpty()) {
+        for (auto& a : axes) a=a.GetNormalized();
+        samplePulleyPath(g,pI,pJ,centers,axes,sides,
+                         [&](const auto& pt,int,double) { outPoints->push_back(pt); });
+    }
+    return g;
+}
+
+QString pulleyPathIssue(const QJsonObject& definition)
+{
+    return initialPulleyPath(definition,nullptr).error;
+}
+
 void buildPulleyPreviewPolyline(const QJsonObject& definition,
                                 std::vector<motion::MotionVector<>>& outPoints,
                                 double* outTotalLengthMm)
 {
     outPoints.clear();
-    const motion::MotionVector<> pI = jsonVec(definition.value("localI"), motion::MotionVector<>(0, 0, 0));
-    const motion::MotionVector<> pJ = jsonVec(definition.value("localJ"), motion::MotionVector<>(100, 0, 0));
-    std::vector<motion::MotionVector<>> centers, axes;
-    std::vector<double> radii;
-    std::vector<int> sides;
-    for (const auto& pv : definition.value("pulleys").toArray()) {
-        if (!pv.isObject()) continue;
-        const auto po = pv.toObject();
-        centers.push_back(jsonVec(po.value("center"), pI));
-        axes.push_back(normalizedOr(jsonVec(po.value("axis"), motion::MotionVector<>(0, 0, 1)), motion::MotionVector<>(0, 0, 1)));
-        radii.push_back(std::max(0.0, po.value("radius").toDouble(10.0)));
-        sides.push_back(po.value("wrapSide").toInt(1) >= 0 ? 1 : -1);
-    }
-    if (centers.empty()) {
-        outPoints = {pI, pJ};
-        if (outTotalLengthMm) *outTotalLengthMm = (pJ - pI).Length();
-        return;
-    }
-
-    const auto geom = computePulleyChainGeometry(pI, pJ, centers, axes, radii, sides);
-    if (outTotalLengthMm)
-        *outTotalLengthMm = geom.totalLengthMm;
-
-    outPoints.push_back(pI);
-    for (std::size_t i = 0; i < centers.size(); ++i) {
-        const auto& qIn = geom.tangentInWorld[i];
-        const auto& qOut = geom.tangentOutWorld[i];
-        if ((qIn - outPoints.back()).Length() > 1e-5)
-            outPoints.push_back(qIn);
-        const double R = radii[i];
-        if (R > 1e-4 && geom.wrapAngleRad[i] > 1e-4) {
-            const motion::MotionVector<> a = axes[i] * static_cast<double>(sides[i]);
-            const motion::MotionVector<> r0 = normalizedOr(qIn - centers[i], orthogonalUnit(a));
-            const int arcSegs = std::clamp(static_cast<int>(std::ceil(geom.wrapAngleRad[i] / (kPi / 10.0))), 2, 16);
-            for (int k = 1; k < arcSegs; ++k) {
-                const double theta = geom.wrapAngleRad[i] * static_cast<double>(k) / static_cast<double>(arcSegs);
-                motion::MotionQuaternion<> dq;
-                dq.Q_from_AngAxis(theta, a);
-                const motion::MotionVector<> pt = centers[i] + dq.Rotate(r0) * R;
-                if ((pt - outPoints.back()).Length() > 1e-5)
-                    outPoints.push_back(pt);
-            }
-        }
-        if ((qOut - outPoints.back()).Length() > 1e-5)
-            outPoints.push_back(qOut);
-    }
-    if ((pJ - outPoints.back()).Length() > 1e-5)
-        outPoints.push_back(pJ);
+    const auto path=initialPulleyPath(definition,&outPoints);
+    if (outTotalLengthMm) *outTotalLengthMm=path.error.isEmpty()?path.totalLengthMm:0.;
 }
 
 double resolveTensionCableFreeLength(const QJsonObject& o,
@@ -748,13 +704,24 @@ void resolveCableBodyOverrides(const NativeMotionDocument& doc,
         const int cid = o.value("id").toInt(-1);
         const int bI = o.value("bodyIId").toInt(-1);
         const int bJ = o.value("bodyJId").toInt(-1);
-        if (bI >= 0) {
+        if (bI >= 0 && o.value("endConditionI").toString("Clamped") != QLatin1String("Free")) {
             const std::string hub = makeHubFn(bI, jsonVec(o.value("localI")));
             if (!hub.empty()) outOverrides[QStringLiteral("fc_%1_I").arg(cid)] = hub;
         }
         if (bJ >= 0 && o.value("endConditionJ").toString("Clamped") != QLatin1String("Free")) {
             const std::string hub = makeHubFn(bJ, jsonVec(o.value("localJ")));
             if (!hub.empty()) outOverrides[QStringLiteral("fc_%1_J").arg(cid)] = hub;
+        }
+        const auto guides=o.value("harnessGuides").toArray();
+        if (!guides.isEmpty()) {
+            const auto path=Harness::installation(o);
+            for (int i=0;i<guides.size();++i) {
+                const auto g=guides.at(i).toObject();
+                const int wb=g.value("bodyId").toInt(-1),node=g.value("node").toInt(-1);
+                if (wb<0 || !path.free(node)) continue;
+                const auto hub=makeHubFn(wb,path.nodes[node]);
+                if (!hub.empty()) outOverrides[Harness::supportKey(cid,i)]=hub;
+            }
         }
         if (o.value("routeMode").toString() == QLatin1String("Waypoints")) {
             const auto wps = o.value("waypoints").toArray();
@@ -810,6 +777,7 @@ struct PulleyWheelRef {
     motion::MotionVector<> localAxis;
     double radiusMm = 10.0;
     int wrapSide = 1;
+    bool keepWrap = false;
     double frictionCoeff = 0.0;
 };
 
@@ -822,8 +790,11 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
     PulleyEndpointRef anchorJ;
     std::vector<PulleyWheelRef> pulleys;
 
+    int cableId = -1;
     bool capstanFriction = false;
     double freeLengthMm = 100.0;
+    NativeWinchCurve winch;
+    double evaluationTime=0.;
     double stiffnessMNmm = 10000.0;
     double dampingMNsMm = 100.0;
     double engagementWidthMm = 0.1;
@@ -835,9 +806,19 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
     mutable double lastExtensionMm = 0.0;
     mutable std::array<double, 3> lastAnchorForceIN{0.0, 0.0, 0.0};
     mutable std::array<double, 3> lastAnchorForceJN{0.0, 0.0, 0.0};
+    mutable std::vector<std::array<double,3>> lastMountPointsMm;
     mutable std::vector<std::array<double, 3>> lastPulleyReactionsN;
     mutable std::vector<motion::MotionVector<>> lastCenterlinePoints;
     mutable std::vector<double> lastPointStressMPa;
+    mutable std::vector<double> lastSpanTensionN;
+    mutable std::vector<double> lastSlipMmS;
+    mutable std::vector<double> lastWrapRad;
+    mutable std::vector<bool> lastLifted;
+    mutable std::vector<double> lastEntryRad, lastExitRad;
+    mutable std::vector<std::array<double,3>> lastPulleyMomentsNmm;
+    mutable double lastLengthRateMmS=0., lastElasticEnergyJ=0., lastDampingLossW=0.;
+    mutable NativeWinchCurve::Sample lastPayout;
+    mutable double lastWinchPowerW=0.;
 
     explicit NativePulleyCableLoad(std::vector<std::shared_ptr<motion::MotionLoadable>>& loadables,
                                    std::vector<std::shared_ptr<motion::MotionBody>> bodies)
@@ -857,6 +838,11 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
     }
 
     motion::MotionObj* Clone() const override { return new NativePulleyCableLoad(*this); }
+    void Update(double time) override {
+        // 同一迭代内的载荷与切线扰动必须读取同一时刻的收放量。回退时允许时间减小。
+        evaluationTime=time;
+        motion::MotionLoadCustomMultiple::Update(time);
+    }
     bool IsStiff() override { return true; }
     void LoadIntLoadResidual_Mv(motion::MotionVectorDynamic<>&,
                                 const motion::MotionVectorDynamic<>&,
@@ -864,13 +850,13 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
 
     void ComputeQ(motion::MotionState* state_x, motion::MotionStateDelta* state_w) override
     {
-        evaluateState(state_x, state_w, false, 1.0);
+        evaluateState(state_x, state_w, false, 1.0,evaluationTime);
     }
 
     void evaluateState(motion::MotionState* state_x,
                        motion::MotionStateDelta* state_w,
                        bool recordTelemetry,
-                       double areaMm2)
+                       double areaMm2,double seconds)
     {
         load_Q.setZero();
         const int nBodies = static_cast<int>(uniqueBodies.size());
@@ -935,6 +921,7 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
         std::vector<motion::MotionVector<>> centers(nP), axes(nP), wheelVel(nP), wheelOmega(nP);
         std::vector<double> radii(nP), muList(nP);
         std::vector<int> sides(nP);
+        std::vector<bool> keepWrap(nP);
         for (int i = 0; i < nP; ++i) {
             const auto& pl = pulleys[i];
             const auto [cW, vW] = evalPointAndVel(pl.slot, pl.body, pl.localCenter);
@@ -945,29 +932,32 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
             radii[i] = pl.radiusMm;
             muList[i] = pl.frictionCoeff;
             sides[i] = pl.wrapSide;
+            keepWrap[i] = pl.keepWrap;
         }
 
-        const auto geom = computePulleyChainGeometry(pI, pJ, centers, axes, radii, sides);
-        const double extension = geom.totalLengthMm - freeLengthMm;
-
-        // 计算各切线跨长变化速率
-        double totalRate = 0.0;
-        std::vector<double> spanRates(nP + 1, 0.0);
-        for (int s = 0; s <= nP; ++s) {
-            const motion::MotionVector<> p0 = (s == 0) ? pI : geom.tangentOutWorld[s - 1];
-            const motion::MotionVector<> p1 = (s == nP) ? pJ : geom.tangentInWorld[s];
-            const motion::MotionVector<> v0 = (s == 0)
-                ? vI
-                : (wheelVel[s - 1] + Vcross(wheelOmega[s - 1], geom.tangentOutWorld[s - 1] - centers[s - 1]));
-            const motion::MotionVector<> v1 = (s == nP)
-                ? vJ
-                : (wheelVel[s] + Vcross(wheelOmega[s], geom.tangentInWorld[s] - centers[s]));
-            const motion::MotionVector<> u = normalizedOr(p1 - p0, motion::MotionVector<>(1, 0, 0));
-            const double rate = (v1 - v0).Dot(u);
-            spanRates[s] = rate;
-            totalRate += rate;
+        const auto geom = PulleyPath::compute(pI,pJ,centers,axes,radii,sides,keepWrap,lastWrapRad,lastLifted);
+        if (!geom.error.isEmpty())
+            failCable(QStringLiteral("滑轮拉索 %1，%2").arg(cableId).arg(geom.error));
+        const auto payout=winch.at(seconds);
+        const double freeLength=freeLengthMm+payout.payoutMm;
+        if (!(freeLength>1.e-3) || !std::isfinite(freeLength) || !std::isfinite(payout.speedMmS))
+            failCable(QStringLiteral("滑轮拉索 %1 在 %2 s 的自由长度或放绳速度无效。").arg(cableId).arg(seconds));
+        const double extension = geom.totalLengthMm - freeLength;
+        // 仅计入仍与绳接触的轮。每跨速率包含两个切点在轮面内的相对运动。
+        double totalRate=0.;
+        std::vector<double> spanRates;
+        spanRates.reserve(geom.spans.size());
+        const motion::MotionVector<> zero(0.,0.,0.);
+        for (const auto& s : geom.spans) {
+            const int l=s.left, r=s.right;
+            const auto v0=l<0 ? vI : wheelVel[l]+Vcross(wheelOmega[l],s.start-centers[l]);
+            const auto v1=r>=nP ? vJ : wheelVel[r]+Vcross(wheelOmega[r],s.end-centers[r]);
+            const double rate=s.rate(v0,v1,l<0?zero:wheelOmega[l],r>=nP?zero:wheelOmega[r]);
+            spanRates.push_back(rate);
+            totalRate+=rate;
         }
 
+        const double stretchRate=totalRate-payout.speedMmS;
         double baseTensionMN = 0.0;
         if (extension > 0.0) {
             double engage = 1.0;
@@ -976,43 +966,59 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
                 engage = r * r * (3.0 - 2.0 * r);
             }
             const double elasticMN = stiffnessMNmm * extension;
-            const double dampMN = dampingMNsMm * totalRate * engage;
+            const double dampMN = dampingMNsMm * stretchRate * engage;
             baseTensionMN = std::max(0.0, elasticMN + dampMN);
         }
 
+        // 单弹簧近似。按当前弧长分配总伸长率，分界取每个包角的中点。
+        // 滑差与张力平均使用同一组权重，使端口功率与弹性、阻尼和轮面耗散平衡。
+        // 在直跨中插入无摩擦的共线支点，不能改变下游的滑差或张力。
+        std::vector<double> slip(nP,0.);
+        const auto halfArc = [&](int i) {
+            return i>=0 && i<nP ? 0.5*radii[i]*geom.wrapAngleRad[i] : 0.;
+        };
+        const auto shareLength = [&](const PulleyPath::Span& span) {
+            return span.length+halfArc(span.left)+halfArc(span.right);
+        };
+        double sumRate=0., station=0.;
+        for (size_t k=0;k+1<geom.spans.size();++k) {
+            const auto& span=geom.spans[k];
+            station+=shareLength(span);
+            sumRate+=spanRates[k];
+            // 首端流入的无应力长度先进入第一跨。末端不收放，故末跨出口的相对速率为零。
+            slip[span.right]=payout.speedMmS+stretchRate*(station/geom.totalLengthMm)-sumRate;
+        }
         std::vector<double> spanTensionMN(nP + 1, baseTensionMN);
         if (capstanFriction && baseTensionMN > 0.0 && nP > 0) {
-            std::vector<double> w(nP + 1, 1.0);
-            constexpr double kVReg = 2.0; // mm/s 摩擦速度正则化阈值
+            // 对数域递推，避免多轮连乘溢出。正滑差对应出口侧张力较大。
+            std::vector<double> logWeight(nP + 1, 0.0);
+            constexpr double velocityScale = 2.0; // mm/s
             for (int i = 0; i < nP; ++i) {
-                const double beta = geom.wrapAngleRad[i];
-                const double mu = std::max(0.0, muList[i]);
-                if (mu > 0.0 && beta > 1e-5) {
-                    const motion::MotionVector<> a = axes[i] * static_cast<double>(sides[i] >= 0 ? 1 : -1);
-                    const double vRim = wheelOmega[i].Dot(a) * radii[i];
-                    const double vSlip = 0.5 * (spanRates[i] + spanRates[i + 1]) - vRim;
-                    const double factor = std::exp(std::clamp(mu * beta * std::tanh(vSlip / kVReg), -6.0, 6.0));
-                    w[i + 1] = w[i] * factor;
-                } else {
-                    w[i + 1] = w[i];
-                }
+                const double exponent = std::max(0.0, muList[i]) * geom.wrapAngleRad[i]
+                                      * std::tanh(slip[i] / velocityScale);
+                logWeight[i + 1] = logWeight[i] + exponent;
+                if (!std::isfinite(logWeight[i + 1]))
+                    failCable(QStringLiteral("滑轮 %1 的摩擦参数超出计算范围。").arg(i+1));
             }
-            double meanW = 0.0;
-            for (double wi : w) meanW += wi;
-            meanW /= static_cast<double>(w.size());
-            if (meanW > 1e-9) {
-                for (int s = 0; s <= nP; ++s)
-                    spanTensionMN[s] = baseTensionMN * (w[s] / meanW);
+            const double top = *std::max_element(logWeight.begin(), logWeight.end());
+            double sum = 0.0;
+            for (int s = 0; s <= nP; ++s) {
+                spanTensionMN[s] = std::exp(logWeight[s] - top);
             }
+            for (const auto& span : geom.spans) sum += shareLength(span)*spanTensionMN[span.left+1];
+            const double scale = baseTensionMN * geom.totalLengthMm / sum;
+            for (auto& tension : spanTensionMN)
+                tension *= scale;
         }
 
-        auto addWorldForceOnSlot = [&](int slot, const motion::MotionVector<>& worldPt, const motion::MotionVector<>& forceMN) {
+        auto addWorldForceOnSlot = [&](int slot, const motion::MotionVector<>& worldPt, const motion::MotionVector<>& forceMN,
+                                      const motion::MotionVector<>& couple) {
             if (slot < 0)
                 return;
             load_Q(slot * 6 + 0) += forceMN.x();
             load_Q(slot * 6 + 1) += forceMN.y();
             load_Q(slot * 6 + 2) += forceMN.z();
-            const motion::MotionVector<> tauLoc = rot[slot].RotateBack(Vcross(worldPt - comPos[slot], forceMN));
+            const motion::MotionVector<> tauLoc = rot[slot].RotateBack(Vcross(worldPt - comPos[slot], forceMN)+couple);
             load_Q(slot * 6 + 3) += tauLoc.x();
             load_Q(slot * 6 + 4) += tauLoc.y();
             load_Q(slot * 6 + 5) += tauLoc.z();
@@ -1022,28 +1028,28 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
         motion::MotionVector<> forceOnJ(0, 0, 0);
         std::vector<motion::MotionVector<>> forceOnPulley(nP, motion::MotionVector<>(0, 0, 0));
 
-        for (int s = 0; s <= nP; ++s) {
-            const double T = spanTensionMN[s];
-            const motion::MotionVector<> p0 = (s == 0) ? pI : geom.tangentOutWorld[s - 1];
-            const motion::MotionVector<> p1 = (s == nP) ? pJ : geom.tangentInWorld[s];
-            const motion::MotionVector<> u = normalizedOr(p1 - p0, motion::MotionVector<>(1, 0, 0));
-            const motion::MotionVector<> fPos = u * T;
-            const motion::MotionVector<> fNeg = -fPos;
-
-            if (s == 0) {
-                addWorldForceOnSlot(anchorI.slot, p0, fPos);
-                forceOnI += fPos;
+        std::vector<motion::MotionVector<>> momentOnPulley(nP,zero);
+        for (const auto& s : geom.spans) {
+            const int l=s.left, r=s.right;
+            const double tension=spanTensionMN[l+1];
+            const auto f=s.gradient*tension;
+            if (l<0) {
+                addWorldForceOnSlot(anchorI.slot,s.start,f,zero);
+                forceOnI+=f;
             } else {
-                addWorldForceOnSlot(pulleys[s - 1].slot, p0, fPos);
-                forceOnPulley[s - 1] += fPos;
+                const auto couple=s.coupleL*tension;
+                addWorldForceOnSlot(pulleys[l].slot,s.start,f,couple);
+                forceOnPulley[l]+=f;
+                momentOnPulley[l]+=Vcross(s.start-centers[l],f)+couple;
             }
-
-            if (s == nP) {
-                addWorldForceOnSlot(anchorJ.slot, p1, fNeg);
-                forceOnJ += fNeg;
+            if (r>=nP) {
+                addWorldForceOnSlot(anchorJ.slot,s.end,-f,zero);
+                forceOnJ-=f;
             } else {
-                addWorldForceOnSlot(pulleys[s].slot, p1, fNeg);
-                forceOnPulley[s] += fNeg;
+                const auto couple=s.coupleR*tension;
+                addWorldForceOnSlot(pulleys[r].slot,s.end,-f,couple);
+                forceOnPulley[r]-=f;
+                momentOnPulley[r]+=Vcross(s.end-centers[r],-f)+couple;
             }
         }
 
@@ -1063,167 +1069,344 @@ struct NativePulleyCableLoad final : public motion::MotionLoadCustomMultiple {
             lastExtensionMm = extension;
             lastAnchorForceIN = {forceOnI.x() * 0.001, forceOnI.y() * 0.001, forceOnI.z() * 0.001};
             lastAnchorForceJN = {forceOnJ.x() * 0.001, forceOnJ.y() * 0.001, forceOnJ.z() * 0.001};
+            lastMountPointsMm.resize(2+nP);
+            lastMountPointsMm[0]={pI.x(),pI.y(),pI.z()};
+            lastMountPointsMm[1]={pJ.x(),pJ.y(),pJ.z()};
+            for (int i=0;i<nP;++i)
+                lastMountPointsMm[2+i]={centers[i].x(),centers[i].y(),centers[i].z()};
             lastPulleyReactionsN.resize(nP);
             for (int i = 0; i < nP; ++i)
                 lastPulleyReactionsN[i] = {forceOnPulley[i].x() * 0.001, forceOnPulley[i].y() * 0.001, forceOnPulley[i].z() * 0.001};
 
+            lastSpanTensionN.resize(nP + 1);
+            for (int s = 0; s <= nP; ++s)
+                lastSpanTensionN[s] = 0.001 * spanTensionMN[s];
+            lastSlipMmS = slip;
+            lastWrapRad = geom.wrapAngleRad;
+            lastLifted = geom.lifted;
+            lastEntryRad = geom.entryRad;
+            lastExitRad = geom.exitRad;
+            lastPulleyMomentsNmm.resize(nP);
+            for (int i=0;i<nP;++i) {
+                const auto m=momentOnPulley[i]*.001;
+                lastPulleyMomentsNmm[i]={m.x(),m.y(),m.z()};
+            }
+            lastLengthRateMmS=totalRate;
+            const double stretched=std::max(0.,extension);
+            lastElasticEnergyJ=.5e-6*stiffnessMNmm*stretched*stretched;
+            lastDampingLossW=(baseTensionMN-stiffnessMNmm*stretched)*stretchRate*1.e-6;
+            lastPayout=payout;
+            // 卷筒向拉索输入功率为正，收绳时由第一跨张力做功。
+            lastWinchPowerW=-lastSpanTensionN.front()*payout.speedMmS*.001;
             lastCenterlinePoints.clear();
             lastPointStressMPa.clear();
-            const double invArea = (areaMm2 > 1e-9) ? (1.0 / areaMm2) : 0.0;
-            lastCenterlinePoints.push_back(pI);
-            lastPointStressMPa.push_back((spanTensionMN[0] * 0.001) * invArea);
-            for (int i = 0; i < nP; ++i) {
-                const double stressIn = (spanTensionMN[i] * 0.001) * invArea;
-                const double stressOut = (spanTensionMN[i + 1] * 0.001) * invArea;
-                const auto& qIn = geom.tangentInWorld[i];
-                const auto& qOut = geom.tangentOutWorld[i];
-                if ((qIn - lastCenterlinePoints.back()).Length() > 1e-5) {
-                    lastCenterlinePoints.push_back(qIn);
-                    lastPointStressMPa.push_back(stressIn);
-                }
-                const double R = radii[i];
-                if (R > 1e-4 && geom.wrapAngleRad[i] > 1e-4) {
-                    const motion::MotionVector<> a = axes[i] * static_cast<double>(sides[i] >= 0 ? 1 : -1);
-                    const motion::MotionVector<> r0 = normalizedOr(qIn - centers[i], orthogonalUnit(a));
-                    const int arcSegs = std::clamp(static_cast<int>(std::ceil(geom.wrapAngleRad[i] / (kPi / 10.0))), 2, 16);
-                    for (int k = 1; k < arcSegs; ++k) {
-                        const double frac = static_cast<double>(k) / static_cast<double>(arcSegs);
-                        motion::MotionQuaternion<> dq;
-                        dq.Q_from_AngAxis(geom.wrapAngleRad[i] * frac, a);
-                        const motion::MotionVector<> pt = centers[i] + dq.Rotate(r0) * R;
-                        if ((pt - lastCenterlinePoints.back()).Length() > 1e-5) {
-                            lastCenterlinePoints.push_back(pt);
-                            lastPointStressMPa.push_back(stressIn * (1.0 - frac) + stressOut * frac);
-                        }
-                    }
-                }
-                if ((qOut - lastCenterlinePoints.back()).Length() > 1e-5) {
-                    lastCenterlinePoints.push_back(qOut);
-                    lastPointStressMPa.push_back(stressOut);
-                }
-            }
-            if ((pJ - lastCenterlinePoints.back()).Length() > 1e-5) {
-                lastCenterlinePoints.push_back(pJ);
-                lastPointStressMPa.push_back((spanTensionMN.back() * 0.001) * invArea);
-            }
+            const double invArea = (areaMm2 > 0.) ? (1.0 / areaMm2) : 0.0;
+            samplePulleyPath(geom, pI, pJ, centers, axes, sides,
+                [&](const auto& pt, int span, double mix) {
+                    const double in = lastSpanTensionN[span];
+                    const double out = lastSpanTensionN[std::min(span + 1, nP)];
+                    lastCenterlinePoints.push_back(pt);
+                    lastPointStressMPa.push_back((in + (out - in) * mix) * invArea);
+                });
         }
     }
 };
 
 namespace {
 
-std::array<double, 3> extractMateForceWorldN(const std::shared_ptr<motion::MotionLinkMateGeneric>& link)
-{
-    if (!link || !link->GetBody2())
-        return {0.0, 0.0, 0.0};
-    const motion::MotionMatrix33<> A = link->GetBody2()->GetA() * link->GetFrame2().GetA();
-    const motion::MotionVector<> fWorld = -(A * link->Get_react_force());
-    return {fWorld.x() * 0.001, fWorld.y() * 0.001, fWorld.z() * 0.001};
-}
+using CableSurfaceCache = std::map<int, std::shared_ptr<const NativeCableSurface>>;
 
-std::array<double, 3> extractMateTorqueWorldNmm(const std::shared_ptr<motion::MotionLinkMateGeneric>& link)
+void collectCableContactTargets(NativeCableContactSet& handler, CableSurfaceCache& surfaces,
+                                NativeMotionSystem& system, const NativeMotionInput& input,
+                                const QJsonObject& cableDef)
 {
-    if (!link || !link->GetBody2())
-        return {0.0, 0.0, 0.0};
-    const motion::MotionMatrix33<> A = link->GetBody2()->GetA() * link->GetFrame2().GetA();
-    const motion::MotionVector<> tWorld = -(A * link->Get_react_torque());
-    return {tWorld.x() * 0.001, tWorld.y() * 0.001, tWorld.z() * 0.001};
-}
-
-void attachEndpointMate(NativeMotionSystem& system,
-                        const std::shared_ptr<motion::fea::MotionNodeFEAxyzrot>& node,
-                        const std::shared_ptr<motion::MotionBody>& body,
-                        const motion::MotionVector<>& worldPt,
-                        const motion::MotionQuaternion<>& worldRot,
-                        const QString& clampMode,
-                        NativeCableEndpointBinding& outBinding)
-{
-    if (!node || !body || clampMode == QLatin1String("Free"))
-        return;
-    const bool clampRot = (clampMode == QLatin1String("Clamped"));
-    auto link = std::make_shared<motion::MotionLinkMateGeneric>(true, true, true, clampRot, clampRot, clampRot);
-    link->Initialize(node, body, motion::MotionFrame<>(worldPt, worldRot));
-    system.AddLink(link);
-    outBinding.mateLink = link;
-}
-
-std::set<motion::MotionBody*> collectCableContactTargets(NativeMotionSystem& system,
-                                                         const NativeMotionInput& input,
-                                                         const QJsonObject& cableDef,
-                                                         const std::set<const motion::MotionBody*>& excludedBodies)
-{
-    std::set<motion::MotionBody*> targets;
+    const int id = cableDef.value("id").toInt();
     const auto explicitIds = cableDef.value("contactBodyIds").toArray();
-    auto prepareRigidCollision = [&](int bid, const std::shared_ptr<motion::MotionBody>& body) {
-        if (!body || excludedBodies.count(body.get()))
+    std::set<int> added;
+    auto consider = [&](int bid) {
+        if (!added.insert(bid).second || !cableUsesContactBody(cableDef, bid)) return;
+        const auto it = system.nativeBodies.find(bid);
+        const auto body = it == system.nativeBodies.end() ? nullptr : it->second;
+        if (!body ||
+            !input.geometry || !input.geometry->bodyMeshes.count(bid) ||
+            input.geometry->bodyMeshes.at(bid).triangles.empty()) {
+            if (!explicitIds.isEmpty())
+                failCable(QStringLiteral("柔性线缆 %1 的接触体 %2 无可用表面，请选择有几何的运动体。").arg(id).arg(bid));
             return;
-        auto cm = body->GetCollisionModel();
-        if (!cm)
-            return;
-        if (cm->GetNumShapes() == 0 && input.geometry && input.geometry->bodyMeshes.count(bid)) {
-            const auto& bm = input.geometry->bodyMeshes.at(bid);
-            if (!bm.nodes.empty() && !bm.triangles.empty()) {
-                auto mat = motion_types::make_shared<motion::MotionMaterialSurfaceSMC>();
-                mat->SetKn(std::max(1.0, cableDef.value("contactStiffness").toDouble(500.0)) * 1000.0);
-                mat->SetGn(std::max(0.0, cableDef.value("contactDamping").toDouble(1.0)) * 1000.0);
-                const double mu = std::max(0.0, cableDef.value("contactFriction").toDouble(0.2));
-                mat->SetSfriction(static_cast<float>(mu));
-                mat->SetKfriction(static_cast<float>(mu));
-                auto triMesh = motion_types::make_shared<motion::geometry::MotionTriangleMeshConnected>();
-                triMesh->getCoordsVertices().reserve(bm.nodes.size() / 3);
-                for (std::size_t vi = 0; vi + 2 < bm.nodes.size(); vi += 3)
-                    triMesh->getCoordsVertices().emplace_back(bm.nodes[vi], bm.nodes[vi + 1], bm.nodes[vi + 2]);
-                triMesh->getIndicesVertexes().reserve(bm.triangles.size() / 3);
-                for (std::size_t t = 0; t + 2 < bm.triangles.size(); t += 3)
-                    triMesh->getIndicesVertexes().emplace_back(bm.triangles[t], bm.triangles[t + 1], bm.triangles[t + 2]);
-                const bool isStatic = body->GetBodyFixed();
-                cm->ClearModel();
-                cm->SetSafeMargin(0.2);
-                cm->SetEnvelope(0.2);
-                cm->AddTriangleMesh(mat, triMesh, isStatic, !isStatic);
-                cm->BuildModel();
-            }
         }
-        if (cm->GetNumShapes() > 0) {
-            body->SetCollide(true);
-            targets.insert(body.get());
-        }
+        auto& surface = surfaces[bid];
+        if (!surface) surface = std::make_shared<NativeCableSurface>(input.geometry->bodyMeshes.at(bid));
+        handler.targets.push_back({body, surface});
     };
-
-    if (!explicitIds.isEmpty()) {
-        for (const auto& v : explicitIds) {
-            const int bid = v.toInt(-1);
-            auto it = system.nativeBodies.find(bid);
-            if (it != system.nativeBodies.end())
-                prepareRigidCollision(bid, it->second);
-        }
+    if (explicitIds.isEmpty()) {
+        for (const auto& item : system.nativeBodies) consider(item.first);
     } else {
-        for (const auto& kv : system.nativeBodies) {
-            prepareRigidCollision(kv.first, kv.second);
-        }
+        for (const auto& v : explicitIds) consider(v.toInt(-1));
     }
-    return targets;
+    if (handler.targets.empty())
+        failCable(QStringLiteral("柔性线缆 %1 未找到可接触的实体，请选择有几何的非夹具运动体，或关闭接触。").arg(id));
 }
 
 } // namespace
 
+// 静平衡与全程仿真应从同一安装定义出发。只在全程仿真中解析实际刚体和接触面。
+static void prepareFlexibleLine(const QJsonObject& o,motion::fea::CableLineDefinition& data,
+                                NativeCableSectionProps& props)
+{
+    const int id=o.value("id").toInt(-1);
+    const int elemCount = std::clamp(o.value("elementCount").toInt(10), 2, 64);
+    const int nodeCount = elemCount + 1;
+    double arcLengthMm = 0.0;
+    const auto issue = cableAnalysisIssue(o);
+    if (!issue.isEmpty())
+        failCable(QStringLiteral("柔性线缆 %1，%2").arg(id).arg(issue));
+    std::vector<std::pair<int, int>> clamps;
+    const auto pts = sampleCableRoute(o, nodeCount, &arcLengthMm, &clamps);
+    const auto bindingIssue=cableAnchorIssue(o,pts,clamps,nodeCount);
+    if (!bindingIssue.isEmpty()) failCable(QStringLiteral("柔性线缆 %1，%2").arg(id).arg(bindingIssue));
+    for (int k = 1; k < nodeCount; ++k) {
+        if ((pts[k]-pts[k-1]).Length() <= 1e-6)
+            failCable(QStringLiteral("柔性线缆 %1 的第 %2 段长度过小，请调整路径或增加单元数。").arg(id).arg(k));
+    }
+    if (arcLengthMm <= 1e-3)
+        failCable(QStringLiteral("柔性线缆 %1 的几何路径总长度过短。").arg(id));
+
+    props = computeCableSectionProps(o);
+    const double chordSum=polylineLength(pts);
+    FlexibleCableLengths lengths;
+    const auto lengthIssue=resolveFlexibleLengths(o,props.EA_N,chordSum,arcLengthMm,lengths);
+    if (!lengthIssue.isEmpty())
+        failCable(QStringLiteral("柔性线缆 %1，%2").arg(id).arg(lengthIssue));
+
+    data.section=props;
+    data.nodesMm=pts;
+    data.frame=cableFrameOptions(&o);
+    data.useAncf=o.value("formulation")==QLatin1String("ANCFCable");
+    data.straightReference=o.value("stressFreeState")==QLatin1String("Straight");
+    data.restLengthMm=lengths.restMm;
+    data.rayleighAlphaPerS=std::max(0.,o.value("rayleighAlpha").toDouble());
+    data.rayleighBetaS=std::max(0.,o.value("rayleighBeta").toDouble(.002));
+    const auto materialIssue=cableMaterialLayout(o,pts,clamps,lengths,&data.elementScale);
+    if (!materialIssue.isEmpty()) failCable(QStringLiteral("柔性线缆 %1，%2").arg(id).arg(materialIssue));
+    const QString endCondI = o.value("endConditionI").toString("Clamped");
+    const QString endCondJ = o.value("endConditionJ").toString("Clamped");
+    std::set<int> constrainedNodeIndices;
+    auto bindNode = [&](int node, const QString& mode, int waypoint) {
+        if (mode == QLatin1String("Free"))
+            return;
+        if (!constrainedNodeIndices.insert(node).second)
+            failCable(QStringLiteral("柔性线缆 %1 的路径点 %2 与已有夹具重合。").arg(id).arg(waypoint+1));
+        motion::fea::CableMount binding;
+        binding.nodeIndex = node;
+        if (waypoint>=0) {
+            binding.materialStationMm=lengths.materialStationMm.value(waypoint);
+        } else if (node>0) binding.materialStationMm=data.restLengthMm;
+        binding.clamped=mode==QLatin1String("Clamped");
+        binding.waypoint = waypoint;
+        data.mounts.push_back(std::move(binding));
+    };
+    bindNode(0, endCondI, -1);
+    bindNode(nodeCount-1, endCondJ, -1);
+    const auto rows = o.value("waypoints").toArray();
+    for (const auto& pair : clamps) {
+        const auto wp = rows.at(pair.first).toObject();
+        bindNode(pair.second, wp.value("clampMode").toString(), pair.first);
+    }
+}
+
+// 工况的夹具位置固定，解和校核均只读本次装配快照。
+CableWeightPreview previewCableWeight(const QJsonObject& row,const CableRoute::Vec& gravityMmS2,
+                                      int scenarioId,const CableRoute::Space* space,const std::atomic_bool* stop)
+{
+    CableWeightPreview out;
+    using Status=motion::fea::CableEquilibriumStatus;
+    if (row.value("contactEnabled").toBool()) {
+        out.issue="已启用接触。请在全程仿真中计算接触反力。";return out;
+    }
+    if (row.value("formulation")=="ANCFCable") {
+        out.issue="静平衡预览适用于共旋梁。索单元请用全程仿真。";return out;
+    }
+    NativeCableSectionProps props;
+    motion::fea::CableLineDefinition data;
+    try {
+        prepareFlexibleLine(row,data,props);
+    } catch (const std::exception& error) {
+        out.issue=QString::fromUtf8(error.what());return out;
+    }
+    const motion::MotionVector<> g(gravityMmS2[0],gravityMmS2[1],gravityMmS2[2]);
+    const auto eq=motion::fea::solveCableEquilibrium(data,g,stop);
+    switch (eq.status) {
+    case Status::Unrestrained:out.issue="静平衡需要至少一处固夹，请检查端点和夹具。";return out;
+    case Status::Cancelled:out.issue="已停止计算。";return out;
+    case Status::Unsupported:out.issue="当前单元或接触设置需要全程仿真。";return out;
+    case Status::Invalid:out.issue="请检查线缆的材料、原长与夹持设置。";return out;
+    case Status::NotConverged:out.issue="静平衡未收敛，请检查原长、夹持和路径。";return out;
+    case Status::Converged:break;
+    }
+    const auto& pts=eq.state.positionsMm;
+    const auto& rots=eq.state.rotations;
+    out.loaded=CableRoute::Review(motion::fea::CableRoute::inspectState(
+        pts,rots,CableRoute::sectionRadius(row),space));
+    if (!out.loaded.legalShape()) {
+        out.issue=out.loaded.issue.isEmpty()?QStringLiteral("平衡形状无法校核。"):out.loaded.issue;
+        return out;
+    }
+    auto mesh=std::make_shared<NativeCablePolylineSample>();
+    buildCableSurfaceMesh(pts,props.visualRadiusMm,{},*mesh,true,&props,&rots);
+    if (mesh->surfaceTriangles.empty()) {out.issue="无法生成线缆截面。";return out;}
+    mesh->centerlinePoints=pts;
+    out.shape=mesh;
+    out.iterations=eq.iterations;
+    out.displacementMm=eq.maximumDisplacementMm;
+    out.weightN=g.Length()*data.section.massPerLengthKgM*data.restLengthMm*1.e-6;
+    out.imbalanceN=eq.loadErrorN;
+    std::vector<const motion::fea::CableSupportLoad*> clamps(pts.size(),nullptr);
+    for (const auto& load:eq.reactions) {
+        clamps[load.nodeIndex]=&load;
+        out.supportN=std::max(out.supportN,CableRoute::norm(load.forceN));
+    }
+
+    auto& csv=out.nodesCsv;
+    csv="\xEF\xBB\xBF"
+        "node,rest_s_mm,installed_x_mm,installed_y_mm,installed_z_mm,x_mm,y_mm,z_mm,dx_mm,dy_mm,dz_mm,displacement_mm,"
+        "mount,fx_N,fy_N,fz_N,mx_Nmm,my_Nmm,mz_Nmm,gravity_source,scenario_id,gx_mm_s2,gy_mm_s2,gz_mm_s2,"
+        "line_density_kg_m,weight_N,load_error_N,iterations\r\n";
+    const auto append=[&](double value){csv+=',';csv+=QByteArray::number(value,'g',17);};
+    double accumulated=0.;
+    for (std::size_t i=0;i<pts.size();++i) {
+        const auto& p=data.nodesMm[i];
+        const auto d=pts[i]-p;
+        if (i) accumulated+=(p-data.nodesMm[i-1]).Length()*(data.elementScale.empty()
+            ?data.restLengthMm/polylineLength(data.nodesMm):data.elementScale[i-1]);
+        csv+=QByteArray::number(int(i)+1);
+        append(accumulated);
+        for (auto v:{p.x(),p.y(),p.z(),pts[i].x(),pts[i].y(),pts[i].z(),d.x(),d.y(),d.z(),d.Length()}) append(v);
+        if (const auto* r=clamps[i]) {
+            csv+=r->clamped?",clamped":",position";
+            for (double v:r->forceN) append(v);
+            for (double v:r->torqueNmm) append(v);
+        } else csv+=",free,,,,,,";
+        if (scenarioId<0) csv+=",standard,";
+        else {csv+=",scenario,";csv+=QByteArray::number(scenarioId);}
+        for (double v:gravityMmS2) append(v);
+        append(data.section.massPerLengthKgM);
+        append(out.weightN);append(out.imbalanceN);append(eq.iterations);
+        csv+="\r\n";
+    }
+    return out;
+}
+
+namespace CableFit {
+Envelope envelope(const Input& in,const Design& design,int index,const std::atomic_bool* stop) {
+    return makeEnvelope(in,design,index,stop);
+}
+
+int sampleCount(const Input& input) {return motion::fea::cableFitSampleCount(options(input));}
+
+Report run(const Input& in,const CableRoute::Space* space,const std::atomic_bool* stop,std::atomic<int>* progress) {
+    namespace mf=motion::fea;
+    using Status=mf::CableFitReport::Status;
+    Report out;
+    if (Harness::coupled(in.row,{})) {
+        out.issue="该线参与分支、导向或接触。请解除相关连接后再做单线夹点计算。";return out;
+    }
+    if (in.row.value("contactEnabled").toBool() || in.row.value("formulation")=="ANCFCable") {
+        out.issue="原长与夹点计算适用于未启用接触的共旋梁。";return out;
+    }
+    mf::CableFitModel model;
+    NativeCableSectionProps props;
+    try {
+        prepareFlexibleLine(in.row,model.line,props);
+    } catch (const std::exception& error) {
+        out.issue=QString::fromUtf8(error.what());return out;
+    }
+    const auto points=CableRoute::controls(in.row);
+    const auto knots=in.row.value("waypoints").toArray();
+    model.route=CableRoute::definition(in.row);
+    auto params=options(in);
+    for (int i=0;i<int(model.line.mounts.size());++i) {
+        const auto& mount=model.line.mounts[i];
+        const int k=mount.waypoint;
+        const int key=k>=0?k+1:(mount.nodeIndex==0?0:int(points.size())-1);
+        if (k>=0 && knots.at(k).toObject().contains("materialStation")) model.fixedStations.insert(k);
+        if (key==in.control) params.supportIndex=i;
+    }
+    if (in.control < -1 || (in.control>=0 && params.supportIndex<0)) {
+        out.issue="请选择已夹持的端点或中间夹具。";return out;
+    }
+    const auto report=mf::studyCableFit(model,params,space,stop,progress);
+    switch (report.status) {
+    case Status::Invalid:out.issue="请检查安装路径、工况和材料。";return out;
+    case Status::Unsupported:out.issue="静平衡需要至少一处固夹。";return out;
+    case Status::InvalidRange:out.issue="请检查调整范围与公差。最短原长必须大于零。";return out;
+    case Status::UnknownMount:out.issue="未匹配到夹持位置，请检查夹具和材料位置。";return out;
+    case Status::Cancelled:out.cancelled=true;return out;
+    case Status::Complete:break;
+    }
+    out.recommended=report.recommended;
+    out.csv=header();
+    out.designs.reserve(report.designs.size());
+    for (const auto& source:report.designs) {
+        const double base=model.line.restLengthMm;
+        Design d;
+        d.nominal=nominalRow(in,points,base,source);
+        d.lengthMm=source.lengthMm;d.shiftMm=source.shiftMm;
+        d.worstForceN=source.worstForceN;d.worstCurvature=source.worstCurvature;
+        d.smallestGapMm=source.smallestGapMm;
+        d.passed=source.passed;d.feasible=source.feasible();
+        d.installed=CableRoute::Review(source.installed);
+        d.samples.reserve(source.samples.size());
+        for (const auto& raw:source.samples) {
+            if (stop && stop->load()) {Report r;r.cancelled=true;return r;}
+            Sample sample;
+            sample.lengthErrorMm=raw.lengthErrorMm;sample.positionErrorMm=raw.positionErrorMm;
+            sample.passed=raw.passes();sample.forceN=raw.forceN;sample.criticalNode=raw.criticalNode;
+            sample.displacementMm=raw.equilibrium.maximumDisplacementMm;
+            sample.loaded=CableRoute::Review(raw.loaded);
+            sample.issue=problems(in,d.installed,sample,raw);
+            if (raw.evaluated()) {
+                const auto& state=raw.equilibrium.state;
+                auto mesh=std::make_shared<NativeCablePolylineSample>();
+                buildCableSurfaceMesh(state.positionsMm,props.visualRadiusMm,{},*mesh,true,&props,&state.rotations);
+                if (mesh->surfaceTriangles.empty()) {
+                    Report failure;failure.issue="无法生成线缆截面。";return failure;
+                }
+                mesh->centerlinePoints=state.positionsMm;
+                sample.shape=std::move(mesh);
+            }
+            const int index=int(out.designs.size());
+            appendCase(out.csv,in,raw,d,sample,base,index,int(d.samples.size()),index==out.recommended);
+            d.samples.push_back(std::move(sample));
+        }
+        out.designs.push_back(std::move(d));
+    }
+    return out;
+}
+} // namespace CableFit
+
+void checkNativeCableStarts(const NativeMotionSystem& system)
+{
+    for (const auto& rt:system.cables.flexibleCables) {
+        if (!rt.equilibriumStart) continue;
+        try {
+            motion::fea::checkCableDynamicStart(*rt.line,*rt.equilibriumStart);
+        } catch (const std::exception& ex) {
+            failCable(QStringLiteral("%1（%2），%3").arg(rt.name).arg(rt.id).arg(QString::fromUtf8(ex.what())));
+        }
+    }
+}
+
 void buildNativeCables(NativeMotionSystem& system,
                        const NativeMotionInput& input,
-                       const std::map<QString, std::string>& bodyOverrides)
+                       const std::map<QString, std::string>& bodyOverrides,
+                       const std::function<bool()>& stopRequested)
 {
     system.cables = NativeCableRuntimeSet{};
     bool hasFlexCable = false;
-    struct PendingAncfSetup {
-        std::size_t cableIndex = 0;
-        std::vector<motion::MotionVector<>> pts;
-        std::vector<motion::MotionVector<>> tangents;
-        std::shared_ptr<motion::MotionBody> bodyI;
-        std::shared_ptr<motion::MotionBody> bodyJ;
-        QString endCondI;
-        QString endCondJ;
-        double cNode = 0.5;
-    };
-    std::vector<PendingAncfSetup> pendingAncf;
+    CableSurfaceCache surfaces;
+    const auto harnessLines=input.document.collection("flexibleCables");
+    const auto issue=Harness::issue(harnessLines,input.document.collection("bodies"));
+    if (!issue.isEmpty()) failCable(issue);
 
     for (const auto& val : input.document.collection("flexibleCables")) {
         const QJsonObject o = val.toObject();
@@ -1236,312 +1419,96 @@ void buildNativeCables(NativeMotionSystem& system,
         const int bodyJId = o.value("bodyJId").toInt(-1);
         auto bodyI = resolveCableBody(system, bodyIId, bodyOverrides, QStringLiteral("fc_%1_I").arg(id));
         auto bodyJ = resolveCableBody(system, bodyJId, bodyOverrides, QStringLiteral("fc_%1_J").arg(id));
-        if (!bodyI)
-            failCable(QStringLiteral("柔性线缆 %1 的首端安装体不存在。").arg(id));
-
-        const int elemCount = std::clamp(o.value("elementCount").toInt(10), 2, 64);
-        const int nodeCount = elemCount + 1;
-        double arcLengthMm = 0.0;
-        const auto pts = buildCableInitialPolyline(o, nodeCount, &arcLengthMm);
-        if (arcLengthMm <= 1e-3)
-            failCable(QStringLiteral("柔性线缆 %1 的几何路径总长度过短。").arg(id));
-
-        const NativeCableSectionProps props = computeCableSectionProps(o);
-        const double restLengthScale = std::max(1e-3, o.value("restLengthScale").toDouble(1.0));
-        const double preloadN = std::max(0.0, o.value("preloadForce").toDouble(0.0));
-        const double nominalLenMm = restLengthScale * arcLengthMm;
-        const double restLenMm = nominalLenMm * (1.0 - preloadN / std::max(1.0, props.EA_N));
-        if (restLenMm <= 0.05 * arcLengthMm)
-            failCable(QStringLiteral("柔性线缆 %1 预张力 %2 N 过大，导致无应力自由长度不足原长 5%。").arg(id).arg(preloadN));
-        const double scaleLen = restLenMm / arcLengthMm;
-
-        std::vector<motion::MotionVector<>> tangents;
-        const auto rots = buildBishopFrames(pts, &tangents);
-
-        const QString formulation = o.value("formulation").toString("CorotationalBeam");
-        const QString stressFreeState = o.value("stressFreeState").toString("Assembled");
-        const QString endCondI = o.value("endConditionI").toString("Clamped");
-        const QString endCondJ = o.value("endConditionJ").toString("Clamped");
-        const double rayleighAlpha = std::max(0.0, o.value("rayleighAlpha").toDouble(0.0));
-        const double rayleighBeta = std::max(0.0, o.value("rayleighBeta").toDouble(0.002));
-
+        NativeCableSectionProps props;
+        motion::fea::CableLineDefinition data;
+        prepareFlexibleLine(o,data,props);
+        const auto& pts=data.nodesMm;
+        const auto startIssue=cableDynamicStartIssue(o);
+        if (!startIssue.isEmpty()) failCable(QStringLiteral("柔性线缆 %1，%2").arg(id).arg(startIssue));
         NativeFlexibleCableRuntime rt;
-        rt.id = id;
-        rt.name = o.value("name").toString(QStringLiteral("柔性线缆_%1").arg(id));
-        rt.useAncf = (formulation == QLatin1String("ANCFCable"));
-        rt.props = props;
-        rt.mesh = motion_types::make_shared<motion::fea::MotionMesh>();
-        rt.mesh->SetAutomaticGravity(true);
-
-        std::set<int> constrainedNodeIndices;
-        if (endCondI != QLatin1String("Free"))
-            constrainedNodeIndices.insert(0);
-        if (endCondJ != QLatin1String("Free") && bodyJ)
-            constrainedNodeIndices.insert(nodeCount - 1);
-
-        if (!rt.useAncf) {
-            auto sec = motion_types::make_shared<motion::fea::MotionBeamSectionRayleighSimple>();
-            sec->SetArea(props.areaMm2);
-            sec->SetIyy(props.iyyMm4);
-            sec->SetIzz(props.izzMm4);
-            sec->SetJ(props.jMm4);
-            sec->SetYoungModulus(props.youngModulusMPa * 1000.0);
-            sec->SetGshearModulus(props.shearModulusMPa * 1000.0);
-            sec->SetDensity(props.densityKgM3 * 1e-9);
-            const double poisson = std::clamp(o.value("poissonRatio").toDouble(0.32), 0.0, 0.49);
-            const double ks = 10.0 * (1.0 + poisson) / (12.0 + 11.0 * poisson);
-            sec->SetKsy(ks);
-            sec->SetKsz(ks);
-            sec->SetBeamRaleyghDamping(rayleighBeta, rayleighAlpha);
-
-            std::vector<motion::MotionVector<>> x0Pos(nodeCount);
-            if (stressFreeState == QLatin1String("Straight")) {
-                const double elemRest = restLenMm / static_cast<double>(elemCount);
-                for (int k = 0; k < nodeCount; ++k)
-                    x0Pos[k] = pts.front() + tangents.front() * (elemRest * static_cast<double>(k));
-            } else {
-                x0Pos[0] = pts[0];
-                for (int k = 1; k < nodeCount; ++k)
-                    x0Pos[k] = x0Pos[k - 1] + (pts[k] - pts[k - 1]) * scaleLen;
-            }
-
-            rt.eulerNodes.reserve(nodeCount);
-            for (int k = 0; k < nodeCount; ++k) {
-                const motion::MotionFrame<> x0Frame(
-                    x0Pos[k],
-                    (stressFreeState == QLatin1String("Straight")) ? rots.front() : rots[k]);
-                auto node = motion_types::make_shared<motion::fea::MotionNodeFEAxyzrot>(x0Frame);
-                node->Frame() = motion::MotionFrame<>(pts[k], rots[k]);
-                rt.mesh->AddNode(node);
-                rt.eulerNodes.push_back(node);
-            }
-
-            rt.eulerElems.reserve(elemCount);
-            for (int e = 0; e < elemCount; ++e) {
-                auto elem = motion_types::make_shared<motion::fea::MotionElementBeamEuler>();
-                elem->SetNodes(rt.eulerNodes[e], rt.eulerNodes[e + 1]);
-                elem->SetSection(sec);
-                elem->SetUseGeometricStiffness(true);
-                if (stressFreeState == QLatin1String("Assembled")) {
-                    const motion::MotionVector<> dx = x0Pos[e + 1] - x0Pos[e];
-                    const motion::MotionVector<> yRef = (rots[e].Rotate(motion::MotionVector<>(0, 1, 0))
-                                                       + rots[e + 1].Rotate(motion::MotionVector<>(0, 1, 0))).GetNormalized();
-                    motion::MotionMatrix33<> A0;
-                    A0.Set_A_Xdir(dx, yRef);
-                    const motion::MotionQuaternion<> qElem = A0.Get_A_quaternion();
-                    elem->SetNodeAreferenceRot(qElem.GetConjugate() % rots[e]);
-                    elem->SetNodeBreferenceRot(qElem.GetConjugate() % rots[e + 1]);
-                }
-                rt.mesh->AddElement(elem);
-                rt.eulerElems.push_back(elem);
-            }
-
-            system.Add(rt.mesh);
-
-            NativeCableEndpointBinding bindI{bodyI, bodyI->TransformPointParentToLocal(pts.front()), 0, endCondI, nullptr};
-            attachEndpointMate(system, rt.eulerNodes.front(), bodyI, pts.front(), rots.front(), endCondI, bindI);
-            rt.bindings.push_back(bindI);
-
-            if (endCondJ != QLatin1String("Free") && bodyJ) {
-                NativeCableEndpointBinding bindJ{bodyJ, bodyJ->TransformPointParentToLocal(pts.back()), nodeCount - 1, endCondJ, nullptr};
-                attachEndpointMate(system, rt.eulerNodes.back(), bodyJ, pts.back(), rots.back(), endCondJ, bindJ);
-                rt.bindings.push_back(bindJ);
-            }
-
-            if (o.value("routeMode").toString() == QLatin1String("Waypoints")) {
-                const auto wps = o.value("waypoints").toArray();
-                for (int wi = 0; wi < wps.size(); ++wi) {
-                    const auto wp = wps.at(wi).toObject();
-                    const QString cMode = wp.value("clampMode").toString("Free");
-                    if (cMode == QLatin1String("Free"))
-                        continue;
-                    const int wb = wp.value("bodyId").toInt(-1);
-                    auto clampBody = resolveCableBody(system, wb, bodyOverrides, QStringLiteral("fc_%1_wp_%2").arg(id).arg(wi));
-                    if (!clampBody)
-                        continue;
-                    const motion::MotionVector<> wPt = jsonVec(wp.value("point"));
-                    int bestIdx = -1;
-                    double bestDist = 1e30;
-                    for (int k = 1; k + 1 < nodeCount; ++k) {
-                        const double d = (pts[k] - wPt).Length();
-                        if (d < bestDist) {
-                            bestDist = d;
-                            bestIdx = k;
-                        }
-                    }
-                    if (bestIdx > 0 && bestIdx + 1 < nodeCount && !constrainedNodeIndices.count(bestIdx)) {
-                        constrainedNodeIndices.insert(bestIdx);
-                        NativeCableEndpointBinding bindW{clampBody, clampBody->TransformPointParentToLocal(pts[bestIdx]), bestIdx, cMode, nullptr};
-                        attachEndpointMate(system, rt.eulerNodes[bestIdx], clampBody, pts[bestIdx], rots[bestIdx], cMode, bindW);
-                        rt.bindings.push_back(bindW);
-                    }
-                }
-            }
-        } else {
-            // ANCF 三维索单元：规避 MotionElementCableANCF 内建阻尼矩阵覆盖 Bug，保持 m_use_damping=false，
-            // 先在无应力参考构型调用 SetupInitial 以清零 m_GenForceVec0，再置回真实预紧折弯构型
-            auto sec = motion_types::make_shared<motion::fea::MotionBeamSectionCable>();
-            sec->SetArea(props.areaMm2);
-            sec->SetI(0.5 * (props.iyyMm4 + props.izzMm4));
-            sec->SetYoungModulus(props.youngModulusMPa * 1000.0);
-            sec->SetDensity(props.densityKgM3 * 1e-9);
-            sec->SetBeamRaleyghDamping(0.0);
-
-            std::vector<motion::MotionVector<>> x0Pos(nodeCount);
-            std::vector<motion::MotionVector<>> d0Dir(nodeCount);
-            if (stressFreeState == QLatin1String("Straight")) {
-                const double elemRest = restLenMm / static_cast<double>(elemCount);
-                for (int k = 0; k < nodeCount; ++k) {
-                    x0Pos[k] = pts.front() + tangents.front() * (elemRest * static_cast<double>(k));
-                    d0Dir[k] = tangents.front();
-                }
-            } else {
-                x0Pos[0] = pts[0];
-                d0Dir[0] = tangents[0];
-                for (int k = 1; k < nodeCount; ++k) {
-                    x0Pos[k] = x0Pos[k - 1] + (pts[k] - pts[k - 1]) * scaleLen;
-                    d0Dir[k] = tangents[k];
-                }
-            }
-
-            rt.ancfNodes.reserve(nodeCount);
-            for (int k = 0; k < nodeCount; ++k) {
-                auto node = motion_types::make_shared<motion::fea::MotionNodeFEAxyzD>(x0Pos[k], d0Dir[k]);
-                rt.mesh->AddNode(node);
-                rt.ancfNodes.push_back(node);
-            }
-            rt.ancfElems.reserve(elemCount);
-            for (int e = 0; e < elemCount; ++e) {
-                auto elem = motion_types::make_shared<motion::fea::MotionElementCableANCF>();
-                elem->SetNodes(rt.ancfNodes[e], rt.ancfNodes[e + 1]);
-                elem->SetSection(sec);
-                elem->SetAlphaDamp(0.0);
-                rt.mesh->AddElement(elem);
-                rt.ancfElems.push_back(elem);
-            }
-            system.Add(rt.mesh);
-
-            const double cNode = std::max(0.5, rayleighBeta * props.EA_N * 1000.0 / std::max(1.0, arcLengthMm));
-            pendingAncf.push_back({system.cables.flexibleCables.size(), pts, tangents, bodyI, bodyJ, endCondI, endCondJ, cNode});
+        rt.id=id;
+        rt.name=o.value("name").toString(QStringLiteral("柔性线缆_%1").arg(id));
+        rt.bendLimitMm=o.value("minimumBendRadius").toDouble(0.);
+        if (props.sectionMode=="DirectRigidity")
+            rt.inspectionDiameterMm=o.value("inspectionDiameter").toDouble();
+        const auto rows=o.value("waypoints").toArray();
+        for (auto& binding:data.mounts) {
+            const int waypoint=binding.waypoint,node=binding.nodeIndex;
+            auto& body=binding.body;
+            if (waypoint<0) body=node==0?bodyI:bodyJ;
+            else body=resolveCableBody(system,rows.at(waypoint).toObject().value("bodyId").toInt(-1),
+                                       bodyOverrides,QStringLiteral("fc_%1_wp_%2").arg(id).arg(waypoint));
+            if (!body)
+                failCable(QStringLiteral("柔性线缆 %1 的%2安装体不存在。")
+                    .arg(id).arg(waypoint < 0 ? (node == 0 ? QStringLiteral("首端") : QStringLiteral("尾端"))
+                                               : QStringLiteral("路径点 %1 ").arg(waypoint + 1)));
         }
-
-        // 可选节点包络球接触防穿透
-        if (o.value("contactEnabled").toBool(false) && !rt.useAncf) {
-            const double cRad = std::max(0.2, o.value("contactRadius").toDouble(props.visualRadiusMm));
-            const double cKn = std::max(1.0, o.value("contactStiffness").toDouble(500.0)) * 1000.0;
-            const double cGn = std::max(0.0, o.value("contactDamping").toDouble(1.0)) * 1000.0;
+        // 自由节点球与指定刚体表面接触。
+        if (o.value("contactEnabled").toBool(false)) {
+            const double cRad = o.value("contactRadius").toDouble(props.visualRadiusMm);
+            const auto method=o.value("contactMethod");
+            if (!method.isUndefined() && method!="Node" && method!="Distributed")
+                failCable(QStringLiteral("柔性线缆 %1 的接触方式无效。").arg(id));
+            const bool distributed=method=="Distributed";
+            const double spacing=distributed?o.value("contactMaxSpacing").toDouble(-1.):0.;
+            if (distributed && !(spacing>0. && std::isfinite(spacing)))
+                failCable(QStringLiteral("柔性线缆 %1 的分布接触间距须为正数。").arg(id));
+            // 节点法按单点给定，分布法按初始弦长给定。积分权重和双端切线由引擎组装。
+            const double cKn=(distributed?o.value("contactLineStiffness").toDouble(-1.):
+                              o.value("contactStiffness").toDouble(500.0))*1000.;
+            const double depth = o.value("contactDampingDepth").toDouble(.1);
+            if (cRad <= 0. || cKn <= 0. || depth <= 0.)
+                failCable(QStringLiteral("柔性线缆 %1 的接触半径、刚度和阻尼过渡深度须大于零。").arg(id));
+            const double cGn=(distributed?o.value("contactLineDamping").toDouble(-1.):
+                              o.value("contactDamping").toDouble(1.0))*1000.;
+            if (!std::isfinite(cKn) || !std::isfinite(cGn) || cGn<0.)
+                failCable(QStringLiteral("柔性线缆 %1 的接触参数无效，请检查刚度和阻尼。").arg(id));
             const double cMu = std::max(0.0, o.value("contactFriction").toDouble(0.2));
 
-            auto mat = motion_types::make_shared<motion::MotionMaterialSurfaceSMC>();
-            mat->SetKn(static_cast<float>(cKn));
-            mat->SetKt(static_cast<float>(0.25 * cKn));
-            mat->SetGn(static_cast<float>(cGn));
-            mat->SetGt(static_cast<float>(cGn));
-            mat->SetSfriction(static_cast<float>(cMu));
-            mat->SetKfriction(static_cast<float>(cMu));
-
-            auto cloud = motion_types::make_shared<motion::fea::MotionContactSurfaceNodeCloud>(mat, rt.mesh.get());
-            std::set<const motion::MotionBody*> excluded;
-            for (const auto& b : rt.bindings)
-                if (b.body) excluded.insert(b.body.get());
-            const auto targetBodies = collectCableContactTargets(system, input, o, excluded);
-
-            for (int k = 1; k + 1 < nodeCount; ++k) {
-                if (constrainedNodeIndices.count(k))
-                    continue;
-                cloud->AddNode(rt.eulerNodes[k], cRad);
-                auto proxy = cloud->GetNodeRot(cloud->GetNnodesRot() - 1);
-                if (proxy && proxy->GetCollisionModel()) {
-                    proxy->GetCollisionModel()->SetFamily(14);
-                    proxy->GetCollisionModel()->SetFamilyMaskNoCollisionWithFamily(14);
-                    if (system.GetContactContainer() && !targetBodies.empty()) {
-                        for (auto* tb : targetBodies)
-                            system.GetContactContainer()->AddAllowedContactPair(proxy.get(), tb, mat);
+            const double speed=o.value("contactTransitionSpeed").toDouble(1.);
+            if (!(speed>0.)) failCable(QStringLiteral("柔性线缆 %1 的摩擦过渡速度须大于零。").arg(id));
+            data.contact=std::make_shared<NativeCableContactSet>();
+            data.contact->params={cRad,cKn,cGn,depth,cMu,speed,spacing};
+            collectCableContactTargets(*data.contact,surfaces,system,input,o);
+        }
+        try {
+            if (cableStartsInEquilibrium(o)) {
+                auto start=motion::fea::installCableAtEquilibrium(system,data,nullptr,motion::fea::DefaultCableEquilibriumIterations,stopRequested);
+                if (!start.line) {
+                    const auto& eq=start.equilibrium;
+                    using Status=motion::fea::CableEquilibriumStatus;
+                    switch (eq.status) {
+                    case Status::Unrestrained: failCable("自重平衡至少需要一处固夹。");
+                    case Status::Unsupported: failCable("自重平衡仅支持关闭接触的共旋梁。");
+                    case Status::Cancelled: throw NativeStaticCancelled{};
+                    case Status::NotConverged:
+                        failCable(QStringLiteral("自重平衡未收敛，迭代 %1 次。请检查夹持、原长或路径。").arg(eq.iterations));
+                    default: failCable("自重平衡输入无效，请检查重力、材料和夹具。");
                     }
                 }
+                rt.line=std::move(start.line);
+                rt.installedLengthMm=start.installedLengthMm;
+                rt.equilibriumStart=std::make_shared<motion::fea::CableLineState>(std::move(start.equilibrium.state));
+            } else {
+                rt.line=motion::fea::MotionCableLine::Install(system,data);
             }
-            if (cloud->GetNnodesRot() > 0 && !targetBodies.empty()) {
-                rt.mesh->AddContactSurface(cloud);
-                rt.contactCloud = cloud;
-                system.SetStiffContact(true);
-            }
+            motion::fea::registerCableOutput(system,rt.line,std::to_string(id));
+        } catch (const std::exception& error) {
+            failCable(QStringLiteral("柔性线缆 %1，%2").arg(id).arg(QString::fromUtf8(error.what())));
         }
-
+        const auto rots=motion::fea::cableSectionFrames(pts,nullptr,data.frame);
         NativeCablePolylineSample initSample;
-        buildCablePreviewTubeMesh(pts, props.visualRadiusMm, std::vector<double>(nodeCount, 0.0), initSample, true);
+        buildCableSurfaceMesh(pts, props.visualRadiusMm, {}, initSample, true, &props, &rots);
         rt.referenceNodes = std::move(initSample.referenceNodes);
         rt.surfaceTriangles = std::move(initSample.surfaceTriangles);
         system.cables.flexibleCables.push_back(std::move(rt));
     }
-
-    if (!pendingAncf.empty()) {
-        struct AncfNodeDamperLoad final : public motion::MotionLoadCustomMultiple {
-            double dampC = 1.0;
-            int nNodes = 0;
-            AncfNodeDamperLoad(std::vector<std::shared_ptr<motion::MotionLoadable>>& lds, double c)
-                : motion::MotionLoadCustomMultiple(lds), dampC(c), nNodes(static_cast<int>(lds.size())) {}
-            motion::MotionObj* Clone() const override { return new AncfNodeDamperLoad(*this); }
-            bool IsStiff() override { return true; }
-            void LoadIntLoadResidual_Mv(motion::MotionVectorDynamic<>&,
-                                        const motion::MotionVectorDynamic<>&,
-                                        double) override {}
-            void ComputeQ(motion::MotionState*, motion::MotionStateDelta* state_w) override
-            {
-                const int nw = LoadGet_ndof_w();
-                if (load_Q.size() != nw)
-                    load_Q.setZero(nw);
-                else
-                    load_Q.setZero();
-                if (!state_w || nw < 6 * nNodes || state_w->size() < 6 * nNodes)
-                    return;
-                for (int k = 1; k + 1 < nNodes; ++k) {
-                    const int off = k * 6;
-                    const double dvx = state_w->coeff(off + 0) - 0.5 * (state_w->coeff((k - 1) * 6 + 0) + state_w->coeff((k + 1) * 6 + 0));
-                    const double dvy = state_w->coeff(off + 1) - 0.5 * (state_w->coeff((k - 1) * 6 + 1) + state_w->coeff((k + 1) * 6 + 1));
-                    const double dvz = state_w->coeff(off + 2) - 0.5 * (state_w->coeff((k - 1) * 6 + 2) + state_w->coeff((k + 1) * 6 + 2));
-                    load_Q(off + 0) = -dampC * dvx;
-                    load_Q(off + 1) = -dampC * dvy;
-                    load_Q(off + 2) = -dampC * dvz;
-                }
-            }
-        };
-
-        system.runSetupInitial();
-        for (const auto& item : pendingAncf) {
-            auto& rt = system.cables.flexibleCables[item.cableIndex];
-            const int nodeCount = static_cast<int>(rt.ancfNodes.size());
-            for (int k = 0; k < nodeCount; ++k) {
-                rt.ancfNodes[k]->SetPos(item.pts[k]);
-                rt.ancfNodes[k]->SetD(item.tangents[k]);
-            }
-            // 在 SetupInitial 确定 MotionNodeFEAxyzD 节点自由度(m_dof_actual=6)后再挂接外挂阻尼，避免 load_Q 尺寸为零
-            std::vector<std::shared_ptr<motion::MotionLoadable>> ancfLoadables;
-            ancfLoadables.reserve(nodeCount);
-            for (const auto& nd : rt.ancfNodes)
-                ancfLoadables.push_back(nd);
-            auto damperContainer = std::make_shared<motion::MotionLoadContainer>();
-            damperContainer->Add(std::make_shared<AncfNodeDamperLoad>(ancfLoadables, item.cNode));
-            system.Add(damperContainer);
-
-            auto linkPI = std::make_shared<motion::fea::MotionLinkPointFrame>();
-            linkPI->Initialize(rt.ancfNodes.front(), item.bodyI);
-            system.AddLink(linkPI);
-            if (item.endCondI == QLatin1String("Clamped")) {
-                auto linkDI = std::make_shared<motion::fea::MotionLinkDirFrame>();
-                linkDI->Initialize(rt.ancfNodes.front(), item.bodyI);
-                system.AddLink(linkDI);
-            }
-            if (item.endCondJ != QLatin1String("Free") && item.bodyJ) {
-                auto linkPJ = std::make_shared<motion::fea::MotionLinkPointFrame>();
-                linkPJ->Initialize(rt.ancfNodes.back(), item.bodyJ);
-                system.AddLink(linkPJ);
-                if (item.endCondJ == QLatin1String("Clamped")) {
-                    auto linkDJ = std::make_shared<motion::fea::MotionLinkDirFrame>();
-                    linkDJ->Initialize(rt.ancfNodes.back(), item.bodyJ);
-                    system.AddLink(linkDJ);
-                }
-            }
-        }
+    try {
+        Harness::install(system,system.cables.flexibleCables,harnessLines,[&](int id,const QString& key) {
+            return resolveCableBody(system,id,bodyOverrides,key);
+        });
+    } catch (const std::exception& error) {
+        failCable(QString::fromUtf8(error.what()));
     }
 
     for (const auto& val : input.document.collection("pulleyCables")) {
@@ -1586,6 +1553,7 @@ void buildNativeCables(NativeMotionSystem& system,
                                          motion::MotionVector<>(0, 0, 1));
             ref.radiusMm = std::max(0.0, po.value("radius").toDouble(10.0));
             ref.wrapSide = po.value("wrapSide").toInt(1) >= 0 ? 1 : -1;
+            ref.keepWrap = po.value("keepWrap").toBool(false);
             ref.frictionCoeff = std::max(0.0, po.value("frictionCoeff").toDouble(0.0));
             wheels.push_back(std::move(ref));
         }
@@ -1604,6 +1572,7 @@ void buildNativeCables(NativeMotionSystem& system,
         for (auto& w : wheels)
             w.slot = load->registerBodySlot(w.body);
         load->pulleys = std::move(wheels);
+        load->cableId = id;
         load->capstanFriction = (o.value("tensionMode").toString("EqualTension") == QLatin1String("CapstanFriction"));
         load->stiffnessMNmm = std::max(1e-3, o.value("stiffness").toDouble(500.0)) * 1000.0;
         load->dampingMNsMm = std::max(0.0, o.value("damping").toDouble(1.0)) * 1000.0;
@@ -1611,7 +1580,12 @@ void buildNativeCables(NativeMotionSystem& system,
 
         std::vector<motion::MotionVector<>> initPoly;
         double initTotalLen = 0.0;
-        buildPulleyPreviewPolyline(o, initPoly, &initTotalLen);
+        const auto initial=initialPulleyPath(o,&initPoly);
+        if (!initial.error.isEmpty())
+            failCable(QStringLiteral("滑轮拉索 %1，%2").arg(id).arg(initial.error));
+        initTotalLen=initial.totalLengthMm;
+        load->lastWrapRad=initial.wrapAngleRad;
+        load->lastLifted=initial.lifted;
 
         if (o.value("preloadMode").toString("PreloadForce") == QLatin1String("FreeLength")) {
             load->freeLengthMm = std::max(1e-3, o.value("freeLength").toDouble(initTotalLen));
@@ -1624,6 +1598,14 @@ void buildNativeCables(NativeMotionSystem& system,
                 failCable(QStringLiteral("滑轮拉索 %1 初始预张力 %2 N 过大，导致无应力自由长非正。").arg(id).arg(preloadN));
         }
 
+        const auto curveIssue=o.value("winchPayoutEnabled").toBool(true)
+            ? load->winch.configure(o) : QString{};
+        if (!curveIssue.isEmpty())
+            failCable(QStringLiteral("滑轮拉索 %1，%2").arg(id).arg(curveIssue));
+        if (load->freeLengthMm+load->winch.minimumPayout()<=1.e-3)
+            failCable(QStringLiteral("滑轮拉索 %1 的最大收绳量达到初始自由长度 %2 mm。请减少收绳量。")
+                        .arg(id).arg(load->freeLengthMm,0,'g',10));
+
         auto container = std::make_shared<motion::MotionLoadContainer>();
         container->Add(load);
         system.Add(container);
@@ -1631,8 +1613,9 @@ void buildNativeCables(NativeMotionSystem& system,
         NativePulleyCableRuntime rt;
         rt.id = id;
         rt.name = o.value("name").toString(QStringLiteral("滑轮拉索_%1").arg(id));
-        rt.radiusMm = 0.5 * std::max(0.4, o.value("visualDiameter").toDouble(4.0));
-        rt.areaMm2 = std::max(0.1, kPi * rt.radiusMm * rt.radiusMm);
+        rt.radiusMm = 0.5 * o.value("visualDiameter").toDouble(4.0);
+        // 绳芯和股间空隙不能计入承载面积。外观直径只参与绘图。
+        rt.areaMm2 = o.value("stressArea").toDouble();
 
         NativeCablePolylineSample initTube;
         buildCablePreviewTubeMesh(initPoly, rt.radiusMm, std::vector<double>(initPoly.size(), 0.0), initTube, true);
@@ -1645,151 +1628,73 @@ void buildNativeCables(NativeMotionSystem& system,
     system.hasNativeFlexibleCables = hasFlexCable;
 }
 
+static NativeCableSectionProps computeSectionForSurface(const motion::fea::CableSection& section)
+{
+    NativeCableSectionProps props;
+    static_cast<motion::fea::CableSection&>(props)=section;
+    if (section.kind==motion::fea::CableSectionKind::Rectangular) props.sectionMode=QStringLiteral("Rectangular");
+    if (section.kind==motion::fea::CableSectionKind::DirectRigidity) props.sectionMode=QStringLiteral("DirectRigidity");
+    return props;
+}
+
 void sampleNativeCables(NativeMotionSystem& system, double time)
 {
     for (auto& rt : system.cables.flexibleCables) {
-        if (!rt.history.empty() && rt.history.back().time >= time)
+        if (!rt.history.empty() && rt.history.back().timeS >= time)
             continue;
         NativeFlexibleCableFrameRecord rec;
-        rec.time = time;
-        rec.minTensionN = std::numeric_limits<double>::infinity();
-
-        std::vector<motion::MotionVector<>> nodePts;
-        std::vector<double> nodeStress;
-
-        if (!rt.useAncf) {
-            const int nNodes = static_cast<int>(rt.eulerNodes.size());
-            const int nElems = static_cast<int>(rt.eulerElems.size());
-            nodePts.reserve(nNodes);
-            for (const auto& nd : rt.eulerNodes)
-                nodePts.push_back(nd->Frame().GetPos());
-            nodeStress.assign(nNodes, 0.0);
-            std::vector<int> counts(nNodes, 0);
-
-            const double wb = std::max(1e-6, 0.5 * (rt.props.iyyMm4 + rt.props.izzMm4) / std::max(1e-3, rt.props.outerRadiusMm));
-            const double wt = std::max(1e-6, rt.props.jMm4 / std::max(1e-3, rt.props.outerRadiusMm));
-
-            for (int e = 0; e < nElems; ++e) {
-                motion::MotionVector<> Fforce, Mtorque;
-                rt.eulerElems[e]->EvaluateSectionForceTorque(0.0, Fforce, Mtorque);
-                const double tN = Fforce.x() * 0.001;
-                const double mbNmm = std::hypot(Mtorque.y(), Mtorque.z()) * 0.001;
-                const double mtNmm = std::abs(Mtorque.x()) * 0.001;
-                const double sigAxial = std::abs(tN) / std::max(1e-6, rt.props.areaMm2);
-                const double sigBend = mbNmm / wb;
-                const double tauTor = mtNmm / wt;
-                const double vmMPa = std::sqrt((sigAxial + sigBend) * (sigAxial + sigBend) + 3.0 * tauTor * tauTor);
-
-                if (e == 0) rec.endTensionIN = tN;
-                if (e == nElems - 1) rec.endTensionJN = tN;
-                rec.maxTensionN = std::max(rec.maxTensionN, tN);
-                rec.minTensionN = std::min(rec.minTensionN, tN);
-                rec.maxBendingMomentNmm = std::max(rec.maxBendingMomentNmm, mbNmm);
-                rec.maxEquivalentStressMPa = std::max(rec.maxEquivalentStressMPa, vmMPa);
-
-                nodeStress[e] += vmMPa;
-                nodeStress[e + 1] += vmMPa;
-                counts[e]++;
-                counts[e + 1]++;
-            }
-            for (int k = 0; k < nNodes; ++k)
-                if (counts[k] > 0) nodeStress[k] /= static_cast<double>(counts[k]);
-
-            if (!rt.bindings.empty() && rt.bindings.front().mateLink) {
-                rec.clampForceIN = extractMateForceWorldN(rt.bindings.front().mateLink);
-                rec.clampTorqueINmm = extractMateTorqueWorldNmm(rt.bindings.front().mateLink);
-            }
-            if (rt.bindings.size() >= 2 && rt.bindings[1].nodeIndex == nNodes - 1 && rt.bindings[1].mateLink) {
-                rec.clampForceJN = extractMateForceWorldN(rt.bindings[1].mateLink);
-                rec.clampTorqueJNmm = extractMateTorqueWorldNmm(rt.bindings[1].mateLink);
-            }
-        } else {
-            const int nNodes = static_cast<int>(rt.ancfNodes.size());
-            const int nElems = static_cast<int>(rt.ancfElems.size());
-            nodePts.reserve(nNodes);
-            for (const auto& nd : rt.ancfNodes)
-                nodePts.push_back(nd->GetPos());
-            nodeStress.assign(nNodes, 0.0);
-            std::vector<int> counts(nNodes, 0);
-
-            const double wb = std::max(1e-6, 0.5 * (rt.props.iyyMm4 + rt.props.izzMm4) / std::max(1e-3, rt.props.outerRadiusMm));
-            for (int e = 0; e < nElems; ++e) {
-                motion::MotionVector<> strainV(0, 0, 0);
-                rt.ancfElems[e]->EvaluateSectionStrain(0.0, strainV);
-                const double epsAxial = 0.5 * strainV.x();
-                const double kappa = std::abs(strainV.y());
-                const double tN = rt.props.EA_N * epsAxial;
-                const double mbNmm = 0.5 * (rt.props.EIy_Nmm2 + rt.props.EIz_Nmm2) * kappa;
-                const double sigAxial = std::abs(tN) / std::max(1e-6, rt.props.areaMm2);
-                const double vmMPa = sigAxial + mbNmm / wb;
-
-                if (e == 0) rec.endTensionIN = tN;
-                if (e == nElems - 1) rec.endTensionJN = tN;
-                rec.maxTensionN = std::max(rec.maxTensionN, tN);
-                rec.minTensionN = std::min(rec.minTensionN, tN);
-                rec.maxBendingMomentNmm = std::max(rec.maxBendingMomentNmm, mbNmm);
-                rec.maxEquivalentStressMPa = std::max(rec.maxEquivalentStressMPa, vmMPa);
-
-                nodeStress[e] += vmMPa;
-                nodeStress[e + 1] += vmMPa;
-                counts[e]++;
-                counts[e + 1]++;
-            }
-            for (int k = 0; k < nNodes; ++k)
-                if (counts[k] > 0) nodeStress[k] /= static_cast<double>(counts[k]);
+        motion::fea::CableLineState state;
+        try {
+            static_cast<motion::fea::CableLineOutput&>(rec)=rt.line->Sample(time,&state);
+            if (rt.harness) rec.harness=rt.harness->sample();
+        } catch (const std::exception& error) {
+            failCable(QStringLiteral("柔性线缆 %1，%2").arg(rt.id).arg(QString::fromUtf8(error.what())));
         }
-
-        if (!std::isfinite(rec.minTensionN))
-            rec.minTensionN = 0.0;
-
+        const auto props=computeSectionForSurface(rt.line->Section());
         NativeCablePolylineSample tube;
-        buildCablePreviewTubeMesh(nodePts, rt.props.visualRadiusMm, nodeStress, tube, false);
-        rec.vertexPositions = std::move(tube.vertexPositions);
-        rec.vertexStressMPa = std::move(tube.vertexStressMPa);
+        buildCableSurfaceMesh(state.positionsMm,props.visualRadiusMm,state.nodeStressMPa,tube,false,&props,&state.rotations);
+        rec.vertexPositions=std::move(tube.vertexPositions);
+        if (rec.hasStress) rec.vertexStressMPa=std::move(tube.vertexStressMPa);
         rt.history.push_back(std::move(rec));
     }
 
     for (auto& rt : system.cables.pulleyCables) {
-        if (!rt.history.empty() && rt.history.back().time >= time)
+        if (!rt.history.empty() && rt.history.back().timeS >= time)
             continue;
         if (!rt.load)
             continue;
-        rt.load->evaluateState(nullptr, nullptr, true, rt.areaMm2);
+        rt.load->evaluateState(nullptr, nullptr, true, rt.areaMm2,time);
 
         NativePulleyCableFrameRecord rec;
-        rec.time = time;
+        rec.timeS = time;
         rec.maxTensionN = rt.load->lastMaxTensionN;
         rec.minTensionN = rt.load->lastMinTensionN;
         rec.totalLengthMm = rt.load->lastTotalLengthMm;
         rec.extensionMm = rt.load->lastExtensionMm;
+        rec.mountPointsMm = rt.load->lastMountPointsMm;
         rec.anchorForceIN = rt.load->lastAnchorForceIN;
         rec.anchorForceJN = rt.load->lastAnchorForceJN;
         rec.pulleyReactionsN = rt.load->lastPulleyReactionsN;
 
         NativeCablePolylineSample tube;
-        const int targetRings = (rt.referenceNodes.size() >= 6)
-            ? static_cast<int>((rt.referenceNodes.size() / 3 - 2) / 8)
-            : 0;
-        std::vector<double> ringStress(targetRings, rt.load->lastMaxTensionN / std::max(0.1, rt.areaMm2));
-        if (targetRings >= 2 && !rt.load->lastCenterlinePoints.empty()) {
-            const auto& pts = rt.load->lastCenterlinePoints;
-            const auto& sts = rt.load->lastPointStressMPa;
-            const int nSrc = static_cast<int>(pts.size());
-            std::vector<motion::MotionVector<>> ringPts(targetRings);
-            for (int r = 0; r < targetRings; ++r) {
-                const double f = static_cast<double>(r) / static_cast<double>(targetRings - 1);
-                const double pos = f * static_cast<double>(nSrc - 1);
-                const int i0 = std::clamp(static_cast<int>(std::floor(pos)), 0, nSrc - 1);
-                const int i1 = std::min(nSrc - 1, i0 + 1);
-                const double a = pos - static_cast<double>(i0);
-                ringPts[r] = pts[i0] * (1.0 - a) + pts[i1] * a;
-                if (i0 < static_cast<int>(sts.size()) && i1 < static_cast<int>(sts.size()))
-                    ringStress[r] = sts[i0] * (1.0 - a) + sts[i1] * a;
-            }
-            buildCablePreviewTubeMesh(ringPts, rt.radiusMm, ringStress, tube, false);
-        }
+        rec.spanTensionN = rt.load->lastSpanTensionN;
+        rec.slipMmS = rt.load->lastSlipMmS;
+        rec.wrapRad = rt.load->lastWrapRad;
+        rec.lifted = rt.load->lastLifted;
+        rec.pulleyMomentsNmm = rt.load->lastPulleyMomentsNmm;
+        rec.entryRad = rt.load->lastEntryRad;
+        rec.exitRad = rt.load->lastExitRad;
+        rec.lengthRateMmS=rt.load->lastLengthRateMmS;
+        rec.elasticEnergyJ=rt.load->lastElasticEnergyJ;
+        rec.dampingLossW=rt.load->lastDampingLossW;
+        rec.payoutMm=rt.load->lastPayout.payoutMm;
+        rec.payoutRateMmS=rt.load->lastPayout.speedMmS;
+        rec.winchPowerW=rt.load->lastWinchPowerW;
+        buildCablePreviewTubeMesh(rt.load->lastCenterlinePoints, rt.radiusMm,
+                                  rt.load->lastPointStressMPa, tube, false);
         rec.vertexPositions = std::move(tube.vertexPositions);
-        rec.vertexStressMPa = std::move(tube.vertexStressMPa);
+        if (rt.areaMm2>0.)
+            rec.vertexStressMPa = std::move(tube.vertexStressMPa);
         rt.history.push_back(std::move(rec));
     }
 }
@@ -1816,8 +1721,13 @@ void restoreNativeCableFrameCounts(NativeMotionSystem& system, const std::vector
     }
     for (auto& rt : system.cables.pulleyCables) {
         if (idx >= counts.size()) return;
-        if (rt.history.size() > counts[idx])
+        if (rt.history.size() > counts[idx]) {
             rt.history.resize(counts[idx]);
+            if (rt.load) {
+                rt.load->lastWrapRad=rt.history.empty()?std::vector<double>{}:rt.history.back().wrapRad;
+                rt.load->lastLifted=rt.history.empty()?std::vector<bool>{}:rt.history.back().lifted;
+            }
+        }
         ++idx;
     }
 }
@@ -1829,11 +1739,19 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
         return;
 
     auto matchFrameIndex = [&](const auto& history, double t) -> std::size_t {
-        if (history.empty()) return 0;
-        auto it = std::lower_bound(history.begin(), history.end(), t - 1e-9,
-                                   [](const auto& lhs, double time) { return lhs.time < time; });
-        if (it == history.end()) return history.size() - 1;
+        auto it = std::lower_bound(history.begin(), history.end(), t,
+            [](const auto& lhs, double time) { return lhs.timeS < time; });
+        if (it!=history.begin() && (it==history.end() || t-(it-1)->timeS<it->timeS-t)) --it;
+        if (it==history.end() || !std::isfinite(it->timeS) || std::abs(it->timeS-t)>1.e-9*std::max(1.,std::abs(t)))
+            failCable(QStringLiteral("线缆载荷与运动结果在 %1 s 未同步，请核对求解步长。").arg(t,0,'g',12));
         return static_cast<std::size_t>(std::distance(history.begin(), it));
+    };
+    // 载荷和对应的力矩基准点一同归档。输出只读通道，避免打开旧结果时借用当前几何。
+    auto appendMounts=[](std::vector<ResultChannel>& channels,const auto& points) {
+        if (channels.size()!=points.size())
+            failCable(QStringLiteral("线缆安装点与夹具或轮心的数量不一致。"));
+        for (std::size_t i=0;i<channels.size();++i)
+            channels[i].values.insert(channels[i].values.end(),points[i].begin(),points[i].end());
     };
 
     for (const auto& rt : system.cables.flexibleCables) {
@@ -1849,7 +1767,58 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
         ResultChannel chForceJ{QStringLiteral("flexibleCables"), rt.id, QStringLiteral("ClampForceJ"), QStringLiteral("N"), 3, {}};
         ResultChannel chTorqueJ{QStringLiteral("flexibleCables"), rt.id, QStringLiteral("ClampTorqueJ"), QStringLiteral("N·mm"), 3, {}};
 
+        auto scalar=[&](const QString& key,const QString& unit) {
+            return ResultChannel{QStringLiteral("flexibleCables"),rt.id,key,unit,1,{}};
+        };
+        ResultChannel reaction{QStringLiteral("flexibleCables"), rt.id, QStringLiteral("CableContactForce"), QStringLiteral("N"), 3, {}};
+        auto torsion = scalar("MaxTorsionalMoment", "N·mm");
+        auto normal = scalar("CableContactNormal", "N");
+        auto tangent = scalar("CableContactFriction", "N");
+        auto depth = scalar("CableContactDepth", "mm");
+        auto totalDepth = scalar("CableTotalDepth", "mm");
+        auto contactLoss = scalar("CableContactLoss", "W");
+        auto contactCount = scalar("CableContactCount", "1");
+        auto length = scalar("CenterlineLength","mm");
+        // 保留求解时的尺寸。分段按安装点的材料位置识别，改线或调参后仍可复核本次结果。
+        const auto sizeChannel=[&](const QString& key,double mm) {
+            auto d=scalar(key,QStringLiteral("mm"));
+            d.values.assign(nFrames,mm);
+            result.channels.push_back(std::move(d));
+        };
+        sizeChannel("ReferenceLength",rt.line->RestLengthMm());
+        if (rt.equilibriumStart) sizeChannel("InstalledLength",rt.installedLengthMm);
+        for (const auto& b:rt.line->Mounts()) if (b.waypoint>=0)
+            sizeChannel(QString("MaterialStation_%1").arg(b.waypoint+1),b.materialStationMm);
+        if (rt.line->Section().kind==motion::fea::CableSectionKind::DirectRigidity) {
+            sizeChannel("VisualDiameter",2.*rt.line->Section().visualRadiusMm);
+            if (rt.inspectionDiameterMm>0.)
+                sizeChannel("InspectionDiameter",rt.inspectionDiameterMm);
+        } else if (rt.line->Section().kind==motion::fea::CableSectionKind::Rectangular) {
+            sizeChannel("SectionDiagonal",std::hypot(rt.line->Section().widthYMm,rt.line->Section().thicknessZMm));
+        } else {
+            sizeChannel("OuterDiameter",2.*rt.line->Section().outerRadiusMm);
+        }
+        auto curvature = scalar("PeakCurvature","1/mm");
+        auto radius = scalar("MinBendRadius","mm");
+        auto station = scalar("BendStation","mm");
+        auto limit = scalar("MinBendLimit","mm");
+        auto utilization = scalar("BendUtilization","%");
+        ResultChannel point{QStringLiteral("flexibleCables"),rt.id,QStringLiteral("BendPoint"),QStringLiteral("mm"),3,{}};
+        std::vector<ResultChannel> middle,mounts;
+        std::vector<const Harness::Frame*> harnessFrames;
+        if (rt.harness) harnessFrames.reserve(nFrames);
+        for (const auto& binding : rt.line->Mounts()) {
+            const auto label=binding.waypoint>=0?QStringLiteral("ClampPoint_%1").arg(binding.waypoint+1):
+                (binding.nodeIndex==0?QStringLiteral("ClampPointI"):QStringLiteral("ClampPointJ"));
+            mounts.push_back({QStringLiteral("flexibleCables"),rt.id,label,QStringLiteral("mm"),3,{}});
+            if (binding.waypoint < 0) continue;
+            const auto number = binding.waypoint + 1;
+            middle.push_back({QStringLiteral("flexibleCables"), rt.id, QStringLiteral("ClampForce_%1").arg(number), QStringLiteral("N"), 3, {}});
+            middle.push_back({QStringLiteral("flexibleCables"), rt.id, QStringLiteral("ClampTorque_%1").arg(number), QStringLiteral("N·mm"), 3, {}});
+        }
         RigidFlexResult meshRes;
+        CableField::Writer segments(rt.id,rt.history.front());
+        CableField::MaterialWriter material(rt.id,rt.history.front(),rt.line->Section());
         meshRes.flexId = 10000 + rt.id;
         meshRes.bodyId = -10000 - rt.id;
         meshRes.referenceNodes = rt.referenceNodes;
@@ -1858,29 +1827,90 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
 
         for (std::size_t fi = 0; fi < nFrames; ++fi) {
             const auto& r = rt.history[matchFrameIndex(rt.history, result.frames[fi].seconds)];
+            if (rt.harness) harnessFrames.push_back(r.harness.get());
             chMaxT.values.push_back(r.maxTensionN);
             chMinT.values.push_back(r.minTensionN);
             chMaxM.values.push_back(r.maxBendingMomentNmm);
-            chMaxS.values.push_back(r.maxEquivalentStressMPa);
+            segments.append(r);
+            material.append(r);
+            if (!rt.line->IsAncf()) torsion.values.push_back(r.maxTorsionalMomentNmm);
+            if (rt.line->Section().kind!=motion::fea::CableSectionKind::DirectRigidity)
+                chMaxS.values.push_back(r.maxEquivalentStressMPa);
             chEndTI.values.push_back(r.endTensionIN);
             chEndTJ.values.push_back(r.endTensionJN);
+            if (rt.line->HasContact()) {
+                const auto& c = r.contact;
+                reaction.values.insert(reaction.values.end(), c.resultantN.begin(), c.resultantN.end());
+                normal.values.push_back(c.normalN);
+                tangent.values.push_back(c.tangentialN);
+                depth.values.push_back(c.depthMm);
+                totalDepth.values.push_back(c.totalDepthMm);
+                contactLoss.values.push_back(c.lossW);
+                contactCount.values.push_back(c.count);
+            }
+            length.values.push_back(r.lengthMm);
+            curvature.values.push_back(r.maxCurvaturePerMm);
+            if (r.maxCurvaturePerMm>1.e-12)
+                radius.values.push_back(1.0/r.maxCurvaturePerMm);
+            station.values.push_back(r.criticalAbscissaMm);
+            point.values.insert(point.values.end(),r.criticalPointMm.begin(),r.criticalPointMm.end());
+            if (rt.bendLimitMm>0.0) {
+                limit.values.push_back(rt.bendLimitMm);
+                utilization.values.push_back(motion::fea::cableBendPercent(r.maxCurvaturePerMm,rt.bendLimitMm));
+            }
+
+            appendMounts(mounts,r.mountPointsMm);
             chForceI.values.insert(chForceI.values.end(), r.clampForceIN.begin(), r.clampForceIN.end());
             chTorqueI.values.insert(chTorqueI.values.end(), r.clampTorqueINmm.begin(), r.clampTorqueINmm.end());
             chForceJ.values.insert(chForceJ.values.end(), r.clampForceJN.begin(), r.clampForceJN.end());
             chTorqueJ.values.insert(chTorqueJ.values.end(), r.clampTorqueJNmm.begin(), r.clampTorqueJNmm.end());
+            for (std::size_t i=0; i<r.waypointForcesN.size(); ++i) {
+                const auto& f = r.waypointForcesN[i];
+                const auto& m = r.waypointTorquesNmm[i];
+                middle[i*2].values.insert(middle[i*2].values.end(), f.begin(), f.end());
+                middle[i*2+1].values.insert(middle[i*2+1].values.end(), m.begin(), m.end());
+            }
             meshRes.nodePositions.push_back(r.vertexPositions);
-            meshRes.modalCoordinates.push_back(r.vertexStressMPa);
+            if (!r.vertexStressMPa.empty()) meshRes.modalCoordinates.push_back(r.vertexStressMPa);
         }
         result.channels.push_back(std::move(chMaxT));
         result.channels.push_back(std::move(chMinT));
+        if (rt.harness) rt.harness->append(rt.id,harnessFrames,result.channels);
         result.channels.push_back(std::move(chMaxM));
-        result.channels.push_back(std::move(chMaxS));
+        if (!rt.line->IsAncf()) result.channels.push_back(std::move(torsion));
+        if (!chMaxS.values.empty()) result.channels.push_back(std::move(chMaxS));
         result.channels.push_back(std::move(chEndTI));
         result.channels.push_back(std::move(chEndTJ));
+        if (rt.line->HasContact()) {
+            result.channels.push_back(std::move(reaction));
+            result.channels.push_back(std::move(normal));
+            result.channels.push_back(std::move(tangent));
+            result.channels.push_back(std::move(depth));
+            result.channels.push_back(std::move(totalDepth));
+            result.channels.push_back(std::move(contactLoss));
+            result.channels.push_back(std::move(contactCount));
+        }
+        result.channels.push_back(std::move(length));
+        result.channels.push_back(std::move(curvature));
+        // 完全拉直时没有有限半径。包含这类帧的工况可用曲率曲线和逐帧检查表。
+        if (radius.values.size()==nFrames)
+            result.channels.push_back(std::move(radius));
+        result.channels.push_back(std::move(station));
+        result.channels.push_back(std::move(point));
+        if (rt.bendLimitMm>0.0) {
+            result.channels.push_back(std::move(limit));
+            result.channels.push_back(std::move(utilization));
+        }
+
         result.channels.push_back(std::move(chForceI));
         result.channels.push_back(std::move(chTorqueI));
         result.channels.push_back(std::move(chForceJ));
         result.channels.push_back(std::move(chTorqueJ));
+        for (auto& ch : mounts) result.channels.push_back(std::move(ch));
+        for (auto& ch : middle)
+            result.channels.push_back(std::move(ch));
+        segments.commit(result);
+        material.commit(result);
         if (!meshRes.surfaceTriangles.empty())
             result.flexBodies.push_back(std::move(meshRes));
     }
@@ -1894,11 +1924,39 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
         ResultChannel chAncI{QStringLiteral("pulleyCables"), rt.id, QStringLiteral("AnchorForceI"), QStringLiteral("N"), 3, {}};
         ResultChannel chAncJ{QStringLiteral("pulleyCables"), rt.id, QStringLiteral("AnchorForceJ"), QStringLiteral("N"), 3, {}};
 
+        ResultChannel nominal{"pulleyCables",rt.id,"MaxNominalStress","MPa",1,{}};
         const int nP = rt.load ? static_cast<int>(rt.load->pulleys.size()) : 0;
+        std::vector<ResultChannel> mounts;
+        for (int i=0;i<nP+2;++i) {
+            const auto label=i>=2?QStringLiteral("PulleyCenter_%1").arg(i-1):
+                (i==0?QStringLiteral("AnchorPointI"):QStringLiteral("AnchorPointJ"));
+            mounts.push_back({QStringLiteral("pulleyCables"),rt.id,label,QStringLiteral("mm"),3,{}});
+        }
         std::vector<ResultChannel> chPulleys;
-        chPulleys.reserve(nP);
+        chPulleys.reserve(8 * nP + 9);
         for (int pi = 0; pi < nP; ++pi)
             chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("PulleyReaction_%1").arg(pi + 1), QStringLiteral("N"), 3, {}});
+        for (int s = 0; s <= nP; ++s)
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("SpanTension_%1").arg(s + 1), QStringLiteral("N"), 1, {}});
+        for (int pi = 0; pi < nP; ++pi) {
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("WrapAngle_%1").arg(pi + 1), QStringLiteral("°"), 1, {}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("PulleySlip_%1").arg(pi + 1), QStringLiteral("mm/s"), 1, {}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("PulleyLoss_%1").arg(pi + 1), QStringLiteral("W"), 1, {}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("PulleyMoment_%1").arg(pi + 1), QStringLiteral("N·mm"), 3, {}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("PulleyEntry_%1").arg(pi + 1), QStringLiteral("°"), 1, {}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"), rt.id, QStringLiteral("PulleyExit_%1").arg(pi + 1), QStringLiteral("°"), 1, {}});
+        }
+        chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableLengthRate"),QStringLiteral("mm/s"),1,{}});
+        chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableElasticEnergy"),QStringLiteral("J"),1,{}});
+        chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableDampingLoss"),QStringLiteral("W"),1,{}});
+        chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableFreeLength"),QStringLiteral("mm"),1,{}});
+        chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CableExtensionRate"),QStringLiteral("mm/s"),1,{}});
+        const bool paysOut=!rt.load->winch.empty();
+        if (paysOut) {
+            chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CablePayout"),QStringLiteral("mm"),1,{}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("CablePayoutRate"),QStringLiteral("mm/s"),1,{}});
+            chPulleys.push_back({QStringLiteral("pulleyCables"),rt.id,QStringLiteral("WinchPower"),QStringLiteral("W"),1,{}});
+        }
 
         RigidFlexResult meshRes;
         meshRes.flexId = 20000 + rt.id;
@@ -1911,8 +1969,10 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
             const auto& r = rt.history[matchFrameIndex(rt.history, result.frames[fi].seconds)];
             chMaxT.values.push_back(r.maxTensionN);
             chMinT.values.push_back(r.minTensionN);
+            if (rt.areaMm2>0.) nominal.values.push_back(r.maxTensionN/rt.areaMm2);
             chLen.values.push_back(r.totalLengthMm);
             chExt.values.push_back(r.extensionMm);
+            appendMounts(mounts,r.mountPointsMm);
             chAncI.values.insert(chAncI.values.end(), r.anchorForceIN.begin(), r.anchorForceIN.end());
             chAncJ.values.insert(chAncJ.values.end(), r.anchorForceJN.begin(), r.anchorForceJN.end());
             for (int pi = 0; pi < nP; ++pi) {
@@ -1921,6 +1981,30 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
                     : std::array<double, 3>{0.0, 0.0, 0.0};
                 chPulleys[pi].values.insert(chPulleys[pi].values.end(), f.begin(), f.end());
             }
+            int dst = nP;
+            for (double tension : r.spanTensionN)
+                chPulleys[dst++].values.push_back(tension);
+            for (int pi = 0; pi < nP; ++pi) {
+                chPulleys[dst++].values.push_back(r.wrapRad[pi] * (180.0 / kPi));
+                chPulleys[dst++].values.push_back(r.slipMmS[pi]);
+                const double differenceN = r.spanTensionN[pi + 1] - r.spanTensionN[pi];
+                chPulleys[dst++].values.push_back(differenceN * r.slipMmS[pi] * 0.001);
+                auto& values = chPulleys[dst++].values;
+                const auto& m = r.pulleyMomentsNmm[pi];
+                values.insert(values.end(),m.begin(),m.end());
+                chPulleys[dst++].values.push_back(r.entryRad[pi]*(180.0/kPi));
+                chPulleys[dst++].values.push_back(r.exitRad[pi]*(180.0/kPi));
+            }
+            chPulleys[dst++].values.push_back(r.lengthRateMmS);
+            chPulleys[dst++].values.push_back(r.elasticEnergyJ);
+            chPulleys[dst++].values.push_back(r.dampingLossW);
+            chPulleys[dst++].values.push_back(rt.load->freeLengthMm+r.payoutMm);
+            chPulleys[dst++].values.push_back(r.lengthRateMmS-r.payoutRateMmS);
+            if (paysOut) {
+                chPulleys[dst++].values.push_back(r.payoutMm);
+                chPulleys[dst++].values.push_back(r.payoutRateMmS);
+                chPulleys[dst++].values.push_back(r.winchPowerW);
+            }
             if (!r.vertexPositions.empty())
                 meshRes.nodePositions.push_back(r.vertexPositions);
             if (!r.vertexStressMPa.empty())
@@ -1928,57 +2012,23 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
         }
         result.channels.push_back(std::move(chMaxT));
         result.channels.push_back(std::move(chMinT));
+        if (!nominal.values.empty()) result.channels.push_back(std::move(nominal));
         result.channels.push_back(std::move(chLen));
         result.channels.push_back(std::move(chExt));
         result.channels.push_back(std::move(chAncI));
         result.channels.push_back(std::move(chAncJ));
+        for (auto& ch : mounts) result.channels.push_back(std::move(ch));
         for (auto& cp : chPulleys)
             result.channels.push_back(std::move(cp));
         if (!meshRes.surfaceTriangles.empty() && meshRes.nodePositions.size() == nFrames)
             result.flexBodies.push_back(std::move(meshRes));
     }
 
-    if (system.sourceInput) {
-        auto resolveEndpoint = [&](const QJsonObject& tc, bool isEndI, int& outBodyId, motion::MotionVector<>& outPt0) {
-            const QString mKey = isEndI ? QStringLiteral("markerIId") : QStringLiteral("markerJId");
-            if (tc.contains(mKey)) {
-                const int mid = tc.value(mKey).toInt(-1);
-                const auto mo = system.sourceInput->document.entity(QStringLiteral("markers"), mid);
-                if (!mo.isEmpty()) {
-                    outBodyId = mo.value(QStringLiteral("bodyId")).toInt(-1);
-                    outPt0 = jsonVec(mo.value(QStringLiteral("position")), motion::MotionVector<>(0, 0, 0));
-                    return;
-                }
-            }
-            outBodyId = tc.value(isEndI ? QStringLiteral("bodyIId") : QStringLiteral("bodyJId")).toInt(-1);
-            outPt0 = jsonVec(tc.value(isEndI ? QStringLiteral("localI") : QStringLiteral("localJ")), motion::MotionVector<>(0, 0, 0));
+    if (system.sourceInput && nFrames>0) {
+        // 与力元共用已接受帧的作用点，包括标记引用、装配变换和柔性接口偏移。
+        const auto samplePoint=[](const ResultChannel& c,std::size_t i) {
+            return motion::MotionVector<>(c.values[i*3],c.values[i*3+1],c.values[i*3+2]);
         };
-
-        auto findBodyState = [&](std::size_t fi, int bid) -> const BodyState* {
-            if (bid < 0 || fi >= result.frames.size())
-                return nullptr;
-            for (const auto& bs : result.frames[fi].bodies) {
-                if (bs.bodyId == bid)
-                    return &bs;
-            }
-            return nullptr;
-        };
-
-        auto evalBodyPoint = [&](int bid, const motion::MotionVector<>& pt0, std::size_t fi) -> motion::MotionVector<> {
-            if (bid < 0)
-                return pt0;
-            const BodyState* s0 = findBodyState(0, bid);
-            const BodyState* st = findBodyState(fi, bid);
-            if (!s0 || !st)
-                return pt0;
-            const motion::MotionVector<> p0(s0->positionMm[0], s0->positionMm[1], s0->positionMm[2]);
-            const motion::MotionVector<> pT(st->positionMm[0], st->positionMm[1], st->positionMm[2]);
-            const motion::MotionQuaternion<> q0(s0->rotation[0], s0->rotation[1], s0->rotation[2], s0->rotation[3]);
-            const motion::MotionQuaternion<> qT(st->rotation[0], st->rotation[1], st->rotation[2], st->rotation[3]);
-            const motion::MotionQuaternion<> dq = qT * q0.GetConjugate();
-            return pT + dq.Rotate(pt0 - p0);
-        };
-
         for (const auto& val : system.sourceInput->document.collection(QStringLiteral("tensionCables"))) {
             const auto tc = val.toObject();
             if (!tc.value(QStringLiteral("enabled")).toBool(true))
@@ -1987,25 +2037,21 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
             if (id < 0)
                 continue;
 
-            int bidI = -1, bidJ = -1;
-            motion::MotionVector<> pI0, pJ0;
-            resolveEndpoint(tc, true, bidI, pI0);
-            resolveEndpoint(tc, false, bidJ, pJ0);
-            if ((pJ0 - pI0).Length() <= 1e-4)
-                continue;
-
-            const ResultChannel* chMag = nullptr;
+            const ResultChannel *chMag=nullptr,*chI=nullptr,*chJ=nullptr;
             for (const auto& ch : result.channels) {
-                if (ch.sourceType == QLatin1String("tensionCables") && ch.sourceId == id
-                    && ch.variable == QLatin1String("Magnitude")) {
-                    chMag = &ch;
-                    break;
-                }
+                if (ch.sourceType!="tensionCables" || ch.sourceId!=id) continue;
+                if (ch.variable=="Magnitude") chMag=&ch;
+                if (ch.components!=3 || ch.values.size()!=nFrames*3) continue;
+                if (ch.variable=="PointI") chI=&ch;
+                if (ch.variable=="PointJ") chJ=&ch;
             }
-
-            const double visDiam = std::max(0.4, tc.value(QStringLiteral("visualDiameter")).toDouble(2.6));
-            const double radiusMm = 0.5 * visDiam;
-            const double areaMm2 = std::max(0.1, kPi * radiusMm * radiusMm);
+            if (!chI || !chJ) continue;
+            const auto pI0=samplePoint(*chI,0),pJ0=samplePoint(*chJ,0);
+            if ((pJ0-pI0).Length()<=1.e-8) continue;
+            const double radiusMm = 0.5 * tc.value(QStringLiteral("visualDiameter")).toDouble(2.6);
+            const double areaMm2 = tc.value("stressArea").toDouble();
+            const bool haveStress = areaMm2>0. && chMag && chMag->values.size()==nFrames;
+            ResultChannel nominal{"tensionCables",id,"MaxNominalStress","MPa",1,{}};
 
             NativeCablePolylineSample initTube;
             buildCablePreviewTubeMesh({pI0, pJ0}, radiusMm, {0.0, 0.0}, initTube, true);
@@ -2022,15 +2068,19 @@ void appendNativeCableResults(const NativeMotionSystem& system, RigidResult& res
             meshRes.modalCoordinates.reserve(nFrames);
 
             for (std::size_t fi = 0; fi < nFrames; ++fi) {
-                const motion::MotionVector<> pI = evalBodyPoint(bidI, pI0, fi);
-                const motion::MotionVector<> pJ = evalBodyPoint(bidJ, pJ0, fi);
+                const motion::MotionVector<> pI = samplePoint(*chI,fi);
+                const motion::MotionVector<> pJ = samplePoint(*chJ,fi);
                 const double forceN = (chMag && fi < chMag->values.size()) ? std::max(0.0, chMag->values[fi]) : 0.0;
-                const double stressMPa = forceN / areaMm2;
+                const double stressMPa = haveStress ? forceN / areaMm2 : 0.;
                 NativeCablePolylineSample frameTube;
                 buildCablePreviewTubeMesh({pI, pJ}, radiusMm, {stressMPa, stressMPa}, frameTube, false);
                 meshRes.nodePositions.push_back(std::move(frameTube.vertexPositions));
-                meshRes.modalCoordinates.push_back(std::move(frameTube.vertexStressMPa));
+                if (haveStress) {
+                    meshRes.modalCoordinates.push_back(std::move(frameTube.vertexStressMPa));
+                    nominal.values.push_back(stressMPa);
+                }
             }
+            if (haveStress) result.channels.push_back(std::move(nominal));
             if (meshRes.nodePositions.size() == nFrames)
                 result.flexBodies.push_back(std::move(meshRes));
         }

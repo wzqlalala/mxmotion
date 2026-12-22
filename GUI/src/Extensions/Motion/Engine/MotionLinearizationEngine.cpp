@@ -409,7 +409,7 @@ std::pair<double, double> evalEffortPidInstantaneous(const NativePidRuntime& rt,
             else
                 fb = std::hypot(sample[0], std::hypot(sample[1], sample[2]));
         }
-        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle")) {
+        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.sensor.value("variable")!="SwingAngle") {
             const int bodyA = rt.sensor.value("bodyAId").toInt(-1);
             const int bodyB = rt.sensor.value("bodyBId").toInt(-1);
             const auto axisDir = jsonVec3(rt.sensor.value("axisDirection"), motion::VECT_Z).GetNormalized();
@@ -1418,21 +1418,18 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
 
         std::map<int, std::shared_ptr<double>> ehaDeltaMap, emaDeltaMap, emDeltaMap, hcylDeltaMap, hmotDeltaMap, effortDeltaMap;
 
+        // 复用本次装配时已校验的函数，避免重解带单位表达式或重复注册历史测量。
         for (auto& kv : system.ehaActuators) {
             if (!kv.second || !kv.second->actuator) continue;
-            double c0 = 0.0;
-            auto baseFn = buildBaseFunction(kv.second->definition, "commandExpression", "commandTableX", "commandTableY",
-                                            QString::number(kv.second->definition.value("initialStroke").toDouble(0.0), 'g', 12), c0);
-            auto pertFn = std::make_shared<PerturbableFunction>(baseFn, c0);
+            if (!kv.second->command) fail(QStringLiteral("EHA 作动器 %1 缺少线性化基准指令。").arg(kv.first));
+            auto pertFn = std::make_shared<PerturbableFunction>(kv.second->command);
             ehaDeltaMap[kv.first] = pertFn->deltaHandle();
             kv.second->actuator->SetCommandFunction(pertFn);
         }
         for (auto& kv : system.emaActuators) {
             if (!kv.second || !kv.second->actuator) continue;
-            double c0 = 0.0;
-            auto baseFn = buildBaseFunction(kv.second->definition, "commandExpression", "commandTableX", "commandTableY",
-                                            QString::number(kv.second->definition.value("initialStroke").toDouble(0.0), 'g', 12), c0);
-            auto pertFn = std::make_shared<PerturbableFunction>(baseFn, c0);
+            if (!kv.second->command) fail(QStringLiteral("EMA 作动器 %1 缺少线性化基准指令。").arg(kv.first));
+            auto pertFn = std::make_shared<PerturbableFunction>(kv.second->command);
             emaDeltaMap[kv.first] = pertFn->deltaHandle();
             kv.second->actuator->SetCommandFunction(pertFn);
         }
@@ -2025,9 +2022,11 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
                         auto& b = *system.nativeBodies.at(bid);
                         const int off = static_cast<int>(b.GetOffset_w());
                         auto dir = jsonVec3(h.loadDef.value("direction"), motion::VECT_Z);
-                        const bool followBody = h.loadDef.value("directionFollowBody").toBool(false)
-                                             || (h.loadDef.value("frameMode").toInt(0) == 1)
-                                             || (h.loadDef.value("frameMode").toString() == QLatin1String("Body"));
+                        const bool followBody = h.loadDef.contains("directionMode")
+                            ? h.loadDef.value("directionMode").toString() == QLatin1String("BodyFixed")
+                            : h.loadDef.value("directionFollowBody").toBool(false)
+                                || (h.loadDef.value("frameMode").toInt(0) == 1)
+                                || (h.loadDef.value("frameMode").toString() == QLatin1String("Body"));
                         if (followBody)
                             dir = bodyDirToWorld(bid, dir);
                         if (dir.Length() > 1e-12)
@@ -2036,7 +2035,8 @@ bool MotionLinearizationEngine::compute(const NativeMotionInput& input,
                         if (lt == QLatin1String("Force")) {
                             const auto fWorld = dir * (dj * 1000.0);
                             const auto ptRef = jsonVec3(h.loadDef.value("actionPoint"), b.GetPos());
-                            const auto ptWorld = bodyPointToWorld(bid, ptRef);
+                            const auto ptWorld = h.loadDef.value("actionPointMode").toString()==QLatin1String("BodyFixed")
+                                ? bodyPointToWorld(bid, ptRef) : ptRef;
                             const auto mLoc = b.TransformDirectionParentToLocal(motion::Vcross(ptWorld - b.GetCoord().pos, fWorld));
                             extraGenForce.segment<3>(off) += fWorld.eigen();
                             extraGenForce.segment<3>(off + 3) += mLoc.eigen();

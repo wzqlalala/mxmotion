@@ -1,7 +1,10 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionPostSignalAnalyzer.h"
+#include "MotionSpectrum.h"
+#include "MotionComparison.h"
 #include "MotionReportBuilderDialog.h"
+#include "NativePhysicalInput.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
@@ -29,176 +32,16 @@ namespace MxMotionExt
 {
     namespace
     {
-        constexpr double kPi = 3.14159265358979323846;
-
-        double lerpSample(const QVector<double>& xs, const QVector<double>& ys, double x)
+        bool isTimeSeries(const QVector<double>& times, const QVector<double>& values)
         {
-            const int n = std::min(xs.size(), ys.size());
-            if (n <= 0)
-                return 0.0;
-            if (n == 1 || x <= xs.front())
-                return ys.front();
-            if (x >= xs[n - 1])
-                return ys[n - 1];
-
-            const auto it = std::lower_bound(xs.begin(), xs.begin() + n, x);
-            if (it == xs.begin())
-                return ys.front();
-            if (it == xs.begin() + n)
-                return ys[n - 1];
-            const int hi = static_cast<int>(it - xs.begin());
-            const int lo = hi - 1;
-            const double dt = xs[hi] - xs[lo];
-            if (std::abs(dt) <= 1e-15)
-                return ys[lo];
-            const double alpha = (x - xs[lo]) / dt;
-            return ys[lo] + alpha * (ys[hi] - ys[lo]);
+            if (times.size() != values.size()) return false;
+            for (int i = 0; i < times.size(); ++i) {
+                if (!std::isfinite(times[i]) || !std::isfinite(values[i])
+                    || (i > 0 && times[i] <= times[i - 1])) return false;
+            }
+            return true;
         }
 
-        // 原地基-2 Cooley-Tukey FFT（n 必须为 2 的整数次幂）
-        void fftRadix2(std::vector<std::complex<double>>& a, bool invert)
-        {
-            const std::size_t n = a.size();
-            if (n <= 1)
-                return;
-
-            for (std::size_t i = 1, j = 0; i < n; ++i)
-            {
-                std::size_t bit = n >> 1;
-                for (; j & bit; bit >>= 1)
-                    j ^= bit;
-                j ^= bit;
-                if (i < j)
-                    std::swap(a[i], a[j]);
-            }
-
-            for (std::size_t len = 2; len <= n; len <<= 1)
-            {
-                const double ang = 2.0 * kPi / static_cast<double>(len) * (invert ? 1.0 : -1.0);
-                const std::complex<double> wlen(std::cos(ang), std::sin(ang));
-                for (std::size_t i = 0; i < n; i += len)
-                {
-                    std::complex<double> w(1.0, 0.0);
-                    const std::size_t half = len >> 1;
-                    for (std::size_t j = 0; j < half; ++j)
-                    {
-                        const std::complex<double> u = a[i + j];
-                        const std::complex<double> v = a[i + j + half] * w;
-                        a[i + j] = u + v;
-                        a[i + j + half] = u - v;
-                        w *= wlen;
-                    }
-                }
-            }
-
-            if (invert)
-            {
-                const double invN = 1.0 / static_cast<double>(n);
-                for (auto& x : a)
-                    x *= invN;
-            }
-        }
-
-        // Bluestein Chirp-Z 精确任意长度 O(N log N) DFT（消除非 2^k 点数零填充频率栅栏偏移）
-        std::vector<std::complex<double>> exactArbitraryFft(const std::vector<double>& realInput)
-        {
-            const std::size_t n = realInput.size();
-            if (n == 0)
-                return {};
-            if ((n & (n - 1)) == 0)
-            {
-                std::vector<std::complex<double>> buf(n);
-                for (std::size_t i = 0; i < n; ++i)
-                    buf[i] = std::complex<double>(realInput[i], 0.0);
-                fftRadix2(buf, false);
-                return buf;
-            }
-
-            std::size_t m = 1;
-            while (m < 2 * n - 1)
-                m <<= 1;
-
-            std::vector<std::complex<double>> chirp(n);
-            std::vector<std::complex<double>> a(m, {0.0, 0.0});
-            std::vector<std::complex<double>> b(m, {0.0, 0.0});
-
-            for (std::size_t k = 0; k < n; ++k)
-            {
-                // (k^2 mod 2n) 防止大点数相位精度损失
-                const std::uint64_t k2Mod = (static_cast<std::uint64_t>(k) * static_cast<std::uint64_t>(k))
-                                            % (2ULL * static_cast<std::uint64_t>(n));
-                const double angle = kPi * static_cast<double>(k2Mod) / static_cast<double>(n);
-                chirp[k] = std::complex<double>(std::cos(angle), -std::sin(angle));
-                a[k] = realInput[k] * chirp[k];
-                b[k] = std::conj(chirp[k]);
-                if (k > 0)
-                    b[m - k] = b[k];
-            }
-
-            fftRadix2(a, false);
-            fftRadix2(b, false);
-            for (std::size_t i = 0; i < m; ++i)
-                a[i] *= b[i];
-            fftRadix2(a, true);
-
-            std::vector<std::complex<double>> out(n);
-            for (std::size_t k = 0; k < n; ++k)
-                out[k] = a[k] * chirp[k];
-            return out;
-        }
-
-        // IEC 61672-1 A 计权传递函数增益 R_A(f)（线性倍率，1000 Hz 归一化为 0 dB）
-        double iecAWeightingLinear(double freqHz)
-        {
-            if (freqHz <= 1.0)
-                return 0.0;
-            const double f2 = freqHz * freqHz;
-            const double c1 = 20.6 * 20.6;
-            const double c2 = 107.7 * 107.7;
-            const double c3 = 737.9 * 737.9;
-            const double c4 = 12194.0 * 12194.0;
-            const double num = c4 * f2 * f2;
-            const double den = (f2 + c1) * std::sqrt((f2 + c2) * (f2 + c3)) * (f2 + c4);
-            if (den <= 1e-30)
-                return 0.0;
-            // 1000 Hz 处 20*log10(R_A(1000)) = -2.000 dB -> 乘以 10^(2/20) = 1.2589254
-            return (num / den) * 1.2589254117941673;
-        }
-
-        enum class PhysicalSignalClass
-        {
-            AccelerationMmS2,
-            AccelerationMS2,
-            VelocityMmS,
-            VelocityMS,
-            ForceN,
-            Generic
-        };
-
-        PhysicalSignalClass classifySignalHint(const QString& hint)
-        {
-            const QString h = hint.toLower();
-            if (h.contains(QStringLiteral("加速度")) || h.contains(QStringLiteral("acc"))
-                || h.contains(QStringLiteral("s^2")) || h.contains(QStringLiteral("s²")))
-            {
-                if (h.contains(QStringLiteral("m/s")) && !h.contains(QStringLiteral("mm/s")))
-                    return PhysicalSignalClass::AccelerationMS2;
-                return PhysicalSignalClass::AccelerationMmS2;
-            }
-            if (h.contains(QStringLiteral("速度")) || h.contains(QStringLiteral("vel"))
-                || h.contains(QStringLiteral("speed")) || h.contains(QStringLiteral("rate")))
-            {
-                if (h.contains(QStringLiteral("m/s")) && !h.contains(QStringLiteral("mm/s")))
-                    return PhysicalSignalClass::VelocityMS;
-                return PhysicalSignalClass::VelocityMmS;
-            }
-            if (h.contains(QStringLiteral("力")) || h.contains(QStringLiteral("force"))
-                || h.contains(QStringLiteral("反力")) || h.contains(QStringLiteral("(n)")))
-            {
-                return PhysicalSignalClass::ForceN;
-            }
-            return PhysicalSignalClass::Generic;
-        }
 
         QString imageToDataUriPng(const QImage& img)
         {
@@ -214,7 +57,7 @@ namespace MxMotionExt
         QString fmtNum(double v, int prec = 4)
         {
             if (!std::isfinite(v))
-                return QStringLiteral("0");
+                return QStringLiteral("未定义");
             const double av = std::abs(v);
             if (av > 0.0 && (av < 1e-3 || av >= 1e6))
                 return QString::number(v, 'e', 3);
@@ -226,34 +69,40 @@ namespace MxMotionExt
     {
         if (!valid)
             return QStringLiteral("试验对比无效");
-        return QStringLiteral("试验对比 [%1]: 重叠 %2 点 | RMSE=%3 | 峰值偏差=%4% | 相关系数 R=%5")
+        const auto unit = valueUnit.isEmpty() ? QString() : QStringLiteral(" ") + valueUnit;
+        return QStringLiteral("%1  实测 %2 点  RMSE %3  MAE %4  最大偏差 %5（%6 s）  峰值偏差 %7%  R=%8")
             .arg(seriesName)
             .arg(overlapSamples)
-            .arg(fmtNum(rmse, 4))
-            .arg(QString::number(peakRelErrorPct, 'f', 2))
-            .arg(QString::number(correlationR, 'f', 4));
+            .arg(QString::number(rmse,'g',8)+unit, QString::number(mae,'g',8)+unit,
+                 QString::number(maxAbsError,'g',8)+unit,QString::number(maxAbsErrorTime,'g',12),
+                 QString::number(peakRelErrorPct,'f',2),
+                 std::isfinite(correlationR) ? QString::number(correlationR,'f',4) : QStringLiteral("未定义"))
+            + QStringLiteral("  仿真绝对峰值 %1  实测绝对峰值 %2")
+                .arg(QString::number(simPeakAbs,'g',8)+unit,QString::number(expPeakAbs,'g',8)+unit);
     }
 
     QString FftVibroAcousticResult::summaryLine() const
     {
-        if (!valid)
-            return QStringLiteral("频谱分析无效");
-        QString peakText = QStringLiteral("无显著交流主频");
-        if (!dominantPeaks.isEmpty())
-        {
-            QStringList items;
-            for (int i = 0; i < std::min(3, dominantPeaks.size()); ++i)
-            {
-                items.push_back(QStringLiteral("%1 Hz (%2)")
-                                    .arg(dominantPeaks[i].freqHz, 0, 'f', 2)
-                                    .arg(fmtNum(dominantPeaks[i].amplitude, 3)));
-            }
-            peakText = QStringLiteral("主频: ") + items.join(QStringLiteral(", "));
+        if (!valid) return QStringLiteral("频谱分析无效");
+        QStringList peaks;
+        for (int i=0;i<std::min(3,dominantPeaks.size());++i) {
+            const auto& pk=dominantPeaks[i];
+            peaks.append(QStringLiteral("%1 Hz，幅值 %2").arg(QString::number(pk.freqHz,'g',8),
+                QString::number(pk.amplitude,'g',8))+(sourceUnit.isEmpty()?QString():" "+sourceUnit));
         }
-        return QStringLiteral("%1 | %2=%3 dB | 1m等效辐射噪声=%4 dB(A)")
-            .arg(peakText, vibLevelLabel)
-            .arg(vibLevelDb, 0, 'f', 1)
-            .arg(soundPressureDba, 0, 'f', 1);
+        QString text=peaks.isEmpty()?QStringLiteral("无显著交流主频"):QStringLiteral("主频 ")+peaks.join("、");
+        if (std::isfinite(vibLevelDb))
+            text+=QStringLiteral("  |  %1 %2 dB").arg(vibLevelLabel).arg(vibLevelDb,0,'f',2);
+        if (!dbReference.isEmpty()) text+=QStringLiteral("  |  分贝基准 ")+dbReference;
+        if (hasSoundEstimate && std::isfinite(soundPressureDba))
+            text+=QStringLiteral("  |  1 m 估算声压级 %1 dB(A)（5 Hz 至 20 kHz 内有效频格，均匀法向振动，%2 m²，辐射效率 %3）")
+                .arg(soundPressureDba,0,'f',1).arg(radiatingAreaM2).arg(radiationEfficiency);
+        if (!dominantPeaks.isEmpty() && windowName!=QStringLiteral("矩形") &&
+            (dominantPeaks.first().freqHz<=2.*freqResolutionHz ||
+             dominantPeaks.first().freqHz>=sampleRateHz*.5-2.*freqResolutionHz))
+            text+=QStringLiteral("  |  主峰接近频带边缘，加窗可能使相邻频格重叠。请增加记录长度或用整周期矩形窗复核。");
+        if (!samplingNote.isEmpty()) text+=QStringLiteral("  |  ")+samplingNote;
+        return text;
     }
 
     CurveStatisticalSummary MotionPostSignalAnalyzer::computeCurveStatistics(
@@ -269,8 +118,8 @@ namespace MxMotionExt
 
         s.minVal = std::numeric_limits<double>::infinity();
         s.maxVal = -std::numeric_limits<double>::infinity();
-        double sum = 0.0;
-        double sumSq = 0.0;
+        double mean = 0.0;
+        double centeredSquares = 0.0;
         int validCount = 0;
 
         for (int i = 0; i < n; ++i)
@@ -289,9 +138,11 @@ namespace MxMotionExt
                 s.maxVal = yi;
                 s.maxTime = ti;
             }
-            sum += yi;
-            sumSq += yi * yi;
+            // 坐标量级可能远大于行程。在线更新中心矩，避免平方差消掉小位移。
             ++validCount;
+            const double delta = yi - mean;
+            mean += delta / validCount;
+            centeredSquares += delta * (yi - mean);
         }
 
         s.sampleCount = validCount;
@@ -302,14 +153,12 @@ namespace MxMotionExt
             return s;
         }
 
-        const double invN = 1.0 / static_cast<double>(validCount);
-        s.meanVal = sum * invN;
-        s.rmsVal = std::sqrt(std::max(0.0, sumSq * invN));
-        const double var = std::max(0.0, sumSq * invN - s.meanVal * s.meanVal);
-        s.stdDev = std::sqrt(var);
+        s.meanVal = mean;
+        s.stdDev = std::sqrt(std::max(0.0, centeredSquares / static_cast<double>(validCount)));
+        s.rmsVal = std::hypot(mean, s.stdDev);
         s.peakToPeak = s.maxVal - s.minVal;
         const double maxAbs = std::max(std::abs(s.minVal), std::abs(s.maxVal));
-        s.crestFactor = (s.rmsVal > 1e-15) ? (maxAbs / s.rmsVal) : 0.0;
+        s.crestFactor = (s.rmsVal > 0.0) ? (maxAbs / s.rmsVal) : 0.0;
         return s;
     }
 
@@ -318,12 +167,18 @@ namespace MxMotionExt
         const QVector<double>& simY,
         const QString& csvFilePath,
         int valueColumnIndex,
-        QString* outError)
+        QString* outError,
+        const QString& targetUnit)
     {
+        if (outError) outError->clear();
         TestDataComparisonResult res;
         res.sourceFilePath = csvFilePath;
 
-        const int nSim = std::min(simT.size(), simY.size());
+        if (!isTimeSeries(simT, simY)) {
+            if (outError) *outError = QStringLiteral("仿真曲线须按时间严格递增，每个时刻对应一个有效数值。");
+            return res;
+        }
+        const int nSim = simT.size();
         if (nSim < 2)
         {
             if (outError)
@@ -351,169 +206,165 @@ namespace MxMotionExt
                 text = gbk->toUnicode(raw);
         }
 
-        const int colIdx = std::max(1, valueColumnIndex);
+        int timeIdx = 0, colIdx = std::max(1, valueColumnIndex);
+        double factor = 1.0, timeFactor = 1.0;
         QString headerColName;
-        const QRegularExpression sepRe(QStringLiteral("[,;\\t]+|\\s+"));
-        const QStringList lines = text.split(QRegularExpression(QStringLiteral("[\\r\\n]+")), QString::SkipEmptyParts);
-
-        struct PairSample
-        {
-            double t = 0.0;
-            double y = 0.0;
+        res.valueUnit = targetUnit.trimmed();
+        // 方括号明确声明单位，圆括号也可作为名称的一部分，只有能解析时才按单位处理。
+        const auto headerUnit = [&](QString& label, const QString& expected, double& scale, bool isTime) {
+            static const QRegularExpression suffix(QStringLiteral(R"(\[([^\[\]]+)\]\s*(?:\([^)]*\))?$|\(([^()]*)\)\s*$)"));
+            // 本机导出的通道名也可带“ · 单位”。只在末段确认为有效单位时解释。
+            if (!isTime) {
+                const auto sep=label.lastIndexOf(QStringLiteral(" · "));
+                if (sep>=0) {
+                    const auto last=label.mid(sep+3).trimmed();
+                    if (!last.isEmpty() && !MotionOcc::physicalUnitDefinition(last).isEmpty())
+                        label=label.left(sep)+QStringLiteral(" [%1]").arg(last);
+                }
+            }
+            const auto match = suffix.match(label);
+            if (!match.hasMatch()) return true;
+            const int index = match.capturedStart(1) >= 0 ? 1 : 2;
+            const QString from = match.captured(index).trimmed();
+            if (from.isEmpty()) return true;
+            if (index == 2 && from != expected && MotionOcc::physicalUnitDefinition(from).isEmpty()) return true;
+            if (expected.isEmpty()) {
+                if (!isTime) res.valueUnit = from;
+                return true;
+            }
+            if (from == expected) return true;
+            if (!MotionOcc::convertPhysicalValue(1.0, from, expected, scale)) {
+                if (outError) *outError = isTime
+                    ? QStringLiteral("时间列单位 %1 无效，请使用时间量纲。").arg(from)
+                    : QStringLiteral("数据单位 %1 与目标单位 %2 不兼容，请重新选择。").arg(from, expected);
+                return false;
+            }
+            label.replace(match.capturedStart(index), match.capturedLength(index), expected);
+            return true;
         };
-        QVector<PairSample> samples;
-        samples.reserve(lines.size());
-
-        for (const QString& rawLine : lines)
-        {
-            const QString line = rawLine.trimmed();
-            if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char('%'))
-                || line.startsWith(QStringLiteral("//")))
-            {
+        const auto lines = text.split(QRegularExpression(QStringLiteral("[\\r\\n]+")), MotionComparison::skipEmpty);
+        QChar separator;
+        bool haveHeader = false;
+        double previousTime = -std::numeric_limits<double>::infinity();
+        const double missingValue=std::numeric_limits<double>::quiet_NaN();
+        bool gap = false;
+        for (const auto& row : lines) {
+            const auto line = row.trimmed();
+            if (line.isEmpty() || line.startsWith('#') || line.startsWith('%') || line.startsWith("//"))
                 continue;
-            }
-
             QStringList tokens;
-            if (line.contains(QLatin1Char(',')))
-                tokens = line.split(QLatin1Char(','), QString::KeepEmptyParts);
-            else if (line.contains(QLatin1Char(';')))
-                tokens = line.split(QLatin1Char(';'), QString::KeepEmptyParts);
-            else if (line.contains(QLatin1Char('\t')))
-                tokens = line.split(QLatin1Char('\t'), QString::KeepEmptyParts);
-            else
-                tokens = line.split(sepRe, QString::SkipEmptyParts);
-
-            if (tokens.size() <= colIdx)
-                continue;
-
-            bool okT = false;
-            bool okY = false;
-            const double tv = tokens[0].trimmed().toDouble(&okT);
-            const double yv = tokens[colIdx].trimmed().toDouble(&okY);
-            if (!okT || !okY || !std::isfinite(tv) || !std::isfinite(yv))
-            {
-                if (samples.isEmpty() && headerColName.isEmpty())
-                    headerColName = tokens[colIdx].trimmed().remove(QLatin1Char('"'));
+            if (!MotionComparison::splitRow(row,separator,tokens)) {
+                if (outError) *outError = QStringLiteral("数据列的引号未闭合，请检查文件并将每条记录放在一行。");
+                return res;
+            }
+            if (!haveHeader && res.expT.isEmpty() && tokens.value(0).trimmed() == QStringLiteral("帧")) {
+                if (tokens.value(1).trimmed() != QStringLiteral("时间 [s]") || tokens.size() < 3
+                    || (tokens.value(2) == QStringLiteral("通道") && tokens.value(3) == QStringLiteral("对象"))) {
+                    if (outError) *outError = QStringLiteral("请在数值监测中选择一行，使用“导出 CSV → 选中的行…”生成包含时间和数值的文件。");
+                    return res;
+                }
+                if ((valueColumnIndex < 2 && tokens.size() != 3) || valueColumnIndex >= tokens.size()) {
+                    if (outError) *outError = QStringLiteral("无法确定要对比的监测通道，请在数值监测中仅选择一行，再使用“导出 CSV → 选中的行…”。");
+                    return res;
+                }
+                timeIdx = 1;
+                colIdx = std::max(2, valueColumnIndex);
+                headerColName = tokens[colIdx].trimmed();
+                if (!headerUnit(headerColName, targetUnit, factor, false)) return res;
+                haveHeader = true;
                 continue;
             }
-            samples.push_back({tv, yv});
+            if (!haveHeader && res.expT.isEmpty()) {
+                bool numeric = false;
+                const auto first = tokens.value(0).trimmed();
+                first.toDouble(&numeric);
+                if (!numeric && !MotionComparison::missing(first)) {
+                    if (colIdx >= tokens.size() || MotionComparison::timeLabel(tokens[colIdx])) {
+                        if (outError) *outError = QStringLiteral("请选择有效的试验数值列。");
+                        return res;
+                    }
+                    // 多个时间列并存时，按所选信号左侧最近的明确时间标题配对。
+                    for (int k=1; k<colIdx; ++k)
+                        if (MotionComparison::timeLabel(tokens[k])) timeIdx = k;
+                    QString timeName = tokens[timeIdx].trimmed();
+                    headerColName = tokens[colIdx].trimmed();
+                    if (MotionComparison::timeLabel(timeName)) {
+                        static const QRegularExpression suffix(QStringLiteral(R"([_ /]\s*(ms|us|μs|ns|s)$)"));
+                        timeName.replace(suffix,QStringLiteral(" [\\1]"));
+                    }
+                    if (!headerUnit(timeName,QStringLiteral("s"),timeFactor,true) ||
+                        !headerUnit(headerColName,targetUnit,factor,false)) return res;
+                    haveHeader = true;
+                    continue;
+                }
+            }
+            const auto timeCell = tokens.value(timeIdx).trimmed();
+            const auto valueCell = tokens.value(colIdx).trimmed();
+            if (MotionComparison::missing(timeCell)) {
+                // 两列均空时可能只是另一组时间列更长，不给本组补点。
+                // 空时刻加显式缺测标记表示断段，原始行不分配一个推测的时刻。
+                if (!timeCell.isEmpty() || !valueCell.isEmpty()) {
+                    gap=true;
+                    res.rawT.append(missingValue);
+                    res.rawY.append(missingValue);
+                }
+                continue;
+            }
+            bool ok = false;
+            const double tv = timeCell.toDouble(&ok)*timeFactor;
+            if (!ok || !std::isfinite(tv)) {
+                if (outError) *outError = QStringLiteral("试验时间无效，请检查第 %1 列。").arg(timeIdx+1);
+                return res;
+            }
+            if (tv < previousTime) {
+                if (outError) *outError = QStringLiteral("试验时间在 %1 s 处倒退，请按时间升序提供单段记录。").arg(tv,0,'g',12);
+                return res;
+            }
+            previousTime = tv;
+            res.rawT.append(tv);
+            if (MotionComparison::missing(valueCell)) {
+                res.rawY.append(missingValue);
+                gap = true;
+                continue;
+            }
+            const double yv = valueCell.toDouble(&ok)*factor;
+            if (!ok || !std::isfinite(yv)) {
+                if (outError) *outError = QStringLiteral("试验数值无效，请检查第 %1 列。").arg(colIdx+1);
+                return res;
+            }
+            res.rawY.append(yv);
+            if (!res.expT.isEmpty() && tv == res.expT.last()) {
+                if (yv == res.expY.last()) continue;
+                if (outError) *outError = QStringLiteral("试验数据在 %1 s 有多个不同的数值，请核对该时刻的数据。")
+                    .arg(tv,0,'g',12);
+                return res;
+            }
+            res.expT.append(tv);
+            res.expY.append(yv);
+            res.gapBefore.append(gap);
+            gap = false;
         }
-
-        if (samples.size() < 2)
-        {
-            if (outError)
-                *outError = QStringLiteral("试验文件未解析到至少 2 行有效的时间—数值序列，列索引=%1。").arg(colIdx + 1);
+        if (res.expT.size() < 2) {
+            if (outError) *outError = QStringLiteral("第 %1 列至少需要两行有效试验数据。").arg(colIdx+1);
             return res;
-        }
-
-        std::sort(samples.begin(), samples.end(), [](const PairSample& a, const PairSample& b) {
-            return a.t < b.t;
-        });
-
-        res.expT.reserve(samples.size());
-        res.expY.reserve(samples.size());
-        for (const auto& sp : samples)
-        {
-            res.expT.push_back(sp.t);
-            res.expY.push_back(sp.y);
         }
 
         const QString baseName = QFileInfo(csvFilePath).completeBaseName();
-        res.seriesName = headerColName.isEmpty()
+        res.exportName = headerColName.isEmpty()
             ? QStringLiteral("[试验] %1").arg(baseName)
             : QStringLiteral("[试验] %1 · %2").arg(baseName, headerColName);
-
-        const double tStart = std::max(simT.front(), res.expT.front());
-        const double tEnd = std::min(simT[nSim - 1], res.expT.back());
-        if (tEnd <= tStart + 1e-12)
-        {
-            if (outError)
-            {
-                *outError = QStringLiteral("试验数据时间区间 [%1, %2] s 与仿真时间区间 [%3, %4] s 无有效重叠。")
-                                .arg(res.expT.front(), 0, 'g', 6)
-                                .arg(res.expT.back(), 0, 'g', 6)
-                                .arg(simT.front(), 0, 'g', 6)
-                                .arg(simT[nSim - 1], 0, 'g', 6);
-            }
-            return res;
-        }
-
-        // 选取重叠窗口内的评估时刻（优先使用重叠区内试验采样时刻，若少于 16 点则加密均匀采样）
-        QVector<double> evalT;
-        for (double te : res.expT)
-        {
-            if (te >= tStart - 1e-12 && te <= tEnd + 1e-12)
-                evalT.push_back(std::clamp(te, tStart, tEnd));
-        }
-        if (evalT.size() < 16)
-        {
-            evalT.clear();
-            const int nGrid = std::max(64, std::min(512, nSim));
-            for (int i = 0; i < nGrid; ++i)
-                evalT.push_back(tStart + (tEnd - tStart) * static_cast<double>(i) / static_cast<double>(nGrid - 1));
-        }
-
-        const int m = evalT.size();
-        double sumSqErr = 0.0;
-        double sumAbsErr = 0.0;
-        double maxErr = 0.0;
-        double maxErrT = tStart;
-        double simMaxAbs = 0.0;
-        double expMaxAbs = 0.0;
-        double sumSim = 0.0;
-        double sumExp = 0.0;
-
-        QVector<double> sVals(m), eVals(m);
-        for (int i = 0; i < m; ++i)
-        {
-            const double ti = evalT[i];
-            const double sv = lerpSample(simT, simY, ti);
-            const double ev = lerpSample(res.expT, res.expY, ti);
-            sVals[i] = sv;
-            eVals[i] = ev;
-            const double err = std::abs(sv - ev);
-            sumSqErr += err * err;
-            sumAbsErr += err;
-            if (err > maxErr)
-            {
-                maxErr = err;
-                maxErrT = ti;
-            }
-            simMaxAbs = std::max(simMaxAbs, std::abs(sv));
-            expMaxAbs = std::max(expMaxAbs, std::abs(ev));
-            sumSim += sv;
-            sumExp += ev;
-        }
-
-        const double meanSim = sumSim / static_cast<double>(m);
-        const double meanExp = sumExp / static_cast<double>(m);
-        double cov = 0.0;
-        double varSim = 0.0;
-        double varExp = 0.0;
-        for (int i = 0; i < m; ++i)
-        {
-            const double ds = sVals[i] - meanSim;
-            const double de = eVals[i] - meanExp;
-            cov += ds * de;
-            varSim += ds * ds;
-            varExp += de * de;
-        }
-
-        res.valid = true;
-        res.overlapSamples = m;
-        res.overlapStartSec = tStart;
-        res.overlapEndSec = tEnd;
-        res.rmse = std::sqrt(sumSqErr / static_cast<double>(m));
-        res.mae = sumAbsErr / static_cast<double>(m);
-        res.maxAbsError = maxErr;
-        res.maxAbsErrorTime = maxErrT;
-        res.simPeakAbs = simMaxAbs;
-        res.expPeakAbs = expMaxAbs;
-        const double denomPeak = std::max({expMaxAbs, simMaxAbs, 1e-12});
-        res.peakRelErrorPct = std::abs(simMaxAbs - expMaxAbs) / denomPeak * 100.0;
-        const double denomCorr = std::sqrt(varSim * varExp);
-        res.correlationR = (denomCorr > 1e-15) ? std::clamp(cov / denomCorr, -1.0, 1.0) : 1.0;
+        if (timeIdx == 1)
+            headerColName.remove(QRegularExpression(QStringLiteral(R"(\s*\([^()]+/[^()]+/[^()]+/[^()]+\)$)")));
+        res.seriesName = QStringLiteral("[试验] %1").arg(headerColName.isEmpty() ? baseName : headerColName);
+        MotionComparison::evaluate(simT,simY,res.gapBefore,res,outError);
         return res;
+    }
+
+    FftVibroAcousticResult MotionPostSignalAnalyzer::analyzeSpectrum(
+        const QVector<double>& t, const QVector<double>& y, const QString& title,
+        const QString& unit, int window, QString* error)
+    {
+        return MotionSpectrum::calculate(t,y,title,unit,window,error);
     }
 
     FftVibroAcousticResult MotionPostSignalAnalyzer::computeFftAndVibroAcoustics(
@@ -522,215 +373,11 @@ namespace MxMotionExt
         const QString& quantityHint,
         double radiatingAreaM2,
         double radiationEfficiency,
-        QString* outError)
+        QString* outError,
+        const QString& sourceUnit)
     {
-        FftVibroAcousticResult out;
-        out.sourceSeriesTitle = quantityHint;
-
-        const int rawCount = std::min(t.size(), y.size());
-        if (rawCount < 8)
-        {
-            if (outError)
-                *outError = QStringLiteral("时程曲线采样点数不足（当前 %1 点，频谱分析至少需要 8 个采样点）。").arg(rawCount);
-            return out;
-        }
-
-        const double t0 = t.front();
-        const double t1 = t[rawCount - 1];
-        const double duration = t1 - t0;
-        if (duration <= 1e-12)
-        {
-            if (outError)
-                *outError = QStringLiteral("时程曲线总时长为 0，无法计算频谱。");
-            return out;
-        }
-
-        // 等步长重采样：保持精确物理采样率 fs = (N - 1) / T，避免变步长求解器的非均匀时间网格失真
-        const int nSamples = std::clamp(rawCount, 16, 16384);
-        const double dt = duration / static_cast<double>(nSamples - 1);
-        const double fs = 1.0 / dt;
-
-        std::vector<double> uniformY(static_cast<std::size_t>(nSamples), 0.0);
-        double meanY = 0.0;
-        for (int i = 0; i < nSamples; ++i)
-        {
-            const double ti = t0 + static_cast<double>(i) * dt;
-            const double yi = lerpSample(t, y, ti);
-            uniformY[static_cast<std::size_t>(i)] = std::isfinite(yi) ? yi : 0.0;
-            meanY += uniformY[static_cast<std::size_t>(i)];
-        }
-        meanY /= static_cast<double>(nSamples);
-
-        // 去直流分量并施加周期型 Hann 窗（抑制瞬态截断频谱泄漏，同时保持周期信号精确落格）
-        std::vector<double> windowed(static_cast<std::size_t>(nSamples), 0.0);
-        double winSum = 0.0;
-        double acSqSum = 0.0;
-        for (int i = 0; i < nSamples; ++i)
-        {
-            const double ac = uniformY[static_cast<std::size_t>(i)] - meanY;
-            acSqSum += ac * ac;
-            const double w = 0.5 * (1.0 - std::cos(2.0 * kPi * static_cast<double>(i) / static_cast<double>(nSamples)));
-            windowed[static_cast<std::size_t>(i)] = ac * w;
-            winSum += w;
-        }
-
-        const double overallRmsAc = std::sqrt(acSqSum / static_cast<double>(nSamples));
-        const auto spectrum = exactArbitraryFft(windowed);
-        if (spectrum.empty() || winSum <= 1e-15)
-        {
-            if (outError)
-                *outError = QStringLiteral("FFT 频谱变换失败。");
-            return out;
-        }
-
-        const PhysicalSignalClass sigClass = classifySignalHint(quantityHint);
-        double refValue = 1e-6;
-        switch (sigClass)
-        {
-        case PhysicalSignalClass::AccelerationMmS2:
-            out.vibLevelLabel = QStringLiteral("振动加速度级 La");
-            refValue = 1e-3; // ISO 1683: a0 = 1e-6 m/s^2 = 1e-3 mm/s^2
-            break;
-        case PhysicalSignalClass::AccelerationMS2:
-            out.vibLevelLabel = QStringLiteral("振动加速度级 La");
-            refValue = 1e-6; // ISO 1683: a0 = 1e-6 m/s^2
-            break;
-        case PhysicalSignalClass::VelocityMmS:
-            out.vibLevelLabel = QStringLiteral("振动速度级 Lv");
-            refValue = 1e-6; // ISO 1683: v0 = 1e-9 m/s = 1e-6 mm/s
-            break;
-        case PhysicalSignalClass::VelocityMS:
-            out.vibLevelLabel = QStringLiteral("振动速度级 Lv");
-            refValue = 1e-9; // ISO 1683: v0 = 1e-9 m/s
-            break;
-        case PhysicalSignalClass::ForceN:
-            out.vibLevelLabel = QStringLiteral("动态载荷力级 Lf");
-            refValue = 1.0;  // F0 = 1 N
-            break;
-        case PhysicalSignalClass::Generic:
-            out.vibLevelLabel = QStringLiteral("动态响应级 L");
-            refValue = 1e-3;
-            break;
-        }
-
-        const int nBins = nSamples / 2 + 1;
-        const double df = fs / static_cast<double>(nSamples);
-        out.freqHz.resize(nBins);
-        out.amplitude.resize(nBins);
-        out.levelDb.resize(nBins);
-
-        // 声辐射估算参数：空气特征阻抗 rho0*c0 = 413.3 Pa·s/m，1m 半球面面积 S_hemi = 2*pi*1^2 = 6.2832 m^2
-        const double rhoC = 413.3;
-        const double areaEff = std::clamp(radiatingAreaM2, 1e-4, 20.0);
-        const double sigmaRad = std::clamp(radiationEfficiency, 0.01, 2.0);
-        const double p0 = 20e-6; // 20 uPa
-        double sumWeightedSoundPressureSq = 0.0;
-
-        for (int k = 0; k < nBins; ++k)
-        {
-            const double fk = static_cast<double>(k) * df;
-            const double mag = std::abs(spectrum[static_cast<std::size_t>(k)]);
-            double amp = 0.0;
-            if (k == 0)
-            {
-                amp = std::abs(meanY);
-            }
-            else if (k == nSamples / 2 && (nSamples % 2 == 0))
-            {
-                amp = mag / winSum;
-            }
-            else
-            {
-                amp = (2.0 * mag) / winSum;
-            }
-
-            out.freqHz[k] = fk;
-            out.amplitude[k] = amp;
-            const double rmsBin = (k == 0) ? amp : (amp / std::sqrt(2.0));
-            out.levelDb[k] = 20.0 * std::log10(std::max(rmsBin, refValue * 1e-3) / refValue);
-
-            if (k > 0 && fk >= 5.0)
-            {
-                // 将当前频线幅值折算为等效振动表面法向速度有效值 v_rms (m/s)
-                double vRmsMS = 0.0;
-                switch (sigClass)
-                {
-                case PhysicalSignalClass::AccelerationMmS2:
-                    vRmsMS = (rmsBin * 1e-3) / (2.0 * kPi * fk);
-                    break;
-                case PhysicalSignalClass::AccelerationMS2:
-                    vRmsMS = rmsBin / (2.0 * kPi * fk);
-                    break;
-                case PhysicalSignalClass::VelocityMmS:
-                    vRmsMS = rmsBin * 1e-3;
-                    break;
-                case PhysicalSignalClass::VelocityMS:
-                    vRmsMS = rmsBin;
-                    break;
-                case PhysicalSignalClass::ForceN:
-                    // 典型精密机座结构导纳 Y ~ 2.5e-4 m/(s·N)
-                    vRmsMS = rmsBin * 2.5e-4;
-                    break;
-                case PhysicalSignalClass::Generic:
-                    vRmsMS = rmsBin * 1e-3;
-                    break;
-                }
-
-                // 辐射声功率 W_k = rho0 * c0 * S_rad * sigma_rad * v_rms^2
-                // 1 m 半球自由场声强 I_k = W_k / (2*pi*r^2)，声压均方 p_k^2 = rho0 * c0 * I_k
-                const double soundPowerW = rhoC * areaEff * sigmaRad * (vRmsMS * vRmsMS);
-                const double pSq = rhoC * (soundPowerW / (2.0 * kPi * 1.0 * 1.0));
-                const double aGain = iecAWeightingLinear(fk);
-                // Hann 窗等效噪声带宽修正 (ENBW = 1.5 bins -> 避免相邻谱线重复累加能量除以 1.5)
-                sumWeightedSoundPressureSq += (pSq * aGain * aGain) / 1.5;
-            }
-        }
-
-        // 提取局部谱峰 Top-5（排除直流 k=0）
-        QVector<FftVibroAcousticResult::PeakItem> candidates;
-        for (int k = 1; k < nBins; ++k)
-        {
-            const double prevAmp = (k > 1) ? out.amplitude[k - 1] : 0.0;
-            const double nextAmp = (k + 1 < nBins) ? out.amplitude[k + 1] : 0.0;
-            if (out.amplitude[k] >= prevAmp && out.amplitude[k] >= nextAmp && out.amplitude[k] > 1e-15)
-            {
-                // 抛物线三点插值精化主频位置（消除离散栅栏误差）
-                double refinedFreq = out.freqHz[k];
-                double refinedAmp = out.amplitude[k];
-                if (k > 1 && k + 1 < nBins)
-                {
-                    const double a1 = std::log(std::max(1e-20, out.amplitude[k - 1]));
-                    const double a2 = std::log(std::max(1e-20, out.amplitude[k]));
-                    const double a3 = std::log(std::max(1e-20, out.amplitude[k + 1]));
-                    const double denom = a1 - 2.0 * a2 + a3;
-                    if (std::abs(denom) > 1e-12)
-                    {
-                        const double delta = std::clamp(0.5 * (a1 - a3) / denom, -0.5, 0.5);
-                        refinedFreq = (static_cast<double>(k) + delta) * df;
-                        refinedAmp = std::exp(a2 - 0.25 * (a1 - a3) * delta);
-                    }
-                }
-                const double peakRms = refinedAmp / std::sqrt(2.0);
-                const double peakDb = 20.0 * std::log10(std::max(peakRms, refValue * 1e-3) / refValue);
-                candidates.push_back({refinedFreq, refinedAmp, peakDb});
-            }
-        }
-
-        std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
-            return a.amplitude > b.amplitude;
-        });
-        if (candidates.size() > 5)
-            candidates.resize(5);
-
-        out.valid = true;
-        out.resampledCount = nSamples;
-        out.sampleRateHz = fs;
-        out.freqResolutionHz = df;
-        out.dominantPeaks = candidates;
-        out.overallRmsAc = overallRmsAc;
-        out.vibLevelDb = 20.0 * std::log10(std::max(overallRmsAc, refValue * 1e-3) / refValue);
-        out.soundPressureDba = 10.0 * std::log10(std::max(sumWeightedSoundPressureSq, p0 * p0 * 0.01) / (p0 * p0));
-        return out;
+        return MotionSpectrum::calculate(t,y,quantityHint,sourceUnit,0,outError,
+                                         radiatingAreaM2,radiationEfficiency);
     }
 
     QString MotionPostSignalAnalyzer::buildAnalysisReportHtml(const AnalysisReportPayload& payload)
@@ -760,12 +407,12 @@ namespace MxMotionExt
 
         html += QStringLiteral("<h1>MxSim.Motion 多体系统动力学仿真分析报告</h1>");
         html += QStringLiteral("<div class=\"meta\">模型名称：<b>%1</b> &nbsp;|&nbsp; 分析方案：<b>%2</b> &nbsp;|&nbsp; "
-                               "求解类型：<b>%3</b> &nbsp;|&nbsp; 时长/步长：<b>%4 s / %5 s（%6 帧）</b> &nbsp;|&nbsp; 生成时间：%7</div>")
+                               "求解类型：<b>%3</b> &nbsp;|&nbsp; 时长与常规输出间隔：<b>%4 s / %5（%6 帧）</b> &nbsp;|&nbsp; 生成时间：%7</div>")
                     .arg(payload.modelName.isEmpty() ? QStringLiteral("当前多体模型") : payload.modelName.toHtmlEscaped(),
                          payload.scenarioName.isEmpty() ? QStringLiteral("默认方案") : payload.scenarioName.toHtmlEscaped(),
                          payload.analysisTypeLabel.isEmpty() ? QStringLiteral("动力学分析") : payload.analysisTypeLabel.toHtmlEscaped(),
                          QString::number(payload.totalTimeSec, 'g', 6),
-                         QString::number(payload.stepSizeSec, 'g', 6),
+                         payload.stepSizeSec>0. ? QString::number(payload.stepSizeSec, 'g', 9)+QStringLiteral(" s") : QStringLiteral("—"),
                          QString::number(payload.frameCount),
                          nowStr);
 
@@ -843,34 +490,35 @@ namespace MxMotionExt
         // 4. 频谱分析与振动噪声预测
         if (payload.fftResult.valid)
         {
-            html += QStringLiteral("<h2>4. 瞬态非线性频谱（FFT）与振动噪声级评估</h2>");
-            html += QStringLiteral(
-                "<div class=\"box\">重采样点数：<b>%1</b> &nbsp;|&nbsp; 等效采样率：<b>%2 Hz</b> &nbsp;|&nbsp; "
-                "频率分辨率：<b>%3 Hz</b> &nbsp;|&nbsp; 交流有效值 RMS：<b>%4</b><br>"
-                "<b>%5：</b>%6 dB &nbsp;|&nbsp; <b>1 m 半球自由场等效辐射声压级：</b>%7 dB(A)</div>")
-                        .arg(payload.fftResult.resampledCount)
-                        .arg(payload.fftResult.sampleRateHz, 0, 'f', 2)
-                        .arg(payload.fftResult.freqResolutionHz, 0, 'f', 3)
-                        .arg(fmtNum(payload.fftResult.overallRmsAc))
-                        .arg(payload.fftResult.vibLevelLabel.toHtmlEscaped())
-                        .arg(payload.fftResult.vibLevelDb, 0, 'f', 2)
-                        .arg(payload.fftResult.soundPressureDba, 0, 'f', 2);
-
-            if (!payload.fftResult.dominantPeaks.isEmpty())
-            {
-                html += QStringLiteral("<table><tr><th>阶次</th><th class=\"num\">特征频率 (Hz)</th>"
-                                       "<th class=\"num\">单边幅值</th><th class=\"num\">分贝级 (dB)</th></tr>");
-                for (int i = 0; i < payload.fftResult.dominantPeaks.size(); ++i)
-                {
-                    const auto& pk = payload.fftResult.dominantPeaks[i];
-                    html += QStringLiteral("<tr><td>第 %1 主频</td><td class=\"num\">%2</td>"
-                                           "<td class=\"num\">%3</td><td class=\"num\">%4</td></tr>")
-                                .arg(i + 1)
-                                .arg(pk.freqHz, 0, 'f', 3)
-                                .arg(fmtNum(pk.amplitude))
-                                .arg(pk.levelDb, 0, 'f', 2);
+            const auto& fft=payload.fftResult;
+            html+=QStringLiteral("<h2>4. 频谱分析</h2><div class=\"box\"><b>%1</b>　%2 窗<br>"
+                "采样点数 %3　采样率 %4 Hz　频格间距 %5 Hz　交流有效值 %6 %7")
+                .arg(fft.sourceSeriesTitle.toHtmlEscaped(),fft.windowName.toHtmlEscaped(),
+                     QString::number(fft.resampledCount),QString::number(fft.sampleRateHz,'g',9),
+                     QString::number(fft.freqResolutionHz,'g',9),QString::number(fft.overallRmsAc,'g',9),
+                     fft.sourceUnit.toHtmlEscaped());
+            if (!fft.samplingNote.isEmpty()) html+=QStringLiteral("<br>")+fft.samplingNote.toHtmlEscaped();
+            if (std::isfinite(fft.vibLevelDb))
+                html+=QStringLiteral("<br><b>%1</b> %2 dB").arg(fft.vibLevelLabel.toHtmlEscaped()).arg(fft.vibLevelDb,0,'f',2);
+            if (!fft.dbReference.isEmpty())
+                html+=QStringLiteral("<br>分贝按有效值计算，基准 %1，频格显示下限 −300 dB。")
+                    .arg(fft.dbReference.toHtmlEscaped());
+            if (fft.hasSoundEstimate && std::isfinite(fft.soundPressureDba))
+                html+=QStringLiteral("<br>1 m 半球自由场估算声压级 <b>%1 dB(A)</b>"
+                    "<br>仅计入 5 Hz 至 20 kHz 且不超过采样率一半的频格。假定辐射面均匀法向响应，面积 %2 m²，辐射效率 %3。仅用于比较相同假设下的工况。")
+                    .arg(fft.soundPressureDba,0,'f',2).arg(fft.radiatingAreaM2).arg(fft.radiationEfficiency);
+            html+=QStringLiteral("</div>");
+            if (!fft.dominantPeaks.isEmpty()) {
+                html+=QStringLiteral("<table><tr><th>幅值排名</th><th class=\"num\">频格 (Hz)</th>"
+                                     "<th class=\"num\">单边幅值%1</th><th class=\"num\">频级 (dB)</th></tr>")
+                    .arg(fft.sourceUnit.isEmpty()?QString():QStringLiteral(" (%1)").arg(fft.sourceUnit.toHtmlEscaped()));
+                for (int i=0;i<fft.dominantPeaks.size();++i) {
+                    const auto& pk=fft.dominantPeaks[i];
+                    html+=QStringLiteral("<tr><td>%1</td><td class=\"num\">%2</td><td class=\"num\">%3</td><td class=\"num\">%4</td></tr>")
+                        .arg(QString::number(i+1),QString::number(pk.freqHz,'g',9),
+                             QString::number(pk.amplitude,'g',9),QString::number(pk.levelDb,'f',2));
                 }
-                html += QStringLiteral("</table>");
+                html+=QStringLiteral("</table>");
             }
 
             const QString fftUri = imageToDataUriPng(payload.spectrumChartImage);
@@ -887,21 +535,25 @@ namespace MxMotionExt
         {
             html += QStringLiteral("<h2>5. 外部试验实测数据相关性与误差对比</h2>");
             const auto& tc = payload.testComparison;
+            const auto unit=tc.valueUnit.isEmpty()?QString():QStringLiteral(" ")+tc.valueUnit.toHtmlEscaped();
             html += QStringLiteral(
                 "<table><tr><th>试验序列</th><th class=\"num\">重叠窗口 (s)</th><th class=\"num\">均方根误差 RMSE</th>"
                 "<th class=\"num\">平均绝对误差 MAE</th><th class=\"num\">最大绝对偏差</th>"
                 "<th class=\"num\">峰值相对误差</th><th class=\"num\">相关系数 R</th></tr>"
-                "<tr><td>%1</td><td class=\"num\">[%2, %3] (%4点)</td><td class=\"num\">%5</td>"
-                "<td class=\"num\">%6</td><td class=\"num\">%7 (@%8s)</td>"
+                "<tr><td>%1</td><td class=\"num\">[%2, %3] (实测 %4 点)</td><td class=\"num\">%5</td>"
+                "<td class=\"num\">%6</td><td class=\"num\">%7 (%8 s)</td>"
                 "<td class=\"num\">%9%</td><td class=\"num\">%10</td></tr></table>")
                         .arg(tc.seriesName.toHtmlEscaped())
-                        .arg(tc.overlapStartSec, 0, 'f', 3)
-                        .arg(tc.overlapEndSec, 0, 'f', 3)
+                        .arg(tc.overlapStartSec,0,'g',12)
+                        .arg(tc.overlapEndSec,0,'g',12)
                         .arg(tc.overlapSamples)
-                        .arg(fmtNum(tc.rmse), fmtNum(tc.mae), fmtNum(tc.maxAbsError))
-                        .arg(tc.maxAbsErrorTime, 0, 'f', 3)
-                        .arg(tc.peakRelErrorPct, 0, 'f', 2)
-                        .arg(tc.correlationR, 0, 'f', 4);
+                        .arg(QString::number(tc.rmse,'g',8)+unit,QString::number(tc.mae,'g',8)+unit,QString::number(tc.maxAbsError,'g',8)+unit)
+                        .arg(tc.maxAbsErrorTime,0,'g',12)
+                        .arg(tc.peakRelErrorPct,0,'f',2)
+                        .arg(std::isfinite(tc.correlationR) ? QString::number(tc.correlationR,'f',4) : QStringLiteral("未定义"));
+            html += QStringLiteral("<p>仿真绝对峰值 %1，实测绝对峰值 %2。均值误差与相关系数按实测点计算，"
+                                   "最大偏差另检查两条曲线在有效区间内的折点。</p>")
+                .arg(QString::number(tc.simPeakAbs,'g',8)+unit,QString::number(tc.expPeakAbs,'g',8)+unit);
         }
 
         // 6. 柔性体动态应力热点摘要

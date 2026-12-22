@@ -586,7 +586,7 @@ border:none;
 }
 )");
         QPalette pal = this->palette();
-        pal.setColor(QPalette::Highlight, Qt::white);        // 选中背景变白（选中样式由委托绘制）
+        pal.setColor(QPalette::Highlight, Qt::transparent);  // 选中底色由委托绘制，避免树枝列出现白块
         this->setPalette(pal);
 
         _model = new mViewTreeModel(this);

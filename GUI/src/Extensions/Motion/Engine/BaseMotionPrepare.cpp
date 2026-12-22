@@ -1,8 +1,14 @@
 #include "BaseMotionPrepare.h"
+#include "TrialAdvanced.h"
 #include "MotionJsonBridge.h"
 #include "MotionOneDimModelBridge.h"
 #include "FemMesh.h"
 #include "NativeMotionGeometry.h"
+#include "NativeCableTargets.h"
+#include "NativeCableRoutingSnapshot.h"
+#include "NativeCableReview.h"
+#include "NativeDriveRestraints.h"
+#include "NativeFlexInterfaces.h"
 #include "mMotionFlexBridge.h"
 
 #include "motion/core/Frame.h"
@@ -1268,6 +1274,10 @@ namespace MxMotionExt
             }
 
             std::map<int, int> globalToLocal;
+            const auto plan = MotionOcc::planFlexInterfaces(doc, definition);
+            if (!plan.error.isEmpty())
+                fail(QStringLiteral("自动柔性体 %1 的接口设置无效。%2").arg(out.id).arg(plan.error));
+
             const auto mesh = definition.value("mesh").toObject();
             if (!definition.value("meshFile").toString().isEmpty()) {
                 FemMesh parsed;
@@ -1317,7 +1327,15 @@ namespace MxMotionExt
                 if (idx < 0 || idx >= nNodes)
                     fail(QStringLiteral("自动柔性体 %1 的体网格节点索引越界。").arg(out.id));
 
-            for (const auto& entry : definition.value("attachGroups").toArray()) {
+            const auto patches = definition.value("attachGroups").toArray();
+            if (!patches.isEmpty() && definition.value("interfaceMode") == "Independent") {
+                const QString issue = MotionOcc::validateInterfaceNodes(patches, out.nodes);
+                if (!issue.isEmpty())
+                    fail(QStringLiteral("自动柔性体 %1 的附着节点无效。%2").arg(out.id).arg(issue));
+            }
+            for (const auto& entry : patches) {
+                if (!entry.isArray() || entry.toArray().isEmpty())
+                    fail(QStringLiteral("自动柔性体 %1 的附着节点组不能为空。").arg(out.id));
                 std::vector<int> group;
                 for (const auto& index : entry.toArray()) {
                     const int i = index.toInt(-1);
@@ -1465,13 +1483,13 @@ namespace MxMotionExt
             }
 
             if (out.attachGroups.empty() && out.attachPositions.empty()) {
-                for (const auto& value : doc.collection("joints")) {
-                    const auto joint = value.toObject();
-                    if (joint.value("actionBodyId").toInt(-1) == out.bodyId ||
-                        joint.value("baseBodyId").toInt(-1) == out.bodyId) {
-                        const auto p = parseVec3(joint.value("origin"));
-                        out.attachPositions.insert(out.attachPositions.end(), p.begin(), p.end());
-                    }
+                // 共点接口只搜索一次节点。显式端口的中心按组内副的精确位置计算。
+                std::set<int> seen;
+                for (const auto& attachment : plan.attachments) {
+                    if (!seen.insert(attachment.suggestedGroup).second)
+                        continue;
+                    const auto p = parseVec3(doc.entity("joints", attachment.joint).value("origin"));
+                    out.attachPositions.insert(out.attachPositions.end(), p.begin(), p.end());
                 }
             }
             return out;
@@ -1486,6 +1504,9 @@ namespace MxMotionExt
             };
 
             for (auto& flex : geometry.flexBodies) {
+                const auto resolvedPlan=MotionOcc::planFlexInterfaces(input.document, flex.definition);
+                if(!resolvedPlan.error.isEmpty())fail(resolvedPlan.error);
+                geometry.diagnostics.append(resolvedPlan.diagnostics);
                 if (!targets.insert(flex.bodyId).second)
                     fail(QStringLiteral("一个运动体不能被重复转换为多个自动柔性体。"));
                 const auto mode = flex.definition.value("interfaceMode").toString("SharedBody");
@@ -1503,6 +1524,7 @@ namespace MxMotionExt
                 std::map<int, QJsonObject> bodyJoints;
                 for (const auto& value : joints) {
                     const auto joint = value.toObject();
+                    if(!joint.value("enabled").toBool(true)) continue;
                     const bool action = joint.value("actionBodyId").toInt(-1) == flex.bodyId;
                     const bool base = joint.value("baseBodyId").toInt(-1) == flex.bodyId;
                     if (!action && !base)
@@ -1523,7 +1545,8 @@ namespace MxMotionExt
 
                 std::vector<Vector3d> centers;
                 std::map<int, int> jointPort;
-                const auto explicitGroups = flex.definition.value("interfaceJointGroups").toArray();
+                // 自动共点组与手动分组共用同一条缩减和导出路径。映射保留每个副的标识。
+                const auto explicitGroups = resolvedPlan.ports;
                 if (!explicitGroups.isEmpty()) {
                     for (const auto& value : explicitGroups) {
                         if (!value.isArray() || value.toArray().isEmpty())
@@ -1607,6 +1630,79 @@ namespace MxMotionExt
         }
     } // namespace
 
+    std::vector<MotionOcc::CablePartSnapshot> cableRoutingParts(
+        ModelData::mModelData* model, const MotionOcc::NativeMotionDocument& doc,
+        const std::vector<int>& requested, QString& error)
+    {
+        auto* mesh = model ? model->getMeshData() : nullptr;
+        auto* engine = engineOf(model);
+        if (!mesh || !engine) {
+            error = QStringLiteral("尚未载入装配几何。");
+            return {};
+        }
+        return MotionOcc::CableRoutingDetail::collect(doc, requested, error, [&](auto add) {
+            const auto exchange = doc.root.value("geometryExchange").toObject();
+            const auto names = exchange.value("parts").toArray();
+            const bool byOrder = !names.isEmpty() && exchange.value("instanceOrder") == "step";
+            const std::set<int> selected(requested.begin(), requested.end());
+            auto& calc = engine->geoCalculate();
+            QVector<int> leaves;
+            for (int id : mesh->getAllPartIds()) {
+                if (id < 0 || (!byOrder && !selected.empty() && !selected.count(id))) continue;
+                if (!calc.getAllGeoIDByPart(id,3).empty() || !calc.getAllGeoIDByPart(id,2).empty())
+                    leaves.append(id);
+            }
+            for (int i = 0; i < leaves.size(); ++i) {
+                const int id = leaves.at(i);
+                if (!selected.empty() && !selected.count(id)) continue;
+                auto* pd = mesh->_partdata.value(id,nullptr);
+                QString label = pd ? pd->getPartName().trimmed() : QString();
+                if (label.startsWith("Open CASCADE STEP translator")) label.clear();
+                if (byOrder && names.size() == leaves.size()) {
+                    const auto saved=names.at(i).toObject();
+                    const auto title=saved.value("name").toString().trimmed();
+                    // STEP 实例名仅作映射。保留已在树中重命名的零件。
+                    if (!title.isEmpty() && (label.isEmpty() || label==saved.value("occurrence").toString()))
+                        label=title;
+                }
+                add(id, label);
+            }
+        }, [&](int id, MotionOcc::CableRoutingDetail::Surface& surface) {
+            EventDispatcher::mGeoTessellationRequest request;
+            request.partID = static_cast<uint64_t>(id);
+            request.linearDeflection = 0.02;
+            request.angularDeflection = 0.25;
+            const auto result = engine->partTessellation(request);
+            if (!result.succeeded()) throw QStringLiteral("零件表面离散失败。");
+            // 几何引擎直接给出安装位置的全局点，无需再应用实例变换。
+            const auto& data = result.mesh;
+            std::map<int,int> indices;
+            const auto vertex = [&](int key) {
+                auto found = indices.find(key);
+                if (found != indices.end()) return found->second;
+                const auto it = data.globalPoints.find(key);
+                if (it == data.globalPoints.end()) throw QStringLiteral("三角面顶点缺失。");
+                const auto& p = it->second;
+                const int value = surface.point(p.x(),p.y(),p.z());
+                indices.emplace(key,value);
+                return value;
+            };
+            const auto append = [&](const auto& faces) {
+                for (const auto& face : faces) {
+                    const auto& ids = face.second;
+                    if (ids.empty() || ids.size()%3) throw QStringLiteral("三角面数据不完整。");
+                    for (std::size_t i = 0; i < ids.size(); i += 3) {
+                        const int a = vertex(ids[i]);
+                        const int b = vertex(ids[i+1]);
+                        surface.triangle(a,b,vertex(ids[i+2]));
+                    }
+                }
+            };
+            append(data.facePoints);
+            append(data.isolatedFaces);
+        });
+    }
+
     bool prepareBaseNativeMotion(ModelData::mModelData* model,
                                  MotionModelRecord& rec,
                                  int scenarioId,
@@ -1638,7 +1734,12 @@ namespace MxMotionExt
             NativeMotionDocument workingDoc = rec.extDoc;
             QStringList oneDimLogs;
             const int syncedOneDim = MotionOneDimModelBridge::applyOneDimParametersToDocument(workingDoc, &oneDimLogs);
+            if(syncedOneDim<0){
+                error=oneDimLogs.join("\n");
+                return false;
+            }
             if (syncedOneDim > 0 && log) {
+                for(const auto& line:oneDimLogs)if(line.contains("未标单位"))log(line);
                 log(QStringLiteral("已同步 %1 项一维模型参数至三维机电求解器。").arg(syncedOneDim));
             }
             const auto& document = workingDoc;
@@ -1647,6 +1748,11 @@ namespace MxMotionExt
             if (!MotionOcc::validateNativeMotionDocument(document, issues))
                 fail(issues.join('\n'));
 
+            // 只过滤求解快照。保留工程中的停用约束和编号，重新启用后可原样求解。
+            if (!MotionOcc::prepareActiveConstraints(workingDoc, error))
+                return false;
+            if (scenarioId < 0 && !document.collection("scenarios").isEmpty())
+                scenarioId = document.collection("scenarios").first().toObject().value("id").toInt(-1);
             const auto sourceScenario = document.entity("scenarios", scenarioId);
             if (sourceScenario.isEmpty())
                 fail(QStringLiteral("仿真方案 %1 不存在。").arg(scenarioId));
@@ -1684,6 +1790,52 @@ namespace MxMotionExt
                 next.bodies.push_back(body);
             }
 
+            // 标记点表达式与动力学装配共用实际质心，几何积分结果仅写入快照。
+            if (!next.document.collection("markers").isEmpty()) {
+                auto data = next.document.root.value("motionData").toObject();
+                auto bodies = data.value("bodies").toArray();
+                for (int i = 0; i < bodies.size(); ++i) {
+                    auto item = bodies.at(i).toObject();
+                    const auto found = centers.find(item.value("id").toInt(-1));
+                    if (found == centers.end())
+                        continue;
+                    const auto& c = found->second;
+                    item["centerOfMass"] = QJsonObject{{"x", c[0]}, {"y", c[1]}, {"z", c[2]}};
+                    bodies[i] = item;
+                }
+                data["bodies"] = bodies;
+                next.document.root["motionData"] = data;
+            }
+
+            // STEP 导入器可能只给出翻译器名称。仅在完整、按实例排序的交换表中查找叶件。
+            QMap<int,QString> instanceNames;
+            const auto gx=next.document.root.value("geometryExchange").toObject();
+            const auto parts=gx.value("parts").toArray();
+            if (!next.document.collection("flexibleCables").isEmpty() && !parts.isEmpty() &&
+                gx.value("instanceOrder")=="step" && model && model->getMeshData() && geoEngine) {
+                auto& calc=geoEngine->geoCalculate();
+                QVector<int> leaves;
+                for (int part:model->getMeshData()->getAllPartIds()) {
+                    if (!calc.getAllGeoIDByPart(part,3).empty() || !calc.getAllGeoIDByPart(part,2).empty())
+                        leaves.append(part);
+                }
+                if (leaves.size()==parts.size()) for (int k=0;k<leaves.size();++k) {
+                    const auto item=parts.at(k).toObject();
+                    instanceNames.insert(leaves.at(k),item.value("name").toString().trimmed());
+                }
+            }
+            MotionOcc::captureCableParts(*geometry,next.document,centers,
+                [geoEngine](int part,const Vector3d& center) {
+                    return buildWeldedMeshFromParts(geoEngine,QVector<int>{part},center);
+                },[model,&instanceNames](int part) {
+                    auto* mesh=model?model->getMeshData():nullptr;
+                    auto* pd=mesh?mesh->_partdata.value(part,nullptr):nullptr;
+                    auto label=pd?pd->getPartName().trimmed():QString();
+                    const auto mapped=instanceNames.value(part);
+                    if ((label.isEmpty() || label.startsWith("Open CASCADE STEP translator")) && !mapped.isEmpty())
+                        label=mapped;
+                    return label;
+                });
             const auto ensureContactMesh = [&](int bodyId, const ContactFacetOptions& opts) -> const NativeTriangleMesh& {
                 const auto existing = geometry->bodyMeshes.find(bodyId);
                 if (existing != geometry->bodyMeshes.end())
@@ -1742,6 +1894,17 @@ namespace MxMotionExt
 
                 ensureContactMesh(actionId, actionOpts);
                 ensureContactMesh(baseId, baseOpts);
+            }
+
+            // 线缆可单独接触三维表面，无需为目标体另外创建刚体接触对。
+            for (const auto& v : document.collection("flexibleCables")) {
+                const auto cable = v.toObject();
+                if (!cable.value("enabled").toBool(true) || !cable.value("contactEnabled").toBool(false)) continue;
+                for (const auto& entry : centers) {
+                    const int id = entry.first;
+                    if (document.bodyPartBindings.value(id).isEmpty() || !MotionOcc::cableUsesContactBody(cable, id)) continue;
+                    ensureContactMesh(id, ContactFacetOptions{});
+                }
             }
 
             for (const auto& value : document.collection("joints")) {
@@ -1811,6 +1974,7 @@ namespace MxMotionExt
             }
             prepareIndependentInterfaces(next, *geometry);
             next.geometry = std::move(geometry);
+            if (!prepareAdvanced(model, next, error)) return false;
             input = std::move(next);
             error.clear();
             return true;
@@ -1843,6 +2007,8 @@ namespace MxMotionExt
 
             NativeMotionInput next;
             next.document = document;
+            if (!MotionOcc::prepareActiveConstraints(next.document, error))
+                return false;
             auto* geoEngine = engineOf(model);
             auto geometry = std::make_shared<NativeMotionGeometry>();
             const QString autoDocConvention = detectDocumentAutoInertiaConvention(document);
@@ -1858,7 +2024,7 @@ namespace MxMotionExt
                 body.body.massKg = body.properties.massKg;
                 next.bodies.push_back(body);
             }
-            geometry->flexBodies.push_back(prepareBaseFlex(model, document, definition, log));
+            geometry->flexBodies.push_back(prepareBaseFlex(model, next.document, definition, log));
             prepareIndependentInterfaces(next, *geometry);
             next.geometry = std::move(geometry);
             input = std::move(next);
@@ -1879,7 +2045,14 @@ namespace MxMotionExt
                                            const MotionOcc::RigidResult& result)
     {
         Q_UNUSED(model);
-        rec.solvedResults[scenarioId] = std::make_shared<MotionOcc::RigidResult>(result);
+        if (result.frames.empty()) return {};
+        auto prev = rec.solvedResults.find(scenarioId);
+        auto oldInput = rec.solvedInputs.find(scenarioId);
+        if (prev != rec.solvedResults.end() && prev->second && oldInput != rec.solvedInputs.end() &&
+            oldInput->second && !prev->second->frames.empty() && prev->second.get() != &result &&
+            (result.runId.isEmpty() || prev->second->runId != result.runId)) {
+            rec.history.push_back({prev->second, oldInput->second});
+        }
         auto* scenario = rec.scenarios.getData(scenarioId);
         if (!scenario)
             return {};
@@ -2242,11 +2415,12 @@ namespace MxMotionExt
             f.m_nModes = source.modeCount;
             f.m_nInterfaces = source.interfaceCount;
             f.m_interfacePose0 = QVector<double>::fromStdVector(source.initialInterfacePoses);
+            const bool renderModalValues=MotionOcc::supportsCableStress(result,source.bodyId,input.document);
             const std::size_t flexFrames = std::max(source.modalCoordinates.size(), source.nodePositions.size());
             for (std::size_t i = 0; i < flexFrames && i < frameCount; ++i) {
                 mMotionFlexFrame ff;
                 ff.m_time = result.frames[i].seconds;
-                if (i < source.modalCoordinates.size())
+                if (renderModalValues && i < source.modalCoordinates.size())
                     ff.m_modalQ = QVector<double>::fromStdVector(source.modalCoordinates[i]);
                 if (i < source.interfacePoses.size())
                     ff.m_interfacePose = QVector<double>::fromStdVector(source.interfacePoses[i]);

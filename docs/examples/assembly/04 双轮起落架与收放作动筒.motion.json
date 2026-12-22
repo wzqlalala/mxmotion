@@ -1,0 +1,756 @@
+{
+  "formatVersion": 1,
+  "entityIdWatermarks": {
+    "bodies": 6
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "机身安装梁",
+        "isFixed": true,
+        "centerOfMass": {
+          "x": 13.044046717838,
+          "y": 0.107658355557,
+          "z": 26.674543855489
+        },
+        "mass": 14.444546271504432,
+        "inertia": [
+          13207.793684770579,
+          438351.25234158523,
+          442777.7561979403,
+          -2846.105813679032,
+          -36.74990556191658,
+          41.48094558423449
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 1,
+        "name": "双轮主支柱",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": -1.28438e-07,
+          "y": 0.088742771858,
+          "z": -322.659987363345
+        },
+        "mass": 13.684757828123352,
+        "inertia": [
+          304728.88354353985,
+          282146.09536242555,
+          44588.596125723234,
+          -1.9554180018039507e-05,
+          0.0006325602149993789,
+          200.48967508825584
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 2,
+        "name": "下撑杆",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 102.062277193024,
+          "y": 44.647624490558,
+          "z": -227.459852066934
+        },
+        "mass": 0.8872120495395299,
+        "inertia": [
+          579.9520925876966,
+          3964.8156187946356,
+          3511.851870793323,
+          -105.1580093607314,
+          -1247.1213113100769,
+          -38.678808040731866
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 3,
+        "name": "上撑杆",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": 211.0,
+          "y": 63.0,
+          "z": -100.5
+        },
+        "mass": 0.8948241323755525,
+        "inertia": [
+          4024.3501692687732,
+          4602.214019030859,
+          626.1843529103696,
+          -1.8715858459472655e-12,
+          -1447.2245770226207,
+          1.8715858459472655e-12
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 4,
+        "name": "收放作动筒",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": -155.221651249067,
+          "y": -57.000001582382,
+          "z": -56.997960687078
+        },
+        "mass": 1.168188203494067,
+        "inertia": [
+          2145.79295306315,
+          4252.783620158668,
+          2334.9712599838267,
+          -0.00010369928636550902,
+          1985.245875193882,
+          9.87854569107294e-05
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      },
+      {
+        "id": 5,
+        "name": "作动杆",
+        "isFixed": false,
+        "centerOfMass": {
+          "x": -67.600644851253,
+          "y": -57.000000741501,
+          "z": -140.543572179507
+        },
+        "mass": 0.6166988947481907,
+        "inertia": [
+          1426.3541661157042,
+          2957.119486197288,
+          1564.5052227588649,
+          3.164818070530891e-05,
+          1449.7646016120123,
+          -3.056901869177818e-05
+        ],
+        "isCustomMassProps": true,
+        "inertiaConvention": "tensor",
+        "enabled": true
+      }
+    ],
+    "joints": [],
+    "drives": [],
+    "scenarios": []
+  },
+  "assemblyOffsets": [
+    {
+      "name": "固定支座 1",
+      "moving": 1,
+      "reference": 0,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        1
+      ],
+      "referenceAxis": [
+        0,
+        0,
+        1
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 6,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 1
+    },
+    {
+      "name": "支柱耳轴",
+      "moving": 2,
+      "reference": 1,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        1,
+        0
+      ],
+      "referenceAxis": [
+        0,
+        1,
+        0
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 2
+    },
+    {
+      "name": "下撑杆与支柱",
+      "moving": 3,
+      "reference": 2,
+      "movingPoint": [
+        0,
+        0,
+        -265
+      ],
+      "referencePoint": [
+        0,
+        0,
+        -265
+      ],
+      "movingAxis": [
+        0,
+        1,
+        0
+      ],
+      "referenceAxis": [
+        0,
+        1,
+        0
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 3
+    },
+    {
+      "name": "上撑杆与机身",
+      "moving": 4,
+      "reference": 1,
+      "movingPoint": [
+        248,
+        0,
+        0
+      ],
+      "referencePoint": [
+        248,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        1,
+        0
+      ],
+      "referenceAxis": [
+        0,
+        1,
+        0
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 4
+    },
+    {
+      "name": "撑杆折叠铰",
+      "moving": 4,
+      "reference": 3,
+      "movingPoint": [
+        174,
+        0,
+        -201
+      ],
+      "referencePoint": [
+        174,
+        0,
+        -201
+      ],
+      "movingAxis": [
+        0,
+        1,
+        0
+      ],
+      "referenceAxis": [
+        0,
+        1,
+        0
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 5
+    },
+    {
+      "name": "作动筒与机身",
+      "moving": 5,
+      "reference": 1,
+      "movingPoint": [
+        -215,
+        0,
+        0
+      ],
+      "referencePoint": [
+        -215,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        1,
+        0
+      ],
+      "referenceAxis": [
+        0,
+        1,
+        0
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 6
+    },
+    {
+      "name": "作动杆与支柱",
+      "moving": 6,
+      "reference": 2,
+      "movingPoint": [
+        0,
+        0,
+        -205
+      ],
+      "referencePoint": [
+        0,
+        0,
+        -205
+      ],
+      "movingAxis": [
+        0,
+        1,
+        0
+      ],
+      "referenceAxis": [
+        0,
+        1,
+        0
+      ],
+      "axial": true,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 7
+    },
+    {
+      "name": "活塞轴线",
+      "moving": 6,
+      "reference": 5,
+      "movingPoint": [
+        -215.0,
+        -57.0,
+        0.0
+      ],
+      "referencePoint": [
+        -215.0,
+        -57.0,
+        0.0
+      ],
+      "movingAxis": [
+        0.7237375449666366,
+        0.0,
+        -0.6900753335728396
+      ],
+      "referenceAxis": [
+        0.7237375449666366,
+        0.0,
+        -0.6900753335728396
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 0,
+      "value": 0,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": false,
+      "id": 8
+    },
+    {
+      "name": "支柱安装角",
+      "moving": 2,
+      "reference": 1,
+      "movingPoint": [
+        0,
+        0,
+        0
+      ],
+      "referencePoint": [
+        0,
+        0,
+        0
+      ],
+      "movingAxis": [
+        0,
+        0,
+        -1
+      ],
+      "referenceAxis": [
+        1,
+        0,
+        0
+      ],
+      "axial": false,
+      "datum": 0,
+      "flip": false,
+      "error": 0,
+      "satisfied": true,
+      "type": 5,
+      "value": 90,
+      "stepCoordinates": true,
+      "movingTopo": 0,
+      "movingIndex": 0,
+      "referenceTopo": 0,
+      "referenceIndex": 0,
+      "pointMatch": false,
+      "suppressed": true,
+      "id": 9
+    }
+  ],
+  "geometryExchange": {
+    "stepFile": "04 双轮起落架与收放作动筒.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "机身安装梁",
+        "color": [
+          100,
+          123,
+          143
+        ],
+        "volumeMm3": 1840069.588727,
+        "centroidMm": {
+          "x": 13.044046717838,
+          "y": 0.107658355557,
+          "z": 26.674543855489
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "双轮主支柱",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 1743281.25199,
+        "centroidMm": {
+          "x": -1.28438e-07,
+          "y": 0.088742771858,
+          "z": -322.659987363345
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "下撑杆",
+        "color": [
+          225,
+          153,
+          53
+        ],
+        "volumeMm3": 113020.643253,
+        "centroidMm": {
+          "x": 102.062277193024,
+          "y": 44.647624490558,
+          "z": -227.459852066934
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "上撑杆",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 113990.335334,
+        "centroidMm": {
+          "x": 211.0,
+          "y": 63.0,
+          "z": -100.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "收放作动筒",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 148813.783885,
+        "centroidMm": {
+          "x": -155.221651249067,
+          "y": -57.000001582382,
+          "z": -56.997960687078
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "作动杆",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 78560.368758,
+        "centroidMm": {
+          "x": -67.600644851253,
+          "y": -57.000000741501,
+          "z": -140.543572179507
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          2
+        ]
+      },
+      {
+        "bodyId": 2,
+        "partIds": [
+          3
+        ]
+      },
+      {
+        "bodyId": 3,
+        "partIds": [
+          4
+        ]
+      },
+      {
+        "bodyId": 4,
+        "partIds": [
+          5
+        ]
+      },
+      {
+        "bodyId": 5,
+        "partIds": [
+          6
+        ]
+      }
+    ]
+  }
+}

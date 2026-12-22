@@ -73,7 +73,6 @@ namespace MechMainWindow
         QPushButton* m_btnInstantiate = nullptr;
         QLabel* m_lblTemplateHint = nullptr;
 
-        QLineEdit* m_editLibrarySaveName = nullptr;
         QPushButton* m_btnSaveToLibrary = nullptr;
         QPushButton* m_btnRefreshLibrary = nullptr;
         QListWidget* m_listLibraryEntries = nullptr;

@@ -322,7 +322,7 @@ namespace MxMotionExt
         }
     } // namespace
 
-    QDialog* openMotionModeInspector(QWidget* parent,
+    static QDialog* showInspectedModes(QWidget* parent, int autoCount,
                                      const MotionOcc::NativeMotionDocument& document,
                                      const std::vector<MotionOcc::RigidFlexResult>& results,
                                      const QString& importedTitle,
@@ -330,6 +330,7 @@ namespace MxMotionExt
     {
         auto* dialog = new MechMainWindow::mFramelessDialog(motionDialogParent(parent));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setObjectName("mxModeInspectorDialog");
         dialog->setWindowTitle(!importedTitle.isEmpty()
             ? QStringLiteral("MNF 振型检查器 · %1").arg(importedTitle)
             : QStringLiteral("柔性体真实模态与振型检查器"));
@@ -371,11 +372,14 @@ namespace MxMotionExt
         auto* leftPane = new QWidget(splitter);
         auto* leftLayout = new QVBoxLayout(leftPane);
         state->bodyCombo = new QComboBox(leftPane);
+        state->bodyCombo->setObjectName("mxModeInspectorBody");
         if (!importedTitle.isEmpty()) {
             state->bodyCombo->addItem(importedTitle);
         } else {
             for (const auto& r : state->list) {
-                const QString col = r.modalBasis.kind == "MNF" ? QStringLiteral("importedMnfBodies") : QStringLiteral("autoFlexBodies");
+                // 自动柔性体也可由中性文件缩减。来源按求解任务确定，两种对象可以共用相同编号。
+                const bool imported=autoCount<0?r.modalBasis.kind=="MNF":state->bodyCombo->count()>=autoCount;
+                const QString col = imported ? QStringLiteral("importedMnfBodies") : QStringLiteral("autoFlexBodies");
                 const QString nm = state->doc.entity(col, r.flexId).value("name").toString(QStringLiteral("柔性体"));
                 state->bodyCombo->addItem(nm);
             }
@@ -446,6 +450,7 @@ namespace MxMotionExt
         localizeDialogButtonBox(btnBox);
         auto* exportCsvBtn = btnBox->addButton(QStringLiteral("导出频率与振型 CSV…"), QDialogButtonBox::ActionRole);
         auto* fitBtn = btnBox->addButton(QStringLiteral("适屏显示"), QDialogButtonBox::ActionRole);
+        exportCsvBtn->setObjectName("mxModeInspectorExport");
         styleMotionSecondaryButton(exportCsvBtn, true);
         styleMotionSecondaryButton(fitBtn, true);
         if (onBindMnf) {
@@ -615,6 +620,15 @@ namespace MxMotionExt
         return dialog;
     }
 
+    QDialog* openMotionModeInspector(QWidget* parent,
+                                     const MotionOcc::NativeMotionDocument& document,
+                                     const std::vector<MotionOcc::RigidFlexResult>& results,
+                                     const QString& importedTitle,
+                                     std::function<void()> onBindMnf)
+    {
+        return showInspectedModes(parent,-1,document,results,importedTitle,std::move(onBindMnf));
+    }
+
     void inspectAutoFlexModesInteractive(QWidget* parent, int flexId)
     {
         if (!getCVM || !getCVM->getModelData())
@@ -646,7 +660,7 @@ namespace MxMotionExt
         std::vector<PendingFlexJob> flexJobs;
         for (int id : targetIds) {
             auto* af = rec.autoFlexes.getData(id);
-            if (flexId < 0 && af && !af->isEnabled() && !rec.extDoc.collection("importedMnfBodies").isEmpty())
+            if (flexId < 0 && af && !af->isEnabled())
                 continue;
             PendingFlexJob job;
             job.id = id;
@@ -693,11 +707,9 @@ namespace MxMotionExt
             return;
         }
 
-        std::set<int> autoFlexIds;
-        for (const auto& job : flexJobs)
-            autoFlexIds.insert(job.id);
-
-        auto runCompute = [flexJobs, mnfJobs, flexId](std::vector<MotionOcc::RigidFlexResult>& outComputed, QString& outFatalErr) -> bool {
+        // 按原顺序先计算自动柔性体，只有成功的自动项写入模态检查缓存。
+        auto autoCount=std::make_shared<int>(0);
+        auto runCompute = [flexJobs, mnfJobs, flexId, autoCount](std::vector<MotionOcc::RigidFlexResult>& outComputed, QString& outFatalErr) -> bool {
             outComputed.clear();
             outFatalErr.clear();
             for (const auto& job : flexJobs) {
@@ -713,6 +725,7 @@ namespace MxMotionExt
                 modeRes.flexId = job.id;
                 outComputed.push_back(std::move(modeRes));
             }
+            *autoCount=static_cast<int>(outComputed.size());
             for (const auto& mj : mnfJobs) {
                 MotionOcc::RigidFlexResult mnfPreview;
                 QString mnfErr;
@@ -736,12 +749,13 @@ namespace MxMotionExt
                     QStringLiteral("[模态检查] %1").arg(fatalErr), true);
                 return;
             }
-            for (const auto& r : computed) {
-                if (r.flexId >= 0 && (autoFlexIds.count(r.flexId) > 0 || r.modalBasis.kind != QLatin1String("MNF")))
+            for (int i=0;i<*autoCount;++i) {
+                const auto& r=computed[size_t(i)];
+                if (r.flexId >= 0)
                     rec.inspectedModes[r.flexId] = r;
             }
             if (!computed.empty())
-                openMotionModeInspector(parent, rec.extDoc, computed);
+                showInspectedModes(parent,*autoCount,rec.extDoc,computed,{},{});
             return;
         }
 
@@ -780,7 +794,7 @@ namespace MxMotionExt
         QPointer<MechMainWindow::mFramelessDialog> dlgGuard(progressDlg);
         auto* worker = new ModeInspectThread(qApp);
         worker->fn = std::move(runCompute);
-        QObject::connect(worker, &QThread::finished, qApp, [worker, dlgGuard, parentGuard, modelId, autoFlexIds]() {
+        QObject::connect(worker, &QThread::finished, qApp, [worker, dlgGuard, parentGuard, modelId, autoCount]() {
             const bool ok = worker->ok;
             const QString fatalErr = worker->fatalErr;
             auto computed = std::move(worker->computed);
@@ -812,11 +826,12 @@ namespace MxMotionExt
             if (!liveMd)
                 return;
             auto& liveRec = mxMotionRecord(liveMd);
-            for (const auto& r : computed) {
-                if (r.flexId >= 0 && (autoFlexIds.count(r.flexId) > 0 || r.modalBasis.kind != QLatin1String("MNF")))
+            for (int i=0;i<*autoCount;++i) {
+                const auto& r=computed[size_t(i)];
+                if (r.flexId >= 0)
                     liveRec.inspectedModes[r.flexId] = r;
             }
-            openMotionModeInspector(parentGuard ? parentGuard.data() : host, liveRec.extDoc, computed);
+            showInspectedModes(parentGuard ? parentGuard.data() : host,*autoCount,liveRec.extDoc,computed,{},{});
         });
         worker->start();
     }

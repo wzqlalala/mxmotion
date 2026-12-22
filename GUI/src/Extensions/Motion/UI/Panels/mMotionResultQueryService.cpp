@@ -163,6 +163,25 @@ namespace MechMainWindow
         return !positions.isEmpty();
     }
 
+    QVector3D mMotionResultQueryService::bodyReferenceCenter(
+        const MechMotionData::mMotionResultData* result,
+        int bodyId,
+        const QVector3D& modelCenter)
+    {
+        // 装配后求解器会基于几何重新计算质心，模型中保存的质心仍可能位于原始散件上。
+        // 与结果生成端保持一致。首帧也可能已经经过位置投影，或来自接续工况。
+        if (result && !result->m_frames.empty()) {
+            const auto& bodies = result->m_frames.front().m_bodyFrames;
+            const auto it = bodies.find(bodyId);
+            if (it != bodies.end()) {
+                const QVector3D reference = it->second.m_position - it->second.m_displacement;
+                if (finiteVector(reference))
+                    return reference;
+            }
+        }
+        return modelCenter;
+    }
+
     bool mMotionResultQueryService::getBodyMatrix(
         const MechMotionData::mMotionResultData* result,
         int bodyId,
@@ -191,7 +210,7 @@ namespace MechMainWindow
             return true;
         }
 
-        // 帧间插值沿用生成侧参数化（mMotionSolverThread 构造矩阵用的就是这组量）：
+        // 帧间沿用求解结果的参数化，使用求解快照中的装配基准。
         // 质心位移 lerp + 姿态四元数 slerp，再按 T(dpos)*T(cm)*R*T(-cm) 重组
         const auto& firstBodyFrames = result->m_frames[span.firstIndex].m_bodyFrames;
         const auto& secondBodyFrames = result->m_frames[span.secondIndex].m_bodyFrames;
@@ -210,15 +229,17 @@ namespace MechMainWindow
                 bodySecond->second.m_rotation,
                 blend);
 
+            const QVector3D center = bodyReferenceCenter(result, bodyId, initialCenterOfMass);
+            if (!finiteVector(center))
+                return false;
             matrix.setToIdentity();
-            matrix.translate(displacement);
-            matrix.translate(initialCenterOfMass);
+            matrix.translate(center + displacement);
             matrix.rotate(rotation);
-            matrix.translate(-initialCenterOfMass);
+            matrix.translate(-center);
             return true;
         }
 
-        // 兜底：帧内无体运动学数据（旧数据/演示路径），退回矩阵分量插值
+        // 旧结果只有矩阵时，保留原先的平移和四元数插值。
         interpolateBodyMatrix(first->second, second->second, span.ratio, matrix);
         return true;
     }
@@ -557,6 +578,10 @@ namespace MechMainWindow
         // --- 关节反力传感器 ---
         case MechMotionData::SensorType::JointReaction: {
             const auto* s = static_cast<const MechMotionData::mMotionJointSensor*>(sensor);
+            // 旧显示帧仅保存基本端的全局反力和反力矩，不含副系姿态及取矩点。
+            if (s->getVariable() != MechMotionData::JointSensorVariable::ReactionForce &&
+                s->getVariable() != MechMotionData::JointSensorVariable::ReactionTorque)
+                return ResultSeries();
             for (const auto& frame : result->m_frames) {
                 const auto it = frame.m_jointFrames.find(mMotionRefMap::get(Physical_MotionSensor, sensor->getId(), Physical_MotionJoint));
                 if (it == frame.m_jointFrames.end())

@@ -1,3 +1,5 @@
+#include "NativeActuatorAxis.h"
+#include "NativePhysicalInput.h"
 #include "NativeMotionActuators.h"
 #include "NativeMotionRuntime.h"
 
@@ -52,8 +54,8 @@ std::shared_ptr<motion::MotionBody> findSystemBody(NativeMotionSystem& system, i
     return body;
 }
 
-std::shared_ptr<motion::MotionFunction> parseHydraulicFunction(
-    const QJsonObject& row,
+std::shared_ptr<motion::MotionFunction> parseActuatorFunction(
+    NativeMotionSystem& system,const QString& kind,const QJsonObject& row,
     const char* exprKey,
     const char* tableXKey,
     const char* tableYKey,
@@ -82,6 +84,12 @@ std::shared_ptr<motion::MotionFunction> parseHydraulicFunction(
         if (!alwaysCreateFunction) return nullptr;
     } else {
         outConstValue = fallbackExpr.toDouble();
+    }
+    if (usesPhysicalInput(expr)) {
+        // 由外部回路接管时保留用户的本地草稿，不注册这条未参与求解的闭环。
+        if (row.value("controlMode")=="ExternalInverter" || row.value("supplyMode")=="ExternalCircuit" ||
+            row.value("supplyMode")=="ClosedPort") expr="0";
+        else return nativeCommandFunction(system,kind,row,expr);
     }
     auto fn = std::make_shared<motion::MotionFunction_Expr>(expr.toStdString());
     if (!fn->IsValid())
@@ -148,6 +156,7 @@ void createNativeEffortMotors(NativeMotionSystem& system,const NativeMotionInput
 {
     for(const auto& value:input.document.collection("drives")){
         const auto definition=value.toObject();
+        if(!definition.value("enabled").toBool(true))continue;
         const auto mode=definition.value("controlMode").toString();
         if(mode!="Force"&&mode!="Torque")continue;
         auto runtime=std::make_shared<NativeEffortRuntime>();
@@ -169,7 +178,8 @@ void createNativeEffortMotors(NativeMotionSystem& system,const NativeMotionInput
             if(!function->IsValid())fail("力/力矩驱动的表格无效。");
             runtime->command=function;
         }else{
-            auto function=std::make_shared<motion::MotionFunction_Expr>(definition.value("expression").toString("0").toStdString());
+            const auto expr=definition.value("expression").toString("0");
+            auto function=std::make_shared<motion::MotionFunction_Expr>(usesPhysicalInput(expr)?"0":expr.toStdString());
             if(!function->IsValid())fail("力/力矩驱动表达式无效："+QString::fromStdString(function->GetCompileError()));
             runtime->command=function;
         }
@@ -221,6 +231,48 @@ void recordNativeEffortMotors(NativeMotionSystem& system)
     }
 }
 
+static void resolveLinearEndpoints(NativeMotionSystem& system,const NativeMotionInput& input,
+                                            const QJsonObject& row, const QString& label,
+                                            double stroke, double initialStroke,
+                                            std::shared_ptr<motion::MotionBody>& bodyI,
+                                            std::shared_ptr<motion::MotionBody>& bodyJ,
+                                            motion::MotionVector<>& worldI,
+                                            motion::MotionVector<>& worldJ) {
+        if (row.value("mountMode").toString("Points") == QLatin1String("Joint")) {
+            const int jointId = row.value("targetJointId").toInt(-1);
+            const auto jointRow = input.document.entity("joints", jointId);
+            if (jointRow.isEmpty()) fail(QStringLiteral("%1 关联的运动副不存在。").arg(label));
+            const auto jType = jointRow.value("jointType").toString();
+            if (jType != QLatin1String("Translational") && jType != QLatin1String("Cylindrical"))
+                fail(QStringLiteral("%1 仅支持关联移动副或柱面副。").arg(label));
+            if (const auto jointIt = system.joints_map.find(std::to_string(jointId)); jointIt != system.joints_map.end()) {
+                const auto mI = system.SearchMarker(jointIt->second->marker_I.c_str());
+                const auto mJ = system.SearchMarker(jointIt->second->marker_J.c_str());
+                if (mI && mI->GetBody()) bodyI = system.SearchBody(mI->GetBody()->GetName());
+                if (mJ && mJ->GetBody()) bodyJ = system.SearchBody(mJ->GetBody()->GetName());
+            }
+            if (!bodyI) bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
+            if (!bodyJ) bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
+            const auto origin = jsonVec(jointRow.value("origin"));
+            auto axis = jsonVec(jointRow.value("axis"), motion::VECT_Z);
+            if (axis.Length() < 1e-12) fail(QStringLiteral("%1 关联运动副轴向为零。").arg(label));
+            axis.Normalize();
+            const double baseLen = std::max(50.0, stroke);
+            worldJ = origin;
+            // 改变装配方向，压力、速度、功率与控制器仍按真实杆长计算。
+            worldI = origin + axis * (actuatorExtensionSign(row)*(baseLen + initialStroke));
+        } else {
+            bodyI = findSystemBody(system, row.value("bodyIId").toInt(-1));
+            bodyJ = findSystemBody(system, row.value("bodyJId").toInt(-1));
+            worldI = jsonVec(row.value("localI"));
+            worldJ = jsonVec(row.value("localJ"));
+        }
+        if (!bodyI || !bodyJ || bodyI == bodyJ)
+            fail(QStringLiteral("%1 端点运动体不存在或连接到同一运动体。").arg(label));
+        if ((worldI - worldJ).Length() <= 1e-6)
+            fail(QStringLiteral("%1 初始两端点距离为零。").arg(label));
+    }
+
 void createNativeHydraulicCylinders(NativeMotionSystem& system, const NativeMotionInput& input)
 {
     const auto fluid = input.document.root.value("motionData").toObject().value("hydraulicFluid").toObject();
@@ -243,38 +295,8 @@ void createNativeHydraulicCylinders(NativeMotionSystem& system, const NativeMoti
 
         std::shared_ptr<motion::MotionBody> bodyI, bodyJ;
         motion::MotionVector<> worldI, worldJ;
-        if (row.value("mountMode").toString("Points") == QLatin1String("Joint")) {
-            const int jointId = row.value("targetJointId").toInt(-1);
-            const auto jointRow = input.document.entity("joints", jointId);
-            if (jointRow.isEmpty()) fail(QStringLiteral("液压缸 %1 关联的运动副不存在。").arg(id));
-            const auto jType = jointRow.value("jointType").toString();
-            if (jType != QLatin1String("Translational") && jType != QLatin1String("Cylindrical"))
-                fail(QStringLiteral("液压缸 %1 仅支持关联移动副或柱面副。").arg(id));
-            if (const auto jointIt = system.joints_map.find(std::to_string(jointId)); jointIt != system.joints_map.end()) {
-                const auto mI = system.SearchMarker(jointIt->second->marker_I.c_str());
-                const auto mJ = system.SearchMarker(jointIt->second->marker_J.c_str());
-                if (mI && mI->GetBody()) bodyI = system.SearchBody(mI->GetBody()->GetName());
-                if (mJ && mJ->GetBody()) bodyJ = system.SearchBody(mJ->GetBody()->GetName());
-            }
-            if (!bodyI) bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
-            if (!bodyJ) bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
-            const auto origin = jsonVec(jointRow.value("origin"));
-            auto axis = jsonVec(jointRow.value("axis"), motion::VECT_Z);
-            if (axis.Length() < 1e-12) fail(QStringLiteral("液压缸 %1 关联运动副轴向为零。").arg(id));
-            axis.Normalize();
-            const double baseLen = std::max(50.0, stroke);
-            worldJ = origin;
-            worldI = origin + axis * (baseLen + initialStroke);
-        } else {
-            bodyI = findSystemBody(system, row.value("bodyIId").toInt(-1));
-            bodyJ = findSystemBody(system, row.value("bodyJId").toInt(-1));
-            worldI = jsonVec(row.value("localI"));
-            worldJ = jsonVec(row.value("localJ"));
-        }
-        if (!bodyI || !bodyJ || bodyI == bodyJ)
-            fail(QStringLiteral("液压缸 %1 端点运动体不存在或连接到同一运动体。").arg(id));
-        if ((worldI - worldJ).Length() <= 1e-6)
-            fail(QStringLiteral("液压缸 %1 初始两端点距离为零。").arg(id));
+        resolveLinearEndpoints(system,input,row,QStringLiteral("液压缸 %1").arg(id),stroke,initialStroke,
+                               bodyI,bodyJ,worldI,worldJ);
 
         auto cyl = std::make_shared<motion::MotionHydraulicCylinder>();
         cyl->SetNameString("HC_" + std::to_string(id));
@@ -307,7 +329,7 @@ void createNativeHydraulicCylinders(NativeMotionSystem& system, const NativeMoti
         double constCmd = 0.0;
         auto cmdFn = findCosimSp(QStringLiteral("hydraulicCylinders:%1:Command").arg(id));
         if (!cmdFn) {
-            cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+            cmdFn = parseActuatorFunction(system,"hydraulicCylinders",row, "commandExpression", "commandTableX", "commandTableY",
                                            QStringLiteral("0"), QStringLiteral("液压缸 %1").arg(id), constCmd, true);
         }
         cyl->SetCommandFunction(cmdFn);
@@ -389,7 +411,7 @@ void createNativeHydraulicMotors(NativeMotionSystem& system, const NativeMotionI
         double constCmd = 0.0;
         auto cmdFn = findCosimSp(QStringLiteral("hydraulicMotors:%1:Command").arg(id));
         if (!cmdFn) {
-            cmdFn = parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+            cmdFn = parseActuatorFunction(system,"hydraulicMotors",row, "commandExpression", "commandTableX", "commandTableY",
                                            QStringLiteral("0"), QStringLiteral("液压马达 %1").arg(id), constCmd, true);
         }
         motor->SetCommandFunction(cmdFn);
@@ -502,7 +524,7 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
         } else if (ntype == QLatin1String("PressureSource")) {
             const QString defStr = QString::number(row.value("pressureMPa").toDouble(defaultSupply), 'g', 15);
             double constP = row.value("pressureMPa").toDouble(defaultSupply);
-            auto pFn = parseHydraulicFunction(row, "pressureExpression", "pressureTableX", "pressureTableY",
+            auto pFn = parseActuatorFunction(system,"hydraulicNodes",row, "pressureExpression", "pressureTableX", "pressureTableY",
                                               defStr, QStringLiteral("压力源节点 %1").arg(nid), constP, false);
             circuit->AddBoundaryNode(nid, constP, pFn);
         } else {
@@ -580,7 +602,7 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             double constRpm = 1500.0;
             auto rpmFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
                 ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
-                : parseHydraulicFunction(row, "speedExpression", "commandTableX", "commandTableY",
+                : parseActuatorFunction(system,"hydraulicComponents",row, "speedExpression", "commandTableX", "commandTableY",
                                          QStringLiteral("1500"), QStringLiteral("液压泵 %1").arg(cid), constRpm, false);
             circuit->AddPump(cid, suc, del,
                              row.value("displacementCcRev").toDouble(25.0),
@@ -594,7 +616,7 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             double constFlow = 20.0;
             auto flowFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
                 ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
-                : parseHydraulicFunction(row, "flowExpression", "commandTableX", "commandTableY",
+                : parseActuatorFunction(system,"hydraulicComponents",row, "flowExpression", "commandTableX", "commandTableY",
                                          QStringLiteral("20"), QStringLiteral("流量源 %1").arg(cid), constFlow, false);
             circuit->AddFlowSource(cid, inNode, outNode, constFlow, flowFn);
         } else if (ctype == QLatin1String("ReliefValve")) {
@@ -633,7 +655,7 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             double constOpen = 1.0;
             auto openFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
                 ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
-                : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                : parseActuatorFunction(system,"hydraulicComponents",row, "commandExpression", "commandTableX", "commandTableY",
                                          QStringLiteral("1"), QStringLiteral("节流阀 %1").arg(cid), constOpen, false);
             circuit->AddThrottleValve(cid, inNode, outNode,
                                       row.value("ratedFlowLpm").toDouble(40.0),
@@ -670,7 +692,7 @@ void createNativeHydraulicCircuit(NativeMotionSystem& system, const NativeMotion
             double constCmd = 0.0;
             auto cmdFn = system.cosimSetpoints.count(QStringLiteral("hydraulicComponents:%1:Command").arg(cid))
                 ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("hydraulicComponents:%1:Command").arg(cid)))
-                : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                : parseActuatorFunction(system,"hydraulicComponents",row, "commandExpression", "commandTableX", "commandTableY",
                                          QStringLiteral("0"), QStringLiteral("控制阀 %1").arg(cid), constCmd, false);
             circuit->AddFourWayValve(cid, np, nt, na, nb,
                                      row.value("ratedFlowLpm").toDouble(40.0),
@@ -691,46 +713,6 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
 {
     const auto fluid = input.document.root.value("motionData").toObject().value("hydraulicFluid").toObject();
     const double bulkModulus = fluid.value("bulkModulus").toDouble(1400.0);
-
-    const auto resolveLinearEndpoints = [&](const QJsonObject& row, const QString& label,
-                                            double stroke, double initialStroke,
-                                            std::shared_ptr<motion::MotionBody>& bodyI,
-                                            std::shared_ptr<motion::MotionBody>& bodyJ,
-                                            motion::MotionVector<>& worldI,
-                                            motion::MotionVector<>& worldJ) {
-        if (row.value("mountMode").toString("Points") == QLatin1String("Joint")) {
-            const int jointId = row.value("targetJointId").toInt(-1);
-            const auto jointRow = input.document.entity("joints", jointId);
-            if (jointRow.isEmpty()) fail(QStringLiteral("%1 关联的运动副不存在。").arg(label));
-            const auto jType = jointRow.value("jointType").toString();
-            if (jType != QLatin1String("Translational") && jType != QLatin1String("Cylindrical"))
-                fail(QStringLiteral("%1 仅支持关联移动副或柱面副。").arg(label));
-            if (const auto jointIt = system.joints_map.find(std::to_string(jointId)); jointIt != system.joints_map.end()) {
-                const auto mI = system.SearchMarker(jointIt->second->marker_I.c_str());
-                const auto mJ = system.SearchMarker(jointIt->second->marker_J.c_str());
-                if (mI && mI->GetBody()) bodyI = system.SearchBody(mI->GetBody()->GetName());
-                if (mJ && mJ->GetBody()) bodyJ = system.SearchBody(mJ->GetBody()->GetName());
-            }
-            if (!bodyI) bodyI = findSystemBody(system, jointRow.value("actionBodyId").toInt(-1));
-            if (!bodyJ) bodyJ = findSystemBody(system, jointRow.value("baseBodyId").toInt(-1));
-            const auto origin = jsonVec(jointRow.value("origin"));
-            auto axis = jsonVec(jointRow.value("axis"), motion::VECT_Z);
-            if (axis.Length() < 1e-12) fail(QStringLiteral("%1 关联运动副轴向为零。").arg(label));
-            axis.Normalize();
-            const double baseLen = std::max(50.0, stroke);
-            worldJ = origin;
-            worldI = origin + axis * (baseLen + initialStroke);
-        } else {
-            bodyI = findSystemBody(system, row.value("bodyIId").toInt(-1));
-            bodyJ = findSystemBody(system, row.value("bodyJId").toInt(-1));
-            worldI = jsonVec(row.value("localI"));
-            worldJ = jsonVec(row.value("localJ"));
-        }
-        if (!bodyI || !bodyJ || bodyI == bodyJ)
-            fail(QStringLiteral("%1 端点运动体不存在或连接到同一运动体。").arg(label));
-        if ((worldI - worldJ).Length() <= 1e-6)
-            fail(QStringLiteral("%1 初始两端点距离为零。").arg(label));
-    };
 
     std::map<int, int> motorInverterBindings; // motorId -> inverterId
     std::map<int, int> ehaInverterBindings;   // ehaId -> inverterId
@@ -799,7 +781,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         double constCmd = 0.0;
         auto cmdFn = system.cosimSetpoints.count(QStringLiteral("electricMotors:%1:Command").arg(id))
             ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("electricMotors:%1:Command").arg(id)))
-            : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+            : parseActuatorFunction(system,"electricMotors",row, "commandExpression", "commandTableX", "commandTableY",
                                      QStringLiteral("0"), QStringLiteral("伺服电机 %1").arg(id), constCmd, true);
         motor->SetCommandFunction(cmdFn);
         motor->Initialize(bodyI, bodyJ, false, markerI->GetAbsCoord(), markerJ->GetAbsCoord());
@@ -822,7 +804,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
 
         std::shared_ptr<motion::MotionBody> bodyI, bodyJ;
         motion::MotionVector<> worldI, worldJ;
-        resolveLinearEndpoints(row, QStringLiteral("EHA 作动器 %1").arg(id), stroke, initialStroke,
+        resolveLinearEndpoints(system,input,row, QStringLiteral("EHA 作动器 %1").arg(id), stroke, initialStroke,
                                bodyI, bodyJ, worldI, worldJ);
 
         auto eha = std::make_shared<motion::MotionElectroHydraulicActuator>();
@@ -868,8 +850,8 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         double constCmd = 0.0;
         auto cmdFn = system.cosimSetpoints.count(QStringLiteral("ehaActuators:%1:Command").arg(id))
             ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("ehaActuators:%1:Command").arg(id)))
-            : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                     QString::number(initialStroke, 'g', 12),
+            : parseActuatorFunction(system,"ehaActuators",row, "commandExpression", "commandTableX", "commandTableY",
+                                     cm == QLatin1String("PositionServo") ? QString::number(initialStroke, 'g', 12) : QStringLiteral("0"),
                                      QStringLiteral("EHA 作动器 %1").arg(id), constCmd, true);
         eha->SetCommandFunction(cmdFn);
         eha->Initialize(bodyI, bodyJ, false, worldI, worldJ);
@@ -879,6 +861,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         rt->actuatorId = id;
         rt->definition = row;
         rt->actuator = eha;
+        rt->command = cmdFn;
         system.ehaActuators.emplace(id, std::move(rt));
     }
 
@@ -892,7 +875,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
 
         std::shared_ptr<motion::MotionBody> bodyI, bodyJ;
         motion::MotionVector<> worldI, worldJ;
-        resolveLinearEndpoints(row, QStringLiteral("EMA 作动器 %1").arg(id), stroke, initialStroke,
+        resolveLinearEndpoints(system,input,row, QStringLiteral("EMA 作动器 %1").arg(id), stroke, initialStroke,
                                bodyI, bodyJ, worldI, worldJ);
 
         auto ema = std::make_shared<motion::MotionElectroMechanicalActuator>();
@@ -933,8 +916,8 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         double constCmd = 0.0;
         auto cmdFn = system.cosimSetpoints.count(QStringLiteral("emaActuators:%1:Command").arg(id))
             ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("emaActuators:%1:Command").arg(id)))
-            : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
-                                     QString::number(initialStroke, 'g', 12),
+            : parseActuatorFunction(system,"emaActuators",row, "commandExpression", "commandTableX", "commandTableY",
+                                     cm == QLatin1String("PositionServo") ? QString::number(initialStroke, 'g', 12) : QStringLiteral("0"),
                                      QStringLiteral("EMA 作动器 %1").arg(id), constCmd, true);
         ema->SetCommandFunction(cmdFn);
         ema->Initialize(bodyI, bodyJ, false, worldI, worldJ);
@@ -944,6 +927,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
         rt->actuatorId = id;
         rt->definition = row;
         rt->actuator = ema;
+        rt->command = cmdFn;
         system.emaActuators.emplace(id, std::move(rt));
     }
 
@@ -968,7 +952,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
             const int sid = row.value("id").toInt();
             const double nomV = row.value("nominalVoltage").toDouble(270.0);
             double constV = nomV;
-            auto vFn = parseHydraulicFunction(row, "voltageExpression", "voltageTableX", "voltageTableY",
+            auto vFn = parseActuatorFunction(system,"powerSupplies",row, "voltageExpression", "voltageTableX", "voltageTableY",
                                               QString::number(nomV, 'g', 12),
                                               QStringLiteral("直流电源 %1").arg(sid), constV);
             net->AddPowerSupply(sid, nomV, vFn,
@@ -997,7 +981,7 @@ void createNativeElectricAndIntegratedActuators(NativeMotionSystem& system, cons
             double constCmd = 0.0;
             auto cmdFn = system.cosimSetpoints.count(QStringLiteral("inverters:%1:Command").arg(iid))
                 ? std::static_pointer_cast<motion::MotionFunction>(system.cosimSetpoints.at(QStringLiteral("inverters:%1:Command").arg(iid)))
-                : parseHydraulicFunction(row, "commandExpression", "commandTableX", "commandTableY",
+                : parseActuatorFunction(system,"inverters",row, "commandExpression", "commandTableX", "commandTableY",
                                          QStringLiteral("0"),
                                          QStringLiteral("伺服逆变器 %1").arg(iid), constCmd);
             net->AddInverter(iid, sid,

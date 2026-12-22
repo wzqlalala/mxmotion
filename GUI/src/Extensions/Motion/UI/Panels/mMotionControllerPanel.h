@@ -79,6 +79,7 @@ namespace MechMainWindow
 	private:
 		//刷新目标控制输入下拉
 		void refreshInputList();
+        void updateControllerUnits();
 
 		//刷新反馈传感器下拉（启用的运动学类传感器）
 		void refreshSensorList();

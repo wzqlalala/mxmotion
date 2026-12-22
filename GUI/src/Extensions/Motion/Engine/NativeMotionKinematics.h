@@ -13,6 +13,9 @@ namespace MotionOcc {
 class NativeMotionSystem;
 struct SolverCallbacks;
 
+// 时序判据使用投影后的实际位置，长力臂机构也需满足相同的逐行残差要求。
+inline constexpr double sequencePositionTolerance = 5.e-9;
+
 /**
  * @brief 纯运动学与逆动力学序列求解统计报告
  */
@@ -45,5 +48,11 @@ MX_EXT_MOTION_EXPORT NativeKinematicReport solveKinematicNativeMotion(
     double stepSizeSec,
     const SolverCallbacks& callbacks,
     const std::function<void(double, int)>& onStepAccepted = {});
+
+// 内部调度入口。保留上方原有导出签名；在正常输出序列中插入条件及动作边界。
+NativeKinematicReport solveScheduledKinematicNativeMotion(
+    NativeMotionSystem& system, const QJsonObject& scenario, double durationSec, double stepSizeSec,
+    const SolverCallbacks& callbacks, const std::function<void(double, int)>& onStepAccepted,
+    const std::function<double(double, double)>& nextFrame);
 
 } // namespace MotionOcc

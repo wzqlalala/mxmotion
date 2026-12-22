@@ -1,6 +1,10 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionOneDimModelBridge.h"
+#include "MxNativeParameterBinding.h"
+#include "MxParameterXml.h"
+#include "MxParameterMatch.h"
+#include "MotionTrial.h"
 #include "MotionJsonBridge.h"
 #include "mMotionElectroImport.h"
 
@@ -249,53 +253,10 @@ namespace MxMotionExt
             return zip;
         }
 
-        QString normalizeSemanticToken(const QString& raw)
-        {
-            QString s = raw.trimmed().toLower();
-            // 保留最后一段变量名与全名联合判断，先去除非字母数字
-            s.remove(QRegularExpression(QStringLiteral("[^a-z0-9]")));
-            return s;
-        }
-
-        QString leafSemanticToken(const QString& raw)
-        {
-            const QString s = raw.trimmed();
-            static const QRegularExpression sepRe(QStringLiteral("[./:\\[\\]]"));
-            const QStringList parts = s.split(sepRe, QString::SkipEmptyParts);
-            return normalizeSemanticToken(parts.isEmpty() ? s : parts.back());
-        }
-
-        double unitScaleForTargetField(const QString& paramUnitRaw,
-                                       const QString& collection,
-                                       const QString& field)
-        {
-            const QString u = paramUnitRaw.trimmed();
-            if (u.isEmpty())
-                return 1.0;
-
-            if (field == QLatin1String("inductanceMh")) {
-                if (u.compare(QStringLiteral("H"), Qt::CaseInsensitive) == 0)
-                    return 1000.0;
-                if (u.compare(QStringLiteral("uH"), Qt::CaseInsensitive) == 0
-                    || u == QStringLiteral("μH"))
-                    return 0.001;
-            }
-            if (field == QLatin1String("capacitanceMf")) {
-                if (u.compare(QStringLiteral("F"), Qt::CaseInsensitive) == 0)
-                    return 1000.0;
-                if (u.compare(QStringLiteral("uF"), Qt::CaseInsensitive) == 0
-                    || u == QStringLiteral("μF"))
-                    return 0.001;
-            }
-            if (collection == QLatin1String("electricMotors") && field == QLatin1String("viscousDamping")) {
-                // 内核 viscousDamping 工程单位为 N·mm·s/rad；若 FMI 给出 N·m·s/rad 则乘以 1000
-                const QString ul = u.toLower();
-                if ((ul.contains(QStringLiteral("n.m")) || ul.contains(QStringLiteral("n·m")) || ul.contains(QStringLiteral("nm")))
-                    && !ul.contains(QStringLiteral("mm"))) {
-                    return 1000.0;
-                }
-            }
-            return 1.0;
+        QString parameterText(const QJsonValue& value,const QString& fallback={}) {
+            if(value.isDouble())return QString::number(value.toDouble(),'g',17);
+            if(value.isBool())return value.toBool()?"1":"0";
+            return value.toString(fallback);
         }
 
         bool parseFmiOrParamXml(const QByteArray& xmlBytes,
@@ -304,6 +265,7 @@ namespace MxMotionExt
                                 QString& outError)
         {
             QXmlStreamReader xml(xmlBytes);
+            MotionOcc::ParameterExchange::DeclaredTypes types;
             outPkg.parameters.clear();
             outPkg.inputPorts.clear();
             outPkg.outputPorts.clear();
@@ -336,14 +298,11 @@ namespace MxMotionExt
                     port.unit = svUnit;
                     port.description = svDesc;
                     outPkg.outputPorts.append(port);
-                } else if (caus == QLatin1String("parameter")
-                           || caus == QLatin1String("structuralparameter")
-                           || caus == QLatin1String("calculatedparameter")
-                           || (caus.isEmpty() && (varb == QLatin1String("fixed") || varb == QLatin1String("tunable")))) {
+                } else if (MotionOcc::ParameterExchange::writableScalar(caus,varb,svStart)) {
                     OneDimParameterItem item;
                     item.name = svName.trimmed();
                     item.valueType = svType;
-                    item.defaultValue = svStart.isEmpty() ? QStringLiteral("0") : svStart;
+                    item.defaultValue = svStart;
                     item.currentValue = item.defaultValue;
                     item.unit = svUnit;
                     item.minValue = svMin;
@@ -361,9 +320,10 @@ namespace MxMotionExt
 
             while (!xml.atEnd()) {
                 const auto tok = xml.readNext();
+                if (types.visit(xml)) continue;
                 if (tok == QXmlStreamReader::StartElement) {
                     const QString tag = xml.name().toString();
-                    const auto attrs = xml.attributes();
+                    const auto attrs = types.resolve(xml.attributes());
                     if (!sawRoot) {
                         sawRoot = true;
                         if (tag.compare(QStringLiteral("fmiModelDescription"), Qt::CaseInsensitive) == 0) {
@@ -494,6 +454,10 @@ namespace MxMotionExt
                                .arg(xml.errorString());
                 return false;
             }
+            if (outPkg.parameters.isEmpty() && outPkg.inputPorts.isEmpty() && outPkg.outputPorts.isEmpty()) {
+                outError=QStringLiteral("XML 中未找到有初值的可写参数或输入输出端口。");
+                return false;
+            }
             if (outPkg.modelName.isEmpty())
                 outPkg.modelName = fallbackName;
             return true;
@@ -502,7 +466,7 @@ namespace MxMotionExt
         bool parseJsonParamDeck(const QByteArray& jsonBytes,
                                 const QString& fallbackName,
                                 OneDimModelPackage& outPkg,
-                                QString& outError)
+                                QString& outError,MotionOcc::ParameterExchange::SourcePolicy& policy)
         {
             QJsonParseError err;
             const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
@@ -511,6 +475,7 @@ namespace MxMotionExt
                 return false;
             }
             const QJsonObject root = doc.object();
+            policy.read(root);
             outPkg = OneDimModelPackage{};
             outPkg.fmiVersion = root.value(QStringLiteral("fmiVersion")).toString(QStringLiteral("JSON-1D"));
             outPkg.modelName = root.value(QStringLiteral("modelName")).toString(
@@ -529,23 +494,8 @@ namespace MxMotionExt
                     if (item.name.isEmpty())
                         continue;
                     item.valueType = o.value(QStringLiteral("valueType")).toString(QStringLiteral("Real"));
-                    const auto valToText = [](const QJsonValue& jv, const QString& fb = QString()) -> QString {
-                        if (jv.isUndefined() || jv.isNull()) return fb;
-                        if (jv.isString()) return jv.toString();
-                        if (jv.isBool()) return jv.toBool() ? QStringLiteral("true") : QStringLiteral("false");
-                        if (jv.isDouble()) return QString::number(jv.toDouble(), 'g', 12);
-                        return fb;
-                    };
-                    item.defaultValue = valToText(o.value(QStringLiteral("defaultValue")),
-                                                  valToText(o.value(QStringLiteral("value")), QStringLiteral("0")));
-                    item.currentValue = valToText(o.value(QStringLiteral("currentValue")),
-                                                  valToText(o.value(QStringLiteral("value")), item.defaultValue));
-                    item.unit = o.value(QStringLiteral("unit")).toString();
-                    item.minValue = valToText(o.value(QStringLiteral("minValue")));
-                    item.maxValue = valToText(o.value(QStringLiteral("maxValue")));
-                    item.description = o.value(QStringLiteral("description")).toString();
-                    item.valueReference = o.value(QStringLiteral("valueReference")).toString();
-                    item.targetBinding = o.value(QStringLiteral("targetBinding")).toString();
+                    MotionOcc::ParameterExchange::readFields(item,o);
+                    item.targetBinding = MotionOcc::parameterBindingKey(o["targetBinding"].toString(o["binding"].toString()));
                     item.category = o.value(QStringLiteral("category")).toString();
                     if (item.category.isEmpty())
                         item.category = MotionOneDimModelBridge::classifyParameterCategory(item.name, item.unit, item.description);
@@ -554,7 +504,7 @@ namespace MxMotionExt
             } else {
                 for (auto it = root.constBegin(); it != root.constEnd(); ++it) {
                     if (it.value().isDouble() || it.value().isBool()) {
-                        if (it.key() == QLatin1String("defaultStepSize") || it.key() == QLatin1String("autoSyncToSolver"))
+                        if (!MotionOcc::ParameterExchange::scalarDeckField(it.key()))
                             continue;
                         OneDimParameterItem item;
                         item.name = it.key();
@@ -583,14 +533,18 @@ namespace MxMotionExt
                     p.causality = o.value(QStringLiteral("causality")).toString(defCausality);
                     p.dataType = o.value(QStringLiteral("dataType")).toString(QStringLiteral("Real"));
                     p.unit = o.value(QStringLiteral("unit")).toString();
-                    p.motionBinding = o.value(QStringLiteral("motionBinding")).toString(o.value(QStringLiteral("motionPort")).toString());
+                    p.motionBinding=MotionOcc::ParameterExchange::portChannel(o);
                     p.description = o.value(QStringLiteral("description")).toString();
                     out.append(p);
                 }
                 return out;
             };
-            outPkg.inputPorts = readPorts(root.value(QStringLiteral("inputPorts")).toArray(), QStringLiteral("input"));
-            outPkg.outputPorts = readPorts(root.value(QStringLiteral("outputPorts")).toArray(), QStringLiteral("output"));
+            outPkg.inputPorts=readPorts(MotionOcc::ParameterExchange::portRows(root,false).toArray(),"input");
+            outPkg.outputPorts=readPorts(MotionOcc::ParameterExchange::portRows(root,true).toArray(),"output");
+            if(outPkg.inputPorts.isEmpty() && outPkg.outputPorts.isEmpty() && outPkg.parameters.isEmpty()){
+                outError=QStringLiteral("参数文件中没有可用的参数或端口。");
+                return false;
+            }
             return true;
         }
 
@@ -670,7 +624,7 @@ namespace MxMotionExt
                 if (!p.category.isEmpty()) o.insert(QStringLiteral("category"), p.category);
                 if (!p.description.isEmpty()) o.insert(QStringLiteral("description"), p.description);
                 if (!p.valueReference.isEmpty()) o.insert(QStringLiteral("valueReference"), p.valueReference);
-                if (!p.targetBinding.isEmpty()) o.insert(QStringLiteral("targetBinding"), p.targetBinding);
+                o.insert(QStringLiteral("targetBinding"), p.targetBinding);
                 arr.append(o);
             }
             return arr;
@@ -685,176 +639,23 @@ namespace MxMotionExt
                 o.insert(QStringLiteral("causality"), p.causality);
                 o.insert(QStringLiteral("dataType"), p.dataType);
                 if (!p.unit.isEmpty()) o.insert(QStringLiteral("unit"), p.unit);
-                if (!p.motionBinding.isEmpty()) o.insert(QStringLiteral("motionBinding"), p.motionBinding);
+                if (!p.motionBinding.isEmpty()) {
+                    o.insert(QStringLiteral("motionBinding"),p.motionBinding);
+                    o.insert(QStringLiteral("binding"),p.motionBinding);
+                }
                 if (!p.description.isEmpty()) o.insert(QStringLiteral("description"), p.description);
                 arr.append(o);
             }
             return arr;
         }
 
-        bool applySingleBindingToMotionData(QJsonObject& motionData,
-                                            const OneDimParameterItem& param,
-                                            QString* outLogLine)
+        QByteArray generateFmi2ModelDescriptionXml(const OneDimModelPackage& pkg, QString& error)
         {
-            const QString bind = param.targetBinding.trimmed();
-            if (bind.isEmpty())
-                return false;
-            const int colonIdx = bind.indexOf(QLatin1Char(':'));
-            const int dotIdx = bind.indexOf(QLatin1Char('.'), colonIdx + 1);
-            if (colonIdx <= 0 || dotIdx <= colonIdx + 1)
-                return false;
-
-            const QString collection = bind.left(colonIdx).trimmed();
-            bool idOk = false;
-            const int entityId = bind.mid(colonIdx + 1, dotIdx - colonIdx - 1).toInt(&idOk);
-            const QString fieldPath = bind.mid(dotIdx + 1).trimmed();
-            if (!idOk || entityId < 0 || fieldPath.isEmpty())
-                return false;
-
-            bool valOk = false;
-            const double rawNum = param.currentValue.trimmed().toDouble(&valOk);
-            const double scaledNum = valOk ? (rawNum * unitScaleForTargetField(param.unit, collection, fieldPath)) : 0.0;
-
-            QJsonArray rows = motionData.value(collection).toArray();
-            for (int i = 0; i < rows.size(); ++i) {
-                QJsonObject row = rows[i].toObject();
-                if (row.value(QStringLiteral("id")).toInt(-1) != entityId)
-                    continue;
-
-                // 支持衬套分量语法 stiffness.0..5 / damping.0..5
-                const int subDot = fieldPath.indexOf(QLatin1Char('.'));
-                if (subDot > 0) {
-                    const QString arrKey = fieldPath.left(subDot);
-                    bool idxOk = false;
-                    const int compIdx = fieldPath.mid(subDot + 1).toInt(&idxOk);
-                    if (!idxOk || !valOk || !std::isfinite(scaledNum))
-                        return false;
-                    QJsonArray arr = row.value(arrKey).toArray();
-                    if (compIdx < 0 || compIdx >= arr.size())
-                        return false;
-                    arr[compIdx] = scaledNum;
-                    row.insert(arrKey, arr);
-                } else if (param.valueType == QLatin1String("Boolean")) {
-                    const QString lv = param.currentValue.trimmed().toLower();
-                    row.insert(fieldPath, (lv == QLatin1String("true") || lv == QLatin1String("1")));
-                } else if (param.valueType == QLatin1String("String") && !valOk) {
-                    row.insert(fieldPath, param.currentValue);
-                } else {
-                    if (!valOk || !std::isfinite(scaledNum))
-                        return false;
-                    if (param.valueType == QLatin1String("Integer"))
-                        row.insert(fieldPath, int(std::llround(scaledNum)));
-                    else
-                        row.insert(fieldPath, scaledNum);
-                }
-
-                rows[i] = row;
-                motionData.insert(collection, rows);
-                if (outLogLine) {
-                    *outLogLine = QStringLiteral("%1 = %2%3 -> %4[%5].%6 (%7)")
-                                      .arg(param.name,
-                                           param.currentValue,
-                                           param.unit.isEmpty() ? QString() : (QStringLiteral(" ") + param.unit),
-                                           collection)
-                                      .arg(entityId)
-                                      .arg(fieldPath,
-                                           valOk ? QString::number(scaledNum, 'g', 10) : param.currentValue);
-                }
-                return true;
-            }
-            return false;
-        }
-
-        QByteArray generateFmi2ModelDescriptionXml(const OneDimModelPackage& pkg)
-        {
-            QByteArray bytes;
-            QXmlStreamWriter w(&bytes);
-            w.setAutoFormatting(true);
-            w.setAutoFormattingIndent(2);
-            w.writeStartDocument(QStringLiteral("1.0"));
-
-            w.writeStartElement(QStringLiteral("fmiModelDescription"));
-            w.writeAttribute(QStringLiteral("fmiVersion"),
-                             (pkg.fmiVersion == QLatin1String("2.0") || pkg.fmiVersion == QLatin1String("3.0"))
-                                 ? pkg.fmiVersion : QStringLiteral("2.0"));
-            w.writeAttribute(QStringLiteral("modelName"),
-                             pkg.modelName.isEmpty() ? QStringLiteral("MxMotion_1D_Subsystem") : pkg.modelName);
-            w.writeAttribute(QStringLiteral("guid"),
-                             pkg.guid.isEmpty() ? QStringLiteral("{8c4e1a90-5b2d-4f88-9c31-mxsimmotion1d}") : pkg.guid);
-            w.writeAttribute(QStringLiteral("generationTool"),
-                             pkg.generationTool.isEmpty() ? QStringLiteral("MxSim.Motion 1D-3D Parameter Bridge") : pkg.generationTool);
-            w.writeAttribute(QStringLiteral("generationDateAndTime"),
-                             QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-            if (!pkg.description.isEmpty())
-                w.writeAttribute(QStringLiteral("description"), pkg.description);
-
-            w.writeStartElement(QStringLiteral("CoSimulation"));
-            w.writeAttribute(QStringLiteral("modelIdentifier"),
-                             pkg.modelName.isEmpty() ? QStringLiteral("MxMotion_1D_Subsystem") : pkg.modelName);
-            w.writeAttribute(QStringLiteral("canHandleVariableCommunicationStepSize"), QStringLiteral("true"));
-            w.writeEndElement();
-
-            w.writeStartElement(QStringLiteral("DefaultExperiment"));
-            w.writeAttribute(QStringLiteral("startTime"), QStringLiteral("0.0"));
-            w.writeAttribute(QStringLiteral("stepSize"),
-                             QString::number(pkg.defaultStepSize > 0.0 ? pkg.defaultStepSize : 0.001, 'g', 8));
-            w.writeEndElement();
-
-            w.writeStartElement(QStringLiteral("ModelVariables"));
-            int vrCounter = 1;
-            for (const auto& p : pkg.parameters) {
-                w.writeStartElement(QStringLiteral("ScalarVariable"));
-                w.writeAttribute(QStringLiteral("name"), p.name);
-                w.writeAttribute(QStringLiteral("valueReference"),
-                                 p.valueReference.isEmpty() ? QString::number(vrCounter++) : p.valueReference);
-                w.writeAttribute(QStringLiteral("causality"), QStringLiteral("parameter"));
-                w.writeAttribute(QStringLiteral("variability"), QStringLiteral("tunable"));
-                if (!p.description.isEmpty())
-                    w.writeAttribute(QStringLiteral("description"), p.description);
-
-                const QString tag = (p.valueType == QLatin1String("Integer")
-                                  || p.valueType == QLatin1String("Boolean")
-                                  || p.valueType == QLatin1String("String"))
-                    ? p.valueType : QStringLiteral("Real");
-                w.writeStartElement(tag);
-                w.writeAttribute(QStringLiteral("start"), p.currentValue.isEmpty() ? p.defaultValue : p.currentValue);
-                if (!p.unit.isEmpty() && tag == QLatin1String("Real"))
-                    w.writeAttribute(QStringLiteral("unit"), p.unit);
-                if (!p.minValue.isEmpty() && (tag == QLatin1String("Real") || tag == QLatin1String("Integer")))
-                    w.writeAttribute(QStringLiteral("min"), p.minValue);
-                if (!p.maxValue.isEmpty() && (tag == QLatin1String("Real") || tag == QLatin1String("Integer")))
-                    w.writeAttribute(QStringLiteral("max"), p.maxValue);
-                w.writeEndElement();
-                w.writeEndElement(); // ScalarVariable
-            }
-
-            auto writePortVars = [&](const QVector<OneDimPortItem>& ports, const QString& caus) {
-                for (const auto& port : ports) {
-                    w.writeStartElement(QStringLiteral("ScalarVariable"));
-                    w.writeAttribute(QStringLiteral("name"), port.name);
-                    w.writeAttribute(QStringLiteral("valueReference"), QString::number(vrCounter++));
-                    w.writeAttribute(QStringLiteral("causality"), caus);
-                    w.writeAttribute(QStringLiteral("variability"), QStringLiteral("continuous"));
-                    if (!port.description.isEmpty())
-                        w.writeAttribute(QStringLiteral("description"), port.description);
-                    w.writeStartElement(port.dataType.isEmpty() ? QStringLiteral("Real") : port.dataType);
-                    if (caus == QLatin1String("input"))
-                        w.writeAttribute(QStringLiteral("start"), QStringLiteral("0.0"));
-                    if (!port.unit.isEmpty())
-                        w.writeAttribute(QStringLiteral("unit"), port.unit);
-                    w.writeEndElement();
-                    w.writeEndElement();
-                }
-            };
-            writePortVars(pkg.inputPorts, QStringLiteral("input"));
-            writePortVars(pkg.outputPorts, QStringLiteral("output"));
-
-            w.writeEndElement(); // ModelVariables
-            w.writeStartElement(QStringLiteral("ModelStructure"));
-            w.writeEndElement();
-            w.writeEndElement(); // fmiModelDescription
-            w.writeEndDocument();
-            return bytes;
+            auto deck=serializePackageMeta(pkg);
+            deck.insert(QStringLiteral("parameters"),serializeParametersArray(pkg.parameters));
+            deck.insert(QStringLiteral("inputPorts"),serializePortDetails(pkg.inputPorts));
+            deck.insert(QStringLiteral("outputPorts"),serializePortDetails(pkg.outputPorts));
+            return MotionOcc::ParameterExchange::modelDescription(deck,error);
         }
     } // namespace
 
@@ -933,7 +734,16 @@ namespace MxMotionExt
                                                        OneDimModelPackage& outPkg,
                                                        QString& outError)
     {
+        MotionOcc::ParameterExchange::SourcePolicy policy;
+        return parseOneDimModelFile(filePath,outPkg,outError,policy);
+    }
+
+    bool MotionOneDimModelBridge::parseOneDimModelFile(const QString& filePath,
+                                                       OneDimModelPackage& outPkg,QString& outError,
+                                                       MotionOcc::ParameterExchange::SourcePolicy& policy)
+    {
         outError.clear();
+        policy={};
         const QFileInfo fi(filePath.trimmed());
         if (!fi.exists() || !fi.isFile()) {
             outError = QStringLiteral("一维模型文件不存在：%1").arg(filePath);
@@ -969,7 +779,7 @@ namespace MxMotionExt
 
         // 3) .json 参数卡
         if (ext == QLatin1String("json") || trimmed.startsWith('{'))
-            return parseJsonParamDeck(rawBytes, baseName, outPkg, outError);
+            return parseJsonParamDeck(rawBytes, baseName, outPkg, outError, policy);
 
         // 4) MATLAB / Simulink 参数脚本 (.m) 或 C 头文件 (.h/.hpp)
         return parseScriptOrHeaderParamDeck(rawBytes, baseName, outPkg, outError);
@@ -979,122 +789,9 @@ namespace MxMotionExt
         const MotionOcc::NativeMotionDocument& doc)
     {
         QVector<ThreeDimParamTargetOption> out;
-        auto addOpt = [&](const QString& col, int id, const QString& entityName,
-                          const QString& field, const QString& fieldLabel,
-                          const QString& unit, double val, const QString& category) {
-            ThreeDimParamTargetOption opt;
-            opt.bindingKey = QStringLiteral("%1:%2.%3").arg(col).arg(id).arg(field);
-            opt.displayLabel = QStringLiteral("%1 · %2%3")
-                                   .arg(entityName, fieldLabel,
-                                        unit.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(unit));
-            opt.nativeUnit = unit;
-            opt.currentValText = QString::number(val, 'g', 10);
-            opt.category = category;
-            out.append(opt);
-        };
-
-        for (const auto& v : doc.collection(QStringLiteral("electricMotors"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = QStringLiteral("伺服电机[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("resistance"),       QStringLiteral("电枢电阻 Ra"),      QStringLiteral("Ohm"),         o.value(QStringLiteral("resistance")).toDouble(0.45),       QStringLiteral("电机本体"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("inductanceMh"),     QStringLiteral("电枢电感 La"),      QStringLiteral("mH"),          o.value(QStringLiteral("inductanceMh")).toDouble(3.0),      QStringLiteral("电机本体"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("torqueConstant"),   QStringLiteral("转矩常数 Kt"),      QStringLiteral("N.m/A"),       o.value(QStringLiteral("torqueConstant")).toDouble(0.85),   QStringLiteral("电机本体"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("backEmfConstant"),  QStringLiteral("反电势常数 Ke"),    QStringLiteral("V.s/rad"),     o.value(QStringLiteral("backEmfConstant")).toDouble(0.85),  QStringLiteral("电机本体"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("gearRatio"),        QStringLiteral("内建减速比 i"),     QString(),                     o.value(QStringLiteral("gearRatio")).toDouble(1.0),         QStringLiteral("传动与机械"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("gearEfficiency"),   QStringLiteral("传动效率 eta"),     QString(),                     o.value(QStringLiteral("gearEfficiency")).toDouble(0.96),   QStringLiteral("传动与机械"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("viscousDamping"),   QStringLiteral("轴系粘性阻尼 Bv"),  QStringLiteral("N.mm.s/rad"),  o.value(QStringLiteral("viscousDamping")).toDouble(10.0),   QStringLiteral("传动与机械"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("maxCurrent"),       QStringLiteral("峰值限流 Imax"),    QStringLiteral("A"),           o.value(QStringLiteral("maxCurrent")).toDouble(60.0),       QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("busVoltage"),       QStringLiteral("额定母线电压 Vbus"), QStringLiteral("V"),          o.value(QStringLiteral("busVoltage")).toDouble(48.0),       QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("kpPosition"),       QStringLiteral("位置环比例 Kp_pos"), QString(),                    o.value(QStringLiteral("kpPosition")).toDouble(8.0),        QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("kpSpeed"),          QStringLiteral("速度环比例 Kp_spd"), QString(),                    o.value(QStringLiteral("kpSpeed")).toDouble(0.25),          QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("kiSpeed"),          QStringLiteral("速度环积分 Ki_spd"), QString(),                    o.value(QStringLiteral("kiSpeed")).toDouble(2.5),           QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("electricMotors"), id, nm, QStringLiteral("kpCurrent"),        QStringLiteral("电流环比例 Kp_cur"), QString(),                    o.value(QStringLiteral("kpCurrent")).toDouble(6.0),         QStringLiteral("控制器增益"));
+        for(const auto& t:MotionOcc::collectThreeDimParameterTargets(doc)){
+            out.push_back({t.bindingKey,t.displayLabel+" ("+t.unit+")",t.unit,QString::number(t.currentVal,'g',15),t.category});
         }
-
-        for (const auto& v : doc.collection(QStringLiteral("inverters"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = QStringLiteral("逆变器[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("nominalBusVoltage"), QStringLiteral("标称母线电压"),    QStringLiteral("V"), o.value(QStringLiteral("nominalBusVoltage")).toDouble(48.0), QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("maxCurrent"),        QStringLiteral("最大输出电流"),    QStringLiteral("A"), o.value(QStringLiteral("maxCurrent")).toDouble(15.0),        QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("efficiency"),        QStringLiteral("逆变效率"),        QString(),           o.value(QStringLiteral("efficiency")).toDouble(0.96),        QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("kpPosition"),        QStringLiteral("位置环比例 Kp_pos"), QString(),         o.value(QStringLiteral("kpPosition")).toDouble(8.0),         QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("kpSpeed"),           QStringLiteral("速度环比例 Kp_spd"), QString(),         o.value(QStringLiteral("kpSpeed")).toDouble(0.15),           QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("kiSpeed"),           QStringLiteral("速度环积分 Ki_spd"), QString(),         o.value(QStringLiteral("kiSpeed")).toDouble(1.2),            QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("inverters"), id, nm, QStringLiteral("kpCurrent"),         QStringLiteral("电流环比例 Kp_cur"), QString(),         o.value(QStringLiteral("kpCurrent")).toDouble(5.0),          QStringLiteral("控制器增益"));
-        }
-
-        for (const auto& v : doc.collection(QStringLiteral("powerSupplies"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = QStringLiteral("直流电源[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            addOpt(QStringLiteral("powerSupplies"), id, nm, QStringLiteral("nominalVoltage"),     QStringLiteral("母线额定电压 Vdc"), QStringLiteral("V"),   o.value(QStringLiteral("nominalVoltage")).toDouble(48.0),    QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("powerSupplies"), id, nm, QStringLiteral("internalResistance"), QStringLiteral("电源内阻 Rint"),    QStringLiteral("Ohm"), o.value(QStringLiteral("internalResistance")).toDouble(0.25), QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("powerSupplies"), id, nm, QStringLiteral("capacitanceMf"),      QStringLiteral("母线稳压电容 Cbus"), QStringLiteral("mF"), o.value(QStringLiteral("capacitanceMf")).toDouble(4.7),      QStringLiteral("伺服驱动与电源"));
-            addOpt(QStringLiteral("powerSupplies"), id, nm, QStringLiteral("maxCurrent"),         QStringLiteral("母线限流 Imax"),    QStringLiteral("A"),   o.value(QStringLiteral("maxCurrent")).toDouble(80.0),        QStringLiteral("伺服驱动与电源"));
-        }
-
-        for (const char* actCol : {"ehaActuators", "emaActuators"}) {
-            const QString col = QString::fromLatin1(actCol);
-            const QString prefix = (col == QLatin1String("ehaActuators")) ? QStringLiteral("EHA") : QStringLiteral("EMA");
-            for (const auto& v : doc.collection(col)) {
-                const QJsonObject o = v.toObject();
-                const int id = o.value(QStringLiteral("id")).toInt(-1);
-                if (id < 0) continue;
-                const QString nm = QStringLiteral("%1[%2] %3").arg(prefix).arg(id).arg(o.value(QStringLiteral("name")).toString());
-                addOpt(col, id, nm, QStringLiteral("resistance"),      QStringLiteral("电机相电阻"), QStringLiteral("Ohm"),     o.value(QStringLiteral("resistance")).toDouble(0.35),      QStringLiteral("电机本体"));
-                addOpt(col, id, nm, QStringLiteral("torqueConstant"),  QStringLiteral("转矩常数"),   QStringLiteral("N.m/A"),   o.value(QStringLiteral("torqueConstant")).toDouble(0.55),  QStringLiteral("电机本体"));
-                addOpt(col, id, nm, QStringLiteral("backEmfConstant"), QStringLiteral("反电势常数"), QStringLiteral("V.s/rad"), o.value(QStringLiteral("backEmfConstant")).toDouble(0.55), QStringLiteral("电机本体"));
-                addOpt(col, id, nm, QStringLiteral("busVoltage"),      QStringLiteral("母线电压"),   QStringLiteral("V"),       o.value(QStringLiteral("busVoltage")).toDouble(270.0),     QStringLiteral("伺服驱动与电源"));
-                addOpt(col, id, nm, QStringLiteral("kpPosition"),      QStringLiteral("位置环比例"), QString(),                 o.value(QStringLiteral("kpPosition")).toDouble(60.0),      QStringLiteral("控制器增益"));
-                addOpt(col, id, nm, QStringLiteral("kpSpeed"),         QStringLiteral("速度环比例"), QString(),                 o.value(QStringLiteral("kpSpeed")).toDouble(0.25),         QStringLiteral("控制器增益"));
-                addOpt(col, id, nm, QStringLiteral("kiSpeed"),         QStringLiteral("速度环积分"), QString(),                 o.value(QStringLiteral("kiSpeed")).toDouble(3.0),          QStringLiteral("控制器增益"));
-            }
-        }
-
-        for (const auto& v : doc.collection(QStringLiteral("controllers"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = QStringLiteral("PID[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            addOpt(QStringLiteral("controllers"), id, nm, QStringLiteral("kp"),          QStringLiteral("比例增益 Kp"), QString(), o.value(QStringLiteral("kp")).toDouble(1.0),          QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("controllers"), id, nm, QStringLiteral("ki"),          QStringLiteral("积分增益 Ki"), QString(), o.value(QStringLiteral("ki")).toDouble(0.0),          QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("controllers"), id, nm, QStringLiteral("kd"),          QStringLiteral("微分增益 Kd"), QString(), o.value(QStringLiteral("kd")).toDouble(0.0),          QStringLiteral("控制器增益"));
-            addOpt(QStringLiteral("controllers"), id, nm, QStringLiteral("outputLimit"), QStringLiteral("输出限幅"),    QString(), o.value(QStringLiteral("outputLimit")).toDouble(0.0), QStringLiteral("控制器增益"));
-        }
-
-        for (const auto& v : doc.collection(QStringLiteral("couplings"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0 || !o.contains(QStringLiteral("ratio"))) continue;
-            const QString nm = QStringLiteral("耦合副[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            addOpt(QStringLiteral("couplings"), id, nm, QStringLiteral("ratio"), QStringLiteral("传动比"), QString(), o.value(QStringLiteral("ratio")).toDouble(1.0), QStringLiteral("传动与机械"));
-        }
-
-        for (const auto& v : doc.collection(QStringLiteral("springs"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = QStringLiteral("弹簧[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            addOpt(QStringLiteral("springs"), id, nm, QStringLiteral("stiffness"), QStringLiteral("刚度 K"), QStringLiteral("N/mm"),   o.value(QStringLiteral("stiffness")).toDouble(10.0), QStringLiteral("传动与机械"));
-            addOpt(QStringLiteral("springs"), id, nm, QStringLiteral("damping"),   QStringLiteral("阻尼 C"), QStringLiteral("N.s/mm"), o.value(QStringLiteral("damping")).toDouble(0.1),    QStringLiteral("传动与机械"));
-        }
-
-        for (const auto& v : doc.collection(QStringLiteral("hydraulicComponents"))) {
-            const QJsonObject o = v.toObject();
-            const int id = o.value(QStringLiteral("id")).toInt(-1);
-            if (id < 0) continue;
-            const QString nm = QStringLiteral("液压元件[%1] %2").arg(id).arg(o.value(QStringLiteral("name")).toString());
-            if (o.contains(QStringLiteral("ratedFlowLpm")))
-                addOpt(QStringLiteral("hydraulicComponents"), id, nm, QStringLiteral("ratedFlowLpm"), QStringLiteral("额定流量"), QStringLiteral("L/min"), o.value(QStringLiteral("ratedFlowLpm")).toDouble(40.0), QStringLiteral("液压与流体"));
-            if (o.contains(QStringLiteral("crackingPressureMPa")))
-                addOpt(QStringLiteral("hydraulicComponents"), id, nm, QStringLiteral("crackingPressureMPa"), QStringLiteral("开启压力"), QStringLiteral("MPa"), o.value(QStringLiteral("crackingPressureMPa")).toDouble(21.0), QStringLiteral("液压与流体"));
-        }
-
         return out;
     }
 
@@ -1102,91 +799,7 @@ namespace MxMotionExt
                                                                     const MotionOcc::NativeMotionDocument& doc,
                                                                     bool overwriteExisting)
     {
-        const auto targets = availableThreeDimParameterTargets(doc);
-        if (targets.isEmpty())
-            return 0;
-
-        auto findTarget = [&](const QString& collection, const QString& field) -> QString {
-            for (const auto& t : targets) {
-                if (t.bindingKey.startsWith(collection + QLatin1Char(':'))
-                    && t.bindingKey.endsWith(QLatin1Char('.') + field)) {
-                    return t.bindingKey;
-                }
-            }
-            return QString();
-        };
-
-        bool hasInverter = !doc.collection(QStringLiteral("inverters")).isEmpty();
-        bool hasSupply = !doc.collection(QStringLiteral("powerSupplies")).isEmpty();
-        int boundCount = 0;
-
-        for (auto& p : pkg.parameters) {
-            if (!overwriteExisting && !p.targetBinding.trimmed().isEmpty()) {
-                ++boundCount;
-                continue;
-            }
-            const QString fullTok = normalizeSemanticToken(p.name);
-            const QString leafTok = leafSemanticToken(p.name);
-
-            auto matchAny = [&](std::initializer_list<const char*> keys) {
-                for (const char* k : keys) {
-                    const QString ks = QString::fromLatin1(k);
-                    if (leafTok == ks || fullTok == ks || fullTok.endsWith(ks))
-                        return true;
-                }
-                return false;
-            };
-
-            QString candidate;
-            if (matchAny({"ra", "resistance", "armatureresistance", "phaseresistance", "rmotor"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("resistance"));
-            else if (matchAny({"la", "inductance", "inductancemh", "armatureinductance", "lmotor"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("inductanceMh"));
-            else if (matchAny({"kt", "torqueconstant", "motorconstant"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("torqueConstant"));
-            else if (matchAny({"ke", "backemfconstant", "emfconstant", "kb"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("backEmfConstant"));
-            else if (matchAny({"igear", "gearratio", "motorratio"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("gearRatio"));
-            else if (matchAny({"etagear", "gearefficiency", "meshefficiency"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("gearEfficiency"));
-            else if (matchAny({"bv", "viscousdamping", "rotordamping", "bmotor"}))
-                candidate = findTarget(QStringLiteral("electricMotors"), QStringLiteral("viscousDamping"));
-            else if (matchAny({"imax", "maxcurrent", "currentlimit", "peakcurrent"}))
-                candidate = hasInverter ? findTarget(QStringLiteral("inverters"), QStringLiteral("maxCurrent"))
-                                        : findTarget(QStringLiteral("electricMotors"), QStringLiteral("maxCurrent"));
-            else if (matchAny({"vbus", "vdc", "busvoltage", "nominalvoltage", "supplyvoltage"}))
-                candidate = hasSupply ? findTarget(QStringLiteral("powerSupplies"), QStringLiteral("nominalVoltage"))
-                                      : findTarget(QStringLiteral("electricMotors"), QStringLiteral("busVoltage"));
-            else if (matchAny({"cbus", "buscapacitance", "capacitancemf", "dccapacitance"}))
-                candidate = findTarget(QStringLiteral("powerSupplies"), QStringLiteral("capacitanceMf"));
-            else if (matchAny({"rint", "internalresistance", "sourceresistance"}))
-                candidate = findTarget(QStringLiteral("powerSupplies"), QStringLiteral("internalResistance"));
-            else if (matchAny({"kppos", "kpposition", "poskp"}))
-                candidate = hasInverter ? findTarget(QStringLiteral("inverters"), QStringLiteral("kpPosition"))
-                                        : findTarget(QStringLiteral("electricMotors"), QStringLiteral("kpPosition"));
-            else if (matchAny({"kpspd", "kpspeed", "kpspeedloop", "kpomega", "speedkp"}))
-                candidate = hasInverter ? findTarget(QStringLiteral("inverters"), QStringLiteral("kpSpeed"))
-                                        : findTarget(QStringLiteral("electricMotors"), QStringLiteral("kpSpeed"));
-            else if (matchAny({"kispd", "kispeed", "kispeedloop", "kiomega", "speedki"}))
-                candidate = hasInverter ? findTarget(QStringLiteral("inverters"), QStringLiteral("kiSpeed"))
-                                        : findTarget(QStringLiteral("electricMotors"), QStringLiteral("kiSpeed"));
-            else if (matchAny({"kpcur", "kpcurrent", "currentkp", "kpi"}))
-                candidate = hasInverter ? findTarget(QStringLiteral("inverters"), QStringLiteral("kpCurrent"))
-                                        : findTarget(QStringLiteral("electricMotors"), QStringLiteral("kpCurrent"));
-            else if (matchAny({"kp"}))
-                candidate = findTarget(QStringLiteral("controllers"), QStringLiteral("kp"));
-            else if (matchAny({"ki"}))
-                candidate = findTarget(QStringLiteral("controllers"), QStringLiteral("ki"));
-            else if (matchAny({"kd"}))
-                candidate = findTarget(QStringLiteral("controllers"), QStringLiteral("kd"));
-
-            if (!candidate.isEmpty()) {
-                p.targetBinding = candidate;
-                ++boundCount;
-            }
-        }
-        return boundCount;
+        return MotionOcc::ParameterExchange::matchTargets(pkg.parameters,doc,overwriteExisting);
     }
 
     void MotionOneDimModelBridge::extractNativeOneDimParametersFromDocument(
@@ -1247,11 +860,18 @@ namespace MxMotionExt
             syncRecordToDocument(model, rec);
 
         OneDimModelPackage pkg;
-        const QJsonObject row = rec.extDoc.entity(QStringLiteral("electroImports"), electroImportId);
+        auto row = rec.extDoc.entity(QStringLiteral("electroImports"), electroImportId);
+        const auto nested=row["oneDimPackage"].toObject();
+        const bool stored=MotionOcc::ParameterExchange::hasStoredData(row);
+        const auto inputs=MotionOcc::ParameterExchange::portRows(row,false);
+        const auto outputs=MotionOcc::ParameterExchange::portRows(row,true);
+        const bool syncAllowed=row.value("autoSyncToSolver").toBool(true);
+        for(auto it=nested.begin();it!=nested.end();++it)row[it.key()]=it.value();
+        const auto overrides=row["parameterOverrides"].toObject();
         const auto* typed = rec.electroImports.getData(electroImportId);
 
-        pkg.autoSyncToSolver = row.value(QStringLiteral("autoSyncToSolver")).toBool(true);
-        const QJsonObject meta = row.value(QStringLiteral("fmiMetadata")).toObject();
+        pkg.autoSyncToSolver = syncAllowed && row.value(QStringLiteral("autoSyncToSolver")).toBool(true);
+        const QJsonObject meta = nested.isEmpty()?row.value(QStringLiteral("fmiMetadata")).toObject():nested.value("fmiMetadata").toObject(nested);
         pkg.fmiVersion = meta.value(QStringLiteral("fmiVersion")).toString();
         pkg.modelName = meta.value(QStringLiteral("modelName")).toString(typed ? typed->getName() : row.value(QStringLiteral("name")).toString());
         pkg.guid = meta.value(QStringLiteral("guid")).toString();
@@ -1265,34 +885,29 @@ namespace MxMotionExt
             p.name = o.value(QStringLiteral("name")).toString();
             if (p.name.isEmpty()) continue;
             p.valueType = o.value(QStringLiteral("valueType")).toString(QStringLiteral("Real"));
-            p.defaultValue = o.value(QStringLiteral("defaultValue")).toString(QStringLiteral("0"));
-            p.currentValue = o.value(QStringLiteral("currentValue")).toString(p.defaultValue);
-            p.unit = o.value(QStringLiteral("unit")).toString();
-            p.minValue = o.value(QStringLiteral("minValue")).toString();
-            p.maxValue = o.value(QStringLiteral("maxValue")).toString();
-            p.category = o.value(QStringLiteral("category")).toString();
-            p.description = o.value(QStringLiteral("description")).toString();
-            p.valueReference = o.value(QStringLiteral("valueReference")).toString();
-            p.targetBinding = o.value(QStringLiteral("targetBinding")).toString();
+            MotionOcc::ParameterExchange::readFields(p,o);
+            p.currentValue=parameterText(overrides.value(p.name),p.currentValue);
+            p.category=o.value("category").toString();
+            p.targetBinding=MotionOcc::parameterBindingKey(o["targetBinding"].toString(o["binding"].toString()));
             if (p.category.isEmpty())
                 p.category = classifyParameterCategory(p.name, p.unit, p.description);
             pkg.parameters.append(p);
         }
 
-        const auto loadPortList = [](const QJsonArray& details,
+        const auto loadPortList = [](const QJsonValue& details,
                                      const QVector<QPair<QString, QString>>& fallbackPairs,
                                      const QString& causality) {
             QVector<OneDimPortItem> out;
-            if (!details.isEmpty()) {
-                for (const auto& v : details) {
+            if (details.isArray()) {
+                for (const auto& v : details.toArray()) {
                     const QJsonObject o = v.toObject();
                     OneDimPortItem p;
-                    p.name = o.value(QStringLiteral("name")).toString();
+                    p.name = MotionOcc::ParameterExchange::portName(o);
                     if (p.name.isEmpty()) continue;
                     p.causality = o.value(QStringLiteral("causality")).toString(causality);
                     p.dataType = o.value(QStringLiteral("dataType")).toString(QStringLiteral("Real"));
                     p.unit = o.value(QStringLiteral("unit")).toString();
-                    p.motionBinding = o.value(QStringLiteral("motionBinding")).toString();
+                    p.motionBinding=MotionOcc::ParameterExchange::portChannel(o);
                     p.description = o.value(QStringLiteral("description")).toString();
                     out.append(p);
                 }
@@ -1310,23 +925,23 @@ namespace MxMotionExt
             return out;
         };
 
-        const QJsonObject portDetailsObj = row.value(QStringLiteral("portDetails")).toObject();
-        pkg.inputPorts = loadPortList(portDetailsObj.value(QStringLiteral("inputs")).toArray(),
+        pkg.inputPorts = loadPortList(inputs,
                                       typed ? typed->getInputPorts() : QVector<QPair<QString, QString>>{},
                                       QStringLiteral("input"));
-        pkg.outputPorts = loadPortList(portDetailsObj.value(QStringLiteral("outputs")).toArray(),
+        pkg.outputPorts = loadPortList(outputs,
                                        typed ? typed->getOutputPorts() : QVector<QPair<QString, QString>>{},
                                        QStringLiteral("output"));
 
-        if (autoParseFileIfEmpty && pkg.parameters.isEmpty()) {
+        if (autoParseFileIfEmpty && !stored && pkg.parameters.isEmpty() && pkg.inputPorts.isEmpty() && pkg.outputPorts.isEmpty()) {
             const QString rawFile = typed ? typed->getModelFile().trimmed() : row.value(QStringLiteral("modelFile")).toString().trimmed();
             if (!rawFile.isEmpty()) {
                 const QString resolved = rec.extDoc.assetPath(rawFile);
                 OneDimModelPackage filePkg;
                 QString ignoreErr;
-                if (parseOneDimModelFile(QFileInfo::exists(resolved) ? resolved : rawFile, filePkg, ignoreErr)) {
-                    filePkg.autoSyncToSolver = pkg.autoSyncToSolver;
-                    autoBindOneDimParametersToDocument(filePkg, rec.extDoc, false);
+                MotionOcc::ParameterExchange::SourcePolicy policy;
+                if (parseOneDimModelFile(QFileInfo::exists(resolved) ? resolved : rawFile, filePkg, ignoreErr,policy)) {
+                    filePkg.autoSyncToSolver = pkg.autoSyncToSolver && (!policy.syncDeclared || filePkg.autoSyncToSolver);
+                    MotionOcc::ParameterExchange::matchTargets(filePkg.parameters,rec.extDoc,false,policy);
                     // 合并 JSON 中可能配置的稀疏 parameterOverrides: {"K_t": 0.095}
                     const QJsonObject sparseOv = row.value(QStringLiteral("parameterOverrides")).toObject();
                     for (auto& fp : filePkg.parameters) {
@@ -1361,9 +976,11 @@ namespace MxMotionExt
         portDetailsObj.insert(QStringLiteral("inputs"), serializePortDetails(pkg.inputPorts));
         portDetailsObj.insert(QStringLiteral("outputs"), serializePortDetails(pkg.outputPorts));
 
+        QHash<QString,int> nameCounts;
+        for (const auto& p:pkg.parameters)++nameCounts[p.name.trimmed()];
         QJsonObject sparseOverrides;
         for (const auto& p : pkg.parameters) {
-            if (p.isOverridden())
+            if (p.isOverridden() && nameCounts.value(p.name.trimmed())==1)
                 sparseOverrides.insert(p.name, p.currentValue);
         }
 
@@ -1373,6 +990,14 @@ namespace MxMotionExt
         extFields.insert(QStringLiteral("parameters"), serializeParametersArray(pkg.parameters));
         extFields.insert(QStringLiteral("parameterOverrides"), sparseOverrides);
         extFields.insert(QStringLiteral("portDetails"), portDetailsObj);
+        // 两端共用嵌套参数表。旧工程仍可读出顶层字段，保留其余来源信息和端口细节。
+        auto nested=rec.extDoc.entity("electroImports",electroImportId)["oneDimPackage"].toObject();
+        for(auto it=extFields.begin();it!=extFields.end();++it)nested[it.key()]=it.value();
+        auto meta=serializePackageMeta(pkg);
+        for(auto it=meta.begin();it!=meta.end();++it)nested[it.key()]=it.value();
+        nested["inputPorts"]=portDetailsObj["inputs"];
+        nested["outputPorts"]=portDetailsObj["outputs"];
+        extFields["oneDimPackage"]=nested;
 
         if (model) {
             setRecordExtensionFields(model, rec, QStringLiteral("electroImports"), electroImportId, extFields);
@@ -1396,69 +1021,38 @@ namespace MxMotionExt
     int MotionOneDimModelBridge::applyOneDimParametersToDocument(MotionOcc::NativeMotionDocument& doc,
                                                                  QStringList* outAppliedLog)
     {
-        QJsonObject motionData = doc.root.value(QStringLiteral("motionData")).toObject();
-        const QJsonArray imports = motionData.value(QStringLiteral("electroImports")).toArray();
-        if (imports.isEmpty())
-            return 0;
-
-        int totalApplied = 0;
-        for (const auto& iv : imports) {
-            const QJsonObject row = iv.toObject();
-            if (!row.value(QStringLiteral("enabled")).toBool(true))
+        auto imports=doc.collection("electroImports");
+        if(imports.isEmpty())return 0;
+        for(int i=0;i<imports.size();++i) {
+            auto row=imports[i].toObject();
+            const auto pack=row["oneDimPackage"].toObject();
+            if(!row["enabled"].toBool(true) || !row["autoSyncToSolver"].toBool(true) ||
+               !pack["autoSyncToSolver"].toBool(true))continue;
+            if(MotionOcc::ParameterExchange::hasStoredData(row))continue;
+            const auto raw=row["modelFile"].toString().trimmed();
+            if(raw.isEmpty())continue;
+            const auto full=doc.assetPath(raw);
+            OneDimModelPackage params;
+            QString issue;
+            MotionOcc::ParameterExchange::SourcePolicy policy;
+            if(!parseOneDimModelFile(QFileInfo::exists(full)?full:raw,params,issue,policy)) {
+                if(!row["parameterOverrides"].toObject().isEmpty() || !pack["parameterOverrides"].toObject().isEmpty()){
+                    if(outAppliedLog)*outAppliedLog<<QString("未读取到 %1 的参数表。%2").arg(row["name"].toString(),issue);
+                    return -1;
+                }
                 continue;
-            if (!row.value(QStringLiteral("autoSyncToSolver")).toBool(true))
-                continue;
-
-            OneDimModelPackage pkg;
-            for (const auto& pv : row.value(QStringLiteral("parameters")).toArray()) {
-                const QJsonObject po = pv.toObject();
-                OneDimParameterItem item;
-                item.name = po.value(QStringLiteral("name")).toString();
-                if (item.name.isEmpty()) continue;
-                item.valueType = po.value(QStringLiteral("valueType")).toString(QStringLiteral("Real"));
-                item.defaultValue = po.value(QStringLiteral("defaultValue")).toString(QStringLiteral("0"));
-                item.currentValue = po.value(QStringLiteral("currentValue")).toString(item.defaultValue);
-                item.unit = po.value(QStringLiteral("unit")).toString();
-                item.targetBinding = po.value(QStringLiteral("targetBinding")).toString();
-                pkg.parameters.append(item);
             }
-
-            if (pkg.parameters.isEmpty()) {
-                const QString rawFile = row.value(QStringLiteral("modelFile")).toString().trimmed();
-                if (!rawFile.isEmpty()) {
-                    const QString resolved = doc.assetPath(rawFile);
-                    QString ignoreErr;
-                    if (parseOneDimModelFile(QFileInfo::exists(resolved) ? resolved : rawFile, pkg, ignoreErr)) {
-                        autoBindOneDimParametersToDocument(pkg, doc, false);
-                    }
-                }
-            } else {
-                autoBindOneDimParametersToDocument(pkg, doc, false);
-            }
-
-            const QJsonObject sparseOv = row.value(QStringLiteral("parameterOverrides")).toObject();
-            for (auto& item : pkg.parameters) {
-                if (sparseOv.contains(item.name)) {
-                    const QJsonValue jv = sparseOv.value(item.name);
-                    item.currentValue = jv.isString() ? jv.toString() : QString::number(jv.toDouble(), 'g', 12);
-                }
-            }
-
-            for (const auto& item : pkg.parameters) {
-                if (item.targetBinding.trimmed().isEmpty())
-                    continue;
-                QString logLine;
-                if (applySingleBindingToMotionData(motionData, item, &logLine)) {
-                    ++totalApplied;
-                    if (outAppliedLog && !logLine.isEmpty())
-                        outAppliedLog->append(logLine);
-                }
-            }
+            if(policy.syncDeclared && !params.autoSyncToSolver)continue;
+            MotionOcc::ParameterExchange::matchTargets(params.parameters,doc,false,policy);
+            row["parameters"]=serializeParametersArray(params.parameters);
+            imports[i]=row;
         }
-
-        if (totalApplied > 0)
-            doc.root.insert(QStringLiteral("motionData"), motionData);
-        return totalApplied;
+        int count=0;QString problem;
+        if(!MotionOcc::applyParameterImports(doc,imports,problem,&count,outAppliedLog)){
+            if(outAppliedLog)*outAppliedLog<<problem;
+            return -1;
+        }
+        return count;
     }
 
     int MotionOneDimModelBridge::writeBackPackageToRecord(ModelData::mModelData* model,
@@ -1469,25 +1063,17 @@ namespace MxMotionExt
         if (model)
             syncRecordToDocument(model, rec);
 
-        QJsonObject motionData = rec.extDoc.root.value(QStringLiteral("motionData")).toObject();
-        int applied = 0;
-        for (const auto& item : pkg.parameters) {
-            if (item.targetBinding.trimmed().isEmpty())
-                continue;
-            QString logLine;
-            if (applySingleBindingToMotionData(motionData, item, &logLine)) {
-                ++applied;
-                if (outAppliedLog && !logLine.isEmpty())
-                    outAppliedLog->append(logLine);
-            }
+        auto draft=rec.extDoc;
+        int applied=0;
+        QString error;
+        QJsonObject entry{{"name",pkg.modelName},{"parameters",serializeParametersArray(pkg.parameters)}};
+        if(!MotionOcc::applyParameterImports(draft,QJsonArray{entry},error,&applied,outAppliedLog)){
+            if(outAppliedLog)*outAppliedLog<<error;
+            return -1;
         }
-        if (applied > 0) {
-            MotionOcc::NativeMotionDocument updatedDoc = rec.extDoc;
-            updatedDoc.root.insert(QStringLiteral("motionData"), motionData);
-            if (model)
-                loadDocumentIntoRecord(updatedDoc, model, rec);
-            else
-                rec.extDoc = updatedDoc;
+        if(applied>0 && draft.root!=rec.extDoc.root) {
+            if(model)commitTrialEdit(model,draft,"写回一维参数");
+            else rec.extDoc=draft;
         }
         return applied;
     }
@@ -1497,7 +1083,6 @@ namespace MxMotionExt
                                                               const QString& exportPath,
                                                               QString& outError)
     {
-        Q_UNUSED(sourceModelFile);
         outError.clear();
         const QString trimmedPath = exportPath.trimmed();
         if (trimmedPath.isEmpty()) {
@@ -1505,12 +1090,23 @@ namespace MxMotionExt
             return false;
         }
         const QString ext = QFileInfo(trimmedPath).suffix().toLower();
+        if (ext == "fmu" && !sourceModelFile.trimmed().isEmpty() &&
+            QFileInfo(trimmedPath)==QFileInfo(sourceModelFile.trimmed())) {
+            outError=QStringLiteral("参数说明不含可执行模型，请另选文件名，保留原有 FMU。");
+            return false;
+        }
+        if (ext!="json" && ext!="xml" && ext!="fmu") {
+            outError=QStringLiteral("请选择 JSON 参数卡、XML 参数说明或压缩参数说明。");
+            return false;
+        }
         QByteArray payload;
 
         if (ext == QLatin1String("xml")) {
-            payload = generateFmi2ModelDescriptionXml(pkg);
+            payload = generateFmi2ModelDescriptionXml(pkg,outError);
+            if (payload.isEmpty()) return false;
         } else if (ext == QLatin1String("fmu")) {
-            const QByteArray xmlBytes = generateFmi2ModelDescriptionXml(pkg);
+            const QByteArray xmlBytes = generateFmi2ModelDescriptionXml(pkg,outError);
+            if (xmlBytes.isEmpty()) return false;
             payload = buildSingleEntryStoredZip(QStringLiteral("modelDescription.xml"), xmlBytes);
         } else {
             QJsonObject root = serializePackageMeta(pkg);
@@ -1521,9 +1117,11 @@ namespace MxMotionExt
             root.insert(QStringLiteral("inputPorts"), serializePortDetails(pkg.inputPorts));
             root.insert(QStringLiteral("outputPorts"), serializePortDetails(pkg.outputPorts));
 
+            QHash<QString,int> nameCounts;
+            for (const auto& p:pkg.parameters)++nameCounts[p.name.trimmed()];
             QJsonObject overridesOnly;
             for (const auto& p : pkg.parameters) {
-                if (p.isOverridden())
+                if (p.isOverridden() && nameCounts.value(p.name.trimmed())==1)
                     overridesOnly.insert(p.name, p.currentValue);
             }
             root.insert(QStringLiteral("parameterOverrides"), overridesOnly);

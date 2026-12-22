@@ -355,6 +355,7 @@ namespace MxMotionExt
         {
             auto* item = new QListWidgetItem(tpl.name + QStringLiteral("\n") + tpl.badge);
             item->setData(Qt::UserRole, static_cast<int>(tpl.id));
+            item->setToolTip(tpl.subtitle + QStringLiteral("\n") + tpl.description);
             m_templateNav->addItem(item);
         }
         leftCol->addWidget(m_templateNav, 1);
@@ -377,10 +378,6 @@ namespace MxMotionExt
         headRow->addStretch(1);
         rv->addLayout(headRow);
 
-        m_lblDesc = new QLabel(this);
-        m_lblDesc->setObjectName(QStringLiteral("MutedHint"));
-        m_lblDesc->setWordWrap(true);
-        rv->addWidget(m_lblDesc);
 
         m_rightTabs = new QTabWidget(rightCard);
 
@@ -463,8 +460,6 @@ namespace MxMotionExt
         // 底部导出操作栏
         auto* botRow = new QHBoxLayout();
         botRow->setSpacing(8);
-        auto* hint = new QLabel(QStringLiteral("支持导出可编辑 Word 文档、矢量 PDF 与单文件 HTML 报告"), this);
-        hint->setObjectName(QStringLiteral("MutedHint"));
         auto* btnDocx = new QPushButton(QStringLiteral("导出 Word…"), this);
         btnDocx->setObjectName(QStringLiteral("PrimaryBtn"));
         btnDocx->setMinimumWidth(142);
@@ -475,7 +470,10 @@ namespace MxMotionExt
         auto* btnClose = new QPushButton(QStringLiteral("关闭"), this);
         btnClose->setMinimumWidth(78);
 
-        botRow->addWidget(hint, 1);
+        btnDocx->setToolTip(QStringLiteral("导出可编辑的 Word 文档"));
+        btnPdf->setToolTip(QStringLiteral("导出矢量 PDF"));
+        btnHtml->setToolTip(QStringLiteral("导出单文件 HTML 报告"));
+        botRow->addStretch(1);
         botRow->addWidget(btnDocx);
         botRow->addWidget(btnPdf);
         botRow->addWidget(btnHtml);
@@ -570,7 +568,7 @@ namespace MxMotionExt
         const auto p = templatePreset(id);
         m_lblTitle->setText(p.name);
         m_lblBadge->setText(p.badge);
-        m_lblDesc->setText(p.subtitle + QStringLiteral(" — ") + p.description);
+        m_lblTitle->setToolTip(p.subtitle + QStringLiteral("\n") + p.description);
 
         m_chkCover->setChecked(p.incCoverSignoff);
         m_chkKpi->setChecked(p.incKpiSummary);

@@ -11,6 +11,7 @@
 #include <QStringList>
 #include <QVector>
 
+namespace MotionOcc::ParameterExchange { struct SourcePolicy; }
 namespace ModelData { class mModelData; }
 
 namespace MxMotionExt
@@ -27,7 +28,7 @@ namespace MxMotionExt
         QString category;       // 电机本体 | 伺服驱动与电源 | 控制器增益 | 传动与机械 | 液压与流体 | 其他参数
         QString description;
         QString valueReference;
-        QString targetBinding;  // 格式: collection:id.field (例如 electricMotors:1.torqueConstant)
+        QString targetBinding;  // 格式为 collection:id:field，兼容 electricMotors:1.torqueConstant
 
         bool isOverridden() const;
     };
@@ -61,7 +62,7 @@ namespace MxMotionExt
 
     struct MX_EXT_MOTION_EXPORT ThreeDimParamTargetOption
     {
-        QString bindingKey;     // collection:id.field
+        QString bindingKey;     // collection:id:field
         QString displayLabel;   // 中文可读标签
         QString nativeUnit;     // 三维内核工程单位
         QString currentValText;
@@ -75,6 +76,9 @@ namespace MxMotionExt
         static bool parseOneDimModelFile(const QString& filePath,
                                          OneDimModelPackage& outPkg,
                                          QString& outError);
+        static bool parseOneDimModelFile(const QString& filePath,
+                                         OneDimModelPackage& outPkg, QString& outError,
+                                         MotionOcc::ParameterExchange::SourcePolicy& policy);
 
         // 从当前三维多体模型的机电液一维子系统（伺服电机、逆变器、直流母线、EHA/EMA、PID、液压元件、齿轮/弹簧）直接提取一维参数总表
         static void extractNativeOneDimParametersFromDocument(const MotionOcc::NativeMotionDocument& doc,
@@ -100,7 +104,7 @@ namespace MxMotionExt
                                         int electroImportId,
                                         const OneDimModelPackage& pkg);
 
-        // 将文档内所有启用 autoSyncToSolver 的一维模型参数应用到 NativeMotionDocument（供求解、线性化、频响与优化统一调用）
+        // 以下两种操作均返回写入数量，失败返回 -1，原始数据保持不变。
         static int applyOneDimParametersToDocument(MotionOcc::NativeMotionDocument& doc,
                                                    QStringList* outAppliedLog = nullptr);
 
@@ -110,7 +114,7 @@ namespace MxMotionExt
                                             const OneDimModelPackage& pkg,
                                             QStringList* outAppliedLog = nullptr);
 
-        // 导出修改后的一维模型参数（支持 .json 参数覆盖卡、.xml FMI modelDescription.xml 以及重新打包更新后的 .fmu）
+        // 导出参数卡或参数说明。压缩格式仅含 modelDescription.xml，不含运行时或原模型二进制。
         static bool exportOneDimModelParameters(const OneDimModelPackage& pkg,
                                                 const QString& sourceModelFile,
                                                 const QString& exportPath,

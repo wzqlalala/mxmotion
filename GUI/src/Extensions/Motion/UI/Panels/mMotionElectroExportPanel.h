@@ -81,7 +81,6 @@ namespace MechMainWindow
         QVBoxLayout* m_mainLayout = nullptr;
 
         // 1. 联合仿真基础与通信配置
-        QLineEdit* m_edtName = nullptr;
         QComboBox* m_cmbExportType = nullptr;
         QComboBox* m_cmbScenario = nullptr;
         QSpinBox* m_spbTcpPort = nullptr;

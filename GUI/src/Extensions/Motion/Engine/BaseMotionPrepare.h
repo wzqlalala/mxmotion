@@ -2,6 +2,7 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionModelStore.h"
+#include "NativeCablePartSnapshot.h"
 #include "NativeMotionSolver.h"
 
 #include <QString>
@@ -10,6 +11,11 @@
 
 namespace MxMotionExt
 {
+    // 空选择仅列出装配零件，指定编号则读取安装位置的世界坐标三角面（mm）。
+    MX_EXT_MOTION_EXPORT std::vector<MotionOcc::CablePartSnapshot> cableRoutingParts(
+        ModelData::mModelData* model, const MotionOcc::NativeMotionDocument& doc,
+        const std::vector<int>& requested, QString& error);
+
     // 基于 20261127 底座中性几何引擎（GeoServer::mGeoEngineHandle）与 MXMesh 体网格准备全功能求解输入（零 OpenCASCADE 依赖）
     MX_EXT_MOTION_EXPORT bool prepareBaseNativeMotion(ModelData::mModelData* model,
                                  MotionModelRecord& rec,

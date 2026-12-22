@@ -1,3 +1,8 @@
+#include "../MotionFunctionTemplates.h"
+#include "MotionMeasurementPanels.h"
+#include "NativePhysicalInput.h"
+#include "../MotionFunctionInputs.h"
+#include <QPointer>
 #include "mMotionExprBuilderWidget.h"
 #include "MotionModelStore.h"
 #include "MotionUiHelpers.h"
@@ -24,50 +29,6 @@
 
 namespace MechMainWindow
 {
-    namespace {
-        // ---- 函数目录：分类 → 条目（insert 为插入模板，offset 为插入后光标回退数） ----
-        struct FnEntry {
-            const char* display;   ///< 下拉显示（签名）
-            const char* insert;    ///< 插入模板
-            int cursorBack;        ///< 插入后光标从末尾回退的字符数（落进括号内）
-            const char* desc;      ///< 中文说明
-        };
-        struct FnCategory {
-            const char* name;
-            std::vector<FnEntry> entries;
-        };
-        const std::vector<FnCategory>& Catalog()
-        {
-            static const std::vector<FnCategory> catalog = {
-                { "数学函数", {
-                    { "sin(x)",      "sin()",      1, "正弦" },
-                    { "cos(x)",      "cos()",      1, "余弦" },
-                    { "tan(x)",      "tan()",      1, "正切" },
-                    { "asin(x)",     "asin()",     1, "反正弦" },
-                    { "acos(x)",     "acos()",     1, "反余弦" },
-                    { "atan(x)",     "atan()",     1, "反正切" },
-                    { "atan2(y, x)", "atan2(,)",   2, "反正切（双参）" },
-                    { "sqrt(x)",     "sqrt()",     1, "平方根" },
-                    { "abs(x)",      "abs()",      1, "绝对值" },
-                    { "exp(x)",      "exp()",      1, "e 的 x 次幂" },
-                    { "log(x)",      "log()",      1, "自然对数" },
-                    { "log10(x)",    "log10()",    1, "常用对数" },
-                    { "pow(a, b)",   "pow(,)",     2, "a 的 b 次幂" },
-                    { "min(a, b)",   "min(,)",     2, "较小值" },
-                    { "max(a, b)",   "max(,)",     2, "较大值" },
-                    { "step(x,x0,h0,x1,h1)", "step(,,,,)", 5, "间歇函数：x<x0 为 h0，x>x1 为 h1，区间内三次平滑过渡（x0=x1 为硬跳变）" },
-                } },
-                { "变量与常数", {
-                    { "t（时间）",   "t",    0, "自变量：时间（秒）" },
-                    { "pi（圆周率）", "pi",  0, "3.14159..." },
-                    { "x（变形量）", "x",    0, "弹簧/力上下文：变形量或相对位移（驱动表达式勿用）" },
-                    { "v（变形速度）", "v",  0, "弹簧/力上下文：变形速度（驱动表达式勿用）" },
-                } },
-            };
-            return catalog;
-        }
-    }
-
     namespace {
         void notifyParentFoldSections(QWidget* self)
         {
@@ -99,10 +60,12 @@ namespace MechMainWindow
         mainLay->setSpacing(4);
 
         // ---- 表达式编辑区 ----
-        m_edit = new QPlainTextEdit();
-        m_edit->setPlaceholderText(QStringLiteral("例如: 10*sin(2*pi*t)"));
+        m_edit = new QPlainTextEdit(this);
+        m_edit->setObjectName("mxMotionExprEdit");
+        MxFormulaUi::usePanelFont(m_edit);
+        m_edit->setPlaceholderText(QStringLiteral("输入表达式"));
         m_edit->setToolTip(QStringLiteral("支持 + - * / ^ ( ) 与内置函数组合，自变量 t 为时间（s）"));
-        m_edit->setFixedHeight(64);
+        m_edit->setFixedHeight(2*MxFunctions::UiMetrics::controlHeight()+8);
         m_edit->setMinimumWidth(60);
         mainLay->addWidget(m_edit);
 
@@ -112,6 +75,7 @@ namespace MechMainWindow
         statusRow->setSpacing(6);
 
         m_lblStatus = new QLabel(QStringLiteral(""));
+        m_lblStatus->setObjectName("mxFormulaValidation");
         m_lblStatus->setWordWrap(true);
         m_lblStatus->setMinimumWidth(0);
         m_lblStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
@@ -130,19 +94,22 @@ namespace MechMainWindow
 
         // ---- 函数目录行（两行紧凑排布，适配窄参数停靠栏） ----
         m_cmbCategory = new QComboBox();
+        m_cmbCategory->setObjectName("mxFormulaGroup");
         MxMotionExt::makeComboCompactShrinkable(m_cmbCategory, 4);
-        for (const auto& cat : Catalog())
-            m_cmbCategory->addItem(QString::fromUtf8(cat.name));
+        m_cmbCategory->addItems({"数学函数","变量与常数"});
         mainLay->addWidget(m_cmbCategory);
 
         QHBoxLayout* catLay = new QHBoxLayout();
         catLay->setContentsMargins(0, 0, 0, 0);
         catLay->setSpacing(4);
         m_cmbFunction = new QComboBox();
+        m_cmbFunction->setObjectName("mxFormulaChoice");
         MxMotionExt::makeComboCompactShrinkable(m_cmbFunction, 4);
         m_btnInsert = new QPushButton(QStringLiteral("插入"));
         MxMotionExt::styleMotionSecondaryButton(m_btnInsert);
-        m_btnInsert->setFixedWidth(48);
+        m_btnInsert->setObjectName("mxFormulaInsert");
+        m_btnInsert->setStyleSheet(QStringLiteral("QPushButton#mxFormulaInsert{width:auto;min-width:0px;padding:0 3px;}"));
+        m_btnInsert->setFixedWidth(qMax(48,m_btnInsert->fontMetrics().horizontalAdvance(m_btnInsert->text())+14));
         catLay->addWidget(m_cmbFunction, 1);
         catLay->addWidget(m_btnInsert);
         mainLay->addLayout(catLay);
@@ -169,22 +136,30 @@ namespace MechMainWindow
         m_btnPreview = new QPushButton(QStringLiteral("预览曲线"));
         MxMotionExt::styleMotionSecondaryButton(m_btnPreview);
         m_btnPreview->setMinimumWidth(64);
-        mainLay->addWidget(m_btnPreview);
+        auto* modelButton = new QPushButton(QStringLiteral("函数编辑器…"), this);
+        modelButton->setObjectName("mxModelFunctionEditor");
+        MxMotionExt::styleMotionSecondaryButton(modelButton);
+        auto* functions = new QHBoxLayout;
+        functions->addWidget(modelButton,1);
+        functions->addWidget(m_btnPreview,1);
+        mainLay->addLayout(functions);
+        connect(modelButton,&QPushButton::clicked,this,[this]{ openEditor(false); });
 
         // ---- 信号 ----
         connect(m_cmbCategory, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int) { refreshFunctionList(); });
         connect(m_btnInsert, &QPushButton::clicked, this, [this]() {
-            const int catIdx = m_cmbCategory->currentIndex();
-            const int fnIdx = m_cmbFunction->currentIndex();
-            if (catIdx < 0 || fnIdx < 0)
-                return;
-            const auto& entry = Catalog()[catIdx].entries[fnIdx];
-            insertAtCursor(QString::fromUtf8(entry.insert), entry.cursorBack);
-            });
+            if(m_cmbCategory->currentIndex()>=2)return;
+            const auto token=m_cmbFunction->currentData().toStringList().value(0);
+            MxFormulaUi::insertTemplate(m_edit,token);
+        });
         connect(m_btnPreview, &QPushButton::clicked, this, [this]() {
             const QString expr = expression();
-            // 内置预览：按第一个求解方案的总时长采样（弹簧/力的 x/v 变量按 0 切片）
+            if (MotionOcc::usesPhysicalInput(expr) || QRegularExpression(QStringLiteral("\\b(?:x|v)\\b")).match(expr).hasMatch()) {
+                openEditor(true);
+                return;
+            }
+            // 只含时间的普通表达式可以直接在曲线窗口预览。
             motion::MotionFunction_Expr f(expr.toStdString());
             if (f.IsValid() && getCVM) {
                 double T = 10.0;
@@ -203,7 +178,12 @@ namespace MechMainWindow
                 for (int i = 0; i <= N; ++i) {
                     const double t = T * i / N;
                     xs.push_back(t);
-                    ys.push_back(f.Evaluate(t, 0.0, 0.0));
+                    try {
+                        ys.push_back(f.Evaluate(t, 0.0, 0.0));
+                    } catch (const std::exception&) {
+                        openEditor(true);
+                        return;
+                    }
                 }
                 auto* curveWindow = mCurveWindow::getInstance();
                 curveWindow->setPlotTitle(QStringLiteral("表达式预览"));
@@ -221,6 +201,11 @@ namespace MechMainWindow
         refreshFunctionList();
 
         connect(m_edit, &QPlainTextEdit::textChanged, this, &mMotionExprBuilderWidget::slotValidate);
+        new MxFormulaUi::InputCatalog(this,[this]{
+            auto items=MotionOcc::physicalInputVariables(MxMotionExt::measurementDocument());
+            if(timeOnly())for(int i=items.size()-1;i>=0;--i)if(!items[i].constant)items.removeAt(i);
+            return items;
+        });
     }
 
     QString mMotionExprBuilderWidget::expression() const
@@ -228,67 +213,70 @@ namespace MechMainWindow
         return m_edit->toPlainText().trimmed();
     }
 
+    bool mMotionExprBuilderWidget::timeOnly() const
+    {
+        return property("mxTimeOnly").toBool() || (property("mxDriveFormula").toBool()
+            && m_unit != "N" && m_unit != "N·mm");
+    }
+
+    void mMotionExprBuilderWidget::openEditor(bool preview)
+    {
+        QString text = expression();
+        QPointer<mMotionExprBuilderWidget> guard(this);
+        auto* model=MxMotionExt::activeMeasurementModel();
+        const auto before=MxMotionExt::measurementDocument();
+        if (!MxMotionExt::editModelFormula(this, text, m_unit, property("mxSpringFormula").toBool(),
+                                           timeOnly(), false, preview, &before) || !guard || text == expression() ||
+                                           model!=MxMotionExt::activeMeasurementModel()) return;
+        m_edit->setPlainText(text);
+        // 原面板通过 expressionAccepted 即时写入原始对象，避免在信号链内重建管理器。
+        if(model && guard) {
+            const auto after=MxMotionExt::measurementDocument();
+            if(after.root!=before.root) {
+                auto& rec=MxMotionExt::MotionModelStore::instance().ensure(model);
+                rec.undoEdits.push_back({before,after,"编辑模型函数"});
+                rec.redoEdits.clear();
+            }
+        }
+    }
+
     bool mMotionExprBuilderWidget::isValid() const
     {
-        const QString text = expression();
-        if (text.isEmpty())
-            return false;
-        motion::MotionFunction_Expr f(text.toStdString());
-        return f.IsValid();
+        QString error;
+        return MxMotionExt::checkModelFormula(expression(),m_unit,property("mxSpringFormula").toBool(),timeOnly(),error);
     }
 
     void mMotionExprBuilderWidget::setExpression(const QString& expr)
     {
         const QSignalBlocker b(m_edit);
         m_edit->setPlainText(expr);
-        // 更新状态显示但不触发 expressionAccepted（程序回填不算用户编辑）
-        const QString text = expr.trimmed();
-        const QString errQss = QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::errorHex());
-        const QString okQss = QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::successHex());
-        if (text.isEmpty()) {
-            m_lblStatus->setStyleSheet(errQss);
-            m_lblStatus->setText(QStringLiteral("表达式为空"));
-            notifyParentFoldSections(this);
-            return;
-        }
-        motion::MotionFunction_Expr f(text.toStdString());
-        if (f.IsValid()) {
-            m_lblStatus->setStyleSheet(okQss);
-            m_lblStatus->setText(QStringLiteral("语法正确"));
-            m_lastAccepted = text;
-        }
-        else {
-            m_lblStatus->setStyleSheet(errQss);
-            m_lblStatus->setText(QString::fromStdString(f.GetCompileError()));
-        }
-        notifyParentFoldSections(this);
+        m_lastAccepted.clear();
+        validateText(false);
     }
 
     void mMotionExprBuilderWidget::slotValidate()
     {
-        const QString text = expression();
-        emit expressionChanged(text);
+        emit expressionChanged(expression());
+        validateText(true);
+    }
 
-        const QString errQss = QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::errorHex());
-        const QString okQss = QStringLiteral("color:%1;").arg(MxFunctions::UiPalette::successHex());
-        if (text.isEmpty()) {
-            m_lblStatus->setStyleSheet(errQss);
-            m_lblStatus->setText(QStringLiteral("表达式为空"));
-            notifyParentFoldSections(this);
-            return;
-        }
-        motion::MotionFunction_Expr f(text.toStdString());
-        if (f.IsValid()) {
-            m_lblStatus->setStyleSheet(okQss);
-            m_lblStatus->setText(QStringLiteral("语法正确"));
-            if (text != m_lastAccepted) {
-                m_lastAccepted = text;
-                emit expressionAccepted(text);
-            }
-        }
-        else {
-            m_lblStatus->setStyleSheet(errQss);
-            m_lblStatus->setText(QString::fromStdString(f.GetCompileError()));
+    void mMotionExprBuilderWidget::validateText(bool publish)
+    {
+        const auto text=expression();
+        QString issue;
+        const bool typed=MotionOcc::usesPhysicalInput(text);
+        setProperty("mxUsesMeasurement",typed);
+        if(m_cmbCategory->currentIndex()<2 &&
+           (m_cmbFunction->property("physicalCatalog").toBool()!=typed ||
+            m_cmbFunction->property("stateCatalog").toBool()!=(!timeOnly() && property("mxSpringFormula").toBool())))
+            refreshFunctionList();
+        const bool valid=MxMotionExt::checkModelFormula(text,m_unit,property("mxSpringFormula").toBool(),timeOnly(),issue);
+        m_lblStatus->setStyleSheet(QStringLiteral("color:%1;").arg(valid?MxFunctions::UiPalette::successHex():MxFunctions::UiPalette::errorHex()));
+        m_lblStatus->setText(text.trimmed().isEmpty()?QString():valid?(typed?"量纲正确":"语法正确"):issue);
+        m_lblStatus->setToolTip(issue);
+        if(valid && text!=m_lastAccepted) {
+            m_lastAccepted=text;
+            if(publish) emit expressionAccepted(text);
         }
         notifyParentFoldSections(this);
     }
@@ -308,6 +296,7 @@ namespace MechMainWindow
         m_unit = unit.trimmed();
         m_varHint = varHint.trimmed();
         refreshUnitDisplay();
+        if(!expression().isEmpty()) validateText(false);
     }
 
     void mMotionExprBuilderWidget::refreshUnitDisplay()
@@ -337,14 +326,9 @@ namespace MechMainWindow
 
     void mMotionExprBuilderWidget::refreshFunctionList()
     {
-        const QSignalBlocker b(m_cmbFunction);
-        m_cmbFunction->clear();
-        const int catIdx = m_cmbCategory->currentIndex();
-        if (catIdx < 0 || catIdx >= static_cast<int>(Catalog().size()))
-            return;
-        for (const auto& entry : Catalog()[catIdx].entries)
-            m_cmbFunction->addItem(QString::fromUtf8(entry.display));
-        if (m_cmbFunction->count() > 0)
-            m_cmbFunction->setCurrentIndex(0);
+        const int group=m_cmbCategory->currentIndex();
+        if(group<0 || group>1)return;
+        MxFormulaUi::functionChoices(m_cmbFunction,group,MotionOcc::usesPhysicalInput(expression()),
+                                     !timeOnly() && property("mxSpringFormula").toBool());
     }
 }

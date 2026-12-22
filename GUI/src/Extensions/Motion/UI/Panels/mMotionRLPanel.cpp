@@ -29,9 +29,6 @@ namespace MechMainWindow
 
         // ==================== 任务定义 ====================
         FoldSection* foldTask = new FoldSection("任务定义", this);
-        m_edtTaskName = new QLineEdit();
-        m_edtTaskName->setPlaceholderText("强化学习任务名称");
-        foldTask->addRow(new QLabel("任务名称:"), m_edtTaskName);
 
         m_cmbAlgorithm = new QComboBox();
         m_cmbAlgorithm->addItems({ "PPO", "SAC", "DDPG", "TD3", "A3C" });
@@ -137,7 +134,6 @@ namespace MechMainWindow
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionRL>(m_data);
 
         // 默认UI
-        m_edtTaskName->setText(m_data->getName());
         m_cmbAlgorithm->setCurrentIndex(0);
         m_cmbEnvType->setCurrentIndex(0);
 
@@ -154,7 +150,6 @@ namespace MechMainWindow
         connectSig();
 
         // 简单反显
-        m_edtTaskName->setText(m_data->getName());
         m_cmbAlgorithm->setCurrentIndex(static_cast<int>(m_data->getAlgorithm()));
         m_cmbEnvType->setCurrentIndex(static_cast<int>(m_data->getEnvType()));
     }

@@ -1,3 +1,11 @@
+#include "NativeActuatorAxis.h"
+#include "NativeAircraftStruts.h"
+#include "NativeJointFriction.h"
+#include "NativeMeasurements.h"
+#include "NativeMeasurementRecorder.h"
+#include "NativePhysicalInput.h"
+#include "NativeBodyLoads.h"
+#include "NativeMotionCables.h"
 #include "NativeMotionRuntime.h"
 
 #include <QJsonArray>
@@ -53,6 +61,31 @@ Vector3d eulerDegrees(const motion::Quaternion& rotation)
     return {pitch * radToDeg, yaw * radToDeg, roll * radToDeg};
 }
 
+const std::array<QString,7>& kinematicNames(bool second)
+{
+    static const std::array<QString,7> first{
+        QStringLiteral("Position"),QStringLiteral("Displacement"),QStringLiteral("Velocity"),QStringLiteral("Acceleration"),
+        QStringLiteral("Rotation"),QStringLiteral("AngularVelocity"),QStringLiteral("AngularAcceleration")};
+    static const std::array<QString,7> secondNames{
+        QStringLiteral("PositionJ"),QStringLiteral("DisplacementJ"),QStringLiteral("VelocityJ"),QStringLiteral("AccelerationJ"),
+        QStringLiteral("RotationJ"),QStringLiteral("AngularVelocityJ"),QStringLiteral("AngularAccelerationJ")};
+    return second?secondNames:first;
+}
+
+// 实时读数与完整结果共用分量、单位和欧拉角换算。按原顺序写出，兼容历史归档。
+template<class Accept>
+void visitKinematics(const motion::state_kinematic& state,bool second,Accept accept)
+{
+    const auto& names=kinematicNames(second);
+    accept(names[0],QStringLiteral("mm"),triple(state.pos));
+    accept(names[1],QStringLiteral("mm"),triple(state.dpos));
+    accept(names[2],QStringLiteral("mm/s"),triple(state.vel));
+    accept(names[3],QStringLiteral("mm/s²"),triple(state.acc));
+    accept(names[4],QStringLiteral("°"),eulerDegrees(state.rpos));
+    accept(names[5],QStringLiteral("°/s"),triple(state.rvel,radToDeg));
+    accept(names[6],QStringLiteral("°/s²"),triple(state.racc,radToDeg));
+}
+
 class Channels {
 public:
     Channels(RigidResult& result,std::size_t frameCount):result(result),frameCount(frameCount){}
@@ -75,20 +108,9 @@ public:
     }
     void kinematic(const QString& source,int id,const motion::state_kinematic& state,bool secondJointFrame=false)
     {
-        static const std::array<QString,7> first{
-            QStringLiteral("Position"),QStringLiteral("Displacement"),QStringLiteral("Velocity"),QStringLiteral("Acceleration"),
-            QStringLiteral("Rotation"),QStringLiteral("AngularVelocity"),QStringLiteral("AngularAcceleration")};
-        static const std::array<QString,7> second{
-            QStringLiteral("PositionJ"),QStringLiteral("DisplacementJ"),QStringLiteral("VelocityJ"),QStringLiteral("AccelerationJ"),
-            QStringLiteral("RotationJ"),QStringLiteral("AngularVelocityJ"),QStringLiteral("AngularAccelerationJ")};
-        const auto& names=secondJointFrame?second:first;
-        add(source,id,names[0],QStringLiteral("mm"),triple(state.pos));
-        add(source,id,names[1],QStringLiteral("mm"),triple(state.dpos));
-        add(source,id,names[2],QStringLiteral("mm/s"),triple(state.vel));
-        add(source,id,names[3],QStringLiteral("mm/s²"),triple(state.acc));
-        add(source,id,names[4],QStringLiteral("°"),eulerDegrees(state.rpos));
-        add(source,id,names[5],QStringLiteral("°/s"),triple(state.rvel,radToDeg));
-        add(source,id,names[6],QStringLiteral("°/s²"),triple(state.racc,radToDeg));
+        visitKinematics(state,secondJointFrame,[&](const QString& field,const QString& unit,const Vector3d& values) {
+            add(source,id,field,unit,values);
+        });
     }
     void validate()const
     {
@@ -134,28 +156,68 @@ const auto& sample(const History& h,std::size_t index,double time)
         throw std::runtime_error("引擎结果通道时间轴不一致；没有按帧号拼接不同时刻的数据。");
     return h.data[index];
 }
-QString sensorUnit(const QJsonObject& o,const NativeMotionDocument& doc)
-{
-    const auto type=o.value("sensorType").toString(),v=o.value("variable").toString();
-    if(type=="Angle"||v=="Rotation")return "°";
-    if(v=="AngularVelocity")return "°/s";if(v=="AngularAcceleration")return "°/s²";
-    if(v.endsWith("Force"))return "N";if(v.endsWith("Torque"))return "N·mm";
-    const bool angular=type=="DriveActuation"&&doc.entity("drives",o.value("targetDriveId").toInt(-1)).value("motionType").toString()=="Rotation";
-    if(v=="Velocity"||v=="RelVelocity"||v=="ImposedSpeed"||v=="Rate")return angular?"°/s":"mm/s";
-    if(v=="Acceleration"||v=="RelAcceleration"||v=="ImposedAcc"||v=="CoordinateAcceleration")return angular?"°/s²":"mm/s²";
-    return angular?"°":"mm";
+
 }
+
+bool NativeMeasurementRecorder::trackKinematic(const QString& source,int id,const QString& field)
+{
+    const bool joint=source=="joints" || source=="couplings";
+    if(!joint && source!="bodies" && source!="markers" && source!="drives" && source!="bodyDrives")return false;
+    const auto& fields=kinematicNames(joint && field.endsWith('J'));
+    if(std::find(fields.begin(),fields.end(),field)==fields.end())return false;
+    motionFields[{source,id}].insert(field);
+    return true;
+}
+
+void NativeMeasurementRecorder::appendKinematics(const NativeMotionSystem& system,MeasurementFrame& frame,bool anchors) const
+{
+    for(const auto& selection:motionFields) {
+        const auto& source=selection.first.first;
+        const int id=selection.first.second;
+        const auto& fields=selection.second;
+        auto capture=[&](const motion::state_kinematic& state,bool second=false) {
+            visitKinematics(state,second,[&](const QString& field,const QString& unit,const Vector3d& values) {
+                if(!fields.contains(field) && !(anchors && field==kinematicNames(second).front()))return;
+                if(!std::all_of(values.begin(),values.end(),[](double x){return std::isfinite(x);}))return;
+                frame.readings.push_back({source,id,field,unit,3,{values[0],values[1],values[2]}});
+            });
+        };
+        // 仅按完整键匹配本帧。不同类型允许复用整数编号，缺少记录时不替换为其他对象。
+        auto read=[&](const auto& histories,const std::string& key,auto accept) {
+            const auto it=histories.find(key);
+            if(it==histories.end() || it->second.data.empty())return;
+            const auto& latest=it->second.data.back();
+            if(std::isfinite(latest.time) && std::abs(latest.time-frame.time)<=1.e-10*std::max(1.,std::abs(frame.time)))
+                accept(latest);
+        };
+        const auto name=std::to_string(id);
+        if(source=="bodies")read(system.body_results,name,[&](const auto& value){capture(value.cm);});
+        else if(source=="markers")read(system.marker_results,"UM_"+name,[&](const auto& value){capture(value.kinematic);});
+        else if(source=="drives" || source=="bodyDrives")
+            read(system.motion_results,source=="bodyDrives"?"BD_"+name:name,[&](const auto& value){capture(value.abscoord);});
+        else read(system.joint_results,source=="couplings"?"CP_"+name:name,[&](const auto& value){
+            capture(value.node_I);
+            capture(value.node_J,true);
+        });
+    }
 }
 
 void extractNativeResults(const NativeMotionInput& input,const NativeMotionSystem& system,
-                          const std::vector<NativeFlexRuntime>& flex,RigidResult& result)
+                          const std::vector<NativeFlexRuntime>& flex,RigidResult& result,
+                          size_t acceptedCount,std::vector<ResultChannel>& observations)
 {
     result.scenarioId=input.scenario.id;
     if(system.body_results.empty())throw std::runtime_error("引擎没有记录运动体结果。");
     const auto& timeline=system.body_results.begin()->second.data;
-    if(timeline.empty())throw std::runtime_error("引擎结果时间轴为空。");
-    Channels channels(result,timeline.size());
-    result.frames.reserve(timeline.size());
+    if(!acceptedCount || acceptedCount>timeline.size()) throw std::runtime_error("有效测量和运动体结果时刻不一致。");
+    Channels channels(result,acceptedCount);
+    QMap<QPair<QString,int>,QString> commandUnits;
+    const auto commandUnit=[&](const QString& kind,int id) {
+        const auto key=qMakePair(kind,id);
+        if(!commandUnits.contains(key)) commandUnits.insert(key,nativeCommandUnit(kind,input.document.entity(kind,id),input.document));
+        return commandUnits.value(key);
+    };
+    result.frames.reserve(acceptedCount);
 
     struct BodyHistory { int id; const motion::body_history* history; };
     std::vector<BodyHistory> bodies;
@@ -194,6 +256,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         const motion::motion_history* history;
         const NativeEffortRuntime* effort;
         bool bodyDrive,pose,imposesPosition,angular;
+        const motion::joint_history* joint=nullptr;
     };
     std::vector<DriveHistory> drives;
     for(const auto& item:system.motion_results){
@@ -206,9 +269,12 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             const auto mode=input.document.entity(QStringLiteral("bodyDrives"),id).value("bodyDriveMode").toString();
             drives.push_back({id,&item.second,nullptr,true,mode=="Pose",!mode.endsWith("Speed"),mode.startsWith("Rotation")});
         }else{
-            const bool angular=input.document.entity(QStringLiteral("drives"),id).value("motionType").toString()=="Rotation";
+            const auto definition=input.document.entity(QStringLiteral("drives"),id);
+            const bool angular=definition.value("motionType").toString()=="Rotation";
+            const auto reference=system.joint_results.find(std::to_string(definition.value("targetJointId").toInt(-1)));
             const auto effort=system.effortMotors.find(id);
-            drives.push_back({id,&item.second,effort==system.effortMotors.end()?nullptr:effort->second.get(),false,false,false,angular});
+            drives.push_back({id,&item.second,effort==system.effortMotors.end()?nullptr:effort->second.get(),false,false,false,angular,
+                reference==system.joint_results.end()?nullptr:&reference->second});
         }
     }
 
@@ -221,6 +287,9 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
     };
     std::vector<ForceHistory> forces;
     for(const auto& item:system.force_results){
+        // 引擎同时记录轴向力元的通用弹簧历史。已安装的支柱只取专用通道，避免重复。
+        const auto extra=system.extensions_map.find(item.second.id);
+        if(extra!=system.extensions_map.end() && extra->second.type=="AIRCRAFT_OLEO")continue;
         if(item.second.id.rfind("HC_",0)==0 || item.second.id.rfind("HM_",0)==0
            || item.second.id.rfind("EM_",0)==0 || item.second.id.rfind("EHA_",0)==0 || item.second.id.rfind("EMA_",0)==0)continue;
         const auto collection=forceCollections.find(item.second.type);
@@ -229,32 +298,27 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         forces.push_back({std::stoi(item.second.id),&item.second,collection->second,torsion,torsion||item.second.type.find("TORQUE")!=std::string::npos});
     }
 
-    struct Sensor { QJsonObject definition; int id; QString unit; bool angle; };
-    std::vector<Sensor> sensors;
-    for(const auto& item:input.document.collection(QStringLiteral("sensors"))){
-        const auto definition=item.toObject();
-        if(definition.value("enabled").toBool(true))
-            sensors.push_back({definition,definition.value("id").toInt(),sensorUnit(definition,input.document),
-                               definition.value("sensorType").toString()=="Angle"});
+    const auto extraFields=bodyLoadSignals(input.document)+jointFrictionSignals(input.document);
+    const auto oleo=aircraftStrutChannels(system,input.document);
+    QVector<int> aeroIds;
+    for(const auto& item:input.document.collection("vectorForces")) {
+        const auto row=item.toObject();
+        if(row.value("enabled").toBool(true) && row["loadType"]=="Aerodynamic") aeroIds.append(row["id"].toInt());
     }
-    const bool sampleSensors=!sensors.empty();
-    std::map<int,double> jointAngles,sensorAngles;
-    for(std::size_t fi=0;fi<timeline.size();++fi){
+    std::map<int,double> jointAngles;
+    size_t sensorPosition=0;
+    for(std::size_t fi=0;fi<acceptedCount;++fi){
         const double time=timeline[fi].time;
         if(!std::isfinite(time)||(fi&&time<=result.frames.back().seconds))throw std::runtime_error("结果时间轴不严格递增。");
         channels.beginFrame();
         RigidFrame frame;frame.seconds=time;
         frame.bodies.reserve(bodies.size());
         frame.joints.reserve(joints.size());
-        std::map<int,motion::state_kinematic> bodyStates;
-        std::map<int,motion::joint_result> jointStates;
-        std::map<int,motion::motion_result> driveStates;
         for(const auto& item:bodies){
             const int id=item.id;
             const auto& value=sample(*item.history,fi,time);const auto& state=value.cm;
             BodyState body;body.bodyId=id;body.positionMm=triple(state.pos);body.velocityMmS=triple(state.vel);body.angularVelocityDegS=triple(state.rvel,radToDeg);
             body.rotation={state.rpos.e0(),state.rpos.e1(),state.rpos.e2(),state.rpos.e3()};frame.bodies.push_back(body);
-            if(sampleSensors)bodyStates.emplace(id,state);
             channels.kinematic(QStringLiteral("bodies"),id,state);channels.scalar(QStringLiteral("bodies"),id,QStringLiteral("PotentialEnergy"),QStringLiteral("J"),value.potential_energy*1e-6);channels.scalar(QStringLiteral("bodies"),id,QStringLiteral("KineticEnergy"),QStringLiteral("J"),value.kinetic_energy*1e-6);
         }
         for(const auto& item:markers)
@@ -276,7 +340,6 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
                 const Vec tJointOnI = validJRot ? value.node_J.rpos.RotateBack(tGlobalOnI) : tGlobalOnI;
                 channels.add(source,id,QStringLiteral("JointReactionForce"),QStringLiteral("N"),Vector3d{fJointOnI.x(),fJointOnI.y(),fJointOnI.z()});
                 channels.add(source,id,QStringLiteral("JointReactionTorque"),QStringLiteral("N·mm"),Vector3d{tJointOnI.x(),tJointOnI.y(),tJointOnI.z()});
-                if(sampleSensors)jointStates.emplace(id,value);
                 const bool rotational=item.rotational;
                 const auto& a=value.node_I;const auto& b=value.node_J;
                 JointState joint;joint.jointId=id;
@@ -286,7 +349,14 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
                     const auto previous=jointAngles.find(id);if(previous!=jointAngles.end())angle+=360*std::floor((previous->second-angle)/360+.5);jointAngles[id]=angle;
                     joint.position=angle;joint.speed=b.rpos.RotateBack(vec(a.rvel)-vec(b.rvel)).z()*radToDeg;
                 }else{
-                    joint.position=b.rpos.RotateBack(vec(a.pos)-vec(b.pos)).z();joint.speed=b.rpos.RotateBack(vec(a.vel)-vec(b.vel)).z();
+                    // 点线副在参考端局部 Y、Z 上约束，行程沿局部 X。
+                    const auto delta=b.rpos.RotateBack(vec(a.pos)-vec(b.pos));
+                    // 随动系内的坐标导数需扣除参考系转动引起的牵连速度。
+                    const auto rate=b.rpos.RotateBack(vec(a.vel)-vec(b.vel)
+                        - Vcross(vec(b.rvel),vec(a.pos)-vec(b.pos)));
+                    const bool pointLine=item.history->type=="POINTLINE";
+                    joint.position=pointLine?delta.x():delta.z();
+                    joint.speed=pointLine?rate.x():rate.z();
                 }
                 frame.joints.push_back(joint);
                 channels.scalar(source,id,QStringLiteral("Coordinate"),rotational?QStringLiteral("°"):QStringLiteral("mm"),joint.position);channels.scalar(source,id,QStringLiteral("Rate"),rotational?QStringLiteral("°/s"):QStringLiteral("mm/s"),joint.speed);
@@ -328,14 +398,19 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
                 channels.scalar(QStringLiteral("drives"),id,QStringLiteral("EffortApplied"),angular?QStringLiteral("N·mm"):QStringLiteral("N"),applied.applied);
                 channels.scalar(QStringLiteral("drives"),id,QStringLiteral("MechanicalPower"),QStringLiteral("W"),applied.power);
                 channels.scalar(QStringLiteral("drives"),id,QStringLiteral("EffortLimited"),QStringLiteral(""),applied.limited?1:0);
+            }else if(item.joint){
+                // 保留驱动矢量作用于基本端 J 的记录约定。机械输出取两端合功率，
+                // 把 I 点速度移至 J 点后再与 J 端力配对。mN·mm/s 换算为 W。
+                const auto& joint=sample(*item.joint,fi,time);
+                const auto& a=joint.node_I;
+                const auto& b=joint.node_J;
+                const auto velocityAtJ=vec(a.vel)+Vcross(vec(a.rvel),vec(b.pos)-vec(a.pos));
+                const auto power_W=(vec(value.actuation_force).Dot(vec(b.vel)-velocityAtJ)
+                    +vec(value.actuation_torque).Dot(vec(b.rvel)-vec(a.rvel)))*1.e-6;
+                channels.scalar(QStringLiteral("drives"),id,QStringLiteral("MechanicalPower"),QStringLiteral("W"),power_W);
             }
             channels.add(QStringLiteral("drives"),id,QStringLiteral("ActuationForce"),QStringLiteral("N"),triple(value.actuation_force,.001));channels.add(QStringLiteral("drives"),id,QStringLiteral("ActuationTorque"),QStringLiteral("N·mm"),triple(value.actuation_torque,.001));
             channels.add(QStringLiteral("drives"),id,QStringLiteral("ReactionForce"),QStringLiteral("N"),triple(value.reaction_force,.001));channels.add(QStringLiteral("drives"),id,QStringLiteral("ReactionTorque"),QStringLiteral("N·mm"),triple(value.reaction_torque,.001));
-            if(sampleSensors){
-                auto sensorState=value;
-                sensorState.imposed_value*=scale;sensorState.imposed_speed*=scale;sensorState.imposed_acc*=scale;
-                driveStates.emplace(id,sensorState);
-            }
         }
         for(const auto& item:forces){
             const int id=item.id;
@@ -351,14 +426,27 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.add(source,id,QStringLiteral("ForceI"),QStringLiteral("N"),triple(value.force_I,.001));channels.add(source,id,QStringLiteral("ForceJ"),QStringLiteral("N"),triple(value.force_J,.001));
             channels.add(source,id,QStringLiteral("TorqueI"),QStringLiteral("N·mm"),triple(value.torque_I,.001));channels.add(source,id,QStringLiteral("TorqueJ"),QStringLiteral("N·mm"),triple(value.torque_J,.001));
         }
-        for(const auto& sensor:sensors){
-            const int id=sensor.id;
-            auto values=evaluateNativeSensor(sensor.definition,bodyStates,jointStates,driveStates);
-            if(sensor.angle){
-                const auto last=sensorAngles.find(id);if(last!=sensorAngles.end())values[0]+=360*std::floor((last->second-values[0])/360+.5);sensorAngles[id]=values[0];
-            }
-            channels.add(QStringLiteral("sensors"),id,QStringLiteral("SensorValue"),sensor.unit,values);
+        for (const auto& entry:oleo)
+            channels.scalar("aircraftStruts",entry.id,entry.variable,entry.unit,
+                            sample(*entry.history,fi,time).value*entry.factor);
+        for (const auto& f:extraFields) {
+            const auto key=(f.kind+"."+QString::number(f.id)+"."+f.variable).toStdString();
+            const auto* history=system.FindChannelResult(key);
+            if (!history || history->unit!=f.unit.toStdString()) throw std::runtime_error("缺少力学分量记录 "+key);
+            channels.scalar(f.kind,f.id,f.variable,f.unit,sample(*history,fi,time).value);
         }
+        for(int id:aeroIds) {
+            // 保留三分量合成通道，视图与普通力元共用同一套真实矢量和作用点回放逻辑。
+            auto field=[&](const std::string& name) {
+                const auto* history=system.FindChannelResult("vectorForces."+std::to_string(id)+"."+name);
+                if(!history) throw std::runtime_error("气动力结果无效");
+                return sample(*history,fi,time).value;
+            };
+            channels.add("vectorForces",id,"ForceI","N",Vector3d{field("Fx"),field("Fy"),field("Fz")});
+            channels.add("vectorForces",id,"PointI","mm",Vector3d{field("PointX"),field("PointY"),field("PointZ")});
+            channels.add("vectorForces",id,"MomentCM","N·mm",Vector3d{field("Mx"),field("My"),field("Mz")});
+        }
+        if(!fi) sensorPosition=result.channels.size();
         for(const auto& controller:system.controllers){
             if(fi>=controller.history.size()||std::abs(controller.history[fi].time-time)>1e-8*std::max(1.0,std::abs(time)))
                 throw std::runtime_error("PID 采样与结果帧时间轴不同步，没有沿用旧反馈填补缺失采样。");
@@ -366,6 +454,15 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.scalar(QStringLiteral("controllers"),controller.id,QStringLiteral("PidTarget"),controller.feedbackUnit,value.target);channels.scalar(QStringLiteral("controllers"),controller.id,QStringLiteral("PidFeedback"),controller.feedbackUnit,value.feedback);
             channels.scalar(QStringLiteral("controllers"),controller.id,QStringLiteral("PidError"),controller.feedbackUnit,value.error);channels.scalar(QStringLiteral("controllers"),controller.id,QStringLiteral("PidOutput"),controller.outputUnit,value.output);
         }
+        auto addAxisValues=[&](const QString& group,int id,const auto& runtime,const auto& sample){
+            const auto a=actuatorAxisValues(runtime.definition,sample);
+            channels.scalar(group,id,"StrokeChange","mm",a.strokeChangeMm);
+            if(runtime.definition["mountMode"]=="Joint") {
+                channels.scalar(group,id,"AxisDisplacement","mm",a.axisDisplacementMm);
+                channels.scalar(group,id,"AxisVelocity","mm/s",a.axisVelocityMmS);
+                channels.scalar(group,id,"AxisForce","N",a.axisForceN);
+            }
+        };
         for(const auto& entry:system.hydraulicCylinders){
             const int id=entry.first;
             const auto& history=entry.second->history;
@@ -377,10 +474,11 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.scalar(src,id,QStringLiteral("PressureB"),QStringLiteral("MPa"),value.pressureB);
             channels.scalar(src,id,QStringLiteral("Force"),QStringLiteral("N"),value.forceN);
             channels.scalar(src,id,QStringLiteral("Stroke"),QStringLiteral("mm"),value.strokeMm);
+            addAxisValues(src,id,*entry.second,value);
             channels.scalar(src,id,QStringLiteral("Velocity"),QStringLiteral("mm/s"),value.velocityMmS);
             channels.scalar(src,id,QStringLiteral("FlowA"),QStringLiteral("L/min"),value.flowALpm);
             channels.scalar(src,id,QStringLiteral("FlowB"),QStringLiteral("L/min"),value.flowBLpm);
-            channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),value.command);
+            channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),value.command);
             channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),value.mechPowerW);
             channels.scalar(src,id,QStringLiteral("FluidPower"),QStringLiteral("W"),value.fluidPowerW);
         }
@@ -398,7 +496,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.scalar(src,id,QStringLiteral("Speed"),QStringLiteral("rpm"),value.speedRpm);
             channels.scalar(src,id,QStringLiteral("FlowA"),QStringLiteral("L/min"),value.flowALpm);
             channels.scalar(src,id,QStringLiteral("FlowB"),QStringLiteral("L/min"),value.flowBLpm);
-            channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),value.command);
+            channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),value.command);
             channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),value.mechPowerW);
             channels.scalar(src,id,QStringLiteral("FluidPower"),QStringLiteral("W"),value.fluidPowerW);
         }
@@ -430,7 +528,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
                     channels.scalar(src,id,QStringLiteral("DeltaPressure"),QStringLiteral("MPa"),value.deltaPressureMPa);
                     channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),value.powerW);
                     channels.scalar(src,id,QStringLiteral("SpoolPosition"),QStringLiteral(""),value.spoolPosition);
-                    channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),value.command);
+                    channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),value.command);
                     if(net.fourWayIds.count(id)){
                         channels.scalar(src,id,QStringLiteral("FlowA"),QStringLiteral("L/min"),value.flowALpm);
                         channels.scalar(src,id,QStringLiteral("FlowB"),QStringLiteral("L/min"),value.flowBLpm);
@@ -451,7 +549,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.scalar(src,id,QStringLiteral("Torque"),QStringLiteral("N·mm"),v.torqueNmm);
             channels.scalar(src,id,QStringLiteral("Angle"),QStringLiteral("°"),v.angleDeg);
             channels.scalar(src,id,QStringLiteral("Speed"),QStringLiteral("rpm"),v.speedRpm);
-            channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),v.command);
+            channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),v.command);
             channels.scalar(src,id,QStringLiteral("ElectricalPower"),QStringLiteral("W"),v.elecPowerW);
             channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),v.mechPowerW);
             channels.scalar(src,id,QStringLiteral("CopperLoss"),QStringLiteral("W"),v.copperLossW);
@@ -464,6 +562,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             const auto& v=history[fi];
             const QString src=QStringLiteral("ehaActuators");
             channels.scalar(src,id,QStringLiteral("Stroke"),QStringLiteral("mm"),v.strokeMm);
+            addAxisValues(src,id,*entry.second,v);
             channels.scalar(src,id,QStringLiteral("Velocity"),QStringLiteral("mm/s"),v.velocityMmS);
             channels.scalar(src,id,QStringLiteral("Force"),QStringLiteral("N"),v.forceN);
             channels.scalar(src,id,QStringLiteral("PressureA"),QStringLiteral("MPa"),v.pressureA);
@@ -471,7 +570,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             channels.scalar(src,id,QStringLiteral("PumpSpeed"),QStringLiteral("rpm"),v.pumpSpeedRpm);
             channels.scalar(src,id,QStringLiteral("Current"),QStringLiteral("A"),v.currentA);
             channels.scalar(src,id,QStringLiteral("Voltage"),QStringLiteral("V"),v.voltageV);
-            channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),v.command);
+            channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),v.command);
             channels.scalar(src,id,QStringLiteral("ElectricalPower"),QStringLiteral("W"),v.elecPowerW);
             channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),v.mechPowerW);
         }
@@ -483,12 +582,13 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
             const auto& v=history[fi];
             const QString src=QStringLiteral("emaActuators");
             channels.scalar(src,id,QStringLiteral("Stroke"),QStringLiteral("mm"),v.strokeMm);
+            addAxisValues(src,id,*entry.second,v);
             channels.scalar(src,id,QStringLiteral("Velocity"),QStringLiteral("mm/s"),v.velocityMmS);
             channels.scalar(src,id,QStringLiteral("Force"),QStringLiteral("N"),v.forceN);
             channels.scalar(src,id,QStringLiteral("MotorSpeed"),QStringLiteral("rpm"),v.motorSpeedRpm);
             channels.scalar(src,id,QStringLiteral("Current"),QStringLiteral("A"),v.currentA);
             channels.scalar(src,id,QStringLiteral("Voltage"),QStringLiteral("V"),v.voltageV);
-            channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),v.command);
+            channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),v.command);
             channels.scalar(src,id,QStringLiteral("ElectricalPower"),QStringLiteral("W"),v.elecPowerW);
             channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),v.mechPowerW);
         }
@@ -522,7 +622,7 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
                 channels.scalar(src,id,QStringLiteral("ModulationIndex"),QStringLiteral(""),v.modulationIndex);
                 channels.scalar(src,id,QStringLiteral("Power"),QStringLiteral("W"),v.outputPowerW);
                 channels.scalar(src,id,QStringLiteral("LossPower"),QStringLiteral("W"),v.lossW);
-                channels.scalar(src,id,QStringLiteral("ControlSignal"),QStringLiteral(""),v.command);
+                channels.scalar(src,id,QStringLiteral("ControlSignal"),commandUnit(src,id),v.command);
             }
         }
         result.frames.push_back(std::move(frame));
@@ -555,6 +655,9 @@ void extractNativeResults(const NativeMotionInput& input,const NativeMotionSyste
         }
         result.flexBodies.push_back(std::move(output));
     }
+    // 保持既有通道顺序，提交后直接转移测量序列，禁用第二次公式求值。
+    result.channels.insert(result.channels.begin()+sensorPosition,std::make_move_iterator(observations.begin()),
+                           std::make_move_iterator(observations.end()));
     appendNativeCableResults(system, result);
     channels.validate();
 }

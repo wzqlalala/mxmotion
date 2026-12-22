@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QLabel>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QCheckBox>
 #include <QListWidget>
 #include <QTableWidget>
@@ -23,6 +24,13 @@
 
 Q_DECLARE_METATYPE(MechMotionData::CurveVariable)
 Q_DECLARE_METATYPE(MechMotionData::CurveComponent)
+
+namespace MxMotionExt { struct CableHistory; }
+
+namespace MxMotionUi
+{
+    class MotionCurveSelector;
+}
 
 namespace MechMotionData
 {
@@ -119,6 +127,7 @@ namespace MechMainWindow
          *          调用方负责在合适时机让曲线显示出来
          */
         static bool displayScenarioCurves(int scenarioId);
+        static bool displayCableHistory(const MxMotionExt::CableHistory& lines);
 
     private slots:
         void onSourceTypeChanged(int index);
@@ -134,6 +143,9 @@ namespace MechMainWindow
             MechMotionData::CurveComponent component;
             QString label;
             QJsonObject nativeChannel;
+            QString axis;
+            QString unit;
+            bool available = true;
         };
 
         void setupUI();
@@ -148,7 +160,9 @@ namespace MechMainWindow
 
         void populateSourceTypeCombo();
         void populateObjectCombo(CurveSourceGroup group);
-        void populateVarCompCombo(int sourceTypeCode);
+        void populateVarCompCombo(int sourceTypeCode, const MechMotionData::mMotionCurveRequest* request = nullptr);
+        void buildVarCompItems(int sourceTypeCode);
+        void refreshCurveSelection();
 
         QVector<SourceObjectEntry> collectGroupEntries(CurveSourceGroup group) const;
         int getSelectedSourceTypeCode() const;
@@ -171,19 +185,26 @@ namespace MechMainWindow
             QVector<QVector<double>> ys;
             QStringList titles;
             QVector<QColor> colors;
+            QVector<int> requestIds;
             QString xAxisTitle = QStringLiteral("时间(s)");
             bool isXYMode = false;
             bool isValid() const { return !xs.isEmpty() && xs.size() == ys.size() && xs.size() == titles.size(); }
         };
 
         static VisibleSeries collectSeries(const MechMotionData::mMotionScenario* scenario);
-        static bool applySeriesToPlot(const VisibleSeries& series);
-        VisibleSeries collectVisibleSeries() const;
+        VisibleSeries collectVisibleSeries(bool useSampleTimes = false) const;
+        VisibleSeries seriesForExport() const;
+        VisibleSeries m_analysisSource, m_analysisPlot;
+        double recordedStep() const;
+        MxMotionExt::FftVibroAcousticResult spectrumFor(const VisibleSeries& series,int index,
+            const QString& unit,QString* error) const;
+        static QVector<MxMotionExt::CurveStatisticalSummary> statisticsFor(const VisibleSeries& series);
         void refreshPlotCurves();
+        void restoreCurvePlot();
         static QColor autoColorFor(int index);
         static QString requestTitle(const MechMotionData::mMotionCurveRequest& req);
         QString uniqueCurveTitle(const QString& base) const;
-        bool timeWindow(double& start, double& end) const;
+        bool timeWindow(double& start, double& end, QString* error = nullptr) const;
         bool isVirtualGaugeUiSelected() const;
         int selectedVirtualGaugeNodeParam() const;
         MxMotionExt::FlexDynamicQuantity selectedVirtualGaugeQuantity() const;
@@ -191,20 +212,33 @@ namespace MechMainWindow
         void updateVirtualGauge3dProbe(int bodyId, int nodeIdx, double time);
         void clearVirtualGauge3dProbe();
         void refreshSignalAnalysisTable();
+        void refreshTargetStatistics();
+        void locateStatistic(int row);
+        void updateTarget(int requestId);
+        void labelSeries(VisibleSeries& visible) const;
+        void validateTestComparison(const VisibleSeries& history);
+        void clearSignalDiagnostics();
 
         int m_scenarioId = -1;
         bool m_restoringRequest = false;
-        bool m_curveNameEditedByUser = false;
         MxMotionExt::FlexVirtualGaugeSummary m_lastGaugeSummary;
-        MxMotionExt::FftVibroAcousticResult m_lastFftResult;
-        MxMotionExt::TestDataComparisonResult m_lastTestCompare;
+        // 仅保留被对比通道的时程。Qt 容器共享数据，颜色与列表顺序不影响对比。
+        struct TestComparison {
+            MxMotionExt::TestDataComparisonResult result;
+            int modelId = -1, scenarioId = -1;
+            MechMotionData::mMotionCurveRequest request;
+            bool hasWindow = false;
+            double start = 0, end = 0;
+            QVector<double> times, values;
+        } m_lastTestCompare;
 
         // UI
         QVBoxLayout* m_mainLayout = nullptr;
         QComboBox* m_comboSourceType = nullptr;
         QComboBox* m_comboObject = nullptr;
-        QComboBox* m_comboVarComp = nullptr;
-        QLineEdit* m_editCurveName = nullptr;
+        MxMotionUi::MotionCurveSelector* m_selector = nullptr;
+        QVector<VarCompItem> m_varCompItems;
+        QString m_restoredCurveTitle;
         QPushButton* m_btnAddCurve = nullptr;
         QPushButton* m_btnClearCurves = nullptr;
         FoldSection* m_foldVirtualGauge = nullptr;
@@ -224,8 +258,16 @@ namespace MechMainWindow
         QPushButton* m_btnExportImage = nullptr;
         QSpinBox* m_spinExportInterval = nullptr;
         FoldSection* m_foldSignalAnalysis = nullptr;
+        QVector<MxMotionExt::CurveStatisticalSummary> m_curveStatistics;
+        QLabel* m_timeRangeIssue = nullptr;
         QTableWidget* m_tableCurveStats = nullptr;
         QComboBox* m_comboSignalTarget = nullptr;
+        QComboBox* m_fftWindow = nullptr;
+        QCheckBox* m_regularOnly = nullptr;
+        QCheckBox* m_estimateSound = nullptr;
+        QWidget* m_soundFields = nullptr;
+        QDoubleSpinBox* m_radiatingArea = nullptr;
+        QDoubleSpinBox* m_radiationEfficiency = nullptr;
         QPushButton* m_btnFftSpectrum = nullptr;
         QPushButton* m_btnRestoreTimePlot = nullptr;
         QPushButton* m_btnImportTestCsv = nullptr;

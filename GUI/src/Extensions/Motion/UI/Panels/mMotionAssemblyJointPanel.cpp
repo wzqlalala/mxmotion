@@ -119,6 +119,7 @@ namespace MechMainWindow
 
         m_btnDiscover = new QPushButton(QStringLiteral("识别装配运动副"), foldSearch);
         MxMotionExt::styleMotionPrimaryButton(m_btnDiscover);
+        m_btnDiscover->setToolTip(QStringLiteral("扫描三维装配中的配合关系，列出可创建的运动副。"));
         m_btnDiscover->setMinimumWidth(72);
         foldSearch->addRow(m_btnDiscover);
 
@@ -127,14 +128,15 @@ namespace MechMainWindow
 
         // ==================== 2. 候选装配运动副列表 ====================
         auto* foldPairs = new FoldSection("候选装配运动副", this);
+        foldPairs->setObjectName("mxAssemblyJointCandidates");
 
-        m_lblSummary = new QLabel(QStringLiteral("点击上方按钮扫描三维装配配合关系"), foldPairs);
-        m_lblSummary->setWordWrap(false);
+        m_lblSummary = new QLabel(QStringLiteral("尚未识别"), foldPairs);
+        m_lblSummary->setWordWrap(true);
         m_lblSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblSummary->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
         foldPairs->addRow(m_lblSummary);
 
         m_tableCandidates = new QTableWidget(0, 3, foldPairs);
+        m_tableCandidates->setToolTip(QStringLiteral("选中候选行可在视口中高亮配合面与轴线。"));
         m_tableCandidates->setHorizontalHeaderLabels({
             QStringLiteral("动作体"),
             QStringLiteral("基本体"),
@@ -163,11 +165,11 @@ namespace MechMainWindow
         }
         foldPairs->addRow(m_tableCandidates);
 
-        m_lblRowFeature = new QLabel(QStringLiteral("点选上方候选行可在视口高亮配合面与轴线"), foldPairs);
-        m_lblRowFeature->setWordWrap(false);
+        m_lblRowFeature = new QLabel(foldPairs);
+        m_lblRowFeature->setWordWrap(true);
         m_lblRowFeature->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblRowFeature->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
         foldPairs->addRow(m_lblRowFeature);
+        foldPairs->setRowVisible(m_lblRowFeature, false);
 
         auto* editRow = new QWidget(foldPairs);
         auto* editLay = new QHBoxLayout(editRow);
@@ -685,12 +687,8 @@ namespace MechMainWindow
 
         if (!validRow)
         {
-            if (m_lblRowFeature)
-            {
-                const QString idle = QStringLiteral("点选上方候选行可在视口高亮配合面与轴线");
-                m_lblRowFeature->setText(idle);
-                m_lblRowFeature->setToolTip(idle);
-            }
+            if (auto* fold = findChild<FoldSection*>("mxAssemblyJointCandidates"))
+                fold->setRowVisible(m_lblRowFeature, false);
             return;
         }
 
@@ -715,6 +713,8 @@ namespace MechMainWindow
                             .arg(cleanZero(c.axis.z()), 0, 'f', 2);
             m_lblRowFeature->setText(featText);
             m_lblRowFeature->setToolTip(c.detailReason);
+            if (auto* fold = findChild<FoldSection*>("mxAssemblyJointCandidates"))
+                fold->setRowVisible(m_lblRowFeature, true);
         }
     }
 

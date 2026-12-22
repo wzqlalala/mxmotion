@@ -1,6 +1,15 @@
+#include "NativeJointFriction.h"
+#include "NativeActionPoint.h"
+#include "NativeMeasurementSignals.h"
 #pragma execution_character_set("utf-8")
 
 #include "NativeMotionDocument.h"
+#include "MotionResultIdentity.h"
+#include "NativeAerodynamics.h"
+#include "NativeMotionCables.h"
+#include "NativeCableDefaults.h"
+#include "NativeCableHarness.h"
+#include "NativeWinchCurve.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -178,7 +187,7 @@ public:
 
     void basic(const QJsonObject& object, const QString& where)
     {
-        QStringList booleans = {"isFixed", "isCustomMassProps", "isUserRename", "enabled", "visible", "actionOnly",
+        QStringList booleans = {"isFixed", "isCustomMassProps", "isUserRename", "enabled", "visible", "actionOnly", "winchPayoutEnabled",
             "allowSliding", "dampingEnabled", "reverse", "applyOffset", "useConvexHullAction", "useConvexHullBase",
             "frictionEnabled", "actionUseFacetFile", "baseUseFacetFile", "actionUseMaxFacetSize", "baseUseMaxFacetSize",
             "usePreset", "solverVerbose", "hasTable", "outputModeShapes", "outputStressStrain", "rigidBodyModeFilter",
@@ -214,7 +223,7 @@ public:
         }
     }
 
-    void curve(const QJsonObject& object, const QString& where)
+    void curve(const QJsonObject& object, const QString& where, const QJsonObject& scenario)
     {
         QMap<QString, QString> sources{{"Body", "bodies"}, {"Joint", "joints"}, {"Marker", "markers"},
             {"Drive", "drives"}, {"BodyDrive", "bodyDrives"}, {"Coupling", "couplings"}, {"Sensor", "sensors"}, {"Controller", "controllers"},
@@ -232,10 +241,22 @@ public:
         for (const auto& collection : sources.values()) sources.insert(collection, collection);
         sources.insert(QStringLiteral("FlexStrainGauge"), QStringLiteral("bodies"));
         sources.insert(QStringLiteral("flexStrainGauges"), QStringLiteral("bodies"));
+        sources.insert(QStringLiteral("controlInputs"),QStringLiteral("controlInputs"));
+        sources.insert(QStringLiteral("actions"),QStringLiteral("actions"));
+        sources.insert(QStringLiteral("aircraftStruts"),QStringLiteral("aircraftStruts"));
+        sources.insert(QStringLiteral("AircraftStrut"),QStringLiteral("aircraftStruts"));
         enumeration(object, "sourceType", sources.keys(), where, true);
         const QString srcType = object.value("sourceType").toString();
         const auto target = sources.value(srcType).toLatin1();
-        if (!target.isEmpty()) ref(object, "sourceId", target.constData(), where, false, true);
+        if (target=="actions") {
+            const int id=object.value("sourceId").toInt(-1);
+            if (resultAction(scenario,id).isEmpty())
+                issue(where + QStringLiteral(".sourceId"), QStringLiteral("所属方案中没有唯一匹配的动作"));
+            if (object.value("variable").toString()!="ActionState")
+                issue(where + QStringLiteral(".variable"), QStringLiteral("时序动作仅提供动作状态"));
+            if (object.contains("component") && object.value("component").toInt(-1)!=0 && object.value("component")!="X")
+                issue(where + QStringLiteral(".component"), QStringLiteral("动作状态是标量"));
+        } else if (!target.isEmpty()) ref(object, "sourceId", target.constData(), where, false, true);
         if (object.value("component").isDouble()) {
             const bool isGauge = (srcType == QLatin1String("flexStrainGauges") || srcType == QLatin1String("FlexStrainGauge"));
             const int minComp = isGauge ? -2 : -1;
@@ -281,7 +302,10 @@ public:
                 const auto nested = object.value(QLatin1String(key)).toObject();
                 basic(nested, where + QLatin1Char('.') + QLatin1String(key));
                 if (QLatin1String(key) == "friction") {
-                    for (const auto* field : {"staticCoefficient", "kineticCoefficient", "viscousCoefficient", "effectiveRadius"}) number(nested, field, where, 0);
+                    for (const auto* field : {"staticCoefficient", "kineticCoefficient", "viscousCoefficient", "viscousDamping", "translationDamping", "rotationDamping", "effectiveRadius"}) number(nested, field, where, 0);
+                    positive(nested, "transitionSpeed", where);
+                    const auto why=jointFrictionIssue(object);
+                    if(!why.isEmpty() && object.value("enabled").toBool(true)) issue(where,why);
                 } else {
                     for (const auto* field : {"lowerValue", "upperValue"}) number(nested, field, where);
                     for (const auto* field : {"lowerCushion", "upperCushion", "lowerStiffness", "upperStiffness", "lowerDamping", "upperDamping"}) number(nested, field, where, 0);
@@ -358,12 +382,37 @@ public:
             for (const auto* key : {"radius", "pitchRadius1", "pitchRadius2", "toothCount1", "toothCount2"}) number(object, key, where, 0);
         } else if (kind == "vectorForces") {
             enumeration(object, "loadType", {"Force", "Torque", "UniForce", "UniTorque", "TriForce", "TriTorque", "GeneralForce",
-                "Gravity", "ForceField", "LinearSpringDamper", "TireForce", "Bushing"}, where);
+                "Gravity", "ForceField", "LinearSpringDamper", "TireForce", "Bushing", "Aerodynamic"}, where);
             ref(object, "bodyId", "bodies", where, true); ref(object, "baseBodyId", "bodies", where, true);
             vector(object, "actionPoint", where); vector(object, "direction", where); vector(object, "offset", where);
             number(object, "magnitude", where);
             enumeration(object, "magnitudeMode", {"Constant", "Expression"}, where);
             enumeration(object, "directionMode", {"GlobalFixed", "BodyFixed"}, where);
+            const auto pointIssue=NativePointMode::issue(object);
+            if(!pointIssue.isEmpty()) issue(where,pointIssue);
+            const bool aero=object["loadType"]=="Aerodynamic";
+            if(aero && object.value("enabled").toBool(true)) {
+                const auto reason=aerodynamicIssue(doc,object);
+                if(!reason.isEmpty()) issue(where,reason);
+            } else if(!aero && object.contains("aerodynamics")) issue(where,"请移除旧的气动力定义。");
+            if(object.contains("pressureFace") || object.contains("pressureAreaMm2") || object.contains("pressureMPa") ||
+               object.contains("pressureReverse") || object.contains("pressureExpression")) {
+                const auto face=object.value("pressureFace").toObject();
+                if(!integer(face.value("nodeId"),1) || !integer(face.value("faceId"),1) ||
+                   face.value("signature").toString().isEmpty())
+                    issue(where,QStringLiteral("受压面缺少有效的实例、面序号或几何标识。请重新拾取。"));
+                if((!aero && object.value("loadType")!="Force") || object.contains("velocityCurve") || object.contains("velocityCurveLaw") ||
+                   !object.value("cadReferences").toObject().isEmpty())
+                    issue(where,QStringLiteral("平面压力不能与其他力元类型、速度本构或独立作用点同时使用。"));
+                if(object.contains("pressureReverse") && !object.value("pressureReverse").isBool())
+                    issue(where,QStringLiteral("受压面反向选项须为布尔值。"));
+                ref(object,"bodyId","bodies",where,false,true);
+                positive(object,"pressureAreaMm2",where);
+                const bool formula=object.value("magnitudeMode")=="Expression";
+                if(!aero) number(object,"pressureMPa",where,0.,!formula);
+                if(formula && object.value("pressureExpression").toString().trimmed().isEmpty())
+                    issue(where,QStringLiteral("请填写压力函数，目标单位为 MPa。"));
+            }
             for (const auto* key : {"stiffness", "damping"}) numericArray(object, key, where, 6);
             for (const auto* key : {"preloadForce", "preloadTorque"}) numericArray(object, key, where, 3);
         } else if (kind == "scalarForces" || kind == "scalarTorques") {
@@ -407,17 +456,38 @@ public:
                     number(configuration, key, where, 0);
             }
         } else if (kind == "sensors") {
-            enumeration(object, "sensorType", {"BodyDisplacement", "BodyVelocity", "BodyAcceleration", "JointReaction", "DriveActuation", "Distance", "Angle"}, where, true);
+            enumeration(object, "sensorType", {"BodyDisplacement", "BodyVelocity", "BodyAcceleration", "JointReaction", "DriveActuation", "Distance", "Angle", "Output", "Expression"}, where, true);
             enumeration(object, "coordSystem", {"GlobalFixed", "BodyFixed"}, where);
             enumeration(object, "componentMode", {"X", "Y", "Z", "Magnitude", "All"}, where);
             ref(object, "referenceBodyId", "bodies", where, true);
             const auto type = object.value("sensorType").toString();
-            if (type.startsWith("Body")) {
+            if(type=="Output" || type=="Expression") {
+                if(object.value("enabled").toBool(true)) {
+                    const auto problem=signalIssue(doc,object);
+                    if(!problem.isEmpty()) issue(where,problem);
+                }
+            } else if (type.startsWith("Body")) {
                 ref(object, "targetBodyId", "bodies", where, false, true); vector(object, "referencePoint", where);
                 enumeration(object, "variable", {"Position", "Velocity", "Acceleration", "AngularVelocity", "AngularAcceleration", "Rotation"}, where);
             } else if (type == "JointReaction") {
                 ref(object, "targetJointId", "joints", where, false, true);
-                enumeration(object, "variable", {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque"}, where);
+                enumeration(object, "variable", {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque", "JointCoordinate", "JointRate", "FrictionForceZ", "FrictionTorqueZ", "RadialLoad", "SwingAngle"}, where);
+                const auto variable=object.value("variable").toString();
+                const auto jointType=doc.entity("joints",object.value("targetJointId").toInt(-1)).value("jointType").toString();
+                if(variable=="FrictionForceZ" || variable=="FrictionTorqueZ" || variable=="RadialLoad") {
+                    const auto why=jointFrictionIssue(doc.entity("joints",object.value("targetJointId").toInt(-1)),variable);
+                    if(!why.isEmpty()) issue(where,why);
+                }
+                if(variable=="SwingAngle" && jointType!="Spherical")
+                    issue(where,QStringLiteral("球铰摆角只适用于球副"));
+                if((variable=="JointCoordinate" || variable=="JointRate") && jointType!="Revolute" && jointType!="Translational")
+                    issue(where,QStringLiteral("单自由度坐标与速度只适用于转动副和移动副"));
+                if(object.value("useMomentPoint").toBool()) {
+                    const auto p=object.value("momentPoint").toObject();
+                    if(p.isEmpty()) issue(where,QStringLiteral("请指定取矩点"));
+                    ref(p,"bodyId","bodies",where,true);
+                    vector(p,"localPos",where);
+                }
             } else if (type == "DriveActuation") {
                 ref(object, "targetDriveId", "drives", where, false, true);
                 enumeration(object, "variable", {"ActuationForce", "ActuationTorque", "ImposedValue", "ImposedSpeed", "ImposedAcc", "Coordinate", "Rate", "CoordinateAcceleration", "ReactionForce", "ReactionTorque"}, where);
@@ -432,10 +502,23 @@ public:
                     const auto point = object.value(QLatin1String(key)).toObject();
                     ref(point, "bodyId", "bodies", where, true); vector(point, "localPos", where);
                 }
-                enumeration(object, "variable", {"Distance", "RelVelocity", "RelAcceleration"}, where);
+                enumeration(object, "variable", {"Distance", "RelVelocity", "RelAcceleration", "DeltaPosition", "DeltaVelocity", "DeltaAcceleration", "SignedPlaneDistance", "SurfaceDistance", "PointEdgeDistance", "EdgeEdgeDistance", "EdgeFaceDistance", "FaceFaceDistance"}, where);
+                if(object.value("variable")=="SignedPlaneDistance") nonzeroVector(object,"planeNormal",where);
+                const auto feature=object.value("variable").toString();
+                if(feature=="SurfaceDistance" || feature.endsWith("EdgeDistance") || feature.endsWith("FaceDistance")) {
+                    if(object.value("surfaceRef").toObject().isEmpty() && object.value("surfaceTriangles").toArray().isEmpty())
+                        issue(where,feature.endsWith("EdgeDistance")?QStringLiteral("请在 B 拾取有限边"):QStringLiteral("请在 B 拾取有限面"));
+                    if(feature!="PointEdgeDistance" && feature!="SurfaceDistance" && object.value("featureRefA").toObject().isEmpty()
+                       && object.value("featureTrianglesA").toArray().isEmpty()) issue(where,QStringLiteral("请在 A 拾取有限边或面"));
+                    number(object,"surfaceDeflectionMm",where,1.e-6);
+                }
             } else if (type == "Angle") {
                 for (const auto* key : {"axisBodyId", "bodyAId", "bodyBId"}) ref(object, key, "bodies", where, true);
                 nonzeroVector(object, "axisDirection", where);
+                if(object.value("variable")=="SwingAngle") {
+                    if(!object.contains("axisDirectionB")) issue(where,QStringLiteral("请选择体 B 的轴线方向"));
+                    else nonzeroVector(object,"axisDirectionB", where);
+                }
             }
         } else if (kind == "controllers") {
             enumeration(object, "controllerType", {"PID"}, where, true);
@@ -446,16 +529,15 @@ public:
             enumeration(object, "feedbackSource", {"DriveDof", "Sensor"}, where);
             if(object.value("enabled").toBool(true)&&object.value("feedbackSource").toString()=="Sensor"){
                 const auto sensor=doc.entity("sensors",object.value("feedbackSensorId").toInt(-1));
-                const auto sensorType=sensor.value("sensorType").toString();
-                if(sensorType!="Distance"&&sensorType!="Angle"&&sensor.value("componentMode").toString()=="All")
-                    issue(where,QStringLiteral("PID 反馈需要一个标量，请选择 X/Y/Z 或模长，不能使用全部分量"));
-                if(sensorType=="JointReaction"||sensorType=="DriveActuation")
-                    issue(where,QStringLiteral("关节反力/驱动力传感器尚无 PID 步内采样契约，可用于结果曲线，不能作为反馈"));
+                const auto failure=feedbackIssue(doc,sensor);
+                if(!failure.isEmpty()) issue(where,failure);
             }
             for (const auto* key : {"targetValue", "feedbackSign", "kp", "ki", "kd"}) number(object, key, where);
             number(object,"outputLimit",where,0);
         } else if (kind == "controlInputs") {
-            enumeration(object, "inputType", {"Constant", "Linear", "Quadratic", "Cubic", "CustomCurve"}, where, true);
+            enumeration(object, "inputType", {"Constant", "Linear", "Quadratic", "Cubic", "CustomCurve", "Expression"}, where, true);
+            const auto failure=controlFunctionIssue(doc,object);
+            if(!failure.isEmpty()) issue(where,failure);
             number(object, "timeStart", where); number(object, "timeEnd", where); numericArray(object, "polyCoeffs", where);
             if (object.contains("curvePoints")) {
                 if (!object.value("curvePoints").isArray()) issue(where, QStringLiteral("curvePoints 需要数值对数组"));
@@ -470,6 +552,10 @@ public:
             }
         } else if (kind == "autoFlexBodies") {
             ref(object, "targetBodyId", "bodies", where, false, true);
+            for (const auto* key:{"modalDampingRatio","rayleighAlpha","rayleighBeta","rayleighMass","rayleighStiffness",
+                                  "frequencyCutoffHz","freqCutoff","connectionRadius"}) number(object,key,where,0.);
+            if (object.contains("dampingType") && (!integer(object.value("dampingType"),0) || object.value("dampingType").toInt()>2))
+                issue(where,QStringLiteral("请选择无阻尼、模态阻尼或瑞利阻尼。"));
             idArray(object, "attachPoints", where);
             // The original exporter contains only a materialId, not a material
             // database or tetra mesh. Keep these references/extension data intact;
@@ -500,7 +586,10 @@ public:
                     }
                 }
             }
-            number(object, "modalDampingRatio", where, 0.0);
+            for (const auto* key:{"modalDampingRatio","rayleighAlpha","rayleighBeta","rayleighMass","rayleighStiffness"})
+                number(object,key,where,0.);
+            if (object.contains("dampingType") && (!integer(object.value("dampingType"),0) || object.value("dampingType").toInt()>2))
+                issue(where,QStringLiteral("请选择无阻尼、模态阻尼或瑞利阻尼。"));
         } else if (kind == "scenarios") {
             positive(object, "endTime", where); positive(object, "stepSize", where); vector(object, "gravity", where);
             enumeration(object,"analysisType",{"Dynamic","Kinematic","Static","PreloadedDynamics","QuasiStatic"},where);
@@ -525,7 +614,7 @@ public:
             if (object.contains("curveRequests") && !object.value("curveRequests").isArray()) issue(where, QStringLiteral("curveRequests 需要数组"));
             for (const auto& request : object.value("curveRequests").toArray()) {
                 if (!request.isObject()) issue(where, QStringLiteral("曲线请求必须为对象"));
-                else curve(request.toObject(), where + QStringLiteral(".curveRequests"));
+                else curve(request.toObject(), where + QStringLiteral(".curveRequests"), object);
             }
         } else if (kind == "tensionCables" || kind == "softStops") {
             if (object.contains("markerIId") || object.contains("markerJId")) {
@@ -533,6 +622,8 @@ public:
             } else bodyPair(object, where, true);
             number(object, "damping", where, 0);
             if (kind == "tensionCables") {
+                positive(object, "visualDiameter", where);
+                number(object, "stressArea", where, 0.0);
                 enumeration(object, "preloadMode", {"FreeLength", "PreloadForce"}, where);
                 const QString preloadMode = object.value("preloadMode").toString("FreeLength");
                 if (preloadMode == "PreloadForce") {
@@ -568,6 +659,7 @@ public:
             const QString routeMode = object.value("routeMode").toString("Straight");
             if (routeMode == "Arch") {
                 number(object, "archHeight", where);
+                for (const auto* key:{"archOffsetI","archOffsetMid","archOffsetJ"}) number(object,key,where);
                 nonzeroVector(object, "archDirection", where);
             } else if (routeMode == "Waypoints") {
                 if (!object.value("waypoints").isArray() || object.value("waypoints").toArray().isEmpty()) {
@@ -587,6 +679,14 @@ public:
                     }
                 }
             }
+            const auto routeIssue = cableRouteIssue(object);
+            if (!routeIssue.isEmpty())
+                issue(where, routeIssue);
+            number(object, "minimumBendRadius", where, 0.0);
+            number(object, "routingClearance", where, 0.0);
+            number(object, "inspectionDiameter", where, 0.0);
+            enumeration(object, "discretizationMode", {"Uniform", "CurvatureAdaptive"}, where);
+            if (object.contains("sectionYDirection")) nonzeroVector(object, "sectionYDirection", where);
             int elemCount = 8;
             if (object.contains("elementCount") && (!integer(object.value("elementCount"), 2, &elemCount) || elemCount > 64))
                 issue(where + QStringLiteral(".elementCount"), QStringLiteral("离散单元数必须为 2…64 的整数"));
@@ -621,19 +721,43 @@ public:
             }
             number(object, "preloadForce", where, 0.0);
             positive(object, "restLengthScale", where);
+            enumeration(object, "stretchMode", {"Force", "Scale", "Length"}, where);
+            if (object.value("stretchMode")=="Length" || object.contains("referenceLength") || hasCableMaterialStations(object)) {
+                FlexibleCableLengths lengths;
+                const auto lengthError=flexibleCableLengths(object,lengths);
+                if (!lengthError.isEmpty()) issue(where,lengthError);
+            }
             enumeration(object, "stressFreeState", {"Straight", "Assembled"}, where);
-            enumeration(object, "endConditionI", {"Clamped", "Pinned"}, where);
+            const auto startIssue=cableDynamicStartIssue(object);
+            if (!startIssue.isEmpty()) issue(where+QStringLiteral(".dynamicStart"),startIssue);
+            enumeration(object, "endConditionI", {"Clamped", "Pinned", "Free"}, where);
             enumeration(object, "endConditionJ", {"Clamped", "Pinned", "Free"}, where);
             number(object, "rayleighAlpha", where, 0.0);
             number(object, "rayleighBeta", where, 0.0);
+            enumeration(object,"contactMethod",{"Node","Distributed"},where);
             if (object.value("contactEnabled").toBool(false)) {
                 positive(object, "contactRadius", where, true);
-                positive(object, "contactStiffness", where, true);
-                number(object, "contactDamping", where, 0.0);
+                if (object.value("contactMethod")=="Distributed") {
+                    positive(object,"contactMaxSpacing",where,true);
+                    positive(object,"contactLineStiffness",where,true);
+                    number(object,"contactLineDamping",where,0.,true);
+                } else {
+                    positive(object, "contactStiffness", where, true);
+                    number(object, "contactDamping", where, 0.0);
+                }
+                positive(object, "contactDampingDepth", where);
+                positive(object, "contactTransitionSpeed", where);
                 number(object, "contactFriction", where, 0.0);
                 if (object.contains("contactBodyIds")) idArray(object, "contactBodyIds", where, "bodies");
             }
         } else if (kind == "pulleyCables") {
+            NativeWinchCurve curve;
+            enumeration(object,"winchInterpolation",{"ShapePreserving","CubicSpline"},where);
+            const auto error=curve.configure(object);
+            if (!error.isEmpty()) issue(where+QStringLiteral(".winchPayout"),error);
+            else if (object.value("winchPayoutEnabled").toBool(false) && curve.empty())
+                issue(where+QStringLiteral(".winchPayout"),QStringLiteral("请填写收放曲线或取消按时间收放。"));
+            number(object, "stressArea", where, 0.0);
             ref(object, "bodyIId", "bodies", where, true, true);
             ref(object, "bodyJId", "bodies", where, true, true);
             vector(object, "localI", where, true);
@@ -656,6 +780,8 @@ public:
                     if (p.contains("wrapSide") && (!integer(p.value("wrapSide"), -1) || std::abs(p.value("wrapSide").toInt()) != 1))
                         issue(pWhere + QStringLiteral(".wrapSide"), QStringLiteral("绕向 wrapSide 必须为 1 或 -1"));
                     number(p, "frictionCoeff", pWhere, 0.0);
+                    if (p.contains("keepWrap") && !p.value("keepWrap").isBool())
+                        issue(pWhere, QStringLiteral("保持包绕须为开关值"));
                 }
             }
             enumeration(object, "tensionMode", {"EqualTension", "CapstanFriction"}, where);
@@ -673,6 +799,7 @@ public:
             positive(object, "visualDiameter", where);
         } else if (kind == "hydraulicCylinders") {
             enumeration(object, "mountMode", {"Points", "Joint"}, where, true);
+            enumeration(object,"extensionDirection",{"AlongAxis","AgainstAxis"},where);
             const QString mountMode = object.value("mountMode").toString();
             if (mountMode == "Joint") {
                 ref(object, "targetJointId", "joints", where, false, true);
@@ -857,6 +984,7 @@ public:
             table(object, "commandTableX", "commandTableY", where);
         } else if (kind == "ehaActuators" || kind == "emaActuators") {
             enumeration(object, "mountMode", {"Points", "Joint"}, where, true);
+            enumeration(object,"extensionDirection",{"AlongAxis","AgainstAxis"},where);
             const QString mountMode = object.value("mountMode").toString();
             if (mountMode == "Joint") {
                 ref(object, "targetJointId", "joints", where, false, true);
@@ -967,6 +1095,11 @@ public:
         const auto data = doc.root.value("motionData").toObject();
         int total = 0;
         QSet<int> forceIds;
+        for (const auto& v : doc.root.value("aircraftStruts").toArray()) {
+            const int id=v.toObject().value("id").toInt(-1);
+            if(id<0 || ids["aircraftStruts"].contains(id)) issue("aircraftStruts","油气支柱安装记录重复或无效。");
+            ids["aircraftStruts"].insert(id);
+        }
         const QStringList forceCollections = {"vectorForces", "scalarForces", "scalarTorques", "threePointForces", "threePointTorques"};
         for (const auto& name : collectionNames()) {
             if (!data.contains(name)) continue;
@@ -989,6 +1122,8 @@ public:
         }
         for (const auto& name : collectionNames())
             for (const auto& item : doc.collection(name)) if (item.isObject()) record(name, item.toObject());
+        const auto harness=Harness::issue(doc.collection("flexibleCables"),doc.collection("bodies"));
+        if (!harness.isEmpty()) issue("flexibleCables",harness);
         if (data.contains("hydraulicFluid")) {
             if (!data.value("hydraulicFluid").isObject()) {
                 issue("hydraulicFluid", QStringLiteral("需要油液参数对象"));
@@ -1016,6 +1151,7 @@ public:
 
 QJsonArray NativeMotionDocument::collection(const QString& name) const
 {
+    if(name=="aircraftStruts")return root.value(name).toArray();
     return root.value(QStringLiteral("motionData")).toObject().value(name).toArray();
 }
 
@@ -1182,40 +1318,280 @@ bool parseNativeMotionDocument(const QByteArray& bytes, NativeMotionDocument& ou
 
     NativeMotionDocument document;
     if (topObj.value(QStringLiteral("format")).toString() == QLatin1String("mxmotion")) {
-        const QJsonObject nm = topObj.value(QStringLiteral("model")).toObject().value(QStringLiteral("nativeMotion")).toObject();
-        document.root = nm.value(QStringLiteral("document")).toObject();
+        const QJsonObject modelObj = topObj.value(QStringLiteral("model")).toObject();
+        const QJsonObject nm = modelObj.value(QStringLiteral("nativeMotion")).toObject();
         document.baseDirectory = baseDirectory;
-        for (const auto& bv : nm.value(QStringLiteral("bindings")).toArray()) {
-            const auto b = bv.toObject();
-            const int bodyId = b.value(QStringLiteral("bodyId")).toInt(-1);
-            if (bodyId < 0) continue;
-            QVector<int> pids;
-            for (const auto& pv : b.value(QStringLiteral("partIds")).toArray()) {
-                const int pid = pv.toInt(-1);
-                if (pid > 0) pids.append(pid);
+        if (!nm.isEmpty()) {
+            document.root = nm.value(QStringLiteral("document")).toObject();
+            for (const auto& bv : nm.value(QStringLiteral("bindings")).toArray()) {
+                const auto b = bv.toObject();
+                const int bodyId = b.value(QStringLiteral("bodyId")).toInt(-1);
+                if (bodyId < 0) continue;
+                QVector<int> pids;
+                for (const auto& pv : b.value(QStringLiteral("partIds")).toArray()) {
+                    const int pid = pv.toInt(-1);
+                    if (pid > 0) pids.append(pid);
+                }
+                if (!pids.isEmpty())
+                    document.bodyPartBindings.insert(bodyId, pids);
             }
-            if (!pids.isEmpty())
-                document.bodyPartBindings.insert(bodyId, pids);
-        }
-        const QJsonArray assets = nm.value(QStringLiteral("assets")).toArray();
-        if (!assets.isEmpty()) {
-            auto assetDir = std::make_shared<QTemporaryDir>();
-            if (assetDir->isValid()) {
-                for (const auto& av : assets) {
-                    const auto aObj = av.toObject();
-                    const QString name = aObj.value(QStringLiteral("name")).toString();
-                    const QByteArray raw = QByteArray::fromBase64(aObj.value(QStringLiteral("data")).toString().toLatin1());
-                    if (!name.isEmpty() && !raw.isEmpty()) {
-                        QFile af(assetDir->filePath(name));
-                        if (af.open(QIODevice::WriteOnly)) {
-                            af.write(raw);
-                            af.close();
-                            document.projectAssetNames.insert(name);
+            // 将 nativeMotion.curveRequests 按 scenarioId 回填至对应 scenario（若该方案未自带 curveRequests）
+            const QJsonArray nmCurveGroups = nm.value(QStringLiteral("curveRequests")).toArray();
+            if (!nmCurveGroups.isEmpty()) {
+                QMap<int, QJsonArray> reqByScenario;
+                for (const auto& gv : nmCurveGroups) {
+                    const QJsonObject go = gv.toObject();
+                    const int scId = go.value(QStringLiteral("scenarioId")).toInt(-1);
+                    const QJsonArray reqs = go.value(QStringLiteral("requests")).toArray();
+                    if (scId >= 0 && !reqs.isEmpty())
+                        reqByScenario.insert(scId, reqs);
+                }
+                if (!reqByScenario.isEmpty()) {
+                    QJsonObject md = document.root.value(QStringLiteral("motionData")).toObject();
+                    QJsonArray scArr = md.value(QStringLiteral("scenarios")).toArray();
+                    bool updated = false;
+                    for (int i = 0; i < scArr.size(); ++i) {
+                        QJsonObject sc = scArr[i].toObject();
+                        const int scId = sc.value(QStringLiteral("id")).toInt(-1);
+                        if (sc.value(QStringLiteral("curveRequests")).toArray().isEmpty() && reqByScenario.contains(scId)) {
+                            sc.insert(QStringLiteral("curveRequests"), reqByScenario.value(scId));
+                            scArr[i] = sc;
+                            updated = true;
                         }
                     }
+                    if (updated) {
+                        md.insert(QStringLiteral("scenarios"), scArr);
+                        document.root.insert(QStringLiteral("motionData"), md);
+                    }
                 }
-                document.projectAssetDirectory = std::move(assetDir);
             }
+            const QJsonArray assets = nm.value(QStringLiteral("assets")).toArray();
+            if (!assets.isEmpty()) {
+                auto assetDir = std::make_shared<QTemporaryDir>();
+                if (assetDir->isValid()) {
+                    for (const auto& av : assets) {
+                        const auto aObj = av.toObject();
+                        const QString name = aObj.value(QStringLiteral("name")).toString();
+                        if (QFileInfo(name).fileName() != name || name == "." || name == "..") {
+                            error = QStringLiteral("内嵌资源名称无效：%1").arg(name);
+                            return false;
+                        }
+                        const QByteArray raw = QByteArray::fromBase64(aObj.value(QStringLiteral("data")).toString().toLatin1());
+                        if (!name.isEmpty() && !raw.isEmpty()) {
+                            QFile af(assetDir->filePath(name));
+                            if (af.open(QIODevice::WriteOnly)) {
+                                af.write(raw);
+                                af.close();
+                                document.projectAssetNames.insert(name);
+                            }
+                        }
+                    }
+                    document.projectAssetDirectory = std::move(assetDir);
+                }
+            }
+        } else {
+            // v1 纯刚体工程将运动体、运动副、驱动及方案直接保存在 model 中。
+            auto toVec3Obj = [](const QJsonValue& v, double fx, double fy, double fz, double scale = 1.0) -> QJsonObject {
+                if (v.isArray()) {
+                    const QJsonArray a = v.toArray();
+                    if (a.size() >= 3) {
+                        return QJsonObject{
+                            {QStringLiteral("x"), a[0].toDouble(fx) * scale},
+                            {QStringLiteral("y"), a[1].toDouble(fy) * scale},
+                            {QStringLiteral("z"), a[2].toDouble(fz) * scale}
+                        };
+                    }
+                } else if (v.isObject()) {
+                    const QJsonObject o = v.toObject();
+                    return QJsonObject{
+                        {QStringLiteral("x"), o.value(QStringLiteral("x")).toDouble(fx) * scale},
+                        {QStringLiteral("y"), o.value(QStringLiteral("y")).toDouble(fy) * scale},
+                        {QStringLiteral("z"), o.value(QStringLiteral("z")).toDouble(fz) * scale}
+                    };
+                }
+                return QJsonObject{{QStringLiteral("x"), fx}, {QStringLiteral("y"), fy}, {QStringLiteral("z"), fz}};
+            };
+
+            QJsonArray outBodies;
+            for (const auto& bv : modelObj.value(QStringLiteral("bodies")).toArray()) {
+                const QJsonObject b = bv.toObject();
+                const int bid = b.value(QStringLiteral("id")).toInt(-1);
+                if (bid < 0) continue;
+                const int pid = b.value(QStringLiteral("partId")).toInt(-1);
+                const bool hasCom = (b.value(QStringLiteral("centerMm")).isArray() && b.value(QStringLiteral("centerMm")).toArray().size() >= 3)
+                                 || b.value(QStringLiteral("centerOfMass")).isObject();
+                const QJsonArray inerKgM2 = b.value(QStringLiteral("inertiaKgM2")).toArray();
+                const QJsonArray inerMm2  = b.value(QStringLiteral("inertia")).toArray();
+                const bool hasIner = (inerKgM2.size() == 6) || (inerMm2.size() == 6);
+
+                QJsonObject ob;
+                ob[QStringLiteral("id")] = bid;
+                ob[QStringLiteral("name")] = b.value(QStringLiteral("name")).toString(QStringLiteral("构件_%1").arg(bid));
+                ob[QStringLiteral("isFixed")] = b.contains(QStringLiteral("fixed"))
+                    ? b.value(QStringLiteral("fixed")).toBool(false)
+                    : b.value(QStringLiteral("isFixed")).toBool(false);
+                ob[QStringLiteral("mass")] = b.contains(QStringLiteral("massKg"))
+                    ? b.value(QStringLiteral("massKg")).toDouble(0.0)
+                    : b.value(QStringLiteral("mass")).toDouble(0.0);
+                if (b.contains(QStringLiteral("densityKgM3")))
+                    ob[QStringLiteral("density")] = b.value(QStringLiteral("densityKgM3")).toDouble(7850.0) * 1.0e-9;
+                ob[QStringLiteral("isCustomMassProps")] = (hasCom && hasIner);
+                ob[QStringLiteral("useCustomMass")] = (hasCom && hasIner);
+                ob[QStringLiteral("centerOfMass")] = b.contains(QStringLiteral("centerMm"))
+                    ? toVec3Obj(b.value(QStringLiteral("centerMm")), 0.0, 0.0, 0.0)
+                    : toVec3Obj(b.value(QStringLiteral("centerOfMass")), 0.0, 0.0, 0.0);
+                if (inerKgM2.size() == 6) {
+                    QJsonArray ia;
+                    for (int k = 0; k < 6; ++k) ia.append(inerKgM2[k].toDouble() * 1.0e6);
+                    ob[QStringLiteral("inertia")] = ia;
+                } else if (inerMm2.size() == 6) {
+                    ob[QStringLiteral("inertia")] = inerMm2;
+                }
+                if (pid > 0) {
+                    ob[QStringLiteral("geoEntityIds")] = QJsonArray{pid};
+                    document.bodyPartBindings.insert(bid, QVector<int>{pid});
+                }
+                outBodies.append(ob);
+            }
+
+            QSet<int> translationalJointIds;
+            QJsonArray outJoints;
+            for (const auto& jv : modelObj.value(QStringLiteral("joints")).toArray()) {
+                const QJsonObject j = jv.toObject();
+                const int jid = j.value(QStringLiteral("id")).toInt(-1);
+                if (jid < 0) continue;
+                const QString rawKind = j.value(QStringLiteral("kind")).toString(j.value(QStringLiteral("jointType")).toString()).trimmed().toLower();
+                QString mappedType = QStringLiteral("Revolute");
+                if (rawKind == QLatin1String("translational") || rawKind == QLatin1String("prismatic")) {
+                    mappedType = QStringLiteral("Translational");
+                    translationalJointIds.insert(jid);
+                } else if (rawKind == QLatin1String("cylindrical")) mappedType = QStringLiteral("Cylindrical");
+                else if (rawKind == QLatin1String("spherical"))     mappedType = QStringLiteral("Spherical");
+                else if (rawKind == QLatin1String("universal"))     mappedType = QStringLiteral("Universal");
+                else if (rawKind == QLatin1String("planar"))        mappedType = QStringLiteral("Planar");
+                else if (rawKind == QLatin1String("fixed"))         mappedType = QStringLiteral("Fixed");
+
+                const int actionId = j.contains(QStringLiteral("movingBodyId"))
+                    ? j.value(QStringLiteral("movingBodyId")).toInt(-1)
+                    : j.value(QStringLiteral("actionBodyId")).toInt(-1);
+                const int rawBase = j.value(QStringLiteral("baseBodyId")).toInt(-1);
+
+                QJsonObject oj;
+                oj[QStringLiteral("id")] = jid;
+                oj[QStringLiteral("name")] = j.value(QStringLiteral("name")).toString(QStringLiteral("运动副_%1").arg(jid));
+                oj[QStringLiteral("jointType")] = mappedType;
+                oj[QStringLiteral("actionBodyId")] = actionId;
+                oj[QStringLiteral("baseBodyId")] = (rawBase <= 0) ? -1 : rawBase;
+                oj[QStringLiteral("origin")] = j.contains(QStringLiteral("originMm"))
+                    ? toVec3Obj(j.value(QStringLiteral("originMm")), 0.0, 0.0, 0.0)
+                    : toVec3Obj(j.value(QStringLiteral("origin")), 0.0, 0.0, 0.0);
+                oj[QStringLiteral("axis")] = toVec3Obj(j.value(QStringLiteral("axis")), 0.0, 0.0, 1.0);
+                outJoints.append(oj);
+            }
+
+            QJsonArray outDrives;
+            for (const auto& dv : modelObj.value(QStringLiteral("drives")).toArray()) {
+                const QJsonObject d = dv.toObject();
+                const int did = d.value(QStringLiteral("id")).toInt(-1);
+                const int jid = d.contains(QStringLiteral("jointId"))
+                    ? d.value(QStringLiteral("jointId")).toInt(-1)
+                    : d.value(QStringLiteral("targetJointId")).toInt(-1);
+                if (did < 0 || jid < 0) continue;
+                const QString rawKind = d.value(QStringLiteral("kind")).toString(d.value(QStringLiteral("controlMode")).toString()).trimmed().toLower();
+                QString ctrlMode = QStringLiteral("Velocity");
+                if (rawKind == QLatin1String("position") || rawKind == QLatin1String("displacement") || rawKind == QLatin1String("angle"))
+                    ctrlMode = QStringLiteral("Position");
+                else if (rawKind == QLatin1String("acceleration"))
+                    ctrlMode = QStringLiteral("Acceleration");
+                else if (rawKind == QLatin1String("torque"))
+                    ctrlMode = QStringLiteral("Torque");
+                else if (rawKind == QLatin1String("force"))
+                    ctrlMode = QStringLiteral("Force");
+
+                const double val = d.contains(QStringLiteral("value"))
+                    ? d.value(QStringLiteral("value")).toDouble(0.0)
+                    : d.value(QStringLiteral("constantValue")).toDouble(0.0);
+                const bool isTrans = translationalJointIds.contains(jid);
+
+                QJsonObject od;
+                od[QStringLiteral("id")] = did;
+                od[QStringLiteral("name")] = d.value(QStringLiteral("name")).toString(QStringLiteral("驱动_%1").arg(did));
+                od[QStringLiteral("enabled")] = d.value(QStringLiteral("enabled")).toBool(true);
+                od[QStringLiteral("driveType")] = QStringLiteral("JointDrive");
+                od[QStringLiteral("targetType")] = QStringLiteral("Joint");
+                od[QStringLiteral("targetJointId")] = jid;
+                od[QStringLiteral("motionType")] = isTrans ? QStringLiteral("Translation") : QStringLiteral("Rotation");
+                od[QStringLiteral("controlMode")] = ctrlMode;
+                od[QStringLiteral("inputMode")] = QStringLiteral("Constant");
+                od[QStringLiteral("constantValue")] = val;
+                od[QStringLiteral("expression")] = QString::number(val, 'g', 15);
+                outDrives.append(od);
+            }
+
+            QJsonArray outScenarios;
+            for (const auto& sv : modelObj.value(QStringLiteral("scenarios")).toArray()) {
+                const QJsonObject s = sv.toObject();
+                QJsonObject os;
+                os[QStringLiteral("id")] = s.value(QStringLiteral("id")).toInt(outScenarios.size());
+                os[QStringLiteral("name")] = s.value(QStringLiteral("name")).toString(QStringLiteral("动力学方案"));
+                os[QStringLiteral("analysisType")] = s.value(QStringLiteral("analysisType")).toString(QStringLiteral("Dynamic"));
+                os[QStringLiteral("endTime")] = s.contains(QStringLiteral("duration"))
+                    ? s.value(QStringLiteral("duration")).toDouble(1.0)
+                    : s.value(QStringLiteral("endTime")).toDouble(1.0);
+                os[QStringLiteral("stepSize")] = s.contains(QStringLiteral("step"))
+                    ? s.value(QStringLiteral("step")).toDouble(0.005)
+                    : s.value(QStringLiteral("stepSize")).toDouble(0.005);
+                os[QStringLiteral("gravity")] = s.contains(QStringLiteral("gravityMS2"))
+                    ? toVec3Obj(s.value(QStringLiteral("gravityMS2")), 0.0, 0.0, -9806.65, 1000.0)
+                    : toVec3Obj(s.value(QStringLiteral("gravity")), 0.0, 0.0, -9806.65, 1.0);
+                os[QStringLiteral("usePreset")] = true;
+                if (s.value(QStringLiteral("curveRequests")).isArray()) {
+                    QJsonArray mappedReqs;
+                    for (const auto& rv : s.value(QStringLiteral("curveRequests")).toArray()) {
+                        QJsonObject ro = rv.toObject();
+                        if (!ro.contains(QStringLiteral("sourceType"))) {
+                            const QString metric = ro.value(QStringLiteral("metric")).toString().trimmed().toLower();
+                            if (metric == QLatin1String("joint_coordinate")) {
+                                ro[QStringLiteral("sourceType")] = QStringLiteral("joints");
+                                ro[QStringLiteral("variable")]   = QStringLiteral("Coordinate");
+                            } else if (metric == QLatin1String("joint_speed")) {
+                                ro[QStringLiteral("sourceType")] = QStringLiteral("joints");
+                                ro[QStringLiteral("variable")]   = QStringLiteral("Speed");
+                            } else if (metric == QLatin1String("body_position")) {
+                                ro[QStringLiteral("sourceType")] = QStringLiteral("bodies");
+                                ro[QStringLiteral("variable")]   = QStringLiteral("Position");
+                            } else if (metric == QLatin1String("body_displacement")) {
+                                ro[QStringLiteral("sourceType")] = QStringLiteral("bodies");
+                                ro[QStringLiteral("variable")]   = QStringLiteral("Displacement");
+                            } else if (metric == QLatin1String("body_velocity")) {
+                                ro[QStringLiteral("sourceType")] = QStringLiteral("bodies");
+                                ro[QStringLiteral("variable")]   = QStringLiteral("Velocity");
+                            } else if (metric == QLatin1String("body_acceleration")) {
+                                ro[QStringLiteral("sourceType")] = QStringLiteral("bodies");
+                                ro[QStringLiteral("variable")]   = QStringLiteral("Acceleration");
+                            }
+                        }
+                        if (!ro.contains(QStringLiteral("requestId")) && ro.contains(QStringLiteral("id")))
+                            ro[QStringLiteral("requestId")] = ro.value(QStringLiteral("id"));
+                        if (!ro.contains(QStringLiteral("requestName")) && ro.contains(QStringLiteral("name")))
+                            ro[QStringLiteral("requestName")] = ro.value(QStringLiteral("name"));
+                        if (ro.contains(QStringLiteral("sourceType")))
+                            mappedReqs.append(ro);
+                    }
+                    os[QStringLiteral("curveRequests")] = mappedReqs;
+                }
+                outScenarios.append(os);
+            }
+
+            QJsonObject md;
+            md[QStringLiteral("bodies")] = outBodies;
+            md[QStringLiteral("joints")] = outJoints;
+            md[QStringLiteral("drives")] = outDrives;
+            md[QStringLiteral("scenarios")] = outScenarios;
+            document.root = QJsonObject{
+                {QStringLiteral("formatVersion"), 1},
+                {QStringLiteral("motionData"), md}
+            };
         }
         const QJsonArray mxParts = topObj.value(QStringLiteral("parts")).toArray();
         if (!mxParts.isEmpty())
@@ -1227,6 +1603,7 @@ bool parseNativeMotionDocument(const QByteArray& bytes, NativeMotionDocument& ou
 
     if (document.bodyPartBindings.isEmpty()) {
         const QJsonObject gx = document.root.value(QStringLiteral("geometryExchange")).toObject();
+        document.stepInstanceBindings = gx.value("instanceOrder")=="step";
         for (const auto& bv : gx.value(QStringLiteral("bindings")).toArray()) {
             const auto b = bv.toObject();
             const int bodyId = b.value(QStringLiteral("bodyId")).toInt(-1);
@@ -1236,11 +1613,14 @@ bool parseNativeMotionDocument(const QByteArray& bytes, NativeMotionDocument& ou
                 const int pid = pv.toInt(-1);
                 if (pid > 0) pids.append(pid);
             }
+            // 实例绑定表示零件集合，与管理器的升序遍历保持一致，避免相同绑定被误判为另一版装配。
+            if(document.stepInstanceBindings) std::sort(pids.begin(),pids.end());
             if (!pids.isEmpty())
                 document.bodyPartBindings.insert(bodyId, pids);
         }
     }
 
+    migrateActionCurveReferences(document);
     if (!validateNativeMotionDocument(document, error)) return false;
     out = std::move(document);
     return true;

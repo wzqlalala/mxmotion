@@ -1,0 +1,431 @@
+{
+  "formatVersion": 1,
+  "description": "练习 34 · 交叉线压合、滑动与分离",
+  "geometryExchange": {
+    "stepFile": "cross-slide.step",
+    "parts": [
+      {
+        "partId": 1,
+        "name": "四孔试验台",
+        "occurrence": "Plate",
+        "color": [
+          80,
+          97,
+          115
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 57216.235464782396,
+        "centroidMm": {
+          "x": 2.7211528859773662e-15,
+          "y": 3.576542675983395e-17,
+          "z": 2.491460806788191
+        }
+      },
+      {
+        "partId": 2,
+        "name": "左侧固夹座",
+        "occurrence": "Fixed_L",
+        "color": [
+          101,
+          148,
+          187
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 5454.336293856409,
+        "centroidMm": {
+          "x": -45.0,
+          "y": -5.239795019614772e-17,
+          "z": 20.281127318880433
+        }
+      },
+      {
+        "partId": 3,
+        "name": "右侧固夹座",
+        "occurrence": "Fixed_R",
+        "color": [
+          101,
+          148,
+          187
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 5454.336293856409,
+        "centroidMm": {
+          "x": 45.0,
+          "y": -5.239795019614772e-17,
+          "z": 20.281127318880433
+        }
+      },
+      {
+        "partId": 4,
+        "name": "活动横梁",
+        "occurrence": "Bridge",
+        "color": [
+          186,
+          122,
+          45
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 6720.0,
+        "centroidMm": {
+          "x": 8.657096203922352e-17,
+          "y": 2.6645352591003756e-16,
+          "z": 10.5
+        }
+      },
+      {
+        "partId": 5,
+        "name": "前侧活动夹座",
+        "occurrence": "Grip_Front",
+        "color": [
+          224,
+          160,
+          76
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2754.3362938564082,
+        "centroidMm": {
+          "x": 2.804640762333691e-18,
+          "y": -36.99999999999999,
+          "z": 21.84487856408776
+        }
+      },
+      {
+        "partId": 6,
+        "name": "后侧活动夹座",
+        "occurrence": "Grip_Rear",
+        "color": [
+          224,
+          160,
+          76
+        ],
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ],
+        "volumeMm3": 2754.3362938564082,
+        "centroidMm": {
+          "x": 2.804640762333691e-18,
+          "y": 36.99999999999999,
+          "z": 21.84487856408776
+        }
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "initialViewDirection": [
+      -0.57,
+      1.0,
+      -0.49
+    ],
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          4,
+          5,
+          6
+        ]
+      }
+    ]
+  },
+  "motionData": {
+    "bodies": [
+      {
+        "id": 0,
+        "name": "台板与固定夹座",
+        "enabled": true,
+        "isFixed": true,
+        "isCustomMassProps": true,
+        "mass": 0.18393725174173708,
+        "centerOfMass": {
+          "x": 2.136063833972963e-15,
+          "y": 2.164804383876176e-17,
+          "z": 5.340075989879149
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          138.071401956508,
+          240.6904321626802,
+          357.76235578338304,
+          -1.849364043230992e-15,
+          2.0981249941794815e-15,
+          1.513375190433646e-16
+        ],
+        "geoEntityIds": [
+          1,
+          2,
+          3
+        ]
+      },
+      {
+        "id": 1,
+        "name": "斜向升降横梁与夹座",
+        "enabled": true,
+        "isFixed": false,
+        "isCustomMassProps": true,
+        "mass": 0.0330174159868246,
+        "centerOfMass": {
+          "x": 4.883659353096883e-17,
+          "y": 0.0,
+          "z": 15.610548271585523
+        },
+        "inertiaConvention": "tensor",
+        "inertia": [
+          32.65510951283097,
+          2.218955309631371,
+          31.872493035173246,
+          7.541153178311594e-21,
+          7.223188472705421e-18,
+          0.0
+        ],
+        "geoEntityIds": [
+          4,
+          5,
+          6
+        ]
+      }
+    ],
+    "joints": [
+      {
+        "id": 0,
+        "name": "横梁斜向导轨",
+        "enabled": true,
+        "jointType": "Translational",
+        "actionBodyId": 1,
+        "baseBodyId": 0,
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 10.5
+        },
+        "axis": {
+          "x": 0,
+          "y": 0.28,
+          "z": 0.96
+        }
+      }
+    ],
+    "drives": [
+      {
+        "id": 0,
+        "name": "抬升、保持与回程",
+        "enabled": true,
+        "targetJointId": 0,
+        "targetType": "Joint",
+        "motionType": "Translation",
+        "controlMode": "Position",
+        "expression": "step(t,0.01[s],0[mm],0.07[s],1.25[mm])-step(t,0.09[s],0[mm],0.15[s],1.25[mm])"
+      }
+    ],
+    "scenarios": [
+      {
+        "id": 0,
+        "name": "交叉线压合与分离",
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "endTime": 0.16,
+        "stepSize": 0.0002,
+        "integratorMaxIters": 50,
+        "integratorTol": 1e-07,
+        "integratorType": "HHT",
+        "solverType": "SPARSE_QR",
+        "usePreset": false,
+        "integratorAlpha": -0.05
+      }
+    ],
+    "flexibleCables": [
+      {
+        "id": 0,
+        "name": "固定纵线",
+        "enabled": true,
+        "formulation": "CorotationalBeam",
+        "bodyIId": 0,
+        "bodyJId": 0,
+        "localI": {
+          "x": -40,
+          "y": 0,
+          "z": 30
+        },
+        "localJ": {
+          "x": 40,
+          "y": 0,
+          "z": 30
+        },
+        "endConditionI": "Clamped",
+        "endConditionJ": "Clamped",
+        "routeMode": "Straight",
+        "sectionMode": "Circular",
+        "outerDiameter": 4.0,
+        "innerDiameter": 0.0,
+        "youngModulus": 450.0,
+        "density": 1500.0,
+        "poissonRatio": 0.32,
+        "elementCount": 7,
+        "discretizationMode": "Uniform",
+        "stressFreeState": "Assembled",
+        "preloadForce": 0.0,
+        "restLengthScale": 1.0,
+        "rayleighAlpha": 0.0,
+        "rayleighBeta": 0.0008,
+        "contactEnabled": false,
+        "cableContacts": [
+          {
+            "otherId": 1,
+            "stiffness": 12.0,
+            "damping": 0.001,
+            "ramp": 0.1,
+            "friction": 0.12,
+            "transitionSpeed": 2.0
+          }
+        ]
+      },
+      {
+        "id": 1,
+        "name": "升降横线",
+        "enabled": true,
+        "formulation": "CorotationalBeam",
+        "bodyIId": 1,
+        "bodyJId": 1,
+        "localI": {
+          "x": 0,
+          "y": -32,
+          "z": 25.4
+        },
+        "localJ": {
+          "x": 0,
+          "y": 32,
+          "z": 25.4
+        },
+        "endConditionI": "Clamped",
+        "endConditionJ": "Clamped",
+        "routeMode": "Straight",
+        "sectionMode": "Circular",
+        "outerDiameter": 4.0,
+        "innerDiameter": 0.0,
+        "youngModulus": 450.0,
+        "density": 1500.0,
+        "poissonRatio": 0.32,
+        "elementCount": 5,
+        "discretizationMode": "Uniform",
+        "stressFreeState": "Assembled",
+        "preloadForce": 0.0,
+        "restLengthScale": 1.0,
+        "rayleighAlpha": 0.0,
+        "rayleighBeta": 0.0008,
+        "contactEnabled": false
+      }
+    ]
+  }
+}

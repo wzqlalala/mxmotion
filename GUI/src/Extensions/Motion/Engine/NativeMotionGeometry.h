@@ -3,6 +3,7 @@
 #include "NativeMotionSolver.h"
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QStringList>
 
 #include <array>
@@ -74,10 +75,14 @@ struct NativeFlexGeometry {
 // 计算离线缩减和在线动力学共用的附着节点组。
 std::vector<std::vector<int>> resolveFlexAttachmentGroups(const NativeFlexGeometry& source, QStringList& diagnostics);
 
+struct CablePartSet;
 struct NativeMotionGeometry {
     QStringList diagnostics;
     std::map<int, NativeTriangleMesh> bodyMeshes;
+    std::shared_ptr<const CablePartSet> cableParts;
     std::map<int, NativeJointGeometry> joints;
+    // 只认本次装配计算出的等效力，防止修改面或表达式后复用旧的面积、方向与形心。
+    std::map<int,QJsonObject> preparedPressures;
     std::vector<NativeFlexGeometry> flexBodies;
     std::map<int, NativeFlexGeometry> reducedAutoFlexSources; // Temporary importedMnfId -> original AutoFlex mesh/material
 };

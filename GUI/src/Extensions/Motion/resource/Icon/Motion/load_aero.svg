@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 相对来流、翼段及法向升力 -->
+  <path d="M2 11.5H6M1 16H5M2 20.5H6M3 26Q12 22 28 25" fill="none" stroke="#3B82F6" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M8 18C7 12 15 11 30 21C21 19 9 23 8 18Z" fill="#93C5FD" stroke="#1E293B" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M15 16V6" fill="none" stroke="#EF4444" stroke-width="2.5"/>
+  <path d="M11 8L15 1L19 8Z" fill="#EF4444"/>
+  <circle cx="15" cy="16.5" r="2" fill="#fff" stroke="#1E293B" stroke-width="1.5"/>
+</svg>

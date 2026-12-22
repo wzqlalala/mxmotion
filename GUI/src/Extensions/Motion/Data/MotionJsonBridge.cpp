@@ -1675,8 +1675,20 @@ namespace MxMotionExt
                 const auto namesArr = bodyObj.value("geoEntityNames").toArray();
                 QVector<int> resolvedParts;
 
+                // 导出时已核对的 STEP 实例序号优先于显示名。装配根和同名叶件在另一工程中的编号可以不同。
+                if(gx.value("instanceOrder")=="step" && gx.value("parts").toArray().size()==leafPartIds.size()) {
+                    const auto references=safeDoc.bodyPartBindings.value(bodyId);
+                    for(int id:references) {
+                        if(safeDoc.stepInstanceBindings && (id<1 || id>leafPartIds.size()))continue;
+                        const int matched=safeDoc.stepInstanceBindings?leafPartIds.at(id-1):id;
+                        if(!leafPartSet.contains(matched) || resolvedParts.contains(matched))continue;
+                        resolvedParts.append(matched);
+                    }
+                    if(resolvedParts.size()!=references.size())resolvedParts.clear();
+                    for(int matched:resolvedParts)claimedLeafParts.insert(matched);
+                }
                 // 优先级 1：显式 geoEntityNames（精确部件名匹配，天然免疫旧 XCAF 节点号与多模型 PartID 偏移）
-                if (!namesArr.isEmpty()) {
+                if (resolvedParts.isEmpty() && !namesArr.isEmpty()) {
                     for (int k = 0; k < namesArr.size(); ++k) {
                         const QString expName = namesArr[k].toString().trimmed();
                         if (expName.isEmpty())
@@ -1695,6 +1707,16 @@ namespace MxMotionExt
                         int matched = -1;
                         if (exchangePartNames.contains(bindId)) {
                             matched = matchPartByNames(exchangePartNames.value(bindId));
+                            // 纯刚体 v1 工程的持久部件号可以不从 1 开始。仅在唯一 BREP、
+                            // 唯一运动体和唯一绑定都指向同一元数据时，才采用导入后的唯一叶号。
+                            if (matched < 0 && !hasGeometryExchange && mxPartMeta.size() == 1
+                                && bodies.size() == 1 && leafPartIds.size() == 1
+                                && namesArr.isEmpty() && idsArr.size() == 1 && idsArr.first().toInt(-1) == bindId
+                                && safeDoc.bodyPartBindings.size() == 1 && safeDoc.bodyPartBindings.value(bodyId).size() == 1
+                                && mxPartMeta.first().toObject().value("id").toInt(-1) == bindId
+                                && !claimedLeafParts.contains(leafPartIds.front())) {
+                                matched = leafPartIds.front();
+                            }
                             // 若交换表记录的是 STEP NAUO 实例号而 OCC 导入以 PRODUCT 命名（部件总数严格一致），按 1-based 顺序槽位兜底绑定
                             if (matched < 0 && bindId >= 1 && bindId <= leafPartIds.size()
                                 && exchangePartNames.size() == leafPartIds.size()
@@ -1782,6 +1804,7 @@ namespace MxMotionExt
                     rec.extDoc.bodyPartBindings.insert(bodyId, resolvedParts);
             }
             data.insert("bodies", bodies);
+            rec.extDoc.stepInstanceBindings=false;
             rec.extDoc.root.remove(QStringLiteral("_mxmotionPartMeta"));
             rec.extDoc.root.insert("motionData", data);
             if (outWarning && !unboundNames.isEmpty()) {
@@ -2856,6 +2879,35 @@ namespace MxMotionExt
         QSet<int> leafPartSet;
         for (int pid : leafPartIds)
             leafPartSet.insert(pid);
+
+        // 已由实例顺序和实际归属共同确认的可调装配，铰点调整会改变包围盒。
+        // 使用上一姿态的质心重配会把移动后的销轴从所属运动体中误删。
+        const auto exchange=rec.extDoc.root["geometryExchange"].toObject();
+        if(hasCadLeaves && exchange["instanceOrder"]=="step" &&
+           exchange["parts"].toArray().size()==leafPartIds.size() &&
+           (!exchange["jointPlacements"].toArray().isEmpty() || !rec.extDoc.root.value("assemblyOffsets").toArray().isEmpty() ||
+            !rec.extDoc.root.value("assemblyPositions").toArray().isEmpty())){
+            const auto bindings=exchange["bindings"].toArray();
+            bool confirmed=!bindings.isEmpty() && bindings.size()==rec.extDoc.bodyPartBindings.size();
+            QSet<int> identified;
+            for(auto item:bindings){
+                const auto row=item.toObject();const int body=row["bodyId"].toInt(-1);
+                const auto live=rec.relationMap.getSet(Physical_MotionBody,body,Physical_Part,MapRelation_None);
+                const auto instances=row["partIds"].toArray();
+                if(body<0 || identified.contains(body) || int(live.size())!=instances.size()){confirmed=false;break;}
+                identified.insert(body);
+                QSet<int> visited;
+                for(auto position:instances){
+                    const int index=position.toInt()-1;
+                    if(index<0 || index>=leafPartIds.size() || visited.contains(index) || !live.count(leafPartIds[index])){
+                        confirmed=false;break;
+                    }
+                    visited.insert(index);
+                }
+                if(!confirmed)break;
+            }
+            if(confirmed)return false;
+        }
 
         const auto normalizeName = [](const QString& raw) -> QString {
             QString s = raw.trimmed();

@@ -29,6 +29,7 @@
 #include "mPanelBase.h"
 #include "mMotionFlexBridge.h"
 #include "FlexStressRecovery.h"
+#include "CableContour.h"
 
 namespace MechPreData
 {
@@ -40,6 +41,8 @@ namespace MechMotionData
     class mMotionScenario;
     class mMotionFlexBodyData;
 }
+namespace MxMotionExt { class CableReviewPanel; }
+namespace MxMotionUiCommon { class FrameLocator; }
 namespace MechMainWindow
 {
 
@@ -107,6 +110,8 @@ namespace MechMainWindow
 		*/
 		void uneditAnimationPanel();
         void setCurrentTime(double time);
+        // 仅当当前视口显示的仍为该方案的同一份结果时，返回零基输出帧。
+        int displayedFrameFor(int scenarioId) const;
 
         /*
         * 方案（及其结果对象）即将被删除：置空结果指针防悬垂；
@@ -163,7 +168,7 @@ namespace MechMainWindow
         //【刚柔耦合】计算柔体全程最大变形（随整体位移/弹性变形口径计算，供统一色标上限与数值格式选择）
         static double computeMaxElastic(const MechMotionData::mMotionFlexBodyData& fb,
                                         int contourRef = 1,
-                                        const QVector<double>& weights = QVector<double>());
+                                        const QVector<double>& weights = QVector<double>(), int* peakAt = nullptr);
 
 	private slots:
 		//切换视口	
@@ -193,6 +198,7 @@ namespace MechMainWindow
         QPushButton* m_btnPause;
         QPushButton* m_btnStop;
 
+        MxMotionUiCommon::FrameLocator* m_frameLocator=nullptr;
         QSlider* m_sliderTimeline;    ///< 时间轴进度条
         QLabel* m_lblTimeInfo;       ///< 显示 "当前时间 / 总时间"
         QComboBox* m_cmbPlaySpeed;    ///< 播放速度（支持常用预设及自定义倍率输入）
@@ -208,6 +214,10 @@ namespace MechMainWindow
 
         // ==================== Marker 追踪 ====================
         FoldSection* m_foldMarkerTrace;
+        FoldSection* m_playSettings = nullptr;
+        MxMotionExt::CableReviewPanel* m_cableReview = nullptr;
+        std::map<int,MotionOcc::CableField::Contour> m_cableFields;
+        int m_flexRowsVisible = -1;
         QPushButton* m_btnClearMarkerTraces;
         QList<QCheckBox*> m_markerTraceCheckBoxes;
         std::set<int> m_renderedTraceMarkerIds;
@@ -215,7 +225,7 @@ namespace MechMainWindow
 
         // ==================== 播放器状态 ====================
         QTimer* m_playTimer;          ///< 驱动动画的"引擎"
-        int m_currentFrameIndex;      ///< 当前播放到了哪一帧
+        int m_currentFrameIndex = 0;      ///< 当前播放到了哪一帧
         bool m_isPlaying;             ///< 播放状态标记
         double m_currentAnimTime = 0.0; // 当前播放的真实物理时间 (秒)
         const void* m_flexBuiltForResult = nullptr;  //【刚柔耦合】柔体网格是否已为当前结果集建立

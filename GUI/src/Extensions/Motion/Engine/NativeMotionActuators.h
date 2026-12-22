@@ -145,6 +145,7 @@ struct NativeEhaRuntime {
     QJsonObject definition;
     std::shared_ptr<motion::MotionElectroHydraulicActuator> actuator;
     std::vector<NativeEhaSample> history;
+    std::shared_ptr<motion::MotionFunction> command; // 本工况已解析的原始指令，线性化仅包装它
 };
 
 struct NativeEmaSample {
@@ -164,6 +165,7 @@ struct NativeEmaRuntime {
     QJsonObject definition;
     std::shared_ptr<motion::MotionElectroMechanicalActuator> actuator;
     std::vector<NativeEmaSample> history;
+    std::shared_ptr<motion::MotionFunction> command;
 };
 
 struct NativePowerSupplySample {

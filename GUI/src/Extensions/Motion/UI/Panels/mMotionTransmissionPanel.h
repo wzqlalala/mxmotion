@@ -32,7 +32,6 @@ namespace MechMainWindow
         QVBoxLayout* m_mainLayout;
 
         // 基础信息
-        QLineEdit* m_edtName;
         QComboBox* m_cmbTransType;
 
         // 齿轮/链轮参数

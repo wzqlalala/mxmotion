@@ -85,6 +85,9 @@ static void shutdownTrace(const QString& tag) {
 #include "BatchCLIConfig.h"
 #include "mAppConfiguration.h"
 #include "mViewportModelManager.h"
+#include "mViewportModel.h"
+#include "mxr/view/CCSMRendWidget.h"
+#include <QOpenGLWidget>
 #include "mCommonLanguage.h"
 #include "mLanguageVarible.h"
 #include "mIConfigurationFile.h"
@@ -1311,11 +1314,24 @@ namespace MechMainWindow
 
         mgr->registerShortcut(ShortcutModule::Geometry, "feature_remove",
             { QKeySequence(Qt::Key_F), "特征去除",
-              [] { ShortcutActionList::instance()->geometryDeleteFeature(); } });
+              [this] {
+                  if (!property("mxViewportOwnsFitKey").toBool())
+                      ShortcutActionList::instance()->geometryDeleteFeature();
+              } });
 
         mgr->registerShortcut(ShortcutModule::Geometry, "delete_geo",
             { QKeySequence(Qt::Key_Delete), "删除几何体",
-              [] { ShortcutActionList::instance()->geometryDelete(); } });
+              [] {
+                  // 几何选择可跨面板保留，只允许当前前处理画布响应删除快捷键。
+                  auto* focus = QApplication::focusWidget();
+                  if (!focus || QApplication::activeModalWidget() || QApplication::activePopupWidget()
+                      || QApplication::mouseButtons() || qApp->property("mxTrialPicking").toBool())
+                      return;
+                  auto* vm = MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                  auto* view = vm ? vm->getPreRenderWidget() : nullptr;
+                  if (view && (focus == view || focus == view->getOsgWidget()))
+                      ShortcutActionList::instance()->geometryDelete();
+              } });
 
         mgr->dumpAllShortcuts();
     }

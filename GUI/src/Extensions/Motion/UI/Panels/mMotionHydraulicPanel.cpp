@@ -28,9 +28,6 @@ namespace MechMainWindow
 
         // ==================== 基础信息 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);
-        m_edtName = new QLineEdit();
-        m_edtName->setPlaceholderText("液压元件名称");
-        foldBasic->addRow(new PanelLabel("名称:"), m_edtName);
 
         m_cmbHydraulicType = new QComboBox();
         m_cmbHydraulicType->addItem("阀控液压", static_cast<int>(HydraulicType::ValveControl));
@@ -94,7 +91,6 @@ namespace MechMainWindow
         MxMotionExt::mxMotionModel(getCVM->getModelData())->addPhysicalField<mMotionHydraulic>(m_data);
 
         // 默认UI
-        m_edtName->setText(m_data->getName());
         const int idx = m_cmbHydraulicType->findData(static_cast<int>(m_data->getHydraulicType()));
         m_cmbHydraulicType->setCurrentIndex(idx >= 0 ? idx : 0);
         m_edtModelFile->setText(m_data->getModelFile());
@@ -114,7 +110,6 @@ namespace MechMainWindow
         if (!m_data)
             return;
 
-        m_edtName->setText(m_data->getName());
         const int idx = m_cmbHydraulicType->findData(static_cast<int>(m_data->getHydraulicType()));
         m_cmbHydraulicType->setCurrentIndex(idx >= 0 ? idx : 0);
         m_edtModelFile->setText(m_data->getModelFile());
@@ -148,16 +143,6 @@ namespace MechMainWindow
     void mMotionHydraulicPanel::connectSig()
     {
         disconnectSig();
-        connect(m_edtName, &QLineEdit::editingFinished, this, [this] {
-            if (!m_data)
-                return;
-            const QString n = m_edtName->text().trimmed();
-            if (!n.isEmpty())
-            {
-                m_data->setName(n);
-                emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionHydraulicSig(false, m_data->getId());
-            }
-        });
         connect(m_cmbHydraulicType, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
             if (!m_data)
                 return;
@@ -184,7 +169,6 @@ namespace MechMainWindow
 
     void mMotionHydraulicPanel::disconnectSig()
     {
-        m_edtName->disconnect(this);
         m_cmbHydraulicType->disconnect(this);
         m_edtModelFile->disconnect(this);
         m_spbFluidDensity->disconnect(this);

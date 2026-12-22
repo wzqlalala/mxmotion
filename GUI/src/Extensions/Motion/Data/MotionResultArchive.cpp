@@ -3,6 +3,7 @@
 #include "BaseMotionPrepare.h"
 #include "MotionJsonBridge.h"
 #include "NativeMotionGeometry.h"
+#include "NativeCablePartArchive.h"
 #include "NativeMotionSolver.h"
 #include "RigidMotion.h"
 #include "mMotionDataInStream.h"
@@ -354,7 +355,8 @@ namespace MxMotionExt
             sOut.setVersion(QDataStream::Qt_5_13);
             sOut.setByteOrder(QDataStream::LittleEndian);
 
-            const quint32 chunkCount = entry.input ? 6u : 5u;
+            const auto surfaces=entry.input && entry.input->geometry?entry.input->geometry->cableParts:nullptr;
+            const quint32 chunkCount=(entry.input?7u:6u)+(surfaces?1u:0u);
             sOut << chunkCount;
 
             // Chunk 1: "meta"
@@ -365,6 +367,12 @@ namespace MxMotionExt
                 c << (entry.uiScenario ? entry.uiScenario->getStepSize() : 0.0);
                 c << static_cast<qint32>(entry.result->termination);
                 c << entry.result->diagnostics;
+            });
+
+            // 独立块允许旧版跳过，旧归档未记录的运行编号和事件保持为空。
+            writeTlvChunk(sOut, QStringLiteral("run"), kChunkVerV1, true, [&](QDataStream& c) {
+                c << entry.result->runId << entry.result->attemptedTime
+                  << QJsonDocument(entry.result->events).toJson(QJsonDocument::Compact);
             });
 
             // Chunk 2: "input"（完整快照，免重剖体网格即可支撑 17 分量模态动应力与干涉检查及载荷导出）
@@ -430,6 +438,11 @@ namespace MxMotionExt
                 });
             }
 
+            if (surfaces) {
+                writeTlvChunk(sOut, QStringLiteral("cable_parts"), kChunkVerV1, true, [&](QDataStream& c) {
+                    MotionOcc::CablePartArchive::write(c,*surfaces);
+                });
+            }
             // Chunk 3: "frames"（刚体与关节状态序列）
             writeTlvChunk(sOut, QStringLiteral("frames"), kChunkVerV1, true, [&](QDataStream& c) {
                 const auto& frames = entry.result->frames;
@@ -597,6 +610,8 @@ namespace MxMotionExt
             std::vector<MechMotionData::mMotionCurveRequest> loadedCurves;
             std::vector<int> loadedTrackedMarkers;
             bool hasMeta = false;
+            std::shared_ptr<const MotionOcc::CablePartSet> archivedParts;
+            std::shared_ptr<MotionOcc::NativeMotionGeometry> archivedGeometry;
 
             for (quint32 cIdx = 0; cIdx < chunkCount; ++cIdx)
             {
@@ -633,6 +648,17 @@ namespace MxMotionExt
                         loadedResult->termination = static_cast<MotionOcc::ResultTermination>(term);
                         hasMeta = true;
                     }
+                }
+                else if (tag == QLatin1String("run"))
+                {
+                    QByteArray events;
+                    c >> loadedResult->runId >> loadedResult->attemptedTime >> events;
+                    const auto parsed = QJsonDocument::fromJson(events);
+                    if (c.status() != QDataStream::Ok || !parsed.isArray()) {
+                        if (outError) *outError = QStringLiteral("运行记录或事件数据不完整。");
+                        return false;
+                    }
+                    loadedResult->events = parsed.array();
                 }
                 else if (tag == QLatin1String("input"))
                 {
@@ -727,11 +753,21 @@ namespace MxMotionExt
                                      && readNestedIntVec(c, fb.interfaceJointGroups);
                             }
                         }
-                        if (geoOk && c.status() == QDataStream::Ok)
+                        if (geoOk && c.status() == QDataStream::Ok) {
                             inp->geometry = geo;
+                            archivedGeometry=geo;
+                        }
                     }
                     if (c.status() == QDataStream::Ok)
                         loadedInput = inp;
+                }
+                else if (tag == QLatin1String("cable_parts"))
+                {
+                    archivedParts=MotionOcc::CablePartArchive::read(c);
+                    if (!archivedParts || c.status()!=QDataStream::Ok || !c.atEnd()) {
+                        if (outError) *outError=QStringLiteral("线缆检查用零件表面不完整，无法载入此结果。");
+                        return false;
+                    }
                 }
                 else if (tag == QLatin1String("frames"))
                 {
@@ -880,12 +916,27 @@ namespace MxMotionExt
             const int targetId = targetScenario->getId();
             loadedResult->scenarioId = targetId;
 
+            if (archivedParts) {
+                if (!loadedInput || !archivedGeometry || !MotionOcc::CablePartArchive::bound(*archivedParts,loadedInput->document)) {
+                    if (outError) *outError=QStringLiteral("零件表面与结果文件中的装配绑定不一致。");
+                    return false;
+                }
+                archivedGeometry->cableParts=archivedParts;
+            }
             if (!loadedInput && model)
             {
                 auto rebuilt = std::make_shared<MotionOcc::NativeMotionInput>();
                 QString prepErr;
                 if (prepareBaseNativeMotion(model, rec, targetId, *rebuilt, prepErr))
+                {
+                    // 老归档缺少求解时的表面，不能借用当前装配替代历史几何。
                     loadedInput = rebuilt;
+                    if (rebuilt->geometry && rebuilt->geometry->cableParts) {
+                        auto copy=std::make_shared<MotionOcc::NativeMotionGeometry>(*rebuilt->geometry);
+                        copy->cableParts.reset();
+                        rebuilt->geometry=copy;
+                    }
+                }
             }
             if (!loadedInput)
             {

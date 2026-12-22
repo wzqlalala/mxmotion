@@ -1,0 +1,377 @@
+{
+    "commands": [
+    ],
+    "format": "MxMotion.AircraftSystem",
+    "gears": [
+        {
+            "areaRatio": 0.5,
+            "arm_m": 0.84,
+            "cant_m": 0.32,
+            "length_m": 1.54,
+            "lug_m": 0.62,
+            "mass_kg": 80,
+            "name": "前起落架",
+            "pitchC_Nms_rad": 1100,
+            "pitchI_kgm2": 70,
+            "pitchK_Nm_rad": 9000,
+            "socket": "机头",
+            "steerRatio": 1,
+            "style": 0,
+            "wheels": [
+                {
+                    "brakeRatio": 0,
+                    "center_m": [
+                        0,
+                        0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "左轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 0,
+                    "center_m": [
+                        0,
+                        -0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "右轮",
+                    "radius_m": 0.46
+                }
+            ]
+        },
+        {
+            "areaRatio": 1,
+            "arm_m": 0.84,
+            "cant_m": 0.32,
+            "length_m": 1.54,
+            "lug_m": 0.62,
+            "mass_kg": 80,
+            "name": "左主起落架",
+            "pitchC_Nms_rad": 1100,
+            "pitchI_kgm2": 163.71249999999998,
+            "pitchK_Nm_rad": 9000,
+            "socket": "左翼",
+            "steerRatio": 0,
+            "style": 0,
+            "wheels": [
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        0.525,
+                        0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "前左轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        0.525,
+                        -0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "前右轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        -0.525,
+                        0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "后左轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        -0.525,
+                        -0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "后右轮",
+                    "radius_m": 0.46
+                }
+            ]
+        },
+        {
+            "areaRatio": 1,
+            "arm_m": 0.84,
+            "cant_m": 0.32,
+            "length_m": 1.54,
+            "lug_m": 0.62,
+            "mass_kg": 80,
+            "name": "右主起落架",
+            "pitchC_Nms_rad": 1100,
+            "pitchI_kgm2": 163.71249999999998,
+            "pitchK_Nm_rad": 9000,
+            "socket": "右翼",
+            "steerRatio": 0,
+            "style": 0,
+            "wheels": [
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        0.525,
+                        0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "前左轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        0.525,
+                        -0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "前右轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        -0.525,
+                        0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "后左轮",
+                    "radius_m": 0.46
+                },
+                {
+                    "brakeRatio": 1,
+                    "center_m": [
+                        -0.525,
+                        -0.35,
+                        0
+                    ],
+                    "grip": 1,
+                    "inertia_kgm2": 12,
+                    "mass_kg": 85,
+                    "name": "后右轮",
+                    "radius_m": 0.46
+                }
+            ]
+        }
+    ],
+    "modes": [
+    ],
+    "name": "转向摆振",
+    "ports": [
+        {
+            "name": "机头",
+            "point_m": [
+                6,
+                0,
+                -0.5
+            ]
+        },
+        {
+            "name": "左翼",
+            "point_m": [
+                -1.5,
+                2.5,
+                -0.5
+            ]
+        },
+        {
+            "name": "右翼",
+            "point_m": [
+                -1.5,
+                -2.5,
+                -0.5
+            ]
+        }
+    ],
+    "strut": {
+        "gas": 1,
+        "hole_m2": [
+        ],
+        "reliefArea_m2": 8e-05,
+        "reliefCd": 0.7,
+        "reliefSpan_Pa": 1000000,
+        "relief_Pa": 2000000,
+        "secondVolume_m3": 0.0025,
+        "second_Pa": 6000000,
+        "spring_N": [
+        ]
+    },
+    "test": "shimmy",
+    "valuesSI": {
+        "altitude_m": 500,
+        "antiSkid": 1,
+        "bearingGap_m": 0.55,
+        "bearingMu": 0.055,
+        "benchSide_N": 0,
+        "benchStroke_m": 0.33,
+        "brakePressure_Pa": 10000000,
+        "brakeTau_s": 0.045,
+        "brake_Nm": 0,
+        "bulk_Pa": 1200000000,
+        "capture_J": 60,
+        "cd0": 0.032,
+        "cdIn": 0.72,
+        "cdLift": 0.056,
+        "cdOut": 0.54,
+        "chord_m": 3,
+        "cl0": 0.52,
+        "clAileron": 0.22,
+        "clAlpha": 5,
+        "closeAfterLock": 1,
+        "cmAlpha": -0.7,
+        "cmElev": 1.45,
+        "cnRudder": 0.18,
+        "cubic_Nm_rad3": 1500000,
+        "cutoff_m_s": 2,
+        "deadVolume_m3": 0.0004,
+        "deckApproach": 0,
+        "deckPeriod_s": 5,
+        "deckPhase_rad": 0,
+        "deckPitch_rad": 0.012,
+        "deckRoll_rad": 0.022,
+        "density_kg_m3": 1.225,
+        "doorAngle_rad": 1.3962634015954636,
+        "doorClose_s": 1.6,
+        "doorOpen_s": 1.4,
+        "dropMass_kg": 5600,
+        "dumpTau_s": 0.012,
+        "duration_s": 2,
+        "fastExponent": 1.34,
+        "flexLimit_m": 0.15,
+        "free_rad": 0.0015,
+        "gap_m": 0.03,
+        "gasVolume_m3": 0.006,
+        "gearAngle_rad": 1.4835298641951802,
+        "gearArm_m": 1.35,
+        "gearDamping_Nms": 1600,
+        "gearMass_kg": 300,
+        "gravity_m_s2": 9.80665,
+        "headArea_m2": 0.0025,
+        "heave_m": 0.09,
+        "hole0_m2": 0.00032,
+        "hole100_m2": 0.00021,
+        "hole25_m2": 0.0003,
+        "hole50_m2": 0.00027,
+        "hole75_m2": 0.00024,
+        "latchGap_m": 0.002,
+        "latchK_N_m": 8000000,
+        "leftDown_rad": 0,
+        "leftGrip": 1,
+        "liftRatio": 0,
+        "lockLoad_N": 8000,
+        "longGrip": 12,
+        "longRelax_m": 0.32,
+        "mass_kg": 14000,
+        "maxStroke_m": 0.36,
+        "meterOut": 0.72,
+        "mountX_m": 0.54,
+        "mountZ_m": 0.37,
+        "mu": 0.75,
+        "noseUp_rad": 0,
+        "oil_kg_m3": 860,
+        "overhang_m": 0.32,
+        "perturb_rad": 0.035,
+        "pinArm_m": 0.37,
+        "pinLimit_N": 120000,
+        "piston_m2": 0.012,
+        "pitchInertia_kg_m2": 160000,
+        "precharge_Pa": 3000000,
+        "preload_N": 9000,
+        "pull_N": 42000,
+        "releaseRamp_s": 0.12,
+        "release_N": 3600,
+        "release_s": 0.5,
+        "return_Pa": 300000,
+        "rightGrip": 1,
+        "roadHeight_m": 0.035,
+        "roadLane": 0,
+        "roadPeriod_m": 3,
+        "roadStart_m": 4,
+        "roadType": 0,
+        "rodArea_m2": 0.0018,
+        "rollInertia_kg_m2": 78000,
+        "sample_s": 0.001,
+        "sealMu": 0.012,
+        "sideGrip": 9,
+        "sideRelax_m": 0.4,
+        "sink_m_s": 2,
+        "slipTarget": 0.15,
+        "slowOpening": 0.12,
+        "slowZone_rad": 0.13962634015954636,
+        "span_m": 22,
+        "speed_m_s": 22,
+        "spinRatio": 1,
+        "step_s": 0.0001,
+        "stop_N_m": 35000000,
+        "stop_Ns_m": 70000,
+        "supply_Pa": 21000000,
+        "thrust_N": 110000,
+        "timeout_s": 6,
+        "tipLimit_rad": 0.16,
+        "tipMoment_Nm": 300000,
+        "tipRamp_s": 0.65,
+        "tipStart_s": 0.2,
+        "tireC_Ns_m": 4000,
+        "tireK_N_m": 1600000,
+        "torsionC_Nms_rad": 140,
+        "torsionI_kg_m2": 17,
+        "torsionK_Nm_rad": 27000,
+        "trail_m": 0.12,
+        "transition_m_s": 0.5,
+        "trigger_rad": 1.2217304763960306,
+        "unlock_s": 0.3,
+        "valveArea_m2": 4.8e-06,
+        "valveCd": 0.68,
+        "valveRamp_s": 0.05,
+        "wing_m2": 64,
+        "yawInertia_kg_m2": 190000
+    },
+    "variations": [
+        {
+            "field": "free_rad",
+            "valuesSI": [
+                0,
+                0.0015
+            ]
+        },
+        {
+            "field": "torsionC_Nms_rad",
+            "valuesSI": [
+                80,
+                240
+            ]
+        }
+    ],
+    "version": 1
+}

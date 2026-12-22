@@ -1,7 +1,11 @@
 
 
 #include "mMotionJointPanel.h"
+#include "MotionBodyCombo.h"
 #include "MotionModelStore.h"
+#include "MotionJsonBridge.h"
+#include "MotionMeasurementPanels.h"
+#include "NativeJointFriction.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "mMotionRefMap.h"
@@ -49,6 +53,7 @@
 #include <QMessageBox>
 #include <QLabel>
 #include <QCheckBox>
+#include <QLocale>
 #include <QSignalBlocker>
 #include <QtMath>
 using namespace MechPreData;
@@ -116,14 +121,8 @@ namespace MechMainWindow
         m_mainLayout->addWidget(foldType);
 
         // 2. 动作实体及坐标系定义 (唯一真相来源)
-        // 【修改布局】：ComboBox 和 Button 放同一行
-        QHBoxLayout* layActionBody = new QHBoxLayout();
-        layActionBody->setContentsMargins(0, 0, 0, 0);
-        m_cmbActionBody = new QComboBox();
-        //m_btnPickAction = makePickBtn(":/mMainWidgets/Icon/tihuan3x.png", "在视图中拾取");
-        layActionBody->addWidget(m_cmbActionBody);
-        //layActionBody->addWidget(m_btnPickAction);
-        m_foldAction->addRow(new PanelLabel("动作体(1):"), layActionBody);
+        m_cmbActionBody = new MxMotionUi::MotionBodyCombo();
+        m_foldAction->addRow(new PanelLabel("动作体(1):"), m_cmbActionBody);
 
         // 方向控件统一工厂：矢量类输入（指定矢量/万向节四矢量/垂直约束双矢量）
         auto makeDirSelector = [this](const QString& label) {
@@ -168,13 +167,7 @@ namespace MechMainWindow
         m_mainLayout->addWidget(m_foldAction);
 
         // 3. 基本实体 (砍掉冗余坐标，仅保留拾取)
-        // 【修改布局】：ComboBox 和 Button 放同一行
-        QHBoxLayout* layBaseBody = new QHBoxLayout();
-        layBaseBody->setContentsMargins(0, 0, 0, 0);
-        m_cmbBaseBody = new QComboBox();
-        //m_btnPickBase = makePickBtn(":/mMainWidgets/Icon/tihuan3x.png", "在视图中拾取");
-        layBaseBody->addWidget(m_cmbBaseBody);
-        //layBaseBody->addWidget(m_btnPickBase);
+        m_cmbBaseBody = new MxMotionUi::MotionBodyCombo();
         m_foldBase->addRow(new PanelLabel("基本体(2):"), m_cmbBaseBody);
 
         // 万向节基本体两个矢量（先创建但不加入布局，按类型动态插入）
@@ -287,7 +280,7 @@ namespace MechMainWindow
             MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
         m_spbFrictionRadius = new MxFunctions::mCalcLineEdit(
             MxFunctions::mCalcLineEdit::CalcMode::NonNegative, this);
-        m_spbFrictionRadius->setUnit(QStringLiteral("mm"));
+        MxMotionExt::setMotionQuantityUnit(m_spbFrictionRadius,QStringLiteral("mm"));
         m_lblFrictionRadius = new PanelLabel("摩擦半径:");
 
         setupCalc(m_spbStaticMu, 0.3, MxFunctions::mCalcLineEdit::CalcMode::NonNegative);
@@ -297,6 +290,50 @@ namespace MechMainWindow
         m_foldFriction->addRow(new PanelLabel("静摩擦系数:"), m_spbStaticMu);
         m_foldFriction->addRow(new PanelLabel("动摩擦系数:"), m_spbDynamicMu);
         m_foldFriction->addRow(m_lblFrictionRadius, m_spbFrictionRadius);
+        m_chkEnableFriction->setObjectName("mxJointFrictionEnabled");
+        m_spbStaticMu->setObjectName("mxJointStaticFriction");
+        m_spbDynamicMu->setObjectName("mxJointKineticFriction");
+        m_spbFrictionRadius->setObjectName("mxJointFrictionRadius");
+        m_spbStaticMu->setToolTip("静摩擦约束需选用投影逐次超松弛求解器和线性化隐式欧拉。其他组合使用连续滑动摩擦。");
+        m_spbFrictionRadius->setToolTip("用于将摩擦力换算为绕基本体局部 Z 轴的摩擦力矩。");
+        auto addFrictionValue = [this](const char* key, const char* name, const QString& title,
+                                       const QString& unit, const QString& tip, bool positive=false) {
+            auto* edit=new mCalcLineEdit(positive ? mCalcLineEdit::CalcMode::NoEmptyAndPositive
+                                                  : mCalcLineEdit::CalcMode::NonNegative,this);
+            edit->setObjectName(name);
+            edit->setExpression(positive ? "1" : "0");
+            MxMotionExt::setMotionQuantityUnit(edit,unit);
+            edit->setToolTip(tip);
+            m_foldFriction->addRow(new PanelLabel(title),edit);
+            connect(edit,&QLineEdit::editingFinished,this,[this,edit,key,positive] {
+                if (!m_motionJointData || !getCVM || !supportsFriction(m_motionJointData->getType())) return;
+                double value=0.;
+                if (!MxMotionExt::evalMotionCalcEdit(edit,value,positive) || value<0.) return;
+                auto* model=getCVM->getModelData();
+                if (!model) return;
+                auto& rec=MxMotionExt::mxMotionRecord(model);
+                const int id=m_motionJointData->getId();
+                if (rec.joints.getData(id)!=m_motionJointData) return;
+                MxMotionExt::syncRecordToDocument(model,rec);
+                const auto joint=rec.extDoc.entity("joints",id);
+                auto friction=joint.value("friction").toObject();
+                const auto damping=MotionOcc::jointDamping(joint);
+                const QString field=QString::fromLatin1(key);
+                const double old=field=="translationDamping" ? damping.translation :
+                                 field=="rotationDamping" ? damping.rotation : friction.value(field).toDouble(1.);
+                if (old==value || qFuzzyCompare(old,value)) return;
+                friction[field]=value;
+                MxMotionExt::setRecordExtensionFields(model,rec,"joints",id,QJsonObject{{"friction",friction}});
+                emit MxMotionExt::MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(model->getModelDataID());
+            });
+            return edit;
+        };
+        m_spbTransitionSpeed=addFrictionValue("transitionSpeed","mxJointTransitionSpeed","过渡速度:","mm/s",
+            "干摩擦从低速过渡到滑动时的特征速度。转动按摩擦半径处的线速度计算。使用静摩擦约束时不生效。",true);
+        m_spbTranslationDamping=addFrictionValue("translationDamping","mxJointTranslationDamping","平动阻尼:","N·s/mm",
+            "轴向相对速度每增加 1 mm/s，黏性阻力增加的牛顿数。");
+        m_spbRotationDamping=addFrictionValue("rotationDamping","mxJointRotationDamping","转动阻尼:","N·mm·s/rad",
+            "相对角速度每增加 1 rad/s，黏性阻力矩增加的牛顿毫米数。");
         m_mainLayout->addWidget(m_foldFriction);
 
         // 6. 限位（仅旋转副、移动副）
@@ -862,17 +899,16 @@ namespace MechMainWindow
         m_cmbBaseBody->clear();
 
         // 1. 添加默认选项：动作体未选为“未选择”，基本体缺省即连接至“大地”
-        m_cmbActionBody->addItem(QStringLiteral("未选择"), -1);
-        m_cmbBaseBody->addItem(QStringLiteral("大地"), -1);
+        MxMotionUi::MotionBodyCombo::addBody(m_cmbActionBody, QStringLiteral("未选择"), -1);
+        MxMotionUi::MotionBodyCombo::addBody(m_cmbBaseBody, QStringLiteral("大地"), -1);
 
-        // 2. 获取所有的运动体数据 (伪代码：请换成你实际获取 Manager 的代码)
+        // 2. 按工程中的编号填入运动体，名称相同的对象仍可区分。
         auto& bodyManager = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionBodyManager>(Physical_MotionBody);
         std::vector<int> allIds = bodyManager.getAllIDs();
         for (int id : allIds) {
             QString name = bodyManager.getNameByID(id);
-            // 将名称显示在界面，将 ID 作为隐藏数据 (userData) 存入
-            m_cmbActionBody->addItem(name, id);
-            m_cmbBaseBody->addItem(name, id);
+            MxMotionUi::MotionBodyCombo::addBody(m_cmbActionBody, name, id);
+            MxMotionUi::MotionBodyCombo::addBody(m_cmbBaseBody, name, id);
         }
     }
 
@@ -902,9 +938,16 @@ namespace MechMainWindow
             const QSignalBlocker b4(m_spbFrictionRadius);
 
             m_chkEnableFriction->setChecked(friction.enabled);
-            m_spbStaticMu->setExpression(QString::number(friction.staticCoefficient));
-            m_spbDynamicMu->setExpression(QString::number(friction.kineticCoefficient));
-            m_spbFrictionRadius->setExpression(QString::number(friction.effectiveRadius));
+            m_spbStaticMu->setExpression(QString::number(friction.staticCoefficient,'g',QLocale::FloatingPointShortest));
+            m_spbDynamicMu->setExpression(QString::number(friction.kineticCoefficient,'g',QLocale::FloatingPointShortest));
+            m_spbFrictionRadius->setExpression(QString::number(friction.effectiveRadius,'g',QLocale::FloatingPointShortest));
+            const auto& row=MxMotionExt::mxMotionRecord(getCVM->getModelData()).extDoc.entity(
+                "joints",m_motionJointData->getId());
+            const auto damping=MotionOcc::jointDamping(row);
+            const auto frictionRow=row.value("friction").toObject();
+            m_spbTransitionSpeed->setExpression(QString::number(frictionRow.value("transitionSpeed").toDouble(1.),'g',QLocale::FloatingPointShortest));
+            m_spbTranslationDamping->setExpression(QString::number(damping.translation,'g',QLocale::FloatingPointShortest));
+            m_spbRotationDamping->setExpression(QString::number(damping.rotation,'g',QLocale::FloatingPointShortest));
         }
 
         // 限位数据 -> UI。角度量（旋转副下限/上限/缓冲区）统一以"度"存储与显示，
@@ -1571,6 +1614,11 @@ namespace MechMainWindow
             }
         }
 
+        if (!supportsFriction(newType) && m_motionJointData->getFrictionData().enabled) {
+            auto disabled=m_motionJointData->getFrictionData();
+            disabled.enabled=false;
+            m_motionJointData->setFrictionData(disabled);
+        }
         //类型切换替换数据对象后全量反显（拾取会话模式保留）
         updateUIFromData();
         activateFirstVisiblePointPicker({ m_originPicker },
@@ -1587,8 +1635,6 @@ namespace MechMainWindow
         case JointType::Revolute:
         case JointType::Translational:
         case JointType::Cylindrical:
-        case JointType::Universal:
-        case JointType::Spherical:
             return true;
         default:
             return false;
@@ -1623,8 +1669,13 @@ namespace MechMainWindow
 
         // 平移副不需要旋转摩擦等效半径。
         const bool radiusVisible = frictionSupported && type != JointType::Translational;
-        m_lblFrictionRadius->setVisible(radiusVisible);
-        m_spbFrictionRadius->setVisible(radiusVisible);
+        const bool axialVisible = frictionSupported && type != JointType::Revolute;
+        m_foldFriction->setRowVisible(m_spbFrictionRadius,radiusVisible);
+        m_foldFriction->setRowVisible(m_spbTranslationDamping,axialVisible);
+        m_foldFriction->setRowVisible(m_spbRotationDamping,radiusVisible);
+        m_spbTransitionSpeed->setEnabled(frictionEnabled);
+        m_spbTranslationDamping->setEnabled(frictionEnabled && axialVisible);
+        m_spbRotationDamping->setEnabled(frictionEnabled && radiusVisible);
         m_spbFrictionRadius->setEnabled(frictionEnabled && radiusVisible);
 
         const bool limitEnabled = limitSupported && m_chkEnableLimit->isChecked();
@@ -1658,11 +1709,8 @@ namespace MechMainWindow
         data.enabled = m_chkEnableFriction->isChecked();
         data.staticCoefficient = std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbStaticMu, data.staticCoefficient));
         data.kineticCoefficient = std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbDynamicMu, data.kineticCoefficient));
-        // 保留扩展区或工程文件设定的黏性摩擦系数，不在同步静/动摩擦时清零
-        data.effectiveRadius =
-            m_motionJointData->getType() == JointType::Translational
-            ? 0.0
-            : std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_spbFrictionRadius, data.effectiveRadius));
+        if (m_motionJointData->getType() != JointType::Translational)
+            data.effectiveRadius=std::max(0.0,MxMotionExt::evalMotionCalcOrDefault(m_spbFrictionRadius,data.effectiveRadius));
 
         m_motionJointData->setFrictionData(data);
 

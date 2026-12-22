@@ -44,6 +44,9 @@ struct NativePidRuntime {
     QJsonObject definition;
     QJsonObject trajectory;
     QJsonObject sensor;
+    std::function<double(double)> sensorValue;
+    std::shared_ptr<motion::MotionFunction> targetFunction;
+    double targetScale=1., feedbackScale=1.;
     std::shared_ptr<motion::MotionLinkMotor> motor;
     std::shared_ptr<motion::MotionFunction_Setpoint> setpoint;
     std::shared_ptr<NativeEffortRuntime> effort;
@@ -56,6 +59,9 @@ struct NativePidRuntime {
 class NativeMotionSystem : public motion::MotionSystemSMC {
 public:
     std::vector<NativePidRuntime> controllers;
+    // 历史输入只允许在结果帧完整记录后提交，迭代和回退时只读。
+    std::vector<std::function<void(double)>> acceptMeasurements;
+    double lastMeasurementTime=-1.;
     std::map<int, std::shared_ptr<motion::MotionBody>> nativeBodies;
     std::map<int, std::shared_ptr<motion::MotionLinkMotor>> nativeMotors;
     std::map<int, std::shared_ptr<NativeEffortRuntime>> effortMotors;
@@ -75,6 +81,7 @@ public:
     NativeCableRuntimeSet cables;
     bool hasNativeFlexibleCables = false;
     double acceptedStepSize=0, acceptedEndTime=0;
+    double scheduledFrameTime=-1.; // 事件加密帧，未启用时维持旧方案的等间隔时间轴
     std::uint64_t acceptedStepIndex=0;
     const NativeMotionInput* sourceInput=nullptr;
     bool projectPositions=false;
@@ -92,6 +99,7 @@ public:
     void configureControllers(const NativeMotionInput& input);
     void prepareStaticDescriptor(){DescriptorPrepareInject(*GetSystemDescriptor());}
     void runSetupInitial(){SetupInitial();}
+    void markAccelerationReadyForRecord(){initial_acceleration_status = InitialAccelerationStatus::READY;}
     void projectConstraintVelocity(motion::MotionState& position, motion::MotionStateDelta& velocity, double& time);
     void projectAcceptedPositions(bool timeAdjusted);
     void CustomEndOfStep() override;
@@ -137,7 +145,8 @@ std::vector<NativeFlexRuntime> buildNativeFlex(NativeMotionSystem& system, const
 void captureNativeFlex(std::vector<NativeFlexRuntime>& flex, double time);
 void validateNativeFlex(const std::vector<NativeFlexRuntime>& flex, double time);
 void extractNativeResults(const NativeMotionInput& input, const NativeMotionSystem& system,
-                          const std::vector<NativeFlexRuntime>& flex, RigidResult& result);
+                          const std::vector<NativeFlexRuntime>& flex, RigidResult& result,
+                          size_t acceptedCount,std::vector<ResultChannel>& observations);
 
 // Sensor data is evaluated from the same accepted body state for runtime PID
 // and post-processing; components are XYZ or a scalar value in element zero.

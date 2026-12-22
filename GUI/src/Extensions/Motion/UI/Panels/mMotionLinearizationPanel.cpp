@@ -453,7 +453,7 @@ namespace MechMainWindow
                 if (m_frfs.isEmpty()) {
                     p.setPen(QColor(MxFunctions::UiPalette::mutedHex()));
                     p.drawText(full, Qt::AlignCenter,
-                               QStringLiteral("勾选激励输入 u 与响应输出 y 后点击计算生成频域强迫振动频响曲线"));
+                               QStringLiteral("暂无频响曲线"));
                     return;
                 }
 
@@ -1030,6 +1030,7 @@ namespace MechMainWindow
             frfLay->addLayout(frfCtrlRow);
 
             auto* lblFrfMetricsBanner = new QLabel(frfPage);
+            lblFrfMetricsBanner->setToolTip(QStringLiteral("选中激励输入 u 与响应输出 y 后执行线性化计算，即可提取传递函数 H(jω) 并绘制频响曲线。"));
             lblFrfMetricsBanner->setWordWrap(true);
             lblFrfMetricsBanner->setStyleSheet(QStringLiteral(
                 "padding: 6px 8px; background-color: %1; color: %2; border: 1px solid %3; border-radius: %4px;")
@@ -1062,7 +1063,7 @@ namespace MechMainWindow
                         .arg(isoStr)
                         .arg(allOverlayFrfs.size()));
                 } else {
-                    lblFrfMetricsBanner->setText(QStringLiteral("请先勾选输入 u 与输出 y 通道并执行线性化计算，以提取频域强迫振动传递函数 H(jω)。"));
+                    lblFrfMetricsBanner->setText(QStringLiteral("暂无频响指标"));
                 }
             };
 
@@ -1286,7 +1287,10 @@ namespace MechMainWindow
                              static_cast<int>(MotionOcc::LinearizationOperatingPointMode::SolvedFrame));
         m_cmbOpMode->addItem(QStringLiteral("初始装配态"),
                              static_cast<int>(MotionOcc::LinearizationOperatingPointMode::InitialAssembled));
-        m_foldOperatingPoint->addRow(new PanelLabel(QStringLiteral("工作点:")), m_cmbOpMode);
+        m_lblOpHint = new PanelLabel(QStringLiteral("工作点:"));
+        m_lblOpHint->setToolTip(QStringLiteral("自动消去约束冗余并耦合机电液状态"));
+        m_cmbOpMode->setToolTip(QStringLiteral("基于约束雅可比 C_q 奇异值分解构造独立广义坐标切空间基 N，联合一阶液压腔压、电机电流、母线电压与控制器积分状态计算连续时间状态空间矩阵 (A, B, C, D)"));
+        m_foldOperatingPoint->addRow(m_lblOpHint, m_cmbOpMode);
 
         m_lblOpTime = new PanelLabel(QStringLiteral("工作时刻:"), this);
         m_spbOpTime = new MxFunctions::mCalcLineEdit(
@@ -1301,14 +1305,6 @@ namespace MechMainWindow
         m_cmbSolvedFrame->setObjectName(QStringLiteral("mxLinSolvedFrameCombo"));
         m_cmbSolvedFrame->setMinimumWidth(48);
         m_foldOperatingPoint->addRow(m_lblSolvedFrame, m_cmbSolvedFrame);
-
-        m_lblOpHint = new QLabel(QStringLiteral("自动消去约束冗余并耦合机电液状态"), this);
-        m_lblOpHint->setWordWrap(false);
-        m_lblOpHint->setMinimumWidth(40);
-        m_lblOpHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblOpHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
-        m_lblOpHint->setToolTip(QStringLiteral("基于约束雅可比 C_q 奇异值分解构造独立广义坐标切空间基 N，联合一阶液压腔压、电机电流、母线电压与控制器积分状态计算连续时间状态空间矩阵 (A, B, C, D)"));
-        m_foldOperatingPoint->addRow(m_lblOpHint);
 
         m_mainLayout->addWidget(m_foldOperatingPoint);
 
@@ -2001,10 +1997,12 @@ namespace MechMainWindow
                              : QStringLiteral("无")));
                 m_lblFrfSummary->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::textHex()));
             } else if (ok) {
-                m_lblFrfSummary->setText(QStringLiteral("频响: 需勾选至少1个输入u与输出y"));
+                m_lblFrfSummary->setText(QStringLiteral("频响缺少输入或输出"));
+                m_lblFrfSummary->setToolTip(QStringLiteral("请至少勾选一个激励输入 u 和一个响应输出 y。"));
                 m_lblFrfSummary->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
             } else {
                 m_lblFrfSummary->setText(QStringLiteral("频响摘要: 待计算"));
+                m_lblFrfSummary->setToolTip(QString());
                 m_lblFrfSummary->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
             }
         }

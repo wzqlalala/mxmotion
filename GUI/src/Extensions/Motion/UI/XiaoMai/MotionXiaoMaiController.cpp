@@ -5,6 +5,8 @@
 #include "BaseMotionPrepare.h"
 #include "MotionFloatingTheme.h"
 #include "MotionJsonBridge.h"
+#include "MxMotionResultLabels.h"
+#include <QSet>
 #include "MotionLlmConfigDialog.h"
 #include "MotionModelStore.h"
 #include "MotionPanelHub.h"
@@ -16,6 +18,7 @@
 #include "mGlobalSignals.h"
 #include "mModelData.h"
 #include "mMotionScenario.h"
+#include "mTreeModel.h"
 #include "mViewportModel.h"
 #include "mViewportModelManager.h"
 
@@ -26,6 +29,7 @@
 #include <QMetaObject>
 #include <QShortcut>
 #include <QTimer>
+#include <QTreeView>
 #include <QtConcurrent>
 
 #include <algorithm>
@@ -35,6 +39,46 @@ namespace MxMotionExt
 {
     namespace
     {
+        // 只读取模型树的真实选区。工作台默认方案可能是上次求解项或列表首项。
+        int selectedScenario(QMainWindow* window, int modelId, MotionModelRecord& rec, QString& error)
+        {
+            int selected = -1;
+            if (window)
+            {
+                for (auto* tree : window->findChildren<QTreeView*>())
+                {
+                    if (!tree->property("mechPreTreeView").toBool() || !tree->selectionModel())
+                        continue;
+                    for (auto index : tree->selectionModel()->selectedRows())
+                    {
+                        // 动画、曲线等结果节点也归属于其父方案。
+                        while (index.isValid() && index.data(MechPreData::Roles::TypeRole).toInt() != MxFunctions::Motion_ScenarioChildItem)
+                            index = index.parent();
+                        if (!index.isValid() || index.data(MechPreData::Roles::ModelRole).toInt() != modelId)
+                            continue;
+                        bool validId = false;
+                        const int id = index.data(MechPreData::Roles::PhyidRole).toInt(&validId);
+                        if (!validId || id < 0 || !rec.scenarios.getData(id))
+                            continue;
+                        if (selected >= 0 && selected != id)
+                        {
+                            error = QStringLiteral("已选中多个方案，请在模型树的“求解方案”下只选中一个方案。");
+                            return -1;
+                        }
+                        selected = id;
+                    }
+                }
+            }
+            if (selected >= 0)
+                return selected;
+            const auto ids = rec.scenarios.getAllIDs();
+            if (ids.size() == 1 && ids.front() >= 0 && rec.scenarios.getData(ids.front()))
+                return ids.front();
+            error = ids.empty() ? QStringLiteral("当前模型没有求解方案，请先新建方案。")
+                                : QStringLiteral("请在目标模型的“求解方案”下选中一个方案后重试。");
+            return -1;
+        }
+
         QJsonObject makeToolSchema(const QString& name,
                                    const QString& description,
                                    const QJsonObject& properties = QJsonObject(),
@@ -189,12 +233,12 @@ namespace MxMotionExt
         if (cfg.isConfigured())
         {
             m_assistant->setModelStatusText(
-                QStringLiteral("● 在线 · %1").arg(cfg.model));
+                QStringLiteral("已配置模型 %1").arg(cfg.model));
         }
         else
         {
             m_assistant->setModelStatusText(
-                QStringLiteral("● 本地工具就绪 · 点击模型配置接口"));
+                QStringLiteral("仅用本地工具，点击设置可配置模型接口"));
         }
     }
 
@@ -274,13 +318,35 @@ namespace MxMotionExt
             MotionPanelHub::instance()->openScriptAutomationPanel(0);
             return QStringLiteral("已打开 **自动化 → Python 3.7 脚本控制台**。可直接点击 **Python示例** 运行内置 `mxmotion` 参数扫描，或继续输入脚本需求。");
         }
+        const bool solve = actionKey == QLatin1String("solve");
+        int sid = -1;
+        int modelId = -1;
+        if (solve || actionKey == QLatin1String("animate") || actionKey == QLatin1String("interpret") || actionKey == QLatin1String("focus-peak"))
+        {
+            if (solve && m_busy)
+                return QStringLiteral("正在执行上一轮求解或推理任务，请稍候或点击 **停止**。");
+            auto* vmm = MechPreData::mViewportModelManager::getInstance();
+            auto* vm = vmm ? vmm->getCurrentViewportModel() : nullptr;
+            auto* md = vm ? vm->getModelData() : nullptr;
+            modelId = md ? md->getModelDataID() : -1;
+            if (modelId <= 0)
+                return QStringLiteral("当前没有活动的多体模型。");
+            auto& rec = mxMotionRecord(md);
+            QString error;
+            sid = selectedScenario(m_mainWindow.data(), modelId, rec, error);
+            if (sid < 0)
+                return error;
+            if (solve)
+            {
+                startAsyncOfflineSolve(modelId, sid);
+                return QString();
+            }
+            const auto result = rec.solvedResults.find(sid);
+            if (result == rec.solvedResults.end() || !result->second || result->second->frames.empty())
+                return QStringLiteral("方案 #%1 尚无结果，请先点击 **开始求解**。").arg(sid);
+        }
         if (actionKey == QLatin1String("animate"))
         {
-            const QJsonObject infoResp = MotionPythonBridge::dispatchJsonCommand(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("info")}});
-            const QJsonArray solved = infoResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("solvedScenarioIds")).toArray();
-            if (solved.isEmpty())
-                return QStringLiteral("当前模型尚无已求解方案，请先点击 **立即求解** 按钮。");
-            const int sid = solved.first().toInt(1);
             MotionPanelHub::instance()->openAnimation(sid);
             return QStringLiteral("已打开方案 **#%1** 的三维动画与柔性云图回放面板。").arg(sid);
         }
@@ -325,63 +391,93 @@ namespace MxMotionExt
             }
             md += QStringLiteral("- **已求解方案数**：%1 个%2")
                       .arg(solved.size())
-                      .arg(solved.isEmpty() ? QStringLiteral("（建议点击上方 **立即求解** 开始仿真）") : QStringLiteral("（可点击 **结果解读** 或 **报告** 生成计算书）"));
+                      .arg(solved.isEmpty() ? QStringLiteral("（建议点击上方 **开始求解** 开始仿真）") : QStringLiteral("（可点击 **结果解读** 或 **报告** 生成计算书）"));
             return md;
-        }
-
-        if (actionKey == QLatin1String("solve"))
-        {
-            if (m_busy)
-                return QStringLiteral("正在执行上一轮求解或推理任务，请稍候或点击 **停止**。");
-            startAsyncOfflineSolve();
-            return QString();
         }
 
         if (actionKey == QLatin1String("interpret") || actionKey == QLatin1String("focus-peak"))
         {
-            const QJsonObject infoResp = MotionPythonBridge::dispatchJsonCommand(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("info")}});
-            const QJsonArray solved = infoResp.value(QStringLiteral("data")).toObject().value(QStringLiteral("solvedScenarioIds")).toArray();
-            if (solved.isEmpty())
-                return QStringLiteral("当前尚无已求解结果，请先点击 **立即求解**。");
-            const int sid = solved.first().toInt(1);
             const QJsonObject chResp = MotionPythonBridge::dispatchJsonCommand(QJsonObject{
                 {QStringLiteral("cmd"), QStringLiteral("list_channels")},
-                {QStringLiteral("args"), QJsonObject{{QStringLiteral("scenarioId"), sid}}}
+                {QStringLiteral("args"), QJsonObject{{QStringLiteral("modelId"), modelId}, {QStringLiteral("scenarioId"), sid}}}
             });
             const QJsonArray chs = chResp.value(QStringLiteral("data")).toArray();
             if (chs.isEmpty())
                 return QStringLiteral("方案 #%1 未检索到可展示的结果通道。").arg(sid);
 
-            // 筛选幅值峰值非零的前 8 条代表性通道
-            QVector<QJsonObject> ranked;
-            for (const auto& v : chs)
-            {
-                const QJsonObject o = v.toObject();
-                const double pk = o.value(QStringLiteral("stats")).toObject().value(QStringLiteral("absPeak")).toDouble();
-                if (std::isfinite(pk) && pk > 1e-9)
-                    ranked.push_back(o);
-            }
-            std::sort(ranked.begin(), ranked.end(), [](const QJsonObject& a, const QJsonObject& b) {
-                return a.value(QStringLiteral("stats")).toObject().value(QStringLiteral("absPeak")).toDouble()
-                    > b.value(QStringLiteral("stats")).toObject().value(QStringLiteral("absPeak")).toDouble();
+            // 摘要先列用户测量，再列载荷和执行机构。同一对象优先取一个量，
+            // 禁止把不同单位的峰值混排为物理大小次序。
+            struct Reading {
+                int priority;
+                QString object, title, unit;
+                QJsonObject stats;
+            };
+            auto collect = [](const QJsonObject& row, QVector<Reading>& out) {
+                const auto stats = row.value("stats").toObject();
+                const QString source = row.value("sourceType").toString();
+                const int id = row.value("sourceId").toInt();
+                const QString original = row.value("variable").toString();
+                QString variable = original;
+                const bool magnitude = variable.endsWith("_Mag");
+                if (magnitude) variable.chop(4);
+                if (variable.endsWith("_X") || variable.endsWith("_Y") || variable.endsWith("_Z"))
+                    return;
+                const auto unit = row.value("unit").toString();
+                if (!stats.value("absPeak").isDouble() || !stats.value("rms").isDouble()
+                    || !stats.value("min").isDouble() || !stats.value("max").isDouble()
+                    || unit.contains("_or_") || variable.startsWith("Ruler") || variable=="PointI" || variable=="PointJ")
+                    return;
+                const QString domain = MxMotionUi::resultDomainNames().value(source).first;
+                QString quantity = MxMotionUi::resultVariableLabel(source,variable);
+                if (variable=="SignedForce") quantity=source=="scalarTorques" ? QStringLiteral("力矩") : QStringLiteral("轴向力");
+                if (variable=="ImposedValue") quantity=QStringLiteral("驱动量");
+                if (variable=="SensorValue") quantity=QStringLiteral("测量值");
+                if (quantity==variable) return;
+                if (magnitude) quantity+=QStringLiteral("模长");
+                const int priority = variable=="SensorValue" ? 0
+                    : variable=="SignedForce" || variable=="SpringForce" || variable=="NormalForce" || variable=="CylinderForce" ? 1
+                    : variable=="ImposedValue" || variable=="Stroke" || variable=="MaxEquivalentStress" ? 2
+                    : domain=="forces" || domain=="multiphysics" ? 3
+                    : variable=="ReactionForce" || variable=="ReactionTorque" ? 4
+                    : variable=="Displacement" || variable=="Velocity" ? 5 : 6;
+                if (priority>2 && stats.value("absPeak").toDouble()==0.) return;
+                const auto object = source + "#" + QString::number(id);
+                QString name = row.value("name").toString();
+                if (name.endsWith("." + original)) name.chop(original.size()+1);
+                if (name.isEmpty() || name==object)
+                    name = MxMotionUi::resultDomainNames().value(source).second + " " + QString::number(id);
+                name=name.simplified().replace("|","｜").replace("<","＜").replace(">","＞");
+                if (name.size()>19) name=name.left(18)+QStringLiteral("…");
+                const QString suffix = variable=="SensorValue" && !magnitude ? QString() : QStringLiteral(" · ")+quantity;
+                out.push_back({priority, object, name+suffix, unit.isEmpty()?QStringLiteral("—"):unit, stats});
+            };
+            QVector<Reading> readings;
+            for (const auto& row : chs) collect(row.toObject(),readings);
+            if (readings.isEmpty())
+                return QStringLiteral("方案 #%1 暂无可汇总的测量或载荷，请在结果曲线中选择具体分量。").arg(sid);
+            std::stable_sort(readings.begin(),readings.end(),[](const Reading& a,const Reading& b){
+                return a.priority<b.priority;
             });
-
-            QString md = QStringLiteral("### 方案 #%1 关键响应通道峰值（共 %2 通道，摘录前 6 项）\n\n")
-                             .arg(sid).arg(chs.size());
-            md += QStringLiteral("| 通道名称 | 单位 | 绝对峰值 | RMS |\n| --- | :---: | :---: | :---: |\n");
-            const int showN = std::min(6, ranked.size());
-            for (int i = 0; i < showN; ++i)
-            {
-                const QJsonObject& o = ranked[i];
-                const QJsonObject st = o.value(QStringLiteral("stats")).toObject();
-                QString chName = o.value(QStringLiteral("name")).toString();
-                if (chName.size() > 26)
-                    chName = chName.left(24) + QStringLiteral("…");
-                md += QStringLiteral("| %1 | %2 | **%3** | %4 |\n")
-                          .arg(chName)
-                          .arg(o.value(QStringLiteral("unit")).toString(QStringLiteral("-")))
-                          .arg(st.value(QStringLiteral("absPeak")).toDouble(), 0, 'g', 4)
-                          .arg(st.value(QStringLiteral("rms")).toDouble(), 0, 'g', 4);
+            QSet<QString> seen;
+            QVector<int> chosen;
+            for (int pass=0;pass<2;++pass) {
+                for (int i=0; i<readings.size() && chosen.size()<6; ++i) {
+                    if ((pass==0 && seen.contains(readings[i].object)) || chosen.contains(i)) continue;
+                    seen.insert(readings[i].object);
+                    chosen.push_back(i);
+                }
+            }
+            const bool extrema=actionKey==QLatin1String("focus-peak");
+            QString md = (extrema ? QStringLiteral("### 方案 #%1 曲线极值") : QStringLiteral("### 方案 #%1 响应摘要")).arg(sid);
+            md += extrema ? QStringLiteral("\n\n| 测量与响应 | 单位 | 最小值 | 最大值 |\n")
+                          : QStringLiteral("\n\n| 测量与响应 | 单位 | 绝对峰值 | RMS |\n");
+            md += QStringLiteral("| --- | :---: | ---: | ---: |\n");
+            for (const int i : chosen) {
+                const auto& result=readings[i];
+                md += QStringLiteral("| %1 | %2 | %3 | %4 |\n")
+                    .arg(result.title,result.unit)
+                    .arg(result.stats.value(extrema?"min":"absPeak").toDouble(),0,'g',6)
+                    .arg(result.stats.value(extrema?"max":"rms").toDouble(),0,'g',6);
             }
             return md;
         }
@@ -410,9 +506,8 @@ namespace MxMotionExt
         if (!cfg.isConfigured())
         {
             return QStringLiteral(
-                "当前尚未配置外部或企业内网大模型接口。\n\n"
-                "- **无需大模型即可直接使用**：点击上方 **模型体检 / 立即求解 / 结果解读 / 曲线极值 / 脚本批算 / 动画回放** 或顶栏 **报告**；\n"
-                "- **开启自然语言对话与自动工具调用**：点击顶栏 **模型**，填入 OpenAI 兼容接口或企业内网 Ollama/vLLM 地址即可。");
+                "当前仅使用本地工具。可直接点击 **模型检查**、**开始求解** 或 **结果解读**。\n"
+                "要使用自然语言对话，请在 **设置** 中配置模型接口。");
         }
 
         if (m_busy)
@@ -498,8 +593,8 @@ namespace MxMotionExt
             {QStringLiteral("baseId"), QStringLiteral("analysisType"), QStringLiteral("name")}));
         tools.push_back(makeToolSchema(
             QStringLiteral("motion_solve"),
-            QStringLiteral("对指定模型执行真实多体求解（scenarioId<=0 时求解全部方案；支持传入 modelId 直接求解后台模型）"),
-            withOptModelProps(QJsonObject{{QStringLiteral("scenarioId"), propInt(QStringLiteral("目标方案 ID，默认 0 表示全部"))}})));
+            QStringLiteral("求解目标模型的选中方案。未选中时只允许使用唯一方案。仅在用户明确要求全部时传入 -1。"),
+            withOptModelProps(QJsonObject{{QStringLiteral("scenarioId"), propInt(QStringLiteral("省略表示当前方案，非负整数为方案编号，-1 表示全部"))}})));
         tools.push_back(makeToolSchema(
             QStringLiteral("motion_list_channels"),
             QStringLiteral("列出指定模型与已求解方案的全部结果通道及其峰值/均值/RMS 统计（跨模型对比时可直接分别传入 modelId=1、modelId=2）"),
@@ -585,7 +680,7 @@ namespace MxMotionExt
             if (m_assistant)
             {
                 m_assistant->appendAssistantMessage(
-                    QStringLiteral("已撤销上一轮 AI 对模型 **%1**（#%2）的参数修改并恢复至修改前快照。")
+                    QStringLiteral("已撤销上一轮对模型 **%1**（#%2）的参数修改并恢复至修改前快照。")
                         .arg(md->getModelDataName())
                         .arg(md->getModelDataID()));
             }
@@ -646,8 +741,6 @@ namespace MxMotionExt
             markMutated();
             return MotionPythonBridge::dispatchJsonCommand(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("clone_scenario")}, {QStringLiteral("args"), args}});
         }
-        if (toolName == QLatin1String("motion_solve"))
-            return MotionPythonBridge::dispatchJsonCommand(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("solve")}, {QStringLiteral("args"), args}});
         if (toolName == QLatin1String("motion_list_channels"))
             return MotionPythonBridge::dispatchJsonCommand(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("list_channels")}, {QStringLiteral("args"), args}});
         if (toolName == QLatin1String("motion_get_channel"))
@@ -761,16 +854,29 @@ namespace MxMotionExt
                 modelName = md->getModelDataName();
                 auto& rec = mxMotionRecord(md);
                 syncRecordToDocument(md, rec);
-                const int reqSid = args.value(QStringLiteral("scenarioId")).toInt(0);
+                const auto requested = args.value(QStringLiteral("scenarioId"));
                 QVector<int> targets;
-                if (reqSid <= 0)
+                if (requested.isUndefined())
+                {
+                    const int sid = selectedScenario(m_mainWindow.data(), modelId, rec, prepErr);
+                    if (sid < 0)
+                        return;
+                    targets.push_back(sid);
+                }
+                else if (!requested.isDouble() || requested.toDouble() != requested.toInt() || requested.toInt() < -1)
+                {
+                    prepErr = QStringLiteral("请选择有效的方案编号。");
+                    return;
+                }
+                // 工程中 0 是合法方案编号，不能用它表示批量求解。
+                else if (requested.toInt() == -1)
                 {
                     for (int sid : rec.scenarios.getAllIDs())
                         targets.push_back(sid);
                 }
                 else
                 {
-                    targets.push_back(reqSid);
+                    targets.push_back(requested.toInt());
                 }
                 if (targets.isEmpty())
                 {
@@ -782,7 +888,12 @@ namespace MxMotionExt
                     ScenarioJob job;
                     job.sid = sid;
                     const auto* sc = rec.scenarios.getData(sid);
-                    job.name = sc ? sc->getName() : QStringLiteral("方案#%1").arg(sid);
+                    if (!sc)
+                    {
+                        prepErr = QStringLiteral("目标模型中不存在方案 #%1。").arg(sid);
+                        return;
+                    }
+                    job.name = sc->getName();
                     QString err;
                     if (!prepareBaseNativeMotion(md, rec, sid, job.prepared, err))
                     {
@@ -846,6 +957,19 @@ namespace MxMotionExt
                     return;
                 }
                 auto& rec = mxMotionRecord(md);
+                if (cancelFlag && cancelFlag->load())
+                {
+                    writeErr = QStringLiteral("求解已中止，结果未写回。");
+                    return;
+                }
+                for (const auto& job : jobs)
+                {
+                    if (!rec.scenarios.getData(job.sid))
+                    {
+                        writeErr = QStringLiteral("方案 #%1 已删除，结果未写回。").arg(job.sid);
+                        return;
+                    }
+                }
                 for (const auto& job : jobs)
                 {
                     syncSolvedResultToScenario(md, rec, job.sid, job.prepared, job.result);
@@ -956,25 +1080,25 @@ namespace MxMotionExt
         return toolResult;
     }
 
-    void MotionXiaoMaiController::startAsyncOfflineSolve()
+    void MotionXiaoMaiController::startAsyncOfflineSolve(int modelId, int scenarioId)
     {
         m_busy = true;
         m_cancelFlag = std::make_shared<std::atomic<bool>>(false);
         if (m_assistant)
         {
             m_assistant->setMood(XiaoMaiMood::Thinking);
-            m_assistant->beginPendingAssistantMessage(QStringLiteral("正在后台求解多体模型（界面保持流畅，点击停止可中断）…"));
+            m_assistant->beginPendingAssistantMessage(QStringLiteral("正在后台求解模型 #%1 的方案 #%2（点击停止可中断）…").arg(modelId).arg(scenarioId));
         }
 
         auto cancelPtr = m_cancelFlag;
         QPointer<MotionXiaoMaiController> self(this);
-        QtConcurrent::run([self, cancelPtr]() {
+        QtConcurrent::run([self, cancelPtr, modelId, scenarioId]() {
             if (!self)
                 return;
             bool dummyMut = false;
             const QJsonObject resp = self->executeMotionToolFromWorker(
                 QStringLiteral("motion_solve"),
-                QJsonObject{{QStringLiteral("scenarioId"), 0}},
+                QJsonObject{{QStringLiteral("modelId"), modelId}, {QStringLiteral("scenarioId"), scenarioId}},
                 cancelPtr.get(),
                 &dummyMut);
 
@@ -998,7 +1122,7 @@ namespace MxMotionExt
                               .arg(o.value(QStringLiteral("channels")).toInt())
                               .arg(o.value(QStringLiteral("elapsedMs")).toVariant().toLongLong());
                 }
-                md += QStringLiteral("\n点击 **结果解读** 查看通道峰值，或点击顶栏 **报告** 导出 Word / PDF 计算书。");
+                md += QStringLiteral("\n在模型 #%1 中选中方案 #%2，点击 **结果解读** 查看通道峰值。").arg(modelId).arg(scenarioId);
             }
 
             if (self)
@@ -1089,6 +1213,17 @@ namespace MxMotionExt
                 const QJsonObject ld = listResp.value(QStringLiteral("data")).toObject();
                 const QJsonArray mArr = ld.value(QStringLiteral("models")).toArray();
                 QString wsSnap = QStringLiteral("\n\n[当前项目多模型实时工作区状态]\n");
+                const int activeId = ld.value(QStringLiteral("activeModelId")).toInt(-1);
+                auto* vmm = MechPreData::mViewportModelManager::getInstance();
+                auto* vm = vmm && activeId > 0 ? vmm->getViewportModel(activeId) : nullptr;
+                if (vm && vm->getModelData())
+                {
+                    QString error;
+                    const int sid = selectedScenario(m_mainWindow.data(), activeId, mxMotionRecord(vm->getModelData()), error);
+                    wsSnap += sid >= 0
+                        ? QStringLiteral("- 当前方案：modelId=%1，scenarioId=%2。求解或解读当前方案时仅使用这一项。\n").arg(activeId).arg(sid)
+                        : QStringLiteral("- 未确定当前方案。若用户要求求解或解读当前方案，先请用户明确方案，禁止代选或改为全部。\n");
+                }
                 wsSnap += QStringLiteral("- 当前活动模型：#%1 %2（工作区共打开 %3 个多体模型）\n")
                               .arg(ld.value(QStringLiteral("activeModelId")).toInt(-1))
                               .arg(ld.value(QStringLiteral("activeModelName")).toString(QStringLiteral("无")))
@@ -1189,7 +1324,7 @@ namespace MxMotionExt
             {
                 if (cancelPtr->load())
                 {
-                    finalReply = QStringLiteral("已中止本轮 AI 推理。");
+                    finalReply = QStringLiteral("本轮请求已停止。");
                     break;
                 }
 
@@ -1211,8 +1346,8 @@ namespace MxMotionExt
                 {
                     hadFatalApiError = true;
                     finalReply = cancelPtr->load()
-                        ? QStringLiteral("已中止本轮 AI 推理。")
-                        : QStringLiteral("**调用大模型失败**：%1\n\n请点击顶栏 **模型** 检查接口地址与密钥，或直接使用上方离线确定性工具。").arg(resp.error);
+                        ? QStringLiteral("本轮请求已停止。")
+                        : QStringLiteral("**调用大模型失败**：%1\n\n请在 **设置** 中检查接口地址与密钥，也可直接使用上方的本地工具。").arg(resp.error);
                     break;
                 }
 
@@ -1309,7 +1444,7 @@ namespace MxMotionExt
                 {
                     QMetaObject::invokeMethod(self.data(), [self]() {
                         if (self && self->m_assistant)
-                            self->m_assistant->updatePendingAssistantMessage(QStringLiteral("工具数据已就绪，正在为您生成中文工程结论…"));
+                            self->m_assistant->updatePendingAssistantMessage(QStringLiteral("正在整理计算结果…"));
                     }, Qt::QueuedConnection);
                 }
 
@@ -1401,7 +1536,7 @@ namespace MxMotionExt
                             finalReply,
                             thinkingTrace,
                             mutated,
-                            mutated ? QStringLiteral("AI 已修改多体模型参数，可随时撤销") : QString());
+                            mutated ? QStringLiteral("撤销本轮模型参数修改") : QString());
                     }
                 }, Qt::QueuedConnection);
             }

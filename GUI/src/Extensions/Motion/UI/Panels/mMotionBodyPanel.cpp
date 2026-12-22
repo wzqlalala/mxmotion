@@ -1,6 +1,7 @@
 
 
 #include "mMotionBodyPanel.h"
+#include "MotionBodyQuantity.h"
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "MotionModeInspectorDialog.h"
@@ -129,17 +130,14 @@ namespace MechMainWindow
         m_cmbMassOption->addItem("用户自定义");
         foldMass->addRow(new PanelLabel("属性选项:"), m_cmbMassOption);
 
-        auto makeCalcLineEdit = [](bool nonNegative, const QString& unit = {}) {
-            MxFunctions::mCalcLineEdit* le = new MxFunctions::mCalcLineEdit();
-            le->setExpression("0");
-            le->setEnabled(false); // 默认禁用，因为默认是"自动计算"
-            le->setNonNegative(nonNegative);
-            if (!unit.isEmpty())
-                le->setUnit(unit);
-            return le;
-            };
+        auto makeCalcLineEdit = [](bool strictlyPositive, const QString& unit) {
+            auto* edit=new MotionBodyQuantity(unit,strictlyPositive);
+            edit->setEnabled(false);
+            return edit;
+        };
 
-        m_leMass = makeCalcLineEdit(true, QStringLiteral("kg")); // 质量非负
+        m_leMass = makeCalcLineEdit(true, QStringLiteral("kg"));
+        m_leMass->setObjectName("mxMotionBodyMass");
         m_leIxx = makeCalcLineEdit(false, QStringLiteral("kg·mm²"));
         m_leIyy = makeCalcLineEdit(false, QStringLiteral("kg·mm²"));
         m_leIzz = makeCalcLineEdit(false, QStringLiteral("kg·mm²"));
@@ -183,12 +181,7 @@ namespace MechMainWindow
         foldSettings->addRow(m_chkIsFixed);
 
         // 初始线速度（全局坐标系），用于给运动体赋初速（如滑块滑动算例）
-        auto makeVelEdit = [](const QString& unit) {
-            auto* edit = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-            edit->setExpression("0");
-            edit->setUnit(unit);
-            return edit;
-        };
+        auto makeVelEdit = [](const QString& unit) { return new MotionBodyQuantity(unit); };
         m_leInitVelX = makeVelEdit(QStringLiteral("mm/s"));
         m_leInitVelY = makeVelEdit(QStringLiteral("mm/s"));
         m_leInitVelZ = makeVelEdit(QStringLiteral("mm/s"));
@@ -301,31 +294,17 @@ namespace MechMainWindow
             emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionBodySig(false, bodyId);
             });
 
-        // 2.5 初始线速度（editingFinished 写回）
-        auto velChanged = [this](QLineEdit* edit, int axis) {
-            if (!m_motionBodyData) return;
-            QVector3D vel = m_motionBodyData->getInitialVelocity();
-            const double fallback = (axis == 0) ? vel.x() : (axis == 1 ? vel.y() : vel.z());
-            const double v = MxMotionExt::evalMotionCalcOrDefault(edit, fallback);
-            if (axis == 0) vel.setX(v); else if (axis == 1) vel.setY(v); else vel.setZ(v);
-            m_motionBodyData->setInitialVelocity(vel);
+        MotionBodyQuantity* const speeds[]{m_leInitVelX,m_leInitVelY,m_leInitVelZ,
+                                           m_leInitOmegaX,m_leInitOmegaY,m_leInitOmegaZ};
+        for(int i=0;i<6;++i){
+            speeds[i]->commit=[this,i](double v){
+                if(!m_motionBodyData)return;
+                auto vel=i<3?m_motionBodyData->getInitialVelocity():m_motionBodyData->getInitialAngularVelocity();
+                vel[i%3]=float(v);
+                if(i<3)m_motionBodyData->setInitialVelocity(vel);
+                else m_motionBodyData->setInitialAngularVelocity(vel);
             };
-        connect(m_leInitVelX, &QLineEdit::editingFinished, this, [this, velChanged]() { velChanged(m_leInitVelX, 0); });
-        connect(m_leInitVelY, &QLineEdit::editingFinished, this, [this, velChanged]() { velChanged(m_leInitVelY, 1); });
-        connect(m_leInitVelZ, &QLineEdit::editingFinished, this, [this, velChanged]() { velChanged(m_leInitVelZ, 2); });
-
-        // 初始角速度（editingFinished 写回，°/s 全局系）
-        auto omegaChanged = [this](QLineEdit* edit, int axis) {
-            if (!m_motionBodyData) return;
-            QVector3D omega = m_motionBodyData->getInitialAngularVelocity();
-            const double fallback = (axis == 0) ? omega.x() : (axis == 1 ? omega.y() : omega.z());
-            const double w = MxMotionExt::evalMotionCalcOrDefault(edit, fallback);
-            if (axis == 0) omega.setX(w); else if (axis == 1) omega.setY(w); else omega.setZ(w);
-            m_motionBodyData->setInitialAngularVelocity(omega);
-            };
-        connect(m_leInitOmegaX, &QLineEdit::editingFinished, this, [this, omegaChanged]() { omegaChanged(m_leInitOmegaX, 0); });
-        connect(m_leInitOmegaY, &QLineEdit::editingFinished, this, [this, omegaChanged]() { omegaChanged(m_leInitOmegaY, 1); });
-        connect(m_leInitOmegaZ, &QLineEdit::editingFinished, this, [this, omegaChanged]() { omegaChanged(m_leInitOmegaZ, 2); });
+        }
 
         // 3. 质量选项下拉框切换
         connect(m_cmbMassOption, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
@@ -361,12 +340,10 @@ namespace MechMainWindow
             });
 
         // 4. 质量数值实时同步
-        connect(m_leMass, &QLineEdit::editingFinished, this, [this]() {
-            if (m_motionBodyData)
-                m_motionBodyData->setMass(std::max(0.0, MxMotionExt::evalMotionCalcOrDefault(m_leMass, m_motionBodyData->getMass())));
-            });
+        m_leMass->commit=[this](double mass){
+            if(m_motionBodyData)m_motionBodyData->setMass(mass);
+        };
 
-        // 5. 质心坐标实时同步 (通用点坐标拾取控件)
         connect(m_cmPicker, &mPointPickerWidget::coordinateChanged, this, [this]() {
             if (m_motionBodyData) {
                 const QVector3D pt = m_cmPicker->coordinate();
@@ -387,28 +364,17 @@ namespace MechMainWindow
             }
             });
 
-        // 6. 惯性矩实时同步
-        auto updateInertiaLogic = [this]() {
-            if (m_motionBodyData) {
-                const QVector<double> prev = m_motionBodyData->getInertia();
-                auto cur = [&](int idx) { return idx < prev.size() ? prev[idx] : 0.0; };
-                m_motionBodyData->setInertia({
-                    MxMotionExt::evalMotionCalcOrDefault(m_leIxx, cur(0)),
-                    MxMotionExt::evalMotionCalcOrDefault(m_leIyy, cur(1)),
-                    MxMotionExt::evalMotionCalcOrDefault(m_leIzz, cur(2)),
-                    MxMotionExt::evalMotionCalcOrDefault(m_leIxy, cur(3)),
-                    MxMotionExt::evalMotionCalcOrDefault(m_leIxz, cur(4)),
-                    MxMotionExt::evalMotionCalcOrDefault(m_leIyz, cur(5))
-                });
-            }
+        // 每次只替换刚编辑的分量。其他分量不回读界面上的短格式读数。
+        MotionBodyQuantity* const moments[]{m_leIxx,m_leIyy,m_leIzz,m_leIxy,m_leIxz,m_leIyz};
+        for(int i=0;i<6;++i){
+            moments[i]->commit=[this,i](double v){
+                if(!m_motionBodyData)return;
+                auto inertia=m_motionBodyData->getInertia();
+                inertia.resize(6);
+                inertia[i]=v;
+                m_motionBodyData->setInertia(inertia);
             };
-
-        connect(m_leIxx, &QLineEdit::editingFinished, this, [updateInertiaLogic]() { updateInertiaLogic(); });
-        connect(m_leIyy, &QLineEdit::editingFinished, this, [updateInertiaLogic]() { updateInertiaLogic(); });
-        connect(m_leIzz, &QLineEdit::editingFinished, this, [updateInertiaLogic]() { updateInertiaLogic(); });
-        connect(m_leIxy, &QLineEdit::editingFinished, this, [updateInertiaLogic]() { updateInertiaLogic(); });
-        connect(m_leIxz, &QLineEdit::editingFinished, this, [updateInertiaLogic]() { updateInertiaLogic(); });
-        connect(m_leIyz, &QLineEdit::editingFinished, this, [updateInertiaLogic]() { updateInertiaLogic(); });
+        }
     }
 
     mMotionBodyPanel::~mMotionBodyPanel()
@@ -754,14 +720,14 @@ namespace MechMainWindow
         m_chkIsFixed->setChecked(m_motionBodyData->getIsFixed());
 
         const QVector3D initVel = m_motionBodyData->getInitialVelocity();
-        const QSignalBlocker blockerVX(m_leInitVelX); m_leInitVelX->setExpression(QString::number(initVel.x()));
-        const QSignalBlocker blockerVY(m_leInitVelY); m_leInitVelY->setExpression(QString::number(initVel.y()));
-        const QSignalBlocker blockerVZ(m_leInitVelZ); m_leInitVelZ->setExpression(QString::number(initVel.z()));
+        const QSignalBlocker blockerVX(m_leInitVelX); m_leInitVelX->setReading(initVel.x());
+        const QSignalBlocker blockerVY(m_leInitVelY); m_leInitVelY->setReading(initVel.y());
+        const QSignalBlocker blockerVZ(m_leInitVelZ); m_leInitVelZ->setReading(initVel.z());
 
         const QVector3D initOmega = m_motionBodyData->getInitialAngularVelocity();
-        const QSignalBlocker blockerWX(m_leInitOmegaX); m_leInitOmegaX->setExpression(QString::number(initOmega.x()));
-        const QSignalBlocker blockerWY(m_leInitOmegaY); m_leInitOmegaY->setExpression(QString::number(initOmega.y()));
-        const QSignalBlocker blockerWZ(m_leInitOmegaZ); m_leInitOmegaZ->setExpression(QString::number(initOmega.z()));
+        const QSignalBlocker blockerWX(m_leInitOmegaX); m_leInitOmegaX->setReading(initOmega.x());
+        const QSignalBlocker blockerWY(m_leInitOmegaY); m_leInitOmegaY->setReading(initOmega.y());
+        const QSignalBlocker blockerWZ(m_leInitOmegaZ); m_leInitOmegaZ->setReading(initOmega.z());
 
         // 刷新已分配部件列表（保留用户先前在列表中的选中项，确保异色面高亮不丢失）
         QSet<QString> prevSelectedNames;
@@ -805,7 +771,7 @@ namespace MechMainWindow
 
         // 刷新质量
         const QSignalBlocker blockerMass(m_leMass);
-        m_leMass->setExpression(QString::number(m_motionBodyData->getMass(), 'g', 17));
+        m_leMass->setReading(m_motionBodyData->getMass());
 
         // 刷新质心：同步到通用点坐标拾取控件
         const QVector3D cmPos = m_motionBodyData->getCenterOfMass();
@@ -826,12 +792,12 @@ namespace MechMainWindow
         // 刷新惯性矩
         QVector<double> inertia = m_motionBodyData->getInertia();
         if (inertia.size() == 6) {
-            const QSignalBlocker blockerIxx(m_leIxx); m_leIxx->setExpression(QString::number(inertia[0], 'g', 17));
-            const QSignalBlocker blockerIyy(m_leIyy); m_leIyy->setExpression(QString::number(inertia[1], 'g', 17));
-            const QSignalBlocker blockerIzz(m_leIzz); m_leIzz->setExpression(QString::number(inertia[2], 'g', 17));
-            const QSignalBlocker blockerIxy(m_leIxy); m_leIxy->setExpression(QString::number(inertia[3], 'g', 17));
-            const QSignalBlocker blockerIxz(m_leIxz); m_leIxz->setExpression(QString::number(inertia[4], 'g', 17));
-            const QSignalBlocker blockerIyz(m_leIyz); m_leIyz->setExpression(QString::number(inertia[5], 'g', 17));
+            const QSignalBlocker blockerIxx(m_leIxx); m_leIxx->setReading(inertia[0]);
+            const QSignalBlocker blockerIyy(m_leIyy); m_leIyy->setReading(inertia[1]);
+            const QSignalBlocker blockerIzz(m_leIzz); m_leIzz->setReading(inertia[2]);
+            const QSignalBlocker blockerIxy(m_leIxy); m_leIxy->setReading(inertia[3]);
+            const QSignalBlocker blockerIxz(m_leIxz); m_leIxz->setReading(inertia[4]);
+            const QSignalBlocker blockerIyz(m_leIyz); m_leIyz->setReading(inertia[5]);
         }
 
         refreshRigidFlexCouplingSection();

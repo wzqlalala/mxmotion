@@ -1,0 +1,592 @@
+[
+  {
+    "title": "01  测量控制另一处力",
+    "group": "关联载荷",
+    "model": "measurement-load.motion.json",
+    "feature": "AB 长度 → AC 载荷",
+    "steps": "先求解，在运动结果 → 数值监测中核对 AB 长度与 AC 载荷。展开连接与力元 → 自定义力右侧菜单，编辑 AC 载荷。试算 S12 = 0.09 m，再将刚度从 20 改为 25 N/mm，保存并重新求解。",
+    "expected": "0.1 s 时 AB 为 90 mm。载荷从 200 N 增至 250 N。恢复 20 N/mm 后，用参考表替换公式，在 8.5 cm 处应得到 300 N。",
+    "manual": "16.6.1",
+    "files": [
+      "ab-load.csv",
+      "measurement-load.step"
+    ],
+    "page": "连接与力元"
+  },
+  {
+    "title": "02  退锁后展开",
+    "group": "动作时序",
+    "model": "sequence.motion.json",
+    "feature": "动作与时间轴",
+    "steps": "进入求解 → 动作时序。查看退锁、主铰展开两个动作。先按原参数求解，再将退锁时长从 0.5 s 改成 0.7 s，保留主铰条件。",
+    "expected": "锁销到达 10 mm 后主铰才从 15° 转至 45°。开始时间从 0.5 s 移至 0.7 s，结束时间从 1.5 s 移至 1.7 s。",
+    "manual": "16.6.2",
+    "files": [
+      "sequence.step"
+    ],
+    "page": "求解"
+  },
+  {
+    "title": "03  行程不足时保留结果",
+    "group": "动作时序",
+    "model": "timeout.motion.json",
+    "feature": "中止与归档",
+    "steps": "求解至等待超时。进入求解记录，查看事件与最后一帧，另存结果归档。重新打开归档，定位中止对象。可从有效帧创建刚体新工况。",
+    "expected": "锁销只退 8 mm，达不到 10 mm 门槛。到 0.8 s 超时，主铰保持 15°。原工况保留前段结果。新工况时间重新从零开始。",
+    "manual": "16.6.2",
+    "files": [
+      "sequence.step"
+    ],
+    "page": "求解"
+  },
+  {
+    "title": "04  目标和反馈用不同单位",
+    "group": "闭环控制",
+    "model": "pid-measurement.motion.json",
+    "feature": "PID 目标与位移反馈",
+    "steps": "按 2 ms 输出、每步细分 4 次求解。对照目标行程、实际伸长量和驱动力。将控制输入改为自定义曲线，目标单位选 m，导入参考表，确认 ms 和 cm 的换算后复算。",
+    "expected": "0.06 s 起目标保持 2.2 mm。两次目标和运动曲线应重合。未限幅时驱动力等于行程误差乘以 0.2 N/mm。",
+    "manual": "16.6.3",
+    "files": [
+      "pid-target.csv",
+      "pid-measurement.step"
+    ],
+    "page": "传感与控制"
+  },
+  {
+    "title": "05  推杆与泵速反馈",
+    "group": "闭环控制",
+    "model": "actuator-feedback.motion.json",
+    "feature": "液压、机电指令",
+    "steps": "打开机电作动器的指令函数，核对滑台位置分量。再查看泵转速函数中上一帧压力和首帧初值。求解并对照测量与元件输出。",
+    "expected": "推杆指令与作动器控制量一致。泵速用上一帧 A 腔压力计算，首帧按 2 MPa 取值，转速为 1444 rpm。",
+    "manual": "16.6.3",
+    "files": [
+      "actuator-rig.step"
+    ],
+    "page": "机电液"
+  },
+  {
+    "title": "06  偏心载荷与取矩点",
+    "group": "反力与载荷",
+    "model": "support-moment.motion.json",
+    "feature": "支座反力矩",
+    "steps": "查看偏心载荷的施力点和方向，运行后对照支座、加载点两处的测量。将力矩显示单位改为 N·m。",
+    "expected": "距支座 100 mm 处沿 +Y 施加 10 N，支座对构件的作用为 −10 N 和 −1 N·m。换到加载点后合矩接近零。",
+    "manual": "16.6.3",
+    "files": [
+      "support-moment.step"
+    ],
+    "page": "传感与控制"
+  },
+  {
+    "title": "07  区分滑动与转动摩擦",
+    "group": "反力与载荷",
+    "model": "joint-friction.motion.json",
+    "feature": "圆柱副分量",
+    "steps": "查看试验副的两个摩擦方向。运行后在数值监测中筛选摩擦和径向载荷，核对动作体沿参考系正轴的符号。",
+    "expected": "径向载荷约 20 N。末帧轴向摩擦力约 −5.881 N，摩擦力矩约 26.266 N·mm。摩擦校核量接近零。",
+    "manual": "16.6.3",
+    "files": [
+      "joint-friction.step"
+    ],
+    "page": "运动副与约束"
+  },
+  {
+    "title": "08  同名销轴的轴向偏置",
+    "group": "装配与运动",
+    "model": "装配 轴端间隙.motion.json",
+    "feature": "配合与测量引用",
+    "steps": "打开几何 → 装配配合右侧菜单，编辑已有配合。将 6 mm 改为 1.2 cm，检查 2 号销的位置并复算。在自动化中撤销编辑，再次求解并在数值监测中核对标尺。",
+    "expected": "上销沿轴向移动 6 mm，下销保持原位。修改后初始间隙为 12 mm，0.1 s 时为 8 mm。撤销后两处读数恢复为 6 mm、2 mm。",
+    "manual": "16.6.4",
+    "files": [
+      "装配 轴端间隙.step"
+    ],
+    "page": "几何"
+  },
+  {
+    "title": "09  空间球铰拉杆",
+    "group": "装配与运动",
+    "model": "spatial-rod.motion.json",
+    "feature": "摆角与全程轨迹",
+    "steps": "打开设计分析 → 空间寻优，查看初始方案和候选方案。核对球铰 A 的 X 坐标、摆角峰值和各次评价，复算选中项后再写回。检查销轴位置并撤销写回。",
+    "expected": "球铰 A 的 X 坐标从 60 mm 调至 42 mm，摆角峰值由约 24.46° 降至 15.34°。",
+    "manual": "16.6.4",
+    "files": [
+      "spatial-rod.step"
+    ],
+    "page": "设计分析"
+  },
+  {
+    "title": "10  悬臂自由衰减基准",
+    "group": "柔性体",
+    "model": "beam-0.motion.json",
+    "feature": "模态与应力包络",
+    "steps": "在运动结果 → 柔性接口与应力中检查固定节点、模态和阻尼。完成求解后定位峰值帧，比较该帧与逐节点包络。导出频率、振型和峰值帧载荷，对照练习 11 至 13。",
+    "expected": "无附加阻尼。前两阶约为 65.265 Hz 和 80.688 Hz。第 2 节点在 0.0111 s 达到等效应力峰值，约为 0.0538932 MPa。",
+    "manual": "16.6.5",
+    "files": [
+      "beam-modes.bdf",
+      "beam-modes.inp",
+      "modal-beam.step"
+    ],
+    "page": "柔性体"
+  },
+  {
+    "title": "11  质量项阻尼",
+    "group": "柔性体",
+    "model": "beam-1.motion.json",
+    "feature": "α = 24 s⁻¹",
+    "steps": "查看悬臂试件的阻尼设置。沿用基准方案的接口与时间步，求解后对比相同节点、相同时间范围的响应。",
+    "expected": "质量项为 24 s⁻¹，刚度项为 0。相同初始激励下振幅衰减比无附加阻尼时更快。",
+    "manual": "16.6.5",
+    "files": [
+      "modal-beam.step"
+    ],
+    "page": "柔性体"
+  },
+  {
+    "title": "12  刚度项阻尼",
+    "group": "柔性体",
+    "model": "beam-2.motion.json",
+    "feature": "β = 0.0004 s",
+    "steps": "确认质量项为 0，刚度项为 0.0004 s。将同一节点的响应与自由衰减基准比较。",
+    "expected": "该悬臂算例中末段振幅比质量项阻尼练习更小。对其他结构应根据固有频率重新核对。",
+    "manual": "16.6.5",
+    "files": [
+      "modal-beam.step"
+    ],
+    "page": "柔性体"
+  },
+  {
+    "title": "13  模态阻尼",
+    "group": "柔性体",
+    "model": "beam-3.motion.json",
+    "feature": "模态阻尼比 0.04",
+    "steps": "确认模态阻尼比为 0.04，复算并与前三组的相同节点比较，核对接口约束和模态截断阶数。",
+    "expected": "各阶采用 4% 阻尼比。保留的模态、激励和采样间隔必须一致，才能比较衰减。",
+    "manual": "16.6.5",
+    "files": [
+      "modal-beam.step"
+    ],
+    "page": "柔性体"
+  },
+  {
+    "title": "14  轮胎压缩与回弹",
+    "group": "车辆",
+    "model": "wheel-100.motion.json",
+    "feature": "100 N/mm",
+    "steps": "查看轮胎与道面的挂接，运行后检查首帧法向力及离地段。打开单轮试验台，选择垂向压缩，导入参考数据并在有效区间标定。",
+    "expected": "初始压缩 10 mm 对应 1000 N。用 120 N/mm 参考表标定并写回后复算，首帧为 1200 N。",
+    "manual": "16.6.6",
+    "files": [
+      "tire-100.json",
+      "compression-120.csv",
+      "wheel-rig.step"
+    ],
+    "page": "车辆"
+  },
+  {
+    "title": "15  提高轮胎刚度",
+    "group": "车辆",
+    "model": "wheel-200.motion.json",
+    "feature": "200 N/mm",
+    "steps": "保持相同初始压缩量，核对轮胎参数、轮心轴向、道面法向与参照系。与上一组的原始参数比较。",
+    "expected": "首帧法向力为 2000 N。离地后法向力为零。另附里程和规则网格两类道面数据，可在道面编辑中导入。",
+    "manual": "16.6.6",
+    "files": [
+      "tire-200.json",
+      "profile.csv",
+      "grid.csv",
+      "wheel-rig.step"
+    ],
+    "page": "车辆"
+  },
+  {
+    "title": "16  平面压力与形心",
+    "group": "反力与载荷",
+    "model": "平面压力.motion.json",
+    "feature": "压力方向与合力",
+    "steps": "查看平板压力，确认受压面净面积、合力位置和正压方向。求解后切换反向，重新计算并对照支座力矩。",
+    "expected": "0.01 MPa 作用于 2000 mm²，法向合力为 20 N。沿 Z 的分量由 −20 N 变为 +20 N。相距 100 mm 的支座反力矩大小为 2000 N·mm。",
+    "manual": "16.6.3",
+    "files": [
+      "平面压力.step"
+    ],
+    "page": "连接与力元"
+  },
+  {
+    "title": "17  退锁到位后仍有保险",
+    "group": "动作时序",
+    "model": "interlock.motion.json",
+    "feature": "锁止冲突与恢复",
+    "steps": "运行并检查 0.5 s 的事件和最后一个有效姿态。在求解记录中定位未释放的保险销。确认这是用于验证的额外固定副后，在模型树中右击该副并选择禁用该对象，再次运行。",
+    "expected": "第一次锁销行程已达 10 mm，主铰仍为 0°，保留 51 帧。停用额外约束后，主铰从 0.5 s 开始展开，1.5 s 达到 30°，共 201 帧。",
+    "manual": "16.6.2",
+    "files": [
+      "interlock.step"
+    ],
+    "page": "求解"
+  },
+  {
+    "title": "18  双层轴套共用接口",
+    "group": "柔性体",
+    "model": "sleeves.motion.json",
+    "feature": "共点识别与两副独立反力",
+    "files": [
+      "sleeves.step"
+    ],
+    "manual": "16.6.7",
+    "steps": "打开柔性体 → 共点识别，核对根部固定副与内外套旋转副的分组。保持自动识别，求解后查看两路反力标注。在数值监测中比较转角和反力分量。打开计算模型，核对接口节点并导出。",
+    "expected": "根部固定副独占一组，内外两个旋转副共用第二组。两个摆臂的目标角度分别为 25° 和 −18°，反力分开输出。",
+    "page": "柔性体"
+  },
+  {
+    "title": "19  双轮起落架收放",
+    "group": "驱动与时序",
+    "model": "landing-gear.motion.json",
+    "feature": "到位确认、双门联锁和局部计时",
+    "files": [
+      "landing-gear.step"
+    ],
+    "manual": "16.6.8",
+    "steps": "打开动作时序。检查双门的时间基准和支柱的前置动作，保存并求解。在实际记录里双击事件定位到位帧，导出事件。将右门动作时长改为 0.52 s 再求解，比较支柱启动时刻。",
+    "expected": "原始设置下，锁销退回 65 mm，左、右门到位后延时 0.02 s 放下支柱，放下到位后等待 0.45 s 再收回。双门关闭后锁定。只延长右门用时，支柱的放下应顺延 0.10 s。",
+    "page": "求解"
+  },
+  {
+    "title": "20  翼段测力台",
+    "group": "气动力",
+    "model": "aero-panel.motion.json",
+    "feature": "相对来流、升阻力与力矩",
+    "files": [
+      "section-polar.csv",
+      "aero-panel.step"
+    ],
+    "manual": "16.6.9",
+    "steps": "展开连接与力元 → 气动力右侧菜单，编辑翼段气动力并核对攻角系数表。以 40 m/s 求解，查看升力和阻力。把全局来流 X 分量减半，比较首帧读数。",
+    "expected": "静止首帧动压 980 Pa，升力 52.92 N，阻力 3.528 N，升力对质心的力矩为 2116.8 N·mm。风速减半后，三项载荷均为原值的四分之一。系数为教学数据，不用于机型性能预测。",
+    "page": "连接与力元"
+  },
+  {
+    "title": "21  双缸正反安装",
+    "group": "机电液",
+    "model": "cylinder-direction.motion.json",
+    "feature": "伸缩方向与副轴位移",
+    "files": [
+      "cylinder-direction.step"
+    ],
+    "manual": "16.6.9",
+    "steps": "展开两个作动缸的安装连接，比较伸出方向。两个滑轨的正轴一致。求解后同时查看两缸的相对伸出量和沿副轴位移。打开正装缸参数换算，检查米、巴和流量换算。",
+    "expected": "同一阀控输入，正反安装的两缸先伸出再回缩，相对伸出量相等，沿副轴位移、速度、推力符号相反。",
+    "page": "机电液"
+  },
+  {
+    "title": "22  异面双轴空间四杆",
+    "group": "设计与寻优",
+    "model": "spatial-fourbar.motion.json",
+    "feature": "三维轨迹拟合、两处孔距及传动角",
+    "files": [
+      "spatial-fourbar-target.csv",
+      "spatial-fourbar.step"
+    ],
+    "manual": "16.6.10",
+    "steps": "进入设计分析 → 空间寻优，比较两处铰点坐标及触球轨迹。保持轨迹误差上限 0.5 mm，重新寻优，核对最小传动角。复算选中项，再写回候选并撤销。原始目标点见随附表。",
+    "expected": "主轴绕 Z 轴转动，摇臂绕 Y 轴摆动。两杆之间有十字轴和球头。201 个位置的触球轨迹均方根误差不大于 0.5 mm，最小传动角不小于 45°。",
+    "page": "设计分析"
+  },
+  {
+    "title": "23  轮胎通过起伏道面",
+    "group": "车辆",
+    "model": "rolling-road.motion.json",
+    "feature": "定高滚动与横坡",
+    "files": [
+      "rolling-road-grid.csv",
+      "rolling-road.step"
+    ],
+    "manual": "16.6.11",
+    "steps": "选择起伏段，检查三维高程和纵向剖面。用隐式欧拉按 2 ms 步长求解，对照 0、0.6 和 1.2 s 的载荷，导出接地系三向力与道面采样点。",
+    "expected": "轮心定高沿 X 前进 2070 mm。起止各停留 0.06 s。0.6 s 时，接地系法向力约 3899.70 N、纵向力约 −1523.81 N、侧向力约 −74.91 N。横坡 1.25%，接地轴随道面转动。",
+    "page": "车辆"
+  },
+  {
+    "title": "24  扁平排线随滑台弯曲",
+    "group": "线缆与拉索",
+    "feature": "截面朝向与最小弯曲半径",
+    "viewDirection": [
+      -0.32,
+      1,
+      -0.53
+    ],
+    "page": "线缆",
+    "model": "ribbon-slide.motion.json",
+    "files": [
+      "ribbon-slide.step"
+    ],
+    "manual": "16.6.12",
+    "steps": "选中扁平排线，检查截面方向。求解后对照滑台进给量、最小半径和危险位置，导出弯曲检查表。",
+    "expected": "滑台向固定端移动 8 mm。将允许半径改为 100 mm，检查安装状态的超限位置。材料与限值为练习设定。"
+  },
+  {
+    "title": "25  圆线夹持与顶轮接触",
+    "group": "线缆与拉索",
+    "feature": "中间卡箍与压头接触",
+    "viewDirection": [
+      -0.2,
+      1,
+      -0.3
+    ],
+    "page": "线缆",
+    "model": "cable-press.motion.json",
+    "files": [
+      "cable-press.step",
+      "press-jacket-46.mxsection.json"
+    ],
+    "manual": "16.6.12",
+    "steps": "先按原参数求解，查看接触法向力。将受压圆线改为按原长，填 158.4 mm，重新求解。在线缆检查中选择夹具间余量，逐段定位。",
+    "expected": "前后两段余量分别为 −0.4 和 −1.2 mm。接触法向力峰值由 1.41 增至 4.56 N。重新打开原工程后，可取用 4.6 mm 截面单独检查外径影响。"
+  },
+  {
+    "title": "26  双导轮拉索传力",
+    "group": "线缆与拉索",
+    "feature": "包角、分段张力与摩擦损耗",
+    "viewDirection": [
+      -0.19,
+      1,
+      -0.12
+    ],
+    "page": "线缆",
+    "model": "cable-capstan.motion.json",
+    "files": [
+      "cable-capstan.step"
+    ],
+    "manual": "16.6.12",
+    "steps": "对照放绳端和收绳端的位移。求解后查看三个直跨的张力与两轮摩擦损耗。将张力传递切换为等张力后重算。",
+    "expected": "两个导轮固定，绳沿轮槽滑动。各包角 90°，总长约 395.4 mm。关闭摩擦时三跨张力均为 40 N。"
+  },
+  {
+    "title": "27  双缆滑台 · 内侧夹孔",
+    "group": "线缆与拉索",
+    "feature": "运动净距与首次接近",
+    "viewDirection": [
+      0.22,
+      1,
+      -0.53
+    ],
+    "page": "线缆",
+    "model": "twin-slide-a.motion.json",
+    "files": [
+      "twin-slide.step",
+      "slide-jacket-7.mxsection.json"
+    ],
+    "manual": "16.6.13",
+    "steps": "求解后在线缆检查中选运动净距，依次选前侧控制线和后侧信号线，填 4 mm 并检查，定位首次达到。设为基准后转到练习 28。",
+    "expected": "约 0.118 s 首次达到 4 mm，最小净距约 0.27 mm。另可给前侧控制线取用 7 mm 截面，重新求解后最小净距约 −0.73 mm。"
+  },
+  {
+    "title": "28  双缆滑台 · 外侧夹孔",
+    "group": "线缆与拉索",
+    "feature": "改线前后比较与导出",
+    "viewDirection": [
+      0.22,
+      1,
+      -0.53
+    ],
+    "page": "线缆",
+    "model": "twin-slide-b.motion.json",
+    "files": [
+      "twin-slide.step",
+      "slide-jacket-7.mxsection.json"
+    ],
+    "manual": "16.6.13",
+    "steps": "保留练习 27 的基准，在同一会话中打开并求解。按相同的线缆顺序和 4 mm 阈值检查净距，比较结果并导出两条中心线。",
+    "expected": "后侧信号线两端外移 9 mm，最小净距约 9.27 mm。最小弯曲半径仍约 53.06 mm，线间距改善后仍须处理弯曲。"
+  },
+  {
+    "title": "29  三夹具拉伸 · 指定夹持位置",
+    "group": "线缆与拉索",
+    "feature": "材料位置与夹具受力",
+    "viewDirection": [
+      -0.35,
+      1,
+      -0.52
+    ],
+    "page": "线缆",
+    "model": "station-slide.motion.json",
+    "files": [
+      "station-slide.step"
+    ],
+    "manual": "16.6.14",
+    "steps": "求解后打开线缆检查，选夹具受力、路径点 1、全局 X、最小值。设为基准，将中夹材料位置改为按比例分配后重算。",
+    "expected": "中夹向右移动 0.25 mm 后保持。指定距首端原长 39.25 mm 时，保持段约 −96.45 N。按比例分配为 39.50 mm，保持段约 −47.72 N。"
+  },
+  {
+    "title": "30  配电安装板 · 跨接线绕障",
+    "group": "线缆与拉索",
+    "feature": "交互布线与路径优化",
+    "viewDirection": [
+      -0.28,
+      1,
+      -0.52
+    ],
+    "page": "线缆",
+    "model": "route-tray.motion.json",
+    "files": [
+      "route-tray.step"
+    ],
+    "manual": "16.6.15",
+    "steps": "在线缆页打开交互布线，沿全局 Z 轴拖动路径点 2。恢复原路径后进入路径优化，避让全部零件，净距下限 2 mm，半径下限 15 mm。计算并比较结果，再应用路径。",
+    "expected": "直连会穿过接线盒。预览路径应绕开盒体，缩短长度并保持两端位置，最小净距不少于 2 mm，最小弯曲半径不少于 15 mm。"
+  },
+  {
+    "title": "31  星形发动机 · 倾转台架线束",
+    "group": "线缆与拉索",
+    "feature": "动态校核与分段结果",
+    "viewDirection": [
+      -0.32,
+      1,
+      -0.36
+    ],
+    "page": "线缆",
+    "model": "engine-harness.motion.json",
+    "files": [
+      "engine-harness.step",
+      "engine-harness-source.txt"
+    ],
+    "manual": "16.6.16",
+    "steps": "立即求解，打开动态校核，选动力线束。定位峰值，聚焦线缆并导出分段。余量优化中选增大最小半径，增量上限 10 mm，夹具力上限 150 N，指定发动机接线盒，零件净距 52 mm。比较夹具合力，应用并复算。再将动力线束的动力学初态改为自重平衡，检查倾转前的夹具力。",
+    "expected": "倾转 ±10°。原路径最小半径 75.65 mm，夹具力峰值 233.89 N。方案 6 的相应值约 98.85 mm、141.49 N，接线盒净距约 53.00 mm。台架运动和材料为练习假设。"
+  },
+  {
+    "title": "32  配电安装板 · 单端引线自重",
+    "group": "线缆与拉索",
+    "feature": "自重平衡、安装公差与释放",
+    "viewDirection": [
+      -0.28,
+      1.0,
+      -0.52
+    ],
+    "page": "线缆",
+    "model": "free-lead.motion.json",
+    "files": [
+      "route-tray.step"
+    ],
+    "manual": "16.6.17",
+    "steps": "在交互布线中选工程重力，指定安装板复核净距后取消。打开路径优化，选原长与夹点，按手册设定原长、首端位置及公差。查看偏差组合，勾选显示公差包络，导出表面或受载节点。取消后立即求解，观察自由端运动。再编辑待接引线，将动力学初态改为自重平衡，重新求解并比较。",
+    "expected": "单端固接，静平衡最大位移约 8.18 mm，夹具力约 0.03942 N。安装板净距降至约 14.82 mm。推荐方案 2 的公差包络约 2854.01 mm³。安装姿态释放时末端最低 Z 约 8.52 mm。自重平衡起算时保持下垂。材料为练习假设，未启用接触。"
+  },
+  {
+    "title": "33  星形发动机 · 支线与导向夹",
+    "group": "线缆与拉索",
+    "feature": "分支传力与导向滑程",
+    "viewDirection": [
+      -0.46,
+      1,
+      -0.28
+    ],
+    "page": "线缆",
+    "model": "engine-branches.motion.json",
+    "files": [
+      "engine-harness.step",
+      "engine-harness-source.txt"
+    ],
+    "manual": "16.6.18",
+    "steps": "选动力支线，在线束分支中核对首端与动力线束节点 17 的铰接。打开导向夹，查看节点 13 与柜体的连接。求解并在结果曲线中对比两支线传给主线的力、导向滑程和支承受力。把直线导向改为铰接后更新夹具，重新求解。",
+    "expected": "一轮倾转 1.3 s。两支线分支力峰值约 0.348 N 和 0.135 N。导向滑程约 −0.114 至 0.272 mm，支承力峰值约 0.956 N。动力主线最小半径低于 84 mm。支线端接、材料和规定运动均为练习假设。"
+  },
+  {
+    "title": "34  交叉线 · 压合与分离",
+    "group": "线缆与拉索",
+    "feature": "线间接触与滑动摩擦",
+    "viewDirection": [
+      -0.57,
+      1,
+      -0.49
+    ],
+    "page": "线缆",
+    "model": "cross-slide.motion.json",
+    "files": [
+      "cross-slide.step"
+    ],
+    "manual": "16.6.19",
+    "steps": "选固定纵线，在线间接触中核对配对线与参数。求解，查看接触对的最小净距、法向载荷、摩擦力和两侧合力。取消参与接触计算，更新接触并复算，对照两条线的运动。恢复接触后将摩擦系数改为零，再观察切向力。",
+    "expected": "初始净距 0.6 mm。斜向升降后法向峰值约 0.856 N，最小净距约 −0.0713 mm，分离后接触力归零。关闭接触后允许穿透且不生成该接触对通道。零摩擦时切向力为零。"
+  },
+  {
+    "title": "35  汽车前舱 · 发动机激振与线束响应",
+    "group": "线缆与拉索",
+    "feature": "规定激励与测点振动",
+    "page": "线缆",
+    "viewDirection": [
+      -1.0,
+      0.82,
+      -1.14
+    ],
+    "manual": "16.6.20",
+    "model": "car-vibration.motion.json",
+    "files": [
+      "car-vibration.step",
+      "car-vibration-source.txt"
+    ],
+    "steps": "从整车前方查看打开的前舱和横置四缸机。求解后选振动响应和左主线，方向 Z，测点 13，时段 0.5 至 1 s，频率 20 Hz。分别以世界坐标和末端 J 为参考，单击整束查看前舱，再聚焦线缆查看时程。在竖向激振中将 1 mm 改成 0.5 mm 后复算。",
+    "expected": "车身固定，发动机在 0.1 至 0.3 s 渐入激振。末端 J 在恒幅输入段的同频幅值为 1 mm，改参后为 0.5 mm。节点 13 对地同频幅值约 0.150 mm，半幅后约 0.075 mm。几何与激励为教学装配和规定运动。"
+  },
+  {
+    "title": "36  太阳翼 · 地面反复收展",
+    "group": "线缆与拉索",
+    "feature": "过铰线束干涉及弯曲",
+    "page": "线缆",
+    "viewDirection": [
+      -0.24,
+      1.0,
+      -0.65
+    ],
+    "manual": "16.6.21",
+    "model": "satellite-fold.motion.json",
+    "files": [
+      "satellite-fold.step",
+      "satellite-fold-source.txt"
+    ],
+    "steps": "核对安装拱高 12 mm 和半径下限 32 mm。求解两个收展周期。选择零件净距，检查星体上的橙色检查柱，阈值 2 mm。聚焦排线，定位最小半径。进入应变与疲劳，查看全时段和 2.2 至 4.2 s 末周期的材料点与循环谱。",
+    "expected": "原方案在收拢时出现干涉，最小包络净距约 −3.78 mm，最小半径约 31.47 mm。矩形截面以外接圆检查，间隙为保守值。未启用碰撞反力，无标定曲线时不估算寿命。"
+  },
+  {
+    "title": "37  太阳翼 · 过铰排线改进",
+    "group": "线缆与拉索",
+    "feature": "固定截面应变与循环",
+    "page": "线缆",
+    "viewDirection": [
+      -0.24,
+      1.0,
+      -0.65
+    ],
+    "manual": "16.6.22",
+    "model": "satellite-fold-clear.motion.json",
+    "files": [
+      "satellite-fold.step",
+      "satellite-fold-source.txt"
+    ],
+    "steps": "核对安装拱高 36 mm 和半径下限 32 mm。求解两个收展周期。选择零件净距，检查星体上的橙色检查柱，阈值 2 mm。聚焦排线，定位最小半径。进入应变与疲劳，查看全时段和 2.2 至 4.2 s 末周期的材料点与循环谱。",
+    "expected": "改进方案最小包络净距约 4.80 mm，最小半径约 34.69 mm。矩形截面以外接圆检查，间隙为保守值。未启用碰撞反力，无标定曲线时不估算寿命。"
+  },
+  {
+    "title": "38  太阳翼 · 排线与检查柱接触",
+    "group": "线缆与拉索",
+    "feature": "沿线分布接触与夹力",
+    "page": "线缆",
+    "viewDirection": [
+      -0.24,
+      1.0,
+      -0.65
+    ],
+    "manual": "16.6.23",
+    "model": "satellite-fold-distributed.motion.json",
+    "files": [
+      "satellite-fold.step",
+      "satellite-fold-source.txt"
+    ],
+    "steps": "打开排线，核对沿线分布、间距 0.025 mm 与接触半径 0.6 mm。求解后在弯曲与载荷中依次查看接触法向力总和、零件接触合力和最大等效应力。保留 48 个单元，关闭接触后重新求解，对比应力。",
+    "expected": "法向力总和峰值约 0.238 N，合力模峰值约 0.217 N。只考虑检查柱的侧面接触。半厚度和单位长度刚度为等效参数，几何检查用的外接圆净距与接触压入量不能直接换算。"
+  }
+]

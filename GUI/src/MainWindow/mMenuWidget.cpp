@@ -6,6 +6,9 @@
 #include "UiMetrics.h"
 #include "UiPalette.h"
 #include "ThemeManager.h"
+#include "mPreferencesUi.h"
+#include <QFormLayout>
+#include <QSpinBox>
 #include "mFramelessDialog.h"
 #include "mPostDataManager.h"   //动画视口判定经管理器关系（显示名接管后名字不可解析）
 #include "mInfoWindow.h"
@@ -507,410 +510,234 @@ namespace MechMainWindow
     }
     void mMenuWidget::initPreferences()
     {
-        // 自绘标题栏对话框：边框/阴影/拖拽/最大化动画由 mFramelessDialog 基类
-        // 与 mFramelessWindowHelper 统一提供（对齐原生标题栏行为），
-        // 内容部件经 setContentWidget 装入标题栏下方
-        auto* framelessDlg = new mFramelessDialog(this);
-        framelessDlg->setWindowTitle("首选项 - [预览]");
-        framelessDlg->setFixedSize(800, 600);
-        preferencesDialog = framelessDlg;
+        auto* dialog = new mFramelessDialog(this);
+        preferencesDialog = dialog;
+        dialog->setWindowTitle("首选项");
+        dialog->setObjectName("mxPreferencesDialog");
+        dialog->setProperty(ThemeManager::kSelfStyledProp, true);
+        dialog->setWindowModality(Qt::WindowModal);
+        dialog->resize(780, 550);
 
-        QWidget* pre_content = new QWidget;
-        QHBoxLayout* pre_h = new QHBoxLayout(pre_content);
-        QHBoxLayout* pre_h1 = new QHBoxLayout;
-        QHBoxLayout* pre_h2 = new QHBoxLayout;
-        QHBoxLayout* pre_h3 = new QHBoxLayout();
+        auto* content = new QWidget(dialog);
+        content->setObjectName("mxPrefContent");
+        dialog->setContentWidget(content);
+        auto* layout = new QHBoxLayout(content);
+        layout->setContentsMargins(12, 12, 12, 12);
+        layout->setSpacing(12);
+        auto* left = new QWidget(content);
+        auto* nav = new QVBoxLayout(left);
+        nav->setContentsMargins(0,0,0,0);
+        nav->setSpacing(6);
+        auto* search = new QLineEdit(left);
+        auto* tree = new QTreeWidget(left);
+        nav->addWidget(search);
+        nav->addWidget(tree,1);
+        layout->addWidget(left);
+        auto* right = new QVBoxLayout;
+        auto* pages = new QStackedWidget(content);
+        right->addWidget(pages,1);
+        layout->addLayout(right,1);
+        const auto addPage = [=](const QString& groupName, const QString& title) {
+            auto* group = new QTreeWidgetItem(tree,QStringList{groupName});
+            auto* leaf = new QTreeWidgetItem(group,QStringList{title});
+            auto* page = new QWidget(pages);
+            leaf->setData(0,Qt::UserRole,pages->addWidget(page));
+            auto* box = new QVBoxLayout(page);
+            box->setContentsMargins(4,2,4,2);
+            box->setSpacing(8);
+            auto* heading = new QLabel(title,page);
+            heading->setObjectName("mxPrefSectionTitle");
+            box->addWidget(heading);
+            auto* form = new QFormLayout;
+            form->setHorizontalSpacing(12);
+            form->setVerticalSpacing(8);
+            form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+            box->addLayout(form);
+            box->addStretch();
+            return form;
+        };
+        const auto path = QCoreApplication::applicationDirPath() + "/../Setting/Settings.ini";
+        QSettings initial(path,QSettings::IniFormat);
+        recentflag = initial.value("recent/byTime",recentflag).toBool() ? 1 : 0;
+        recentDay = qBound(1,initial.value("recent/days",recentDay).toInt(),36500);
+        recentNum = qBound(1,initial.value("recent/count",recentNum).toInt(),10000);
+        auto* recent = addPage("文件","最近打开");
+        auto* by = new QComboBox;
+        by->addItems({"按时间","按数量"});
+        auto* count = new QSpinBox;
+        count->setRange(1,10000);
+        count->setSuffix(" 条");
+        auto* days = new QSpinBox;
+        days->setRange(1,36500);
+        days->setSuffix(" 天");
+        recent->addRow("显示方式",by);
+        recent->addRow("时间范围",days);
+        recent->addRow("文件数量",count);
+        const auto setRecentMode = [=] {
+            const bool byDays = by->currentIndex() == 0;
+            days->setVisible(byDays);
+            recent->labelForField(days)->setVisible(byDays);
+            count->setVisible(!byDays);
+            recent->labelForField(count)->setVisible(!byDays);
+        };
+        connect(by,qOverload<int>(&QComboBox::currentIndexChanged),dialog,setRecentMode);
 
-        QWidget* pre_vBox1 = new QWidget;
-        QWidget* pre_vBox2 = new QWidget;
-        QVBoxLayout* pre_v1 = new QVBoxLayout(pre_vBox1);
-        QVBoxLayout* pre_v2 = new QVBoxLayout(pre_vBox2);
-        QLabel* pre_label1 = new QLabel("搜索");
-        QLineEdit* pre_lineedit = new QLineEdit();
-        QTreeWidget* pre_tree = new QTreeWidget;
-        QTreeWidgetItem* root = new QTreeWidgetItem(pre_tree);
-        QTreeWidgetItem* root1 = new QTreeWidgetItem(pre_tree);
-        QTreeWidgetItem* root2 = new QTreeWidgetItem(pre_tree);
-        root->setText(0, "文件");
-        root1->setText(0, "颜色");
-        root2->setText(0, "外观");
-        QTreeWidgetItem* child = new QTreeWidgetItem(root);
-        child->setText(0, "最近打开");
-        QTreeWidgetItem* child1 = new QTreeWidgetItem(root1);
-        child1->setText(0, "视口");
-        QTreeWidgetItem* child2 = new QTreeWidgetItem(root2);
-        child2->setText(0, "尺寸与主题");
-        pre_tree->setHeaderHidden(true);
-        pre_tree->expandAll();
-        QPushButton* pre_btn = new QPushButton("全部置为默认");
-        QPushButton* pre_btn1 = new QPushButton("全部展开");
-        QPushButton* pre_btn2 = new QPushButton("全部折叠");
-
-
-        QStackedWidget* pre_stack = new QStackedWidget();
-        QWidget* pre_page1 = new QWidget();
-        pre_stack->addWidget(pre_page1);
-        QVBoxLayout* pre_page1v = new QVBoxLayout;
-        QWidget* pre_page2 = new QWidget();
-        pre_stack->addWidget(pre_page2);
-        QGridLayout* pre_page2v = new QGridLayout;
-        //第一页:最近打开
-        QLabel* pre_label2 = new QLabel("最近打开");
-        QLabel* pre_way = new QLabel("方式");
-        QComboBox* pre_waybox = new QComboBox(); pre_waybox->addItems({ "根据时间", "根据数量" });
-        pre_waybox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        QHBoxLayout* pre_wayBox = new QHBoxLayout();
-        pre_wayBox->addWidget(pre_way);
-        pre_wayBox->addWidget(pre_waybox);
-        QLabel* pre_time = new QLabel("时间");
-        mCalcLineEdit* pre_timeEdit = new mCalcLineEdit("30", mCalcLineEdit::CalcMode::StrictPositive, this);
-        QLabel* pre_day = new QLabel("天");
-        QHBoxLayout* pre_timeBox = new QHBoxLayout();
-        pre_timeBox->addWidget(pre_time);
-        pre_timeBox->addWidget(pre_timeEdit);
-        pre_timeBox->addWidget(pre_day);
-        QLabel* pre_num = new QLabel("数量");
-        mCalcLineEdit* pre_numEdit = new mCalcLineEdit("10", mCalcLineEdit::CalcMode::StrictPositive, this);
-        QLabel* pre_numPiece = new QLabel("条");
-        QHBoxLayout* pre_numBox = new QHBoxLayout();
-        pre_numBox->addWidget(pre_num);
-        pre_numBox->addWidget(pre_numEdit);
-        pre_numBox->addWidget(pre_numPiece);
-        pre_page1v->addWidget(pre_label2);
-        pre_page1v->addLayout(pre_wayBox);
-        pre_page1v->addLayout(pre_timeBox);
-        pre_page1v->addLayout(pre_numBox);
-        pre_page1v->addStretch();
-        pre_page1->setLayout(pre_page1v);
-        //第二页：颜色
-        QLabel* pre_page2label = new QLabel("视口");
-        pre_page2v->addWidget(pre_page2label, 0, 0);
-
-        QLabel* pre_mode = new QLabel("模式：");
-        QComboBox* pre_modebox = new QComboBox(); pre_modebox->addItems({ "单一颜色", "上下渐变" ,"左右渐变" });
-        pre_modebox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        pre_page2v->addWidget(pre_mode, 1, 0);
-        pre_page2v->addWidget(pre_modebox, 1, 1, 1, 2);
-
-        QLabel* pre_color = new QLabel("颜色：");
-        QPushButton* pre_colorBtn = new QPushButton();
-        QToolButton* pre_colorRefresh = new QToolButton(); pre_colorRefresh->setIcon(QIcon(":/mMainWidgets/Icon/shuaxin3x.png"));
-        connect(pre_colorRefresh, &QToolButton::clicked, [=]() {
-            curColor0 = QVector3D(225, 238, 250); pre_colorBtn->setText(MxFunctions::mNumberToString(curColor0.x()) + "," + MxFunctions::mNumberToString(curColor0.y()) + "," + MxFunctions::mNumberToString(curColor0.z()));
+        auto* colors = addPage("视口","背景颜色");
+        auto* mode = new QComboBox;
+        mode->addItems({"单一颜色","上下渐变","左右渐变"});
+        colors->addRow("模式",mode);
+        const QStringList names = {"color/PureColor","color/GradientT_L","color/GradientB_R"};
+        const QVector<QColor> defaults = {QColor(229,236,240),QColor(150,199,237),QColor(225,238,250)};
+        QVector<QPushButton*> swatches;
+        const auto showColor = [](QPushButton* button, QColor c) {
+            QPixmap sample(28,14);
+            sample.fill(c);
+            button->setIcon(QIcon(sample));
+            button->setIconSize(sample.size());
+            button->setProperty("rgb",c);
+            button->setText(QString("%1, %2, %3").arg(c.red()).arg(c.green()).arg(c.blue()));
+        };
+        for (const auto& label : QStringList{"颜色","上方","下方"}) {
+            auto* button = new QPushButton;
+            button->setToolTip("选择背景颜色");
+            colors->addRow(label,button);
+            swatches << button;
+            connect(button,&QPushButton::clicked,dialog,[=] {
+                const auto c = QColorDialog::getColor(button->property("rgb").value<QColor>(),dialog,"选择颜色");
+                if (c.isValid()) showColor(button,c);
             });
-        pre_page2v->addWidget(pre_color, 2, 0);
-        pre_page2v->addWidget(pre_colorBtn, 2, 1);
-        pre_page2v->addWidget(pre_colorRefresh, 2, 2);
-
-        QLabel* pre_upLeft = new QLabel("上/左：");
-        QPushButton* pre_upLeftBtn = new QPushButton();
-        QToolButton* pre_upLeftRefresh = new QToolButton(); pre_upLeftRefresh->setIcon(QIcon(":/mMainWidgets/Icon/shuaxin3x.png"));
-        connect(pre_upLeftRefresh, &QToolButton::clicked, [=]() {
-            curColor1 = QVector3D(150, 199, 237); pre_upLeftBtn->setText(MxFunctions::mNumberToString(curColor1.x()) + "," + MxFunctions::mNumberToString(curColor1.y()) + "," + MxFunctions::mNumberToString(curColor1.z()));
-            });
-        pre_page2v->addWidget(pre_upLeft, 3, 0);
-        pre_page2v->addWidget(pre_upLeftBtn, 3, 1);
-        pre_page2v->addWidget(pre_upLeftRefresh, 3, 2);
-
-        QLabel* pre_downRight = new QLabel("下/右：");
-        QPushButton* pre_downRightBtn = new QPushButton();
-        QToolButton* pre_downRightRefresh = new QToolButton(); pre_downRightRefresh->setIcon(QIcon(":/mMainWidgets/Icon/shuaxin3x.png"));
-        connect(pre_downRightRefresh, &QToolButton::clicked, [=]() {
-            curColor2 = QVector3D(225, 238, 250); pre_downRightBtn->setText(MxFunctions::mNumberToString(curColor2.x()) + "," + MxFunctions::mNumberToString(curColor2.y()) + "," + MxFunctions::mNumberToString(curColor2.z()));
-            });
-        pre_page2v->addWidget(pre_downRight, 4, 0);
-        pre_page2v->addWidget(pre_downRightBtn, 4, 1);
-        pre_page2v->addWidget(pre_downRightRefresh, 4, 2);
-        pre_page2v->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding),
-            5, 0, 1, -1);
-
-        pre_page2v->setHorizontalSpacing(6);
-        pre_page2v->setVerticalSpacing(6);
-
-        // 2) 三列的伸缩策略：label列固定、内容列吃空间、图标列固定
-        pre_page2v->setColumnStretch(0, 0);
-        pre_page2v->setColumnStretch(1, 1);
-        pre_page2v->setColumnStretch(2, 0);
-
-        pre_page2->setLayout(pre_page2v);
-
-        //第三页：外观（尺寸档位 + 主题）
-        QWidget* pre_page3 = new QWidget();
-        pre_stack->addWidget(pre_page3);
-        QGridLayout* pre_page3v = new QGridLayout;
-        QLabel* pre_page3label = new QLabel("尺寸与主题");
-        pre_page3v->addWidget(pre_page3label, 0, 0);
-
-        QLabel* pre_sizeLabel = new QLabel("尺寸：");
-        QComboBox* pre_sizeBox = new QComboBox();
-        const QStringList sizeNames = { "特小", "小号", "标准", "大号", "特大" };
-        for (int i = 0; i < sizeNames.size(); ++i)
-            pre_sizeBox->addItem(sizeNames.at(i), i + 1);   // data = 档位 1-5
-        pre_sizeBox->setCurrentIndex(UiMetrics::level() - 1);
-        pre_sizeBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        pre_page3v->addWidget(pre_sizeLabel, 1, 0);
-        pre_page3v->addWidget(pre_sizeBox, 1, 1, 1, 2);
-
-        QLabel* pre_themeLabel = new QLabel("主题：");
-        QComboBox* pre_themeBox = new QComboBox();
-        const QStringList themeNames = { "浅色", "深色", "护眼" };
-        for (int i = 0; i < themeNames.size(); ++i)
-            pre_themeBox->addItem(themeNames.at(i), i);
-        pre_themeBox->setCurrentIndex(static_cast<int>(UiPalette::theme()));
-        pre_themeBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        pre_page3v->addWidget(pre_themeLabel, 2, 0);
-        pre_page3v->addWidget(pre_themeBox, 2, 1, 1, 2);
-
-        pre_page3v->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding),
-            3, 0, 1, -1);
-        pre_page3v->setHorizontalSpacing(6);
-        pre_page3v->setVerticalSpacing(6);
-        pre_page3v->setColumnStretch(0, 0);
-        pre_page3v->setColumnStretch(1, 1);
-        pre_page3v->setColumnStretch(2, 0);
-        pre_page3->setLayout(pre_page3v);
-
-        QPushButton* btn_sure = new QPushButton("确定");
-        QPushButton* btn_apply = new QPushButton("应用");
-        QPushButton* btn_default = new QPushButton("置为默认");
-        QHBoxLayout* pre_buttonBox = new QHBoxLayout;
-        pre_buttonBox->addWidget(btn_sure);
-        pre_buttonBox->addWidget(btn_apply);
-        pre_buttonBox->addWidget(btn_default);
-
-        pre_h1->addWidget(pre_label1);
-        pre_h1->addWidget(pre_lineedit);
-        pre_h3->addWidget(pre_tree);
-        pre_h2->addWidget(pre_btn);
-        pre_h2->addWidget(pre_btn1);
-        pre_h2->addWidget(pre_btn2);
-
-        pre_v1->addLayout(pre_h1);
-        pre_v1->addLayout(pre_h3);
-        pre_v1->addLayout(pre_h2);
-
-        pre_v2->addWidget(pre_stack);
-        pre_v2->addStretch();
-        pre_v2->addLayout(pre_buttonBox);
-
-        QSplitter* pre_split = new QSplitter(Qt::Horizontal);
-        pre_split->addWidget(pre_vBox1);
-        pre_split->addWidget(pre_vBox2);
-        pre_h->addWidget(pre_split);   // 把 splitter 放进主窗
-        pre_h->addLayout(pre_v1);
-        pre_h->addLayout(pre_v2);
-        framelessDlg->setContentWidget(pre_content);
-        pre_num->hide(); pre_day->show();
-        pre_numEdit->hide(); pre_timeEdit->show();
-        pre_numPiece->hide(); pre_time->show();
-
-        // 首选项各控件按当前主题色板上色（背景/文字/悬浮/选中），切主题时
-        // 由 ThemeManager::applyAll 遍历顶层 QDialog 重发，这里负责首次创建。
-        // 注意：内容部件已装入 mFramelessDialog，主题要打在内容根上（对话框
-        // 自身的标题栏/边框由 mWindowTitleBar/FramelessWindowHelper 接管）
-        ThemeManager::instance()->applyDialogTheme(pre_content);
-        // 标题栏与窗口边框按当前主题（自绘，非 DWM）
-        ThemeManager::applyTitleBarTheme(framelessDlg);
-
-        //一键关闭所有按钮的默认回车行为
-        QList<QPushButton*> allButtons = preferencesDialog->findChildren<QPushButton*>();
-        for (QPushButton* btn : allButtons)
-        {
-            btn->setAutoDefault(false);
-            btn->setDefault(false);
         }
+        const auto toggleColors = [=] {
+            const int index = mode->currentIndex();
+            for (int i = 0; i < 3; ++i) {
+                const bool visible = (i == 0) == (index == 0);
+                swatches[i]->setVisible(visible);
+                auto* label = qobject_cast<QLabel*>(colors->labelForField(swatches[i]));
+                label->setVisible(visible);
+                if (i == 1) label->setText(index == 2 ? "左侧" : "上方");
+                if (i == 2) label->setText(index == 2 ? "右侧" : "下方");
+            }
+        };
+        connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),dialog,toggleColors);
 
-        connect(pre_lineedit, &QLineEdit::textChanged, [=]() {this->onFilterTextChanged(pre_lineedit->text(), pre_tree); });
-        connect(pre_waybox, static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [=](int index)
-            {
-                if (index == 0)
-                {
-                    pre_num->hide(); pre_day->show();
-                    pre_numEdit->hide(); pre_timeEdit->show();
-                    pre_numPiece->hide(); pre_time->show();
+        auto* look = addPage("外观","尺寸与主题");
+        auto* size = new QComboBox;
+        size->setObjectName("mxPrefSizeCombo");
+        size->addItems({"特小","小号","标准","大号","特大"});
+        look->addRow("界面尺寸",size);
+        auto* theme = new QComboBox;
+        theme->setObjectName("mxPrefThemeCombo");
+        theme->addItems({"浅色","深色","护眼"});
+        look->addRow("主题",theme);
+
+        auto* all = new QPushButton;
+        auto* page = new QPushButton;
+        auto* ok = new QPushButton("确定");
+        auto* cancel = new QPushButton("取消");
+        auto* apply = new QPushButton("应用");
+        MxPreferences::buttons(all,page,ok,cancel,apply);
+        auto* buttons = new QHBoxLayout;
+        buttons->setSpacing(8);
+        buttons->addWidget(all);
+        buttons->addWidget(page);
+        buttons->addStretch(1);
+        buttons->addWidget(ok);
+        buttons->addWidget(cancel);
+        buttons->addWidget(apply);
+        right->addLayout(buttons);
+
+        MxPreferences::setupNavigation(tree,search,pages,page);
+        const auto reload = [=] {
+            QSettings s(path,QSettings::IniFormat);
+            by->setCurrentIndex(recentflag ? 0 : 1);
+            count->setValue(recentNum);
+            days->setValue(recentDay);
+            setRecentMode();
+            mode->setCurrentIndex(qBound(0,s.value("color/Mode",0).toInt(),2));
+            mode->setProperty("applied",mode->currentIndex());
+            for (int i = 0; i < 3; ++i) {
+                const auto saved = s.value(names[i]);
+                QStringList rgb = saved.toStringList();
+                if (rgb.size() != 3) rgb = saved.toString().split(',');
+                QColor c = defaults[i];
+                if (rgb.size() == 3) {
+                    bool r = false, g = false, b = false;
+                    QColor candidate(rgb[0].toInt(&r),rgb[1].toInt(&g),rgb[2].toInt(&b));
+                    if (r && g && b && candidate.isValid()) c = candidate;
                 }
-                else
-                {
-                    pre_num->show(); pre_day->hide();
-                    pre_numEdit->show(); pre_timeEdit->hide();
-                    pre_numPiece->show(); pre_time->hide();
+                showColor(swatches[i],c);
+                swatches[i]->setProperty("applied",c);
+            }
+            toggleColors();
+            size->setCurrentIndex(UiMetrics::level()-1);
+            theme->setCurrentIndex(int(UiPalette::theme()));
+            search->clear();
+            if (!tree->currentItem()) tree->setCurrentItem(tree->topLevelItem(0)->child(0));
+            MxPreferences::polish(content);
+            ThemeManager::applyTitleBarTheme(dialog);
+        };
+        reload();
+        new MxPreferences::OnShow(dialog,reload);
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(ok,&QPushButton::clicked,dialog,[=] { apply->click(); dialog->accept(); });
+        connect(apply,&QPushButton::clicked,dialog,[=] {
+            QSettings s(path,QSettings::IniFormat);
+            recentflag = by->currentIndex() == 0 ? 1 : 0;
+            recentDay = days->value();
+            recentNum = count->value();
+            recentlyOpenedDialog->setWindowTitle(recentflag ? "最近打开（按时间）" : "最近打开（按数量）");
+            s.setValue("recent/byTime",recentflag != 0);
+            s.setValue("recent/days",recentDay);
+            s.setValue("recent/count",recentNum);
+            bool changed = mode->property("applied").toInt() != mode->currentIndex();
+            for (auto* b : swatches) changed |= b->property("applied") != b->property("rgb");
+            // 切换交互或主题时不覆盖当前模型的背景。
+            if (changed) {
+                const int index = mode->currentIndex();
+                s.setValue("color/Mode",index);
+                mode->setProperty("applied",index);
+                QVector<QVector3D> rgb;
+                for (int i = 0; i < 3; ++i) {
+                    const auto c = swatches[i]->property("rgb").value<QColor>();
+                    rgb << QVector3D(c.red(),c.green(),c.blue());
+                    s.setValue(names[i],swatches[i]->text().remove(' '));
+                    swatches[i]->setProperty("applied",c);
                 }
-            });
-        connect(pre_tree, &QTreeWidget::itemClicked,
-            this, [=](QTreeWidgetItem* item, int col) {
-                qDebug() << "单击了" << item->text(col) << "第" << col << "列";
-                if (item->text(col) == "最近打开") pre_stack->setCurrentIndex(0);
-                if (item->text(col) == "视口")
-                {
-                    auto path = QCoreApplication::applicationDirPath() + "/../Setting" + "/Settings.ini";
-                    QSettings Settings(path, QSettings::IniFormat);
-                    Settings.beginGroup("color");
-                    auto map = Settings.childKeys();
-                    QStringList keys;
-                    QStringList values;
-                    for (const QString& k : Settings.childKeys()) {
-                        keys.push_back(k); // 时间戳升序 → 倒序
-                        values.push_back(Settings.value(k).toString());
-                        if (k == "PureColor")
-                            pre_colorBtn->setText(Settings.value(k).toString());
-                        else if (k == "GradientT_L")
-                            pre_upLeftBtn->setText(Settings.value(k).toString());
-                        else if (k == "GradientB_R")
-                            pre_downRightBtn->setText(Settings.value(k).toString());
+                auto* vm = getCVM;
+                if (vm && vm->getPreRenderWidget()) {
+                    auto* widget = vm->getPreRenderWidget();
+                    if (auto bg = widget->getBackGroundRender()) {
+                        bg->setBackGroundMode(index == 0 ? BackGroundMode::PureColor :
+                            index == 1 ? BackGroundMode::GradientT_B : BackGroundMode::GradientL_R);
+                        if (index == 0) bg->setPureColor(rgb[0]);
+                        else bg->setGradientColor(rgb[1],rgb[2]);
+                        widget->updatePaint();
                     }
-
-                    Settings.endGroup();
-                    pre_stack->setCurrentIndex(1);
-
-                }
-                if (item->text(col) == "尺寸与主题")
-                {
-                    // 打开时回显当前生效的档位/主题，避免显示未应用的旧选择
-                    pre_sizeBox->setCurrentIndex(UiMetrics::level() - 1);
-                    pre_themeBox->setCurrentIndex(static_cast<int>(UiPalette::theme()));
-                    pre_stack->setCurrentIndex(2);
-                }
-            });
-        connect(pre_btn1, &QPushButton::clicked, [=]() {pre_tree->expandAll(); });
-        connect(pre_btn2, &QPushButton::clicked, [=]() {pre_tree->collapseAll(); });
-
-        pre_downRight->hide(); pre_downRightBtn->hide(); pre_downRightRefresh->hide();
-        pre_upLeft->hide(); pre_upLeftBtn->hide(); pre_upLeftRefresh->hide();
-        connect(pre_modebox, static_cast<void(QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [=](int index) {
-            if (pre_modebox->currentIndex() == 0)//单一颜色
-            {
-                pre_color->show(); pre_colorBtn->show(); pre_colorRefresh->show();
-                pre_downRight->hide(); pre_downRightBtn->hide(); pre_downRightRefresh->hide();
-                pre_upLeft->hide(); pre_upLeftBtn->hide(); pre_upLeftRefresh->hide();
-            }
-            else
-            {
-                pre_color->hide(); pre_colorBtn->hide(); pre_colorRefresh->hide();
-                pre_downRight->show(); pre_downRightBtn->show(); pre_downRightRefresh->show();
-                pre_upLeft->show(); pre_upLeftBtn->show(); pre_upLeftRefresh->show();
-            }
-            });
-        connect(pre_colorBtn, &QPushButton::clicked, [=]() {
-            QColor _color = QColorDialog::getColor(QColor(curColor0.x(), curColor0.y(), curColor0.z()), nullptr, "获取颜色");
-            if (_color.isValid())
-            {
-                pre_colorBtn->setText(MxFunctions::mNumberToString(_color.red()) + "," + MxFunctions::mNumberToString(_color.green()) + "," + MxFunctions::mNumberToString(_color.blue()));
-                curColor0 = QVector3D(_color.red(), _color.green(), _color.blue());
-            }
-            });
-        connect(pre_upLeftBtn, &QPushButton::clicked, [=]() {
-            QColor _color = QColorDialog::getColor(QColor(curColor1.x(), curColor1.y(), curColor1.z()), nullptr, "获取颜色");
-            if (_color.isValid())
-            {
-                pre_upLeftBtn->setText(MxFunctions::mNumberToString(_color.red()) + "," + MxFunctions::mNumberToString(_color.green()) + "," + MxFunctions::mNumberToString(_color.blue()));
-                curColor1 = QVector3D(_color.red(), _color.green(), _color.blue());
-            }
-            });
-        connect(pre_downRightBtn, &QPushButton::clicked, [=]() {
-            QColor _color = QColorDialog::getColor(QColor(curColor2.x(), curColor2.y(), curColor2.z()), nullptr, "获取颜色");
-            if (_color.isValid())
-            {
-                pre_downRightBtn->setText(MxFunctions::mNumberToString(_color.red()) + "," + MxFunctions::mNumberToString(_color.green()) + "," + MxFunctions::mNumberToString(_color.blue()));
-                curColor2 = QVector3D(_color.red(), _color.green(), _color.blue());
-            }
-            });
-        connect(btn_sure, &QPushButton::clicked, [=]() {
-            btn_apply->click();
-            preferencesDialog->close();
-            });
-        connect(btn_apply, &QPushButton::clicked, [=]() {
-            int page = pre_stack->currentIndex();
-            if (page == 0)//最近打开
-            {
-                if (pre_waybox->currentIndex() == 0)
-                {
-                    recentlyOpenedDialog->setWindowTitle("最近打开(根据时间) - [预览]");
-                    recentDay = pre_timeEdit->text().toInt();
-                    recentflag = 1;
-                }
-                else
-                {
-                    recentlyOpenedDialog->setWindowTitle("最近打开(根据数量) - [预览]");
-                    recentNum = pre_numEdit->text().toInt();
-                    recentflag = 0;
                 }
             }
-            else if (page == 1)//视口
-            {
-                auto colorRender = getCVM->getPreRenderWidget()->getBackGroundRender();
-                int index = pre_modebox->currentIndex();
-                if (index == 0)
-                {
-                    colorRender->setBackGroundMode(BackGroundMode::PureColor);
-                    colorRender->setPureColor(curColor0);
-                }
-                else if (index == 1)
-                {
-                    colorRender->setBackGroundMode(BackGroundMode::GradientT_B);
-                    colorRender->setGradientColor(curColor1, curColor2);
-                }
-                else if (index == 2)
-                {
-                    colorRender->setBackGroundMode(BackGroundMode::GradientL_R);
-                    colorRender->setGradientColor(curColor1, curColor2);
-                }
-
-                //加入最近打开
-                auto path = QCoreApplication::applicationDirPath() + "/../Setting" + "/Settings.ini";
-                QSettings Settings(path, QSettings::IniFormat);
-                // 添加一条“最近打开”
-                QString value1 = MxFunctions::mNumberToString(curColor0.x()) + "," + MxFunctions::mNumberToString(curColor0.y()) + "," + MxFunctions::mNumberToString(curColor0.z());
-                QString key1 = QString("color/%1").arg("PureColor");
-                Settings.setValue(key1, value1);
-                QString value2 = MxFunctions::mNumberToString(curColor1.x()) + "," + MxFunctions::mNumberToString(curColor1.y()) + "," + MxFunctions::mNumberToString(curColor1.z());
-                QString key2 = QString("color/%1").arg("GradientT_L");
-                Settings.setValue(key2, value2);
-                QString value3 = MxFunctions::mNumberToString(curColor2.x()) + "," + MxFunctions::mNumberToString(curColor2.y()) + "," + MxFunctions::mNumberToString(curColor2.z());
-                QString key3 = QString("color/%1").arg("GradientB_R");
-                Settings.setValue(key3, value3);
-                getCVM->getPreRenderWidget()->activateWindow();
-                preferencesDialog->activateWindow();
+            if (size->currentIndex()+1 != UiMetrics::level() || theme->currentIndex() != int(UiPalette::theme())) {
+                ThemeManager::instance()->applyAppearance(size->currentIndex()+1,theme->currentIndex(),this);
+                MxPreferences::polish(content);
+                ThemeManager::applyTitleBarTheme(dialog);
             }
-            else if (page == 2)//尺寸与主题
-            {
-                // 档位+主题合并为一轮全量下发（分别 applyLevel/applyTheme 会重发两遍）
-                ThemeManager::instance()->applyAppearance(
-                    pre_sizeBox->currentData().toInt(), pre_themeBox->currentData().toInt(), this);
+        });
+        const auto reset = [=](int index) {
+            if (index == 0 || index < 0) {
+                by->setCurrentIndex(1);
+                days->setValue(30);
+                count->setValue(30);
             }
-            });
-        //置为默认
-        connect(btn_default, &QPushButton::clicked, [=]() {
-            int page = pre_stack->currentIndex();
-            if (page == 0)//最近打开
-            {
-                pre_waybox->setCurrentIndex(0);
-                pre_timeEdit->setText("30");
+            if (index == 1 || index < 0) {
+                mode->setCurrentIndex(0);
+                for (int i = 0; i < 3; ++i) showColor(swatches[i],defaults[i]);
             }
-            else if (page == 1)
-            {
-                pre_modebox->setCurrentIndex(0);
-                pre_colorRefresh->click();
+            if (index == 2 || index < 0) {
+                size->setCurrentIndex(2);
+                theme->setCurrentIndex(0);
             }
-            else if (page == 2)//尺寸与主题：标准档 + 浅色主题
-            {
-                pre_sizeBox->setCurrentIndex(2);
-                pre_themeBox->setCurrentIndex(0);
-            }
-            });
-        //全部置为默认
-        connect(pre_btn, &QPushButton::clicked, [=]() {
-            //pre_waybox->setCurrentIndex(0);
-            pre_timeEdit->setText("30");
-            pre_numEdit->setText("10");
-            //pre_modebox->setCurrentIndex(0);
-            pre_colorRefresh->click();
-            pre_downRightRefresh->click();
-            pre_upLeftRefresh->click();
-            //尺寸与主题：标准档 + 浅色主题（与"置为默认"单页分支一致）
-            pre_sizeBox->setCurrentIndex(2);
-            pre_themeBox->setCurrentIndex(0);
-            });
-
+        };
+        connect(page,&QPushButton::clicked,dialog,[=] { reset(pages->currentIndex()); });
+        connect(all,&QPushButton::clicked,dialog,[=] { reset(-1); });
     }
     void mMenuWidget::initAbout()
     {

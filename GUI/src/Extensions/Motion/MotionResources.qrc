@@ -17,6 +17,9 @@
         <file alias="Icon/Motion/bodyBatch.png">resource/Icon/Motion/bodyBatch.png</file>
         <file alias="Icon/Motion/bush.png">resource/Icon/Motion/bush.png</file>
         <file alias="Icon/Motion/concurrent.png">resource/Icon/Motion/concurrent.png</file>
+        <file alias="Icon/Motion/cable_limit.svg">resource/Icon/Motion/cable_limit.svg</file>
+        <file alias="Icon/Motion/cable_drag.svg">resource/Icon/Motion/cable_drag.svg</file>
+        <file alias="Icon/Motion/cable_optimize.svg">resource/Icon/Motion/cable_optimize.svg</file>
         <file alias="Icon/Motion/conn_beam.svg">resource/Icon/Motion/conn_beam.svg</file>
         <file alias="Icon/Motion/conn_bearing.svg">resource/Icon/Motion/conn_bearing.svg</file>
         <file alias="Icon/Motion/conn_bushing.svg">resource/Icon/Motion/conn_bushing.svg</file>
@@ -25,9 +28,13 @@
         <file alias="Icon/Motion/conn_spring_point.svg">resource/Icon/Motion/conn_spring_point.svg</file>
         <file alias="Icon/Motion/conn_spring_torsion.svg">resource/Icon/Motion/conn_spring_torsion.svg</file>
         <file alias="Icon/Motion/conn_tension_cable.svg">resource/Icon/Motion/conn_tension_cable.svg</file>
+        <file alias="Icon/Motion/conn_flexible_cable.svg">resource/Icon/Motion/conn_flexible_cable.svg</file>
+        <file alias="Icon/Motion/conn_pulley_cable.svg">resource/Icon/Motion/conn_pulley_cable.svg</file>
         <file alias="Icon/Motion/contact.png">resource/Icon/Motion/contact.png</file>
         <file alias="Icon/Motion/load_contact.svg">resource/Icon/Motion/load_contact.svg</file>
         <file alias="Icon/Motion/load_contact_batch.svg">resource/Icon/Motion/load_contact_batch.svg</file>
+        <file alias="Icon/Motion/load_aero.svg">resource/Icon/Motion/load_aero.svg</file>
+        <file alias="Icon/Motion/load_pressure.svg">resource/Icon/Motion/load_pressure.svg</file>
         <file alias="Icon/Motion/load_custom.svg">resource/Icon/Motion/load_custom.svg</file>
         <file alias="Icon/Motion/load_electromagnetic.svg">resource/Icon/Motion/load_electromagnetic.svg</file>
         <file alias="Icon/Motion/load_field.svg">resource/Icon/Motion/load_field.svg</file>

@@ -337,6 +337,8 @@ namespace MechIOFile
         case SensorType::JointReaction:     return "JointReaction";
         case SensorType::DriveActuation:    return "DriveActuation";
         case SensorType::Distance:          return "Distance";
+        case SensorType::Expression: return "Expression";
+        case SensorType::Output: return "Output";
         case SensorType::Angle:             return "Angle";
         default:                            return "Unknown";
         }
@@ -1228,6 +1230,7 @@ namespace MechIOFile
         obj["inputType"] = (typeInt == 1) ? "Linear"
             : (typeInt == 2) ? "Quadratic"
             : (typeInt == 3) ? "Cubic"
+            : (typeInt == 5) ? "Expression"
             : (typeInt == 4) ? "CustomCurve"
             : "Constant";
         obj["timeStart"] = input->getTimeStart();

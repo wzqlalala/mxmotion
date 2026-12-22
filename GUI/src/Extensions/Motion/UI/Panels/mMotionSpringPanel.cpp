@@ -1,3 +1,4 @@
+#include "MotionMeasurementPanels.h"
 
 #pragma execution_character_set("utf-8")
 
@@ -118,22 +119,22 @@ namespace MechMainWindow
         FoldSection* foldSpring = new FoldSection("弹簧参数", this);
 
         m_spbStiffness = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::NonNegative);
-        m_spbStiffness->setUnit(QStringLiteral("N/mm"));
+        MxMotionExt::setMotionQuantityUnit(m_spbStiffness, QStringLiteral("N/mm"));
         m_lblStiffness = new PanelLabel("刚度:");
         foldSpring->addRow(m_lblStiffness, m_spbStiffness);
 
         m_spbFreeValue = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-        m_spbFreeValue->setUnit(QStringLiteral("mm"));
+        MxMotionExt::setMotionQuantityUnit(m_spbFreeValue, QStringLiteral("mm"));
         m_lblFreeValue = new PanelLabel("自由长度:");
         foldSpring->addRow(m_lblFreeValue, m_spbFreeValue);
 
         m_spbInstallValue = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-        m_spbInstallValue->setUnit(QStringLiteral("mm"));
+        MxMotionExt::setMotionQuantityUnit(m_spbInstallValue, QStringLiteral("mm"));
         m_lblInstallValue = new PanelLabel("安装长度:");
         foldSpring->addRow(m_lblInstallValue, m_spbInstallValue);
 
         m_spbPreload = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-        m_spbPreload->setUnit(QStringLiteral("N"));
+        MxMotionExt::setMotionQuantityUnit(m_spbPreload, QStringLiteral("N"));
         m_lblPreload = new PanelLabel("预紧力:");
         foldSpring->addRow(m_lblPreload, m_spbPreload);
 
@@ -149,7 +150,7 @@ namespace MechMainWindow
         foldDamping->addRow(m_chkEnableDamping);
 
         m_spbDamping = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::NonNegative);
-        m_spbDamping->setUnit(QStringLiteral("N·s/mm"));
+        MxMotionExt::setMotionQuantityUnit(m_spbDamping, QStringLiteral("N·s/mm"));
         m_lblDamping = new PanelLabel("阻尼系数:");
         foldDamping->addRow(m_lblDamping, m_spbDamping);
 
@@ -214,6 +215,7 @@ namespace MechMainWindow
 
         m_chkUseForceFunction = new QCheckBox("使用力函数");
         m_forceFuncBuilder = new mMotionExprBuilderWidget(this);
+        m_forceFuncBuilder->setProperty("mxSpringFormula",true);
         m_forceFuncBuilder->setUnit(QStringLiteral("N"), QStringLiteral("t, x, v"));
         m_forceFuncBuilder->setEnabled(false);
         foldAdvanced->addRow(m_chkUseForceFunction);
@@ -221,6 +223,7 @@ namespace MechMainWindow
 
         m_chkUseDampingFunction = new QCheckBox("使用阻尼函数");
         m_dampFuncBuilder = new mMotionExprBuilderWidget(this);
+        m_dampFuncBuilder->setProperty("mxSpringFormula",true);
         m_dampFuncBuilder->setUnit(QStringLiteral("N"), QStringLiteral("t, x, v"));
         m_dampFuncBuilder->setEnabled(false);
         foldAdvanced->addRow(m_chkUseDampingFunction);
@@ -577,11 +580,11 @@ namespace MechMainWindow
             m_lblInstallValue->setText(torsion ? QStringLiteral("安装角度:") : QStringLiteral("安装长度:"));
             m_lblPreload->setText(torsion ? QStringLiteral("预紧力矩:") : QStringLiteral("预紧力:"));
             m_lblDamping->setText(QStringLiteral("阻尼系数:"));
-            m_spbStiffness->setUnit(torsion ? QStringLiteral("N·mm/°") : QStringLiteral("N/mm"));
-            m_spbFreeValue->setUnit(torsion ? QStringLiteral("°") : QStringLiteral("mm"));
-            m_spbInstallValue->setUnit(torsion ? QStringLiteral("°") : QStringLiteral("mm"));
-            m_spbPreload->setUnit(torsion ? QStringLiteral("N·mm") : QStringLiteral("N"));
-            m_spbDamping->setUnit(torsion ? QStringLiteral("N·mm·s/°") : QStringLiteral("N·s/mm"));
+            MxMotionExt::setMotionQuantityUnit(m_spbStiffness, torsion ? QStringLiteral("N·mm/°") : QStringLiteral("N/mm"));
+            MxMotionExt::setMotionQuantityUnit(m_spbFreeValue, torsion ? QStringLiteral("°") : QStringLiteral("mm"));
+            MxMotionExt::setMotionQuantityUnit(m_spbInstallValue, torsion ? QStringLiteral("°") : QStringLiteral("mm"));
+            MxMotionExt::setMotionQuantityUnit(m_spbPreload, torsion ? QStringLiteral("N·mm") : QStringLiteral("N"));
+            MxMotionExt::setMotionQuantityUnit(m_spbDamping, torsion ? QStringLiteral("N·mm·s/°") : QStringLiteral("N·s/mm"));
             const QString springOutUnit = torsion ? QStringLiteral("N·mm") : QStringLiteral("N");
             if (m_forceFuncBuilder)
                 m_forceFuncBuilder->setUnit(springOutUnit, QStringLiteral("t, x, v"));

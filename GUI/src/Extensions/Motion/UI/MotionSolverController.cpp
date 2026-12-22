@@ -26,6 +26,7 @@
 
 namespace MxMotionExt
 {
+    QWidget* trialLiveTable(const MotionOcc::NativeMotionInput&,QWidget*,MotionOcc::SolverCallbacks&);
     namespace
     {
         class NativeSolveThread final : public QThread
@@ -43,13 +44,13 @@ namespace MxMotionExt
 
             MotionOcc::NativeMotionInput input;
             MotionOcc::RigidResult result;
+            MotionOcc::SolverCallbacks cb;
             MotionOcc::SolveStatus status = MotionOcc::SolveStatus::Failed;
             QString error;
 
         protected:
             void run() override
             {
-                MotionOcc::SolverCallbacks cb;
                 cb.stopRequested = [this]() { return m_cancel.load(std::memory_order_relaxed); };
                 cb.progress = [this](double fraction) {
                     const int pct = std::clamp(static_cast<int>(fraction * 100.0), 0, 100);
@@ -93,7 +94,7 @@ namespace MxMotionExt
 
         ModelData::mModelData* model = getCVM->getModelData();
         auto& rec = mxMotionRecord(model);
-        if (scenarioId <= 0) {
+        if (scenarioId < 0) {
             const auto ids = rec.scenarios.getAllIDs();
             if (ids.empty()) {
                 // 若用户尚未创建求解方案，自动创建一个默认 1.0s 动力学方案以便一键求解
@@ -107,7 +108,7 @@ namespace MxMotionExt
                 emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(true, scenarioId);
             } else {
                 const int activeScenId = MotionPanelHub::instance()->defaultScenarioId();
-                scenarioId = (activeScenId > 0 && rec.scenarios.getData(activeScenId)) ? activeScenId : *ids.begin();
+                scenarioId = (activeScenId >= 0 && rec.scenarios.getData(activeScenId)) ? activeScenId : *ids.begin();
             }
         }
 
@@ -185,6 +186,16 @@ namespace MxMotionExt
 
         const int modelId = model->getModelDataID();
         auto* worker = new NativeSolveThread(std::move(prepared), m_cancelRequested, m_progress, this);
+        if (progressDlg) {
+            if (auto* readings=trialLiveTable(worker->input,progressDlg,worker->cb)) {
+                auto* pane=m_progressBar->parentWidget();
+                if(auto* v=qobject_cast<QVBoxLayout*>(pane->layout())) v->insertWidget(2,readings);
+                progressDlg->resize(560,370);
+                if(worker->input.document.root["measurementView"].toObject()["viewportLabels"].toBool() && hostWin &&
+                    hostWin->width()>1250 && hostWin->height()>650)
+                    progressDlg->move(hostWin->mapToGlobal(QPoint(hostWin->width()-585,194)));
+            }
+        }
         m_workerThread = worker;
 
         auto* pollTimer = new QTimer(this);
@@ -226,7 +237,8 @@ namespace MxMotionExt
             if (!targetModel && getCVM && getCVM->getModelData() && getCVM->getModelData()->getModelDataID() == modelId)
                 targetModel = getCVM->getModelData();
 
-            if (ok && targetModel) {
+            const bool retained = !worker->result.frames.empty();
+            if (retained && targetModel) {
                 auto& targetRec = mxMotionRecord(targetModel);
                 for (const auto& d : worker->result.diagnostics)
                     logOutput(QStringLiteral("  [求解诊断] %1").arg(d), false);
@@ -235,9 +247,9 @@ namespace MxMotionExt
                 if (!unavailable.isEmpty()) {
                     logOutput(QStringLiteral("提示：部分结果通道不可用：%1").arg(unavailable.join(QStringLiteral(", "))), false);
                 }
-                if (worker->result.termination == MotionOcc::ResultTermination::NumericalTermination) {
+                if (!worker->result.complete()) {
                     const double lastT = worker->result.frames.empty() ? 0.0 : worker->result.frames.back().seconds;
-                    logOutput(QStringLiteral("求解部分完成（数值终止）：已保留截至 t=%1 s 的 %2 帧有效结果，可回放动画与曲线排查原因。")
+                    logOutput((MotionOcc::terminationText(worker->result.termination)+QStringLiteral("，已保留截至 t=%1 s 的 %2 帧有效结果。"))
                                   .arg(lastT, 0, 'g', 8)
                                   .arg(worker->result.frames.size()), true);
                 } else {
@@ -251,21 +263,21 @@ namespace MxMotionExt
             }
 
             emit MotionWorkbenchSignals::instance()->createUpdateMotionScenarioSig(false, scenarioId);
-            emit MotionWorkbenchSignals::instance()->solveFinishedSig(scenarioId, ok);
+            emit MotionWorkbenchSignals::instance()->solveFinishedSig(scenarioId, retained);
             emit MotionWorkbenchSignals::instance()->mpcommSolverStatusChanged(
-                ok ? QStringLiteral("finished") : QStringLiteral("failed"), {});
+                retained ? (worker->result.complete()?QStringLiteral("finished"):QStringLiteral("partial")) : QStringLiteral("failed"), {});
 
             if (!fromMpcomm) {
-                if (ok) {
-                    if (worker->result.termination == MotionOcc::ResultTermination::NumericalTermination) {
+                if (retained) {
+                    if (!worker->result.complete()) {
                         const double lastT = worker->result.frames.empty() ? 0.0 : worker->result.frames.back().seconds;
                         const QString lastDiag = worker->result.diagnostics.isEmpty()
                             ? QStringLiteral("请在信息输出窗口查看详细诊断。")
                             : worker->result.diagnostics.last();
                         MechMainWindow::mFramelessMessageBox::warning(
                             hostWin,
-                            QStringLiteral("求解部分完成（数值终止）"),
-                            QStringLiteral("求解在 t=%1 s 附近遇到模型数值困难已提前停止，已保留前 %2 帧有效结果供动画回放与曲线排查。\n\n%3")
+                            MotionOcc::terminationText(worker->result.termination),
+                            QStringLiteral("已保留截至 %1 s 的 %2 帧有效结果。可在求解记录中查看事件及中止对象。\n\n%3")
                                 .arg(lastT, 0, 'g', 8)
                                 .arg(worker->result.frames.size())
                                 .arg(lastDiag));

@@ -230,7 +230,7 @@ double evaluatePidFeedback(const NativePidRuntime& rt, NativeMotionSystem& syste
             else
                 value = std::hypot(sample[0], std::hypot(sample[1], sample[2]));
         }
-        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.hasAngle) {
+        if (rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.sensor.value("variable")!="SwingAngle" && rt.hasAngle) {
             value += 360.0 * std::floor((rt.unwrappedAngle - value) / 360.0 + 0.5);
         }
     } else if (const auto rotMotor = std::dynamic_pointer_cast<motion::MotionLinkMotorRotation>(rt.motor)) {
@@ -1287,7 +1287,7 @@ void recordQuasiStaticPidStep(NativeMotionSystem& system, double timeSec)
     for (auto& rt : system.controllers) {
         const auto target = evaluatePidTarget(rt, timeSec);
         const double fb = evaluatePidFeedback(rt, system);
-        if (!rt.sensor.isEmpty() && rt.sensor.value("sensorType").toString() == QLatin1String("Angle")) {
+        if (!rt.sensor.isEmpty() && rt.sensor.value("sensorType").toString() == QLatin1String("Angle") && rt.sensor.value("variable")!="SwingAngle") {
             rt.unwrappedAngle = fb / std::max(1e-9, rt.definition.value("feedbackSign").toDouble(1.0));
             rt.hasAngle = true;
         }
@@ -1386,21 +1386,9 @@ NativeQuasiStaticReport solveQuasiStaticNativeMotion(NativeMotionSystem& system,
             lock->SetStiffLimits(true);
     }
 
-    // Ensure initial_acceleration_status is marked READY so RecordStepResults()
-    // never triggers a dynamic acceleration solve overwriting quasi-static reactions.
-    {
-        motion::MotionState savedX(system.GetNcoords_x(), &system);
-        motion::MotionStateDelta savedV(system.GetNcoords_v(), &system);
-        savedX.setZero(system.GetNcoords_x(), &system);
-        savedV.setZero(system.GetNcoords_v(), &system);
-        double t0 = 0.0;
-        system.StateGather(savedX, savedV, t0);
-        try {
-            system.InitializeInitialAcceleration();
-        } catch (...) {
-        }
-        system.StateScatter(savedX, savedV, 0.0, true);
-    }
+    // 准静态各步以平衡反力和零加速度记录。禁止记录器重新求动力学初加速度，
+    // 否则非零斜率的位置指令会与平衡态的零速度发生冲突。
+    system.markAccelerationReadyForRecord();
 
     for (auto& rt : system.controllers) {
         rt.history.clear();
@@ -1481,6 +1469,7 @@ NativeQuasiStaticReport solveQuasiStaticNativeMotion(NativeMotionSystem& system,
             system.StateScatter(convX, convV, t, true);
             system.StateScatterReactions(prevMultipliers);
             system.StateScatterAcceleration(zeroAcc);
+            system.markAccelerationReadyForRecord();
         }
 
         recordQuasiStaticPidStep(system, t);

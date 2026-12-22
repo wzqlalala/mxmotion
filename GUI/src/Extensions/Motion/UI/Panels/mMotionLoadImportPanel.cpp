@@ -1,6 +1,7 @@
 
 #include "mMotionLoadImportPanel.h"
 #include "MotionModelStore.h"
+#include "NativeMotionLoadExport.h"
 #include "MotionUiHelpers.h"
 #include "MotionWorkbenchSignals.h"
 #include "mGeneralPickUp.h"
@@ -58,14 +59,19 @@ namespace MechMainWindow
     mMotionLoadImportPanel::mMotionLoadImportPanel(QWidget* parent)
         : mPanelBase(parent)
     {
-        setTitle(QStringLiteral("多体载荷导入"));
+        setTitle(QStringLiteral("导入结构工况"));
         QVBoxLayout* mainLayout = new QVBoxLayout(this);
 
         // ========== 文件 ==========
         FoldSection* fileSection = new FoldSection(QStringLiteral("工况文件"), this);
         m_editPath = new QLineEdit();
-        m_editPath->setPlaceholderText(QStringLiteral("MxMotion 特征工况 JSON"));
+        m_editPath->setReadOnly(true);
+        connect(m_editPath, &QLineEdit::textChanged, m_editPath, &QWidget::setToolTip);
+        m_editPath->setObjectName("mxLoadReceiveFile");
+        m_editPath->setPlaceholderText(QStringLiteral("构件静力工况 JSON"));
         m_btnBrowse = new QPushButton(QStringLiteral("浏览…"));
+        m_btnBrowse->setObjectName("mxLoadReceiveBrowse");
+        m_btnBrowse->setToolTip(QStringLiteral("选择从“载荷与工况导出”保存的构件静力工况 JSON 文件。"));
         MxMotionExt::styleMotionSecondaryButton(m_btnBrowse);
         fileSection->addRow(new PanelLabel(QStringLiteral("文件:")), m_editPath, m_btnBrowse);
         mainLayout->addWidget(fileSection);
@@ -73,15 +79,20 @@ namespace MechMainWindow
         // ========== 目标体 ==========
         FoldSection* bodySection = new FoldSection(QStringLiteral("载荷目标"), this);
         m_comboBody = new QComboBox();
+        m_comboBody->setObjectName("mxLoadReceiveTarget");
+        m_comboBody->setToolTip(QStringLiteral("采用文件中指定的分析体。请在相同初始位置和姿态的结构网格上选择承载面。"));
+        MxMotionExt::makeComboCompactShrinkable(m_comboBody);
         bodySection->addRow(new PanelLabel(QStringLiteral("目标运动体:")), m_comboBody);
         mainLayout->addWidget(bodySection);
 
         // ========== 运动副 + 几何面绑定 ==========
-        m_jointSection = new FoldSection(QStringLiteral("运动副 → 几何面"), this);
+        m_jointSection = new FoldSection(QStringLiteral("运动副与承载面"), this);
         mainLayout->addWidget(m_jointSection);
 
         // ========== 生成 ==========
         m_btnGenerate = new QPushButton(QStringLiteral("生成静力工况"));
+        m_btnGenerate->setObjectName("mxLoadReceiveGenerate");
+        m_btnGenerate->setEnabled(false);
         MxMotionExt::styleMotionPrimaryButton(m_btnGenerate);
         mainLayout->addWidget(m_btnGenerate);
         mainLayout->addStretch();
@@ -134,8 +145,13 @@ namespace MechMainWindow
 
     void mMotionLoadImportPanel::openWithFile(const QString& path)
     {
-        if (!path.isEmpty()) {
-            m_editPath->setText(path);
+        m_editPath->setText(path);
+        if (path.isEmpty()) {
+            QString unused;
+            parseJson(path,unused);
+            return;
+        }
+        {
             QString err;
             if (!parseJson(path, err)) {
                 mGlobalSignals::getInstance()->outputMessageSig(1,
@@ -152,8 +168,8 @@ namespace MechMainWindow
     void mMotionLoadImportPanel::onBrowse()
     {
         const QString path = QFileDialog::getOpenFileName(
-            this, QStringLiteral("选择多体工况 JSON"), m_editPath->text(),
-            QStringLiteral("LoadCase JSON(*.json)"));
+            this, QStringLiteral("选择构件静力工况"), m_editPath->text(),
+            QStringLiteral("构件静力工况 (*.json)"));
         if (path.isEmpty())
             return;
         m_editPath->setText(path);
@@ -175,6 +191,11 @@ namespace MechMainWindow
         m_bodies.clear(); m_joints.clear(); m_cases.clear();
         m_analysisBodyId = -1; m_analysisBodyName.clear();
         m_filePath.clear();
+        // 切换文件先移除旧选择，解析失败时不能以旧承载面生成新工况。
+        m_btnGenerate->setEnabled(false);
+        refreshBodyCombo();
+        m_editPath->setToolTip(path);
+        if (path.isEmpty()) return false;
 #ifdef MX_MOTION_OCC_COMPAT
         m_loadCaseJson={};
 #endif
@@ -195,6 +216,12 @@ namespace MechMainWindow
             error = QStringLiteral("不是多体工况文件（format 不是 MxMotionLoadCases）。");
             return false;
         }
+
+        if (!root["info"].toObject().contains("unitSystem")) {
+            error=QStringLiteral("工况缺少单位或受力端信息，请在多体计算结果中重新导出构件静力工况。");
+            return false;
+        }
+        if (!MotionOcc::normalizeNativeCaseDocument(root,error)) return false;
 
         // info.source
         const QJsonObject src = root.value("info").toObject().value("source").toObject();
@@ -259,6 +286,7 @@ namespace MechMainWindow
             return false;
         }
         m_filePath = path;
+        m_btnGenerate->setEnabled(true);
 #ifdef MX_MOTION_OCC_COMPAT
         m_loadCaseJson=root;
 #endif
@@ -282,7 +310,7 @@ namespace MechMainWindow
     {
         m_comboBody->blockSignals(true);
         m_comboBody->clear();
-        int selectIdx = 0;
+        int selectIdx = -1;
         for (int i = 0; i < m_bodies.size(); ++i) {
             const auto& b = m_bodies[i];
             QString label = b.name + (b.isFixed ? QStringLiteral("（机架）") : QString());
@@ -318,7 +346,7 @@ namespace MechMainWindow
         }
         m_jointRows.clear();
 
-        const int bodyId = m_comboBody->currentData().toInt();
+        const int bodyId = m_comboBody->currentIndex()<0?-1:m_comboBody->currentData().toInt();
         if (bodyId < 0) { m_jointSection->refreshLayout(); return; }
 
         for (const auto& j : m_joints) {
@@ -326,12 +354,13 @@ namespace MechMainWindow
                 continue;
             JointRow row;
             row.jointId = j.id;
-            row.chk = new QCheckBox(j.type.isEmpty() ? j.name : QStringLiteral("%1（%2）").arg(j.name, j.type));
+            row.chk = new QCheckBox(j.name.isEmpty() ? QStringLiteral("运动副 %1").arg(j.id) : j.name);
+            row.chk->setToolTip(QStringLiteral("%1（编号 %2）\n勾选后须拾取至少一个有网格的几何面。").arg(row.chk->text()).arg(j.id));
             row.chk->setChecked(true);
 
             row.facePick = mGeneralPickUp::createMorePickWidget(CBRed);
             row.facePick->setDefultTip(QStringLiteral("几何面"));
-            row.facePick->setAllowedTypes(&pickGeoPointEdgeFaceSolidNodePart);
+            row.facePick->setAllowedTypes([]{ return QSet<PickDataType>{PickDataType::GeoFace}; });
 
             m_jointSection->addRow(row.chk, row.facePick->widget());
             m_jointRows.push_back(row);
@@ -370,7 +399,7 @@ namespace MechMainWindow
             return false;
         }
 
-        // 收集选中副 + 几何面（一个副可选多个面，压力会铺到所有选中面上）
+        // 收集每个勾选运动副的承载面，生成时按全局节点号去重。
         QMap<int, QVector<int>> faceBindings;
         for (const auto& row : m_jointRows) {
             if (!row.chk->isChecked()) continue;

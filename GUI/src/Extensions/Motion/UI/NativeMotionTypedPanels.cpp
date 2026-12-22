@@ -1,3 +1,4 @@
+#include "NativeMeasurementSignals.h"
 #include "NativeMotionTypedPanels.h"
 #include "UiPalette.h"
 
@@ -196,6 +197,16 @@ void setProblem(QLabel* text, const QString& issue)
 
 } // namespace
 
+QString nativeControllerFeedbackUnit(const QJsonObject& row,const NativeMotionDocument& doc)
+{
+    return controllerFeedbackUnit(row,doc);
+}
+
+QString nativeControllerOutputUnit(const QJsonObject& row,const NativeMotionDocument& doc)
+{
+    return controllerOutputUnit(row,doc);
+}
+
 void fitNativeFormToWidth(QWidget* panel)
 {
     if (panel && panel->layout()) new NativeFormWidthFitter(panel);
@@ -206,23 +217,36 @@ QStringList nativeSensorVariables(const QString& type)
     if (type == "BodyDisplacement") return {"Position", "Rotation"};
     if (type == "BodyVelocity") return {"Velocity", "AngularVelocity"};
     if (type == "BodyAcceleration") return {"Acceleration", "AngularAcceleration"};
-    if (type == "JointReaction") return {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque"};
+    if (type == "JointReaction") return {"ReactionForce", "ReactionTorque", "JointReactionForce", "JointReactionTorque", "JointCoordinate", "JointRate", "FrictionForceZ", "FrictionTorqueZ", "RadialLoad", "SwingAngle"};
     if (type == "DriveActuation") return {"ActuationForce", "ActuationTorque", "ImposedValue", "ImposedSpeed", "ImposedAcc", "ReactionForce", "ReactionTorque"};
-    if (type == "Distance") return {"Distance", "RelVelocity", "RelAcceleration"};
-    if (type == "Angle") return {"Angle"};
+    if (type == "Distance") return {"Distance", "RelVelocity", "RelAcceleration", "DeltaPosition", "DeltaVelocity", "DeltaAcceleration", "SignedPlaneDistance", "SurfaceDistance", "PointEdgeDistance", "EdgeEdgeDistance", "EdgeFaceDistance", "FaceFaceDistance"};
+    if (type == "Angle") return {"Angle", "SwingAngle"};
     return {};
 }
 
 QString nativeSensorQuantityUnit(const QJsonObject& sensor, const NativeMotionDocument& document)
 {
     const auto type = sensor.value("sensorType").toString(), variable = sensor.value("variable").toString();
-    if (type == "Angle" || variable == "Rotation") return QStringLiteral("°");
+    if(type=="Expression") return sensor.value("outputUnit").toString("1");
+    if(type=="Output") {
+        for(const auto& f:nativeSignalVariables(document))
+            if(f.kind==sensor.value("sourceType").toString() && f.id==sensor.value("sourceId").toInt(-1) && f.variable==variable)
+                return f.unit;
+        return {};
+    }
+    if(variable=="FrictionTorqueZ") return QStringLiteral("N·mm");
+    if(variable=="FrictionForceZ" || variable=="RadialLoad") return QStringLiteral("N");
+    if (type == "Angle" || variable == "SwingAngle" || variable == "Rotation") return QStringLiteral("°");
     if (variable.endsWith("Torque")) return QStringLiteral("N·mm");
     if (variable.endsWith("Force")) return QStringLiteral("N");
     if (variable == "AngularVelocity") return QStringLiteral("°/s");
     if (variable == "AngularAcceleration") return QStringLiteral("°/s²");
-    if (variable == "Velocity" || variable == "RelVelocity") return QStringLiteral("mm/s");
-    if (variable == "Acceleration" || variable == "RelAcceleration") return QStringLiteral("mm/s²");
+    if (variable=="JointCoordinate" || variable=="JointRate") {
+        const bool angle=document.entity("joints",sensor.value("targetJointId").toInt(-1)).value("jointType")=="Revolute";
+        return (angle?QStringLiteral("°"):QStringLiteral("mm"))+(variable=="JointRate"?QStringLiteral("/s"):QString{});
+    }
+    if (variable == "Velocity" || variable=="DeltaVelocity" || variable == "RelVelocity") return QStringLiteral("mm/s");
+    if (variable == "Acceleration" || variable=="DeltaAcceleration" || variable == "RelAcceleration") return QStringLiteral("mm/s²");
     if (variable.startsWith("Imposed") || variable == "Coordinate" || variable == "Rate" || variable == "CoordinateAcceleration") {
         const auto drive = document.entity("drives", sensor.value("targetDriveId").toInt(-1));
         const auto unit = drive.value("motionType").toString() == "Rotation" ? QStringLiteral("°") : QStringLiteral("mm");
@@ -272,9 +296,8 @@ void completeNativeTypedRecord(QJsonObject& row, const QString& collection, cons
     }
     for (auto it = defaults.constBegin(); it != defaults.constEnd(); ++it)
         if (!row.contains(it.key())) row.insert(it.key(), it.value());
-    // Angle always measures the relative angle about its axis. Old exports can
-    // retain a variable from a previous sensor type, which the solver ignores.
-    if (collection == "sensors" && row.value("sensorType").toString() == "Angle")
+    // 旧工程可能保留上一个传感器类型的变量。只有明确选择摆角才启用双轴定义。
+    if (collection == "sensors" && row.value("sensorType").toString() == "Angle" && row.value("variable")!="SwingAngle")
         row.insert("variable", "Angle");
 }
 
@@ -284,6 +307,7 @@ QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection
     if (collection == "sensors") {
         const auto type = row.value("sensorType").toString();
         const auto variable = row.value("variable").toString(type == "Angle" || type == "Distance" ? type : QString{});
+        if(type=="Output" || type=="Expression") return signalIssue(document,row);
         const bool legacyBodyVariable = type.startsWith("Body") && QStringList{"Position", "Velocity", "Acceleration", "Rotation", "AngularVelocity", "AngularAcceleration"}.contains(variable);
         if (type != "Angle" && !legacyBodyVariable && !sensorVariablesFor(type, row, document).contains(variable))
             return QStringLiteral("测量变量与传感器类型不匹配");
@@ -305,11 +329,8 @@ QString nativeTypedRecordIssue(const QJsonObject& row, const QString& collection
             const auto sensor = document.entity("sensors", row.value("feedbackSensorId").toInt(-1));
             if (sensor.isEmpty() || !sensor.value("enabled").toBool(true))
                 return QStringLiteral("请选择已启用的反馈传感器");
-            const auto type = sensor.value("sensorType").toString();
-            if (type == "JointReaction" || type == "DriveActuation")
-                return QStringLiteral("反馈请选用体、距离或角度传感器");
-            if (sensor.value("componentMode").toString() == "All" && type != "Distance" && type != "Angle")
-                return QStringLiteral("反馈分量请选 X/Y/Z 或幅值");
+            const auto feedbackError=feedbackIssue(document,sensor);
+            if(!feedbackError.isEmpty()) return feedbackError;
             const auto issue = nativeTypedRecordIssue(sensor, "sensors", document);
             if (!issue.isEmpty()) return issue;
         }

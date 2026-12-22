@@ -3,6 +3,7 @@
 #include "MotionVelocityCurveForce.h"
 
 #include "../UI/MotionUiHelpers.h"
+#include "../UI/MotionCurveTable.h"
 #include "NativeMotionRuntime.h"
 #include "NativeMotionSolver.h"
 
@@ -1641,6 +1642,15 @@ namespace MxMotionExt
         m_table->setMinimumHeight(112);
         m_table->setMaximumHeight(140);
         tblLay->addWidget(m_table);
+        auto* problem=new QLabel(m_tableWrap);
+        problem->setObjectName("mxVelocityTableIssue");
+        problem->setTextFormat(Qt::PlainText);
+        problem->setMinimumHeight(problem->fontMetrics().lineSpacing()*3+3);
+        problem->setWordWrap(true);
+        problem->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        problem->setStyleSheet("color:"+MxFunctions::UiPalette::errorHex());
+        problem->hide();
+        tblLay->addWidget(problem);
         if (auto* tools = attachMotionTwoColumnTableTools(
                 m_table, m_tableWrap,
                 [this]() {
@@ -1735,7 +1745,7 @@ namespace MxMotionExt
         m_xHeader = xHeaderUnit;
         m_yHeader = yHeaderUnit;
         if (m_table)
-            m_table->setHorizontalHeaderLabels({m_xHeader, m_yHeader});
+            setCurveHeaders(m_table,m_xHeader,m_yHeader);
         refreshPreview();
     }
 
@@ -1916,6 +1926,15 @@ namespace MxMotionExt
         syncUiVisibility();
     }
 
+    bool VelocityCurveMiniEditorWidget::tableValid() const
+    {
+        if(!m_table || m_cmbMode->currentData().toInt()!=static_cast<int>(PiecewiseCurve1D::Mode::Table))
+            return true;
+        QString error;
+        QVector<double> x,y;
+        return readCurveCells(m_table,x,y,error);
+    }
+
     PiecewiseCurve1D VelocityCurveMiniEditorWidget::curve() const
     {
         PiecewiseCurve1D c;
@@ -1926,21 +1945,12 @@ namespace MxMotionExt
 
         if (m_table)
         {
-            std::vector<double> rx, ry;
-            rx.reserve(static_cast<std::size_t>(m_table->rowCount()));
-            ry.reserve(static_cast<std::size_t>(m_table->rowCount()));
-            for (int r = 0; r < m_table->rowCount(); ++r)
-            {
-                const QString tx = m_table->item(r, 0) ? m_table->item(r, 0)->text() : QString();
-                const QString ty = m_table->item(r, 1) ? m_table->item(r, 1)->text() : QString();
-                double xv = 0.0, yv = 0.0;
-                if (evalMotionCalcText(tx, xv) && evalMotionCalcText(ty, yv))
-                {
-                    rx.push_back(xv);
-                    ry.push_back(yv);
-                }
+            QVector<double> x,y;
+            QString error;
+            if(readCurveCells(m_table,x,y,error)) {
+                c.xs.assign(x.cbegin(),x.cend());
+                c.ys.assign(y.cbegin(),y.cend());
             }
-            c.setSortedPoints(rx, ry);
         }
         return c;
     }
@@ -1964,8 +1974,8 @@ namespace MxMotionExt
             m_table->setRowCount(static_cast<int>(n));
             for (std::size_t i = 0; i < n; ++i)
             {
-                m_table->setItem(static_cast<int>(i), 0, new QTableWidgetItem(QString::number(c.xs[i], 'g', 12)));
-                m_table->setItem(static_cast<int>(i), 1, new QTableWidgetItem(QString::number(c.ys[i], 'g', 12)));
+                m_table->setItem(static_cast<int>(i), 0, new QTableWidgetItem(QString::number(c.xs[i], 'g', QLocale::FloatingPointShortest)));
+                m_table->setItem(static_cast<int>(i), 1, new QTableWidgetItem(QString::number(c.ys[i], 'g', QLocale::FloatingPointShortest)));
             }
         }
 
@@ -1991,6 +2001,13 @@ namespace MxMotionExt
     void VelocityCurveMiniEditorWidget::refreshPreview()
     {
         const PiecewiseCurve1D c = curve();
+        if(m_tableWrap) if(auto* issue=m_tableWrap->findChild<QLabel*>("mxVelocityTableIssue")) {
+            QString error;
+            QVector<double> x,y;
+            const bool valid=c.mode!=PiecewiseCurve1D::Mode::Table || readCurveCells(m_table,x,y,error);
+            issue->setVisible(!valid);
+            issue->setText(valid?QString():error+" 当前修改未写入。");
+        }
         if (m_lblExprStatus && c.mode == PiecewiseCurve1D::Mode::Expression)
         {
             QString err;

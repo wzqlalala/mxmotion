@@ -168,6 +168,9 @@ namespace MechMainWindow
         MxFunctions::mCalcLineEdit* m_spbDynamicMu;
         MxFunctions::mCalcLineEdit* m_spbFrictionRadius;
         QLabel* m_lblFrictionRadius;
+        MxFunctions::mCalcLineEdit* m_spbTransitionSpeed;
+        MxFunctions::mCalcLineEdit* m_spbTranslationDamping;
+        MxFunctions::mCalcLineEdit* m_spbRotationDamping;
 
         // 5. 限位 (Limit)
         QCheckBox* m_chkEnableLimit;

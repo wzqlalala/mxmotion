@@ -578,7 +578,7 @@ namespace MechMainWindow
         }
         )");
         QPalette pal = this->palette();
-        pal.setColor(QPalette::Highlight, Qt::white);        // 选中背景变白
+        pal.setColor(QPalette::Highlight, Qt::transparent);  // 选中底色由委托绘制，避免树枝列出现白块
         this->setPalette(pal);
 
         _treeModel = new mTreeModel(getCVM->getModelData()->getModelDataID());

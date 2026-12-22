@@ -33,7 +33,6 @@ namespace MechMainWindow
         QVBoxLayout* m_mainLayout;
 
         // 基础信息
-        QLineEdit* m_edtName;
         QComboBox* m_cmbSystemType;
 
         // 电机参数

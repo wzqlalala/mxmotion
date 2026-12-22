@@ -79,7 +79,7 @@ namespace MechMainWindow
          *          T(dpos)*T(cm)*R*T(-cm) 重组。不能对矩阵平移列直接 lerp：其中的
          *          -R*cm 项走圆弧，线性插值误差按 |cm|*(1-cos(Δθ/2)) 放大，模型离
          *          世界原点越远、相邻帧转角越大，暂停时刻刚体偏得越离谱。
-         *          帧内无体运动学数据时退回矩阵分量插值兜底。
+         *          质心取该结果的初始参考。缺少体运动学记录时在可用矩阵之间插值。
          */
         static bool getBodyMatrix(
             const MechMotionData::mMotionResultData* result,
@@ -87,6 +87,12 @@ namespace MechMainWindow
             const QVector3D& initialCenterOfMass,
             double time,
             QMatrix4x4& matrix);
+
+        // 优先使用本次求解准备完成后的参考质心。只有缺失该运动学记录时才回到建模输入。
+        static QVector3D bodyReferenceCenter(
+            const MechMotionData::mMotionResultData* result,
+            int bodyId,
+            const QVector3D& modelCenter);
 
         static ResultSeries getResultSeries(
             const MechMotionData::mMotionResultData* result,

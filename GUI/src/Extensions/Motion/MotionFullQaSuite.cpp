@@ -1,5 +1,6 @@
 #pragma execution_character_set("utf-8")
 
+#include "MotionViewportImage.h"
 #include "MotionFullQaSuite.h"
 
 #include "BaseMotionPrepare.h"
@@ -156,7 +157,7 @@ namespace MxMotionExt
                 return QImage();
             gl->update();
             qaPump(100);
-            return gl->grabFramebuffer();
+            return MxMotionViewport::opaqueFrame(gl->grabFramebuffer());
         }
 
         QImage qaGrabWindowComposite(QMainWindow* mainWindow)
@@ -177,7 +178,7 @@ namespace MxMotionExt
                         {
                             gl->update();
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                            QImage glImg = gl->grabFramebuffer();
+                            QImage glImg = MxMotionViewport::opaqueFrame(gl->grabFramebuffer());
                             if (!glImg.isNull())
                             {
                                 const QPoint tl = gl->mapTo(mainWindow, QPoint(0, 0));
@@ -2891,9 +2892,9 @@ namespace MxMotionExt
                     QStringLiteral("衬套力"), QStringLiteral("单边止挡"), QStringLiteral("只拉绳索")
                 };
                 const QStringList all7Sensors{
-                    QStringLiteral("体位移传感器"), QStringLiteral("体速度传感器"), QStringLiteral("体加速度传感器"),
-                    QStringLiteral("关节反力传感器"), QStringLiteral("驱动输出传感器"),
-                    QStringLiteral("距离传感器"), QStringLiteral("角度传感器")
+                    QStringLiteral("体位移测量"), QStringLiteral("体速度测量"), QStringLiteral("体加速度测量"),
+                    QStringLiteral("关节反力测量"), QStringLiteral("驱动输出测量"),
+                    QStringLiteral("距离测量"), QStringLiteral("角度测量")
                 };
 
                 // 1) 顶层根节点 ModelRootItem（及空白处右键）菜单校验
@@ -3039,7 +3040,7 @@ namespace MxMotionExt
                 for (QAction* sampleAct : {
                          findActionContaining(&drvGrpMenu, QStringLiteral("角速度驱动")),
                          findActionContaining(&forceGrpMenu, QStringLiteral("三点力")),
-                         findActionContaining(&senGrpMenu, QStringLiteral("角度传感器")),
+                         findActionContaining(&senGrpMenu, QStringLiteral("角度测量")),
                          findActionContaining(&hydCompMenu, QStringLiteral("伺服阀"))
                      })
                 {

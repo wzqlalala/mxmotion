@@ -49,7 +49,6 @@ namespace MechMainWindow
 		QVBoxLayout* m_mainLayout;
 
 		// 任务定义
-		QLineEdit* m_edtTaskName;
 		QComboBox* m_cmbAlgorithm;      // PPO / SAC / DDPG / TD3
 		QComboBox* m_cmbEnvType;        // 单刚体 / 多体 / 柔性体
 

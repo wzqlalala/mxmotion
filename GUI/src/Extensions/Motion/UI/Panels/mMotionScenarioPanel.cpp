@@ -114,14 +114,8 @@ namespace {
         m_cmbAnalysisType->addItem(QStringLiteral("静力平衡"), QStringLiteral("Static"));
         m_cmbAnalysisType->addItem(QStringLiteral("预载后动力学"), QStringLiteral("PreloadedDynamics"));
 
-        m_lblAnalysisHint = new QLabel(QStringLiteral("含惯性与阻尼瞬态时间积分"), this);
-        m_lblAnalysisHint->setWordWrap(false);
-        m_lblAnalysisHint->setMinimumWidth(40);
-        m_lblAnalysisHint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblAnalysisHint->setStyleSheet(QStringLiteral("color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
-
-        m_foldAnalysisType->addRow(new PanelLabel("求解模式:"), m_cmbAnalysisType);
-        m_foldAnalysisType->addRow(m_lblAnalysisHint);
+        m_lblAnalysisHint = new PanelLabel("求解模式:");
+        m_foldAnalysisType->addRow(m_lblAnalysisHint, m_cmbAnalysisType);
         m_mainLayout->addWidget(m_foldAnalysisType);
 
         // ==================== 2. 时间控制 ====================
@@ -796,8 +790,7 @@ namespace {
                 shortText = QStringLiteral("含惯性与阻尼瞬态时间积分");
                 tipText = QStringLiteral("从初始装配构型开始执行完整多体-机电液耦合瞬态时间积分。");
             }
-            m_lblAnalysisHint->setText(shortText);
-            m_lblAnalysisHint->setToolTip(tipText);
+            m_lblAnalysisHint->setToolTip(shortText);
             if (m_cmbAnalysisType)
                 m_cmbAnalysisType->setToolTip(tipText);
         }

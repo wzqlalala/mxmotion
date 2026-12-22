@@ -77,6 +77,7 @@ namespace MechMainWindow
 
         m_btnSearch = new QPushButton(QStringLiteral("自动搜寻候选接触对"), foldSearch);
         MxMotionExt::styleMotionPrimaryButton(m_btnSearch);
+        m_btnSearch->setToolTip(QStringLiteral("按间隙阈值搜索近邻接触对，再勾选需要创建的候选项。"));
         m_btnSearch->setMinimumWidth(72);
         foldSearch->addRow(m_btnSearch);
 
@@ -86,10 +87,9 @@ namespace MechMainWindow
         // ==================== 2. 候选接触对列表 ====================
         auto* foldPairs = new FoldSection("候选接触对", this);
 
-        m_lblSummary = new QLabel(QStringLiteral("点击上方按钮自动搜寻近邻接触对"), foldPairs);
-        m_lblSummary->setWordWrap(false);
+        m_lblSummary = new QLabel(QStringLiteral("尚未搜索"), foldPairs);
+        m_lblSummary->setWordWrap(true);
         m_lblSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblSummary->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
         foldPairs->addRow(m_lblSummary);
 
         m_tablePairs = new QTableWidget(0, 3, foldPairs);

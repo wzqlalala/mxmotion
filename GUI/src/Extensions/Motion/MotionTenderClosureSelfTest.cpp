@@ -32,6 +32,11 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QCheckBox>
+#include <QKeyEvent>
+#include <QApplication>
+#include <QLineEdit>
+#include <QComboBox>
 #include <QFileInfo>
 #include <QImage>
 #include <QLabel>
@@ -356,11 +361,33 @@ namespace MxMotionExt
                             && testCmp.valid && (testCmp.rmse < 0.5) && (testCmp.correlationR > 0.999);
 
         // 对第 2 条曲线（滑块加速度X：300 rpm = 5 Hz 基频 + 10 Hz 二倍频非线性谐波）执行 FFT 频谱与辐射噪声级评估
-        const bool okFft = curvePanel && curvePanel->plotActiveCurveFftSpectrum(1, &fftRes, &fftErr)
-                        && fftRes.valid && !fftRes.dominantPeaks.isEmpty()
+        auto* target = curvePanel ? curvePanel->findChild<QComboBox*>("motionSignalTargetCombo") : nullptr;
+        auto* sound = curvePanel ? curvePanel->findChild<QCheckBox*>("motionSoundEstimate") : nullptr;
+        if (target && target->count()>=2) target->setCurrentIndex(1);
+        const bool optIn = target && target->currentIndex()==1 && sound && !sound->isHidden() && !sound->isChecked();
+        if (optIn) sound->setChecked(true);
+        // 401 点包含重复周期端点。最低主频格 4.9875 Hz 落在估算频带之外，只给频谱。
+        FftVibroAcousticResult withEnd;
+        const bool onBoundary = optIn && curvePanel->plotActiveCurveFftSpectrum(-1,&withEnd,&fftErr)
+            && withEnd.valid && !withEnd.hasSoundEstimate && !withEnd.dominantPeaks.isEmpty()
+            && withEnd.resampledCount==401 && withEnd.dominantPeaks.first().freqHz<5.;
+        // 取 [0, 0.4) 的两个完整周期，按实际采样时间跳过末端重复点。
+        auto* end = curvePanel ? curvePanel->findChild<QLineEdit*>("motionCurveTimeEnd") : nullptr;
+        if (end) {
+            end->setFocus();
+            end->selectAll();
+            end->insert(QStringLiteral("0.399"));
+            QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier,"\r");
+            QApplication::sendEvent(end,&enter);
+            pumpUiMs(60);
+        }
+        if (target && target->count()>=2) target->setCurrentIndex(1);
+        if (sound && !sound->isHidden()) sound->setChecked(true);
+        const bool okFft = onBoundary && end && curvePanel->plotActiveCurveFftSpectrum(-1, &fftRes, &fftErr)
+                        && fftRes.valid && fftRes.resampledCount==400 && !fftRes.dominantPeaks.isEmpty()
                         && (std::abs(fftRes.dominantPeaks.first().freqHz - 5.0) < 0.35)
                         && std::isfinite(fftRes.vibLevelDb) && (fftRes.vibLevelDb > 40.0)
-                        && std::isfinite(fftRes.soundPressureDba);
+                        && fftRes.hasSoundEstimate && std::isfinite(fftRes.soundPressureDba);
 
         const QString reportHtmlPath = tenderDir + QStringLiteral("/slider_crank_report.html");
         const QString reportPdfPath = tenderDir + QStringLiteral("/slider_crank_report.pdf");
@@ -378,7 +405,7 @@ namespace MxMotionExt
         recordCheck(
             okRibbonPost && curveMinW <= 250 && okStats && okTestCsv && okFft && okHtmlReport && okPdfReport && pdfMagicOk,
             QStringLiteral("21c.曲线统计表、试验CSV对齐对比、FFT频谱噪声级与HTML/PDF分析报告闭环"),
-            QStringLiteral("功能区=%1, 窄宽=%2px, 行程峰峰值=%3mm, 试验RMSE=%4(R=%5), FFT基频=%6Hz(La=%7dB, 噪声=%8dB(A)), HTML=%9B, PDF=%10B(magic=%11)")
+            QStringLiteral("功能区=%1, 窄宽=%2px, 行程峰峰值=%3mm, 试验RMSE=%4(R=%5), 两周期基频=%6Hz(La=%7dB, 估算声压级=%8dB(A)), HTML=%9B, PDF=%10B(magic=%11)")
                 .arg(okRibbonPost)
                 .arg(curveMinW)
                 .arg(stats.isEmpty() ? 0.0 : stats[0].peakToPeak, 0, 'f', 2)
@@ -395,9 +422,9 @@ namespace MxMotionExt
         // 21d. 自研与主流有限元双向接口 (MxSim .mx / Abaqus INP / ANSYS CDB / Nastran BDF) 闭环
         // =====================================================================
         const bool okRibbonFea = hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("MxSim 接口"))
-                              && hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("Abaqus 接口"))
-                              && hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("ANSYS 接口"))
-                              && hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("Nastran 模型接口"))
+                              && hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("INP 接口"))
+                              && hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("CDB 接口"))
+                              && hasEnabledRibbonButton(ribbonHost, QStringLiteral("柔性体"), QStringLiteral("BDF 接口"))
                               && hasEnabledRibbonButton(ribbonHost, QStringLiteral("运动结果"), QStringLiteral("MxSim 载荷导出"))
                               && !hasEnabledRibbonButton(ribbonHost, QStringLiteral("运动结果"), QStringLiteral("导入特征工况载荷"));
 
@@ -407,9 +434,9 @@ namespace MxMotionExt
         {
             const QStringList feaLabels{
                 QStringLiteral("MxSim 接口"),
-                QStringLiteral("Abaqus 接口"),
-                QStringLiteral("ANSYS 接口"),
-                QStringLiteral("Nastran 模型接口")
+                QStringLiteral("INP 接口"),
+                QStringLiteral("CDB 接口"),
+                QStringLiteral("BDF 接口")
             };
             QVector<QImage> iconImgs;
             for (auto* grp : flexPage->groups())
@@ -475,7 +502,7 @@ namespace MxMotionExt
             }
         }
 
-        // 核验“连接与力元”页全部 23 个按钮均挂载各自独立的统一风格矢量 SVG 图标，并抓取各组截图
+        // 核验“连接与力元”页的按钮均挂载各自独立的统一风格矢量 SVG 图标，并抓取各组截图
         bool okForcePageIcons = false;
         if (auto* forcePage = ribbonHost ? ribbonHost->createRibbonPage(QStringLiteral("连接与力元")) : nullptr)
         {
@@ -494,7 +521,7 @@ namespace MxMotionExt
                         fImgs.push_back(img);
                 }
             }
-            if (fImgs.size() >= 14)
+            if (fImgs.size() >= 26)
             {
                 okForcePageIcons = true;
                 for (int i = 0; i < fImgs.size(); ++i)

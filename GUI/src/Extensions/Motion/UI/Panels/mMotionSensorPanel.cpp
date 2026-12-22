@@ -1,4 +1,7 @@
 #include "mMotionSensorPanel.h"
+#include "MotionBodyCombo.h"
+#include "MotionPanelHub.h"
+#include "MotionUiHelpers.h"
 #include "MotionModelStore.h"
 #include "MotionWorkbenchSignals.h"
 #include "mMotionRefMap.h"
@@ -72,6 +75,12 @@ namespace MechMainWindow
             "角度"
             });
         foldBasic->addRow(new PanelLabel("传感器类型:"), m_cmbSensorType);
+        auto* more=new QPushButton("测量与传感器…",this);
+        MxMotionExt::styleMotionSecondaryButton(more);
+        foldBasic->addRow(more);
+        connect(more,&QPushButton::clicked,this,[this] {
+            if(m_sensorData) MxMotionExt::MotionPanelHub::instance()->openMeasurement(m_sensorData->getId());
+        });
 
         m_mainLayout->addWidget(foldBasic);
 
@@ -99,7 +108,7 @@ namespace MechMainWindow
         layBody->setSpacing(0);
 
         FoldSection* foldBodyTarget = new FoldSection("目标体", m_pageBody);
-        m_cmbTargetBody = new QComboBox();
+        m_cmbTargetBody = new MxMotionUi::MotionBodyCombo();
         foldBodyTarget->addRow(new PanelLabel("目标体:"), m_cmbTargetBody);
         // 拾取/输入为世界坐标，入库存为体局部坐标（= 世界 - 质心），与求解器装配约定一致
         m_refPointPicker = new mPointPickerWidget(QStringLiteral("参考点"), QStringLiteral("模型拾取"), this);
@@ -151,12 +160,12 @@ namespace MechMainWindow
         layDistance->setSpacing(0);
 
         FoldSection* foldDistPoints = new FoldSection("测量点", m_pageDistance);
-        m_cmbPointABody = new QComboBox();
+        m_cmbPointABody = new MxMotionUi::MotionBodyCombo();
         foldDistPoints->addRow(new PanelLabel("点A所属体:"), m_cmbPointABody);
         m_pointAPicker = new mPointPickerWidget(QStringLiteral("点A坐标"), QStringLiteral("模型拾取"), this);
         m_pointAPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
         foldDistPoints->addRow(m_pointAPicker);
-        m_cmbPointBBody = new QComboBox();
+        m_cmbPointBBody = new MxMotionUi::MotionBodyCombo();
         foldDistPoints->addRow(new PanelLabel("点B所属体:"), m_cmbPointBBody);
         m_pointBPicker = new mPointPickerWidget(QStringLiteral("点B坐标"), QStringLiteral("模型拾取"), this);
         m_pointBPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
@@ -175,7 +184,7 @@ namespace MechMainWindow
         layAngle->setSpacing(0);
 
         FoldSection* foldAngleRef = new FoldSection("参考轴", m_pageAngle);
-        m_cmbAxisBody = new QComboBox();
+        m_cmbAxisBody = new MxMotionUi::MotionBodyCombo();
         foldAngleRef->addRow(new PanelLabel("轴参考体:"), m_cmbAxisBody);
         m_axisDirSelector = new mDirectionSelectorWidget(
             QStringLiteral("轴方向"), false, QString(), false, QString(), false, this);
@@ -183,9 +192,9 @@ namespace MechMainWindow
         layAngle->addWidget(foldAngleRef);
 
         FoldSection* foldAngleBodies = new FoldSection("测量体", m_pageAngle);
-        m_cmbBodyA = new QComboBox();
+        m_cmbBodyA = new MxMotionUi::MotionBodyCombo();
         foldAngleBodies->addRow(new PanelLabel("体A:"), m_cmbBodyA);
-        m_cmbBodyB = new QComboBox();
+        m_cmbBodyB = new MxMotionUi::MotionBodyCombo();
         foldAngleBodies->addRow(new PanelLabel("体B:"), m_cmbBodyB);
         layAngle->addWidget(foldAngleBodies);
         layAngle->addStretch();
@@ -782,12 +791,12 @@ namespace MechMainWindow
         auto fillBodyCombo = [this](QComboBox* cmb, const QString& emptyLabel) {
             const QSignalBlocker b(cmb);
             cmb->clear();
-            cmb->addItem(emptyLabel, -1);
+            MxMotionUi::MotionBodyCombo::addBody(cmb, emptyLabel, -1);
             auto& bodyManager = MxMotionExt::mxMotionModel(getCVM->getModelData())->getManager<mMotionBodyManager>(Physical_MotionBody);
             std::vector<int> allIds = bodyManager.getAllIDs();
             for (int id : allIds) {
                 QString name = bodyManager.getNameByID(id);
-                cmb->addItem(name, id);
+                MxMotionUi::MotionBodyCombo::addBody(cmb, name, id);
             }
             };
         fillBodyCombo(m_cmbTargetBody, QStringLiteral("未选择"));

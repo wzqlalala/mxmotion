@@ -37,6 +37,7 @@ namespace MechMotionData
 }
 namespace MechMainWindow
 {
+    class MotionBodyQuantity;
 	//运动体面板(包含数据)
 	class MX_EXT_MOTION_EXPORT mMotionBodyPanel : public mPanelBase
 	{
@@ -153,22 +154,22 @@ namespace MechMainWindow
         // 2. 质量属性
         QComboBox* m_cmbMassOption;///< 质量属性选项 (0: 自动计算, 1: 用户自定义)
         mPointPickerWidget* m_cmPicker; ///< 质心坐标通用拾取控件
-        MxFunctions::mCalcLineEdit* m_leMass;///< 质量
-        MxFunctions::mCalcLineEdit* m_leIxx;///< 惯性矩分量
-        MxFunctions::mCalcLineEdit* m_leIyy;
-        MxFunctions::mCalcLineEdit* m_leIzz;
-        MxFunctions::mCalcLineEdit* m_leIxy;
-        MxFunctions::mCalcLineEdit* m_leIxz;
-        MxFunctions::mCalcLineEdit* m_leIyz;
+        MotionBodyQuantity* m_leMass;///< 质量
+        MotionBodyQuantity* m_leIxx;///< 惯性矩分量
+        MotionBodyQuantity* m_leIyy;
+        MotionBodyQuantity* m_leIzz;
+        MotionBodyQuantity* m_leIxy;
+        MotionBodyQuantity* m_leIxz;
+        MotionBodyQuantity* m_leIyz;
 
         // 3. 设置
         QCheckBox* m_chkIsFixed;///< 不使用运动副而固定运动体
-        MxFunctions::mCalcLineEdit* m_leInitVelX; ///< 初始线速度X（全局系）
-        MxFunctions::mCalcLineEdit* m_leInitVelY; ///< 初始线速度Y
-        MxFunctions::mCalcLineEdit* m_leInitVelZ; ///< 初始线速度Z
-        MxFunctions::mCalcLineEdit* m_leInitOmegaX; ///< 初始角速度X（全局系，°/s）
-        MxFunctions::mCalcLineEdit* m_leInitOmegaY; ///< 初始角速度Y
-        MxFunctions::mCalcLineEdit* m_leInitOmegaZ; ///< 初始角速度Z
+        MotionBodyQuantity* m_leInitVelX; ///< 初始线速度X（全局系）
+        MotionBodyQuantity* m_leInitVelY; ///< 初始线速度Y
+        MotionBodyQuantity* m_leInitVelZ; ///< 初始线速度Z
+        MotionBodyQuantity* m_leInitOmegaX; ///< 初始角速度X（全局系，°/s）
+        MotionBodyQuantity* m_leInitOmegaY; ///< 初始角速度Y
+        MotionBodyQuantity* m_leInitOmegaZ; ///< 初始角速度Z
 
         // 4. 刚柔耦合构件状态与一键切换
         QLabel* m_lblCouplingStatus = nullptr;

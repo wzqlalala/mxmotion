@@ -15,7 +15,8 @@ namespace MechMotionData {
         Linear,        ///< 线性
         Quadratic,     ///< 二次多项式
         Cubic,         ///< 三次多项式
-        CustomCurve    ///< 自定义曲线
+        CustomCurve,   ///< 自定义曲线
+        Expression = 5 ///< 带量纲的函数
     };
 
     class MXMOTIONDATA_EXPORT mMotionControlInput {

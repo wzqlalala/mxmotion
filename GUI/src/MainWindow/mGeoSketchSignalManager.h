@@ -10,7 +10,6 @@
 #include "mxr/basic/PublicStruct.h"
 #include "mGeoSketchTypes.h"
 
-class QShortcut;
 
 class QWidget;
 
@@ -168,10 +167,6 @@ namespace MechMainWindow
         float curPlaneNVec[3] = { 0.0,0.0,0.0 };
         float curPlanePoint[3] = { 0.0,0.0,0.0 };
 
-        //临时代码：渲染组约束交互交付前的应用内测试入口（F9），交付后移除
-        void setupTestConstraintHook();
-        void teardownTestConstraintHook();
-        QShortcut* m_testConstraintShortcut = nullptr;
     private slots:
         // 线
         void slot_create2DGeometryLine(const float NVec[3], const std::vector <std::pair<std::vector<float>, std::vector<float>>>& linePnte);

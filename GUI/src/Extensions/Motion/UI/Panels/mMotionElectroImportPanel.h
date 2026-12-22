@@ -17,6 +17,8 @@
 #include <QToolButton>
 #include <QWidget>
 
+namespace MotionParameterUi { class Picker; }
+
 namespace MechMainWindow
 {
     class MX_EXT_MOTION_EXPORT mMotionElectroImportPanel : public mPanelBase
@@ -47,6 +49,9 @@ namespace MechMainWindow
         void setupPortTable(QTableWidget* table);
         void refreshHeaderFileVisibility();
         void refreshSummaryLabel();
+        MotionParameterUi::Picker* m_targetPicker=nullptr;
+        void refreshTarget(int row);
+        bool setParameterAt(int index,const QString& value,QString* error);
         void rebuildParamTable();
         void rebuildPortTables();
         void persistPackageToRecord();
@@ -75,7 +80,6 @@ namespace MechMainWindow
         QVBoxLayout* m_mainLayout = nullptr;
 
         // 1. 基础信息与模型源
-        QLineEdit* m_edtName = nullptr;
         QComboBox* m_cmbCoSimType = nullptr;
         QLineEdit* m_edtPlatform = nullptr;
         QLineEdit* m_edtModelFile = nullptr;

@@ -17,9 +17,6 @@ namespace MechMainWindow
 
         // ==================== 基础信息 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);
-        m_edtName = new QLineEdit();
-        m_edtName->setPlaceholderText("传动链名称");
-        foldBasic->addRow(new QLabel("名称:"), m_edtName);
 
         m_cmbTransType = new QComboBox();
         m_cmbTransType->addItems({ "齿轮传动", "链传动", "带传动", "蜗杆传动", "行星齿轮" });
@@ -57,7 +54,6 @@ namespace MechMainWindow
     void mMotionTransmissionPanel::newTransmissionPanel()
     {
         connectSig();
-        m_edtName->setText("传动链-1");
         m_cmbTransType->setCurrentIndex(0);
         m_spbDrivingTeeth->setValue(20);
         m_spbDrivenTeeth->setValue(40);
@@ -71,7 +67,6 @@ namespace MechMainWindow
     void mMotionTransmissionPanel::editTransmissionPanel(int id)
     {
         connectSig();
-        m_edtName->setText("传动链-" + QString::number(id));
     }
 
     void mMotionTransmissionPanel::uneditTransmissionPanel()

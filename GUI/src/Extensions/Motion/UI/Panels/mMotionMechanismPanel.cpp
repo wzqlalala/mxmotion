@@ -17,9 +17,6 @@ namespace MechMainWindow
 
         // ==================== 基础信息 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);
-        m_edtName = new QLineEdit();
-        m_edtName->setPlaceholderText("机构名称");
-        foldBasic->addRow(new QLabel("名称:"), m_edtName);
 
         m_cmbMechanismType = new QComboBox();
         m_cmbMechanismType->addItems({ "曲柄摇杆机构", "双曲柄机构", "双摇杆机构", "曲柄滑块机构", "导杆机构", "凸轮机构", "齿轮机构" });
@@ -56,7 +53,6 @@ namespace MechMainWindow
     void mMotionMechanismPanel::newMechanismPanel()
     {
         connectSig();
-        m_edtName->setText("机构-1");
         m_cmbMechanismType->setCurrentIndex(0);
         m_spbLength->setValue(100.0);
         m_spbAngle->setValue(0.0);
@@ -70,7 +66,6 @@ namespace MechMainWindow
     void mMotionMechanismPanel::editMechanismPanel(int id)
     {
         connectSig();
-        m_edtName->setText("机构-" + QString::number(id));
     }
 
     void mMotionMechanismPanel::uneditMechanismPanel()

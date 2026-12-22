@@ -110,7 +110,6 @@ namespace MxMotionExt
         QListWidget* m_templateNav = nullptr;
         QLabel* m_lblTitle = nullptr;
         QLabel* m_lblBadge = nullptr;
-        QLabel* m_lblDesc = nullptr;
         QTabWidget* m_rightTabs = nullptr;
 
         QLineEdit* m_edtTitle = nullptr;

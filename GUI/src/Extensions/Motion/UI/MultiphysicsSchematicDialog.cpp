@@ -3407,14 +3407,7 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
     });
 
     toolRow->addStretch(1);
-    auto* toolbarHint = new QLabel(tr("拖拽或单击入图 · 点击端子连线 · 双击设参"), toolbar);
-    toolbarHint->setProperty("mxLblNoTheme", true);
-    toolbarHint->setStyleSheet(QStringLiteral(
-        "QLabel { font-family:'%1'; font-size:%2px; color:%3; background:transparent; border:none; }")
-        .arg(fontFam)
-        .arg(std::max(11, MxFunctions::UiMetrics::helperFontSize()))
-        .arg(MxFunctions::UiPalette::mutedHex()));
-    toolRow->addWidget(toolbarHint);
+    toolbar->setToolTip(tr("单击端子连线，双击元件设置参数。"));
     rootLayout->addWidget(toolbar);
 
     // 主工作区：左侧标准图形符号元件库（支持拖拽与点击） + 右侧制图画布
@@ -3436,16 +3429,9 @@ MultiphysicsSchematicDialog::MultiphysicsSchematicDialog(const NativeMotionDocum
     auto* paletteHeader = new QHBoxLayout;
     paletteHeader->setContentsMargins(2, 0, 2, 0);
     auto* paletteTitle = makeSectionTag(tr("图形元件库"), paletteFrame);
-    auto* paletteSub = new QLabel(tr("拖拽 / 点击"), paletteFrame);
-    paletteSub->setProperty("mxLblNoTheme", true);
-    paletteSub->setStyleSheet(QStringLiteral(
-        "QLabel { font-family:'%1'; font-size:%2px; color:%3; background:transparent; border:none; }")
-        .arg(fontFam)
-        .arg(std::max(10, MxFunctions::UiMetrics::helperFontSize() - 1))
-        .arg(MxFunctions::UiPalette::mutedHex()));
+    paletteTitle->setToolTip(tr("拖动或单击元件，将它加入原理图。"));
     paletteHeader->addWidget(paletteTitle);
     paletteHeader->addStretch(1);
-    paletteHeader->addWidget(paletteSub);
     paletteCol->addLayout(paletteHeader);
 
     auto* searchEdit = new QLineEdit(paletteFrame);

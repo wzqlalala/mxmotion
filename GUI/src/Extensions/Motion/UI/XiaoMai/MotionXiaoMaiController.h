@@ -49,7 +49,7 @@ namespace MxMotionExt
         void refreshModelBadge();
         QString handleQuickOrChatPrompt(const QString& prompt, bool isQuickAction);
         QString runOfflineQuickAction(const QString& actionKey);
-        void startAsyncOfflineSolve();
+        void startAsyncOfflineSolve(int modelId, int scenarioId);
         void startLlmConversation(const QString& userPrompt);
         QJsonObject executeMotionToolOnGuiThread(const QString& toolName, const QJsonObject& args, bool* outMutated);
         QJsonObject executeMotionToolFromWorker(const QString& toolName,

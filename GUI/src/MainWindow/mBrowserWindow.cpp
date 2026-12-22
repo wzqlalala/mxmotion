@@ -78,6 +78,7 @@ namespace MechMainWindow
 
 		_sortTool = new QToolBar(this);
         _sortTool->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        _sortTool->setObjectName(QStringLiteral("mxTreeSortTools"));
 		QAction* action = _sortTool->addAction(QIcon(":/mMainWidgets/Icon/CenterMainWindow/moren.png"),"默认");
 		connect(action, &QAction::triggered, this, [this]() {
             _treeView->sortTree(0,Qt::AscendingOrder);
@@ -92,13 +93,12 @@ namespace MechMainWindow
 			});
         
         QGridLayout* gridLayout = new QGridLayout();
-        gridLayout->setHorizontalSpacing(10);
+        gridLayout->setHorizontalSpacing(4);
         gridLayout->setVerticalSpacing(5);
-        gridLayout->setContentsMargins(15, 0, 0, 0);
+        gridLayout->setContentsMargins(6, 0, 6, 0);
 
         QHBoxLayout* searchLayout = new QHBoxLayout();
         searchLayout->addWidget(_stackedWidget);
-        searchLayout->addStretch(1);
 
         QHBoxLayout* toolLayout = new QHBoxLayout();
         toolLayout->addWidget(_sortTool);
@@ -115,9 +115,10 @@ namespace MechMainWindow
         gridLayout->setColumnStretch(1, 0);
         gridLayout->setColumnStretch(2, 1);
 
-        _nameComboBox->setMinimumWidth(70);
-        _sortTypeComboBox->setMinimumWidth(70);
-        _findLineEdit->setMinimumWidth(90);
+        _nameComboBox->setToolTip(QStringLiteral("按名称或状态过滤模型树"));
+        _sortTypeComboBox->setToolTip(QStringLiteral("选择排序依据，再单击升序或降序"));
+        _findLineEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        _findLineEdit->setMinimumWidth(58);
         _sortTool->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         _sortTool->setFixedHeight(UiMetrics::controlHeight());
 

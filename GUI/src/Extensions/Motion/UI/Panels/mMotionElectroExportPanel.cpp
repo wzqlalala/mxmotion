@@ -3,6 +3,8 @@
 #include "mMotionElectroExportPanel.h"
 
 #include "BaseMotionPrepare.h"
+#include "MotionPortMapping.h"
+#include <limits>
 #include "MotionJsonBridge.h"
 #include "MotionModelStore.h"
 #include "MotionPanelHub.h"
@@ -134,14 +136,9 @@ namespace MechMainWindow
         // ==================== 1. 联合仿真配置 ====================
         FoldSection* foldBasic = new FoldSection(QStringLiteral("联合仿真配置"), this);
 
-        m_edtName = new QLineEdit(foldBasic);
-        m_edtName->setPlaceholderText(QStringLiteral("Simulink_联合仿真"));
-        m_edtName->setMinimumWidth(48);
-        m_edtName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        foldBasic->addRow(new PanelLabel(QStringLiteral("名称:")), m_edtName);
 
         m_cmbExportType = new QComboBox(foldBasic);
-        m_cmbExportType->addItem(QStringLiteral("Simulink 联合仿真"), static_cast<int>(ExportType::PortList));
+        m_cmbExportType->addItem(QStringLiteral("控制系统联算"), static_cast<int>(ExportType::PortList));
         m_cmbExportType->addItem(QStringLiteral("信号端口协同映射"), static_cast<int>(ExportType::Signal));
         MxMotionExt::makeComboCompactShrinkable(m_cmbExportType, 4);
         m_cmbExportType->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -173,14 +170,14 @@ namespace MechMainWindow
         m_spbCommStep->setButtonSymbols(QAbstractSpinBox::NoButtons);
         m_spbCommStep->setMinimumWidth(48);
         m_spbCommStep->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_spbCommStep->setToolTip(QStringLiteral("Simulink 与三维多体每个同步步的数据交换周期"));
+        m_spbCommStep->setToolTip(QStringLiteral("控制系统 与三维多体每个同步步的数据交换周期"));
         foldBasic->addRow(new PanelLabel(QStringLiteral("通信步长:")), m_spbCommStep);
 
-        m_chkAutoLaunch = new QCheckBox(QStringLiteral("Simulink 自动后台拉起多体"), foldBasic);
+        m_chkAutoLaunch = new QCheckBox(QStringLiteral("控制系统 连接时自动启动多体求解"), foldBasic);
         m_chkAutoLaunch->setChecked(true);
         m_chkAutoLaunch->setMinimumWidth(48);
         m_chkAutoLaunch->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_chkAutoLaunch->setToolTip(QStringLiteral("勾选后在 Simulink 直接点 Run 即可自动启动后台多体协同求解，无需手动先点监听"));
+        m_chkAutoLaunch->setToolTip(QStringLiteral("勾选后在 控制系统 直接点 Run 即可自动启动后台多体协同求解，无需手动先点监听"));
         foldBasic->addRow(m_chkAutoLaunch);
 
         m_mainLayout->addWidget(foldBasic);
@@ -229,12 +226,18 @@ namespace MechMainWindow
 
         m_tabPorts->addTab(m_tableInputPorts, QStringLiteral("输入 u"));
         m_tabPorts->addTab(m_tableOutputPorts, QStringLiteral("输出 y"));
-        m_tabPorts->setTabToolTip(0, QStringLiteral("控制输入 u (Simulink → 三维多体)"));
-        m_tabPorts->setTabToolTip(1, QStringLiteral("观测输出 y (三维多体 → Simulink)"));
+        m_tabPorts->setTabToolTip(0, QStringLiteral("控制输入 u (控制系统 → 三维多体)"));
+        m_tabPorts->setTabToolTip(1, QStringLiteral("观测输出 y (三维多体 → 控制系统)"));
         foldPorts->addRow(m_tabPorts);
 
         m_lblPortSummary = new QLabel(QStringLiteral("未配置端口"), foldPorts);
         m_lblPortSummary->setMinimumWidth(44);
+        m_lblPortSummary->setWordWrap(true);
+        m_lblPortSummary->setTextFormat(Qt::PlainText);
+        m_lblPortSummary->setObjectName("mxPortConversion");
+        m_tableInputPorts->setObjectName("mxPortInput");
+        m_tableOutputPorts->setObjectName("mxPortOutput");
+        connect(m_tabPorts,&QTabWidget::currentChanged,this,[this](int){if(!m_loadingUi)updatePortSummaryLabel();});
         m_lblPortSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         m_lblPortSummary->setStyleSheet(QStringLiteral("color: %1;").arg(UiPalette::mutedHex()));
         foldPorts->addRow(m_lblPortSummary);
@@ -242,11 +245,11 @@ namespace MechMainWindow
         m_mainLayout->addWidget(foldPorts);
 
         // ==================== 3. Simulink 导出与实时协同 ====================
-        FoldSection* foldRun = new FoldSection(QStringLiteral("Simulink 导出与实时协同"), this);
+        FoldSection* foldRun = new FoldSection(QStringLiteral("接口导出与实时联算"), this);
 
-        m_btnExportPkg = new QPushButton(QStringLiteral("导出 Simulink 联合仿真包..."), foldRun);
+        m_btnExportPkg = new QPushButton(QStringLiteral("导出联算接口包…"), foldRun);
         styleCompactActionButton(m_btnExportPkg, true, 48);
-        m_btnExportPkg->setToolTip(QStringLiteral("一键导出免 MEX 编译 Level-2 S-Function、端口配置与自动生成 Simulink 子系统框图脚本 (.m)"));
+        m_btnExportPkg->setToolTip(QStringLiteral("导出控制器接口、端口换算表、端口配置与自动生成 控制系统 子系统框图脚本 (.m)"));
         foldRun->addRow(m_btnExportPkg);
 
         auto* liveRowHost = new QWidget(foldRun);
@@ -259,8 +262,8 @@ namespace MechMainWindow
         m_btnLoopbackCheck = new QPushButton(QStringLiteral("本机回环自检"), liveRowHost);
         styleCompactActionButton(m_btnListenLive, false, 44);
         styleCompactActionButton(m_btnLoopbackCheck, false, 40);
-        m_btnListenLive->setToolTip(QStringLiteral("启动本地 TCP 协同服务，等待 MATLAB/Simulink 连接并在三维视口实时驱动机构运动"));
-        m_btnLoopbackCheck->setToolTip(QStringLiteral("无需启动外部 MATLAB，内置数字控制器通过真实 TCP 端口与三维求解器完成闭环联调验证"));
+        m_btnListenLive->setToolTip(QStringLiteral("启动本地 TCP 协同服务，等待 外部控制器 连接并在三维视口实时驱动机构运动"));
+        m_btnLoopbackCheck->setToolTip(QStringLiteral("使用本机控制器，内置数字控制器通过真实 TCP 端口与三维求解器完成闭环联调验证"));
         liveRow->addWidget(m_btnListenLive, 3);
         liveRow->addWidget(m_btnLoopbackCheck, 2);
         foldRun->addRow(liveRowHost);
@@ -274,7 +277,7 @@ namespace MechMainWindow
         m_barProgress->setVisible(false);
         foldRun->addRow(m_barProgress);
 
-        m_lblLiveStatus = new QLabel(QStringLiteral("就绪：支持 MATLAB R2010a~R2025b+ 免编译协同"), foldRun);
+        m_lblLiveStatus = new QLabel(QStringLiteral("就绪"), foldRun);
         m_lblLiveStatus->setWordWrap(true);
         m_lblLiveStatus->setMinimumWidth(44);
         m_lblLiveStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -319,7 +322,7 @@ namespace MechMainWindow
             QStringLiteral("绑定三维通道"),
             QStringLiteral("缩放"),
             QStringLiteral("偏移"),
-            QStringLiteral("单位")
+            QStringLiteral("外部单位")
         });
         table->setColumnWidth(0, 86);
         table->setColumnWidth(1, 136);
@@ -327,6 +330,9 @@ namespace MechMainWindow
         table->setColumnWidth(3, 48);
         table->setColumnWidth(4, 46);
 
+        connect(table,&QTableWidget::currentCellChanged,this,[this](int,int,int,int){
+            if(!m_loadingUi)updatePortSummaryLabel();
+        });
         connect(table, &QTableWidget::cellChanged, this, [this](int, int) {
             if (!m_loadingUi)
             {
@@ -465,15 +471,14 @@ namespace MechMainWindow
 
             bool okScale = false;
             const double sc = table->item(r, 2) ? table->item(r, 2)->text().toDouble(&okScale) : 1.0;
-            p.scale = (okScale && std::isfinite(sc) && std::abs(sc) > 1e-15) ? sc : 1.0;
+            p.scale=okScale?sc:std::numeric_limits<double>::quiet_NaN();
 
             bool okOff = false;
             const double off = table->item(r, 3) ? table->item(r, 3)->text().toDouble(&okOff) : 0.0;
-            p.offset = (okOff && std::isfinite(off)) ? off : 0.0;
+            p.offset=okOff?off:std::numeric_limits<double>::quiet_NaN();
 
             p.unit = table->item(r, 4) ? table->item(r, 4)->text().trimmed() : QString();
-            if (!p.bindingKey.isEmpty())
-                list.push_back(p);
+            list.push_back(p);
         }
         return list;
     }
@@ -484,15 +489,38 @@ namespace MechMainWindow
             return;
         const int nIn = m_tableInputPorts ? m_tableInputPorts->rowCount() : 0;
         const int nOut = m_tableOutputPorts ? m_tableOutputPorts->rowCount() : 0;
-        m_lblPortSummary->setText(QStringLiteral("已绑定 %1 路控制输入 u，%2 路传感器/状态输出 y").arg(nIn).arg(nOut));
+        const auto cfg=currentCosimConfig();
+        QString summary=QString("输入 %1 路，输出 %2 路。").arg(nIn).arg(nOut);
+        auto* model=activeCosimModel();
+        if(!model){m_lblPortSummary->setText(summary);return;}
+        MxMotionExt::CosimSessionConfig checked;
+        QJsonArray ports;QString issue;
+        const auto& doc=MxMotionExt::mxMotionRecord(model).extDoc;
+        if(!MxMotionExt::buildPortMapping(doc,cfg,checked,ports,issue)){
+            m_lblPortSummary->setText(issue);
+            m_lblPortSummary->setStyleSheet("color:"+UiPalette::errorHex()+";");
+            return;
+        }
+        m_lblPortSummary->setStyleSheet("color:"+UiPalette::mutedHex()+";");
+        const bool input=m_tabPorts->currentIndex()==0;
+        auto* table=input?m_tableInputPorts:m_tableOutputPorts;
+        if(table && table->rowCount()){
+            int index=std::max(0,table->currentRow())+(input?0:nIn);
+            const auto p=ports.at(index).toObject();
+            const QString from=p[input?"unit":"nativeUnit"].toString();
+            const QString to=p[input?"nativeUnit":"unit"].toString();
+            const double bias=p["offset"].toDouble();
+            summary+=QString("\n%1  %2 → %3\n%4值 = %5值 × %6 %7 %8")
+                .arg(p["name"].toString(),from,to,input?"模型":"外部",input?"外部":"模型")
+                .arg(p["effectiveScale"].toDouble(),0,'g',10).arg(bias<0?"−":"+").arg(std::abs(bias),0,'g',10);
+        }
+        m_lblPortSummary->setText(summary);
     }
 
     MxMotionExt::CosimSessionConfig mMotionElectroExportPanel::currentCosimConfig() const
     {
         MxMotionExt::CosimSessionConfig cfg;
-        cfg.name = m_edtName && !m_edtName->text().trimmed().isEmpty()
-            ? m_edtName->text().trimmed()
-            : QStringLiteral("Simulink_联合仿真");
+        cfg.name = m_data ? m_data->getName() : QStringLiteral("控制系统_联合仿真");
         cfg.host = QStringLiteral("127.0.0.1");
         cfg.tcpPort = m_spbTcpPort ? m_spbTcpPort->value() : 50009;
         cfg.commStepSec = m_spbCommStep ? m_spbCommStep->value() : 0.01;
@@ -511,7 +539,6 @@ namespace MechMainWindow
         rebuildCandidateCaches();
         refreshScenarioCombo(cfg.scenarioId);
 
-        if (m_edtName) m_edtName->setText(cfg.name);
         if (m_spbTcpPort && cfg.tcpPort > 0) m_spbTcpPort->setValue(std::clamp(cfg.tcpPort, 1024, 65535));
         if (m_spbCommStep && cfg.commStepSec > 0.0) m_spbCommStep->setValue(cfg.commStepSec);
         if (m_chkAutoLaunch) m_chkAutoLaunch->setChecked(cfg.autoLaunchFromSimulink);
@@ -531,6 +558,9 @@ namespace MechMainWindow
             return;
         auto& rec = MxMotionExt::mxMotionRecord(md);
         const auto cfg = currentCosimConfig();
+        updatePortSummaryLabel();
+        MxMotionExt::CosimSessionConfig converted;QJsonArray ports;QString issue;
+        if(!MxMotionExt::buildPortMapping(rec.extDoc,cfg,converted,ports,issue))return;
         MxMotionExt::MotionSimulinkCosimEngine::saveConfigToRecord(md, rec, m_currentId, cfg);
         emit MxMotionExt::MotionWorkbenchSignals::instance()->createUpdateMotionElectroExportSig(false, m_currentId);
     }
@@ -547,7 +577,7 @@ namespace MechMainWindow
 
         const int newId = MxMotionExt::mxMotionModel(md)->getManager<mMotionElectroExportManager>(Physical_MotionElectroExport).createID();
         m_data = new mMotionElectroExport(newId);
-        m_data->setName(MxMotionExt::mxMotionModel(md)->createNameByType(Physical_MotionElectroExport, QStringLiteral("Simulink联合仿真")));
+        m_data->setName(MxMotionExt::mxMotionModel(md)->createNameByType(Physical_MotionElectroExport, QStringLiteral("控制系统联合仿真")));
         MxMotionExt::mxMotionModel(md)->addPhysicalField<mMotionElectroExport>(m_data);
         m_currentId = newId;
 
@@ -599,7 +629,6 @@ namespace MechMainWindow
     void mMotionElectroExportPanel::connectSig()
     {
         disconnectSig();
-        connect(m_edtName, &QLineEdit::editingFinished, this, [this] { commitUiToRecord(); });
         connect(m_cmbExportType, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
             if (m_data && idx >= 0)
                 m_data->setExportType(static_cast<ExportType>(m_cmbExportType->itemData(idx).toInt()));
@@ -613,7 +642,6 @@ namespace MechMainWindow
 
     void mMotionElectroExportPanel::disconnectSig()
     {
-        if (m_edtName) m_edtName->disconnect(this);
         if (m_cmbExportType) m_cmbExportType->disconnect(this);
         if (m_cmbScenario) m_cmbScenario->disconnect(this);
         if (m_spbTcpPort) m_spbTcpPort->disconnect(this);
@@ -739,9 +767,9 @@ namespace MechMainWindow
         if (outFiles)
             *outFiles = res;
 
-        logCosimMsg(QStringLiteral("[联合仿真] 已导出 MATLAB/Simulink 联合仿真工程包至：%1\n"
-                                   "  1) Simulink 自动建模命令：run('%2')\n"
-                                   "  2) MATLAB 命令行闭环测试：run('%3')")
+        logCosimMsg(QStringLiteral("[联合仿真] 已导出 外部控制器 联合仿真工程包至：%1\n"
+                                   "  1) 控制系统 自动建模命令：run('%2')\n"
+                                   "  2) 外部控制器 命令行闭环测试：run('%3')")
                         .arg(res.exportDir,
                              QDir::fromNativeSeparators(res.builderMPath),
                              QDir::fromNativeSeparators(res.quickTestMPath)));
@@ -754,7 +782,7 @@ namespace MechMainWindow
         QDir().mkpath(defaultDir);
         const QString dir = QFileDialog::getExistingDirectory(
             MxMotionExt::motionDialogParent(this),
-            QStringLiteral("选择 MATLAB/Simulink 联合仿真包导出目录"),
+            QStringLiteral("选择 外部控制器 联合仿真包导出目录"),
             defaultDir);
         if (dir.trimmed().isEmpty())
             return;
@@ -773,13 +801,13 @@ namespace MechMainWindow
         {
             mFramelessMessageBox::information(
                 MxMotionExt::motionDialogParent(this),
-                QStringLiteral("导出 Simulink 联合仿真包成功"),
-                QStringLiteral("已生成跨版本免编译 MATLAB/Simulink 联合仿真工程文件：\n\n"
+                QStringLiteral("导出 控制系统联算包成功"),
+                QStringLiteral("已生成跨版本免编译 外部控制器 联合仿真工程文件：\n\n"
                                "• 配置文件：%1\n"
                                "• S-Function：%2\n"
                                "• 自动建框图脚本：%3\n"
                                "• 独立多体模型：%4\n\n"
-                               "在 MATLAB 中运行 %5 即可一键生成带引脚名的 Simulink 框图并直接点击 Run 联合求解。")
+                               "在控制软件中运行 %5 即可一键生成带引脚名的 控制系统 框图并直接点击 Run 联合求解。")
                     .arg(QFileInfo(files.configMPath).fileName(),
                          QFileInfo(files.sfuncMPath).fileName(),
                          QFileInfo(files.builderMPath).fileName(),
@@ -914,8 +942,8 @@ namespace MechMainWindow
         m_btnLoopbackCheck->setEnabled(false);
         m_barProgress->setValue(0);
         m_barProgress->setVisible(true);
-        m_lblLiveStatus->setText(QStringLiteral("正在端口 %1 等待 MATLAB/Simulink 连接...").arg(cfg.tcpPort));
-        logCosimMsg(QStringLiteral("[联合仿真] 已在 %1:%2 启动三维实时协同监听，请在 MATLAB/Simulink 中点击 Run...")
+        m_lblLiveStatus->setText(QStringLiteral("正在端口 %1 等待 外部控制器 连接...").arg(cfg.tcpPort));
+        logCosimMsg(QStringLiteral("[联合仿真] 已在 %1:%2 启动三维实时协同监听，请在控制软件中点击 Run...")
                         .arg(cfg.host).arg(cfg.tcpPort));
 
         struct LiveCosimWorker final : public QThread
@@ -944,15 +972,15 @@ namespace MechMainWindow
         worker->cb.onListening = [self](int actualPort) {
             QMetaObject::invokeMethod(self, [self, actualPort]() {
                 if (self && self->m_lblLiveStatus)
-                    self->m_lblLiveStatus->setText(QStringLiteral("监听就绪 (127.0.0.1:%1)，等待 Simulink 接入...").arg(actualPort));
+                    self->m_lblLiveStatus->setText(QStringLiteral("监听就绪 (127.0.0.1:%1)，等待 控制系统 接入...").arg(actualPort));
             }, Qt::QueuedConnection);
         };
         worker->cb.onClientConnected = [self](const QString& peer) {
             QMetaObject::invokeMethod(self, [self, peer]() {
                 if (!self) return;
                 if (self->m_lblLiveStatus)
-                    self->m_lblLiveStatus->setText(QStringLiteral("已连接 Simulink (%1)，正在实时步进协同...").arg(peer));
-                logCosimMsg(QStringLiteral("[联合仿真] Simulink 客户端已接入 (%1)，开始实时三维协同求解...").arg(peer));
+                    self->m_lblLiveStatus->setText(QStringLiteral("已连接 控制系统 (%1)，正在实时步进协同...").arg(peer));
+                logCosimMsg(QStringLiteral("[联合仿真] 控制系统 客户端已接入 (%1)，开始实时三维协同求解...").arg(peer));
             }, Qt::QueuedConnection);
         };
         worker->cb.onProgress = [self](double frac) {

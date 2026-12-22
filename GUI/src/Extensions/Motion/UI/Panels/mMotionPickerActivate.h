@@ -19,6 +19,8 @@
 
 namespace MechMainWindow
 {
+    void installMotionPickerReadout(QWidget* picker);
+
     /// 运动副原点拾取计算模式（暂不含坐标系，仅提供圆心/回转轴心与几何中心）
     enum class MotionOriginPickMode
     {
@@ -210,6 +212,7 @@ namespace MechMainWindow
     {
         if (!picker || picker->property("mxSafeCoordCalcInstalled").toBool())
             return;
+        installMotionPickerReadout(picker);
         picker->setProperty("mxSafeCoordCalcInstalled", true);
         picker->setCoordinateCalculator(
             [](const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks) -> QVector3D {
@@ -305,6 +308,7 @@ namespace MechMainWindow
     {
         if (!selector || selector->property("mxSafeDirCalcInstalled").toBool())
             return;
+        installMotionPickerReadout(selector);
         selector->setProperty("mxSafeDirCalcInstalled", true);
         selector->setDirectionCalculator(
             [](const std::unordered_map<MxFunctions::PickDataType, std::vector<RenderPickResultData>>& picks) -> QVector3D {
@@ -323,6 +327,7 @@ namespace MechMainWindow
     {
         if (!picker)
             return;
+        installMotionPickerReadout(picker);
         picker->setProperty("mxSafeCoordCalcInstalled", true);
         picker->setCoordinateCalculator(
             [modeGetter = std::move(modeGetter)](

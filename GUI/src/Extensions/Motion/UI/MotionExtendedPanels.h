@@ -49,7 +49,7 @@ namespace MxMotionExt
                                       QJsonArray& inOutTableX,
                                       QJsonArray& inOutTableY,
                                       const QString& unitLabel = {},
-                                      double durationSec = 5.0);
+                                      double durationSec = 5.0, bool timeOnly = false);
 
     // 扩展实体统一参数面板（运动体驱动、止挡、只拉绳索、液压缸/马达/节点/13类元件、电源/逆变器/伺服电机/EHA/EMA、外部MNF）
     class MX_EXT_MOTION_EXPORT MotionExtendedEntityPanel final : public MechMainWindow::mPanelBase

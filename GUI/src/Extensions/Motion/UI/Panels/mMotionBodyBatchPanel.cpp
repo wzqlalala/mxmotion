@@ -249,10 +249,10 @@ namespace MechMainWindow
         partsLayout->addWidget(m_btnClearPart, 3, 7);
         foldParts->addRow(partsLayout);
 
-        m_lblInheritSummary = new QLabel(QStringLiteral("提示: 可点选部件或点击右侧全选图标一键继承建体"), foldParts);
+        m_lblInheritSummary = new QLabel(QStringLiteral("已选 0 个部件"), foldParts);
         m_lblInheritSummary->setWordWrap(false);
         m_lblInheritSummary->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblInheritSummary->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
+        m_lblInheritSummary->setToolTip(QStringLiteral("在视口中点选部件，或使用全选按钮选择全部有效部件。"));
         foldParts->addRow(m_lblInheritSummary);
 
         m_mainLayout->addWidget(foldParts);
@@ -791,9 +791,8 @@ namespace MechMainWindow
         const std::vector<int> pids = listPartIds();
         if (pids.empty() || !getCVM || !getCVM->getModelData())
         {
-            const QString txt = QStringLiteral("已选 0 个部件（支持视口点选或右侧一键全选）");
-            m_lblInheritSummary->setText(txt);
-            m_lblInheritSummary->setToolTip(txt);
+            m_lblInheritSummary->setText(QStringLiteral("已选 0 个部件"));
+            m_lblInheritSummary->setToolTip(QStringLiteral("在视口中点选部件，或使用全选按钮选择全部有效部件。"));
             return;
         }
         auto* model = getCVM->getModelData();

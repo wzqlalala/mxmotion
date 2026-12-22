@@ -18,9 +18,6 @@ namespace MechMainWindow
 
         // ==================== 基础信息 ====================
         FoldSection* foldBasic = new FoldSection("基础信息", this);
-        m_edtName = new QLineEdit();
-        m_edtName->setPlaceholderText("机电液系统名称");
-        foldBasic->addRow(new PanelLabel("名称:"), m_edtName);
 
         m_cmbSystemType = new QComboBox();
         m_cmbSystemType->addItems({ "机电液伺服系统", "电液比例系统", "电液伺服阀控", "电液数字控制", "混合驱动系统" });
@@ -70,7 +67,6 @@ namespace MechMainWindow
 
     void mMotionMechElecHydPanel::applyStateToWidgets(const MechElecHydState& st)
     {
-        const QSignalBlocker bName(m_edtName);
         const QSignalBlocker bSys(m_cmbSystemType);
         const QSignalBlocker bPow(m_spbMotorPower);
         const QSignalBlocker bSpd(m_spbMotorSpeed);
@@ -84,7 +80,6 @@ namespace MechMainWindow
         const QSignalBlocker bCtrl(m_cmbControlMode);
         const QSignalBlocker bFb(m_cmbFeedbackMode);
 
-        m_edtName->setText(st.name);
         m_cmbSystemType->setCurrentIndex(qBound(0, st.systemType, m_cmbSystemType->count() - 1));
         m_spbMotorPower->setValue(st.motorPower);
         m_spbMotorSpeed->setValue(st.motorSpeed);
@@ -103,8 +98,7 @@ namespace MechMainWindow
     {
         if (m_currentId < 0)
             return;
-        MechElecHydState st;
-        st.name = m_edtName->text().trimmed();
+        MechElecHydState st = m_records.value(m_currentId);
         st.systemType = m_cmbSystemType->currentIndex();
         st.motorPower = m_spbMotorPower->value();
         st.motorSpeed = m_spbMotorSpeed->value();
@@ -158,7 +152,6 @@ namespace MechMainWindow
     void mMotionMechElecHydPanel::connectSig()
     {
         disconnectSig();
-        connect(m_edtName, &QLineEdit::editingFinished, this, &mMotionMechElecHydPanel::saveCurrentState);
         connect(m_cmbSystemType, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { saveCurrentState(); });
         connect(m_spbMotorPower, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { saveCurrentState(); });
         connect(m_spbMotorSpeed, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double) { saveCurrentState(); });
@@ -175,7 +168,6 @@ namespace MechMainWindow
 
     void mMotionMechElecHydPanel::disconnectSig()
     {
-        m_edtName->disconnect(this);
         m_cmbSystemType->disconnect(this);
         m_spbMotorPower->disconnect(this);
         m_spbMotorSpeed->disconnect(this);

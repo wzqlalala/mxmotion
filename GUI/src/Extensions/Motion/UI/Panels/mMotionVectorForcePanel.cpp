@@ -1,3 +1,5 @@
+#include "MotionMeasurementPanels.h"
+#include "TrialAdvanced.h"
 #pragma execution_character_set("utf-8")
 
 #include "mMotionVectorForcePanel.h"
@@ -137,8 +139,9 @@ namespace MechMainWindow
             "矢量力", "矢量力矩",
             "三点力", "三点力矩",
             "标量力", "标量力矩",
-            "衬套力"
+            "衬套力", "平面压力", "气动力"
             });
+        m_cmbLoadType->setObjectName("mxMotionLoadKind");
 
         m_mainLayout->addWidget(foldBasic);
     }
@@ -157,6 +160,45 @@ namespace MechMainWindow
         m_actionPointPicker = new mPointPickerWidget(QStringLiteral("作用点"), QStringLiteral("模型拾取"), this);
         m_actionPointPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
         m_foldTarget->addRow(m_actionPointPicker);
+
+        auto* mode = new QComboBox(m_foldTarget);
+        mode->setObjectName(QStringLiteral("mxVectorActionPointMode"));
+        mode->addItem(QStringLiteral("世界固定"), QStringLiteral("GlobalFixed"));
+        mode->addItem(QStringLiteral("随作用体"), QStringLiteral("BodyFixed"));
+        mode->setToolTip(QStringLiteral("世界固定时，作用点停在初始空间位置。随作用体时，作用点与安装体一起移动和旋转。力的方向由方向模式设置。"));
+        MxMotionExt::makeComboCompactShrinkable(mode, 4);
+        m_foldTarget->addRow(new PanelLabel("作用点模式:", this), mode);
+        // 只在用户选定时写回当前模型和实体，反显与重绑不触发提交。
+        connect(mode, QOverload<int>::of(&QComboBox::activated), this, [this,mode](int index) {
+            auto* md = getCVM ? getCVM->getModelData() : nullptr;
+            if (!md || !isEditing() || index < 0 || !mode->property("mxForceId").isValid()
+                || md->getModelDataID() != mode->property("mxModelId").toInt()) return;
+            const int id = mode->property("mxForceId").toInt();
+            auto* current = MxMotionExt::mxMotionModel(md)->getManager<mMotionForceElementManager>(
+                Physical_MotionVectorForce).getData(id);
+            if (!current || current != m_forceElementData || current->getLoadType() != VectorLoadType::Force
+                || m_chkEnableVelLoadCurve->isChecked()) return;
+            auto& rec = MxMotionExt::MotionModelStore::instance().ensure(md);
+            MxMotionExt::syncRecordToDocument(md,rec);
+            const auto row = rec.extDoc.entity("vectorForces",id);
+            if (row.isEmpty() || row.contains("pressureFace") || row.value("loadType").toString("Force")!="Force")
+                return;
+            const bool follows = mode->itemData(index).toString()=="BodyFixed";
+            if ((row.value("actionPointMode")=="BodyFixed")==follows) return;
+            const auto before = rec.extDoc;
+            QJsonObject fields{{"actionPointMode",follows ? QJsonValue("BodyFixed") : QJsonValue(QJsonValue::Null)}};
+            if (follows && !row.contains("actionPoint")) {
+                // 旧档可能省略默认坐标，仅补缺项，不重写原始双精度坐标。
+                const auto p=vectorData()->getActionPoint();
+                fields.insert("actionPoint",QJsonObject{{"x",p.x()},{"y",p.y()},{"z",p.z()}});
+            }
+            MxMotionExt::setRecordExtensionFields(md,rec,"vectorForces",id,fields);
+            if (rec.extDoc.entity("vectorForces",id)==row) return;
+            // 复用文档快照。直接提交整份文档将重建管理器，使当前拾取会话失效。
+            rec.undoEdits.push_back({before,rec.extDoc,QStringLiteral("修改作用点模式")});
+            rec.redoEdits.clear();
+            notifyDataChanged();
+        });
 
         m_mainLayout->addWidget(m_foldTarget);
     }
@@ -195,7 +237,7 @@ namespace MechMainWindow
 
         auto makeOffsetSpin = [this]() {
             MxFunctions::mCalcLineEdit* spb = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-            spb->setUnit(QStringLiteral("mm"));
+            MxMotionExt::setMotionQuantityUnit(spb, QStringLiteral("mm"));
             spb->setEnabled(false);
             return spb;
         };
@@ -221,7 +263,7 @@ namespace MechMainWindow
         m_lblMagnitude->setParent(nullptr);
 
         m_spbMagnitude = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-        m_spbMagnitude->setUnit(QStringLiteral("N"));
+        MxMotionExt::setMotionQuantityUnit(m_spbMagnitude, QStringLiteral("N"));
         m_spbMagnitude->setParent(nullptr);
 
         m_exprBuilder = new mMotionExprBuilderWidget(this);
@@ -237,7 +279,7 @@ namespace MechMainWindow
 
         auto makeRow = [&](const QString& label, const QString& unit, MxFunctions::mCalcLineEdit*& spb) {
             spb = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::NonNegative);
-            spb->setUnit(unit);
+            MxMotionExt::setMotionQuantityUnit(spb, unit);
             m_foldStiffness->addRow(new PanelLabel(label), spb);
             };
         makeRow("平动刚度 Kxx:", QStringLiteral("N/mm"), m_spbKxx);
@@ -257,7 +299,7 @@ namespace MechMainWindow
 
         auto makeRow = [&](const QString& label, const QString& unit, MxFunctions::mCalcLineEdit*& spb) {
             spb = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::NonNegative);
-            spb->setUnit(unit);
+            MxMotionExt::setMotionQuantityUnit(spb, unit);
             m_foldDamping->addRow(new PanelLabel(label), spb);
             };
         makeRow("平动阻尼 Cxx:", QStringLiteral("N·s/mm"), m_spbCxx);
@@ -277,7 +319,7 @@ namespace MechMainWindow
 
         auto makeRow = [&](const QString& label, const QString& unit, MxFunctions::mCalcLineEdit*& spb) {
             spb = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-            spb->setUnit(unit);
+            MxMotionExt::setMotionQuantityUnit(spb, unit);
             m_foldPreload->addRow(new PanelLabel(label), spb);
             };
         makeRow("预载力 F0x:", QStringLiteral("N"), m_spbF0x);
@@ -311,7 +353,7 @@ namespace MechMainWindow
 
         m_lblScalarMagnitude = new PanelLabel("载荷大小:", this);
         m_spbScalarMagnitude = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-        m_spbScalarMagnitude->setUnit(QStringLiteral("N"));
+        MxMotionExt::setMotionQuantityUnit(m_spbScalarMagnitude, QStringLiteral("N"));
         m_lblScalarMagnitude->setParent(nullptr);
         m_spbScalarMagnitude->setParent(nullptr);
 
@@ -347,7 +389,7 @@ namespace MechMainWindow
         m_axisDirSelector->setParent(nullptr);
 
         m_spbTorqueMagnitude = new MxFunctions::mCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard, this);
-        m_spbTorqueMagnitude->setUnit(QStringLiteral("N·mm"));
+        MxMotionExt::setMotionQuantityUnit(m_spbTorqueMagnitude, QStringLiteral("N·mm"));
         m_lblTorqueMagnitude = new PanelLabel("力矩大小:", this);
         m_lblTorqueMagnitude->setParent(nullptr);
         m_spbTorqueMagnitude->setParent(nullptr);
@@ -387,7 +429,7 @@ namespace MechMainWindow
 
         m_lblThreePointMagnitude = new PanelLabel("载荷大小:", this);
         m_spbThreePointMagnitude = makeCalcLineEdit(MxFunctions::mCalcLineEdit::CalcMode::Standard);
-        m_spbThreePointMagnitude->setUnit(QStringLiteral("N"));
+        MxMotionExt::setMotionQuantityUnit(m_spbThreePointMagnitude, QStringLiteral("N"));
         m_lblThreePointMagnitude->setParent(nullptr);
         m_spbThreePointMagnitude->setParent(nullptr);
 
@@ -471,17 +513,17 @@ namespace MechMainWindow
         lblFormula->setStyleSheet(QStringLiteral("font-weight: 600; color: %1;").arg(MxFunctions::UiPalette::textHex()));
         m_edtStateFormula = new QLineEdit(m_velLoadCurveBody);
         m_edtStateFormula->setMinimumWidth(60);
-        m_edtStateFormula->setPlaceholderText(QStringLiteral("可选: 如 curve_d(stroke)*v_rel*abs(v_rel) + 0.02*acc_i"));
+        m_edtStateFormula->setPlaceholderText(QStringLiteral("可选"));
         m_edtStateFormula->setToolTip(QStringLiteral(
+            "示例  curve_d(stroke)*v_rel*abs(v_rel) + 0.02*acc_i\n"
             "支持实时状态变量与面板曲线耦合调用：\n"
             "• 相对量：d, d0, stroke, v_rel, v_comp, v_ext, t\n"
             "• I/J 刚体位姿/速度/加速度：x_i..z_i, dx_i..dz_i, disp_i, vx_i..vz_i, speed_i, ax_i..az_i, acc_i, g_i（及 _j）\n"
             "• 耦合查表函数：curve_v(x)/fv(x) 调用速度曲线，curve_d(x)/fd(x) 调用间距/行程曲线（公式内显式调用时不再重复线性叠加）"));
-        m_lblStateFormulaStatus = new QLabel(
-            QStringLiteral("变量: d, stroke, v_rel, dz_i, vz_i, az_i, acc_i, g_i; 函数: curve_v, curve_d"), m_velLoadCurveBody);
-        m_lblStateFormulaStatus->setWordWrap(false);
+        m_lblStateFormulaStatus = new QLabel(m_velLoadCurveBody);
+        m_lblStateFormulaStatus->setWordWrap(true);
         m_lblStateFormulaStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
+        m_lblStateFormulaStatus->hide();
         bodyLay->addWidget(lblFormula);
         bodyLay->addWidget(m_edtStateFormula);
         bodyLay->addWidget(m_lblStateFormulaStatus);
@@ -517,7 +559,20 @@ namespace MechMainWindow
         // ---- 载荷类型切换：切换时替换统一力元对象 ----
         connect(m_cmbLoadType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
             if (!m_forceElementData) return;
-            //末尾只读"衬套"项（仅编辑衬套会话存在）不可经此切换
+            // 将已有的矢量力改为平面压力。确认前不替换原对象，避免拾取取消留下重复载荷。
+            if(index==comboTypeTable().size() || index==comboTypeTable().size()+1) {
+                const bool aero=index==comboTypeTable().size()+1;
+                const auto old=m_forceElementData->getLoadType();
+                const QSignalBlocker blocker(m_cmbLoadType);
+                m_cmbLoadType->setCurrentIndex(comboTypeTable().indexOf(old));
+                if(old!=MechMotionData::VectorLoadType::Force)return;
+                const int id=m_forceElementData->getId();
+                QTimer::singleShot(0,this,[this,id,aero] {
+                    if(m_forceElementData && m_forceElementData->getId()==id && isVisible())
+                        MxMotionExt::openAdvanced((aero?"aero:":"pressure:")+QString::number(id),window());
+                });
+                return;
+            }
             if (index < 0 || index >= comboTypeTable().size()) return;
             handleLoadTypeChange(comboTypeTable().at(index));
             });
@@ -909,25 +964,19 @@ namespace MechMainWindow
             {
                 const QString trimmed = txt.trimmed();
                 if (trimmed.isEmpty())
-                {
-                    m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
-                    m_lblStateFormulaStatus->setText(QStringLiteral("变量: d, stroke, v_rel, dz_i, vz_i, az_i, acc_i, g_i; 函数: curve_v, curve_d"));
-                }
+                    m_lblStateFormulaStatus->clear();
                 else
                 {
                     MxMotionExt::VelocityStateExpr expr;
                     QString err;
-                    if (expr.compile(trimmed, &err))
-                    {
-                        m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(MxFunctions::UiPalette::mutedHex()));
-                        m_lblStateFormulaStatus->setText(QStringLiteral("状态公式校验通过"));
-                    }
-                    else
-                    {
-                        m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(MxFunctions::UiPalette::errorHex()));
-                        m_lblStateFormulaStatus->setText(err);
-                    }
+                    const bool valid = expr.compile(trimmed, &err);
+                    m_lblStateFormulaStatus->setStyleSheet(QStringLiteral("color: %1;").arg(
+                        valid ? MxFunctions::UiPalette::mutedHex() : MxFunctions::UiPalette::errorHex()));
+                    m_lblStateFormulaStatus->setText(valid ? QStringLiteral("状态公式校验通过") : err);
                 }
+                m_lblStateFormulaStatus->setVisible(!trimmed.isEmpty());
+                if (m_foldVelocityCurve)
+                    m_foldVelocityCurve->refreshLayout();
             }
             if (!m_loadingVelLoadCurve)
                 syncVelocityCurveLawToRecord();
@@ -1137,6 +1186,14 @@ namespace MechMainWindow
         m_forceElementData = newData;
 
         const QString newCollection = activeVelocityCurveCollection();
+        // 纯矩和衬套与普通力共用数组。跨类型切换不能残留仅属于力的键。
+        if (oldCollection == "vectorForces" && newCollection != oldCollection) {
+            if (auto* md = getCVM ? getCVM->getModelData() : nullptr) {
+                auto& rec = MxMotionExt::MotionModelStore::instance().ensure(md);
+                MxMotionExt::setRecordExtensionFields(md,rec,"vectorForces",id,
+                    {{"actionPointMode",QJsonValue(QJsonValue::Null)}});
+            }
+        }
         if (!newCollection.isEmpty() && !savedVelCurveJson.isEmpty())
         {
             if (auto* model = getCVM ? getCVM->getModelData() : nullptr)
@@ -1450,11 +1507,11 @@ namespace MechMainWindow
         const bool isThreePoint = (loadType == VectorLoadType::TriForce || loadType == VectorLoadType::TriTorque);
         const bool isVecTorque = (loadType == VectorLoadType::Torque || loadType == VectorLoadType::UniTorque);
         m_lblMagnitude->setText(isVecTorque ? "力矩大小:" : "载荷大小:");
-        m_spbMagnitude->setUnit(isVecTorque ? QStringLiteral("N·mm") : QStringLiteral("N"));
+        MxMotionExt::setMotionQuantityUnit(m_spbMagnitude, isVecTorque ? QStringLiteral("N·mm") : QStringLiteral("N"));
         if (m_exprBuilder)
             m_exprBuilder->setUnit(isVecTorque ? QStringLiteral("N·mm") : QStringLiteral("N"), QStringLiteral("t: s"));
         m_lblThreePointMagnitude->setText(loadType == VectorLoadType::TriTorque ? "力矩大小:" : "载荷大小:");
-        m_spbThreePointMagnitude->setUnit(loadType == VectorLoadType::TriTorque ? QStringLiteral("N·mm") : QStringLiteral("N"));
+        MxMotionExt::setMotionQuantityUnit(m_spbThreePointMagnitude, loadType == VectorLoadType::TriTorque ? QStringLiteral("N·mm") : QStringLiteral("N"));
         if (m_threePointFuncBuilder)
             m_threePointFuncBuilder->setUnit(loadType == VectorLoadType::TriTorque ? QStringLiteral("N·mm") : QStringLiteral("N"), QStringLiteral("t: s"));
         {
@@ -1543,6 +1600,9 @@ namespace MechMainWindow
         const QSignalBlocker bType(m_cmbLoadType);
         const auto loadType = m_forceElementData->getLoadType();
         m_cmbLoadType->setCurrentIndex(comboTypeTable().indexOf(loadType));
+        if(auto* model=qobject_cast<QStandardItemModel*>(m_cmbLoadType->model()))
+            if(auto* pressure=model->item(comboTypeTable().size()))
+                pressure->setEnabled(loadType==VectorLoadType::Force);
         refreshLayoutByType(loadType == VectorLoadType::Bushing);
         loadVelocityCurveLawFromRecord();
 
@@ -2150,9 +2210,20 @@ namespace MechMainWindow
             law.stateFormula = m_edtStateFormula->text().trimmed();
 
         auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
-        MxMotionExt::setRecordExtensionFields(
-            model, rec, collection, m_forceElementData->getId(),
-            QJsonObject{{QStringLiteral("velocityCurve"), law.toJson()}});
+        QJsonObject fields{{QStringLiteral("velocityCurve"), law.toJson()}};
+        if (collection == "vectorForces") {
+            auto* mode = m_foldTarget->findChild<QComboBox*>("mxVectorActionPointMode");
+            if (mode && mode->property("mxForceId").toInt()==m_forceElementData->getId()
+                && mode->property("mxModelId").toInt()==model->getModelDataID()) {
+                m_foldTarget->setRowVisible(mode,!law.enabled);
+                m_foldTarget->refreshLayout();
+                const bool follows = !law.enabled && mode->currentData().toString()=="BodyFixed";
+                fields.insert("actionPointMode",follows ? QJsonValue("BodyFixed") : QJsonValue(QJsonValue::Null));
+                if (rec.extDoc.entity(collection,m_forceElementData->getId()).contains("velocityCurveLaw"))
+                    fields.insert("velocityCurveLaw",law.toJson());
+            }
+        }
+        MxMotionExt::setRecordExtensionFields(model,rec,collection,m_forceElementData->getId(),fields);
     }
 
     void mMotionVectorForcePanel::loadVelocityCurveLawFromRecord()
@@ -2171,9 +2242,22 @@ namespace MechMainWindow
             auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
             MxMotionExt::syncRecordToDocument(model, rec);
             const QJsonObject obj = rec.extDoc.entity(collection, m_forceElementData->getId());
-            law = MxMotionExt::ForceVelocityCurveLaw::fromJson(obj.value(QStringLiteral("velocityCurve")).toObject());
+            const auto curve = obj.value("velocityCurve").isObject() ? obj.value("velocityCurve") : obj.value("velocityCurveLaw");
+            law = MxMotionExt::ForceVelocityCurveLaw::fromJson(curve.toObject());
         }
 
+        if (auto* mode = m_foldTarget->findChild<QComboBox*>("mxVectorActionPointMode")) {
+            const QSignalBlocker guard(mode);
+            const int id = m_forceElementData->getId();
+            const auto& rec = MxMotionExt::MotionModelStore::instance().ensure(model);
+            const auto row = rec.extDoc.entity("vectorForces",id);
+            mode->setProperty("mxModelId",model->getModelDataID());
+            mode->setProperty("mxForceId",id);
+            mode->setCurrentIndex(row.value("actionPointMode")=="BodyFixed" ? 1 : 0);
+            m_foldTarget->setRowVisible(mode,collection=="vectorForces" && !law.enabled
+                && !row.contains("pressureFace") && row.value("loadType").toString("Force")=="Force");
+            m_foldTarget->refreshLayout();
+        }
         if (m_chkEnableVelLoadCurve)
             m_chkEnableVelLoadCurve->setChecked(law.enabled);
         if (m_velLoadCurveBody)

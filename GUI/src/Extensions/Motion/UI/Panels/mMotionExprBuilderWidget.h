@@ -16,8 +16,8 @@ namespace MechMainWindow
 	/**
 	 * @brief 运动表达式构造器（公用控件）
 	 * @details 函数目录点选插入 + 运算符按钮 + 多行编辑 + 实时语法校验 + 预览信号。
-	 *          校验与求解期求值共用引擎的 MotionFunction_Expr，所见即所得。
-	 *          预览不由本控件实现（不知道方案时长），通过 previewRequested 信号交给宿主。
+	 *          模型变量和量纲校验共用求解期物理表达式接口。
+	 *          模型变量可在函数编辑器中试算和扫描，普通预览沿用已有曲线窗口。
 	 *          后续矢量力/弹簧/控制输入等表达式输入均可复用本控件。
 	 */
 	class MX_EXT_MOTION_EXPORT mMotionExprBuilderWidget : public QWidget
@@ -52,6 +52,11 @@ namespace MechMainWindow
 
 	private slots:
 		void slotValidate();
+
+    private:
+        bool timeOnly() const;
+        void openEditor(bool preview);
+        void validateText(bool publish);
 
 	private:
 		//在光标处插入文本，并把光标回退 offset 个字符（落进括号/逗号处）

@@ -1,6 +1,9 @@
 #pragma execution_character_set("utf-8")
 
 #include "MotionExtendedPanels.h"
+#include "MotionMeasurementPanels.h"
+#include "MotionCurveTable.h"
+#include <QToolTip>
 #include "MotionFeaMeshExchange.h"
 #include "MotionJsonBridge.h"
 #include "MotionModeInspectorDialog.h"
@@ -11,7 +14,10 @@
 #include "NativeMnfPreview.h"
 #include "NativeMotionCables.h"
 #include "NativeMotionLoadExport.h"
+#include "MotionLoadPage.h"
+#include "MotionStructuralPages.h"
 #include "NativeMotionTypedPanels.h"
+#include "NativePhysicalInput.h"
 #include "mMotionFlexBridge.h"
 #include "mMotionJointSymbolHelper.h"
 #include "mMotionPickerActivate.h"
@@ -34,8 +40,18 @@
 #include "mxr/label/mSymbolController.h"
 #include "mxr/view/CCSMPreRender.h"
 #include "mxr/view/CCSMRendWidget.h"
-#include "mxr/view/mFlexBodyRender.h"
-#include "mxr/view/mShapeRender.h"
+#include "MotionCableScene.h"
+#include "MotionCableEditors.h"
+#include "MotionViewportPixels.h"
+#include "MotionExtentFit.h"
+#include "NativeCableSectionUse.h"
+#include "NativeCableInspection.h"
+#include "mGeoEngineData.h"
+#include "mGeoEngineHandle.h"
+#include "mGeoEngineServices.h"
+#include "mModelData.h"
+#include "NativeCableBend.h"
+#include "NativeCableDefaults.h"
 
 #include "mMotionJointBase.h"
 #include "mMotionJointManager.h"
@@ -85,20 +101,6 @@ namespace MxMotionExt
 {
     namespace
     {
-        QStringList s_previewCableCylKeys;
-
-        void clearPreviewCableCylinders(mxr::CCSMRendWidget* w)
-        {
-            if (!w || s_previewCableCylKeys.isEmpty())
-                return;
-            if (auto shapeRend = w->getCommonShapeRender())
-            {
-                for (const QString& key : s_previewCableCylKeys)
-                    shapeRend->deleteCylinder(key);
-            }
-            s_previewCableCylKeys.clear();
-        }
-
         bool evalCalcLineEdit(QLineEdit* edit, double& outVal, bool requirePositive = false)
         {
             return evalMotionCalcEdit(edit, outVal, requirePositive);
@@ -226,6 +228,7 @@ namespace MxMotionExt
             static const QMap<QString, QStringList> values{
                 {"bodyDriveMode", {"LinearPosition", "LinearSpeed", "RotationAngle", "RotationSpeed", "Pose"}},
                 {"mountMode", {"Points", "Joint"}},
+                {"extensionDirection", {"AlongAxis","AgainstAxis"}},
                 {"supplyMode", {"DirectionalValve", "FlowCommand", "ClosedPort", "ExternalCircuit"}},
                 {"nodeType", {"Tank", "PressureSource", "Chamber"}},
                 {"componentType", {"Pump", "FlowSource", "DirectionalValve", "ServoValve", "ReliefValve",
@@ -278,7 +281,7 @@ namespace MxMotionExt
             edit->setObjectName(QStringLiteral("engine_") + key);
             edit->setMinimumWidth(56);
             if (!unit.isEmpty())
-                edit->setUnit(unit);
+                setMotionQuantityUnit(edit,unit);
             fold->addRow(label, edit);
             QObject::connect(edit, &QLineEdit::editingFinished, fold, [=] {
                 double numVal = 0.0;
@@ -440,7 +443,7 @@ namespace MxMotionExt
             const QString col1Title = torsion ? QStringLiteral("弹簧力矩 T (N·mm)") : QStringLiteral("弹簧力 F (N)");
             auto* table = new QTableWidget(nRows, 2, &dialog);
             table->setToolTip(QStringLiteral("配置至少 2 组严格递增的变形量 x = L - L₀ 与作用力 F 采样点（压缩推开 > 0、拉伸拉回 < 0）。支持从 Excel/CSV 粘贴多行；清空全部行恢复线性刚度。"));
-            table->setHorizontalHeaderLabels({col0Title, col1Title});
+            setCurveHeaders(table,torsion?"扭转角 / °":"伸缩量 / mm",torsion?"弹簧力矩 / N·mm":"弹簧力 / N");
             table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
             table->setSelectionBehavior(QAbstractItemView::SelectRows);
             for (int r = 0; r < nRows; ++r)
@@ -573,6 +576,8 @@ namespace MxMotionExt
             {"RotationSpeed", QStringLiteral("角速度")},
             {"Pose", QStringLiteral("六自由度位姿")},
             {"Points", QStringLiteral("两点连接")},
+            {"AlongAxis",QStringLiteral("沿运动副正轴")},
+            {"AgainstAxis",QStringLiteral("沿运动副负轴")},
             {"Joint", QStringLiteral("关联运动副")},
             {"DirectionalValve", QStringLiteral("比例换向阀")},
             {"FlowCommand", QStringLiteral("流量指令")},
@@ -652,7 +657,7 @@ namespace MxMotionExt
             const auto obj = doc.entity(targetCol, targetId);
             if (obj.isEmpty())
                 return QStringLiteral("缺失引用");
-            return obj.value("name").toString(QStringLiteral("#%1").arg(targetId));
+            return obj.value("name").toString(QStringLiteral("未命名"));
         };
         const auto nodeName = [&](int nid) {
             return entityName(QStringLiteral("hydraulicNodes"), nid, QStringLiteral("未接节点"));
@@ -839,90 +844,14 @@ namespace MxMotionExt
                 channels.insert(QString(c), QJsonObject{{"expression", "0"}, {"driveTableX", QJsonArray{}}, {"driveTableY", QJsonArray{}}});
             row.insert("channels", channels);
         }
-        else if (collection == QLatin1String("tensionCables"))
+        else if (collection=="tensionCables" || collection=="flexibleCables" || collection=="pulleyCables")
         {
-            merge(pair);
-            merge({
-                {"enabled", true},
-                {"preloadMode", "FreeLength"},
-                {"freeLength", 100.0},
-                {"preloadForce", 10.0},
-                {"initialSlack", 0.0},
-                {"stiffness", 10.0},
-                {"damping", 0.1},
-                {"engagementWidth", 0.1}
-            });
-        }
-        else if (collection == QLatin1String("flexibleCables"))
-        {
-            merge(pair);
-            merge({
-                {"enabled", true},
-                {"formulation", "CorotationalBeam"},
-                {"elementCount", 12},
-                {"endConditionI", "Clamped"},
-                {"endConditionJ", "Clamped"},
-                {"routeMode", "Arch"},
-                {"archHeight", 25.0},
-                {"archDirection", makeVecJson(0, 0, 1)},
-                {"waypoints", QJsonArray{}},
-                {"sectionMode", "Circular"},
-                {"outerDiameter", 6.0},
-                {"innerDiameter", 0.0},
-                {"widthY", 12.0},
-                {"thicknessZ", 2.0},
-                {"visualDiameter", 6.0},
-                {"youngModulus", 2500.0},
-                {"poissonRatio", 0.32},
-                {"density", 1800.0},
-                {"axialRigidityEA", 70685.8},
-                {"bendingRigidityEIy", 159043.1},
-                {"bendingRigidityEIz", 159043.1},
-                {"torsionRigidityGJ", 120487.2},
-                {"massPerLength", 0.05089},
-                {"preloadForce", 5.0},
-                {"restLengthScale", 1.0},
-                {"stressFreeState", "Straight"},
-                {"rayleighAlpha", 0.0},
-                {"rayleighBeta", 0.002},
-                {"contactEnabled", false},
-                {"contactRadius", 3.0},
-                {"contactStiffness", 500.0},
-                {"contactDamping", 1.0},
-                {"contactFriction", 0.2}
-            });
-        }
-        else if (collection == QLatin1String("pulleyCables"))
-        {
-            merge(pair);
-            const auto pI = pair.value("localI").toObject();
-            const auto pJ = pair.value("localJ").toObject();
-            const QJsonObject midCenter = makeVecJson(
-                0.5 * (pI.value("x").toDouble() + pJ.value("x").toDouble()),
-                0.5 * (pI.value("y").toDouble() + pJ.value("y").toDouble()),
-                0.5 * (pI.value("z").toDouble() + pJ.value("z").toDouble()) + 30.0);
-            QJsonArray pulleys;
-            pulleys.append(QJsonObject{
-                {"bodyId", -1},
-                {"center", midCenter},
-                {"axis", makeVecJson(0, 1, 0)},
-                {"radius", 12.0},
-                {"wrapSide", 1},
-                {"frictionCoeff", 0.15}
-            });
-            merge({
-                {"enabled", true},
-                {"pulleys", pulleys},
-                {"preloadMode", "PreloadForce"},
-                {"preloadForce", 20.0},
-                {"initialSlack", 0.0},
-                {"freeLength", 120.0},
-                {"stiffness", 500.0},
-                {"damping", 1.0},
-                {"engagementWidth", 0.1},
-                {"tensionMode", "EqualTension"},
-                {"visualDiameter", 4.0}
-            });
+            int anchor=body;
+            for (const auto& entry:doc.collection("bodies")) {
+                const auto b=entry.toObject();
+                if (!b.value("isFixed").toBool()) {anchor=b.value("id").toInt(body);break;}
+            }
+            merge(MotionOcc::newCableGeometry(collection,anchor));
         }
         else if (collection == QLatin1String("softStops"))
         {
@@ -1169,7 +1098,7 @@ namespace MxMotionExt
                    {"stroke", 300.0}, {"initialStroke", 150.0},
                    {"busVoltage", 270.0}, {"viscousFriction", 2.5},
                    {"controlMode", "PositionServo"}, {"inverterId", -1},
-                   {"commandExpression", "150"}, {"commandTableX", QJsonArray{}}, {"commandTableY", QJsonArray{}}});
+                   {"commandExpression", ""}, {"commandTableX", QJsonArray{}}, {"commandTableY", QJsonArray{}}});
             if (collection == QLatin1String("ehaActuators"))
             {
                 merge({{"pistonDiameter", 70.0}, {"rodDiameter", 40.0}, {"deadVolume", 50000.0},
@@ -1190,27 +1119,70 @@ namespace MxMotionExt
         return row;
     }
 
-    bool editExpressionAndTableDialog(QWidget* parent,
+    namespace {
+    // 表达式不交给普通数值框计算；聚焦和移出时保持原有符号及单位。
+    class CommandEdit final : public MxFunctions::mCalcLineEdit {
+        QString last;
+        std::shared_ptr<QString> unit;
+        bool timeOnly;
+    public:
+        CommandEdit(const QString& initial,std::shared_ptr<QString> display,bool target,QWidget* parent,bool optional=false):
+            mCalcLineEdit(CalcMode::Standard,parent),unit(std::move(display)),timeOnly(target),allowBlank(optional) {
+            // 这里接受带单位和测量变量的函数，提交时由函数解析器校验。
+            setValidator(nullptr);
+            setMaxLength(2*1024*1024);
+            setExpression(initial);
+        }
+        void setExpression(const QString& value){last=value;setText(value);}
+        QString storedText() const {return last;}
+    protected:
+        void focusInEvent(QFocusEvent* event) override {QLineEdit::focusInEvent(event);}
+        void focusOutEvent(QFocusEvent* event) override {check();QLineEdit::focusOutEvent(event);}
+        void keyPressEvent(QKeyEvent* event) override {
+            if(event->key()==Qt::Key_Enter || event->key()==Qt::Key_Return) check();
+            QLineEdit::keyPressEvent(event);
+        }
+    private:
+        bool allowBlank;
+        void check() {
+            if(isReadOnly() || text()==last) return;
+            if(allowBlank && text().trimmed().isEmpty()){last.clear();clear();return;}
+            QString error;
+            if(checkModelFormula(text(),unit->isEmpty()?QString("1"):*unit,false,timeOnly,error)) last=text();
+            else {QToolTip::showText(mapToGlobal(QPoint(0,height())),error,this);setText(last);}
+        }
+    };
+    }
+    static bool editCommandDialog(QWidget* parent,
                                       QString& inOutExpression,
                                       QJsonArray& inOutTableX,
                                       QJsonArray& inOutTableY,
                                       const QString& unitLabel,
-                                      double durationSec)
+                                      double durationSec, bool timeOnly, bool allowBlank)
     {
         MechMainWindow::mFramelessDialog dlg(motionDialogParent(parent));
-        dlg.setWindowTitle(QStringLiteral("编辑时间函数与采样表"));
+        const auto quantity=unitLabel.isEmpty()?QString("1"):unitLabel;
+        dlg.setWindowTitle(QStringLiteral("编辑函数与采样表   ·   输出 %1").arg(quantity));
         dlg.resize(540, 440);
         auto* layout = new QVBoxLayout();
 
         auto* exprForm = new QFormLayout;
-        auto* exprEdit = new MxFunctions::mCalcLineEdit(inOutExpression, MxFunctions::mCalcLineEdit::CalcMode::Standard, &dlg);
-        if (!unitLabel.isEmpty())
-            exprEdit->setUnit(unitLabel);
+        auto* exprEdit = new QLineEdit(inOutExpression,&dlg);
+        exprEdit->setMaxLength(2*1024*1024);
+        auto* modelFn=new QPushButton("函数编辑器…",&dlg);
+        modelFn->setObjectName("mxModelFunctionEditor");
+        styleMotionSecondaryButton(modelFn);
+        QObject::connect(modelFn,&QPushButton::clicked,&dlg,[&]{
+            auto text=exprEdit->text();
+            if(editModelFormula(&dlg,text,quantity,false,timeOnly)) exprEdit->setText(text);
+        });
         const QString funcTip = QStringLiteral("当下方采样表非空（≥2 行且时间严格递增）时优先按表插值；清空表格则使用表达式 f(t)（t 单位：s，参考时长 %1 s）。例如：100*sin(2*pi*t) 或 STEP(t, 0, 0, 1, 50)")
                                     .arg(durationSec, 0, 'g', 4);
         exprEdit->setPlaceholderText(QStringLiteral("例如 100*sin(2*pi*t)"));
         exprEdit->setToolTip(funcTip);
-        exprForm->addRow(new PanelLabel(QStringLiteral("表达式 f(t):")), exprEdit);
+        auto* functions=new QHBoxLayout;
+        functions->addWidget(exprEdit,1);functions->addWidget(modelFn);
+        exprForm->addRow(new PanelLabel(QStringLiteral("表达式:")), functions);
         layout->addLayout(exprForm);
 
         const int nRows = std::max(inOutTableX.size(), inOutTableY.size());
@@ -1218,7 +1190,7 @@ namespace MxMotionExt
         const QString col1Title = unitLabel.isEmpty() ? QStringLiteral("幅值") : QStringLiteral("幅值 (%1)").arg(unitLabel);
         auto* table = new QTableWidget(nRows, 2, &dlg);
         table->setToolTip(funcTip);
-        table->setHorizontalHeaderLabels({col0Title, col1Title});
+        setCurveHeaders(table,"时间 / s","幅值 / "+quantity);
         table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
         table->setSelectionBehavior(QAbstractItemView::SelectRows);
         for (int r = 0; r < nRows; ++r)
@@ -1249,32 +1221,31 @@ namespace MxMotionExt
                 return;
             }
             QJsonArray tx, ty;
-            double lastT = -1e300;
-            for (int r = 0; r < table->rowCount(); ++r)
-            {
-                double vx = NAN, vy = NAN;
-                const bool okX = table->item(r, 0) && evalMotionCalcText(table->item(r, 0)->text(), vx);
-                const bool okY = table->item(r, 1) && evalMotionCalcText(table->item(r, 1)->text(), vy);
-                if (!okX || !okY || !std::isfinite(vx) || !std::isfinite(vy))
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(&dlg, QStringLiteral("时间采样表"), QStringLiteral("第 %1 行包含无效数值。").arg(r + 1));
-                    return;
-                }
-                if (r > 0 && vx <= lastT)
-                {
-                    MechMainWindow::mFramelessMessageBox::warning(&dlg, QStringLiteral("时间采样表"), QStringLiteral("时间列必须严格递增（第 %1 行）。").arg(r + 1));
-                    return;
-                }
-                lastT = vx;
-                tx.append(vx);
-                ty.append(vy);
+            QVector<double> x,y;
+            QString error;
+            const auto text=exprEdit->text().trimmed().isEmpty()?QString("0"):exprEdit->text().trimmed();
+            if (table->rowCount()==0 && !checkModelFormula(text,quantity,false,timeOnly,error)) {
+                MechMainWindow::mFramelessMessageBox::warning(&dlg,QStringLiteral("表达式无效"),error);
+                return;
             }
-            inOutExpression = exprEdit->text().trimmed().isEmpty() ? QStringLiteral("0") : exprEdit->text().trimmed();
+            if (table->rowCount()>0 && !readCurveCells(table,x,y,error)) {
+                MechMainWindow::mFramelessMessageBox::warning(&dlg,QStringLiteral("时间采样表"),error);
+                return;
+            }
+            for(double v:x) tx.append(v);
+            for(double v:y) ty.append(v);
+            inOutExpression = allowBlank ? exprEdit->text() : text;
             inOutTableX = tx;
             inOutTableY = ty;
             dlg.accept();
         });
         return dlg.exec() == QDialog::Accepted;
+    }
+
+    bool editExpressionAndTableDialog(QWidget* parent, QString& expr, QJsonArray& tx, QJsonArray& ty,
+                                      const QString& unit, double durationSec, bool timeOnly)
+    {
+        return editCommandDialog(parent, expr, tx, ty, unit, durationSec, timeOnly, false);
     }
 
     void appendMotionEngineExtensions(QWidget* panel, const QString& collection, int id)
@@ -1290,6 +1261,7 @@ namespace MxMotionExt
             panelLayout->removeWidget(old);
             delete old;
         }
+        if (collection == QLatin1String("joints")) return;
         if (id < 0 && collection != QLatin1String("autoFlexBodies"))
             return;
 
@@ -1386,6 +1358,19 @@ namespace MxMotionExt
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"positionAssemblyIterations", v}});
             });
+            auto* substeps = new QSpinBox(projFold);
+            substeps->setObjectName("mxLinearizedSubsteps");
+            substeps->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            substeps->setRange(0, 64);
+            substeps->setSpecialValueText(QStringLiteral("自动"));
+            substeps->setValue(scEntity.value("linearizedSubsteps").toInt());
+            substeps->setToolTip(QStringLiteral("线性化隐式欧拉在每个输出间隔内使用的最少积分步数。填 0 恢复自动设置。大转角、动作触发与收敛检查仍可加密。其他积分器不使用此项。"));
+            projFold->addRow(QStringLiteral("欧拉细分数:"), substeps);
+            QObject::connect(substeps, qOverload<int>(&QSpinBox::valueChanged), projFold, [=](int v) {
+                ModelData::mModelData* liveMd = nullptr;
+                if (auto* liveRec = currentSyncedRecord(&liveMd))
+                    setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"linearizedSubsteps", v}});
+            });
             auto* mnfIntCmb = addExtChoice(projFold, collection, id, QStringLiteral("mnfIntegratorType"), QStringLiteral("柔体积分器:"),
                                            {{"HHT 自适应积分", "HHT"}, {"Radau IIA 五阶", "RADAU_IIA5"}, {"线性化隐式欧拉", "EULER_IMPLICIT_LINEARIZED"}}, QStringLiteral("HHT"));
             mnfIntCmb->setToolTip(QStringLiteral("独立接口自动柔性体和导入 MNF 可选用 Radau IIA 五阶，计算光滑双边约束机构的柔性瞬态。"));
@@ -1416,51 +1401,6 @@ namespace MxMotionExt
                 if (auto* liveRec = currentSyncedRecord(&liveMd))
                     setRecordExtensionFields(liveMd, *liveRec, collection, id, QJsonObject{{"hydraulicSteadyInit", checked}});
             });
-        }
-        else if (collection == QLatin1String("joints"))
-        {
-            auto* fold = addExtensionSection(container, QStringLiteral("黏性摩擦"));
-            const double initVisc = initRec->extDoc.entity(collection, id).value("friction").toObject().value("viscousCoefficient").toDouble(0.0);
-            auto* viscEdit = new MxFunctions::mCalcLineEdit(QString::number(initVisc, 'g', 15), MxFunctions::mCalcLineEdit::CalcMode::NonNegative, fold);
-            fold->addRow(QStringLiteral("黏性阻尼:"), viscEdit);
-            QObject::connect(viscEdit, &QLineEdit::editingFinished, fold, [=] {
-                double viscVal = 0.0;
-                if (!evalCalcLineEdit(viscEdit, viscVal, false) || viscVal < 0.0)
-                    return;
-                ModelData::mModelData* liveMd = nullptr;
-                if (auto* liveRec = currentSyncedRecord(&liveMd))
-                {
-                    if (auto* j = liveRec->joints.getData(id))
-                    {
-                        auto fdata = j->getFrictionData();
-                        fdata.viscousCoefficient = viscVal;
-                        j->setFrictionData(fdata);
-                        syncRecordToDocument(liveMd, *liveRec);
-                    }
-                }
-            });
-            const auto syncJointVisc = [=](bool needSync) {
-                ModelData::mModelData* liveMd = nullptr;
-                auto* liveRec = needSync ? currentSyncedRecord(&liveMd) : currentRecordNoSync(&liveMd);
-                if (!liveRec)
-                    return;
-                const auto jObj = liveRec->extDoc.entity(collection, id);
-                const QString jType = jObj.value("jointType").toString();
-                const bool supported = jType == QLatin1String("Revolute") || jType == QLatin1String("Translational") || jType == QLatin1String("Cylindrical");
-                fold->setVisible(supported);
-                if (!supported)
-                    return;
-                const bool fEnabled = jObj.value("friction").toObject().value("enabled").toBool(false);
-                viscEdit->setEnabled(fEnabled);
-                const bool trans = (jType == QLatin1String("Translational"));
-                viscEdit->setUnit(trans ? QStringLiteral("N·s/mm") : QStringLiteral("N·mm·s/rad"));
-                viscEdit->setToolTip(fEnabled
-                    ? QStringLiteral("施加与关节相对速度成正比的黏性摩擦阻尼（%1）").arg(trans ? QStringLiteral("N·s/mm") : QStringLiteral("N·mm·s/rad"))
-                    : QStringLiteral("请先在上方摩擦栏勾选启用摩擦后再设置黏性阻尼系数"));
-                fold->refreshLayout();
-            };
-            QObject::connect(bus, &MotionWorkbenchSignals::createUpdateMotionJointSig, container, [=](bool, int) { syncJointVisc(true); });
-            syncJointVisc(false);
         }
         else if (collection == QLatin1String("couplings"))
         {
@@ -1728,8 +1668,8 @@ namespace MxMotionExt
                 effort->setEnabled(enabled);
                 power->setEnabled(enabled);
                 speed->setEnabled(enabled);
-                effort->setUnit(enabled ? (isForce ? QStringLiteral("N") : QStringLiteral("N·mm")) : QString());
-                speed->setUnit(enabled ? (isForce ? QStringLiteral("mm/s") : QStringLiteral("°/s")) : QString());
+                setMotionQuantityUnit(effort,enabled ? (isForce ? QStringLiteral("N") : QStringLiteral("N·mm")) : QString());
+                setMotionQuantityUnit(speed,enabled ? (isForce ? QStringLiteral("mm/s") : QStringLiteral("°/s")) : QString());
                 const QString tipText = enabled
                     ? QStringLiteral("额定输出单位 %1，空载速度单位 %2；0 表示不限制。")
                           .arg(isForce ? QStringLiteral("N") : QStringLiteral("N·mm"),
@@ -1958,15 +1898,7 @@ namespace MxMotionExt
                     needRepaint = true;
                 }
             }
-            if (auto pr = w->getPreRender())
-            {
-                clearPreviewCableCylinders(w);
-                if (auto* flexRend = pr->getFlexBodyRender())
-                {
-                    flexRend->deleteFlexBody(QStringLiteral("__cable_preview__"));
-                    needRepaint = true;
-                }
-            }
+            CableScene::endEdit(w);
             if (needRepaint)
                 w->updatePaint();
         }
@@ -2007,25 +1939,10 @@ namespace MxMotionExt
             addBody(row.value("targetBodyId").toInt(-1));
             addBody(row.value("referenceBodyId").toInt(-1));
         }
-        else if (m_collection == QLatin1String("softStops") || m_collection == QLatin1String("tensionCables"))
+        else if (m_collection == QLatin1String("softStops"))
         {
             addBody(row.value("bodyIId").toInt(-1));
             addBody(row.value("bodyJId").toInt(-1));
-        }
-        else if (m_collection == QLatin1String("flexibleCables"))
-        {
-            addBody(row.value("bodyIId").toInt(-1));
-            if (row.value("endConditionJ").toString("Clamped") != QLatin1String("Free"))
-                addBody(row.value("bodyJId").toInt(-1));
-            for (const auto& wv : row.value("waypoints").toArray())
-                addBody(wv.toObject().value("bodyId").toInt(-1));
-        }
-        else if (m_collection == QLatin1String("pulleyCables"))
-        {
-            addBody(row.value("bodyIId").toInt(-1));
-            addBody(row.value("bodyJId").toInt(-1));
-            for (const auto& pv : row.value("pulleys").toArray())
-                addBody(pv.toObject().value("bodyId").toInt(-1));
         }
         else if (m_collection == QLatin1String("hydraulicMotors") || m_collection == QLatin1String("electricMotors"))
         {
@@ -2141,164 +2058,8 @@ namespace MxMotionExt
             m_hasHighlightedParts = false;
         }
         MechPreData::UpdatePreWidgetHighlight(w);
-        if (auto pr = w->getPreRender())
-        {
-            clearPreviewCableCylinders(w);
-            if (auto* flexRend = pr->getFlexBodyRender())
-            {
-                const QString previewKey = QStringLiteral("__cable_preview__");
-                flexRend->deleteFlexBody(previewKey);
-                if ((m_collection == QLatin1String("flexibleCables")
-                     || m_collection == QLatin1String("pulleyCables")
-                     || m_collection == QLatin1String("tensionCables"))
-                    && row.value("enabled").toBool(true))
-                {
-                    std::vector<motion::MotionVector<>> centerPts;
-                    double tubeRadiusMm = 3.0;
-                    if (m_collection == QLatin1String("flexibleCables"))
-                    {
-                        const auto props = MotionOcc::computeCableSectionProps(row);
-                        tubeRadiusMm = props.visualRadiusMm;
-                        const int nSamp = std::max(17, row.value("elementCount").toInt(12) * 2 + 1);
-                        centerPts = MotionOcc::buildCableInitialPolyline(row, nSamp);
-                    }
-                    else if (m_collection == QLatin1String("tensionCables"))
-                    {
-                        tubeRadiusMm = 0.5 * std::max(0.4, row.value("visualDiameter").toDouble(2.6));
-                        centerPts.push_back(motion::MotionVector<>(
-                            readVec3Json(row.value("localI")).x(),
-                            readVec3Json(row.value("localI")).y(),
-                            readVec3Json(row.value("localI")).z()));
-                        centerPts.push_back(motion::MotionVector<>(
-                            readVec3Json(row.value("localJ")).x(),
-                            readVec3Json(row.value("localJ")).y(),
-                            readVec3Json(row.value("localJ")).z()));
-                    }
-                    else
-                    {
-                        tubeRadiusMm = 0.5 * std::max(0.4, row.value("visualDiameter").toDouble(4.0));
-                        MotionOcc::buildPulleyPreviewPolyline(row, centerPts);
-                    }
-                    MotionOcc::NativeCablePolylineSample sample;
-                    MotionOcc::buildCablePreviewTubeMesh(
-                        centerPts, tubeRadiusMm,
-                        std::vector<double>(centerPts.size(), 0.5), sample, true);
-                    if (!sample.referenceNodes.empty() && !sample.surfaceTriangles.empty())
-                    {
-                        const int nV = static_cast<int>(sample.referenceNodes.size() / 3);
-                        QVector<QVector3D> qNodes;
-                        qNodes.reserve(nV);
-                        for (int i = 0; i < nV; ++i)
-                            qNodes.push_back(QVector3D(
-                                static_cast<float>(sample.referenceNodes[3 * i + 0]),
-                                static_cast<float>(sample.referenceNodes[3 * i + 1]),
-                                static_cast<float>(sample.referenceNodes[3 * i + 2])));
-                        QVector<uint32_t> qTris;
-                        qTris.reserve(static_cast<int>(sample.surfaceTriangles.size()));
-                        for (int t : sample.surfaceTriangles)
-                            qTris.push_back(static_cast<uint32_t>(t));
-                        // mCommonShapeRender::appendCylinder 内部会除以 255.0f，必须传入 0..255 RGBA
-                        const QVector4D previewCol = (m_collection == QLatin1String("flexibleCables"))
-                            ? QVector4D(230.0f, 145.0f, 56.0f, 255.0f)
-                            : ((m_collection == QLatin1String("tensionCables"))
-                                ? QVector4D(46.0f, 184.0f, 171.0f, 255.0f)
-                                : QVector4D(77.0f, 176.0f, 217.0f, 255.0f));
-                        if (auto shapeRend = w->getCommonShapeRender())
-                        {
-                            const int nVerts = qNodes.size();
-                            int segs = 0;
-                            for (int t = 0; t + 2 < qTris.size(); t += 3)
-                            {
-                                const int i0 = static_cast<int>(qTris[t]);
-                                const int i1 = static_cast<int>(qTris[t + 1]);
-                                const int i2 = static_cast<int>(qTris[t + 2]);
-                                if (i0 >= 0 && i2 < nVerts && i1 == i0 + 1 && (i2 - i1) >= 4)
-                                {
-                                    segs = i2 - i1;
-                                    break;
-                                }
-                            }
-                            int firstVert = nVerts;
-                            int lastVert = -1;
-                            if (segs >= 4)
-                            {
-                                for (int t = 0; t + 2 < qTris.size(); t += 3)
-                                {
-                                    const int i0 = static_cast<int>(qTris[t]);
-                                    const int i1 = static_cast<int>(qTris[t + 1]);
-                                    const int i2 = static_cast<int>(qTris[t + 2]);
-                                    if (i0 >= 0 && i2 < nVerts && i1 == i0 + 1 && (i2 - i1) == segs)
-                                    {
-                                        firstVert = std::min(firstVert, i0);
-                                        lastVert = std::max(lastVert, i2);
-                                    }
-                                }
-                            }
-                            const int ringSpan = lastVert - firstVert + 1;
-                            if (segs >= 4 && firstVert < nVerts && ringSpan >= segs * 2 && (ringSpan % segs) == 0)
-                            {
-                                const int ringCount = ringSpan / segs;
-                                QVector<QVector3D> centers(ringCount);
-                                for (int r = 0; r < ringCount; ++r)
-                                {
-                                    QVector3D c(0.0f, 0.0f, 0.0f);
-                                    const int base = firstVert + r * segs;
-                                    for (int s = 0; s < segs; ++s)
-                                        c += qNodes[base + s];
-                                    centers[r] = c / static_cast<float>(segs);
-                                }
-                                float physRadius = 0.0f;
-                                for (int s = 0; s < segs; ++s)
-                                    physRadius += (qNodes[firstVert + s] - centers[0]).length();
-                                physRadius /= static_cast<float>(segs);
-                                const float visRadius = (physRadius >= 1.0f)
-                                    ? std::clamp(physRadius * 1.55f, physRadius, std::max(physRadius, 7.5f))
-                                    : std::clamp(physRadius * 1.40f, 0.32f, 0.65f);
-                                int segStart = 0;
-                                while (segStart + 1 < ringCount)
-                                {
-                                    int segEnd = segStart + 1;
-                                    while (segEnd + 1 < ringCount)
-                                    {
-                                        const QVector3D stepNext = centers[segEnd + 1] - centers[segEnd];
-                                        if (stepNext.length() < 1e-5f)
-                                        {
-                                            ++segEnd;
-                                            continue;
-                                        }
-                                        const QVector3D curVec = centers[segEnd] - centers[segStart];
-                                        const float curLen = curVec.length();
-                                        if (curLen < 3.0f * visRadius)
-                                        {
-                                            ++segEnd;
-                                            continue;
-                                        }
-                                        const QVector3D dir0 = curVec / curLen;
-                                        const QVector3D dir1 = stepNext.normalized();
-                                        if (QVector3D::dotProduct(dir0, dir1) >= 0.996f)
-                                        {
-                                            ++segEnd;
-                                            continue;
-                                        }
-                                        break;
-                                    }
-                                    const QVector3D p0 = centers[segStart];
-                                    const QVector3D p1 = centers[segEnd];
-                                    const QVector3D diff = p1 - p0;
-                                    if (diff.lengthSquared() >= 1e-10f)
-                                    {
-                                        const QString cylKey = QStringLiteral("__preview_cable_%1").arg(segStart);
-                                        shapeRend->appendCylinder(cylKey, 0.5f * (p0 + p1), 0.5f * diff, visRadius, previewCol);
-                                        s_previewCableCylKeys.append(cylKey);
-                                    }
-                                    segStart = segEnd;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // 只高亮编辑中的索，避免把整套支架和滑轮也涂成选中色。
+        CableScene::edit(w,m_collection,row,doc.root.value("motionData").toObject());
         w->updatePaint();
     }
 
@@ -2330,6 +2091,21 @@ namespace MxMotionExt
         emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(md ? md->getModelDataID() : 0);
         setEditing(true);
         rebuildEditor(row, false);
+        if (collection=="flexibleCables" && md && rec->extDoc.collection(collection).size()==1 &&
+            rec->extDoc.collection("bodies").isEmpty() && rec->extDoc.bodyPartBindings.isEmpty()) {
+            QString geometryError;
+            if (cableRoutingParts(md,rec->extDoc,{},geometryError).empty() &&
+                (geometryError.isEmpty() || geometryError=="尚未载入装配几何。")) {
+                // 空白工程只有原点的默认比例。首次创建时要让两端和拱高都进入视口。
+                const int modelId=md->getModelDataID(), id=m_entityId;
+                QTimer::singleShot(0,this,[this,modelId,id] {
+                    auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    if (!vm || !vm->getModelData() || vm->getModelData()->getModelDataID()!=modelId ||
+                        m_collection!="flexibleCables" || m_entityId!=id) return;
+                    fitExerciseGeometry(-.28,1.,-.52);
+                });
+            }
+        }
     }
 
     void MotionExtendedEntityPanel::openEditEntity(const QString& collection, int id)
@@ -2364,6 +2140,142 @@ namespace MxMotionExt
         m_outerLayout->addWidget(m_bodyContainer);
         m_outerLayout->addStretch(1);
 
+        if (CableScene::accepts(m_collection)) {
+            const auto collection=m_collection;
+            const int eid=m_entityId;
+            const int modelId=md->getModelDataID();
+            updateViewportReferenceHighlight(initialRow);
+            auto* owner=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+            const QPointer<mxr::CCSMRendWidget> view=owner ? owner->getPreRenderWidget() : nullptr;
+            const auto currentEdgeHost=[this,collection,eid,modelId,view]() -> ModelData::mModelData* {
+                if (!view || m_entityId!=eid || m_collection!=collection || !CableScene::canPreviewEdge(view,eid)) return nullptr;
+                auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                auto* model=vm ? vm->getModelData() : nullptr;
+                return model && model->getModelDataID()==modelId && vm->getPreRenderWidget()==view.data() ? model : nullptr;
+            };
+            CableEdgeAccess edge;
+            if (view && collection=="flexibleCables") {
+                using V=CableRoutingView::Vec;
+                using Marks=CableRoutingView::Marks;
+                edge.routing.surface=view->getOsgWidget();
+                edge.routing.project=[view](const V& world,QPointF& at) {
+                    if (!view || !view->getOsgWidget() || !view->getCameraController()) return false;
+                    const auto camera=view->getCameraController();
+                    const MotionViewportPixels px(view->getOsgWidget(),camera->getCameraState());
+                    const auto s=camera->worldToScreen({float(world[0]),float(world[1]),float(world[2])});
+                    at=QPointF(s.x/px.xScale,s.y/px.yScale);
+                    return std::isfinite(at.x()) && std::isfinite(at.y());
+                };
+                edge.routing.ray=[view](const QPointF& at,V& eye,V& dir) {
+                    if (!view || !view->getOsgWidget() || !view->getCameraController()) return false;
+                    const auto camera=view->getCameraController();
+                    const MotionViewportPixels px(view->getOsgWidget(),camera->getCameraState());
+                    const auto r=camera->makeRay(float(at.x()*px.xScale),float(at.y()*px.yScale));
+                    eye={r.origin.x,r.origin.y,r.origin.z};
+                    dir={r.dir.x,r.dir.y,r.dir.z};
+                    return true;
+                };
+                edge.routing.parts=[currentEdgeHost](const std::vector<int>& ids,QString& error) {
+                    ModelData::mModelData* live=nullptr;
+                    const auto* record=currentRecordNoSync(&live);
+                    if (!record || !live || currentEdgeHost()!=live) {
+                        error="请切回当前装配后再布线。";
+                        return CableRoutingView::Parts{};
+                    }
+                    return cableRoutingParts(live,record->extDoc,ids,error);
+                };
+                edge.routing.scenarios=[currentEdgeHost] {
+                    ModelData::mModelData* live=nullptr;
+                    const auto* record=currentRecordNoSync(&live);
+                    return record && live && currentEdgeHost()==live?record->extDoc.collection("scenarios"):QJsonArray{};
+                };
+                edge.routing.draw=[view,eid](const QJsonObject& draft,const Marks& handles,int selected,const Marks& warn,
+                                             const CableRoutingView::Shape& solved,CableRoutingView::Layer layer) {
+                    if (view) CableScene::previewRoute(view,eid,draft,handles,selected,warn,solved.get(),
+                        layer==CableRoutingView::Layer::ToleranceEnvelope);
+                };
+            }
+            edge.read=[currentEdgeHost](int edgeId,int count,MotionOcc::CableEdge::Path& path)->QString {
+                auto* model=currentEdgeHost();
+                if (!model || !model->getGeoEngineDataMgr() || edgeId<0) return "请在当前装配中重新选择边线。";
+                try {
+                    auto& engine=model->getGeoEngineDataMgr()->engine();
+                    const EventDispatcher::mGeoObjectRef ref(GeoNeutralData::GN_ShapeType::Edge,edgeId);
+                    const double length=engine.curveLength(ref);
+                    if (!std::isfinite(length) || length<=.1) return "请选择长度大于 0.1 mm 的开口边。";
+                    // 几何服务返回安装姿态下的全局坐标，不重复叠加实例变换。
+                    const auto raw=engine.edgeSamplesUniformAbscissa(ref,count);
+                    for (const auto& s:raw) {
+                        if (!s.ok) return "边线采样失败，请选择另一条边。";
+                        path.push_back({s.point.x(),s.point.y(),s.point.z()});
+                    }
+                } catch (...) {return "当前边线无法读取，请重新拾取。";}
+                return {};
+            };
+            edge.verify=[currentEdgeHost](const QJsonObject& next)->QString {
+                ModelData::mModelData* live=nullptr;
+                const auto* record=currentRecordNoSync(&live);
+                if (!record || !live || currentEdgeHost()!=live) return "当前装配已变化，请重新选择边线。";
+                return MotionOcc::flexibleMountIssue(next,record->extDoc);
+            };
+            edge.mark=[view,eid](const MotionOcc::CableEdge::Path& path) {
+                if (!view) return;
+                QVector<QVector3D> points;
+                for (const auto& p:path) points.append(QVector3D(float(p[0]),float(p[1]),float(p[2])));
+                CableScene::previewEdge(view,eid,points);
+            };
+            buildCableEditor(collection,initialRow,doc.root.value("motionData").toObject(),
+                             bodyLayout,m_pointPickers,m_dirPickers,
+                [this,collection,eid,modelId](const QJsonObject& previous,const QJsonObject& changed) {
+                    ModelData::mModelData* liveMd=nullptr;
+                    auto* current=currentSyncedRecord(&liveMd);
+                    if (!current || !liveMd || liveMd->getModelDataID()!=modelId ||
+                        m_entityId!=eid || m_collection!=collection) return;
+                    auto next=current->extDoc.entity(collection,eid);
+                    if (next.isEmpty()) return;
+                    // 仅写回本次改动，保留原坐标精度、选填项和树上更新的名称。
+                    for (auto it=previous.begin();it!=previous.end();++it)
+                        if (!changed.contains(it.key())) next.remove(it.key());
+                    for (auto it=changed.begin();it!=changed.end();++it)
+                        if (previous.value(it.key())!=it.value()) next.insert(it.key(),it.value());
+                    if (next==current->extDoc.entity(collection,eid)) return;
+                    // 面板仍在编辑，沿用就地写回。此处调用 commitTrialEdit 会同步关闭编辑器。
+                    const auto before=current->extDoc;
+                    upsertExtendedEntity(liveMd,*current,collection,next);
+                    current->undoEdits.push_back({before,current->extDoc,QStringLiteral("编辑线缆")});
+                    current->redoEdits.clear();
+                    updateViewportReferenceHighlight(next);
+                    emit MotionWorkbenchSignals::instance()->createUpdateExtendedEntitySig(collection,eid,false);
+                    emit MotionWorkbenchSignals::instance()->extendedDocumentChangedSig(modelId);
+                },[this,collection,eid,modelId](int station) {
+                    auto* vm=MechPreData::mViewportModelManager::getInstance()->getCurrentViewportModel();
+                    if (!vm || !vm->getModelData() || vm->getModelData()->getModelDataID()!=modelId ||
+                        m_entityId!=eid || m_collection!=collection) return;
+                    CableScene::focusStation(vm->getPreRenderWidget(),collection,eid,station);
+                },[this,collection,eid,modelId]()->QJsonObject {
+                    ModelData::mModelData* live=nullptr;
+                    const auto* current=currentRecordNoSync(&live);
+                    if (!current || !live || live->getModelDataID()!=modelId ||
+                        m_entityId!=eid || m_collection!=collection) return {};
+                    QJsonArray materials;
+                    auto& mgr=live->getManager<MaterialData::mMaterialManager>(MxFunctions::Physical_Material);
+                    for (int key:mgr.getAllMatID()) {
+                        auto mat=mgr.getMaterialData(key);
+                        if (!mat) continue;
+                        const auto props=mat->getAllProps().value(MxFunctions::LinearElastic_Isotropic);
+                        bool hasE=false,hasNu=false,hasRho=false;
+                        const double e=props.value(MxFunctions::MatProp_YoungsModulus).toDouble(&hasE);
+                        const double nu=props.value(MxFunctions::MatProp_Botson).toDouble(&hasNu);
+                        const double rho=props.value(MxFunctions::MatProp_Density).toDouble(&hasRho);
+                        if (!hasE || !hasNu || !hasRho) continue;
+                        const auto item=MotionOcc::CableSectionUse::material(key,mat->getMaterialName(),e,nu,rho);
+                        if (!item.isEmpty()) materials.append(item);
+                    }
+                    return {{"flexibleCables",current->extDoc.collection("flexibleCables")},
+                            {"bodies",current->extDoc.collection("bodies")},{"materials",materials}};
+                },std::move(edge));
+            return;
+        }
         QJsonObject row = initialRow;
         const QString subTypeKey = m_collection == QLatin1String("hydraulicNodes") ? QStringLiteral("nodeType")
                                  : m_collection == QLatin1String("hydraulicComponents") ? QStringLiteral("componentType")
@@ -2612,7 +2524,7 @@ namespace MxMotionExt
             edit->setObjectName(QStringLiteral("native_") + key);
             edit->setMinimumWidth(56);
             if (!unit.isEmpty())
-                edit->setUnit(unit);
+                setMotionQuantityUnit(edit,unit);
             target->addRow(new PanelLabel(label), edit);
             readers->insert(key, [edit, lastValid, positive] {
                 double n = 0.0;
@@ -2790,7 +2702,8 @@ namespace MxMotionExt
         const double durationSec = scenarios.isEmpty() ? 5.0 : scenarios.first().toObject().value("endTime").toDouble(5.0);
 
         const auto addExprTableRow = [&](FoldSection* target, const QString& exprKey, const QString& txKey, const QString& tyKey,
-                                         const QString& labelText, const QString& unitStr, const QString& defExpr, PanelLabel** outLabel = nullptr) {
+                                         const QString& labelText, const QString& unitStr, const QString& defExpr, PanelLabel** outLabel = nullptr,
+                                         std::function<void(const QString&)>* switchMode = nullptr) {
             auto txArr = std::make_shared<QJsonArray>(row.value(txKey).toArray());
             auto tyArr = std::make_shared<QJsonArray>(row.value(tyKey).toArray());
             auto unitHolder = std::make_shared<QString>(unitStr);
@@ -2799,7 +2712,9 @@ namespace MxMotionExt
             auto* h = new QHBoxLayout(wrap);
             h->setContentsMargins(0, 0, 0, 0);
             h->setSpacing(MxFunctions::UiMetrics::choiceGap());
-            auto* edit = new MxFunctions::mCalcLineEdit(row.value(exprKey).toString(defExpr), MxFunctions::mCalcLineEdit::CalcMode::Standard, wrap);
+            const bool optional = switchMode != nullptr;
+            auto* edit = new CommandEdit(row.value(exprKey).toString(defExpr),unitHolder,false,wrap,optional);
+            if(optional)edit->setObjectName("mxActuatorCommand");
             if (!unitStr.isEmpty())
                 edit->setUnit(unitStr);
             auto* fnBtn = new QToolButton(wrap);
@@ -2814,23 +2729,51 @@ namespace MxMotionExt
                 *outLabel = lbl;
             target->addRow(lbl, wrap);
 
-            const auto syncState = [edit, txArr, unitHolder] {
+            const auto syncState = [edit, txArr, unitHolder, optional] {
                 edit->setReadOnly(!txArr->isEmpty());
+                // 采样表优先，保留备用表达式，输入框只显示当前实际生效的来源。
+                if(optional) edit->setText(txArr->isEmpty()?edit->storedText():QString());
                 edit->setUnit(*unitHolder);
+                if (optional)
+                    edit->setPlaceholderText(!txArr->isEmpty() ? QStringLiteral("采样表（%1 点）").arg(txArr->size())
+                        : *unitHolder == "mm" ? QStringLiteral("默认初始行程") : QStringLiteral("默认 0"));
                 edit->setToolTip(!txArr->isEmpty()
                     ? QStringLiteral("当前启用采样表（%1 点）").arg(txArr->size())
-                    : QStringLiteral("输入常数或时间函数 f(t)，t 单位 s"));
+                    : QStringLiteral("输入常量或函数，点击右侧按钮选择模型变量及试算。"));
             };
             syncState();
+
+            if (switchMode) {
+                // 求解只读当前模式的顶层字段，其他模式的输入随工程保留，切回时再恢复。
+                *switchMode = [savedRow, edit, txArr, tyArr, exprKey, txKey, tyKey, syncState](const QString& mode) {
+                    const auto previous = savedRow->value("controlMode").toString("PositionServo");
+                    if (mode == previous) {
+                        syncState();
+                        return;
+                    }
+                    auto drafts = savedRow->value("commandDraftsByMode").toObject();
+                    if (!edit->storedText().isEmpty() || !txArr->isEmpty() || !tyArr->isEmpty())
+                        drafts.insert(previous, QJsonObject{{exprKey, edit->storedText()}, {txKey, *txArr}, {tyKey, *tyArr}});
+                    else
+                        drafts.remove(previous);
+                    const auto incoming = drafts.take(mode).toObject();
+                    if (drafts.isEmpty()) savedRow->remove("commandDraftsByMode");
+                    else savedRow->insert("commandDraftsByMode", drafts);
+                    edit->setExpression(incoming.value(exprKey).toString());
+                    *txArr = incoming.value(txKey).toArray();
+                    *tyArr = incoming.value(tyKey).toArray();
+                    syncState();
+                };
+            }
 
             connect(edit, &QLineEdit::editingFinished, m_bodyContainer, [commitLive] {
                 if (*commitLive)
                     (*commitLive)();
             });
-            connect(fnBtn, &QToolButton::clicked, m_bodyContainer, [this, edit, txArr, tyArr, unitHolder, durationSec, syncState, commitLive] {
-                QString expr = edit->text();
+            connect(fnBtn, &QToolButton::clicked, m_bodyContainer, [this, edit, txArr, tyArr, unitHolder, durationSec, syncState, commitLive, optional] {
+                QString expr = optional && !txArr->isEmpty()?edit->storedText():edit->text();
                 QJsonArray tx = *txArr, ty = *tyArr;
-                if (!editExpressionAndTableDialog(this, expr, tx, ty, *unitHolder, durationSec))
+                if (!editCommandDialog(this, expr, tx, ty, *unitHolder, durationSec, false, optional))
                     return;
                 edit->setExpression(expr);
                 *txArr = tx;
@@ -2839,7 +2782,7 @@ namespace MxMotionExt
                 if (*commitLive)
                     (*commitLive)();
             });
-            readers->insert(exprKey, [edit] { return edit->text(); });
+            readers->insert(exprKey, [edit] { return edit->storedText(); });
             readers->insert(txKey, [txArr] { return *txArr; });
             readers->insert(tyKey, [tyArr] { return *tyArr; });
             return std::make_pair(wrap, unitHolder);
@@ -2865,9 +2808,9 @@ namespace MxMotionExt
                 auto* ax = new MxFunctions::mCalcLineEdit(QString::number(ang.x(), 'g', 12), MxFunctions::mCalcLineEdit::CalcMode::Standard, coordSec);
                 auto* ay = new MxFunctions::mCalcLineEdit(QString::number(ang.y(), 'g', 12), MxFunctions::mCalcLineEdit::CalcMode::Standard, coordSec);
                 auto* az = new MxFunctions::mCalcLineEdit(QString::number(ang.z(), 'g', 12), MxFunctions::mCalcLineEdit::CalcMode::Standard, coordSec);
-                ax->setUnit(QStringLiteral("°"));
-                ay->setUnit(QStringLiteral("°"));
-                az->setUnit(QStringLiteral("°"));
+                setMotionQuantityUnit(ax,QStringLiteral("°"));
+                setMotionQuantityUnit(ay,QStringLiteral("°"));
+                setMotionQuantityUnit(az,QStringLiteral("°"));
                 coordSec->addRow(new PanelLabel(QStringLiteral("初始转角 A:")), ax);
                 coordSec->addRow(new PanelLabel(QStringLiteral("初始转角 B:")), ay);
                 coordSec->addRow(new PanelLabel(QStringLiteral("初始转角 C:")), az);
@@ -2913,7 +2856,7 @@ namespace MxMotionExt
                 auto* h = new QHBoxLayout(w);
                 h->setContentsMargins(0, 0, 0, 0);
                 h->setSpacing(MxFunctions::UiMetrics::choiceGap());
-                auto* exprEdit = new MxFunctions::mCalcLineEdit(chObj->value("expression").toString("0"), MxFunctions::mCalcLineEdit::CalcMode::Standard, w);
+                auto* exprEdit = new CommandEdit(chObj->value("expression").toString("0"),std::make_shared<QString>(unit),true,w);
                 exprEdit->setUnit(unit);
                 auto* fnBtn = new QToolButton(w);
                 fnBtn->setIcon(QIcon(QStringLiteral(":/mMainWidgets/Icon/homepage/hanshu3x.png")));
@@ -2935,7 +2878,7 @@ namespace MxMotionExt
                     QString expr = exprEdit->text();
                     QJsonArray tx = chObj->value("driveTableX").toArray();
                     QJsonArray ty = chObj->value("driveTableY").toArray();
-                    if (!editExpressionAndTableDialog(this, expr, tx, ty, unit, durationSec))
+                    if (!editExpressionAndTableDialog(this, expr, tx, ty, unit, durationSec,true))
                         return;
                     exprEdit->setExpression(expr);
                     chObj->insert("expression", expr);
@@ -2947,7 +2890,7 @@ namespace MxMotionExt
                 });
                 chanReaders->insert(chKey, [exprEdit, chObj] {
                     auto out = *chObj;
-                    out.insert("expression", exprEdit->text());
+                    out.insert("expression", exprEdit->storedText());
                     return out;
                 });
             }
@@ -2958,603 +2901,44 @@ namespace MxMotionExt
                 return out;
             });
         }
-        else if (m_collection == QLatin1String("tensionCables") || m_collection == QLatin1String("softStops"))
+        else if (m_collection == QLatin1String("softStops"))
         {
-            const bool isStop = (m_collection == QLatin1String("softStops"));
             auto* actSec = addSec(QStringLiteral("动作端 (I) 与基本端 (J)"));
             addRefCombo(actSec, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("动作体(1):"));
             addPointPicker(actSec, QStringLiteral("localI"), QStringLiteral("动作点坐标 (mm)"));
             addRefCombo(actSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("基本体(2):"));
             addPointPicker(actSec, QStringLiteral("localJ"), QStringLiteral("基本点坐标 (mm)"));
 
-            if (isStop)
-            {
-                auto* dirModeCombo = new QComboBox(actSec);
-                dirModeCombo->addItem(QStringLiteral("全局固定方向"), 1);
-                dirModeCombo->addItem(QStringLiteral("随运动体(1)转动"), 2);
-                dirModeCombo->addItem(QStringLiteral("随运动体(2)转动"), 3);
-                dirModeCombo->setCurrentIndex(std::max(0, dirModeCombo->findData(row.value("directionMode").toInt(1))));
-                actSec->addRow(new PanelLabel(QStringLiteral("方向参考系:")), dirModeCombo);
-                readers->insert("directionMode", [dirModeCombo] { return dirModeCombo->currentData().toInt(); });
-                connect(dirModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitLive](int) {
-                    if (*commitLive)
-                        (*commitLive)();
-                });
-                addDirPicker(actSec, QStringLiteral("direction"), QStringLiteral("止挡投影方向"));
+            auto* dirModeCombo = new QComboBox(actSec);
+            dirModeCombo->addItem(QStringLiteral("全局固定方向"), 1);
+            dirModeCombo->addItem(QStringLiteral("随运动体(1)转动"), 2);
+            dirModeCombo->addItem(QStringLiteral("随运动体(2)转动"), 3);
+            dirModeCombo->setCurrentIndex(std::max(0, dirModeCombo->findData(row.value("directionMode").toInt(1))));
+            actSec->addRow(new PanelLabel(QStringLiteral("方向参考系:")), dirModeCombo);
+            readers->insert("directionMode", [dirModeCombo] { return dirModeCombo->currentData().toInt(); });
+            connect(dirModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitLive](int) {
+                if (*commitLive)
+                    (*commitLive)();
+            });
+            addDirPicker(actSec, QStringLiteral("direction"), QStringLiteral("止挡投影方向"));
 
-                auto* paramSec = addSec(QStringLiteral("单边止挡刚度与阻尼"));
-                auto* sideCombo = new QComboBox(paramSec);
-                sideCombo->addItem(QStringLiteral("正向止挡"), 1);
-                sideCombo->addItem(QStringLiteral("反向止挡"), -1);
-                sideCombo->setCurrentIndex(std::max(0, sideCombo->findData(row.value("side").toInt(1))));
-                paramSec->addRow(new PanelLabel(QStringLiteral("止挡方向侧:")), sideCombo);
-                readers->insert("side", [sideCombo] { return sideCombo->currentData().toInt(); });
-                connect(sideCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitLive](int) {
-                    if (*commitLive)
-                        (*commitLive)();
-                });
-
-                addCalcField(paramSec, QStringLiteral("stopPosition"), QStringLiteral("触发位置:"), QStringLiteral("mm"));
-                addCalcField(paramSec, QStringLiteral("stiffness"), QStringLiteral("接触刚度:"), QStringLiteral("N/mmⁿ"), true);
-                addCalcField(paramSec, QStringLiteral("exponent"), QStringLiteral("非线性指数:"), QString(), true);
-                addCalcField(paramSec, QStringLiteral("damping"), QStringLiteral("阻尼系数:"), QStringLiteral("N·s/mm"));
-                addCalcField(paramSec, QStringLiteral("dampingDepth"), QStringLiteral("过渡深度:"), QStringLiteral("mm"), true);
-            }
-            else
-            {
-                auto* paramSec = addSec(QStringLiteral("只拉绳索特性"));
-                auto* pmCombo = addEnumCombo(paramSec, QStringLiteral("preloadMode"), QStringLiteral("预紧定义方式:"));
-                auto* freeEdit = addCalcField(paramSec, QStringLiteral("freeLength"), QStringLiteral("自由长度:"), QStringLiteral("mm"), true);
-                auto* preEdit = addCalcField(paramSec, QStringLiteral("preloadForce"), QStringLiteral("初始预张力:"), QStringLiteral("N"), false);
-                auto* slackEdit = addCalcField(paramSec, QStringLiteral("initialSlack"), QStringLiteral("初始松弛量:"), QStringLiteral("mm"), false);
-                addCalcField(paramSec, QStringLiteral("stiffness"), QStringLiteral("拉伸刚度:"), QStringLiteral("N/mm"), true);
-                addCalcField(paramSec, QStringLiteral("damping"), QStringLiteral("拉伸阻尼:"), QStringLiteral("N·s/mm"));
-                addCalcField(paramSec, QStringLiteral("engagementWidth"), QStringLiteral("张紧过渡宽:"), QStringLiteral("mm"), true);
-
-                const auto syncPreloadMode = [pmCombo, freeEdit, preEdit, slackEdit, paramSec] {
-                    const bool byForce = (pmCombo->currentData().toString() == QLatin1String("PreloadForce"));
-                    paramSec->setRowVisible(freeEdit, !byForce);
-                    paramSec->setRowVisible(preEdit, byForce);
-                    paramSec->setRowVisible(slackEdit, byForce);
-                    paramSec->refreshLayout();
-                };
-                connect(pmCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncPreloadMode, commitLive](int) {
-                    syncPreloadMode();
-                    if (*commitLive) (*commitLive)();
-                });
-                syncPreloadMode();
-            }
-        }
-        else if (m_collection == QLatin1String("flexibleCables"))
-        {
-            // 1) 公式、预设与端点连接
-            auto* modelSec = addSec(QStringLiteral("规格预设与离散模型"));
-            auto* presetCombo = new QComboBox(modelSec);
-            presetCombo->addItem(QStringLiteral("自定义参数"), QStringLiteral("Custom"));
-            presetCombo->addItem(QStringLiteral("同轴馈线 (φ6)"), QStringLiteral("CoaxRF"));
-            presetCombo->addItem(QStringLiteral("扁平排线 (12×2)"), QStringLiteral("FlatFFC"));
-            presetCombo->addItem(QStringLiteral("动力线束 (φ10)"), QStringLiteral("PowerHarness"));
-            presetCombo->addItem(QStringLiteral("芳纶控制索 (φ3)"), QStringLiteral("AramidCable"));
-            modelSec->addRow(new PanelLabel(QStringLiteral("线缆规格预设:")), presetCombo);
-
-            auto* formCombo = addEnumCombo(modelSec, QStringLiteral("formulation"), QStringLiteral("离散单元公式:"));
-            auto* elemSpin = new QSpinBox(modelSec);
-            elemSpin->setObjectName(QStringLiteral("native_elementCount"));
-            elemSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-            elemSpin->setRange(2, 64);
-            elemSpin->setValue(std::clamp(row.value("elementCount").toInt(12), 2, 64));
-            elemSpin->setMinimumWidth(50);
-            modelSec->addRow(new PanelLabel(QStringLiteral("离散单元段数:")), elemSpin);
-            readers->insert("elementCount", [elemSpin] { return elemSpin->value(); });
-            connect(elemSpin, qOverload<int>(&QSpinBox::valueChanged), m_bodyContainer, [commitLive](int) {
-                if (*commitLive) (*commitLive)();
+            auto* paramSec = addSec(QStringLiteral("单边止挡刚度与阻尼"));
+            auto* sideCombo = new QComboBox(paramSec);
+            sideCombo->addItem(QStringLiteral("正向止挡"), 1);
+            sideCombo->addItem(QStringLiteral("反向止挡"), -1);
+            sideCombo->setCurrentIndex(std::max(0, sideCombo->findData(row.value("side").toInt(1))));
+            paramSec->addRow(new PanelLabel(QStringLiteral("止挡方向侧:")), sideCombo);
+            readers->insert("side", [sideCombo] { return sideCombo->currentData().toInt(); });
+            connect(sideCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [commitLive](int) {
+                if (*commitLive)
+                    (*commitLive)();
             });
 
-            auto* endSec = addSec(QStringLiteral("首尾连接与卡箍边界"));
-            addRefCombo(endSec, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("首端安装体(I):"));
-            addPointPicker(endSec, QStringLiteral("localI"), QStringLiteral("首端锚点 (mm)"));
-            addEnumCombo(endSec, QStringLiteral("endConditionI"), QStringLiteral("首端约束:"));
-            auto* bodyJCombo = addRefCombo(endSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("尾端安装体(J):"));
-            addPointPicker(endSec, QStringLiteral("localJ"), QStringLiteral("尾端锚点 (mm)"));
-            auto* endJCombo = addEnumCombo(endSec, QStringLiteral("endConditionJ"), QStringLiteral("尾端约束:"));
-            const auto syncEndJ = [endJCombo, bodyJCombo, endSec] {
-                const bool isFree = (endJCombo->currentData().toString() == QLatin1String("Free"));
-                endSec->setRowVisible(bodyJCombo, !isFree);
-                endSec->refreshLayout();
-            };
-            connect(endJCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncEndJ, commitLive](int) {
-                syncEndJ();
-                if (*commitLive) (*commitLive)();
-            });
-            syncEndJ();
-
-            // 2) 空间几何路径
-            auto* routeSec = addSec(QStringLiteral("三维空间路径与中间卡箍"));
-            auto* routeCombo = addEnumCombo(routeSec, QStringLiteral("routeMode"), QStringLiteral("路径构型:"));
-            auto* archHEdit = addCalcField(routeSec, QStringLiteral("archHeight"), QStringLiteral("拱高偏移:"), QStringLiteral("mm"));
-            auto* archDirW = addDirPicker(routeSec, QStringLiteral("archDirection"), QStringLiteral("拱起方向"));
-
-            auto* wpWrap = new QWidget(routeSec);
-            auto* wpLay = new QVBoxLayout(wpWrap);
-            wpLay->setContentsMargins(0, 0, 0, 0);
-            wpLay->setSpacing(MxFunctions::UiMetrics::choiceGap());
-            auto* wpTable = new QTableWidget(wpWrap);
-            wpTable->setObjectName(QStringLiteral("native_waypoints_table"));
-            wpTable->setColumnCount(5);
-            wpTable->setHorizontalHeaderLabels({QStringLiteral("挂载体ID"), QStringLiteral("X(mm)"), QStringLiteral("Y(mm)"), QStringLiteral("Z(mm)"), QStringLiteral("卡箍")});
-            wpTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
-            wpTable->horizontalHeader()->setDefaultSectionSize(56);
-            wpTable->verticalHeader()->setVisible(false);
-            wpTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-            wpTable->setSelectionMode(QAbstractItemView::SingleSelection);
-            wpTable->setMinimumWidth(50);
-            wpTable->setFixedHeight(130);
-            wpLay->addWidget(wpTable);
-
-            auto* wpBtnRow = new QWidget(wpWrap);
-            auto* wpBtnH = new QHBoxLayout(wpBtnRow);
-            wpBtnH->setContentsMargins(0, 0, 0, 0);
-            wpBtnH->setSpacing(MxFunctions::UiMetrics::choiceGap());
-            auto* wpAddBtn = new QPushButton(QStringLiteral("添加途经点"), wpBtnRow);
-            auto* wpDelBtn = new QPushButton(QStringLiteral("删除所选"), wpBtnRow);
-            styleMotionSecondaryButton(wpAddBtn);
-            styleMotionSecondaryButton(wpDelBtn);
-            wpBtnH->addWidget(wpAddBtn);
-            wpBtnH->addWidget(wpDelBtn);
-            wpLay->addWidget(wpBtnRow);
-            routeSec->addRow(wpWrap);
-
-            const auto populateWaypointRow = [wpTable, commitLive](int r, const QJsonObject& wo) {
-                const QSignalBlocker bk(wpTable);
-                wpTable->setItem(r, 0, new QTableWidgetItem(QString::number(wo.value("bodyId").toInt(-1))));
-                const auto pt = readVec3Json(wo.value("point"));
-                wpTable->setItem(r, 1, new QTableWidgetItem(QString::number(pt.x(), 'g', 8)));
-                wpTable->setItem(r, 2, new QTableWidgetItem(QString::number(pt.y(), 'g', 8)));
-                wpTable->setItem(r, 3, new QTableWidgetItem(QString::number(pt.z(), 'g', 8)));
-                auto* modeCb = new QComboBox(wpTable);
-                modeCb->addItem(QStringLiteral("自由"), QStringLiteral("Free"));
-                modeCb->addItem(QStringLiteral("球铰"), QStringLiteral("Pinned"));
-                modeCb->addItem(QStringLiteral("固支"), QStringLiteral("Clamped"));
-                modeCb->setCurrentIndex(std::max(0, modeCb->findData(wo.value("clampMode").toString("Free"))));
-                modeCb->setMinimumWidth(50);
-                wpTable->setCellWidget(r, 4, modeCb);
-                QObject::connect(modeCb, qOverload<int>(&QComboBox::currentIndexChanged), wpTable, [commitLive](int) {
-                    if (*commitLive) (*commitLive)();
-                });
-            };
-            {
-                const auto arr = row.value("waypoints").toArray();
-                wpTable->setRowCount(arr.size());
-                for (int r = 0; r < arr.size(); ++r)
-                    populateWaypointRow(r, arr.at(r).toObject());
-            }
-            connect(wpTable, &QTableWidget::cellChanged, m_bodyContainer, [commitLive](int, int) {
-                if (*commitLive) (*commitLive)();
-            });
-            connect(wpAddBtn, &QPushButton::clicked, m_bodyContainer, [wpTable, populateWaypointRow, commitLive] {
-                const int r = wpTable->rowCount();
-                wpTable->insertRow(r);
-                populateWaypointRow(r, QJsonObject{{"bodyId", -1}, {"point", makeVecJson(0, 0, 0)}, {"clampMode", "Free"}});
-                if (*commitLive) (*commitLive)();
-            });
-            connect(wpDelBtn, &QPushButton::clicked, m_bodyContainer, [wpTable, commitLive] {
-                const int r = wpTable->currentRow();
-                if (r >= 0) {
-                    wpTable->removeRow(r);
-                    if (*commitLive) (*commitLive)();
-                }
-            });
-            readers->insert("waypoints", [wpTable] {
-                QJsonArray out;
-                for (int r = 0; r < wpTable->rowCount(); ++r) {
-                    const auto num = [&](int c, double defVal) {
-                        const auto* it = wpTable->item(r, c);
-                        bool ok = false;
-                        const double v = it ? it->text().toDouble(&ok) : defVal;
-                        return ok ? v : defVal;
-                    };
-                    const int bid = static_cast<int>(std::llround(num(0, -1)));
-                    auto* modeCb = qobject_cast<QComboBox*>(wpTable->cellWidget(r, 4));
-                    const QString rawMode = modeCb ? modeCb->currentData().toString() : QString();
-                    const QString cMode = rawMode.isEmpty() ? QStringLiteral("Free") : rawMode;
-                    out.append(QJsonObject{
-                        {"bodyId", bid},
-                        {"point", makeVecJson(num(1, 0), num(2, 0), num(3, 0))},
-                        {"clampMode", cMode}
-                    });
-                }
-                return out;
-            });
-
-            const auto syncRoute = [routeCombo, archHEdit, archDirW, wpWrap, routeSec] {
-                const QString rm = routeCombo->currentData().toString();
-                routeSec->setRowVisible(archHEdit, rm == QLatin1String("Arch"));
-                routeSec->setRowVisible(archDirW, rm == QLatin1String("Arch"));
-                routeSec->setRowVisible(wpWrap, rm == QLatin1String("Waypoints"));
-                routeSec->refreshLayout();
-            };
-            connect(routeCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncRoute, commitLive](int) {
-                syncRoute();
-                if (*commitLive) (*commitLive)();
-            });
-            syncRoute();
-
-            // 3) 截面几何、材料与等效刚度（含实时只读派生刚度反馈）
-            auto* secFold = addSec(QStringLiteral("截面属性与等效刚度"));
-            auto* secModeCombo = addEnumCombo(secFold, QStringLiteral("sectionMode"), QStringLiteral("截面定义:"));
-            auto* odEdit = addCalcField(secFold, QStringLiteral("outerDiameter"), QStringLiteral("外径 D:"), QStringLiteral("mm"), true);
-            auto* idEdit = addCalcField(secFold, QStringLiteral("innerDiameter"), QStringLiteral("内径 d:"), QStringLiteral("mm"), false);
-            auto* wyEdit = addCalcField(secFold, QStringLiteral("widthY"), QStringLiteral("扁线宽度 Y:"), QStringLiteral("mm"), true);
-            auto* tzEdit = addCalcField(secFold, QStringLiteral("thicknessZ"), QStringLiteral("扁线厚度 Z:"), QStringLiteral("mm"), true);
-            auto* vdEdit = addCalcField(secFold, QStringLiteral("visualDiameter"), QStringLiteral("显示外径:"), QStringLiteral("mm"), true);
-            auto* ymEdit = addCalcField(secFold, QStringLiteral("youngModulus"), QStringLiteral("弹性模量 E:"), QStringLiteral("MPa"), true);
-            auto* prEdit = addCalcField(secFold, QStringLiteral("poissonRatio"), QStringLiteral("泊松比 ν:"), QString(), false);
-            auto* rhoEdit = addCalcField(secFold, QStringLiteral("density"), QStringLiteral("密度 ρ:"), QStringLiteral("kg/m³"), true);
-            auto* eaEdit = addCalcField(secFold, QStringLiteral("axialRigidityEA"), QStringLiteral("拉压刚度 EA:"), QStringLiteral("N"), true);
-            auto* eiyEdit = addCalcField(secFold, QStringLiteral("bendingRigidityEIy"), QStringLiteral("弯曲刚度 EIy:"), QStringLiteral("N·mm²"), false);
-            auto* eizEdit = addCalcField(secFold, QStringLiteral("bendingRigidityEIz"), QStringLiteral("弯曲刚度 EIz:"), QStringLiteral("N·mm²"), false);
-            auto* gjEdit = addCalcField(secFold, QStringLiteral("torsionRigidityGJ"), QStringLiteral("扭转刚度 GJ:"), QStringLiteral("N·mm²"), false);
-            auto* mplEdit = addCalcField(secFold, QStringLiteral("massPerLength"), QStringLiteral("线密度 m/L:"), QStringLiteral("kg/m"), true);
-
-            auto* derivedLbl = new QLabel(secFold);
-            derivedLbl->setWordWrap(true);
-            derivedLbl->setMinimumHeight(66);
-            derivedLbl->setToolTip(QStringLiteral("根据当前截面与材料实时换算的等效梁刚度与线质量"));
-            secFold->addRow(derivedLbl);
-
-            const auto updateDerivedRigidity = [derivedLbl, savedRow] {
-                const auto p = MotionOcc::computeCableSectionProps(*savedRow);
-                derivedLbl->setText(QStringLiteral("EA=%1 N\nEIy=%2 N·mm²\nGJ=%3 N·mm²\n线密度=%4 kg/m")
-                    .arg(p.EA_N, 0, 'g', 4)
-                    .arg(p.EIy_Nmm2, 0, 'g', 4)
-                    .arg(p.GJ_Nmm2, 0, 'g', 4)
-                    .arg(p.massPerLengthKgM, 0, 'g', 4));
-            };
-
-            const auto syncSectionRows = [secModeCombo, odEdit, idEdit, wyEdit, tzEdit, vdEdit, ymEdit, prEdit, rhoEdit,
-                                          eaEdit, eiyEdit, eizEdit, gjEdit, mplEdit, secFold] {
-                const QString sm = secModeCombo->currentData().toString();
-                const bool circ = (sm == QLatin1String("Circular"));
-                const bool rect = (sm == QLatin1String("Rectangular"));
-                const bool dir = (sm == QLatin1String("DirectRigidity"));
-                secFold->setRowVisible(odEdit, circ);
-                secFold->setRowVisible(idEdit, circ);
-                secFold->setRowVisible(wyEdit, rect);
-                secFold->setRowVisible(tzEdit, rect);
-                secFold->setRowVisible(vdEdit, dir);
-                secFold->setRowVisible(ymEdit, !dir);
-                secFold->setRowVisible(prEdit, !dir);
-                secFold->setRowVisible(rhoEdit, !dir);
-                secFold->setRowVisible(eaEdit, dir);
-                secFold->setRowVisible(eiyEdit, dir);
-                secFold->setRowVisible(eizEdit, dir);
-                secFold->setRowVisible(gjEdit, dir);
-                secFold->setRowVisible(mplEdit, dir);
-                secFold->refreshLayout();
-            };
-            connect(secModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncSectionRows, commitLive](int) {
-                syncSectionRows();
-                if (*commitLive) (*commitLive)();
-            });
-            for (auto* wEdit : {odEdit, idEdit, wyEdit, tzEdit, vdEdit, ymEdit, prEdit, rhoEdit, eaEdit, eiyEdit, eizEdit, gjEdit, mplEdit})
-                connect(wEdit, &QLineEdit::editingFinished, m_bodyContainer, [updateDerivedRigidity] { updateDerivedRigidity(); });
-            syncSectionRows();
-            updateDerivedRigidity();
-
-            connect(presetCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer,
-                    [presetCombo, secModeCombo, odEdit, idEdit, wyEdit, tzEdit, ymEdit, prEdit, rhoEdit, syncSectionRows, updateDerivedRigidity, commitLive](int) {
-                const QString tag = presetCombo->currentData().toString();
-                if (tag == QLatin1String("Custom")) return;
-                auto applyVal = [](MxFunctions::mCalcLineEdit* e, double v) {
-                    if (e) e->setExpression(QString::number(v, 'g', 10));
-                };
-                if (tag == QLatin1String("CoaxRF")) {
-                    secModeCombo->setCurrentIndex(std::max(0, secModeCombo->findData(QStringLiteral("Circular"))));
-                    applyVal(odEdit, 6.0); applyVal(idEdit, 0.0); applyVal(ymEdit, 2500.0); applyVal(prEdit, 0.34); applyVal(rhoEdit, 2100.0);
-                } else if (tag == QLatin1String("FlatFFC")) {
-                    secModeCombo->setCurrentIndex(std::max(0, secModeCombo->findData(QStringLiteral("Rectangular"))));
-                    applyVal(wyEdit, 14.0); applyVal(tzEdit, 1.8); applyVal(ymEdit, 3200.0); applyVal(prEdit, 0.35); applyVal(rhoEdit, 1450.0);
-                } else if (tag == QLatin1String("PowerHarness")) {
-                    secModeCombo->setCurrentIndex(std::max(0, secModeCombo->findData(QStringLiteral("Circular"))));
-                    applyVal(odEdit, 10.0); applyVal(idEdit, 0.0); applyVal(ymEdit, 4500.0); applyVal(prEdit, 0.32); applyVal(rhoEdit, 2800.0);
-                } else if (tag == QLatin1String("AramidCable")) {
-                    secModeCombo->setCurrentIndex(std::max(0, secModeCombo->findData(QStringLiteral("Circular"))));
-                    applyVal(odEdit, 3.0); applyVal(idEdit, 0.0); applyVal(ymEdit, 18000.0); applyVal(prEdit, 0.30); applyVal(rhoEdit, 1440.0);
-                }
-                syncSectionRows();
-                if (*commitLive) (*commitLive)();
-                updateDerivedRigidity();
-            });
-
-            // 4) 预应力、阻尼与防穿透接触
-            auto* preSec = addSec(QStringLiteral("预应力与结构阻尼"));
-            auto* sfCombo = addEnumCombo(preSec, QStringLiteral("stressFreeState"), QStringLiteral("零应力参考态:"));
-            const int sfAssem = sfCombo->findData(QStringLiteral("Assembled"));
-            const int sfStr = sfCombo->findData(QStringLiteral("Straight"));
-            if (sfAssem >= 0) sfCombo->setItemText(sfAssem, QStringLiteral("装配零弯矩"));
-            if (sfStr >= 0) sfCombo->setItemText(sfStr, QStringLiteral("直索预应力"));
-            addCalcField(preSec, QStringLiteral("preloadForce"), QStringLiteral("初始预张力:"), QStringLiteral("N"), false);
-            addCalcField(preSec, QStringLiteral("restLengthScale"), QStringLiteral("无应力长度倍率:"), QString(), true);
-            addCalcField(preSec, QStringLiteral("rayleighAlpha"), QStringLiteral("质量阻尼 α:"), QStringLiteral("1/s"), false);
-            addCalcField(preSec, QStringLiteral("rayleighBeta"), QStringLiteral("刚度阻尼 β:"), QStringLiteral("s"), false);
-
-            auto* cntSec = addSec(QStringLiteral("线缆防穿透接触"));
-            auto* cntChk = new QCheckBox(QStringLiteral("启用线缆节点包络接触"), cntSec);
-            cntChk->setChecked(row.value("contactEnabled").toBool(false));
-            cntSec->addRow(cntChk);
-            readers->insert("contactEnabled", [cntChk] { return cntChk->isChecked(); });
-            auto* cRadEdit = addCalcField(cntSec, QStringLiteral("contactRadius"), QStringLiteral("节点包络半径:"), QStringLiteral("mm"), true);
-            auto* cKnEdit = addCalcField(cntSec, QStringLiteral("contactStiffness"), QStringLiteral("接触刚度:"), QStringLiteral("N/mm"), true);
-            auto* cGnEdit = addCalcField(cntSec, QStringLiteral("contactDamping"), QStringLiteral("接触阻尼:"), QStringLiteral("N·s/mm"), false);
-            auto* cMuEdit = addCalcField(cntSec, QStringLiteral("contactFriction"), QStringLiteral("摩擦系数:"), QString(), false);
-            const auto syncCableContact = [formCombo, cntChk, cRadEdit, cKnEdit, cGnEdit, cMuEdit, cntSec] {
-                const bool beam = (formCombo->currentData().toString() != QLatin1String("ANCFCable"));
-                cntChk->setEnabled(beam);
-                const bool on = beam && cntChk->isChecked();
-                cntSec->setRowVisible(cRadEdit, on);
-                cntSec->setRowVisible(cKnEdit, on);
-                cntSec->setRowVisible(cGnEdit, on);
-                cntSec->setRowVisible(cMuEdit, on);
-                cntSec->refreshLayout();
-            };
-            connect(cntChk, &QCheckBox::toggled, m_bodyContainer, [syncCableContact, commitLive](bool) {
-                syncCableContact();
-                if (*commitLive) (*commitLive)();
-            });
-            connect(formCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncCableContact, commitLive](int) {
-                syncCableContact();
-                if (*commitLive) (*commitLive)();
-            });
-            syncCableContact();
-        }
-        else if (m_collection == QLatin1String("pulleyCables"))
-        {
-            auto* endSec = addSec(QStringLiteral("首尾锚点定义"));
-            addRefCombo(endSec, QStringLiteral("bodyIId"), QStringLiteral("bodies"), QStringLiteral("首端锚定体(I):"));
-            addPointPicker(endSec, QStringLiteral("localI"), QStringLiteral("首端锚点 (mm)"));
-            addRefCombo(endSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("尾端锚定体(J):"));
-            addPointPicker(endSec, QStringLiteral("localJ"), QStringLiteral("尾端锚点 (mm)"));
-
-            auto* pulSec = addSec(QStringLiteral("导向滑轮序列"));
-            auto* pulTable = new QTableWidget(pulSec);
-            pulTable->setObjectName(QStringLiteral("native_pulleys_table"));
-            pulTable->setColumnCount(3);
-            pulTable->setHorizontalHeaderLabels({QStringLiteral("载体"), QStringLiteral("轮心 (mm)"), QStringLiteral("R / μ")});
-            pulTable->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-            pulTable->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-            pulTable->verticalHeader()->setVisible(false);
-            pulTable->setSelectionBehavior(QAbstractItemView::SelectRows);
-            pulTable->setSelectionMode(QAbstractItemView::SingleSelection);
-            pulTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
-            pulTable->setMinimumWidth(50);
-            pulTable->setFixedHeight(96);
-            pulSec->addRow(pulTable);
-
-            auto* btnWrap = new QWidget(pulSec);
-            auto* btnGrid = new QGridLayout(btnWrap);
-            btnGrid->setContentsMargins(0, 0, 0, 0);
-            btnGrid->setSpacing(MxFunctions::UiMetrics::choiceGap());
-            btnGrid->setColumnStretch(0, 1);
-            btnGrid->setColumnStretch(1, 1);
-            auto* addPBtn = new QPushButton(QStringLiteral("新增滑轮"), btnWrap);
-            auto* delPBtn = new QPushButton(QStringLiteral("删除所选"), btnWrap);
-            auto* upPBtn = new QPushButton(QStringLiteral("上移顺序"), btnWrap);
-            auto* dnPBtn = new QPushButton(QStringLiteral("下移顺序"), btnWrap);
-            for (auto* b : {addPBtn, delPBtn, upPBtn, dnPBtn}) {
-                styleMotionSecondaryButton(b);
-                b->setMinimumWidth(0);
-                b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-                b->setStyleSheet(b->styleSheet() + QStringLiteral(" QPushButton { min-width: 0px; padding: 0px 4px; }"));
-                b->setToolTip(b->text());
-            }
-            btnGrid->addWidget(addPBtn, 0, 0);
-            btnGrid->addWidget(delPBtn, 0, 1);
-            btnGrid->addWidget(upPBtn, 1, 0);
-            btnGrid->addWidget(dnPBtn, 1, 1);
-            pulSec->addRow(btnWrap);
-
-            // 窄栏明细编辑器：选中导向滑轮行后同步编辑载体、轮心、轮轴、半径、绕向与摩擦系数
-            auto* pBodyCombo = new QComboBox(pulSec);
-            pBodyCombo->setMinimumWidth(50);
-            pBodyCombo->addItem(QStringLiteral("大地"), -1);
-            for (const auto& bv : doc.collection("bodies")) {
-                const auto bo = bv.toObject();
-                pBodyCombo->addItem(bo.value("name").toString(), bo.value("id").toInt());
-            }
-            pulSec->addRow(new PanelLabel(QStringLiteral("滑轮载体:")), pBodyCombo);
-
-            auto* pCenterPicker = new MechMainWindow::mPointPickerWidget(QStringLiteral("轮心位置 (mm)"), QStringLiteral("点拾取"), pulSec);
-            MechMainWindow::installSafePointPickerCalculator(pCenterPicker);
-            pCenterPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
-            pCenterPicker->pickController()->setDefultTip(QStringLiteral("选择"), QStringLiteral("轮心位置 (mm)"));
-            m_pointPickers.append(pCenterPicker);
-            pulSec->addRow(pCenterPicker);
-
-            auto* pAxisPicker = new MechMainWindow::mDirectionSelectorWidget(QStringLiteral("轮轴方向"), false, QString(), false, QString(), false, pulSec);
-            pAxisPicker->setDirectionMode(MechMainWindow::mDirectionSelectorWidget::DirectInput);
-            pAxisPicker->setDirection(QVector3D(0, 1, 0));
-            m_dirPickers.append(pAxisPicker);
-            pulSec->addRow(pAxisPicker);
-            connect(pAxisPicker, &MechMainWindow::mDirectionSelectorWidget::layoutRefreshRequested, pulSec, &FoldSection::refreshLayout);
-
-            auto* pRadSpin = new QDoubleSpinBox(pulSec);
-            pRadSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-            pRadSpin->setRange(0.0, 1e6);
-            pRadSpin->setDecimals(3);
-            pRadSpin->setSuffix(QStringLiteral(" mm"));
-            pRadSpin->setMinimumWidth(50);
-            pulSec->addRow(new PanelLabel(QStringLiteral("滑轮半径:")), pRadSpin);
-
-            auto* pSideCombo = new QComboBox(pulSec);
-            pSideCombo->setMinimumWidth(50);
-            pSideCombo->addItem(QStringLiteral("+1 正向绕行"), 1);
-            pSideCombo->addItem(QStringLiteral("-1 反向绕行"), -1);
-            pulSec->addRow(new PanelLabel(QStringLiteral("绕行方向:")), pSideCombo);
-
-            auto* pMuSpin = new QDoubleSpinBox(pulSec);
-            pMuSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-            pMuSpin->setRange(0.0, 5.0);
-            pMuSpin->setDecimals(3);
-            pMuSpin->setMinimumWidth(50);
-            pulSec->addRow(new PanelLabel(QStringLiteral("摩擦系数 μ:")), pMuSpin);
-
-            auto pulleySyncing = std::make_shared<bool>(false);
-            const auto formatPulleyRow = [pulTable, pBodyCombo](int r, const QJsonObject& po) {
-                const QSignalBlocker bk(pulTable);
-                const int bid = po.value("bodyId").toInt(-1);
-                QString bLabel = (bid < 0) ? QStringLiteral("大地") : QStringLiteral("B%1").arg(bid);
-                const int bIdx = pBodyCombo->findData(bid);
-                if (bIdx >= 0) bLabel = pBodyCombo->itemText(bIdx);
-                const auto c = readVec3Json(po.value("center"));
-                const double rad = po.value("radius").toDouble(12.0);
-                const double mu = po.value("frictionCoeff").toDouble(0.15);
-                auto* it0 = new QTableWidgetItem(bLabel);
-                it0->setData(Qt::UserRole, po);
-                pulTable->setItem(r, 0, it0);
-                pulTable->setItem(r, 1, new QTableWidgetItem(QStringLiteral("%1,%2,%3").arg(c.x(), 0, 'g', 4).arg(c.y(), 0, 'g', 4).arg(c.z(), 0, 'g', 4)));
-                pulTable->setItem(r, 2, new QTableWidgetItem(QStringLiteral("%1/%2").arg(rad, 0, 'g', 4).arg(mu, 0, 'g', 3)));
-            };
-            const auto readPulleyRow = [pulTable](int r) -> QJsonObject {
-                const auto* it = pulTable->item(r, 0);
-                const QJsonObject stored = it ? it->data(Qt::UserRole).toJsonObject() : QJsonObject{};
-                if (!stored.isEmpty())
-                    return stored;
-                return QJsonObject{{"bodyId", -1}, {"center", makeVecJson(0, 0, 0)}, {"axis", makeVecJson(0, 1, 0)}, {"radius", 12.0}, {"wrapSide", 1}, {"frictionCoeff", 0.15}};
-            };
-            const auto syncEditorFromSelected = [pulTable, readPulleyRow, pulleySyncing, pBodyCombo, pCenterPicker, pAxisPicker, pRadSpin, pSideCombo, pMuSpin]() {
-                const int r = pulTable->currentRow();
-                const bool hasRow = (r >= 0 && r < pulTable->rowCount());
-                *pulleySyncing = true;
-                pBodyCombo->setEnabled(hasRow);
-                pCenterPicker->setEnabled(hasRow);
-                pAxisPicker->setEnabled(hasRow);
-                pRadSpin->setEnabled(hasRow);
-                pSideCombo->setEnabled(hasRow);
-                pMuSpin->setEnabled(hasRow);
-                if (hasRow) {
-                    const QJsonObject po = readPulleyRow(r);
-                    const int bIdx = pBodyCombo->findData(po.value("bodyId").toInt(-1));
-                    pBodyCombo->setCurrentIndex(std::max(0, bIdx));
-                    pCenterPicker->setCoordinate(readVec3Json(po.value("center")));
-                    pAxisPicker->setDirection(readVec3Json(po.value("axis"), QVector3D(0, 1, 0)));
-                    pRadSpin->setValue(std::max(0.0, po.value("radius").toDouble(12.0)));
-                    pSideCombo->setCurrentIndex(po.value("wrapSide").toInt(1) >= 0 ? 0 : 1);
-                    pMuSpin->setValue(std::max(0.0, po.value("frictionCoeff").toDouble(0.15)));
-                }
-                *pulleySyncing = false;
-            };
-            const auto writeEditorToSelected = [pulTable, formatPulleyRow, pulleySyncing, pBodyCombo, pCenterPicker, pAxisPicker, pRadSpin, pSideCombo, pMuSpin, commitLive]() {
-                if (*pulleySyncing)
-                    return;
-                const int r = pulTable->currentRow();
-                if (r < 0 || r >= pulTable->rowCount())
-                    return;
-                const QVector3D c = pCenterPicker->coordinate();
-                const QVariant axV = pAxisPicker->getDirection();
-                const QVector3D a = axV.isValid() ? axV.value<QVector3D>() : QVector3D(0, 1, 0);
-                const int bid = pBodyCombo->currentData().isValid() ? pBodyCombo->currentData().toInt() : -1;
-                const int wSide = (!pSideCombo->currentData().isValid() || pSideCombo->currentData().toInt() >= 0) ? 1 : -1;
-                const QJsonObject po{
-                    {"bodyId", bid},
-                    {"center", makeVecJson(c.x(), c.y(), c.z())},
-                    {"axis", makeVecJson(a.x(), a.y(), a.z())},
-                    {"radius", std::max(0.0, pRadSpin->value())},
-                    {"wrapSide", wSide},
-                    {"frictionCoeff", std::max(0.0, pMuSpin->value())}
-                };
-                formatPulleyRow(r, po);
-                if (*commitLive) (*commitLive)();
-            };
-            {
-                const auto arr = row.value("pulleys").toArray();
-                pulTable->setRowCount(arr.size());
-                for (int r = 0; r < arr.size(); ++r)
-                    formatPulleyRow(r, arr.at(r).toObject());
-                if (arr.size() > 0)
-                    pulTable->selectRow(0);
-                syncEditorFromSelected();
-            }
-            connect(pulTable, &QTableWidget::currentCellChanged, m_bodyContainer, [syncEditorFromSelected](int, int, int, int) {
-                syncEditorFromSelected();
-            });
-            connect(pBodyCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [writeEditorToSelected](int) { writeEditorToSelected(); });
-            connect(pCenterPicker, &MechMainWindow::mPointPickerWidget::coordinateChanged, m_bodyContainer, [writeEditorToSelected] { writeEditorToSelected(); });
-            connect(pAxisPicker, &MechMainWindow::mDirectionSelectorWidget::directionChanged, m_bodyContainer, [writeEditorToSelected] { writeEditorToSelected(); });
-            connect(pRadSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [writeEditorToSelected](double) { writeEditorToSelected(); });
-            connect(pSideCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [writeEditorToSelected](int) { writeEditorToSelected(); });
-            connect(pMuSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), m_bodyContainer, [writeEditorToSelected](double) { writeEditorToSelected(); });
-            connect(addPBtn, &QPushButton::clicked, m_bodyContainer, [pulTable, formatPulleyRow, syncEditorFromSelected, commitLive] {
-                const int r = pulTable->rowCount();
-                pulTable->insertRow(r);
-                formatPulleyRow(r, QJsonObject{{"bodyId", -1}, {"center", makeVecJson(0, 0, 25)}, {"axis", makeVecJson(0, 1, 0)}, {"radius", 12.0}, {"wrapSide", 1}, {"frictionCoeff", 0.15}});
-                pulTable->selectRow(r);
-                syncEditorFromSelected();
-                if (*commitLive) (*commitLive)();
-            });
-            connect(delPBtn, &QPushButton::clicked, m_bodyContainer, [pulTable, syncEditorFromSelected, commitLive] {
-                const int r = pulTable->currentRow();
-                if (r >= 0) {
-                    pulTable->removeRow(r);
-                    if (pulTable->rowCount() > 0)
-                        pulTable->selectRow(std::min(r, pulTable->rowCount() - 1));
-                    syncEditorFromSelected();
-                    if (*commitLive) (*commitLive)();
-                }
-            });
-            connect(upPBtn, &QPushButton::clicked, m_bodyContainer, [pulTable, readPulleyRow, formatPulleyRow, syncEditorFromSelected, commitLive] {
-                const int r = pulTable->currentRow();
-                if (r > 0) {
-                    const auto cur = readPulleyRow(r);
-                    const auto prev = readPulleyRow(r - 1);
-                    formatPulleyRow(r - 1, cur);
-                    formatPulleyRow(r, prev);
-                    pulTable->selectRow(r - 1);
-                    syncEditorFromSelected();
-                    if (*commitLive) (*commitLive)();
-                }
-            });
-            connect(dnPBtn, &QPushButton::clicked, m_bodyContainer, [pulTable, readPulleyRow, formatPulleyRow, syncEditorFromSelected, commitLive] {
-                const int r = pulTable->currentRow();
-                if (r >= 0 && r + 1 < pulTable->rowCount()) {
-                    const auto cur = readPulleyRow(r);
-                    const auto next = readPulleyRow(r + 1);
-                    formatPulleyRow(r + 1, cur);
-                    formatPulleyRow(r, next);
-                    pulTable->selectRow(r + 1);
-                    syncEditorFromSelected();
-                    if (*commitLive) (*commitLive)();
-                }
-            });
-            readers->insert("pulleys", [pulTable, readPulleyRow] {
-                QJsonArray out;
-                for (int r = 0; r < pulTable->rowCount(); ++r)
-                    out.append(readPulleyRow(r));
-                return out;
-            });
-
-            auto* physSec = addSec(QStringLiteral("预紧与张力传递特性"));
-            auto* pmCombo = addEnumCombo(physSec, QStringLiteral("preloadMode"), QStringLiteral("预紧定义方式:"));
-            auto* preEdit = addCalcField(physSec, QStringLiteral("preloadForce"), QStringLiteral("初始预张力:"), QStringLiteral("N"), false);
-            auto* slackEdit = addCalcField(physSec, QStringLiteral("initialSlack"), QStringLiteral("初始松弛量:"), QStringLiteral("mm"), false);
-            auto* freeEdit = addCalcField(physSec, QStringLiteral("freeLength"), QStringLiteral("自由长度:"), QStringLiteral("mm"), true);
-            addEnumCombo(physSec, QStringLiteral("tensionMode"), QStringLiteral("张力传递模型:"));
-            addCalcField(physSec, QStringLiteral("stiffness"), QStringLiteral("拉伸刚度:"), QStringLiteral("N/mm"), true);
-            addCalcField(physSec, QStringLiteral("damping"), QStringLiteral("拉伸阻尼:"), QStringLiteral("N·s/mm"), false);
-            addCalcField(physSec, QStringLiteral("engagementWidth"), QStringLiteral("张紧过渡宽:"), QStringLiteral("mm"), true);
-            addCalcField(physSec, QStringLiteral("visualDiameter"), QStringLiteral("显示管径:"), QStringLiteral("mm"), true);
-
-            const auto syncPulleyPreload = [pmCombo, preEdit, slackEdit, freeEdit, physSec] {
-                const bool byForce = (pmCombo->currentData().toString() != QLatin1String("FreeLength"));
-                physSec->setRowVisible(preEdit, byForce);
-                physSec->setRowVisible(slackEdit, byForce);
-                physSec->setRowVisible(freeEdit, !byForce);
-                physSec->refreshLayout();
-            };
-            connect(pmCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [syncPulleyPreload, commitLive](int) {
-                syncPulleyPreload();
-                if (*commitLive) (*commitLive)();
-            });
-            syncPulleyPreload();
+            addCalcField(paramSec, QStringLiteral("stopPosition"), QStringLiteral("触发位置:"), QStringLiteral("mm"));
+            addCalcField(paramSec, QStringLiteral("stiffness"), QStringLiteral("接触刚度:"), QStringLiteral("N/mmⁿ"), true);
+            addCalcField(paramSec, QStringLiteral("exponent"), QStringLiteral("非线性指数:"), QString(), true);
+            addCalcField(paramSec, QStringLiteral("damping"), QStringLiteral("阻尼系数:"), QStringLiteral("N·s/mm"));
+            addCalcField(paramSec, QStringLiteral("dampingDepth"), QStringLiteral("过渡深度:"), QStringLiteral("mm"), true);
         }
         else if (m_collection == QLatin1String("hydraulicCylinders"))
         {
@@ -3566,15 +2950,21 @@ namespace MxMotionExt
             auto* bodyJCombo = addRefCombo(mountSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("缸筒体(2):"));
             auto* localJPicker = addPointPicker(mountSec, QStringLiteral("localJ"), QStringLiteral("缸筒底座铰点 (mm)"));
 
-            const auto syncMount = [mountCombo, targetJointCombo, bodyICombo, localIPicker, bodyJCombo, localJPicker, mountSec] {
+            auto* extension = addEnumCombo(mountSec,"extensionDirection","伸出方向:");
+            const auto syncMount = [mountCombo, targetJointCombo, bodyICombo, localIPicker, bodyJCombo, localJPicker, mountSec, extension] {
                 const bool byJoint = mountCombo->currentData().toString() == QLatin1String("Joint");
                 mountSec->setRowVisible(targetJointCombo, byJoint);
+                mountSec->setRowVisible(extension,byJoint);
+                const bool against=extension->currentData()=="AgainstAxis";
+                mountCombo->setToolTip(byJoint?"伸出方向相对于关联移动副的正轴。":"从底座端指向杆端，两点间距增大为伸出。");
+                extension->setToolTip(against?"杆伸出时行程增加，沿副轴位移减少。":"杆伸出时行程与沿副轴位移同时增加。");
                 mountSec->setRowVisible(bodyICombo, !byJoint);
                 mountSec->setRowVisible(localIPicker, !byJoint);
                 mountSec->setRowVisible(bodyJCombo, !byJoint);
                 mountSec->setRowVisible(localJPicker, !byJoint);
             };
             connect(mountCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, syncMount);
+            connect(extension,qOverload<int>(&QComboBox::currentIndexChanged),m_bodyContainer,syncMount);
             syncMount();
 
             auto* geomSec = addSec(QStringLiteral("缸体几何与阻尼"));
@@ -3859,20 +3249,28 @@ namespace MxMotionExt
             ctrlSec->addRow(new PanelLabel(QStringLiteral("控制模式:")), modeCombo);
             readers->insert("controlMode", [modeCombo] { return modeCombo->currentData().toString(); });
 
+            const auto servo=MotionOcc::nativeServoUnits(m_collection,row,doc);
             PanelLabel* cmdLbl = nullptr;
             auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
-                                           QStringLiteral("目标指令:"), QStringLiteral("rpm"), QStringLiteral("0"), &cmdLbl);
-            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"));
-            addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+                                           QStringLiteral("目标指令:"), servo.speed, QStringLiteral("0"), &cmdLbl);
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), servo.kpPosition);
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), servo.kpSpeed);
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), servo.kiSpeed);
+            if (!servo.kpCurrent.isEmpty())
+                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), servo.kpCurrent);
 
-            const auto syncInv = [modeCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second] {
+            const auto syncInv = [servo, modeCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second] {
                 const QString m = modeCombo->currentData().toString();
                 if (m == QLatin1String("DutyCommand")) { cmdLbl->setText(QStringLiteral("占空比指令:")); *unitPtr = QString(); }
                 else if (m == QLatin1String("CurrentClosedLoop")) { cmdLbl->setText(QStringLiteral("目标相电流:")); *unitPtr = QStringLiteral("A"); }
-                else if (m == QLatin1String("PositionClosedLoop")) { cmdLbl->setText(QStringLiteral("目标位置:")); *unitPtr = QStringLiteral("°"); }
-                else { cmdLbl->setText(QStringLiteral("目标转速:")); *unitPtr = QStringLiteral("rpm"); }
+                else if (m == QLatin1String("PositionClosedLoop")) {
+                    cmdLbl->setText(servo.position=="mm" ? QStringLiteral("目标行程:") : QStringLiteral("目标位置:"));
+                    *unitPtr = servo.position;
+                } else {
+                    cmdLbl->setText(servo.speed=="mm/s" ? QStringLiteral("推杆速度:") :
+                                    servo.speed=="rpm" ? QStringLiteral("目标转速:") : QStringLiteral("目标速度:"));
+                    *unitPtr = servo.speed;
+                }
                 if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
                     calc->setUnit(*unitPtr);
             };
@@ -3950,15 +3348,21 @@ namespace MxMotionExt
             auto* bodyJCombo = addRefCombo(mountSec, QStringLiteral("bodyJId"), QStringLiteral("bodies"), QStringLiteral("底座体(2):"));
             auto* localJPicker = addPointPicker(mountSec, QStringLiteral("localJ"), QStringLiteral("壳体底座铰点 (mm)"));
 
-            const auto syncMount = [mountCombo, targetJointCombo, bodyICombo, localIPicker, bodyJCombo, localJPicker, mountSec] {
+            auto* extension = addEnumCombo(mountSec,"extensionDirection","伸出方向:");
+            const auto syncMount = [mountCombo, targetJointCombo, bodyICombo, localIPicker, bodyJCombo, localJPicker, mountSec, extension] {
                 const bool byJoint = mountCombo->currentData().toString() == QLatin1String("Joint");
                 mountSec->setRowVisible(targetJointCombo, byJoint);
+                mountSec->setRowVisible(extension,byJoint);
+                const bool against=extension->currentData()=="AgainstAxis";
+                mountCombo->setToolTip(byJoint?"伸出方向相对于关联移动副的正轴。":"从底座端指向杆端，两点间距增大为伸出。");
+                extension->setToolTip(against?"杆伸出时行程增加，沿副轴位移减少。":"杆伸出时行程与沿副轴位移同时增加。");
                 mountSec->setRowVisible(bodyICombo, !byJoint);
                 mountSec->setRowVisible(localIPicker, !byJoint);
                 mountSec->setRowVisible(bodyJCombo, !byJoint);
                 mountSec->setRowVisible(localJPicker, !byJoint);
             };
             connect(mountCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, syncMount);
+            connect(extension,qOverload<int>(&QComboBox::currentIndexChanged),m_bodyContainer,syncMount);
             syncMount();
 
             auto* mechSec = addSec(isEha ? QStringLiteral("电液泵与缸体特性") : QStringLiteral("丝杠与减速传动特性"));
@@ -3996,6 +3400,7 @@ namespace MxMotionExt
 
             auto* ctrlSec = addSec(QStringLiteral("伺服控制与供电"));
             auto* modeCombo = new QComboBox(ctrlSec);
+            modeCombo->setObjectName("mxActuatorControlMode");
             modeCombo->addItem(QStringLiteral("行程位置伺服"), QStringLiteral("PositionServo"));
             if (isEha)
                 modeCombo->addItem(QStringLiteral("电液泵转速指令"), QStringLiteral("SpeedCommand"));
@@ -4010,23 +3415,25 @@ namespace MxMotionExt
             auto* invCombo = addRefCombo(ctrlSec, QStringLiteral("inverterId"), QStringLiteral("inverters"), QStringLiteral("关联逆变器:"), QStringLiteral("未选择"));
 
             PanelLabel* cmdLbl = nullptr;
+            std::function<void(const QString&)> switchMode;
             auto cmdPair = addExprTableRow(ctrlSec, QStringLiteral("commandExpression"), QStringLiteral("commandTableX"), QStringLiteral("commandTableY"),
-                                           QStringLiteral("目标行程:"), QStringLiteral("mm"), QStringLiteral("150"), &cmdLbl);
-            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"));
-            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"));
-            if (!isEha)
-                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), QStringLiteral("V/A"));
+                                           QStringLiteral("目标行程:"), QStringLiteral("mm"), QString(), &cmdLbl, &switchMode);
+            modeCombo->setToolTip(QStringLiteral("指令与采样表按控制模式分别保存。切回原模式可继续编辑。"));
+            const auto servo=MotionOcc::nativeServoUnits(m_collection,row,doc);
+            addCalcField(ctrlSec, QStringLiteral("kpPosition"), QStringLiteral("位置增益 Kp:"), servo.kpPosition);
+            addCalcField(ctrlSec, QStringLiteral("kpSpeed"), QStringLiteral("速度比例 Kp:"), servo.kpSpeed);
+            addCalcField(ctrlSec, QStringLiteral("kiSpeed"), QStringLiteral("速度积分 Ki:"), servo.kiSpeed);
+            if (!servo.kpCurrent.isEmpty())
+                addCalcField(ctrlSec, QStringLiteral("kpCurrent"), QStringLiteral("电流环增益:"), servo.kpCurrent);
 
-            const auto syncInt = [modeCombo, invCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec] {
+            const auto syncInt = [modeCombo, invCombo, cmdWrap = cmdPair.first, cmdLbl, unitPtr = cmdPair.second, ctrlSec, switchMode] {
                 const QString m = modeCombo->currentData().toString();
                 const bool ext = (m == QLatin1String("ExternalInverter"));
                 if (m == QLatin1String("VoltageCommand")) { cmdLbl->setText(QStringLiteral("端电压指令:")); *unitPtr = QStringLiteral("V"); }
                 else if (m == QLatin1String("SpeedCommand")) { cmdLbl->setText(QStringLiteral("目标泵转速:")); *unitPtr = QStringLiteral("rpm"); }
                 else if (m == QLatin1String("VelocityServo")) { cmdLbl->setText(QStringLiteral("推杆速度:")); *unitPtr = QStringLiteral("mm/s"); }
                 else { cmdLbl->setText(QStringLiteral("目标行程:")); *unitPtr = QStringLiteral("mm"); }
-                if (auto* calc = cmdWrap->findChild<MxFunctions::mCalcLineEdit*>())
-                    calc->setUnit(*unitPtr);
+                switchMode(m);
                 ctrlSec->setRowVisible(invCombo, ext);
                 ctrlSec->setRowVisible(cmdWrap, !ext);
             };
@@ -4056,7 +3463,10 @@ namespace MxMotionExt
                 mpLocateBtn->setToolTip(multiphysicsConnectionSummary(liveRec->extDoc, colCopy, *savedRow));
             if (checkLbl)
             {
-                const QString issue = MotionOcc::nativeTypedRecordIssue(*savedRow, colCopy, liveRec->extDoc);
+                QString issue = MotionOcc::nativeTypedRecordIssue(*savedRow, colCopy, liveRec->extDoc);
+                if(colCopy=="inverters" && savedRow->value("enabled").toBool(true) &&
+                   MotionOcc::nativeServoUnits(colCopy,*savedRow,liveRec->extDoc).position.isEmpty())
+                    issue=QStringLiteral("请在一个已启用的执行器中选用该逆变器，避免未关联或重复关联。");
                 const bool hasIssue = !issue.isEmpty();
                 checkSec->setVisible(hasIssue);
                 if (hasIssue)
@@ -4273,11 +3683,12 @@ namespace MxMotionExt
         m_outerLayout->addStretch(1);
 
         // --- 0. 自研及主流有限元体网格导入为柔性体 / 导出柔性体网格 (MxSim / Abaqus / ANSYS / Nastran) ---
+        FoldSection* feaSec=nullptr;
         {
             const QString vendorTitle = preferredVendor.trimmed().isEmpty()
                 ? QStringLiteral("有限元模型接口")
-                : QStringLiteral("%1 有限元模型与载荷接口").arg(preferredVendor.trimmed());
-            auto* feaSec = new FoldSection(vendorTitle, m_bodyContainer);
+                : QStringLiteral("%1 有限元模型与载荷接口").arg(feaFormatLabel(preferredVendor));
+            feaSec = new FoldSection(vendorTitle, m_bodyContainer);
 
             auto* feaBodyCombo = new QComboBox(feaSec);
             makeComboCompactShrinkable(feaBodyCombo, 4);
@@ -4306,18 +3717,18 @@ namespace MxMotionExt
                 QString filter = QStringLiteral(
                     "有限元体网格模型 (*.mx *.inp *.cdb *.ans *.bdf *.nas);;"
                     "MxSim 结构输入模型 (*.mx);;"
-                    "Abaqus 输入模型 (*.inp);;"
-                    "ANSYS 归档模型 (*.cdb *.ans);;"
-                    "Nastran 模型卡片 (*.bdf *.nas)");
+                    "INP 输入模型 (*.inp);;"
+                    "CDB 归档模型 (*.cdb *.ans);;"
+                    "BDF 模型卡片 (*.bdf *.nas)");
                 QString selectedFilter;
                 if (preferredVendor.compare(QStringLiteral("MxSim"), Qt::CaseInsensitive) == 0)
                     selectedFilter = QStringLiteral("MxSim 结构输入模型 (*.mx)");
                 else if (preferredVendor.compare(QStringLiteral("Abaqus"), Qt::CaseInsensitive) == 0)
-                    selectedFilter = QStringLiteral("Abaqus 输入模型 (*.inp)");
+                    selectedFilter = QStringLiteral("INP 输入模型 (*.inp)");
                 else if (preferredVendor.compare(QStringLiteral("ANSYS"), Qt::CaseInsensitive) == 0)
-                    selectedFilter = QStringLiteral("ANSYS 归档模型 (*.cdb *.ans)");
+                    selectedFilter = QStringLiteral("CDB 归档模型 (*.cdb *.ans)");
                 else if (preferredVendor.compare(QStringLiteral("Nastran"), Qt::CaseInsensitive) == 0)
-                    selectedFilter = QStringLiteral("Nastran 模型卡片 (*.bdf *.nas)");
+                    selectedFilter = QStringLiteral("BDF 模型卡片 (*.bdf *.nas)");
 
                 const QString meshPath = QFileDialog::getOpenFileName(
                     motionDialogParent(this),
@@ -4352,7 +3763,7 @@ namespace MxMotionExt
                     motionDialogParent(this),
                     QStringLiteral("有限元柔性体导入成功"),
                     QStringLiteral("已成功从 %1 模型导入 %2 个节点、%3 个四面体单元，并绑定为自动柔性体 #%4。")
-                        .arg(parsedMesh.vendorFormat)
+                        .arg(feaFormatLabel(parsedMesh.vendorFormat))
                         .arg(parsedMesh.nodeCount())
                         .arg(parsedMesh.elementCount())
                         .arg(flexId));
@@ -4361,365 +3772,97 @@ namespace MxMotionExt
 
             bodyLayout->addWidget(feaSec);
         }
-
-        const auto foundRes = rec->solvedResults.find(scenarioId);
-        const auto foundInp = rec->solvedInputs.find(scenarioId);
-        if (foundRes == rec->solvedResults.end() || !foundRes->second
-            || foundInp == rec->solvedInputs.end() || !foundInp->second
-            || foundRes->second->frames.empty())
-        {
-            auto* sec = new FoldSection(QStringLiteral("多体结果与载荷工况导出"), m_bodyContainer);
-            auto* tip = new QLabel(QStringLiteral("尚无求解结果"), sec);
-            tip->setToolTip(QStringLiteral("请先在求解页运行动力学或静力平衡求解，再导出时间历程 CSV、Nastran BDF 载荷卡片或连杆同步特征工况 JSON。"));
-            sec->addRow(tip);
-            bodyLayout->addWidget(sec);
-            return;
-        }
-
         setEditing(true);
-        const MotionOcc::RigidResult solvedResult = *foundRes->second;
-        const MotionOcc::NativeMotionInput nativeInput = *foundInp->second;
-        const auto& document = nativeInput.document;
+        setObjectName("mMotionLoadExportPanel");
 
-        const auto chooseDest = [this](const QString& defaultName, const QString& filter, const QString& suffix) {
-            QString path = QFileDialog::getSaveFileName(this, QStringLiteral("导出载荷与工况"), defaultName, filter);
-            if (!path.isEmpty() && QFileInfo(path).suffix().isEmpty())
-                path += suffix;
-            return path;
+        auto* header=new FoldSection(QStringLiteral("输出类型"),m_bodyContainer);
+        auto* mode=new QComboBox(header);
+        mode->setObjectName("mxLoadPanelModeCombo");
+        makeComboCompactShrinkable(mode);
+        mode->addItems({"连接点载荷","构件静力工况","全部求解通道","网格导入","结构载荷映射"});
+        header->addRow("内容:",mode);
+        bodyLayout->insertWidget(0,header);
+        MxLoadUi::Controls controls;
+        controls.header=header;
+        controls.query=[md](int id)->MxLoadUi::Snapshot {
+            ModelData::mModelData* now=nullptr;
+            auto* live=currentRecordNoSync(&now);
+            if (!live || now!=md) return {};
+            const auto res=live->solvedResults.find(id);
+            const auto in=live->solvedInputs.find(id);
+            if (res==live->solvedResults.end() || in==live->solvedInputs.end()) return {};
+            return {in->second.get(),res->second.get()};
         };
-
-        auto* allSec = new FoldSection(QStringLiteral("全量时间历程导出"), m_bodyContainer);
-        auto* csvAllBtn = new QPushButton(QStringLiteral("导出全部求解通道 CSV…"), allSec);
-        styleMotionSecondaryButton(csvAllBtn);
-        allSec->addRow(csvAllBtn);
+        controls.style=[](QPushButton* button,bool primary) {
+            if (primary) styleMotionPrimaryButton(button);
+            else styleMotionSecondaryButton(button);
+        };
+        const auto style=controls.style;
+        auto* scale=new MxFunctions::mCalcLineEdit("1",MxFunctions::mCalcLineEdit::CalcMode::Standard,m_bodyContainer);
+        controls.scale=scale;
+        controls.scaleValue=[scale](double& value) {return evalMotionCalcText(scale->text(),value);};
+        m_targetPointPicker=new MechMainWindow::mPointPickerWidget("目标点","模型拾取",m_bodyContainer);
+        auto* picker=m_targetPointPicker.data();
+        MechMainWindow::installSafePointPickerCalculator(picker);
+        picker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
+        picker->setWidgetEnabled(false);
+        controls.point=picker;
+        controls.position=[picker]{return picker->coordinate();};
+        controls.showMarker=[picker](bool on) {
+            if (!on) {
+                picker->pickController()->setPickActive(false);
+                picker->clearAllHighlight();
+            }
+            picker->setWidgetEnabled(on);
+        };
+        std::vector<std::pair<int,QString>> scenarios;
+        for (int id:rec->scenarios.getAllIDs()) {
+            if (auto* sc=rec->scenarios.getData(id)) scenarios.emplace_back(id,sc->getName());
+        }
+        for (const auto& it:rec->solvedInputs)
+            if (it.second) scenarios.emplace_back(it.first,it.second->scenario.name);
+        auto preferred=MotionOcc::NativeLoadFormat::Csv;
+        if (preferredVendor.compare("MxSim",Qt::CaseInsensitive)==0) preferred=MotionOcc::NativeLoadFormat::MxSimMx;
+        if (preferredVendor.compare("Nastran",Qt::CaseInsensitive)==0) preferred=MotionOcc::NativeLoadFormat::NastranBdf;
+        if (preferredVendor.compare("Abaqus",Qt::CaseInsensitive)==0) preferred=MotionOcc::NativeLoadFormat::AbaqusInp;
+        if (preferredVendor.compare("ANSYS",Qt::CaseInsensitive)==0) preferred=MotionOcc::NativeLoadFormat::AnsysCdb;
+        auto* page=new MxLoadUi::LoadPage(m_bodyContainer,std::move(controls),scenarios,scenarioId,preferred);
+        connect(picker,&MechMainWindow::mPointPickerWidget::coordinateChanged,page,[page]{page->refresh();});
+        bodyLayout->addWidget(page);
+        auto* allSec=MxLoadUi::historyGroup(m_bodyContainer,page,style);
         bodyLayout->addWidget(allSec);
 
-        connect(csvAllBtn, &QPushButton::clicked, m_bodyContainer, [=] {
-            const QString scenName = document.entity("scenarios", scenarioId).value("name").toString(QStringLiteral("Scenario_%1").arg(scenarioId));
-            const QString path = chooseDest(scenName + QStringLiteral(".csv"), QStringLiteral("CSV 表格 (*.csv)"), QStringLiteral(".csv"));
-            if (path.isEmpty())
-                return;
-            QFile outFile(path);
-            if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("导出失败"), QStringLiteral("无法写入文件：%1").arg(path));
-                return;
-            }
-            QTextStream ts(&outFile);
-            ts.setCodec("UTF-8");
-            QStringList headers{QStringLiteral("time_s")};
-            for (const auto& ch : solvedResult.channels)
-            {
-                if (ch.components == 3)
-                {
-                    for (const char* axis : {"X", "Y", "Z"})
-                        headers << QStringLiteral("%1_%2_%3_%4(%5)").arg(ch.sourceType).arg(ch.sourceId).arg(ch.variable, QLatin1String(axis), ch.unit);
-                }
-                else
-                {
-                    for (int c = 0; c < ch.components; ++c)
-                        headers << QStringLiteral("%1_%2_%3%4(%5)")
-                                       .arg(ch.sourceType).arg(ch.sourceId).arg(ch.variable)
-                                       .arg(ch.components > 1 ? QStringLiteral("_%1").arg(c) : QString())
-                                       .arg(ch.unit);
-                }
-            }
-            ts << headers.join(QLatin1Char(',')) << QLatin1Char('\n');
-            const std::size_t nFrames = solvedResult.frames.size();
-            for (std::size_t f = 0; f < nFrames; ++f)
-            {
-                QStringList cols{QString::number(solvedResult.frames[f].seconds, 'g', 14)};
-                for (const auto& ch : solvedResult.channels)
-                {
-                    for (int c = 0; c < ch.components; ++c)
-                    {
-                        const std::size_t idx = f * std::size_t(ch.components) + std::size_t(c);
-                        cols << (idx < ch.values.size() ? QString::number(ch.values[idx], 'g', 14) : QStringLiteral("0"));
-                    }
-                }
-                ts << cols.join(QLatin1Char(',')) << QLatin1Char('\n');
-            }
-            outFile.close();
-            MechMainWindow::mFramelessMessageBox::information(motionDialogParent(this), QStringLiteral("导出成功"), QStringLiteral("已导出全部求解结果至：\n%1").arg(path));
-        });
-
-        auto* manualSec = new FoldSection(QStringLiteral("单连接载荷提取"), m_bodyContainer);
-        auto* sourceCombo = new QComboBox(manualSec);
-        makeComboCompactShrinkable(sourceCombo, 4);
-        for (const char* col : {"joints", "couplings", "drives"})
-        {
-            const QString colName = extendedCollectionLabel(QLatin1String(col));
-            for (const auto& v : document.collection(QLatin1String(col)))
-            {
-                const auto o = v.toObject();
-                const int eid = o.value("id").toInt();
-                sourceCombo->addItem(QStringLiteral("%1 · %2").arg(colName, o.value("name").toString()),
-                                     QStringLiteral("%1:%2").arg(QLatin1String(col)).arg(eid));
-            }
-        }
-        manualSec->addRow(new PanelLabel(QStringLiteral("载荷来源:")), sourceCombo);
-
-        auto* endCombo = new QComboBox(manualSec);
-        endCombo->addItem(QStringLiteral("作用于动作端 I"), 0);
-        endCombo->addItem(QStringLiteral("作用于基本端 J"), 1);
-        manualSec->addRow(new PanelLabel(QStringLiteral("受力端:")), endCombo);
-
-        auto* frameModeCombo = new QComboBox(manualSec);
-        frameModeCombo->addItems({QStringLiteral("最大载荷帧"), QStringLiteral("指定帧"), QStringLiteral("全部帧")});
-        manualSec->addRow(new PanelLabel(QStringLiteral("提取时刻:")), frameModeCombo);
-
-        auto* frameSpin = new QSpinBox(manualSec);
-        frameSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        frameSpin->setRange(0, int(solvedResult.frames.size()) - 1);
-        manualSec->addRow(new PanelLabel(QStringLiteral("指定帧序号:")), frameSpin);
-
-        auto* scaleEdit = new MxFunctions::mCalcLineEdit(QStringLiteral("1"), MxFunctions::mCalcLineEdit::CalcMode::Standard, manualSec);
-        manualSec->addRow(new PanelLabel(QStringLiteral("载荷缩放:")), scaleEdit);
-
-        auto* fmtCombo = new QComboBox(manualSec);
-        makeComboCompactShrinkable(fmtCombo, 4);
-        fmtCombo->addItems({
-            QStringLiteral("CSV 时间历程"),
-            QStringLiteral("MxSim 结构载荷卡片"),
-            QStringLiteral("Nastran 载荷卡片"),
-            QStringLiteral("Abaqus 集中载荷步"),
-            QStringLiteral("ANSYS APDL 载荷步")
-        });
-        if (preferredVendor.compare(QStringLiteral("MxSim"), Qt::CaseInsensitive) == 0)
-            fmtCombo->setCurrentIndex(1);
-        else if (preferredVendor.compare(QStringLiteral("Nastran"), Qt::CaseInsensitive) == 0)
-            fmtCombo->setCurrentIndex(2);
-        else if (preferredVendor.compare(QStringLiteral("Abaqus"), Qt::CaseInsensitive) == 0)
-            fmtCombo->setCurrentIndex(3);
-        else if (preferredVendor.compare(QStringLiteral("ANSYS"), Qt::CaseInsensitive) == 0)
-            fmtCombo->setCurrentIndex(4);
-        manualSec->addRow(new PanelLabel(QStringLiteral("导出格式:")), fmtCombo);
-
-        auto* gridSpin = new QSpinBox(manualSec);
-        gridSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        gridSpin->setRange(1, 2147483647);
-        gridSpin->setValue(1);
-        manualSec->addRow(new PanelLabel(QStringLiteral("目标节点 ID:")), gridSpin);
-
-        auto* compWrap = new QWidget(manualSec);
-        auto* compLayout = new QHBoxLayout(compWrap);
-        compLayout->setContentsMargins(0, 0, 0, 0);
-        std::array<QCheckBox*, 6> compChecks{};
-        const QStringList compNames{QStringLiteral("Fx"), QStringLiteral("Fy"), QStringLiteral("Fz"),
-                                    QStringLiteral("Tx"), QStringLiteral("Ty"), QStringLiteral("Tz")};
-        for (int i = 0; i < 6; ++i)
-        {
-            compChecks[i] = new QCheckBox(compNames[i], compWrap);
-            compChecks[i]->setChecked(true);
-            compLayout->addWidget(compChecks[i]);
-        }
-        manualSec->addRow(compWrap);
-
-        auto* useTargetChk = new QCheckBox(QStringLiteral("将力矩转移至目标点"), manualSec);
-        manualSec->addRow(useTargetChk);
-
-        m_targetPointPicker = new MechMainWindow::mPointPickerWidget(QStringLiteral("力矩转移目标点"), QStringLiteral("点拾取"), manualSec);
-        MechMainWindow::installSafePointPickerCalculator(m_targetPointPicker);
-        m_targetPointPicker->pickController()->setAllowedTypes(&MechCommon::pickGeoPointEdgeFaceSolidNodePart);
-        m_targetPointPicker->setWidgetEnabled(false);
-        manualSec->addRow(m_targetPointPicker);
-        connect(useTargetChk, &QCheckBox::toggled, m_targetPointPicker, [picker = m_targetPointPicker](bool checked) {
-            if (picker)
-                picker->setWidgetEnabled(checked);
-        });
-
-        auto* exportLoadBtn = new QPushButton(QStringLiteral("导出提取载荷…"), manualSec);
-        styleMotionSecondaryButton(exportLoadBtn);
-        manualSec->addRow(exportLoadBtn);
-        bodyLayout->addWidget(manualSec);
-
-        connect(exportLoadBtn, &QPushButton::clicked, m_bodyContainer, [=] {
-            const QStringList parts = sourceCombo->currentData().toString().split(QLatin1Char(':'));
-            if (parts.size() != 2)
-            {
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("载荷提取"), QStringLiteral("当前没有可导出的载荷来源。"));
-                return;
-            }
-            MotionOcc::NativeLoadExportOptions opts;
-            opts.end = (endCombo->currentIndex() == 0) ? MotionOcc::NativeLoadEnd::I : MotionOcc::NativeLoadEnd::J;
-            opts.frames = static_cast<MotionOcc::NativeLoadFrames>(frameModeCombo->currentIndex());
-            opts.frameIndex = std::size_t(frameSpin->value());
-            opts.scale = evalMotionCalcOrDefault(scaleEdit, 1.0);
-            opts.nodeId = gridSpin->value();
-            switch (fmtCombo->currentIndex())
-            {
-            case 1: opts.format = MotionOcc::NativeLoadFormat::MxSimMx; break;
-            case 2: opts.format = MotionOcc::NativeLoadFormat::NastranBdf; break;
-            case 3: opts.format = MotionOcc::NativeLoadFormat::AbaqusInp; break;
-            case 4: opts.format = MotionOcc::NativeLoadFormat::AnsysCdb; break;
-            default: opts.format = MotionOcc::NativeLoadFormat::Csv; break;
-            }
-            opts.useTargetPoint = useTargetChk->isChecked();
-            for (int i = 0; i < 6; ++i)
-                opts.components[i] = compChecks[i]->isChecked();
-            if (opts.useTargetPoint && m_targetPointPicker)
-            {
-                const QVector3D pt = m_targetPointPicker->coordinate();
-                opts.targetPointMm = {pt.x(), pt.y(), pt.z()};
-            }
-            QString defFile = QStringLiteral("loads.csv");
-            QString filterStr = QStringLiteral("CSV 表格 (*.csv)");
-            QString extSuffix = QStringLiteral(".csv");
-            if (opts.format == MotionOcc::NativeLoadFormat::MxSimMx)
-            {
-                defFile = QStringLiteral("loads_mxsim.mx");
-                filterStr = QStringLiteral("MxSim 结构输入卡片 (*.mx)");
-                extSuffix = QStringLiteral(".mx");
-            }
-            else if (opts.format == MotionOcc::NativeLoadFormat::NastranBdf)
-            {
-                defFile = QStringLiteral("loads.bdf");
-                filterStr = QStringLiteral("Nastran BDF (*.bdf)");
-                extSuffix = QStringLiteral(".bdf");
-            }
-            else if (opts.format == MotionOcc::NativeLoadFormat::AbaqusInp)
-            {
-                defFile = QStringLiteral("loads_abaqus.inp");
-                filterStr = QStringLiteral("Abaqus 输入卡片 (*.inp)");
-                extSuffix = QStringLiteral(".inp");
-            }
-            else if (opts.format == MotionOcc::NativeLoadFormat::AnsysCdb)
-            {
-                defFile = QStringLiteral("loads_ansys.cdb");
-                filterStr = QStringLiteral("ANSYS APDL 载荷文件 (*.cdb)");
-                extSuffix = QStringLiteral(".cdb");
-            }
-            const QString path = chooseDest(defFile, filterStr, extSuffix);
-            if (path.isEmpty())
-                return;
-            QString error;
-            if (!MotionOcc::exportNativeLoads(path, nativeInput, solvedResult, {parts[0], parts[1].toInt()}, opts, error))
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("导出失败"), error);
-            else
-                MechMainWindow::mFramelessMessageBox::information(motionDialogParent(this), QStringLiteral("导出成功"), QStringLiteral("已导出提取载荷至：\n%1").arg(path));
-        });
-
-        auto* caseSec = new FoldSection(QStringLiteral("连杆特征工况导出"), m_bodyContainer);
-        auto* bodyCombo = new QComboBox(caseSec);
-        for (const auto& v : document.collection("bodies"))
-        {
-            const auto o = v.toObject();
-            bodyCombo->addItem(o.value("name").toString(), o.value("id").toInt());
-        }
-        caseSec->addRow(new PanelLabel(QStringLiteral("分析运动体:")), bodyCombo);
-
-        auto* jointList = new QListWidget(caseSec);
-        jointList->setMaximumHeight(150);
-        caseSec->addRow(new PanelLabel(QStringLiteral("关联运动副:")), jointList);
-
-        const auto refreshJoints = [bodyCombo, jointList, document] {
-            jointList->clear();
-            const int bid = bodyCombo->currentData().isValid() ? bodyCombo->currentData().toInt() : -1;
-            for (const auto& v : document.collection("joints"))
-            {
-                const auto o = v.toObject();
-                if (o.value("actionBodyId").toInt(-1) != bid && o.value("baseBodyId").toInt(-1) != bid)
-                    continue;
-                auto* item = new QListWidgetItem(o.value("name").toString(), jointList);
-                item->setData(Qt::UserRole, o.value("id").toInt());
-                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-                item->setCheckState(Qt::Checked);
-            }
-        };
-        connect(bodyCombo, qOverload<int>(&QComboBox::currentIndexChanged), m_bodyContainer, [refreshJoints](int) { refreshJoints(); });
-        refreshJoints();
-
-        auto* peaksSpin = new QSpinBox(caseSec);
-        peaksSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        peaksSpin->setRange(1, 32);
-        peaksSpin->setValue(4);
-        caseSec->addRow(new PanelLabel(QStringLiteral("曲线极值数:")), peaksSpin);
-
-        auto* tolEdit = new MxFunctions::mCalcLineEdit(QStringLiteral("1e-6"), MxFunctions::mCalcLineEdit::CalcMode::Standard, caseSec);
-        tolEdit->setUnit(QStringLiteral("s"));
-        caseSec->addRow(new PanelLabel(QStringLiteral("合并容差:")), tolEdit);
-
-        auto* syncChk = new QCheckBox(QStringLiteral("每个工况包含全部所选副的同步载荷"), caseSec);
-        syncChk->setChecked(true);
-        caseSec->addRow(syncChk);
-
-        auto* refNodeSpin = new QSpinBox(caseSec);
-        refNodeSpin->setButtonSymbols(QAbstractSpinBox::NoButtons);
-        refNodeSpin->setRange(1, 2147483000);
-        refNodeSpin->setValue(900001);
-        refNodeSpin->setToolTip(QStringLiteral("导出 .mx 多工况静力卡片时，为所选构件各连接铰自动分配的起始参考节点 ID"));
-        caseSec->addRow(new PanelLabel(QStringLiteral("参考节点起始 ID:")), refNodeSpin);
-
-        auto* exportMxCaseBtn = new QPushButton(QStringLiteral("导出 MxSim 特征静力工况…"), caseSec);
-        styleMotionPrimaryButton(exportMxCaseBtn);
-        caseSec->addRow(exportMxCaseBtn);
-
-        auto* exportCaseBtn = new QPushButton(QStringLiteral("导出特征载荷工况 JSON…"), caseSec);
-        styleMotionSecondaryButton(exportCaseBtn);
-        caseSec->addRow(exportCaseBtn);
+        MxLoadUi::CaseHost bindings;
+        bindings.style=style;
+        auto* tolerance=new MxFunctions::mCalcLineEdit("1e-9",MxFunctions::mCalcLineEdit::CalcMode::Standard,m_bodyContainer);
+        setMotionQuantityUnit(tolerance,QStringLiteral("s"));
+        bindings.tolerance=tolerance;
+        bindings.exportedJson=[](const QString& path){emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(path);};
+        auto* caseSec=new MxLoadUi::CasePage(m_bodyContainer,page,bindings);
         bodyLayout->addWidget(caseSec);
+        auto* mapping=new MxLoadUi::MappingPage(m_bodyContainer,style);
+        bodyLayout->addWidget(mapping);
 
-        const auto buildCurrentCaseOpts = [=]() {
-            MotionOcc::NativeLoadCaseOptions opts;
-            opts.analysisBodyId = bodyCombo->currentData().isValid() ? bodyCombo->currentData().toInt() : -1;
-            opts.peaksPerSignal = peaksSpin->value();
-            opts.mergeTolerance = std::max(0.0, evalMotionCalcOrDefault(tolEdit, 1e-6));
-            opts.synchronized = syncChk->isChecked();
-            for (int i = 0; i < jointList->count(); ++i)
-                if (jointList->item(i)->checkState() == Qt::Checked)
-                    opts.jointIds.push_back(jointList->item(i)->data(Qt::UserRole).toInt());
-            return opts;
+        // 模式切换不清空载荷源勾选，也不改变工作台的当前回放。
+        const auto showMode=[=] {
+            const int index=mode->currentIndex();
+            header->setRowVisible(page->scenarioSelector(),index<3);
+            if (index!=0) {
+                picker->pickController()->setPickActive(false);
+                picker->clearAllHighlight();
+            }
+            page->setVisible(index==0);
+            caseSec->setVisible(index==1);
+            allSec->setVisible(index==2);
+            feaSec->setVisible(index==3);
+            mapping->setVisible(index==4);
+            if (index==0) page->refresh();
+            if (index==1) caseSec->refreshAvailability();
+            header->refreshLayout();
+            m_bodyContainer->updateGeometry();
         };
-
-        connect(exportMxCaseBtn, &QPushButton::clicked, m_bodyContainer, [=] {
-            const MotionOcc::NativeLoadCaseOptions opts = buildCurrentCaseOpts();
-            QJsonObject preview;
-            QString error;
-            if (!MotionOcc::buildNativeLoadCases(nativeInput, solvedResult, opts, preview, error))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("MxSim 特征静力工况导出"), error);
-                return;
-            }
-            const QString path = chooseDest(QStringLiteral("motion-static-cases.mx"), QStringLiteral("MxSim 结构静力工况卡片 (*.mx)"), QStringLiteral(".mx"));
-            if (path.isEmpty())
-                return;
-            if (!MotionOcc::exportNativeLoadCasesMx(path, nativeInput, solvedResult, opts, refNodeSpin->value(), error))
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("导出失败"), error);
-            else
-            {
-                emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(path);
-                MechMainWindow::mFramelessMessageBox::information(
-                    motionDialogParent(this),
-                    QStringLiteral("导出成功"),
-                    QStringLiteral("已按 MxSim 关键字规范导出多工况特征静力卡片（含自动惯性释放 inrel=-2 与节点载荷）至：\n%1").arg(path));
-            }
-        });
-
-        connect(exportCaseBtn, &QPushButton::clicked, m_bodyContainer, [=] {
-            const MotionOcc::NativeLoadCaseOptions opts = buildCurrentCaseOpts();
-            QJsonObject preview;
-            QString error;
-            if (!MotionOcc::buildNativeLoadCases(nativeInput, solvedResult, opts, preview, error))
-            {
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("载荷工况导出"), error);
-                return;
-            }
-            const QString path = chooseDest(QStringLiteral("motion-load-cases.json"), QStringLiteral("载荷工况 JSON (*.json)"), QStringLiteral(".json"));
-            if (path.isEmpty())
-                return;
-            if (!MotionOcc::exportNativeLoadCases(path, nativeInput, solvedResult, opts, error))
-                MechMainWindow::mFramelessMessageBox::warning(motionDialogParent(this), QStringLiteral("导出失败"), error);
-            else
-            {
-                emit MotionWorkbenchSignals::instance()->mpcommLoadCaseExported(path);
-                MechMainWindow::mFramelessMessageBox::information(motionDialogParent(this), QStringLiteral("导出成功"), QStringLiteral("已导出特征载荷工况至：\n%1").arg(path));
-            }
-        });
-
-        for (auto* cb : m_bodyContainer->findChildren<QComboBox*>())
-        {
-            const int effMin = qMax(cb->minimumWidth(), cb->minimumSizeHint().width());
-            cb->setMinimumWidth(qMin(50, effMin));
-        }
+        connect(mode,qOverload<int>(&QComboBox::currentIndexChanged),m_bodyContainer,showMode);
+        if (!page->selectedSnapshot().valid(page->scenarioId()) && !preferredVendor.isEmpty()) mode->setCurrentIndex(3);
+        showMode();
     }
 }

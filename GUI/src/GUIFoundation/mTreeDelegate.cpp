@@ -1,4 +1,6 @@
 #include "mTreeDelegate.h"
+#include "UiPalette.h"
+#include "UiMetrics.h"
 
 #include <QAbstractItemView>
 #include <QImage>
@@ -32,7 +34,7 @@ namespace MechMainWindow
     // 把箭头交给视图自己的原生 drawBranches 画到离屏透明位图（与屏幕上原生箭头同一条代码路径，
     // 样式/样式表/DPI 行为完全一致），再扫描非透明像素量出字形边界——按字形右缘对齐才能贴近节点。
     // 按展开/收起两态缓存（假定运行期间样式与 DPI 不变）。
-    struct NativeArrow { QPixmap pm; QRectF glyph; };
+    struct NativeArrow { QPixmap pm; QRectF glyph; int theme = -1; };
 
     static const NativeArrow& nativeBranchArrow(const QTreeView* view, const QModelIndex& idx,
         const std::function<void(QPainter*, const QRect&, const QModelIndex&)>& drawNativeBranch)
@@ -40,10 +42,13 @@ namespace MechMainWindow
         static NativeArrow cache[2];
         const bool expanded = view->isExpanded(idx);
         NativeArrow& a = cache[expanded ? 1 : 0];
-        if (!a.pm.isNull()) return a;
+        const int currentTheme = int(UiPalette::theme());
+        if (!a.pm.isNull() && a.theme==currentTheme &&
+            qFuzzyCompare(a.pm.devicePixelRatioF(),view->devicePixelRatioF())) return a;
+        a.theme = currentTheme;
 
         const int w = qMax(view->indentation(), 16);   // 分支区宽度
-        const int h = 24;                              // 行高（delegate sizeHint 为 24）
+        const int h = qMax(24,UiMetrics::bodyFontSize()+10);
         const qreal dpr = view->devicePixelRatioF();
         QPixmap pm(qRound(w * dpr), qRound(h * dpr));
         pm.setDevicePixelRatio(dpr);
@@ -94,14 +99,15 @@ namespace MechMainWindow
                     bestL = l; bestR = r; bestT = t; bestB = b;
                 }
             }
-        if (!bestLabel)
+        // 部分原生样式将选中行底色也画入离屏区域，不能把整块背景当成展开箭头。
+        if (!bestLabel || (bestB-bestT+1)*4>=3*H || UiPalette::theme()==UiPalette::Theme::Dark)
         {
             // 原生路径未渲染出字形（理论上不应发生）：退化为 8px 简单三角形，保证箭头不消失
             pm.fill(Qt::transparent);
             QPainter p(&pm);
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(Qt::NoPen);
-            p.setBrush(view->palette().color(QPalette::Text));
+            p.setBrush(UiPalette::text());
             QPolygonF tri;
             if (expanded)
                 tri << QPointF(1, 1) << QPointF(7.0, 1) << QPointF(4.0, 7.0);
@@ -283,7 +289,7 @@ namespace MechMainWindow
 
         // 用“最终绘制字体”计算文本宽度（选中时加粗）
         QFont f = o.font;
-        f.setPixelSize(13);
+        f.setPixelSize(UiMetrics::bodyFontSize());
         //if (o.state & QStyle::State_Selected) f.setBold(true);
         QFontMetrics fm(f);
 
@@ -328,32 +334,15 @@ namespace MechMainWindow
         painter->save();
 
         auto areas = layout(opt, idx);
-        // ★★★ 新增：选中时绘制文本区域背景（在图标之前或之后均可）★★★
+        // 选中时仅高亮文字区，失焦时保留较浅的背景。
         const bool selected = (opt.state & QStyle::State_Selected);
         const bool itemFocus = (opt.state & QStyle::State_HasFocus);
         const bool viewFocus = (opt.widget && opt.widget->hasFocus());
         const bool selFocused = selected && itemFocus && viewFocus;
-        const bool selUnfocused = selected && !selFocused;
-        if (selUnfocused)
+        if (selected)
         {
-            QRect textBgRect = areas.text.adjusted(-6, 2, 6, -2);  // 比文本区域稍大
-
-            painter->save();
-            painter->setRenderHint(QPainter::Antialiasing);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor("#F0F0F0"));  // 淡蓝背景，或改用 QColor(19, 133, 246, 30)
-            painter->drawRect(textBgRect);  // 4px圆角
-            painter->restore();
-        }
-        else if (opt.state & QStyle::State_Selected) {
-            QRect textBgRect = areas.text.adjusted(-6, 2, 6, -2);  // 比文本区域稍大
-
-            painter->save();
-            painter->setRenderHint(QPainter::Antialiasing);
-            painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor("#D0E7FD"));  // 淡蓝背景，或改用 QColor(19, 133, 246, 30)
-            painter->drawRect(textBgRect);  // 4px圆角
-            painter->restore();
+            painter->fillRect(areas.text.adjusted(-6, 2, 6, -2),
+                              selFocused ? UiPalette::selected() : UiPalette::hover());
         }
         //绘制图标
         QIcon ic1 = getPic1Status((MxFunctions::BrowserTreeStatus)idx.data(Roles::StatusRole).toInt());
@@ -386,14 +375,12 @@ namespace MechMainWindow
         QString text = idx.data(Qt::DisplayRole).toString();
 
         QFont f = opt.font;
-        f.setPixelSize(13);
+        f.setPixelSize(UiMetrics::bodyFontSize());
         QColor color = opt.palette.color(QPalette::Text);
      
 
-        if (opt.state & QStyle::State_Selected) {
-          /*  f.setBold(true);*/
-            color = opt.palette.color(QPalette::Text);
-        }
+        if (selected)
+            color = selFocused ? UiPalette::selectedText() : UiPalette::text();
         else if (opt.state & QStyle::State_MouseOver) {
             // 全局坐标（屏幕坐标）
             QPoint globalPos = QCursor::pos();
@@ -403,8 +390,7 @@ namespace MechMainWindow
             QPoint vpPos = vp ? vp->mapFromGlobal(globalPos) : QPoint();
             if (hitTest(opt, idx, vpPos))
             {
-                // 悬浮状态：同样使用 #1385F6
-                color = QColor("#1385F6");
+                color = UiPalette::selectedText();
             }
         }
      
@@ -423,7 +409,7 @@ namespace MechMainWindow
     QSize mTreeDelegate::sizeHint(const QStyleOptionViewItem& option, const QModelIndex& idx) const
     {
         Q_UNUSED(idx);
-        return QSize(option.rect.width(), 24);
+        return QSize(option.rect.width(), qMax(24,UiMetrics::bodyFontSize()+10));
     }
 
     bool mTreeDelegate::editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option, const QModelIndex& index)

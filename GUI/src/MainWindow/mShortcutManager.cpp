@@ -2,10 +2,33 @@
 #include <QDebug>
 #include <stdexcept>
 #include <QShortcut>
+#include <QApplication>
+#include <QOpenGLWidget>
+#include "mxr/view/CCSMRendWidget.h"
 
 
 namespace MechMainWindow
 {
+    // 视口命令和表格、输入框共用组合键，按焦点启用，避免两条 QShortcut 同时命中。
+    static bool viewportShortcut(ShortcutModule module, const QString& id)
+    {
+        if (module == ShortcutModule::Global)
+            return id == "fix_viewer" || id == "pickAll" || id == "hide_element";
+        return module == ShortcutModule::Geometry && (id == "delete_geo" || id == "feature_remove"
+            || id == "geo_undo" || id == "geo_redo");
+    }
+
+    static bool viewportFocus(QWidget* focus, bool includePost)
+    {
+        for (QWidget* w=focus; w; w=w->parentWidget()) {
+            if (auto* v=qobject_cast<mxr::mBaseRend*>(w))
+                return (includePost || qobject_cast<mxr::CCSMRendWidget*>(v))
+                    && (focus==v || focus==v->getOsgWidget());
+            if (w->isWindow()) break;
+        }
+        return false;
+    }
+
     // 全局单例指针
     static ShortcutManager* g_shortcutManager = nullptr;
     ShortcutManager* ShortcutManager::instance(QWidget* parent)
@@ -125,7 +148,19 @@ namespace MechMainWindow
 
         const bool shouldEnable = (module == ShortcutModule::Global)
             || (module == m_activeModule);
-        shortcut->setEnabled(shouldEnable && item.enabled);
+        const bool viewOnly = viewportShortcut(module, id);
+        // 后处理也提供视图居中和隐藏单元。几何命令只在前处理启用。
+        const bool includePost = module == ShortcutModule::Global && (id == "fix_viewer" || id == "hide_element");
+        shortcut->setEnabled(shouldEnable && item.enabled
+            && (!viewOnly || viewportFocus(QApplication::focusWidget(), includePost)));
+        if (viewOnly) {
+            if (id == "delete_geo") shortcut->setAutoRepeat(false);
+            connect(qApp, &QApplication::focusChanged, shortcut,
+                [this, shortcut, module, includePost, enabled=item.enabled](QWidget*, QWidget* now) {
+                    const bool active = module == ShortcutModule::Global || module == m_activeModule;
+                    shortcut->setEnabled(enabled && active && viewportFocus(now, includePost));
+                });
+        }
 
         //构造冷却计时器的 key
         const QString timerKey = QString("%1/%2")
@@ -218,7 +253,8 @@ namespace MechMainWindow
             it != m_shortcuts[module].end(); ++it)
         {
             const bool itemEnabled = m_items[module][it.key()].enabled;
-            it.value()->setEnabled(enabled && itemEnabled);
+            it.value()->setEnabled(enabled && itemEnabled
+                && (!viewportShortcut(module, it.key()) || viewportFocus(QApplication::focusWidget(), false)));
         }
     }
 

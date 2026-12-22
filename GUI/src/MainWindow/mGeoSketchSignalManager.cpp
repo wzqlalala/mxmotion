@@ -2,7 +2,6 @@
 #include <QToolButton>
 #include <QMetaObject>
 #include <QRegularExpression>
-#include <QShortcut>
 #include <functional>
 #include <mViewportModelManager.h>
 #include "mViewportModel.h"
@@ -134,8 +133,6 @@ namespace MechMainWindow
        //    curPartID = res.generatedObjects[0].id.id;
        //    getCVM->getModelData()->getGeoManager()->registerCreatedPart(curPartID);
        // }
-        //临时代码：注册约束测试入口（F9），渲染组交互交付后移除
-        setupTestConstraintHook();
         //if (m_SketchOCC->createCompound())
         //{
         //    int modelDataID = getCVM->getModelData()->getModelDataID();
@@ -271,9 +268,6 @@ namespace MechMainWindow
 
         isSketch = false;
         mBrowserWindow::getInstance()->getBrowserTree()->setSketch(false);
-
-        //临时代码：注销约束测试入口，渲染组交互交付后移除
-        teardownTestConstraintHook();
 
         clearButtonSelection();
 
@@ -780,45 +774,6 @@ namespace MechMainWindow
     void mGeoSketchSignalManager::slot_addSketchDimensionConstraint(const EventDispatcher::mGeoSketchDimensionInput& input)
     {
         submitDimensionConstraint(input);
-    }
-
-    //临时代码：应用内约束测试入口。进入草图后按 F9：
-    //  - 第 1 次：对会话内首个线元素(geoId=0)提交长度=100 的距离约束，
-    //             期望：线长变为 100、3D 刷新、消息栏显示剩余自由度；
-    //  - 第 2 次：同一线再提交一个约束，期望：求解失败、几何不变、消息栏报告冲突约束ID（验证回滚）。
-    // 依赖前提：进入草图后先画一条线（线是会话的第 0 个元素）。
-    //渲染组交互交付后整段移除。
-    void mGeoSketchSignalManager::setupTestConstraintHook()
-    {
-        if (m_testConstraintShortcut != nullptr)
-            return;
-        QWidget* viewport = getCVM->getPreViewportWidget();
-        if (viewport == nullptr)
-            return;
-        m_testConstraintShortcut = new QShortcut(QKeySequence(Qt::Key_F9), viewport);
-        connect(m_testConstraintShortcut, &QShortcut::activated, this, [this]() {
-            if (!isSketch || curPartID <= 0)
-                return;
-            EventDispatcher::mGeoSketchDimensionInput input;
-            input.kind = EventDispatcher::mGeoSketchConstraintKind::Distance;
-            input.ref1.geoId = 0;
-            input.ref1.pointPos = EventDispatcher::mGeoSketchPointPos::Start;
-            input.ref2.geoId = 0;
-            input.ref2.pointPos = EventDispatcher::mGeoSketchPointPos::End;
-            input.value = 100.0;
-            MxFunctions::mGlobalSignals::getInstance()->outputMessageSig(
-                tr("[测试] F9：对首条线提交长度=100 的尺寸约束..."));
-            submitDimensionConstraint(input);
-            });
-    }
-
-    void mGeoSketchSignalManager::teardownTestConstraintHook()
-    {
-        if (m_testConstraintShortcut != nullptr)
-        {
-            m_testConstraintShortcut->deleteLater();
-            m_testConstraintShortcut = nullptr;
-        }
     }
 
     void mGeoSketchSignalManager::clearAllConnections()

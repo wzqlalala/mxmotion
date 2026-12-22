@@ -55,7 +55,14 @@ namespace MxMotionExt
         StrainZZ            = 23, // 正应变分量 eps_zz (-)
         StrainXY            = 24, // 工程切应变 gamma_xy (-)
         StrainYZ            = 25, // 工程切应变 gamma_yz (-)
-        StrainXZ            = 26  // 工程切应变 gamma_xz (-)
+        StrainXZ            = 26, // 工程切应变 gamma_xz (-)
+
+        CableBendUse = 40,
+        CableCurvature = 41,
+        CableBending = 42,
+        CableTorsion = 43,
+        CableNormalStrain = 44,
+        CableNormalStress = 45
     };
 
     // 节点模态应变/应力平滑方式

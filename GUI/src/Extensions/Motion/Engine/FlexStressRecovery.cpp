@@ -439,7 +439,7 @@ namespace MxMotionExt
 
     bool isStressOrStrainQuantity(FlexDynamicQuantity q)
     {
-        return static_cast<int>(q) >= 10;
+        return static_cast<int>(q) >= 10 && static_cast<int>(q) <= 26;
     }
 
     bool isStressQuantity(FlexDynamicQuantity q)
@@ -450,7 +450,7 @@ namespace MxMotionExt
 
     bool isStrainQuantity(FlexDynamicQuantity q)
     {
-        return static_cast<int>(q) >= 20;
+        return static_cast<int>(q) >= 20 && static_cast<int>(q) <= 26;
     }
 
     bool isSignedFlexQuantity(FlexDynamicQuantity q)
@@ -463,6 +463,12 @@ namespace MxMotionExt
         case FlexDynamicQuantity::VonMisesStress:
         case FlexDynamicQuantity::MaxShearStress:
         case FlexDynamicQuantity::EquivalentStrain:
+        case FlexDynamicQuantity::CableBendUse:
+        case FlexDynamicQuantity::CableCurvature:
+        case FlexDynamicQuantity::CableBending:
+        case FlexDynamicQuantity::CableNormalStrain:
+        case FlexDynamicQuantity::CableNormalStress:
+        case FlexDynamicQuantity::CableTorsion:
             return false;
         default:
             return true;
@@ -471,6 +477,12 @@ namespace MxMotionExt
 
     QString flexQuantityUnit(FlexDynamicQuantity q)
     {
+        if (q==FlexDynamicQuantity::CableBendUse) return QStringLiteral("%");
+        if (q==FlexDynamicQuantity::CableCurvature) return QStringLiteral("1/mm");
+        if (q==FlexDynamicQuantity::CableBending) return QStringLiteral("N·mm");
+        if (q==FlexDynamicQuantity::CableNormalStrain) return QStringLiteral("%");
+        if (q==FlexDynamicQuantity::CableNormalStress) return QStringLiteral("MPa");
+        if (q==FlexDynamicQuantity::CableTorsion) return QStringLiteral("N·mm");
         const int code = static_cast<int>(q);
         if (code < 10)
             return QStringLiteral("mm");
@@ -503,6 +515,12 @@ namespace MxMotionExt
         case FlexDynamicQuantity::StrainXY:            return QStringLiteral("StrainXY");
         case FlexDynamicQuantity::StrainYZ:            return QStringLiteral("StrainYZ");
         case FlexDynamicQuantity::StrainXZ:            return QStringLiteral("StrainXZ");
+        case FlexDynamicQuantity::CableBendUse: return QStringLiteral("CableBendUse");
+        case FlexDynamicQuantity::CableCurvature: return QStringLiteral("CableCurvature");
+        case FlexDynamicQuantity::CableBending: return QStringLiteral("CableBending");
+        case FlexDynamicQuantity::CableNormalStrain: return QStringLiteral("CableNormalStrain");
+        case FlexDynamicQuantity::CableNormalStress: return QStringLiteral("CableNormalStress");
+        case FlexDynamicQuantity::CableTorsion: return QStringLiteral("CableTorsion");
         }
         return QStringLiteral("VonMisesStress");
     }
@@ -530,7 +548,13 @@ namespace MxMotionExt
             {"StrainZZ",            FlexDynamicQuantity::StrainZZ},
             {"StrainXY",            FlexDynamicQuantity::StrainXY},
             {"StrainYZ",            FlexDynamicQuantity::StrainYZ},
-            {"StrainXZ",            FlexDynamicQuantity::StrainXZ}
+            {"StrainXZ",            FlexDynamicQuantity::StrainXZ},
+            {"CableBendUse", FlexDynamicQuantity::CableBendUse},
+            {"CableCurvature", FlexDynamicQuantity::CableCurvature},
+            {"CableBending", FlexDynamicQuantity::CableBending},
+            {"CableNormalStrain", FlexDynamicQuantity::CableNormalStrain},
+            {"CableNormalStress", FlexDynamicQuantity::CableNormalStress},
+            {"CableTorsion", FlexDynamicQuantity::CableTorsion}
         };
         const QString trimmed = key.trimmed();
         for (const auto& item : kTable)
@@ -571,6 +595,12 @@ namespace MxMotionExt
         case FlexDynamicQuantity::StrainXY:            return QStringLiteral("切应变 γxy");
         case FlexDynamicQuantity::StrainYZ:            return QStringLiteral("切应变 γyz");
         case FlexDynamicQuantity::StrainXZ:            return QStringLiteral("切应变 γxz");
+        case FlexDynamicQuantity::CableBendUse: return QStringLiteral("弯曲利用率");
+        case FlexDynamicQuantity::CableCurvature: return QStringLiteral("曲率");
+        case FlexDynamicQuantity::CableBending: return QStringLiteral("弯矩");
+        case FlexDynamicQuantity::CableNormalStrain: return QStringLiteral("|正应变|");
+        case FlexDynamicQuantity::CableNormalStress: return QStringLiteral("|正应力|");
+        case FlexDynamicQuantity::CableTorsion: return QStringLiteral("扭矩");
         }
         return QStringLiteral("Von Mises 应力");
     }

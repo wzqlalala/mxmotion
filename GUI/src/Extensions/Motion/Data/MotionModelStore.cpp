@@ -80,6 +80,9 @@ namespace MxMotionExt
         jsonBaseline = QJsonObject{};
         solvedResults.clear();
         solvedInputs.clear();
+        history.clear();
+        undoEdits.clear();
+        redoEdits.clear();
         inspectedModes.clear();
         embeddedAssets.clear();
         partBBoxSigCache.clear();
@@ -110,6 +113,17 @@ namespace MxMotionExt
             return true;
         }
         if (!relationMap.isEmpty() || !embeddedAssets.isEmpty())
+            return true;
+        // 专项试验不要求先创建通用运动体。
+        if (!extDoc.root.value(QStringLiteral("aircraft")).toObject().isEmpty() ||
+            !extDoc.root.value(QStringLiteral("aircraftSystem")).toObject().isEmpty() ||
+            !extDoc.root.value(QStringLiteral("aircraftStruts")).toArray().isEmpty())
+            return true;
+        // 未创建运动体时，装配定义和源零件表也需要随工程保存。
+        for (const auto* key : {"assemblyOffsets","assemblyPositions","assemblyDatums","motionReferenceGeometry"})
+            if (!extDoc.root.value(QLatin1String(key)).toArray().isEmpty())return true;
+        const auto exchange=extDoc.root.value("geometryExchange").toObject();
+        if (exchange.value("instanceOrder")=="step" && !exchange.value("parts").toArray().isEmpty())
             return true;
         const QJsonObject mdObj = extDoc.root.value(QStringLiteral("motionData")).toObject();
         for (auto it = mdObj.begin(); it != mdObj.end(); ++it)
@@ -747,6 +761,12 @@ namespace MxMotionExt
                                                int maxFaces,
                                                int timeoutMs)
     {
+        return exportPartStepSync(md, dstStepPath, -1, maxFaces, timeoutMs);
+    }
+
+    bool MotionModelStore::exportPartStepSync(ModelData::mModelData* md, const QString& dstStepPath,
+                                              int partId, int maxFaces, int timeoutMs)
+    {
         if (!md || !md->getGeoEngineDataMgr() || dstStepPath.trimmed().isEmpty())
             return false;
         auto& eng = md->getGeoEngineDataMgr()->engine();
@@ -768,6 +788,8 @@ namespace MxMotionExt
             req.filePath = QDir::toNativeSeparators(outFi.absoluteFilePath()).toUtf8().constData();
             req.format = EventDispatcher::mGeoFileFormat::Step;
             req.targetUnit = EventDispatcher::mGeoLengthUnit::Millimeter;
+            if (partId >= 0)
+                req.partIds.push_back(partId);
 
             const auto handle = eng.dataExchange().exportGeometryAsync(req);
             if (!handle.isValid())
@@ -781,14 +803,14 @@ namespace MxMotionExt
                 if (info.found)
                 {
                     if (info.state == EventDispatcher::mGeoDataExchangeTaskState::Succeeded)
-                        break;
+                        return QFileInfo::exists(dstStepPath) && QFileInfo(dstStepPath).size() > 64;
                     if (info.state == EventDispatcher::mGeoDataExchangeTaskState::Failed
                         || info.state == EventDispatcher::mGeoDataExchangeTaskState::Cancelled)
                         return false;
                 }
                 QThread::msleep(15);
             }
-            return QFileInfo::exists(dstStepPath) && QFileInfo(dstStepPath).size() > 64;
+            return false;
         }
         catch (...)
         {
@@ -855,22 +877,43 @@ namespace MxMotionExt
         QJsonObject gx = rec.extDoc.root.value(QStringLiteral("geometryExchange")).toObject();
         const QString stem = companionFileStem(targetJsonOrMxcaePath);
 
-        if (portableCopyOrExport)
+        // 未保存的自建装配以配合前的实体为准。普通保存也要将源几何带到工程目录。
+        const bool nativeAssembly=QFileInfo(srcCad).dir().dirName().startsWith("MxMotion-assembly-");
+        if (portableCopyOrExport || nativeAssembly)
         {
             const QString srcSuffix = QFileInfo(srcCad).suffix().toLower();
             const bool srcIsStep = !srcCad.isEmpty() && QFileInfo::exists(srcCad)
                 && (srcSuffix == QLatin1String("step") || srcSuffix == QLatin1String("stp"));
             if (srcIsStep)
             {
-                const QString localName = QFileInfo(srcCad).fileName();
-                const QString dstStep = targetDir.filePath(localName);
-                if (QFileInfo(srcCad).canonicalFilePath() != QFileInfo(dstStep).canonicalFilePath()
-                    && !QFileInfo::exists(dstStep))
-                {
-                    QFile::copy(srcCad, dstStep);
+                const auto source=QFileInfo(srcCad);
+                const QString base=nativeAssembly?stem:source.completeBaseName();
+                QString localName=base+"."+source.suffix();
+                // 保存到含同名 STEP 的目录时绝不复用不同的模型，也不覆盖用户原件。
+                auto sameFile=[&](const QString& destination) {
+                    const auto other=QFileInfo(destination);
+                    if(source.canonicalFilePath()==other.canonicalFilePath())return true;
+                    if(source.size()!=other.size() || !other.isFile())return false;
+                    QFile a(srcCad),b(destination);
+                    if(!a.open(QIODevice::ReadOnly) || !b.open(QIODevice::ReadOnly))return false;
+                    while(!a.atEnd()) {
+                        auto block=a.read(1024*1024);
+                        if(block.isEmpty() || b.read(block.size())!=block)return false;
+                    }
+                    return b.atEnd() && a.error()==QFileDevice::NoError && b.error()==QFileDevice::NoError;
+                };
+                for(int serial=2;QFileInfo::exists(targetDir.filePath(localName)) && !sameFile(targetDir.filePath(localName));++serial)
+                    localName=base+"-"+QString::number(serial)+"."+source.suffix();
+                const auto dstStep=targetDir.filePath(localName);
+                if(!QFileInfo::exists(dstStep) && !QFile::copy(srcCad,dstStep)) {
+                    gx.remove("stepFile");
+                    gx.remove("sourceCadHint");
+                    rec.extDoc.root["geometryExchange"]=gx;
+                    return;
                 }
-                gx.insert(QStringLiteral("stepFile"), localName);
-                gx.insert(QStringLiteral("sourceCadHint"), QDir::fromNativeSeparators(srcCad));
+                gx.insert(QStringLiteral("stepFile"),localName);
+                gx.remove("sourceCadHint");
+                if(nativeAssembly)rec.sourceCadFilePath=QFileInfo(dstStep).absoluteFilePath();
             }
             else if (md)
             {
@@ -907,7 +950,7 @@ namespace MxMotionExt
         }
 
         // 同步刷新 geometryExchange.parts / bindings，确保对运动体绑定进行增删改后导出 JSON 不残留过期映射
-        if (md && !rec.extDoc.bodyPartBindings.isEmpty())
+        if (md && (!rec.extDoc.bodyPartBindings.isEmpty() || gx.value("instanceOrder")=="step"))
         {
             QJsonArray bindingsArr;
             QSet<int> usedPids;
@@ -930,6 +973,10 @@ namespace MxMotionExt
                     bindingsArr.append(bObj);
                 }
             }
+            // 含装配配合的交换模型保留完整实例顺序和源坐标。同名件不可按名称合并，未绑定的参考件也需要保留。
+            const auto originalParts=gx.value(QStringLiteral("parts")).toArray();
+            const bool preserveInstances=!originalParts.isEmpty() && (gx.value("instanceOrder")=="step" || rec.extDoc.root.contains("assemblyOffsets")
+                || rec.extDoc.root.contains("assemblyPositions") || rec.extDoc.root.contains("assemblyDatums") || originalParts.first().toObject().contains("sourcePose"));
             QMap<QString, QJsonValue> prevColorsByName;
             for (const auto& oldPv : gx.value(QStringLiteral("parts")).toArray())
             {
@@ -976,10 +1023,37 @@ namespace MxMotionExt
             }
             if (!bindingsArr.isEmpty())
                 gx.insert(QStringLiteral("bindings"), bindingsArr);
-            if (!partsArr.isEmpty())
+            if (preserveInstances && md->getMeshData() && md->getGeoEngineDataMgr())
+            {
+                auto instances=originalParts;
+                QMap<int,int> order;
+                auto& geometry=md->getGeoEngineDataMgr()->engine().geoCalculate();
+                for(int id:md->getMeshData()->getAllPartIds()) {
+                    if(geometry.getAllGeoIDByPart(id,3).empty() && geometry.getAllGeoIDByPart(id,2).empty()) continue;
+                    const int slot=order.size()+1;
+                    order.insert(id,slot);
+                }
+                if(order.size()==instances.size()) {
+                    for(int i=0;i<instances.size();++i) {
+                        auto instance=instances.at(i).toObject();
+                        instance["partId"]=i+1;
+                        instances[i]=instance;
+                    }
+                    QJsonArray mapped;
+                    for(auto it=rec.extDoc.bodyPartBindings.cbegin();it!=rec.extDoc.bodyPartBindings.cend();++it) {
+                        QJsonArray slotsInFile;
+                        for(int pid:it.value()) if(order.contains(pid)) slotsInFile.append(order.value(pid));
+                        if(!slotsInFile.isEmpty())mapped.append(QJsonObject{{"bodyId",it.key()},{"partIds",slotsInFile}});
+                    }
+                    gx.insert("bindings",mapped);gx.insert("parts",instances);
+                    gx.insert("instanceOrder","step");
+                }
+            }
+            else if (!partsArr.isEmpty())
                 gx.insert(QStringLiteral("parts"), partsArr);
         }
 
+        if(portableCopyOrExport)gx.remove("sourceCadHint");
         if (!gx.isEmpty())
         {
             if (!gx.contains(QStringLiteral("version")))

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- 平板及沿面法向分布的均布压力 -->
+  <g stroke="#1E293B" stroke-width="1.5" stroke-linejoin="round">
+    <path d="M2 23L9 17H30L23 23Z" fill="#93C5FD"/>
+    <path d="M2 23H23V28H2Z" fill="#3B82F6"/>
+    <path d="M23 23L30 17V22L23 28Z" fill="#CBD5E1"/>
+  </g>
+  <path d="M8 3V13M16 3V13M24 3V13" fill="none" stroke="#EF4444" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M4.7 11H11.3L8 17Z M12.7 11H19.3L16 17Z M20.7 11H27.3L24 17Z" fill="#EF4444"/>
+</svg>

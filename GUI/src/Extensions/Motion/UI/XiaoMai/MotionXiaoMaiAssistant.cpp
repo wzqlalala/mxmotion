@@ -1,5 +1,6 @@
 #pragma execution_character_set("utf-8")
 #include "MotionXiaoMaiAssistant.h"
+#include "XiaoMaiPanelUi.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -61,21 +62,22 @@ void drawFourPointStar(QPainter& p, const QPointF& c, double outerR, double inne
 }
 
 // Convert assistant Markdown + node/element references into crisp clickable Qt RichText HTML
-QString markdownToEngineeringHtml(const QString& raw, bool dark)
+QString markdownToEngineeringHtml(const QString& raw)
 {
-    const QString linkCol = dark ? "#60b8ff" : "#0b63d6";
-    const QString codeBg  = dark ? "#162232" : "#eef5fc";
-    const QString codeFg  = dark ? "#93d5ff" : "#0f4b8f";
-    const QString thBg    = dark ? "#1e2d40" : "#e8f2fc";
-    const QString tdBdr   = dark ? "#3b516b" : "#c6d9ec";
-    const QString hdrCol  = dark ? "#8dd3ff" : "#0c4a9c";
+    using MxFunctions::UiPalette;
+    const QString linkCol = UiPalette::selectedTextHex();
+    const QString codeBg  = UiPalette::panelHex();
+    const QString codeFg  = UiPalette::textHex();
+    const QString thBg    = UiPalette::headerHex();
+    const QString tdBdr   = UiPalette::borderHex();
+    const QString hdrCol  = UiPalette::selectedTextHex();
 
     auto formatInline = [&](QString s) -> QString {
         s = s.toHtmlEscaped();
         // Extract explicit [label](open:path) / [label](dir:path) links first so path strings aren't matched as node IDs
         QStringList linkSlots;
-        const QString fileLinkBg = dark ? "#14304d" : "#e8f3ff";
-        const QString fileLinkFg = dark ? "#7dd3fc" : "#0b57c4";
+        const QString fileLinkBg = UiPalette::selectedHex();
+        const QString fileLinkFg = UiPalette::selectedTextHex();
         QRegularExpression mdLinkRe(R"(\[([^\]]+)\]\(((?:open|dir):[^)]+)\))");
         QString out;
         int lastPos = 0;
@@ -98,7 +100,7 @@ QString markdownToEngineeringHtml(const QString& raw, bool dark)
         s.replace(QRegularExpression(R"(\*\*([^*]+)\*\*)"), "<b>\\1</b>");
         // Inline code `code`
         s.replace(QRegularExpression(R"(`([^`]+)`)"),
-                  QString("<span style='background:%1;color:%2;padding:0px 3px;font-family:Consolas,monospace;'>\\1</span>").arg(codeBg, codeFg));
+                  QString("<span style='background:%1;color:%2;padding:0px 3px;'>\\1</span>").arg(codeBg, codeFg));
         // Clickable Joint links: 运动副 #1 / 铰接 #1
         s.replace(QRegularExpression(QString::fromUtf8(R"((运动副|铰接|Joint)\s*#?(\d+))")),
                   QString("<a href='elem:\\2' style='color:%1;font-weight:600;text-decoration:underline;'>\\1 #\\2</a>").arg(linkCol));
@@ -122,7 +124,7 @@ QString markdownToEngineeringHtml(const QString& raw, bool dark)
         if (tr.startsWith('|') && tr.endsWith('|') && i + 1 < lines.size()) {
             const QString nextTr = lines[i + 1].trimmed();
             if (nextTr.startsWith('|') && nextTr.contains("---")) {
-                html += QString("<table width='100%' cellspacing='0' cellpadding='3' style='border-collapse:collapse;margin:4px 0px;border:1px solid %1;font-size:11px;'>").arg(tdBdr);
+                html += QString("<table width='100%' cellspacing='0' cellpadding='3' style='border-collapse:collapse;margin:4px 0px;border:1px solid %1;'>").arg(tdBdr);
                 auto splitCells = [](const QString& row) {
                     QString inner = row.trimmed();
                     if (inner.startsWith('|')) inner.remove(0, 1);
@@ -156,9 +158,9 @@ QString markdownToEngineeringHtml(const QString& raw, bool dark)
         }
 
         if (tr.startsWith("### ")) {
-            html += QString("<div style='color:%1;font-weight:700;margin-top:4px;'>%2</div>").arg(hdrCol, formatInline(tr.mid(4)));
+            html += QString("<div style='color:%1;font-weight:700;margin-top:4px;'>%2</div><br/>").arg(hdrCol, formatInline(tr.mid(4)));
         } else if (tr.startsWith("## ")) {
-            html += QString("<div style='color:%1;font-weight:700;font-size:13px;margin-top:5px;'>%2</div>").arg(hdrCol, formatInline(tr.mid(3)));
+            html += QString("<div style='color:%1;font-weight:700;margin-top:5px;'>%2</div><br/>").arg(hdrCol, formatInline(tr.mid(3)));
         } else if (tr.startsWith("- ") || tr.startsWith("* ")) {
             html += QString("• %1<br/>").arg(formatInline(tr.mid(2)));
         } else if (tr.isEmpty()) {
@@ -191,8 +193,7 @@ public:
         text_ = text;
         dark_ = dark;
         mood_ = mood;
-        QFont f("Microsoft YaHei UI", 9);
-        f.setPixelSize(12);
+        QFont f = XiaoMaiUi::bodyFont();
         QTextDocument doc;
         doc.setDefaultFont(f);
         doc.setDocumentMargin(0.0);
@@ -262,8 +263,7 @@ protected:
         p.setBrush(bg);
         p.drawPath(path);
 
-        QFont f("Microsoft YaHei UI", 9);
-        f.setPixelSize(12);
+        QFont f = XiaoMaiUi::bodyFont();
         QTextDocument doc;
         doc.setDefaultFont(f);
         doc.setDocumentMargin(0.0);
@@ -286,79 +286,18 @@ private:
     XiaoMaiMood mood_ = XiaoMaiMood::Idle;
 };
 
-// Auto-sizing Rich HTML Chat Bubble (never clips long Markdown replies or wide tables)
-class AutoFitRichBubble final : public QTextBrowser {
-public:
-    explicit AutoFitRichBubble(int bubbleW, QWidget* parent = nullptr)
-        : QTextBrowser(parent), bubbleWidth_(bubbleW)
-    {
-        setObjectName("XiaoMaiAssistantBubble");
-        setFrameShape(QFrame::NoFrame);
-        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        setOpenLinks(false);
-        setOpenExternalLinks(false);
-        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        document()->setDocumentMargin(2.0);
-        QTextOption opt;
-        opt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-        document()->setDefaultTextOption(opt);
-        connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
-                this, [this](const QSizeF&) { syncHeight(); });
-    }
+using AutoFitRichBubble = XiaoMaiUi::MessageView;
+using MxFunctions::UiMetrics;
+using MxFunctions::UiPalette;
 
-    void setHtmlContent(const QString& html)
-    {
-        setHtml(html);
-        syncHeight();
-    }
-
-    void setBubbleWidth(int w)
-    {
-        const int clamped = std::max(180, w);
-        if (bubbleWidth_ == clamped)
-            return;
-        bubbleWidth_ = clamped;
-        syncHeight();
-    }
-
-    void syncHeight()
-    {
-        if (inSync_)
-            return;
-        inSync_ = true;
-        const int innerW = std::max(120, bubbleWidth_ - 24);
-        if (std::abs(document()->textWidth() - innerW) > 0.5)
-            document()->setTextWidth(innerW);
-        const double docH = document()->size().height();
-        const bool needHScroll = document()->idealWidth() > innerW + 4.0;
-        const int hExtra = needHScroll ? 10 : 0;
-        const int targetH = std::max(34, static_cast<int>(std::ceil(docH)) + 20 + hExtra);
-        if (width() != bubbleWidth_ || height() != targetH)
-        {
-            setFixedSize(bubbleWidth_, targetH);
-            updateGeometry();
-        }
-        inSync_ = false;
-    }
-
-private:
-    int bubbleWidth_ = 320;
-    bool inSync_ = false;
-};
-
-// ============================================================================
-// Concept B Titanium-Glass Floating AI Chat & Quick-Action Drawer
-// ============================================================================
 class XiaoMaiAssistant::ChatDrawerWidget final : public QWidget {
 public:
-    explicit ChatDrawerWidget(const QPixmap& avatar, QWidget* parentWindow)
+    explicit ChatDrawerWidget(QWidget* parentWindow)
         : QWidget(parentWindow, Qt::Tool | Qt::FramelessWindowHint)
-        , avatar_(avatar)
     {
         setAttribute(Qt::WA_TranslucentBackground, true);
         setMouseTracking(true);
-        setMinimumSize(440, 440);
+        setMinimumSize(330, 320);
         resize(540, 560);
 
         auto* outer = new QVBoxLayout(this);
@@ -374,62 +313,29 @@ public:
         cv->setContentsMargins(0, 0, 0, 0);
         cv->setSpacing(0);
 
-        // 1. Sleek Concept B Titanium-Glass Header Band (支持按住整个标题栏自由拖动、双击切换宽屏)
         hdrFrame_ = new QFrame(card_);
         hdrFrame_->setObjectName("XiaoMaiHeaderBand");
         hdrFrame_->setCursor(Qt::SizeAllCursor);
-        hdrFrame_->setToolTip(QString::fromUtf8("按住标题栏自由拖动窗口 · 双击切换宽屏 · 拖拽边缘/右下角调整大小 · Esc 收起"));
+        hdrFrame_->setToolTip(QStringLiteral("拖动标题栏移动窗口，双击切换宽度，Esc 收起"));
         auto* hdr = new QHBoxLayout(hdrFrame_);
-        hdr->setContentsMargins(11, 8, 9, 8);
-        hdr->setSpacing(5);
-
-        auto* miniAvatar = new QLabel(hdrFrame_);
-        miniAvatar->setObjectName("XiaoMaiAvatarBadge");
-        miniAvatar->setFixedSize(32, 32);
-        miniAvatar->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        if (!avatar_.isNull()) {
-            miniAvatar->setPixmap(avatar_.scaled(26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        }
-        miniAvatar->setAlignment(Qt::AlignCenter);
-
-        auto* titleCol = new QVBoxLayout();
-        titleCol->setContentsMargins(2, 0, 4, 0);
-        titleCol->setSpacing(1);
-        titleLbl_ = new QLabel(QString::fromUtf8("小迈 AI"), hdrFrame_);
-        titleLbl_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        subLbl_ = new QLabel(QString::fromUtf8("● 就绪 · 14 项多体工具"), hdrFrame_);
-        subLbl_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
-        titleCol->addWidget(titleLbl_);
-        titleCol->addWidget(subLbl_);
-
-        auto* reportBtn = new QPushButton(QString::fromUtf8("报告"), hdrFrame_);
-        reportBtn->setObjectName("XiaoMaiHdrBtn");
-        reportBtn->setFixedHeight(25);
-        reportBtn->setCursor(Qt::PointingHandCursor);
-        reportBtn->setToolTip(QString::fromUtf8("打开多模板 Word (.docx) + HTML/PDF 签审计算书生成器"));
-
-        wideBtn_ = new QPushButton(QString::fromUtf8("宽屏"), hdrFrame_);
-        wideBtn_->setObjectName("XiaoMaiHdrBtn");
-        wideBtn_->setFixedHeight(25);
-        wideBtn_->setCursor(Qt::PointingHandCursor);
-        wideBtn_->setToolTip(QString::fromUtf8("在紧凑悬浮窗与宽屏视图间切换，亦可拖拽边缘缩放"));
-
-        auto* cfgBtn = new QPushButton(QString::fromUtf8("模型"), hdrFrame_);
-        cfgBtn->setObjectName("XiaoMaiHdrBtn");
-        cfgBtn->setFixedHeight(25);
-        cfgBtn->setCursor(Qt::PointingHandCursor);
-        cfgBtn->setToolTip(QString::fromUtf8("配置云端中转站 / 本地 Ollama / 内网 vLLM 与可用模型"));
-
-        auto* clearBtn = new QPushButton(QString::fromUtf8("清空"), hdrFrame_);
-        clearBtn->setObjectName("XiaoMaiHdrBtn");
-        clearBtn->setFixedHeight(25);
-        clearBtn->setCursor(Qt::PointingHandCursor);
-
-        auto* closeBtn = new QPushButton(QString::fromUtf8("×"), hdrFrame_);
+        titleLbl_ = new QLabel(QStringLiteral("小迈助手"), hdrFrame_);
+        titleLbl_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        titleLbl_->setToolTip(idleSubText_);
+        auto headerButton = [this](const QString& label, const QString& tip) {
+            auto* button = new QPushButton(label, hdrFrame_);
+            button->setObjectName("XiaoMaiHdrBtn");
+            button->setCursor(Qt::PointingHandCursor);
+            button->setToolTip(tip);
+            return button;
+        };
+        auto* reportBtn = headerButton(QStringLiteral("报告"), QStringLiteral("生成分析报告"));
+        wideBtn_ = headerButton(QStringLiteral("宽屏"), QStringLiteral("切换窗口宽度"));
+        auto* cfgBtn = headerButton(QStringLiteral("设置"), QStringLiteral("模型接口与工具列表"));
+        auto* clearBtn = headerButton(QStringLiteral("清空"), QStringLiteral("清空当前对话与上下文"));
+        requestButtons_.push_back(clearBtn);
+        auto* closeBtn = headerButton(QStringLiteral("×"), QStringLiteral("收起对话窗口 (Esc)"));
         closeBtn->setObjectName("XiaoMaiCloseBtn");
-        closeBtn->setFixedSize(25, 25);
-        closeBtn->setCursor(Qt::PointingHandCursor);
-        closeBtn->setToolTip(QString::fromUtf8("收起对话窗（Esc；按 F2 可完全隐藏小迈）"));
+        closeBtn->setAccessibleName(QStringLiteral("收起对话窗口"));
 
         connect(reportBtn, &QPushButton::clicked, this, [this]() {
             if (onQuickAction) onQuickAction("report");
@@ -442,8 +348,7 @@ public:
             if (onQuickAction) onQuickAction("llm-config");
         });
 
-        hdr->addWidget(miniAvatar);
-        hdr->addLayout(titleCol, 1);
+        hdr->addWidget(titleLbl_, 1);
         hdr->addWidget(reportBtn);
         hdr->addWidget(wideBtn_);
         hdr->addWidget(cfgBtn);
@@ -451,39 +356,42 @@ public:
         hdr->addWidget(closeBtn);
         cv->addWidget(hdrFrame_);
 
-        // 2. Main Body Container (Quick Chips + Scrollable Chat + Unified Composer)
+        // 常用操作和消息区
         auto* body = new QWidget(card_);
         auto* bv = new QVBoxLayout(body);
         bv->setContentsMargins(12, 9, 12, 11);
         bv->setSpacing(9);
 
-        auto* chipGrid = new QGridLayout();
+        quickHost_ = new QWidget(body);
+        auto* chipGrid = new QGridLayout(quickHost_);
         chipGrid->setContentsMargins(0, 0, 0, 0);
         chipGrid->setHorizontalSpacing(6);
         chipGrid->setVerticalSpacing(6);
         struct ChipDef { const char* label; const char* cmd; };
         const ChipDef chips[] = {
-            {"模型体检",  "diagnose"},
-            {"立即求解",  "solve"},
+            {"模型检查",  "diagnose"},
+            {"开始求解",  "solve"},
             {"结果解读",  "interpret"},
             {"曲线极值",  "focus-peak"},
             {"脚本批算",  "profile"},
             {"动画回放",  "animate"},
         };
         for (int i = 0; i < 6; ++i) {
-            auto* b = new QPushButton(QString::fromUtf8(chips[i].label), body);
+            auto* b = new QPushButton(QString::fromUtf8(chips[i].label), quickHost_);
             b->setObjectName("XiaoMaiChip");
             b->setCursor(Qt::PointingHandCursor);
-            b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-            b->setMinimumHeight(28);
+            b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            const char* tips[] = { "检查模型结构与约束", "仅求解模型树中选中的方案，只有一个方案时可直接求解", "查看当前方案关键通道的绝对峰值与均方根",
+                                   "查看当前方案的最小值和最大值", "打开脚本控制台", "回放当前方案的运动动画和云图" };
+            b->setToolTip(QString::fromUtf8(tips[i]));
             const QString key = QString::fromLatin1(chips[i].cmd);
             connect(b, &QPushButton::clicked, this, [this, key]() {
                 if (onQuickAction) onQuickAction(key);
             });
-            chipBtns_.push_back(b);
+            requestButtons_.push_back(b);
             chipGrid->addWidget(b, i / 3, i % 3);
         }
-        bv->addLayout(chipGrid);
+        bv->addWidget(quickHost_);
 
         scroll_ = new QScrollArea(body);
         scroll_->setWidgetResizable(true);
@@ -491,33 +399,48 @@ public:
         scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
         msgHost_ = new QWidget(scroll_);
+        scroll_->viewport()->installEventFilter(this);
+        scroll_->setMinimumHeight(100);
+        msgHost_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         msgLayout_ = new QVBoxLayout(msgHost_);
-        msgLayout_->setContentsMargins(0, 2, 4, 2);
+        msgLayout_->setContentsMargins(0, 0, 0, 0);
         msgLayout_->setSpacing(9);
         msgLayout_->addStretch(1);
         scroll_->setWidget(msgHost_);
         bv->addWidget(scroll_, 1);
 
-        // 3. Unified Frosted Glass Input Composer Pill + Slash Industry Command Trigger
+        // 指令输入
         auto* composer = new QFrame(body);
         composer->setObjectName("XiaoMaiComposer");
         auto* inRow = new QHBoxLayout(composer);
-        inRow->setContentsMargins(6, 4, 5, 4);
+        inRow->setContentsMargins(0, 0, 0, 0);
         inRow->setSpacing(5);
 
+        quickToggle_ = new QPushButton(QStringLiteral("常用"), composer);
+        quickToggle_->setCheckable(true);
+        quickToggle_->setObjectName("XiaoMaiQuickToggle");
+        quickToggle_->setToolTip(QStringLiteral("展开或收起常用操作"));
+        quickToggle_->hide();
+        connect(quickToggle_, &QPushButton::toggled, quickHost_, &QWidget::setVisible);
         auto* slashBtn = new QPushButton("/", composer);
         slashBtn->setObjectName("XiaoMaiSlashBtn");
-        slashBtn->setFixedSize(26, 26);
+        requestButtons_.push_back(slashBtn);
+        slashBtn->setProperty("square", true);
+        slashBtn->setAccessibleName(QStringLiteral("快捷指令"));
         slashBtn->setCursor(Qt::PointingHandCursor);
         slashBtn->setToolTip(QString::fromUtf8("多体快捷指令菜单（/体检、/求解、/解读、/扫描、/报告...）"));
 
         input_ = new QLineEdit(composer);
         input_->setObjectName("XiaoMaiInput");
-        input_->setPlaceholderText(QString::fromUtf8("输入多体仿真问题或键入 / 打开快捷指令..."));
+        input_->setPlaceholderText(QString::fromUtf8("输入问题或指令"));
         sendBtn_ = new QPushButton(QString::fromUtf8("发送"), composer);
         sendBtn_->setObjectName("XiaoMaiSendBtn");
-        sendBtn_->setFixedSize(62, 28);
+        sendBtn_->setProperty("primary", true);
+        sendBtn_->setToolTip(QStringLiteral("发送 (Enter)"));
+        input_->setAccessibleName(QStringLiteral("输入问题或指令"));
+        input_->setToolTip(QStringLiteral("按 Enter 发送，输入 / 打开快捷指令"));
         sendBtn_->setCursor(Qt::PointingHandCursor);
+        inRow->addWidget(quickToggle_);
         inRow->addWidget(slashBtn);
         inRow->addWidget(input_, 1);
         inRow->addWidget(sendBtn_);
@@ -531,8 +454,8 @@ public:
             const SlashItem items[] = {
                 {"/报告  打开多模板 Word/PDF 计算书生成器", "report", true},
                 {"/体检  全面检查当前多体模型拓扑与求解状态", "diagnose", true},
-                {"/求解  立即求解当前方案并汇总关键指标", "solve", true},
-                {"/解读  读取并解读全部已求解通道峰值与均方根", "interpret", true},
+                {"/求解  仅求解当前方案并汇总帧数、通道数和耗时", "solve", true},
+                {"/解读  查看当前方案关键通道的绝对峰值与均方根", "interpret", true},
                 {"/扫描  用内置 Python 3.7 执行多组质量/刚度参数扫描...", "请调用 motion_run_python 对当前活动运动体质量做 3 组参数扫描，比较各组关键通道峰值并输出对比表格。", false},
                 {"/对比  克隆纯运动学工况并与动力学对比...", "请调用 motion_clone_scenario 克隆一个 Kinematic 运动学工况并求解，对比位移与驱动反力差异。", false},
             };
@@ -581,34 +504,23 @@ public:
         });
         connect(closeBtn, &QPushButton::clicked, this, [this]() { hide(); });
 
-        applyTheme(false);
-        addMessage(QString::fromUtf8("你好，我是 MxSim.Motion 多体工程助手 **小迈**。\n"
-                                     "已接入 **14 项多体工程工具与内置 Python 3.7 命令流**。点击顶栏 **报告** 或键入 `/报告` 可打开计算书生成器，点击回复中的 `运动体 #1` / `运动副 #1` 可联动三维视口聚焦。"),
-                   false);
+        applyTheme(UiPalette::theme() == UiPalette::Theme::Dark);
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (scroll_ && watched == scroll_->viewport() && event->type() == QEvent::Resize)
+            rebalanceBubbles();
+        return QWidget::eventFilter(watched, event);
     }
 
     void rebalanceBubbles()
     {
-        const int maxBw = bubbleMaxWidth();
-        QFont uf("Microsoft YaHei UI");
-        uf.setPixelSize(12);
-        const QFontMetrics ufm(uf);
-        for (QLabel* lb : bubbleLabels_) {
-            if (lb) {
-                lb->setMaximumWidth(maxBw);
-                if (lb->objectName() == QLatin1String("XiaoMaiUserBubble")) {
-                    const int idealW = std::min(maxBw, ufm.horizontalAdvance(lb->text()) + 34);
-                    lb->setMinimumWidth(std::max(56, idealW));
-                }
-                lb->updateGeometry();
-            }
-        }
-        for (AutoFitRichBubble* rb : richBubbles_) {
-            if (rb) rb->setBubbleWidth(maxBw);
-        }
-        if (pendingLabel_) pendingLabel_->setMaximumWidth(maxBw + 12);
-        if (pendingReplyBrowser_) pendingReplyBrowser_->setBubbleWidth(maxBw);
-        if (msgHost_) msgHost_->adjustSize();
+        const int width = bubbleMaxWidth();
+        for (auto* bubble : richBubbles_)
+            bubble->setBubbleWidth(width);
+        if (pendingLabel_) pendingLabel_->setMaximumWidth(width);
+        if (pendingReplyBrowser_) pendingReplyBrowser_->setBubbleWidth(width);
     }
 
     void setWideMode(bool wide)
@@ -620,155 +532,40 @@ public:
     }
 
     bool isWideMode() const { return wideMode_; }
-    int bubbleMaxWidth() const { return std::max(280, width() - 62); }
+    int bubbleMaxWidth() const { return std::max(100, scroll_->viewport()->width()); }
     bool isUserPositioned() const { return userPositioned_; }
     void resetUserPosition() { userPositioned_ = false; }
 
     void setModelStatusText(const QString& statusTxt)
     {
-        idleSubText_ = statusTxt.isEmpty()
-            ? QString::fromUtf8("● 就绪 · 14 项多体工具 · 流式")
-            : statusTxt;
-        if (subLbl_ && !pendingRow_) subLbl_->setText(idleSubText_);
+        idleSubText_ = statusTxt.isEmpty() ? QStringLiteral("本地工具") : statusTxt;
+        titleLbl_->setToolTip(idleSubText_);
     }
 
     void applyTheme(bool dark)
     {
         dark_ = dark;
-        if (dark_) {
-            card_->setStyleSheet(
-                "QFrame#XiaoMaiChatCard {"
-                "  background: #1c2633;"
-                "  border: 1px solid #3c526e; border-top: 2px solid #38bdf8; border-radius: 4px;"
-                "}"
-                "QFrame#XiaoMaiHeaderBand {"
-                "  background: #243142;"
-                "  border-bottom: 1px solid #34475f; border-top-left-radius: 4px; border-top-right-radius: 4px;"
-                "}"
-                "QLabel#XiaoMaiAvatarBadge {"
-                "  background: rgba(56,189,248,34); border: 1px solid rgba(56,189,248,95); border-radius: 4px;"
-                "}"
-                "QScrollArea, QWidget { background: transparent; color: #ebf3fc; font-family: 'Microsoft YaHei UI'; font-size: 12px; }"
-                "QPushButton#XiaoMaiHdrBtn {"
-                "  background: rgba(45,62,84,220); border: 1px solid #486280; border-radius: 4px;"
-                "  color: #dbeafe; padding: 0px 9px; font-size: 11px; font-weight: 500; min-width: 44px; max-width: 16777215px;"
-                "}"
-                "QPushButton#XiaoMaiHdrBtn:hover { background: #1f4870; border-color: #38bdf8; color: #ffffff; }"
-                "QPushButton#XiaoMaiCloseBtn {"
-                "  background: transparent; border: 1px solid transparent; border-radius: 4px; color: #9ab0c7; font-size: 14px; min-width: 25px; max-width: 25px; padding: 0px;"
-                "}"
-                "QPushButton#XiaoMaiCloseBtn:hover { background: rgba(239,68,68,180); color: #ffffff; }"
-                "QPushButton#XiaoMaiChip {"
-                "  background: rgba(38,52,70,220); border: 1px solid #3d5470; border-radius: 4px;"
-                "  color: #cfe3f8; padding: 5px 8px; font-size: 11px; font-weight: 500; min-width: 112px; max-width: 16777215px;"
-                "}"
-                "QPushButton#XiaoMaiChip:hover { background: #1e4268; border-color: #38bdf8; color: #ffffff; }"
-                "QFrame#XiaoMaiComposer {"
-                "  background: #141d28; border: 1px solid #3e5775; border-radius: 4px;"
-                "}"
-                "QLineEdit#XiaoMaiInput { background: transparent; border: none; color: #f0f7ff; font-size: 12px; padding: 2px 4px; }"
-                "QPushButton#XiaoMaiSendBtn {"
-                "  background: #1677ff;"
-                "  border: 1px solid #38bdf8; border-radius: 4px; color: #ffffff; font-weight: 600; font-size: 12px; min-width: 62px; max-width: 62px; padding: 0px;"
-                "}"
-                "QPushButton#XiaoMaiSendBtn[canceling='true'] {"
-                "  background: #dc2626; border-color: #f87171; color: #ffffff;"
-                "}"
-                "QPushButton#XiaoMaiSlashBtn {"
-                "  background: rgba(45,62,84,220); border: 1px solid #486280; border-radius: 4px; color: #93d5ff; font-weight: 700; font-size: 12px; min-width: 26px; max-width: 26px; padding: 0px;"
-                "}"
-                "QPushButton#XiaoMaiSlashBtn:hover { background: #1f4870; border-color: #38bdf8; color: #ffffff; }"
-                "QPushButton#XiaoMaiUndoBtn {"
-                "  background: rgba(234,88,12,48); border: 1px solid rgba(251,146,60,180); border-radius: 4px; color: #fed7aa; padding: 3px 12px; font-size: 11px; font-weight: 600; min-width: 144px; max-width: 16777215px;"
-                "}"
-                "QPushButton#XiaoMaiUndoBtn:hover { background: rgba(234,88,12,180); color: #ffffff; }"
-                "QPushButton#XiaoMaiUndoBtn:disabled { background: rgba(38,52,70,120); border-color: #3c5068; color: #7e97b2; }"
-                "QPushButton#XiaoMaiSendBtn:disabled { background: #33475e; border-color: #445a74; color: #96adc6; }"
-                "QLabel#XiaoMaiUserBubble { background: #1677ff; color: #ffffff; border-radius: 4px; padding: 8px 11px; font-size: 12px; }"
-                "QLabel#XiaoMaiAssistantBubble, QTextBrowser#XiaoMaiAssistantBubble { background: #222f40; color: #e8f1fb; border: 1px solid #39506b; border-radius: 4px; padding: 6px 9px; font-size: 12px; }"
-                "QLabel#XiaoMaiPendingBubble { background: rgba(22,48,74,230); color: #93d5ff; border: 1px dashed rgba(56,189,248,180); border-radius: 4px; padding: 8px 10px; font-size: 11px; }"
-                "QPushButton#XiaoMaiThinkingBtn { text-align: left; background: rgba(28,44,64,210); color: #7dd3fc; border: 1px solid rgba(56,189,248,110); border-radius: 4px; padding: 4px 10px; font-size: 11px; min-width: 220px; max-width: 16777215px; }"
-                "QLabel#XiaoMaiThinkingDetail { background: rgba(20,32,48,215); color: #a8c5e0; border: 1px solid rgba(72,102,136,120); border-radius: 4px; padding: 6px 9px; font-size: 11px; }"
-                "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px; }"
-                "QScrollBar::handle:vertical { background: #425872; border-radius: 3px; min-height: 24px; }"
-                "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
-                "QScrollBar:horizontal { background: transparent; height: 5px; margin: 1px 4px; }"
-                "QScrollBar::handle:horizontal { background: #425872; border-radius: 2px; min-width: 24px; }"
-                "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }"
-            );
-            titleLbl_->setStyleSheet("color:#f0f7ff; font-size:13px; font-weight:700; background:transparent;");
-            subLbl_->setStyleSheet("color:#4ade80; font-size:11px; background:transparent;");
-        } else {
-            card_->setStyleSheet(
-                "QFrame#XiaoMaiChatCard {"
-                "  background: #f8fafc;"
-                "  border: 1px solid #cbd5e1; border-top: 2px solid #1677ff; border-radius: 4px;"
-                "}"
-                "QFrame#XiaoMaiHeaderBand {"
-                "  background: #f1f5f9;"
-                "  border-bottom: 1px solid #cbd5e1; border-top-left-radius: 4px; border-top-right-radius: 4px;"
-                "}"
-                "QLabel#XiaoMaiAvatarBadge {"
-                "  background: #eaf3ff; border: 1px solid #bdd7f2; border-radius: 4px;"
-                "}"
-                "QScrollArea, QWidget { background: transparent; color: #10243b; font-family: 'Microsoft YaHei UI'; font-size: 12px; }"
-                "QPushButton#XiaoMaiHdrBtn {"
-                "  background: #ffffff;"
-                "  border: 1px solid #cbd5e1; border-radius: 4px; color: #244363; padding: 0px 9px; font-size: 11px; font-weight: 500; min-width: 44px; max-width: 16777215px;"
-                "}"
-                "QPushButton#XiaoMaiHdrBtn:hover { background: #e8f3ff; border-color: #1677ff; color: #0b57c4; }"
-                "QPushButton#XiaoMaiCloseBtn {"
-                "  background: transparent; border: 1px solid transparent; border-radius: 4px; color: #5f7994; font-size: 14px; min-width: 25px; max-width: 25px; padding: 0px;"
-                "}"
-                "QPushButton#XiaoMaiCloseBtn:hover { background: #fee2e2; color: #c23030; }"
-                "QPushButton#XiaoMaiChip {"
-                "  background: #ffffff;"
-                "  border: 1px solid #cbd5e1; border-radius: 4px; color: #1f3c5c; padding: 5px 8px; font-size: 11px; font-weight: 500; min-width: 112px; max-width: 16777215px;"
-                "}"
-                "QPushButton#XiaoMaiChip:hover { background: #e8f3ff; border-color: #1677ff; color: #0b57c4; }"
-                "QFrame#XiaoMaiComposer {"
-                "  background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px;"
-                "}"
-                "QLineEdit#XiaoMaiInput { background: transparent; border: none; color: #10243b; font-size: 12px; padding: 2px 4px; }"
-                "QPushButton#XiaoMaiSendBtn {"
-                "  background: #1677ff;"
-                "  border: 1px solid #0b69d4; border-radius: 4px; color: #ffffff; font-weight: 600; font-size: 12px; min-width: 62px; max-width: 62px; padding: 0px;"
-                "}"
-                "QPushButton#XiaoMaiSendBtn:hover { background: #0958d9; }"
-                "QPushButton#XiaoMaiSendBtn[canceling='true'] {"
-                "  background: #dc2626; border-color: #b91c1c; color: #ffffff;"
-                "}"
-                "QPushButton#XiaoMaiSlashBtn {"
-                "  background: #eef5fc; border: 1px solid #bdd3e8; border-radius: 4px; color: #1677ff; font-weight: 700; font-size: 12px; min-width: 26px; max-width: 26px; padding: 0px;"
-                "}"
-                "QPushButton#XiaoMaiSlashBtn:hover { background: #dceeff; border-color: #1677ff; }"
-                "QPushButton#XiaoMaiUndoBtn {"
-                "  background: #fff7ed; border: 1px solid #fdba74; border-radius: 4px; color: #c2410c; padding: 3px 12px; font-size: 11px; font-weight: 600; min-width: 144px; max-width: 16777215px;"
-                "}"
-                "QPushButton#XiaoMaiUndoBtn:hover { background: #ea580c; border-color: #c2410c; color: #ffffff; }"
-                "QPushButton#XiaoMaiUndoBtn:disabled { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }"
-                "QPushButton#XiaoMaiSendBtn:disabled { background: #c5d6e8; border-color: #b4c8dc; color: #5c7692; }"
-                "QLabel#XiaoMaiUserBubble { background: #1677ff; color: #ffffff; border-radius: 4px; padding: 8px 11px; font-size: 12px; }"
-                "QLabel#XiaoMaiAssistantBubble, QTextBrowser#XiaoMaiAssistantBubble { background: #ffffff; color: #122840; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 9px; font-size: 12px; }"
-                "QLabel#XiaoMaiPendingBubble { background: rgba(235,246,255,245); color: #1b4b80; border: 1px dashed #60a5fa; border-radius: 4px; padding: 8px 10px; font-size: 11px; }"
-                "QPushButton#XiaoMaiThinkingBtn { text-align: left; background: rgba(238,246,255,235); color: #1d4e89; border: 1px solid #c3daf2; border-radius: 4px; padding: 4px 10px; font-size: 11px; min-width: 220px; max-width: 16777215px; }"
-                "QLabel#XiaoMaiThinkingDetail { background: rgba(246,250,255,240); color: #3c5876; border: 1px solid #d4e3f2; border-radius: 4px; padding: 6px 9px; font-size: 11px; }"
-                "QScrollBar:vertical { background: transparent; width: 6px; margin: 2px; }"
-                "QScrollBar::handle:vertical { background: #b9cadc; border-radius: 3px; min-height: 24px; }"
-                "QScrollBar::handle:vertical:hover { background: #8faac6; }"
-                "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }"
-                "QScrollBar:horizontal { background: transparent; height: 5px; margin: 1px 4px; }"
-                "QScrollBar::handle:horizontal { background: #b9cadc; border-radius: 2px; min-width: 24px; }"
-                "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0px; }"
-            );
-            titleLbl_->setStyleSheet("color:#10243b; font-size:13px; font-weight:700; background:transparent;");
-            subLbl_->setStyleSheet("color:#16803d; font-size:11px; background:transparent;");
-        }
-        update();
+        XiaoMaiUi::applyChat(card_, hdrFrame_);
+        const int g = UiMetrics::rowGap();
+        scroll_->parentWidget()->layout()->setContentsMargins(g, g, g, g);
+        auto* closeBtn = hdrFrame_->findChild<QPushButton*>("XiaoMaiCloseBtn");
+        closeBtn->setFixedSize(UiMetrics::windowHeaderControl(), UiMetrics::windowHeaderControl());
+        for (const auto& pair : markdownHistory_)
+            pair.first->setHtmlContent(markdownToEngineeringHtml(pair.second));
+        rebalanceBubbles();
+    }
+
+    void collapseQuickActions()
+    {
+        quickToggle_->show();
+        quickToggle_->setChecked(false);
+        quickHost_->hide();
     }
 
     void addMessage(const QString& text, bool isUser, bool offerUndo = false, const QString& undoNote = QString())
     {
+        if (isUser || msgLayout_->count() == 1)
+            collapseQuickActions();
         auto* row = new QWidget(msgHost_);
         auto* rv = new QVBoxLayout(row);
         rv->setContentsMargins(0, 0, 0, 0);
@@ -779,25 +576,17 @@ public:
         rh->setSpacing(6);
 
         if (isUser) {
-            auto* bubble = new QLabel(row);
-            bubble->setWordWrap(true);
-            bubble->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
-            const int maxBw = bubbleMaxWidth();
-            bubble->setMaximumWidth(maxBw);
-            QFont uf("Microsoft YaHei UI");
-            uf.setPixelSize(12);
-            const int idealW = std::min(maxBw, QFontMetrics(uf).horizontalAdvance(text) + 34);
-            bubble->setMinimumWidth(std::max(56, idealW));
-            bubble->setTextFormat(Qt::PlainText);
-            bubble->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            bubble->setText(text);
+            auto* bubble = new AutoFitRichBubble(bubbleMaxWidth(), row);
             bubble->setObjectName("XiaoMaiUserBubble");
-            bubbleLabels_.push_back(bubble);
+            bubble->setPlainContent(text, true);
+            richBubbles_.push_back(bubble);
             rh->addStretch(1);
             rh->addWidget(bubble);
         } else {
             auto* bubble = new AutoFitRichBubble(bubbleMaxWidth(), row);
-            bubble->setHtmlContent(markdownToEngineeringHtml(text, dark_));
+            bubble->setObjectName("XiaoMaiAssistantBubble");
+            markdownHistory_.push_back({bubble, text});
+            bubble->setHtmlContent(markdownToEngineeringHtml(text));
             connect(bubble, &QTextBrowser::anchorClicked, this, [this](const QUrl& url) {
                 const QString href = url.toString();
                 if (href.startsWith("node:") && onNodeLink) onNodeLink(href.mid(5).toInt());
@@ -815,17 +604,16 @@ public:
             auto* actRow = new QHBoxLayout();
             actRow->setContentsMargins(2, 0, 0, 0);
             actRow->setSpacing(6);
-            auto* noteLbl = new QLabel(undoNote.isEmpty() ? QString::fromUtf8("✓ 模型已更新") : undoNote, row);
-            noteLbl->setStyleSheet(dark_ ? "color:#7dd3fc; font-size:11px;" : "color:#1d4e89; font-size:11px;");
-            auto* undoBtn = new QPushButton(QString::fromUtf8("↩ 撤销本轮 AI 修改"), row);
+            auto* undoBtn = new QPushButton(QStringLiteral("撤销本轮修改"), row);
+            undoBtn->setFixedHeight(UiMetrics::controlHeight());
+            undoBtn->setToolTip(undoNote.isEmpty() ? QStringLiteral("恢复修改前的模型") : undoNote);
             undoBtn->setObjectName("XiaoMaiUndoBtn");
             undoBtn->setCursor(Qt::PointingHandCursor);
             connect(undoBtn, &QPushButton::clicked, this, [this, undoBtn]() {
                 if (onUndoEdit) onUndoEdit();
                 undoBtn->setEnabled(false);
-                undoBtn->setText(QString::fromUtf8("✓ 已撤销修改"));
+                undoBtn->setText(QString::fromUtf8("已撤销修改"));
             });
-            actRow->addWidget(noteLbl);
             actRow->addWidget(undoBtn);
             actRow->addStretch(1);
             rv->addLayout(actRow);
@@ -838,6 +626,7 @@ public:
 
     void beginPendingMessage(const QString& statusText)
     {
+        collapseQuickActions();
         if (pendingRow_) {
             msgLayout_->removeWidget(pendingRow_);
             pendingRow_->deleteLater();
@@ -852,10 +641,12 @@ public:
 
         pendingLabel_ = new QLabel(statusText, pendingRow_);
         pendingLabel_->setObjectName("XiaoMaiPendingBubble");
+        pendingLabel_->setTextFormat(Qt::PlainText);
+        pendingLabel_->setProperty("status", true);
         pendingLabel_->setWordWrap(true);
         pendingLabel_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
         pendingLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        pendingLabel_->setMaximumWidth(bubbleMaxWidth() + 12);
+        pendingLabel_->setMaximumWidth(bubbleMaxWidth());
         rv->addWidget(pendingLabel_, 0, Qt::AlignLeft);
 
         pendingReplyBrowser_ = new AutoFitRichBubble(bubbleMaxWidth(), pendingRow_);
@@ -876,12 +667,13 @@ public:
         if (sendBtn_) {
             sendBtn_->setEnabled(true);
             sendBtn_->setText(QString::fromUtf8("停止"));
+            sendBtn_->setToolTip(QStringLiteral("停止当前请求"));
             sendBtn_->setProperty("canceling", true);
             sendBtn_->style()->unpolish(sendBtn_);
             sendBtn_->style()->polish(sendBtn_);
         }
         if (input_) input_->setEnabled(false);
-        if (subLbl_) subLbl_->setText(QString::fromUtf8("● 流式推理中 · 点击停止可中断"));
+        for (auto* b : requestButtons_) b->setEnabled(false);
         scrollToBottomDeferred();
     }
 
@@ -894,7 +686,7 @@ public:
         }
         if (pendingReplyBrowser_) {
             if (!liveReply.trimmed().isEmpty()) {
-                pendingReplyBrowser_->setHtmlContent(markdownToEngineeringHtml(liveReply + QString::fromUtf8(" ▌"), dark_));
+                pendingReplyBrowser_->setHtmlContent(markdownToEngineeringHtml(liveReply));
                 pendingReplyBrowser_->setVisible(true);
             } else {
                 pendingReplyBrowser_->setVisible(false);
@@ -917,12 +709,13 @@ public:
         if (sendBtn_) {
             sendBtn_->setEnabled(true);
             sendBtn_->setText(QString::fromUtf8("发送"));
+            sendBtn_->setToolTip(QStringLiteral("发送 (Enter)"));
             sendBtn_->setProperty("canceling", false);
             sendBtn_->style()->unpolish(sendBtn_);
             sendBtn_->style()->polish(sendBtn_);
         }
         if (input_) { input_->setEnabled(true); input_->setFocus(); }
-        if (subLbl_) subLbl_->setText(idleSubText_);
+        for (auto* b : requestButtons_) b->setEnabled(true);
 
         if (!thinkingTrace.trimmed().isEmpty()) {
             auto* thRow = new QWidget(msgHost_);
@@ -937,25 +730,21 @@ public:
                     + displayTrace.right(2000);
             }
 
-            auto* toggleBtn = new QPushButton(QString::fromUtf8("思考与工具调用过程（点击展开）  ▸"), thRow);
+            auto* toggleBtn = new QPushButton(QStringLiteral("展开执行记录"), thRow);
             toggleBtn->setObjectName("XiaoMaiThinkingBtn");
             toggleBtn->setCursor(Qt::PointingHandCursor);
-            toggleBtn->setMaximumWidth(bubbleMaxWidth() + 10);
+            toggleBtn->setToolTip(QStringLiteral("查看本轮执行过程与工具调用"));
+            toggleBtn->setFixedHeight(UiMetrics::controlHeight());
 
-            auto* detailLbl = new QLabel(displayTrace, thRow);
+            auto* detailLbl = new AutoFitRichBubble(bubbleMaxWidth(), thRow);
             detailLbl->setObjectName("XiaoMaiThinkingDetail");
-            detailLbl->setWordWrap(true);
-            detailLbl->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
-            detailLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            detailLbl->setMaximumWidth(bubbleMaxWidth() + 10);
-            detailLbl->setVisible(false);
-            bubbleLabels_.push_back(detailLbl);
-
+            detailLbl->setPlainContent(displayTrace);
+            detailLbl->hide();
+            richBubbles_.push_back(detailLbl);
             connect(toggleBtn, &QPushButton::clicked, detailLbl, [toggleBtn, detailLbl]() {
-                const bool next = !detailLbl->isVisible();
+                const bool next = detailLbl->isHidden();
                 detailLbl->setVisible(next);
-                toggleBtn->setText(next ? QString::fromUtf8("思考与工具调用过程（点击收起）  ▾")
-                                        : QString::fromUtf8("思考与工具调用过程（点击展开）  ▸"));
+                toggleBtn->setText(next ? QStringLiteral("收起执行记录") : QStringLiteral("展开执行记录"));
             });
 
             tv->addWidget(toggleBtn);
@@ -982,17 +771,19 @@ public:
 
     void clearMessages()
     {
+        quickToggle_->hide();
+        quickToggle_->setChecked(false);
+        quickHost_->show();
         pendingRow_ = nullptr;
         pendingLabel_ = nullptr;
         pendingReplyBrowser_ = nullptr;
-        bubbleLabels_.clear();
         richBubbles_.clear();
+        markdownHistory_.clear();
         while (msgLayout_->count() > 1) {
             QLayoutItem* it = msgLayout_->takeAt(0);
             if (it->widget()) it->widget()->deleteLater();
             delete it;
         }
-        addMessage(QString::fromUtf8("对话与上下文记忆已重置，键入 `/` 可快速调出行业剧本~"), false);
     }
 
     void focusInput() { if (input_) input_->setFocus(); }
@@ -1169,16 +960,16 @@ protected:
     }
 
 private:
-    QPixmap avatar_;
     QFrame* card_ = nullptr;
     QFrame* hdrFrame_ = nullptr;
     QLabel* titleLbl_ = nullptr;
-    QLabel* subLbl_ = nullptr;
     QPushButton* wideBtn_ = nullptr;
-    QString idleSubText_ = QString::fromUtf8("● 就绪 · 14 项多体工具 · 流式");
-    QVector<QPushButton*> chipBtns_;
-    QVector<QLabel*> bubbleLabels_;
+    QString idleSubText_ = QStringLiteral("本地工具");
+    QVector<QPushButton*> requestButtons_;
+    QWidget* quickHost_ = nullptr;
+    QPushButton* quickToggle_ = nullptr;
     QVector<AutoFitRichBubble*> richBubbles_;
+    QVector<QPair<AutoFitRichBubble*, QString>> markdownHistory_;
     QScrollArea* scroll_ = nullptr;
     QWidget* msgHost_ = nullptr;
     QVBoxLayout* msgLayout_ = nullptr;
@@ -1211,7 +1002,7 @@ XiaoMaiAssistant::XiaoMaiAssistant(QWidget* hostWindow)
     setMouseTracking(true);
     setCursor(Qt::PointingHandCursor);
     setFixedSize(124, 154);
-    setToolTip(QString::fromUtf8("小迈智能体 · 单击开关对话 | 拖拽移动位置 | 双击互动表演 | 右键菜单 (F2 隐藏)"));
+    setToolTip(QString::fromUtf8("在三维视口中按 F2 显示或隐藏小迈助手\n单击打开或收起对话，拖动调整位置，右击打开菜单"));
 
     avatarPixmap_.load(":/Motion/XiaoMai/xiaomai_avatar.png");
     blankFacePixmap_.load(":/Motion/XiaoMai/xiaomai_avatar_blankface.png");
@@ -1227,7 +1018,7 @@ XiaoMaiAssistant::XiaoMaiAssistant(QWidget* hostWindow)
     bubble_->onClicked = [this]() { setChatOpen(true); };
     bubble_->hide();
 
-    chatDrawer_ = new ChatDrawerWidget(avatarPixmap_, hostWindow_);
+    chatDrawer_ = new ChatDrawerWidget(hostWindow_);
     chatDrawer_->onSendText = [this](const QString& txt) { handleUserMessage(txt, false); };
     chatDrawer_->onQuickAction = [this](const QString& key) { handleUserMessage(key, true); };
     chatDrawer_->onClearChat = [this]() { emit chatCleared(); };
@@ -1570,7 +1361,9 @@ void XiaoMaiAssistant::handleUserMessage(const QString& text, bool isQuickAction
 {
     if (!chatDrawer_) return;
     idleSec_ = 0.0;
-    const QString key = text.trimmed();
+    QString key = text.trimmed();
+    if (key == QStringLiteral("/求解")) key = QStringLiteral("solve");
+    if (key == QStringLiteral("/解读")) key = QStringLiteral("interpret");
     if (key == "llm-config") {
         emit quickActionRequested("llm-config");
         return;
@@ -1582,9 +1375,9 @@ void XiaoMaiAssistant::handleUserMessage(const QString& text, bool isQuickAction
 
     static const QMap<QString, QString> chipLabels{
         {"diagnose",   QString::fromUtf8("帮我做一次当前多体模型的结构与约束体检")},
-        {"solve",      QString::fromUtf8("立即求解当前多体模型")},
-        {"interpret",  QString::fromUtf8("帮我解读当前多体求解方案的关键通道峰值与趋势")},
-        {"focus-peak", QString::fromUtf8("提取当前方案的峰值响应通道并定位关键运动体")},
+        {"solve",      QString::fromUtf8("仅求解当前方案")},
+        {"interpret",  QString::fromUtf8("查看当前方案关键通道的绝对峰值与均方根")},
+        {"focus-peak", QString::fromUtf8("查看当前方案的最小值和最大值")},
         {"profile",    QString::fromUtf8("打开自动化脚本控制台并演示 Python 参数扫描")},
         {"animate",    QString::fromUtf8("打开当前方案的运动动画与柔性云图回放")},
     };
@@ -1605,8 +1398,6 @@ void XiaoMaiAssistant::handleUserMessage(const QString& text, bool isQuickAction
         playAction(XiaoMaiAction::ScanInspect, XiaoMaiExpression::Thinking, 2600);
     } else if (effectiveQuick && low == "focus-peak") {
         playAction(XiaoMaiAction::HeadNod, XiaoMaiExpression::Surprised, 2000);
-    } else if (effectiveQuick && low == "solve") {
-        setMood(XiaoMaiMood::Thinking);
     } else if (mood_ != XiaoMaiMood::Thinking) {
         playAction(XiaoMaiAction::HeadNod, XiaoMaiExpression::Happy, 1800);
     }
@@ -2317,8 +2108,7 @@ void XiaoMaiAssistant::paintCharacterScene(QPainter& p, const QRectF& canvas,
         p.setPen(QPen(QColor(255, 255, 255), 1.2));
         p.setBrush(QColor(239, 68, 68, 235));
         p.drawPath(tri);
-        QFont af("Segoe UI", 9);
-        af.setPixelSize(11);
+        QFont af = XiaoMaiUi::bodyFont();
         af.setBold(true);
         p.setFont(af);
         p.setPen(QColor(255, 255, 255));
@@ -2356,10 +2146,11 @@ void XiaoMaiAssistant::paintCharacterScene(QPainter& p, const QRectF& canvas,
 
     // 6. Sleek frosted-glass name & live status pill below feet
     if (showPill) {
-        const QRectF pill(cx - 41.0, canvas.bottom() - 22.0, 82.0, 19.0);
-        p.setPen(QPen(darkTheme_ ? QColor(56, 189, 248, 155) : QColor(22, 119, 255, 130), 1.0));
-        p.setBrush(darkTheme_ ? QColor(24, 34, 48, 225) : QColor(249, 252, 255, 236));
-        p.drawRoundedRect(pill, 9.5, 9.5);
+        const int tagHeight = qMax(20, QFontMetrics(XiaoMaiUi::bodyFont()).height() + 2);
+        const QRectF pill(cx - 43.0, canvas.bottom() - tagHeight - 2, 86.0, tagHeight);
+        p.setPen(QPen(UiPalette::border(), 1.0));
+        p.setBrush(UiPalette::surface());
+        p.drawRoundedRect(pill, 4.0, 4.0);
 
         const QColor dotCol = (act == XiaoMaiAction::RunLeft || act == XiaoMaiAction::RunRight) ? QColor(14, 165, 233)
             : (expr == XiaoMaiExpression::Alert) ? QColor(239, 68, 68)
@@ -2370,19 +2161,18 @@ void XiaoMaiAssistant::paintCharacterScene(QPainter& p, const QRectF& canvas,
         p.setBrush(dotCol);
         p.drawEllipse(QPointF(pill.left() + 11.0, pill.center().y()), 3.2, 3.2);
 
-        QString tag = QString::fromUtf8("小迈 AI");
-        if (act == XiaoMaiAction::RunLeft) tag = QString::fromUtf8("← 冲鸭");
-        else if (act == XiaoMaiAction::RunRight) tag = QString::fromUtf8("冲鸭 →");
+        QString tag = QString::fromUtf8("小迈");
+        if (act == XiaoMaiAction::RunLeft) tag = QString::fromUtf8("左移中");
+        else if (act == XiaoMaiAction::RunRight) tag = QString::fromUtf8("右移中");
         else if (expr == XiaoMaiExpression::Thinking) tag = QString::fromUtf8("演算中");
-        else if (expr == XiaoMaiExpression::Alert) tag = QString::fromUtf8("注意超标");
-        else if (expr == XiaoMaiExpression::Sleepy) tag = QString::fromUtf8("小憩中");
-        else if (expr == XiaoMaiExpression::StarEyes) tag = QString::fromUtf8("太棒啦");
+        else if (expr == XiaoMaiExpression::Alert) tag = QString::fromUtf8("需关注");
+        else if (expr == XiaoMaiExpression::Sleepy) tag = QString::fromUtf8("待命中");
+        else if (expr == XiaoMaiExpression::StarEyes) tag = QString::fromUtf8("已完成");
 
-        QFont nf("Microsoft YaHei UI", 8);
-        nf.setPixelSize(11);
+        QFont nf = XiaoMaiUi::bodyFont();
         nf.setBold(true);
         p.setFont(nf);
-        p.setPen(darkTheme_ ? QColor(232, 243, 255) : QColor(18, 42, 70));
+        p.setPen(UiPalette::text());
         p.drawText(pill.adjusted(16, 0, -4, 0), Qt::AlignCenter, tag);
     }
 }
@@ -2487,10 +2277,10 @@ void XiaoMaiAssistant::mouseDoubleClickEvent(QMouseEvent* event)
         const int idx = (pokeCounter_++) % 3;
         if (idx == 0) {
             playAction(XiaoMaiAction::CelebrateJump, XiaoMaiExpression::StarEyes, 2600);
-            showSpeechBubble(QString::fromUtf8("小迈已就绪，可执行模型检查、参数扫描与仿真分析。"), 3600);
+            showSpeechBubble(QString::fromUtf8("单击打开对话，右键可直接检查模型。"), 3600);
         } else if (idx == 1) {
             playAction(XiaoMaiAction::SpinFlip, XiaoMaiExpression::Happy, 1800);
-            showSpeechBubble(QString::fromUtf8("支持多体动力学与机电液耦合建模、求解及结果查询。"), 3600);
+            showSpeechBubble(QString::fromUtf8("按 F2 可显示或隐藏小迈助手。"), 3600);
         } else {
             playAction(XiaoMaiAction::WaveHello, XiaoMaiExpression::Wink, 2400);
             showSpeechBubble(QString::fromUtf8("单击可展开对话面板，调用模型预检、Python 脚本或分析报告工具。"), 3600);
@@ -2525,13 +2315,13 @@ void XiaoMaiAssistant::contextMenuEvent(QContextMenuEvent* event)
     QMenu menu(this);
     menu.addAction(isChatOpen() ? QString::fromUtf8("收起对话") : QString::fromUtf8("打开对话"),
                    [this]() { setChatOpen(!isChatOpen()); });
-    menu.addAction(QString::fromUtf8("模型配置..."),
+    menu.addAction(QString::fromUtf8("小迈助手设置…"),
                    [this]() { emit quickActionRequested("llm-config"); });
     menu.addSeparator();
 
     QMenu* quickMenu = menu.addMenu(QString::fromUtf8("快捷分析"));
     quickMenu->addAction(QString::fromUtf8("模型预检"), [this]() { setChatOpen(true); handleUserMessage("diagnose", true); });
-    quickMenu->addAction(QString::fromUtf8("一键求解"), [this]() { emit quickActionRequested("solve"); });
+    quickMenu->addAction(QString::fromUtf8("开始求解"), [this]() { emit quickActionRequested("solve"); });
     quickMenu->addAction(QString::fromUtf8("曲线极值"), [this]() { emit quickActionRequested("focus-peak"); });
     quickMenu->addAction(QString::fromUtf8("脚本批算"), [this]() { emit quickActionRequested("profile"); });
     quickMenu->addAction(QString::fromUtf8("动画回放"), [this]() { emit quickActionRequested("animate"); });

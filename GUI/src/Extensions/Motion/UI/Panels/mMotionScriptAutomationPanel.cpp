@@ -14,7 +14,6 @@
 #include "NativeMotionLoadExport.h"
 #include "NativeMotionSolver.h"
 #include "UiMetrics.h"
-#include "UiPalette.h"
 #include "mAppConfiguration.h"
 #include "mFramelessMessageBox.h"
 #include "mGlobalSignals.h"
@@ -170,13 +169,8 @@ namespace MechMainWindow
         m_editScript->setMinimumHeight(130);
         m_editScript->setMaximumHeight(200);
         m_editScript->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-        m_editScript->setPlainText(QStringLiteral(
-            "# 支持直接运行 Python 3.7 命令流（内置 mxmotion 与 numpy）或旧版批处理指令:\n"
-            "import mxmotion\n"
-            "print(mxmotion.info())\n"
-            "# mxmotion.set_param('bodies', 2, 'mass', 0.8)\n"
-            "# res = mxmotion.solve()\n"
-            "# print(res)"));
+        m_cmbScriptMode->setToolTip(QStringLiteral("支持 Python 3.7 和批处理指令。内置 mxmotion 与 numpy。"));
+        m_editScript->setPlainText(QStringLiteral("import mxmotion\nprint(mxmotion.info())"));
         m_foldScriptConsole->addRow(m_editScript);
 
         m_btnRunScript = new QPushButton(QStringLiteral("运行脚本"), this);
@@ -185,6 +179,13 @@ namespace MechMainWindow
         m_btnLoadScript->setObjectName(QStringLiteral("motionLoadScriptBtn"));
         m_btnInsertPyDemo = new QPushButton(QStringLiteral("Python示例"), this);
         m_btnInsertPyDemo->setObjectName(QStringLiteral("motionInsertPyDemoBtn"));
+        m_btnInsertPyDemo->setToolTip(QStringLiteral("用求解并读取结果通道的 Python 示例替换当前脚本。"));
+        m_editScript->setToolTip(QStringLiteral(
+            "修改运动体质量并求解的示例\n"
+            "import mxmotion\n"
+            "mxmotion.set_param('bodies', 2, 'mass', 0.8)\n"
+            "res = mxmotion.solve()\n"
+            "print(res)"));
         m_btnExportPython = new QPushButton(QStringLiteral("导出Python…"), this);
         m_btnExportPython->setObjectName(QStringLiteral("motionExportPythonScriptBtn"));
         styleCompactBtn(m_btnRunScript, true);
@@ -206,15 +207,11 @@ namespace MechMainWindow
         scriptBtnRow2->addWidget(m_btnExportPython, 1);
         m_foldScriptConsole->addRow(wrapNarrowRow(scriptBtnRow2));
 
-        m_lblConsoleOutput = new QLabel(QStringLiteral("内置 Python 3.7 与批处理环境就绪，可直接调用 mxmotion 接口。"), this);
+        m_lblConsoleOutput = new QLabel(QStringLiteral("控制台就绪"), this);
         m_lblConsoleOutput->setObjectName(QStringLiteral("motionConsoleOutputLabel"));
         m_lblConsoleOutput->setWordWrap(true);
         m_lblConsoleOutput->setMinimumWidth(0);
         m_lblConsoleOutput->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblConsoleOutput->setStyleSheet(QStringLiteral(
-            "QLabel { font-size: 11px; color: %1; background-color: %2; border: 1px solid %3; "
-            "border-radius: 4px; padding: 4px 6px; }")
-            .arg(UiPalette::textHex(), UiPalette::panelHex(), UiPalette::borderHex()));
         m_foldScriptConsole->addRow(m_lblConsoleOutput);
 
         m_mainLayout->addWidget(m_foldScriptConsole);

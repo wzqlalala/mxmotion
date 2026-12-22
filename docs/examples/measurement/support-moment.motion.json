@@ -1,0 +1,554 @@
+{
+  "entityIdWatermarks": {
+    "autoFlexBodies": 1,
+    "drives": 0
+  },
+  "formatVersion": 1,
+  "motionData": {
+    "autoFlexBodies": [],
+    "bodies": [
+      {
+        "enabled": true,
+        "id": 0,
+        "isFixed": true,
+        "mass": 3,
+        "name": "台架"
+      },
+      {
+        "centerOfMass": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "inertia": [
+          12000,
+          12000,
+          12000,
+          0,
+          0,
+          0
+        ],
+        "inertiaConvention": "tensor",
+        "isCustomMassProps": true,
+        "isFixed": false,
+        "mass": 2,
+        "name": "支座试件"
+      }
+    ],
+    "drives": [],
+    "joints": [
+      {
+        "actionBodyId": 1,
+        "axis": {
+          "x": 0,
+          "y": 0,
+          "z": 1
+        },
+        "baseBodyId": 0,
+        "enabled": true,
+        "id": 0,
+        "jointType": "Fixed",
+        "name": "支座",
+        "origin": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    ],
+    "scenarios": [
+      {
+        "analysisType": "Dynamic",
+        "enabled": true,
+        "endTime": 0.004,
+        "gravity": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "id": 0,
+        "integratorMaxIters": 50,
+        "integratorTol": 1e-07,
+        "integratorType": "EULER_IMPLICIT_LINEARIZED",
+        "name": "支座力矩平衡",
+        "solverType": "SPARSE_QR",
+        "stepSize": 0.0001,
+        "usePreset": false
+      }
+    ],
+    "sensors": [
+      {
+        "componentMode": "Z",
+        "enabled": true,
+        "id": 2,
+        "name": "副参考系动作体反力矩 · 支座",
+        "sensorType": "JointReaction",
+        "targetJointId": 0,
+        "variable": "JointReactionTorque"
+      },
+      {
+        "componentMode": "Z",
+        "enabled": true,
+        "id": 3,
+        "momentPoint": {
+          "bodyId": 0,
+          "localPos": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "name": "副参考系动作体反力矩 · 加载点",
+        "sensorType": "JointReaction",
+        "targetJointId": 0,
+        "useMomentPoint": true,
+        "variable": "JointReactionTorque"
+      },
+      {
+        "componentMode": "Z",
+        "enabled": true,
+        "id": 4,
+        "momentPoint": {
+          "bodyId": 0,
+          "localPos": {
+            "x": 100,
+            "y": 0,
+            "z": 0
+          }
+        },
+        "name": "全局系基本体反力矩 · 加载点",
+        "sensorType": "JointReaction",
+        "targetJointId": 0,
+        "useMomentPoint": true,
+        "variable": "ReactionTorque"
+      }
+    ],
+    "vectorForces": [
+      {
+        "actionPoint": {
+          "x": 100,
+          "y": 0,
+          "z": 0
+        },
+        "bodyId": 1,
+        "direction": {
+          "x": 0,
+          "y": 1,
+          "z": 0
+        },
+        "enabled": true,
+        "id": 1,
+        "loadType": "Force",
+        "magnitude": 10,
+        "magnitudeMode": "Constant",
+        "name": "偏心载荷"
+      }
+    ]
+  },
+  "geometryExchange": {
+    "stepFile": "support-moment.step",
+    "parts": [
+      {
+        "partId": 1,
+        "occurrence": "1",
+        "name": "安装螺栓 1",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -34.85,
+          "y": -33.85,
+          "z": -34.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 2,
+        "occurrence": "2",
+        "name": "安装螺栓 2",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": -34.85,
+          "y": 33.85,
+          "z": -34.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 3,
+        "occurrence": "3",
+        "name": "安装螺栓 3",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 34.85,
+          "y": -33.85,
+          "z": -34.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 4,
+        "occurrence": "4",
+        "name": "安装螺栓 4",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 166.2337,
+        "centroidMm": {
+          "x": 34.85,
+          "y": 33.85,
+          "z": -34.3935
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 5,
+        "occurrence": "5",
+        "name": "台架安装板",
+        "color": [
+          75,
+          95,
+          113
+        ],
+        "volumeMm3": 61796.483184,
+        "centroidMm": {
+          "x": 0.0,
+          "y": -0.0,
+          "z": -40.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 6,
+        "occurrence": "6",
+        "name": "法兰支座",
+        "color": [
+          81,
+          125,
+          158
+        ],
+        "volumeMm3": 56548.667765,
+        "centroidMm": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": -26.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 7,
+        "occurrence": "7",
+        "name": "支座端盖",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 14476.458948,
+        "centroidMm": {
+          "x": -0.0,
+          "y": 0.0,
+          "z": -12.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 8,
+        "occurrence": "8",
+        "name": "转轴",
+        "color": [
+          54,
+          69,
+          79
+        ],
+        "volumeMm3": 7539.822369,
+        "centroidMm": {
+          "x": -0.0,
+          "y": -0.0,
+          "z": 4.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 9,
+        "occurrence": "9",
+        "name": "偏置载荷力臂",
+        "color": [
+          45,
+          109,
+          155
+        ],
+        "volumeMm3": 43248.494989,
+        "centroidMm": {
+          "x": 50.0,
+          "y": 0.0,
+          "z": 0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 10,
+        "occurrence": "10",
+        "name": "加载衬套",
+        "color": [
+          185,
+          117,
+          55
+        ],
+        "volumeMm3": 4423.362456,
+        "centroidMm": {
+          "x": 100.0,
+          "y": -0.0,
+          "z": -0.0
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      {
+        "partId": 11,
+        "occurrence": "11",
+        "name": "压紧螺母",
+        "color": [
+          184,
+          196,
+          204
+        ],
+        "volumeMm3": 2618.860821,
+        "centroidMm": {
+          "x": 0.0,
+          "y": 0.0,
+          "z": 19.5
+        },
+        "sourcePose": [
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    ],
+    "instanceOrder": "step",
+    "upAxis": "Z",
+    "bindings": [
+      {
+        "bodyId": 0,
+        "partIds": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      {
+        "bodyId": 1,
+        "partIds": [
+          9,
+          10,
+          11
+        ]
+      }
+    ]
+  }
+}

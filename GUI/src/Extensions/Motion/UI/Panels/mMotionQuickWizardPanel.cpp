@@ -386,6 +386,7 @@ namespace MechMainWindow
         lay->setSpacing(6);
 
         auto* foldJoint = new FoldSection(QStringLiteral("② 视口选孔面/平面快捷建副"), page);
+        foldJoint->setObjectName("mxWizardJointFeatures");
 
         auto* btnSmartAssembly = new QPushButton(QStringLiteral("按装配关系智能建立运动副…"), foldJoint);
         MxMotionExt::styleMotionPrimaryButton(btnSmartAssembly);
@@ -406,13 +407,14 @@ namespace MechMainWindow
         m_facePickCtrl->widget()->setMinimumWidth(80);
         foldJoint->addRow(m_facePickCtrl->widget());
 
-        m_lblFaceDetect = new QLabel(QStringLiteral("点选圆柱孔面自动定旋转轴，点选平面自动定滑移向"), foldJoint);
-        m_lblFaceDetect->setWordWrap(false);
+        m_lblFaceDetect = new QLabel(foldJoint);
+        m_lblFaceDetect->setWordWrap(true);
         m_lblFaceDetect->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblFaceDetect->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
         foldJoint->addRow(m_lblFaceDetect);
+        foldJoint->setRowVisible(m_lblFaceDetect, false);
 
         m_cmbJointType = new QComboBox(foldJoint);
+        m_cmbJointType->setToolTip(QStringLiteral("点选圆柱孔面可识别旋转轴，点选平面可识别滑移方向。"));
         m_cmbJointType->addItem(QStringLiteral("旋转副"), static_cast<int>(JointType::Revolute));
         m_cmbJointType->addItem(QStringLiteral("移动副"), static_cast<int>(JointType::Translational));
         m_cmbJointType->addItem(QStringLiteral("圆柱副"), static_cast<int>(JointType::Cylindrical));
@@ -524,10 +526,9 @@ namespace MechMainWindow
         // 2. 候选接触对勾选列表 + 手动补对
         auto* foldCandidates = new FoldSection(QStringLiteral("候选接触对勾选"), page);
 
-        m_lblContactStatus = new QLabel(QStringLiteral("点击搜索候选接触对检索并勾选待建接触对"), foldCandidates);
-        m_lblContactStatus->setWordWrap(false);
+        m_lblContactStatus = new QLabel(QStringLiteral("尚未搜索"), foldCandidates);
+        m_lblContactStatus->setWordWrap(true);
         m_lblContactStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        m_lblContactStatus->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(UiPalette::mutedHex()));
         foldCandidates->addRow(m_lblContactStatus);
 
         m_tblContactCandidates = new QTableWidget(0, 3, foldCandidates);
@@ -726,7 +727,7 @@ namespace MechMainWindow
             {
                 const QString txt = (n > 0)
                                         ? QStringLiteral("本次已按勾选创建 %1 对三维多体接触").arg(n)
-                                        : QStringLiteral("当前没有待新建的勾选接触对（请先搜索或勾选候选行）");
+                                        : QStringLiteral("未勾选待建接触对");
                 m_lblContactStatus->setText(txt);
                 m_lblContactStatus->setToolTip(txt);
             }
@@ -1111,8 +1112,8 @@ namespace MechMainWindow
         if (fids.empty())
         {
             m_hasDetectedJointPose = false;
-            if (m_lblFaceDetect)
-                m_lblFaceDetect->setText(QStringLiteral("点选圆柱孔面自动定旋转轴，点选平面自动定滑移向"));
+            if (auto* fold = findChild<FoldSection*>("mxWizardJointFeatures"))
+                fold->setRowVisible(m_lblFaceDetect, false);
             return;
         }
 
@@ -1183,6 +1184,8 @@ namespace MechMainWindow
                                      .arg(m_detectedJointOrigin.z(), 0, 'f', 1);
             m_lblFaceDetect->setText(info);
             m_lblFaceDetect->setToolTip(info);
+            if (auto* fold = findChild<FoldSection*>("mxWizardJointFeatures"))
+                fold->setRowVisible(m_lblFaceDetect, true);
         }
     }
 
@@ -1565,7 +1568,7 @@ namespace MechMainWindow
             QString msg;
             if (total == 0)
             {
-                msg = QStringLiteral("当前阈值未检出候选对（可调大间隙再搜索，或下方手动补对）");
+                msg = QStringLiteral("当前阈值未检出候选对");
             }
             else if (existingCnt > 0)
             {
@@ -1578,7 +1581,8 @@ namespace MechMainWindow
                           .arg(total).arg(checked);
             }
             m_lblContactStatus->setText(msg);
-            m_lblContactStatus->setToolTip(msg);
+            m_lblContactStatus->setToolTip(total == 0
+                ? msg + QStringLiteral("\n可调大间隙后重新搜索，或手动添加接触对。") : msg);
         }
 
         if (m_btnOneKeyContacts)

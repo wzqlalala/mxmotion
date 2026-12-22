@@ -4,6 +4,8 @@
 #include "NativeMotionGeometry.h"
 #include "motion/core/Vector.h"
 #include "motion/physics/Load.h"
+#include "motion/fea/CableSection.h"
+#include "motion/fea/CableOutput.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -18,12 +20,15 @@ namespace motion {
 class MotionBody;
 class MotionLinkMateGeneric;
 namespace fea {
+class MotionCableLine;
+struct CableLineState;
 class MotionMesh;
+class MotionLinkPointFrame;
+class MotionLinkDirFrame;
 class MotionNodeFEAxyzrot;
 class MotionNodeFEAxyzD;
 class MotionElementBeamEuler;
 class MotionElementCableANCF;
-class MotionContactSurfaceNodeCloud;
 } // namespace fea
 } // namespace motion
 
@@ -32,24 +37,10 @@ namespace MotionOcc {
 class NativeMotionSystem;
 struct RigidResult;
 
-struct NativeCableSectionProps {
+inline constexpr int kCableTubeSides = 16;
+
+struct NativeCableSectionProps : motion::fea::CableSection {
     QString sectionMode = QStringLiteral("Circular");
-    double outerRadiusMm = 4.0;
-    double visualRadiusMm = 4.0;
-    double areaMm2 = 50.265;
-    double iyyMm4 = 201.06;
-    double izzMm4 = 201.06;
-    double jMm4 = 402.12;
-    double widthYMm = 8.0;
-    double thicknessZMm = 4.0;
-    double youngModulusMPa = 2000.0;
-    double shearModulusMPa = 769.23;
-    double densityKgM3 = 1800.0;
-    double EA_N = 100531.0;
-    double EIy_Nmm2 = 402124.0;
-    double EIz_Nmm2 = 402124.0;
-    double GJ_Nmm2 = 309326.0;
-    double massPerLengthKgM = 0.090477;
 };
 
 struct NativeCablePolylineSample {
@@ -75,6 +66,12 @@ void buildCablePreviewTubeMesh(const std::vector<motion::MotionVector<>>& points
                                NativeCablePolylineSample& outMesh,
                                bool buildTopology);
 
+// 预览与求解使用相同的节点、截面尺寸和初始宽度方向。
+QString cableAnalysisIssue(const QJsonObject& definition);
+bool buildCableSectionPreview(const QJsonObject& definition, NativeCablePolylineSample& sample);
+
+QString pulleyPathIssue(const QJsonObject& definition);
+
 void buildPulleyPreviewPolyline(const QJsonObject& definition,
                                 std::vector<motion::MotionVector<>>& outPoints,
                                 double* outTotalLengthMm = nullptr);
@@ -88,26 +85,12 @@ void resolveCableBodyOverrides(const NativeMotionDocument& doc,
                                const std::function<std::string(int, const motion::MotionVector<>&)>& makeHubFn,
                                std::map<QString, std::string>& outOverrides);
 
-struct NativeCableEndpointBinding {
-    std::shared_ptr<motion::MotionBody> body;
-    motion::MotionVector<> localPoint;
-    int nodeIndex = 0;
-    QString clampMode = QStringLiteral("Clamped");
-    std::shared_ptr<motion::MotionLinkMateGeneric> mateLink;
-};
+// 按路径次序分配夹点，在构造求解系统前给出可定位的错误。
+QString cableRouteIssue(const QJsonObject& definition);
 
-struct NativeFlexibleCableFrameRecord {
-    double time = 0.0;
-    double maxTensionN = 0.0;
-    double minTensionN = 0.0;
-    double maxBendingMomentNmm = 0.0;
-    double maxEquivalentStressMPa = 0.0;
-    double endTensionIN = 0.0;
-    double endTensionJN = 0.0;
-    std::array<double, 3> clampForceIN{0.0, 0.0, 0.0};
-    std::array<double, 3> clampTorqueINmm{0.0, 0.0, 0.0};
-    std::array<double, 3> clampForceJN{0.0, 0.0, 0.0};
-    std::array<double, 3> clampTorqueJNmm{0.0, 0.0, 0.0};
+namespace Harness { struct Runtime; struct Frame; }
+struct NativeFlexibleCableFrameRecord : motion::fea::CableLineOutput {
+    std::shared_ptr<const Harness::Frame> harness;
     std::vector<double> vertexPositions;
     std::vector<double> vertexStressMPa;
 };
@@ -115,29 +98,39 @@ struct NativeFlexibleCableFrameRecord {
 struct NativeFlexibleCableRuntime {
     int id = -1;
     QString name;
-    bool useAncf = false;
-    NativeCableSectionProps props;
-    std::shared_ptr<motion::fea::MotionMesh> mesh;
-    std::vector<std::shared_ptr<motion::fea::MotionNodeFEAxyzrot>> eulerNodes;
-    std::vector<std::shared_ptr<motion::fea::MotionElementBeamEuler>> eulerElems;
-    std::vector<std::shared_ptr<motion::fea::MotionNodeFEAxyzD>> ancfNodes;
-    std::vector<std::shared_ptr<motion::fea::MotionElementCableANCF>> ancfElems;
-    std::vector<NativeCableEndpointBinding> bindings;
-    std::shared_ptr<motion::fea::MotionContactSurfaceNodeCloud> contactCloud;
+    double bendLimitMm = 0.;
+    double inspectionDiameterMm = 0.;
+    std::shared_ptr<motion::fea::MotionCableLine> line;
+    std::shared_ptr<Harness::Runtime> harness;
+    std::shared_ptr<const motion::fea::CableLineState> equilibriumStart;
+    double installedLengthMm = 0.;
     std::vector<double> referenceNodes;
     std::vector<int> surfaceTriangles;
     std::vector<NativeFlexibleCableFrameRecord> history;
 };
 
 struct NativePulleyCableFrameRecord {
-    double time = 0.0;
+    double timeS = 0.0;
     double maxTensionN = 0.0;
     double minTensionN = 0.0;
     double totalLengthMm = 0.0;
     double extensionMm = 0.0;
+    // 首锚、尾锚、各轮心在当前接受帧的全局坐标。
+    std::vector<std::array<double,3>> mountPointsMm;
     std::array<double, 3> anchorForceIN{0.0, 0.0, 0.0};
     std::array<double, 3> anchorForceJN{0.0, 0.0, 0.0};
     std::vector<std::array<double, 3>> pulleyReactionsN;
+    std::vector<std::array<double, 3>> pulleyMomentsNmm;
+    std::vector<double> entryRad;
+    std::vector<double> exitRad;
+    double lengthRateMmS = 0.;
+    double elasticEnergyJ = 0.;
+    double dampingLossW = 0.;
+    double payoutMm=0., payoutRateMmS=0., winchPowerW=0.;
+    std::vector<double> spanTensionN;
+    std::vector<double> slipMmS;
+    std::vector<double> wrapRad;
+    std::vector<bool> lifted;
     std::vector<double> vertexPositions;
     std::vector<double> vertexStressMPa;
 };
@@ -161,9 +154,12 @@ struct NativeCableRuntimeSet {
     bool empty() const { return flexibleCables.empty() && pulleyCables.empty(); }
 };
 
+void checkNativeCableStarts(const NativeMotionSystem& system);
+
 void buildNativeCables(NativeMotionSystem& system,
                        const NativeMotionInput& input,
-                       const std::map<QString, std::string>& bodyOverrides);
+                       const std::map<QString, std::string>& bodyOverrides,
+                       const std::function<bool()>& stopRequested = {});
 
 void sampleNativeCables(NativeMotionSystem& system, double time);
 
